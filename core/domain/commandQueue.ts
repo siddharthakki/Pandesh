@@ -231,12 +231,12 @@ export function hasQueuedWork(db: CoreDatabase): boolean {
 }
 
 /**
- * Replay records of the offer-next poll are only useful for a retry within seconds. Before the empty-queue shortcut every
+ * Replay records of the offer-next poll and the notification-channel heartbeat are only useful for a retry within seconds. Before the empty-queue shortcut every
  * poll left one (674,756 rows, ~34,000 a day): remove the ones older than a day.
  */
 export function pruneOfferPollKeys(db: CoreDatabase, nowMs: number = Date.now()): number {
   const result = db.run(
-    `DELETE FROM idempotency_keys WHERE routeId = 'command-queue.offer-next' AND createdAt < ?`,
+    `DELETE FROM idempotency_keys WHERE routeId IN ('command-queue.offer-next', 'notifications.channel') AND createdAt < ?`,
     [new Date(nowMs - 86_400_000).toISOString()],
   );
   return Number(result.changes ?? 0);
