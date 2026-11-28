@@ -3,7 +3,7 @@ import { MissionRunner, isMissionStepAttempt, missionProcedure } from './mission
 import { proposeSkill } from '../platform/skills/skillCatalog';
 import { getAgentDefinition as missionAgentDefinition } from '../domain/agents';
 import { OpenCodeEngine, openCodeCandidates } from './opencodeEngine';
-import { HermesEngine, hermesAutoRouteAllowed } from './hermesEngine';
+import { HermesEngine, hermesAutoRouteAllowed, hermesTaskAllowed } from './hermesEngine';
 import { EngineRegistry } from './adapters/EngineAdapter';
 /**
  * Core-owned runtime executor (M32 Priority 1). This is what makes the Core
@@ -5127,7 +5127,10 @@ export class RuntimeExecutor {
     const preferredEngine = process.env.KKD_PREFERRED_ENGINE?.toLowerCase();
     const chosenForTask = (engine: string) => worker === engine || explicitEngine === engine;
 
-    if (chosenForTask('hermes') || preferredEngine === 'hermes') {
+    if (chosenForTask('hermes') && !hermesTaskAllowed()) {
+      return { refused: "Hermes was selected for this task, but Hermes' own file and terminal tools are not confined by Pandesh's permissions yet, so nothing was run and no other engine was substituted. Choose Pandesh's own assistant, or set PANDESH_HERMES_UNCONFINED=1 to allow Hermes deliberately." };
+    }
+    if ((chosenForTask('hermes') || preferredEngine === 'hermes') && hermesTaskAllowed()) {
       const hermesCheck = await HermesEngine.ensureAvailable();
       if (hermesCheck.available) {
         return 'hermes';
@@ -5176,7 +5179,7 @@ export class RuntimeExecutor {
         return 'opencode';
       }
       // If OpenCode is unavailable, Hermes takes it only when this task class is enabled for it (PANDESH_HERMES_ROUTES).
-      if (hermesAutoRouteAllowed('workspace_coding')) {
+      if (hermesTaskAllowed() && hermesAutoRouteAllowed('workspace_coding')) {
         const hermesCheck = await HermesEngine.checkCapabilities();
         if (hermesCheck.available) {
           return 'hermes';
@@ -5189,7 +5192,7 @@ export class RuntimeExecutor {
     // Autonomous skills / specialist multi-turn tasks
     const requiresSpecialist = (context.modelSelection?.requiredCapabilities as any)?.specialist === true ||
       (context.modelSelection?.requiredCapabilities as any)?.autonomousSkills === true;
-    if ((requiresSpecialist && hermesAutoRouteAllowed('specialist')) || (isAutonomous && !hasWorkspace && hermesAutoRouteAllowed('autonomous_no_workspace'))) {
+    if (hermesTaskAllowed() && ((requiresSpecialist && hermesAutoRouteAllowed('specialist')) || (isAutonomous && !hasWorkspace && hermesAutoRouteAllowed('autonomous_no_workspace')))) {
       const hermesCheck = await HermesEngine.checkCapabilities();
       if (hermesCheck.available) {
         return 'hermes';

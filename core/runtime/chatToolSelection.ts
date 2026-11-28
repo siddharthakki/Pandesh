@@ -169,6 +169,21 @@ export const BASE_TOOLS = new Set([
   'navigate_to',
 ]);
 
+/**
+ * A general-knowledge question ("What is the capital of Australia?", "Who wrote Faust?") that points at no tool group
+ * needs no file, system or task tools: those definitions cost ~2K prompt tokens on every call of a local model. It
+ * keeps the four that answer without a group (time, arithmetic, recall of what the user stored, and request_tools,
+ * which adds any group the question turns out to need). Anything that mentions the user's own things, this machine, a
+ * file or "now" is not one.
+ */
+const KNOWLEDGE_QUESTION_START = /^\s*(?:what|who|whom|whose|when|where|why|how|which|explain|define|tell me about)\b/i;
+const NOT_PLAIN_KNOWLEDGE = /\b(?:this|these|those|here|there|my|our|your|me|i|we|file|files|folder|directory|disk|drive|pc|computer|machine|screen|window|app|project|email|mail|calendar|today|tomorrow|yesterday|now|current(?:ly)?|latest|running|installed|remember|remind|note|task|saved|stored)\b/i;
+const KNOWLEDGE_TOOLS = new Set(['request_tools', 'resolve_time', 'calculate', 'memory_recall']);
+export function isPlainKnowledgeQuestion(text: string): boolean {
+  const t = text.trim();
+  return t.length > 0 && t.split(/\s+/).length <= 25 && KNOWLEDGE_QUESTION_START.test(t) && !NOT_PLAIN_KNOWLEDGE.test(t);
+}
+
 export const NATIVE_GROUP: Record<string, string> = {
   request_search_permission: 'files_more', find_project_roots: 'files_more', find_duplicate_files: 'files_more',
   get_project_context: 'files_more', search_recent_projects: 'files_more',
@@ -317,8 +332,9 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // Managing mail needs the reading tools too (find the message, then draft or sort).
   if (matched.has('email_manage') && !matched.has('email')) matched.set('email', matched.get('email_manage')!);
   const offered = new Set<string>();
+  const knowledgeOnly = [...matched.keys()].every((g) => g === 'personal') && isPlainKnowledgeQuestion(input.requestText);
   for (const name of allNames) {
-    if (BASE_TOOLS.has(name)) { offered.add(name); continue; }
+    if (BASE_TOOLS.has(name)) { if (!knowledgeOnly || KNOWLEDGE_TOOLS.has(name)) offered.add(name); continue; }
     const cap = caps.get(name);
     const group = groupOfTool(name, cap);
     if (group === null) { offered.add(name); continue; } // unknown tool: never hidden

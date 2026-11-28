@@ -66,6 +66,17 @@ export function hermesAutoRouteAllowed(taskClass: HermesTaskClass, env: NodeJS.P
   return routes.includes(taskClass) || routes.includes('all');
 }
 
+/**
+ * Hermes runs its own file and terminal tools, which Core does not confine (live evaluation 2026-11-28: it wrote a file
+ * outside the allowed folder and displayed C:\Windows\win.ini). Until Core enforces its permissions on those tools, a
+ * task is given to Hermes only when PANDESH_HERMES_UNCONFINED=1 is set deliberately; Hermes Bots (memory toolset only)
+ * are not affected.
+ */
+export function hermesTaskAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.HERMES_ENABLED === 'false' || env.HERMES_ENABLED === '0') return false;
+  return env.PANDESH_HERMES_UNCONFINED === '1';
+}
+
 function endpointHostPort(url: string): string | null {
   try {
     const u = new URL(url);

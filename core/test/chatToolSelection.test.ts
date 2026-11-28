@@ -27,11 +27,26 @@ const offered = (requestText: string, extra: Partial<Parameters<typeof selectCha
 
 describe('base set', () => {
   it('a question with no tool group gets only the base tools and the capabilities the bridge chose', () => {
-    const o = offered('What is 17 times 23?');
+    const o = offered('Please add 17 and 23 and put the answer in a sentence.');
     for (const n of BASE_TOOLS) expect(o.has(n)).toBe(true);
     for (const n of ['gmail_search', 'calendar_create_event', 'memory_remember', 'wish_order', 'dev_stories_plan', 'print_test_page', 'ollama_list_models', 'pc_capability_inventory', 'image_generate']) expect(o.has(n)).toBe(false);
     expect(o.has('get_weather')).toBe(true); // selected by the bridge for this request
     expect(o.size).toBeLessThan(ALL.length / 2);
+  });
+
+  it('a plain knowledge question gets four tools, and request_tools stays as the way back', () => {
+    for (const q of ['What is the capital of Australia?', 'Who wrote Faust?', 'What is 17 times 23?', 'Explain how a heat pump works.']) {
+      const o = offered(q);
+      for (const n of ['request_tools', 'resolve_time', 'calculate', 'memory_recall']) expect(o.has(n), `${q} ${n}`).toBe(true);
+      for (const n of ['list_directory', 'read_file', 'write_file', 'search_files', 'get_system_info', 'update_task_outcome', 'open_app', 'move_file']) expect(o.has(n), `${q} ${n}`).toBe(false);
+    }
+  });
+
+  it('a question about the user, this PC, a file or the present keeps the base tools', () => {
+    for (const q of ['What is in my Downloads folder?', 'Where is the contract file?', 'What is the weather now?', 'When and where is the Project Birch review?', 'How do I fix this error?']) {
+      const o = offered(q);
+      expect(o.has('list_directory'), q).toBe(true);
+    }
   });
 
   it('a tool the selection does not know is always offered', () => {
@@ -178,7 +193,7 @@ describe('the Workshop (3D models)', () => {
   });
 
   it('leaves unrelated requests alone', () => {
-    const plain = offered('What is the capital of France?');
+    const plain = offered('Take me to the settings page.');
     expect(plain.has('build_3d_model')).toBe(false);
     expect(plain.has('navigate_to')).toBe(true);
   });
