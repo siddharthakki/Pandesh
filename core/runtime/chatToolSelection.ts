@@ -178,6 +178,11 @@ export const BASE_TOOLS = new Set([
  */
 const KNOWLEDGE_QUESTION_START = /^\s*(?:what|who|whom|whose|when|where|why|how|which|explain|define|tell me about)\b/i;
 const NOT_PLAIN_KNOWLEDGE = /\b(?:this|these|those|here|there|my|our|your|me|i|we|file|files|folder|directory|disk|drive|pc|computer|machine|screen|window|app|project|email|mail|calendar|today|tomorrow|yesterday|now|current(?:ly)?|latest|running|installed|remember|remind|note|task|saved|stored)\b/i;
+/** A short follow-up to a plain knowledge question ("And in one sentence, what is a hash collision?"): same tools, so the prompt prefix stays cacheable. */
+export function continuesKnowledgeQuestion(text: string, previousUserText: string | undefined): boolean {
+  const t = text.trim();
+  return Boolean(previousUserText) && t.length > 0 && t.split(/\s+/).length <= 14 && !NOT_PLAIN_KNOWLEDGE.test(t) && isPlainKnowledgeQuestion(previousUserText!);
+}
 const KNOWLEDGE_TOOLS = new Set(['request_tools', 'resolve_time', 'calculate', 'memory_recall']);
 export function isPlainKnowledgeQuestion(text: string): boolean {
   const t = text.trim();
@@ -332,7 +337,7 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // Managing mail needs the reading tools too (find the message, then draft or sort).
   if (matched.has('email_manage') && !matched.has('email')) matched.set('email', matched.get('email_manage')!);
   const offered = new Set<string>();
-  const knowledgeOnly = [...matched.keys()].every((g) => g === 'personal') && isPlainKnowledgeQuestion(input.requestText);
+  const knowledgeOnly = [...matched.keys()].every((g) => g === 'personal') && (isPlainKnowledgeQuestion(input.requestText) || continuesKnowledgeQuestion(input.requestText, input.previousUserText));
   for (const name of allNames) {
     if (BASE_TOOLS.has(name)) { if (!knowledgeOnly || KNOWLEDGE_TOOLS.has(name)) offered.add(name); continue; }
     const cap = caps.get(name);

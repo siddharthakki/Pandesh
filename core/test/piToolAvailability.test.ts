@@ -72,7 +72,8 @@ describe('Pi offers tools to ordinary requests', () => {
   it.each(['check my mail', 'how hot is it in Delhi?', "what's on my schedule tomorrow", 'find my tax return pdf'])('"%s" reaches the model with tools', async (text) => {
     const call = await firstModelCall(text);
     expect(call.tools.length).toBeGreaterThan(0);
-    expect(call.tools).toContain('search_files');
+    // A live-data question that names no tool group ("how hot ...") gets the four-tool knowledge set; request_tools adds the rest.
+    expect(call.tools).toContain(/^how /.test(text) ? 'request_tools' : 'search_files');
   }, 30_000);
 
   it.each(['hi', 'thanks pandesh!'])('"%s" is answered without tools', async (text) => {

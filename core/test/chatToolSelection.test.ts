@@ -42,6 +42,13 @@ describe('base set', () => {
     }
   });
 
+  it('a short follow-up to a knowledge question keeps the same four tools, so the prompt prefix stays cacheable', () => {
+    const o = offered('And in one sentence, what is a hash collision?', { previousUserText: 'Explain in one sentence what a hash table is.' });
+    expect(o.has('list_directory')).toBe(false);
+    expect(o.has('request_tools')).toBe(true);
+    expect(offered('And save that to a file', { previousUserText: 'Explain what a hash table is.' }).has('list_directory')).toBe(true);
+  });
+
   it('a question about the user, this PC, a file or the present keeps the base tools', () => {
     for (const q of ['What is in my Downloads folder?', 'Where is the contract file?', 'What is the weather now?', 'When and where is the Project Birch review?', 'How do I fix this error?']) {
       const o = offered(q);
