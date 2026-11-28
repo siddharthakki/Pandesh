@@ -20,7 +20,7 @@ const arg = (flag, fallback) => {
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
 const baseUrl = arg('--base-url', process.env.GOLDEN_OLLAMA_URL ?? 'http://127.0.0.1:11434');
-const model = arg('--model', process.env.GOLDEN_MODEL ?? 'qwen3-coder:swift-27b');
+const model = arg('--model', process.env.GOLDEN_MODEL ?? 'qwen3.8:27b-mtp-q4_K_M');
 const wanted = (arg('--scenarios', Object.keys(SCENARIOS).filter(name => !name.startsWith('uat-') && !/^d\d/.test(name)).join(',')) ?? '').split(',').map(item => item.trim()).filter(Boolean);
 const retries = Number(arg('--retries', '1'));
 // Diagnostic only (bisecting webview JS without repackaging). Never used for acceptance evidence.

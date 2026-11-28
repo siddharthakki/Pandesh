@@ -24,7 +24,7 @@ export interface CatalogProbeDeps {
 }
 
 /** Local chat-capable models in the order Pandesh prefers them for synthesis; anything else installed follows. */
-const MODEL_PREFERENCE = ['gemma4:12b', 'gemma4:26b-a4b-it-qat', 'gpt-oss:20b', 'qwen3.8:27b-mtp-q4_K_M'];
+const MODEL_PREFERENCE = ['gemma4:26b-a4b-it-qat', 'gemma4:12b', 'qwen3.8:27b-mtp-q4_K_M'];
 
 const EXECUTOR_PREFERENCE: Record<string, number> = { opencode: 10, hermes: 20, claude: 90, antigravity: 95 };
 

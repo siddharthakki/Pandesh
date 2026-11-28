@@ -69,7 +69,7 @@ import {
 } from './desktopTaskScope';
 import { resolveHostBrowserBin } from '../../../../core/runtime/hostBrowserBin';
 import { reapOrphanedBrowsers } from '../../../../core/runtime/browserSession';
-import { AUTO_CHAT_MODEL, AUTO_RECOVERY_MODEL, AUTO_FALLBACK_MODEL } from '../../../../core/domain/modelRouting';
+import { AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL } from '../../../../core/domain/modelRouting';
 import { getOrCreateDesktopClientId, getOrCreateDesktopToken, getOrCreateHostToken } from './desktopToken';
 import {
   checkWorkspaceFolder, clearWorkspaceRecord, folderInside, isWorkspaceAccess, readRecentWorkspaces, readWorkspaceRecord,
@@ -1252,7 +1252,7 @@ export class DesktopSession {
       }
       return this.operatorSelectedModel;
     }
-    const candidate = [AUTO_CHAT_MODEL, AUTO_RECOVERY_MODEL, AUTO_FALLBACK_MODEL].find(isInstalled);
+    const candidate = [AUTO_PRIMARY_MODEL, AUTO_FALLBACK_MODEL, AUTO_RETAINED_MODEL].find(isInstalled);
     if (!candidate) {
       throw new Error('no installed local model is available for summarization; install an Ollama model or select one in Pandesh');
     }

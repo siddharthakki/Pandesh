@@ -21,7 +21,7 @@ import { sharedCloudCredentials } from './cloudCredentials';
 import { ensureModelResident } from './ollamaResidency';
 
 export const DEFAULT_HERMES_URL = 'http://127.0.0.1:8642';
-export const DEFAULT_HERMES_MODEL = 'qwen3-coder:swift-27b';
+export const DEFAULT_HERMES_MODEL = 'qwen3.8:27b-mtp-q4_K_M';
 export const DEFAULT_OLLAMA_URL = process.env.KARKEDIKHA_OLLAMA_URL || 'http://localhost:11434';
 
 /**

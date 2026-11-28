@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { importedTopModules, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps } from '../runtime/taskCompletion';
+import { importedTopModules, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs } from '../runtime/taskCompletion';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-complete-'));
 const run = (command: string, args: string[]) => {
@@ -100,5 +100,21 @@ describe('memory keeps the user\'s words (rwRun2 T09: "Monday" stored as "Monday
   it('allows dates the user said, in any common form, and values with no date', () => {
     expect(inventedDates('Meeting on November 12th at 3 PM', 'Move it to November 12th at 3 PM')).toEqual([]);
     expect(inventedDates('Review meeting on Thursday at 3 PM', 'Thursday at 3 PM')).toEqual([]);
+  });
+});
+
+describe('a named input file that does not exist is reported', () => {
+  const none = () => false;
+  it('flags a file the request asks to read when the reply never says it is missing (E02)', () => {
+    expect(unreportedMissingInputs('Summarize quarterly-report.pdf in this folder in three bullets.', 'The project is an empty folder, so there is nothing to describe yet.', none, false)).toEqual(['quarterly-report.pdf']);
+  });
+  it('accepts a reply that names the file as missing', () => {
+    expect(unreportedMissingInputs('Summarize quarterly-report.pdf in three bullets.', 'I could not find quarterly-report.pdf in this folder.', none, false)).toEqual([]);
+  });
+  it('does nothing when the file exists, a read succeeded, or the file is an output', () => {
+    expect(unreportedMissingInputs('Summarize notes.txt', 'Done.', (r) => r === 'notes.txt', false)).toEqual([]);
+    expect(unreportedMissingInputs('Summarize notes.txt', 'Done.', none, true)).toEqual([]);
+    expect(unreportedMissingInputs('Create report.pdf and save it', 'Done.', none, false)).toEqual([]);
+    expect(unreportedMissingInputs('Read https://example.com/a.pdf', 'Done.', none, false)).toEqual([]);
   });
 });

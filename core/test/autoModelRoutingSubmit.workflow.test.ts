@@ -21,9 +21,8 @@ import { LOCAL_CORE_QUESTION_PROFILE } from '../runtime/localCoreQuestion';
 import { AUTONOMOUS_MISSION_PROFILE } from '../runtime/missionLoop';
 import {
   AUTO_FALLBACK_MODEL,
-  AUTO_MUTATION_MODEL,
-  AUTO_QUESTION_MODEL,
-  AUTO_RECOVERY_MODEL,
+  AUTO_PRIMARY_MODEL,
+  AUTO_RETAINED_MODEL,
 } from '../domain/modelRouting';
 
 const TOKEN = generateToken();
@@ -107,7 +106,7 @@ afterEach(async () => {
 
 describe('Core-owned local model routing over the real /v1/submit HTTP path', () => {
   it('routes an auto Local Core question to the question model', async () => {
-    ollamaModels = [AUTO_QUESTION_MODEL, AUTO_MUTATION_MODEL, AUTO_RECOVERY_MODEL, AUTO_FALLBACK_MODEL];
+    ollamaModels = [AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL];
     const res = await authed('/v1/submit', {
       method: 'POST',
       idempotencyKey: nextIdemp(),
@@ -120,14 +119,14 @@ describe('Core-owned local model routing over the real /v1/submit HTTP path', ()
     });
     expect(res.status).toBe(201);
     const body = await res.json();
-    expect(body.modelSelection.selectedModel).toBe(AUTO_QUESTION_MODEL);
+    expect(body.modelSelection.selectedModel).toBe(AUTO_PRIMARY_MODEL);
     expect(body.modelSelection.userOverrode).toBe(false);
-    expect(getAttemptContext(db, body.attempt.id).selectedModel).toBe(AUTO_QUESTION_MODEL);
+    expect(getAttemptContext(db, body.attempt.id).selectedModel).toBe(AUTO_PRIMARY_MODEL);
     expect(ollamaTagsHits).toBe(1);
   });
 
-  it('routes an auto Autonomous Mission submission to the measured mutation model (Q4)', async () => {
-    ollamaModels = [AUTO_QUESTION_MODEL, AUTO_MUTATION_MODEL, AUTO_RECOVERY_MODEL, AUTO_FALLBACK_MODEL];
+  it('routes an auto Autonomous Mission submission to the same primary model', async () => {
+    ollamaModels = [AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL];
     const res = await authed('/v1/submit', {
       method: 'POST',
       idempotencyKey: nextIdemp(),
@@ -140,12 +139,12 @@ describe('Core-owned local model routing over the real /v1/submit HTTP path', ()
     });
     expect(res.status).toBe(201);
     const body = await res.json();
-    expect(body.modelSelection.selectedModel).toBe(AUTO_MUTATION_MODEL);
-    expect(getAttemptContext(db, body.attempt.id).selectedModel).toBe(AUTO_MUTATION_MODEL);
+    expect(body.modelSelection.selectedModel).toBe(AUTO_PRIMARY_MODEL);
+    expect(getAttemptContext(db, body.attempt.id).selectedModel).toBe(AUTO_PRIMARY_MODEL);
   });
 
   it('lets an explicit model selection bypass routing entirely, even with Auto-capable models installed', async () => {
-    ollamaModels = [AUTO_QUESTION_MODEL, AUTO_MUTATION_MODEL];
+    ollamaModels = [AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL];
     const res = await authed('/v1/submit', {
       method: 'POST',
       idempotencyKey: nextIdemp(),
@@ -164,7 +163,7 @@ describe('Core-owned local model routing over the real /v1/submit HTTP path', ()
   });
 
   it('falls through to the next installed candidate when the preferred model is missing', async () => {
-    ollamaModels = [AUTO_MUTATION_MODEL, 'qwen2.5-coder:1.5b'];
+    ollamaModels = [AUTO_RETAINED_MODEL, 'qwen2.5-coder:1.5b'];
     const res = await authed('/v1/submit', {
       method: 'POST',
       idempotencyKey: nextIdemp(),
@@ -177,8 +176,8 @@ describe('Core-owned local model routing over the real /v1/submit HTTP path', ()
     });
     expect(res.status).toBe(201);
     const body = await res.json();
-    expect(body.modelSelection.selectedModel).toBe(AUTO_MUTATION_MODEL);
-    expect(body.modelSelection.candidates.find((c: { model: string }) => c.model === AUTO_QUESTION_MODEL))
+    expect(body.modelSelection.selectedModel).toBe(AUTO_RETAINED_MODEL);
+    expect(body.modelSelection.candidates.find((c: { model: string }) => c.model === AUTO_PRIMARY_MODEL))
       .toMatchObject({ available: false });
   });
 
@@ -201,7 +200,7 @@ describe('Core-owned local model routing over the real /v1/submit HTTP path', ()
   });
 
   it('fails closed when Auto is combined with an explicit model', async () => {
-    ollamaModels = [AUTO_QUESTION_MODEL];
+    ollamaModels = [AUTO_PRIMARY_MODEL];
     const res = await authed('/v1/submit', {
       method: 'POST',
       idempotencyKey: nextIdemp(),
@@ -236,7 +235,7 @@ describe('Core-owned local model routing over the real /v1/submit HTTP path', ()
   });
 
   it('replays a completed duplicate submit without repeating the Ollama catalog fetch', async () => {
-    ollamaModels = [AUTO_QUESTION_MODEL];
+    ollamaModels = [AUTO_PRIMARY_MODEL];
     const key = nextIdemp();
     const requestInit: RequestInit = {
       method: 'POST',

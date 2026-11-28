@@ -7,7 +7,6 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { isQuickRequest, routeModel } from '../domain/modelRouting';
 import { checkWrittenOutput, ungroundedValues } from '../runtime/outputChecks';
 import { withholdUnsupportedActionClaims } from '../runtime/actionClaims';
 
@@ -15,25 +14,6 @@ const run = (command: string, args: string[]) => {
   const r = spawnSync(command, args, { encoding: 'utf8', timeout: 15_000 });
   return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? ''), error: r.error };
 };
-
-describe('Auto routing by request', () => {
-  it.each(['Quick question: how much free RAM do I have right now?', 'What do you remember about Project Cedar?', 'When and where is the Project Birch review?', 'What time is it in Berlin?'])('quick: %s', (t) => {
-    expect(isQuickRequest(t)).toBe(true);
-  });
-  it.each([
-    'Find the broken Python project in my test workspace. Run its tests, identify the failure, fix the bug, and rerun the tests.',
-    'Ask Coding to create a small Python expense tracker.',
-    'Create a small local HTML expense dashboard using my sample invoice files.',
-    "Project Cedar's meeting has changed to Monday at 11 AM. Forget only the old room.",
-  ])('multi-step: %s', (t) => {
-    expect(isQuickRequest(t)).toBe(false);
-  });
-  it('a quick question goes to the fast model, real work to the 27B model', () => {
-    const catalog = { reachable: true, models: ['gemma4:12b', 'qwen3.8:27b-mtp-q4_K_M'] } as never;
-    expect(routeModel('saath_kar' as never, undefined, catalog, { requestText: 'How much free RAM do I have?' }).selectedModel).toBe('gemma4:12b');
-    expect(routeModel('saath_kar' as never, undefined, catalog, { requestText: 'Fix the bug in buggy_project and rerun the tests.' }).selectedModel).toBe('qwen3.8:27b-mtp-q4_K_M');
-  });
-});
 
 describe("Core's check of a written file", () => {
   const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-outcheck-'));

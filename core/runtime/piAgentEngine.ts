@@ -42,7 +42,7 @@ import { collectHandoffFacts, withheldMemoryInBrief } from './handoffFacts';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './outputChecks';
-import { expectedOutputFiles, inventedDates, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps } from './taskCompletion';
+import { expectedOutputFiles, inventedDates, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs } from './taskCompletion';
 import { discoverCodingAgents, housekeepingRoot, spawnPlan } from './codingAgents';
 import { createProject, listProjects } from '../domain/projects';
 import { addTask, updateTask, listTasks, formatTask, type TaskStatus, type TaskPriority } from '../domain/personalTasks';
@@ -1043,7 +1043,7 @@ export class PiAgentEngine implements EngineAdapter {
   readonly role = 'general' as const;
   readonly description = 'Primary general-purpose observe-act agent loop with native tool calling and task orchestration';
 
-  private defaultModel = 'qwen3-coder:swift-27b';
+  private defaultModel = 'qwen3.8:27b-mtp-q4_K_M';
   private defaultUrl = process.env.KARKEDIKHA_OLLAMA_URL || 'http://localhost:11434';
 
   async isAvailable(): Promise<boolean> {
@@ -7280,6 +7280,24 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'requested_steps_completion_failed', { error: err?.message ?? String(err) }, actor);
         }
+      }
+    }
+
+    // Live evaluation 2026-11-28 (E02): a file the user named to be read does not exist, and the reply talked about an
+    // "empty folder" without saying so. Core decides this from the disk and the tool ledger, with no further model call.
+    if (!cloudTarget && !signal?.aborted && finalReply && selectedWorkspace) {
+      let names: Set<string> | null = null;
+      const inWorkspace = (ref: string) => {
+        if (path.isAbsolute(ref)) return fs.existsSync(ref);
+        if (fs.existsSync(path.resolve(selectedWorkspace, ref))) return true;
+        names ??= new Set([...snapshotFiles(selectedWorkspace).keys()].map((k) => path.basename(k).toLowerCase()));
+        return names.has(path.basename(ref).toLowerCase());
+      };
+      const readOk = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:read_file|document_read|read_document)$/.test(t.tool));
+      const absent = unreportedMissingInputs(requestText, finalReply, inWorkspace, readOk);
+      if (absent.length) {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'named_input_missing_reported', { files: absent }, actor);
+        finalReply = `I could not find ${absent.join(', ')} in the selected folder, so I did not read or summarize ${absent.length > 1 ? 'them' : 'it'}. Tell me where the file is, or attach it, and I will do it.\n\n${finalReply}`;
       }
     }
 

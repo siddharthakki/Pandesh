@@ -59,7 +59,7 @@ import {
   EngineRegistry
 } from './adapters/EngineAdapter';
 
-const DEFAULT_MODEL = 'qwen3-coder:swift-27b';
+const DEFAULT_MODEL = 'qwen3.8:27b-mtp-q4_K_M';
 const DEFAULT_OLLAMA_URL = process.env.KARKEDIKHA_OLLAMA_URL || 'http://localhost:11434';
 /**
  * Where OpenCode may live. %APPDATA% is not trusted alone: a profile that redirects it (a portable or test profile)
@@ -196,12 +196,6 @@ export class OpenCodeEngine {
             apiKey: 'ollama-no-key',
           },
           models: {
-            'qwen3-coder:swift-27b': {
-              name: 'qwen3-coder:swift-27b',
-              tool_call: true,
-              reasoning: false,
-              limit: { context: 65536, output: 12288 },
-            },
             'qwen3.8:27b-mtp-q4_K_M': {
               name: 'qwen3.8:27b-mtp-q4_K_M',
               tool_call: true,
@@ -327,12 +321,6 @@ export class OpenCodeEngine {
               apiKey: 'ollama-no-key',
             },
             models: {
-              'qwen3-coder:swift-27b': {
-                name: 'qwen3-coder:swift-27b',
-                tool_call: true,
-                reasoning: false,
-                limit: { context: 32768, output: 12288 },
-              },
               'qwen3.8:27b-mtp-q4_K_M': {
                 name: 'qwen3.8:27b-mtp-q4_K_M',
                 tool_call: true,

@@ -423,7 +423,7 @@ export function createOllamaManagementAdapter(options: OllamaManagementOptions =
       {
         name: 'ollama_pull_model',
         description: 'Download a model into the local Ollama. Consequential and approval-gated: the approval names the exact model. Pandesh measures the volume Ollama stores models on and refuses when the disk cannot hold it; for a model that is not installed yet, it checks the real layer sizes Ollama reports at the start of the pull and stops before the disk fills. Never downloads anything without this approval. Use a small model unless the person asked for a specific one.',
-        parameters: { type: 'object', properties: { model: { type: 'string', description: 'The Ollama model id, e.g. "qwen2.5-coder:3b".' } }, required: ['model'] },
+        parameters: { type: 'object', properties: { model: { type: 'string', description: 'The Ollama model id, e.g. "gemma4:12b".' } }, required: ['model'] },
       },
       {
         name: 'ollama_unload_model',
