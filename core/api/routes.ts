@@ -2582,6 +2582,8 @@ export function buildRouter(
 
   router.post('/v1/command-queue/offer-next', (ctx) => {
     const key = requireIdempotencyKey(ctx);
+    // Nothing queued: nothing to offer, nothing to replay. (Every poll used to leave an idempotency row behind.)
+    if (!commandQueue.hasQueuedWork(ctx.db)) return { status: 200, body: { item: null } };
     return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'command-queue.offer-next' }, ctx.body, () => ({
       status: 200,
       body: { item: commandQueue.offerNextConfirmation(ctx.db, Date.now(), commandQueue.resolveConfirmationMs()) },

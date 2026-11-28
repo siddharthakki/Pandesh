@@ -67,6 +67,15 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     purpose: 'Gmail: search and read email, attachments, invoices and documents in it',
     pattern: /\b(?:e-?mails?|mail|gmail|posteingang|(?<![\\/_-])inbox(?![-_.]\w)(?!['"`’”]?\s+(?:folder|directory|dir)\b)(?<!\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox)|drafts?|replies|reply to|newsletters?|attachments?)\b|\b(?:invoices?|receipts?|bills?|rechnung\w*)\b[^.?!]{0,60}\b(?:from|von)\s+\w+|[\w.+-]+@[\w-]+\.\w+/i, // "inbox" is mail only when it is not a folder on disk (live runs sent "the inbox folder" to Gmail tools)
   },
+  // Offered only through request_tools or a direct call (no wording selects them), so a plain question carries none of their definitions.
+  revenue: {
+    purpose: 'revenue pipeline: list, record and draft leads, offers and outreach',
+    pattern: /(?!)/,
+  },
+  missions: {
+    purpose: 'missions: start long multi-step background work, and check, pause, stop or continue it',
+    pattern: /(?!)/,
+  },
   email_manage: {
     purpose: 'Gmail: write or send a draft, organize the inbox in bulk (labels, archive, cleanup), long multi-batch mail tasks',
     pattern: /\b(?:draft|compose|reply|respond|send|sent|forward|e-?mail(?:ed)?\s+(?:the|this|that|it|him|her|them|my|an?)|organi[sz]e|clean ?up|declutter|sort|label|archive|unsubscribe|bulk|sweep|tidy)\b/i,
@@ -164,6 +173,11 @@ export const NATIVE_GROUP: Record<string, string> = {
   request_search_permission: 'files_more', find_project_roots: 'files_more', find_duplicate_files: 'files_more',
   get_project_context: 'files_more', search_recent_projects: 'files_more',
   list_system_drives: 'pc',
+  // Rarely used (production: revenue 2 calls, missions 16, media_inspect 0) and offered on every turn before. They stay executable: a call to
+  // a hidden tool adds its group (piAgentEngine beforeToolCall), and request_tools lists them.
+  revenue_list: 'revenue', revenue_record_draft: 'revenue', revenue_record_lead: 'revenue', revenue_record_offer: 'revenue',
+  mission_start: 'missions', mission_manage: 'missions',
+  media_inspect: 'documents',
   dev_stories_plan: 'dev_stories', dev_stories_dispatch: 'dev_stories', dev_story_reassign: 'dev_stories',
   dev_story_approve_review: 'dev_stories', dev_stories_stop_all: 'dev_stories', dev_story_retry: 'dev_stories', dev_stories_status: 'dev_stories',
   create_reminder: 'reminders', list_reminders: 'reminders', dismiss_reminder: 'reminders', create_note: 'reminders',

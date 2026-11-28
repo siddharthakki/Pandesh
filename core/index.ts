@@ -18,6 +18,7 @@ import * as fs from 'node:fs';
 import { resolveDataDir, resolvePaths } from './env/dataDir';
 import { openCoreDatabase } from './db/openCore';
 import { CoreDatabaseFailedError } from './db/preflight';
+import { pruneOfferPollKeys } from './domain/commandQueue';
 import { failDeadExecutorAttemptsOnBoot, scanOrphanedAttemptsOnBoot, settleIdleCapabilityAnchorsOnBoot } from './domain/bootReconciliation';
 import { purgeExpiredResearchContent } from './domain/researchProvenance';
 import { createWeatherCapabilityAdapter } from './runtime/weatherCapability';
@@ -428,6 +429,7 @@ async function main(): Promise<void> {
   const sweepWorkspaces = () => { try { const r = sweepTaskWorkspaces(db, dataDir); if (r.removed.length || r.expiredPatches.length) redactedLog(`task copies: removed ${r.removed.length} (${Math.round(r.bytesFreed / 1048576)} MB), kept ${r.retainedPatches.length} patch(es), expired ${r.expiredPatches.length} old patch(es)`); } catch { /* a database from before the bridge */ } };
   sweepWorkspaces();
   setInterval(sweepWorkspaces, 3600_000).unref();
+  try { const pruned = pruneOfferPollKeys(db); if (pruned > 0) redactedLog(`idempotency: removed ${pruned} command-queue poll record(s) older than a day`); } catch (err) { redactedLog(`idempotency prune failed: ${err instanceof Error ? err.message : String(err)}`); }
   const bootReconciliation = scanOrphanedAttemptsOnBoot(db);
   // A mission that was running when Core stopped has no runner now: mark it interrupted (it can be continued).
   try { const stopped = interruptRunningMissionsOnBoot(db); if (stopped.length) redactedLog(`boot reconciliation: ${stopped.length} mission(s) were running at shutdown and are now marked interrupted`); } catch { /* a database from before missions */ }

@@ -19,6 +19,29 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+describe('the offer-next poll does not write when nothing is queued', () => {
+  it('hasQueuedWork is false for an empty or finished queue and true while anything is pending', () => {
+    expect(queue.hasQueuedWork(db)).toBe(false);
+    const a = queue.enqueueCommand(db, { instruction: 'Say hello' });
+    expect(queue.hasQueuedWork(db)).toBe(true);
+    queue.removeCommand(db, a.id);
+    expect(queue.hasQueuedWork(db)).toBe(false);
+  });
+
+  it('prunes poll replay records older than a day and keeps recent ones and other routes', () => {
+    const now = Date.parse('2026-11-28T12:00:00Z');
+    const put = (key: string, route: string, iso: string) => db.run(
+      "INSERT INTO idempotency_keys (key, clientId, routeId, requestHash, responseStatus, responseBody, createdAt) VALUES (?, 'c', ?, 'h', 200, '{}', ?)", [key, route, iso]);
+    put('old', 'command-queue.offer-next', '2026-11-26T12:00:00.000Z');
+    put('recent', 'command-queue.offer-next', '2026-11-28T11:59:00.000Z');
+    put('other', 'command-queue.remove:x', '2026-11-26T12:00:00.000Z');
+    expect(queue.pruneOfferPollKeys(db, now)).toBe(1);
+    const left = db.all<{ key: string }>('SELECT key FROM idempotency_keys ORDER BY key').map((r) => r.key);
+    expect(left).toEqual(['other', 'recent']);
+    expect(queue.pruneOfferPollKeys(db, now)).toBe(0); // running it again changes nothing
+  });
+});
+
 describe('command queue', () => {
   it('queues three commands, runs first, edits second, skips third; silence does not execute', () => {
     const a = queue.enqueueCommand(db, { instruction: 'Remember that my printer uses A4' });

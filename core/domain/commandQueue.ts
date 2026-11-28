@@ -220,6 +220,28 @@ export function postponeCommand(db: CoreDatabase, id: string, untilIso: string):
 }
 
 /** Expire stale confirmations back to waiting (silence = no execute). */
+/**
+ * True when a poll for the next command could change anything: something is waiting, postponed, awaiting confirmation or
+ * running. An empty queue is the common case (the desktop polls every few seconds), and answering it must not write.
+ */
+export function hasQueuedWork(db: CoreDatabase): boolean {
+  return Boolean(db.get<Record<string, unknown>>(
+    `SELECT 1 AS one FROM command_queue_items WHERE status IN ('waiting', 'postponed', 'confirming', 'active') LIMIT 1`,
+  ));
+}
+
+/**
+ * Replay records of the offer-next poll are only useful for a retry within seconds. Before the empty-queue shortcut every
+ * poll left one (674,756 rows, ~34,000 a day): remove the ones older than a day.
+ */
+export function pruneOfferPollKeys(db: CoreDatabase, nowMs: number = Date.now()): number {
+  const result = db.run(
+    `DELETE FROM idempotency_keys WHERE routeId = 'command-queue.offer-next' AND createdAt < ?`,
+    [new Date(nowMs - 86_400_000).toISOString()],
+  );
+  return Number(result.changes ?? 0);
+}
+
 export function expireStaleConfirmations(db: CoreDatabase, now: string = nowIso()): number {
   const result = db.run(
     `UPDATE command_queue_items
