@@ -68,8 +68,14 @@ describe('planEscalation with the GPU budget', () => {
   it('skips the 27B models that do not fit and takes the strongest one that does', () => {
     expect(planEscalation({ ...base, usedModels: ['gemma4:12b'] })).toMatchObject({ kind: 'escalate', model: 'gemma4:26b-a4b-it-qat' });
   });
-  it('after the strongest fitting model, it says the bigger ones do not fit instead of loading them', () => {
-    const plan = planEscalation({ ...base, usedModels: ['gemma4:26b-a4b-it-qat'] });
+  it('after the strongest fitting model, it uses the strongest one that runs partly on the CPU (measured 6-32 s per answer for the 27B)', () => {
+    const plan = planEscalation({ ...base, requestText: 'Summarise my week', usedModels: ['gemma4:26b-a4b-it-qat'] });
+    expect(plan).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
+    expect(plan.kind === 'escalate' && plan.reason).toMatch(/part of it runs on the CPU/);
+  });
+  it('a model far beyond GPU plus RAM reach is still reported as not fitting', () => {
+    const huge: InstalledModel[] = [{ name: 'gemma4:26b-a4b-it-qat', paramsB: 25.2, capabilities: ['completion', 'tools'], estimatedBytes: 16.6 * GiB }, { name: 'giant:70b', paramsB: 70, capabilities: ['completion', 'tools'], estimatedBytes: 60 * GiB }];
+    const plan = planEscalation({ ...base, installed: huge, usedModels: ['gemma4:26b-a4b-it-qat'] });
     expect(plan).toMatchObject({ kind: 'exhausted' });
     expect(plan.kind === 'exhausted' && plan.reason).toMatch(/do not fit in its graphics memory/);
   });

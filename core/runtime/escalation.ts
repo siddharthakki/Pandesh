@@ -73,6 +73,9 @@ export function parseParamsB(text: string | undefined): number | undefined {
  * parameter count Ollama reports; ties go to a coding model for a coding request and a general one otherwise, then to
  * the name.
  */
+/** How far past the GPU budget a model may be and still be used with part of it on the CPU. */
+const PARTIAL_OFFLOAD_FACTOR = 1.5;
+
 export function planEscalation(input: {
   usedModels: readonly string[];
   installed: readonly InstalledModel[];
@@ -97,8 +100,16 @@ export function planEscalation(input: {
     && m.capabilities.includes('completion')
     && (!input.needsTools || m.capabilities.includes('tools'))
     && (!input.needsVision || m.capabilities.includes('vision'))
-    && m.paramsB !== undefined && m.paramsB >= floor
-    && (input.gpuBudgetBytes === undefined || m.estimatedBytes === undefined || m.estimatedBytes <= input.gpuBudgetBytes));
+    && m.paramsB !== undefined && m.paramsB >= floor);
+  const fitsGpu = (m: InstalledModel) => input.gpuBudgetBytes === undefined || m.estimatedBytes === undefined || m.estimatedBytes <= input.gpuBudgetBytes;
+  // A model that does not fully fit still runs: Ollama keeps part of it on the CPU. Measured 2026-11-29 on this PC: Qwen3.8 27B
+  // (about 24 GiB at 32K) ran at 6-32 s per answer with roughly a quarter of it on the CPU. It is the last resort, used only
+  // when no stronger model fits entirely, and only up to PARTIAL_OFFLOAD_FACTOR times the GPU budget (the rest must fit in RAM).
+  const fitting = candidates.filter(fitsGpu);
+  const offloadable = candidates.filter((m) => !fitsGpu(m) && input.gpuBudgetBytes !== undefined && m.estimatedBytes !== undefined && m.estimatedBytes <= input.gpuBudgetBytes * PARTIAL_OFFLOAD_FACTOR);
+  const usingOffload = fitting.length === 0 && offloadable.length > 0;
+  candidates.length = 0;
+  candidates.push(...(usingOffload ? offloadable : fitting));
   candidates.sort((a, b) => (b.paramsB! - a.paramsB!)
     // Equal size: a coding model for a coding request, a general model for anything else.
     || (Number(/coder/i.test(b.name) === coding) - Number(/coder/i.test(a.name) === coding))
@@ -109,7 +120,9 @@ export function planEscalation(input: {
       && m.estimatedBytes !== undefined && m.estimatedBytes > input.gpuBudgetBytes!);
     return { kind: 'exhausted', reason: tooBig ? 'the stronger models installed on this PC do not fit in its graphics memory' : 'no stronger model is installed on this PC' };
   }
-  return { kind: 'escalate', model: next.name, reason: `${next.name} (${next.paramsB}B) is the strongest installed model that fits this PC's graphics memory and has not tried this yet` };
+  return { kind: 'escalate', model: next.name, reason: usingOffload
+    ? `${next.name} (${next.paramsB}B) is the strongest installed model that has not tried this yet; it does not fit entirely in graphics memory, so part of it runs on the CPU (slower)`
+    : `${next.name} (${next.paramsB}B) is the strongest installed model that fits this PC's graphics memory and has not tried this yet` };
 }
 
 /** What Ollama has installed right now, with parameter counts and capabilities. Undefined when Ollama is unreachable. */
