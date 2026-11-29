@@ -170,7 +170,7 @@ export function unfinishedTurnOf(db: CoreDatabase, attemptId: string, isMutating
   const attempt = getAttempt(db, attemptId);
   if (attempt.cancelRequestedAt || attempt.status === 'cancelled') return null;
   if (attempt.status === 'completed') {
-    const row = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'turn_unfinished' ORDER BY sequence DESC LIMIT 1", [attemptId]);
+    const row = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'turn_unfinished' ORDER BY sequence DESC LIMIT 1", [attemptId]);
     if (!row) return null;
     let meta: { reason?: string; toolsRun?: string[] } = {};
     try { meta = JSON.parse(row.metadata) as typeof meta; } catch { /* reason stays generic */ }
@@ -205,7 +205,7 @@ export const PLAN_ONLY_BLOCK = 'this chat is in Plan Only mode, where nothing is
 
 export function permissionBlockOf(db: CoreDatabase, attemptId: string): string | null {
   const events = db.all<{ eventType: string; metadata: string }>(
-    "SELECT eventType, metadata FROM runtime_events WHERE entityId = ? AND eventType IN ('agent_scope_refused','file_write_refused','file_move_refused','app_open_refused','permission_mode_blocked','permission_block_reported') ORDER BY sequence DESC LIMIT 40", [attemptId]);
+    "SELECT eventType, metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType IN ('agent_scope_refused','file_write_refused','file_move_refused','app_open_refused','permission_mode_blocked','permission_block_reported') ORDER BY sequence DESC LIMIT 40", [attemptId]);
   for (const e of events) {
     let reason = '';
     try {
@@ -436,7 +436,7 @@ export interface EscalationDeps {
  * the ladder is exhausted — then the final report has been written to the chat). Never throws.
  */
 function contextWasExhausted(db: CoreDatabase, attemptId: string): boolean {
-  const calls = db.all<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'model_call' ORDER BY sequence DESC LIMIT 3", [attemptId]);
+  const calls = db.all<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'model_call' ORDER BY sequence DESC LIMIT 3", [attemptId]);
   return calls.some((c) => { try { return (JSON.parse(c.metadata) as { contextExhausted?: unknown }).contextExhausted === true; } catch { return false; } });
 }
 
@@ -484,7 +484,7 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
       return undefined;
     }
     const usedModels = chain.map((a) => getAttemptContext(db, a.id).selectedModel);
-    const escalationsSoFar = chain.filter((a) => db.get("SELECT 1 FROM runtime_events WHERE entityId = ? AND eventType = 'attempt_escalated' LIMIT 1", [a.id])).length;
+    const escalationsSoFar = chain.filter((a) => db.get("SELECT 1 FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'attempt_escalated' LIMIT 1", [a.id])).length;
     const installed = await deps.installedModels();
     const plan: EscalationPlan = installed
       ? planEscalation({
