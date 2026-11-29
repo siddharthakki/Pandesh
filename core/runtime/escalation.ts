@@ -192,7 +192,7 @@ export const PLAN_ONLY_BLOCK = 'this chat is in Plan Only mode, where nothing is
 
 export function permissionBlockOf(db: CoreDatabase, attemptId: string): string | null {
   const events = db.all<{ eventType: string; metadata: string }>(
-    "SELECT eventType, metadata FROM runtime_events WHERE entityId = ? AND eventType IN ('file_write_refused','file_move_refused','app_open_refused','permission_mode_blocked','permission_block_reported') ORDER BY sequence DESC LIMIT 40", [attemptId]);
+    "SELECT eventType, metadata FROM runtime_events WHERE entityId = ? AND eventType IN ('agent_scope_refused','file_write_refused','file_move_refused','app_open_refused','permission_mode_blocked','permission_block_reported') ORDER BY sequence DESC LIMIT 40", [attemptId]);
   for (const e of events) {
     let reason = '';
     try {
@@ -201,6 +201,8 @@ export function permissionBlockOf(db: CoreDatabase, attemptId: string): string |
       if (e.eventType === 'permission_block_reported' && typeof meta.block === 'string' && meta.block) return meta.block;
       reason = String(meta.reason ?? '');
     } catch { /* unreadable: not a known permission reason */ }
+    // The agent's own scope refused the tool (a specialist with no file access and no chosen folder): another model would be refused the same way.
+    if (e.eventType === 'agent_scope_refused') return 'the specialist agent has no access to files or folders in this chat (no folder was chosen)';
     if (/read-only folder/i.test(reason)) return READ_ONLY_FOLDER_BLOCK;
     if (/plan only/i.test(reason)) return PLAN_ONLY_BLOCK;
     if (/declined/i.test(reason)) return 'you declined the approval';
@@ -215,6 +217,7 @@ export function permissionBlockOf(db: CoreDatabase, attemptId: string): string |
 
 /** What the person can do about a permission block, in the product's own terms (the model once advised "switch to Auto" for a read-only folder). */
 function permissionBlockFix(block: string): string {
+  if (/no folder was chosen/.test(block)) return 'To allow it: choose a folder from the folder menu next to the message box and ask again; the agent then works inside it.';
   if (/read-only/.test(block)) return 'To allow it: open the folder menu next to the message box (it shows the folder as "read only"), choose "Allow writing", and ask again. Switching the permission mode does not change this.';
   if (/Plan Only/.test(block)) return 'To allow it: switch the permission menu next to the message box from "Plan only" to "Ask permission", and ask again.';
   if (/declined/.test(block)) return 'Ask again and approve the card if you want it done.';

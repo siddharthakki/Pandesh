@@ -76,3 +76,13 @@ describe('recall relevance (real-world challenge: unrelated project facts led ev
     expect(one.entries.length).toBe(2);
   });
 });
+
+describe('recall ignores filler words (live 2026-11-29: "how I like my answers formatted" returned a movie-site note)', () => {
+  it('a filler word such as "like" does not make an unrelated fact a match', () => {
+    const base = { memoryType: 'user' as never, scopeType: 'user' as const, scopeId: 'user_profile', sensitivity: 'internal' as const, sourceConversationId: conversationId, sourceMessageId: firstMessage, actor: 'test' };
+    rememberMemory(db, { ...base, subject: 'streaming', predicate: 'list', value: 'Best free movie sites like Tubi and Pluto' });
+    rememberMemory(db, { ...base, subject: 'answer style', predicate: 'prefers', value: 'short answers formatted as bullets' });
+    const r = recallMemories(db, { scopeType: 'user', query: 'how I like my answers formatted' }) as { entries: Array<{ memory: { subject: string } }> };
+    expect(r.entries.map((e) => e.memory.subject)).toEqual(['answer style']);
+  });
+});

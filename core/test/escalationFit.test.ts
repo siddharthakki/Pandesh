@@ -87,3 +87,50 @@ describe('planEscalation with the GPU budget', () => {
     expect(installed.find((m) => m.name === (plan as { model: string }).model)!.capabilities).toContain('vision');
   });
 });
+
+describe('a refusal of the action is not a request for it (live 2026-11-29)', () => {
+  it('"Draft a reply ... Don\'t send anything" is a chat answer; sending it is not', () => {
+    expect(asksToMakeSomething("Draft a polite out-of-office reply for next week, in German and English. Don't send anything.")).toBe(false);
+    expect(asksToMakeSomething('Write a short email text to my landlord, without saving it anywhere.')).toBe(false);
+    expect(asksToMakeSomething('Draft a polite reply and send it to my landlord.')).toBe(true);
+  });
+});
+
+describe('weak artifact words do not turn a text request into a file request (live 2026-11-29)', () => {
+  it('SEO text and outlines are chat answers; named files and saves are not', () => {
+    expect(asksToMakeSomething('Write SEO title and meta description for a page about electric bike rentals in Ulm.')).toBe(false);
+    expect(asksToMakeSomething('Outline a savings plan to save 6000 euros in 12 months.')).toBe(false);
+    expect(asksToMakeSomething('Write a short letter to my landlord and save it as letter.docx')).toBe(true);
+    expect(asksToMakeSomething('Create a web page with a contact form')).toBe(true);
+  });
+});
+
+describe('more text deliverables answered in the reply (bulk acceptance run 2026-11-29)', () => {
+  it('flashcards, minutes, FAQs and scripts are chat answers; with a file or save they are not', () => {
+    for (const t of ['Make 6 flashcards for the German days of the week.', 'Turn these notes into meeting minutes: Anna and Ben decided to ship Friday.', 'Prepare 5 FAQs for a small web design agency.', 'Draft a 30-second video script about local bread.']) expect(asksToMakeSomething(t), t).toBe(false);
+    expect(asksToMakeSomething('Make 6 flashcards and save them as cards.csv')).toBe(true);
+  });
+});
+
+describe('"do not add it" is a refusal of the action (bulk run 2026-11-29)', () => {
+  it('a draft shown but not added is a chat answer', () => {
+    expect(asksToMakeSomething("Create a calendar appointment draft for Monday 10:00 'Dentist' but do not add it; just show me what you would add.")).toBe(false);
+    expect(asksToMakeSomething('Plan my next week as a template. Don\'t touch my calendar.')).toBe(false);
+    expect(asksToMakeSomething('Add a calendar event for Monday 10:00 Dentist')).toBe(true);
+  });
+});
+
+describe('code written in the reply (bulk run 2026-11-29)', () => {
+  it('a Jest test or a one-liner is a chat answer; a script that changes files is not', () => {
+    expect(asksToMakeSomething('Write a Jest unit test for a function add(a, b) that returns a + b.')).toBe(false);
+    expect(asksToMakeSomething('Write a PowerShell one-liner that lists the 10 biggest files.')).toBe(false);
+    expect(asksToMakeSomething('Write a python script that renames my photos')).toBe(true);
+    expect(asksToMakeSomething('Write a unit test in tests/add.test.ts')).toBe(true);
+  });
+});
+
+describe('SQL and shell commands written in the reply (bulk run 2026-11-29)', () => {
+  it('a query or command is a chat answer', () => {
+    expect(asksToMakeSomething('Write a SQL query that returns the top 5 customers by total order value.')).toBe(false);
+  });
+});

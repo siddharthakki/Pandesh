@@ -123,7 +123,7 @@ afterEach(async () => {
 
 describe('M47.1 empty-workspace creation', () => {
   it('empty folder + "create index.html": a CREATE proposal is raised, nothing is written before approval', async () => {
-    expect(fs.readdirSync(dir).filter((f) => f !== 'core.db' && !f.startsWith('core.db'))).toEqual([]);
+    expect(fs.readdirSync(dir).filter((f) => f !== 'core.db' && !f.startsWith('core.db') && !f.startsWith('port-manager'))).toEqual([]);
     const requests: ModelChatRequest[] = [];
     vi.spyOn(backend, 'streamChat').mockImplementation(async (request) => {
       requests.push(request);

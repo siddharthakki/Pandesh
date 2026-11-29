@@ -15,7 +15,7 @@ export interface Shown { view: string; space?: string; boardShow?: BoardShow; se
 
 const WORK_VIEWS: ReadonlySet<string> = new Set(['board', 'automations', 'bots']);
 const WORK_SPACES: ReadonlySet<string> = new Set(['projects', 'wish']);
-const SETTINGS_VIEWS: ReadonlySet<string> = new Set(['settings', 'connections', 'tools', 'processes', 'software']);
+const SETTINGS_VIEWS: ReadonlySet<string> = new Set(['settings', 'connections', 'tools', 'processes', 'software', 'projectPorts']);
 
 export function placeOf(s: Shown): Place {
   if (s.view === 'chat') return 'home';
@@ -49,7 +49,7 @@ export function workTabOf(s: Shown): WorkTab {
 export function settingsTabOf(s: Shown): SettingsTab {
   if (s.view === 'connections') return 'connections';
   if (s.view === 'tools') return 'tools';
-  if (s.view === 'processes' || s.view === 'software') return 'diagnostics';
+  if (s.view === 'processes' || s.view === 'software' || s.view === 'projectPorts') return 'diagnostics';
   const sec = s.settingsSection ?? 'models';
   if (sec === 'permissions' || sec === 'appearance') return sec;
   return sec === 'diagnostics' || sec === 'updates' ? 'diagnostics' : 'models';
@@ -76,6 +76,7 @@ export function subLinks(s: Shown): SubLink[] {
     { key: 'settings:updates', label: 'Updates', current: s.view === 'settings' && s.settingsSection === 'updates' },
     { key: 'processes', label: 'Processes', current: s.view === 'processes' },
     { key: 'software', label: 'Software & Services', current: s.view === 'software' },
+    { key: 'projectPorts', label: 'Project Ports', current: s.view === 'projectPorts' },
   ];
   return [];
 }

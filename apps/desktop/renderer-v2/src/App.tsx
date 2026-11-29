@@ -11,6 +11,7 @@ import { Team } from './Team';
 import { ToolsHub } from './ToolsHub';
 import { SecondBrain } from './SecondBrain';
 import { Processes } from './Processes';
+import { ProjectPorts } from './ProjectPorts';
 import { Workspace, type SpaceId } from './Workspaces';
 import { Connections } from './Connections';
 import { Settings } from './Settings';
@@ -24,7 +25,7 @@ import { HistoryPanel, HomeStatus, PlaceTabs, UsabilityDialog, useBrief } from '
 import { APPS, HISTORY_BESIDE_CHAT_MIN_WIDTH, homeCounts, isInternalConversation, placeOf, settingsTabOf, subLinks, workTabOf, type BoardShow, type SettingsTab, type WorkTab } from './placesModel';
 import { countVisit } from './usability';
 
-export type View = 'chat' | 'bots' | 'automations' | 'board' | 'team' | 'space' | 'system' | 'software' | 'tools' | 'brain' | 'processes' | 'workspace' | 'radar' | 'revenue' | 'mailhub' | 'connections' | 'settings';
+export type View = 'chat' | 'bots' | 'automations' | 'board' | 'team' | 'space' | 'system' | 'software' | 'tools' | 'brain' | 'processes' | 'projectPorts' | 'workspace' | 'radar' | 'revenue' | 'mailhub' | 'connections' | 'settings';
 
 interface PaletteEntry { group: string; label: string; /** Extra words the search also matches. */ words?: string; run: () => void }
 
@@ -191,6 +192,7 @@ export function App() {
     { group: 'SETTINGS', label: 'Settings: Updates', run: () => openSettings('updates') },
     { group: 'SETTINGS', label: 'Diagnostics: Processes', run: () => go('processes') },
     { group: 'SETTINGS', label: 'Diagnostics: Software & Services', run: () => go('software') },
+    { group: 'SETTINGS', label: 'Diagnostics: Project Ports', run: () => go('projectPorts') },
     { group: 'ACTIONS', label: 'New chat', run: () => { void api.newConversation().then(refresh); setOpenConversationId(null); go('chat'); } },
     { group: 'ACTIONS', label: 'Feedback: note something that was hard to find', run: () => openPop('feedback') },
     { group: 'ACTIONS', label: 'Change theme', run: cycleTheme },
@@ -249,6 +251,7 @@ export function App() {
         {view === 'settings' && <Settings snapshot={snapshot} refresh={refresh} narrow={narrow} initialSection={settingsSection?.id} hideNav theme={theme} setTheme={applyTheme} labels={labels} setLabels={setLabelsTo} onGo={(v) => go(v)} />}
         {view === 'brain' && <SecondBrain narrow={narrow} />}
         {view === 'processes' && <Processes narrow={narrow} />}
+        {view === 'projectPorts' && <ProjectPorts narrow={narrow} />}
         {view === 'workspace' && <Workspace space={space} narrow={narrow} onAskPandesh={(t) => { setDraft(t); go('chat'); }} />}
         {view === 'team' && <Team narrow={narrow} latestAttemptId={(overview.data?.tasks ?? []).find((t) => t.conversationId === snapshot?.selectedConversationId)?.attemptId ?? overview.data?.tasks?.[0]?.attemptId ?? null}
           onMessage={(agentId) => { void (async () => { await api.household('selectAgent', { agentId }); await api.newConversation(); setOpenConversationId(null); refresh(); go('chat'); })(); }} />}

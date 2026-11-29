@@ -688,6 +688,10 @@ export function recallMemories(db: CoreDatabase, input: RecallMemoriesInput = {}
   return recallMemoriesExact(db, { ...input, subject: undefined, predicate: undefined, query: words });
 }
 
+// Filler words match nearly every fact (live 2026-11-29: "how I like my answers formatted" returned a movie-site note
+// because it contained "like"). If a query is only filler it is used as written.
+const RECALL_STOPWORDS = new Set(['how', 'what', 'when', 'where', 'which', 'who', 'why', 'like', 'about', 'the', 'and', 'for', 'with', 'that', 'this', 'these', 'those', 'you', 'your', 'are', 'was', 'were', 'has', 'have', 'had', 'can', 'could', 'would', 'should', 'does', 'did', 'not', 'but', 'from', 'into', 'any', 'all', 'some', 'just', 'than', 'then', 'them', 'they', 'their', 'our', 'out', 'get', 'got', 'tell', 'said', 'also']);
+
 function recallMemoriesExact(db: CoreDatabase, input: RecallMemoriesInput = {}): { entries: MemoryRecallEntry[]; recalledAt: string } {
   const recalledAt = nowIso();
   const clauses: string[] = [];
@@ -705,7 +709,9 @@ function recallMemoriesExact(db: CoreDatabase, input: RecallMemoriesInput = {}):
   if (input.predicate) { clauses.push('predicate = ?'); params.push(normalizeMemoryText(input.predicate)); }
   // A model rarely repeats a fact's exact subject weeks later ("coffee" vs
   // "coffee preference"), so free words match anywhere in the fact.
-  const words = normalizeMemoryText(input.query ?? '').split(/\s+/).filter((word) => word.length >= 3).slice(0, 8);
+  const queryWords = normalizeMemoryText(input.query ?? '').split(/\s+/).filter((word) => word.length >= 3);
+  const significant = queryWords.filter((word) => !RECALL_STOPWORDS.has(word));
+  const words = (significant.length ? significant : queryWords).slice(0, 8);
   if (words.length) {
     clauses.push(`(${words.map(() => "(subject LIKE ? ESCAPE '\\' OR predicate LIKE ? ESCAPE '\\' OR normalizedValue LIKE ? ESCAPE '\\' OR displayValue LIKE ? ESCAPE '\\')").join(' OR ')})`);
     for (const word of words) {
