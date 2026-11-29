@@ -134,3 +134,18 @@ describe('SQL and shell commands written in the reply (bulk run 2026-11-29)', ()
     expect(asksToMakeSomething('Write a SQL query that returns the top 5 customers by total order value.')).toBe(false);
   });
 });
+
+describe('formulas are not disk paths', () => {
+  it('a spreadsheet formula does not count as a named disk target', async () => {
+    const { namedDiskTargets } = await import('../runtime/diskObservation');
+    expect(namedDiskTargets('Check this formula for errors: =SUM(A1:A10)/COUNT(B1:B10) when I want the average of A.')).toEqual([]);
+  });
+});
+
+describe('step-by-step working for word problems', () => {
+  it('flags multi-step puzzles only', async () => {
+    const { needsStepwiseWorking } = await import('../runtime/makeIntent');
+    expect(needsStepwiseWorking('A farmer has 17 sheep. All but 9 run away, then he buys twice as many as ran away. How many sheep now?')).toBe(true);
+    for (const t of ['What is 17 times 23?', 'How much free space do my drives have?', 'Hi']) expect(needsStepwiseWorking(t), t).toBe(false);
+  });
+});

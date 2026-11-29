@@ -17,7 +17,9 @@ const STOP = /^(?:the|a|an|my|this|that|your|its|any|each|every|same|other|root|
 
 /** Folder or file names the request points at: path tokens, "the X folder", "folder X", "im Ordner X", file names. */
 export function namedDiskTargets(text: string): string[] {
-  const t = String(text || '').replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' '); // URLs are not local paths
+  const t = String(text || '').replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ') // URLs are not local paths
+    .replace(/=\s*[A-Za-z]+\([^\n]*/g, ' ') // spreadsheet formulas and cell ranges ("=SUM(A1:A10)/COUNT(B1:B10)") are not paths
+    .replace(/\b[A-Za-z]{1,3}\d{1,7}:[A-Za-z]{1,3}\d{1,7}\b/g, ' ');
   const found = new Set<string>();
   const add = (s: string | undefined) => { const n = norm(String(s ?? '').replace(/^["'`]+|["'`?.,;:!]+$/g, '')); if (n && n.length > 1 && n !== '.') found.add(n); };
   for (const p of pathTokens(t)) add(p);

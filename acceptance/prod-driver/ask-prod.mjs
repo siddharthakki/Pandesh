@@ -7,14 +7,14 @@ const token = fs.readFileSync(path.join(profile, 'core.token'), 'utf8').trim();
 const base = `http://127.0.0.1:${info.port}`;
 const arg = (n, d) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : d; };
 const text = process.argv[2]; const id = arg('--id', 'X'); const waitMin = Number(arg('--wait-minutes', 8));
-const convIn = arg('--conv', ''); const mode = arg('--mode', 'baat_kar');
+const convIn = arg('--conv', ''); const model = arg('--model', ''); const mode = arg('--mode', 'baat_kar');
 const call = async (method, url, body) => {
   const r = await fetch(base + url, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-client-id': 'acceptance-600', 'idempotency-key': crypto.randomUUID() }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(60_000) });
   const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(`${method} ${url} -> ${r.status} ${JSON.stringify(j).slice(0, 300)}`); return j;
 };
 const t0 = Date.now();
 const conv = convIn ? { id: convIn } : await call('POST', '/v1/conversations', { mode, title: `ACC ${id}: ${text.slice(0, 40)}` });
-const sub = await call('POST', '/v1/submit', { currentMessage: text, requestedMode: mode, conversationId: conv.id, autoSelectModel: true, hasWorkspace: false, gitCapable: false, toolPermissionPolicy: {} });
+const sub = await call('POST', '/v1/submit', { currentMessage: text, requestedMode: mode, conversationId: conv.id, ...(model ? { requestedProvider: 'ollama', requestedModel: model } : { autoSelectModel: true }), hasWorkspace: false, gitCapable: false, toolPermissionPolicy: {} });
 const attemptId = sub.attempt?.id ?? sub.attemptId;
 await call('POST', `/v1/attempts/${attemptId}/execute`, {});
 const db = new DatabaseSync(path.join(profile, 'core.db'), { readOnly: true });

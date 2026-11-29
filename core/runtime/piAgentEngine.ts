@@ -138,7 +138,7 @@ import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudge
 import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { createPiCloudFetch, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
-import { asksToMakeSomething as asksToMakeOutsideChat } from './makeIntent';
+import { asksToMakeSomething as asksToMakeOutsideChat, needsStepwiseWorking } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -5569,6 +5569,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     }
 
     function isWeatherRequest(text: string): boolean {
+      // "Don't talk about the weather anymore. Now, what is a firewall?" is not a weather request.
+      if (/\b(?:don'?t|do not|stop|no more|never|not)\b[^.!?]{0,40}\b(?:weather|forecast)\b/i.test(text)) return false;
       if (/\b(?:weather|forecast|temperature|rain|snow|sunny|umbrella)\b/i.test(text)) return true;
       if (conversationId && /\b(?:tomorrow|evening|morning|tonight|this afternoon|weekend)\b/i.test(text)) {
         try {
@@ -5842,6 +5844,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
+    if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
     addTurnFact(skillGuidance);
 
     // Load prior conversation turns for multi-turn continuity

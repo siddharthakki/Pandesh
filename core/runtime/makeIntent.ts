@@ -37,3 +37,16 @@ export function asksToMakeSomething(requestText: string): boolean {
   if (TEXT_FORM.test(text) && /\b(?:write|draft|compose|outline|prepare)\b/i.test(text) && !STRONG_ARTIFACT.test(text)) return false;
   return true;
 }
+
+/**
+ * A multi-step word problem or logic puzzle. Measured 2026-11-29 on the installed models (same prompt, repeated): with "answer with
+ * just the number" Gemma 26B, Gemma 12B and Qwen 27B all gave a wrong number first (19, 35, 15, 29) in 8 of 9 runs; told to work
+ * through the steps first and give the number last, Gemma 26B was right 3 of 3. So this is answered by an instruction, not a bigger model.
+ */
+export function needsStepwiseWorking(text: string): boolean {
+  const t = String(text ?? '');
+  if (t.length > 600) return false;
+  if (/\b(?:all but \d+|(?:twice|half|three times|double|triple) as many|riddle|logic puzzle|brain ?teaser)\b/i.test(t)) return true;
+  const numbers = t.match(/\b\d+(?:[.,]\d+)?\b/g) ?? [];
+  return numbers.length >= 2 && /\b(?:how (?:many|much|long|old)|what is the (?:total|remaining|difference))\b/i.test(t) && /\b(?:then|after|remaining|left|more than|less than|each|per|in total|altogether)\b/i.test(t);
+}
