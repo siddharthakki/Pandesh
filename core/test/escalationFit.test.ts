@@ -199,3 +199,34 @@ describe('a file path is a destination only when the output goes there', () => {
     expect(asksToMakeSomething('Fix the typo in README.md')).toBe(true);
   });
 });
+
+describe('a side-effect word counts only as a verb (acceptance retest 2026-11-29)', () => {
+  it('nouns, code and "invitation text" are content; real requests stay actions', () => {
+    for (const t of [
+      'Explain this error in plain words: IndexError: list index out of range when I run print(items[5]) with items = [1,2,3].',
+      'Make a medication schedule table from: Drug A twice daily morning and evening, Drug B once daily at night.',
+      'Write a family birthday invitation text for 14 December at 15:00 at Linden Street 5 (fictional).',
+    ]) expect(asksToMakeSomething(t), t).toBe(false);
+    for (const t of ['Send the apology to Anna', 'Write a note and send it to Ben', 'Please schedule a meeting with Anna tomorrow', 'Can you open Notepad', 'Write the report, then save it as report.md', 'I want you to delete the old backups']) expect(asksToMakeSomething(t), t).toBe(true);
+  });
+});
+
+describe('a message that carries its own figures is not a shopping search', () => {
+  it('"price" next to the user\'s numbers is data; explicit web intent still counts', async () => {
+    const { carriesOwnFigures } = await import('../runtime/makeIntent');
+    expect(carriesOwnFigures('If a flight price was 120, 118, 125, 130, 110 over five days, should I wait or buy?')).toBe(true);
+    expect(carriesOwnFigures('Extract the table as CSV text: Item | Qty | Price; Pen | 3 | 1.20; Notebook | 2 | 3.50')).toBe(true);
+    expect(carriesOwnFigures('Find the cheapest laptop under 800 euros')).toBe(false);
+    expect(carriesOwnFigures('Search online for the price of 2 monitors, 24 inch, 144 Hz')).toBe(false);
+    expect(carriesOwnFigures('What is the best price for a kneading machine?')).toBe(false);
+  });
+});
+
+describe('a message that lists its own data', () => {
+  it('is told to use that data, not the stored records', async () => {
+    const { suppliesItsOwnData } = await import('../runtime/makeIntent');
+    expect(suppliesItsOwnData('Which of these tasks look stale (no update for 30+ days)? A: updated 2 days ago; B: updated 45 days ago; C: updated 12 days ago; D: updated 90 days ago.')).toBe(true);
+    expect(suppliesItsOwnData('Which values are anomalies: 20, 22, 19, 21, 180, 23, 18, 20?')).toBe(false);
+    expect(suppliesItsOwnData('Which of my tasks are stale?')).toBe(false);
+  });
+});

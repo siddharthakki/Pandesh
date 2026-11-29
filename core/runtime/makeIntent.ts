@@ -16,7 +16,7 @@ const ARTIFACT_WORDS = 'files?|folders?|director(?:y|ies)|pdfs?|docx?|xlsx?|pptx
 const ARTIFACT_KIND = new RegExp('\\b(?:' + ARTIFACT_WORDS + ')\\b', 'i');
 
 /** A compound noun whose head is text ("video script", "page title", "ad copy"): the artifact word only describes the text. */
-const MODIFIER_OF_TEXT = new RegExp('\\b(?:' + ARTIFACT_WORDS + ')\\s+(?:script|concept|idea|outline|plan|storyboard|text|notes?|description|caption|title|summary|brief|ad|copy)\\b', 'gi');
+const MODIFIER_OF_TEXT = new RegExp('\\b(?:' + ARTIFACT_WORDS + '|invit(?:e|ation)s?|reminders?|tasks?|events?)\\s+(?:script|concept|idea|outline|plan|storyboard|text|wording|notes?|description|caption|title|summary|brief|ad|copy)\\b', 'gi');
 
 /** The artifact is the OBJECT of a producing verb ("write a python app", "create a backup", "make an image"), not what the text is about. */
 const PRODUCED_ARTIFACT = new RegExp('\\b(?:build|create|make|write|generate|draft|prepare|compose|design)\\s+(?:(?:an?|the|my|some|new|short|small|simple|quick|\\S+)\\s+){0,3}?(?:' + ARTIFACT_WORDS + ')\\b', 'i');
@@ -34,7 +34,9 @@ const PATH_AS_DESTINATION = /\b(?:to|into|as|called|named)\s+(?:the |a |an )?(?:
 const PRODUCED_FILE = /\b(?:create|make|write|generate|build)\s+(?:an?\s+|the\s+)?(?:\w+\s+)?\S*\w\.[a-z][a-z0-9]{1,4}\b/i;
 
 /** Verbs whose whole point is a side effect somewhere else. */
-const SIDE_EFFECT = /\b(?:send|save|export|download|upload|install|delete|remove|rename|move|open|launch|print|publish|schedule|book|remind(?:er)?|post\s+(?:it|this|that|to))(?:s|es|d|ed|ing)?\b/i;
+const SIDE_EFFECT_VERB = '(?:send|save|export|download|upload|install|delete|remove|rename|move|open|launch|print|publish|schedule|book|remind(?:er)?|post\\s+(?:it|this|that|to))(?:s|es|d|ed|ing)?\\b';
+/** Only in VERB position: at the start of a clause or after "please / and / then / to / can you ...". "print(items[5])" and "a medication schedule table" are not requests to print or schedule. */
+const SIDE_EFFECT = new RegExp('(?:^|[.!?;,\\n:]\\s*|\\b(?:please|kindly|and|then|also|to|can you|could you|would you|will you|you|let\'s|should|must|need to|want to|that|which|who|or|so|will|would|can|could|may|might|shall|how to|how do I|how can I)\\s+)(?:(?:now|just|also|quickly|first|then)\\s+)?' + SIDE_EFFECT_VERB, 'i');
 
 /** Objects that live in a tool rather than in the reply. */
 const TOOL_OBJECT = /\b(?:reminders?|calendar events?|appointments?|invit(?:e|ation)s?|tasks?|labels?|filters?|gmail|draft in|routines?)\b/i;
@@ -85,4 +87,19 @@ export function isChatTextRequest(text: string): boolean {
 export function asksForTextOnly(text: string): boolean {
   const t = String(text ?? '');
   return isChatTextRequest(t) || REPLY_DESTINATION.test(t) || new RegExp(NEGATED_ACTION.source, 'i').test(t);
+}
+
+/**
+ * The message carries its own figures ("a flight price was 120, 118, 125 ...", "Item | Qty | Price; Pen | 3 | 1.20 ...") and asks for work on them:
+ * "price" or "buy" in it is data, not a shopping search. Explicit web intent (cheapest, where to buy, search, online) still counts.
+ */
+export function carriesOwnFigures(text: string): boolean {
+  const t = String(text ?? '');
+  return (t.match(/\d+(?:[.,]\d+)?/g) ?? []).length >= 3 && !/\b(?:cheapest|where to buy|retailers?|deals?|discount|offers?|search|look up|online)\b/i.test(t);
+}
+
+/** The message points at data it contains ("these tasks", "this table", "the following") and lists it: tools that fetch the user's own records are the wrong source. */
+export function suppliesItsOwnData(text: string): boolean {
+  const t = String(text ?? '');
+  return carriesOwnFigures(t) && /\b(?:these|this|those|following|below|given)\b/i.test(t) && /:/.test(t);
 }

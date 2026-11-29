@@ -138,7 +138,7 @@ import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudge
 import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { createPiCloudFetch, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
-import { asksToMakeSomething as asksToMakeOutsideChat, asksForTextOnly, isChatTextRequest, needsStepwiseWorking } from './makeIntent';
+import { asksToMakeSomething as asksToMakeOutsideChat, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -5547,6 +5547,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
 
 
     function isProductResearchRequest(text: string): boolean {
+      if (carriesOwnFigures(text)) return false;
       return /\b(?:buy|buying|shop|shopping|price|prices|cheapest|offer|offers|deal|deals|discount|where to buy|retailer|retailers|kneading machine|kitchen machine|product)\b/i.test(text)
         || (/\b(?:under|budget|for|cost)\s+(?:\d+|€|\$|eur|euro)\b/i.test(text) && /\b(?:machine|appliance|device|gadget|item|hardware)\b/i.test(text));
     }
@@ -5852,6 +5853,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
     // Draft-only / "don't create anything" requests: models answered them with refusals or confessions about what they did not do (about 1 run in 4, 2026-11-29).
     if (asksForTextOnly(requestText)) addTurnFact('TEXT ONLY: the user wants only text in this reply (a draft, suggestion, plan or answer) and nothing created, sent or saved. Write that text now, directly. Do not refuse, do not describe what you did or did not do, and do not offer to send or save it unless asked.');
+    // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.
+    if (suppliesItsOwnData(requestText)) addTurnFact("DATA IN THE MESSAGE: the items, figures or text to work on are written in the user's message itself. Use exactly those. Do not look anything up with a tool and do not replace them with the user's stored tasks, files, mail or calendar.");
     if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
     addTurnFact(skillGuidance);
 
