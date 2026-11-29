@@ -149,3 +149,12 @@ describe('step-by-step working for word problems', () => {
     for (const t of ['What is 17 times 23?', 'How much free space do my drives have?', 'Hi']) expect(needsStepwiseWorking(t), t).toBe(false);
   });
 });
+
+describe('writing text of anything is a chat answer (bulk run 2026-11-29)', () => {
+  it('invoice text and blog intros are answers; scripts and saves are not', () => {
+    expect(asksToMakeSomething('Write the text of an invoice with placeholders for a web design job of 1200 euros plus 19 percent VAT.')).toBe(false);
+    expect(asksToMakeSomething('Write a 150-word blog intro about why backups matter.')).toBe(false);
+    expect(asksToMakeSomething('Write a python script that renames my photos')).toBe(true);
+    expect(asksToMakeSomething('Write the invoice and save it as invoice.docx')).toBe(true);
+  });
+});

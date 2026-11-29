@@ -35,6 +35,9 @@ export function asksToMakeSomething(requestText: string): boolean {
   // Weak artifact words ("page", "project", "code") do not make "Write SEO title and meta description for a page about X"
   // a file request (live 2026-11-29: the answer was replaced by NOT DONE); only a named file, save or delivery does.
   if (TEXT_FORM.test(text) && /\b(?:write|draft|compose|outline|prepare)\b/i.test(text) && !STRONG_ARTIFACT.test(text)) return false;
+  // Writing the text of anything (an invoice, a blog intro) is a chat answer unless something real is to be built or saved
+  // (bulk run 2026-11-29: "Write the text of an invoice ..." and a blog intro were reported as not done).
+  if (/^\s*(?:please\s+|can you\s+|could you\s+)?(?:write|draft|compose|outline)\b/i.test(text) && !STRONG_ARTIFACT.test(text) && !/\b(?:script|program|app|application|website|web\s*page|widget|dashboard|component|plugin|extension|macro|function|class|module)\b/i.test(text)) return false;
   return true;
 }
 
