@@ -297,3 +297,11 @@ describe('lists in the message (acceptance retest batch 4, 2026-11-29)', () => {
     expect(asksForDiskObservation('How many files are in the folder inbox?')).toBe(true);
   });
 });
+
+describe('hyphenated compounds are not verbs', () => {
+  it('"open-issue trend" and "open source" are not requests to open anything', () => {
+    expect(asksToMakeSomething('Assess the maintenance health of the open source project vitest: latest release date, activity, and open-issue trend, with sources.')).toBe(false);
+    expect(asksToMakeSomething('Please open Notepad')).toBe(true);
+    expect(asksToMakeSomething('Write the report and open it afterwards')).toBe(true);
+  });
+});
