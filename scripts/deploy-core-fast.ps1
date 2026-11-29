@@ -80,7 +80,7 @@ try {
   Start-Prod
   # 5. verify startup (a NEW Core instance answers) and run a targeted smoke test
   $ok = $false
-  for ($i = 0; $i -lt 75 -and -not $ok; $i++) {
+  for ($i = 0; $i -lt 120 -and -not $ok; $i++) {
     Start-Sleep -Seconds 2
     try {
       $info = Get-Content "$env:LOCALAPPDATA\KarkeDikha\desktop\core.json" -Raw | ConvertFrom-Json
@@ -91,7 +91,14 @@ try {
     } catch {}
   }
   if (-not $ok) { throw 'new Core did not come up' }
-  $smoke = (node (Join-Path $repo 'acceptance\prod-driver\ask-prod.mjs') 'What is 17 times 23?' --id SMOKE --wait-minutes 2 2>&1 | Select-Object -Last 1)
+  # A fresh Core can block its event loop for 1-2 minutes right after start (companion/DPAPI, seen on this PC with the previous build too):
+  # wait for it to answer quickly, then smoke-test with retries instead of failing on the first slow answer.
+  $smoke = ''
+  for ($try = 1; $try -le 6; $try++) {
+    $smoke = (node (Join-Path $repo 'acceptance\prod-driver\ask-prod.mjs') 'What is 17 times 23?' --id SMOKE --wait-minutes 2 2>&1 | Select-Object -Last 1)
+    if ($smoke -match '"status":"completed"') { break }
+    Say "smoke try $try not ready yet"; Start-Sleep -Seconds 15
+  }
   Say "smoke: $smoke"
   if ($smoke -notmatch '"status":"completed"' -or $smoke -notmatch '391') { throw 'smoke test failed' }
   Say "OK: build $ExpectedBuild live, $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s from stop to verified. Rollback files: $rb (delete once satisfied)."
