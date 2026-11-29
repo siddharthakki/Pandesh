@@ -1,0 +1,14 @@
+// node multi.mjs ID out.jsonl "turn1" "turn2" ... : one conversation, several turns (ask-prod --conv), one JSON line per turn
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+const [id, out, ...turns] = process.argv.slice(2);
+let conv = '';
+turns.forEach((t, i) => {
+  const args = ['--no-warnings', 'ask-prod.mjs', t, '--id', `${id}.${i + 1}`, '--wait-minutes', '8', '--chars', '500'];
+  if (conv) args.push('--conv', conv);
+  const r = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  const line = r.stdout.trim().split(String.fromCharCode(10)).pop();
+  try { conv = JSON.parse(line).conv; } catch { /* keep */ }
+  fs.appendFileSync(out, line + String.fromCharCode(10));
+});
+fs.appendFileSync(out, 'DONE' + String.fromCharCode(10));

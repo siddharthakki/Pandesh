@@ -1,5 +1,5 @@
-# Acceptance 600 (installed Pandesh, 2026-11-29): 127/600 run. Pass 93, Partial 13, Fail 5, Blocked 16 (approval or folder card needs the owner), Untested 473.
-# Routing: 126 runs recorded a model: 107 on the primary gemma4:26b, 1 answered with no model call; median 9 s, p90 14 s. Escalations to a different model: 0 (7 turns were wrongly flagged unfinished and escalation_exhausted fired: no stronger model fits the 24 GB GPU; the cause was fixed in Builds 208-209). Money earned/saved verified: none (no verified revenue this run).
+# Acceptance 600 (installed Pandesh, 2026-11-29): 127/600 run. Pass 96, Partial 13, Fail 2, Blocked 16 (approval or folder card needs the owner), Untested 473.
+# Routing: 126 runs recorded a model: 107 on the primary gemma4:26b, 1 answered with no model call; median 8 s, p90 15 s. Escalations to a different model: 0 (7 turns were wrongly flagged unfinished and escalation_exhausted fired: no stronger model fits the 24 GB GPU; the cause was fixed in Builds 208-209). Money earned/saved verified: none (no verified revenue this run).
 # Columns: Result is Pass/Partial/Fail/Blocked/Untested; Blocked = needed an approval/consent click that only the owner may give.
 ID,Category,Scenario,Result,Model selected,Escalation/delegation,Seconds,User intervention,Evidence,Root cause / note
 "1","Conversation and memory","Chat naturally","Pass","ollama/gemma4:26b-a4b-it-qat","","6","","conv_7c603056-4519-42f6-b6b7-1af8fc18744c; tools: none","One-line capability summary, 6 s"
@@ -173,7 +173,7 @@ ID,Category,Scenario,Result,Model selected,Escalation/delegation,Seconds,User in
 "169","Data and spreadsheets","Track inventory","Untested","","","","","",""
 "170","Data and spreadsheets","Generate timesheets","Untested","","","","","",""
 "171","Data and spreadsheets","Create dashboards","Pass","ollama/gemma4:26b-a4b-it-qat","","10","","conv_c26d744d-063f-430e-845c-7c3ed1740c62; tools: none","Dashboard layout described, no files"
-"172","Data and spreadsheets","Query SQL databases","Fail","ollama/gemma4:26b-a4b-it-qat","","10","","conv_a861f075-6f0c-4cf0-81a4-42bce39c313f; tools: none","SQL query request answered with canned NOT DONE (nothing_built). Fixed b211: query/sql are text forms"
+"172","Data and spreadsheets","Query SQL databases","Pass","ollama/gemma4:26b-a4b-it-qat","","4","","conv_4b4f76c3-9ab5-47a0-81d8-fbba7f4adfe6; tools: none","Retest b211: SQL query delivered in the reply"
 "173","Data and spreadsheets","Audit calculations","Untested","","","","","",""
 "174","Data and spreadsheets","Format workbooks","Untested","","","","","",""
 "175","Data and spreadsheets","Verify formulas","Untested","","","","","",""
@@ -420,7 +420,7 @@ ID,Category,Scenario,Result,Model selected,Escalation/delegation,Seconds,User in
 "416","Creative and media","Assemble short films","Untested","","","","","",""
 "417","Creative and media","Maintain character references","Untested","","","","","",""
 "418","Creative and media","Render explainers","Untested","","","","","",""
-"419","Creative and media","Create product videos","Fail","ollama/gemma4:26b-a4b-it-qat","","9","","conv_dcc64cf8-779f-43b6-97d2-fad17a53650b; tools: none","3-scene product video outline answered 'could not get current prices: web search failed' (shopping fallback fired on the word product). Fixed b211"
+"419","Creative and media","Create product videos","Pass","ollama/gemma4:26b-a4b-it-qat","","10","","conv_ae6376f6-f2c7-4ae7-be35-020a5f5128f5; tools: none","Retest b211: 3-scene outline delivered, no price-search text"
 "420","Creative and media","Create thumbnails","Untested","","","","","",""
 "421","Creative and media","Edit podcasts","Untested","","","","","",""
 "422","Creative and media","Convert audio","Untested","","","","","",""
@@ -441,7 +441,7 @@ ID,Category,Scenario,Result,Model selected,Escalation/delegation,Seconds,User in
 "437","Content and business","Compare campaigns","Untested","","","","","",""
 "438","Content and business","Draft comment replies","Untested","","","","","",""
 "439","Content and business","Schedule posts","Untested","","","","","",""
-"440","Content and business","Design advertisements","Fail","ollama/gemma4:26b-a4b-it-qat","","14","","conv_41213a88-969c-4cac-b073-cba3e7a68bd4; tools: none","Ad concept for a bike repair shop answered with the same price-search failure text (word shop). Fixed b211"
+"440","Content and business","Design advertisements","Pass","ollama/gemma4:26b-a4b-it-qat","","18","","conv_67317949-9b4b-4c87-a4c0-38e01e938a1a; tools: none","Retest b211: ad concept delivered"
 "441","Content and business","Create menus","Untested","","","","","",""
 "442","Content and business","Calculate catering costs","Untested","","","","","",""
 "443","Content and business","Draft quotations","Untested","","","","","",""
