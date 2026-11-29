@@ -270,3 +270,12 @@ describe('a message that carries its own data withholds record writers and conne
     expect(toolsWithheldForOwnData('Remind me to call Anna at 10:00, 11:00 and 15:00 tomorrow', ACTIVE)).toEqual([]);
   });
 });
+
+describe('web tools for a message that carries its own data', () => {
+  it('are withheld unless the user asks for the web', async () => {
+    const { toolsWithheldForOwnData } = await import('../runtime/chatToolSelection');
+    const active = ['web_research', 'governed_research', 'agent_reach', 'calculate'];
+    expect(toolsWithheldForOwnData('From this list of postings, which match junior analyst remote? A) senior posted today; B) junior posted 2 days ago; C) junior onsite posted 3 days ago; D) junior posted 12 days ago.', active)).toEqual(['web_research', 'governed_research', 'agent_reach']);
+    expect(toolsWithheldForOwnData('From this list of postings, which are new? A) posted 2 days ago; B) posted 3 days ago; C) posted 12 days ago. Check online for the latest.', active)).toEqual([]);
+  });
+});
