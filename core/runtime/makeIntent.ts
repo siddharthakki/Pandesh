@@ -17,10 +17,13 @@ const ARTIFACT = /\b(?:file|folder|directory|document|docx?|pdf|spreadsheet|xlsx
 /** "Add up the Amount column", "add these together": arithmetic, answered in the reply. Not "add a file". */
 const ARITHMETIC_ADD = /\badd(?:ing)?\s+(?:up|together)\b|\badd\s+(?:up\s+)?(?:the\s+|all\s+|these\s+|those\s+)?(?:numbers?|figures?|amounts?|totals?|values?|column|rows?)\b/gi;
 
+/** "Don't send anything", "without saving it": a refusal of the action is not a request for it (live 2026-11-29: a drafted out-of-office reply was replaced by a NOT DONE message because "send" appeared in the refusal). */
+const NEGATED_ACTION = /\b(?:do\s*not|don'?t|dont|never|without|no need to|not to)\s+(?:\w+\s+){0,2}?(?:send|sending|save|saving|create|creating|write|writing|open|opening|install|installing|build|building|make|making|post|posting|delete|deleting)\b[^.!?\n]*/gi;
+
 export function asksToMakeSomething(requestText: string): boolean {
   // "Add up the Amount column in expenses.csv and tell me the total" was counted as an unbuilt file: a correct answer was
   // reported as not done and handed to a stronger model twice (everyday tasks, 2026-11-24).
-  const text = String(requestText ?? '').replace(ARITHMETIC_ADD, ' sum ');
+  const text = String(requestText ?? '').replace(ARITHMETIC_ADD, ' sum ').replace(NEGATED_ACTION, ' ');
   if (!MAKE_VERB.test(text)) return false;
   // "Write a haiku / a poem / an email text" without anything that must be saved or sent is a chat answer.
   if (TEXT_FORM.test(text) && !ARTIFACT.test(text)) return false;

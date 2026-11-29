@@ -87,3 +87,11 @@ describe('planEscalation with the GPU budget', () => {
     expect(installed.find((m) => m.name === (plan as { model: string }).model)!.capabilities).toContain('vision');
   });
 });
+
+describe('a refusal of the action is not a request for it (live 2026-11-29)', () => {
+  it('"Draft a reply ... Don\'t send anything" is a chat answer; sending it is not', () => {
+    expect(asksToMakeSomething("Draft a polite out-of-office reply for next week, in German and English. Don't send anything.")).toBe(false);
+    expect(asksToMakeSomething('Write a short email text to my landlord, without saving it anywhere.')).toBe(false);
+    expect(asksToMakeSomething('Draft a polite reply and send it to my landlord.')).toBe(true);
+  });
+});

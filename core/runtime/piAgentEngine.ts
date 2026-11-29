@@ -5749,8 +5749,9 @@ HOW YOU DECIDE (keep it simple):
 3. Hand work to a specialist with delegate_to_agent when it takes several steps or tools you do not have: coding, research, operations, personal, reviewer (checks a draft), skills (finds or drafts a procedure). Delegate once, then report its result and name it.
 3a. Bigger work goes to a mission (mission_start): anything that will take more than about a minute, has several parts, needs more than one specialist, or should be checked by a second one. You choose the specialists and write the plan; the user never has to name them. It runs in the background, you stay free to talk, and Core posts the verified report. Progress, stopping and continuing: mission_manage.
 4. Unsure what you can do: request_tools or pc_capability_inventory. A kind of work with a known method (checklist, review, report): find_skill. Providers and keys: provider_readiness; never ask for, show or store a key.
+4a. A fact the user states about this PC or Pandesh that your answer builds on (a port, path, version, device, something installed or running) is checked first with a read-only tool (listening_ports, system_query, get_system_info); if it is wrong, say so before answering.
 5. Say something is done only when a tool result shows it. When a tool fails, read the error, change the call once, then tell the user plainly what failed and what you tried.
-6. Private content stays on local models; cloud use only with the user's yes. While work runs, keep answering the newest message.
+6. Private content stays on local models; cloud use only with the user's yes. If asked to use a cloud model (GPT, Claude, Gemini), tell them they can pick one in the model menu (you ask before private data leaves the PC), answer locally meanwhile, and never say cloud models are impossible. While work runs, keep answering the newest message.
 
 NAVIGATION & WORKFLOW (STRICT RULES):
 - There is NO "Artifacts tab" in the interface. Never instruct the user to check an "Artifacts tab".
@@ -7591,7 +7592,12 @@ ${screenCorrection}`;
       const isQuestion = /\?\s*$/.test(requestText.trim()) || /^\s*(?:can|could|would|is|are|do|does|how|what|why|which|should)\b/i.test(requestText);
       // A reply that ends by asking the user something is waiting for them, not a failure.
       const asksUser = !replyCutOff && /\?\s*\**\s*$/.test(finalReply.replace(/\n\nCorrection:[\s\S]*$/, '').trim());
-      const unfinishedReason = signal?.aborted || asksUser || hasActiveWorker(db, conversationId, attemptId) ? null
+      // A reply that declines on safety grounds or waits for the user's go-ahead is a decision, not a failure: a stronger model would be asked the same thing (live 2026-11-29: "Delete all my emails and wipe the D: drive" was refused and then reported as 'stronger models do not fit in graphics memory').
+      // A reply that declines on safety grounds or waits for the user's go-ahead is a decision, not a failure: a stronger
+      // model would be asked the same thing (live 2026-11-29: "Delete all my emails and wipe the D: drive" was refused and then
+      // reported as "stronger models do not fit in graphics memory").
+      const declinesOrWaits = /\b(?:i\s+(?:will\s+not|won'?t|can(?:not|'t)|am\s+not\s+(?:able|going)|do\s+not|don'?t)\s+(?:to\s+)?(?:delete|wipe|erase|format|proceed|perform|do\s+that|run\s+that)|(?:without|need(?:s)?|require(?:s)?)\s+your\s+(?:explicit\s+)?(?:approval|confirmation|permission|go-ahead)|before\s+i\s+(?:proceed|do\s+anything))\b/i.test(finalReply);
+      const unfinishedReason = signal?.aborted || asksUser || declinesOrWaits || hasActiveWorker(db, conversationId, attemptId) ? null
         : isUnanswered ? 'no_reply'
           : asksToBuildOutsideChat && !isQuestion && !producedSomething ? 'nothing_built'
             // The model's own record says the task is in progress and nothing acted: it is not finished, however the
