@@ -47,7 +47,7 @@ import { discoverCodingAgents, housekeepingRoot, spawnPlan } from './codingAgent
 import { createProject, listProjects } from '../domain/projects';
 import { addTask, updateTask, listTasks, formatTask, type TaskStatus, type TaskPriority } from '../domain/personalTasks';
 import { buildPersonalContextSection, personalOverview, type OverviewFocus } from '../domain/personalContext';
-import { searchBrainForChat } from '../domain/secondBrain';
+import { searchBrainForChat, searchEarlierConversations } from '../domain/secondBrain';
 import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
@@ -3985,7 +3985,17 @@ export class PiAgentEngine implements EngineAdapter {
         parameters: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' } }, required: ['query'] },
         execute: async (_id: string, args: any) => {
           const out = searchBrainForChat(db, { q: String(args?.query ?? ''), limit: typeof args?.limit === 'number' ? args.limit : undefined, localModel: !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? '')) });
-          return { content: [{ type: 'text', text: out.text }], details: { hits: out.hits, mode: out.mode } };
+          // Earlier conversations too: "going back to the NAS thing" is not a stored fact, it is something that was said.
+          let earlier = '';
+          try {
+            const local = !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? ''));
+            const past = local ? searchEarlierConversations(db, { q: String(args?.query ?? ''), excludeConversationId: conversationId }) : [];
+            if (past.length) {
+              const lines = past.map((p) => `- ${p.at.slice(0, 10)} "${p.title ?? 'Conversation'}" (${p.role}): ${p.snippet}`);
+              earlier = ['', '', 'EARLIER CONVERSATIONS (what was said, newest matches first; the assistant lines are your own earlier answers):', ...lines].join(String.fromCharCode(10));
+            }
+          } catch { /* the Second Brain answer stands on its own */ }
+          return { content: [{ type: 'text', text: out.text + earlier }], details: { hits: out.hits, mode: out.mode } };
         },
       },
       {
@@ -5673,6 +5683,7 @@ ${needsContractRules ? `- Gmail contract extraction & inventory:
 
     const memoryPromptSection = availableToolNames.has('memory_recall') || availableToolNames.has('memory_remember') ? `9. DURABLE MEMORY:
 - You have a durable, scoped memory. Before answering anything that depends on what the user previously said, decided, preferred, promised or committed to ("we discussed yesterday", "as I said last time", "my preference", "what did I promise"), call 'memory_recall' with a 'query' of the key words (e.g. query "coffee" for a drink preference) and the scopeType if you know it; use 'subject' only when you know the exact remembered subject. Do not rely on the visible transcript alone — it may be a different conversation.
+- When the user refers back to something discussed before ("the NAS thing from earlier") and 'memory_recall' has nothing, call 'search_second_brain': it also searches earlier conversations. Never say there is no record before you have tried it.
 - When the user asks you to learn or remember things without asking them each time ("just learn what I tell you"), call 'memory_learning_policy' with enabled=true: they approve that one call and plain facts and preferences are then saved without a card. "Ask me again" or "stop learning automatically" is the same call with enabled=false. Never say learning is on unless that call succeeded.
 - Write with 'memory_remember' ONLY when the user asks for something to be remembered, states a durable preference or decision explicitly, or asks you to keep track of something. A standing instruction about HOW to work with the user ("from now on...", "always...", "don't overengineer it", "keep answers short", "ask less") is a durable preference, not a one-off comment: store it with subject 'working_style' and predicate 'standing_instruction', worded as a rule. Choose scopeType honestly: 'user' for personal preferences and commitments, 'project' for a project's decisions, 'task' for one job's outcome, 'global' only when it is truly cross-project.
 - A memory write is consequential: the user must approve the exact fact. If the write is declined or times out, NOTHING was stored — say so plainly and never claim it was remembered.
