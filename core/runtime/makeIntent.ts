@@ -9,7 +9,7 @@
 const MAKE_VERB = /\b(?:build|create|make|write|generate|draft|fix|add|delete|install|organi[sz]e|save|open)\b/i;
 
 /** Things that are written in the reply itself. */
-const TEXT_FORM = /\b(?:haiku|poem|poetry|limerick|verse|lyrics|song|rhyme|story|joke|riddle|summary|paragraph|sentence|essay|email|e-mail|message|reply|answer|letter|note to|tweet|post|caption|description|bio|slogan|tagline|title|headline|outline|list|explanation|definition|translation|recipe|toast|speech|wish|greeting|quote|example|flashcard|quiz|minutes|checklist|plan|itinerary|faq|agenda|template|brief|calendar|video script|question|meta|seo|unit test|snippet|regex|one-liner|formula|sql|query|queries)s?\b/i;
+const TEXT_FORM = /\b(?:haiku|poem|poetry|limerick|verse|lyrics|song|rhyme|story|joke|riddle|summary|paragraph|sentence|essay|email|e-mail|message|reply|answer|letter|note to|tweet|post|caption|description|bio|slogan|tagline|title|headline|outline|list|explanation|definition|translation|recipe|toast|speech|wish|greeting|quote|example|flashcard|quiz|minutes|checklist|plan|itinerary|faq|agenda|template|brief|calendar|video script|question|meta|seo|unit test|snippet|regex|one-liner|formula|sql|query|queries|matrix|comparison|layout|speaker note|idea)s?\b/i;
 
 /** Signs that the result must exist outside the chat. */
 const ARTIFACT = /\b(?:file|folder|directory|document|docx?|pdf|spreadsheet|xlsx?|csv|slides?|deck|app|application|website|web\s*page|page|script|program|code|project|repo(?:sitory)?|widget|dashboard|component|function|image|picture|photo|video|reminder|task|event|calendar|label|filter|draft in|gmail|send|save|install|delete|fix|organi[sz]e|open)\b|\.[a-z0-9]{1,5}\b/i;
@@ -23,13 +23,15 @@ const NEGATED_ACTION = /\b(?:do\s*not|don'?t|dont|never|without|no need to|not t
 /** "Save 6000 euros", "save money": saving in the financial sense is not saving a file. */
 const SAVE_MONEY = /\bsav(?:e|ing)\s+(?:up\s+)?(?:[0-9€$£]|money|time|energy|costs?|up\b)/gi;
 
-const STRONG_ARTIFACT = /\b(?:files?|folders?|directory|pdf|docx?|xlsx?|csv|pptx?|spreadsheet|slides?|deck|save|saved|send|sent|install|reminders?|calendar event|gmail|desktop|download|export|html|\.\w{2,4})\b/i;
+const STRONG_ARTIFACT = /\b(?:files?|folders?|directory|pdf|docx?|xlsx?|csv|pptx?|spreadsheet|save|saved|send|sent|install|reminders?|calendar event|gmail|desktop|download|export|html|\.\w{2,4})\b/i;
 
 export function asksToMakeSomething(requestText: string): boolean {
   // "Add up the Amount column in expenses.csv and tell me the total" was counted as an unbuilt file: a correct answer was
   // reported as not done and handed to a stronger model twice (everyday tasks, 2026-11-24).
   const text = String(requestText ?? '').replace(ARITHMETIC_ADD, ' sum ').replace(NEGATED_ACTION, ' ').replace(SAVE_MONEY, ' ');
   if (!MAKE_VERB.test(text)) return false;
+  // "Draft only", "wording only": the text itself is the whole request.
+  if (/\b(?:draft|text|wording|outline)\s+only\b/i.test(text) && !STRONG_ARTIFACT.test(text)) return false;
   // "Write a haiku / a poem / an email text" without anything that must be saved or sent is a chat answer.
   if (TEXT_FORM.test(text) && !ARTIFACT.test(text)) return false;
   // Weak artifact words ("page", "project", "code") do not make "Write SEO title and meta description for a page about X"
@@ -57,5 +59,5 @@ export function needsStepwiseWorking(text: string): boolean {
 /** A request for text in the reply (draft, outline, plan, design, describe...) with nothing to save, send or schedule. */
 export function isChatTextRequest(text: string): boolean {
   const t = String(text ?? '');
-  return !asksToMakeSomething(t) && /^\s*(?:please\s+|can you\s+|could you\s+)?(?:write|draft|make|create|generate|prepare|outline|compose|turn|design|plan|describe|brainstorm)\b/i.test(t);
+  return !asksToMakeSomething(t) && /^\s*(?:please\s+|can you\s+|could you\s+)?(?:write|draft|make|create|generate|prepare|outline|compose|turn|design|plan|describe|brainstorm|suggest|give me|list|explain|rewrite|translate|summari[sz]e|tell me|how (?:do|can|should|would)|what should)\b/i.test(t);
 }

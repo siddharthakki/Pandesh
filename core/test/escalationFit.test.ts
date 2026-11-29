@@ -168,3 +168,10 @@ describe('isChatTextRequest', () => {
     expect(isChatTextRequest('Plan and save the calendar as plan.docx')).toBe(false);
   });
 });
+
+describe('more chat-text forms (bulk run 2026-11-29)', () => {
+  it('speaker notes, matrices and suggestions are chat text', async () => {
+    const { isChatTextRequest } = await import('../runtime/makeIntent');
+    for (const t of ['Write speaker notes for a slide titled Why Backups Matter, 3 sentences.', 'Create a comparison matrix of SQLite, Postgres and MySQL. Table.', 'Suggest a simple way to log my mood daily. Do not create anything.', 'How would you politely ask to reschedule a meeting? Draft only.']) expect(isChatTextRequest(t), t).toBe(true);
+  });
+});
