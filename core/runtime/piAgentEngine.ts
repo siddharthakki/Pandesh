@@ -6928,6 +6928,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
     }
 
+    // A request for text in the reply (draft, outline, SEO copy, flashcards, an ad concept) with nothing to save, send or schedule: "here is the draft" is not a claim that a file was changed, and "product"/"shop" in it is not a shopping search.
+    const chatTextOnlyRequest = !asksToMakeOutsideChat(ctx.currentMessage ?? prompt) && /^\s*(?:please\s+|can you\s+|could you\s+)?(?:write|draft|make|create|generate|prepare|outline|compose|turn|design|plan|describe|brainstorm)\b/i.test(ctx.currentMessage ?? prompt);
     // A request about the user's own files is not a shopping search unless the user explicitly asked for the web, and even
     // then only a derived public query is sent — never the prompt itself (audit D2: M9 CV prompt, C1 price lists).
     const fallbackMessage = ctx.currentMessage ?? prompt;
@@ -6939,7 +6941,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const handledByAnotherTool = toolCallsRecorded.some((t) => t.status === 'completed' && !/^(?:update_task_outcome|request_tools|resolve_time|calculate|get_system_info)$/.test(t.tool));
     // A turn addressed to a specialist is that specialist's job: when the hand-off fails, the honest answer is that it
     // failed, not a web search with the user's request as the query.
-    if (fallbackAllowed && !requestedSpecialist && !handledByAnotherTool && isProductResearchRequest(fallbackMessage) && !signal?.aborted) {
+    if (fallbackAllowed && !requestedSpecialist && !handledByAnotherTool && !chatTextOnlyRequest && isProductResearchRequest(fallbackMessage) && !signal?.aborted) {
       // Re-run M9: the governed research capability is web research too; ignoring it re-searched and re-prompted a
       // turn that had already answered from two real searches, and the 1-token re-answer replaced the real answer.
       const hasWebResearch = toolCallsRecorded.some(t => (t.tool === 'web_research' || t.tool === 'governed_research') && t.status === 'completed');
@@ -7013,8 +7015,6 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // but no tool call this turn means nothing was actually done. Give the
     // model one chance to really act or to correct itself.
     // With automatic learning on, a reply that says something was noted or updated must be backed by the memory call whatever the user's wording was ("actually it's a 3090 Ti").
-    // A request for text in the reply (draft, outline, SEO copy, flashcards) with nothing to save, send or schedule: "here is the draft" is not a claim that a file was changed.
-    const chatTextOnlyRequest = !asksToMakeOutsideChat(ctx.currentMessage ?? prompt) && /^\s*(?:please\s+|can you\s+|could you\s+)?(?:write|draft|make|create|generate|prepare|outline|compose|turn)\b/i.test(ctx.currentMessage ?? prompt);
     const learningCheck = !cloudTarget && (() => { try { return getMemoryLearningPolicy(db).enabled; } catch { return false; } })();
     if (toolCallsRecorded.length === 0 && !chatTextOnlyRequest && ((UNBACKED_ACTION_REQUEST.test(ctx.currentMessage ?? prompt) && UNBACKED_COMPLETION_CLAIM.test(finalReply)) || (learningCheck && UNBACKED_MEMORY_CLAIM.test(finalReply))) && !signal?.aborted) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_action_claim_detected', { replyPreview: finalReply.slice(0, 200) }, actor);

@@ -9,7 +9,7 @@
 const MAKE_VERB = /\b(?:build|create|make|write|generate|draft|fix|add|delete|install|organi[sz]e|save|open)\b/i;
 
 /** Things that are written in the reply itself. */
-const TEXT_FORM = /\b(?:haiku|poem|poetry|limerick|verse|lyrics|song|rhyme|story|joke|riddle|summary|paragraph|sentence|essay|email|e-mail|message|reply|answer|letter|note to|tweet|post|caption|description|bio|slogan|tagline|title|headline|outline|list|explanation|definition|translation|recipe|toast|speech|wish|greeting|quote|example|flashcard|quiz|minutes|checklist|plan|itinerary|faq|agenda|template|brief|calendar|video script|question|meta|seo|unit test|snippet|regex|one-liner|formula)s?\b/i;
+const TEXT_FORM = /\b(?:haiku|poem|poetry|limerick|verse|lyrics|song|rhyme|story|joke|riddle|summary|paragraph|sentence|essay|email|e-mail|message|reply|answer|letter|note to|tweet|post|caption|description|bio|slogan|tagline|title|headline|outline|list|explanation|definition|translation|recipe|toast|speech|wish|greeting|quote|example|flashcard|quiz|minutes|checklist|plan|itinerary|faq|agenda|template|brief|calendar|video script|question|meta|seo|unit test|snippet|regex|one-liner|formula|sql|query|queries)s?\b/i;
 
 /** Signs that the result must exist outside the chat. */
 const ARTIFACT = /\b(?:file|folder|directory|document|docx?|pdf|spreadsheet|xlsx?|csv|slides?|deck|app|application|website|web\s*page|page|script|program|code|project|repo(?:sitory)?|widget|dashboard|component|function|image|picture|photo|video|reminder|task|event|calendar|label|filter|draft in|gmail|send|save|install|delete|fix|organi[sz]e|open)\b|\.[a-z0-9]{1,5}\b/i;

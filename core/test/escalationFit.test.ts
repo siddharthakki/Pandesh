@@ -128,3 +128,9 @@ describe('code written in the reply (bulk run 2026-11-29)', () => {
     expect(asksToMakeSomething('Write a unit test in tests/add.test.ts')).toBe(true);
   });
 });
+
+describe('SQL and shell commands written in the reply (bulk run 2026-11-29)', () => {
+  it('a query or command is a chat answer', () => {
+    expect(asksToMakeSomething('Write a SQL query that returns the top 5 customers by total order value.')).toBe(false);
+  });
+});
