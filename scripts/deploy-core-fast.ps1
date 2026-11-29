@@ -1,9 +1,9 @@
 # Fast production deploy when ONLY Core changed (runtime/core.js): about 1 minute instead of the 8-10 of a full installer deploy.
-# Same safety rules as a full deploy: idle guard (no user message in 5 min, no running turn), production stopped before the copy,
+# Same safety rules as a full deploy: idle guard (scripts/deploy-guard.mjs), production stopped before the copy,
 # honest build identity (build number, commit and time are rewritten), file verified after copy, previous core.js kept until the
 # new one answers. NOT for desktop/renderer/model/dependency changes: those need `npm run desktop:installer` and the full deploy.
 # usage (from D:\Projects\Pandesh, tree committed and clean): powershell -File scripts\deploy-core-fast.ps1 -ExpectedBuild 216
-param([Parameter(Mandatory = $true)][int]$ExpectedBuild)
+param([Parameter(Mandatory = $true)][int]$ExpectedBuild, [int]$WaitIdleMinutes = 0)
 $ErrorActionPreference = 'Stop'
 $repo = 'D:\Projects\Pandesh'
 $prod = 'E:\Pandesh'
@@ -30,13 +30,20 @@ if ($LASTEXITCODE -ne 0) { Say 'ABORT: bundle failed'; exit 3 }
 $new = Join-Path $repo 'out-core\core.js'
 if (-not (Test-Path $new)) { Say 'ABORT: no bundle'; exit 3 }
 
-# 2. idle guard (same as the full deploy)
-$idle = (node --no-warnings (Join-Path $repo '.tmp\idle.mjs')) | ConvertFrom-Json
-$ageMin = ((Get-Date).ToUniversalTime() - [DateTime]::Parse($idle.lastUserMessage).ToUniversalTime()).TotalMinutes
-Say "last user message $([math]::Round($ageMin,1)) min ago"
-if ($ageMin -lt 5) { Say 'ABORT: user message within 5 minutes'; exit 2 }
-$live = @($idle.activeAttempts | Where-Object { $_.status -eq 'running' -and ((Get-Date).ToUniversalTime() - [DateTime]::Parse($_.updatedAt).ToUniversalTime()).TotalMinutes -lt 2 })
-if ($live.Count -gt 0) { Say 'ABORT: a turn is running'; exit 2 }
+# 2. idle guard (scripts/deploy-guard.mjs, fail-closed): no user message in 5 min, no running attempt of ANY age (a long model call or
+# tool run leaves the row untouched), no tool call in flight, no active mission or background task, no scheduled task about to fire,
+# no runtime event in the last 2 min. -WaitIdleMinutes N waits (polling every 20 s) instead of aborting; the guard is checked again
+# immediately before production is stopped.
+function Test-Idle { $out = (node --no-warnings (Join-Path $repo ('scripts' + [char]92 + 'deploy-guard.mjs')) 2>&1 | Select-Object -Last 1); try { return ($out | ConvertFrom-Json) } catch { return [pscustomobject]@{ busy = $true; reasons = @("guard output unreadable: $out") } } }
+$deadline = (Get-Date).AddMinutes($WaitIdleMinutes)
+while ($true) {
+  $g = Test-Idle
+  if (-not $g.busy) { break }
+  Say "busy: $($g.reasons -join '; ')"
+  if ((Get-Date) -ge $deadline) { Say 'ABORT: production is busy, nothing was stopped'; exit 2 }
+  Start-Sleep -Seconds 20
+}
+Say 'idle guard: production is idle'
 
 # 3. back up ONLY the files that will be replaced (before anything is stopped), and define restore/start helpers
 $rb = Join-Path $repo ".tmp\fast-rollback-$ExpectedBuild"
@@ -59,6 +66,8 @@ function Start-Prod {
 
 # 4. stop, copy, rewrite identity; ANY error from here restores the previous files and starts production again
 $t0 = Get-Date
+$g2 = Test-Idle
+if ($g2.busy) { Say "ABORT: production became busy before the stop: $($g2.reasons -join '; ')"; exit 2 }
 try {
   Say 'stopping production'
   Stop-Prod
@@ -91,8 +100,7 @@ try {
     } catch {}
   }
   if (-not $ok) { throw 'new Core did not come up' }
-  # A fresh Core can block its event loop for 1-2 minutes right after start (companion/DPAPI, seen on this PC with the previous build too):
-  # wait for it to answer quickly, then smoke-test with retries instead of failing on the first slow answer.
+  # Smoke-test with retries: the first answers after a start can be slow (model load), so do not fail on the first one.
   $smoke = ''
   for ($try = 1; $try -le 6; $try++) {
     # node writes to stderr when Core is still stalled; with ErrorActionPreference Stop that would abort the whole deploy as an exception
