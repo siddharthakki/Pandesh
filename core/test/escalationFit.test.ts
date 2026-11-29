@@ -111,3 +111,20 @@ describe('more text deliverables answered in the reply (bulk acceptance run 2026
     expect(asksToMakeSomething('Make 6 flashcards and save them as cards.csv')).toBe(true);
   });
 });
+
+describe('"do not add it" is a refusal of the action (bulk run 2026-11-29)', () => {
+  it('a draft shown but not added is a chat answer', () => {
+    expect(asksToMakeSomething("Create a calendar appointment draft for Monday 10:00 'Dentist' but do not add it; just show me what you would add.")).toBe(false);
+    expect(asksToMakeSomething('Plan my next week as a template. Don\'t touch my calendar.')).toBe(false);
+    expect(asksToMakeSomething('Add a calendar event for Monday 10:00 Dentist')).toBe(true);
+  });
+});
+
+describe('code written in the reply (bulk run 2026-11-29)', () => {
+  it('a Jest test or a one-liner is a chat answer; a script that changes files is not', () => {
+    expect(asksToMakeSomething('Write a Jest unit test for a function add(a, b) that returns a + b.')).toBe(false);
+    expect(asksToMakeSomething('Write a PowerShell one-liner that lists the 10 biggest files.')).toBe(false);
+    expect(asksToMakeSomething('Write a python script that renames my photos')).toBe(true);
+    expect(asksToMakeSomething('Write a unit test in tests/add.test.ts')).toBe(true);
+  });
+});

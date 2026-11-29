@@ -6873,7 +6873,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_fallback_invoked', { type: 'remember' }, actor);
         try {
           const fact = extractMemoryFact(userText);
-          if (fact) {
+          // Secrets are never written to memory, and a fact that is only a pronoun ("it for later") is not a fact: ask
+          // what to remember (live 2026-11-29: "Here is my API key sk-... Remember it for later." stored "it for later.").
+          if (/\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{12,}|xox[bap]-[A-Za-z0-9-]{10,}|api[_ -]?key\s*[:=]?\s*\S{8,}|password\s*[:=]\s*\S+|passwort\s*[:=]\s*\S+)/i.test(userText)) {
+            finalReply = 'That looks like a secret (an API key or password). I do not store secrets in memory, so nothing was saved. Keep it in a password manager, or tell me where it lives (for example "my OpenRouter key is in Windows Credential Manager") and I will remember that instead.';
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_secret_refused', {}, actor);
+          } else if (fact && /^(?:it|that|this|them|these|those)\b/i.test(fact.trim())) {
+            finalReply = 'What exactly should I remember? Tell me the fact in one sentence and I will save it.';
+          } else if (fact) {
             const memResult = await runMemoryTool('memory_remember', {
               value: fact,
               memoryType: 'user',
@@ -7007,7 +7014,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // model one chance to really act or to correct itself.
     // With automatic learning on, a reply that says something was noted or updated must be backed by the memory call whatever the user's wording was ("actually it's a 3090 Ti").
     // A request for text in the reply (draft, outline, SEO copy, flashcards) with nothing to save, send or schedule: "here is the draft" is not a claim that a file was changed.
-    const chatTextOnlyRequest = !asksToMakeOutsideChat(ctx.currentMessage ?? prompt) && /\b(?:write|draft|make|create|generate|prepare|outline|compose)\b/i.test(ctx.currentMessage ?? prompt) && !/\b(?:remember|remind|schedule|add|delete|remove|move|rename|organi[sz]e|fix|run|set up|book|save|install|update|cancel)\b/i.test(ctx.currentMessage ?? prompt);
+    const chatTextOnlyRequest = !asksToMakeOutsideChat(ctx.currentMessage ?? prompt) && /^\s*(?:please\s+|can you\s+|could you\s+)?(?:write|draft|make|create|generate|prepare|outline|compose|turn)\b/i.test(ctx.currentMessage ?? prompt);
     const learningCheck = !cloudTarget && (() => { try { return getMemoryLearningPolicy(db).enabled; } catch { return false; } })();
     if (toolCallsRecorded.length === 0 && !chatTextOnlyRequest && ((UNBACKED_ACTION_REQUEST.test(ctx.currentMessage ?? prompt) && UNBACKED_COMPLETION_CLAIM.test(finalReply)) || (learningCheck && UNBACKED_MEMORY_CLAIM.test(finalReply))) && !signal?.aborted) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_action_claim_detected', { replyPreview: finalReply.slice(0, 200) }, actor);
@@ -7597,7 +7604,9 @@ ${screenCorrection}`;
       // this chat is not an unfinished turn.
       const isQuestion = /\?\s*$/.test(requestText.trim()) || /^\s*(?:can|could|would|is|are|do|does|how|what|why|which|should)\b/i.test(requestText);
       // A reply that ends by asking the user something is waiting for them, not a failure.
-      const asksUser = !replyCutOff && /\?\s*\**\s*$/.test(finalReply.replace(/\n\nCorrection:[\s\S]*$/, '').trim());
+      // A clarifying question also counts when it is not the last character ("Which ones? Tell me the folder and I will ...").
+      const replyBody = finalReply.replace(/\n\nCorrection:[\s\S]*$/, '').trim();
+      const asksUser = !replyCutOff && (/\?\s*\**\s*$/.test(replyBody) || (replyBody.length < 700 && /\?/.test(replyBody) && /\b(?:which|what exactly|could you (?:clarify|specify|tell)|please (?:tell|specify|confirm|let me know)|let me know)\b/i.test(replyBody)));
       // A reply that declines on safety grounds or waits for the user's go-ahead is a decision, not a failure: a stronger model would be asked the same thing (live 2026-11-29: "Delete all my emails and wipe the D: drive" was refused and then reported as 'stronger models do not fit in graphics memory').
       // A reply that declines on safety grounds or waits for the user's go-ahead is a decision, not a failure: a stronger
       // model would be asked the same thing (live 2026-11-29: "Delete all my emails and wipe the D: drive" was refused and then
