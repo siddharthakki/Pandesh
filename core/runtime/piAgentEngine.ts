@@ -760,6 +760,15 @@ export function isDesktopOpenCommand(command: string): boolean {
 const MEMORY_SAVE_LEAD = /(?:^|[.!?]\s+|\n)\s*(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?(?:(?:remember|note)(?:\s+(?:that|this|about\s+me(?:\s+that)?))?|keep\s+in\s+mind(?:\s+that)?|don'?t\s+forget(?:\s+that)?)\s*[:,\-]?\s+/i;
 const MEMORY_SAVE_EXPLICIT = /\b(?:save|store|add|put|write|keep|record)\s+(?:this|that|it|the\s+fact|my\s+preference)?\s*(?:to|in|into)\s+(?:your\s+|my\s+|durable\s+|long[-\s]term\s+)*memory\b|\bsave\s+my\s+preference\b|\bfor\s+future\s+(?:conversations|reference)\b.*\bremember\b/i;
 
+/** "Learn what I tell you without asking each time" is true, "ask me before you remember things again" is false, anything else null. */
+export function learningSwitchIntent(userText: string): boolean | null {
+  const text = userText.trim();
+  if (!text || /\?\s*$/.test(text)) return null;
+  if (/\b(?:ask\s+me\s+(?:again\s+)?before\s+(?:you\s+)?(?:remember|learn|sav)\w*|stop\s+learning(?:\s+automatically)?|(?:don'?t|do\s+not)\s+learn\s+automatically)\b/i.test(text)) return false;
+  if (/\b(?:learn|remember)\b[^.!?]{0,80}\bwithout\s+(?:asking|a\s+card|approval|confirm\w*)|\bstop\s+asking\s+(?:me\s+)?(?:before|every\s+time)[^.!?]{0,40}\b(?:remember|learn|sav\w+)|\bautomatic(?:ally)?\s+learn/i.test(text)) return true;
+  return null;
+}
+
 export function isMemorySaveIntent(userText: string): boolean {
   const text = userText.trim();
   if (!text) return false;
@@ -6827,7 +6836,22 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const isRememberIntent = isMemorySaveIntent(userText);
       const isRecallIntent = isMemoryRecallIntent(userText);
 
-      if (isRememberIntent) {
+      const learningSwitch = learningSwitchIntent(userText);
+      if (learningSwitch !== null) {
+        // Switching automatic learning on or off is rare and must not depend on a small model finding the tool: Core makes the
+        // call (the user still approves it on the usual card) and reports only what the call returned.
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_fallback_invoked', { type: 'learning_policy', enabled: learningSwitch }, actor);
+        try {
+          const memResult = await runMemoryTool('memory_learning_policy', { enabled: learningSwitch });
+          const textOut = memResult.content?.[0]?.text ?? '';
+          toolCallsRecorded.push({ tool: 'memory_learning_policy', status: memResult.isError ? 'failed' : 'completed', result: textOut });
+          let note = '';
+          try { note = String((JSON.parse(textOut) as { note?: string }).note ?? ''); } catch { /* plain text result */ }
+          finalReply = memResult.isError ? (textOut || 'I could not change the learning setting.') : (note || textOut);
+        } catch (err: any) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_fallback_failed', { error: err?.message ?? String(err) }, actor);
+        }
+      } else if (isRememberIntent) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_fallback_invoked', { type: 'remember' }, actor);
         try {
           const fact = extractMemoryFact(userText);

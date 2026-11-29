@@ -71,3 +71,15 @@ describe('memory learning policy', () => {
     expect(getMemoryLearningPolicy(db).enabled).toBe(false);
   });
 });
+
+import { learningSwitchIntent } from '../runtime/piAgentEngine';
+describe('learningSwitchIntent', () => {
+  it('recognizes the switch in plain words and nothing else', () => {
+    expect(learningSwitchIntent('from now on just learn what i tell you about my setup without asking me every time')).toBe(true);
+    expect(learningSwitchIntent('please remember my preferences automatically without asking')).toBe(true);
+    expect(learningSwitchIntent('ask me again before you remember things')).toBe(false);
+    expect(learningSwitchIntent('stop learning automatically')).toBe(false);
+    expect(learningSwitchIntent('remember that my nas is a synology')).toBeNull();
+    expect(learningSwitchIntent('do you learn without asking?')).toBeNull();
+  });
+});
