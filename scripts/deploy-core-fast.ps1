@@ -95,7 +95,10 @@ try {
   # wait for it to answer quickly, then smoke-test with retries instead of failing on the first slow answer.
   $smoke = ''
   for ($try = 1; $try -le 6; $try++) {
-    $smoke = (node (Join-Path $repo 'acceptance\prod-driver\ask-prod.mjs') 'What is 17 times 23?' --id SMOKE --wait-minutes 2 2>&1 | Select-Object -Last 1)
+    # node writes to stderr when Core is still stalled; with ErrorActionPreference Stop that would abort the whole deploy as an exception
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $smoke = (node (Join-Path $repo 'acceptance\prod-driver\ask-prod.mjs') 'What is 17 times 23?' --id SMOKE --wait-minutes 2 2>$null | Select-Object -Last 1) } catch { $smoke = '' }
+    $ErrorActionPreference = $prevEap
     if ($smoke -match '"status":"completed"') { break }
     Say "smoke try $try not ready yet"; Start-Sleep -Seconds 15
   }
