@@ -6953,7 +6953,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
 
     // A request for text in the reply (draft, outline, SEO copy, flashcards, an ad concept) with nothing to save, send or schedule: "here is the draft" is not a claim that a file was changed, and "product"/"shop" in it is not a shopping search.
-    const chatTextOnlyRequest = !asksToMakeOutsideChat(ctx.currentMessage ?? prompt) && /^\s*(?:please\s+|can you\s+|could you\s+)?(?:write|draft|make|create|generate|prepare|outline|compose|turn|design|plan|describe|brainstorm)\b/i.test(ctx.currentMessage ?? prompt);
+    const chatTextOnlyRequest = !asksToMakeOutsideChat(ctx.currentMessage ?? prompt) && /^\s*(?:please\s+|can you\s+|could you\s+)?(?:write|draft|make|create|generate|prepare|outline|compose|turn|design|plan|describe|brainstorm)\b/i.test(ctx.currentMessage ?? prompt) || suppliesItsOwnData(ctx.currentMessage ?? prompt);
     // A request about the user's own files is not a shopping search unless the user explicitly asked for the web, and even
     // then only a derived public query is sent — never the prompt itself (audit D2: M9 CV prompt, C1 price lists).
     const fallbackMessage = ctx.currentMessage ?? prompt;
