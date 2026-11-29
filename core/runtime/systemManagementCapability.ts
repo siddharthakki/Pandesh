@@ -1,3 +1,4 @@
+import { readOnlyQueryProblem } from './readOnlyQuery';
 import * as os from 'node:os';
 import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
@@ -18,7 +19,7 @@ export interface SystemManagementCapabilityOptions {
 }
 
 const JSON_OUTPUT_CHARS = 24_000;
-const READ_ONLY_TOOLS = new Set(['system_list_processes', 'system_list_services', 'system_list_startup_items', 'system_hardware_telemetry', 'run_system_diagnostics', 'system_list_models']);
+const READ_ONLY_TOOLS = new Set(['system_list_processes', 'system_list_services', 'system_list_startup_items', 'system_hardware_telemetry', 'run_system_diagnostics', 'system_list_models', 'system_query']);
 
 function failure(output: string, category: string): ToolExecutionResult {
   return { status: 'failed', exitCode: null, output, resultCategory: category };
@@ -62,6 +63,16 @@ interface ScheduledTaskRow { TaskName?: string; TaskPath?: string; State?: strin
 export function createSystemManagementCapabilityAdapter(options: SystemManagementCapabilityOptions = {}): GovernedCapabilityAdapter {
   const run = options.runScript ?? runPowerShellScript;
   const identityProvider = options.identityProvider ?? createWindowsProcessIdentityProvider();
+
+  /** A read-only question to Windows (see readOnlyQuery.ts): displays, audio and USB devices, printers, drivers, disks, network adapters... */
+  async function systemQuery(call: ModelToolCall): Promise<ToolExecutionResult> {
+    const command = typeof call.arguments.command === 'string' ? call.arguments.command : '';
+    const problem = readOnlyQueryProblem(command);
+    if (problem) return failure(`NOT RUN: ${problem}. Nothing was executed.`, 'system_query_refused');
+    const result = await run(`$ErrorActionPreference = 'Stop'; & { ${command.trim()} } | Out-String -Width 200`, { maxOutputChars: JSON_OUTPUT_CHARS });
+    if (!result.succeeded) return failure(result.output || 'the query failed', 'system_query_failed');
+    return { status: 'succeeded', exitCode: 0, output: result.output.trim() || '(the query returned nothing)', resultCategory: 'system_query_answered' };
+  }
 
   async function listProcesses(): Promise<ToolExecutionResult> {
     const script = 'Get-Process | Sort-Object CPU -Descending | Select-Object -First 50 Id, ProcessName, CPU, '
@@ -548,6 +559,11 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
         parameters: { type: 'object', properties: {}, required: [] },
       },
       {
+        name: 'system_query',
+        description: 'Ask Windows a read-only question in PowerShell: ONE pipeline starting with a Get-* cmdlet, optionally shaped with Select-Object, Where-Object, Sort-Object, Format-List/Table, ConvertTo-Json, Measure-Object or Group-Object. Use it for anything about this PC that no other tool covers: monitors and resolution (Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate), sound devices (Get-CimInstance Win32_SoundDevice), USB and Bluetooth devices (Get-PnpDevice -PresentOnly), printers (Get-Printer), network adapters (Get-NetAdapter), disks (Get-PhysicalDisk), installed drivers. It cannot change anything or read file contents. If it refuses, read the reason and fix the command.',
+        parameters: { type: 'object', properties: { command: { type: 'string', description: 'One read-only PowerShell pipeline, for example: Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution' } }, required: ['command'] },
+      },
+      {
         name: 'system_hardware_telemetry',
         description: 'Read real on-demand Windows hardware telemetry (CPU model/cores/load %, RAM installed/free/used %, GPU model/VRAM total/VRAM used/load %, and disk capacities/free space). Read-only, no approval needed. Call this to inspect GPU memory, CPU load, and disk space.',
         parameters: { type: 'object', properties: {}, required: [] },
@@ -603,6 +619,7 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
     run: (call) => {
       switch (call.name) {
         case 'system_list_processes': return listProcesses();
+        case 'system_query': return systemQuery(call);
         case 'system_hardware_telemetry': return getHardwareTelemetry();
         case 'run_system_diagnostics': return runSystemDiagnostics();
         case 'system_list_models':
