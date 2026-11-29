@@ -8,15 +8,13 @@ import { resolveContextWindowChain } from '../shared/contextBudget';
 import type { InstalledModelsCatalog } from '../runtime/ollamaCatalog';
 import { CoreError } from './errors';
 
-// Every tag below is an installed Ollama model, so each role resolves without
-// falling through to installedFallback. Question work is read-only tool use, so
-// it gets the fast MoE (vision + tools); recovery is a different model family,
-// so a retry is a genuine second opinion rather than the same model again.
-export const AUTO_CHAT_MODEL = 'gemma4:12b';
-export const AUTO_QUESTION_MODEL = 'gemma4:26b-a4b-it-qat';
-export const AUTO_MUTATION_MODEL = 'qwen3.8:27b-mtp-q4_K_M';
-export const AUTO_RECOVERY_MODEL = 'gpt-oss:20b';
-export const AUTO_FALLBACK_MODEL = 'qwen2.5-coder:3b';
+// One chain for every request kind (2026-11-28 evaluation: Gemma 4 26B-A4B matched Qwen3.8 27B's pass count at about
+// four times the speed, with vision, German and correct tool calls). The retained 27B stays installed as the second
+// opinion for a failed attempt (a different family) until the 26B is verified in normal use; the 12B is the light
+// fallback for when a GPU-heavy job needs the memory.
+export const AUTO_PRIMARY_MODEL = 'gemma4:26b-a4b-it-qat';
+export const AUTO_RETAINED_MODEL = 'qwen3.8:27b-mtp-q4_K_M';
+export const AUTO_FALLBACK_MODEL = 'gemma4:12b';
 
 function routingKind(mode: ResolvedMode, profile?: string): 'chat' | 'question' | 'mutation' {
   if (mode === 'baat_kar') return 'chat';
@@ -24,10 +22,8 @@ function routingKind(mode: ResolvedMode, profile?: string): 'chat' | 'question' 
   return 'question';
 }
 
-function chainFor(kind: ReturnType<typeof routingKind>): string[] {
-  if (kind === 'chat') return [AUTO_CHAT_MODEL, AUTO_RECOVERY_MODEL, AUTO_FALLBACK_MODEL];
-  if (kind === 'mutation') return [AUTO_MUTATION_MODEL, AUTO_RECOVERY_MODEL, AUTO_FALLBACK_MODEL];
-  return [AUTO_QUESTION_MODEL, AUTO_MUTATION_MODEL, AUTO_CHAT_MODEL, AUTO_RECOVERY_MODEL, AUTO_FALLBACK_MODEL];
+function chainFor(): string[] {
+  return [AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL];
 }
 
 /** Not a chat model: embedding/reranker tags cannot answer a request. */
@@ -41,7 +37,7 @@ const NON_GENERATIVE = /embed|rerank|bge-|e5-|minilm/i;
  */
 function installedFallback(catalog: InstalledModelsCatalog): string | undefined {
   const generative = catalog.models.filter((model) => !NON_GENERATIVE.test(model));
-  const family = AUTO_CHAT_MODEL.split(':')[0];
+  const family = AUTO_PRIMARY_MODEL.split(':')[0];
   return generative.find((model) => model.split(':')[0] === family) ?? generative[0];
 }
 
@@ -88,28 +84,12 @@ function requirementsFor(
 
 /** Every model Auto routing may select or escalate to, for window introspection. */
 export function autoRoutingCandidateModels(): string[] {
-  return [...new Set([AUTO_CHAT_MODEL, AUTO_QUESTION_MODEL, AUTO_MUTATION_MODEL, AUTO_RECOVERY_MODEL, AUTO_FALLBACK_MODEL])];
+  return chainFor();
 }
 
 export interface RouteModelOptions {
   /** The user's explicit context window; never raised above what the provider reported. */
   contextWindowOverrideTokens?: number;
-  /** The request text: a short single-step question is served by the fast chat model (see isQuickRequest). */
-  requestText?: string | null;
-}
-
-/**
- * Real-world challenge: in Auto every v2 request went to the 27B model, so "how much free RAM do I have?" took several
- * seconds longer than needed, while the 27B model was what made multi-step work (debug, recover, verify) succeed.
- * A short request that asks for one fact or one simple action goes to the fast model; anything that builds, fixes,
- * delegates, researches or chains steps goes to the stronger one.
- */
-const MULTI_STEP = /\b(?:build|create|make|write|generate|draft|fix|debug|repair|refactor|implement|test|tests|run|install|delegate|ask\s+(?:your\s+|the\s+)?\w+\s+(?:agent|specialist)|ask\s+(?:coding|research|operations|personal)|research|investigate|compare|analy[sz]e|summari[sz]e|report|dashboard|organi[sz]e|retry|verify|correct|forget|change|update|then|and then|step)\b/i;
-export function isQuickRequest(text: string | null | undefined): boolean {
-  const t = String(text ?? '').trim();
-  if (!t || t.length > 160) return false;
-  if ((t.match(/[.!?](?:\s|$)/g) ?? []).length > 2) return false;
-  return !MULTI_STEP.test(t);
 }
 
 /** Pure, deterministic request-kind routing over a Core-observed catalog. */
@@ -128,8 +108,7 @@ export function routeModel(
       'Ollama is not reachable, so Auto cannot choose an installed model. Start Ollama, then send again.',
     );
   }
-  const quick = kind === 'question' && isQuickRequest(options.requestText);
-  const preferred = quick ? [AUTO_CHAT_MODEL, ...chainFor(kind).filter((m) => m !== AUTO_CHAT_MODEL)] : chainFor(kind);
+  const preferred = chainFor();
   const chained = preferred.find((model) => installed.has(model));
   const fallback = chained ? undefined : installedFallback(catalog);
   const chain = fallback ? [...preferred, fallback] : preferred;
@@ -189,7 +168,7 @@ export function routeModel(
     selectedProvider: 'ollama',
     selectedModel,
     selectionReason: catalog.reachable
-      ? `Core selected the first installed model in the ${quick ? 'quick-question' : kind} preference chain.`
+      ? `Core selected the first installed model in the preference chain.`
       : `Ollama catalog was unreachable; Core retained the historic local fallback for ${kind}.`,
     suitabilitySummary: catalog.reachable
       ? `Using local ${selectedModel} for ${kind}.`

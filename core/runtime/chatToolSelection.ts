@@ -67,6 +67,15 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     purpose: 'Gmail: search and read email, attachments, invoices and documents in it',
     pattern: /\b(?:e-?mails?|mail|gmail|posteingang|(?<![\\/_-])inbox(?![-_.]\w)(?!['"`’”]?\s+(?:folder|directory|dir)\b)(?<!\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox)|drafts?|replies|reply to|newsletters?|attachments?)\b|\b(?:invoices?|receipts?|bills?|rechnung\w*)\b[^.?!]{0,60}\b(?:from|von)\s+\w+|[\w.+-]+@[\w-]+\.\w+/i, // "inbox" is mail only when it is not a folder on disk (live runs sent "the inbox folder" to Gmail tools)
   },
+  // Offered only through request_tools or a direct call (no wording selects them), so a plain question carries none of their definitions.
+  revenue: {
+    purpose: 'revenue pipeline: list, record and draft leads, offers and outreach',
+    pattern: /(?!)/,
+  },
+  missions: {
+    purpose: 'missions: start long multi-step background work, and check, pause, stop or continue it',
+    pattern: /(?!)/,
+  },
   email_manage: {
     purpose: 'Gmail: write or send a draft, organize the inbox in bulk (labels, archive, cleanup), long multi-batch mail tasks',
     pattern: /\b(?:draft|compose|reply|respond|send|sent|forward|e-?mail(?:ed)?\s+(?:the|this|that|it|him|her|them|my|an?)|organi[sz]e|clean ?up|declutter|sort|label|archive|unsubscribe|bulk|sweep|tidy)\b/i,
@@ -160,10 +169,35 @@ export const BASE_TOOLS = new Set([
   'navigate_to',
 ]);
 
+/**
+ * A general-knowledge question ("What is the capital of Australia?", "Who wrote Faust?") that points at no tool group
+ * needs no file, system or task tools: those definitions cost ~2K prompt tokens on every call of a local model. It
+ * keeps the four that answer without a group (time, arithmetic, recall of what the user stored, and request_tools,
+ * which adds any group the question turns out to need). Anything that mentions the user's own things, this machine, a
+ * file or "now" is not one.
+ */
+const KNOWLEDGE_QUESTION_START = /^\s*(?:what|who|whom|whose|when|where|why|how|which|explain|define|tell me about)\b/i;
+const NOT_PLAIN_KNOWLEDGE = /\b(?:this|these|those|here|there|my|our|your|me|i|we|file|files|folder|directory|disk|drive|pc|computer|machine|screen|window|app|project|email|mail|calendar|today|tomorrow|yesterday|now|current(?:ly)?|latest|running|installed|remember|remind|note|task|saved|stored)\b/i;
+/** A short follow-up to a plain knowledge question ("And in one sentence, what is a hash collision?"): same tools, so the prompt prefix stays cacheable. */
+export function continuesKnowledgeQuestion(text: string, previousUserText: string | undefined): boolean {
+  const t = text.trim();
+  return Boolean(previousUserText) && t.length > 0 && t.split(/\s+/).length <= 14 && !NOT_PLAIN_KNOWLEDGE.test(t) && isPlainKnowledgeQuestion(previousUserText!);
+}
+const KNOWLEDGE_TOOLS = new Set(['request_tools', 'resolve_time', 'calculate', 'memory_recall']);
+export function isPlainKnowledgeQuestion(text: string): boolean {
+  const t = text.trim();
+  return t.length > 0 && t.split(/\s+/).length <= 25 && KNOWLEDGE_QUESTION_START.test(t) && !NOT_PLAIN_KNOWLEDGE.test(t);
+}
+
 export const NATIVE_GROUP: Record<string, string> = {
   request_search_permission: 'files_more', find_project_roots: 'files_more', find_duplicate_files: 'files_more',
   get_project_context: 'files_more', search_recent_projects: 'files_more',
   list_system_drives: 'pc',
+  // Rarely used (production: revenue 2 calls, missions 16, media_inspect 0) and offered on every turn before. They stay executable: a call to
+  // a hidden tool adds its group (piAgentEngine beforeToolCall), and request_tools lists them.
+  revenue_list: 'revenue', revenue_record_draft: 'revenue', revenue_record_lead: 'revenue', revenue_record_offer: 'revenue',
+  mission_start: 'missions', mission_manage: 'missions',
+  media_inspect: 'documents',
   dev_stories_plan: 'dev_stories', dev_stories_dispatch: 'dev_stories', dev_story_reassign: 'dev_stories',
   dev_story_approve_review: 'dev_stories', dev_stories_stop_all: 'dev_stories', dev_story_retry: 'dev_stories', dev_stories_status: 'dev_stories',
   create_reminder: 'reminders', list_reminders: 'reminders', dismiss_reminder: 'reminders', create_note: 'reminders',
@@ -303,8 +337,9 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // Managing mail needs the reading tools too (find the message, then draft or sort).
   if (matched.has('email_manage') && !matched.has('email')) matched.set('email', matched.get('email_manage')!);
   const offered = new Set<string>();
+  const knowledgeOnly = [...matched.keys()].every((g) => g === 'personal') && (isPlainKnowledgeQuestion(input.requestText) || continuesKnowledgeQuestion(input.requestText, input.previousUserText));
   for (const name of allNames) {
-    if (BASE_TOOLS.has(name)) { offered.add(name); continue; }
+    if (BASE_TOOLS.has(name)) { if (!knowledgeOnly || KNOWLEDGE_TOOLS.has(name)) offered.add(name); continue; }
     const cap = caps.get(name);
     const group = groupOfTool(name, cap);
     if (group === null) { offered.add(name); continue; } // unknown tool: never hidden

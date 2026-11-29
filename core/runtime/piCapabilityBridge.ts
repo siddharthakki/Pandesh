@@ -23,6 +23,7 @@ import type { CapabilityDispatchResult } from '../shared/wireTypes';
 import { dispatchCapability } from '../domain/capabilityDispatch';
 import type { GovernedCapabilityRegistry } from './governedCapability';
 import { buildCapabilityBrief } from './capabilityBrief';
+import { groupsForText } from './chatToolSelection';
 import type { CapabilityInventory } from './capabilityInventory';
 
 export interface PiCapabilityBridge {
@@ -189,11 +190,10 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
     caps.add('browser');
   }
 
-  // If nothing specific matched, include weather and research so basic asks work
-  if (caps.size <= 2) {
-    caps.add('weather');
-    caps.add('research');
-  }
+  // The chat tool groups already know what "current", "news" or "look up" mean: one definition, not a second fallback list.
+  const groups = groupsForText(text);
+  if (groups.has('web')) caps.add('research');
+  if (groups.has('weather')) caps.add('weather');
 
   return Array.from(caps);
 }

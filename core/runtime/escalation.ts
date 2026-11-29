@@ -419,6 +419,11 @@ export interface EscalationDeps {
  * After an attempt ended: the successor to run on a stronger model, or undefined (task finished, not escalatable, or
  * the ladder is exhausted — then the final report has been written to the chat). Never throws.
  */
+function contextWasExhausted(db: CoreDatabase, attemptId: string): boolean {
+  const calls = db.all<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'model_call' ORDER BY sequence DESC LIMIT 3", [attemptId]);
+  return calls.some((c) => { try { return (JSON.parse(c.metadata) as { contextExhausted?: unknown }).contextExhausted === true; } catch { return false; } });
+}
+
 export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Promise<AttemptRecord | undefined> {
   const { db } = deps;
   try {
@@ -437,6 +442,14 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
       // The turn's own reply already carries Core's line about it (piAgentEngine adds permissionBlockNotice).
       deps.mutate(() => {
         recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'escalation_skipped_permission', actor: deps.actor, metadata: { block, model: context.selectedModel } });
+      });
+      return undefined;
+    }
+    // The prompt filled the window (Build 195 marks it on the model call): a stronger model is given the same window and
+    // the same prompt, so it fails the same way. The turn's own reply already says the context was full.
+    if (contextWasExhausted(db, attemptId)) {
+      deps.mutate(() => {
+        recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'escalation_skipped_context', actor: deps.actor, metadata: { model: context.selectedModel } });
       });
       return undefined;
     }

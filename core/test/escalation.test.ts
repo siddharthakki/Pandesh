@@ -116,6 +116,17 @@ describe('maybeEscalate', () => {
     expect(report).toMatch(/A cloud model is never used without your OK/);
   });
 
+  // 2026-11-28: a prompt that filled the window fails the same way on a stronger model, which gets the same window.
+  it('a turn whose prompt filled the context window is not handed to a stronger model', async () => {
+    const attempt = submit('Check my mail for the damage report');
+    recordRuntimeEvent(db, { domain: 'attempt', entityId: attempt, eventType: 'model_call', actor: 'test', metadata: { contextExhausted: true, promptTokens: 32_000 } });
+    endUnfinished(attempt);
+    const before = chat().length;
+    expect(await maybeEscalate(deps(), attempt)).toBeUndefined();
+    expect(chat().length).toBe(before);
+    expect(db.get("SELECT 1 AS x FROM runtime_events WHERE entityId = ? AND eventType = 'escalation_skipped_context'", [attempt])).toBeTruthy();
+  });
+
   // Everyday tasks, 2026-11-24: a write refused in a read-only folder was handed to two stronger models and the report
   // blamed graphics memory. A permission is not a model problem.
   it('a turn stopped by a permission is not handed to a stronger model and never blames graphics memory', async () => {

@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { DEFAULTS } from '../../../../src/config/Defaults';
 import { OPENROUTER_API_KEY_ENV } from './openRouterCredential';
-import { AUTO_CHAT_MODEL } from '../../../../core/domain/modelRouting';
+import { AUTO_PRIMARY_MODEL } from '../../../../core/domain/modelRouting';
 
 /** Gate 1 code is preserved; cloud submission stays disabled until budget/product gate is ready. */
 export const OPENROUTER_SUBMISSION_READY = false;
@@ -174,12 +174,12 @@ export function resolveDesktopProviderConfig(input: {
   } else {
     // Auto (or, transiently, before the one-time migration in
     // desktopSession.ts has run): the same first preference Core's own Auto
-    // chat routing uses (core/domain/modelRouting.ts `chainFor('chat')[0]`),
+    // chat routing uses (core/domain/modelRouting.ts `chainFor()[0]`),
     // never a stale externally-configured value. Callers that need the
     // *actually installed* model for a real local call (Gmail summarization,
     // submission) resolve against the live Ollama catalog themselves rather
     // than trusting this synchronous best-effort label.
-    model = AUTO_CHAT_MODEL;
+    model = AUTO_PRIMARY_MODEL;
     source = 'auto-default';
   }
 

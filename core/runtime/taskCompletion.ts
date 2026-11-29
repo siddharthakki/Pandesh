@@ -47,6 +47,30 @@ export function unfinishedRequestedSteps(request: string, reply: string, succeed
   return steps;
 }
 
+const READ_VERB = /\b(?:summari[sz]e|summary of|read|open|analy[sz]e|review|describe|extract|translate|proofread|check|explain|look at|go through|parse|convert)\b/i;
+const MISSING_WORDING = /not found|doesn'?t exist|does not exist|no such|could not find|couldn'?t find|can'?t find|cannot find|isn'?t (?:in|present)|not (?:present|in this)|no file|missing/i;
+
+/**
+ * Live evaluation 2026-11-28 (E02): "Summarize quarterly-report.pdf in this folder" in an empty folder was answered with
+ * "the project is an empty folder, so there is nothing to describe yet" — the named file was never reported missing.
+ * A file the request names to be read, that is not in the workspace and was not read by any tool, must be named as
+ * missing in the reply. Returns those file names when the reply does not already say so.
+ */
+export function unreportedMissingInputs(request: string, reply: string, existsInWorkspace: (ref: string) => boolean, readSucceeded: boolean): string[] {
+  if (readSucceeded) return [];
+  const missing = new Set<string>();
+  for (const sentence of String(request ?? '').split(/(?<=[.!?])\s+|\n+/)) {
+    if (!READ_VERB.test(sentence) || PRODUCE_VERB.test(sentence)) continue;
+    for (const m of sentence.matchAll(/(?<![\w./\\:-])((?:[A-Za-z]:[\\/])?(?:[\w.-]+[\\/])*[\w-]+\.(?:pdf|docx?|xlsx?|pptx?|csv|txt|md|json|html?|png|jpe?g|py|js|ts))\b/gi)) {
+      const ref = m[1].trim();
+      if (!ref || TECH_NAMES.test(ref) || /^https?:/i.test(ref) || existsInWorkspace(ref)) continue;
+      missing.add(ref);
+    }
+  }
+  const replyLower = String(reply ?? '').toLowerCase();
+  return [...missing].slice(0, 3).filter((ref) => !(replyLower.includes(path.basename(ref).toLowerCase()) && MISSING_WORDING.test(reply)));
+}
+
 /** Commands the reply presents for the user to run (inline code or code-block lines). */
 export function suggestedCommands(reply: string): string[] {
   const out = new Set<string>();

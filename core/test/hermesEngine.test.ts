@@ -175,6 +175,7 @@ describe('HermesEngine & HermesEngineAdapter', () => {
         mockServerBaseUrl = `http://127.0.0.1:${mockServerPort}`;
         process.env.HERMES_URL = mockServerBaseUrl;
         process.env.HERMES_ENABLED = 'true';
+        process.env.PANDESH_HERMES_UNCONFINED = '1';
         process.env.HERMES_API_KEY = 'test-hermes-secret-key';
         process.env.HERMES_OLLAMA_PROVIDER = 'test-ollama';
         resolve();
@@ -185,6 +186,7 @@ describe('HermesEngine & HermesEngineAdapter', () => {
   afterEach(async () => {
     delete process.env.HERMES_URL;
     delete process.env.HERMES_ENABLED;
+    delete process.env.PANDESH_HERMES_UNCONFINED;
     delete process.env.HERMES_API_KEY;
     delete process.env.HERMES_OLLAMA_PROVIDER;
     if (mockServer) {
@@ -582,6 +584,13 @@ describe('HermesEngine & HermesEngineAdapter', () => {
     };
     const engine4 = await (executor as any).selectEngine(generalContext, 'baat_kar');
     expect(engine4).toBe('pi');
+  });
+
+  it('a task given to Hermes is refused while its own file and terminal tools are not confined by Core', async () => {
+    delete process.env.PANDESH_HERMES_UNCONFINED;
+    const executor = new RuntimeExecutor(db, broadcaster);
+    const result = await (executor as any).selectEngine({ selectedProvider: 'ollama', approvalPolicy: { worker: 'hermes' }, modelSelection: { requiredCapabilities: {} } }, 'saath_kar');
+    expect(result).toMatchObject({ refused: expect.stringMatching(/not confined/) });
   });
 
   it('an explicitly chosen engine or provider that cannot run is refused, never replaced', async () => {

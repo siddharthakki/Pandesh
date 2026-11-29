@@ -1728,16 +1728,18 @@ export function buildRouter(
   }));
 
   router.post('/v1/notifications/channel', (ctx) => {
-    const key = requireIdempotencyKey(ctx);
+    requireIdempotencyKey(ctx);
     const body = asRecord(ctx.body);
-    return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'notifications.channel' }, ctx.body, () => ({
+    // A heartbeat upsert (the desktop sends it every 30 s): repeating it is harmless, and recording a replay row for each
+    // one wrote 120 rows an hour (34,236 so far).
+    return {
       status: 200,
       body: notificationOutbox.registerChannel(ctx.db, {
         channel: requireString(body, 'channel'),
         supported: body.supported === true,
         detail: typeof body.detail === 'string' ? body.detail : '',
       }),
-    }));
+    };
   });
 
   router.post('/v1/notifications/test', (ctx) => {
@@ -2582,6 +2584,8 @@ export function buildRouter(
 
   router.post('/v1/command-queue/offer-next', (ctx) => {
     const key = requireIdempotencyKey(ctx);
+    // Nothing queued: nothing to offer, nothing to replay. (Every poll used to leave an idempotency row behind.)
+    if (!commandQueue.hasQueuedWork(ctx.db)) return { status: 200, body: { item: null } };
     return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'command-queue.offer-next' }, ctx.body, () => ({
       status: 200,
       body: { item: commandQueue.offerNextConfirmation(ctx.db, Date.now(), commandQueue.resolveConfirmationMs()) },

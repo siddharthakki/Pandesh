@@ -12,7 +12,7 @@ import { createConversation, listMessages } from '../domain/conversations';
 import { createPendingAttachment, finalizeAttachment } from '../domain/attachments';
 import { CoreError } from '../domain/errors';
 import type { ModelSelectionEvidence } from '../shared/wireTypes';
-import { AUTO_MUTATION_MODEL, AUTO_QUESTION_MODEL } from '../domain/modelRouting';
+import { AUTO_RETAINED_MODEL, AUTO_PRIMARY_MODEL } from '../domain/modelRouting';
 import { LOCAL_CORE_QUESTION_PROFILE } from '../runtime/localCoreQuestion';
 
 let dir: string;
@@ -42,7 +42,7 @@ describe('submitRequest: one atomic Core submission path (audit F1/F5)', () => {
     const result = submitRequest(db, {
       clientId: 'client-explicit', currentMessage: 'Inspect this repository', requestedMode: 'saath_kar',
       selectedProvider: 'ollama', selectedModel: 'operator:model', modelSelection: explicit,
-      installedModelsCatalog: { reachable: true, models: [AUTO_QUESTION_MODEL] },
+      installedModelsCatalog: { reachable: true, models: [AUTO_PRIMARY_MODEL] },
       correlationId: 'explicit-model',
     });
     expect(getAttemptContext(db, result.attempt.id).modelSelection).toEqual(explicit);
@@ -52,22 +52,22 @@ describe('submitRequest: one atomic Core submission path (audit F1/F5)', () => {
     const result = submitRequest(db, {
       clientId: 'client-auto', currentMessage: 'Explain the delivery manifest', requestedMode: 'saath_kar',
       toolPermissionPolicy: { profile: LOCAL_CORE_QUESTION_PROFILE },
-      installedModelsCatalog: { reachable: true, models: [AUTO_QUESTION_MODEL, AUTO_MUTATION_MODEL] },
+      installedModelsCatalog: { reachable: true, models: [AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL] },
       correlationId: 'auto-question',
     });
-    expect(getAttemptContext(db, result.attempt.id).selectedModel).toBe(AUTO_QUESTION_MODEL);
+    expect(getAttemptContext(db, result.attempt.id).selectedModel).toBe(AUTO_PRIMARY_MODEL);
   });
 
   it('falls through to the next installed question model with honest candidate evidence', () => {
     const result = submitRequest(db, {
       clientId: 'client-auto-fallback', currentMessage: 'Explain the delivery manifest', requestedMode: 'saath_kar',
       toolPermissionPolicy: { profile: LOCAL_CORE_QUESTION_PROFILE },
-      installedModelsCatalog: { reachable: true, models: [AUTO_MUTATION_MODEL] },
+      installedModelsCatalog: { reachable: true, models: [AUTO_RETAINED_MODEL] },
       correlationId: 'auto-question-fallback',
     });
     const selection = getAttemptContext(db, result.attempt.id).modelSelection!;
-    expect(selection.selectedModel).toBe(AUTO_MUTATION_MODEL);
-    expect(selection.candidates.find((candidate) => candidate.model === AUTO_QUESTION_MODEL)).toMatchObject({ available: false });
+    expect(selection.selectedModel).toBe(AUTO_RETAINED_MODEL);
+    expect(selection.candidates.find((candidate) => candidate.model === AUTO_PRIMARY_MODEL)).toMatchObject({ available: false });
   });
 
   it('freezes bounded Baat repository context while preserving the exact durable user message', () => {

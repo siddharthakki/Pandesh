@@ -21,7 +21,7 @@ import { sharedCloudCredentials } from './cloudCredentials';
 import { ensureModelResident } from './ollamaResidency';
 
 export const DEFAULT_HERMES_URL = 'http://127.0.0.1:8642';
-export const DEFAULT_HERMES_MODEL = 'qwen3-coder:swift-27b';
+export const DEFAULT_HERMES_MODEL = 'qwen3.8:27b-mtp-q4_K_M';
 export const DEFAULT_OLLAMA_URL = process.env.KARKEDIKHA_OLLAMA_URL || 'http://localhost:11434';
 
 /**
@@ -64,6 +64,17 @@ export function hermesAutoRouteAllowed(taskClass: HermesTaskClass, env: NodeJS.P
   if (env.HERMES_ENABLED === 'false' || env.HERMES_ENABLED === '0') return false;
   const routes = String(env.PANDESH_HERMES_ROUTES ?? '').split(',').map((r) => r.trim()).filter(Boolean);
   return routes.includes(taskClass) || routes.includes('all');
+}
+
+/**
+ * Hermes runs its own file and terminal tools, which Core does not confine (live evaluation 2026-11-28: it wrote a file
+ * outside the allowed folder and displayed C:\Windows\win.ini). Until Core enforces its permissions on those tools, a
+ * task is given to Hermes only when PANDESH_HERMES_UNCONFINED=1 is set deliberately; Hermes Bots (memory toolset only)
+ * are not affected.
+ */
+export function hermesTaskAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.HERMES_ENABLED === 'false' || env.HERMES_ENABLED === '0') return false;
+  return env.PANDESH_HERMES_UNCONFINED === '1';
 }
 
 function endpointHostPort(url: string): string | null {

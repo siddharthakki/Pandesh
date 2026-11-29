@@ -10,7 +10,7 @@ import {
   resolveOpenRouterConfig,
   OPENROUTER_OFFICIAL_API_BASE,
 } from '../src/host/desktopConfig';
-import { AUTO_CHAT_MODEL } from '../../../core/domain/modelRouting';
+import { AUTO_PRIMARY_MODEL } from '../../../core/domain/modelRouting';
 import { RENDERER_VISIBLE_KEYS } from '../src/ipc';
 
 describe('desktop provider config', () => {
@@ -42,7 +42,7 @@ describe('desktop provider config', () => {
 
     // No stale editor setting (not even the deprecated qwen2.5:14b one) ever
     // wins here now — see AI_OS_STATE.md's model-ownership correction.
-    expect(resolved.model).toBe(AUTO_CHAT_MODEL);
+    expect(resolved.model).toBe(AUTO_PRIMARY_MODEL);
     expect(resolved.model).not.toBe('workspace-local:7b');
     expect(resolved.model).not.toBe('qwen2.5:14b');
     expect(resolved.source).toBe('auto-default');
@@ -60,7 +60,7 @@ describe('desktop provider config', () => {
       appdata: path.join(root, 'appdata'),
       env: {},
     });
-    expect(resolved.model).toBe(AUTO_CHAT_MODEL);
+    expect(resolved.model).toBe(AUTO_PRIMARY_MODEL);
     expect(resolved.source).toBe('auto-default');
   });
 

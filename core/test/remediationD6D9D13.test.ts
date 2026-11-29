@@ -12,7 +12,7 @@ import type { CoreDatabase } from '../db/connection';
 import { getAttempt } from '../domain/attempts';
 import { ensureCapabilityAttempt } from '../domain/capabilityDispatch';
 import { settleIdleCapabilityAnchorsOnBoot } from '../domain/bootReconciliation';
-import { routeModel, AUTO_CHAT_MODEL } from '../domain/modelRouting';
+import { routeModel, AUTO_PRIMARY_MODEL } from '../domain/modelRouting';
 import { auditPromises } from '../runtime/assistantStatus';
 
 let dir: string;
@@ -68,8 +68,8 @@ describe('D9: Auto routing only selects what is installed', () => {
   });
 
   it('uses the installed chat model for a question before falling back', () => {
-    const evidence = routeModel('saath_kar', undefined, { reachable: true, models: [AUTO_CHAT_MODEL] } as any);
-    expect(evidence.selectedModel).toBe(AUTO_CHAT_MODEL);
+    const evidence = routeModel('saath_kar', undefined, { reachable: true, models: [AUTO_PRIMARY_MODEL] } as any);
+    expect(evidence.selectedModel).toBe(AUTO_PRIMARY_MODEL);
   });
 });
 

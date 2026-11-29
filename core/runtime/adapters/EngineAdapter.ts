@@ -111,7 +111,7 @@ export class HermesEngineAdapter implements EngineAdapter {
       },
       body: JSON.stringify({
         prompt,
-        model: options?.model || 'qwen3-coder:swift-27b',
+        model: options?.model || 'qwen3.8:27b-mtp-q4_K_M',
         workspace_root: options?.workingDirectory,
         idempotency_key: idempotencyKey,
       }),
