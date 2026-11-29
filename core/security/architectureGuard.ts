@@ -58,6 +58,9 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   // Launches the host browser (path from the host-pinned env var or fixed install paths, never model input)
   // with a fixed argv and no shell, and force-kills only the PIDs it recorded itself (taskkill, no shell).
   'core/runtime/browserSession.ts',
+  // Project Ports: starts a registered project's own dev-server command (from the project's saved configuration, never model
+  // input) with a fixed argv, no shell, hidden window; the PID is recorded in the port manager's ownership registry.
+  'core/runtime/projectPorts.ts',
   'core/runtime/missionLoop.ts',
   'core/runtime/missionDiffReview.ts',
   'core/runtime/missionSearch.ts',

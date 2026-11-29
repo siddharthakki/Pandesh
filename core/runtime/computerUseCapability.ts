@@ -26,7 +26,7 @@ import { runPowerShellScript } from './windowsShellExec';
 import type { ImageInspector } from './localVisionInspector';
 
 /** Tools that read the person's whole screen or every window title: never run without their OK. */
-export const SCREEN_READING_TOOLS: ReadonlySet<string> = new Set(['desktop_screenshot', 'desktop_windows_list']);
+export const SCREEN_READING_TOOLS: ReadonlySet<string> = new Set(['desktop_screenshot', 'desktop_windows_list', 'desktop_act']);
 const MAX_OUTPUT_CHARS = 24_000;
 
 /**
@@ -93,6 +93,75 @@ $callback = [KkdWin+EnumWindowsProc]{
 }
 [void][KkdWin]::EnumWindows($callback, [IntPtr]::Zero)
 @($rows) | ConvertTo-Json -Compress
+`;
+
+/**
+ * Acts on a running Windows app through UI Automation (the accessibility tree every Windows app already exposes) and
+ * SendKeys: no per-app tool. The target window must match exactly one visible window title; a text field that already
+ * holds text is not overwritten unless the model says the user asked for that (live 2026-11-29: a test write into a
+ * Notepad window replaced an open tab's text because the title also matched that tab). Returns what it did, read back.
+ */
+const DESKTOP_ACT_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class KkdInput {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+}
+"@
+$UIA = [System.Windows.Automation.AutomationElement]
+$root = $UIA::RootElement
+$hits = @()
+foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+  if ($w.Current.Name -like "*$Window*") { $hits += $w }
+}
+if ($hits.Count -eq 0) { Write-Output "NOT DONE: no window whose title contains '$Window'"; exit 3 }
+if ($hits.Count -gt 1) { Write-Output ("NOT DONE: " + $hits.Count + " windows match '$Window': " + (($hits | ForEach-Object { "'" + $_.Current.Name + "'" }) -join ', ') + ". Use a more exact title."); exit 3 }
+$win = $hits[0]
+[void][KkdInput]::ShowWindow([IntPtr]$win.Current.NativeWindowHandle, 9)
+[void][KkdInput]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle)
+function Find-El($name) {
+  $all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  $exact = $null; $part = $null
+  foreach ($e in $all) {
+    $n = $e.Current.Name; $id = $e.Current.AutomationId
+    if ($n -eq $name -or $id -eq $name) { $exact = $e; break }
+    if (-not $part -and $n -and $n -like "*$name*") { $part = $e }
+  }
+  if ($exact) { return $exact } else { return $part }
+}
+switch ($Action) {
+  'click' {
+    $el = Find-El $Element
+    if (-not $el) { Write-Output "NOT DONE: no control named '$Element' in '$($win.Current.Name)'"; exit 3 }
+    $p = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); Write-Output "Invoked '$($el.Current.Name)' ($($el.Current.ControlType.ProgrammaticName)) via UI Automation" }
+    else {
+      $r = $el.Current.BoundingRectangle
+      [void][KkdInput]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+      [KkdInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [KkdInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+      Write-Output "Clicked the centre of '$($el.Current.Name)' (no invoke pattern)"
+    }
+  }
+  'set_text' {
+    $el = if ($Element) { Find-El $Element } else { $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document))) }
+    if (-not $el) { Write-Output "NOT DONE: no text control found"; exit 3 }
+    $p = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) {
+      if ($p.Current.Value -and $p.Current.Value.Length -gt 0 -and $Replace -ne 'true') { Write-Output "NOT DONE: '$($el.Current.Name)' in '$($win.Current.Name)' already holds $($p.Current.Value.Length) characters; set replace=true only if the user asked to overwrite them"; exit 3 }
+      $p.SetValue($Text); Write-Output "Set value; read back: $($p.Current.Value)" }
+    else { $el.SetFocus(); [System.Windows.Forms.SendKeys]::SendWait(($Text -replace '([+^%~(){}\[\]])', '{$1}')); Write-Output "Typed into '$($el.Current.Name)' (no value pattern)" }
+  }
+  'type' {
+    [System.Windows.Forms.SendKeys]::SendWait(($Text -replace '([+^%~(){}\[\]])', '{$1}')); Write-Output "Typed $($Text.Length) characters into '$($win.Current.Name)'"
+  }
+  'key' { [System.Windows.Forms.SendKeys]::SendWait($Text); Write-Output "Sent keys $Text to '$($win.Current.Name)'" }
+  default { Write-Output "NOT DONE: unknown action $Action"; exit 2 }
+}
 `;
 
 export function createComputerUseCapabilityAdapter(options: ComputerUseCapabilityOptions = {}): GovernedCapabilityAdapter {
@@ -173,6 +242,27 @@ ${SCREENSHOT_CONTENTS_NOTE}`
     };
   }
 
+  async function act(call: ModelToolCall): Promise<ToolExecutionResult> {
+    const a = (call.arguments ?? {}) as Record<string, unknown>;
+    const action = String(a.action ?? '');
+    const windowTitle = String(a.window ?? '').trim();
+    if (!['click', 'set_text', 'type', 'key'].includes(action)) return failure('NOT DONE: action must be click, set_text, type or key', 'invalid_arguments');
+    if (!windowTitle) return failure('NOT DONE: window (part of the target window title) is required', 'invalid_arguments');
+    if (action === 'click' && !String(a.element ?? '').trim()) return failure('NOT DONE: click needs the element name', 'invalid_arguments');
+    if ((action === 'type' || action === 'key' || action === 'set_text') && typeof a.text !== 'string') return failure('NOT DONE: text is required', 'invalid_arguments');
+    const header = [
+      `$Action = ${psQuote(action)}`,
+      `$Window = ${psQuote(windowTitle)}`,
+      `$Element = ${psQuote(String(a.element ?? ''))}`,
+      `$Text = ${psQuote(String(a.text ?? ''))}`,
+      `$Replace = ${psQuote(a.replace === true ? 'true' : 'false')}`,
+    ].join(String.fromCharCode(10));
+    const result = await run(`${header}${String.fromCharCode(10)}${DESKTOP_ACT_SCRIPT}`, { maxOutputChars: 4_000, timeoutMs: 30_000 });
+    const out = result.output.trim();
+    if (!result.succeeded || out.startsWith('NOT DONE')) return failure(out || 'the desktop action failed', 'computer_act_failed');
+    return { status: 'succeeded', exitCode: 0, output: `${out}. Done through Windows UI Automation; confirm the effect from the window itself (desktop_windows_list or a screenshot with a question) before telling the user it worked.`, resultCategory: 'computer_acted', normalizedArguments: { action, window: windowTitle, element: String(a.element ?? '') } };
+  }
+
   return {
     id: 'computer-use',
     definitions: () => [
@@ -186,8 +276,13 @@ ${SCREENSHOT_CONTENTS_NOTE}`
         description: 'List the visible top-level Windows windows (title and owning process id). Changes nothing, but asks the user first every time. Only when the user asks which apps or windows are open; never to find out what Pandesh itself shows.',
         parameters: { type: 'object', properties: {}, required: [] },
       },
+      {
+        name: 'desktop_act',
+        description: 'Act on a running Windows app through UI Automation: click a named control (button, menu item, tab), set the text of a field, type text or press keys (SendKeys syntax, e.g. ^s) in a window. `window` is part of the target window title and must match exactly one window; open the app first with open_app and list windows if unsure. A field that already holds text is refused unless replace=true. It asks the user first every time. Use it for operating apps the user asked about; never for passwords, payment details or sending messages without their approval. Cannot reach apps running as administrator.',
+        parameters: { type: 'object', properties: { action: { type: 'string', enum: ['click', 'set_text', 'type', 'key'] }, window: { type: 'string', description: 'Part of the target window title.' }, element: { type: 'string', description: 'Name or automation id of the control (click, set_text). set_text without it uses the main document/edit area.' }, text: { type: 'string', description: 'Text to type or set, or the key sequence.' }, replace: { type: 'boolean', description: 'Allow overwriting text that is already in the field. Only when the user asked for it.' } }, required: ['action', 'window'] },
+      },
     ],
-    // Both tools read the person's whole screen: consequential, so dispatch asks before every call and no Auto grant covers it.
+    // These tools read or drive the person's whole screen: consequential, so dispatch asks before every call and no Auto grant covers it.
     classify: () => 'consequential',
     health: () => ({
       state: process.platform === 'win32' ? 'available' : 'unavailable',
@@ -198,6 +293,7 @@ ${SCREENSHOT_CONTENTS_NOTE}`
       switch (call.name) {
         case 'desktop_screenshot': return screenshot(call);
         case 'desktop_windows_list': return listWindows();
+        case 'desktop_act': return act(call);
         default: return Promise.resolve(failure(`unknown tool '${call.name}'`, 'invalid_arguments'));
       }
     },
