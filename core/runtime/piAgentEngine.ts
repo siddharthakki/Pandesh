@@ -5146,6 +5146,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       // outline or savings plan to the Desktop, the write is refused, and the good answer is replaced by NOT DONE (live
       // 2026-11-29, "Outline a savings plan ..."). A request that names a file, save or export, or a chat that already wrote, keeps it.
       if (!selectedWorkspace && !asksToMakeOutsideChat(requestText) && !/\b(?:file|folder|save|put|store|export|document|desktop|download)\b/i.test(requestText) && !recentToolNames.includes('write_file')) activeToolNames.delete('write_file');
+      // A message that lists its own items ("Which of these tasks look stale? A: ...; B: ...") is answered from them: the record readers are withheld so the stored tasks are not read instead (retest 2026-11-29).
+      if (suppliesItsOwnData(requestText) && !/\b(?:my|our)\s+(?:open\s+|stored\s+|saved\s+)?(?:tasks?|projects?|calendar|mail|emails?|files?)\b/i.test(requestText)) for (const name of ['list_tasks', 'list_projects', 'search_files', 'list_files']) activeToolNames.delete(name);
       const addable = hiddenGroups(allNames, activeToolNames, capabilityMarks);
       if (addable.length > 0) {
         tools.push({
