@@ -43,11 +43,12 @@ import {
   resolveMemoryContradiction,
 } from '../domain/memory';
 import { MEMORY_SCOPE_FILTER_ARG } from '../domain/memory';
+import { setMemoryLearningPolicy } from '../domain/memoryLearning';
 import type { AffectedEntityInput } from '../domain/memory';
 
 export const MEMORY_CAPABILITY_ID = 'memory';
 
-export const MEMORY_CONSEQUENTIAL_TOOLS = ['memory_remember', 'memory_correct', 'memory_resolve_contradiction', 'memory_forget'] as const;
+export const MEMORY_CONSEQUENTIAL_TOOLS = ['memory_remember', 'memory_correct', 'memory_resolve_contradiction', 'memory_forget', 'memory_learning_policy'] as const;
 export const MEMORY_READ_ONLY_TOOLS = ['memory_recall', 'memory_impact', 'memory_export'] as const;
 export const MEMORY_TOOL_NAMES: readonly string[] = [...MEMORY_CONSEQUENTIAL_TOOLS, ...MEMORY_READ_ONLY_TOOLS];
 
@@ -248,6 +249,16 @@ const definitions: ModelToolDefinition[] = [
     },
   },
   {
+    name: 'memory_learning_policy',
+    description:
+      'Switch automatic learning on or off. Call it ONLY when the user says so (for example "learn what I tell you without asking each time" or "ask me before remembering again"). Consequential: the user approves this one call. While on, plain facts and preferences the user states are remembered and corrected without a card each time; sensitive information and anything that looks like a secret still asks, and permissions are never changed by memory.',
+    parameters: {
+      type: 'object',
+      properties: { enabled: { type: 'boolean', description: 'true = learn plain facts and preferences automatically; false = ask for each one.' } },
+      required: ['enabled'],
+    },
+  },
+  {
     name: 'memory_forget',
     description: 'Forget (tombstone) one remembered fact so it is no longer recalled as active. Consequential — requires approval. The governed deletion itself remains auditable.',
     parameters: {
@@ -397,6 +408,10 @@ export function createMemoryCapabilityAdapter(options: MemoryCapabilityOptions):
             evidence: result.evidence,
             note: result.changed ? `Corrected: the old fact ${result.previous.id} is forgotten; the active fact is now ${result.memory.id}.` : 'Nothing changed: the stored value already equals the correction.',
           }, result.changed ? 'memory_correct_succeeded' : 'memory_correct_deduplicated', safeArgs);
+        }
+        case 'memory_learning_policy': {
+          const policy = setMemoryLearningPolicy(db, args.enabled === true, ctx.approvalId ?? null);
+          return ok({ enabled: policy.enabled, note: policy.enabled ? 'Automatic learning is on: plain facts and preferences are remembered without a card each time. Sensitive information still asks.' : 'Automatic learning is off: every memory write asks first.' }, 'memory_learning_policy_set', safeArgs);
         }
         case 'memory_forget': {
           const result = forgetMemory(db, {

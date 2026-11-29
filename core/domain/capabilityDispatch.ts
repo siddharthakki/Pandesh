@@ -50,6 +50,7 @@ import type { ExecutionGrant } from '../security/types';
 import { decidePermission, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR } from './permissionModes';
 import { agentScopeForAttempt, allowedMemoryScopes, checkEgress, checkMemoryArguments, checkPathArguments, getAgentDefinition, isToolAllowed, recordScopeRefusal } from './agents';
 import { MEMORY_SCOPE_FILTER_ARG } from './memory';
+import { getMemoryLearningPolicy, mayLearnWithoutCard } from './memoryLearning';
 import { parseBaselineIdentity, type WriteBaselineIdentity, type WriteProposalPresentation } from '../runtime/writeProposal';
 import {
   CORE_POLICY_ACTOR,
@@ -1065,6 +1066,24 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     });
     recordPermissionDecision(db, { attemptId: input.permissionScope ?? input.scopeIdentity ?? attemptId, toolName: input.toolName, arguments: input.arguments, decision: permission, approvalId: approval.id });
     const invocation = await executeAndRecord(db, registry, attemptId, input, undefined, approval.id, input.proposal?.expectedBaseline, input.proposal?.expectedResultSha256, envelope);
+    return { outcome: 'executed', attemptId, toolInvocation: invocation };
+  }
+
+  // The owner switched automatic learning on once (memory_learning_policy): a plain fact or preference needs no card each time.
+  // The write still gets its own approval record (Core policy), so consentApprovalId traces every learned fact to the policy.
+  if (!existing && mayLearnWithoutCard(db, input.toolName, input.arguments)) {
+    const policy = getMemoryLearningPolicy(db);
+    const approval = createApproval(db, {
+      attemptId,
+      kind: 'mutation',
+      summary: { ...summary, policyDecision: 'auto_authorize', policyReason: 'automatic learning is on (memory_learning_policy)', learningPolicyGrantApprovalId: policy.grantApprovalId },
+      ...(actionArguments ? { actionArguments } : {}),
+      actor: CORE_POLICY_ACTOR,
+      clientId: input.clientId,
+      initialResolution: 'approved',
+      resolvedBy: CORE_POLICY_ACTOR,
+    });
+    const invocation = await executeAndRecord(db, registry, attemptId, input, undefined, approval.id, undefined, undefined, envelope);
     return { outcome: 'executed', attemptId, toolInvocation: invocation };
   }
 

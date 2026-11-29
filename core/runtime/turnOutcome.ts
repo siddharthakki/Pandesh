@@ -88,6 +88,7 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   'memory_remember',
   'memory_forget',
   'memory_correct',
+  'memory_learning_policy',
   'memory_resolve_contradiction',
   'schedule_task',
   'cancel_scheduled_task',
