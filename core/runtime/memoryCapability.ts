@@ -174,7 +174,9 @@ const definitions: ModelToolDefinition[] = [
           },
         },
       },
-      required: ['memoryType', 'scopeType', 'scopeId', 'subject', 'predicate', 'value', 'sensitivity'],
+      // Only the fact itself is required: the adapter defaults the rest (user scope, internal sensitivity). A small model that has to fill
+      // seven fields fails the schema check before the call ever runs, and then says it saved something.
+      required: ['value'],
     },
   },
   {
