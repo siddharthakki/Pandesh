@@ -233,6 +233,15 @@ describe('Auto with a standing authorization', () => {
     expect(web('invoice for siddhu.example@example.com IBAN DE89370400440532013000').decision).toBe('review');
   });
 
+  it('governed_research, the chat research tool, follows the same web research authorization', () => {
+    setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
+    grant(['web_research_public']);
+    const turn = submit('research').attempt.id;
+    const gov = (query: string) => decidePermission(db, { attemptIds: [turn], toolName: 'governed_research', arguments: { query }, mutating: true });
+    expect(gov('best 4 bay NAS for a home lab 2026 reviews').decision).toBe('auto_authorize');
+    expect(gov('invoice for siddhu.example@example.com IBAN DE89370400440532013000').decision).toBe('review');
+  });
+
   it('rejects bad grants: unknown categories, no expiry, scripts that do not exist', () => {
     expect(() => grant(['buy_anything'])).toThrow(/not something a standing authorization can cover/);
     expect(() => grant(['workspace_validation'], 0)).toThrow(/expiry/);

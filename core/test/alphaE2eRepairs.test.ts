@@ -120,3 +120,10 @@ describe('alpha e2e: tool groups for software updates and projects', () => {
     expect(groupsForText('Create a test project named Pandesh Alpha Playground with three tasks').has('projects')).toBe(true);
   });
 });
+
+describe('learning-setting claims (Build 199 live check)', () => {
+  it('withholds "I have enabled the Automatic Learning policy" when memory_learning_policy did not run', () => {
+    expect(withholdUnsupportedActionClaims('I\'ve updated your settings. I have enabled the Automatic Learning policy, so I will remember facts.', ['memory_recall']).withheld.length).toBeGreaterThan(0);
+    expect(withholdUnsupportedActionClaims('I have enabled the Automatic Learning policy.', ['memory_learning_policy']).withheld).toEqual([]);
+  });
+});

@@ -672,7 +672,7 @@ function matchAuthorization(auth: StandingAuthorization, input: { toolName: stri
     if (!p || /^[a-z]+:\/\//i.test(p) || !staysInside(p) || !/\.html?$/i.test(p)) return { category: null, reason: 'only a workspace-relative .html page is covered' };
     return { category: 'workspace_inspect_page', detail: p };
   }
-  if (input.toolName === 'web_research') {
+  if (input.toolName === 'web_research' || input.toolName === 'governed_research') {
     if (!has('web_research_public')) return { category: null, reason: 'web research is not authorized' };
     const query = String(input.arguments.query ?? '');
     const privacy = classifyPrivacy(query, 'public_research');
