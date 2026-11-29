@@ -73,3 +73,20 @@ describe('Ollama residency', () => {
     expect(fake.generateBodies).toEqual([{ model: 'm1', keep_alive: '30m' }]);
   });
 });
+
+describe('a model that does not load in time', () => {
+  it('reports a timeout (not a user abort) so the turn can fail fast and Auto can reroute', async () => {
+    server = http.createServer((req, res) => { if (req.url === '/api/generate') return; res.end('{}'); });
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(server!.address() as { port: number }).port}`;
+    const slow = await ensureModelResident('m1', { baseUrl: url, timeoutMs: 150 });
+    expect(slow.ok).toBe(false);
+    expect(slow.timedOut).toBe(true);
+    const ctl = new AbortController(); setTimeout(() => ctl.abort(), 50);
+    const stopped = await ensureModelResident('m1', { baseUrl: url, timeoutMs: 5000, signal: ctl.signal });
+    expect(stopped.ok).toBe(false);
+    expect(stopped.timedOut).toBe(false);
+    const { classifyFailureFingerprint } = await import('../platform/autoReroute');
+    expect(classifyFailureFingerprint('gemma4:26b timed out loading after 180 s: the local model server is busy or out of GPU memory')).toBe('timeout');
+  });
+});

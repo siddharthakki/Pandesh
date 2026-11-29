@@ -30,6 +30,8 @@ export interface ResidencyResult {
   model: string;
   durationMs: number;
   error?: string;
+  /** The load did not finish inside the time limit (Ollama busy or out of GPU memory) and the user did not stop it. */
+  timedOut?: boolean;
 }
 
 /**
@@ -54,7 +56,7 @@ export async function ensureModelResident(model: string, options: { baseUrl?: st
     await res.arrayBuffer();
     return { ok: true, model, durationMs: Date.now() - startedAt };
   } catch (err) {
-    return { ok: false, model, durationMs: Date.now() - startedAt, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, model, durationMs: Date.now() - startedAt, error: err instanceof Error ? err.message : String(err), timedOut: timeout.aborted && !options.signal?.aborted };
   }
 }
 

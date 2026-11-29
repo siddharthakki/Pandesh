@@ -1247,6 +1247,14 @@ export class PiAgentEngine implements EngineAdapter {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_started', { phase: 'loading', model: selectedModel }, actor);
       const residency = await ensureModelResident(selectedModel, { baseUrl: this.defaultUrl, signal, numCtx: baseNumCtx });
       modelResidentOk = residency.ok;
+      // The model did not load in time (Ollama wedged evicting/reloading, or the GPU is full of something else): fail now with an
+      // honest reason Auto can reroute on, instead of sending the chat into a 300 s + 300 s wait (live 2026-11-29: 10 minutes of silence).
+      if (residency.timedOut && !signal?.aborted) {
+        const reason = `${selectedModel} timed out loading after ${Math.round(residency.durationMs / 1000)} s: the local model server is busy or out of GPU memory`;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: false, timedOut: true, durationMs: residency.durationMs }, actor);
+        try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+        return { success: false, reply: `${reason}. Nothing was run.` };
+      }
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: residency.ok, durationMs: residency.durationMs }, actor);
       console.log(`[karkedikha-core ${new Date().toISOString()}] attemptId=${attemptId} stage=model_residency model=${selectedModel} ok=${residency.ok} durationMs=${residency.durationMs} numCtx=${baseNumCtx}${residency.error ? ' error=' + residency.error : ''}`);
     }
