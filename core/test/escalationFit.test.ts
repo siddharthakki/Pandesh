@@ -265,3 +265,20 @@ describe('more general-rule fixes from the concrete retests (2026-11-29)', () =>
     expect(namedDiskTargets('Water meter shows 2.5 l/h at night. Could this be a leak?')).toEqual([]);
   });
 });
+
+describe('disk targets', () => {
+  it('"this folder mention" does not name a folder called mention; "folder inbox" does', async () => {
+    const { namedDiskTargets } = await import('../runtime/diskObservation');
+    expect(namedDiskTargets('Which files in this folder mention the word budget?')).toEqual([]);
+    expect(namedDiskTargets('Count the files in folder inbox')).toContain('inbox');
+  });
+});
+
+describe('facts the user states about themselves are data in the message', () => {
+  it('first-person statements with figures count; action requests do not', async () => {
+    const { suppliesItsOwnData } = await import('../runtime/makeIntent');
+    expect(suppliesItsOwnData('I have reminders at 9:00, 10:00 and 15:00 and a meeting from 9:30 to 11:00. Which reminders should be deferred?')).toBe(true);
+    expect(suppliesItsOwnData('I drank 0.5 l at 8:00, 0.3 l at 11:00. How much is left of 2 l?')).toBe(true);
+    expect(suppliesItsOwnData('I have a meeting at 14:00, please book a room for 15:30 and send Anna 2 invites')).toBe(false);
+  });
+});

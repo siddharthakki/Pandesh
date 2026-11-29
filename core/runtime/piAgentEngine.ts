@@ -2248,7 +2248,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'search_files',
         label: 'search_files',
-        description: 'Search for files by exact name, partial name, or extension within authorized project folders or search roots.',
+        description: 'Search for files by exact name, partial name, or extension within authorized project folders or search roots. Matches file NAMES only, never what is written inside them: to find a word inside files, list the folder and read the files.',
         parameters: {
           type: 'object',
           properties: {
@@ -5865,6 +5865,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Draft-only / "don't create anything" requests: models answered them with refusals or confessions about what they did not do (about 1 run in 4, 2026-11-29).
     if (asksForTextOnly(requestText)) addTurnFact('TEXT ONLY: the user wants only text in this reply (a draft, suggestion, plan or answer) and nothing created, sent or saved. Write that text now, directly. Do not refuse, do not describe what you did or did not do, and do not offer to send or save it unless asked.');
     // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.
+    // A chosen folder is where the user's own words point: "the inbox folder", "data/sales.csv" are relative to it. Measured on a scratch instance (2026-11-29): models searched Documents/Downloads/Desktop for them instead and stopped at a consent card.
+    if (selectedWorkspace && !cloudTarget) addTurnFact(`WORKSPACE FIRST: the user chose ${selectedWorkspace}. Folders and files named in the request ("the inbox folder", "folderA", "data/sales.csv", "this folder") are inside it. Use list_directory and read_file there first, with paths under ${selectedWorkspace}. Search elsewhere only if the name is not found in it. Do not ask for the path.`);
     if (suppliesItsOwnData(requestText)) addTurnFact("DATA IN THE MESSAGE: the items, figures or text to work on are written in the user's message itself. Use exactly those. Do not look anything up with a tool and do not replace them with the user's stored tasks, files, mail or calendar.");
     if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
     addTurnFact(skillGuidance);
