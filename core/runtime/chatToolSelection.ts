@@ -310,6 +310,8 @@ export interface ToolSelectionInput {
   recentToolNames?: Iterable<string>;
   /** Governed capability tools: which capability owns each, and whether the bridge deferred it. */
   capabilities?: ReadonlyMap<string, CapabilityMark>;
+  /** The user switched automatic learning on: a message about themselves also gets the memory tools, so a stated fact can be saved. */
+  learningOn?: boolean;
 }
 
 export interface ToolSelection {
@@ -336,6 +338,7 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
       if (g && !matched.has(g)) matched.set(g, 'recent_tool');
     }
   }
+  if (input.learningOn && matched.has('personal') && !matched.has('memory')) matched.set('memory', 'request');
   // Managing mail needs the reading tools too (find the message, then draft or sort).
   if (matched.has('email_manage') && !matched.has('email')) matched.set('email', matched.get('email_manage')!);
   const offered = new Set<string>();
