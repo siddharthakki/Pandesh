@@ -5640,6 +5640,7 @@ ${availableToolNames.has('capability_explain') ? `- "What can you do / can you s
 
     const webResearchPromptSection = availableToolNames.has('web_research') || availableToolNames.has('governed_research') ? `7. WEB RESEARCH:
 - For anything current ("latest", news, releases, prices, comparisons, documentation) or any request for sources, call 'web_research' (several focused queries if needed) instead of answering from memory.
+- A recommendation or choice (what to buy, which tool, app, model or repository to use, how to build something) is researched first, never answered from memory alone: search for existing, proven solutions (open-source projects, products, integrations) before suggesting anything to build; check them against what is known about the user's PC, projects and past decisions ('memory_recall', 'get_system_info'); say which claims are documented (a vendor page, a README) and which you verified yourself; end with ONE recommendation and the reason, and say what would change it. Prefer adopting an existing solution over building one.
 - Cite claims with the evidence markers and list each source's real URL from the tool output. Never invent a URL, title or date; if evidence is thin, say so.
 - Name only companies, employers, job titles, prices and links that appear in the research results or in the user's own files, each with its marker. General advice from your own knowledge must not name companies.
 ` : '';

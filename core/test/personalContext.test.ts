@@ -92,6 +92,11 @@ describe('personal context', () => {
     expect(local.section).toMatch(/overengineer/);
     expect(buildPersonalContextSection(db, { message: 'What is 17 times 23?', localModel: false }).section).toBe('');
   });
+  it('a small store is shown whole, so a differently worded question still finds the fact', () => {
+    fact('home server', 'hardware', 'Synology DS923+ network storage with four bays');
+    const r = buildPersonalContextSection(db, { message: 'which NAS do I have again?', localModel: true });
+    expect(r.section).toMatch(/Synology/);
+  });
   it('overview says plainly when nothing is recorded', () => {
     const o = personalOverview(db, { focus: 'all' });
     expect(o).toMatch(/nothing is remembered about you yet/);
