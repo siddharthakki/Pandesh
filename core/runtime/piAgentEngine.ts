@@ -5142,6 +5142,10 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       // Diagnostic switch (default off): offer the whole catalog, to measure task-aware selection against it.
       if (process.env.PANDESH_TOOL_SELECTION === 'all') for (const t of tools) activeToolNames.add(t.name);
       for (const name of selection.offered) activeToolNames.add(name);
+      // An answer-in-chat request with no folder chosen is not offered write_file: the model otherwise "helps" by saving an
+      // outline or savings plan to the Desktop, the write is refused, and the good answer is replaced by NOT DONE (live
+      // 2026-11-29, "Outline a savings plan ..."). A request that names a file, save or export, or a chat that already wrote, keeps it.
+      if (!selectedWorkspace && !asksToMakeOutsideChat(requestText) && !/\b(?:file|folder|save|put|store|export|document|desktop|download)\b/i.test(requestText) && !recentToolNames.includes('write_file')) activeToolNames.delete('write_file');
       const addable = hiddenGroups(allNames, activeToolNames, capabilityMarks);
       if (addable.length > 0) {
         tools.push({
@@ -7002,8 +7006,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // but no tool call this turn means nothing was actually done. Give the
     // model one chance to really act or to correct itself.
     // With automatic learning on, a reply that says something was noted or updated must be backed by the memory call whatever the user's wording was ("actually it's a 3090 Ti").
+    // A request for text in the reply (draft, outline, SEO copy, flashcards) with nothing to save, send or schedule: "here is the draft" is not a claim that a file was changed.
+    const chatTextOnlyRequest = !asksToMakeOutsideChat(ctx.currentMessage ?? prompt) && /\b(?:write|draft|make|create|generate|prepare|outline|compose)\b/i.test(ctx.currentMessage ?? prompt) && !/\b(?:remember|remind|schedule|add|delete|remove|move|rename|organi[sz]e|fix|run|set up|book|save|install|update|cancel)\b/i.test(ctx.currentMessage ?? prompt);
     const learningCheck = !cloudTarget && (() => { try { return getMemoryLearningPolicy(db).enabled; } catch { return false; } })();
-    if (toolCallsRecorded.length === 0 && ((UNBACKED_ACTION_REQUEST.test(ctx.currentMessage ?? prompt) && UNBACKED_COMPLETION_CLAIM.test(finalReply)) || (learningCheck && UNBACKED_MEMORY_CLAIM.test(finalReply))) && !signal?.aborted) {
+    if (toolCallsRecorded.length === 0 && !chatTextOnlyRequest && ((UNBACKED_ACTION_REQUEST.test(ctx.currentMessage ?? prompt) && UNBACKED_COMPLETION_CLAIM.test(finalReply)) || (learningCheck && UNBACKED_MEMORY_CLAIM.test(finalReply))) && !signal?.aborted) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_action_claim_detected', { replyPreview: finalReply.slice(0, 200) }, actor);
       try {
         await promptWithinBudget('Verification: your reply says the action was done, but you called no tool in this turn, so nothing has actually happened. Call the required tool now to really do it, then report the stored result; or tell the user plainly that it has not been done.');
@@ -7813,7 +7819,7 @@ ${screenCorrection}`;
         finalReply = `${finalReply.trimEnd()}\n\nCorrection: nothing was saved or changed in this turn — no tool carried this out, so it is not done.`;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_completion_corrected', {}, actor);
       }
-      const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, testsVerified, outputsVerified });
+      const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, testsVerified, outputsVerified, skipKinds: chatTextOnlyRequest ? ['file'] : [] });
       for (const w of guarded.withheld) withheldKinds.add(w.kind);
       withheldCount += guarded.withheld.length;
       if (guarded.withheld.length > 0) {

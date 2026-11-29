@@ -311,8 +311,9 @@ const echo = (value: string): string => {
 };
 
 /** The first category whose completion claim in `sentence` is not supported by a succeeded tool, if any. */
-export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'testsVerified' | 'outputsVerified'> = {}): ActionClaimCategory | null {
+export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'testsVerified' | 'outputsVerified' | 'skipKinds'> = {}): ActionClaimCategory | null {
   for (const category of COMPILED) {
+    if (options.skipKinds?.includes(category.kind)) continue;
     if (!category.claim.test(sentence) || !category.object.test(sentence)) continue;
     if (category.exclude?.test(sentence)) continue;
     if (category.kind === 'verified' && options.outputsVerified !== undefined) {
@@ -348,6 +349,8 @@ export interface ActionClaimOptions {
   testsVerified?: boolean;
   /** Whether the result really was checked (Core's output check passed, or a read-back/test/inspection followed the last write). */
   outputsVerified?: boolean;
+  /** Claim kinds not checked at all (a chat-answer request: "here is the draft" is not a file claim). A named output file is still checked through fileExists. */
+  skipKinds?: readonly string[];
 }
 
 const OUTPUT_FILE = /(?:[A-Za-z]:[\\/][^\s`*"'<>|]+|[\w.\\/-]+)\.(?:pdf|docx?|xlsx?|pptx?|md|txt|csv|html?|json|png|jpe?g|zip|odt|rtf)\b/gi;

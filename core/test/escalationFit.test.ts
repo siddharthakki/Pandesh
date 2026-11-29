@@ -95,3 +95,19 @@ describe('a refusal of the action is not a request for it (live 2026-11-29)', ()
     expect(asksToMakeSomething('Draft a polite reply and send it to my landlord.')).toBe(true);
   });
 });
+
+describe('weak artifact words do not turn a text request into a file request (live 2026-11-29)', () => {
+  it('SEO text and outlines are chat answers; named files and saves are not', () => {
+    expect(asksToMakeSomething('Write SEO title and meta description for a page about electric bike rentals in Ulm.')).toBe(false);
+    expect(asksToMakeSomething('Outline a savings plan to save 6000 euros in 12 months.')).toBe(false);
+    expect(asksToMakeSomething('Write a short letter to my landlord and save it as letter.docx')).toBe(true);
+    expect(asksToMakeSomething('Create a web page with a contact form')).toBe(true);
+  });
+});
+
+describe('more text deliverables answered in the reply (bulk acceptance run 2026-11-29)', () => {
+  it('flashcards, minutes, FAQs and scripts are chat answers; with a file or save they are not', () => {
+    for (const t of ['Make 6 flashcards for the German days of the week.', 'Turn these notes into meeting minutes: Anna and Ben decided to ship Friday.', 'Prepare 5 FAQs for a small web design agency.', 'Draft a 30-second video script about local bread.']) expect(asksToMakeSomething(t), t).toBe(false);
+    expect(asksToMakeSomething('Make 6 flashcards and save them as cards.csv')).toBe(true);
+  });
+});
