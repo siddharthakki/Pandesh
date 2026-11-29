@@ -138,7 +138,7 @@ import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudge
 import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { createPiCloudFetch, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
-import { asksToMakeSomething as asksToMakeOutsideChat, isChatTextRequest, needsStepwiseWorking } from './makeIntent';
+import { asksToMakeSomething as asksToMakeOutsideChat, asksForTextOnly, isChatTextRequest, needsStepwiseWorking } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -5850,6 +5850,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
+    // Draft-only / "don't create anything" requests: models answered them with refusals or confessions about what they did not do (about 1 run in 4, 2026-11-29).
+    if (asksForTextOnly(requestText)) addTurnFact('TEXT ONLY: the user wants only text in this reply (a draft, suggestion, plan or answer) and nothing created, sent or saved. Write that text now, directly. Do not refuse, do not describe what you did or did not do, and do not offer to send or save it unless asked.');
     if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
     addTurnFact(skillGuidance);
 

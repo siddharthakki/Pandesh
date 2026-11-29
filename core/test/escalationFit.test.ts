@@ -175,3 +175,11 @@ describe('more chat-text forms (bulk run 2026-11-29)', () => {
     for (const t of ['Write speaker notes for a slide titled Why Backups Matter, 3 sentences.', 'Create a comparison matrix of SQLite, Postgres and MySQL. Table.', 'Suggest a simple way to log my mood daily. Do not create anything.', 'How would you politely ask to reschedule a meeting? Draft only.']) expect(isChatTextRequest(t), t).toBe(true);
   });
 });
+
+describe('asksForTextOnly', () => {
+  it('detects draft-only and negated-action requests', async () => {
+    const { asksForTextOnly } = await import('../runtime/makeIntent');
+    for (const t of ['Write a short apology for missing the call. Do not send it.', 'Suggest a way to log my mood. Do not create anything.', 'How would you ask to reschedule? Draft only.', 'Plan a week of posts.']) expect(asksForTextOnly(t), t).toBe(true);
+    for (const t of ['Send the apology to Anna', 'What is the weather in Ulm?']) expect(asksForTextOnly(t), t).toBe(false);
+  });
+});

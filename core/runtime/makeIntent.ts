@@ -61,3 +61,9 @@ export function isChatTextRequest(text: string): boolean {
   const t = String(text ?? '');
   return !asksToMakeSomething(t) && /^\s*(?:please\s+|can you\s+|could you\s+)?(?:write|draft|make|create|generate|prepare|outline|compose|turn|design|plan|describe|brainstorm|suggest|give me|list|explain|rewrite|translate|summari[sz]e|tell me|how (?:do|can|should|would)|what should)\b/i.test(t);
 }
+
+/** The user wants only text in the reply: a draft/suggestion/plan, or an explicit "don't send/create/save anything". */
+export function asksForTextOnly(text: string): boolean {
+  const t = String(text ?? '');
+  return isChatTextRequest(t) || new RegExp(NEGATED_ACTION.source, 'i').test(t) || /\b(?:draft|text|wording|outline)\s+only\b/i.test(t);
+}
