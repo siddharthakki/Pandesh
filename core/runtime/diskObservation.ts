@@ -21,7 +21,7 @@ export function namedDiskTargets(text: string): string[] {
     .replace(/=\s*[A-Za-z]+\([^\n]*/g, ' ') // spreadsheet formulas and cell ranges ("=SUM(A1:A10)/COUNT(B1:B10)") are not paths
     .replace(/\b[A-Za-z]{1,3}\d{1,7}:[A-Za-z]{1,3}\d{1,7}\b/g, ' ');
   const found = new Set<string>();
-  const add = (s: string | undefined) => { const n = norm(String(s ?? '').replace(/^["'`]+|["'`?.,;:!]+$/g, '')); if (n && n.length > 1 && n !== '.') found.add(n); };
+  const add = (s: string | undefined) => { const n = norm(String(s ?? '').replace(/^["'`]+|["'`?.,;:!]+$/g, '')); if (n && n.length > 1 && n !== '.' && !/^[a-z]{1,3}\/[a-z]{1,3}$/.test(n)) found.add(n); }; // "l/h", "km/h", "m/s" are units, not folders
   for (const p of pathTokens(t)) add(p);
   for (const m of t.matchAll(/\b([\w.-]+)\s+(?:folder|directory|dir)\b/gi)) if (!STOP.test(m[1])) add(m[1]);
   for (const m of t.matchAll(/\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?(?!(?:and|or|that|which|is|are|with|in|on|of|for)\b)([\w.-]+)/gi)) if (!STOP.test(m[1])) add(m[1]);

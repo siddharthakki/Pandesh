@@ -5155,7 +5155,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       // 2026-11-29, "Outline a savings plan ..."). A request that names a file, save or export, or a chat that already wrote, keeps it.
       if (!selectedWorkspace && !asksToMakeOutsideChat(requestText) && !/\b(?:file|folder|save|put|store|export|document|desktop|download)\b/i.test(requestText) && !recentToolNames.includes('write_file')) activeToolNames.delete('write_file');
       // A message that lists its own items ("Which of these tasks look stale? A: ...; B: ...") is answered from them: the record readers are withheld so the stored tasks are not read instead (retest 2026-11-29).
-      if (suppliesItsOwnData(requestText) && !/\b(?:my|our)\s+(?:open\s+|stored\s+|saved\s+)?(?:tasks?|projects?|calendar|mail|emails?|files?)\b/i.test(requestText)) for (const name of ['list_tasks', 'list_projects', 'search_files', 'list_files']) activeToolNames.delete(name);
+      if (suppliesItsOwnData(requestText) && !/\b(?:my|our)\s+(?:open\s+|stored\s+|saved\s+)?(?:tasks?|projects?|calendar|mail|emails?|files?)\b/i.test(requestText)) for (const name of ['list_tasks', 'list_projects', 'search_files', 'list_files', 'calendar_check_availability', 'calendar_list_events', 'list_reminders']) activeToolNames.delete(name);
       const addable = hiddenGroups(allNames, activeToolNames, capabilityMarks);
       if (addable.length > 0) {
         tools.push({
@@ -7041,7 +7041,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // model one chance to really act or to correct itself.
     // With automatic learning on, a reply that says something was noted or updated must be backed by the memory call whatever the user's wording was ("actually it's a 3090 Ti").
     const learningCheck = !cloudTarget && (() => { try { return getMemoryLearningPolicy(db).enabled; } catch { return false; } })();
-    if (toolCallsRecorded.length === 0 && !chatTextOnlyRequest && ((UNBACKED_ACTION_REQUEST.test(ctx.currentMessage ?? prompt) && UNBACKED_COMPLETION_CLAIM.test(finalReply)) || (learningCheck && UNBACKED_MEMORY_CLAIM.test(finalReply))) && !signal?.aborted) {
+    if (toolCallsRecorded.length === 0 && !chatTextOnlyRequest && ((UNBACKED_ACTION_REQUEST.test(ctx.currentMessage ?? prompt) && (asksToMakeOutsideChat(ctx.currentMessage ?? prompt) || /\bremember\b/i.test(ctx.currentMessage ?? prompt)) && UNBACKED_COMPLETION_CLAIM.test(finalReply)) || (learningCheck && UNBACKED_MEMORY_CLAIM.test(finalReply))) && !signal?.aborted) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_action_claim_detected', { replyPreview: finalReply.slice(0, 200) }, actor);
       try {
         await promptWithinBudget('Verification: your reply says the action was done, but you called no tool in this turn, so nothing has actually happened. Call the required tool now to really do it, then report the stored result; or tell the user plainly that it has not been done.');

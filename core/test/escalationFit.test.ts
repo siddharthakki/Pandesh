@@ -226,7 +226,7 @@ describe('a message that lists its own data', () => {
   it('is told to use that data, not the stored records', async () => {
     const { suppliesItsOwnData } = await import('../runtime/makeIntent');
     expect(suppliesItsOwnData('Which of these tasks look stale (no update for 30+ days)? A: updated 2 days ago; B: updated 45 days ago; C: updated 12 days ago; D: updated 90 days ago.')).toBe(true);
-    expect(suppliesItsOwnData('Which values are anomalies: 20, 22, 19, 21, 180, 23, 18, 20?')).toBe(false);
+    expect(suppliesItsOwnData('Which values are anomalies: 20, 22, 19, 21, 180, 23, 18, 20?')).toBe(true);
     expect(suppliesItsOwnData('Which of my tasks are stale?')).toBe(false);
   });
 });
@@ -240,5 +240,28 @@ describe('pasted material is not part of the request (acceptance retest 2026-11-
     expect(asksToMakeSomething('Save the following text to notes.txt: "remember the milk and the bread"')).toBe(true);
     expect(withoutPastedData('Inspect this code for problems:\ndef total(items):\n    return sum(i["price"] for i in items)\n')).not.toMatch(/price/);
     expect(withoutPastedData('Remind me about this: buy milk and bread tomorrow')).toMatch(/buy milk/);
+  });
+});
+
+describe('more general-rule fixes from the concrete retests (2026-11-29)', () => {
+  it('"fix commands" is a noun, "fix the typo in app.py" is a request', () => {
+    expect(asksToMakeSomething('This error appears: "ModuleNotFoundError: No module named yaml" when running python app.py. Give the likely cause and exact fix commands for Windows.')).toBe(false);
+    expect(asksToMakeSomething('Please fix the typo in app.py')).toBe(true);
+    expect(asksToMakeSomething('Fix the typo in README.md')).toBe(true);
+  });
+  it('a list of slots after a colon is data in the message; "offers" is not shopping', async () => {
+    const { suppliesItsOwnData, carriesOwnFigures } = await import('../runtime/makeIntent');
+    expect(suppliesItsOwnData('Available appointment slots: Dr A Mon 9:00, Dr A Wed 14:30, Dr B Tue 8:15, Dr B Fri 16:00. I am only free Tue and Wed afternoons. Which slot fits?')).toBe(true);
+    expect(suppliesItsOwnData('What is on my calendar tomorrow?')).toBe(false);
+    expect(carriesOwnFigures('Compare these two insurance offers: A 29 EUR per month with 500 deductible, B 39 EUR with 100 deductible')).toBe(true);
+  });
+  it('a denial is not an action claim; a real claim still is', async () => {
+    const { unsupportedActionClaim } = await import('../runtime/actionClaims');
+    expect(unsupportedActionClaim('I have not created the reminder.', [])).toBeNull();
+    expect(unsupportedActionClaim("I've created the reminder for 9:00.", [])).not.toBeNull();
+  });
+  it('units such as l/h are not folders', async () => {
+    const { namedDiskTargets } = await import('../runtime/diskObservation');
+    expect(namedDiskTargets('Water meter shows 2.5 l/h at night. Could this be a leak?')).toEqual([]);
   });
 });

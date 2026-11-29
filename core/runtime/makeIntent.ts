@@ -22,7 +22,9 @@ const MODIFIER_OF_TEXT = new RegExp('\\b(?:' + ARTIFACT_WORDS + '|invit(?:e|atio
 const PRODUCED_ARTIFACT = new RegExp('\\b(?:build|create|make|write|generate|draft|prepare|compose|design)\\s+(?:(?:an?|the|my|some|new|short|small|simple|quick|\\S+)\\s+){0,3}?(?:' + ARTIFACT_WORDS + ')\\b', 'i');
 
 /** Verbs that act on an existing thing: any artifact named is their target. */
-const ACTS_ON = /\b(?:organi[sz]e|fix|convert|add|edit|update|clean|compress|merge|split)\b/i;
+const VERB_LEAD = '(?:^|[.!?;,\\n:]\\s*|\\b(?:please|kindly|and|then|also|to|can you|could you|would you|will you|you|let\'s|should|must|need to|want to|that|which|who|or|so|will|would|can|could|may|might|shall|how to|how do I|how can I)\\s+)(?:(?:now|just|also|quickly|first|then)\\s+)?';
+/** In verb position only: "the exact fix commands" is a noun, "fix the typo in README.md" is a request. */
+const ACTS_ON = new RegExp(VERB_LEAD + '(?:organi[sz]e|fix|convert|add|edit|update|clean|compress|merge|split)\\b', 'i');
 
 /** A path or a file name with an extension. */
 const PATH_OR_EXTENSION = /\b[A-Za-z]:[\\/]|\w\.[a-z][a-z0-9]{1,4}\b/;
@@ -32,6 +34,9 @@ const PATH_AS_DESTINATION = /\b(?:to|into|as|called|named)\s+(?:the |a |an )?(?:
 
 /** A producing verb directly followed by a file name ("create index.html"). */
 const PRODUCED_FILE = /\b(?:create|make|write|generate|build)\s+(?:an?\s+|the\s+)?(?:\w+\s+)?\S*\w\.[a-z][a-z0-9]{1,4}\b/i;
+
+/** Code written INTO a named file ("write a unit test in tests/add.test.ts"); "the commands to run the tests in tests/x.py" has too many words between verb and noun to match. */
+const CODE_INTO_FILE = /\b(?:create|make|write|generate|build|add)\s+(?:an?\s+|the\s+|some\s+)?(?:[\w-]+\s+){0,3}(?:tests?|scripts?|modules?|classes|functions?|components?)\s+(?:in|into|at|under)\s+\S*\w\.[a-z][a-z0-9]{1,4}\b/i;
 
 /** Verbs whose whole point is a side effect somewhere else. */
 const SIDE_EFFECT_VERB = '(?:send|save|export|download|upload|install|delete|remove|rename|move|open|launch|print|publish|schedule|book|remind(?:er)?|post\\s+(?:it|this|that|to))(?:s|es|d|ed|ing)?\\b';
@@ -69,7 +74,7 @@ export function asksToMakeSomething(requestText: string): boolean {
   const text = original.replace(ARITHMETIC_ADD, ' sum ').replace(NEGATED_ACTION, ' ').replace(SAVE_MONEY, ' ').replace(MODIFIER_OF_TEXT, ' text ');
   if (!ACTION_VERB.test(text)) return false;
   if (REPLY_DESTINATION.test(original)) return false;
-  return PRODUCED_ARTIFACT.test(text) || PATH_AS_DESTINATION.test(text) || PRODUCED_FILE.test(text) || (ACTS_ON.test(text) && PATH_OR_EXTENSION.test(text)) || SIDE_EFFECT.test(text) || TOOL_OBJECT.test(text) || (ACTS_ON.test(text) && ARTIFACT_KIND.test(text));
+  return PRODUCED_ARTIFACT.test(text) || CODE_INTO_FILE.test(text) || PATH_AS_DESTINATION.test(text) || PRODUCED_FILE.test(text) || (ACTS_ON.test(text) && PATH_OR_EXTENSION.test(text)) || SIDE_EFFECT.test(text) || TOOL_OBJECT.test(text) || (ACTS_ON.test(text) && ARTIFACT_KIND.test(text));
 }
 
 /**
@@ -106,11 +111,13 @@ export function asksForTextOnly(text: string): boolean {
  */
 export function carriesOwnFigures(text: string): boolean {
   const t = String(text ?? '');
-  return (t.match(/\d+(?:[.,]\d+)?/g) ?? []).length >= 3 && !/\b(?:cheapest|where to buy|retailers?|deals?|discount|offers?|search|look up|online)\b/i.test(t);
+  return (t.match(/\d+(?:[.,]\d+)?/g) ?? []).length >= 3 && !/\b(?:cheapest|where to buy|search|look up|online)\b/i.test(t);
 }
 
 /** The message points at data it contains ("these tasks", "this table", "the following") and lists it: tools that fetch the user's own records are the wrong source. */
 export function suppliesItsOwnData(text: string): boolean {
   const t = String(text ?? '');
-  return carriesOwnFigures(t) && /\b(?:these|this|those|following|below|given)\b/i.test(t) && /:/.test(t);
+  if (!carriesOwnFigures(t) || !/:/.test(t)) return false;
+  // A pointer word ("these tasks:", "the following"), or a list after the colon ("Available slots: Dr A Mon 9:00, Dr A Wed 14:30, ...").
+  return /\b(?:these|this|those|following|below|given)\b/i.test(t) || /:[^:\n]*(?:[,;][^,;\n]*){2,}/.test(t.replace(/\d{1,2}:\d{2}/g, 'T'));
 }

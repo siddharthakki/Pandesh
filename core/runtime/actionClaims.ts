@@ -311,7 +311,11 @@ const echo = (value: string): string => {
 };
 
 /** The first category whose completion claim in `sentence` is not supported by a succeeded tool, if any. */
+/** "I have not created the reminder": a denial is not a claim. Only the negated verb is removed, so a real claim in the same sentence still counts. */
+const NEGATED_DONE = /\b(?:not|never|n't|no)\s+(?:(?:yet|actually|really|successfully|even|been)\s+)*(?:\w+ed|set|made|sent|run|done|built|written|saved|put|begun)\b/gi;
+
 export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'testsVerified' | 'outputsVerified' | 'skipKinds'> = {}): ActionClaimCategory | null {
+  sentence = sentence.replace(NEGATED_DONE, ' ');
   for (const category of COMPILED) {
     if (options.skipKinds?.includes(category.kind)) continue;
     if (!category.claim.test(sentence) || !category.object.test(sentence)) continue;
