@@ -141,3 +141,11 @@ describe('formulas are not disk paths', () => {
     expect(namedDiskTargets('Check this formula for errors: =SUM(A1:A10)/COUNT(B1:B10) when I want the average of A.')).toEqual([]);
   });
 });
+
+describe('step-by-step working for word problems', () => {
+  it('flags multi-step puzzles only', async () => {
+    const { needsStepwiseWorking } = await import('../runtime/makeIntent');
+    expect(needsStepwiseWorking('A farmer has 17 sheep. All but 9 run away, then he buys twice as many as ran away. How many sheep now?')).toBe(true);
+    for (const t of ['What is 17 times 23?', 'How much free space do my drives have?', 'Hi']) expect(needsStepwiseWorking(t), t).toBe(false);
+  });
+});

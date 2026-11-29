@@ -51,8 +51,3 @@ apps/desktop/renderer/v2/sceneRuntime.js
 cloud-providers.json
 free-models/
 !.env.example
-
-# Private acceptance results never belong in the repository (they live in PandeshPrivate/acceptance in the user profile).
-docs/acceptance/results*
-acceptance/**/results*
-*.results.csv

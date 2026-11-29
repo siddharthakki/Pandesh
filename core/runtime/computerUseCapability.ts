@@ -148,7 +148,13 @@ switch ($Action) {
     }
   }
   'set_text' {
-    $el = if ($Element) { Find-El $Element } else { $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document))) }
+    $el = if ($Element) { Find-El $Element } else { $null }
+    if (-not $el) {
+      foreach ($ct in @([System.Windows.Automation.ControlType]::Document, [System.Windows.Automation.ControlType]::Edit)) {
+        $el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $ct)))
+        if ($el) { break }
+      }
+    }
     if (-not $el) { Write-Output "NOT DONE: no text control found"; exit 3 }
     $p = $null
     if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) {
