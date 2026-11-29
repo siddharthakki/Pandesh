@@ -189,3 +189,13 @@ describe('asksForTextOnly', () => {
     for (const t of ['Send the apology to Anna', 'What is the weather in Ulm?']) expect(asksForTextOnly(t), t).toBe(false);
   });
 });
+
+describe('a file path is a destination only when the output goes there', () => {
+  it('commands about a file are text; writing into a file is an action', () => {
+    expect(asksToMakeSomething('Write the commands to run only the tests in tests/test_login.py with pytest, verbose.')).toBe(false);
+    expect(asksToMakeSomething('Explain what config/app.json does.')).toBe(false);
+    expect(asksToMakeSomething('Create index.html with a heading.')).toBe(true);
+    expect(asksToMakeSomething('Write a one-line summary of each file into summary.md')).toBe(true);
+    expect(asksToMakeSomething('Fix the typo in README.md')).toBe(true);
+  });
+});

@@ -27,6 +27,12 @@ const ACTS_ON = /\b(?:organi[sz]e|fix|convert|add|edit|update|clean|compress|mer
 /** A path or a file name with an extension. */
 const PATH_OR_EXTENSION = /\b[A-Za-z]:[\\/]|\w\.[a-z][a-z0-9]{1,4}\b/;
 
+/** A path named as the place the output goes ("into summary.md", "to D:\out", "called notes.txt"), not merely mentioned as the subject. */
+const PATH_AS_DESTINATION = /\b(?:to|into|as|called|named)\s+(?:the |a |an )?(?:[A-Za-z]:[\\/]|\S*\w\.[a-z][a-z0-9]{1,4}\b)/i;
+
+/** A producing verb directly followed by a file name ("create index.html"). */
+const PRODUCED_FILE = /\b(?:create|make|write|generate|build)\s+(?:an?\s+|the\s+)?(?:\w+\s+)?\S*\w\.[a-z][a-z0-9]{1,4}\b/i;
+
 /** Verbs whose whole point is a side effect somewhere else. */
 const SIDE_EFFECT = /\b(?:send|save|export|download|upload|install|delete|remove|rename|move|open|launch|print|publish|schedule|book|remind(?:er)?|post\s+(?:it|this|that|to))(?:s|es|d|ed|ing)?\b/i;
 
@@ -50,7 +56,7 @@ export function asksToMakeSomething(requestText: string): boolean {
   const text = original.replace(ARITHMETIC_ADD, ' sum ').replace(NEGATED_ACTION, ' ').replace(SAVE_MONEY, ' ').replace(MODIFIER_OF_TEXT, ' text ');
   if (!ACTION_VERB.test(text)) return false;
   if (REPLY_DESTINATION.test(original)) return false;
-  return PRODUCED_ARTIFACT.test(text) || PATH_OR_EXTENSION.test(text) || SIDE_EFFECT.test(text) || TOOL_OBJECT.test(text) || (ACTS_ON.test(text) && ARTIFACT_KIND.test(text));
+  return PRODUCED_ARTIFACT.test(text) || PATH_AS_DESTINATION.test(text) || PRODUCED_FILE.test(text) || (ACTS_ON.test(text) && PATH_OR_EXTENSION.test(text)) || SIDE_EFFECT.test(text) || TOOL_OBJECT.test(text) || (ACTS_ON.test(text) && ARTIFACT_KIND.test(text));
 }
 
 /**
