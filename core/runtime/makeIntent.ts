@@ -115,12 +115,18 @@ export function carriesOwnFigures(text: string): boolean {
 }
 
 /** The message points at data it contains ("these tasks", "this table", "the following") and lists it: tools that fetch the user's own records are the wrong source. */
+/** The message holds a list of its own items ("Which of these attachments look suspicious: a.pdf.exe; b.js; c.docm", "Available slots: Dr A Mon 9:00, Dr B Fri 16:00, ..."). */
+export function listsItsOwnItems(text: string): boolean {
+  const t = String(text ?? '').replace(/\d{1,2}:\d{2}/g, 'T');
+  const listed = /(?:[,;][^,;\n]*){2,}/.test(t);
+  const pointer = /\b(?:these|this|those|following|below|given)\b/i.test(t);
+  return (pointer && listed) || /:[^:\n]*(?:[,;][^,;\n]*){2,}/.test(t) || (pointer && /:/.test(t));
+}
+
 export function suppliesItsOwnData(text: string): boolean {
   const t = String(text ?? '');
   if (!carriesOwnFigures(t) || asksToMakeSomething(t)) return false;
   // The user states the facts about themselves ("I have reminders at 9:00, 10:00 and 15:00 and a meeting from 9:30"): that is the data to work on.
   if (/\bI(?:'ve|\s+have|\s+am|\s+was|\s+drank|\s+ate|\s+paid|\s+bought|\s+slept)\b/.test(t)) return true;
-  if (!/:/.test(t)) return false;
-  // A pointer word ("these tasks:", "the following"), or a list after the colon ("Available slots: Dr A Mon 9:00, Dr A Wed 14:30, ...").
-  return /\b(?:these|this|those|following|below|given)\b/i.test(t) || /:[^:\n]*(?:[,;][^,;\n]*){2,}/.test(t.replace(/\d{1,2}:\d{2}/g, 'T'));
+  return listsItsOwnItems(t);
 }

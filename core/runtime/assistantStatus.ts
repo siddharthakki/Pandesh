@@ -9,6 +9,7 @@ import type { CoreDatabase } from '../db/connection';
 import { describeNotifications, notificationReport } from '../domain/notificationOutbox';
 import { pathTokens } from './fsMention';
 import { namedDiskTargets } from './diskObservation';
+import { listsItsOwnItems } from './makeIntent';
 import { namesAnotherSource } from './folderCompleteness';
 import { progressOf, taskState, type GmailOrganizeTask } from './connectors/gmailTask';
 
@@ -51,6 +52,10 @@ export function isAboutFilesystem(text: string): boolean {
 export function asksForDiskObservation(text: string): boolean {
   const t = String(text || '').trim();
   if (!t || t.length > 300 || !isAboutFilesystem(t) || namedDiskTargets(t).length === 0) return false;
+  // File names the message itself lists ("which of these attachment names look suspicious: a.pdf.exe; b.js; ...") are the data, not a folder to observe.
+  if (listsItsOwnItems(t)) return false;
+  // File names the message itself lists ("which of these attachment names look suspicious: a.pdf.exe; b.js; ...") are the data, not a folder to observe.
+  if (listsItsOwnItems(t)) return false;
   // "Read the PDF attached to the newest invoice email" is about mail: a Gmail attachment is not read from the disk, so no disk read can be required.
   if (namesAnotherSource(t)) return false;
   // A question about which models or providers can be used for a folder task is about configuration, not about the disk.

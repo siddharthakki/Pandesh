@@ -282,3 +282,18 @@ describe('facts the user states about themselves are data in the message', () =>
     expect(suppliesItsOwnData('I have a meeting at 14:00, please book a room for 15:30 and send Anna 2 invites')).toBe(false);
   });
 });
+
+describe('lists in the message (acceptance retest batch 4, 2026-11-29)', () => {
+  it('a pointer word with a list, or a list after a colon, is the message data', async () => {
+    const { suppliesItsOwnData, listsItsOwnItems } = await import('../runtime/makeIntent');
+    expect(suppliesItsOwnData('Which of these messages still need a follow-up? Anna asked about the contract 5 days ago, no reply from me; Ben asked for a quote 1 day ago, I replied; Cara asked 8 days ago, no reply from me; Dan sent thanks 2 days ago.')).toBe(true);
+    expect(listsItsOwnItems('Which of these attachment names look suspicious and why: invoice_2026.pdf; scan.pdf.exe; photo_01.jpg; update_now.js?')).toBe(true);
+    expect(listsItsOwnItems('Which of my tasks are stale?')).toBe(false);
+    expect(listsItsOwnItems('Create a file called a.txt, b.txt and c.txt')).toBe(false);
+  });
+  it('listed file names are not a folder to observe', async () => {
+    const { asksForDiskObservation } = await import('../runtime/assistantStatus');
+    expect(asksForDiskObservation('Which of these attachment names look suspicious and why: invoice_2026.pdf; scan.pdf.exe; photo_01.jpg; update_now.js; report_q3.xlsx; resume.docm?')).toBe(false);
+    expect(asksForDiskObservation('How many files are in the folder inbox?')).toBe(true);
+  });
+});

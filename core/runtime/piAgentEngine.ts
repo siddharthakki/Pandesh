@@ -138,7 +138,7 @@ import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudge
 import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { createPiCloudFetch, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
-import { asksToMakeSomething as asksToMakeOutsideChat, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, withoutPastedData } from './makeIntent';
+import { asksToMakeSomething as asksToMakeOutsideChat, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -5228,7 +5228,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       // 2026-11-29, "Outline a savings plan ..."). A request that names a file, save or export, or a chat that already wrote, keeps it.
       if (!selectedWorkspace && !asksToMakeOutsideChat(requestText) && !/\b(?:file|folder|save|put|store|export|document|desktop|download)\b/i.test(requestText) && !recentToolNames.includes('write_file')) activeToolNames.delete('write_file');
       // A message that lists its own items ("Which of these tasks look stale? A: ...; B: ...") is answered from them: the record readers are withheld so the stored tasks are not read instead (retest 2026-11-29).
-      if (suppliesItsOwnData(requestText) && !/\b(?:my|our)\s+(?:open\s+|stored\s+|saved\s+)?(?:tasks?|projects?|calendar|mail|emails?|files?)\b/i.test(requestText)) for (const name of ['list_tasks', 'list_projects', 'search_files', 'list_files', 'calendar_check_availability', 'calendar_list_events', 'list_reminders']) activeToolNames.delete(name);
+      if (suppliesItsOwnData(requestText) && !/\b(?:my|our)\s+(?:open\s+|stored\s+|saved\s+)?(?:tasks?|projects?|calendar|mail|emails?|files?)\b/i.test(requestText)) for (const name of ['list_tasks', 'list_projects', 'search_files', 'list_files', 'calendar_check_availability', 'calendar_list_events', 'list_reminders', 'create_commitment', 'update_commitment', 'create_reminder', 'create_note', 'add_task', 'update_task', 'schedule_task', 'create_project']) activeToolNames.delete(name);
       const addable = hiddenGroups(allNames, activeToolNames, capabilityMarks);
       if (addable.length > 0) {
         tools.push({
@@ -5294,7 +5294,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     const promptMentionsNonWorkspace = NON_WORKSPACE_MARKERS.some(([, pattern]: readonly [string, RegExp]) => pattern.test(prompt));
     // "This project" / "here" / "how do I run it" refer to the SELECTED workspace. Resolve it from the real folder
     // before anything else: the persona-only shortcut below has no workspace and would answer as KarkeDikha.
-    const projectInspection = isProjectInspectionRequest(requestText);
+    const projectInspection = isProjectInspectionRequest(requestText) && !suppliesItsOwnData(requestText) && !listsItsOwnItems(requestText);
     const projectResolution = projectInspection ? resolveActiveProject(ctx.workspaceRoot) : null;
     const projectEvidence = projectResolution?.ok ? gatherProjectEvidence(projectResolution.root) : null;
     const ollamaEndpoint = (process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
@@ -7116,7 +7116,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // model one chance to really act or to correct itself.
     // With automatic learning on, a reply that says something was noted or updated must be backed by the memory call whatever the user's wording was ("actually it's a 3090 Ti").
     const learningCheck = !cloudTarget && (() => { try { return getMemoryLearningPolicy(db).enabled; } catch { return false; } })();
-    if (toolCallsRecorded.length === 0 && !chatTextOnlyRequest && ((UNBACKED_ACTION_REQUEST.test(ctx.currentMessage ?? prompt) && (asksToMakeOutsideChat(ctx.currentMessage ?? prompt) || /\bremember\b/i.test(ctx.currentMessage ?? prompt)) && UNBACKED_COMPLETION_CLAIM.test(finalReply)) || (learningCheck && UNBACKED_MEMORY_CLAIM.test(finalReply))) && !signal?.aborted) {
+    if (toolCallsRecorded.length === 0 && !chatTextOnlyRequest && ((UNBACKED_ACTION_REQUEST.test(ctx.currentMessage ?? prompt) && (asksToMakeOutsideChat(ctx.currentMessage ?? prompt) || /\bremember\b/i.test(ctx.currentMessage ?? prompt)) && UNBACKED_COMPLETION_CLAIM.test(finalReply)) || (learningCheck && UNBACKED_MEMORY_CLAIM.test(finalReply) && !isChatTextRequest(ctx.currentMessage ?? prompt))) && !signal?.aborted) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_action_claim_detected', { replyPreview: finalReply.slice(0, 200) }, actor);
       try {
         await promptWithinBudget('Verification: your reply says the action was done, but you called no tool in this turn, so nothing has actually happened. Call the required tool now to really do it, then report the stored result; or tell the user plainly that it has not been done.');
