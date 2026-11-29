@@ -5811,6 +5811,8 @@ ${filesPromptSection}${webResearchPromptSection}${wishesPromptSection}${emailCal
     const turnStateParts: string[] = simpleInteractive ? [] : [
       `Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone} (UTC${utcOffsetLabel()}). Reference days: ${upcomingDaysTable(Date.now(), localTimeZone)}.`,
       // A cloud turn gets neither PC details nor earlier local requests (verification of #78, L3/L5).
+      // The user's real folders, so "my downloads" is never guessed as another account name (live check: C:\Users\Siddharth\Downloads).
+      cloudTarget ? '' : `USER FOLDERS ON THIS PC: home ${os.homedir()}${['Downloads', 'Documents', 'Desktop', 'Pictures', 'Videos', 'Music'].map((d) => { const p = path.join(os.homedir(), d); return fs.existsSync(p) ? `; ${d} ${p}` : ''; }).join('')}`,
       cloudTarget ? '' : `MOBILE COMPANION STATUS:\n${mobileCompanionState}`,
       activeTask && !cloudTarget ? `ACTIVE WORKFLOW IN THIS CONVERSATION:
 - Objective: ${activeTask.objective}

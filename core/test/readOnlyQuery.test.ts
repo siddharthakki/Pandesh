@@ -17,6 +17,7 @@ describe('readOnlyQueryProblem', () => {
     ['Get-Process > out.txt', 'single pipeline'],
     ['Get-Content C:/secret.txt', 'secrets'],
     ['Get-Clipboard', 'secrets'],
+    ['Get-ChildItem C:/Users', 'secrets'],
     ['Get-ChildItem | ForEach-Object { $_.Delete() }', 'method calls'],
     ['Get-Process | iex', 'pipeline stage'],
     ['Get-Item $(Remove-Item x)', 'single pipeline'],
@@ -43,4 +44,21 @@ describe('system_query through the capability', () => {
     expect(bad.output).toMatch(/NOT RUN/);
     expect(ran).toHaveLength(1);
   });
+});
+
+describe('system_folder_sizes', () => {
+  const call = (path: string) => ({ id: 'c2', name: 'system_folder_sizes', arguments: { path, top: 3 } }) as never;
+  it('refuses a relative or odd path without running anything', async () => {
+    const ran: string[] = [];
+    const a = createSystemManagementCapabilityAdapter({ runScript: async (s) => { ran.push(s); return { succeeded: true, output: '' } as never; } });
+    expect(a.classify('system_folder_sizes')).toBe('read_only');
+    for (const p of ['downloads', 'D:/x"; Remove-Item y', '../..']) expect((await a.run(call(p), {} as never)).status).toBe('failed');
+    expect(ran).toHaveLength(0);
+  });
+  it.skipIf(process.platform !== 'win32')('measures a real folder on this PC', async () => {
+    const a = createSystemManagementCapabilityAdapter();
+    const r = await a.run(call(process.cwd().split(String.fromCharCode(92)).join('/') + '/core'), {} as never);
+    expect(r.status).toBe('succeeded');
+    expect(r.output).toMatch(/\d+\.\d\d GB/);
+  }, 60_000);
 });

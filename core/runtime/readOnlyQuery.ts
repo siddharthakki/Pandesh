@@ -9,7 +9,7 @@
 
 const MAX_COMMAND_CHARS = 600;
 /** Get-* cmdlets that return content or secrets rather than facts about the machine. */
-const BLOCKED_GETTERS = /^get-(?:content|credential|storedcredential|secret\w*|clipboard|authenticodesignature|filehash|acl|itempropertyvalue)$/i;
+const BLOCKED_GETTERS = /^get-(?:content|credential|storedcredential|secret\w*|clipboard|authenticodesignature|filehash|acl|itempropertyvalue|childitem|item)$/i; // browsing files (Get-ChildItem, Get-Item) stays with the file tools and their folder consent
 const SHAPING_CMDLETS = new Set(['select-object', 'where-object', 'sort-object', 'format-list', 'format-table', 'convertto-json', 'measure-object', 'group-object', 'out-string']);
 
 export function readOnlyQueryProblem(command: string): string | null {
