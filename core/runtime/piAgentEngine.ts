@@ -6115,6 +6115,22 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const earlierMessages = new Set<any>(priorMessages);
     safeRecordRuntimeEvent(db, broadcaster, attemptId, 'prompt_layout', { systemChars: systemPrompt.length, turnStateChars: turnState.length, historyMessages: priorMessages.length }, actor);
 
+    // One budget for every re-prompt after the first answer (corrections, checks, empty-reply retries): a turn that keeps failing
+    // checks must stop re-sending the same prompt. A full context window is never retried: another call would overflow again.
+    const MAX_REPROMPTS_PER_TURN = 4;
+    let repromptsUsed = 0;
+    const promptWithinBudget = async (text: string): Promise<void> => {
+      if (modelCalls[modelCalls.length - 1]?.contextExhausted) {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reprompt_skipped_context', { used: repromptsUsed }, actor);
+        return;
+      }
+      if (repromptsUsed >= MAX_REPROMPTS_PER_TURN) {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reprompt_budget_exhausted', { limit: MAX_REPROMPTS_PER_TURN }, actor);
+        return;
+      }
+      repromptsUsed++;
+      await agent.prompt(text);
+    };
     const agent = new Agent({
       initialState: {
         systemPrompt,
@@ -6469,7 +6485,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         replyFloor = agent.state.messages.length;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'attempt_request_superseded', { correction: instruction.slice(0, 300) }, actor);
         await tolerateSupersede(async () => {
-          await agent.prompt(correctionRestartPrompt(ctx.currentMessage ?? prompt, instruction));
+          await promptWithinBudget(correctionRestartPrompt(ctx.currentMessage ?? prompt, instruction));
           await agent.waitForIdle();
         });
       }
@@ -6480,7 +6496,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         && buildLedger(toolCallsRecorded.map((t) => ({ toolName: t.tool, status: t.status === 'completed' ? 'succeeded' : t.status, args: safeJson(t.args) })), '', [], userWordsOf(String(ctx.currentMessage ?? prompt))).verified.length === 0) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'evidence_retry_requested', { agent: agentScope.agentId, toolCalls: toolCallsRecorded.length }, actor);
         await tolerateSupersede(async () => {
-          await agent.prompt(evidenceRetryPrompt([...activeToolNames]));
+          await promptWithinBudget(evidenceRetryPrompt([...activeToolNames]));
           await agent.waitForIdle();
         });
       }
@@ -6940,7 +6956,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (toolCallsRecorded.length === 0 && UNBACKED_ACTION_REQUEST.test(ctx.currentMessage ?? prompt) && UNBACKED_COMPLETION_CLAIM.test(finalReply) && !signal?.aborted) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_action_claim_detected', { replyPreview: finalReply.slice(0, 200) }, actor);
       try {
-        await agent.prompt('Verification: your reply says the action was done, but you called no tool in this turn, so nothing has actually happened. Call the required tool now to really do it, then report the stored result; or tell the user plainly that it has not been done.');
+        await promptWithinBudget('Verification: your reply says the action was done, but you called no tool in this turn, so nothing has actually happened. Call the required tool now to really do it, then report the stored result; or tell the user plainly that it has not been done.');
         await agent.waitForIdle();
         finalReply = lastAssistantText() || finalReply;
       } catch (err: any) {
@@ -6957,7 +6973,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'background_mission_not_started', { model: selectedModel, replyPreview: finalReply.slice(0, 160) }, actor);
       try {
         const floor = agent.state.messages.length;
-        await agent.prompt(MISSION_START_REASK);
+        await promptWithinBudget(MISSION_START_REASK);
         await agent.waitForIdle();
         const retried = lastAssistantTextFrom(floor);
         if (retried) finalReply = retried;
@@ -6990,7 +7006,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         try {
           const followUpFloor = agent.state.messages.length;
           const writtenNow = folderLedger.writtenFiles().map((f) => path.basename(f));
-          await agent.prompt(`Evidence check: your answer did not rest on every document in the folder (you read only some, or none). Pandesh has now read the documents you had not opened; their real contents are below. Give the user your complete answer again, taking EVERY document into account (those you read earlier and these), and show the comparison briefly. Files actually written this turn: ${writtenNow.length ? writtenNow.join(', ') : 'NONE'}. If the user asked for a file that is not in that list, or a written file is now wrong, call write_file now. If a document is irrelevant to the question, say so in one short line. Do not search the web. Write it as one fresh, complete answer for the user: do not mention this check, a "previous" answer, or files "provided in this turn".\n\n${gathered.map((r) => r.text).join('\n\n')}`);
+          await promptWithinBudget(`Evidence check: your answer did not rest on every document in the folder (you read only some, or none). Pandesh has now read the documents you had not opened; their real contents are below. Give the user your complete answer again, taking EVERY document into account (those you read earlier and these), and show the comparison briefly. Files actually written this turn: ${writtenNow.length ? writtenNow.join(', ') : 'NONE'}. If the user asked for a file that is not in that list, or a written file is now wrong, call write_file now. If a document is irrelevant to the question, say so in one short line. Do not search the web. Write it as one fresh, complete answer for the user: do not mention this check, a "previous" answer, or files "provided in this turn".\n\n${gathered.map((r) => r.text).join('\n\n')}`);
           await agent.waitForIdle();
           const followUpReply = lastAssistantTextFrom(followUpFloor);
           if (followUpReply && !isTruncationArtifact(followUpReply) && !isDegenerateReplacement(followUpReply, finalReply)) finalReply = followUpReply;
@@ -7020,7 +7036,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'requested_output_not_yet_written', { files: missingOutputs }, actor);
         try {
           const followUpFloor = agent.state.messages.length;
-          await agent.prompt(`Output check: the user asked for ${missingOutputs.join(', ')}, but it does not exist on disk — no write_file call for it succeeded. Any earlier hold on writing is lifted now that the documents have been read. Call write_file now with the full content for ${missingOutputs.join(', ')} in the selected folder, then give your final answer. Do not say it was written unless write_file succeeds.`);
+          await promptWithinBudget(`Output check: the user asked for ${missingOutputs.join(', ')}, but it does not exist on disk — no write_file call for it succeeded. Any earlier hold on writing is lifted now that the documents have been read. Call write_file now with the full content for ${missingOutputs.join(', ')} in the selected folder, then give your final answer. Do not say it was written unless write_file succeeds.`);
           await agent.waitForIdle();
           const followUpReply = lastAssistantTextFrom(followUpFloor);
           missingOutputs = outputsMissing();
@@ -7051,7 +7067,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'hallucinated_gmail_disconnect_detected', { replyPreview: finalReply.slice(0, 200) }, actor);
       try {
         const followUpFloor = agent.state.messages.length;
-        await agent.prompt('Correction: You DO have active Gmail access and your gmail tools ran successfully in this turn. Do NOT claim you have no Gmail tool or that Gmail is not connected. ' + (contractRequest
+        await promptWithinBudget('Correction: You DO have active Gmail access and your gmail tools ran successfully in this turn. Do NOT claim you have no Gmail tool or that Gmail is not connected. ' + (contractRequest
           ? 'Present the real findings from the gmail tool results in the required Contract Inventory Table (| Contract Type | Company / Counterparty | Date | Email / Thread Reference | Attachment | Extraction Status |).'
           : "Answer the user's latest request from the real gmail tool results."));
         await agent.waitForIdle();
@@ -7070,7 +7086,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'contract_inventory_table_requested', { replyPreview: finalReply.slice(0, 200) }, actor);
       try {
         const followUpFloor = agent.state.messages.length;
-        await agent.prompt('Do NOT call any more tools. Output the markdown Contract Inventory Table and coverage summary immediately based on the search and thread results already retrieved. Format as:\n| Contract Type | Company / Counterparty | Date | Email / Thread Reference | Attachment | Extraction Status |\nInclude all examined messages/candidates, distinguish confirmed contracts vs candidate notifications, report coverage honestly, and do not repeat previous unrelated answers.');
+        await promptWithinBudget('Do NOT call any more tools. Output the markdown Contract Inventory Table and coverage summary immediately based on the search and thread results already retrieved. Format as:\n| Contract Type | Company / Counterparty | Date | Email / Thread Reference | Attachment | Extraction Status |\nInclude all examined messages/candidates, distinguish confirmed contracts vs candidate notifications, report coverage honestly, and do not repeat previous unrelated answers.');
         await agent.waitForIdle();
         const followUpReply = lastAssistantTextFrom(followUpFloor);
         if (followUpReply && followUpReply.includes('| Contract Type')) {
@@ -7107,7 +7123,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'empty_reply_retried', { modelCalls: modelCalls.length }, actor);
       try {
         const floor = agent.state.messages.length;
-        await agent.prompt('Continue with the user\'s request now: use your tools to do it (the request is above), then give the final answer with what really happened.');
+        await promptWithinBudget('Continue with the user\'s request now: use your tools to do it (the request is above), then give the final answer with what really happened.');
         await agent.waitForIdle();
         const retried = lastAssistantTextFrom(floor);
         if (retried && !isTruncationArtifact(retried)) finalReply = retried;
@@ -7247,7 +7263,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : 'said_work_is_starting' }, actor);
         try {
           const floor = agent.state.messages.length;
-          await agent.prompt(announcesNextStep || endsOnColon
+          await promptWithinBudget(announcesNextStep || endsOnColon
             ? 'Continue now: you said what you would do next but stopped before doing it. Carry out that step with your tools in this turn (write the file, run the check, open it), then give the final answer with what really happened.'
             : 'Continue now: you said the work is starting, but nothing has been built — no file was written in this turn, and nothing runs after your reply ends. Do the first real step with your tools in this turn (create the files with write_file, run them), then give the final answer with what really exists. If you cannot build it, say plainly that nothing has been built yet and why.');
           await agent.waitForIdle();
@@ -7273,7 +7289,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         try {
           const floor = agent.state.messages.length;
           if (!cloudTarget) for (const name of ['open_local_file', 'write_file', 'read_file']) activeToolNames.add(name);
-          await agent.prompt(`Completion check by Pandesh: the request is not finished yet — ${missingSteps.join('; ')}. Do these now with your tools in this turn, then give the final answer stating what really happened. If one cannot be done, say exactly why.`);
+          await promptWithinBudget(`Completion check by Pandesh: the request is not finished yet — ${missingSteps.join('; ')}. Do these now with your tools in this turn, then give the final answer stating what really happened. If one cannot be done, say exactly why.`);
           await agent.waitForIdle();
           const finished = lastAssistantTextFrom(floor);
           if (finished && !isTruncationArtifact(finished)) finalReply = finished;
@@ -7330,7 +7346,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         try {
           const floor = agent.state.messages.length;
           activeToolNames.add('write_file');
-          await agent.prompt(`File check by Pandesh: your reply says ${missing.join(', ')} exists, but it is not on disk — no write_file call created it. Call write_file now with the complete content for ${missing.join(', ')} in the selected folder, then give your final answer. If you cannot, say plainly that it was not created.`);
+          await promptWithinBudget(`File check by Pandesh: your reply says ${missing.join(', ')} exists, but it is not on disk — no write_file call created it. Call write_file now with the complete content for ${missing.join(', ')} in the selected folder, then give your final answer. If you cannot, say plainly that it was not created.`);
           await agent.waitForIdle();
           const retried = lastAssistantTextFrom(floor);
           if (retried && !isTruncationArtifact(retried)) finalReply = retried;
@@ -7347,7 +7363,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'held_write_not_repeated', { at: writeHeldAt }, actor);
       const floor = agent.state.messages.length;
       activeToolNames.add('write_file');
-      await agent.prompt('Pandesh: your earlier write_file call was held back until the source files were read, and Core has now read them (their contents were in that result). The file has NOT been written. Call write_file again now with the corrected content, then say what it now contains.');
+      await promptWithinBudget('Pandesh: your earlier write_file call was held back until the source files were read, and Core has now read them (their contents were in that result). The file has NOT been written. Call write_file again now with the corrected content, then say what it now contains.');
       await agent.waitForIdle();
       const again = lastAssistantTextFrom(floor);
       if (again && !isTruncationArtifact(again)) finalReply = again;
@@ -7383,7 +7399,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'deliverables_missing', { missing: deliverables.missing, present: deliverables.present }, actor);
           const floor = agent.state.messages.length;
           activeToolNames.add('write_file');
-          await agent.prompt(`Deliverable check by Pandesh: the request is not finished — still missing: ${deliverables.missing.join('; ')}. Create exactly these now with write_file (the folder is the selected one), then give your final answer stating what exists. If something cannot be created, say which and why; do not say it exists.`);
+          await promptWithinBudget(`Deliverable check by Pandesh: the request is not finished — still missing: ${deliverables.missing.join('; ')}. Create exactly these now with write_file (the folder is the selected one), then give your final answer stating what exists. If something cannot be created, say which and why; do not say it exists.`);
           await agent.waitForIdle();
           const retried = lastAssistantTextFrom(floor);
           if (retried && !isTruncationArtifact(retried)) finalReply = retried;
@@ -7403,7 +7419,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         try {
           const floor = agent.state.messages.length;
           activeToolNames.add('update_task');
-          await agent.prompt(`Task check by Pandesh: what you were given is not stored — ${lost.join('; ')}. Call update_task now for each affected task (dueAt = the date the user stated, ISO; blockedBy = the task or thing it waits for), then give your final answer saying exactly what is stored.`);
+          await promptWithinBudget(`Task check by Pandesh: what you were given is not stored — ${lost.join('; ')}. Call update_task now for each affected task (dueAt = the date the user stated, ISO; blockedBy = the task or thing it waits for), then give your final answer saying exactly what is stored.`);
           await agent.waitForIdle();
           const retried = lastAssistantTextFrom(floor);
           if (retried && !isTruncationArtifact(retried)) finalReply = retried;
