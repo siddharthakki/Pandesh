@@ -5229,6 +5229,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       if (!selectedWorkspace && !asksToMakeOutsideChat(requestText) && !/\b(?:file|folder|save|put|store|export|document|desktop|download)\b/i.test(requestText) && !recentToolNames.includes('write_file')) activeToolNames.delete('write_file');
       // A message that lists its own items ("Which of these tasks look stale? A: ...; B: ...") is answered from them: the record readers are withheld so the stored tasks are not read instead (retest 2026-11-29).
       if (suppliesItsOwnData(requestText) && !/\b(?:my|our)\s+(?:open\s+|stored\s+|saved\s+)?(?:tasks?|projects?|calendar|mail|emails?|files?)\b/i.test(requestText)) for (const name of ['list_tasks', 'list_projects', 'search_files', 'list_files', 'calendar_check_availability', 'calendar_list_events', 'list_reminders', 'create_commitment', 'update_commitment', 'create_reminder', 'create_note', 'add_task', 'update_task', 'schedule_task', 'create_project']) activeToolNames.delete(name);
+      // Connector readers (mail, calendar) are records of the user too: a message that carries its own items is not a reason to read them (retest 2026-11-30: five gmail_search calls for a question that listed its own messages).
+      if (suppliesItsOwnData(requestText) && !/(?:my|our)s+(?:opens+|storeds+|saveds+)?(?:tasks?|projects?|calendar|mail|emails?|files?|inbox)/i.test(requestText)) for (const name of [...activeToolNames]) if (/^(?:gmail_|calendar_|outlook_|mail_)/.test(name)) activeToolNames.delete(name);
       const addable = hiddenGroups(allNames, activeToolNames, capabilityMarks);
       if (addable.length > 0) {
         tools.push({
