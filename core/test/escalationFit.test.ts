@@ -305,3 +305,11 @@ describe('hyphenated compounds are not verbs', () => {
     expect(asksToMakeSomething('Write the report and open it afterwards')).toBe(true);
   });
 });
+
+describe('sources requested', () => {
+  it('detects a request for sources, links, citations or official pages', async () => {
+    const { asksForSources } = await import('../runtime/makeIntent');
+    for (const t of ['How do I find a doctor? Cite official sources.', 'Give 5 signals with sources.', 'Give me a link for each', 'Find two papers with citations']) expect(asksForSources(t), t).toBe(true);
+    for (const t of ['Explain what a firewall is', 'What is 2+2?']) expect(asksForSources(t), t).toBe(false);
+  });
+});

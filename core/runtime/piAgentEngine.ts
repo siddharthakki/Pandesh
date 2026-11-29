@@ -139,7 +139,7 @@ import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFet
 import { createPiCloudFetch, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { toolsWithheldForOwnData } from './chatToolSelection';
-import { asksToMakeSomething as asksToMakeOutsideChat, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData } from './makeIntent';
+import { asksToMakeSomething as asksToMakeOutsideChat, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -5180,6 +5180,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     // Web-only scoping keeps nothing but web_research. Inside an agent scope without it (Coding, Operations) that left the
     // model with zero tools, and it looped on calls to tools that did not exist (519 model calls, live demo 2026-11-09).
     const isPublicResearch = !requestedSpecialist && isPublicResearchTask(requestText) && !requestReferencesLocalContent
+      && toolsWithheldForOwnData(requestText, ['web_research']).length === 0
       && tools.some((t) => t.name === 'web_research');
     // Kept before research scoping removes it from the offer: Core itself may open one price page in the browser when
     // a price search found nothing readable (see the product-research fallback). Taken after the agent scope and the
@@ -5942,6 +5943,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.
     // A chosen folder is where the user's own words point: "the inbox folder", "data/sales.csv" are relative to it. Measured on a scratch instance (2026-11-29): models searched Documents/Downloads/Desktop for them instead and stopped at a consent card.
     if (selectedWorkspace && !cloudTarget) addTurnFact(`WORKSPACE FIRST: the user chose ${selectedWorkspace}. Folders and files named in the request ("the inbox folder", "folderA", "data/sales.csv", "this folder") are inside it. Use list_directory and read_file there first, with paths under ${selectedWorkspace}. Search elsewhere only if the name is not found in it. Do not ask for the path. To find a word INSIDE files, read the files (list_directory, then read_file on each small text file); search_files finds names only, so "no match" from it says nothing about contents.`);
+    // Sources, links, citations or official pages asked for: measured 2026-11-30 on scratch, 6 of 12 such questions were answered from memory with no search, so any named source was unchecked.
+    if (asksForSources(requestText) && !suppliesItsOwnData(requestText) && tools.some((t) => t.name === 'web_research' || t.name === 'governed_research')) addTurnFact('SOURCES REQUESTED: the user asked for sources, links, citations or official pages. Search first with web_research (or governed_research) and cite only what the results show. Never write a URL or a source name from memory.');
     if (suppliesItsOwnData(requestText)) addTurnFact("DATA IN THE MESSAGE: the items, figures or text to work on are written in the user's message itself. Use exactly those. Do not look anything up with a tool and do not replace them with the user's stored tasks, files, mail or calendar.");
     if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
     addTurnFact(skillGuidance);

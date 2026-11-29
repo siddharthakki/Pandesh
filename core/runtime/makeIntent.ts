@@ -130,3 +130,8 @@ export function suppliesItsOwnData(text: string): boolean {
   if (/\bI(?:'ve|\s+have|\s+am|\s+was|\s+drank|\s+ate|\s+paid|\s+bought|\s+slept)\b/.test(t)) return true;
   return listsItsOwnItems(t);
 }
+
+/** The user wants sources, links, citations or official pages: an answer from memory cannot honour that. */
+export function asksForSources(text: string): boolean {
+  return /\b(?:sources?|cite|cited|citations?|references?|links?|official (?:pages?|sources?|directories|websites?)|with urls?)\b/i.test(String(text ?? ''));
+}
