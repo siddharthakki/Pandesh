@@ -86,6 +86,12 @@ describe('personal context', () => {
     const local = buildPersonalContextSection(db, { message: 'what is due this week for me?', localModel: true });
     expect(local.section).toMatch(/Pay rent/); expect(local.chars).toBeLessThanOrEqual(1800);
   });
+  it('a standing working-style instruction travels with every local turn, even a non-personal one, and never to a cloud model', () => {
+    fact('working_style', 'standing_instruction', "Don't overengineer it: prefer the simplest change that works.");
+    const local = buildPersonalContextSection(db, { message: 'What is 17 times 23?', localModel: true });
+    expect(local.section).toMatch(/overengineer/);
+    expect(buildPersonalContextSection(db, { message: 'What is 17 times 23?', localModel: false }).section).toBe('');
+  });
   it('overview says plainly when nothing is recorded', () => {
     const o = personalOverview(db, { focus: 'all' });
     expect(o).toMatch(/nothing is remembered about you yet/);

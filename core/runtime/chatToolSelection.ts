@@ -86,7 +86,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   memory: {
     purpose: 'durable memory: remember, recall or forget facts about the user',
-    pattern: /\b(?:remember|memor(?:y|ies|i[sz]e)|forget|recall|about me|preferences?|(?:store|save|keep|note) (?:that|this|it)|keep (?:that |this |it )?in mind|from now on|next time|in (?:the )?future|future (?:chats?|conversations?|sessions?))\b/i,
+    pattern: /\b(?:remember|memor(?:y|ies|i[sz]e)|forget|recall|about me|preferences?|(?:store|save|keep|note) (?:that|this|it)|keep (?:that |this |it )?in mind|from now on|going forward|next time|in (?:the )?future|don'?t over-?engineer|stop (?:asking|explaining)|keep (?:it|answers|replies) (?:short|simple|brief)|future (?:chats?|conversations?|sessions?))\b/i,
   },
   reminders: {
     purpose: 'reminders and quick notes',
