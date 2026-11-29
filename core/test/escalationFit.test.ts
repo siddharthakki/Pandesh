@@ -230,3 +230,15 @@ describe('a message that lists its own data', () => {
     expect(suppliesItsOwnData('Which of my tasks are stale?')).toBe(false);
   });
 });
+
+describe('pasted material is not part of the request (acceptance retest 2026-11-29)', () => {
+  it('quoted text and pasted code do not make a request an action or a shopping search', async () => {
+    const { asksToMakeSomething, withoutPastedData } = await import('../runtime/makeIntent');
+    expect(asksToMakeSomething('Translate to German: "Please send the signed contract by Friday. The invoice will be issued after we receive it."')).toBe(false);
+    expect(asksToMakeSomething('Improve this slide text: "Our product is good. Buy it now." Make it a clear 3-bullet slide.')).toBe(false);
+    expect(asksToMakeSomething('Send this to Anna: "Hi Anna, see you at 10"')).toBe(true);
+    expect(asksToMakeSomething('Save the following text to notes.txt: "remember the milk and the bread"')).toBe(true);
+    expect(withoutPastedData('Inspect this code for problems:\ndef total(items):\n    return sum(i["price"] for i in items)\n')).not.toMatch(/price/);
+    expect(withoutPastedData('Remind me about this: buy milk and bread tomorrow')).toMatch(/buy milk/);
+  });
+});

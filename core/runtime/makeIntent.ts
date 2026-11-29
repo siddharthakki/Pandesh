@@ -53,8 +53,19 @@ const NEGATED_ACTION = /\b(?:do\s*not|don'?t|dont|never|without|no need to|not t
 /** "Save 6000 euros", "save money": saving in the financial sense is not saving a file. */
 const SAVE_MONEY = /\bsav(?:e|ing)\s+(?:up\s+)?(?:[0-9€$£]|money|time|energy|costs?|up\b)/gi;
 
+/**
+ * The user's own words without the material they pasted for the model to work on: quoted text, `code`, and a long block after a colon
+ * that holds line breaks or code characters. "Translate to German: "Please send the contract"" asks for a translation, not a send.
+ */
+export function withoutPastedData(text: string): string {
+  const t = String(text ?? '')
+    .replace(/"[^"\n]{8,}"|“[^”]{8,}”|`[^`]+`/g, ' ')
+    .replace(/:[ \t]*(?=[^\n:]*[\n(){}=\[\]][\s\S]{25,}$)[\s\S]+$/, ' ');
+  return t;
+}
+
 export function asksToMakeSomething(requestText: string): boolean {
-  const original = String(requestText ?? '');
+  const original = withoutPastedData(String(requestText ?? ''));
   const text = original.replace(ARITHMETIC_ADD, ' sum ').replace(NEGATED_ACTION, ' ').replace(SAVE_MONEY, ' ').replace(MODIFIER_OF_TEXT, ' text ');
   if (!ACTION_VERB.test(text)) return false;
   if (REPLY_DESTINATION.test(original)) return false;

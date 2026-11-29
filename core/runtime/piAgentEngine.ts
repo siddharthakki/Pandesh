@@ -138,7 +138,7 @@ import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudge
 import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { createPiCloudFetch, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
-import { asksToMakeSomething as asksToMakeOutsideChat, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData } from './makeIntent';
+import { asksToMakeSomething as asksToMakeOutsideChat, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, withoutPastedData } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -5558,6 +5558,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
 
     function isProductResearchRequest(text: string): boolean {
       if (carriesOwnFigures(text)) return false;
+      text = withoutPastedData(text);
       return /\b(?:buy|buying|shop|shopping|price|prices|cheapest|offer|offers|deal|deals|discount|where to buy|retailer|retailers|kneading machine|kitchen machine|product)\b/i.test(text)
         || (/\b(?:under|budget|for|cost)\s+(?:\d+|€|\$|eur|euro)\b/i.test(text) && /\b(?:machine|appliance|device|gadget|item|hardware)\b/i.test(text));
     }
