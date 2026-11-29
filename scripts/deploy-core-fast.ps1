@@ -1,0 +1,101 @@
+# Fast production deploy when ONLY Core changed (runtime/core.js): about 1 minute instead of the 8-10 of a full installer deploy.
+# Same safety rules as a full deploy: idle guard (no user message in 5 min, no running turn), production stopped before the copy,
+# honest build identity (build number, commit and time are rewritten), file verified after copy, previous core.js kept until the
+# new one answers. NOT for desktop/renderer/model/dependency changes: those need `npm run desktop:installer` and the full deploy.
+# usage (from D:\Projects\Pandesh, tree committed and clean): powershell -File scripts\deploy-core-fast.ps1 -ExpectedBuild 216
+param([Parameter(Mandatory = $true)][int]$ExpectedBuild)
+$ErrorActionPreference = 'Stop'
+$repo = 'D:\Projects\Pandesh'
+$prod = 'E:\Pandesh'
+$log = Join-Path $repo ".tmp\deploy-fast-$ExpectedBuild.log"
+function Say($m) { $l = "$(Get-Date -Format o) $m"; $l | Tee-Object -FilePath $log -Append }
+Set-Location $repo
+
+# 0. preconditions: clean tree, build number matches, only Core changed since the installed build
+$status = git status --porcelain
+if ($status) { Say "ABORT: working tree not clean:`n$status"; exit 2 }
+$want = (Get-Content (Join-Path $repo 'apps\desktop\build-number.json') -Raw | ConvertFrom-Json).buildNumber
+if ($want -ne $ExpectedBuild) { Say "ABORT: build-number.json says $want, expected $ExpectedBuild"; exit 2 }
+$identity = Get-Content "$prod\build-identity.json" -Raw | ConvertFrom-Json
+if ($identity.buildNumber -ge $ExpectedBuild) { Say "ABORT: installed build $($identity.buildNumber) is not older than $ExpectedBuild"; exit 2 }
+$changed = git diff --name-only "$($identity.commit)" HEAD
+$outside = @($changed | Where-Object { $_ -and $_ -notmatch '^(core/|docs/|acceptance/|scripts/|apps/desktop/build-number\.json$)' })
+if ($outside.Count -gt 0) { Say "ABORT: changes outside core/ since the installed build (need a full deploy): $($outside -join ', ')"; exit 2 }
+if (@($changed | Where-Object { $_ -match '^(package\.json|package-lock\.json)$' }).Count -gt 0) { Say 'ABORT: dependencies changed'; exit 2 }
+
+# 1. bundle Core (esbuild, seconds)
+Say 'bundling Core...'
+node esbuild.core.js --production
+if ($LASTEXITCODE -ne 0) { Say 'ABORT: bundle failed'; exit 3 }
+$new = Join-Path $repo 'out-core\core.js'
+if (-not (Test-Path $new)) { Say 'ABORT: no bundle'; exit 3 }
+
+# 2. idle guard (same as the full deploy)
+$idle = (node --no-warnings (Join-Path $repo '.tmp\idle.mjs')) | ConvertFrom-Json
+$ageMin = ((Get-Date).ToUniversalTime() - [DateTime]::Parse($idle.lastUserMessage).ToUniversalTime()).TotalMinutes
+Say "last user message $([math]::Round($ageMin,1)) min ago"
+if ($ageMin -lt 5) { Say 'ABORT: user message within 5 minutes'; exit 2 }
+$live = @($idle.activeAttempts | Where-Object { $_.status -eq 'running' -and ((Get-Date).ToUniversalTime() - [DateTime]::Parse($_.updatedAt).ToUniversalTime()).TotalMinutes -lt 2 })
+if ($live.Count -gt 0) { Say 'ABORT: a turn is running'; exit 2 }
+
+# 3. stop production
+$procs = Get-Process | Where-Object { $_.Path -and $_.Path -like "$prod\*" }
+Say "stopping $($procs.Count) processes"
+foreach ($p in $procs) { try { [void]$p.CloseMainWindow() } catch {} }
+Start-Sleep -Seconds 6
+foreach ($p in (Get-Process | Where-Object { $_.Path -and $_.Path -like "$prod\*" })) { try { Stop-Process -Id $p.Id -Force } catch {} }
+Start-Sleep -Seconds 2
+if (Get-Process | Where-Object { $_.Path -and $_.Path -like "$prod\*" }) { Say 'ABORT: processes still running'; exit 4 }
+
+# 4. back up ONLY the files being replaced (core.js and the two identity files), then copy and verify the bytes
+$rb = Join-Path $repo ".tmp\fast-rollback-$ExpectedBuild"
+New-Item -ItemType Directory -Force $rb | Out-Null
+$files = @('runtime\core.js', 'build-identity.json', 'build-fingerprint.json')
+foreach ($f in $files) { Copy-Item "$prod\$f" (Join-Path $rb ($f -replace '\', '_')) -Force }
+function Restore-Previous { foreach ($f in $files) { Copy-Item (Join-Path $rb ($f -replace '\', '_')) "$prod\$f" -Force } }
+function Start-Prod {
+  foreach ($v in 'ELECTRON_RUN_AS_NODE','GCM_INTERACTIVE','PSExecutionPolicyPreference') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
+  Start-Process -FilePath $env:ComSpec -ArgumentList '/c', "`"$prod\Launch-Pandesh.cmd`"" -WindowStyle Hidden
+}
+Copy-Item $new "$prod\runtime\core.js" -Force
+if ((Get-FileHash $new).Hash -ne (Get-FileHash "$prod\runtime\core.js").Hash) { Restore-Previous; Start-Prod; Say 'ABORT: copy mismatch, previous files restored'; exit 5 }
+
+# 5. honest identity: build number, commit, time (sourceState clean was checked in step 0). The integrity manifests
+#    (installer-payload-manifest.json, portable-manifest.json) do not list runtime\core.js, so nothing else needs to change.
+$commit = (git rev-parse HEAD).Trim()
+$now = (Get-Date).ToUniversalTime().ToString('o')
+$j = Get-Content "$prod\build-identity.json" -Raw | ConvertFrom-Json
+$j.buildNumber = $ExpectedBuild; $j.commit = $commit; $j.builtAt = $now
+[IO.File]::WriteAllText("$prod\build-identity.json", ($j | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($false)))
+$fp = Get-Content "$prod\build-fingerprint.json" -Raw | ConvertFrom-Json
+$fp.commit = $commit; $fp.builtAt = $now; $fp.buildIdentity.buildNumber = $ExpectedBuild; $fp.buildIdentity.commit = $commit; $fp.buildIdentity.builtAt = $now
+[IO.File]::WriteAllText("$prod\build-fingerprint.json", ($fp | ConvertTo-Json -Depth 8), (New-Object Text.UTF8Encoding($false)))
+Say "identity now build $ExpectedBuild commit $commit (core-only fast deploy)"
+
+# 6. start, verify startup (new Core instance answers) and run a targeted smoke test; roll back automatically on failure
+$t0 = Get-Date
+Start-Prod
+$ok = $false
+for ($i = 0; $i -lt 40 -and -not $ok; $i++) {
+  Start-Sleep -Seconds 2
+  try {
+    $info = Get-Content "$env:LOCALAPPDATA\KarkeDikha\desktop\core.json" -Raw | ConvertFrom-Json
+    if ([DateTime]::Parse($info.startedAtIso).ToUniversalTime() -gt $t0.ToUniversalTime().AddSeconds(-5)) {
+      $r = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$($info.port)/v1/health" -TimeoutSec 3
+      if ($r.StatusCode -eq 200) { $ok = $true }
+    }
+  } catch {}
+}
+if ($ok) {
+  $smoke = node (Join-Path $repo 'acceptance\prod-driver\ask-prod.mjs') 'What is 17 times 23?' --id SMOKE --wait-minutes 2 2>&1 | Select-Object -Last 1
+  Say "smoke: $smoke"
+  if ($smoke -notmatch '"status":"completed"' -or $smoke -notmatch '391') { $ok = $false }
+}
+if (-not $ok) {
+  Say 'VERIFY FAILED: rolling back the three replaced files'
+  foreach ($p in (Get-Process | Where-Object { $_.Path -and $_.Path -like "$prod\*" })) { try { Stop-Process -Id $p.Id -Force } catch {} }
+  Start-Sleep -Seconds 3
+  Restore-Previous; Start-Prod
+  Say 'rolled back to the previous core.js and identity'; exit 6
+}
+Say "OK: build $ExpectedBuild live in $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s after the stop. Rollback files: $rb (delete them once you are satisfied)."
