@@ -158,3 +158,13 @@ describe('writing text of anything is a chat answer (bulk run 2026-11-29)', () =
     expect(asksToMakeSomething('Write the invoice and save it as invoice.docx')).toBe(true);
   });
 });
+
+describe('isChatTextRequest', () => {
+  it('plans and drafts are chat text; scripts and saves are not', async () => {
+    const { isChatTextRequest } = await import('../runtime/makeIntent');
+    expect(isChatTextRequest('Plan a 1-week social media calendar for a small yoga studio.')).toBe(true);
+    expect(isChatTextRequest('Draft a reply declining the meeting.')).toBe(true);
+    expect(isChatTextRequest('Write a python script that renames my photos')).toBe(false);
+    expect(isChatTextRequest('Plan and save the calendar as plan.docx')).toBe(false);
+  });
+});

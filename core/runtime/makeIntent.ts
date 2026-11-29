@@ -53,3 +53,9 @@ export function needsStepwiseWorking(text: string): boolean {
   const numbers = t.match(/\b\d+(?:[.,]\d+)?\b/g) ?? [];
   return numbers.length >= 2 && /\b(?:how (?:many|much|long|old)|what is the (?:total|remaining|difference))\b/i.test(t) && /\b(?:then|after|remaining|left|more than|less than|each|per|in total|altogether)\b/i.test(t);
 }
+
+/** A request for text in the reply (draft, outline, plan, design, describe...) with nothing to save, send or schedule. */
+export function isChatTextRequest(text: string): boolean {
+  const t = String(text ?? '');
+  return !asksToMakeSomething(t) && /^\s*(?:please\s+|can you\s+|could you\s+)?(?:write|draft|make|create|generate|prepare|outline|compose|turn|design|plan|describe|brainstorm)\b/i.test(t);
+}

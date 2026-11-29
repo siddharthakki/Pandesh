@@ -138,7 +138,7 @@ import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudge
 import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { createPiCloudFetch, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
-import { asksToMakeSomething as asksToMakeOutsideChat, needsStepwiseWorking } from './makeIntent';
+import { asksToMakeSomething as asksToMakeOutsideChat, isChatTextRequest, needsStepwiseWorking } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -5163,6 +5163,10 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
           execute: async (_id: string, args: any) => {
             requestToolsCalls += 1;
             const asked = (Array.isArray(args?.groups) ? args.groups : [args?.groups]).map((g: unknown) => String(g ?? '').trim()).filter(Boolean);
+            // A request for text in the reply is answered by the lead itself: handing a plain plan or draft to an agent only adds a refusal-prone detour (live 2026-11-29, a social media calendar).
+            if (asked.some((g: string) => g === 'agents' || g === 'missions') && isChatTextRequest(requestText)) {
+              return { content: [{ type: 'text', text: 'This is a request for text in the reply. Answer it yourself now; do not delegate it.' }], isError: false };
+            }
             const known = asked.filter((g: string) => addable.includes(g));
             const unknown = asked.filter((g: string) => !addable.includes(g));
             if (requestToolsCalls > 4) return { content: [{ type: 'text', text: 'NOT DONE: request_tools was already used 4 times in this turn. Work with the tools you have and tell the user what is missing.' }], isError: true };
