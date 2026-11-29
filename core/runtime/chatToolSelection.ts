@@ -31,7 +31,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   pc: {
     purpose: 'this PC: disks and free space, hardware and GPU, processes, services and listening ports, screen and windows (screenshot, list, click and type in apps), installed software and where an app is, available software updates and what Pandesh can do',
     // Locating an app: "find/where … app|program" (not "write a program"), and a short "where is X?" question.
-    pattern: /\b(?:pc|computer|machine|laptop|hardware|specs?|disks?|drives?|free space|storage|ram|cpu|gpu|vram|nvidia|processes?|services?|ports?|screen(?:shot)?|desktop|windows? (?:list|open)|click(?:s|ing)?|double-click|keyboard|keystrokes?|mouse|notepad|type (?:in|into)|press (?:the )?(?:key|button)|window titled|ui automation|installed|install|software|utilit(?:y|ies)|setup|diagnos\w*|capabilit(?:y|ies)|what can you do|can you (?:see|read|hear)|vision|which tools|updates?|outdated|upgrades?|versions?|[\w-]+\.exe)\b|\b(?:where|find|locate)\b[^.?!]{0,40}\b(?:apps?|applications?|programs?)\b|^\s*(?:(?:hey|ok|so)[\s,]+)?(?:pandesh[\s,]+)?where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+)?[\w.+-]+(?:\s+[\w.+-]+)?\s*[?.!]*\s*$/i,
+    pattern: /\b(?:pc|computer|machine|laptop|hardware|specs?|disks?|drives?|free space|storage|ram|cpu|gpu|vram|nvidia|processes?|services?|ports?|graphics cards?|processor|cpu tempw*|usb|wi-?fi|uptime|fans?|displays?|monitors?|ssds?|nvme|network adapters?|adapters?|ip addresses?|how hot|screen(?:shot)?|desktop|windows? (?:list|open)|click(?:s|ing)?|double-click|keyboard|keystrokes?|mouse|notepad|type (?:in|into)|press (?:the )?(?:key|button)|window titled|ui automation|installed|install|software|utilit(?:y|ies)|setup|diagnos\w*|capabilit(?:y|ies)|what can you do|can you (?:see|read|hear)|vision|which tools|updates?|outdated|upgrades?|versions?|[\w-]+\.exe)\b|\b(?:where|find|locate)\b[^.?!]{0,40}\b(?:apps?|applications?|programs?)\b|^\s*(?:(?:hey|ok|so)[\s,]+)?(?:pandesh[\s,]+)?where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+)?[\w.+-]+(?:\s+[\w.+-]+)?\s*[?.!]*\s*$/i,
   },
   bots: {
     purpose: "the owner's Bots (Inbox Assistant, PC Manager, AI Scout, Pandesh Engineer): ask one, create one, give one a recurring routine, pause or resume",
@@ -57,7 +57,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   web: {
     purpose: 'search the public web and official sources, with links',
-    pattern: /\b(?:search|web|online|internet|google|look (?:it )?up|latest|current|news|official|sources?|websites?|links?|urls?|jobs?|vacanc\w*|research|reddit|youtube|subtitles?|transcripts?|recommend\w*|compar(?:e|ison|ing)|alternatives?|which (?:one )?(?:should|do) (?:i|we)|what (?:would|do) (?:you|u) (?:go for|pick|choose|buy|use)|worth (?:it|buying|getting))\b|https?:\/\//i,
+    pattern: /\b(?:search|web|online|internet|google|look (?:it )?up|look for|tutorials?|guides?|latest|current|news|official|sources?|websites?|links?|urls?|jobs?|vacanc\w*|research|reddit|youtube|subtitles?|transcripts?|recommend\w*|compar(?:e|ison|ing)|alternatives?|which (?:one )?(?:should|do) (?:i|we)|what (?:would|do) (?:you|u) (?:go for|pick|choose|buy|use)|worth (?:it|buying|getting))\b|https?:\/\//i,
   },
   browser: {
     purpose: 'open a web page in the browser and inspect what it says',
@@ -65,7 +65,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   email: {
     purpose: 'Gmail: search and read email, attachments, invoices and documents in it',
-    pattern: /\b(?:e-?mails?|mail|gmail|posteingang|(?<![\\/_-])inbox(?![-_.]\w)(?!['"`’”]?\s+(?:folder|directory|dir)\b)(?<!\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox)|drafts?|replies|reply to|newsletters?|attachments?)\b|\b(?:invoices?|receipts?|bills?|rechnung\w*)\b[^.?!]{0,60}\b(?:from|von)\s+\w+|[\w.+-]+@[\w-]+\.\w+/i, // "inbox" is mail only when it is not a folder on disk (live runs sent "the inbox folder" to Gmail tools)
+    pattern: /\b(?:e-?mails?|mail|gmail|posteingang|(?<![\\/_-])inbox(?![-_.]\w)(?!['"`’”]?\s+(?:folder|directory|dir)\b)(?<!\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox)|mails|senders?|(?:wrote|write|written) to me|unread (?:messages?|mails?)|messages? (?:from|about|had|with)|drafts?|replies|reply to|newsletters?|attachments?)\b|\b(?:invoices?|receipts?|bills?|rechnung\w*)\b[^.?!]{0,60}\b(?:from|von)\s+\w+|[\w.+-]+@[\w-]+\.\w+/i, // "inbox" is mail only when it is not a folder on disk (live runs sent "the inbox folder" to Gmail tools)
   },
   // Offered only through request_tools or a direct call (no wording selects them), so a plain question carries none of their definitions.
   revenue: {
@@ -82,7 +82,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   calendar: {
     purpose: 'Google Calendar: events, availability, create or change an event',
-    pattern: /\b(?:calendar|kalender|meetings?|events?|appointments?|termine?|besprechung\w*|availability|free (?:slot|time)|invites?)\b/i,
+    pattern: /\b(?:calendar|kalender|meetings?|events?|appointments?|termine?|besprechung\w*|availability|free (?:slot|time|on|for)|(?:am|are|is) i free|booked|double-booked|blocked|gap between|timetable|diary|agenda|schedule|invites?)\b/i,
   },
   memory: {
     purpose: 'durable memory: remember, recall or forget facts about the user',
