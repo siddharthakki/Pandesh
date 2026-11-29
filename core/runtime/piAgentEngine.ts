@@ -1533,6 +1533,32 @@ export class PiAgentEngine implements EngineAdapter {
         return { outcome: 'denied' };
       }
 
+      // Auto with the owner's opt-in "read_user_folders" grant (in force when this turn started): the owner's own Documents, Downloads and
+      // Desktop are read-only searchable without a card. Core judges the real folders against the grant; a cloud turn never takes this path.
+      if (!cloudTarget) {
+        const standing = decidePermission(db, { attemptIds: [attemptId], toolName: 'request_search_permission', arguments: { proposedRoots: unauthRoots }, mutating: false, workspaceRoot: selectedWorkspace || null });
+        if (standing.decision === 'auto_authorize' && standing.category === 'read_user_folders') {
+          let autoApprovalId: string | undefined;
+          try {
+            mutateWithBroadcast(db, broadcaster, () => {
+              const summary = { toolName: 'request_search_permission', proposedRoots: unauthRoots, purpose, accessLevel: 'read_only' };
+              const auto = createApproval(db, {
+                attemptId, kind: 'mutation',
+                summary: { ...summary, policyDecision: 'auto_authorize', policyReason: standing.reason, standingAuthorizationId: standing.authorizationId, standingAuthorizationCategory: standing.category },
+                presentation: summary, actor: STANDING_AUTHORIZATION_ACTOR, initialResolution: 'approved', resolvedBy: STANDING_AUTHORIZATION_ACTOR,
+              });
+              if (auto.status !== 'approved') return;
+              recordPermissionDecision(db, { attemptId, toolName: 'request_search_permission', arguments: summary, decision: standing, approvalId: auto.id });
+              autoApprovalId = auto.id;
+            });
+          } catch { autoApprovalId = undefined; }
+          if (autoApprovalId) {
+            for (const r of unauthRoots) authorizedSearchRoots.add(r);
+            return { outcome: 'granted' };
+          }
+        }
+      }
+
       // Create approval record
       const cardText = `May I search project directory names in ${unauthRoots.join(', ')} to ${purpose}? This is read-only.`;
       let approval: any;
