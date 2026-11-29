@@ -221,7 +221,7 @@ export function isDegenerateReplacement(next: string, current: string | null | u
 }
 
 const UNBACKED_ACTION_REQUEST = /\b(remember|remind|schedule|create|make|write|add|delete|remove|move|rename|organi[sz]e|fix|run|set up|book|save|generate|install|update|cancel|draft)\b/i;
-const UNBACKED_COMPLETION_CLAIM = /\b(done|remembered|scheduled|created|saved|set!|all set|deleted|removed|moved|renamed|fixed|updated|cancelled|generated|wrote|written|i've (?:remembered|set|added|made|created))\b/i;
+const UNBACKED_COMPLETION_CLAIM = /\b(done|remembered|noted|recorded|stored|scheduled|created|saved|set!|all set|deleted|removed|moved|renamed|fixed|updated|cancelled|generated|wrote|written|i've (?:remembered|set|added|made|created))\b/i;
 
 /** Largest PDF/DOCX read_file will extract (text layer only, locally). */
 const MAX_READ_DOCUMENT_BYTES = 25 * 1024 * 1024;
@@ -6995,7 +6995,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Truthfulness check: an action request answered with a completion claim
     // but no tool call this turn means nothing was actually done. Give the
     // model one chance to really act or to correct itself.
-    if (toolCallsRecorded.length === 0 && UNBACKED_ACTION_REQUEST.test(ctx.currentMessage ?? prompt) && UNBACKED_COMPLETION_CLAIM.test(finalReply) && !signal?.aborted) {
+    // With automatic learning on, a reply that says something was noted or updated must be backed by the memory call whatever the user's wording was ("actually it's a 3090 Ti").
+    const learningCheck = !cloudTarget && (() => { try { return getMemoryLearningPolicy(db).enabled; } catch { return false; } })();
+    if (toolCallsRecorded.length === 0 && (UNBACKED_ACTION_REQUEST.test(ctx.currentMessage ?? prompt) || learningCheck) && UNBACKED_COMPLETION_CLAIM.test(finalReply) && !signal?.aborted) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_action_claim_detected', { replyPreview: finalReply.slice(0, 200) }, actor);
       try {
         await promptWithinBudget('Verification: your reply says the action was done, but you called no tool in this turn, so nothing has actually happened. Call the required tool now to really do it, then report the stored result; or tell the user plainly that it has not been done.');
