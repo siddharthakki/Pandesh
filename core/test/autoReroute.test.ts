@@ -75,3 +75,10 @@ describe('Auto reroute is bounded, policy-safe and never touches Manual', () => 
     expect(d.kind).toBe('none');
   });
 });
+
+describe('empty replies are an Auto-recoverable model failure', () => {
+  it('classifies a turn that ended without a reply', () => {
+    expect(classifyFailureFingerprint('The model completed the turn without generating a reply')).toBe('empty_reply');
+    expect(classifyFailureFingerprint('the provider returned an empty response')).toBe('empty_reply');
+  });
+});
