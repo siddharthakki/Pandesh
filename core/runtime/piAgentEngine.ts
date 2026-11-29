@@ -5345,12 +5345,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
           label: 'read_skill',
           description: 'Read the full text of an installed skill selected for this request, or one of its reference files (a .md or .txt file inside the skill folder). Read-only; never reads outside a skill folder.',
           parameters: { type: 'object', properties: { id: { type: 'string', description: 'The skill id.' }, file: { type: 'string', description: 'Optional reference file inside the skill folder, e.g. references/capabilities.md. Omit for the skill itself.' }, offset: { type: 'number', description: 'Character offset to continue a long file.' } }, required: ['id'] },
-          execute: async (_id: string, args: any) => {
-            const out = skillsLocal ? await readSkill(ctx.dataDir, String(args?.id ?? ''), args?.file ? String(args.file) : undefined, Number(args?.offset ?? 0)) : { ok: false, text: 'The owner\'s own skills are not readable on a cloud model; only built-in skills are.' };
-            const builtin = out.ok || args?.file ? null : readBuiltinSkill(String(args?.id ?? ''));
-            if (builtin) return { content: [{ type: 'text', text: builtin }] };
-            return { content: [{ type: 'text', text: out.text }], ...(out.ok ? {} : { isError: true }) };
-          },
+          execute: (_id: string, args: any) => executeReadSkill(args),
         });
         activeToolNames.add('read_skill');
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skills_selected', { ids: skillSel.ids, compiledTokens: skillSel.resolved.compiledTokens }, actor);
@@ -5364,6 +5359,12 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     // that runs on this PC. A cloud turn already loses every tool outside CLOUD_SAFE_TOOLS (cloudDataBoundary.ts); this
     // also covers Ollama's own cloud-hosted models (names ending in -cloud), which pass through the local server.
     const skillsLocal = !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? ''));
+    const executeReadSkill = async (args: any) => {
+      const out = skillsLocal ? await readSkill(ctx.dataDir, String(args?.id ?? ''), args?.file ? String(args.file) : undefined, Number(args?.offset ?? 0)) : { ok: false, text: 'The owner\'s own skills are not readable on a cloud model; only built-in skills are.' };
+      const builtin = out.ok || args?.file ? null : readBuiltinSkill(String(args?.id ?? ''));
+      if (builtin) return { content: [{ type: 'text', text: builtin }] };
+      return { content: [{ type: 'text', text: out.text }], ...(out.ok ? {} : { isError: true }) };
+    };
     try {
       tools.push({
         name: 'find_skill',
@@ -5378,12 +5379,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
           label: 'read_skill',
           description: 'Read the full text of a skill found with find_skill, or one of its reference files (a .md or .txt file inside the skill folder). Read-only; never reads outside a skill folder.',
           parameters: { type: 'object', properties: { id: { type: 'string', description: 'The skill id.' }, file: { type: 'string', description: 'Optional reference file inside the skill folder.' }, offset: { type: 'number', description: 'Character offset to continue a long file.' } }, required: ['id'] },
-          execute: async (_id: string, args: any) => {
-            const out = skillsLocal ? await readSkill(ctx.dataDir, String(args?.id ?? ''), args?.file ? String(args.file) : undefined, Number(args?.offset ?? 0)) : { ok: false, text: 'The owner\'s own skills are not readable on a cloud model; only built-in skills are.' };
-            const builtin = out.ok || args?.file ? null : readBuiltinSkill(String(args?.id ?? ''));
-            if (builtin) return { content: [{ type: 'text', text: builtin }] };
-            return { content: [{ type: 'text', text: out.text }], ...(out.ok ? {} : { isError: true }) };
-          },
+          execute: (_id: string, args: any) => executeReadSkill(args),
         });
       }
       tools.push({
