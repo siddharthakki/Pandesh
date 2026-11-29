@@ -27,6 +27,7 @@ import { registerRoutineGrantRoutes } from './routineGrantRoutes';
 import { registerToolHubRoutes } from './toolHubRoutes';
 import { registerSecondBrainRoutes } from './secondBrainRoutes';
 import { registerProcessRoutes } from './processRoutes';
+import { registerProjectPortsRoutes } from './projectPortsRoutes';
 import { registerWorkspaceRoutes } from './workspaceRoutes';
 import { agentScopeForAttempt, assignAgentRun } from '../domain/agents';
 import { sameDataDir } from '../env/dataDir';
@@ -582,6 +583,8 @@ export function buildRouter(
   registerSecondBrainRoutes(router);
   // --- Visual Execution: processes Pandesh started, live-verified (core/api/processRoutes.ts) ---
   if (bridge) registerProcessRoutes(router, { dataDir: bridge.dataDir });
+  // --- Project Ports: configured workloads' folder/port/listener/status, Start/Stop, Change Port (core/api/projectPortsRoutes.ts) ---
+  if (bridge) registerProjectPortsRoutes(router, { dataDir: bridge.dataDir });
   // --- User workspaces: Social Studio drafts (core/api/workspaceRoutes.ts) ---
   registerWorkspaceRoutes(router);
 

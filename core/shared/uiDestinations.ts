@@ -49,6 +49,8 @@ export const UI_DESTINATIONS: readonly UiDestination[] = [
     targets: { v2: 'view:tools' }, where: { v2: 'Settings (left sidebar) → Tools' } },
   { id: 'processes', label: 'Processes Pandesh started', keywords: ['processes', 'process', 'programs running'],
     targets: { v2: 'view:processes' }, where: { v2: 'Settings (left sidebar) → Diagnostics → Processes' } },
+  { id: 'project_ports', label: 'Project Ports (configured folders: assigned port, actual listener, Start/Stop, Change Port)', keywords: ['project', 'ports', 'port', 'dev server', 'compose', 'inference', 'listener'],
+    targets: { v2: 'view:projectPorts' }, where: { v2: 'Settings (left sidebar) → Diagnostics → Project Ports' } },
   { id: 'second_brain', label: 'Second Brain (memories, notes, documents)', keywords: ['brain', 'memory', 'memories', 'notes', 'documents', 'knowledge'],
     targets: { v2: 'view:brain' }, where: { v2: 'Second Brain, opened from the Search box (Ctrl K)' } },
   { id: 'automations', label: 'Automations (recurring work: next run, last result, run now, pause)', keywords: ['automations', 'routines', 'schedule', 'recurring', 'brief'],
