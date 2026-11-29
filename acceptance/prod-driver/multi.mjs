@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 const [id, out, ...turns] = process.argv.slice(2);
 let conv = '';
 turns.forEach((t, i) => {
-  const args = ['--no-warnings', 'ask-prod.mjs', t, '--id', `${id}.${i + 1}`, '--wait-minutes', '8', '--chars', '500'];
+  const args = ['--no-warnings', new URL('./ask-prod.mjs', import.meta.url).pathname.replace(/^[/]([A-Za-z]:)/, '$1'), t, '--id', `${id}.${i + 1}`, '--wait-minutes', '8', '--chars', '500'];
   if (conv) args.push('--conv', conv);
   const r = spawnSync(process.execPath, args, { encoding: 'utf8' });
   const line = r.stdout.trim().split(String.fromCharCode(10)).pop();

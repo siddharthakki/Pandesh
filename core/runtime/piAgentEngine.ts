@@ -5569,6 +5569,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     }
 
     function isWeatherRequest(text: string): boolean {
+      // "Don't talk about the weather anymore. Now, what is a firewall?" is not a weather request.
+      if (/\b(?:don'?t|do not|stop|no more|never|not)\b[^.!?]{0,40}\b(?:weather|forecast)\b/i.test(text)) return false;
       if (/\b(?:weather|forecast|temperature|rain|snow|sunny|umbrella)\b/i.test(text)) return true;
       if (conversationId && /\b(?:tomorrow|evening|morning|tonight|this afternoon|weekend)\b/i.test(text)) {
         try {
