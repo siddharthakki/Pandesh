@@ -409,7 +409,7 @@ export function describeRequestTools(groups: readonly string[]): string {
 /** Tools that read or write the user's own records: tasks, projects, files, reminders, commitments, mail, calendar. */
 const RECORD_TOOLS = /^(?:list_tasks|list_projects|search_files|list_files|list_reminders|create_commitment|update_commitment|create_reminder|create_note|add_task|update_task|schedule_task|create_project|memory_remember|memory_recall|memory_correct|gmail_.*|calendar_.*|outlook_.*|mail_.*)$/;
 const WEB_TOOLS = /^(?:web_research|governed_research|agent_reach)$/;
-const EXPLICIT_WEB = /(?:search(?:s+the)?s+(?:web|internet|online)|look (?:it )?up|online|on the web|google|latest|current news|sources?|official)/i;
+const EXPLICIT_WEB = /\b(?:search(?:\s+the)?\s+(?:web|internet|online)|look (?:it )?up|online|on the web|google|latest|current news|sources?|official)\b/i;
 /** The user says the records are theirs ("my tasks", "my inbox"): then reading them is what was asked. */
 const ASKS_FOR_OWN_RECORDS = /\b(?:my|our)\s+(?:open\s+|stored\s+|saved\s+)?(?:tasks?|projects?|calendar|mail|emails?|files?|inbox|reminders?|commitments?|contacts?|notes?)\b/i;
 
