@@ -26,6 +26,11 @@ const offered = (requestText: string, extra: Partial<Parameters<typeof selectCha
   selectChatTools(ALL, { requestText, capabilities: CAPS, ...extra }).offered;
 
 describe('base set', () => {
+  it('with automatic learning on, a message about the user also gets the memory tools', () => {
+    const text = 'just so you know, my PC has an RTX 3090';
+    expect(offered(text).has('memory_remember')).toBe(false);
+    expect(offered(text, { learningOn: true }).has('memory_remember')).toBe(true);
+  });
   it('conversation and misspelled questions get only the knowledge tools; commands keep the base set', () => {
     for (const text of ['hey, hows it going', 'wats the capitl of australia', 'thx, thats great']) {
       const o = offered(text);

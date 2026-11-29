@@ -43,7 +43,7 @@ import {
   resolveMemoryContradiction,
 } from '../domain/memory';
 import { MEMORY_SCOPE_FILTER_ARG } from '../domain/memory';
-import { setMemoryLearningPolicy } from '../domain/memoryLearning';
+import { resolveCorrectionTarget, setMemoryLearningPolicy } from '../domain/memoryLearning';
 import type { AffectedEntityInput } from '../domain/memory';
 
 export const MEMORY_CAPABILITY_ID = 'memory';
@@ -174,7 +174,9 @@ const definitions: ModelToolDefinition[] = [
           },
         },
       },
-      required: ['memoryType', 'scopeType', 'scopeId', 'subject', 'predicate', 'value', 'sensitivity'],
+      // Only the fact itself is required: the adapter defaults the rest (user scope, internal sensitivity). A small model that has to fill
+      // seven fields fails the schema check before the call ever runs, and then says it saved something.
+      required: ['value'],
     },
   },
   {
@@ -237,15 +239,17 @@ const definitions: ModelToolDefinition[] = [
       'Correct one stored fact in a single step: Core saves the complete corrected value (same scope and subject, with this '
       + 'conversation as its source) and retires the old fact, so the old value is no longer recalled. Use it to change part of '
       + 'a fact, and to forget PART of a fact (e.g. "forget the colour" on "meeting Tuesday 14:30; colour orange" -> value '
-      + '"meeting Tuesday 14:30"). Get memoryId from memory_recall first. Consequential: the user approves the exact new value. '
+      + '"meeting Tuesday 14:30"). Say which fact with `about` (a few words from the OLD fact, e.g. "graphics card"); Core finds it, so no '
+      + 'memory_recall is needed first. Consequential: the user approves the exact new value (learning mode skips the card for plain facts). '
       + 'Use the user\'s own words: never add a date, time or detail they did not give ("Monday" stays "Monday").',
     parameters: {
       type: 'object',
       properties: {
-        memoryId: { type: 'string', maxLength: 100, description: 'The active fact to correct (from memory_recall).' },
+        about: { type: 'string', maxLength: 200, description: 'A few words from the OLD fact that is being corrected (for example "graphics card" or "RTX 3090").' },
+        memoryId: { type: 'string', maxLength: 100, description: 'Optional: the exact id from memory_recall, when you have it.' },
         value: { type: 'string', maxLength: MAX_VALUE_CHARS, description: 'The COMPLETE corrected value, with every part that should remain and nothing that should be forgotten.' },
       },
-      required: ['memoryId', 'value'],
+      required: ['value'],
     },
   },
   {
@@ -390,8 +394,12 @@ export function createMemoryCapabilityAdapter(options: MemoryCapabilityOptions):
         }
         case 'memory_correct': {
           const source = resolveSource(db, args, ctx);
+          const target = resolveCorrectionTarget(db, args);
+          if (!('memoryId' in target)) {
+            return ok({ changed: false, candidates: target.candidates, note: target.candidates.length ? 'Several stored facts match: say which one with `about` (or memoryId) and call again, or ask the user.' : 'No stored fact matches: use memory_remember to save it as new, or ask the user which fact they mean.' }, 'memory_correct_ambiguous', safeArgs);
+          }
           const result = correctMemory(db, {
-            memoryId: asString(args.memoryId),
+            memoryId: target.memoryId,
             value: asString(args.value),
             sourceConversationId: source.conversationId,
             sourceMessageId: source.messageId,

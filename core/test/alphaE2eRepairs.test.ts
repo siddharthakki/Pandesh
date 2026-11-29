@@ -122,6 +122,9 @@ describe('alpha e2e: tool groups for software updates and projects', () => {
 });
 
 describe('learning-setting claims (Build 199 live check)', () => {
+  it('withholds a claimed memory_correct that never ran', () => {
+    expect(withholdUnsupportedActionClaims('I have updated my records. I used memory_correct to change the GPU to a 3090 Ti.', ['memory_recall']).withheld.length).toBeGreaterThan(0);
+  });
   it('withholds "I have enabled the Automatic Learning policy" when memory_learning_policy did not run', () => {
     expect(withholdUnsupportedActionClaims('I\'ve updated your settings. I have enabled the Automatic Learning policy, so I will remember facts.', ['memory_recall']).withheld.length).toBeGreaterThan(0);
     expect(withholdUnsupportedActionClaims('I have enabled the Automatic Learning policy.', ['memory_learning_policy']).withheld).toEqual([]);

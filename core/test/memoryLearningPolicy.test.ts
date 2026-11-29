@@ -73,6 +73,34 @@ describe('memory learning policy', () => {
 });
 
 import { learningSwitchIntent } from '../runtime/piAgentEngine';
+describe('correcting a stored fact without knowing its id', () => {
+  const stored = async (subject: string, value: string) => {
+    const r = await dispatchCapability(db, registry(), input('memory_remember', remember({ subject, value })));
+    expect(r.outcome).toBe('executed');
+  };
+  const active = () => db.all<{ displayValue: string }>(`SELECT displayValue FROM memory_facts WHERE state = 'active'`).map((r) => r.displayValue);
+
+  it('finds the fact from a few words, replaces it, and asks no card while learning is on', async () => {
+    setMemoryLearningPolicy(db, true, 'grant-approval-1');
+    await stored('graphics card', 'RTX 3090');
+    await stored('favourite game', 'Forza Horizon');
+    const r = await dispatchCapability(db, registry(), input('memory_correct', { about: 'graphics card', value: 'RTX 4090' }));
+    expect(r.outcome).toBe('executed');
+    expect(active().sort()).toEqual(['Forza Horizon', 'RTX 4090']);
+  });
+
+  it('a wrong id falls back to the description; an unknown description changes nothing', async () => {
+    setMemoryLearningPolicy(db, true, 'grant-approval-1');
+    await stored('graphics card', 'RTX 3090');
+    const wrongId = await dispatchCapability(db, registry(), input('memory_correct', { memoryId: 'mem_made_up', about: 'graphics card', value: 'RTX 4090' }));
+    expect(wrongId.outcome).toBe('executed');
+    expect(active()).toEqual(['RTX 4090']);
+    const none = await dispatchCapability(db, registry(), input('memory_correct', { about: 'tractor', value: 'John Deere' }));
+    expect(none.outcome).toBe('approval_required'); // nothing matches, so nothing is replaced without a person looking
+    expect(active()).toEqual(['RTX 4090']);
+  });
+});
+
 describe('learningSwitchIntent', () => {
   it('recognizes the switch in plain words and nothing else', () => {
     expect(learningSwitchIntent('from now on just learn what i tell you about my setup without asking me every time')).toBe(true);

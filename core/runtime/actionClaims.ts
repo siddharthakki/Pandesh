@@ -100,7 +100,7 @@ const CATEGORIES: ActionClaimCategory[] = [
   },
   {
     kind: 'memory',
-    object: /\b(?:memor(?:y|ies)|remember|preferences?|profile)\b/i,
+    object: /\b(?:memor(?:y|ies)|memory_\w+|remember|preferences?|profile|(?:my|your) (?:records|notes))\b|\bmemory_\w+/i,
     verbs: 'saved|stored|remembered|noted|added|recorded|forgotten|deleted|removed|updated',
     tools: /^memory_(?:remember|correct|forget|resolve)|remember/i,
     label: 'memory change',

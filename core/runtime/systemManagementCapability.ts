@@ -1,3 +1,4 @@
+import { readOnlyQueryProblem } from './readOnlyQuery';
 import * as os from 'node:os';
 import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
@@ -18,7 +19,7 @@ export interface SystemManagementCapabilityOptions {
 }
 
 const JSON_OUTPUT_CHARS = 24_000;
-const READ_ONLY_TOOLS = new Set(['system_list_processes', 'system_list_services', 'system_list_startup_items', 'system_hardware_telemetry', 'run_system_diagnostics', 'system_list_models']);
+const READ_ONLY_TOOLS = new Set(['system_list_processes', 'system_list_services', 'system_list_startup_items', 'system_hardware_telemetry', 'run_system_diagnostics', 'system_list_models', 'system_query', 'system_folder_sizes']);
 
 function failure(output: string, category: string): ToolExecutionResult {
   return { status: 'failed', exitCode: null, output, resultCategory: category };
@@ -62,6 +63,35 @@ interface ScheduledTaskRow { TaskName?: string; TaskPath?: string; State?: strin
 export function createSystemManagementCapabilityAdapter(options: SystemManagementCapabilityOptions = {}): GovernedCapabilityAdapter {
   const run = options.runScript ?? runPowerShellScript;
   const identityProvider = options.identityProvider ?? createWindowsProcessIdentityProvider();
+
+  /** The biggest folders directly under a path: "what is eating my disk". One bounded read-only scan; a huge tree may need a subfolder. */
+  async function folderSizes(call: ModelToolCall): Promise<ToolExecutionResult> {
+    const target = nonEmptyString(call.arguments.path, 260);
+    if (!target || !/^[A-Za-z]:[\\/]/.test(target) || /[\u0000-\u001f"<>|*?;&`$]/.test(target)) return failure('path must be an absolute Windows folder such as D:\\ or C:\\Users', 'invalid_arguments');
+    const top = Math.min(positiveInt(call.arguments.top) ?? 10, 30);
+    const script = `$ErrorActionPreference = 'SilentlyContinue'; $root = ${psQuote(target)}; if (-not (Test-Path -LiteralPath $root -PathType Container)) { 'NOT_A_FOLDER'; exit 0 }; `
+      + "Get-ChildItem -LiteralPath $root -Directory -Force | ForEach-Object { $size = (Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force | Measure-Object Length -Sum).Sum; "
+      + "[pscustomobject]@{ Folder = $_.FullName; GB = [math]::Round(([double]$size) / 1GB, 2) } } | Sort-Object GB -Descending | "
+      + `Select-Object -First ${top} | ConvertTo-Json -Compress`;
+    const result = await run(script, { maxOutputChars: JSON_OUTPUT_CHARS, timeoutMs: 120_000 });
+    const text = result.output.trim();
+    if (text.startsWith('NOT_A_FOLDER')) return failure(`${target} is not a folder`, 'system_folder_sizes_not_a_folder');
+    if (!result.succeeded) return failure(`The scan did not finish (${text.slice(-120) || 'no output'}). Try a smaller folder.`, 'system_folder_sizes_incomplete');
+    let rows: Array<{ Folder?: string; GB?: number }>;
+    try { rows = asRows(JSON.parse(text || '[]')); } catch { return failure(`Could not read the scan result: ${text.slice(0, 200)}`, 'system_folder_sizes_unparseable'); }
+    const lines = rows.map((r) => `${(r.GB ?? 0).toFixed(2)} GB  ${r.Folder ?? '?'}`);
+    return { status: 'succeeded', exitCode: 0, output: lines.join('\n') || '(no subfolders)', resultCategory: 'system_folder_sizes_listed' };
+  }
+
+  /** A read-only question to Windows (see readOnlyQuery.ts): displays, audio and USB devices, printers, drivers, disks, network adapters... */
+  async function systemQuery(call: ModelToolCall): Promise<ToolExecutionResult> {
+    const command = typeof call.arguments.command === 'string' ? call.arguments.command : '';
+    const problem = readOnlyQueryProblem(command);
+    if (problem) return failure(`NOT RUN: ${problem}. Nothing was executed.`, 'system_query_refused');
+    const result = await run(`$ErrorActionPreference = 'Stop'; & { ${command.trim()} } | Out-String -Width 200`, { maxOutputChars: JSON_OUTPUT_CHARS });
+    if (!result.succeeded) return failure(result.output || 'the query failed', 'system_query_failed');
+    return { status: 'succeeded', exitCode: 0, output: result.output.trim() || '(the query returned nothing)', resultCategory: 'system_query_answered' };
+  }
 
   async function listProcesses(): Promise<ToolExecutionResult> {
     const script = 'Get-Process | Sort-Object CPU -Descending | Select-Object -First 50 Id, ProcessName, CPU, '
@@ -548,6 +578,16 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
         parameters: { type: 'object', properties: {}, required: [] },
       },
       {
+        name: 'system_query',
+        description: 'Ask Windows a read-only question in PowerShell: ONE pipeline starting with a Get-* cmdlet, optionally shaped with Select-Object, Where-Object, Sort-Object, Format-List/Table, ConvertTo-Json, Measure-Object or Group-Object. Use it for anything about this PC that no other tool covers: monitors and resolution (Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate), sound devices (Get-CimInstance Win32_SoundDevice), USB and Bluetooth devices (Get-PnpDevice -PresentOnly), printers (Get-Printer), network adapters (Get-NetAdapter), disks (Get-PhysicalDisk), installed drivers. It cannot change anything or read file contents. If it refuses, read the reason and fix the command.',
+        parameters: { type: 'object', properties: { command: { type: 'string', description: 'One read-only PowerShell pipeline, for example: Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution' } }, required: ['command'] },
+      },
+      {
+        name: 'system_folder_sizes',
+        description: 'Size of each folder directly under a path, biggest first (read-only; scans the whole tree, so a large drive can take a minute or two). Use it for "what is using my disk space" with a drive or folder such as D:\\ or C:\\Users.',
+        parameters: { type: 'object', properties: { path: { type: 'string', description: 'Absolute folder, e.g. D:\\' }, top: { type: 'number', description: 'How many folders to list (default 10, max 30).' } }, required: ['path'] },
+      },
+      {
         name: 'system_hardware_telemetry',
         description: 'Read real on-demand Windows hardware telemetry (CPU model/cores/load %, RAM installed/free/used %, GPU model/VRAM total/VRAM used/load %, and disk capacities/free space). Read-only, no approval needed. Call this to inspect GPU memory, CPU load, and disk space.',
         parameters: { type: 'object', properties: {}, required: [] },
@@ -603,6 +643,8 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
     run: (call) => {
       switch (call.name) {
         case 'system_list_processes': return listProcesses();
+        case 'system_query': return systemQuery(call);
+        case 'system_folder_sizes': return folderSizes(call);
         case 'system_hardware_telemetry': return getHardwareTelemetry();
         case 'run_system_diagnostics': return runSystemDiagnostics();
         case 'system_list_models':

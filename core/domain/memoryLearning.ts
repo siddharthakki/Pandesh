@@ -11,7 +11,7 @@
  */
 import type { CoreDatabase } from '../db/connection';
 import { getMetadata, setMetadata } from '../db/metadata';
-import { getMemoryFact, redactMemoryText } from './memory';
+import { getMemoryFact, recallMemories, redactMemoryText } from './memory';
 
 export const MEMORY_LEARNING_POLICY_KEY = 'memory.learningPolicy';
 const MAX_AUTO_VALUE_CHARS = 400;
@@ -34,6 +34,23 @@ export function setMemoryLearningPolicy(db: CoreDatabase, enabled: boolean, gran
   return policy;
 }
 
+/**
+ * Which stored fact a correction means. The model often has no id (a new chat) or invents one, so Core resolves it: a valid
+ * memoryId wins; otherwise the words in `about` (then the new value) are matched against the active facts, and the correction
+ * proceeds only when exactly one fact matches. Otherwise the candidates are returned so the model can ask or retry.
+ */
+export function resolveCorrectionTarget(db: CoreDatabase, args: Record<string, unknown>): { memoryId: string } | { candidates: Array<{ id: string; text: string }> } {
+  const given = String(args.memoryId ?? '').trim();
+  if (given) { try { if (getMemoryFact(db, given).state === 'active') return { memoryId: given }; } catch { /* unknown id: resolve by words */ } }
+  for (const query of [String(args.about ?? '').trim(), String(args.value ?? '').trim()]) {
+    if (!query) continue;
+    const entries = recallMemories(db, { query }).entries;
+    if (entries.length === 1) return { memoryId: entries[0]!.memory.id };
+    if (entries.length > 1) return { candidates: entries.slice(0, 5).map((e) => ({ id: e.memory.id, text: String(e.memory.displayValue ?? '') })) };
+  }
+  return { candidates: [] };
+}
+
 /** True when this memory write may skip the per-write approval card because the owner switched learning on. */
 export function mayLearnWithoutCard(db: CoreDatabase, toolName: string, args: Record<string, unknown>): boolean {
   if (toolName !== 'memory_remember' && toolName !== 'memory_correct') return false;
@@ -44,7 +61,9 @@ export function mayLearnWithoutCard(db: CoreDatabase, toolName: string, args: Re
   let sensitivity = args.sensitivity === undefined ? 'internal' : String(args.sensitivity);
   if (toolName === 'memory_correct') {
     // A correction keeps the sensitivity of the fact it replaces: a restricted fact is never changed without a card.
-    try { sensitivity = getMemoryFact(db, String(args.memoryId ?? '')).sensitivity; } catch { return false; }
+    const target = resolveCorrectionTarget(db, args);
+    if (!('memoryId' in target)) return false;
+    try { sensitivity = getMemoryFact(db, target.memoryId).sensitivity; } catch { return false; }
   }
   return AUTO_SENSITIVITIES.includes(sensitivity);
 }
