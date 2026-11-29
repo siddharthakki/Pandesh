@@ -402,3 +402,31 @@ export function searchBrainForChat(db: CoreDatabase, input: { q: string; limit?:
     mode: res.mode ?? 'all_words',
   };
 }
+
+const CONVERSATION_STOP = new Set(['what', 'which', 'when', 'where', 'who', 'how', 'the', 'and', 'for', 'with', 'that', 'this', 'have', 'from', 'your', 'you', 'are', 'was', 'were', 'about', 'should', 'would', 'could', 'please', 'tell', 'show', 'give', 'make', 'need', 'want', 'know', 'there', 'their', 'them', 'they', 'does', 'did', 'done', 'into', 'some', 'any', 'thing', 'earlier', 'back', 'going', 'suggest', 'suggested', 'said', 'first', 'again', 'one', 'ones']);
+
+/**
+ * What was said in earlier conversations (not stored as a fact): the best-matching recent messages from OTHER conversations,
+ * ranked by how many of the question's words they contain. No new index: the message table is small and this runs only when
+ * the model asks. Local models only; the caller withholds the text for any other model.
+ */
+export function searchEarlierConversations(db: CoreDatabase, input: { q: string; excludeConversationId?: string; limit?: number; days?: number }): Array<{ conversationId: string; title: string | null; role: string; at: string; snippet: string }> {
+  const words = [...new Set(input.q.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2 && !CONVERSATION_STOP.has(w)))].slice(0, 6);
+  if (!words.length) return [];
+  const since = new Date(Date.now() - (input.days ?? 90) * 86_400_000).toISOString();
+  const rows = db.all<{ conversationId: string; title: string | null; role: string; content: string; createdAt: string }>(
+    `SELECT m.conversationId AS conversationId, c.title AS title, m.role AS role, m.content AS content, m.createdAt AS createdAt
+       FROM conversation_messages m JOIN conversations c ON c.id = m.conversationId
+      WHERE m.createdAt >= ? AND m.role IN ('user', 'assistant') AND m.conversationId != ? ORDER BY m.seq DESC LIMIT 1500`,
+    [since, input.excludeConversationId ?? ''],
+  );
+  const scored = rows.map((r) => {
+    const lower = r.content.toLowerCase();
+    const hits = words.filter((w) => lower.includes(w));
+    return { r, n: hits.length, first: hits.length ? lower.indexOf(hits[0]!) : 0 };
+  }).filter((x) => x.n >= 1).sort((a, b) => b.n - a.n || (a.r.createdAt < b.r.createdAt ? 1 : -1));
+  return scored.slice(0, Math.min(input.limit ?? 4, 8)).map(({ r, first }) => ({
+    conversationId: r.conversationId, title: r.title, role: r.role, at: r.createdAt,
+    snippet: r.content.slice(Math.max(0, first - 80), first + 420).replace(/\s+/g, ' ').trim(),
+  }));
+}

@@ -373,7 +373,10 @@ export function buildPersonalContextSection(db: CoreDatabase, opts: PersonalCont
   const scored = state.facts.map((f) => ({ f, r: relevance(f) })).filter((x) => x.r > 0).sort((a, b) => b.r - a.r).map((x) => x.f);
   const identity = state.facts.filter((f) => IDENTITY_PREDICATE.test(`${f.subject} ${f.predicate}`) && !scored.includes(f)).slice(0, 4);
   const goalFacts = planning ? state.goals.filter((g) => !scored.includes(g) && !identity.includes(g)) : [];
-  const chosen = [...standing, ...scored.filter((f) => !standing.includes(f)).slice(0, 8), ...identity.filter((f) => !standing.includes(f)), ...goalFacts.slice(0, 5)];
+  // While everything remembered fits in a small block, show all of it: the model matches meaning ("NAS" to "network storage")
+  // better than word overlap does, and nothing is left out because the user's wording differs. Larger stores fall back to overlap.
+  const everything = state.facts.reduce((n, f) => n + f.subject.length + f.value.length + 40, 0) <= 1100;
+  const chosen = everything ? [...standing, ...state.facts.filter((f) => !standing.includes(f)), ...goalFacts.slice(0, 5)] : [...standing, ...scored.filter((f) => !standing.includes(f)).slice(0, 8), ...identity.filter((f) => !standing.includes(f)), ...goalFacts.slice(0, 5)];
   const lines: string[] = [];
   const factLine = (f: PersonalFact) => `- ${f.subject}${f.predicate && !/^(?:preference_or_fact|fact|value)$/.test(f.predicate) ? ` (${f.predicate})` : ''}: ${f.value} [${SOURCE_LABEL[f.source]}, ${f.since.slice(0, 10)}${f.stale ? ', may be outdated' : ''}${f.conflict ? `, ${f.conflict}` : ''}; ${f.id}]`;
   for (const f of chosen) lines.push(factLine(f));

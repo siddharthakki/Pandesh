@@ -114,6 +114,14 @@ const CATEGORIES: ActionClaimCategory[] = [
     label: 'memory change',
   },
   {
+    // Build 199 live check: "I have enabled the Automatic Learning policy" with no tool call at all.
+    kind: 'memory',
+    object: /\b(?:automatic(?:ally)? learning|learning policy|auto-?learn\w*|learn (?:automatically|without asking))\b/i,
+    verbs: 'enabled|switched on|turned on|activated|set up|updated|disabled|switched off|turned off',
+    tools: /^memory_learning_policy$/i,
+    label: 'learning setting change',
+  },
+  {
     // "Since pandoc was not available, I installed the utility" while every install attempt failed (re-run of audit M4).
     kind: 'install',
     object: /\b(?:utility|utilities|tools?|apps?|application|program|software|package|driver|pandoc|libreoffice|converter)\b/i,

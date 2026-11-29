@@ -47,7 +47,7 @@ import { discoverCodingAgents, housekeepingRoot, spawnPlan } from './codingAgent
 import { createProject, listProjects } from '../domain/projects';
 import { addTask, updateTask, listTasks, formatTask, type TaskStatus, type TaskPriority } from '../domain/personalTasks';
 import { buildPersonalContextSection, personalOverview, type OverviewFocus } from '../domain/personalContext';
-import { searchBrainForChat } from '../domain/secondBrain';
+import { searchBrainForChat, searchEarlierConversations } from '../domain/secondBrain';
 import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
@@ -759,6 +759,15 @@ export function isDesktopOpenCommand(command: string): boolean {
  */
 const MEMORY_SAVE_LEAD = /(?:^|[.!?]\s+|\n)\s*(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?(?:(?:remember|note)(?:\s+(?:that|this|about\s+me(?:\s+that)?))?|keep\s+in\s+mind(?:\s+that)?|don'?t\s+forget(?:\s+that)?)\s*[:,\-]?\s+/i;
 const MEMORY_SAVE_EXPLICIT = /\b(?:save|store|add|put|write|keep|record)\s+(?:this|that|it|the\s+fact|my\s+preference)?\s*(?:to|in|into)\s+(?:your\s+|my\s+|durable\s+|long[-\s]term\s+)*memory\b|\bsave\s+my\s+preference\b|\bfor\s+future\s+(?:conversations|reference)\b.*\bremember\b/i;
+
+/** "Learn what I tell you without asking each time" is true, "ask me before you remember things again" is false, anything else null. */
+export function learningSwitchIntent(userText: string): boolean | null {
+  const text = userText.trim();
+  if (!text || /\?\s*$/.test(text)) return null;
+  if (/\b(?:ask\s+me\s+(?:again\s+)?before\s+(?:you\s+)?(?:remember|learn|sav)\w*|stop\s+learning(?:\s+automatically)?|(?:don'?t|do\s+not)\s+learn\s+automatically)\b/i.test(text)) return false;
+  if (/\b(?:learn|remember)\b[^.!?]{0,80}\bwithout\s+(?:asking|a\s+card|approval|confirm\w*)|\bstop\s+asking\s+(?:me\s+)?(?:before|every\s+time)[^.!?]{0,40}\b(?:remember|learn|sav\w+)|\bautomatic(?:ally)?\s+learn/i.test(text)) return true;
+  return null;
+}
 
 export function isMemorySaveIntent(userText: string): boolean {
   const text = userText.trim();
@@ -3985,7 +3994,17 @@ export class PiAgentEngine implements EngineAdapter {
         parameters: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' } }, required: ['query'] },
         execute: async (_id: string, args: any) => {
           const out = searchBrainForChat(db, { q: String(args?.query ?? ''), limit: typeof args?.limit === 'number' ? args.limit : undefined, localModel: !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? '')) });
-          return { content: [{ type: 'text', text: out.text }], details: { hits: out.hits, mode: out.mode } };
+          // Earlier conversations too: "going back to the NAS thing" is not a stored fact, it is something that was said.
+          let earlier = '';
+          try {
+            const local = !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? ''));
+            const past = local ? searchEarlierConversations(db, { q: String(args?.query ?? ''), excludeConversationId: conversationId }) : [];
+            if (past.length) {
+              const lines = past.map((p) => `- ${p.at.slice(0, 10)} "${p.title ?? 'Conversation'}" (${p.role}): ${p.snippet}`);
+              earlier = ['', '', 'EARLIER CONVERSATIONS (what was said, newest matches first; the assistant lines are your own earlier answers):', ...lines].join(String.fromCharCode(10));
+            }
+          } catch { /* the Second Brain answer stands on its own */ }
+          return { content: [{ type: 'text', text: out.text + earlier }], details: { hits: out.hits, mode: out.mode } };
         },
       },
       {
@@ -5640,6 +5659,7 @@ ${availableToolNames.has('capability_explain') ? `- "What can you do / can you s
 
     const webResearchPromptSection = availableToolNames.has('web_research') || availableToolNames.has('governed_research') ? `7. WEB RESEARCH:
 - For anything current ("latest", news, releases, prices, comparisons, documentation) or any request for sources, call 'web_research' (several focused queries if needed) instead of answering from memory.
+- A recommendation or choice (what to buy, which tool, app, model or repository to use, how to build something) is researched first, never answered from memory alone: search for existing, proven solutions (open-source projects, products, integrations) before suggesting anything to build; check them against what is known about the user's PC, projects and past decisions ('memory_recall', 'get_system_info'); say which claims are documented (a vendor page, a README) and which you verified yourself; end with ONE recommendation and the reason, and say what would change it. Prefer adopting an existing solution over building one.
 - Cite claims with the evidence markers and list each source's real URL from the tool output. Never invent a URL, title or date; if evidence is thin, say so.
 - Name only companies, employers, job titles, prices and links that appear in the research results or in the user's own files, each with its marker. General advice from your own knowledge must not name companies.
 ` : '';
@@ -5672,6 +5692,8 @@ ${needsContractRules ? `- Gmail contract extraction & inventory:
 
     const memoryPromptSection = availableToolNames.has('memory_recall') || availableToolNames.has('memory_remember') ? `9. DURABLE MEMORY:
 - You have a durable, scoped memory. Before answering anything that depends on what the user previously said, decided, preferred, promised or committed to ("we discussed yesterday", "as I said last time", "my preference", "what did I promise"), call 'memory_recall' with a 'query' of the key words (e.g. query "coffee" for a drink preference) and the scopeType if you know it; use 'subject' only when you know the exact remembered subject. Do not rely on the visible transcript alone — it may be a different conversation.
+- When the user refers back to something discussed before ("the NAS thing from earlier") and 'memory_recall' has nothing, call 'search_second_brain': it also searches earlier conversations. Never say there is no record before you have tried it.
+- When the user asks you to learn or remember things without asking them each time ("just learn what I tell you"), call 'memory_learning_policy' with enabled=true: they approve that one call and plain facts and preferences are then saved without a card. "Ask me again" or "stop learning automatically" is the same call with enabled=false. Never say learning is on unless that call succeeded.
 - Write with 'memory_remember' ONLY when the user asks for something to be remembered, states a durable preference or decision explicitly, or asks you to keep track of something. A standing instruction about HOW to work with the user ("from now on...", "always...", "don't overengineer it", "keep answers short", "ask less") is a durable preference, not a one-off comment: store it with subject 'working_style' and predicate 'standing_instruction', worded as a rule. Choose scopeType honestly: 'user' for personal preferences and commitments, 'project' for a project's decisions, 'task' for one job's outcome, 'global' only when it is truly cross-project.
 - A memory write is consequential: the user must approve the exact fact. If the write is declined or times out, NOTHING was stored — say so plainly and never claim it was remembered.
 - To CHANGE a stored fact, or to forget only PART of it, call 'memory_recall' to get its memoryId, then 'memory_correct' once with the COMPLETE new value (keep every part that stays, leave out what the user wants forgotten); Core retires the old fact itself. Do not use memory_remember plus memory_forget for a correction. 'memory_forget' is only for dropping a WHOLE fact. A user correction of something you said ("no, it's X, not Y") with no stored fact is recorded with 'memory_remember'. 'memory_impact' shows what a remembered decision affects.
@@ -6814,7 +6836,22 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const isRememberIntent = isMemorySaveIntent(userText);
       const isRecallIntent = isMemoryRecallIntent(userText);
 
-      if (isRememberIntent) {
+      const learningSwitch = learningSwitchIntent(userText);
+      if (learningSwitch !== null) {
+        // Switching automatic learning on or off is rare and must not depend on a small model finding the tool: Core makes the
+        // call (the user still approves it on the usual card) and reports only what the call returned.
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_fallback_invoked', { type: 'learning_policy', enabled: learningSwitch }, actor);
+        try {
+          const memResult = await runMemoryTool('memory_learning_policy', { enabled: learningSwitch });
+          const textOut = memResult.content?.[0]?.text ?? '';
+          toolCallsRecorded.push({ tool: 'memory_learning_policy', status: memResult.isError ? 'failed' : 'completed', result: textOut });
+          let note = '';
+          try { note = String((JSON.parse(textOut) as { note?: string }).note ?? ''); } catch { /* plain text result */ }
+          finalReply = memResult.isError ? (textOut || 'I could not change the learning setting.') : (note || textOut);
+        } catch (err: any) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_fallback_failed', { error: err?.message ?? String(err) }, actor);
+        }
+      } else if (isRememberIntent) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_fallback_invoked', { type: 'remember' }, actor);
         try {
           const fact = extractMemoryFact(userText);

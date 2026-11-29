@@ -26,6 +26,14 @@ const offered = (requestText: string, extra: Partial<Parameters<typeof selectCha
   selectChatTools(ALL, { requestText, capabilities: CAPS, ...extra }).offered;
 
 describe('base set', () => {
+  it('conversation and misspelled questions get only the knowledge tools; commands keep the base set', () => {
+    for (const text of ['hey, hows it going', 'wats the capitl of australia', 'thx, thats great']) {
+      const o = offered(text);
+      expect(o.has('request_tools'), text).toBe(true);
+      expect(o.has('write_file'), text).toBe(false);
+    }
+    for (const text of ['open notepad', 'rename report.txt to old.txt', 'show me what is in downloads']) expect(offered(text).has('open_app') || offered(text).has('move_file'), text).toBe(true);
+  });
   it('a question with no tool group gets only the base tools and the capabilities the bridge chose', () => {
     const o = offered('Please add 17 and 23 and put the answer in a sentence.');
     for (const n of BASE_TOOLS) expect(o.has(n)).toBe(true);
@@ -103,6 +111,8 @@ describe('follow-ups and expansion', () => {
   });
 
   it('"resume" and "profit" do not pull in documents or wishes', () => {
+    expect(groupsForText('i want a new nas for my home lab, 4 bays, what would u go for').has('web')).toBe(true);
+    expect(groupsForText('which one should i use, A or B?').has('web')).toBe(true);
     expect(groupsForText('Resume the task and tell me the profit').has('documents')).toBe(false);
     expect(groupsForText('Resume the task and tell me the profit').has('wish')).toBe(false);
   });

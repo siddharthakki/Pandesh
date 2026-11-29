@@ -57,7 +57,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   web: {
     purpose: 'search the public web and official sources, with links',
-    pattern: /\b(?:search|web|online|internet|google|look (?:it )?up|latest|current|news|official|sources?|websites?|links?|urls?|jobs?|vacanc\w*|research|reddit|youtube|subtitles?|transcripts?)\b|https?:\/\//i,
+    pattern: /\b(?:search|web|online|internet|google|look (?:it )?up|latest|current|news|official|sources?|websites?|links?|urls?|jobs?|vacanc\w*|research|reddit|youtube|subtitles?|transcripts?|recommend\w*|compar(?:e|ison|ing)|alternatives?|which (?:one )?(?:should|do) (?:i|we)|what (?:would|do) (?:you|u) (?:go for|pick|choose|buy|use)|worth (?:it|buying|getting))\b|https?:\/\//i,
   },
   browser: {
     purpose: 'open a web page in the browser and inspect what it says',
@@ -183,6 +183,8 @@ export function continuesKnowledgeQuestion(text: string, previousUserText: strin
   const t = text.trim();
   return Boolean(previousUserText) && t.length > 0 && t.split(/\s+/).length <= 14 && !NOT_PLAIN_KNOWLEDGE.test(t) && isPlainKnowledgeQuestion(previousUserText!);
 }
+const COMMAND_START = /^\s*(?:please\s+|pls\s+|can you\s+|could you\s+)?(?:open|run|start|launch|close|kill|stop|show|list|find|search|read|write|create|make|delete|remove|rename|move|copy|send|set|turn|play|save|add|change|edit|print|take|check|call|install|download|upload|go|navigate|do|fix|update|build|compile)\b/i;
+const FILE_TOKEN = /[\\/]|\b[\w-]+\.[a-z0-9]{2,5}\b/i;
 const KNOWLEDGE_TOOLS = new Set(['request_tools', 'resolve_time', 'calculate', 'memory_recall']);
 export function isPlainKnowledgeQuestion(text: string): boolean {
   const t = text.trim();
@@ -337,7 +339,12 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // Managing mail needs the reading tools too (find the message, then draft or sort).
   if (matched.has('email_manage') && !matched.has('email')) matched.set('email', matched.get('email_manage')!);
   const offered = new Set<string>();
-  const knowledgeOnly = [...matched.keys()].every((g) => g === 'personal') && (isPlainKnowledgeQuestion(input.requestText) || continuesKnowledgeQuestion(input.requestText, input.previousUserText));
+  // Nothing in this message or the recent turns points at a tool group, and it names no file, PC or personal thing: it is
+  // conversation or a general question, whatever its wording (typos, greetings, no question word). request_tools still adds a group.
+  // A command ("open notepad", "change the line in x.txt") or a message naming a file is never plain chat: it keeps the base tools.
+  const plainChat = matched.size === 0 && words <= 25 && (words <= 6 || /\?\s*$/.test(input.requestText))
+    && !NOT_PLAIN_KNOWLEDGE.test(input.requestText) && !COMMAND_START.test(input.requestText) && !FILE_TOKEN.test(input.requestText);
+  const knowledgeOnly = plainChat || ([...matched.keys()].every((g) => g === 'personal') && (isPlainKnowledgeQuestion(input.requestText) || continuesKnowledgeQuestion(input.requestText, input.previousUserText)));
   for (const name of allNames) {
     if (BASE_TOOLS.has(name)) { if (!knowledgeOnly || KNOWLEDGE_TOOLS.has(name)) offered.add(name); continue; }
     const cap = caps.get(name);
