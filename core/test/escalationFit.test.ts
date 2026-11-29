@@ -313,3 +313,11 @@ describe('sources requested', () => {
     for (const t of ['Explain what a firewall is', 'What is 2+2?']) expect(asksForSources(t), t).toBe(false);
   });
 });
+
+describe('disk targets: auxiliary verbs after "folder"', () => {
+  it('"inbox folder could be scanned" names inbox only', async () => {
+    const { namedDiskTargets } = await import('../runtime/diskObservation');
+    expect(namedDiskTargets('Which of the files in the inbox folder could be scanned documents?')).toEqual(['inbox']);
+    expect(namedDiskTargets('Count the files in folder inbox')).toContain('inbox');
+  });
+});
