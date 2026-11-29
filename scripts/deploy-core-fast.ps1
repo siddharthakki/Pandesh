@@ -19,7 +19,7 @@ if ($want -ne $ExpectedBuild) { Say "ABORT: build-number.json says $want, expect
 $identity = Get-Content "$prod\build-identity.json" -Raw | ConvertFrom-Json
 if ($identity.buildNumber -ge $ExpectedBuild) { Say "ABORT: installed build $($identity.buildNumber) is not older than $ExpectedBuild"; exit 2 }
 $changed = git diff --name-only "$($identity.commit)" HEAD
-$outside = @($changed | Where-Object { $_ -and $_ -notmatch '^(core/|docs/|acceptance/|scripts/|apps/desktop/build-number\.json$)' })
+$outside = @($changed | Where-Object { $_ -and $_ -notmatch '^(core/|docs/|acceptance/|scripts/|\.gitignore$|apps/desktop/build-number\.json$)' })
 if ($outside.Count -gt 0) { Say "ABORT: changes outside core/ since the installed build (need a full deploy): $($outside -join ', ')"; exit 2 }
 if (@($changed | Where-Object { $_ -match '^(package\.json|package-lock\.json)$' }).Count -gt 0) { Say 'ABORT: dependencies changed'; exit 2 }
 
