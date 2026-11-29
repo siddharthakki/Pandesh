@@ -62,6 +62,8 @@ export function factSourceClass(db: CoreDatabase, fact: Pick<FactRow, 'id' | 'pr
 
 const GOAL_PREDICATE = /\b(?:goal|goals|priority|priorities|focus|objective|aim|target)\b/i;
 const IDENTITY_PREDICATE = /\b(?:name|home|lives?|live in|city|location|language|prefer\w*|preference|works?|job|role|occupation|profession|business|family|partner|wife|husband|child|kids?|birthday|timezone|diet|allerg\w*)\b/i;
+/** How the user wants to be worked with ("don't overengineer it"): an ongoing instruction, shown on every turn, not only on personal ones. */
+const STANDING_PREDICATE = /\b(?:working[ _-]?style|standing[ _-]?instruction)\b/i;
 const HIGH_IMPORTANCE = /\b(?:top|highest|most important|number one|#1|critical|urgent|main|high)\b/i;
 
 export interface PersonalFact {
@@ -351,9 +353,14 @@ export function buildPersonalContextSection(db: CoreDatabase, opts: PersonalCont
   const msg = String(opts.message ?? '');
   const planning = PLANNING_WORDS.test(msg);
   const personal = PERSONAL_WORDS.test(msg) || planning;
-  if (!personal) return empty;
   let state: PersonalState;
   try { state = collectPersonalState(db, { now: opts.now }); } catch { return empty; }
+  const standing = state.facts.filter((f) => STANDING_PREDICATE.test(`${f.subject} ${f.predicate}`)).slice(0, 5);
+  if (!personal) {
+    if (!standing.length || !opts.localModel) return empty;
+    const section = `HOW THE USER WANTS TO BE WORKED WITH (standing instructions, keep following them in every reply):\n${standing.map((f) => `- ${f.value}`).join('\n')}`;
+    return { section, facts: standing.length, dated: 0, withheld: false, chars: section.length };
+  }
   const hasAnything = state.facts.length || state.dated.length || state.goals.length || state.pandeshFailed.length || state.pendingApprovals.length;
   if (!hasAnything) return empty;
   if (!opts.localModel) {
@@ -366,7 +373,7 @@ export function buildPersonalContextSection(db: CoreDatabase, opts: PersonalCont
   const scored = state.facts.map((f) => ({ f, r: relevance(f) })).filter((x) => x.r > 0).sort((a, b) => b.r - a.r).map((x) => x.f);
   const identity = state.facts.filter((f) => IDENTITY_PREDICATE.test(`${f.subject} ${f.predicate}`) && !scored.includes(f)).slice(0, 4);
   const goalFacts = planning ? state.goals.filter((g) => !scored.includes(g) && !identity.includes(g)) : [];
-  const chosen = [...scored.slice(0, 8), ...identity, ...goalFacts.slice(0, 5)];
+  const chosen = [...standing, ...scored.filter((f) => !standing.includes(f)).slice(0, 8), ...identity.filter((f) => !standing.includes(f)), ...goalFacts.slice(0, 5)];
   const lines: string[] = [];
   const factLine = (f: PersonalFact) => `- ${f.subject}${f.predicate && !/^(?:preference_or_fact|fact|value)$/.test(f.predicate) ? ` (${f.predicate})` : ''}: ${f.value} [${SOURCE_LABEL[f.source]}, ${f.since.slice(0, 10)}${f.stale ? ', may be outdated' : ''}${f.conflict ? `, ${f.conflict}` : ''}; ${f.id}]`;
   for (const f of chosen) lines.push(factLine(f));
