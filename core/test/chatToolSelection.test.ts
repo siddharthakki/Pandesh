@@ -243,3 +243,11 @@ describe('"inbox" as a folder is not mail (M2/M3 live runs: the inbox folder req
     expect(groupsForText('Draft a reply to the newsletter.').has('email')).toBe(true);
   });
 });
+
+describe('file_hash vocabulary', () => {
+  it('checksum and hash requests select the files_more group that holds file_hash', async () => {
+    const { TOOL_GROUPS, NATIVE_GROUP } = await import('../runtime/chatToolSelection') as any;
+    for (const t of ['Verify the SHA-256 checksum in checksums.txt', 'Is the md5 of this installer right?', 'verify this download']) expect(TOOL_GROUPS.files_more.pattern.test(t), t).toBe(true);
+    expect(NATIVE_GROUP.file_hash).toBe('files_more');
+  });
+});

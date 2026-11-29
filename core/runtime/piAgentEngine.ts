@@ -3587,6 +3587,53 @@ export class PiAgentEngine implements EngineAdapter {
         },
       },
       {
+        name: 'file_hash',
+        label: 'file_hash',
+        description: 'Compute the SHA-256 (or SHA-1 / MD5) checksum of ONE file in the authorized workspace or search scope, to verify a download or compare two files. Read-only: returns the hash and the size, never the content.',
+        parameters: {
+          type: 'object',
+          properties: {
+            filePath: { type: 'string', description: 'Path to the file (relative to the authorized project or absolute)' },
+            algorithm: { type: 'string', enum: ['sha256', 'sha1', 'md5'], description: 'Hash algorithm (default sha256)' },
+          },
+          required: ['filePath'],
+        },
+        execute: async (_id: string, args: any) => {
+          const rawPath = String(args.filePath || '').trim();
+          if (!rawPath) return { content: [{ type: 'text', text: 'Error: filePath is required' }], isError: true };
+          const algorithm = ['sha256', 'sha1', 'md5'].includes(String(args.algorithm ?? 'sha256').toLowerCase()) ? String(args.algorithm ?? 'sha256').toLowerCase() : 'sha256';
+          let full: string;
+          if (path.isAbsolute(rawPath)) full = path.resolve(rawPath);
+          else if (selectedWorkspace) full = path.resolve(selectedWorkspace, rawPath);
+          else if (inspectedPath) full = path.resolve(inspectedPath, rawPath);
+          else return { content: [{ type: 'text', text: 'Error: Cannot resolve a relative path because no workspace is selected. Provide an absolute path or select a workspace.' }], isError: true };
+          if (isCredentialFilePath(full)) return { content: [{ type: 'text', text: `Refused: "${path.basename(full)}" holds credentials and is not read or hashed.` }], isError: true };
+          if (!isPathAuthorized(full)) {
+            const granted = await ensureSearchPermission([path.dirname(full)], 'hash file');
+            if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, [path.dirname(full)]) }], isError: true };
+          }
+          if (!fs.existsSync(full)) return { content: [{ type: 'text', text: `Error: File not found: ${full}` }], isError: true };
+          try {
+            const stat = fs.statSync(full);
+            if (stat.isDirectory()) return { content: [{ type: 'text', text: `Error: Path is a directory, not a file: ${full}. Hash one file at a time.` }], isError: true };
+            const hex = await new Promise<string>((resolve, reject) => {
+              const h = crypto.createHash(algorithm);
+              const stream = fs.createReadStream(full);
+              stream.on('data', (chunk) => h.update(chunk));
+              stream.on('error', reject);
+              stream.on('end', () => resolve(h.digest('hex')));
+            });
+            folderLedger.noteRead(full);
+            return {
+              content: [{ type: 'text', text: `${algorithm.toUpperCase()} of ${full}: ${hex} (${stat.size} bytes)` }],
+              details: { path: full, algorithm, hash: hex, bytes: stat.size, activity: fileActivity(full, {}) },
+            };
+          } catch (err: any) {
+            return { content: [{ type: 'text', text: `Error hashing file: ${err.message}` }], isError: true };
+          }
+        },
+      },
+      {
         name: 'write_file',
         label: 'write_file',
         description: 'Write, update, or overwrite a file in the authorized workspace.',
@@ -7575,7 +7622,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // succeeded this turn, the number or list in the reply was not observed, whatever the model wrote: say so, and the
     // task is not complete. Independent of routing and of permissions: it only ever adds a correction.
     if (!signal?.aborted && finalReply && asksForDiskObservation(requestText)) {
-      const DISK_READ = /^(?:list_directory|read_file|search_files|find_files|glob|grep|file_info|stat_file|get_file_info|document_read|pc_organize_scan|run_checks)$/;
+      const DISK_READ = /^(?:list_directory|read_file|file_hash|search_files|find_files|glob|grep|file_info|stat_file|get_file_info|document_read|pc_organize_scan|run_checks)$/;
       const reads = toolCallsRecorded.filter((t) => t.status === 'completed' && DISK_READ.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
       // The evidence must be about what was asked: a read of another folder does not observe the one the request names.
       const coverage = observationCoversRequest(requestText, reads);
