@@ -138,6 +138,7 @@ import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudge
 import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { createPiCloudFetch, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
+import { toolsWithheldForOwnData } from './chatToolSelection';
 import { asksToMakeSomething as asksToMakeOutsideChat, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
@@ -5228,9 +5229,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       // 2026-11-29, "Outline a savings plan ..."). A request that names a file, save or export, or a chat that already wrote, keeps it.
       if (!selectedWorkspace && !asksToMakeOutsideChat(requestText) && !/\b(?:file|folder|save|put|store|export|document|desktop|download)\b/i.test(requestText) && !recentToolNames.includes('write_file')) activeToolNames.delete('write_file');
       // A message that lists its own items ("Which of these tasks look stale? A: ...; B: ...") is answered from them: the record readers are withheld so the stored tasks are not read instead (retest 2026-11-29).
-      if (suppliesItsOwnData(requestText) && !/\b(?:my|our)\s+(?:open\s+|stored\s+|saved\s+)?(?:tasks?|projects?|calendar|mail|emails?|files?)\b/i.test(requestText)) for (const name of ['list_tasks', 'list_projects', 'search_files', 'list_files', 'calendar_check_availability', 'calendar_list_events', 'list_reminders', 'create_commitment', 'update_commitment', 'create_reminder', 'create_note', 'add_task', 'update_task', 'schedule_task', 'create_project']) activeToolNames.delete(name);
-      // Connector readers (mail, calendar) are records of the user too: a message that carries its own items is not a reason to read them (retest 2026-11-30: five gmail_search calls for a question that listed its own messages).
-      if (suppliesItsOwnData(requestText) && !/(?:my|our)s+(?:opens+|storeds+|saveds+)?(?:tasks?|projects?|calendar|mail|emails?|files?|inbox)/i.test(requestText)) for (const name of [...activeToolNames]) if (/^(?:gmail_|calendar_|outlook_|mail_)/.test(name)) activeToolNames.delete(name);
+      for (const name of toolsWithheldForOwnData(requestText, activeToolNames)) activeToolNames.delete(name);
       const addable = hiddenGroups(allNames, activeToolNames, capabilityMarks);
       if (addable.length > 0) {
         tools.push({
@@ -5255,7 +5254,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
             const known = asked.filter((g: string) => addable.includes(g));
             const unknown = asked.filter((g: string) => !addable.includes(g));
             if (requestToolsCalls > 4) return { content: [{ type: 'text', text: 'NOT DONE: request_tools was already used 4 times in this turn. Work with the tools you have and tell the user what is missing.' }], isError: true };
-            const added = toolsInGroups(tools.map((t) => t.name), known, capabilityMarks).filter((n) => !activeToolNames.has(n));
+            const blockedForData = new Set(toolsWithheldForOwnData(requestText, tools.map((t) => t.name)));
+            const added = toolsInGroups(tools.map((t) => t.name), known, capabilityMarks).filter((n) => !activeToolNames.has(n) && !blockedForData.has(n));
             for (const n of added) activeToolNames.add(n);
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_groups_added', { groups: known, unknown, added, reason: String(args?.reason ?? '').slice(0, 200) }, actor);
             if (added.length === 0) {

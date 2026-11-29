@@ -23,6 +23,8 @@ export interface ToolGroup {
   pattern: RegExp;
 }
 
+import { suppliesItsOwnData } from './makeIntent';
+
 export const TOOL_GROUPS: Record<string, ToolGroup> = {
   files_more: {
     purpose: 'projects and repositories, other folders and drives, duplicate files, file checksums (SHA-256 of a file), permission to search outside the selected folder',
@@ -402,4 +404,20 @@ export function describeRequestTools(groups: readonly string[]): string {
   return 'Your tools are the ones this request appears to need. If the task needs something you have no tool for, call '
     + `request_tools with the group names, then use the new tools. Groups you can add: ${lines}. `
     + 'Do not tell the user you cannot do something before checking whether a group covers it.';
+}
+
+/** Tools that read or write the user's own records: tasks, projects, files, reminders, commitments, mail, calendar. */
+const RECORD_TOOLS = /^(?:list_tasks|list_projects|search_files|list_files|list_reminders|create_commitment|update_commitment|create_reminder|create_note|add_task|update_task|schedule_task|create_project|memory_remember|memory_recall|memory_correct|gmail_.*|calendar_.*|outlook_.*|mail_.*)$/;
+/** The user says the records are theirs ("my tasks", "my inbox"): then reading them is what was asked. */
+const ASKS_FOR_OWN_RECORDS = /\b(?:my|our)\s+(?:open\s+|stored\s+|saved\s+)?(?:tasks?|projects?|calendar|mail|emails?|files?|inbox|reminders?|commitments?|contacts?|notes?)\b/i;
+
+/**
+ * Tools to take away when the message carries the items to work on itself ("Which of these messages still need a follow-up?
+ * Anna asked ...; Ben ..."): the record readers (mail, calendar, tasks, files) and the record writers (commitments, reminders,
+ * tasks, notes, memory) must not be reached by a question that already holds its data. Measured 2026-11-30 on installed Pandesh:
+ * two real commitments written and five mailbox searches made for such a question.
+ */
+export function toolsWithheldForOwnData(requestText: string, activeToolNames: Iterable<string>): string[] {
+  if (!suppliesItsOwnData(requestText) || ASKS_FOR_OWN_RECORDS.test(requestText)) return [];
+  return [...activeToolNames].filter((name) => RECORD_TOOLS.test(name));
 }

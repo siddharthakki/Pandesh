@@ -251,3 +251,22 @@ describe('file_hash vocabulary', () => {
     expect(NATIVE_GROUP.file_hash).toBe('files_more');
   });
 });
+
+describe('a message that carries its own data withholds record writers and connector readers', () => {
+  const ACTIVE = ['read_file', 'list_directory', 'calculate', 'create_commitment', 'update_commitment', 'create_reminder', 'add_task', 'schedule_task', 'create_note', 'memory_remember', 'list_tasks', 'search_files', 'gmail_search', 'gmail_read_thread', 'calendar_list_events', 'calendar_check_availability', 'list_reminders'];
+  it('removes writers and readers of the owner records when the question lists its own items', async () => {
+    const { toolsWithheldForOwnData } = await import('../runtime/chatToolSelection');
+    const q = 'Which of these messages still need a follow-up? Anna asked about the contract 5 days ago, no reply from me; Ben asked for a quote 1 day ago, I replied; Cara asked for a meeting 8 days ago, no reply from me; Dan sent thanks 2 days ago.';
+    const withheld = toolsWithheldForOwnData(q, ACTIVE);
+    for (const writer of ['create_commitment', 'update_commitment', 'create_reminder', 'add_task', 'schedule_task', 'create_note', 'memory_remember']) expect(withheld, writer).toContain(writer);
+    for (const reader of ['gmail_search', 'gmail_read_thread', 'calendar_list_events', 'calendar_check_availability', 'list_tasks', 'search_files', 'list_reminders']) expect(withheld, reader).toContain(reader);
+    expect(withheld).not.toContain('calculate');
+    expect(withheld).not.toContain('read_file');
+  });
+  it('keeps everything when the user asks about their own records or the message holds no data', async () => {
+    const { toolsWithheldForOwnData } = await import('../runtime/chatToolSelection');
+    expect(toolsWithheldForOwnData('Which of my tasks are overdue?', ACTIVE)).toEqual([]);
+    expect(toolsWithheldForOwnData('Check my inbox: which of these 3 mails from Anna, Ben, Cara need a reply, 5 days old?', ACTIVE)).toEqual([]);
+    expect(toolsWithheldForOwnData('Remind me to call Anna at 10:00, 11:00 and 15:00 tomorrow', ACTIVE)).toEqual([]);
+  });
+});
