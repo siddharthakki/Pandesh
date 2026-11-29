@@ -80,7 +80,7 @@ try {
   Start-Prod
   # 5. verify startup (a NEW Core instance answers) and run a targeted smoke test
   $ok = $false
-  for ($i = 0; $i -lt 40 -and -not $ok; $i++) {
+  for ($i = 0; $i -lt 75 -and -not $ok; $i++) {
     Start-Sleep -Seconds 2
     try {
       $info = Get-Content "$env:LOCALAPPDATA\KarkeDikha\desktop\core.json" -Raw | ConvertFrom-Json
