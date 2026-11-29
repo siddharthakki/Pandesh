@@ -10,7 +10,7 @@ import { LOCAL_PROVIDER_ID, modelKey, satisfiesRequirements, type ModelDescripto
 import { rankPool, spendVerdict, type CloudSpendPolicy, type QuotaTracker } from './cloudRouting';
 import type { ProviderCatalog } from './providerCatalog';
 
-export type FailureFingerprint = 'model_output_truncated' | 'timeout' | 'provider_unavailable' | 'protocol_failure' | 'model_capability_unsupported';
+export type FailureFingerprint = 'model_output_truncated' | 'timeout' | 'provider_unavailable' | 'protocol_failure' | 'model_capability_unsupported' | 'empty_reply';
 
 /**
  * The provider refused the request itself because the model cannot serve it (`"x" does not support chat`, unsupported
@@ -25,6 +25,8 @@ export function classifyFailureFingerprint(reason: string): FailureFingerprint |
   if (/model_output_truncated|token\/context limit|output limit/i.test(text)) return 'model_output_truncated';
   if (/\btimed? ?out\b|timeout|deadline exceeded|ETIMEDOUT/i.test(text)) return 'timeout';
   if (/provider_unavailable|ECONNREFUSED|ENOTFOUND|unreachable|model .*not found|503|502|connection (?:refused|reset)/i.test(text)) return 'provider_unavailable';
+  // The model answered the call with nothing at all: another model gets the turn (found while testing escalation, 2026-11-29: the attempt just failed).
+  if (/without generating a reply|produced no reply|empty (?:reply|response)|no output from/i.test(text)) return 'empty_reply';
   if (/protocol|tool[- ]call|tool_protocol|malformed (?:tool|json)|invalid tool|unparseable/i.test(text)) return 'protocol_failure';
   return undefined;
 }

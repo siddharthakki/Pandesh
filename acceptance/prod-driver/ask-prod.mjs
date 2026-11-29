@@ -1,7 +1,7 @@
 // node ask-prod.mjs "message" [--id X] [--wait-minutes N]  -> one JSON line (model, tools, time, answer) for results-600
 import fs from 'node:fs'; import path from 'node:path'; import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-const profile = path.join(process.env.LOCALAPPDATA, 'KarkeDikha', 'desktop');
+const profile = (process.argv.indexOf('--profile') > 0 && process.argv[process.argv.indexOf('--profile') + 1]) || path.join(process.env.LOCALAPPDATA, 'KarkeDikha', 'desktop');
 const info = JSON.parse(fs.readFileSync(path.join(profile, 'core.json'), 'utf8'));
 const token = fs.readFileSync(path.join(profile, 'core.token'), 'utf8').trim();
 const base = `http://127.0.0.1:${info.port}`;

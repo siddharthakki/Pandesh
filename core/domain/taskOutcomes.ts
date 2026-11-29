@@ -349,7 +349,7 @@ export function finalizeTaskOutcome(
   // The work was blocked by a tool that failed and the reply asked the user how to go on: the task is blocked, with the
   // tool's own error as the blocker (M0 E01).
   if (outcome.verdict === 'conversational' || outcome.verdict === 'verified') {
-    const blocked = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'turn_blocked' ORDER BY sequence DESC LIMIT 1", [attemptId]);
+    const blocked = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'turn_blocked' ORDER BY sequence DESC LIMIT 1", [attemptId]);
     if (blocked) {
       let blocker = 'a tool this task needs failed';
       try { const m = JSON.parse(blocked.metadata) as { tool?: string; reason?: string }; blocker = `${m.tool ?? 'a tool'} failed: ${m.reason ?? ''}`.trim(); } catch { /* generic */ }
@@ -420,7 +420,7 @@ export function finalizeTaskOutcome(
 
 /** The reason Core recorded a turn as unfinished ('nothing_built' | 'no_reply'), or null. */
 function getUnfinishedTurn(db: CoreDatabase, attemptId: string): string | null {
-  const row = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'turn_unfinished' ORDER BY sequence DESC LIMIT 1", [attemptId]);
+  const row = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'turn_unfinished' ORDER BY sequence DESC LIMIT 1", [attemptId]);
   if (!row) return null;
   try { return (JSON.parse(row.metadata) as { reason?: string }).reason ?? 'nothing_built'; } catch { return 'nothing_built'; }
 }

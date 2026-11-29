@@ -83,3 +83,13 @@ describe('hand-off facts respect the child\'s memory scope', () => {
     expect(checkPublicQuery('convection oven energy use comparison', { privateTexts: facts.privateTexts }).ok).toBe(true);
   });
 });
+
+describe('withheldMemoryInBrief: false positive and still-blocked case (live 2026-11-29)', () => {
+  const invoiceRule = [{ subject: 'conficars invoice parsing', value: 'Take the number next to "Rechnungsgesamtbetrag" as the invoice total (e.g. 19.50). IGNORE any value followed by %.' }];
+  it('a brief that only shares "e.g." with a private fact is not a repeat', () => {
+    expect(withheldMemoryInBrief('Create a 7-day yoga studio calendar (e.g. Monday: tip, Tuesday: class photo).', invoiceRule, 'Plan a 1-week social media calendar for a yoga studio.')).toEqual([]);
+  });
+  it('a brief that repeats the private rule is still blocked', () => {
+    expect(withheldMemoryInBrief('Parse invoices: take the number next to Rechnungsgesamtbetrag as the invoice total.', invoiceRule, 'Help with my invoices.')).toEqual(['conficars invoice parsing']);
+  });
+});

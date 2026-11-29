@@ -100,7 +100,7 @@ export async function maybeAutoReroute(deps: AutoRerouteDeps, attemptId: string)
     const chain = chainOf(deps.db, attempt);
     // Only Auto reroutes count against the bound; an explicit user Retry in the chain does not consume it.
     const reroutesSoFar = chain.filter(a => Boolean(deps.db.get(
-      "SELECT 1 FROM runtime_events WHERE entityId = ? AND eventType = 'attempt_rerouted' LIMIT 1", [a.id]))).length;
+      "SELECT 1 FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'attempt_rerouted' LIMIT 1", [a.id]))).length;
     // A model this objective already used never gets a second turn, whatever the fingerprint.
     const used = new Set(chain.map(a => {
       const c = getAttemptContext(deps.db, a.id);

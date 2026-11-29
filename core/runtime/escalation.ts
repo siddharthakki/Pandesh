@@ -73,6 +73,9 @@ export function parseParamsB(text: string | undefined): number | undefined {
  * parameter count Ollama reports; ties go to a coding model for a coding request and a general one otherwise, then to
  * the name.
  */
+/** How far past the GPU budget a model may be and still be used with part of it on the CPU. */
+const PARTIAL_OFFLOAD_FACTOR = 1.5;
+
 export function planEscalation(input: {
   usedModels: readonly string[];
   installed: readonly InstalledModel[];
@@ -97,8 +100,16 @@ export function planEscalation(input: {
     && m.capabilities.includes('completion')
     && (!input.needsTools || m.capabilities.includes('tools'))
     && (!input.needsVision || m.capabilities.includes('vision'))
-    && m.paramsB !== undefined && m.paramsB >= floor
-    && (input.gpuBudgetBytes === undefined || m.estimatedBytes === undefined || m.estimatedBytes <= input.gpuBudgetBytes));
+    && m.paramsB !== undefined && m.paramsB >= floor);
+  const fitsGpu = (m: InstalledModel) => input.gpuBudgetBytes === undefined || m.estimatedBytes === undefined || m.estimatedBytes <= input.gpuBudgetBytes;
+  // A model that does not fully fit still runs: Ollama keeps part of it on the CPU. Measured 2026-11-29 on this PC: Qwen3.8 27B
+  // (about 24 GiB at 32K) ran at 6-32 s per answer with roughly a quarter of it on the CPU. It is the last resort, used only
+  // when no stronger model fits entirely, and only up to PARTIAL_OFFLOAD_FACTOR times the GPU budget (the rest must fit in RAM).
+  const fitting = candidates.filter(fitsGpu);
+  const offloadable = candidates.filter((m) => !fitsGpu(m) && input.gpuBudgetBytes !== undefined && m.estimatedBytes !== undefined && m.estimatedBytes <= input.gpuBudgetBytes * PARTIAL_OFFLOAD_FACTOR);
+  const usingOffload = fitting.length === 0 && offloadable.length > 0;
+  candidates.length = 0;
+  candidates.push(...(usingOffload ? offloadable : fitting));
   candidates.sort((a, b) => (b.paramsB! - a.paramsB!)
     // Equal size: a coding model for a coding request, a general model for anything else.
     || (Number(/coder/i.test(b.name) === coding) - Number(/coder/i.test(a.name) === coding))
@@ -109,7 +120,9 @@ export function planEscalation(input: {
       && m.estimatedBytes !== undefined && m.estimatedBytes > input.gpuBudgetBytes!);
     return { kind: 'exhausted', reason: tooBig ? 'the stronger models installed on this PC do not fit in its graphics memory' : 'no stronger model is installed on this PC' };
   }
-  return { kind: 'escalate', model: next.name, reason: `${next.name} (${next.paramsB}B) is the strongest installed model that fits this PC's graphics memory and has not tried this yet` };
+  return { kind: 'escalate', model: next.name, reason: usingOffload
+    ? `${next.name} (${next.paramsB}B) is the strongest installed model that has not tried this yet; it does not fit entirely in graphics memory, so part of it runs on the CPU (slower)`
+    : `${next.name} (${next.paramsB}B) is the strongest installed model that fits this PC's graphics memory and has not tried this yet` };
 }
 
 /** What Ollama has installed right now, with parameter counts and capabilities. Undefined when Ollama is unreachable. */
@@ -157,7 +170,7 @@ export function unfinishedTurnOf(db: CoreDatabase, attemptId: string, isMutating
   const attempt = getAttempt(db, attemptId);
   if (attempt.cancelRequestedAt || attempt.status === 'cancelled') return null;
   if (attempt.status === 'completed') {
-    const row = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'turn_unfinished' ORDER BY sequence DESC LIMIT 1", [attemptId]);
+    const row = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'turn_unfinished' ORDER BY sequence DESC LIMIT 1", [attemptId]);
     if (!row) return null;
     let meta: { reason?: string; toolsRun?: string[] } = {};
     try { meta = JSON.parse(row.metadata) as typeof meta; } catch { /* reason stays generic */ }
@@ -192,7 +205,7 @@ export const PLAN_ONLY_BLOCK = 'this chat is in Plan Only mode, where nothing is
 
 export function permissionBlockOf(db: CoreDatabase, attemptId: string): string | null {
   const events = db.all<{ eventType: string; metadata: string }>(
-    "SELECT eventType, metadata FROM runtime_events WHERE entityId = ? AND eventType IN ('agent_scope_refused','file_write_refused','file_move_refused','app_open_refused','permission_mode_blocked','permission_block_reported') ORDER BY sequence DESC LIMIT 40", [attemptId]);
+    "SELECT eventType, metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType IN ('agent_scope_refused','file_write_refused','file_move_refused','app_open_refused','permission_mode_blocked','permission_block_reported') ORDER BY sequence DESC LIMIT 40", [attemptId]);
   for (const e of events) {
     let reason = '';
     try {
@@ -423,7 +436,7 @@ export interface EscalationDeps {
  * the ladder is exhausted — then the final report has been written to the chat). Never throws.
  */
 function contextWasExhausted(db: CoreDatabase, attemptId: string): boolean {
-  const calls = db.all<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'model_call' ORDER BY sequence DESC LIMIT 3", [attemptId]);
+  const calls = db.all<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'model_call' ORDER BY sequence DESC LIMIT 3", [attemptId]);
   return calls.some((c) => { try { return (JSON.parse(c.metadata) as { contextExhausted?: unknown }).contextExhausted === true; } catch { return false; } });
 }
 
@@ -471,7 +484,7 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
       return undefined;
     }
     const usedModels = chain.map((a) => getAttemptContext(db, a.id).selectedModel);
-    const escalationsSoFar = chain.filter((a) => db.get("SELECT 1 FROM runtime_events WHERE entityId = ? AND eventType = 'attempt_escalated' LIMIT 1", [a.id])).length;
+    const escalationsSoFar = chain.filter((a) => db.get("SELECT 1 FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'attempt_escalated' LIMIT 1", [a.id])).length;
     const installed = await deps.installedModels();
     const plan: EscalationPlan = installed
       ? planEscalation({

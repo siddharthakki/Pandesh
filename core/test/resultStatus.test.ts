@@ -107,3 +107,16 @@ describe('review finding: a stopped task is not resumable even if it ended faile
     expect(() => resumeInterruptedAttempt(db, a, 'test')).toThrow(/stopped/);
   });
 });
+
+describe('deriveResultStatus does not scan the event log', () => {
+  // Measured 2026-11-29: without a domain filter these lookups scanned all of runtime_events once per task, and the Home brief
+  // froze Core's event loop for 75 s on a 360 MB database. Every lookup must use idx_runtime_events_entity (domain, entityId).
+  it('looks the turn markers up through the entity index', () => {
+    for (const eventType of ['turn_unfinished', 'turn_blocked']) {
+      const plan = db.all<{ detail: string }>(`EXPLAIN QUERY PLAN SELECT metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = '${eventType}' ORDER BY sequence DESC LIMIT 1`, ['x']);
+      expect(plan.map((r) => r.detail).join(' ')).toContain('idx_runtime_events_entity');
+    }
+    const src = fs.readFileSync(path.join(__dirname, '..', 'domain', 'resultStatus.ts'), 'utf8');
+    expect(src).not.toMatch(/FROM runtime_events WHERE entityId/);
+  });
+});

@@ -47,14 +47,16 @@ const PRIVATE_FACT_TOOLS = /^(?:memory_recall|list_reminders)$/;
 const COMMON_WORDS = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'from', 'by', 'with', 'near', 'is', 'are', 'was', 'be', 'as', 'it', 'its', 'this', 'that', 'my', 'our', 'your', 'their']);
 
 function significantWords(text: string): string[] {
-  return text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w && !COMMON_WORDS.has(w));
+  return text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w.length >= 3 && !COMMON_WORDS.has(w));
 }
 
 /** Pairs of consecutive significant words: enough to recognise a name or an address, not a single common word. */
 function wordPairs(text: string): Set<string> {
   const words = significantWords(text);
   const pairs = new Set<string>();
-  for (let i = 0; i + 1 < words.length; i += 1) pairs.add(`${words[i]} ${words[i + 1]}`);
+  // A pair needs one word that can identify something (5+ letters or digits): "e g" from "e.g." or "how to" identify nothing
+  // (live 2026-11-29: a yoga-studio brief was refused because both it and an invoice rule contained "e.g.").
+  for (let i = 0; i + 1 < words.length; i += 1) if (words[i].length >= 5 || words[i + 1].length >= 5) pairs.add(`${words[i]} ${words[i + 1]}`);
   return pairs;
 }
 

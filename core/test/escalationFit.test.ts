@@ -68,8 +68,14 @@ describe('planEscalation with the GPU budget', () => {
   it('skips the 27B models that do not fit and takes the strongest one that does', () => {
     expect(planEscalation({ ...base, usedModels: ['gemma4:12b'] })).toMatchObject({ kind: 'escalate', model: 'gemma4:26b-a4b-it-qat' });
   });
-  it('after the strongest fitting model, it says the bigger ones do not fit instead of loading them', () => {
-    const plan = planEscalation({ ...base, usedModels: ['gemma4:26b-a4b-it-qat'] });
+  it('after the strongest fitting model, it uses the strongest one that runs partly on the CPU (measured 6-32 s per answer for the 27B)', () => {
+    const plan = planEscalation({ ...base, requestText: 'Summarise my week', usedModels: ['gemma4:26b-a4b-it-qat'] });
+    expect(plan).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
+    expect(plan.kind === 'escalate' && plan.reason).toMatch(/part of it runs on the CPU/);
+  });
+  it('a model far beyond GPU plus RAM reach is still reported as not fitting', () => {
+    const huge: InstalledModel[] = [{ name: 'gemma4:26b-a4b-it-qat', paramsB: 25.2, capabilities: ['completion', 'tools'], estimatedBytes: 16.6 * GiB }, { name: 'giant:70b', paramsB: 70, capabilities: ['completion', 'tools'], estimatedBytes: 60 * GiB }];
+    const plan = planEscalation({ ...base, installed: huge, usedModels: ['gemma4:26b-a4b-it-qat'] });
     expect(plan).toMatchObject({ kind: 'exhausted' });
     expect(plan.kind === 'exhausted' && plan.reason).toMatch(/do not fit in its graphics memory/);
   });
@@ -147,5 +153,49 @@ describe('step-by-step working for word problems', () => {
     const { needsStepwiseWorking } = await import('../runtime/makeIntent');
     expect(needsStepwiseWorking('A farmer has 17 sheep. All but 9 run away, then he buys twice as many as ran away. How many sheep now?')).toBe(true);
     for (const t of ['What is 17 times 23?', 'How much free space do my drives have?', 'Hi']) expect(needsStepwiseWorking(t), t).toBe(false);
+  });
+});
+
+describe('writing text of anything is a chat answer (bulk run 2026-11-29)', () => {
+  it('invoice text and blog intros are answers; scripts and saves are not', () => {
+    expect(asksToMakeSomething('Write the text of an invoice with placeholders for a web design job of 1200 euros plus 19 percent VAT.')).toBe(false);
+    expect(asksToMakeSomething('Write a 150-word blog intro about why backups matter.')).toBe(false);
+    expect(asksToMakeSomething('Write a python script that renames my photos')).toBe(true);
+    expect(asksToMakeSomething('Write the invoice and save it as invoice.docx')).toBe(true);
+  });
+});
+
+describe('isChatTextRequest', () => {
+  it('plans and drafts are chat text; scripts and saves are not', async () => {
+    const { isChatTextRequest } = await import('../runtime/makeIntent');
+    expect(isChatTextRequest('Plan a 1-week social media calendar for a small yoga studio.')).toBe(true);
+    expect(isChatTextRequest('Draft a reply declining the meeting.')).toBe(true);
+    expect(isChatTextRequest('Write a python script that renames my photos')).toBe(false);
+    expect(isChatTextRequest('Plan and save the calendar as plan.docx')).toBe(false);
+  });
+});
+
+describe('more chat-text forms (bulk run 2026-11-29)', () => {
+  it('speaker notes, matrices and suggestions are chat text', async () => {
+    const { isChatTextRequest } = await import('../runtime/makeIntent');
+    for (const t of ['Write speaker notes for a slide titled Why Backups Matter, 3 sentences.', 'Create a comparison matrix of SQLite, Postgres and MySQL. Table.', 'Suggest a simple way to log my mood daily. Do not create anything.', 'How would you politely ask to reschedule a meeting? Draft only.']) expect(isChatTextRequest(t), t).toBe(true);
+  });
+});
+
+describe('asksForTextOnly', () => {
+  it('detects draft-only and negated-action requests', async () => {
+    const { asksForTextOnly } = await import('../runtime/makeIntent');
+    for (const t of ['Write a short apology for missing the call. Do not send it.', 'Suggest a way to log my mood. Do not create anything.', 'How would you ask to reschedule? Draft only.', 'Plan a week of posts.']) expect(asksForTextOnly(t), t).toBe(true);
+    for (const t of ['Send the apology to Anna', 'What is the weather in Ulm?']) expect(asksForTextOnly(t), t).toBe(false);
+  });
+});
+
+describe('a file path is a destination only when the output goes there', () => {
+  it('commands about a file are text; writing into a file is an action', () => {
+    expect(asksToMakeSomething('Write the commands to run only the tests in tests/test_login.py with pytest, verbose.')).toBe(false);
+    expect(asksToMakeSomething('Explain what config/app.json does.')).toBe(false);
+    expect(asksToMakeSomething('Create index.html with a heading.')).toBe(true);
+    expect(asksToMakeSomething('Write a one-line summary of each file into summary.md')).toBe(true);
+    expect(asksToMakeSomething('Fix the typo in README.md')).toBe(true);
   });
 });
