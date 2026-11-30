@@ -39,7 +39,9 @@ let dir: string;
 let db: CoreDatabase;
 let saved: Record<string, string | undefined>;
 beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kkd-consent-bounds-'));
+  // The long form of the temp folder: on CI os.tmpdir() is an 8.3 short path (C:\Users\RUNNER~1\...), which git reports in
+  // its long form, so the repository would not recognise its own integration worktree. Shipped Build 235 is unchanged.
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kkd-consent-bounds-')));
   db = openCoreDatabase(path.join(dir, 'core.db')).db;
   const home = path.join(dir, 'home');
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
