@@ -20,6 +20,7 @@ import { openCoreDatabase } from './db/openCore';
 import { CoreDatabaseFailedError } from './db/preflight';
 import { pruneOfferPollKeys } from './domain/commandQueue';
 import { failDeadExecutorAttemptsOnBoot, scanOrphanedAttemptsOnBoot, settleIdleCapabilityAnchorsOnBoot } from './domain/bootReconciliation';
+import { retireUnprovenGrants } from './domain/grantProvenance';
 import { purgeExpiredResearchContent } from './domain/researchProvenance';
 import { createWeatherCapabilityAdapter } from './runtime/weatherCapability';
 import { createFilesystemCapabilityAdapter } from './runtime/filesystemCapability';
@@ -221,6 +222,9 @@ function buildConnectorRegistry(dataDir: string, db: CoreDatabase): Map<Connecto
           tier: 'read',
           granted: true,
           actor: 'test:fixture',
+          // Only with KARKEDIKHA_TEST_GMAIL_FIXTURE_PATH (a read-only test fixture on a scratch instance): no person is there to
+          // grant it, and the grant reaches nothing real.
+          hostVerified: true,
         });
       }
       process.env[CONNECTOR_CREDENTIAL_ENV.gmail] = 'test-fixture';
@@ -432,6 +436,12 @@ async function main(): Promise<void> {
   const prunePollKeys = () => { try { const pruned = pruneOfferPollKeys(db); if (pruned > 0) redactedLog(`idempotency: removed ${pruned} poll replay record(s) older than a day`); } catch (err) { redactedLog(`idempotency prune failed: ${err instanceof Error ? err.message : String(err)}`); } };
   prunePollKeys();
   setInterval(prunePollKeys, 3600_000).unref();
+  // Build 235: authority no person decided in the app (granted by a token client before the boundary existed) is withdrawn.
+  try {
+    const sweep = retireUnprovenGrants(db);
+    const n = sweep.connectorPermissions.length + sweep.autoChats.length + sweep.standingAuthorizations.length + sweep.missionAuthorizations.length;
+    if (n) redactedLog(`grant provenance: withdrew ${sweep.connectorPermissions.length} connector permission(s), ${sweep.autoChats.length} Auto chat(s), ${sweep.standingAuthorizations.length} standing authorization(s), ${sweep.missionAuthorizations.length} mission authorization(s) with no person decision on record`);
+  } catch (err) { redactedLog(`grant provenance sweep failed: ${err instanceof Error ? err.message : String(err)}`); }
   const bootReconciliation = scanOrphanedAttemptsOnBoot(db);
   // A mission that was running when Core stopped has no runner now: mark it interrupted (it can be continued).
   try { const stopped = interruptRunningMissionsOnBoot(db); if (stopped.length) redactedLog(`boot reconciliation: ${stopped.length} mission(s) were running at shutdown and are now marked interrupted`); } catch { /* a database from before missions */ }

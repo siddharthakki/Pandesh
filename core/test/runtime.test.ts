@@ -321,9 +321,9 @@ describe('approvals: exactly-once, exactly-one-live-card', () => {
       frozenContextHash: approval.frozenContextHash,
       expectedRevision: approval.revision,
     };
-    const first = resolveApproval(db, approval.id, { resolution: 'approved', ...approvalEnvelope, actor: 'client-1' });
+    const first = resolveApproval(db, approval.id, { hostVerified: true, resolution: 'approved', ...approvalEnvelope, actor: 'client-1' });
     expect(first.status).toBe('approved');
-    expect(() => resolveApproval(db, approval.id, { resolution: 'rejected', ...approvalEnvelope, actor: 'client-1' })).toThrow(CoreError);
+    expect(() => resolveApproval(db, approval.id, { hostVerified: true, resolution: 'rejected', ...approvalEnvelope, actor: 'client-1' })).toThrow(CoreError);
   });
 
   it('creating a new approval of the same kind supersedes the prior pending one', () => {

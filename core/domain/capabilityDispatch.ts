@@ -24,6 +24,7 @@ import type { CoreDatabase } from '../db/connection';
 import { createRequest } from './requests';
 import { createAttempt, getAttempt, transitionAttempt, requestCancelAttempt, settleOwnedCapabilityAttempts, setCapabilityExecutionAbort } from './attempts';
 import { isTerminalAttemptStatus } from './attemptTransitions';
+import { assertPersonDecision } from './personDecision';
 import { approvalOwnerEnded, createApproval, expireApproval, resolveApproval as resolveApprovalRecord, listApprovalsForAttempt, getApproval, getApprovalActionArguments, expirePendingApprovalsForAttempt } from './approvals';
 import {
   canonicalArgumentsDigest,
@@ -1163,6 +1164,8 @@ export interface ResolveCapabilityApprovalInput {
  * envelope fields from the approval record it was given — it never fabricates
  * or widens them. Resolution reuses `core/domain/approvals.ts` unchanged. */
 export function resolveCapabilityApproval(db: CoreDatabase, input: ResolveCapabilityApprovalInput): ApprovalRecord {
+  // A person's decision only, checked before the policy re-check below can reject or record anything.
+  assertPersonDecision(input.hostVerified, `Approving or rejecting '${input.approvalId}'`);
   const existing = getApproval(db, input.approvalId);
   const summary = existing.summary as Record<string, unknown>;
   const toolName = String(summary.toolName ?? '');

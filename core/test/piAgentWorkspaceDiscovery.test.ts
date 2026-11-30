@@ -131,7 +131,7 @@ describe('PiAgentEngine Workspace Context & Permission-Aware Discovery', () => {
     expect(appr.kind).toBe('mutation');
 
     // Test rejection (Scenario E)
-    const resolved = resolveCapabilityApproval(db, {
+    const resolved = resolveCapabilityApproval(db, { hostVerified: true,
       approvalId: appr.id,
       resolution: 'rejected',
       attemptId: attempt.id,

@@ -1265,6 +1265,7 @@ export function buildRouter(
           attachmentIds: Array.isArray(body.attachmentIds) ? (body.attachmentIds as string[]) : undefined,
           inputModality: parseInputModality(body.inputModality),
           uiSurface: parseUiSurface(body.uiSurface),
+          personOrigin: isTrustedHostCaller(ctx),
         });
         if (agentId && !submitted.duplicateOfActiveAttempt && !agentScopeForAttempt(ctx.db, submitted.attempt.id)) {
           assignAgentRun(ctx.db, { requestId: submitted.request.id, agentId, conversationRoot: (body.workspaceRoot as string) ?? null });
@@ -1675,7 +1676,7 @@ export function buildRouter(
     return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: `permission.mode:${match.params.id}` }, ctx.body, () =>
       withRuntimeBroadcast(ctx, broadcaster, () => ({
         status: 200,
-        body: permissionModes.setConversationPermissionMode(ctx.db, match.params.id, requireString(body, 'mode') as permissionModes.PermissionMode, ctx.actor),
+        body: permissionModes.setConversationPermissionMode(ctx.db, match.params.id, requireString(body, 'mode') as permissionModes.PermissionMode, ctx.actor, isTrustedHostCaller(ctx)),
       })),
     );
   });
@@ -1693,6 +1694,7 @@ export function buildRouter(
           windowTitle: typeof body.windowTitle === 'string' ? body.windowTitle : null,
           expiresInMinutes: Number(body.expiresInMinutes),
           actor: ctx.actor,
+          hostVerified: isTrustedHostCaller(ctx),
         }),
       })),
     );
@@ -1853,6 +1855,8 @@ export function buildRouter(
         actor: ctx.actor,
         clientId: ctx.clientId,
         idempotencyKey: key,
+        // A worker's fenced credentials prove which attempt it is, not that a person decided: only the app's host transport does.
+        hostVerified: isTrustedHostCaller(ctx),
       }),
     }));
   });
@@ -2230,6 +2234,7 @@ export function buildRouter(
           granted: Boolean(body.granted),
           actor: ctx.actor,
           clientId: ctx.clientId,
+          hostVerified: isTrustedHostCaller(ctx),
         }),
       },
     }));

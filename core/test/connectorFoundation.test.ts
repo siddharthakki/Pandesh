@@ -49,7 +49,7 @@ function bindTestDraft(draftId: string): void {
 }
 
 function decisionFrom(approval: ApprovalRecord) {
-  return {
+  return { hostVerified: true,
     approvalId: approval.id,
     resolution: 'approved' as const,
     attemptId: approval.attemptId,
@@ -91,7 +91,7 @@ async function buildTestRegistry(executorCalls: Array<Record<string, unknown>>):
 describe('Jarvis Connector Foundation: permission separation (requirement #2)', () => {
   it('a read-only grant can read but cannot execute a consequential connector action', async () => {
     const { registry, connectors } = await buildTestRegistry([]);
-    setConnectorPermission(db, { connectorId: 'gmail', tier: 'read', granted: true, actor: 'operator' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'gmail', tier: 'read', granted: true, actor: 'operator' });
 
     const readResult = await dispatchConnectorAction(db, registry, connectors as any, {
       correlationId: 'conv-1', toolName: 'gmail_search', arguments: {}, cwd: process.cwd(), actor: 'core', clientId: 'client-1',
@@ -111,7 +111,7 @@ describe('Jarvis Connector Foundation: permission separation (requirement #2)', 
 
   it('an execute grant does not implicitly grant draft, and vice versa', async () => {
     const { registry, connectors } = await buildTestRegistry([]);
-    setConnectorPermission(db, { connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
 
     const draftResult = await dispatchConnectorAction(db, registry, connectors as any, {
       correlationId: 'conv-2', toolName: 'gmail_create_draft', arguments: { to: 'x@example.com', subject: 'hi', body: 'hi' }, cwd: process.cwd(), actor: 'core', clientId: 'client-1',
@@ -135,7 +135,7 @@ describe('Jarvis Connector Foundation: secrets never reach evidence (requirement
   it('the credential value never appears in approval summaries, tool-invocation evidence, or connector status', async () => {
     const executorCalls: Array<Record<string, unknown>> = [];
     const { registry, connectors } = await buildTestRegistry(executorCalls);
-    setConnectorPermission(db, { connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
     bindTestDraft('draft-1');
 
     const requested = await dispatchConnectorAction(db, registry, connectors as any, {
@@ -205,7 +205,7 @@ describe('Jarvis Connector Foundation: duplicate execution prevented after resta
   it('re-dispatching the same approved connector action after a fresh db connection reuses the terminal invocation, never re-executing', async () => {
     const executorCalls: Array<Record<string, unknown>> = [];
     const { registry, connectors } = await buildTestRegistry(executorCalls);
-    setConnectorPermission(db, { connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
     bindTestDraft('draft-1');
 
     const input = {
@@ -254,7 +254,7 @@ describe('Jarvis Connector Foundation: cancellation is honestly represented (req
     await connectors.get('gmail')!.probeHealth();
     const registry = new GovernedCapabilityRegistry();
     for (const adapter of connectors.values()) registry.register(adapter);
-    setConnectorPermission(db, { connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
     bindTestDraft('draft-1');
 
     const input = {
@@ -308,7 +308,7 @@ describe('Jarvis Connector Foundation: disconnected tools stay visibly unavailab
     const connectors = buildConnectorAdapters();
     const registry = new GovernedCapabilityRegistry();
     for (const adapter of connectors.values()) registry.register(adapter);
-    setConnectorPermission(db, { connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
     bindTestDraft('draft-1');
 
     const result = await dispatchConnectorAction(db, registry, connectors, {
@@ -326,7 +326,7 @@ describe('Jarvis Connector Foundation: disconnected tools stay visibly unavailab
 describe('Jarvis Connector Foundation: gmail_send_draft draft-bound send safety', () => {
   it('refuses (denied, no approval ever created) when no draft binding exists for the given draftId', async () => {
     const { registry, connectors } = await buildTestRegistry([]);
-    setConnectorPermission(db, { connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
 
     const result = await dispatchConnectorAction(db, registry, connectors as any, {
       correlationId: 'conv-unbound', toolName: 'gmail_send_draft', arguments: { draftId: 'never-created' }, cwd: process.cwd(), actor: 'core', clientId: 'client-1',
@@ -338,7 +338,7 @@ describe('Jarvis Connector Foundation: gmail_send_draft draft-bound send safety'
 
   it('refuses when draftId is missing entirely, before ever touching the database for a binding', async () => {
     const { registry, connectors } = await buildTestRegistry([]);
-    setConnectorPermission(db, { connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
 
     const result = await dispatchConnectorAction(db, registry, connectors as any, {
       correlationId: 'conv-no-draft-id', toolName: 'gmail_send_draft', arguments: {}, cwd: process.cwd(), actor: 'core', clientId: 'client-1',
@@ -348,7 +348,7 @@ describe('Jarvis Connector Foundation: gmail_send_draft draft-bound send safety'
 
   it('freezes the approved digest and a human-readable presentation into the approval, from the stored binding', async () => {
     const { registry, connectors } = await buildTestRegistry([]);
-    setConnectorPermission(db, { connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
     bindTestDraft('draft-2');
 
     const result = await dispatchConnectorAction(db, registry, connectors as any, {
@@ -363,7 +363,7 @@ describe('Jarvis Connector Foundation: gmail_send_draft draft-bound send safety'
   it('a retried dispatch of an already-approved-and-executed send reuses the terminal result, never re-sends or gets denied', async () => {
     const executorCalls: Array<Record<string, unknown>> = [];
     const { registry, connectors } = await buildTestRegistry(executorCalls);
-    setConnectorPermission(db, { connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'gmail', tier: 'execute', granted: true, actor: 'operator' });
     bindTestDraft('draft-3');
 
     const input = {

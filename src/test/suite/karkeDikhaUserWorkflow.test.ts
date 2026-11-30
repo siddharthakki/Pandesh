@@ -61,7 +61,7 @@ function extensionContext(): vscode.ExtensionContext {
 function decision(approval: ApprovalRecord, credentials: KarkeDikhaWorkerCredentials, resolution: 'approved' | 'rejected') {
   return { ...credentials, resolution, attemptId: approval.attemptId, gate: approval.kind,
     expectedAttemptRevision: approval.expectedAttemptRevision, expectedAttemptStatus: approval.expectedAttemptStatus,
-    requestedActionDigest: approval.requestedActionDigest, expectedRevision: approval.revision, actor: 'test' } as const;
+    requestedActionDigest: approval.requestedActionDigest, expectedRevision: approval.revision, actor: 'host:test', hostVerified: true } as const;
 }
 
 describe('Karke Dikha deterministic user workflow', () => {

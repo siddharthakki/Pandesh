@@ -22,7 +22,7 @@ afterEach(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); 
 
 const executor: GithubCommandExecutor = async () => ({ stdout: '', stderr: '', code: 0 });
 const registry = () => new GovernedCapabilityRegistry().register(createGithubCapabilityAdapter({ repository: 'acme/widgets', cwd: process.cwd(), executor }));
-const decision = (approval: ApprovalRecord, resolution: 'approved' | 'rejected', clientId: string) => ({
+const decision = (approval: ApprovalRecord, resolution: 'approved' | 'rejected', clientId: string) => ({ hostVerified: true,
   approvalId: approval.id, resolution, attemptId: approval.attemptId, expectedAttemptRevision: approval.expectedAttemptRevision,
   expectedAttemptStatus: approval.expectedAttemptStatus, requestedActionDigest: approval.requestedActionDigest, frozenContextHash: approval.frozenContextHash,
   actor: clientId, clientId,

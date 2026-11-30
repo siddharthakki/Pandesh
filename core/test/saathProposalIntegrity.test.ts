@@ -196,7 +196,7 @@ beforeEach(async () => {
     run: (call, context) => workspaceRunner.run(call, context),
   };
   api = await startApiServer({
-    db, token: TOKEN, broadcaster, dataDir: dir,
+    db, token: TOKEN, hostToken: TOKEN, broadcaster, dataDir: dir,
     coreInfo: () => ({ coreVersion: '0.1.0', apiVersion: 1, instanceId: 'test', startedAt: new Date().toISOString(), nodeVersion: process.version, electronVersion: null, dataDir: dir }),
     onShutdown: () => {},
     executorOptions: {
@@ -550,7 +550,7 @@ describe('the Saath Kar journey end to end', () => {
     broadcaster = new EventBroadcaster();
     backend = new WriteProposalBackend();
     api = await startApiServer({
-      db, token: TOKEN, broadcaster, dataDir: dir,
+      db, token: TOKEN, hostToken: TOKEN, broadcaster, dataDir: dir,
       coreInfo: () => ({ coreVersion: '0.1.0', apiVersion: 1, instanceId: 'restarted-test', startedAt: new Date().toISOString(), nodeVersion: process.version, electronVersion: null, dataDir: dir }),
       onShutdown: () => {},
       executorOptions: { backend, toolRunner: new CoreToolRunner(), defaultModel: 'qwen2.5-coder:1.5b', defaultWorkingDirectory: dir, dataDir: dir },

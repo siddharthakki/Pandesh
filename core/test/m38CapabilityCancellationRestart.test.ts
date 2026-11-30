@@ -38,7 +38,7 @@ function scriptedGithubExecutor(script: Record<string, { stdout?: string; code?:
 }
 
 function decisionFrom(approval: ApprovalRecord, resolution: 'approved' | 'rejected') {
-  return {
+  return { hostVerified: true,
     approvalId: approval.id,
     resolution,
     attemptId: approval.attemptId,

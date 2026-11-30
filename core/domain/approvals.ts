@@ -8,6 +8,7 @@ import { getAttemptContext } from './attemptContext';
 import { isTerminalAttemptStatus } from './attemptTransitions';
 import { canonicalArgumentsDigest, canonicalJson, MAX_APPROVAL_ACTION_ARGUMENTS_BYTES } from './approvalArguments';
 import { PLAN_ONLY_ACTOR, planOnlyApprovalVeto, READ_ONLY_WORKSPACE_ACTOR, readOnlyWorkspaceApprovalVeto } from './permissionModes';
+import { assertPersonDecision } from './personDecision';
 
 const MAX_SUMMARY_BYTES = 8192;
 /** The proposal-time presentation (a bounded diff) is rendering, not
@@ -346,6 +347,11 @@ export function approvalOwnerEnded(db: CoreDatabase, approval: { attemptId: stri
 }
 
 export function resolveApproval(db: CoreDatabase, id: string, input: ResolveApprovalInput): ApprovalRecord {
+  // Core's own policy veto (a rejection Core records itself, e.g. capabilityDispatch.forceRejectForbiddenApproval) only narrows
+  // and is Core's decision, recorded as Core's. API callers can never claim it: their actor is the verified principal (client:,
+  // host:, agent:), never core:.
+  const coreVeto = input.resolution === 'rejected' && input.policyDecision === 'denied' && input.actor.startsWith('core:');
+  if (!coreVeto) assertPersonDecision(input.hostVerified, `Approving or rejecting '${id}'`);
   // Approve on a card whose request has ended retires the card (the same expiry as a timeout or a restart) and is refused:
   // nothing would run it, so "approved" would be a promise nobody keeps.
   const pending = db.get<{ attemptId: string; summary: string | null; status: string }>('SELECT attemptId, summary, status FROM approvals WHERE id = ?', [id]);

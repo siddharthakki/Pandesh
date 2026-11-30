@@ -102,7 +102,7 @@ describe('Core restart rehydration snapshot', () => {
     const persisted = listWorkspaceAttemptRehydration(db, workspace).attempts[0].approvals[0];
     expect(persisted).toEqual(gate.approval);
 
-    expect(() => resolveKarkeDikhaApproval(db, gate.approval.id, {
+    expect(() => resolveKarkeDikhaApproval(db, gate.approval.id, { hostVerified: true,
       ...firstCredentials,
       resolution: 'approved',
       attemptId: attempt.id,
@@ -115,7 +115,7 @@ describe('Core restart rehydration snapshot', () => {
     })).toThrowError(expect.objectContaining({ code: 'fence_stale' }));
 
     const replacementCredentials = credentials(reclaimed);
-    const resolved = resolveKarkeDikhaApproval(db, gate.approval.id, {
+    const resolved = resolveKarkeDikhaApproval(db, gate.approval.id, { hostVerified: true,
       ...replacementCredentials,
       resolution: 'approved',
       attemptId: attempt.id,

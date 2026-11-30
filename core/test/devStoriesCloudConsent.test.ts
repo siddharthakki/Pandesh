@@ -113,7 +113,7 @@ function declinedCard(scopes: CloudConsentScope[]) {
   transitionAttempt(db, attempt.id, { toStatus: 'running', fenceToken: fence.token, actor: 'test' });
   transitionAttempt(db, attempt.id, { toStatus: 'waiting_for_approval', fenceToken: fence.token, actor: 'test' });
   const card = createApproval(db, { attemptId: attempt.id, kind: 'mutation', summary: { toolName: CLOUD_DISPATCH_CONSENT_TOOL, consents: scopes.map((s) => ({ storyId: s.storyId, digest: s.digest })) }, presentation: { cardText: 'cloud workers' }, actor: CLOUD_CONSENT_CARD_ACTOR });
-  resolveApproval(db, card.id, {
+  resolveApproval(db, card.id, { hostVerified: true,
     resolution: 'rejected', attemptId: attempt.id, gate: 'mutation', expectedAttemptRevision: card.expectedAttemptRevision, expectedAttemptStatus: card.expectedAttemptStatus,
     requestedActionDigest: card.requestedActionDigest, frozenContextHash: card.frozenContextHash, actor: 'client:desktop_test', clientId: 'desktop_test', idempotencyKey: `k-${card.id}`,
   });
@@ -264,9 +264,10 @@ describe('dev story dispatch and cloud workers', () => {
   it('an approval from an API-token client (which a script can drive), even one claiming a desktop id, is not consent; the app\'s host-verified one is', async () => {
     const p = project([{ key: 'a', agent: 'claude' }]);
     const [a] = p.stories.map((s) => s.id);
-    consentCard([scopeOf(a)], 'client:acceptance-600', undefined, false);
+    // Build 235: such a decision is refused at the card itself (only a person in the app decides), and is not consent either.
+    expect(() => consentCard([scopeOf(a)], 'client:acceptance-600', undefined, false)).toThrow(/needs a person in the Pandesh app/);
     await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
-    consentCard([scopeOf(a)], 'client:desktop_forged', undefined, false);
+    expect(() => consentCard([scopeOf(a)], 'client:desktop_forged', undefined, false)).toThrow(/needs a person in the Pandesh app/);
     await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
     consentCard([scopeOf(a)], 'client:desktop_owner', undefined, true);
     await expectReachesKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
@@ -289,7 +290,10 @@ describe('dev story dispatch and cloud workers', () => {
       };
       const p = project([{ key: 'a', agent: 'claude' }]);
       const [a] = p.stories.map((s) => s.id);
-      expect(await resolveOver(pendingConsentCard([scopeOf(a)]), false)).toBe(200);
+      // Without the host token the decision is refused outright (Build 235), and nothing counts as consent.
+      const forged = pendingConsentCard([scopeOf(a)]);
+      expect(await resolveOver(forged, false)).toBe(403);
+      expect(db.get<{ status: string }>('SELECT status FROM approvals WHERE id = ?', [forged])?.status).toBe('pending');
       await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
       expect(await resolveOver(pendingConsentCard([scopeOf(a)]), true)).toBe(200);
       await expectReachesKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));

@@ -15,7 +15,7 @@ beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'image-studio-cap
 afterEach(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 function approve(approval: any) {
-  resolveCapabilityApproval(db, {
+  resolveCapabilityApproval(db, { hostVerified: true,
     approvalId: approval.id, resolution: 'approved', attemptId: approval.attemptId,
     expectedAttemptRevision: approval.expectedAttemptRevision, expectedAttemptStatus: approval.expectedAttemptStatus,
     requestedActionDigest: approval.requestedActionDigest, frozenContextHash: approval.frozenContextHash,

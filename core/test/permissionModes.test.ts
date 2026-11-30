@@ -48,7 +48,7 @@ function submit(text: string, toolPermissionPolicy: Record<string, unknown> = { 
 }
 
 function grant(categories: string[], minutes = 60) {
-  return createStandingAuthorization(db, { conversationId, categories, workspaceRoot: ws, expiresInMinutes: minutes, actor: 'desktop' });
+  return createStandingAuthorization(db, { hostVerified: true, conversationId, categories, workspaceRoot: ws, expiresInMinutes: minutes, actor: 'desktop' });
 }
 
 const cmd = (attemptId: string, command: string, extra: Record<string, unknown> = {}) =>
@@ -66,7 +66,7 @@ describe('freezing the mode per request', () => {
 
   it('a later mode change or grant never widens a turn that already started', () => {
     const { attempt: running } = submit('first');
-    setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
+    setConversationPermissionMode(db, conversationId, 'auto', 'desktop', true);
     grant(['workspace_validation']);
     expect(frozenPermissionFor(db, [running.id]).mode).toBe('ask');
     expect(cmd(running.id, 'npm test').decision).toBe('review');
@@ -79,7 +79,7 @@ describe('Auto with a standing authorization', () => {
   let attemptId: string;
   let authId: string;
   beforeEach(() => {
-    setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
+    setConversationPermissionMode(db, conversationId, 'auto', 'desktop', true);
     authId = grant(['workspace_validation', 'workspace_read_commands', 'workspace_git_commit']).id;
     attemptId = submit('do it').attempt.id;
   });
@@ -213,19 +213,19 @@ describe('Auto with a standing authorization', () => {
     expect(cmd(attemptId, 'npm test')).toMatchObject({ decision: 'review' });
     expect(cmd(attemptId, 'npm test').reason).toMatch(/revoked/);
     const later = Date.now() + 2 * 3600_000;
-    setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
+    setConversationPermissionMode(db, conversationId, 'auto', 'desktop', true);
     grant(['workspace_validation'], 60);
     const fresh = submit('again').attempt.id;
     expect(decidePermission(db, { attemptIds: [fresh], toolName: 'run_command', arguments: { command: 'npm test' }, mutating: true, workspaceRoot: ws, nowMs: later }).reason).toMatch(/expired/);
   });
 
   it('leaving Auto revokes the conversation authorizations', () => {
-    setConversationPermissionMode(db, conversationId, 'ask', 'desktop');
+    setConversationPermissionMode(db, conversationId, 'ask', 'desktop', true);
     expect(listStandingAuthorizations(db, conversationId).every((a) => a.revokedAt)).toBe(true);
   });
 
   it('web research is authorized only for public queries', () => {
-    setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
+    setConversationPermissionMode(db, conversationId, 'auto', 'desktop', true);
     grant(['web_research_public']);
     const turn = submit('research').attempt.id;
     const web = (query: string) => decidePermission(db, { attemptIds: [turn], toolName: 'web_research', arguments: { query }, mutating: true });
@@ -234,7 +234,7 @@ describe('Auto with a standing authorization', () => {
   });
 
   it('governed_research, the chat research tool, follows the same web research authorization', () => {
-    setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
+    setConversationPermissionMode(db, conversationId, 'auto', 'desktop', true);
     grant(['web_research_public']);
     const turn = submit('research').attempt.id;
     const gov = (query: string) => decidePermission(db, { attemptIds: [turn], toolName: 'governed_research', arguments: { query }, mutating: true });
@@ -300,7 +300,7 @@ describe('git and command lookup that could run workspace content (Ask free read
 describe('Plan Only', () => {
   let attemptId: string;
   beforeEach(() => {
-    setConversationPermissionMode(db, conversationId, 'plan', 'desktop');
+    setConversationPermissionMode(db, conversationId, 'plan', 'desktop', true);
     attemptId = submit('plan it').attempt.id;
   });
 
@@ -344,7 +344,7 @@ describe('A read-only workspace folder', () => {
   });
 
   it('refuses file changes and programs even under an Auto authorization; plain read commands and other work are untouched', () => {
-    setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
+    setConversationPermissionMode(db, conversationId, 'auto', 'desktop', true);
     grant(['workspace_validation', 'workspace_read_commands', 'workspace_git_commit']);
     const attemptId = ro();
     expect(cmd(attemptId, 'npm test')).toMatchObject({ decision: 'deny' });

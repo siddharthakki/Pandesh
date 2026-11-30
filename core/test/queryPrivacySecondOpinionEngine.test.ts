@@ -115,7 +115,7 @@ describe('privacy second opinion on web_research', () => {
       for (const a of listPendingApprovals(db)) {
         cards.push({ cardText: String(a.summary.cardText ?? ''), privacySecondOpinion: a.summary.privacySecondOpinion });
         try {
-          resolveApproval(db, a.id, { resolution, attemptId: a.attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'test-operator' });
+          resolveApproval(db, a.id, { hostVerified: true, resolution, attemptId: a.attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'test-operator' });
         } catch {}
       }
     }, 50);
@@ -123,8 +123,8 @@ describe('privacy second opinion on web_research', () => {
 
   async function turn(text: string, mode: 'ask' | 'auto') {
     if (mode === 'auto') {
-      setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
-      createStandingAuthorization(db, { conversationId, categories: ['web_research_public'], expiresInMinutes: 60, actor: 'desktop' });
+      setConversationPermissionMode(db, conversationId, 'auto', 'desktop', true);
+      createStandingAuthorization(db, { hostVerified: true, conversationId, categories: ['web_research_public'], expiresInMinutes: 60, actor: 'desktop' });
     }
     const { request, attempt } = submitRequest(db, {
       clientId: 'desktop', currentMessage: text, requestedMode: 'baat_kar', conversationId,

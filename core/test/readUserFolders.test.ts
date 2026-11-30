@@ -42,8 +42,8 @@ function submitTurn(): string {
   }).attempt.id;
 }
 function turn(categories: string[] | null, minutes = 60): string {
-  setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
-  if (categories) createStandingAuthorization(db, { conversationId, categories, workspaceRoot: null, expiresInMinutes: minutes, actor: 'desktop' });
+  setConversationPermissionMode(db, conversationId, 'auto', 'desktop', true);
+  if (categories) createStandingAuthorization(db, { hostVerified: true, conversationId, categories, workspaceRoot: null, expiresInMinutes: minutes, actor: 'desktop' });
   return submitTurn();
 }
 const ask = (attemptId: string, roots: string[], nowMs?: number) =>
@@ -109,13 +109,13 @@ describe('read_user_folders', () => {
   });
 
   it('is limited to 24 hours', () => {
-    setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
-    expect(() => createStandingAuthorization(db, { conversationId, categories: ['read_user_folders'], workspaceRoot: null, expiresInMinutes: 25 * 60, actor: 'desktop' })).toThrow();
+    setConversationPermissionMode(db, conversationId, 'auto', 'desktop', true);
+    expect(() => createStandingAuthorization(db, { hostVerified: true, conversationId, categories: ['read_user_folders'], workspaceRoot: null, expiresInMinutes: 25 * 60, actor: 'desktop' })).toThrow();
   });
 
   it('does not apply in Ask mode', () => {
     turn(['read_user_folders']);
-    setConversationPermissionMode(db, conversationId, 'ask', 'desktop');
+    setConversationPermissionMode(db, conversationId, 'ask', 'desktop', true);
     expect(ask(submitTurn(), [docs()]).decision).toBe('review');
   });
 });
@@ -139,15 +139,15 @@ describe('household_scan_obligations under read_user_folders', () => {
 
 describe('desktop_test_window', () => {
   const grant = (title: string | null, minutes = 60) => {
-    setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
-    createStandingAuthorization(db, { conversationId, categories: ['desktop_test_window'], workspaceRoot: null, expiresInMinutes: minutes, windowTitle: title, actor: 'desktop' });
+    setConversationPermissionMode(db, conversationId, 'auto', 'desktop', true);
+    createStandingAuthorization(db, { hostVerified: true, conversationId, categories: ['desktop_test_window'], workspaceRoot: null, expiresInMinutes: minutes, windowTitle: title, actor: 'desktop' });
     return submitTurn();
   };
   const act = (attemptId: string, args: Record<string, unknown>, tool = 'desktop_act') => decidePermission(db, { attemptIds: [attemptId], toolName: tool, arguments: args, mutating: true });
   it('only a dedicated PandeshTest window can be granted', () => {
-    setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
+    setConversationPermissionMode(db, conversationId, 'auto', 'desktop', true);
     for (const t of [null, '', 'Notepad', 'Chrome', 'PandeshTest<script>', 'PandeshTest' + 'x'.repeat(40)]) {
-      expect(() => createStandingAuthorization(db, { conversationId, categories: ['desktop_test_window'], expiresInMinutes: 30, windowTitle: t, actor: 'desktop' }), String(t)).toThrow();
+      expect(() => createStandingAuthorization(db, { hostVerified: true, conversationId, categories: ['desktop_test_window'], expiresInMinutes: 30, windowTitle: t, actor: 'desktop' }), String(t)).toThrow();
     }
   });
   it('covers click, set_text and type in that window and nothing else', () => {

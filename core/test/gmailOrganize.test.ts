@@ -392,7 +392,7 @@ describe('Gmail organization through Core governed dispatch (permission -> exact
   afterEach(() => { db.close(); delete process.env[CONNECTOR_CREDENTIAL_ENV.gmail]; });
 
   function decisionFrom(approval: ApprovalRecord) {
-    return {
+    return { hostVerified: true,
       approvalId: approval.id, resolution: 'approved' as const, attemptId: approval.attemptId,
       expectedAttemptRevision: approval.expectedAttemptRevision, expectedAttemptStatus: approval.expectedAttemptStatus,
       requestedActionDigest: approval.requestedActionDigest, frozenContextHash: approval.frozenContextHash,
@@ -410,7 +410,7 @@ describe('Gmail organization through Core governed dispatch (permission -> exact
     await connectors.get('gmail')!.probeHealth();
     const reg = new GovernedCapabilityRegistry();
     for (const adapter of connectors.values()) reg.register(adapter);
-    for (const tier of ['read', 'draft', 'execute'] as const) setConnectorPermission(db, { connectorId: 'gmail', tier, granted: true, actor: 'operator' });
+    for (const tier of ['read', 'draft', 'execute'] as const) setConnectorPermission(db, { hostVerified: true, connectorId: 'gmail', tier, granted: true, actor: 'operator' });
     const base = { correlationId: 'conv-gmail', cwd: process.cwd(), actor: 'core', clientId: 'client-1' };
 
     const planned = await dispatchConnectorAction(db, reg, connectors as never, { ...base, toolName: 'gmail_plan_changes', arguments: { query: 'from:shop', operation: { moveToCategory: 'promotions' } } });

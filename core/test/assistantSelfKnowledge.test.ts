@@ -105,8 +105,8 @@ describe('the permission modes section of the system prompt', () => {
   it('reads the mode the turn was frozen with, and drops a grant revoked since', () => {
     expect(permissionPromptState(db, [submit('hello').attempt.id])).toEqual({ mode: 'ask', authorizations: [] });
 
-    setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
-    const auth = createStandingAuthorization(db, { conversationId, categories: ['web_research_public'], workspaceRoot: null, expiresInMinutes: 60, actor: 'desktop' });
+    setConversationPermissionMode(db, conversationId, 'auto', 'desktop', true);
+    const auth = createStandingAuthorization(db, { hostVerified: true, conversationId, categories: ['web_research_public'], workspaceRoot: null, expiresInMinutes: 60, actor: 'desktop' });
     const { attempt } = submit('look this up');
     const state = permissionPromptState(db, [attempt.id]);
     expect(state.mode).toBe('auto');

@@ -503,7 +503,7 @@ describe('HermesEngine & HermesEngineAdapter', () => {
         const row = db.get<{ id: string }>(`SELECT id FROM approvals WHERE attemptId = ? AND status = 'pending'`, [attempt.id]);
         if (row?.id) {
           const approval = getApproval(db, row.id);
-          resolveApproval(db, row.id, {
+          resolveApproval(db, row.id, { hostVerified: true,
             resolution: 'approved',
             attemptId: approval.attemptId,
             gate: approval.kind,

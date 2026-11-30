@@ -118,7 +118,7 @@ describe('a web research request that needs approval reaches the user and can be
     // 5./6. The user's decision reaches Core through the same envelope the
     // desktop renders, and the action resumes.
     const envelope = toApprovalEnvelope(action!);
-    const resolvedApproval = resolveCapabilityApproval(db, {
+    const resolvedApproval = resolveCapabilityApproval(db, { hostVerified: true,
       ...envelope,
       resolution: 'approved',
       actor: CLIENT,

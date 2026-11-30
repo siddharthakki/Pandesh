@@ -41,6 +41,8 @@ const REPOSITORY_CONTEXT_MODES: ReadonlySet<ResolvedMode> = new Set<ResolvedMode
 export interface SubmitRequestInput {
   clientId: string;
   currentMessage: string;
+  /** Set by the API from the verified principal only: the message came from a person in the Pandesh app (host transport). */
+  personOrigin?: boolean;
   /** May be `'auto'` — the server (not the caller) then owns routing. */
   requestedMode: RequestedMode;
   conversationId?: string | null;
@@ -207,6 +209,9 @@ export function submitRequest(db: CoreDatabase, input: SubmitRequestInput): Subm
     const { inputModality: _clientModality, uiSurface: _clientSurface, ...policy } = frozen.policy;
     const toolPermissionPolicy = {
       ...policy,
+      // Typed or spoken by a person in the Pandesh app (the API's verified host transport): only such a message can answer a
+      // question that asks the person to consent (for example Pandesh's offer to use a cloud model).
+      ...(input.personOrigin === true ? { personOrigin: true } : {}),
       ...(input.inputModality === 'voice' ? { inputModality: 'voice' } : {}),
       ...(input.uiSurface ? { uiSurface: input.uiSurface } : {}),
     } as ToolPermissionPolicy;

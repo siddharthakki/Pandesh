@@ -69,7 +69,7 @@ function complete(conversationId: string, attemptId: string, content: string): v
 }
 
 function decision(approval: ApprovalRecord, resolution: 'approved' | 'rejected') {
-  return {
+  return { hostVerified: true,
     approvalId: approval.id,
     resolution,
     attemptId: approval.attemptId,

@@ -350,7 +350,7 @@ describe('Calendar through Core governed dispatch (permission -> approval -> exe
   afterEach(() => { db.close(); clearGmailAccessToken(); });
 
   function decisionFrom(approval: ApprovalRecord) {
-    return {
+    return { hostVerified: true,
       approvalId: approval.id, resolution: 'approved' as const, attemptId: approval.attemptId,
       expectedAttemptRevision: approval.expectedAttemptRevision, expectedAttemptStatus: approval.expectedAttemptStatus,
       requestedActionDigest: approval.requestedActionDigest, frozenContextHash: approval.frozenContextHash,
@@ -404,7 +404,7 @@ describe('Calendar through Core governed dispatch (permission -> approval -> exe
     expect(denied.outcome).toBe('denied');
     expect(fake.calls.filter((c) => c.method === 'insert')).toHaveLength(0);
 
-    setConnectorPermission(db, { connectorId: 'google_calendar', tier: 'execute', granted: true, actor: 'operator' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'google_calendar', tier: 'execute', granted: true, actor: 'operator' });
     const requested = await dispatchConnectorAction(db, reg, connectors as never, { ...base, toolName: 'calendar_create_event', arguments: args });
     if (requested.outcome !== 'approval_required') throw new Error(`expected approval_required, got ${requested.outcome}`);
     expect(String(requested.approval.presentation?.cardText)).toContain('Team lunch');
@@ -424,7 +424,7 @@ describe('Calendar through Core governed dispatch (permission -> approval -> exe
   it('delete: the approval shows the live event; if it changes before approval the old approval cannot delete it', async () => {
     const fake = fakeCalendar();
     const { reg, connectors } = await probed(fake);
-    setConnectorPermission(db, { connectorId: 'google_calendar', tier: 'execute', granted: true, actor: 'operator' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'google_calendar', tier: 'execute', granted: true, actor: 'operator' });
     const exec = createGwsCalendarExecutor(config(fake));
     await exec('calendar_create_event', { title: 'Keep me', start: '2026-11-03T10:00', end: '2026-11-03T11:00' }, ctx);
 
@@ -444,7 +444,7 @@ describe('Calendar through Core governed dispatch (permission -> approval -> exe
   it('read tools need only the read tier; a read grant cannot create', async () => {
     const fake = fakeCalendar();
     const { reg, connectors } = await probed(fake);
-    setConnectorPermission(db, { connectorId: 'google_calendar', tier: 'read', granted: true, actor: 'operator' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'google_calendar', tier: 'read', granted: true, actor: 'operator' });
     const listed = await dispatchConnectorAction(db, reg, connectors as never, { ...base, toolName: 'calendar_list_events', arguments: {} });
     expect(listed.outcome).toBe('executed');
     const created = await dispatchConnectorAction(db, reg, connectors as never, { ...base, toolName: 'calendar_create_event', arguments: { title: 'x', start: '2026-11-03T10:00', end: '2026-11-03T11:00' } });
@@ -532,9 +532,9 @@ describe('calendar suggestions are read-only and computed, not guessed', () => {
       await connectors.get('google_calendar')!.probeHealth();
       const reg = new GovernedCapabilityRegistry();
       for (const adapter of connectors.values()) reg.register(adapter);
-      setConnectorPermission(db, { connectorId: 'google_calendar', tier: 'read', granted: true, actor: 'op' });
-      setConnectorPermission(db, { connectorId: 'google_calendar', tier: 'draft', granted: true, actor: 'op' });
-      setConnectorPermission(db, { connectorId: 'google_calendar', tier: 'execute', granted: true, actor: 'op' });
+      setConnectorPermission(db, { hostVerified: true, connectorId: 'google_calendar', tier: 'read', granted: true, actor: 'op' });
+      setConnectorPermission(db, { hostVerified: true, connectorId: 'google_calendar', tier: 'draft', granted: true, actor: 'op' });
+      setConnectorPermission(db, { hostVerified: true, connectorId: 'google_calendar', tier: 'execute', granted: true, actor: 'op' });
       const callsBefore = fake.calls.length;
       const refused = await dispatchConnectorAction(db, reg, connectors as any, {
         correlationId: 'conv-intent', cwd: process.cwd(), actor: 'core', clientId: 'client-1',

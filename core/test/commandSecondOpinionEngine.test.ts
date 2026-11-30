@@ -116,7 +116,7 @@ describe.runIf(process.platform === 'win32')('second opinion on run_checks', () 
       for (const a of listPendingApprovals(db)) {
         cards.push({ cardText: String(a.summary.cardText ?? ''), secondOpinion: a.summary.secondOpinion });
         try {
-          resolveApproval(db, a.id, { resolution, attemptId: a.attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'test-operator' });
+          resolveApproval(db, a.id, { hostVerified: true, resolution, attemptId: a.attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'test-operator' });
         } catch {}
       }
     }, 50);
@@ -124,8 +124,8 @@ describe.runIf(process.platform === 'win32')('second opinion on run_checks', () 
 
   async function turn(text: string, mode: 'ask' | 'auto') {
     if (mode === 'auto') {
-      setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
-      createStandingAuthorization(db, { conversationId, categories: ['workspace_validation'], workspaceRoot: ws, expiresInMinutes: 60, actor: 'desktop' });
+      setConversationPermissionMode(db, conversationId, 'auto', 'desktop', true);
+      createStandingAuthorization(db, { hostVerified: true, conversationId, categories: ['workspace_validation'], workspaceRoot: ws, expiresInMinutes: 60, actor: 'desktop' });
     }
     const { request, attempt } = submitRequest(db, {
       clientId: 'desktop', currentMessage: text, requestedMode: 'baat_kar', conversationId, workspaceRoot: ws,

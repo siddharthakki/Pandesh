@@ -285,7 +285,7 @@ describe('governance: Ask and Plan Only apply to the Workshop like every other t
   });
 
   it('Plan Only: a create is refused and nothing is written; a view command is still allowed', async () => {
-    setConversationPermissionMode(db, conversationId, 'plan', 'desktop');
+    setConversationPermissionMode(db, conversationId, 'plan', 'desktop', true);
     const attemptId = submit();
     const created = await dispatchCapability(db, registry(), { correlationId: conversationId, permissionScope: attemptId, toolName: 'build_3d_model', arguments: scene, cwd: dir, actor: 'model', clientId: 'test' });
     expect(created.outcome).toBe('denied');

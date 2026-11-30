@@ -12,6 +12,7 @@ import type {
 } from '../shared/wireTypes';
 export type { KarkeDikhaValidationEvidence, KarkeDikhaValidationResult } from '../shared/wireTypes';
 import { createApproval, resolveApproval, type ResolveApprovalInput } from './approvals';
+import { assertPersonDecision } from './personDecision';
 import {
   confirmAttemptCancelled,
   failAttempt,
@@ -222,6 +223,7 @@ export function resolveKarkeDikhaApproval(
   approvalId: string,
   input: KarkeDikhaWorkerCredentials & ResolveApprovalInput & { disposition?: 'cancel' | 'revise' },
 ): KarkeDikhaGateResult {
+  assertPersonDecision(input.hostVerified, `Approving or rejecting '${approvalId}'`);
   return db.transaction(() => {
     const attempt = assertWorker(db, input.attemptId, input);
     requireStatus(attempt, 'waiting_for_approval', `${input.gate} approval resolution`);

@@ -210,7 +210,7 @@ async function startRepairCore(input: {
     run: (call, context) => workspaceRunner.run(call, context),
   };
   const api = await startApiServer({
-    db, token, broadcaster, dataDir: dir,
+    db, token, hostToken: token, broadcaster, dataDir: dir,
     coreInfo: () => ({ coreVersion: '0.1.0', apiVersion: 1, instanceId: 'test', startedAt: new Date().toISOString(), nodeVersion: process.version, electronVersion: null, dataDir: dir }),
     onShutdown: () => {},
     executorOptions: {

@@ -5531,17 +5531,28 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     // The answer to Pandesh's cloud offer (escalation.ts): a short yes/no right after it. Answered by Core, no model; on
     // "yes" the executor starts the offered task on the cloud model once this turn ends. Nothing is sent before that.
     const cloudOffer = conversationId ? pendingCloudOffer(db, conversationId, requestId) : null;
-    const offerAnswer = cloudOffer ? classifyOfferReply(requestText) : null;
+    let offerAnswer = cloudOffer ? classifyOfferReply(requestText) : null;
+    // Accepting the offer is the person's consent to send the task to a cloud model: only a message a person typed or spoke in
+    // the Pandesh app (or on the paired phone through it) counts. A "yes" an API client or a script submitted is not consent;
+    // declining narrows and is accepted from anyone.
+    let refusedYes = false;
+    if (offerAnswer === 'yes') {
+      let personOrigin = false;
+      try { personOrigin = (getAttemptContext(db, attemptId).approvalPolicy as Record<string, unknown> | undefined)?.personOrigin === true; } catch { /* no frozen context: not a person's message */ }
+      if (!personOrigin) { refusedYes = true; offerAnswer = 'no'; }
+    }
     if (cloudOffer && offerAnswer) {
-      const reply = offerAnswer === 'yes' ? cloudOfferAcceptedReply(cloudOffer) : CLOUD_OFFER_DECLINED_REPLY;
+      const reply = refusedYes
+        ? 'That answer did not come from you in the Pandesh app, so it does not count as your OK. Nothing was sent to a cloud model. If you want it, answer "yes" here in Pandesh.'
+        : offerAnswer === 'yes' ? cloudOfferAcceptedReply(cloudOffer) : CLOUD_OFFER_DECLINED_REPLY;
       try {
         mutateWithBroadcast(db, broadcaster, () => {
           appendMessage(db, conversationId, { role: 'assistant', content: reply, actor });
           ensureTaskOutcome(db, { attemptId, conversationId, requestId, objective: objectiveFromRequest(requestText) });
-          finalizeTaskOutcome(db, attemptId, { verdict: 'conversational', reason: offerAnswer === 'yes' ? 'The user approved the cloud offer' : 'The user declined the cloud offer; nothing was sent', performed: [], refused: [], failed: [] });
+          finalizeTaskOutcome(db, attemptId, { verdict: 'conversational', reason: refusedYes ? 'A "yes" that did not come from the person in the app is not consent; nothing was sent' : offerAnswer === 'yes' ? 'The user approved the cloud offer' : 'The user declined the cloud offer; nothing was sent', performed: [], refused: [], failed: [] });
         });
       } catch {}
-      safeRecordRuntimeEvent(db, broadcaster, attemptId, offerAnswer === 'yes' ? 'cloud_offer_accepted' : 'cloud_offer_declined', { ...cloudOffer }, actor);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, refusedYes ? 'cloud_offer_answer_refused' : offerAnswer === 'yes' ? 'cloud_offer_accepted' : 'cloud_offer_declined', { ...cloudOffer }, actor);
       try { mutateWithBroadcast(db, broadcaster, () => { transitionAttempt(db, attemptId, { toStatus: 'completed', fenceToken, actor }); }); } catch {}
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_finish', { step: 1, engine: 'pi', durationMs: Date.now() - startTime, outcome: 'completed' }, actor);
       return { success: true, reply };

@@ -819,7 +819,7 @@ describe('Pandesh P0 — Nonblocking Background Task Delegation Suite', () => {
       },
     };
     const mockConnectorRegistry = new Map<any, any>([['gmail', fakeGmailAdapter]]);
-    setConnectorPermission(db, { connectorId: 'gmail', tier: 'read', granted: true, actor: 'test' });
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'gmail', tier: 'read', granted: true, actor: 'test' });
 
     const router = buildRouter(
       broadcaster,

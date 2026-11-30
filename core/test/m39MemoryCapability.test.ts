@@ -78,7 +78,7 @@ function dispatchInput(database: CoreDatabase, toolName: string, args: Record<st
 }
 
 function decisionFrom(approval: ApprovalRecord, resolution: 'approved' | 'rejected') {
-  return {
+  return { hostVerified: true,
     approvalId: approval.id,
     resolution,
     attemptId: approval.attemptId,
@@ -261,7 +261,7 @@ describe('M39 memory over real Core HTTP', () => {
   beforeEach(async () => {
     api = await startApiServer({
       db,
-      token: TOKEN,
+      token: TOKEN, hostToken: TOKEN,
       broadcaster: new EventBroadcaster(),
       dataDir: dir,
       capabilityRegistry: registryFor(db),
