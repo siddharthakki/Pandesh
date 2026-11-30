@@ -81,6 +81,11 @@ export interface GovernedCapabilityAdapter {
    * instead of trusting a bare PID that may have been recycled.
    */
   prepare?(toolName: string, args: Record<string, unknown>, context?: { correlationId?: string }): Promise<Record<string, unknown>>;
+  /**
+   * Optional: a reason this call cannot do anything at all (the file it would read does not exist), checked BEFORE any
+   * approval card. A card for an action that cannot happen is friction, not safety. Never used to allow anything.
+   */
+  precheck?(toolName: string, args: Record<string, unknown>): string | null;
   run(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult>;
 }
 
@@ -142,6 +147,12 @@ export class GovernedCapabilityRegistry implements ToolRunner {
   redactArguments(toolName: string, args: Record<string, unknown>): Record<string, unknown> {
     const adapter = this.adaptersByTool.get(toolName);
     return adapter?.redactArguments ? adapter.redactArguments(toolName, args) : args;
+  }
+
+  /** The owning adapter's reason that this call cannot happen at all, before any approval; null when it can. */
+  precheck(toolName: string, args: Record<string, unknown>): string | null {
+    const adapter = this.adaptersByTool.get(toolName);
+    try { return adapter?.precheck ? adapter.precheck(toolName, args) : null; } catch { return null; }
   }
 
   /** The owning adapter's request-time enrichment, when it declares one. */

@@ -50,6 +50,7 @@ describe('request detection', () => {
     'How do I run it?',
     "what's in here?",
     'Tell me about the current project',
+    'What does the current source code do?',
   ])('treats %j as a project-inspection request', (text) => expect(isProjectInspectionRequest(text)).toBe(true));
 
   it.each([
@@ -66,6 +67,7 @@ describe('request detection', () => {
     'how does it work, the reminder thing?',
     'What was the project codename I gave you earlier in this conversation? One word.',
     'In this chat, which project name did I mention?',
+    'What is the latest Node.js LTS version right now? Check a current source, do not answer from memory.',
   ])('does not treat %j as one', (text) => expect(isProjectInspectionRequest(text)).toBe(false));
 });
 

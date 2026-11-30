@@ -71,3 +71,14 @@ describe('Filesystem-outside-workspace governed capability', () => {
     expect(result.resultCategory).toBe('invalid_arguments');
   });
 });
+
+describe('a path that does not exist gets no approval card', () => {
+  it('precheck names the missing path (with the one real path it may mean) and passes existing ones', () => {
+    fs.writeFileSync(path.join(dir, 'report.txt'), 'x');
+    expect(adapter.precheck!('read_file_outside_workspace', { path: path.join(dir, 'report.txt') })).toBeNull();
+    expect(adapter.precheck!('list_directory_outside_workspace', { path: dir })).toBeNull();
+    const missing = adapter.precheck!('read_file_outside_workspace', { path: path.join(dir, 'nothing', 'missing.txt') });
+    expect(missing).toContain('does not exist');
+    expect(adapter.precheck!('read_file_outside_workspace', { path: path.join(dir, 'reprot.txt') })).toContain('report.txt');
+  });
+});

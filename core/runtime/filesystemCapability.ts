@@ -1,3 +1,4 @@
+import { didYouMean } from './fileNameMatch';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isCredentialFilePath, redactSecrets } from '../platform/credentialStore';
@@ -111,6 +112,12 @@ export function createFilesystemCapabilityAdapter(): GovernedCapabilityAdapter {
     ],
     classify: () => 'consequential',
     health: () => ({ state: 'available', checkedAt: new Date().toISOString() }),
+    precheck: (toolName, args) => {
+      const { path: target, error } = resolveRequestedPath(args.path);
+      if (error || !target) return null;
+      if (fs.existsSync(target)) return null;
+      return `"${target}" does not exist on this PC${didYouMean(target)}.`;
+    },
     redactArguments,
     run,
   };

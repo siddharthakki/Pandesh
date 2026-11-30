@@ -44,7 +44,7 @@ export function resolveActiveProject(workspaceRoot: string | null | undefined): 
   return { ok: true, root, name: path.basename(root) || root };
 }
 
-const PROJECT_NOUN = '(?:project|repo|repository|codebase|code base|code|app|application|folder|directory|workspace|source)';
+const PROJECT_NOUN = '(?:project|repo|repository|codebase|code base|code|app|application|folder|directory|workspace|source (?:code|tree|folder|files?))';
 const DEICTIC_PROJECT = new RegExp(`\\b(?:this|the|current|active|selected|my|our)\\s+${PROJECT_NOUN}\\b|\\b(?:in|inside|from)\\s+here\\b|\\bhere\\b[^.?!]{0,20}\\b(?:what|which)\\b`, 'i');
 const INSPECTION_QUESTION = /\b(?:what(?:'s| is| does| do)?|which|describe|explain|summari[sz]e|tell me|overview|purpose|about|written|language|languages|stack|framework|structure|contain|contains|run|start|launch|build|install|set ?up|use|entry ?point|main file|depend)/i;
 const PRONOUN_FOLLOW_UP = /\b(?:what (?:language|languages|programming language)\b[^.?!]{0,30}\b(?:written|built|coded|use[sd]?)|written in|(?:tech(?:nology)?|programming)\s+stack|which (?:framework|language)s?|how (?:do|can|should|would) (?:i|we) (?:run|start|launch|build|install|set up|use)\s+(?:it|this|that|the (?:app|project|thing))|how (?:is|does) (?:it|this) (?:run|start|work|structured)|how to (?:run|start|launch|build|install) (?:it|this|the (?:app|project)))\b/i;

@@ -859,6 +859,10 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     input = { ...input, arguments: preparedArguments };
   }
 
+  // An action that cannot happen (the file to read does not exist) gets no approval card: the model is told at once.
+  const impossible = registry.precheck(input.toolName, input.arguments);
+  if (impossible) return { outcome: 'denied', attemptId, reason: `${impossible} Nothing was done and no approval was asked.` };
+
   const envelope = resolveDispatchEnvelope(db, input, attemptId);
   const policy = evaluateInputPolicy(input, envelope);
   const redacted = registry.redactArguments(input.toolName, input.arguments);
