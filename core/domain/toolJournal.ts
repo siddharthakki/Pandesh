@@ -320,7 +320,7 @@ export function backfillConversationJournal(db: CoreDatabase, conversationId: st
       `SELECT ti.* FROM tool_invocations ti
          JOIN attempts a ON a.id = ti.attemptId
          JOIN requests r ON r.id = a.requestId
-        WHERE r.conversationId = ? AND ti.status != 'pending'
+        WHERE r.conversationId = ? AND ti.status NOT IN ('pending', 'outcome_unknown')
           AND NOT EXISTS (SELECT 1 FROM tool_execution_journal j WHERE j.invocationId = ti.id)
         ORDER BY ti.startedAt ASC LIMIT 500`,
       [conversationId],

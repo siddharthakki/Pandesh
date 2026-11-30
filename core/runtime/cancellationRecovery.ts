@@ -25,7 +25,10 @@
  *   cancellation is never fabricated.
  */
 import type { CoreDatabase } from '../db/connection';
-import { listAttempts, settleCancelledAttempt, getAttempt } from '../domain/attempts';
+import { listAttempts } from '../domain/attempts';
+import { settleOwnersGone, type HeldByThisProcess } from '../domain/ownerSettlement';
+import { isCapabilityAttemptInFlight } from '../domain/capabilityDispatch';
+import { isBackgroundAttemptActive } from './backgroundWorker';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { approvalOwnerEnded, expireApproval, listApprovalsForAttempt } from '../domain/approvals';
 import { settleIdleCapabilityAnchorsForConversation } from '../domain/bootReconciliation';
@@ -52,72 +55,20 @@ function retireCard(db: CoreDatabase, result: OrphanedApprovalSweepResult, appro
   }
 }
 
-export interface AbandonedCancellationSweepResult {
-  settled: Array<{ attemptId: string; outcome: 'cancelled' }>;
-  /** Attempts left alone, with the reason — never a silent skip. */
-  skipped: Array<{ attemptId: string; reason: 'executor_is_running' | 'lease_is_live' | 'settlement_refused' }>;
-}
-
-export interface AbandonedCancellationSweepOptions {
-  now?: Date;
-  /** True while this process is still executing the attempt. */
-  isExecuting?: (attemptId: string) => boolean;
-  limit?: number;
-}
-
 /**
- * Settles every cancellation-requested attempt whose owner is gone.
- * Idempotent: an attempt that is already terminal is left alone.
+ * What this Core process holds right now (Build 236 liveness rule, ownerSettlement.ts): the executor's active set, an
+ * in-flight capability call, a background worker, or a card a turn is waiting on. Never a PID.
  */
-export function settleAbandonedCancellations(
-  db: CoreDatabase,
-  options: AbandonedCancellationSweepOptions = {},
-): AbandonedCancellationSweepResult {
-  const now = options.now ?? new Date();
-  const isExecuting = options.isExecuting ?? (() => false);
-  const limit = options.limit ?? 200;
-  const result: AbandonedCancellationSweepResult = { settled: [], skipped: [] };
+export function heldByThisProcess(db: CoreDatabase, executor: Pick<RuntimeExecutor, 'isExecuting'>): HeldByThisProcess {
+  return (attemptId) => executor.isExecuting(attemptId)
+    || isCapabilityAttemptInFlight(attemptId)
+    || isBackgroundAttemptActive(db, attemptId)
+    || attemptHasAwaitedCard(db, attemptId);
+}
 
-  for (const attempt of listAttempts(db, { activeOnly: true, limit, offset: 0 })) {
-    if (attempt.status !== 'cancelling') continue;
-    if (isExecuting(attempt.id)) {
-      result.skipped.push({ attemptId: attempt.id, reason: 'executor_is_running' });
-      continue;
-    }
-    // The owner's lease is renewed by its heartbeat. An expired lease means the
-    // owner stopped heart-beating: nobody is left to settle this attempt.
-    const leaseLive = Boolean(attempt.claimExpiresAt)
-      && new Date(attempt.claimExpiresAt as string).getTime() > now.getTime();
-    if (leaseLive) {
-      result.skipped.push({ attemptId: attempt.id, reason: 'lease_is_live' });
-      continue;
-    }
-    try {
-      const settled = settleCancelledAttempt(db, attempt.id, {
-        actor: ACTOR,
-        fenceToken: attempt.fenceToken,
-      });
-      if (settled.status === 'cancelled') {
-        recordRuntimeEvent(db, {
-          domain: 'attempt',
-          entityId: attempt.id,
-          eventType: 'attempt_cancellation_recovered',
-          actor: ACTOR,
-          metadata: { previousStatus: attempt.status, reason: 'owner_lease_expired' },
-        });
-        result.settled.push({ attemptId: attempt.id, outcome: 'cancelled' });
-      }
-    } catch (err) {
-      // A refused settlement (a newer executor took the fence) is reported, never
-      // forced: that owner settles the attempt.
-      result.skipped.push({ attemptId: attempt.id, reason: 'settlement_refused' });
-      console.warn(
-        `[karkedikha-core] abandoned cancellation not settled for ${attempt.id}: `
-        + `${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-  return result;
+function attemptHasAwaitedCard(db: CoreDatabase, attemptId: string): boolean {
+  if (awaitedApprovals.size === 0) return false;
+  return listApprovalsForAttempt(db, attemptId).some((approval) => awaitedApprovals.has(approval.id));
 }
 
 /**
@@ -222,12 +173,6 @@ export function retireOrphanedApprovals(
   return result;
 }
 
-/** True when the attempt's cancellation is still waiting for an owner to settle it. */
-export function isPendingCancellation(db: CoreDatabase, attemptId: string): boolean {
-  const attempt = getAttempt(db, attemptId);
-  return attempt.status === 'cancelling' && Boolean(attempt.cancelRequestedAt);
-}
-
 /**
  * Runs the abandoned-cancellation sweep on a timer, inside Core, so the
  * recovery does not depend on a client being open. Settled attempts publish
@@ -243,8 +188,11 @@ export function startCancellationRecoveryLoop(
   const tick = () => {
     try {
       const before = latestRuntimeSequence(db);
-      const result = settleAbandonedCancellations(db, { isExecuting: (id) => executor.isExecuting(id) });
-      const orphaned = retireOrphanedApprovals(db, { isExecuting: (id) => executor.isExecuting(id) });
+      // Build 236: the one settlement for work whose owner is gone (cancel requested from any status, running work left
+      // by its worker, open ledgers), then the cards nobody can act on.
+      const held = heldByThisProcess(db, executor);
+      const result = { settled: settleOwnersGone(db, { held, actor: ACTOR, why: 'its worker stopped' }).filter((r) => r.outcome !== 'skipped') };
+      const orphaned = retireOrphanedApprovals(db, { isExecuting: held });
       if (orphaned.retired.length > 0) {
         for (const event of listRuntimeEventsAfter(db, before, 200)) broadcaster.publishRuntime(event);
         console.log(`[karkedikha-core ${new Date().toISOString()}] retired ${orphaned.retired.length} approval(s) whose worker is gone`);
@@ -252,9 +200,9 @@ export function startCancellationRecoveryLoop(
       if (result.settled.length > 0) {
         for (const event of listRuntimeEventsAfter(db, before, 200)) broadcaster.publishRuntime(event);
         console.log(
-          `[karkedikha-core ${new Date().toISOString()}] cancellation recovery settled `
-          + `${result.settled.length} abandoned attempt(s) as cancelled `
-          + `(${result.settled.map((s) => s.attemptId).join(', ')})`,
+          `[karkedikha-core ${new Date().toISOString()}] settled `
+          + `${result.settled.length} attempt(s) whose owner is gone `
+          + `(${result.settled.map((s) => `${s.attemptId}:${s.outcome}`).join(', ')})`,
         );
       }
     } catch (err) {

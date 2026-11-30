@@ -11,6 +11,8 @@ import { GovernedCapabilityRegistry } from '../runtime/governedCapability';
 import { createGithubCapabilityAdapter, type GithubCommandExecutor } from '../runtime/githubCapability';
 
 const TOKEN = generateToken();
+/** The app's host transport: a person's decision is sent with it (Build 235 person-decision boundary). */
+const HOST_TOKEN = generateToken();
 let dir: string;
 let db: CoreDatabase;
 let api: RunningApiServer;
@@ -23,6 +25,7 @@ function authedFetch(pathAndQuery: string, init: RequestInit & { idempotencyKey?
     'Content-Type': 'application/json',
     'X-Client-Id': init.clientId ?? 'test-client',
     ...(init.headers as Record<string, string> | undefined),
+      ...(pathAndQuery.includes('/resolve') ? { 'X-Host-Token': HOST_TOKEN } : {}),
   };
   if (init.idempotencyKey) headers['Idempotency-Key'] = init.idempotencyKey;
   return fetch(`${baseUrl}${pathAndQuery}`, { ...init, headers });
@@ -61,6 +64,7 @@ beforeEach(async () => {
   api = await startApiServer({
     db,
     token: TOKEN,
+    hostToken: HOST_TOKEN,
     broadcaster: new EventBroadcaster(),
     dataDir: dir,
     capabilityRegistry: registry,

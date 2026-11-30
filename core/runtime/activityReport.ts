@@ -56,6 +56,8 @@ export interface ActivityAction { tool: string; what: string; ok: boolean; at: s
 export interface ActivityTask {
   requestId: string; conversationId: string | null; message: string; startedAt: string; endedAt: string | null;
   state: ActivityState; why: string | null; done: ActivityAction[]; notDone: ActivityAction[];
+  /** Started, then interrupted: whether it happened is not known (Build 236, `outcome_unknown`). */
+  unknown?: ActivityAction[];
 }
 export interface ActivityReport {
   /** The newest requests, with their recorded actions. */
@@ -111,7 +113,9 @@ export function collectActivity(db: CoreDatabase, options: { sinceMs: number; no
         WHERE a.requestId = ? ORDER BY t.startedAt ASC, t.rowid ASC`, [row.requestId]).filter((c) => !BOOKKEEPING.test(c.toolName));
     const toAction = (c: (typeof calls)[number]): ActivityAction => ({ tool: c.toolName, what: actionText(c.toolName, c.evidence, c.argsSummary), ok: c.status === 'succeeded', at: c.startedAt });
     const done = calls.filter((c) => c.status === 'succeeded').map(toAction);
-    const notDone = calls.filter((c) => c.status !== 'succeeded').map(toAction);
+    // Build 236: a call whose owner stopped mid-way may have happened; it is neither done nor "did not work".
+    const notDone = calls.filter((c) => c.status !== 'succeeded' && c.status !== 'outcome_unknown').map(toAction);
+    const unknown = calls.filter((c) => c.status === 'outcome_unknown').map(toAction);
     const outcome = db.get<{ status: string; blocker: string | null; summary: string | null }>('SELECT status, blocker, summary FROM task_outcomes WHERE attemptId = ?', [row.attemptId]);
     let state: ActivityState; let why: string | null = null;
     if (row.status === 'failed') { state = 'failed'; why = row.failureReason ? clip(row.failureReason, 200) : 'no reason was recorded'; }
@@ -127,7 +131,7 @@ export function collectActivity(db: CoreDatabase, options: { sinceMs: number; no
             : row.status === 'recovery_required' || lapsed ? 'interrupted: the app stopped while it was running, and it was not resumed'
               : 'still running';
     }
-    tasks.push({ requestId: row.requestId, conversationId: row.conversationId, message: row.message, startedAt: row.createdAt, endedAt: row.completedAt ?? row.cancelledAt, state, why, done, notDone });
+    tasks.push({ requestId: row.requestId, conversationId: row.conversationId, message: row.message, startedAt: row.createdAt, endedAt: row.completedAt ?? row.cancelledAt, state, why, done, notDone, unknown });
   }
   let waitingForYou: ActivityReport['waitingForYou'] = [];
   try { waitingForYou = devStoriesNeedingAttention(db).map((w) => ({ title: w.title, reason: w.reason })); } catch { /* worker records unavailable: say nothing about them */ }
@@ -151,7 +155,8 @@ function taskLines(t: ActivityTask): string[] {
   };
   if (t.done.length) lines.push(`  - Done: ${fold(t.done)}`);
   if (t.notDone.length) lines.push(`  - Tried, did not work: ${fold(t.notDone)}`);
-  if (!t.done.length && !t.notDone.length) lines.push(t.state === 'completed' ? '  - Answered in the chat; no action on the PC was recorded.' : '  - No action was recorded for it.');
+  if (t.unknown?.length) lines.push(`  - Started, then interrupted (may or may not have happened; check before repeating): ${fold(t.unknown)}`);
+  if (!t.done.length && !t.notDone.length && !t.unknown?.length) lines.push(t.state === 'completed' ? '  - Answered in the chat; no action on the PC was recorded.' : '  - No action was recorded for it.');
   return lines;
 }
 

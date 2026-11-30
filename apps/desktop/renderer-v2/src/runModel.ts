@@ -188,6 +188,12 @@ export function applyEvent(current: RunState | null, e: LiveEvent): RunState | n
       else settleToModel(r, at);
       return r;
     }
+    // Build 236: the owner stopped while the call ran; it may have happened. Neither ok nor failed.
+    if (e.eventType === 'tool_invocation_outcome_unknown') {
+      const s = r.steps.find((x) => x.invocationId === e.invocationId);
+      if (s && s.state === 'running') { s.endedAt = at; s.state = 'blocked'; s.facts.push('outcome unknown (interrupted)'); }
+      return r;
+    }
     return r;
   }
 

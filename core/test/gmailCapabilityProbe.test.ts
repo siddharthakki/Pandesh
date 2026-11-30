@@ -29,6 +29,8 @@ import { buildConnectorAdapters, CONNECTOR_CREDENTIAL_ENV } from '../runtime/con
 import type { ConnectorProbe } from '../runtime/connectors/connectorCapability';
 
 const TOKEN = generateToken();
+/** The app's host transport: a grant is a person's decision (Build 235). */
+const HOST_TOKEN = generateToken();
 
 interface Harness {
   dir: string;
@@ -57,6 +59,7 @@ async function startHarness(probe: ConnectorProbe): Promise<Harness> {
   const api = await startApiServer({
     db,
     token: TOKEN,
+    hostToken: HOST_TOKEN,
     broadcaster: new EventBroadcaster(),
     dataDir: dir,
     connectorRegistry,
@@ -89,6 +92,8 @@ function authedFetch(h: Harness, pathAndQuery: string, init: RequestInit = {}) {
     'X-Client-Id': 'test-desktop',
     'Idempotency-Key': crypto.randomUUID(),
     ...(init.headers as Record<string, string> | undefined),
+    // Granting a connector tier is the person's decision in the app (Build 235): sent over the host transport.
+    ...(pathAndQuery.endsWith('/permissions') ? { 'X-Host-Token': HOST_TOKEN } : {}),
   };
   return fetch(`${h.baseUrl}${pathAndQuery}`, { ...init, headers });
 }

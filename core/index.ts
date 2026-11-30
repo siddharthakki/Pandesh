@@ -19,7 +19,7 @@ import { resolveDataDir, resolvePaths } from './env/dataDir';
 import { openCoreDatabase } from './db/openCore';
 import { CoreDatabaseFailedError } from './db/preflight';
 import { pruneOfferPollKeys } from './domain/commandQueue';
-import { failDeadExecutorAttemptsOnBoot, scanOrphanedAttemptsOnBoot, settleIdleCapabilityAnchorsOnBoot } from './domain/bootReconciliation';
+import { settleAttemptsOnBoot, settleIdleCapabilityAnchorsOnBoot } from './domain/bootReconciliation';
 import { retireUnprovenGrants } from './domain/grantProvenance';
 import { purgeExpiredResearchContent } from './domain/researchProvenance';
 import { createWeatherCapabilityAdapter } from './runtime/weatherCapability';
@@ -505,12 +505,12 @@ async function main(): Promise<void> {
   // Build 236 (F2/F6): every boot reconciliation runs only now that this Core owns the database. A Core that lost the race
   // above exited without touching attempts, missions, routine runs, grants or task copies.
   try {
-    const settled = failDeadExecutorAttemptsOnBoot(db);
+    const settled = settleAttemptsOnBoot(db);
     if (settled.length > 0) {
-      redactedLog(`boot reconciliation: settled ${settled.length} attempt(s) left by a dead executor without replay (${settled.map((a) => `${a.attemptId}:${a.status}->${a.outcome}`).join(', ')})`);
+      redactedLog(`boot reconciliation: settled ${settled.length} attempt(s) whose owner is gone, without replay (${settled.map((a) => `${a.attemptId}:${a.previousStatus}->${a.outcome}${a.unknownTools ? ` (${a.unknownTools} unknown)` : ''}`).join(', ')})`);
     }
   } catch (err) {
-    redactedLog(`boot reconciliation: dead-executor settlement failed: ${err instanceof Error ? err.message : String(err)}`);
+    redactedLog(`boot reconciliation: settlement failed: ${err instanceof Error ? err.message : String(err)}`);
   }
   try {
     const anchors = settleIdleCapabilityAnchorsOnBoot(db);
@@ -541,16 +541,6 @@ async function main(): Promise<void> {
   } catch (err) { redactedLog(`grant provenance sweep failed: ${err instanceof Error ? err.message : String(err)}`); }
   // A mission that was running when Core stopped has no runner now: mark it interrupted (it can be continued).
   try { const stopped = interruptRunningMissionsOnBoot(db); if (stopped.length) redactedLog(`boot reconciliation: ${stopped.length} mission(s) were running at shutdown and are now marked interrupted`); } catch { /* a database from before missions */ }
-  const bootReconciliation = scanOrphanedAttemptsOnBoot(db);
-  if (bootReconciliation.orphaned.length > 0) {
-    redactedLog(
-      `boot reconciliation: ${bootReconciliation.orphaned.length} orphaned attempt(s) require reconciliation `
-      + `(${bootReconciliation.orphaned.map((a) => `${a.attemptId}:${a.status}`).join(', ')}); `
-      + 'will be classified requires_reconciliation on the next client rehydration',
-    );
-  } else if (bootReconciliation.scanned > 0) {
-    redactedLog(`boot reconciliation: ${bootReconciliation.scanned} active attempt(s) found, none orphaned`);
-  }
   // Only now: the scheduler, the background, bridge, dev-story and follow-up loops, cancellation recovery, and every route.
   api.startLoops();
 

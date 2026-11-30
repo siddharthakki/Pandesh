@@ -37,7 +37,7 @@ let server: http.Server;
 let previousUrl: string | undefined;
 let PiAgentEngineCtor: typeof import('../runtime/piAgentEngine').PiAgentEngine;
 let seen: Seen;
-let visionModels: string[] = ['fake-vision'];
+let visionModels: string[] = ['gemma4:12b'];
 let mainMode: 'honest' | 'claims-without-question' | 'claims-after-failed-capture' = 'honest';
 
 function syntheticPng(): Buffer {
@@ -113,7 +113,7 @@ describe('screenshot capture and analysis through the real turn', () => {
     runMigrations(db);
     clearModelAwarenessCache();
     seen = { visionRequests: [], mainTools: [] };
-    visionModels = ['fake-vision'];
+    visionModels = ['gemma4:12b'];
     mainMode = 'honest';
     captureFails = false;
     approver = setInterval(() => {
@@ -160,12 +160,12 @@ describe('screenshot capture and analysis through the real turn', () => {
     expect(t.invocations.some((i) => i.toolName === 'desktop_screenshot' && /succe|complet/i.test(i.status))).toBe(true);
     // the image bytes really reached a local vision model, once, with the user's question
     expect(seen.visionRequests).toHaveLength(1);
-    expect(seen.visionRequests[0].model).toBe('fake-vision');
+    expect(seen.visionRequests[0].model).toBe('gemma4:12b');
     expect(seen.visionRequests[0].imageBytes).toBe(syntheticPng().length);
     expect(seen.visionRequests[0].question).toMatch(/WhatsApp/);
     // the reply carries what that model read, names it, and says nothing left the PC
     expect(t.result.reply).toMatch(/Lunch at 1\?/);
-    expect(t.result.reply).toMatch(/local vision model fake-vision/);
+    expect(t.result.reply).toMatch(/local vision model gemma4:12b/);
     expect(t.result.reply).toMatch(/nothing was sent off this PC/);
     expect(t.events).not.toContain('screenshot_claim_unbacked');
   });

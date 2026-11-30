@@ -813,6 +813,11 @@ export function hasInFlightCapabilityExecutions(): boolean {
   return activeExecutions.size > 0;
 }
 
+/** True while a capability call of this attempt is running in this process (Build 236 liveness rule). */
+export function isCapabilityAttemptInFlight(attemptId: string): boolean {
+  return activeExecutions.has(attemptId);
+}
+
 /**
  * Dispatches one governed capability call. Read-only calls execute
  * immediately. Consequential calls execute only once a matching 'mutation'

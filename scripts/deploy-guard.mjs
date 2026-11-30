@@ -24,7 +24,7 @@ try {
   for (const a of all("SELECT id, updatedAt FROM attempts WHERE status = 'created'")) {
     if (ago(a.updatedAt) < 10) reasons.push(`attempt ${a.id} was just created`);
   }
-  for (const t of all("SELECT id, startedAt FROM tool_invocations WHERE status IN ('running','started','in_progress')")) {
+  for (const t of all("SELECT id, startedAt FROM tool_invocations WHERE status IN ('pending','running','started','in_progress')")) {
     if (ago(t.startedAt) < 12 * 60) reasons.push(`tool call ${t.id} in flight`);
   }
   for (const m of all("SELECT id, updatedAt FROM missions WHERE status NOT IN ('completed','completed_with_issues','cancelled','interrupted','failed')")) {

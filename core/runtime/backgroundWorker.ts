@@ -70,6 +70,17 @@ export interface BackgroundWorkerOptions {
 
 const activeWorkerControllers = new Map<string, AbortController>();
 
+/** True while a background worker in this process runs the task this attempt belongs to (Build 236 liveness rule). */
+export function isBackgroundAttemptActive(db: CoreDatabase, attemptId: string): boolean {
+  if (activeWorkerControllers.size === 0) return false;
+  try {
+    const task = db.get<{ id: string }>('SELECT id FROM background_tasks WHERE attemptId = ? LIMIT 1', [attemptId]);
+    return Boolean(task && activeWorkerControllers.has(task.id));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Checks if a user message is a request to extract Gmail contracts.
  */

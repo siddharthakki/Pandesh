@@ -32,8 +32,7 @@ import { acquireFence } from '../domain/fence';
 import { createRequest } from '../domain/requests';
 import { newId } from '../domain/ids';
 import { startModelInvocation } from '../domain/modelInvocations';
-import { failDeadExecutorAttemptsOnBoot } from '../domain/bootReconciliation';
-import { settleAbandonedCancellations } from '../runtime/cancellationRecovery';
+import { settleOwnersGone } from '../domain/ownerSettlement';
 import { RuntimeExecutor } from '../runtime/executor';
 import type { ModelBackend } from '../runtime/modelBackend';
 import { isTerminalAttemptStatus } from '../domain/attemptTransitions';
@@ -211,50 +210,77 @@ describe('cancellation reaches an authoritative terminal state', () => {
   });
 });
 
-describe('recovery for an abandoned cancellation', () => {
-  it('settles a cancelling attempt whose owner stopped heart-beating', () => {
+describe('recovery for an abandoned cancellation (one settlement, Build 236)', () => {
+  const sweep = (held: (id: string) => boolean = () => false) => settleOwnersGone(db, { held, actor: 'test', why: 'its worker stopped' });
+
+  it('settles a cancelling attempt whose owner is gone, with the owner\'s current token', () => {
     const { attemptId, fenceToken } = seedAttempt('running');
     requestCancelAttempt(db, attemptId, { actor: 'test' });
-    // The owner's lease lapses (the heartbeat stopped) — nobody is left to settle it.
-    db.run('UPDATE attempts SET claimExpiresAt = ? WHERE id = ?', [new Date(Date.now() - 60_000).toISOString(), attemptId]);
-
-    const result = settleAbandonedCancellations(db, { isExecuting: () => false });
-    expect(result.settled.map((s) => s.attemptId)).toEqual([attemptId]);
+    const result = sweep();
+    expect(result.filter((r) => r.outcome !== 'skipped').map((r) => r.attemptId)).toEqual([attemptId]);
     expect(getAttempt(db, attemptId).status).toBe('cancelled');
-    // The owner's token was current, so the recovery used it rather than a forged one.
     expect(fenceToken).toBeTruthy();
   });
 
-  it('leaves a cancellation alone while its owner is still alive', () => {
+  it('leaves a cancellation alone while an outside owner\'s lease is live', () => {
     const { attemptId } = seedAttempt('running');
+    db.run("UPDATE attempts SET claimOwner = 'kd-worker' WHERE id = ?", [attemptId]);
     requestCancelAttempt(db, attemptId, { actor: 'test' });
-
-    const live = settleAbandonedCancellations(db, { isExecuting: () => false });
-    expect(live.settled).toHaveLength(0);
-    expect(live.skipped.map((s) => s.reason)).toContain('lease_is_live');
+    expect(sweep().find((r) => r.attemptId === attemptId)).toMatchObject({ outcome: 'skipped', reason: 'alive' });
     expect(getAttempt(db, attemptId).status).toBe('cancelling');
   });
 
   it('never settles a cancellation that is still executing in this process', () => {
     const { attemptId } = seedAttempt('running');
     requestCancelAttempt(db, attemptId, { actor: 'test' });
-    db.run('UPDATE attempts SET claimExpiresAt = ? WHERE id = ?', [new Date(Date.now() - 60_000).toISOString(), attemptId]);
-
-    const result = settleAbandonedCancellations(db, { isExecuting: (id) => id === attemptId });
-    expect(result.settled).toHaveLength(0);
-    expect(result.skipped.map((s) => s.reason)).toContain('executor_is_running');
+    expect(sweep((id) => id === attemptId).find((r) => r.attemptId === attemptId)).toMatchObject({ outcome: 'skipped', reason: 'alive' });
     expect(getAttempt(db, attemptId).status).toBe('cancelling');
   });
 
-  it('after a restart, a cancelling attempt left by a dead executor is settled as cancelled', () => {
+  it('after a restart, a cancelling attempt left by this Core\'s executor is settled as cancelled, whatever its PID', () => {
     const { attemptId } = seedAttempt('running');
     requestCancelAttempt(db, attemptId, { actor: 'test' });
-    // The owning executor process is gone.
-    db.run('UPDATE attempts SET claimOwner = ? WHERE id = ?', ['core:executor:999999', attemptId]);
-
-    const settled = failDeadExecutorAttemptsOnBoot(db, { selfPid: process.pid, isProcessAlive: () => false });
-    expect(settled).toEqual([{ attemptId, status: 'cancelling', outcome: 'cancelled' }]);
+    // The PID of the current process: once the PID check said "alive" (Windows reuses PIDs). Ownership decides now.
+    db.run('UPDATE attempts SET claimOwner = ? WHERE id = ?', [`core:executor:${process.pid}`, attemptId]);
+    expect(sweep().find((r) => r.attemptId === attemptId)).toMatchObject({ outcome: 'cancelled', previousStatus: 'cancelling' });
     expect(getAttempt(db, attemptId).status).toBe('cancelled');
+  });
+
+  it('F5: a cancel requested before the work started reaches cancelled', () => {
+    const { attemptId } = seedAttempt('created');
+    db.run('UPDATE attempts SET claimOwner = NULL, claimExpiresAt = NULL WHERE id = ?', [attemptId]);
+    requestCancelAttempt(db, attemptId, { actor: 'test' });
+    expect(getAttempt(db, attemptId).status).toBe('created');
+    sweep();
+    expect(getAttempt(db, attemptId).status).toBe('cancelled');
+  });
+
+  it('F1/F7: running work whose owner is gone fails as interrupted; its open model call fails, its open tool call becomes outcome_unknown', () => {
+    const { attemptId } = seedAttempt('running');
+    const model = startModelInvocation(db, { attemptId, requestedProvider: 'ollama', requestedModel: 'model-a', actor: 'test' });
+    db.run("INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt) VALUES ('tinv_gone', ?, 'gmail_send_draft', '{}', 'pending', ?)", [attemptId, new Date().toISOString()]);
+    sweep();
+    const after = getAttempt(db, attemptId);
+    expect(after.status).toBe('failed');
+    expect(after.failureReason).toMatch(/^Interrupted:/);
+    expect(after.failureReason).toMatch(/may or may not have run/);
+    expect(db.get<{ status: string }>('SELECT status FROM model_invocations WHERE id = ?', [model.id])?.status).toBe('failed');
+    expect(db.get<{ status: string }>("SELECT status FROM tool_invocations WHERE id = 'tinv_gone'")?.status).toBe('outcome_unknown');
+  });
+
+  it('is idempotent: 200 more sweeps and a completed attempt write nothing', () => {
+    const { attemptId } = seedAttempt('running');
+    sweep();
+    const before = db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runtime_events')!.n;
+    for (let i = 0; i < 200; i += 1) sweep();
+    expect(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runtime_events')!.n).toBe(before);
+    expect(getAttempt(db, attemptId).status).toBe('failed');
+  });
+
+  it('F6: settles every abandoned attempt, not the first 200', () => {
+    const ids = Array.from({ length: 250 }, () => seedAttempt('running').attemptId);
+    sweep();
+    expect(ids.filter((id) => getAttempt(db, id).status !== 'failed')).toEqual([]);
   });
 });
 

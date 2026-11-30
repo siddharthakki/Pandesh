@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { openCoreDatabase } from '../db/openCore';
-import { failDeadExecutorAttemptsOnBoot, scanOrphanedAttemptsOnBoot } from '../domain/bootReconciliation';
+import { settleAttemptsOnBoot } from '../domain/bootReconciliation';
 import { createApproval, getApproval } from '../domain/approvals';
 import { acquireFence } from '../domain/fence';
 import { transitionAttempt } from '../domain/attempts';
@@ -39,51 +39,37 @@ function submit(mode: 'baat_kar' | 'saath_kar' | 'karke_dikha', message: string)
   });
 }
 
-describe('scanOrphanedAttemptsOnBoot', () => {
-  it('finds nothing when there are no attempts at all', () => {
-    const summary = scanOrphanedAttemptsOnBoot(db);
-    expect(summary.scanned).toBe(0);
-    expect(summary.orphaned).toEqual([]);
+// Build 236: the log-only orphan scan (M9) is gone; the boot pass settles what it used to only report.
+describe('settleAttemptsOnBoot: who is alive (one rule, never a bare PID)', () => {
+  it('settles running work a Core executor left, even when the PID it names is alive (Windows reuses PIDs)', () => {
+    const { attempt } = submit('saath_kar', 'left by an executor');
+    const fence = acquireFence(db, attempt.id, { owner: `core:executor:${process.pid}`, actor: 'test', leaseMs: 120_000 });
+    transitionAttempt(db, attempt.id, { toStatus: 'running', fenceToken: fence.token, actor: 'test' });
+    expect(settleAttemptsOnBoot(db)).toEqual([{ attemptId: attempt.id, outcome: 'failed', previousStatus: 'running', unknownTools: 0 }]);
+    expect(db.get<{ failureReason: string }>('SELECT failureReason FROM attempts WHERE id = ?', [attempt.id])?.failureReason).toMatch(/^Interrupted: Pandesh restarted/);
   });
 
-  it('never mutates attempt state — it is a pure read', () => {
-    const { attempt } = submit('saath_kar', 'running with no claim');
-    transitionAttempt(db, attempt.id, { toStatus: 'running', actor: 'test' });
-    const before = db.get<{ status: string }>('SELECT status FROM attempts WHERE id = ?', [attempt.id]);
-    scanOrphanedAttemptsOnBoot(db);
-    const after = db.get<{ status: string }>('SELECT status FROM attempts WHERE id = ?', [attempt.id]);
-    expect(after).toEqual(before);
-  });
-
-  it('flags a running attempt with no claim (or an expired one) as orphaned, requiring reconciliation', () => {
-    const { attempt } = submit('karke_dikha', 'crashed mid-run');
-    transitionAttempt(db, attempt.id, { toStatus: 'running', actor: 'test' });
-    const summary = scanOrphanedAttemptsOnBoot(db);
-    expect(summary.scanned).toBe(1);
-    expect(summary.byClassification.requires_reconciliation).toBe(1);
-    expect(summary.orphaned).toEqual([{ attemptId: attempt.id, status: 'running' }]);
-  });
-
-  it('does not flag a running attempt whose worker still holds a valid, unexpired claim', () => {
-    const { attempt } = submit('karke_dikha', 'still live');
+  it('leaves an outside worker\'s attempt alone while its lease runs, and settles it once the lease has expired', () => {
+    const { attempt } = submit('karke_dikha', 'outside worker');
     claimKarkeDikhaAttempt(db, attempt.id, { owner: 'live-worker', actor: 'test', leaseMs: 120_000 });
-    const summary = scanOrphanedAttemptsOnBoot(db);
-    expect(summary.scanned).toBe(1);
-    expect(summary.byClassification.safely_resumable).toBe(1);
-    expect(summary.orphaned).toEqual([]);
+    expect(settleAttemptsOnBoot(db)).toEqual([]);
+    db.run('UPDATE attempts SET claimExpiresAt = ? WHERE id = ?', [new Date(Date.now() - 60_000).toISOString(), attempt.id]);
+    expect(settleAttemptsOnBoot(db).map((s) => s.attemptId)).toEqual([attempt.id]);
   });
 
-  it('excludes terminal attempts from the scan entirely', () => {
-    const { attempt } = submit('saath_kar', 'finished cleanly');
-    transitionAttempt(db, attempt.id, { toStatus: 'running', actor: 'test' });
-    transitionAttempt(db, attempt.id, { toStatus: 'completed', actor: 'test' });
-    const summary = scanOrphanedAttemptsOnBoot(db);
-    expect(summary.scanned).toBe(0);
-    expect(summary.orphaned).toEqual([]);
+  it('leaves terminal and not-started work alone, and is idempotent', () => {
+    const done = submit('saath_kar', 'finished cleanly').attempt;
+    transitionAttempt(db, done.id, { toStatus: 'running', actor: 'test' });
+    transitionAttempt(db, done.id, { toStatus: 'completed', actor: 'test' });
+    submit('saath_kar', 'never started');
+    expect(settleAttemptsOnBoot(db)).toEqual([]);
+    const before = db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runtime_events')!.n;
+    for (let i = 0; i < 200; i += 1) settleAttemptsOnBoot(db);
+    expect(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runtime_events')!.n).toBe(before);
   });
 });
 
-describe('failDeadExecutorAttemptsOnBoot: a chat approval whose waiting worker died', () => {
+describe('settleAttemptsOnBoot: a chat approval whose waiting worker died', () => {
   function waitingOnApproval(owner: string) {
     const { attempt } = submit('baat_kar', `waiting ${owner}`);
     const fence = acquireFence(db, attempt.id, { owner, actor: 'test', leaseMs: 120_000 });
@@ -95,8 +81,8 @@ describe('failDeadExecutorAttemptsOnBoot: a chat approval whose waiting worker d
 
   it('retires the approval as expired and settles the task truthfully instead of leaving a card that cannot work', () => {
     const { attemptId, approvalId } = waitingOnApproval('core:executor:4242');
-    const settled = failDeadExecutorAttemptsOnBoot(db, { selfPid: 1, isProcessAlive: () => false });
-    expect(settled).toEqual([{ attemptId, status: 'waiting_for_approval', outcome: 'failed' }]);
+    const settled = settleAttemptsOnBoot(db);
+    expect(settled).toEqual([{ attemptId, outcome: 'failed', previousStatus: 'waiting_for_approval', unknownTools: 0 }]);
     expect(getApproval(db, approvalId).status).toBe('expired');
     const row = db.get<{ status: string; failureReason: string }>('SELECT status, failureReason FROM attempts WHERE id = ?', [attemptId]);
     expect(row?.status).toBe('failed');
@@ -109,28 +95,25 @@ describe('failDeadExecutorAttemptsOnBoot: a chat approval whose waiting worker d
   it('settles a dead worker\'s attempt still waiting although no approval is pending any more', () => {
     const { attemptId, approvalId } = waitingOnApproval('core:executor:4250');
     db.run("UPDATE approvals SET status = 'expired', resolvedAt = ? WHERE id = ?", [new Date().toISOString(), approvalId]);
-    const settled = failDeadExecutorAttemptsOnBoot(db, { selfPid: 1, isProcessAlive: () => false });
-    expect(settled).toEqual([{ attemptId, status: 'waiting_for_approval', outcome: 'failed' }]);
+    const settled = settleAttemptsOnBoot(db);
+    expect(settled).toEqual([{ attemptId, outcome: 'failed', previousStatus: 'waiting_for_approval', unknownTools: 0 }]);
     const row = db.get<{ status: string; failureReason: string }>('SELECT status, failureReason FROM attempts WHERE id = ?', [attemptId]);
     expect(row?.status).toBe('failed');
-    expect(row?.failureReason).toMatch(/no approval was pending any more/);
+    expect(row?.failureReason).toMatch(/Nothing was approved, rejected or run/);
     expect(getApproval(db, approvalId).status).toBe('expired');
   });
 
-  it('leaves it alone when its owner is still alive or is this process', () => {
-    const alive = waitingOnApproval('core:executor:4243');
-    expect(failDeadExecutorAttemptsOnBoot(db, { selfPid: 1, isProcessAlive: () => true })).toEqual([]);
+  it('leaves it alone while its worker is an outside one with a live lease', () => {
+    const alive = waitingOnApproval('kd-worker');
+    expect(settleAttemptsOnBoot(db)).toEqual([]);
     expect(getApproval(db, alive.approvalId).status).toBe('pending');
-    const self = waitingOnApproval('core:executor:7');
-    expect(failDeadExecutorAttemptsOnBoot(db, { selfPid: 7, isProcessAlive: (pid) => pid === 4243 })).toEqual([]);
-    expect(getApproval(db, self.approvalId).status).toBe('pending');
   });
 });
 
 // Build 161 audit (rehearsal on a copy of production): a Saath loop parked on a governed approval was skipped at boot
 // whatever that approval's state. Its card had been superseded in September, so the attempt stayed "waiting for
 // approval" with nothing to approve. Only an answer that can still come keeps it waiting now.
-describe('failDeadExecutorAttemptsOnBoot: a Saath loop parked on an approval', () => {
+describe('settleAttemptsOnBoot: a Saath loop parked on an approval', () => {
   function parkedOn(approvalStatus: 'pending' | 'superseded' | 'missing', owner: string) {
     const { attempt } = submit('saath_kar', `parked ${owner}`);
     const fence = acquireFence(db, attempt.id, { owner, actor: 'test', leaseMs: 120_000 });
@@ -154,25 +137,25 @@ describe('failDeadExecutorAttemptsOnBoot: a Saath loop parked on an approval', (
   it('settles it when the awaited approval was superseded or no longer exists, and closes its continuation', () => {
     const superseded = parkedOn('superseded', 'core:executor:4270');
     const missing = parkedOn('missing', 'core:executor:4271');
-    const settled = failDeadExecutorAttemptsOnBoot(db, { selfPid: 1, isProcessAlive: () => false });
+    const settled = settleAttemptsOnBoot(db);
     expect(settled.map((s) => s.attemptId).sort()).toEqual([superseded, missing].sort());
     for (const id of [superseded, missing]) {
       const row = db.get<{ status: string; failureReason: string }>('SELECT status, failureReason FROM attempts WHERE id = ?', [id]);
       expect(row?.status).toBe('failed');
-      expect(row?.failureReason).toMatch(/Nothing further was run/);
+      expect(row?.failureReason).toMatch(/Nothing was approved, rejected or run/);
       expect(loadLoopContinuation(db, id)).toBeUndefined();
     }
   });
 
   it('keeps it waiting while the awaited approval can still be answered', () => {
     const waiting = parkedOn('pending', 'core:executor:4272');
-    expect(failDeadExecutorAttemptsOnBoot(db, { selfPid: 1, isProcessAlive: () => false })).toEqual([]);
+    expect(settleAttemptsOnBoot(db)).toEqual([]);
     expect(db.get<{ status: string }>('SELECT status FROM attempts WHERE id = ?', [waiting])?.status).toBe('waiting_for_approval');
     expect(loadLoopContinuation(db, waiting)?.pendingApprovalId).toBeTruthy();
   });
 });
 
-describe('failDeadExecutorAttemptsOnBoot: a scheduled routine cut short by a restart', () => {
+describe('settleAttemptsOnBoot: a scheduled routine cut short by a restart', () => {
   function runningAs(clientId: string, owner: string) {
     const r = submitRequest(db, { clientId, currentMessage: `[Scheduled task "Daily report"] write it ${owner}`, requestedMode: 'saath_kar', workspaceRoot: workspace, requestedProvider: 'ollama', requestedModel: 'test-model', capability: { hasWorkspace: true, gitCapable: false }, correlationId: `corr-${owner}` });
     const fence = acquireFence(db, r.attempt.id, { owner, actor: 'test', leaseMs: 120_000 });
@@ -182,8 +165,8 @@ describe('failDeadExecutorAttemptsOnBoot: a scheduled routine cut short by a res
   it('tells the owner once (the routine\'s finish-hook died with the process); an ordinary task does not notify', () => {
     const routine = runningAs('core:scheduler', 'core:executor:5001');
     const ordinary = runningAs('desktop', 'core:executor:5002');
-    failDeadExecutorAttemptsOnBoot(db, { selfPid: 1, isProcessAlive: () => false });
-    failDeadExecutorAttemptsOnBoot(db, { selfPid: 1, isProcessAlive: () => false }); // idempotent
+    settleAttemptsOnBoot(db);
+    settleAttemptsOnBoot(db); // idempotent
     const rows = db.all<{ sourceId: string; kind: string; body: string }>('SELECT sourceId, kind, body FROM notification_outbox');
     expect(rows.map((r) => r.sourceId)).toEqual([`sched-run:${routine}`]);
     expect(rows[0].kind).toBe('task_failed');

@@ -34,7 +34,7 @@ import {
   updateBackgroundTask,
   type BackgroundTaskRecord,
 } from '../domain/backgroundTasks';
-import { failDeadExecutorAttemptsOnBoot } from '../domain/bootReconciliation';
+import { settleAttemptsOnBoot } from '../domain/bootReconciliation';
 import { interactiveLane, classifyAttemptLane } from '../runtime/interactiveLane';
 import { buildMinimalPdf } from './fixtures/documentFixtures';
 import { buildRouter } from '../api/routes';
@@ -403,7 +403,7 @@ describe('Pandesh P0 — Nonblocking Background Task Delegation Suite', () => {
     // 1. Verify boot reconciliation does not mark background task attempt as dead
     const beforeAttempt = getAttempt(db, task.attemptId);
     expect(beforeAttempt.status).toBe('running');
-    failDeadExecutorAttemptsOnBoot(db);
+    settleAttemptsOnBoot(db);
     const afterAttempt = getAttempt(db, task.attemptId);
     // Background task attempt should NOT be failed on boot!
     expect(afterAttempt.status).toBe('running');
