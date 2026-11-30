@@ -52,7 +52,7 @@ import { getMemoryLearningPolicy } from '../domain/memoryLearning';
 import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
-import { describeFileMove, performFileMove, planFileMove } from './fileMove';
+import { describeFileMove, performFileCopy, performFileMove, planFileMove } from './fileMove';
 import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp, resolveAppTarget } from './appLaunch';
@@ -3834,6 +3834,58 @@ export class PiAgentEngine implements EngineAdapter {
           };
         },
       },
+      {
+        // Acceptance 73 (2026-11-30): "copy the missing files into backup" had no tool and was done with move_file, which emptied the source.
+        name: 'copy_file',
+        label: 'copy_file',
+        description: 'Copy ONE file to a new name or into another folder inside the selected folder ("copy X to Y", "make a backup copy of X", "copy the missing files into backup": one call per file). The original stays where it is, nothing is ever overwritten (the new name must be free), and the user approves each one. Never use move_file for a copy.',
+        parameters: {
+          type: 'object',
+          properties: {
+            from: { type: 'string', description: 'The existing file, relative to the selected folder or its absolute path inside it.' },
+            to: { type: 'string', description: 'The new name (e.g. final.txt: stays in the same folder), or a place inside the selected folder (e.g. archive/final.txt, or archive/ to keep the name).' },
+          },
+          required: ['from', 'to'],
+        },
+        execute: async (_id: string, args: any) => {
+          const plan = planFileMove({ from: args?.from, to: args?.to, workspaceRoot: selectedWorkspace || null });
+          const refuse = (text: string, reason: string) => {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_copy_refused', { from: String(args?.from ?? ''), to: String(args?.to ?? ''), reason }, actor);
+            return { content: [{ type: 'text', text }], details: { success: false, error: reason }, isError: true };
+          };
+          if (!plan.ok) return refuse(plan.text, plan.reason);
+          if (frozenPermissionFor(db, [attemptId]).mode === 'plan') return refuse('NOT DONE (Plan Only mode): move_file would change something, so nothing was copied. Describe this step in the plan instead.', 'Plan Only');
+          if (frozenWorkspaceAccess(db, [attemptId]) === 'read') return refuse('NOT DONE (read-only folder): the user let Pandesh read this folder but not change it, so nothing was copied. The user can allow changes and ask again.', 'read-only folder');
+          // Where the paths really land (a junction inside the folder that points elsewhere is not the folder).
+          if (!isPathAuthorized(plan.from) || !isPathAuthorized(path.dirname(plan.to))) return refuse('NOT COPIED: the file or its new place is outside the authorized folder. Nothing was changed.', 'outside every authorized folder');
+          for (const p of [plan.from, plan.to]) {
+            const protectedReason = protectedWriteReason(p) ?? (isCredentialFilePath(p) ? 'credential files are not authorized' : null);
+            if (protectedReason) return refuse(`NOT COPIED: "${workspaceRelative(p) ?? path.basename(p)}" cannot be copied: ${protectedReason}. Nothing was changed.`, protectedReason);
+          }
+          const what = `copy ${plan.relFrom} to ${plan.relTo}${plan.createsFolder ? ' (the folder is created)' : ''}`;
+          const shownState = fileFingerprint(plan.from);
+          const outcome = await requestToolApproval({
+            toolName: 'copy_file',
+            filePath: plan.from,
+            arguments: { from: plan.from, to: plan.to },
+            workspaceRoot: selectedWorkspace || null,
+            cardText: `Pandesh wants to ${what} in ${selectedWorkspace}.\nThe original stays where it is and nothing is overwritten (${plan.relTo} does not exist yet).`,
+          });
+          if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
+          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
+          if (fileFingerprint(plan.from) !== shownState) return refuse(`NOT COPIED: ${plan.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
+          const done = performFileCopy(plan);
+          if (!done.ok) return refuse(`NOT COPIED: ${done.error}. Check the folder with list_directory before saying what happened.`, done.error);
+          if (fileFingerprint(plan.to) !== shownState) return refuse(`NOT VERIFIED: ${plan.relTo} exists but its contents differ from ${plan.relFrom} before the move. Tell the user plainly.`, 'contents differ after the move');
+          movedThisTurn.push(plan.to);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_copied', { from: plan.from, to: plan.to, kind: plan.kind, bytes: done.bytes, approvalId: outcome.approvalId ?? null }, actor);
+          const title = `Copied ${plan.relFrom} to ${plan.relTo}`;
+          return {
+            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes and ${plan.relFrom} is still in place).`, ${plan.relFrom} is gone`}).` }],
+            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo } },
+          };
+        },
+      },
       ...(['pdf_merge', 'pdf_extract_pages', 'pdf_annotate'] as const).map((toolName) => ({
         // Blocked scenarios 128/129 (2026-11-30): no PDF tool existed. Reuses the Poppler tools already on this PC.
         name: toolName,
@@ -5898,7 +5950,7 @@ ${learningOnLine}- When the user asks you to learn or remember things without as
 Product: KarkeDikha (KKD).
 Assistant Name: Pandesh. (You are Pandesh; the user is the human operator. The user is NOT Pandesh. When the user addresses you as Pandesh, acknowledge that you are Pandesh).
 Visual Mascot: Cyber Panda (the approved futuristic mascot of KarkeDikha).
-Where you run: on the user's own PC, inside the KarkeDikha desktop app, with a local model. You are not a cloud or remote service; never say you are. To show the user a file from the selected folder on their screen (an HTML page in their browser, a PDF, an image), call 'open_local_file'; to open an app (Notepad, Calculator, an installed program) call 'open_app'; never claim you opened something unless that tool succeeded. To rename or move a file in the selected folder call 'move_file' (never write a new file in its place). To merge PDFs, copy pages of a PDF into a new PDF, or highlight a phrase / add a note in a PDF, call 'pdf_merge', 'pdf_extract_pages' or 'pdf_annotate' (never write_file for a PDF: it writes text, not a PDF).
+Where you run: on the user's own PC, inside the KarkeDikha desktop app, with a local model. You are not a cloud or remote service; never say you are. To show the user a file from the selected folder on their screen (an HTML page in their browser, a PDF, an image), call 'open_local_file'; to open an app (Notepad, Calculator, an installed program) call 'open_app'; never claim you opened something unless that tool succeeded. To rename or move a file in the selected folder call 'move_file'; to COPY one call 'copy_file' (never move_file for a copy, never write a new file in its place). To merge PDFs, copy pages of a PDF into a new PDF, or highlight a phrase / add a note in a PDF, call 'pdf_merge', 'pdf_extract_pages' or 'pdf_annotate' (never write_file for a PDF: it writes text, not a PDF).
 Running on: ${process.platform}. TIME: the current local time, time zone and reference days are in the Pandesh state block at the start of the user's newest message. Interpret every time the user mentions in that zone. NEVER calculate dates or weekdays yourself: call 'resolve_time' for any relative expression (tomorrow, next Friday, in 8 days, 3pm on Thursday) and use its date/time/iso verbatim.
 
 ${TURN_STATE_PROMPT_RULE}

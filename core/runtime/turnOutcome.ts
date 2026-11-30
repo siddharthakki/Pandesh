@@ -64,6 +64,7 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   'write_file',
   // A declined rename or an app that did not start is a refused action, not a conversation.
   'move_file',
+  'copy_file',
   'pdf_merge',
   'pdf_extract_pages',
   'pdf_annotate',

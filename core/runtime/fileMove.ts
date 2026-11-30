@@ -90,3 +90,23 @@ export function performFileMove(plan: Extract<FileMovePlan, { ok: true }>): { ok
     return { ok: false, error: err?.code === 'EXDEV' ? 'the destination is on another drive' : String(err?.message ?? err) };
   }
 }
+
+/**
+ * Copies the file and checks it on disk: the copy exists with the same size and the original is still there. Never
+ * overwrites (exclusive creation). Acceptance 73 (2026-11-30): "copy the missing files into backup" had no tool and was
+ * done with move_file, which emptied the source folder.
+ */
+export function performFileCopy(plan: Extract<FileMovePlan, { ok: true }>): { ok: true; bytes: number } | { ok: false; error: string } {
+  if (plan.caseOnly) return { ok: false, error: 'a copy needs a different name or place' };
+  try {
+    const before = fs.statSync(plan.from);
+    if (plan.createsFolder) fs.mkdirSync(path.dirname(plan.to), { recursive: true });
+    fs.copyFileSync(plan.from, plan.to, fs.constants.COPYFILE_EXCL);
+    const after = fs.statSync(plan.to);
+    if (!after.isFile() || after.size !== before.size) return { ok: false, error: `${plan.relTo} is not the same file after the copy (${after.size} bytes, expected ${before.size})` };
+    if (!fs.existsSync(plan.from)) return { ok: false, error: `${plan.relFrom} is gone after the copy` };
+    return { ok: true, bytes: after.size };
+  } catch (err: any) {
+    return { ok: false, error: err?.code === 'EEXIST' ? `${plan.relTo} already exists; nothing was overwritten` : String(err?.message ?? err) };
+  }
+}
