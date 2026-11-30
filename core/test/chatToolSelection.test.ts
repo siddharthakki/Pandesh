@@ -253,13 +253,13 @@ describe('file_hash vocabulary', () => {
 });
 
 describe('a message that carries its own data withholds record writers and connector readers', () => {
-  const ACTIVE = ['read_file', 'list_directory', 'calculate', 'create_commitment', 'update_commitment', 'create_reminder', 'add_task', 'schedule_task', 'create_note', 'memory_remember', 'list_tasks', 'search_files', 'gmail_search', 'gmail_read_thread', 'calendar_list_events', 'calendar_check_availability', 'list_reminders'];
+  const ACTIVE = ['list_commitments', 'read_file', 'list_directory', 'calculate', 'create_commitment', 'update_commitment', 'create_reminder', 'add_task', 'schedule_task', 'create_note', 'memory_remember', 'list_tasks', 'search_files', 'gmail_search', 'gmail_read_thread', 'calendar_list_events', 'calendar_check_availability', 'list_reminders'];
   it('removes writers and readers of the owner records when the question lists its own items', async () => {
     const { toolsWithheldForOwnData } = await import('../runtime/chatToolSelection');
     const q = 'Which of these messages still need a follow-up? Anna asked about the contract 5 days ago, no reply from me; Ben asked for a quote 1 day ago, I replied; Cara asked for a meeting 8 days ago, no reply from me; Dan sent thanks 2 days ago.';
     const withheld = toolsWithheldForOwnData(q, ACTIVE);
     for (const writer of ['create_commitment', 'update_commitment', 'create_reminder', 'add_task', 'schedule_task', 'create_note', 'memory_remember']) expect(withheld, writer).toContain(writer);
-    for (const reader of ['gmail_search', 'gmail_read_thread', 'calendar_list_events', 'calendar_check_availability', 'list_tasks', 'search_files', 'list_reminders']) expect(withheld, reader).toContain(reader);
+    for (const reader of ['list_commitments', 'gmail_search', 'gmail_read_thread', 'calendar_list_events', 'calendar_check_availability', 'list_tasks', 'search_files', 'list_reminders']) expect(withheld, reader).toContain(reader);
     expect(withheld).not.toContain('calculate');
     expect(withheld).not.toContain('read_file');
   });
