@@ -59,7 +59,8 @@ export function App() {
     setPop(null);
     const back = opener.current;
     opener.current = null;
-    if (back?.focus) setTimeout(() => back.focus(), 0);
+    // Only if nothing took focus meanwhile: a dialog opened from the palette (Feedback) focuses its own field first.
+    if (back?.focus) setTimeout(() => { const a = document.activeElement; if (!a || a === document.body) back.focus(); }, 0);
   };
 
   useEffect(() => {
