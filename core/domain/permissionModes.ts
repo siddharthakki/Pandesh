@@ -681,6 +681,16 @@ function matchAuthorization(auth: StandingAuthorization, input: { toolName: stri
     if (privacy.privacy !== 'public') return { category: null, reason: `the search query may contain private data (${privacy.reasons.join(', ')})` };
     return { category: 'web_research_public', detail: 'public query' };
   }
+  if (input.toolName === 'household_scan_obligations') {
+    // Reads files in the owner's own folders and writes only Pandesh's own "proposed" records; mail is never covered.
+    if (!has('read_user_folders')) return { category: null, reason: 'reading your own folders is not authorized' };
+    const sources = Array.isArray(input.arguments.sources) ? input.arguments.sources.map(String) : [];
+    if (sources.length > 0) return { category: null, reason: 'scanning mail is not covered by a folder authorization' };
+    const folders = Array.isArray(input.arguments.folders) ? input.arguments.folders.map(String) : [];
+    const outside = rootsOutsideUserFolders(folders);
+    if (outside) return { category: null, reason: outside };
+    return { category: 'read_user_folders', detail: 'a scan of your own Documents, Downloads or Desktop' };
+  }
   if (input.toolName === 'request_search_permission') {
     if (!has('read_user_folders')) return { category: null, reason: 'reading your own folders is not authorized' };
     const roots = Array.isArray(input.arguments.proposedRoots) ? input.arguments.proposedRoots.map(String) : [];

@@ -119,3 +119,20 @@ describe('read_user_folders', () => {
     expect(ask(submitTurn(), [docs()]).decision).toBe('review');
   });
 });
+
+describe('household_scan_obligations under read_user_folders', () => {
+  const scan = (attemptId: string, args: Record<string, unknown>) =>
+    decidePermission(db, { attemptIds: [attemptId], toolName: 'household_scan_obligations', arguments: args, mutating: true });
+  it('is covered for the owner own folders only, never for mail, other folders or without the grant', () => {
+    const t = turn(['read_user_folders']);
+    expect(scan(t, { folders: [path.join(home, 'Downloads')] })).toMatchObject({ decision: 'auto_authorize', category: 'read_user_folders' });
+    expect(scan(t, { folders: [path.join(home, 'Downloads')], sources: ['gmail'] }).decision).toBe('review');
+    expect(scan(t, { sources: ['gmail'] }).decision).toBe('review');
+    expect(scan(t, { folders: [path.join(dir, 'outside')] }).decision).toBe('review');
+    expect(scan(t, { folders: ['Downloads'] }).decision).toBe('review');
+    expect(scan(t, {}).decision).toBe('review');
+  });
+  it('still asks without the grant', () => {
+    expect(scan(turn(null), { folders: [path.join(home, 'Downloads')] }).decision).toBe('review');
+  });
+});
