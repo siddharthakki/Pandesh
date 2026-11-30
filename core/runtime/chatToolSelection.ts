@@ -50,8 +50,8 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:ollama|models?|llms?|gemma\w*|qwen\w*|llama\w*|mistral|deepseek)\b/i,
   },
   documents: {
-    purpose: 'documents: read PDFs, Word and spreadsheets, OCR scans, export a PDF report',
-    pattern: /\b(?:pdfs?|docx?|word documents?|excel|xlsx|spreadsheets?|invoices?|receipts?|statements?|contracts?|scan(?:s|ned)?|ocr|cv|report|documents?)\b/i,
+    purpose: 'documents: read PDFs, Word and spreadsheets, OCR scans, export a PDF report; look at a picture, audio or video file on this PC (media_inspect with a question: a local vision model reads it)',
+    pattern: /\b(?:pdfs?|docx?|word documents?|excel|xlsx|spreadsheets?|invoices?|receipts?|statements?|contracts?|scan(?:s|ned)?|ocr|cv|report|documents?)\b|\b[\w-]+\.(?:png|jpe?g|gif|bmp|webp|tiff?|mp4|mov|mkv|wav|mp3|m4a|flac)\b|\b(?:pictures?|images?|photos?|screenshots?)\b[^.?!]{0,40}\b(?:show|shows|say|says|written|text|read|see|contains?)\b|\b(?:what|which)\b[^.?!]{0,30}\b(?:in|on)\s+(?:the|this|that)\s+(?:picture|image|photo|screenshot)\b/i,
   },
   images: {
     purpose: 'create or edit images with the local image tools',

@@ -295,3 +295,12 @@ describe('mood and diary logging reaches the notes tools', () => {
     expect(TOOL_GROUPS.reminders.pattern.test('Explain what a log file is')).toBe(false);
   });
 });
+
+describe('pictures select the group that holds media_inspect', () => {
+  it('a picture file or a question about what a picture shows', async () => {
+    const { TOOL_GROUPS, NATIVE_GROUP } = await import('../runtime/chatToolSelection') as any;
+    for (const t of ['What text is written in the picture images/sign.png?', 'What is in this photo?', 'Check the export clip.mp4 for black frames']) expect(TOOL_GROUPS.documents.pattern.test(t), t).toBe(true);
+    expect(TOOL_GROUPS.documents.pattern.test('Write a poem about the sea')).toBe(false);
+    expect(NATIVE_GROUP.media_inspect).toBe('documents');
+  });
+});
