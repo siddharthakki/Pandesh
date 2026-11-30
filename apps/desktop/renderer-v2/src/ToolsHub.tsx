@@ -17,7 +17,7 @@ const TABS: Array<[Tab, string]> = [['now', 'Can do now'], ['tools', 'Tools'], [
 const cell: React.CSSProperties = { padding: '8px 10px', borderBottom: '1px solid var(--line)', textAlign: 'left', verticalAlign: 'top', fontSize: 14 };
 const head: React.CSSProperties = { ...cell, color: 'var(--muted)', fontWeight: 600, fontSize: 12.5, position: 'sticky', top: 0, background: 'var(--canvas)' };
 const mono: React.CSSProperties = { fontFamily: 'var(--font-mono)', fontSize: 13 };
-const STATUS_TONE: Record<string, string> = { working: 'var(--verified)', installed_unverified: 'var(--attention)', unreachable: 'var(--danger)', missing: 'var(--muted)', not_connected: 'var(--muted)' };
+const STATUS_TONE: Record<string, string> = { working: 'var(--verified-ink)', installed_unverified: 'var(--attention-ink)', unreachable: 'var(--danger-ink)', missing: 'var(--muted)', not_connected: 'var(--muted)' };
 
 export function ToolsHub({ narrow, initialTab, onOpenView }: { narrow: boolean; initialTab?: { tab: Tab; n: number } | null; onOpenView?: (view: 'connections') => void }) {
   const [hub, setHub] = useState<Hub | null>(null);
@@ -85,7 +85,7 @@ export function ToolsHub({ narrow, initialTab, onOpenView }: { narrow: boolean; 
                 <tbody>{tools.map((t) => (
                   <tr key={t.name}>
                     <td style={cell}><span style={mono}>{t.name}</span>{t.description && <div style={{ color: 'var(--muted)', fontSize: 13 }}>{t.description}</div>}</td>
-                    <td style={{ ...cell, color: t.risk === 'consequential' ? 'var(--attention)' : 'var(--muted)' }}>{t.risk === 'consequential' ? 'Changes things · asks' : t.risk === 'read_only' ? 'Read only' : t.risk}</td>
+                    <td style={{ ...cell, color: t.risk === 'consequential' ? 'var(--attention-ink)' : 'var(--muted)' }}>{t.risk === 'consequential' ? 'Changes things · asks' : t.risk === 'read_only' ? 'Read only' : t.risk}</td>
                     {!narrow && <td style={cell}>{t.executor === 'governed' ? `Governed · ${t.capabilityId}` : 'Chat engine'}</td>}
                     <td style={cell}>{t.usage ? `${t.usage.total} · ${Object.entries(t.usage.byStatus).map(([k, v]) => `${v} ${k}`).join(', ')}` : '—'}{t.usage && <div style={{ color: 'var(--muted)', fontSize: 12.5 }}>last {new Date(t.usage.last).toLocaleDateString()}</div>}</td>
                     {!narrow && <td style={{ ...cell, fontSize: 13 }}>{(agentsFor.get(t.name) ?? []).join(', ') || <span style={{ color: 'var(--muted)' }}>Pandesh chat only</span>}</td>}
@@ -131,7 +131,7 @@ export function ToolsHub({ narrow, initialTab, onOpenView }: { narrow: boolean; 
               </div>
             )}
             <h2 style={{ margin: 0, fontSize: 15 }}>History</h2>
-            {(hub.testHistory ?? []).length === 0 && <div className="empty" style={{ color: 'var(--faint)' }}>No test has been run yet.</div>}
+            {(hub.testHistory ?? []).length === 0 && <div className="empty" style={{ color: 'var(--faint-ink)' }}>No test has been run yet.</div>}
             {(hub.testHistory ?? []).map((h) => <div key={h.at} className="meta" style={{ fontSize: 14 }}>{new Date(h.at).toLocaleString()} · {h.working} working · {h.unverified} unverified · {h.unreachable} unreachable · {h.missing} missing · {h.notConnected} not connected · {Math.round(h.durationMs / 1000)} s</div>)}
           </section>
         )}
@@ -142,7 +142,7 @@ export function ToolsHub({ narrow, initialTab, onOpenView }: { narrow: boolean; 
             {(connectors ?? []).map((c) => <div key={c.id} className="card"><span className="title">{String(c.label ?? c.id)}</span><span className="meta">{String(c.state ?? c.status ?? 'unknown').replace(/_/g, ' ')}</span>{(c.reason || c.detail) && <span style={{ fontSize: 13.5, color: 'var(--muted)' }}>{String(c.reason ?? c.detail)}</span>}</div>)}
           </div>
         )}
-        {hub && <p style={{ margin: 0, fontSize: 12.5, color: 'var(--faint)' }}>Read {timeOf(hub.generatedAt)}.</p>}
+        {hub && <p style={{ margin: 0, fontSize: 12.5, color: 'var(--faint-ink)' }}>Read {timeOf(hub.generatedAt)}.</p>}
       </div>
     </>
   );

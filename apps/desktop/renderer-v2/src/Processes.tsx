@@ -32,7 +32,7 @@ export function Processes({ narrow }: { narrow: boolean }) {
               <tbody>{shown.map((p) => (
                 <tr key={p.pid}>
                   <td style={cell}><span style={{ fontFamily: 'var(--font-mono)', fontSize: 13, overflowWrap: 'anywhere' }}>{(p.live?.executablePath ?? p.executablePath ?? 'unknown').split('\\').pop()}</span> <span style={{ color: 'var(--muted)', fontSize: 12.5 }}>pid {p.pid}</span>{p.live?.commandLine && <div style={{ color: 'var(--muted)', fontSize: 12.5, overflowWrap: 'anywhere' }}>{p.live.commandLine}</div>}</td>
-                  <td style={{ ...cell, color: p.state === 'running' ? 'var(--verified)' : p.state === 'pid_reused' ? 'var(--attention)' : 'var(--muted)' }}>{LABEL[p.state]}<div style={{ color: 'var(--muted)', fontSize: 12.5 }}>{p.reason}</div></td>
+                  <td style={{ ...cell, color: p.state === 'running' ? 'var(--verified-ink)' : p.state === 'pid_reused' ? 'var(--attention-ink)' : 'var(--muted)' }}>{LABEL[p.state]}<div style={{ color: 'var(--muted)', fontSize: 12.5 }}>{p.reason}</div></td>
                   {!narrow && <td style={cell}>{p.serviceName ? `Service ${p.serviceName}` : p.source}<div style={{ color: 'var(--muted)', fontSize: 12.5 }}>{p.recordedAt ? new Date(p.recordedAt).toLocaleString() : ''}</div></td>}
                   {!narrow && <td style={{ ...cell, fontFamily: 'var(--font-mono)' }}>{p.port ?? '—'}</td>}
                 </tr>
@@ -40,7 +40,7 @@ export function Processes({ narrow }: { narrow: boolean }) {
             </table>
           </div>
         )}
-        {data && <p style={{ margin: 0, fontSize: 12.5, color: 'var(--faint)' }}>Checked {timeOf(data.checkedAt)}.</p>}
+        {data && <p style={{ margin: 0, fontSize: 12.5, color: 'var(--faint-ink)' }}>Checked {timeOf(data.checkedAt)}.</p>}
       </div>
     </>
   );

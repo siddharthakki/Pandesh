@@ -66,3 +66,22 @@ describe('M36 governed research', () => {
     expect(validateCitations('A claim [S1]', [{ status: 'failed' }]).ok).toBe(false);
   });
 });
+
+describe('no results: one broader query, then report', () => {
+  it('broaderQuery drops quotes and punctuation and keeps at most 6 words', async () => {
+    const { broaderQuery } = await import('../runtime/researchCapability');
+    expect(broaderQuery('"qzxv-pandesh-nonexistent-term-8731"')).toBe('qzxv-pandesh-nonexistent-term-8731');
+    expect(broaderQuery('latest node lts version')).toBeNull();
+    expect(broaderQuery('one two three four five six seven eight')).toBe('one two three four five six');
+  });
+  it('searches a second time with the broader words when the first search finds nothing', async () => {
+    const { createResearchEvidenceRunner } = await import('../runtime/researchCapability');
+    const queries: string[] = [];
+    const fetchFn = (async (input: URL | string) => { const u = new URL(String(input)); if (u.hostname === 'search.test') { queries.push(u.searchParams.get('q') ?? ''); return new Response(JSON.stringify({ results: [] }), { status: 200 }); } return new Response('', { status: 404 }); }) as typeof fetch;
+    const run = createResearchEvidenceRunner({ providerUrl: 'http://search.test/search', fetchFn });
+    const r = await run('"exact phrase nobody wrote"');
+    expect(queries).toEqual(['"exact phrase nobody wrote"', 'exact phrase nobody wrote']);
+    expect(r.status).toBe('failed');
+    expect(r.output).toContain('broader form');
+  });
+});

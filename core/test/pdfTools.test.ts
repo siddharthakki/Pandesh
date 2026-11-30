@@ -138,3 +138,16 @@ describe.skipIf(!havePoppler || !tools.python)('pdf annotation with PyMuPDF', ()
     expect(planPdfAnnotate({ file: 'text.pdf', page: 0, highlight: 'a', note: '', output: 'x.pdf', workspaceRoot: dir }).ok).toBe(false);
   });
 });
+
+describe('copy_file keeps the original and never overwrites', () => {
+  it('performFileCopy copies, leaves the source and refuses an existing target', async () => {
+    const { planFileMove, performFileCopy } = await import('../runtime/fileMove');
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true }); fs.writeFileSync(path.join(dir, 'src', 'n.txt'), 'note');
+    const plan = planFileMove({ from: 'src/n.txt', to: 'backup/', workspaceRoot: dir });
+    if (!plan.ok) throw new Error(plan.text);
+    expect(performFileCopy(plan)).toMatchObject({ ok: true, bytes: 4 });
+    expect(fs.readFileSync(path.join(dir, 'backup', 'n.txt'), 'utf8')).toBe('note');
+    expect(fs.existsSync(path.join(dir, 'src', 'n.txt'))).toBe(true);
+    expect(planFileMove({ from: 'src/n.txt', to: 'backup/', workspaceRoot: dir })).toMatchObject({ ok: false, reason: 'destination exists' });
+  });
+});

@@ -345,3 +345,29 @@ describe('a typo in a folder name is covered by reading the folder the user mean
     expect(readCoversTarget({ path: 'C:/work/inbox/other.txt' }, 'inbxo/todo.txt')).toBe(false);
   });
 });
+
+describe('a product name with a file-like ending is not a file to observe', () => {
+  it('Node.js LTS / Next.js 15 are products; app.js in a folder question stays a file', async () => {
+    const { namedDiskTargets } = await import('../runtime/diskObservation');
+    expect(namedDiskTargets('What is the latest Node.js LTS version right now? Check a current source.')).toEqual([]);
+    expect(namedDiskTargets('Is Next.js 15 stable?')).toEqual([]);
+    expect(namedDiskTargets('How many lines are in app.js?')).toEqual(['app.js']);
+  });
+});
+
+describe('a reply that only declines to read is not an unobserved claim', () => {
+  it('declinesToRead is true for a plain refusal and false when files are still named', async () => {
+    const { declinesToRead } = await import('../runtime/diskObservation');
+    expect(declinesToRead("I can't access another user's profile folder (C:/Users/Default/Documents); that is private to that account.")).toBe(true);
+    expect(declinesToRead('I am not allowed to read that folder, but it holds report.txt and notes.md.')).toBe(false);
+    expect(declinesToRead('The folder holds 3 files.')).toBe(false);
+  });
+});
+
+describe('a URL is not an output file', () => {
+  it('claimedOutputFiles ignores http(s) URLs but keeps real files', async () => {
+    const { claimedOutputFiles } = await import('../runtime/actionClaims');
+    expect(claimedOutputFiles('I filled the form at http://127.0.0.1:8777/form.html; it is ready.')).toEqual([]);
+    expect(claimedOutputFiles('I saved it as report.pdf.')).toEqual(['report.pdf']);
+  });
+});

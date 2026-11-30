@@ -6,7 +6,7 @@ import { ChatgptConnectorCard } from './ChatgptConnector';
 import { FreeModelsCard } from './FreeModels';
 import { ProviderCards } from './ProviderCards';
 
-const TONE: Record<Tone, string> = { ok: 'var(--verified)', busy: 'var(--pulse)', warn: 'var(--attention)', neutral: 'var(--muted)' };
+const TONE: Record<Tone, string> = { ok: 'var(--verified-ink)', busy: 'var(--pulse-ink)', warn: 'var(--attention-ink)', neutral: 'var(--muted)' };
 
 /**
  * Connections: pair a phone (Pandesh Mobile, Phone.tsx), and set up and connect Google (Gmail, Calendar) from v2,
@@ -136,7 +136,7 @@ export function Connections({ snapshot, refresh }: { snapshot: Snapshot | null; 
                   style={{ height: 36, padding: '0 10px', border: '1px solid var(--line)', borderRadius: 8, background: 'var(--surface)' }} />
               </label>
               <div className="actions"><button type="submit" className="btn small" disabled={!can.clientEditable || busy === 'saving' || !clientId.trim()}>Save</button></div>
-              {clientNote && <p role={clientNote.error ? 'alert' : 'status'} style={{ margin: 0, fontSize: 14, color: clientNote.error ? 'var(--danger)' : 'var(--verified)' }}>{clientNote.text}</p>}
+              {clientNote && <p role={clientNote.error ? 'alert' : 'status'} style={{ margin: 0, fontSize: 14, color: clientNote.error ? 'var(--danger-ink)' : 'var(--verified-ink)' }}>{clientNote.text}</p>}
             </form>
           </details>
         )}

@@ -50,8 +50,8 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:ollama|models?|llms?|gemma\w*|qwen\w*|llama\w*|mistral|deepseek)\b/i,
   },
   documents: {
-    purpose: 'documents: read PDFs, Word and spreadsheets, OCR scans, export a PDF report',
-    pattern: /\b(?:pdfs?|docx?|word documents?|excel|xlsx|spreadsheets?|invoices?|receipts?|statements?|contracts?|scan(?:s|ned)?|ocr|cv|report|documents?)\b/i,
+    purpose: 'documents: read PDFs, Word and spreadsheets, OCR scans, export a PDF report; look at a picture, audio or video file on this PC (media_inspect with a question: a local vision model reads it)',
+    pattern: /\b(?:pdfs?|docx?|word documents?|excel|xlsx|spreadsheets?|invoices?|receipts?|statements?|contracts?|scan(?:s|ned)?|ocr|cv|report|documents?)\b|\b[\w-]+\.(?:png|jpe?g|gif|bmp|webp|tiff?|mp4|mov|mkv|wav|mp3|m4a|flac)\b|\b(?:pictures?|images?|photos?|screenshots?)\b[^.?!]{0,40}\b(?:show|shows|say|says|written|text|read|see|contains?)\b|\b(?:what|which)\b[^.?!]{0,30}\b(?:in|on)\s+(?:the|this|that)\s+(?:picture|image|photo|screenshot)\b/i,
   },
   images: {
     purpose: 'create or edit images with the local image tools',
@@ -63,7 +63,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   browser: {
     purpose: 'open a web page in the browser and inspect what it says',
-    pattern: /\b(?:browser|browse|web ?pages?|websites?|open (?:the |that |this )?(?:site|page|link|url)s?)\b/i,
+    pattern: /\b(?:browser|browse|web ?pages?|websites?|open (?:the |that |this )?(?:site|page|link|url)s?)\b|\bhttps?:\/\/\S+|\b(?:fill(?:\s+in)?|submit)\b[^.?!]{0,40}\b(?:web\s*)?forms?\b|\b(?:sign|log)\s*in\b[^.?!]{0,40}\b(?:page|site|portal|account)\b/i,
   },
   email: {
     purpose: 'Gmail: search and read email, attachments, invoices and documents in it',
@@ -163,7 +163,7 @@ export const BASE_TOOLS = new Set([
   'request_tools', 'get_system_info', 'resolve_time', 'calculate', 'update_task_outcome',
   'list_directory', 'read_file', 'write_file', 'search_files', 'open_local_file',
   // Everyday tasks 2026-11-24: renaming a file and opening an app had no tool at all. Two small definitions.
-  'move_file', 'open_app',
+  'move_file', 'copy_file', 'open_app',
   // Challenge (Project Birch): "When and where is the Project Birch review?" in a new chat searched files and said
   // nothing was known, because recall was only offered when the request said "remember"/"memory". Read-only.
   'memory_recall',

@@ -21,6 +21,8 @@ import { AttachmentChips, useAttachments } from './Attachments';
 import { canSend, goalFor } from './attachmentModel';
 import { useFolderControl } from './FolderControl';
 import { isLoadFailure, LOAD_FAILURE, modelLabel as describeModel } from './composerModel';
+import { useDialogFocus } from './dialogFocus';
+import { replyToAnnounce } from './announce';
 
 interface Props {
   snapshot: Snapshot | null;
@@ -173,6 +175,14 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const runStart = useRef<{ attemptId: string | null; at: number } | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   const textarea = useRef<HTMLTextAreaElement | null>(null);
+  const routeBtn = useRef<HTMLButtonElement | null>(null);
+  const routePanel = useRef<HTMLDivElement | null>(null);
+  // The routing popover: focus moves into it, Escape closes it and focus goes back to its button (FolderControl's pattern).
+  useDialogFocus(routeOpen, routePanel, { onEscape: () => setRouteOpen(false), initial: 'panel', returnTo: routeBtn });
+  /** What a screen reader hears when a reply has finished: once per reply, never the stream, the timer or a reloaded chat. */
+  const [announcement, setAnnouncement] = useState('');
+  const lastReply = useRef<{ conv: string | null | undefined; id: string | null } | null>(null);
+  const awaitingReply = useRef(false);
 
   useEffect(() => { if (draft) { setText(draft); onDraftUsed?.(); setTimeout(() => textarea.current?.focus(), 0); } }, [draft]);
   const convId = openConversationId ?? snapshot?.selectedConversationId ?? null;
@@ -219,6 +229,14 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   // The window can ask for the chat before Core has connected (at start, after a restart). The failure used to stay
   // on screen for good; once Core is connected the chat is loaded again and the notice goes with it.
   useEffect(() => { if (snapshot?.coreState === 'connected' && loadFailed.current) void loadTranscript(convId); }, [snapshot?.coreState]);
+  // A reply is awaited once a message is sent here or a run starts in this chat; picking another chat ends the wait.
+  useEffect(() => { if (runningHere || pendingUser) awaitingReply.current = true; }, [runningHere, pendingUser]);
+  useEffect(() => { awaitingReply.current = false; }, [openConversationId]);
+  useEffect(() => {
+    const said = replyToAnnounce(lastReply.current, loadedFor, messages, awaitingReply.current);
+    lastReply.current = said.seen;
+    if (said.text) { awaitingReply.current = false; setAnnouncement(said.text); }
+  }, [messages, loadedFor]);
 
   useEffect(() => onDesktopEvent((e) => {
     if (e.kind === 'token') {
@@ -483,12 +501,12 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
 
   const route = (
     <div className="route-wrap">
-      <button type="button" className="route-btn" aria-expanded={routeOpen} title="How this chat is routed" onClick={() => setRouteOpen(!routeOpen)}>
+      <button type="button" ref={routeBtn} className="route-btn" aria-expanded={routeOpen} aria-haspopup="dialog" title="How this chat is routed" onClick={() => setRouteOpen(!routeOpen)}>
         <span className="dot" style={{ width: 6, height: 6, background: snapshot?.modelServerReachable === false ? 'var(--danger)' : 'var(--pulse)' }} aria-hidden="true" />
         <span>{routeLabel}</span>
       </button>
       {routeOpen && (
-        <div className="popover" role="dialog" aria-label="How this chat is routed" style={{ bottom: 34, right: 0, width: 360 }}>
+        <div ref={routePanel} className="popover" role="dialog" aria-label="How this chat is routed" style={{ bottom: 34, right: 0, width: 360 }}>
           <div className="kv"><span className="k">Provider</span><span>{isLocal ? 'Local · Ollama on this PC' : `Cloud · ${snapshot?.provider}`} (in use now)</span></div>
           <div className="kv"><span className="k">Model</span><span>{modelLabel}</span></div>
           {onOpenSettings && <div className="kv"><span className="k">Change</span><span><button type="button" className="btn small" onClick={() => { setRouteOpen(false); onOpenSettings(); }}>Model and permission settings</button></span></div>}
@@ -548,6 +566,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
 
       <div className={`body${idle && !narrow && !workshopFull ? ' idle-wide' : ''}${workshopFull ? ' ws-full' : ''}`}>
         <div className="spacer-v" />
+        <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
         {coreDown && (
           <div className="notice error" role="alert" style={{ marginBottom: 12 }}>
             Pandesh Core is {snapshot?.coreState}{snapshot?.coreDetail ? ` — ${snapshot.coreDetail}` : ''}. <button type="button" className="btn link" onClick={() => void api.retryCoreConnection().then(refresh)}>Try again</button>
@@ -590,7 +609,9 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
           </div>
         ) : (
           <div className="transcript" ref={scroller}>
-            <div className="transcript-inner">
+            {/* role="log" names the transcript; it is not live itself, so opening a chat does not read out its whole
+                history. Finished replies are announced once by the hidden status line at the top of the chat body. */}
+            <div className="transcript-inner" role="log" aria-live="off" aria-label="Conversation">
               <div />
               {messages.map((m) => m.role === 'user'
                 ? <div key={m.id} className="msg-user">{m.content}{m.attachments?.length ? <AttachmentChips items={m.attachments} /> : null}</div>
@@ -603,7 +624,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                     </div>
                   </div>
                 ))}
-              {pendingUser && <div className="msg-user" aria-label="Sending">{pendingUser}{pendingFiles.length ? <AttachmentChips items={pendingFiles} /> : null}</div>}
+              {pendingUser && <div className="msg-user"><span className="sr-only">Sending: </span>{pendingUser}{pendingFiles.length ? <AttachmentChips items={pendingFiles} /> : null}</div>}
               {receipt && (
                 <div style={{ margin: '16px 0' }}>
                   <OutcomeReceipt receipt={receipt} onReviewDiff={() => {}} onUndo={() => {}} onShare={() => {}} onNext={() => setReceipt(null)} />
@@ -618,7 +639,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                 </div>
               )}
               {runningHere && (
-                <div className="msg-assistant" aria-live="polite">
+                <div className="msg-assistant">
                   <Mark />
                   <div className="content">
                     {live.text ? <p className="text">{live.text}</p> : null}

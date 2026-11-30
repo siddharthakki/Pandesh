@@ -10,7 +10,7 @@ const NATIVE = [
   'create_commitment', 'create_wish_goal', 'wish_order', 'schedule_task', 'get_briefing_data', 'web_research',
   'list_directory', 'read_file', 'write_file', 'run_checks', 'delegate_to_opencode', 'calculate', 'list_printers',
   'print_test_page', 'send_to_phone', 'gmail_search', 'gmail_create_draft', 'calendar_create_event', 'memory_remember',
-  'memory_recall', 'request_tools', 'navigate_to', 'find_installed_app', 'move_file', 'open_app',
+  'memory_recall', 'request_tools', 'navigate_to', 'find_installed_app', 'move_file', 'copy_file', 'open_app',
 ];
 const CAPS = new Map<string, { capabilityId?: string; deferred?: boolean }>([
   ['ollama_list_models', { capabilityId: 'ollama-management' }],
@@ -293,5 +293,22 @@ describe('mood and diary logging reaches the notes tools', () => {
     const { TOOL_GROUPS } = await import('../runtime/chatToolSelection');
     for (const t of ['Log my mood for today: 3 out of 5', 'add this to my diary', 'journal entry for tonight']) expect(TOOL_GROUPS.reminders.pattern.test(t), t).toBe(true);
     expect(TOOL_GROUPS.reminders.pattern.test('Explain what a log file is')).toBe(false);
+  });
+});
+
+describe('pictures select the group that holds media_inspect', () => {
+  it('a picture file or a question about what a picture shows', async () => {
+    const { TOOL_GROUPS, NATIVE_GROUP } = await import('../runtime/chatToolSelection') as any;
+    for (const t of ['What text is written in the picture images/sign.png?', 'What is in this photo?', 'Check the export clip.mp4 for black frames']) expect(TOOL_GROUPS.documents.pattern.test(t), t).toBe(true);
+    expect(TOOL_GROUPS.documents.pattern.test('Write a poem about the sea')).toBe(false);
+    expect(NATIVE_GROUP.media_inspect).toBe('documents');
+  });
+});
+
+describe('a URL or a web form selects the browser group', () => {
+  it('matches URLs, filling forms and signing in on a page', async () => {
+    const { TOOL_GROUPS } = await import('../runtime/chatToolSelection') as any;
+    for (const t of ['Open http://127.0.0.1:8777/form.html and fill the form', 'Summarise the page https://example.org/a in three bullets', 'Fill in the web form with my order details', 'Sign in on the login page']) expect(TOOL_GROUPS.browser.pattern.test(t), t).toBe(true);
+    expect(TOOL_GROUPS.browser.pattern.test('Write a haiku about rain')).toBe(false);
   });
 });

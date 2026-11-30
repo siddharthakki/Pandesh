@@ -20,7 +20,7 @@ export function RoutineGrants() {
       <h2 style={{ margin: 0, fontSize: 15 }}>Standing write permission</h2>
       <p className="meta" style={{ margin: 0 }}>Lets one routine write files in its own folder without asking each time. Off unless you turn it on for that routine.</p>
       {error && <div className="notice error" role="alert">{error}</div>}
-      {cat && cat.routines.length === 0 && <div className="empty" style={{ color: 'var(--faint)' }}>No routine works in a folder yet.</div>}
+      {cat && cat.routines.length === 0 && <div className="empty" style={{ color: 'var(--faint-ink)' }}>No routine works in a folder yet.</div>}
       {cat?.routines.map((r: GrantRow) => {
         const st = statusLabel(r);
         return (

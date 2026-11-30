@@ -154,7 +154,7 @@ export function SecondBrain({ narrow }: { narrow: boolean }) {
                   ? <p style={{ margin: 0, fontSize: 14 }}>Index: {status.index.items} items, built {timeOf(status.index.builtAt)}. Semantic search (embeddings): {status.embeddings}.</p>
                   : <p style={{ margin: 0, fontSize: 14, color: 'var(--muted)' }}>{error ? 'The index status could not be read. You can still add a folder.' : 'Reading the index status…'}</p>}
                 <h2 style={{ margin: 0, fontSize: 15 }}>Folders you allowed</h2>
-                {status && status.grants.length === 0 && <div className="empty" style={{ color: 'var(--faint)' }}>None. Pandesh reads no folder unless you add it here.</div>}
+                {status && status.grants.length === 0 && <div className="empty" style={{ color: 'var(--faint-ink)' }}>None. Pandesh reads no folder unless you add it here.</div>}
                 {status?.grants.map((g) => <div key={g.id} className="card" style={{ flexDirection: 'row', alignItems: 'center' }}><span style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: 13, overflowWrap: 'anywhere' }}>{g.folder}</span><button type="button" className="btn small" onClick={() => void revoke(g.id)}>Stop reading</button></div>)}
                 {pending && (
                   <section className="approval" aria-label={pending.problem ? 'Second Brain cannot read this folder' : 'Let Second Brain read this folder?'}>
@@ -195,7 +195,7 @@ export function SecondBrain({ narrow }: { narrow: boolean }) {
                     <input id="sb-correct" value={correction} onChange={(e) => setCorrection(e.target.value)} placeholder="The right value" style={{ flex: 1, minWidth: 0, height: 34, padding: '0 10px', border: '1px solid var(--line)', borderRadius: 8, background: 'var(--canvas)' }} />
                     <button type="button" className="btn small" disabled={!correction.trim()} onClick={() => void correct()}>Correct</button>
                   </div>
-                  {impact && <p role="status" style={{ margin: 0, fontSize: 13.5, color: 'var(--attention)' }}>{impact.impact.entries.length ? `${impact.impact.entries.length} linked item(s) depend on this memory.` : 'Nothing else depends on this memory.'} Press Forget again to confirm.</p>}
+                  {impact && <p role="status" style={{ margin: 0, fontSize: 13.5, color: 'var(--attention-ink)' }}>{impact.impact.entries.length ? `${impact.impact.entries.length} linked item(s) depend on this memory.` : 'Nothing else depends on this memory.'} Press Forget again to confirm.</p>}
                   <button type="button" className="btn small" onClick={() => void forget()}>{impact ? 'Forget — confirm' : 'Forget…'}</button>
                 </>
               )}
@@ -226,7 +226,7 @@ function Inspector({ item }: { item: Record<string, unknown> }) {
         <span style={{ fontSize: 13, color: 'var(--muted)' }}>Source</span>
         {ev.map((e) => <span key={e.id} style={{ fontSize: 13.5 }}>{e.sourceType.replace(/_/g, ' ')}{e.conversationTitle ? ` in “${e.conversationTitle}”` : ''} · {new Date(e.createdAt).toLocaleString()}</span>)}
         {hist.length > 1 && <><span style={{ fontSize: 13, color: 'var(--muted)' }}>History</span>{hist.map((h) => <span key={h.id} style={{ fontSize: 13.5, textDecoration: h.state === 'active' ? undefined : 'line-through' }}>{h.displayValue} · {h.state} · {new Date(h.createdAt).toLocaleDateString()}</span>)}</>}
-        {contra.length > 0 && <span style={{ fontSize: 13.5, color: 'var(--attention)' }}>{contra.length} unresolved conflict(s) with another memory.</span>}
+        {contra.length > 0 && <span style={{ fontSize: 13.5, color: 'var(--attention-ink)' }}>{contra.length} unresolved conflict(s) with another memory.</span>}
       </div>
     );
   }

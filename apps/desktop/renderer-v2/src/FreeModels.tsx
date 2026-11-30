@@ -8,9 +8,9 @@ import { timeOf } from './ui';
  * never come back: the page sees only "configured", a masked hint and where the key is kept.
  */
 const STATUS: Record<string, { label: string; color: string }> = {
-  verified_free: { label: 'Verified free', color: 'var(--verified)' },
-  unverified: { label: 'Listed free, not verified', color: 'var(--pulse)' },
-  restricted: { label: 'Restricted', color: 'var(--attention)' },
+  verified_free: { label: 'Verified free', color: 'var(--verified-ink)' },
+  unverified: { label: 'Listed free, not verified', color: 'var(--pulse-ink)' },
+  restricted: { label: 'Restricted', color: 'var(--attention-ink)' },
   unavailable: { label: 'Unavailable', color: 'var(--muted)' },
   unknown: { label: 'Unknown', color: 'var(--muted)' },
 };
@@ -77,7 +77,7 @@ export function FreeModelsCard() {
           </label>
         </div>
         {p.statusReasons[0] && <span style={small}>{p.statusReasons.join('; ')}</span>}
-        {p.conflicts.length > 0 && <span style={{ ...small, color: 'var(--attention)' }}>Sources disagree: {p.conflicts.join('; ')}</span>}
+        {p.conflicts.length > 0 && <span style={{ ...small, color: 'var(--attention-ink)' }}>Sources disagree: {p.conflicts.join('; ')}</span>}
         <span style={small}>
           Key: {cred?.configured ? `${cred.hint ?? 'set'} · ${cred.source === 'credential-manager' ? 'Windows Credential Manager' : 'earlier encrypted file'}` : p.requiresKey ? 'pending setup (no key)' : 'not needed'}
           {p.health && ` · last check ${timeOf(p.health.checkedAt)}: ${p.health.ok ? `${p.health.freeModels} free model(s), ${p.health.latencyMs} ms` : p.health.errorClass}`}
@@ -197,7 +197,7 @@ export function FreeModelsCard() {
         Sources: {(reg?.sources ?? []).map((s) => `${s.name} (${s.license}${s.fetch ? `, ${s.fetch.carriedOver ? 'last good copy kept' : `fetched ${timeOf(s.fetch.fetchedAt)}`}` : ''})`).join(' · ')}
         {(reg?.unimportedSources ?? []).map((s) => ` · ${s.name} (${s.license}, not imported: ${s.reason})`).join('')}
       </span>
-      <p role={note?.error ? 'alert' : 'status'} aria-live="polite" style={{ margin: 0, fontSize: 14, minHeight: 1, color: note?.error ? 'var(--danger)' : undefined }}>{note?.text ?? ''}</p>
+      <p role={note?.error ? 'alert' : 'status'} aria-live="polite" style={{ margin: 0, fontSize: 14, minHeight: 1, color: note?.error ? 'var(--danger-ink)' : undefined }}>{note?.text ?? ''}</p>
     </section>
   );
 }

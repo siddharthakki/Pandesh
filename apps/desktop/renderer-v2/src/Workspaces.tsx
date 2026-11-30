@@ -121,7 +121,7 @@ function SocialView({ data, call, reload, setNote, onAskPandesh }: { data: Rec; 
         <textarea id="sd-text" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="Write or paste the post…" style={{ width: '100%', padding: 10, border: '1px solid var(--line)', borderRadius: 10, background: 'var(--canvas)', resize: 'vertical' }} />
         <div className="actions"><button type="button" className="btn small primary" disabled={!text.trim()} onClick={async () => { if (await call('socialCreate', { channel, text })) { setText(''); setNote('Draft saved.'); await reload(); } }}>Save draft</button></div>
       </div>
-      {drafts.length === 0 && <div className="empty" style={{ color: 'var(--faint)' }}>No drafts yet.</div>}
+      {drafts.length === 0 && <div className="empty" style={{ color: 'var(--faint-ink)' }}>No drafts yet.</div>}
       {drafts.map((d) => (
         <div key={str(d.id)} className={`card${d.status === 'draft' ? ' needs-you' : ''}`}>
           <span className="meta">{str(d.channel)} · {str(d.status).replace(/_/g, ' ')} · revision {str(d.revision)} · {when(d.updatedAt)}</span>
@@ -157,7 +157,7 @@ function MediaView({ studio, files, onAskPandesh, narrow }: { studio: Rec | null
         <span className="meta">Generation runs locally and asks for your approval first.</span>
       </div>
       <h2 style={{ margin: 0, fontSize: 15 }}>Images and videos Pandesh made ({files.length})</h2>
-      {files.length === 0 && <div className="empty" style={{ color: 'var(--faint)' }}>None yet.</div>}
+      {files.length === 0 && <div className="empty" style={{ color: 'var(--faint-ink)' }}>None yet.</div>}
       <div style={{ display: 'grid', gap: 10, gridTemplateColumns: `repeat(auto-fill, minmax(${narrow ? 140 : 200}px, 1fr))` }}>
         {files.map((f) => (
           <div key={f.id} className="card" style={{ padding: 8 }}>
@@ -179,14 +179,14 @@ function AutomationsView({ data, call, reload, setNote }: { data: Rec; call: <T>
     <>
       <div className="card"><span className="title">Daily brief</span><span className="meta">{daily ? `${daily.enabled ? 'On' : 'Off'} · daily at ${str(daily.dailyTime)} (${str(daily.timezone)})${daily.nextRunAt ? ` · next ${when(daily.nextRunAt)}` : ''}${daily.lastRunAt ? ` · last ${when(daily.lastRunAt)}` : ''}` : 'Not set up.'}</span></div>
       <h2 style={{ margin: 0, fontSize: 15 }}>Routines ({routines.length})</h2>
-      {routines.length === 0 && <div className="empty" style={{ color: 'var(--faint)' }}>No routines. Ask Pandesh to set one up ("every Friday, check my folders").</div>}
+      {routines.length === 0 && <div className="empty" style={{ color: 'var(--faint-ink)' }}>No routines. Ask Pandesh to set one up ("every Friday, check my folders").</div>}
       {routines.map((r) => (
         <RecordCard key={str(r.id)} r={r} extra={<span className="meta">{r.nextRunAt ? `Next ${when(r.nextRunAt)}` : ''}{r.lastRunAt ? ` · last ${when(r.lastRunAt)}` : ''}</span>}
           actions={<><button type="button" className="btn small" onClick={() => void control(str(r.id), 'run')}>Run now</button>{statusOf(r) === 'paused' ? <button type="button" className="btn small" onClick={() => void control(str(r.id), 'resume')}>Resume</button> : <button type="button" className="btn small" onClick={() => void control(str(r.id), 'pause')}>Pause</button>}</>} />
       ))}
       <RoutineGrants />
       <h2 style={{ margin: 0, fontSize: 15 }}>Command queue ({queue.length})</h2>
-      {queue.length === 0 && <div className="empty" style={{ color: 'var(--faint)' }}>Empty.</div>}
+      {queue.length === 0 && <div className="empty" style={{ color: 'var(--faint-ink)' }}>Empty.</div>}
       {queue.map((q) => <RecordCard key={str(q.id)} r={q} />)}
     </>
   );

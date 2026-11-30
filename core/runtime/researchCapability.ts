@@ -135,9 +135,14 @@ function createResearchCapabilityAdapterInternal(options: ResearchCapabilityOpti
   async function run(query: string): Promise<ToolExecutionResult> {
     const deadline = Date.now() + TOTAL_TIMEOUT_MS;
     try {
-      const results = await search(query, deadline);
+      let results = await search(query, deadline);
+      // Acceptance 568: nothing found -> Core itself tries ONE broader form of the same words (no quotes, no
+      // punctuation, at most 6 words), then reports. Only the user's own words are sent, never anything new.
+      const broader = broaderQuery(query);
+      let usedBroader = false;
+      if (results.length === 0 && broader && broader !== query) { results = await search(broader, deadline); usedBroader = results.length > 0; }
       if (results.length === 0) {
-        return { status: 'failed', exitCode: null, output: 'No accessible research results were found for this query.', resultCategory: 'research_no_results' };
+        return { status: 'failed', exitCode: null, output: `No accessible research results were found for this query${broader && broader !== query ? `, nor for the broader form ${JSON.stringify(broader)}` : ''}. Tell the user plainly that the web has nothing on it; do not search again.`, resultCategory: 'research_no_results' };
       }
       const seen = new Set<string>();
       const evidence: string[] = [];
@@ -181,7 +186,7 @@ function createResearchCapabilityAdapterInternal(options: ResearchCapabilityOpti
       return {
         status: 'succeeded',
         exitCode: 0,
-        output: evidence.join('\n\n'),
+        output: `${usedBroader ? `NOTHING was found for the exact query ${JSON.stringify(query)}. These results are for the broader words ${JSON.stringify(broader)} and may not be about what the user asked: say first that the exact query found nothing, and use these only if they are clearly relevant.\n\n` : ''}${evidence.join('\n\n')}`,
         resultCategory: pagesRead > 0 ? 'research_succeeded' : 'research_listing_only',
         normalizedArguments: { query },
         researchProvenance: { query, retrievedAt, sources },
@@ -220,4 +225,12 @@ function createResearchCapabilityAdapterInternal(options: ResearchCapabilityOpti
     },
   };
   return { adapter, run };
+}
+
+/** The same words without quotes or punctuation, at most 6 of them; null when nothing would change. */
+export function broaderQuery(query: string): string | null {
+  const words = String(query || '').replace(/["'“”‘’()[\]{}]/g, ' ').split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
+  if (words.length === 0) return null;
+  const b = words.slice(0, 6).join(' ');
+  return b === query.trim() ? null : b;
 }

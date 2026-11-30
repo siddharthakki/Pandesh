@@ -364,7 +364,8 @@ const NEGATED = /\b(?:not|never|unable|failed|cannot)\b|n't\b|\bno\s+longer\b/i;
 /** Output files a line presents as existing ("File Path: …report.pdf", "I saved it as notes.txt"). */
 export function claimedOutputFiles(line: string): string[] {
   if (!OUTPUT_CONTEXT.test(line) || NEGATED.test(line)) return [];
-  return [...new Set([...line.matchAll(OUTPUT_FILE)].map((m) => m[0].replace(/^[`*"'(]+|[`*"').,:;]+$/g, '')))];
+  const withoutUrls = line.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ');
+  return [...new Set([...withoutUrls.matchAll(OUTPUT_FILE)].map((m) => m[0].replace(/^[`*"'(]+|[`*"').,:;]+$/g, '')))];
 }
 
 export function withholdUnsupportedActionClaims(message: string, succeededTools: readonly string[], options: ActionClaimOptions = {}): ActionClaimResult {

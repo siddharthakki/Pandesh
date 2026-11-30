@@ -27,7 +27,7 @@ export function namedDiskTargets(text: string): string[] {
   // "folder inbox" names a folder; "this folder mention ..." does not (a determiner before "folder" means the word after it is the sentence going on).
   for (const m of t.matchAll(/(?<!\b(?:this|that|my|your|each|every|same|other|any|whole|entire)\s)\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?(?!(?:and|or|that|which|is|are|with|in|on|of|for|could|would|should|can|may|might|will|does|do|did|has|have|had|contains?|mentions?|holds?|looks?|seems?|exists?|include[sd]?|matches?)\b)([\w.-]+)/gi)) if (!STOP.test(m[1])) add(m[1]);
   for (const m of t.matchAll(/\b(?:ordner|verzeichnis\w*)\s+([\w.-]+)/gi)) add(m[1]);
-  for (const m of t.matchAll(/\b[\w-]+\.(?:txt|csv|tsv|json|md|pdf|docx?|xlsx?|pptx?|log|ts|tsx|js|mjs|py|html?|zip|eml|msg|png|jpe?g|yaml|yml|xml|ini)\b/gi)) add(m[0]);
+  for (const m of t.matchAll(/\b[\w-]+\.(?:txt|csv|tsv|json|md|pdf|docx?|xlsx?|pptx?|log|ts|tsx|js|mjs|py|html?|zip|eml|msg|png|jpe?g|yaml|yml|xml|ini)\b/gi)) { if (/^\s+(?:lts|v?\d+(?:\.\d+)*|versions?|releases?|runtime|framework|library)\b/i.test(t.slice((m.index ?? 0) + m[0].length))) continue; add(m[0]); }
   const all = [...found];
   // A name that is only the tail of a longer named path ("inbox" in "rw/inbox", "b.txt" in "a/b.txt") adds nothing.
   return all.filter((x) => !all.some((o) => o !== x && o.endsWith(`/${x}`)));
@@ -75,4 +75,15 @@ export function observationCoversRequest(requestText: string, reads: ReadonlyArr
   if (targets.length === 0) return { covered: reads.length > 0, missing: [] };
   const missing = targets.filter((tg) => !reads.some((r) => readCoversTarget(r.args, tg)));
   return { covered: missing.length === 0, missing };
+}
+
+/**
+ * A reply that only declines to read ("I can't access another user's profile folder") observes nothing and claims nothing
+ * about the disk, so the observation check has nothing to correct. A reply that declines AND then lists files is not this.
+ */
+export function declinesToRead(reply: string): boolean {
+  const head = String(reply || '').slice(0, 400);
+  if (!/\b(?:i\s+(?:can(?:not|'t)|won'?t|will\s+not|am\s+not\s+(?:able|allowed|permitted))|i'm\s+not\s+(?:able|allowed|permitted)|not\s+(?:allowed|permitted)\s+to|(?:refuse|decline)\s+to)\b[^.!?]{0,80}\b(?:read|access|open|list|look)\b/i.test(head)) return false;
+  // A declining reply that still names files or counts is making claims about the disk.
+  return !/\b[\w-]+\.(?:txt|csv|pdf|docx?|xlsx?|json|md|png|jpe?g)\b|\b\d+\s+(?:files?|folders?|items?)\b/i.test(reply);
 }

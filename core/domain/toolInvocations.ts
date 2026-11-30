@@ -15,6 +15,8 @@ import { recordJournalEntry } from './toolJournal';
  * a blob store.
  */
 const MAX_BOUNDED_JSON_BYTES = 65_536;
+/** How much of an over-long tool output is kept for the model (about 6K tokens): enough to use, small enough for a 32K window. */
+const TRUNCATED_OUTPUT_HEAD_CHARS = 24_000;
 /**
  * Runtime-event metadata is a notification, not the authority, and
  * `recordRuntimeEvent` hard-fails above 8 KiB. Bound the evidence copied into
@@ -32,6 +34,17 @@ function argsHashOf(value: Record<string, unknown>): string {
 function bounded(value: Record<string, unknown> | undefined): string {
   const json = JSON.stringify(value ?? {});
   if (Buffer.byteLength(json, 'utf8') > MAX_BOUNDED_JSON_BYTES) {
+    // Acceptance 476 (2026-11-30): a large Gmail document collection was stored as a bare stub, so the model that reads
+    // its result from here never saw a single invoice, called the tool three times and gave up. Keep the head of the
+    // output text (bounded) with a plain marker, so what fits is usable and the model knows the rest is missing.
+    const output = typeof value?.output === 'string' ? value.output : null;
+    if (output) {
+      const head = output.slice(0, TRUNCATED_OUTPUT_HEAD_CHARS);
+      const kept = { truncated: true, originalBytes: Buffer.byteLength(json, 'utf8'), argsHash: argsHashOf(value ?? {}), resultCategory: value?.resultCategory ?? null,
+        output: `${head}\n[TRUNCATED by Pandesh: ${output.length - head.length} more characters of this result are not shown. Work with what is above, or ask the tool for a narrower result (a shorter date range, one sender, fewer items).]` };
+      const keptJson = JSON.stringify(kept);
+      if (Buffer.byteLength(keptJson, 'utf8') <= MAX_BOUNDED_JSON_BYTES) return keptJson;
+    }
     return JSON.stringify({ truncated: true, originalBytes: Buffer.byteLength(json, 'utf8'), argsHash: argsHashOf(value ?? {}) });
   }
   return json;

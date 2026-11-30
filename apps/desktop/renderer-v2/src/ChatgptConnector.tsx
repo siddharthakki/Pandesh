@@ -9,12 +9,12 @@ import { api, errorText, type ChatgptConnectorView } from './bridge';
 
 const STATE: Record<ChatgptConnectorView['state'], { text: string; tone: string }> = {
   off: { text: 'Off', tone: 'var(--muted)' },
-  'needs-setup': { text: 'Needs setup', tone: 'var(--attention)' },
-  'needs-key': { text: 'Needs the tunnel key', tone: 'var(--attention)' },
-  starting: { text: 'Starting', tone: 'var(--attention)' },
-  running: { text: 'Running', tone: 'var(--verified)' },
-  degraded: { text: 'Restarting a part', tone: 'var(--attention)' },
-  failed: { text: 'Not running', tone: 'var(--danger)' },
+  'needs-setup': { text: 'Needs setup', tone: 'var(--attention-ink)' },
+  'needs-key': { text: 'Needs the tunnel key', tone: 'var(--attention-ink)' },
+  starting: { text: 'Starting', tone: 'var(--attention-ink)' },
+  running: { text: 'Running', tone: 'var(--verified-ink)' },
+  degraded: { text: 'Restarting a part', tone: 'var(--attention-ink)' },
+  failed: { text: 'Not running', tone: 'var(--danger-ink)' },
 };
 
 export function ChatgptConnectorCard() {
@@ -71,7 +71,7 @@ export function ChatgptConnectorCard() {
 
       <dl style={{ display: 'grid', gridTemplateColumns: 'minmax(90px, max-content) 1fr', gap: '4px 12px', margin: 0, fontSize: 14 }}>
         <dt>Pandesh Core</dt>
-        <dd style={{ margin: 0 }}><span style={{ color: view.core.reachable ? 'var(--verified)' : 'var(--danger)', fontWeight: 500 }}>{view.core.reachable ? 'Answering' : 'Not answering'}</span><span style={{ color: 'var(--muted)' }}> · {view.core.build ?? 'this Pandesh'}{view.core.port ? ` · port ${view.core.port}` : ''} · {view.core.production ? 'your real Pandesh' : 'TEST COPY'}</span></dd>
+        <dd style={{ margin: 0 }}><span style={{ color: view.core.reachable ? 'var(--verified-ink)' : 'var(--danger-ink)', fontWeight: 500 }}>{view.core.reachable ? 'Answering' : 'Not answering'}</span><span style={{ color: 'var(--muted)' }}> · {view.core.build ?? 'this Pandesh'}{view.core.port ? ` · port ${view.core.port}` : ''} · {view.core.production ? 'your real Pandesh' : 'TEST COPY'}</span></dd>
         <dt>Tunnel</dt>
         <dd style={{ margin: 0, color: 'var(--muted)' }}>{view.tunnelReachable ? 'Connected to OpenAI' : 'Not connected'}</dd>
         <dt>Last problem</dt>
@@ -89,9 +89,9 @@ export function ChatgptConnectorCard() {
           {field('Tunnel id', setup.tunnelId, (v) => setSetup({ ...setup, tunnelId: v }), 'tunnel_…')}
           {field('tunnel-client.exe', setup.clientPath, (v) => setSetup({ ...setup, clientPath: v }), 'D:\\PandeshTunnel\\client\\tunnel-client.exe')}
           {view.gatewaySource === 'packaged-verified'
-            ? <span style={{ fontSize: 14 }}><strong>Gateway</strong><span style={{ color: 'var(--verified)' }}> · included in this Pandesh and verified against its release manifest</span></span>
+            ? <span style={{ fontSize: 14 }}><strong>Gateway</strong><span style={{ color: 'var(--verified-ink)' }}> · included in this Pandesh and verified against its release manifest</span></span>
             : view.gatewaySource === 'tampered'
-              ? <span role="alert" style={{ fontSize: 14, color: 'var(--danger)' }}>The gateway inside this Pandesh failed its integrity check and will not run. Reinstall Pandesh.</span>
+              ? <span role="alert" style={{ fontSize: 14, color: 'var(--danger-ink)' }}>The gateway inside this Pandesh failed its integrity check and will not run. Reinstall Pandesh.</span>
               : field('MCP gateway script (development only, not verified)', setup.gatewayPath, (v) => setSetup({ ...setup, gatewayPath: v }), 'D:\\Projects\\Pandesh\\apps\\panda-bridge\\mcp-gateway\\server.mjs')}
           <div><button type="button" className="btn small" disabled={Boolean(busy) || !setupDirty} onClick={() => void run('setup', () => api.setChatgptConnectorSetup(setup), 'Setup saved.')}>Save setup</button></div>
 
@@ -132,7 +132,7 @@ export function ChatgptConnectorCard() {
         <button type="button" className="btn small" disabled={Boolean(busy)} onClick={() => void load()}>Check again</button>
       </div>
 
-      <p role="status" aria-live="polite" style={{ margin: 0, fontSize: 14, minHeight: 1, color: note?.error ? 'var(--danger)' : 'var(--verified)' }}>{note?.text ?? ''}</p>
+      <p role="status" aria-live="polite" style={{ margin: 0, fontSize: 14, minHeight: 1, color: note?.error ? 'var(--danger-ink)' : 'var(--verified-ink)' }}>{note?.text ?? ''}</p>
     </section>
   );
 }

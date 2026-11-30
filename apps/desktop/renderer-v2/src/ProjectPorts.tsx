@@ -113,10 +113,13 @@ export function ProjectPorts({ narrow }: { narrow: boolean }) {
         {adding && (
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <input value={form.label} onChange={(e) => setForm((f) => ({ ...f, label: e.target.value }))} placeholder="Label (e.g. API server)" style={{ flex: '1 1 180px', height: 36, padding: '0 10px', border: '1px solid var(--line)', borderRadius: 9, background: 'var(--surface)' }} />
-              <input value={form.folder} onChange={(e) => setForm((f) => ({ ...f, folder: e.target.value }))} placeholder="Project folder" style={{ flex: '2 1 260px', height: 36, padding: '0 10px', border: '1px solid var(--line)', borderRadius: 9, background: 'var(--surface)' }} />
+              <label className="sr-only" htmlFor="v2-ports-label">Workload label</label>
+              <input id="v2-ports-label" value={form.label} onChange={(e) => setForm((f) => ({ ...f, label: e.target.value }))} placeholder="Label (e.g. API server)" style={{ flex: '1 1 180px', height: 36, padding: '0 10px', border: '1px solid var(--line)', borderRadius: 9, background: 'var(--surface)' }} />
+              <label className="sr-only" htmlFor="v2-ports-folder">Project folder</label>
+              <input id="v2-ports-folder" value={form.folder} onChange={(e) => setForm((f) => ({ ...f, folder: e.target.value }))} placeholder="Project folder" style={{ flex: '2 1 260px', height: 36, padding: '0 10px', border: '1px solid var(--line)', borderRadius: 9, background: 'var(--surface)' }} />
               <button type="button" className="btn small" onClick={() => void browse()}>Browse…</button>
-              <select value={form.kind} onChange={(e) => setForm((f) => ({ ...f, kind: e.target.value as Kind }))} style={{ height: 36, padding: '0 8px', border: '1px solid var(--line)', borderRadius: 9, background: 'var(--surface)' }}>
+              <label className="sr-only" htmlFor="v2-ports-kind">Workload kind</label>
+              <select id="v2-ports-kind" value={form.kind} onChange={(e) => setForm((f) => ({ ...f, kind: e.target.value as Kind }))} style={{ height: 36, padding: '0 8px', border: '1px solid var(--line)', borderRadius: 9, background: 'var(--surface)' }}>
                 {(['dev', 'compose', 'inference'] as Kind[]).map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
               </select>
             </div>

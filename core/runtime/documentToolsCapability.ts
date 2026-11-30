@@ -500,6 +500,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       },
     ],
     classify: (toolName) => (toolName === 'document_read' || toolName === 'document_ocr' || toolName === 'media_download' || toolName === 'export_document_pdf' ? 'consequential' : 'read_only'),
+    // Reading one document inside the folder the user selected needs no card (Core checks real paths); anywhere else it asks.
+    readTarget: (toolName, args) => (toolName === 'document_read' || toolName === 'document_ocr') && typeof args.path === 'string' && args.path.trim() ? args.path.trim() : null,
     health: () => {
       const resolved = toolsFor();
       const missing = [

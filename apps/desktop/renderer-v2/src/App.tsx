@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useDialogFocus } from './dialogFocus';
 import { api, errorText, onDesktopEvent, useSnapshot, type ConversationEntry } from './bridge';
 import { parseV2Target } from './navigationTargets';
 import { Icon, useNarrow, type IconName } from './ui';
@@ -58,7 +59,8 @@ export function App() {
     setPop(null);
     const back = opener.current;
     opener.current = null;
-    if (back?.focus) setTimeout(() => back.focus(), 0);
+    // Only if nothing took focus meanwhile: a dialog opened from the palette (Feedback) focuses its own field first.
+    if (back?.focus) setTimeout(() => { const a = document.activeElement; if (!a || a === document.body) back.focus(); }, 0);
   };
 
   useEffect(() => {
@@ -278,6 +280,9 @@ export function App() {
 }
 
 function Palette({ entries, onClose }: { entries: PaletteEntry[]; onClose: () => void }) {
+  const panel = useRef<HTMLDivElement | null>(null);
+  // Modal: Tab stays inside. Escape and putting focus back are done by App (closePop), the input takes focus itself.
+  useDialogFocus(true, panel, { trap: true, initial: 'none', restore: false });
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
   const shown = entries.filter((e) => `${e.label} ${e.words ?? ''}`.toLowerCase().includes(q.trim().toLowerCase()));
@@ -285,11 +290,11 @@ function Palette({ entries, onClose }: { entries: PaletteEntry[]; onClose: () =>
   let lastGroup = '';
   return (
     <div className="scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="palette" role="dialog" aria-label="Command palette">
+      <div ref={panel} className="palette" role="dialog" aria-modal="true" aria-label="Command palette">
         <div className="palette-input">
           <Icon name="search" size={17} />
           <label className="sr-only" htmlFor="v2-palette">Search commands and chats</label>
-          <input id="v2-palette" autoFocus value={q} placeholder="Go to, open a chat, or run an action…" role="combobox" aria-expanded="true" aria-controls="v2-palette-list"
+          <input id="v2-palette" autoFocus value={q} placeholder="Go to, open a chat, or run an action…" role="combobox" aria-expanded="true" aria-controls="v2-palette-list" aria-activedescendant={shown[sel] ? `v2-palette-opt-${sel}` : undefined}
             onChange={(e) => { setQ(e.target.value); setSel(0); }}
             onKeyDown={(e) => {
               if (e.key === 'ArrowDown') { e.preventDefault(); setSel((s) => Math.min(s + 1, shown.length - 1)); }
@@ -303,7 +308,7 @@ function Palette({ entries, onClose }: { entries: PaletteEntry[]; onClose: () =>
           {shown.map((e, i) => {
             const head = e.group !== lastGroup ? <div className="palette-group" role="presentation">{e.group}</div> : null;
             lastGroup = e.group;
-            return <React.Fragment key={`${e.group}:${e.label}:${i}`}>{head}<button type="button" role="option" aria-selected={i === sel} className="palette-item" onMouseEnter={() => setSel(i)} onClick={() => run(e)}>{e.label}</button></React.Fragment>;
+            return <React.Fragment key={`${e.group}:${e.label}:${i}`}>{head}<button type="button" role="option" id={`v2-palette-opt-${i}`} aria-selected={i === sel} className="palette-item" onMouseEnter={() => setSel(i)} onClick={() => run(e)}>{e.label}</button></React.Fragment>;
           })}
         </div>
       </div>

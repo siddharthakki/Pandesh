@@ -155,7 +155,7 @@ export function Software({ narrow }: { narrow: boolean }) {
                 const u = updatesById.get(i.id);
                 return (
                   <tr key={i.id}>
-                    <td style={cell}>{i.name}{i.dependents.ports.length ? <div style={{ fontSize: 12.5, color: 'var(--attention)' }}>In use: port {i.dependents.ports.map((p) => p.port).join(', ')}</div> : null}</td>
+                    <td style={cell}>{i.name}{i.dependents.ports.length ? <div style={{ fontSize: 12.5, color: 'var(--attention-ink)' }}>In use: port {i.dependents.ports.map((p) => p.port).join(', ')}</div> : null}</td>
                     <td style={{ ...cell, ...mono }}>{i.version ?? '—'}</td>
                     <td style={cell}>{METHOD[i.installMethod] ?? i.installMethod}</td>
                     <td style={cell}><UpstreamCell upstream={i.upstream} onOpen={openUrl} /></td>
@@ -226,7 +226,7 @@ export function Software({ narrow }: { narrow: boolean }) {
         {tab === 'history' && (
           <section aria-label="Update history" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div className="notice" style={{ margin: 0, maxWidth: 'none' }}>Pandesh has not installed any update: update execution is not enabled. Below are the checks it ran.</div>
-            {(upd?.history ?? []).length === 0 && <div className="empty" style={{ color: 'var(--faint)' }}>No checks yet.</div>}
+            {(upd?.history ?? []).length === 0 && <div className="empty" style={{ color: 'var(--faint-ink)' }}>No checks yet.</div>}
             {(upd?.history ?? []).map((h) => (
               <div key={h.at} className="card">
                 <span className="title">{new Date(h.at).toLocaleString()} · {h.trigger}</span>
@@ -247,13 +247,13 @@ function UpstreamCell({ upstream, onOpen }: { upstream: Upstream | null; onOpen:
   return (
     <span style={{ display: 'inline-flex', flexDirection: 'column', gap: 2 }}>
       <button type="button" className="btn link" style={{ minHeight: 0, padding: 0, textAlign: 'left' }} title={upstream.url} onClick={() => onOpen(upstream.url)}>{label}</button>
-      <span style={{ fontSize: 12.5, color: upstream.verified ? 'var(--muted)' : 'var(--attention)' }}>{upstream.verified ? `Verified · ${upstream.basis}` : `Unverified · ${upstream.basis}`}</span>
+      <span style={{ fontSize: 12.5, color: upstream.verified ? 'var(--muted)' : 'var(--attention-ink)' }}>{upstream.verified ? `Verified · ${upstream.basis}` : `Unverified · ${upstream.basis}`}</span>
     </span>
   );
 }
 
 function StatusPill({ u }: { u: Update }) {
-  const tone = u.status === 'update_available' || u.status === 'behind_development' ? 'var(--attention)' : u.status === 'error' || u.status === 'rate_limited' ? 'var(--danger)' : 'var(--muted)';
+  const tone = u.status === 'update_available' || u.status === 'behind_development' ? 'var(--attention-ink)' : u.status === 'error' || u.status === 'rate_limited' ? 'var(--danger-ink)' : 'var(--muted)';
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13.5, color: tone }}>
       {u.status === 'up_to_date' ? <Icon name="check" size={13} /> : <span className={`dot ${u.status === 'update_available' || u.status === 'behind_development' ? 'attention' : u.status === 'error' || u.status === 'rate_limited' ? 'danger' : 'muted'}`} aria-hidden="true" />}{STATUS[u.status] ?? u.status}{u.stale ? ' (last known)' : ''}{u.latestStable && u.status === 'update_available' ? ` · ${u.latestStable}` : ''}

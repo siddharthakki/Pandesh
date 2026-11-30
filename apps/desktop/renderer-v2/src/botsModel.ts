@@ -31,7 +31,7 @@ export interface Automation {
 }
 
 export type Tone = 'ok' | 'busy' | 'warn' | 'bad' | 'neutral';
-export const TONE_COLOR: Record<Tone, string> = { ok: 'var(--verified)', busy: 'var(--pulse)', warn: 'var(--attention)', bad: 'var(--danger)', neutral: 'var(--muted)' };
+export const TONE_COLOR: Record<Tone, string> = { ok: 'var(--verified-ink)', busy: 'var(--pulse-ink)', warn: 'var(--attention-ink)', bad: 'var(--danger-ink)', neutral: 'var(--muted)' };
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 

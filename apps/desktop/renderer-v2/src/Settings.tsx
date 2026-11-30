@@ -6,7 +6,7 @@ import {
   CLOUD_BOUNDARY_NOTE, SETTINGS_SECTIONS, capabilityWords, cloudSelectionLabel, updateStatusText, usingCloud, type SettingsSection, type Tone,
 } from './settingsModel';
 
-const TONE: Record<Tone, string> = { ok: 'var(--verified)', warn: 'var(--attention)', danger: 'var(--danger)', plain: 'var(--muted)' };
+const TONE: Record<Tone, string> = { ok: 'var(--verified-ink)', warn: 'var(--attention-ink)', danger: 'var(--danger-ink)', plain: 'var(--muted)' };
 type Notice = { text: string; error?: boolean } | null;
 type GoTarget = 'connections' | 'tools' | 'software';
 
@@ -185,7 +185,7 @@ function DiagnosticsSection({ snapshot, refresh, setNotice, onGo }: { snapshot: 
       <section className="card" aria-label="Health">
         <span className="title" style={{ fontSize: 16 }}>Health</span>
         <dl className="settings-kv">
-          <dt>Core</dt><dd style={{ color: coreOk ? 'var(--verified)' : 'var(--danger)' }}>{coreOk ? 'Connected' : core}{snapshot?.coreDetail ? ` â€” ${snapshot.coreDetail}` : ''}</dd>
+          <dt>Core</dt><dd style={{ color: coreOk ? 'var(--verified-ink)' : 'var(--danger-ink)' }}>{coreOk ? 'Connected' : core}{snapshot?.coreDetail ? ` â€” ${snapshot.coreDetail}` : ''}</dd>
           <dt>Model server</dt><dd>{snapshot?.modelServerReachable === false ? 'Not answering' : snapshot?.modelServerReachable ? 'Answering' : 'Unknown'}</dd>
           <dt>Build</dt><dd>{meta ? `${meta.productName} ${meta.version}${meta.buildNumber ? ` · build b${meta.buildNumber}` : ''} · ${meta.buildKind}${meta.commit ? ` · ${meta.commit.slice(0, 8)}` : ''}` : 'Not reported'}</dd>
           <dt>Core version</dt><dd>{meta?.coreVersion ?? 'Not reported'}{meta?.coreVersionMismatch ? ' â€” differs from this window' : ''}</dd>
