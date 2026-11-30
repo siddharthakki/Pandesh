@@ -26,7 +26,7 @@ import {
 import { googleConnectRefusal, isTestProfile, ownsLoginItem, realDesktopDataDirFromOs, readHostPreferences, TEST_PROFILE_GOOGLE_ENV, windowTitleForProfile, writeHostPreferences } from './host/desktopHostPreferences';
 import { DESKTOP_CHANNELS, type DesktopAppMetadata, type DesktopUpdateStartResult, type DesktopUpdateStatus, type MobilePairingView } from './ipc';
 import {
-  acknowledgeUpdateResult, inspectPackage, launchUpdater, quiesceCore, readCoreReadiness, readUpdateResult,
+  acknowledgeUpdateResult, busyNotice, inspectPackage, launchUpdater, quiesceCore, readCoreReadiness, readUpdateResult,
   setUpdateGate, updaterAvailable, writeUiHealth,
 } from './host/desktopUpdate';
 import { JarvisTrayController } from './host/jarvisTray';
@@ -1990,12 +1990,13 @@ async function startUpdate(testPackagePath?: string): Promise<DesktopUpdateStart
   }
 
   if (!updateTestMode) {
-    const active = (await readCoreReadiness(dataDir))?.activeAttempts ?? 0;
+    // Build 237: the same idle signal as the deploy guard and the installer.
+    const notice = busyNotice(await readCoreReadiness(dataDir));
     const detail = [
       `Build b${summary.installedRevision} → b${summary.revision} (v${summary.version}), updating: ${summary.components.join(' + ')}.`,
       summary.migrates ? `The database will be upgraded (schema ${summary.dbSchemaFrom} → ${summary.dbSchemaTo}); it is backed up first.` : 'No database change.',
       'Your conversations, memory, settings and Google sign-in are kept. If the new version does not start, the previous one is restored automatically.',
-      active > 0 ? `${active} task(s) are running. They will be stopped at a safe point and can be resumed after the restart. A Gmail change that is already being written is always finished first.` : '',
+      notice ?? '',
     ].filter(Boolean).join('\n\n');
     const choice = await dialog.showMessageBox(window!, {
       type: 'question', buttons: ['Update & Restart', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Update Pandesh', message: `Update Pandesh to build b${summary.revision}?`, detail,

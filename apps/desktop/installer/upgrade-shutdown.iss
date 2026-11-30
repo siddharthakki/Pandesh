@@ -178,6 +178,69 @@ begin
   end;
 end;
 
+// Build 237: the one idle signal (GET /v1/core/update-readiness), the same answer the deploy guard and the in-app
+// updater read. Returns the reasons Core is busy, one per line, or '' when it is idle or cannot be asked.
+function CoreBusyDetail(): String;
+var
+  DataDir, CoreJson, CoreToken, OutFile, CurlArgs, PortStr, TokenStr, Body: String;
+  JsonContent, TokenContent, ReadinessContent: AnsiString;
+  P, PEnd, ResultCode: Integer;
+begin
+  Result := '';
+#ifdef SmokeBuild
+  DataDir := GetEnv('KARKEDIKHA_DESKTOP_DATA_DIR');
+  if DataDir = '' then
+    Exit;
+#else
+  DataDir := ExpandConstant('{localappdata}\KarkeDikha\desktop');
+#endif
+  CoreJson := DataDir + '\core.json';
+  CoreToken := DataDir + '\core.token';
+  if not (FileExists(CoreJson) and FileExists(CoreToken)) then
+    Exit;
+  if not (LoadStringFromFile(CoreJson, JsonContent) and LoadStringFromFile(CoreToken, TokenContent)) then
+    Exit;
+  TokenStr := Trim(String(TokenContent));
+  P := Pos('"port":', String(JsonContent));
+  if P = 0 then
+    Exit;
+  P := P + 7;
+  while (P <= Length(JsonContent)) and ((JsonContent[P] = ' ') or (JsonContent[P] = #9)) do
+    P := P + 1;
+  PEnd := P;
+  while (PEnd <= Length(JsonContent)) and (JsonContent[PEnd] >= '0') and (JsonContent[PEnd] <= '9') do
+    PEnd := PEnd + 1;
+  PortStr := Copy(String(JsonContent), P, PEnd - P);
+  if (PortStr = '') or (TokenStr = '') then
+    Exit;
+  OutFile := ExpandConstant('{tmp}\core-readiness.json');
+  CurlArgs := '--connect-timeout 2 -m 5 -s -o "' + OutFile + '" http://127.0.0.1:' + PortStr + '/v1/core/update-readiness -H "Authorization: Bearer ' + TokenStr + '"';
+  if FileExists(ExpandConstant('{sys}\curl.exe')) then
+    Exec(ExpandConstant('{sys}\curl.exe'), CurlArgs, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+  else
+    Exec('curl.exe', CurlArgs, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if not LoadStringFromFile(OutFile, ReadinessContent) then
+    Exit;
+  Body := String(ReadinessContent);
+  if Pos('"idle":false', Body) = 0 then
+    Exit;
+  Result := 'Pandesh reports work in progress.';
+  P := Pos('"reasons":[', Body);
+  if P > 0 then
+  begin
+    Body := Copy(Body, P + 11, Length(Body));
+    PEnd := Pos(']', Body);
+    if PEnd > 1 then
+    begin
+      Result := Copy(Body, 1, PEnd - 1);
+      StringChangeEx(Result, '","', #13#10, True);
+      StringChangeEx(Result, '"', '', True);
+      if Length(Result) > 600 then
+        Result := Copy(Result, 1, 600) + '...';
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   InstallDir: String;
@@ -185,9 +248,12 @@ var
   Count, Attempt: Integer;
   UserChoice: Integer;
   PromptMsg: String;
+  BusyAsked: Boolean;
+  BusyDetail: String;
 begin
   Result := '';
   NeedsRestart := False;
+  BusyAsked := False;
   InstallDir := ExpandConstant('{app}');
 
   if not DirExists(InstallDir) then
@@ -203,6 +269,23 @@ begin
     end;
 
     Log('Found ' + IntToStr(Count) + ' running process(es) in ' + InstallDir + ': ' + FoundList);
+    // Build 237: ask before stopping a Pandesh that is still working (a silent install was already cleared by its caller).
+    if (not BusyAsked) and (not WizardSilent) then
+    begin
+      BusyAsked := True;
+      BusyDetail := CoreBusyDetail();
+      if BusyDetail <> '' then
+      begin
+        Log('Core reports it is busy: ' + BusyDetail);
+        if MsgBox('Pandesh is still working:' + #13#10#13#10 + BusyDetail + #13#10#13#10 +
+                  'Install the update now? Running tasks are stopped at a safe point and shown as interrupted; you can resume them after the update.' + #13#10#13#10 +
+                  'Click No to cancel Setup and try again later.', mbConfirmation, MB_YESNO) <> IDYES then
+        begin
+          Result := 'Setup was cancelled because Pandesh is still working. Nothing was changed.';
+          Exit;
+        end;
+      end;
+    end;
     RequestGracefulShutdown(InstallDir);
 
     // Bounded timeout: wait up to 50 seconds (250 x 200ms) for verified process termination. Build 236: Core's shutdown

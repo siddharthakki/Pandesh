@@ -71,6 +71,11 @@ export interface BackgroundWorkerOptions {
 const activeWorkerControllers = new Map<string, AbortController>();
 
 /** True while a background worker in this process runs the task this attempt belongs to (Build 236 liveness rule). */
+/** Build 237: the background tasks a worker in this process is running now (the update-readiness signal). */
+export function activeBackgroundTaskIds(): string[] {
+  return [...activeWorkerControllers.keys()];
+}
+
 export function isBackgroundAttemptActive(db: CoreDatabase, attemptId: string): boolean {
   if (activeWorkerControllers.size === 0) return false;
   try {

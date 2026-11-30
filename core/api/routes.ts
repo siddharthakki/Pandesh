@@ -100,7 +100,10 @@ import { listTaskHistory, getTaskHistoryDetail } from '../domain/history';
 import type { RuntimeExecutor } from '../runtime/executor';
 import { GovernedCapabilityRegistry, createWorkspaceCapabilityAdapter } from '../runtime/governedCapability';
 import { resolveCapabilityApproval, cancelCapabilityAction, listCapabilityActions, hasInFlightCapabilityExecutions } from '../domain/capabilityDispatch';
-import { gmailWritesInFlight, isQuiescing, setQuiescing } from '../runtime/updateGate';
+import { setQuiescing } from '../runtime/updateGate';
+import { computeUpdateReadiness } from '../runtime/updateReadiness';
+import { heldByThisProcess } from '../runtime/cancellationRecovery';
+import type { CoreDatabase } from '../db/connection';
 import { dispatchConnectorAction } from '../domain/connectorDispatch';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import { getConnectorStatus, listConnectorStatuses, setConnectorPermission } from '../domain/connectors';
@@ -327,11 +330,10 @@ export function buildRouter(
 
   // Application update gate. In memory only (a restart clears it), so these bypass idempotency persistence like the
   // provider credential routes. `quiesce` stops NEW Gmail writes; one already running is never interrupted.
-  const updateReadiness = () => ({
-    quiescing: isQuiescing(),
-    gmailWritesInFlight: gmailWritesInFlight(),
+  // Build 237: the one idle signal for the deploy guard, the in-app updater and the installer.
+  const updateReadiness = (db: CoreDatabase) => computeUpdateReadiness(db, {
     activeAttempts: executor?.activeCount() ?? 0,
-    capabilityInFlight: hasInFlightCapabilityExecutions(),
+    held: executor ? heldByThisProcess(db, executor) : () => false,
   });
   // Lifecycle calls may name the Core they are meant for. A caller holding a copied profile's token and discovery record
   // reaches the right port of the WRONG Core; the named instance or data directory lets this Core refuse instead of
@@ -347,11 +349,11 @@ export function buildRouter(
     }
   };
 
-  router.get('/v1/core/update-readiness', () => ({ status: 200, body: updateReadiness() }));
+  router.get('/v1/core/update-readiness', (ctx) => ({ status: 200, body: updateReadiness(ctx.db) }));
   router.post('/v1/core/update-gate', (ctx) => {
     assertAddressedToThisCore(ctx.body);
     setQuiescing(asRecord(ctx.body).quiesce === true);
-    return { status: 200, body: updateReadiness() };
+    return { status: 200, body: updateReadiness(ctx.db) };
   });
 
   router.post('/v1/core/shutdown', (ctx) => {
