@@ -13,14 +13,15 @@ import { resolveExecutable } from './capabilityInventory';
 const MAX_INPUTS = 30;
 const RESERVED_WINDOWS_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 
-export interface PdfTools extends OcrTools { pdfunite: string | null; pdfseparate: string | null }
+export interface PdfTools extends OcrTools { pdfunite: string | null; pdfseparate: string | null; python: string | null }
 export function resolvePdfTools(env: NodeJS.ProcessEnv = process.env): PdfTools {
-  return { ...resolveOcrTools(env), pdfunite: resolveExecutable(['pdfunite'], env), pdfseparate: resolveExecutable(['pdfseparate'], env) };
+  return { ...resolveOcrTools(env), pdfunite: resolveExecutable(['pdfunite'], env), pdfseparate: resolveExecutable(['pdfseparate'], env), python: resolveExecutable(['python', 'python3'], env) };
 }
 
 export type PdfPlan =
   | { ok: true; kind: 'merge'; inputs: string[]; relInputs: string[]; output: string; relOutput: string }
   | { ok: true; kind: 'extract'; inputs: [string]; relInputs: [string]; first: number; last: number; output: string; relOutput: string }
+  | { ok: true; kind: 'annotate'; inputs: [string]; relInputs: [string]; page: number; highlight: string; note: string; output: string; relOutput: string }
   | { ok: false; reason: string; text: string };
 
 const clean = (v: unknown): string => String(v ?? '').trim();
@@ -94,11 +95,45 @@ export function planPdfExtract(input: { file: unknown; first: unknown; last: unk
   return { ok: true, kind: 'extract', inputs: [c.full], relInputs: [c.rel], first, last, output: out.full, relOutput: out.rel };
 }
 
+export function planPdfAnnotate(input: { file: unknown; page: unknown; highlight: unknown; note: unknown; output: unknown; workspaceRoot: string | null }): PdfPlan {
+  if (!input.workspaceRoot) return no('no folder selected', 'no folder is selected for this conversation, so there is no PDF Pandesh may annotate.');
+  const root = path.resolve(input.workspaceRoot);
+  const file = clean(input.file);
+  if (!file) return no('missing argument', 'pdf_annotate needs the PDF (file), the page, a highlight phrase and/or a note, and the name of the new PDF (output).');
+  const c = checkInput(root, file); if (!c.ok) return c.plan;
+  const page = Number(input.page === undefined || input.page === null || input.page === '' ? 1 : input.page);
+  if (!Number.isInteger(page) || page < 1) return no('bad page', 'give a whole page number, 1 or more.');
+  const highlight = clean(input.highlight).slice(0, 200); const note = clean(input.note).slice(0, 1000);
+  if (!highlight && !note) return no('nothing to add', 'give the phrase to highlight and/or the text of a note.');
+  const out = checkOutput(root, clean(input.output), [c.full]);
+  if (!out.ok) return out.plan;
+  return { ok: true, kind: 'annotate', inputs: [c.full], relInputs: [c.rel], page, highlight, note, output: out.full, relOutput: out.rel };
+}
+
 export function describePdfPlan(plan: Extract<PdfPlan, { ok: true }>): string {
+  if (plan.kind === 'annotate') return `add ${[plan.highlight ? `a highlight of "${plan.highlight}"` : '', plan.note ? 'a note' : ''].filter(Boolean).join(' and ')} on page ${plan.page} of ${plan.relInputs[0]} and save it as the new file ${plan.relOutput}`;
   return plan.kind === 'merge'
     ? `merge ${plan.relInputs.join(', ')} into the new file ${plan.relOutput}`
     : `copy ${plan.first === plan.last ? `page ${plan.first}` : `pages ${plan.first}-${plan.last}`} of ${plan.relInputs[0]} into the new file ${plan.relOutput}`;
 }
+
+/** PyMuPDF (already installed): highlight a phrase and/or add a note on one page, then check the annotation really exists in the saved file. Fixed script: nothing the model writes is run. */
+const ANNOTATE_SCRIPT = [
+  'import sys, fitz',
+  'src, dst, page, hl, note = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5]',
+  'd = fitz.open(src)',
+  'if page > len(d): sys.exit("the PDF has " + str(len(d)) + " pages, so page " + str(page) + " does not exist")',
+  'p = d[page - 1]; want = 0',
+  'if hl:',
+  '    q = p.search_for(hl, quads=True)',
+  '    if not q: sys.exit("the phrase was not found on page " + str(page))',
+  '    p.add_highlight_annot(q); want += 1',
+  'if note:',
+  '    p.add_text_annot(fitz.Point(40, 40), note); want += 1',
+  'd.save(dst, garbage=3, deflate=True); d.close()',
+  'n = len(list(fitz.open(dst)[page - 1].annots()))',
+  'if n < want: sys.exit("the annotation was not saved")',
+].join(String.fromCharCode(10));
 
 /** Does it and checks the result with Poppler; a result that fails the check is removed again. */
 export async function performPdfPlan(plan: Extract<PdfPlan, { ok: true }>, tools: PdfTools = resolvePdfTools(), options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<{ ok: true; pages: number; bytes: number } | { ok: false; error: string }> {
@@ -114,6 +149,12 @@ export async function performPdfPlan(plan: Extract<PdfPlan, { ok: true }>, tools
       for (const i of plan.inputs) { const n = await pdfPageCount(i, tools, { signal: options.signal }); if (!n) return { ok: false, error: `${path.basename(i)} could not be read as a PDF (encrypted or damaged)` }; expected += n; }
       const r = await runLocalTool(tools.pdfunite, [...plan.inputs, staged], { timeoutMs, signal: options.signal });
       if (r.code !== 0) return { ok: false, error: `pdfunite failed: ${r.stderr.trim().slice(0, 200) || `exit ${r.code}`}` };
+    } else if (plan.kind === 'annotate') {
+      if (!tools.python) return { ok: false, error: 'Python with PyMuPDF is not installed on this PC' };
+      const r = await runLocalTool(tools.python, ['-I', '-W', 'ignore', '-c', ANNOTATE_SCRIPT, plan.inputs[0], staged, String(plan.page), plan.highlight, plan.note], { timeoutMs, signal: options.signal });
+      if (r.code !== 0) return { ok: false, error: `annotation failed: ${(r.stderr || r.stdout).trim().split(String.fromCharCode(10)).pop()?.slice(0, 200) || `exit ${r.code}`}` };
+      expected = await pdfPageCount(plan.inputs[0], tools, { signal: options.signal }) ?? 0;
+      if (!expected) return { ok: false, error: `${path.basename(plan.inputs[0])} could not be read as a PDF` };
     } else {
       const total = await pdfPageCount(plan.inputs[0], tools, { signal: options.signal });
       if (!total) return { ok: false, error: `${path.basename(plan.inputs[0])} could not be read as a PDF (encrypted or damaged)` };

@@ -54,7 +54,7 @@ import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
 import { describeFileMove, performFileMove, planFileMove } from './fileMove';
 import { didYouMean, fileNameMatches } from './fileNameMatch';
-import { describePdfPlan, performPdfPlan, planPdfExtract, planPdfMerge } from './pdfTools';
+import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp, resolveAppTarget } from './appLaunch';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
 import { FolderReadLedger, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
@@ -3834,20 +3834,27 @@ export class PiAgentEngine implements EngineAdapter {
           };
         },
       },
-      ...(['pdf_merge', 'pdf_extract_pages'] as const).map((toolName) => ({
+      ...(['pdf_merge', 'pdf_extract_pages', 'pdf_annotate'] as const).map((toolName) => ({
         // Blocked scenarios 128/129 (2026-11-30): no PDF tool existed. Reuses the Poppler tools already on this PC.
         name: toolName,
         label: toolName,
         description: toolName === 'pdf_merge'
           ? 'Merge two or more PDF files in the selected folder, in the order given, into a NEW PDF. Originals are never changed and an existing file is never overwritten; the user approves each one. Poppler checks the page count of the result.'
+          : toolName === 'pdf_annotate'
+          ? 'Add a highlight of a phrase and/or a note on one page of a PDF in the selected folder, saved as a NEW PDF (PyMuPDF). The original is never changed and an existing file is never overwritten; the user approves each one. The saved file is re-opened to check the annotation exists.'
           : 'Copy a page or a range of pages of a PDF in the selected folder into a NEW PDF (split, "take pages 2-4"). The original is never changed and an existing file is never overwritten; the user approves each one. Poppler checks the page count of the result.',
         parameters: toolName === 'pdf_merge'
           ? { type: 'object', properties: { files: { type: 'array', items: { type: 'string' }, description: 'The PDFs to merge, in order, relative to the selected folder.' }, output: { type: 'string', description: 'Name of the new PDF (must end in .pdf and not exist yet).' } }, required: ['files', 'output'] }
+          : toolName === 'pdf_annotate'
+          ? { type: 'object', properties: { file: { type: 'string' }, page: { type: 'number', description: 'Page number (1 = first).' }, highlight: { type: 'string', description: 'Exact phrase on that page to highlight (optional).' }, note: { type: 'string', description: 'Text of a note to attach on that page (optional).' }, output: { type: 'string', description: 'Name of the new PDF (must end in .pdf and not exist yet).' } }, required: ['file', 'output'] }
           : { type: 'object', properties: { file: { type: 'string', description: 'The PDF, relative to the selected folder.' }, first: { type: 'number', description: 'First page (1 = first).' }, last: { type: 'number', description: 'Last page; omit for just the first page.' }, output: { type: 'string', description: 'Name of the new PDF (must end in .pdf and not exist yet).' } }, required: ['file', 'first', 'output'] },
         execute: async (_id: string, args: any) => {
-          const plan = toolName === 'pdf_merge'
+          const makePlan = () => toolName === 'pdf_merge'
             ? planPdfMerge({ files: args?.files, output: args?.output, workspaceRoot: selectedWorkspace || null })
-            : planPdfExtract({ file: args?.file, first: args?.first, last: args?.last, output: args?.output, workspaceRoot: selectedWorkspace || null });
+            : toolName === 'pdf_annotate'
+              ? planPdfAnnotate({ file: args?.file, page: args?.page, highlight: args?.highlight, note: args?.note, output: args?.output, workspaceRoot: selectedWorkspace || null })
+              : planPdfExtract({ file: args?.file, first: args?.first, last: args?.last, output: args?.output, workspaceRoot: selectedWorkspace || null });
+          const plan = makePlan();
           const refuse = (text: string, reason: string) => {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'pdf_tool_refused', { tool: toolName, reason }, actor);
             return { content: [{ type: 'text', text }], details: { success: false, error: reason }, isError: true };
@@ -3873,9 +3880,7 @@ export class PiAgentEngine implements EngineAdapter {
           if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
           if (plan.inputs.map((p) => fileFingerprint(p)).join('|') !== shown) return refuse('NOT DONE: an input PDF changed while the approval card was open, so the approval no longer describes it. Nothing was changed.', 'an input changed while the approval card was open');
           // After the click: the same plan must still be valid on the real paths (no link or junction swapped in, name still free, still authorized).
-          const again = toolName === 'pdf_merge'
-            ? planPdfMerge({ files: args?.files, output: args?.output, workspaceRoot: selectedWorkspace || null })
-            : planPdfExtract({ file: args?.file, first: args?.first, last: args?.last, output: args?.output, workspaceRoot: selectedWorkspace || null });
+          const again = makePlan();
           if (!again.ok) return refuse(`NOT DONE: after the approval the plan no longer holds (${again.reason}). Nothing was changed.`, `revalidation: ${again.reason}`);
           if (JSON.stringify([again.inputs, again.output]) !== JSON.stringify([plan.inputs, plan.output]) || ![...again.inputs, path.dirname(again.output)].every((p) => isPathAuthorized(p))) return refuse('NOT DONE: the files or the authorized folder changed while the approval card was open. Nothing was changed.', 'revalidation: paths changed');
           const done = await performPdfPlan(plan, undefined, { signal: ctx.signal });

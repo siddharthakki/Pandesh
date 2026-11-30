@@ -140,6 +140,7 @@ const APPROVAL_TOOL_PHRASE: Record<string, string> = {
   move_file: 'rename or move a file',
   pdf_merge: 'merge PDFs into a new PDF',
   pdf_extract_pages: 'copy pages of a PDF into a new PDF',
+  pdf_annotate: 'highlight or add a note in a copy of a PDF',
   open_app: 'open an app',
   propose_file_change: 'change a file',
   propose_text_edit: 'edit a file',

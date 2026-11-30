@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { describePdfPlan, performPdfPlan, planPdfExtract, planPdfMerge, resolvePdfTools } from '../runtime/pdfTools';
+import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge, resolvePdfTools } from '../runtime/pdfTools';
 import { pdfPageCount } from '../runtime/documentOcr';
 
 /** A valid PDF with `pages` empty pages, written by hand (no library). */
@@ -97,5 +97,44 @@ describe('real paths', () => {
     if (!plan.ok) throw new Error(plan.text);
     expect(await performPdfPlan(plan, tools)).toMatchObject({ ok: true, pages: 5 });
     expect(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('pandesh-pdf-')).length).toBe(before);
+  });
+});
+
+function makeTextPdf(text: string): Buffer {
+  const content = `BT /F1 14 Tf 20 100 Td (${text}) Tj ET`;
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let out = '%PDF-1.4\n'; const off: number[] = [];
+  objs.forEach((o, i) => { off.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const x = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${off.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+describe.skipIf(!havePoppler || !tools.python)('pdf annotation with PyMuPDF', () => {
+  it('highlights a phrase and adds a note in a new file, leaving the original untouched', async () => {
+    fs.writeFileSync(path.join(dir, 'text.pdf'), makeTextPdf('Hello annotated world'));
+    const before = fs.readFileSync(path.join(dir, 'text.pdf'));
+    const plan = planPdfAnnotate({ file: 'text.pdf', page: 1, highlight: 'annotated', note: 'check this', output: 'text_annotated.pdf', workspaceRoot: dir });
+    if (!plan.ok) throw new Error(plan.text);
+    expect(describePdfPlan(plan)).toContain('highlight');
+    expect(await performPdfPlan(plan, tools)).toMatchObject({ ok: true, pages: 1 });
+    expect(fs.existsSync(path.join(dir, 'text_annotated.pdf'))).toBe(true);
+    expect(fs.readFileSync(path.join(dir, 'text.pdf')).equals(before)).toBe(true);
+  });
+  it('refuses a phrase that is not on the page and creates nothing', async () => {
+    const plan = planPdfAnnotate({ file: 'text.pdf', page: 1, highlight: 'not there', note: '', output: 'nothing.pdf', workspaceRoot: dir });
+    if (!plan.ok) throw new Error(plan.text);
+    expect(await performPdfPlan(plan, tools)).toMatchObject({ ok: false });
+    expect(fs.existsSync(path.join(dir, 'nothing.pdf'))).toBe(false);
+  });
+  it('needs a phrase or a note and a free .pdf name', () => {
+    expect(planPdfAnnotate({ file: 'text.pdf', page: 1, highlight: '', note: '', output: 'x.pdf', workspaceRoot: dir }).ok).toBe(false);
+    expect(planPdfAnnotate({ file: 'text.pdf', page: 0, highlight: 'a', note: '', output: 'x.pdf', workspaceRoot: dir }).ok).toBe(false);
   });
 });
