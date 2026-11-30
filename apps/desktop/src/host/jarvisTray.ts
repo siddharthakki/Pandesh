@@ -12,6 +12,9 @@ export interface JarvisTrayHandlers {
   setWakeMuted: (muted: boolean) => void | Promise<void>;
   stopSpeaking: () => void;
   setOpenAtLogin: (enabled: boolean) => void;
+  /** Optional activity office: turn the menu entry on/off, and open the window. */
+  setActivityOffice?: (enabled: boolean) => void;
+  openActivityOffice?: () => void;
   quitJarvis: () => void;
   openMobileUrl?: () => void;
 }
@@ -21,6 +24,7 @@ export interface JarvisTrayState {
   wakeMuted: boolean;
   speaking: boolean;
   openAtLogin: boolean;
+  activityOffice?: boolean;
   windowHidden: boolean;
   mobileServerStatus?: string;
 }
@@ -128,6 +132,16 @@ export class JarvisTrayController {
         checked: s.openAtLogin,
         click: (item) => this.handlers.setOpenAtLogin(item.checked),
       },
+      ...(this.handlers.setActivityOffice ? [{
+        label: 'Activity office (3D view)',
+        type: 'checkbox' as const,
+        checked: Boolean(s.activityOffice),
+        click: (item: Electron.MenuItem) => this.handlers.setActivityOffice?.(item.checked),
+      }] : []),
+      ...(s.activityOffice && this.handlers.openActivityOffice ? [{
+        label: 'Open activity office',
+        click: () => this.handlers.openActivityOffice?.(),
+      }] : []),
       { type: 'separator' },
       {
         label: 'Quit',

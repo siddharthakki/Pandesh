@@ -42,6 +42,8 @@ Thumbs.db
 apps/desktop/renderer/v2/app.js
 apps/desktop/renderer/v2/workshop3d.js
 apps/desktop/renderer/v2/sceneRuntime.js
+# optional activity office, built by apps/desktop/esbuild.mjs from apps/desktop/office
+apps/desktop/renderer/office/
 
 # Provider credentials and recovery vaults (keys live in Windows Credential Manager, never in the repo)
 *.credential.bin

@@ -5358,7 +5358,25 @@ export class DesktopSession {
     return this.requireClient().confirmUiNavigation(navigationId, { ok, ...(detail ? { detail } : {}), ...(surface ? { surface } : {}) });
   }
 
+  /** Read-only listeners of Core runtime events (the optional activity office). Empty unless that window is open. */
+  private readonly runtimeListeners = new Set<(event: RuntimeEventRecord) => void>();
+
+  /** Adds a read-only listener of runtime events; returns the function that removes it. A listener that throws is ignored. */
+  onRuntimeEvent(listener: (event: RuntimeEventRecord) => void): () => void {
+    this.runtimeListeners.add(listener);
+    return () => { this.runtimeListeners.delete(listener); };
+  }
+
+  /** One page of Core's runtime event log (GET /v1/runtime-events): events with sequence > after, oldest first. */
+  async listRuntimeEvents(after: number, limit: number): Promise<RuntimeEventRecord[]> {
+    const result = await this.requireClient().request<{ events: RuntimeEventRecord[] }>('/v1/runtime-events', { query: { after, limit } });
+    return result.events;
+  }
+
   private async handleRuntimeEvent(event: RuntimeEventRecord): Promise<void> {
+    for (const listener of this.runtimeListeners) {
+      try { listener(event); } catch { /* a viewer never affects the session */ }
+    }
     // Free-cloud rate-limit fallback: say in the live activity view which provider took over, and why.
     if (event.eventType === 'cloud_provider_switched') {
       const m = (event.metadata ?? {}) as Record<string, unknown>;

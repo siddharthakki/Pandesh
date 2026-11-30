@@ -1,0 +1,16 @@
+{
+  "name": "pandesh-activity-office",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Optional activity office for Pandesh: a read-only 3D view of its activity. Built by ../esbuild.mjs into ../renderer/office. Based on GENERAL009/Agent-Office (MIT).",
+  "dependencies": {
+    "@react-three/drei": "^9.117.0",
+    "@react-three/fiber": "^8.17.10",
+    "@react-three/postprocessing": "^2.16.6",
+    "postprocessing": "^6.36.4",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.170.0",
+    "zustand": "^5.0.1"
+  }
+}

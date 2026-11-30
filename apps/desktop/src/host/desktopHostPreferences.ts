@@ -18,6 +18,8 @@ export interface DesktopHostPreferences {
   /** Who can reach Pandesh Mobile: nobody ('off'), the home network and Tailscale ('lan', the default), or only the
    * local `tailscale serve` proxy ('tailscale': the server listens on 127.0.0.1). */
   mobileAccess: 'off' | 'lan' | 'tailscale';
+  /** Show the optional activity office (a 3D view of Pandesh's real activity) in the tray menu. Off by default. */
+  activityOffice: boolean;
 }
 
 const DEFAULTS: DesktopHostPreferences = {
@@ -27,6 +29,7 @@ const DEFAULTS: DesktopHostPreferences = {
   wakeMuted: false,
   ttsEngine: 'piper',
   mobileAccess: 'lan',
+  activityOffice: false,
 };
 
 /**
@@ -92,6 +95,7 @@ export function readHostPreferences(dataDir: string): DesktopHostPreferences {
       wakeMuted: Boolean(raw.wakeMuted),
       ttsEngine: raw.ttsEngine === 'pocket' ? 'pocket' : 'piper',
       mobileAccess: raw.mobileAccess === 'off' || raw.mobileAccess === 'tailscale' ? raw.mobileAccess : 'lan',
+      activityOffice: raw.activityOffice === true,
     };
   } catch {
     return { ...DEFAULTS };

@@ -16,6 +16,7 @@ import {
 } from 'electron';
 import { DesktopSession } from './host/desktopSession';
 import { DESIGN_PREVIEW_SCHEME, DesignPreviewStore, isDesignPreviewUrl } from './host/designPreview';
+import { OFFICE_SCHEME, createActivityOffice, type ActivityOffice } from './host/activityOffice';
 import { isScenePage } from '../../../core/shared/workshop/scenePage';
 import { checkDesignHtml } from '../../../core/shared/workshop/design';
 import {
@@ -199,7 +200,12 @@ app.setPath('userData', desktopUserData);
 
 // The Design workshop's preview scheme (host/designPreview.ts): registered before the app is ready, as Electron
 // requires. Not bypassCSP, no fetch, no service workers: a preview page gets nothing a web page would not.
-protocol.registerSchemesAsPrivileged([{ scheme: DESIGN_PREVIEW_SCHEME, privileges: { standard: true, secure: true } }]);
+// The optional activity office (host/activityOffice.ts) serves its own files over pandesh-office: with fetch, which its
+// 3D models need; that scheme is answered only inside the office window's own session.
+protocol.registerSchemesAsPrivileged([
+  { scheme: DESIGN_PREVIEW_SCHEME, privileges: { standard: true, secure: true } },
+  { scheme: OFFICE_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
 const designPreviews = new DesignPreviewStore();
 /** The three.js scene runtime as text, read once: the preview inlines it into a 3D scene page (host/designPreview.ts). */
 let sceneRuntimeText: string | null = null;
@@ -270,6 +276,8 @@ async function chatgptConnectorView(): Promise<import('./ipc').ChatgptConnectorV
 }
 let window: BrowserWindow | undefined;
 let popoutWindow: BrowserWindow | undefined;
+/** Optional activity office; created on first open (host/activityOffice.ts). */
+let activityOffice: ActivityOffice | undefined;
 let tray: JarvisTrayController | undefined;
 let isQuitting = false;
 let isShuttingDown = false;
@@ -329,6 +337,7 @@ function syncTrayFromSession(): void {
     wakeMuted: Boolean(snap.wakeWord?.muted),
     speaking: Boolean(snap.speaking),
     openAtLogin: prefs.openAtLogin,
+    activityOffice: prefs.activityOffice,
     windowHidden,
     mobileServerStatus: mobileStatus,
   });
@@ -812,6 +821,21 @@ async function ensureMainWindow(): Promise<BrowserWindow> {
   return window;
 }
 
+/** Opens the optional activity office (read-only view of Pandesh's activity). Only when the owner turned it on. */
+function openActivityOffice(): void {
+  if (!prefs.activityOffice || !session) return;
+  const s = session;
+  activityOffice ??= createActivityOffice({
+    officeDir: path.join(__dirname, '..', 'renderer', 'office'),
+    preload: path.join(__dirname, 'officePreload.js'),
+    icon: createAppIcon(),
+    subscribe: (listener) => s.onRuntimeEvent(listener),
+    listRuntimeEvents: (after, limit) => s.listRuntimeEvents(after, limit),
+    log: hostLog,
+  });
+  activityOffice.open();
+}
+
 function rendererEntry(): string {
   return path.join(__dirname, '..', 'renderer', 'v2', 'index.html');
 }
@@ -840,6 +864,12 @@ async function createWindow(): Promise<void> {
       syncTrayFromSession();
     },
     setOpenAtLogin: (enabled) => applyOpenAtLogin(enabled),
+    setActivityOffice: (enabled) => {
+      prefs = writeHostPreferences(dataDir, { activityOffice: enabled });
+      if (!enabled) activityOffice?.close();
+      syncTrayFromSession();
+    },
+    openActivityOffice: () => openActivityOffice(),
     quitJarvis: () => { void shutdownAndQuit(); },
     openMobileUrl: () => {
       // The phone page on this PC, without a pairing code: a code works once, and this click must not use it up.
@@ -2070,6 +2100,8 @@ if (gotSingleInstanceLock) {
     );
     startUiHealthMarker();
     await createWindow();
+    // test launches only: open the activity office at start (it still has to be turned on in this profile)
+    if (process.env.PANDESH_OPEN_ACTIVITY_OFFICE === '1') openActivityOffice();
     powerMonitor.on('resume', () => {
       hostLog('host resume — reconciling reminders');
       void session?.reconcileRemindersAfterResume('resume').then(() => sendSnapshot()).catch((err) => {

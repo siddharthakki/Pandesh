@@ -27,6 +27,7 @@ describe('desktop host preferences', () => {
       wakeMuted: false,
       ttsEngine: 'piper',
       mobileAccess: 'lan',
+      activityOffice: false,
     });
     const next = writeHostPreferences(dir, {
       firstCloseExplained: true,
@@ -38,6 +39,10 @@ describe('desktop host preferences', () => {
     expect(next.wakeEnabled).toBe(true);
     expect(fs.existsSync(hostPreferencesPath(dir))).toBe(true);
     expect(readHostPreferences(dir).openAtLogin).toBe(true);
+    // the optional activity office stays off unless the owner turns it on; a non-boolean value never turns it on
+    expect(writeHostPreferences(dir, { activityOffice: true }).activityOffice).toBe(true);
+    fs.writeFileSync(hostPreferencesPath(dir), JSON.stringify({ activityOffice: 'yes' }));
+    expect(readHostPreferences(dir).activityOffice).toBe(false);
   });
 });
 

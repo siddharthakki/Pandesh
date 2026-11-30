@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Own files only (pandesh-office:), no network of any kind. Models load through fetch/blob from the same origin. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob:; font-src 'self'; worker-src 'self' blob:">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pandesh — Activity office</title>
+    <link rel="stylesheet" href="office.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="office.js"></script>
+  </body>
+</html>
