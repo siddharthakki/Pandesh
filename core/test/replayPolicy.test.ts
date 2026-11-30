@@ -99,6 +99,29 @@ describe('an interrupted background task after a restart', () => {
     expect(getBackgroundTask(db, task.id)!.error).toMatch(/gmail_send_draft/);
   });
 
+  it('an unknown checkpoint (a stage the task does not know, or its state missing) is interrupted', async () => {
+    grantGmailRead();
+    const task = interruptedTask({ stage: 'somewhere_else' });
+    expect((await recover()).calls).toEqual([]);
+    expect(getBackgroundTask(db, task.id)!.error).toMatch(/no saved point to continue from/);
+  });
+
+  it('a non-read call on an EARLIER attempt of the task (named by its checkpoints) is found too', async () => {
+    grantGmailRead();
+    const task = interruptedTask();
+    const earlier = task.attemptId;
+    db.run("INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt) VALUES ('ti_old_move', ?, 'move_path', '{}', 'succeeded', ?)", [earlier, new Date().toISOString()]);
+    db.run('UPDATE background_tasks SET checkpoints = ? WHERE id = ?', [JSON.stringify([{ kind: 'task_resumed', summary: 's', timestamp: new Date().toISOString(), metadata: { previousAttemptId: earlier } }]), task.id]);
+    // The task now runs under a fresh attempt; the move is only on the earlier one.
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'test' });
+    const { task: other } = startGmailContractExtractionTask(db, undefined, { conversationId: conv.id, objective: 'x' }, { autoStart: false });
+    db.run("DELETE FROM background_tasks WHERE id = ?", [other.id]);
+    db.run('UPDATE background_tasks SET attemptId = ? WHERE id = ?', [other.attemptId, task.id]);
+    transitionAttempt(db, other.attemptId, { toStatus: 'running', actor: 'core:background_worker' });
+    expect((await recover()).calls).toEqual([]);
+    expect(getBackgroundTask(db, task.id)!.error).toMatch(/move_path/);
+  });
+
   it('the budget survives restarts: after 2 automatic continuations the third interruption is left to the person', async () => {
     grantGmailRead();
     const task = interruptedTask({ autoResume: { count: MAX_AUTO_RESUMES, lastAt: new Date(Date.now() - 3600_000).toISOString() } });

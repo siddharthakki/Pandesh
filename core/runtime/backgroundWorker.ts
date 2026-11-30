@@ -52,7 +52,7 @@ import { CoreError } from '../domain/errors';
 import { nowIso } from '../domain/ids';
 import { enqueueNotification } from '../domain/notificationOutbox';
 import { hasConnectorPermission } from '../domain/connectors';
-import { decideAutoResume, ledgerFacts, type AutoResumeFacts } from './replayPolicy';
+import { decideAutoResume, ledgerFacts, type AutoResumeDecision, type AutoResumeFacts } from './replayPolicy';
 
 export const BACKGROUND_WORKER_ACTOR = 'core:background_worker';
 export const BACKGROUND_WORKER_CLIENT_ID = 'core:background_worker';
@@ -1031,13 +1031,23 @@ const READ_ONLY_BACKGROUND_TASKS: ReadonlySet<string> = new Set(['gmail_contract
 /** Build 237: what the replay policy needs to know about an interrupted background task. */
 export function backgroundResumeFacts(db: CoreDatabase, task: BackgroundTaskRecord): AutoResumeFacts {
   const payload = task.payload ?? {};
-  const ledger = ledgerFacts(db, [task.attemptId], GMAIL_EXTRACTION_READS);
+  // Every attempt this task has had (a resume runs under a new one): the current one and those its checkpoints name.
+  const attemptIds = new Set<string>([task.attemptId]);
+  for (const c of task.checkpoints ?? []) {
+    const m = ((c as { metadata?: Record<string, unknown> }).metadata ?? {}) as Record<string, unknown>;
+    for (const key of ['attemptId', 'previousAttemptId']) if (typeof m[key] === 'string' && m[key]) attemptIds.add(m[key] as string);
+  }
+  const ledger = ledgerFacts(db, [...attemptIds], GMAIL_EXTRACTION_READS);
   const recorded = Array.isArray(payload.toolCallsRecorded) ? (payload.toolCallsRecorded as Array<{ tool?: unknown }>) : [];
   const recordedNonReads = recorded.map((c) => String(c.tool ?? '')).filter((t) => t && !GMAIL_EXTRACTION_READS.has(t));
   const autoResume = (payload.autoResume ?? {}) as { count?: number; lastAt?: string };
   const authorized = hasConnectorPermission(db, 'gmail', 'read');
+  // A real checkpoint: a stage this task's code knows, with the state that stage continues from.
+  const checkpointValid = payload.stage === 'search'
+    || (payload.stage === 'inspect_threads' && Array.isArray(payload.candidateThreadIds)
+      && (payload.processedThreadIds === undefined || Array.isArray(payload.processedThreadIds)));
   return {
-    checkpointValid: typeof payload.stage === 'string' && payload.stage.length > 0,
+    checkpointValid,
     authorized,
     authorizationDetail: authorized ? undefined : 'Pandesh is no longer allowed to read Gmail',
     readOnlyKind: READ_ONLY_BACKGROUND_TASKS.has(task.taskType),
@@ -1083,7 +1093,11 @@ export async function recoverBackgroundTasks(
   for (const task of pending) {
     if (activeWorkerControllers.has(task.id)) continue;
     // In progress with no worker in this process: it was interrupted (a restart). Build 237: never replayed blindly.
-    const decision = decideAutoResume(backgroundResumeFacts(db, task));
+    // Facts that cannot be established mean the task is interrupted, never replayed.
+    let decision: AutoResumeDecision;
+    try { decision = decideAutoResume(backgroundResumeFacts(db, task)); } catch (error) {
+      decision = { action: 'interrupt', reason: `its recorded state could not be read (${error instanceof Error ? error.message : String(error)})` };
+    }
     if (decision.action === 'wait') continue;
     if (decision.action === 'interrupt') {
       markBackgroundTaskInterrupted(db, broadcaster, task, decision.reason);
