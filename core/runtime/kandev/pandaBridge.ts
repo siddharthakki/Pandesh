@@ -36,7 +36,7 @@ import { asksForTests, isReadOnlyIntent, resolveTaskIntent, type TaskIntent, typ
 import { allDeclarations, BUILTIN_WORKFLOWS, routeTask, trackRecords } from './capabilityRegistry';
 import { judgeTests, type TestComparison } from './projectTests';
 import {
-  DEV_ACTOR, GRANT_REVOKED_TAG, TESTS_TAG, AGENT_IDS, approveDevStoryReview, checkoutFingerprint, devSpec, devStoryChangeDiff, devStoryDetail, devStoryWorkerEvents, dispatchDevStories, isLocalModel, planDevStories, retryDevStory, stopDevStory, usesLocalGpu, type DevAgent, type DevStorySpec,
+  DEV_ACTOR, GRANT_REVOKED_TAG, TESTS_TAG, AGENT_IDS, approveDevStoryReview, bindBridgeConsent, checkoutFingerprint, devSpec, devStoryChangeDiff, devStoryDetail, devStoryWorkerEvents, dispatchDevStories, isLocalModel, planDevStories, retryDevStory, stopDevStory, usesLocalGpu, type DevAgent, type DevStorySpec,
 } from './devStories';
 import { unavailableDiff, type ChangeDiff } from './changeDiff';
 
@@ -616,6 +616,8 @@ async function startAcp(rt: BridgeRuntime, task: BridgeTaskRecord, agent: DevAge
     storyIds = plan.stories.map(s => s.id);
     storyId = storyIds[0]!;
     projectId = plan.projectId;
+    // The owner approved this task (consent gate above): bind it to the stories it just created, as they are now.
+    bindBridgeConsent(db, storyIds ?? [storyId!], task.id);
     attachBridgeExecution(db, task.id, { projectId, storyId, workspacePath: workspace });
   } else if (!storyId && inspection?.mode === 'code') {
     // A5: the change is made in Kandev's worktree of the private copy, verified, held for the owner's review, then integrated onto a
@@ -637,6 +639,8 @@ async function startAcp(rt: BridgeRuntime, task: BridgeTaskRecord, agent: DevAge
     });
     storyId = plan.stories[0].id;
     projectId = plan.projectId;
+    // The owner approved this task (consent gate above): bind it to the stories it just created, as they are now.
+    bindBridgeConsent(db, storyIds ?? [storyId!], task.id);
     attachBridgeExecution(db, task.id, { projectId, storyId, workspacePath: workspace });
   } else if (!storyId && inspection) {
     workspace = inspection.cloneDir;
@@ -656,6 +660,8 @@ async function startAcp(rt: BridgeRuntime, task: BridgeTaskRecord, agent: DevAge
     });
     storyId = plan.stories[0].id;
     projectId = plan.projectId;
+    // The owner approved this task (consent gate above): bind it to the stories it just created, as they are now.
+    bindBridgeConsent(db, storyIds ?? [storyId!], task.id);
     attachBridgeExecution(db, task.id, { projectId, storyId, workspacePath: workspace });
   } else if (!storyId) {
     // No project: an answer-only task (dispatch refused anything that may change files). The worker's working directory is an empty
@@ -673,6 +679,8 @@ async function startAcp(rt: BridgeRuntime, task: BridgeTaskRecord, agent: DevAge
     });
     storyId = plan.stories[0].id;
     projectId = plan.projectId;
+    // The owner approved this task (consent gate above): bind it to the stories it just created, as they are now.
+    bindBridgeConsent(db, storyIds ?? [storyId!], task.id);
     attachBridgeExecution(db, task.id, { projectId, storyId, workspacePath: workspace });
   }
   // A mission retried after a failed start re-dispatches all its steps (handing over is idempotent per story).

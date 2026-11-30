@@ -107,6 +107,11 @@ export interface DevStorySpec {
      */
     grant?: { id: string; expiresAt: string; steps: number };
   };
+  /**
+   * Written by Core only (`bindBridgeConsent`, never from plan input): the Panda Bridge task whose owner approval created
+   * this story, and the story's consent digest at that moment. The approval covers the story only while the digest holds.
+   */
+  bridgeConsent?: { taskId: string; digest: string };
 }
 
 /** Fingerprint of a checkout's HEAD and working-tree state (read-only git), used to prove an inspection did not touch it. */
@@ -414,21 +419,31 @@ export function cloudConsentFor(db: CoreDatabase, story: StoryRecord): string | 
     );
     if ((decided?.n ?? 0) > 0) return `card ${card.id}`;
   }
-  // A bridge approval covers only the stories its own task created: the task's story, or a mission's steps, whose project is
-  // created for that task alone ("Panda mission <task>"). Other bridge tasks plan into the shared "Panda bridge" project, so a
-  // project match there would let one old approval cover any later story in it.
-  const project = db.get<{ name: string }>('SELECT name FROM projects WHERE id = ?', [story.projectId]);
-  const tasks = db.all<{ id: string; executor: string | null; model: string | null; storyId: string | null; projectId: string | null }>(
-    'SELECT id, executor, model, storyId, projectId FROM bridge_tasks WHERE storyId = ? OR (projectId IS NOT NULL AND projectId = ?)',
-    [story.id, story.projectId],
-  );
-  for (const task of tasks) {
-    const ownStory = task.storyId === story.id || (task.projectId === story.projectId && project?.name === `Panda mission ${task.id.slice(-12)}`);
-    if (!ownStory) continue;
-    if (task.executor !== scope.agent || (task.model ?? null) !== scope.model) continue;
-    if (listApprovalEvents(db, task.id).some(e => e.event === 'approved' && e.scope?.executor === scope.agent && (e.scope?.model ?? null) === scope.model)) return `bridge task ${task.id}`;
+  // A bridge approval covers only a story that bridge task created, as it was then: Core bound the task and the story's digest
+  // when it created the story (bindBridgeConsent). Shared project names ("Panda bridge", "Panda mission <task>") prove nothing,
+  // and a story whose text, paths, branches or worker changed since needs fresh consent.
+  const binding = devSpec(story)?.bridgeConsent;
+  if (binding && binding.digest === scope.digest) {
+    const task = db.get<{ id: string; executor: string | null; model: string | null }>('SELECT id, executor, model FROM bridge_tasks WHERE id = ?', [binding.taskId]);
+    if (task && task.executor === scope.agent && (task.model ?? null) === scope.model
+      && listApprovalEvents(db, task.id).some(e => e.event === 'approved' && e.scope?.executor === scope.agent && (e.scope?.model ?? null) === scope.model)) {
+      return `bridge task ${task.id}`;
+    }
   }
   return null;
+}
+
+/** The Panda Bridge created these stories under its task's owner approval: bind that task and each story's digest now. */
+export function bindBridgeConsent(db: CoreDatabase, storyIds: string[], bridgeTaskId: string): void {
+  for (const id of storyIds) {
+    const story = getStory(db, id);
+    const spec = devSpec(story);
+    const scope = cloudConsentScope(story);
+    if (!spec || !scope) continue;
+    db.run('UPDATE stories SET source = ? WHERE id = ?', [
+      JSON.stringify({ ...(story.source ?? {}), devStory: { ...spec, bridgeConsent: { taskId: bridgeTaskId, digest: scope.digest } } }), id,
+    ]);
+  }
 }
 
 /** The stories a dispatch would hand over: the named ones, or every ready one of the project. */
