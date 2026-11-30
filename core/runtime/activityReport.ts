@@ -97,9 +97,9 @@ export function collectActivity(db: CoreDatabase, options: { sinceMs: number; no
             a.id AS attemptId, a.status AS status, a.failureReason AS failureReason, a.completedAt AS completedAt, a.cancelledAt AS cancelledAt, a.claimExpiresAt AS claimExpiresAt
        FROM requests r
        JOIN attempts a ON a.requestId = r.id
-      WHERE r.createdAt >= ? AND r.id != ? AND a.parentAttemptId IS NULL
+      WHERE r.createdAt >= ? AND r.id != ?
         AND r.currentMessage NOT LIKE 'M38 governed capability dispatch anchor for %' -- Core's own bookkeeping row, not a request
-        AND a.rowid = (SELECT a2.rowid FROM attempts a2 WHERE a2.requestId = r.id AND a2.parentAttemptId IS NULL ORDER BY a2.createdAt DESC, a2.rowid DESC LIMIT 1)
+        AND a.rowid = (SELECT a2.rowid FROM attempts a2 WHERE a2.requestId = r.id ORDER BY a2.createdAt DESC, a2.rowid DESC LIMIT 1)
       ORDER BY r.createdAt DESC, r.rowid DESC`,
     [since, options.excludeRequestId ?? ''],
   );

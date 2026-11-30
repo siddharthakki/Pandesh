@@ -240,11 +240,22 @@ export function failAttempt(db: CoreDatabase, id: string, input: FailAttemptInpu
  * already terminal. The actual runtime is responsible for observing cancelRequestedAt
  * and terminating real model/tool processes — see docs/m32-recovery.md.
  */
-export function requestCancelAttempt(db: CoreDatabase, id: string, input: { actor: string; clientId?: string | null }): AttemptRecord {
+export function requestCancelAttempt(
+  db: CoreDatabase,
+  id: string,
+  input: {
+    actor: string;
+    clientId?: string | null;
+    /** Build 237: collects every descendant attempt the Stop reached, so the caller can abort their live runs. */
+    reached?: string[];
+  },
+): AttemptRecord {
+  let ownerActive = false;
   const result = db.transaction(() => {
     const existing = db.get<Record<string, unknown>>('SELECT * FROM attempts WHERE id = ?', [id]);
     if (!existing) throw new CoreError('not_found', `attempt '${id}' not found`);
     const fromStatus = existing.status as AttemptStatus;
+    ownerActive = !isTerminalAttemptStatus(fromStatus);
     if (isTerminalAttemptStatus(fromStatus) || existing.cancelRequestedAt) {
       // Idempotent: already terminal or already cancelling — return current state unchanged.
       return getAttempt(db, id);
@@ -273,7 +284,24 @@ export function requestCancelAttempt(db: CoreDatabase, id: string, input: { acto
   // have no parent and are not selected. Recursive and idempotent.
   for (const child of listOwnedCapabilityAttempts(db, result.id)) {
     abortCapabilityExecution(child.id);
+    input.reached?.push(child.id);
     requestCancelAttempt(db, child.id, input);
+  }
+  // Build 237 (F4): Stop follows ownership. Stopping a turn while it runs stops the work it delegated (agent children,
+  // mission steps) and the missions it started. A turn that has already finished is not reached: a mission or
+  // delegation it successfully established is a durable commitment, and stopping its finished origin does not cancel it.
+  if (ownerActive) {
+    for (const child of listDelegatedChildren(db, result.id)) {
+      input.reached?.push(child.id);
+      requestCancelAttempt(db, child.id, input);
+    }
+    const now = nowIso();
+    db.run(
+      `UPDATE missions SET cancelRequestedAt = ?, updatedAt = ?
+        WHERE parentAttemptId = ? AND cancelRequestedAt IS NULL
+          AND status NOT IN ('completed', 'completed_with_issues', 'cancelled', 'interrupted', 'failed')`,
+      [now, now, result.id],
+    );
   }
   return result;
 }
@@ -373,9 +401,24 @@ export function settleCancelledAttempt(
   return confirmAttemptCancelled(db, id, input);
 }
 
+/** The governed-capability anchors an owner created (settled with the owner's outcome when it ends). */
 function listOwnedCapabilityAttempts(db: CoreDatabase, ownerAttemptId: string): AttemptRecord[] {
   return db.all<Record<string, unknown>>(
-    'SELECT * FROM attempts WHERE parentAttemptId = ? ORDER BY createdAt',
+    `SELECT a.* FROM attempts a JOIN requests r ON r.id = a.requestId
+      WHERE a.parentAttemptId = ? AND r.routeReason = 'm38_capability_dispatch' ORDER BY a.createdAt`,
+    [ownerAttemptId],
+  ).map(rowToAttempt);
+}
+
+/**
+ * Build 237 (F4): the work an owner delegated (agent children and mission steps). Unlike an anchor, a child is never
+ * settled with its owner's outcome (an owner that completed must not mark its child's work done); only a Stop reaches it.
+ */
+function listDelegatedChildren(db: CoreDatabase, ownerAttemptId: string): AttemptRecord[] {
+  return db.all<Record<string, unknown>>(
+    `SELECT a.* FROM attempts a JOIN requests r ON r.id = a.requestId
+      WHERE a.parentAttemptId = ? AND r.routeReason IS NOT 'm38_capability_dispatch'
+        AND a.status NOT IN ('completed', 'failed', 'cancelled') ORDER BY a.createdAt`,
     [ownerAttemptId],
   ).map(rowToAttempt);
 }
@@ -550,9 +593,10 @@ export function retryAttempt(db: CoreDatabase, input: RetryAttemptInput): Attemp
         }
       : undefined);
     db.run(
-      `INSERT INTO attempts (id, requestId, predecessorAttemptId, kind, status, createdAt, updatedAt, revision)
-       VALUES (?, ?, ?, ?, 'created', ?, ?, 1)`,
-      [id, predecessor.requestId, input.predecessorAttemptId, predecessor.kind, now, now],
+      // Build 237 (F4): a retry or reroute of a delegated child is still owned by the same parent.
+      `INSERT INTO attempts (id, requestId, predecessorAttemptId, parentAttemptId, kind, status, createdAt, updatedAt, revision)
+       VALUES (?, ?, ?, ?, ?, 'created', ?, ?, 1)`,
+      [id, predecessor.requestId, input.predecessorAttemptId, (predecessor.parentAttemptId as string | null) ?? null, predecessor.kind, now, now],
     );
     const context = createAttemptContext(db, id, getRequest(db, String(predecessor.requestId)), {
       contextIdentity: predecessorContext.contextIdentity,
@@ -683,9 +727,10 @@ export function rerouteAttempt(db: CoreDatabase, input: RerouteAttemptInput): At
         } as ModelSelectionEvidence
       : undefined;
     db.run(
-      `INSERT INTO attempts (id, requestId, predecessorAttemptId, kind, status, createdAt, updatedAt, revision)
-       VALUES (?, ?, ?, ?, 'created', ?, ?, 1)`,
-      [id, predecessor.requestId, input.predecessorAttemptId, predecessor.kind, now, now],
+      // Build 237 (F4): a retry or reroute of a delegated child is still owned by the same parent.
+      `INSERT INTO attempts (id, requestId, predecessorAttemptId, parentAttemptId, kind, status, createdAt, updatedAt, revision)
+       VALUES (?, ?, ?, ?, ?, 'created', ?, ?, 1)`,
+      [id, predecessor.requestId, input.predecessorAttemptId, (predecessor.parentAttemptId as string | null) ?? null, predecessor.kind, now, now],
     );
     const context = createAttemptContext(db, id, getRequest(db, String(predecessor.requestId)), {
       contextIdentity: predecessorContext.contextIdentity,

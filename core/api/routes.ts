@@ -1476,9 +1476,12 @@ export function buildRouter(
     const key = requireIdempotencyKey(ctx);
     return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: `attempts.cancel:${match.params.id}` }, ctx.body, () =>
       withRuntimeBroadcast(ctx, broadcaster, () => {
-        const result = attempts.requestCancelAttempt(ctx.db, match.params.id, { actor: ctx.actor, clientId: ctx.clientId });
-        // Real cancellation: abort the live in-process model call, not just the status flag.
+        const reached: string[] = [];
+        const result = attempts.requestCancelAttempt(ctx.db, match.params.id, { actor: ctx.actor, clientId: ctx.clientId, reached });
+        // Real cancellation: abort the live in-process model call, not just the status flag — the turn's and every
+        // descendant's the Stop reached (Build 237).
         executor?.cancel(match.params.id);
+        for (const child of reached) executor?.cancel(child);
         return { status: 200, body: result };
       }),
     );

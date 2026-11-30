@@ -95,7 +95,7 @@ export function listTaskOverview(db: CoreDatabase, limit = 20, nowMs: number = D
     FROM attempts a
     JOIN requests r ON r.id = a.requestId
     LEFT JOIN attempt_contexts c ON c.attemptId = a.id
-    WHERE a.parentAttemptId IS NULL AND a.kind IN (${kinds})
+    WHERE a.kind IN (${kinds})
       AND r.routeReason IS NOT '${CAPABILITY_DISPATCH_ROUTE_REASON}'`;
   const recent = db.all<Record<string, unknown>>(`${select} ORDER BY a.updatedAt DESC LIMIT ?`, [...TOP_LEVEL_KINDS, cap]);
   // A long-running task must stay listed however many newer tasks exist.

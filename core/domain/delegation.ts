@@ -53,6 +53,9 @@ export function startDelegation(db: CoreDatabase, input: {
       correlationId: `delegation:${handoff.id}`,
       idempotencyKey: `delegation:${handoff.id}`,
     } as Parameters<typeof submitRequest>[1]);
+    // Build 237 (F4): the child is owned by the attempt that delegated it (a mission step by the mission's lead turn), so
+    // a Stop on that turn reaches it. Before, only agent_handoffs knew, and the generic propagation never fired.
+    db.run('UPDATE attempts SET parentAttemptId = ? WHERE id = ?', [input.parentAttemptId, submitted.attempt.id]);
     // A parent without its own agent scope is an ordinary Pandesh turn: it delegates within the user's turn
     // (the conversation's folder; internet only with the user's OK).
     const parentEffective = parentScope ?? chiefDelegationScope(workspaceRoot);
