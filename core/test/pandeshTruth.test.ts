@@ -139,6 +139,7 @@ describe('status questions are answered from recorded state, without a workspace
     'What time zone is this reminder in?',
     'Move my dentist reminder to Friday.',
     'Mark my ticket reminder as done.',
+    'Click the button named Press Me in the window titled PandeshTestWindow, then tell me what the status label says.',
   ])('does not hijack %j', (text) => expect(classifyStatusRequest(text, true)).toBeNull());
 
   it('lists reminders in local time with the zone named, and "due today" keeps only today (micro-tests REM-009, REM-021)', () => {
