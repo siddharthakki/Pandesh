@@ -20,6 +20,7 @@ const bridge = {
   retryGmailProbe: vi.fn(async () => base),
   disconnectGmail: vi.fn(async () => base),
   allowInboxOrganization: vi.fn(async () => base),
+  allowGoogleAccess: vi.fn(async () => base),
   saveGoogleOAuthClient: vi.fn(async (_id: string, _secret: string) => base),
   clearGoogleOAuthClient: vi.fn(async () => base),
   importGoogleOAuthClientFile: vi.fn(async () => ({ cancelled: false })),
@@ -97,6 +98,21 @@ describe('v2 Connections view', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
     await waitFor(() => expect(bridge.disconnectGmail).toHaveBeenCalledTimes(1));
     expect(screen.getByRole('button', { name: 'Allow inbox organization' })).toBeTruthy();
+  });
+
+  it('signed in but Core holds no grant (Build 235 withdrew it): says so and offers Allow, through the host', async () => {
+    const signedIn = { ...base, clientSource: 'saved' as const, connected: true, verified: true, accountEmail: 'user@example.com', calendarAccess: 'granted' as const };
+    mount({ ...signedIn, coreAccess: { gmail: false, calendar: false } }, true);
+    expect(screen.getAllByText('Not allowed').length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Allow Pandesh to use Gmail' }));
+    await waitFor(() => expect(bridge.allowGoogleAccess).toHaveBeenCalledTimes(1));
+    cleanup();
+    // Granted (or Core not asked yet): no Allow button, the usual wording.
+    mount({ ...signedIn, coreAccess: { gmail: true, calendar: true } }, true);
+    expect(screen.queryByRole('button', { name: 'Allow Pandesh to use Gmail' })).toBeNull();
+    cleanup();
+    mount({ ...signedIn, coreAccess: null }, true);
+    expect(screen.queryByRole('button', { name: 'Allow Pandesh to use Gmail' })).toBeNull();
   });
 
   it('opens Google Cloud pages through the host, never inside the app', () => {

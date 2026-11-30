@@ -19,6 +19,8 @@ export interface GmailStatus {
   inboxOrganization?: 'granted' | 'not_granted';
   calendarAccess?: 'granted' | 'not_granted';
   calendarBlocker?: string | null;
+  /** Core's own read grant (a signed-in account can have none, e.g. after Build 235 withdrew unproven grants). */
+  coreAccess?: { gmail: boolean; calendar: boolean } | null;
   recovery?: { code: string; title: string; steps: string[]; link?: { label: string; url: string } } | null;
 }
 
@@ -72,9 +74,12 @@ export function serviceRows(g: GmailStatus, state: GoogleState, calendarVerified
     g.connected && g.inboxOrganization === 'granted' ? { tone: 'ok', chip: 'Allowed', detail: 'Pandesh can move mail to Promotions, label and archive it after you approve each change, and undo it. It never deletes mail.' }
       : g.connected ? { tone: 'neutral', chip: 'Not allowed', detail: 'Optional. Reading and drafting work without it. Allow it to let Pandesh organize mail after you approve each change; it never deletes mail.' }
         : { tone: 'neutral', chip: 'Not allowed', detail: 'Connect Google first. Inbox organization is a separate, optional permission.' };
+  // Signed in, but Pandesh may not use it: Core holds no grant (Build 236). Said plainly, with the Allow button below.
+  const blockedBy = (which: 'gmail' | 'calendar') => g.connected && g.coreAccess != null && !g.coreAccess[which];
+  const notAllowed = { tone: 'warn' as const, chip: 'Not allowed', detail: 'Signed in, but Pandesh may not use it yet. Press Allow to let Pandesh read it again.' };
   return [
-    { id: 'gmail', label: 'Gmail', ...gmail },
-    { id: 'calendar', label: 'Calendar', ...calendar },
+    { id: 'gmail', label: 'Gmail', ...(blockedBy('gmail') ? notAllowed : gmail) },
+    { id: 'calendar', label: 'Calendar', ...(blockedBy('calendar') && g.calendarAccess === 'granted' ? notAllowed : calendar) },
     { id: 'organize', label: 'Inbox organization', ...organize },
   ];
 }
@@ -86,6 +91,8 @@ export function googleActions(g: GmailStatus, state: GoogleState) {
     connectLabel: state === 'connecting' ? 'Opening Google…' : state === 'problem-disconnected' ? 'Try again' : 'Connect Google',
     cancel: state === 'connecting',
     allowOrganize: g.connected && state === 'connected' && g.inboxOrganization !== 'granted',
+    /** Signed in, but Core holds no grant for Gmail (or Calendar, when Google granted it). */
+    allowAccess: g.connected && g.coreAccess != null && (!g.coreAccess.gmail || (g.calendarAccess === 'granted' && !g.coreAccess.calendar)),
     check: g.connected,
     disconnect: g.connected,
     disconnectLabel: state === 'problem' ? 'Disconnect and start over' : 'Disconnect',

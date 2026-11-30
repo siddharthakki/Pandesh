@@ -37,6 +37,11 @@ describe('test-copy guard', () => {
     const inbox = main.slice(main.indexOf('ipcMain.handle(DESKTOP_CHANNELS.allowInboxOrganization'), main.indexOf('ipcMain.handle(DESKTOP_CHANNELS.saveGoogleOAuthClient'));
     expect(inbox.indexOf('googleConnectRefusal(')).toBeGreaterThan(-1);
     expect(inbox.indexOf('googleConnectRefusal(')).toBeLessThan(inbox.indexOf('session.allowInboxOrganization()'));
+    // Build 236: Allow for a signed-in account follows the same rule.
+    const allow = main.slice(main.indexOf('ipcMain.handle(DESKTOP_CHANNELS.allowGoogleAccess'), main.indexOf('ipcMain.handle(DESKTOP_CHANNELS.saveGoogleOAuthClient'));
+    expect(allow.indexOf('session.allowGoogleAccess()')).toBeGreaterThan(-1);
+    expect(allow.indexOf('googleConnectRefusal(')).toBeGreaterThan(-1);
+    expect(allow.indexOf('googleConnectRefusal(')).toBeLessThan(allow.indexOf('session.allowGoogleAccess()'));
     const clear = main.slice(main.indexOf('ipcMain.handle(DESKTOP_CHANNELS.clearGoogleOAuthClient'));
     expect(clear.slice(0, 400)).toContain("hostLog('Google OAuth client removed");
   });

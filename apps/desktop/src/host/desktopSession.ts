@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { CoreLauncher, defaultCorePath } from '../../../../src/core-client/CoreLauncher';
 import { CoreClient } from '../../../../src/core-client/CoreClient';
 import { discardForeignDiscoveryRecord, lifecycleAddress, probeOwnedCore } from '../../../../src/core-client/coreOwnership';
-import type { RuntimeEventRecord, RuntimeTokenFrame, ConnectorId, ApprovalRecord, CapabilityDispatchResult } from '../../../../core/shared/wireTypes';
+import type { RuntimeEventRecord, RuntimeTokenFrame, ConnectorId, ConnectorStatus, ApprovalRecord, CapabilityDispatchResult } from '../../../../core/shared/wireTypes';
 import {
   assertLocalModelInstalled,
   buildDesktopCoreExtraEnv,
@@ -383,6 +383,8 @@ export class DesktopSession {
   /** Last failed browser sign-in (never a token). Cleared on the next attempt. */
   private googleConnectError: string | null = null;
   private googleConnecting = false;
+  /** Core's read grant for Gmail / Calendar (a signed-in account can still have none). Null until Core has answered. */
+  private googleCoreAccess: { gmail: boolean; calendar: boolean } | null = null;
   /** A single in-flight Gmail UI action approval, entirely independent of
    * the chat/task `this.pending` slot — Gmail's Search/Thread/Draft surface
    * is driven directly by the renderer, never by a Saath Kar attempt. */
@@ -1040,6 +1042,7 @@ export class DesktopSession {
       calendarAccess: cache.scopes.includes(GOOGLE_CALENDAR_SCOPE) ? 'granted' : 'not_granted',
       inboxOrganization: cache.scopes.includes(GMAIL_MODIFY_SCOPE) ? 'granted' : 'not_granted',
       calendarBlocker: cache.calendarBlocker,
+      coreAccess: this.googleCoreAccess,
       helperStaged: this.googleHelperPath() !== null,
       recovery: classifyGoogleError(failure),
     };
@@ -1105,13 +1108,47 @@ export class DesktopSession {
     } finally {
       this.googleConnecting = false;
     }
+    await this.refreshGoogleCoreAccess();
     return this.gmailStatus();
+  }
+
+  /**
+   * "Allow" on a Google account that is still signed in but whose Pandesh access is not granted (Build 236: Build 235 withdrew
+   * grants that no person had made; the only way back was Disconnect → Connect Google). The person's click in the app, sent
+   * through the host like every grant, so Core records it as a person's decision. Nothing else changes.
+   */
+  async allowGoogleAccess(): Promise<DesktopSnapshot['gmail']> {
+    this.googleConnectError = null;
+    try {
+      await this.grantGmailPermissions();
+    } catch (err) {
+      this.googleConnectError = err instanceof Error ? err.message : String(err);
+    }
+    await this.refreshGoogleCoreAccess();
+    return this.gmailStatus();
+  }
+
+  /** Core's own read grant for Gmail and Calendar; unknown (null) until Core has answered once. */
+  private async refreshGoogleCoreAccess(): Promise<void> {
+    try {
+      const { connectors } = await this.requireClient().listConnectors();
+      this.setGoogleCoreAccess(connectors);
+    } catch {
+      /* unknown: the card keeps its sign-in wording */
+    }
+  }
+
+  private setGoogleCoreAccess(connectors: ConnectorStatus[]): void {
+    const read = (id: string) => Boolean(connectors.find((c) => c.id === id)?.permissions?.read);
+    if (!connectors.some((c) => c.id === 'gmail')) return;
+    this.googleCoreAccess = { gmail: read('gmail'), calendar: read('google_calendar') };
   }
 
   async disconnectGmail(): Promise<DesktopSnapshot['gmail']> {
     this.googleConnectError = null;
     await this.gmailTokenManager.disconnect();
     await this.revokeGmailPermissions();
+    await this.refreshGoogleCoreAccess();
     this.pendingGmailApproval = null;
     return this.gmailStatus();
   }
@@ -1136,6 +1173,7 @@ export class DesktopSession {
    * without touching OAuth connection state at all. */
   async retryGmailProbe(): Promise<DesktopSnapshot['gmail']> {
     await this.gmailTokenManager.retryProbe();
+    await this.refreshGoogleCoreAccess();
     return this.gmailStatus();
   }
 
@@ -1497,6 +1535,7 @@ export class DesktopSession {
     this.client = client;
     this.coreBaseUrl = baseUrl;
     await client.start();
+    void this.refreshGoogleCoreAccess();
   }
 
   /**
@@ -3476,6 +3515,7 @@ export class DesktopSession {
       // defaults rather than blocking the whole Everyday Tools refresh.
       client.listConnectors().catch(() => ({ connectors: [] })),
     ]);
+    this.setGoogleCoreAccess(connectorsResult.connectors);
     this.everydayTools = {
       timezone,
       alertsWhileClosed: true,

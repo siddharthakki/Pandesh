@@ -184,6 +184,7 @@ const desktopApi = {
   confirmNavigation: (navigationId: string, ok: boolean, detail?: string, surface?: 'v2' | 'classic'): Promise<{ recorded: boolean }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.confirmNavigation, navigationId, ok, detail, surface),
   allowInboxOrganization: (): Promise<DesktopGmailStatus> => ipcRenderer.invoke(DESKTOP_CHANNELS.allowInboxOrganization),
+  allowGoogleAccess: (): Promise<DesktopGmailStatus> => ipcRenderer.invoke(DESKTOP_CHANNELS.allowGoogleAccess),
   saveGoogleOAuthClient: (clientId: string, clientSecret: string): Promise<DesktopGmailStatus> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.saveGoogleOAuthClient, clientId, clientSecret),
   clearGoogleOAuthClient: (): Promise<DesktopGmailStatus> => ipcRenderer.invoke(DESKTOP_CHANNELS.clearGoogleOAuthClient),

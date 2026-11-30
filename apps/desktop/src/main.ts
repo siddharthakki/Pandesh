@@ -1263,6 +1263,20 @@ function registerIpc(): void {
     sendSnapshot();
     return result;
   });
+  ipcMain.handle(DESKTOP_CHANNELS.allowGoogleAccess, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    // Grants Gmail/Calendar access for the signed-in account: the same test-copy rule and log line as Connect.
+    const refusal = googleConnectRefusal(dataDir, realDesktopDataDirFromOs());
+    if (refusal) {
+      hostLog(`Google access refused: ${refusal}`);
+      throw new Error(refusal);
+    }
+    hostLog(`Google access (Gmail/Calendar tiers) allowed from the Pandesh window (profile ${dataDir})`);
+    const result = await session.allowGoogleAccess();
+    hostLog(`Google access finished: gmail=${result.coreAccess?.gmail ?? 'unknown'} calendar=${result.coreAccess?.calendar ?? 'unknown'}`);
+    sendSnapshot();
+    return result;
+  });
   ipcMain.handle(DESKTOP_CHANNELS.saveGoogleOAuthClient, async (_event, clientId: string, clientSecret: string) => {
     if (!session) throw new Error('desktop session is not started');
     const result = session.saveGoogleOAuthClient(String(clientId ?? ''), String(clientSecret ?? ''));

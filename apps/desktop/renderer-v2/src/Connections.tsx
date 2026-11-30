@@ -100,6 +100,7 @@ export function Connections({ snapshot, refresh }: { snapshot: Snapshot | null; 
           )}
           <div className="actions">
             {can.connect && <button type="button" className="btn primary small" disabled={blocked} onClick={connect}>{can.connectLabel}</button>}
+            {can.allowAccess && <button type="button" className="btn primary small" disabled={blocked} onClick={() => { setNote(''); void run('checking', () => api.allowGoogleAccess()); }}>Allow Pandesh to use Gmail</button>}
             {can.cancel && <button type="button" className="btn small" onClick={() => void api.cancelGoogleConnect().catch((err) => setNote(errorText(err)))}>Cancel sign-in</button>}
             {can.allowOrganize && <button type="button" className="btn small" disabled={blocked} onClick={() => { setNote('Approve the inbox organization permission in your browser.'); void run('connecting', () => api.allowInboxOrganization()); }}>Allow inbox organization</button>}
             {can.disconnect && <button type="button" className="btn small" disabled={blocked} onClick={() => { setNote(''); void run('checking', () => api.disconnectGmail()); }}>{can.disconnectLabel}</button>}
