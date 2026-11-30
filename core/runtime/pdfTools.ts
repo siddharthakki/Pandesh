@@ -30,6 +30,16 @@ function inside(root: string, p: string): string | null {
 }
 const no = (reason: string, detail: string): PdfPlan => ({ ok: false, reason, text: `NOT DONE: ${detail} Nothing was changed.` });
 
+/** The real location (links and junctions resolved) must stay inside the real selected folder. */
+function realInside(root: string, p: string): boolean {
+  try {
+    const r = fs.realpathSync.native(root);
+    const rp = fs.realpathSync.native(p);
+    const rel = path.relative(r, rp);
+    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  } catch { return false; }
+}
+
 function checkInput(root: string, raw: string): { ok: true; full: string; rel: string } | { ok: false; plan: PdfPlan } {
   const full = path.resolve(root, raw);
   const rel = inside(root, full);
@@ -38,6 +48,7 @@ function checkInput(root: string, raw: string): { ok: true; full: string; rel: s
   let st: fs.Stats;
   try { st = fs.lstatSync(full); } catch { return { ok: false, plan: no('input does not exist', `${rel} does not exist in ${root}. Use list_directory to see the real file names.`) }; }
   if (st.isSymbolicLink() || !st.isFile()) return { ok: false, plan: no('input is not a regular file', `${rel} is not a regular file.`) };
+  if (!realInside(root, full)) return { ok: false, plan: no('input resolves outside the selected folder', `${rel} resolves outside the selected folder (a link or junction).`) };
   return { ok: true, full, rel };
 }
 
@@ -53,6 +64,7 @@ function checkOutput(root: string, raw: string, inputs: string[]): { ok: true; f
   if (inputs.some((i) => i.toLowerCase() === full.toLowerCase())) return { ok: false, plan: no('output is an input', `${rel} is one of the inputs; the result needs a new name.`) };
   if (fs.existsSync(full)) return { ok: false, plan: no('output exists', `${rel} already exists and PDF tools never overwrite a file. Ask the user for another name.`) };
   try { if (!fs.statSync(path.dirname(full)).isDirectory()) return { ok: false, plan: no('output folder is a file', `${path.dirname(rel)} is a file.`) }; } catch { return { ok: false, plan: no('output folder missing', `the folder for ${rel} does not exist.`) }; }
+  if (path.dirname(full).toLowerCase() !== root.toLowerCase() && !realInside(root, path.dirname(full))) return { ok: false, plan: no('output folder resolves outside the selected folder', `the folder for ${rel} resolves outside the selected folder (a link or junction).`) };
   return { ok: true, full, rel };
 }
 
@@ -97,9 +109,10 @@ export async function performPdfPlan(plan: Extract<PdfPlan, { ok: true }>, tools
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-pdf-'));
   try {
     let expected = 0;
+    const staged = path.join(tmp, 'result.pdf');
     if (plan.kind === 'merge') {
       for (const i of plan.inputs) { const n = await pdfPageCount(i, tools, { signal: options.signal }); if (!n) return { ok: false, error: `${path.basename(i)} could not be read as a PDF (encrypted or damaged)` }; expected += n; }
-      const r = await runLocalTool(tools.pdfunite, [...plan.inputs, plan.output], { timeoutMs, signal: options.signal });
+      const r = await runLocalTool(tools.pdfunite, [...plan.inputs, staged], { timeoutMs, signal: options.signal });
       if (r.code !== 0) return { ok: false, error: `pdfunite failed: ${r.stderr.trim().slice(0, 200) || `exit ${r.code}`}` };
     } else {
       const total = await pdfPageCount(plan.inputs[0], tools, { signal: options.signal });
@@ -110,15 +123,21 @@ export async function performPdfPlan(plan: Extract<PdfPlan, { ok: true }>, tools
       if (sep.code !== 0) return { ok: false, error: `pdfseparate failed: ${sep.stderr.trim().slice(0, 200) || `exit ${sep.code}`}` };
       const parts = Array.from({ length: expected }, (_, k) => path.join(tmp, `p-${plan.first + k}.pdf`));
       if (parts.some((p) => !fs.existsSync(p))) return { ok: false, error: 'pdfseparate did not produce every page' };
-      if (parts.length === 1) fs.copyFileSync(parts[0], plan.output, fs.constants.COPYFILE_EXCL);
+      if (parts.length === 1) fs.copyFileSync(parts[0], staged, fs.constants.COPYFILE_EXCL);
       else {
-        const r = await runLocalTool(tools.pdfunite, [...parts, plan.output], { timeoutMs, signal: options.signal });
+        const r = await runLocalTool(tools.pdfunite, [...parts, staged], { timeoutMs, signal: options.signal });
         if (r.code !== 0) return { ok: false, error: `pdfunite failed: ${r.stderr.trim().slice(0, 200) || `exit ${r.code}`}` };
       }
     }
-    const got = await pdfPageCount(plan.output, tools, { signal: options.signal });
-    if (got !== expected) { try { fs.rmSync(plan.output, { force: true }); } catch { /* best effort */ } return { ok: false, error: `the new PDF has ${got ?? 'an unreadable number of'} pages, expected ${expected}; it was removed again` }; }
-    return { ok: true, pages: got, bytes: fs.statSync(plan.output).size };
+    // Verified in temporary storage first; only a verified file is published, by exclusive creation (never replaces a file).
+    const got = await pdfPageCount(staged, tools, { signal: options.signal });
+    if (got !== expected) return { ok: false, error: `the new PDF would have ${got ?? 'an unreadable number of'} pages, expected ${expected}; nothing was created` };
+    try { fs.copyFileSync(staged, plan.output, fs.constants.COPYFILE_EXCL); } catch (e: any) {
+      return { ok: false, error: e?.code === 'EEXIST' ? `${plan.relOutput} appeared in the meantime; nothing was overwritten` : `the file could not be created: ${e?.message ?? e}` };
+    }
+    const bytes = fs.statSync(plan.output).size;
+    if (bytes !== fs.statSync(staged).size) { try { fs.rmSync(plan.output, { force: true }); } catch { /* best effort */ } return { ok: false, error: 'the published file differs from the verified one; it was removed' }; }
+    return { ok: true, pages: got, bytes };
   } finally {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* temp */ }
   }

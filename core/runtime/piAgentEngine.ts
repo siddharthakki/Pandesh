@@ -3872,6 +3872,12 @@ export class PiAgentEngine implements EngineAdapter {
           if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
           if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
           if (plan.inputs.map((p) => fileFingerprint(p)).join('|') !== shown) return refuse('NOT DONE: an input PDF changed while the approval card was open, so the approval no longer describes it. Nothing was changed.', 'an input changed while the approval card was open');
+          // After the click: the same plan must still be valid on the real paths (no link or junction swapped in, name still free, still authorized).
+          const again = toolName === 'pdf_merge'
+            ? planPdfMerge({ files: args?.files, output: args?.output, workspaceRoot: selectedWorkspace || null })
+            : planPdfExtract({ file: args?.file, first: args?.first, last: args?.last, output: args?.output, workspaceRoot: selectedWorkspace || null });
+          if (!again.ok) return refuse(`NOT DONE: after the approval the plan no longer holds (${again.reason}). Nothing was changed.`, `revalidation: ${again.reason}`);
+          if (JSON.stringify([again.inputs, again.output]) !== JSON.stringify([plan.inputs, plan.output]) || ![...again.inputs, path.dirname(again.output)].every((p) => isPathAuthorized(p))) return refuse('NOT DONE: the files or the authorized folder changed while the approval card was open. Nothing was changed.', 'revalidation: paths changed');
           const done = await performPdfPlan(plan, undefined, { signal: ctx.signal });
           if (!done.ok) return refuse(`NOT DONE: ${done.error}. Nothing was left behind. Tell the user why.`, done.error);
           folderLedger.noteWritten(plan.output); folderLedger.noteCreated(plan.output);

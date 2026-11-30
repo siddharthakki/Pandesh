@@ -80,3 +80,22 @@ describe.skipIf(!havePoppler)('pdf merge and page extraction with the installed 
     expect(fs.readFileSync(path.join(dir, 'late.pdf'), 'utf8')).toBe('mine');
   });
 });
+
+describe('real paths', () => {
+  it('refuses an input or output folder that is a junction leading outside the selected folder', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'pdftools-out-'));
+    try {
+      fs.writeFileSync(path.join(outside, 'x.pdf'), makePdf(1));
+      fs.symlinkSync(outside, path.join(dir, 'jump'), 'junction');
+      expect(planPdfMerge({ files: ['a.pdf', 'jump/x.pdf'], output: 'j.pdf', workspaceRoot: dir })).toMatchObject({ ok: false });
+      expect(planPdfMerge({ files: ['a.pdf', 'b.pdf'], output: 'jump/j.pdf', workspaceRoot: dir })).toMatchObject({ ok: false });
+    } finally { try { fs.rmSync(path.join(dir, 'jump'), { recursive: false, force: true }); } catch { /* link */ } fs.rmSync(outside, { recursive: true, force: true }); }
+  });
+  it.skipIf(!havePoppler)('leaves no temporary files and publishes only a verified result', async () => {
+    const before = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('pandesh-pdf-')).length;
+    const plan = planPdfMerge({ files: ['a.pdf', 'b.pdf'], output: 'verified.pdf', workspaceRoot: dir });
+    if (!plan.ok) throw new Error(plan.text);
+    expect(await performPdfPlan(plan, tools)).toMatchObject({ ok: true, pages: 5 });
+    expect(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('pandesh-pdf-')).length).toBe(before);
+  });
+});
