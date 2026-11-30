@@ -64,6 +64,8 @@ describe('request detection', () => {
     'What tasks are you running?',
     'Show my reminders.',
     'how does it work, the reminder thing?',
+    'What was the project codename I gave you earlier in this conversation? One word.',
+    'In this chat, which project name did I mention?',
   ])('does not treat %j as one', (text) => expect(isProjectInspectionRequest(text)).toBe(false));
 });
 
