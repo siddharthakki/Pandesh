@@ -6863,7 +6863,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           console.warn('[piAgentEngine] dedicated synthesis error:', err?.message);
           finalReply = formatStructuredResearchFallback(sources, 5);
         }
-      } else if (researchCalls.length > 0 && sources.length === 0) {
+      } else if (researchCalls.length > 0 && sources.length === 0 && (isStub || !finalReply)) {
         finalReply = 'Pandesh searched the web for this request, but all accessible pages failed to be safely retrieved or were blocked by providers. No vacancies could be verified, and no unverified vacancies or links will be fabricated.';
         isUnanswered = true;
       }
