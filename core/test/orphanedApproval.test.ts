@@ -12,7 +12,8 @@ import type { CoreDatabase } from '../db/connection';
 import { createAttempt, getAttempt, transitionAttempt } from '../domain/attempts';
 import { acquireFence } from '../domain/fence';
 import { createRequest } from '../domain/requests';
-import { createApproval, getApproval, listPendingApprovals } from '../domain/approvals';
+import { createApproval, getApproval, listPendingApprovals, resolveApproval } from '../domain/approvals';
+import { ensureCapabilityAttempt } from '../domain/capabilityDispatch';
 import { newId } from '../domain/ids';
 import { holdAwaitedApproval, retireOrphanedApprovals } from '../runtime/cancellationRecovery';
 
@@ -82,6 +83,52 @@ describe('approvals whose worker is gone', () => {
     waitingAttempt(1);
     const later = new Date(Date.now() + 60_000);
     expect(retireOrphanedApprovals(db, { now: later }).retired).toHaveLength(1);
+    expect(retireOrphanedApprovals(db, { now: later }).retired).toHaveLength(0);
+  });
+});
+
+describe('stale cards that name no owning request (Build 236 carry-over d)', () => {
+  /** A card from before Build 232: no summary.scopeIdentity, on an attempt that has since finished. */
+  function legacyCardOnFinishedAttempt() {
+    const { attemptId, approvalId } = waitingAttempt(120_000);
+    db.run("UPDATE attempts SET status = 'completed' WHERE id = ?", [attemptId]);
+    return { attemptId, approvalId };
+  }
+
+  it('a legacy pending card on a finished attempt is expired by the sweep, leaves Home, and an approve is refused', () => {
+    const { attemptId, approvalId } = legacyCardOnFinishedAttempt();
+    expect(retireOrphanedApprovals(db).retired).toEqual([{ approvalId, attemptId }]);
+    expect(getApproval(db, approvalId).status).toBe('expired');
+    expect(listPendingApprovals(db)).toHaveLength(0);
+    // Nothing more to do on later ticks.
+    const before = db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runtime_events')!.n;
+    for (let i = 0; i < 200; i += 1) retireOrphanedApprovals(db);
+    expect(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runtime_events')!.n).toBe(before);
+  });
+
+  it('a host approve of a legacy card on a finished attempt retires it and runs nothing', () => {
+    const { approvalId } = legacyCardOnFinishedAttempt();
+    const card = getApproval(db, approvalId);
+    expect(() => resolveApproval(db, approvalId, {
+      resolution: 'approved', actor: 'host:jarvis', hostVerified: true, attemptId: card.attemptId, gate: card.kind,
+      expectedRevision: card.revision, approvalId,
+    } as never)).toThrowError(expect.objectContaining({ code: 'conflict', message: expect.stringMatching(/no longer actionable/) }));
+    expect(getApproval(db, approvalId).status).toBe('expired');
+  });
+
+  it('a client-raised card on a conversation anchor that nobody answered for a day is retired; a fresh one is kept', () => {
+    const anchorId = ensureCapabilityAttempt(db, { correlationId: 'conv_stale', actor: 'test', clientId: 'desktop_x' });
+    if (getAttempt(db, anchorId).status !== 'running') transitionAttempt(db, anchorId, { toStatus: 'running', actor: 'test' });
+    transitionAttempt(db, anchorId, { toStatus: 'waiting_for_approval', actor: 'test' });
+    const card = createApproval(db, { attemptId: anchorId, kind: 'mutation', summary: { toolName: 'gmail_apply_plan' }, actor: 'core:executor' });
+    // Fresh (an Image Studio card restored after a restart): kept.
+    expect(retireOrphanedApprovals(db, { now: new Date(Date.now() + 60 * 60_000) }).retired).toHaveLength(0);
+    expect(getApproval(db, card.id).status).toBe('pending');
+    // Five days later, still unanswered and held by nobody: retired, and the idle anchor closes.
+    const later = new Date(Date.now() + 5 * 24 * 60 * 60_000);
+    expect(retireOrphanedApprovals(db, { now: later }).retired).toEqual([{ approvalId: card.id, attemptId: anchorId }]);
+    expect(getApproval(db, card.id).status).toBe('expired');
+    expect(getAttempt(db, anchorId).status).toBe('completed');
     expect(retireOrphanedApprovals(db, { now: later }).retired).toHaveLength(0);
   });
 });

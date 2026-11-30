@@ -35,6 +35,22 @@ import type { EventBroadcaster } from '../ws/broadcaster';
 import type { RuntimeExecutor } from './executor';
 
 const ACTOR = 'core:cancellation-recovery';
+/** How long a client-driven card (no owning request) stays actionable without an answer. */
+export const CLIENT_CARD_MAX_AGE_MS = 24 * 60 * 60_000;
+
+/** Expire one card that nobody can act on and record why (never rejected: nobody decided anything). */
+function retireCard(db: CoreDatabase, result: OrphanedApprovalSweepResult, approvalId: string, attemptId: string, reason: string, why: string): boolean {
+  try {
+    const after = expireApproval(db, approvalId, { actor: ACTOR, reason });
+    if (after.status !== 'expired') return false;
+    recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'attempt_approval_orphaned', actor: ACTOR, metadata: { approvalId, reason: why } });
+    result.retired.push({ approvalId, attemptId });
+    return true;
+  } catch (err) {
+    console.warn(`[karkedikha-core] orphaned approval ${approvalId} not retired: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
 
 export interface AbandonedCancellationSweepResult {
   settled: Array<{ attemptId: string; outcome: 'cancelled' }>;
@@ -138,6 +154,16 @@ export function retireOrphanedApprovals(
   const now = options.now ?? new Date();
   const isExecuting = options.isExecuting ?? (() => false);
   const result: OrphanedApprovalSweepResult = { retired: [] };
+  // Build 236 (carry-over d): a pending card on an attempt that has already finished. Nothing can carry it out (resolving it
+  // is refused), yet Home kept offering it: cards from before scopeIdentity, and any card a finished attempt left behind.
+  const onEnded = db.all<{ id: string; attemptId: string; status: string }>(
+    `SELECT ap.id AS id, ap.attemptId AS attemptId, at.status AS status FROM approvals ap JOIN attempts at ON at.id = ap.attemptId
+      WHERE ap.status = 'pending' AND at.status IN ('completed', 'failed', 'cancelled') ORDER BY ap.id LIMIT 500`,
+  );
+  for (const card of onEnded) {
+    if (awaitedApprovals.has(card.id)) continue;
+    retireCard(db, result, card.id, card.attemptId, `the request that asked for it has ended (${card.status}); nothing was run. Ask again to retry.`, 'owning_request_ended');
+  }
   for (const attempt of listAttempts(db, { activeOnly: true, limit: options.limit ?? 200, offset: 0 })) {
     if (attempt.status !== 'waiting_for_approval') continue;
     if (isExecuting(attempt.id)) continue;
@@ -157,23 +183,12 @@ export function retireOrphanedApprovals(
       let retiredHere = 0;
       for (const approval of listApprovalsForAttempt(db, attempt.id)) {
         if (approval.status !== 'pending' || awaitedApprovals.has(approval.id)) continue;
-        const ended = approvalOwnerEnded(db, approval);
+        // A client-driven card (no owning request) is restored by its client after a restart and stays actionable, but
+        // not forever: one nobody has answered for a day is abandoned (Build 236: a consequential Gmail card sat 5 days).
+        const unanswered = now.getTime() - Date.parse(approval.requestedAt) > CLIENT_CARD_MAX_AGE_MS;
+        const ended = approvalOwnerEnded(db, approval) ?? (unanswered ? 'nobody answered it for over a day' : null);
         if (!ended) continue;
-        try {
-          const after = expireApproval(db, approval.id, { actor: ACTOR, reason: `${ended}; nothing was run. Ask again to retry.` });
-          if (after.status !== 'expired') continue;
-          recordRuntimeEvent(db, {
-            domain: 'attempt',
-            entityId: attempt.id,
-            eventType: 'attempt_approval_orphaned',
-            actor: ACTOR,
-            metadata: { approvalId: approval.id, reason: 'owning_request_ended' },
-          });
-          result.retired.push({ approvalId: approval.id, attemptId: attempt.id });
-          retiredHere += 1;
-        } catch (err) {
-          console.warn(`[karkedikha-core] orphaned approval ${approval.id} not retired: ${err instanceof Error ? err.message : String(err)}`);
-        }
+        if (retireCard(db, result, approval.id, attempt.id, `${ended}; nothing was run. Ask again to retry.`, unanswered ? 'client_card_abandoned' : 'owning_request_ended')) retiredHere += 1;
       }
       // With nothing pending any more the anchor is idle: close it like a finished turn does (the next call opens a new one).
       if (retiredHere > 0 && anchor.correlationId) settleIdleCapabilityAnchorsForConversation(db, anchor.correlationId, ACTOR);
