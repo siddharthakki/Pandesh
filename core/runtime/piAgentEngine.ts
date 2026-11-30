@@ -3881,7 +3881,7 @@ export class PiAgentEngine implements EngineAdapter {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_copied', { from: plan.from, to: plan.to, kind: plan.kind, bytes: done.bytes, approvalId: outcome.approvalId ?? null }, actor);
           const title = `Copied ${plan.relFrom} to ${plan.relTo}`;
           return {
-            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes and ${plan.relFrom} is still in place).`, ${plan.relFrom} is gone`}).` }],
+            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes and ${plan.relFrom} is still in place).` }],
             details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo } },
           };
         },
