@@ -225,7 +225,8 @@ export function reopenMission(db: CoreDatabase, id: string): Mission {
   const active = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM missions WHERE status = 'running'")?.n ?? 0;
   if (active >= MAX_ACTIVE_MISSIONS) throw new CoreError('invalid_request', `${MAX_ACTIVE_MISSIONS} missions are already running`);
   return db.transaction(() => {
-    db.run("UPDATE mission_steps SET status = 'pending', error = NULL, handoffId = NULL, childAttemptId = NULL, childConversationId = NULL, resultText = NULL, evidenceJson = NULL, artifactsJson = NULL, startedAt = NULL, completedAt = NULL WHERE missionId = ? AND status NOT IN ('succeeded', 'unverified')", [id]);
+    // The earlier child (childAttemptId) is kept: the re-run links to it so the replay guard sees what it already did.
+    db.run("UPDATE mission_steps SET status = 'pending', error = NULL, handoffId = NULL, childConversationId = NULL, resultText = NULL, evidenceJson = NULL, artifactsJson = NULL, startedAt = NULL, completedAt = NULL WHERE missionId = ? AND status NOT IN ('succeeded', 'unverified')", [id]);
     return updateMission(db, id, { status: 'running', cancelRequestedAt: null, completedAt: null, resultSummary: null });
   });
 }
@@ -234,15 +235,17 @@ export function reopenMission(db: CoreDatabase, id: string): Mission {
  * Boot: a mission that was running when Core stopped has no runner any more. It is marked interrupted (never
  * restarted on its own: a step may have been waiting for an approval or holding the GPU) and can be continued.
  */
-export function interruptRunningMissionsOnBoot(db: CoreDatabase): string[] {
+export function interruptRunningMissionsOnBoot(db: CoreDatabase, why = 'Pandesh restarted'): string[] {
   const rows = db.all<{ id: string }>("SELECT id FROM missions WHERE status = 'running'");
   const now = nowIso();
   for (const r of rows) {
     for (const step of db.all<{ childAttemptId: string | null; childConversationId: string | null }>("SELECT childAttemptId, childConversationId FROM mission_steps WHERE missionId = ? AND status = 'running'", [r.id])) {
-      try { expireStepApprovals(db, step, 'Pandesh restarted while the mission step that asked was running'); } catch { /* the card expires with its attempt */ }
+      try { expireStepApprovals(db, step, `${why} while the mission step that asked was running`); } catch { /* the card expires with its attempt */ }
     }
-    db.run("UPDATE mission_steps SET status = 'cancelled', error = 'Pandesh restarted while this step was running', completedAt = ? WHERE missionId = ? AND status = 'running'", [now, r.id]);
-    db.run("UPDATE missions SET status = 'interrupted', resultSummary = 'Pandesh restarted while this mission was running. Nothing after the interrupted step ran; it can be continued.', updatedAt = ? WHERE id = ?", [now, r.id]);
+    // Build 236 review (C): interrupted, not cancelled. Nobody stopped it; continuing the mission runs it again (linked to
+    // this child, so the replay guard sees what it already did).
+    db.run("UPDATE mission_steps SET status = 'failed', error = ?, completedAt = ? WHERE missionId = ? AND status = 'running'", [`Interrupted: ${why} while this step was running. It was not repeated automatically.`, now, r.id]);
+    db.run("UPDATE missions SET status = 'interrupted', resultSummary = ?, updatedAt = ? WHERE id = ?", [`${why} while this mission was running. Nothing after the interrupted step ran; it can be continued.`, now, r.id]);
   }
   return rows.map((r) => r.id);
 }

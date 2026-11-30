@@ -657,6 +657,7 @@ export class RuntimeExecutor {
   /** Build 236 (F3): Core is shutting down. Nothing new starts here, not even an Auto reroute successor. */
   beginShutdown(): void {
     this.shuttingDown = true;
+    this.missionRunner?.beginShutdown();
   }
 
   /**

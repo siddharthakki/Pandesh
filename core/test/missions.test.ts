@@ -129,7 +129,8 @@ describe('mission record', () => {
     expect(interruptRunningMissionsOnBoot(db)).toEqual([m.id]);
     const after = getMission(db, m.id);
     expect(after.status).toBe('interrupted');
-    expect(after.steps[0]).toMatchObject({ status: 'cancelled', error: expect.stringMatching(/restarted/) });
+    // Build 236 review (C): interrupted, not cancelled.
+    expect(after.steps[0]).toMatchObject({ status: 'failed', error: expect.stringMatching(/^Interrupted: Pandesh restarted/) });
     expect(getApproval(db, card.id).status).toBe('expired');
     const again = reopenMission(db, m.id);
     expect(again.status).toBe('running');
@@ -237,6 +238,46 @@ describe('mission runner', () => {
     // operations once, coding twice (two different delegated tasks)
     expect(executor.started).toHaveLength(3);
     expect(new Set(executor.started).size).toBe(3);
+  });
+
+  // Build 236 review (A): a continued mission must not repeat a call whose outcome is unknown.
+  it('continuing re-runs a step as a successor of its earlier child, so a possibly-sent email is never repeated blindly', async () => {
+    const m = mission([{ agentId: 'personal', brief: 'Send the prepared reminder email draft to the landlord.' }]);
+    let first = true;
+    const { r, executor } = runner(() => (first
+      ? { status: 'failed', tools: [{ name: 'gmail_send_draft', status: 'outcome_unknown', args: JSON.stringify({ draftId: 'draft-landlord' }) }] }
+      : { answer: 'done', tools: [{ name: 'read_file' }] }));
+    r.start(m.id);
+    expect((await settle(r, m.id)).status).toBe('failed');
+    const earlier = getMission(db, m.id).steps[0].childAttemptId!;
+    first = false;
+    expect(reopenMission(db, m.id).steps[0].childAttemptId).toBe(earlier); // kept for the link
+    r.start(m.id);
+    await settle(r, m.id);
+    const rerun = executor.started[1];
+    expect(rerun).not.toBe(earlier);
+    expect(db.get<{ p: string | null }>('SELECT predecessorAttemptId AS p FROM attempts WHERE id = ?', [rerun])?.p).toBe(earlier);
+    const { findPriorTwin } = await import('../runtime/replayGuard');
+    expect(findPriorTwin(db, rerun, 'gmail_send_draft', { draftId: 'draft-landlord' })).toMatchObject({ kind: 'unknown' });
+  });
+
+  // Build 236 review (C): a shutdown interrupts a mission; the runner neither overwrites that nor starts the next step.
+  it('during a shutdown the runner starts no step and records no failure or report; the step stays interrupted', async () => {
+    const m = mission([{ agentId: 'operations' }, { agentId: 'reviewer', kind: 'review' }]);
+    const { r, executor } = runner(() => ({ status: 'failed', delayMs: 300 }));
+    r.start(m.id);
+    for (let i = 0; i < 200 && executor.started.length === 0; i += 1) await new Promise((res) => setTimeout(res, 5));
+    r.beginShutdown();
+    expect(interruptRunningMissionsOnBoot(db, 'Pandesh shut down')).toEqual([m.id]);
+    for (let i = 0; i < 200 && r.isRunning(m.id); i += 1) await new Promise((res) => setTimeout(res, 10));
+    const after = getMission(db, m.id);
+    expect(after.status).toBe('interrupted');
+    expect(after.steps[0]).toMatchObject({ status: 'failed', error: expect.stringMatching(/^Interrupted: Pandesh shut down/) });
+    expect(after.steps[1].status).toBe('pending');
+    expect(executor.started).toHaveLength(1);
+    expect(listMessages(db, m.conversationId).some((msg) => /Stopped:/.test(String(msg.content)))).toBe(false);
+    r.start(m.id); // refused while shutting down
+    expect(r.isRunning(m.id)).toBe(false);
   });
 
   it('cancel stops the running step and never starts the rest', async () => {

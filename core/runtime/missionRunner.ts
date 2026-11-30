@@ -132,8 +132,17 @@ export class MissionRunner {
 
   isRunning(missionId: string): boolean { return this.running.has(missionId); }
 
+  private shuttingDown = false;
+  /**
+   * Build 236 review (C): Core is shutting down. The runner starts no step, records no failure or cancellation for a
+   * step its shutdown interrupted, and posts no report: Core's shutdown marks the mission and its running step
+   * "interrupted", and a person continues it later.
+   */
+  beginShutdown(): void { this.shuttingDown = true; }
+
   /** Starts (or continues) a mission. Returns at once; the work happens in the background. */
   start(missionId: string): void {
+    if (this.shuttingDown) return;
     if (this.running.has(missionId)) return;
     this.running.set(missionId, { children: new Set() });
     void this.run(missionId).catch((err) => {
@@ -172,6 +181,7 @@ export class MissionRunner {
     // Steps run in order; a step marked parallel joins the batch of the step before it (at most three at a time, the
     // same limit a turn has for hand-offs). A batch finishes before the next one starts.
     for (const batch of stepBatches(mission.steps)) {
+      if (this.shuttingDown) return;
       mission = getMission(db, missionId);
       if (mission.cancelRequestedAt) cancelled = true;
       const todo = batch.map((p) => mission.steps[p.idx]).filter((s) => s.status !== 'succeeded' && s.status !== 'unverified');
@@ -191,6 +201,7 @@ export class MissionRunner {
       }
     }
 
+    if (this.shuttingDown) return;
     mission = getMission(db, missionId);
     if (cancelled) { this.finish(mission, 'cancelled', 'Cancelled at your request. Steps that had already finished are kept.'); return; }
     if (stopReason) { this.finish(mission, 'failed', `Stopped: ${stopReason}. Later steps were not started.`); return; }
@@ -208,12 +219,14 @@ export class MissionRunner {
     const live = this.running.get(mission.id) ?? { children: new Set<string>() };
     const t0 = Date.now();
     const fail = (error: string, status: 'failed' | 'cancelled' = 'failed'): 'failed' | 'cancelled' => {
+      if (this.shuttingDown) return status; // the shutdown records this step as interrupted; nothing overwrites that
       updateMissionStep(db, step.id, { status, error: error.slice(0, 600), completedAt: nowIso() });
       try { expireStepApprovals(db, getMission(db, mission.id).steps[step.idx], 'the mission step that asked has ended'); } catch { /* cards expire with their attempt */ }
       this.event(mission, 'mission_step_finished', { step: step.idx, agent: step.agentId, status, error: error.slice(0, 300) });
       return status;
     };
 
+    if (this.shuttingDown) return 'failed'; // no new child while Core shuts down (it could never start)
     const context = resultsForStep(db, mission, step);
     const grant: Grant | null = agent.egress !== 'none' && mission.egressApprovalId ? { egressApprovalId: mission.egressApprovalId } : null;
     // A continued mission runs the step again as a new task: the run mark keeps Core's duplicate check (same parent, same
@@ -225,6 +238,8 @@ export class MissionRunner {
         parentAttemptId: mission.parentAttemptId, toAgentId: step.agentId, brief: stepBrief, grant, clientId: mission.clientId,
         defaults: { selectedProvider: mission.selectedProvider, selectedModel: mission.selectedModel },
         workspaceRoot: mission.workspaceRoot, conversation: 'own',
+        // A continued mission re-runs this step: its earlier child is the new one's predecessor (replay guard).
+        predecessorAttemptId: step.childAttemptId ?? null,
       });
     } catch (err) {
       return fail(`Core refused to start the ${agent.name} agent: ${err instanceof Error ? err.message : String(err)}`);
@@ -289,6 +304,7 @@ export class MissionRunner {
   }
 
   private finish(mission: Mission, status: 'completed' | 'completed_with_issues' | 'failed' | 'cancelled', note: string | null): void {
+    if (this.shuttingDown) return;
     const { db } = this.deps;
     const fresh = getMission(db, mission.id);
     const report = renderMissionReport({ ...fresh, status }, (id) => { try { return getAgentDefinition(db, id).name; } catch { return id; } }, note);

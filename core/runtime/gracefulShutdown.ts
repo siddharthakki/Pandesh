@@ -66,7 +66,7 @@ export async function drainAndSettle(options: ShutdownDrainOptions): Promise<Shu
     why: options.why ?? 'Pandesh shut down',
   }).filter((o) => o.outcome !== 'skipped' || (o.reason !== 'terminal' && o.reason !== 'not_started' && o.reason !== 'no_owner'));
   let missions: string[] = [];
-  try { missions = interruptRunningMissionsOnBoot(options.db); } catch { /* a database from before missions */ }
+  try { missions = interruptRunningMissionsOnBoot(options.db, options.why ?? 'Pandesh shut down'); } catch { /* a database from before missions */ }
   const aborted = options.executor.abortAll();
 
   const unwindBy = Date.now() + unwindMs;
