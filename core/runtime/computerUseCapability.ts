@@ -162,6 +162,28 @@ switch ($Action) {
       $p.SetValue($Text); Write-Output "Set value; read back: $($p.Current.Value)" }
     else { $el.SetFocus(); [System.Windows.Forms.SendKeys]::SendWait(($Text -replace '([+^%~(){}\[\]])', '{$1}')); Write-Output "Typed into '$($el.Current.Name)' (no value pattern)" }
   }
+  'read' {
+    Start-Sleep -Milliseconds 600   # let the app finish handling the click before its controls are read
+    if ($Element) {
+      $el = Find-El $Element
+      if (-not $el) { Write-Output "NOT DONE: no control named '$Element' in '$($win.Current.Name)'"; exit 3 }
+      $targets = @($el)
+    } else {
+      $targets = @($win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | Select-Object -First 60)
+    }
+    $lines = @()
+    foreach ($e in $targets) {
+      $v = ''; $p = $null
+      if ($e.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { $v = $p.Current.Value }
+      if ($e.Current.Name -or $v -or $e.Current.AutomationId) {
+        $kind = $e.Current.ControlType.ProgrammaticName -replace '^ControlType.', ''
+        $line = "$kind id=$($e.Current.AutomationId) shows text: '$($e.Current.Name)'"
+        if ($v) { $line += " ; field content: '$v'" }
+        $lines += $line
+      }
+    }
+    Write-Output ('Read from ' + $win.Current.Name + ' (nothing changed): ' + ($lines -join ' | '))
+  }
   'type' {
     [System.Windows.Forms.SendKeys]::SendWait(($Text -replace '([+^%~(){}\[\]])', '{$1}')); Write-Output "Typed $($Text.Length) characters into '$($win.Current.Name)'"
   }
@@ -252,7 +274,7 @@ ${SCREENSHOT_CONTENTS_NOTE}`
     const a = (call.arguments ?? {}) as Record<string, unknown>;
     const action = String(a.action ?? '');
     const windowTitle = String(a.window ?? '').trim();
-    if (!['click', 'set_text', 'type', 'key'].includes(action)) return failure('NOT DONE: action must be click, set_text, type or key', 'invalid_arguments');
+    if (!['click', 'set_text', 'type', 'key', 'read'].includes(action)) return failure('NOT DONE: action must be click, set_text, type, key or read', 'invalid_arguments');
     if (!windowTitle) return failure('NOT DONE: window (part of the target window title) is required', 'invalid_arguments');
     if (action === 'click' && !String(a.element ?? '').trim()) return failure('NOT DONE: click needs the element name', 'invalid_arguments');
     if ((action === 'type' || action === 'key' || action === 'set_text') && typeof a.text !== 'string') return failure('NOT DONE: text is required', 'invalid_arguments');
@@ -266,7 +288,7 @@ ${SCREENSHOT_CONTENTS_NOTE}`
     const result = await run(`${header}${String.fromCharCode(10)}${DESKTOP_ACT_SCRIPT}`, { maxOutputChars: 4_000, timeoutMs: 30_000 });
     const out = result.output.trim();
     if (!result.succeeded || out.startsWith('NOT DONE')) return failure(out || 'the desktop action failed', 'computer_act_failed');
-    return { status: 'succeeded', exitCode: 0, output: `${out}. Done through Windows UI Automation; confirm the effect from the window itself (desktop_windows_list or a screenshot with a question) before telling the user it worked.`, resultCategory: 'computer_acted', normalizedArguments: { action, window: windowTitle, element: String(a.element ?? '') } };
+    return { status: 'succeeded', exitCode: 0, output: `${out}. Done through Windows UI Automation; confirm the effect from the window itself with desktop_act action read (then a screenshot with a question if that is not enough) before telling the user it worked.`, resultCategory: 'computer_acted', normalizedArguments: { action, window: windowTitle, element: String(a.element ?? '') } };
   }
 
   return {
@@ -284,8 +306,8 @@ ${SCREENSHOT_CONTENTS_NOTE}`
       },
       {
         name: 'desktop_act',
-        description: 'Act on a running Windows app through UI Automation: click a named control (button, menu item, tab), set the text of a field, type text or press keys (SendKeys syntax, e.g. ^s) in a window. `window` is part of the target window title and must match exactly one window; open the app first with open_app and list windows if unsure. A field that already holds text is refused unless replace=true. It asks the user first every time. Use it for operating apps the user asked about; never for passwords, payment details or sending messages without their approval. Cannot reach apps running as administrator.',
-        parameters: { type: 'object', properties: { action: { type: 'string', enum: ['click', 'set_text', 'type', 'key'] }, window: { type: 'string', description: 'Part of the target window title.' }, element: { type: 'string', description: 'Name or automation id of the control (click, set_text). set_text without it uses the main document/edit area.' }, text: { type: 'string', description: 'Text to type or set, or the key sequence.' }, replace: { type: 'boolean', description: 'Allow overwriting text that is already in the field. Only when the user asked for it.' } }, required: ['action', 'window'] },
+        description: 'Act on a running Windows app through UI Automation: read the names and values of its controls (action read, to check the effect of a click), click a named control (button, menu item, tab), set the text of a field, type text or press keys (SendKeys syntax, e.g. ^s) in a window. `window` is part of the target window title and must match exactly one window; open the app first with open_app and list windows if unsure. A field that already holds text is refused unless replace=true. It asks the user first every time. Use it for operating apps the user asked about; never for passwords, payment details or sending messages without their approval. Cannot reach apps running as administrator.',
+        parameters: { type: 'object', properties: { action: { type: 'string', enum: ['click', 'set_text', 'type', 'key', 'read'] }, window: { type: 'string', description: 'Part of the target window title.' }, element: { type: 'string', description: 'Name or automation id of the control (click, set_text). set_text without it uses the main document/edit area.' }, text: { type: 'string', description: 'Text to type or set, or the key sequence.' }, replace: { type: 'boolean', description: 'Allow overwriting text that is already in the field. Only when the user asked for it.' } }, required: ['action', 'window'] },
       },
     ],
     // These tools read or drive the person's whole screen: consequential, so dispatch asks before every call and no Auto grant covers it.

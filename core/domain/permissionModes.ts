@@ -43,7 +43,7 @@ export const AUTHORIZATION_CATEGORIES = {
   workspace_git_commit: 'git add and git commit inside the trusted workspace, only while the repository has no git hooks',
   workspace_inspect_page: 'Inspecting an HTML page that lives inside the trusted workspace',
   web_research_public: 'Public web searches whose query contains no personal or confidential data',
-  desktop_test_window: 'Click, set text or type in ONE dedicated test window whose title starts with PandeshTest (named when you grant this); nothing else on your screen, no key presses, no screenshots, no window list',
+  desktop_test_window: 'Click, set text, type or read the controls of ONE dedicated test window whose title starts with PandeshTest (named when you grant this); nothing else on your screen, no key presses, no screenshots, no window list',
   read_user_folders: 'Read-only search and reading of file names and files inside your own Documents, Downloads and Desktop folders (nothing is written, moved or sent anywhere)',
 } as const;
 export type AuthorizationCategory = keyof typeof AUTHORIZATION_CATEGORIES;
@@ -698,7 +698,7 @@ function matchAuthorization(auth: StandingAuthorization, input: { toolName: stri
     const win = String(input.arguments.window ?? '').trim();
     const action = String(input.arguments.action ?? '');
     if (win !== auth.pins.windowTitle) return { category: null, reason: 'only the dedicated test window named in the authorization is covered' };
-    if (!['click', 'set_text', 'type'].includes(action)) return { category: null, reason: `${action || 'this action'} is not covered by the test-window authorization` };
+    if (!['click', 'set_text', 'type', 'read'].includes(action)) return { category: null, reason: `${action || 'this action'} is not covered by the test-window authorization` };
     return { category: 'desktop_test_window', detail: `${action} in ${win}` };
   }
   if (input.toolName === 'household_scan_obligations') {

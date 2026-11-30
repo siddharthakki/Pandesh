@@ -155,6 +155,7 @@ describe('desktop_test_window', () => {
     expect(act(t, { action: 'click', window: 'PandeshTestWindow', element: 'Press Me' })).toMatchObject({ decision: 'auto_authorize', category: 'desktop_test_window' });
     expect(act(t, { action: 'set_text', window: 'PandeshTestWindow', text: 'x' }).decision).toBe('auto_authorize');
     expect(act(t, { action: 'type', window: 'PandeshTestWindow', text: 'x' }).decision).toBe('auto_authorize');
+    expect(act(t, { action: 'read', window: 'PandeshTestWindow' }).decision).toBe('auto_authorize');
     expect(act(t, { action: 'key', window: 'PandeshTestWindow', text: '^s' }).decision).toBe('review');
     expect(act(t, { action: 'click', window: 'Notepad', element: 'Save' }).decision).toBe('review');
     expect(act(t, { action: 'click', window: 'Pandesh', element: 'Save' }).decision).toBe('review');
