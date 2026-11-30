@@ -156,6 +156,34 @@ describe('Core process (real spawn, real HTTP)', () => {
     } finally { check.close(); }
   });
 
+  it('a second Core against a held lock opens nothing: schema version, backups and the database file are untouched (Build 236 review B)', async () => {
+    const dataDir = makeDataDir();
+    const token = 'integration-test-token';
+    spawnCore(dataDir, token);
+    await waitForDiscoveryRecord(dataDir);
+    // Make the running Core's database look one schema older, as a newer build would see it: that build would back it
+    // up, prune old backups and migrate. The second Core must do none of it while the first holds the lock.
+    const { DatabaseSync } = await import('node:sqlite');
+    const raw = new DatabaseSync(path.join(dataDir, 'core.db'));
+    const latest = Number((raw.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number }).v);
+    raw.prepare('DELETE FROM schema_migrations WHERE version = ?').run(latest);
+    raw.close();
+    const backupDir = path.join(dataDir, 'migration-backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    for (let i = 0; i < 4; i += 1) fs.writeFileSync(path.join(backupDir, `core-schema1-old${i}.db`), 'x');
+    const before = { backups: fs.readdirSync(backupDir).sort(), mtime: fs.statSync(path.join(dataDir, 'core.db')).mtimeMs };
+
+    const second = spawnCore(dataDir, token);
+    let out = '';
+    second.stdout?.on('data', (d) => { out += String(d); });
+    expect(await new Promise<number | null>((resolve) => second.once('exit', resolve))).toBe(0);
+    expect(out).toMatch(/exiting before opening it/);
+
+    const check = new DatabaseSync(path.join(dataDir, 'core.db'), { readOnly: true });
+    try { expect(Number((check.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number }).v)).toBe(latest - 1); } finally { check.close(); }
+    expect(fs.readdirSync(backupDir).sort()).toEqual(before.backups);
+  });
+
   it('authenticated POST /v1/core/shutdown gracefully removes the discovery record and lock file', async () => {
     // Windows has no POSIX signals: child.kill('SIGTERM') force-terminates without running any JS
     // signal handler, so the only reliable graceful-shutdown path (and the one the real "Restart

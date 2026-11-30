@@ -179,14 +179,17 @@ begin
 end;
 
 // Build 237: the one idle signal (GET /v1/core/update-readiness), the same answer the deploy guard and the in-app
-// updater read. Returns the reasons Core is busy, one per line, or '' when it is idle or cannot be asked.
+// updater read. Returns the reasons Core is busy, one per line, or '' ONLY when Core is not running (no core.json) or
+// answers that it is idle. Fails closed (review D): a missing token, no answer, an error status or an answer without
+// "idle" is "busy or unknown", never idle.
 function CoreBusyDetail(): String;
 var
-  DataDir, CoreJson, CoreToken, OutFile, CurlArgs, PortStr, TokenStr, Body: String;
+  DataDir, CoreJson, CoreToken, OutFile, CurlArgs, PortStr, TokenStr, Body, Unknown: String;
   JsonContent, TokenContent, ReadinessContent: AnsiString;
   P, PEnd, ResultCode: Integer;
 begin
   Result := '';
+  Unknown := 'Pandesh did not say whether it is busy (it may be starting, busy, or an older version that cannot tell).';
 #ifdef SmokeBuild
   DataDir := GetEnv('KARKEDIKHA_DESKTOP_DATA_DIR');
   if DataDir = '' then
@@ -196,7 +199,11 @@ begin
 #endif
   CoreJson := DataDir + '\core.json';
   CoreToken := DataDir + '\core.token';
-  if not (FileExists(CoreJson) and FileExists(CoreToken)) then
+  // No discovery record: Core is not running, so nothing can be cut off.
+  if not FileExists(CoreJson) then
+    Exit;
+  Result := Unknown;
+  if not FileExists(CoreToken) then
     Exit;
   if not (LoadStringFromFile(CoreJson, JsonContent) and LoadStringFromFile(CoreToken, TokenContent)) then
     Exit;
@@ -214,7 +221,8 @@ begin
   if (PortStr = '') or (TokenStr = '') then
     Exit;
   OutFile := ExpandConstant('{tmp}\core-readiness.json');
-  CurlArgs := '--connect-timeout 2 -m 5 -s -o "' + OutFile + '" http://127.0.0.1:' + PortStr + '/v1/core/update-readiness -H "Authorization: Bearer ' + TokenStr + '"';
+  DeleteFile(OutFile);
+  CurlArgs := '--connect-timeout 2 -m 5 -s -f -o "' + OutFile + '" http://127.0.0.1:' + PortStr + '/v1/core/update-readiness -H "Authorization: Bearer ' + TokenStr + '"';
   if FileExists(ExpandConstant('{sys}\curl.exe')) then
     Exec(ExpandConstant('{sys}\curl.exe'), CurlArgs, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
   else
@@ -222,6 +230,11 @@ begin
   if not LoadStringFromFile(OutFile, ReadinessContent) then
     Exit;
   Body := String(ReadinessContent);
+  if Pos('"idle":true', Body) > 0 then
+  begin
+    Result := '';
+    Exit;
+  end;
   if Pos('"idle":false', Body) = 0 then
     Exit;
   Result := 'Pandesh reports work in progress.';

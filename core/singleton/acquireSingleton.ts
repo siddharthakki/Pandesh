@@ -35,6 +35,20 @@ export interface AcquireSingletonInput {
 export type AcquireSingletonResult = { acquired: true; handle: SingletonHandle } | { acquired: false; reason: string };
 
 /**
+ * Build 236 review (B): the live Core of THIS profile that holds the lock file, if any — read without opening the
+ * database. Core checks it before it opens the database, so a second Core (a newer build included) never migrates,
+ * backs up or prunes the database a running Core is using. A lock that names another profile's directory, or whose
+ * owner is gone, is not one. The full two-layer acquisition below still decides; this only refuses early.
+ */
+export function liveLockOwnerOfThisProfile(lockFilePath: string, dataDir: string): LockRecord | null {
+  const existing = readLockFile(lockFilePath);
+  if (!existing) return null;
+  if (isForeignOwner(existing, dataDir, {})) return null;
+  const staleness = checkStaleness({ pid: existing.pid, processStartedAtIso: existing.processStartedAtIso, heartbeatAt: existing.heartbeatAt });
+  return staleness.stale || existing.pid === process.pid ? null : existing;
+}
+
+/**
  * Two-layer singleton acquisition (M31 plan §2): OS-level lock file first
  * (resolves launch races atomically via exclusive file create), then the
  * authoritative DB-level `singleton_owner` claim. A process must win both to

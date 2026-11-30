@@ -34,7 +34,7 @@ import { createLocalVisionInspector } from './runtime/localVisionInspector';
 import { createHermesSkillCapabilityAdapter } from './runtime/hermesSkillCapability';
 import { createBotCapabilityAdapter } from './runtime/bots/botCapability';
 import { createPortProcessManager } from './runtime/portManager';
-import { acquireSingleton } from './singleton/acquireSingleton';
+import { acquireSingleton, liveLockOwnerOfThisProfile } from './singleton/acquireSingleton';
 import { sweepTaskWorkspaces } from './runtime/kandev/workspaceSweep';
 import { findForeignLiveOwners } from './singleton/foreignOwners';
 import { watchEventLoopStalls } from './runtime/eventLoopWatch';
@@ -392,6 +392,15 @@ async function main(): Promise<void> {
   const paths = resolvePaths(dataDir);
   const coreVersion = resolveCoreVersion();
   const startedAt = new Date().toISOString();
+
+  // Build 236 review (B): a live Core of this profile already holds the lock: exit BEFORE opening the database, so no
+  // migration, pre-migration backup, backup prune or write happens under the running Core.
+  const liveOwner = liveLockOwnerOfThisProfile(paths.lockFilePath, dataDir);
+  if (liveOwner) {
+    console.log(`[karkedikha-core ${new Date().toISOString()}] another Core instance already owns this database (lock file held by a live owner, pid ${liveOwner.pid}); exiting before opening it`);
+    process.exit(0);
+    return;
+  }
 
   let db: CoreDatabase;
   try {
