@@ -324,6 +324,8 @@ export interface ResolveApprovalInput {
   policyDecision?: string;
   policyReason?: string;
   requestedActor?: string;
+  /** The decision came over the host transport (the Pandesh app's X-Host-Token), not from any API-token client. */
+  hostVerified?: boolean;
 }
 
 /** Resolves a decision only while its complete durable envelope still matches. */
@@ -411,15 +413,18 @@ export function resolveApproval(db: CoreDatabase, id: string, input: ResolveAppr
       actor: input.actor,
       clientId: input.clientId,
       idempotencyKey: input.idempotencyKey,
-      metadata: approvalAuditMetadata(JSON.parse(String(existing.summary ?? '{}')) as Record<string, unknown>, {
-        attemptId: input.attemptId,
-        kind: existing.kind,
-        actor: input.actor,
-        requestedActor: input.requestedActor ?? input.actor,
-        policyDecision: input.policyDecision ?? (input.resolution === 'approved' ? 'approved' : 'denied'),
-        policyReason: input.policyReason ?? null,
-        resolution: input.resolution,
-      }),
+      metadata: {
+        ...approvalAuditMetadata(JSON.parse(String(existing.summary ?? '{}')) as Record<string, unknown>, {
+          attemptId: input.attemptId,
+          kind: existing.kind,
+          actor: input.actor,
+          requestedActor: input.requestedActor ?? input.actor,
+          policyDecision: input.policyDecision ?? (input.resolution === 'approved' ? 'approved' : 'denied'),
+          policyReason: input.policyReason ?? null,
+          resolution: input.resolution,
+        }),
+        hostVerified: input.hostVerified === true,
+      },
       resultingRevision: newRevision,
     });
     return getApproval(db, id);

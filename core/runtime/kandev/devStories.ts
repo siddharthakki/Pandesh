@@ -405,10 +405,11 @@ export function cloudConsentFor(db: CoreDatabase, story: StoryRecord): string | 
     let consents: Array<{ storyId?: unknown; digest?: unknown }> = [];
     try { consents = (JSON.parse(card.summary) as { consents?: typeof consents }).consents ?? []; } catch { continue; }
     if (!consents.some(c => c.storyId === story.id && c.digest === scope.digest)) continue;
-    // A person decided it in the Pandesh app (desktop, or the phone through it: both resolve as the desktop client). Core's own
-    // actors (Auto, policy) never count, and neither do other API clients, which a script can drive.
+    // A person decided it in the Pandesh app: the decision came over the host transport (the app's X-Host-Token; the phone
+    // goes through the app). Core's own actors (Auto, policy) never count, and neither does any API-token client (a script
+    // can drive one and send any client id), the same line the host-only routes draw (`requireHost`).
     const decided = db.get<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM runtime_events WHERE entityId = ? AND eventType = 'approval_resolved' AND substr(actor, 1, 15) = 'client:desktop_' AND json_extract(metadata, '$.resolution') = 'approved'`,
+      `SELECT COUNT(*) AS n FROM runtime_events WHERE entityId = ? AND eventType = 'approval_resolved' AND json_extract(metadata, '$.resolution') = 'approved' AND json_extract(metadata, '$.hostVerified') = 1`,
       [card.id],
     );
     if ((decided?.n ?? 0) > 0) return `card ${card.id}`;

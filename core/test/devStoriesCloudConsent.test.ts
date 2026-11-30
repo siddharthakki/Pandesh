@@ -24,6 +24,9 @@ import {
 import { addComment, getStory, listComments, transitionStory } from '../domain/stories';
 import { attachBridgeExecution, claimBridgeDispatch, createPairingCode, redeemPairingCode, submitBridgeTask } from '../domain/pandaBridge';
 import { recordDirectApproval } from '../domain/bridgeApprovals';
+import { startApiServer } from '../api/server';
+import { EventBroadcaster } from '../ws/broadcaster';
+import { generateToken } from '../auth/token';
 import type { KandevClient } from '../runtime/kandev/kandevClient';
 
 let dir: string;
@@ -59,8 +62,8 @@ function project(stories: Array<{ key: string; agent: 'claude' | 'antigravity' |
   return planDevStories(db, { projectName: `P-${repoN}`, repoPath: repo, verify: ['npm', 'test'], stories: stories.map((s) => ({ key: s.key, title: `Story ${s.key}`, agent: s.agent, ...(s.model ? { model: s.model } : {}) })) });
 }
 
-/** The owner's consent card as the chat raises it, resolved by `actor` (a person is `client:<id>`). */
-function consentCard(scopes: CloudConsentScope[], actor = 'client:desktop_test', initialResolution?: 'approved') {
+/** The owner's consent card as the chat raises it, resolved by `actor`; `host` = it came over the app's host transport. */
+function consentCard(scopes: CloudConsentScope[], actor = 'client:desktop_test', initialResolution?: 'approved', host = true) {
   const request = createRequest(db, {
     clientId: 'desktop_test', currentMessage: 'Run the stories', requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'test', correlationId: `corr-${repoN}-${Math.random()}`,
     contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false },
@@ -74,13 +77,27 @@ function consentCard(scopes: CloudConsentScope[], actor = 'client:desktop_test',
   if (!initialResolution) {
     resolveApproval(db, card.id, {
       resolution: 'approved', attemptId: attempt.id, gate: 'mutation', expectedAttemptRevision: card.expectedAttemptRevision, expectedAttemptStatus: card.expectedAttemptStatus,
-      requestedActionDigest: card.requestedActionDigest, frozenContextHash: card.frozenContextHash, actor, clientId: 'desktop_test', idempotencyKey: `k-${card.id}`,
+      requestedActionDigest: card.requestedActionDigest, frozenContextHash: card.frozenContextHash, actor, clientId: 'desktop_test', idempotencyKey: `k-${card.id}`, hostVerified: host,
     });
   }
   return card.id;
 }
 
 const scopeOf = (storyId: string) => cloudConsentScope(getStory(db, storyId))!;
+
+/** The chat's cloud card, still waiting for the person (as requestToolApproval leaves it). */
+function pendingConsentCard(scopes: CloudConsentScope[]): string {
+  const request = createRequest(db, {
+    clientId: 'desktop_test', currentMessage: 'Run the stories', requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'test', correlationId: `corr-pending-${Math.random()}`,
+    contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false },
+  });
+  const attempt = createAttempt(db, { requestId: request.id, kind: 'baat_kar', actor: 'test' });
+  const fence = acquireFence(db, attempt.id, { owner: 'core:executor:1', actor: 'test', leaseMs: 120_000 });
+  transitionAttempt(db, attempt.id, { toStatus: 'running', fenceToken: fence.token, actor: 'test' });
+  transitionAttempt(db, attempt.id, { toStatus: 'waiting_for_approval', fenceToken: fence.token, actor: 'test' });
+  const summary = { toolName: CLOUD_DISPATCH_CONSENT_TOOL, consents: scopes.map((s) => ({ storyId: s.storyId, digest: s.digest, agent: s.agent, model: s.model })) };
+  return createApproval(db, { attemptId: attempt.id, kind: 'mutation', summary, presentation: summary, actor: 'test' }).id;
+}
 
 /** The owner's card, declined by the owner. */
 function declinedCard(scopes: CloudConsentScope[]) {
@@ -210,13 +227,41 @@ describe('dev story dispatch and cloud workers', () => {
     await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: planA.projectId, storyIds: [b] }));
   });
 
-  it('an approval from another API client (which a script can drive) is not consent; the desktop app\'s is', async () => {
+  it('an approval from an API-token client (which a script can drive), even one claiming a desktop id, is not consent; the app\'s host-verified one is', async () => {
     const p = project([{ key: 'a', agent: 'claude' }]);
     const [a] = p.stories.map((s) => s.id);
-    consentCard([scopeOf(a)], 'client:acceptance-600');
+    consentCard([scopeOf(a)], 'client:acceptance-600', undefined, false);
     await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
-    consentCard([scopeOf(a)], 'client:desktop_owner');
+    consentCard([scopeOf(a)], 'client:desktop_forged', undefined, false);
+    await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+    consentCard([scopeOf(a)], 'client:desktop_owner', undefined, true);
     await expectReachesKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+  });
+
+  it('over the API, only a decision sent with the app\'s host token counts: a forged desktop client id does not', async () => {
+    const TOKEN = generateToken(); const HOST = generateToken();
+    const api = await startApiServer({
+      db, token: TOKEN, hostToken: HOST, operatorToken: generateToken(), broadcaster: new EventBroadcaster(), dataDir: dir,
+      coreInfo: () => ({ coreVersion: '0', apiVersion: 1, instanceId: 't', startedAt: new Date().toISOString(), nodeVersion: process.version, electronVersion: null, dataDir: dir }),
+      onShutdown: () => {},
+    });
+    try {
+      const resolveOver = async (cardId: string, withHost: boolean) => {
+        const res = await fetch(`http://127.0.0.1:${api.port}/v1/assistant/approvals/${cardId}/resolve`, {
+          method: 'POST', body: JSON.stringify({ resolution: 'approved' }),
+          headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json', 'X-Client-Id': 'desktop_forged', 'Idempotency-Key': `k-${cardId}`, ...(withHost ? { 'X-Host-Token': HOST } : {}) },
+        });
+        return res.status;
+      };
+      const p = project([{ key: 'a', agent: 'claude' }]);
+      const [a] = p.stories.map((s) => s.id);
+      expect(await resolveOver(pendingConsentCard([scopeOf(a)]), false)).toBe(200);
+      await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+      expect(await resolveOver(pendingConsentCard([scopeOf(a)]), true)).toBe(200);
+      await expectReachesKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+    } finally {
+      await api.close();
+    }
   });
 
   it('a waiting dependent whose text changed after it was approved is not released to its cloud worker (zero task moves)', async () => {

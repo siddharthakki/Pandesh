@@ -131,6 +131,15 @@ import { autoRoutingCandidateModels } from '../domain/modelRouting';
 
 const MAX_LIST_LIMIT = 200;
 
+/**
+ * The caller is the Pandesh app itself (its X-Host-Token over the host transport), the same check the host-only routes
+ * (`requireHost`) make. A client id proves nothing: any holder of the Core bearer token can send any client id.
+ */
+function isTrustedHostCaller(ctx: ApiContext): boolean {
+  const p = ctx.principal;
+  return Boolean(p?.isTrustedHost && p.source === 'host_transport' && !p.isModelOrTool);
+}
+
 function requireIdempotencyKey(ctx: ApiContext): string {
   if (!ctx.idempotencyKey) {
     throw new CoreError('invalid_request', 'Idempotency-Key header is required for mutating requests');
@@ -2030,6 +2039,7 @@ export function buildRouter(
           actor: ctx.actor,
           clientId: ctx.clientId,
           idempotencyKey: key,
+          hostVerified: isTrustedHostCaller(ctx),
         }),
       }));
   });
@@ -2188,6 +2198,7 @@ export function buildRouter(
         actor: ctx.actor,
         clientId: ctx.clientId,
         idempotencyKey: key,
+        hostVerified: isTrustedHostCaller(ctx),
       }),
       resumedAttemptId: findAttemptIdByPendingApproval(ctx.db, approval.id) ?? null,
     }));
@@ -2327,6 +2338,7 @@ export function buildRouter(
         actor: ctx.actor,
         clientId: ctx.clientId,
         idempotencyKey: key,
+        hostVerified: isTrustedHostCaller(ctx),
       }),
       resumedAttemptId: findAttemptIdByPendingApproval(ctx.db, match.params.id) ?? null,
     }));

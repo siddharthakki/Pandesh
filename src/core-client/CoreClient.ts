@@ -918,7 +918,8 @@ export class CoreClient {
     frozenContextHash?: string;
     expectedRevision?: number;
   }): Promise<ApprovalRecord> {
-    return this.request<ApprovalRecord>(`/v1/approvals/${id}/resolve`, { method: 'POST', body: input });
+    // A decision stands for the person at the Pandesh window: the app sends its host token (no-op for other clients).
+    return this.requestAsHost<ApprovalRecord>(`/v1/approvals/${id}/resolve`, { method: 'POST', body: input });
   }
 
   async createCheckpoint(attemptId: string, input: { kind: string; metadata?: Record<string, unknown> }): Promise<CheckpointRecord> {
@@ -1179,7 +1180,7 @@ export class CoreClient {
     requestedActionDigest: string;
     frozenContextHash: string;
   }): Promise<ApprovalRecord & { resumedAttemptId: string | null }> {
-    return this.request(`/v1/capabilities/approvals/${approvalId}/resolve`, { method: 'POST', body: input });
+    return this.requestAsHost(`/v1/capabilities/approvals/${approvalId}/resolve`, { method: 'POST', body: input });
   }
 
   /**
@@ -1249,7 +1250,7 @@ export class CoreClient {
     approvalId: string,
     resolution: 'approved' | 'rejected',
   ): Promise<{ id: string; status: string; resolution: string | null; resumedAttemptId: string | null }> {
-    return this.request(`/v1/assistant/approvals/${encodeURIComponent(approvalId)}/resolve`, {
+    return this.requestAsHost(`/v1/assistant/approvals/${encodeURIComponent(approvalId)}/resolve`, {
       method: 'POST',
       body: { resolution },
     });

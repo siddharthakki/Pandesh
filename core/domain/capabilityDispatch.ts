@@ -1155,6 +1155,8 @@ export interface ResolveCapabilityApprovalInput {
   actor: string;
   clientId: string;
   idempotencyKey: string;
+  /** Set by the API from the verified principal: the decision came from the Pandesh app over the host transport. */
+  hostVerified?: boolean;
 }
 
 /** The only way a human decision reaches Core: the caller relays exactly the
@@ -1217,6 +1219,7 @@ export function resolveCapabilityApproval(db: CoreDatabase, input: ResolveCapabi
     requestedActor: input.actor,
     policyDecision: input.resolution === 'approved' ? 'approved' : 'denied',
     policyReason: String(summary.policyReason ?? (input.resolution === 'approved' ? 'caller approved a Core-reviewed action' : 'caller rejected the action')),
+    hostVerified: input.hostVerified === true,
   });
   const attempt = getAttempt(db, input.attemptId);
   if (attempt.status === 'waiting_for_approval') {

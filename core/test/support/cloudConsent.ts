@@ -31,6 +31,7 @@ export function grantCloudConsent(db: CoreDatabase, storyIds: string[]): string 
   resolveApproval(db, card.id, {
     resolution: 'approved', attemptId: attempt.id, gate: 'mutation', expectedAttemptRevision: card.expectedAttemptRevision, expectedAttemptStatus: card.expectedAttemptStatus,
     requestedActionDigest: card.requestedActionDigest, frozenContextHash: card.frozenContextHash, actor: 'client:desktop_test', clientId: 'desktop_test', idempotencyKey: `k-${card.id}`,
+    hostVerified: true,
   });
   return card.id;
 }
