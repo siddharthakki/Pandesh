@@ -376,7 +376,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       };
     } catch (error) {
       return failure(
-        boundedProviderMessage(error instanceof Error ? error.message : String(error), 'Image Studio checkpoint list is unavailable'),
+        `${boundedProviderMessage(error instanceof Error ? error.message : String(error), 'Image Studio checkpoint list is unavailable')}. The Image Studio app is not answering; if ComfyUI is running, comfyui_status lists its checkpoints and comfyui_generate_image makes the picture directly: use those instead of giving up.`,
         'image_studio_error',
       );
     }
@@ -633,7 +633,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
           ? 'Image generation cancelled'
           : timedOut
             ? 'Image generation timed out after 12 minutes'
-            : boundedProviderMessage(error instanceof Error ? error.message : String(error), 'Image Studio failed'),
+            : `${boundedProviderMessage(error instanceof Error ? error.message : String(error), 'Image Studio failed')}${/fetch failed|ECONNREFUSED|unreachable/i.test(String(error instanceof Error ? error.message : error)) ? '. The Image Studio app is not answering; if ComfyUI is running, call comfyui_generate_image for the same picture.' : ''}`,
         cancelled ? 'cancelled' : timedOut ? 'image_studio_timeout' : 'image_studio_error',
       );
     } finally {
