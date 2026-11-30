@@ -48,18 +48,26 @@ export function run(command, args, cwd = repoRoot) {
   }
 }
 
-function copyRecursive(src, dest) {
+/** Copies `src` to `dest`; any path in `exclude` (absolute) is left out, with everything under it. */
+function copyRecursive(src, dest, exclude = []) {
+  if (exclude.some((skip) => path.resolve(skip) === path.resolve(src))) return;
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   const stat = fs.statSync(src);
   if (stat.isDirectory()) {
     fs.mkdirSync(dest, { recursive: true });
     for (const entry of fs.readdirSync(src)) {
-      copyRecursive(path.join(src, entry), path.join(dest, entry));
+      copyRecursive(path.join(src, entry), path.join(dest, entry), exclude);
     }
     return;
   }
   fs.copyFileSync(src, dest);
 }
+
+/**
+ * Renderer folders that are never part of a release, even when present in the checkout (git-ignored build output).
+ * office/: the deferred Activity Office (archive/activity-office-6f5814f); restoring it opts it back in here.
+ */
+const RENDERER_EXCLUDES = ['office'];
 
 function resolveNodeBinary() {
   const configured = process.env.KARKEDIKHA_DESKTOP_NODE?.trim();
@@ -164,7 +172,7 @@ fs.writeFileSync(path.join(appDir, 'package.json'), `${JSON.stringify({
   productName: 'Pandesh',
 }, null, 2)}\n`);
 copyRecursive(path.join(desktopRoot, 'out'), path.join(appDir, 'out'));
-copyRecursive(path.join(desktopRoot, 'renderer'), path.join(appDir, 'renderer'));
+copyRecursive(path.join(desktopRoot, 'renderer'), path.join(appDir, 'renderer'), RENDERER_EXCLUDES.map((name) => path.join(desktopRoot, 'renderer', name)));
 // ChatGPT connector gateway: a managed, hash-verified component (node built-ins only, no dependencies). Never run from a workspace path.
 copyRecursive(path.join(repoRoot, 'apps', 'panda-bridge', 'mcp-gateway'), path.join(outDir, 'components', 'mcp-gateway'));
 copyRecursive(path.join(repoRoot, 'models', 'whisper-base-en'), path.join(outDir, 'models', 'whisper-base-en'));

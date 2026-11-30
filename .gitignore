@@ -42,6 +42,9 @@ Thumbs.db
 apps/desktop/renderer/v2/app.js
 apps/desktop/renderer/v2/workshop3d.js
 apps/desktop/renderer/v2/sceneRuntime.js
+# Activity Office build output. The Office is deferred (archived as tag archive/activity-office-6f5814f, whose
+# .gitignore listed this path too); package-portable.mjs never ships it. Restoring the Office opts it back in.
+apps/desktop/renderer/office/
 
 # Provider credentials and recovery vaults (keys live in Windows Credential Manager, never in the repo)
 *.credential.bin
