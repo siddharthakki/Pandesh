@@ -302,7 +302,9 @@ export function createExecutionPlanAdapter(options: ExecutionPlanOptions): Gover
         parameters: { type: 'object', properties: {}, required: [] },
       },
     ],
-    classify: (toolName) => (toolName === 'declare_execution_plan' ? 'consequential' : 'read_only'),
+    // Declaring a plan only writes the model's own plan record: nothing outside the conversation changes, and every step that does
+    // change something still asks on its own. A card here was an owner click for a checklist (acceptance scenario 146).
+    classify: () => 'read_only',
     health: () => ({ state: 'available', checkedAt: nowIso() }),
     run: async (call: ModelToolCall, ctx) => {
       if (call.name === 'declare_execution_plan') return declare(call, ctx ?? {});
