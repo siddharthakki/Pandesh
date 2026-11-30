@@ -92,7 +92,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   reminders: {
     purpose: 'reminders and quick notes',
-    pattern: /\b(?:remind\w*|reminders?|notes?|jot|write (?:this|that|it) down|alarm|nudge)\b/i,
+    pattern: /\b(?:remind\w*|reminders?|notes?|jot|log (?:my|the|a) |journal|diary|mood|write (?:this|that|it) down|alarm|nudge)\b/i,
   },
   scheduling: {
     purpose: 'scheduled and recurring tasks, commitments and follow-ups',

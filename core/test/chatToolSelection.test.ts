@@ -279,3 +279,11 @@ describe('web tools for a message that carries its own data', () => {
     expect(toolsWithheldForOwnData('From this list of postings, which are new? A) posted 2 days ago; B) posted 3 days ago; C) posted 12 days ago. Check online for the latest.', active)).toEqual([]);
   });
 });
+
+describe('mood and diary logging reaches the notes tools', () => {
+  it('"log my mood" selects the reminders and notes group', async () => {
+    const { TOOL_GROUPS } = await import('../runtime/chatToolSelection');
+    for (const t of ['Log my mood for today: 3 out of 5', 'add this to my diary', 'journal entry for tonight']) expect(TOOL_GROUPS.reminders.pattern.test(t), t).toBe(true);
+    expect(TOOL_GROUPS.reminders.pattern.test('Explain what a log file is')).toBe(false);
+  });
+});

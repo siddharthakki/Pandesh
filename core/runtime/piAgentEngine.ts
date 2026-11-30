@@ -221,6 +221,7 @@ export function isDegenerateReplacement(next: string, current: string | null | u
   return next.trim().length < 40 && (current ?? '').trim().length >= 200;
 }
 
+const INVENTED_TOOL_ERROR = /\b(?:encountered|ran into|hit|got|received)\s+(?:an?\s+)?(?:technical\s+)?(?:error|problem|issue|failure)\b[^.]{0,80}\b(?:tool|memory|calendar|reminder|function|saving|logging)\b|\b(?:tried|attempted)\s+to\b[^.]{0,80}\b(?:but|and)\b[^.]{0,60}\b(?:error|failed|failure)\b/i;
 const UNBACKED_ACTION_REQUEST = /\b(remember|remind|schedule|create|make|write|add|delete|remove|move|rename|organi[sz]e|fix|run|set up|book|save|generate|install|update|cancel|draft)\b/i;
 const UNBACKED_COMPLETION_CLAIM = /\b(done|remembered|noted|recorded|stored|scheduled|created|saved|set!|all set|deleted|removed|moved|renamed|fixed|updated|cancelled|generated|wrote|written|i've (?:remembered|set|added|made|created))\b/i;
 
@@ -7983,6 +7984,8 @@ ${screenCorrection}`;
       const stillBroken = suggestedCommandProblems(finalReply, selectedWorkspace, commandRunDirs(toolCallsRecorded, selectedWorkspace));
       if (stillBroken.length) coreNotes.push(`**Checked by Pandesh — commands:** ${stillBroken.join('; ')}.`);
     }
+    // A reply that says a tool failed or was tried, when no tool was called this turn, invents the attempt (scratch retest 2026-11-30: "I encountered a technical error when trying to use my memory tool" with zero tool calls).
+    if (toolCallsRecorded.length === 0 && finalReply && !signal?.aborted && INVENTED_TOOL_ERROR.test(finalReply)) coreNotes.push('**Checked by Pandesh:** no tool was called in this turn, so there was no tool error; nothing was attempted and nothing was saved.');
     if (coreNotes.length && !signal?.aborted) finalReply = `${finalReply.trimEnd()}\n\n${coreNotes.join('\n\n')}`;
 
     // What actually happened, decided from the tool ledger rather than from

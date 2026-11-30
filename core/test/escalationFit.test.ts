@@ -321,3 +321,12 @@ describe('disk targets: auxiliary verbs after "folder"', () => {
     expect(namedDiskTargets('Count the files in folder inbox')).toContain('inbox');
   });
 });
+
+describe('copy and restore are changes outside the chat', () => {
+  it('copy/restore/extract in verb position are actions; "copy of the report" as text is not', () => {
+    expect(asksToMakeSomething('Copy the files that are missing from the backup folder from folderA into the backup folder.')).toBe(true);
+    expect(asksToMakeSomething('Restore folderB/c.txt to the content it had in folderA/c.txt.')).toBe(true);
+    expect(asksToMakeSomething('Extract data-archive.zip into a folder called extracted.')).toBe(true);
+    expect(asksToMakeSomething('Explain how to copy a file in PowerShell. Explain only.')).toBe(false);
+  });
+});

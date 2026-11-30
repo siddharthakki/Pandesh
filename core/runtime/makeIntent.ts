@@ -9,7 +9,7 @@
  * the answer IS the reply text. An explicit "just show me / draft only" or a negated action ("don't send it") puts the destination
  * back in the reply.
  */
-const ACTION_VERB = /\b(?:build|create|make|write|generate|draft|fix|add|delete|install|organi[sz]e|save|open|move|rename|send|schedule|book|convert|export|download|upload|print|publish|post|set up)\b/i;
+const ACTION_VERB = /\b(?:copy|restore|extract|unzip|synchroni[sz]e|build|create|make|write|generate|draft|fix|add|delete|install|organi[sz]e|save|open|move|rename|send|schedule|book|convert|export|download|upload|print|publish|post|set up)\b/i;
 
 /** Kinds of artifact: output that exists outside the reply. */
 const ARTIFACT_WORDS = 'files?|folders?|director(?:y|ies)|pdfs?|docx?|xlsx?|pptx?|csv|spreadsheets?|slides?|slide ?deck|deck|presentations?|html|images?|pictures?|photos?|videos?|audio|logos?|websites?|web\\s*pages?|apps?|applications?|widgets?|dashboards?|plugins?|backups?|archives?|zip|repos?|repositor(?:y|ies)';
@@ -22,7 +22,7 @@ const MODIFIER_OF_TEXT = new RegExp('\\b(?:' + ARTIFACT_WORDS + '|invit(?:e|atio
 const PRODUCED_ARTIFACT = new RegExp('\\b(?:build|create|make|write|generate|draft|prepare|compose|design)\\s+(?:(?:an?|the|my|some|new|short|small|simple|quick|\\S+)\\s+){0,3}?(?:' + ARTIFACT_WORDS + ')\\b', 'i');
 
 /** Verbs that act on an existing thing: any artifact named is their target. */
-const VERB_LEAD = '(?:^|[.!?;,\\n:]\\s*|\\b(?:please|kindly|and|then|also|to|can you|could you|would you|will you|you|let\'s|should|must|need to|want to|that|which|who|or|so|will|would|can|could|may|might|shall|how to|how do I|how can I)\\s+)(?:(?:now|just|also|quickly|first|then)\\s+)?';
+const VERB_LEAD = '(?:^|[.!?;,\\n:]\\s*|\\b(?:please|kindly|and|then|also|to|can you|could you|would you|will you|you|let\'s|should|must|need to|want to|that|which|who|or|so|will|would|can|could|may|might|shall)\\s+)(?:(?:now|just|also|quickly|first|then)\\s+)?';
 /** In verb position only: "the exact fix commands" is a noun, "fix the typo in README.md" is a request. */
 const ACTS_ON = new RegExp(VERB_LEAD + '(?:organi[sz]e|fix|convert|add|edit|update|clean|compress|merge|split)\\b(?!-)', 'i');
 
@@ -39,15 +39,15 @@ const PRODUCED_FILE = /\b(?:create|make|write|generate|build)\s+(?:an?\s+|the\s+
 const CODE_INTO_FILE = /\b(?:create|make|write|generate|build|add)\s+(?:an?\s+|the\s+|some\s+)?(?:[\w-]+\s+){0,3}(?:tests?|scripts?|modules?|classes|functions?|components?)\s+(?:in|into|at|under)\s+\S*\w\.[a-z][a-z0-9]{1,4}\b/i;
 
 /** Verbs whose whole point is a side effect somewhere else. */
-const SIDE_EFFECT_VERB = '(?:send|save|export|download|upload|install|delete|remove|rename|move|open|launch|print|publish|schedule|book|remind(?:er)?|post\\s+(?:it|this|that|to))(?:s|es|d|ed|ing)?\\b(?!-)';
+const SIDE_EFFECT_VERB = '(?:copy|restore|extract|unzip|synchroni[sz]e|send|save|export|download|upload|install|delete|remove|rename|move|open|launch|print|publish|schedule|book|remind(?:er)?|post\\s+(?:it|this|that|to))(?:s|es|d|ed|ing)?\\b(?!-)';
 /** Only in VERB position: at the start of a clause or after "please / and / then / to / can you ...". "print(items[5])" and "a medication schedule table" are not requests to print or schedule. */
-const SIDE_EFFECT = new RegExp('(?:^|[.!?;,\\n:]\\s*|\\b(?:please|kindly|and|then|also|to|can you|could you|would you|will you|you|let\'s|should|must|need to|want to|that|which|who|or|so|will|would|can|could|may|might|shall|how to|how do I|how can I)\\s+)(?:(?:now|just|also|quickly|first|then)\\s+)?' + SIDE_EFFECT_VERB, 'i');
+const SIDE_EFFECT = new RegExp('(?:^|[.!?;,\\n:]\\s*|\\b(?:please|kindly|and|then|also|to|can you|could you|would you|will you|you|let\'s|should|must|need to|want to|that|which|who|or|so|will|would|can|could|may|might|shall)\\s+)(?:(?:now|just|also|quickly|first|then)\\s+)?' + SIDE_EFFECT_VERB, 'i');
 
 /** Objects that live in a tool rather than in the reply. */
 const TOOL_OBJECT = /\b(?:reminders?|calendar events?|appointments?|invit(?:e|ation)s?|tasks?|labels?|filters?|gmail|draft in|routines?)\b/i;
 
 /** The destination is the reply: "just show me", "draft only", "show me what you would add". */
-const REPLY_DESTINATION = /\b(?:draft|text|wording|outline)\s+only\b|\b(?:just|only)\s+(?:show|tell|list|give|write)\b|\bshow me what\b/i;
+const REPLY_DESTINATION = /\b(?:draft|text|wording|outline)\s+only\b|\b(?:just|only)\s+(?:show|tell|list|give|write)\b|\bshow me what\b|\b(?:explain(?:ing)?|explanation)\s+only\b|\bjust explain\b/i;
 
 /** "Add up the Amount column", "add these together": arithmetic, answered in the reply. Not "add a file". */
 const ARITHMETIC_ADD = /\badd(?:ing)?\s+(?:up|together)\b|\badd\s+(?:up\s+)?(?:the\s+|all\s+|these\s+|those\s+)?(?:numbers?|figures?|amounts?|totals?|values?|column|rows?)\b/gi;
