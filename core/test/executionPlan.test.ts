@@ -48,6 +48,14 @@ function capability(id: string, tool: string, health: 'available' | 'unavailable
 }
 
 describe('the execution plan', () => {
+  it('declaring a plan needs no approval card (it changes nothing outside the conversation)', () => {
+    const db = openDb();
+    const adapter = createExecutionPlanAdapter({ db, registry: new GovernedCapabilityRegistry() });
+    expect(adapter.classify('declare_execution_plan')).toBe('read_only');
+    expect(adapter.classify('execution_plan_status')).toBe('read_only');
+    db.close();
+  });
+
   it('refuses a plan whose step names a capability Pandesh does not have', async () => {
     const db = openDb();
     const registry = new GovernedCapabilityRegistry().register(capability('browser', 'browser_open_site'));

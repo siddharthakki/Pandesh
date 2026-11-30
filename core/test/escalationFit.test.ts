@@ -329,4 +329,19 @@ describe('copy and restore are changes outside the chat', () => {
     expect(asksToMakeSomething('Extract data-archive.zip into a folder called extracted.')).toBe(true);
     expect(asksToMakeSomething('Explain how to copy a file in PowerShell. Explain only.')).toBe(false);
   });
+  it('extracting data out of text into a table in the chat is not an action', () => {
+    expect(asksToMakeSomething('Extract the contacts from inbox/contacts_doc.txt into a table and remove duplicates.')).toBe(false);
+    expect(asksToMakeSomething('Please extract all dates and amounts from this text and list them.')).toBe(false);
+    expect(asksToMakeSomething('Extract the archive backup.zip into a folder called out.')).toBe(true);
+  });
+});
+
+describe('a typo in a folder name is covered by reading the folder the user meant', () => {
+  it('one swap of neighbouring letters counts, nothing looser does', async () => {
+    const { readCoversTarget } = await import('../runtime/diskObservation');
+    expect(readCoversTarget({ path: 'C:/work/inbox/todo.txt' }, 'inbxo/todo.txt')).toBe(true);
+    expect(readCoversTarget({ path: 'C:/work/report_v2.txt' }, 'report_v1.txt')).toBe(false);
+    expect(readCoversTarget({ path: 'C:/work/inbox2/todo.txt' }, 'inbox/todo.txt')).toBe(false);
+    expect(readCoversTarget({ path: 'C:/work/inbox/other.txt' }, 'inbxo/todo.txt')).toBe(false);
+  });
 });

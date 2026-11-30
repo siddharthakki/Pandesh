@@ -681,6 +681,16 @@ function matchAuthorization(auth: StandingAuthorization, input: { toolName: stri
     if (privacy.privacy !== 'public') return { category: null, reason: `the search query may contain private data (${privacy.reasons.join(', ')})` };
     return { category: 'web_research_public', detail: 'public query' };
   }
+  if (input.toolName === 'household_scan_obligations') {
+    // Reads files in the owner's own folders and writes only Pandesh's own "proposed" records; mail is never covered.
+    if (!has('read_user_folders')) return { category: null, reason: 'reading your own folders is not authorized' };
+    const sources = Array.isArray(input.arguments.sources) ? input.arguments.sources.map(String) : [];
+    if (sources.length > 0) return { category: null, reason: 'scanning mail is not covered by a folder authorization' };
+    const folders = Array.isArray(input.arguments.folders) ? input.arguments.folders.map(String) : [];
+    const outside = rootsOutsideUserFolders(folders);
+    if (outside) return { category: null, reason: outside };
+    return { category: 'read_user_folders', detail: 'a scan of your own Documents, Downloads or Desktop' };
+  }
   if (input.toolName === 'request_search_permission') {
     if (!has('read_user_folders')) return { category: null, reason: 'reading your own folders is not authorized' };
     const roots = Array.isArray(input.arguments.proposedRoots) ? input.arguments.proposedRoots.map(String) : [];
@@ -780,7 +790,7 @@ export const READ_ONLY_WORKSPACE_ACTOR = 'core:workspace_access:read_only';
 
 /** Tools that create or change files, or run programs, in a folder. A read-only workspace refuses all of them. */
 export const WORKSPACE_CHANGE_TOOLS: ReadonlySet<string> = new Set([
-  'write_file', 'move_file', 'propose_file_change', 'propose_text_edit', 'authorize_mission', 'run_command', 'run_checks',
+  'write_file', 'move_file', 'pdf_merge', 'pdf_extract_pages', 'pdf_annotate', 'propose_file_change', 'propose_text_edit', 'authorize_mission', 'run_command', 'run_checks',
   'workspace_validation', 'delegate_to_opencode', 'delegate_to_coding_agent', 'file_modification',
 ]);
 
