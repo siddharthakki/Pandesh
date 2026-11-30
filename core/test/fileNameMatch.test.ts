@@ -14,3 +14,25 @@ describe('search_files name matching', () => {
     expect(fileNameMatches('notes.txt', '')).toBe(false);
   });
 });
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { didYouMean, suggestExistingPath } from '../runtime/fileNameMatch';
+
+describe('a mistyped path suggests the one real path it means', () => {
+  it('fixes a swapped, case-changed or slipped name and refuses ambiguous or far ones', () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'dym-'));
+    try {
+      fs.mkdirSync(path.join(d, 'inbox')); fs.writeFileSync(path.join(d, 'inbox', 'todo.txt'), 'x');
+      fs.mkdirSync(path.join(d, 'folderA')); fs.mkdirSync(path.join(d, 'folderB'));
+      expect(suggestExistingPath(path.join(d, 'inbxo', 'todo.txt'))).toBe(path.join(d, 'inbox', 'todo.txt'));
+      expect(suggestExistingPath(path.join(d, 'inbox', 'todo.tx'))).toBe(path.join(d, 'inbox', 'todo.txt'));
+      expect(suggestExistingPath(path.join(d, 'folderC'))).toBeNull();   // two equally near siblings
+      expect(suggestExistingPath(path.join(d, 'archive'))).toBeNull();
+      expect(suggestExistingPath(path.join(d, 'inbox', 'todo.txt'))).toBeNull(); // exists: nothing to suggest
+      expect(didYouMean(path.join(d, 'inbxo'))).toContain('inbox');
+      expect(didYouMean(path.join(d, 'archive'))).toBe('');
+    } finally { fs.rmSync(d, { recursive: true, force: true }); }
+  });
+});

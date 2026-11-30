@@ -53,7 +53,7 @@ import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
 import { describeFileMove, performFileMove, planFileMove } from './fileMove';
-import { fileNameMatches } from './fileNameMatch';
+import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp, resolveAppTarget } from './appLaunch';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
@@ -3338,7 +3338,7 @@ export class PiAgentEngine implements EngineAdapter {
 
           if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
             return {
-              content: [{ type: 'text', text: `Directory does not exist or is not a folder: ${targetDir}` }],
+              content: [{ type: 'text', text: `Directory does not exist or is not a folder: ${targetDir}${didYouMean(targetDir)}` }],
               isError: true,
             };
           }
@@ -3406,7 +3406,7 @@ export class PiAgentEngine implements EngineAdapter {
           }
 
           if (!fs.existsSync(p)) {
-            return { content: [{ type: 'text', text: `Directory does not exist: ${p}` }], isError: true };
+            return { content: [{ type: 'text', text: `Directory does not exist: ${p}${didYouMean(p)}` }], isError: true };
           }
 
           inspectedPath = p;
@@ -3557,7 +3557,7 @@ export class PiAgentEngine implements EngineAdapter {
 
           if (!fs.existsSync(full)) {
             return {
-              content: [{ type: 'text', text: `Error: File not found: ${full}` }],
+              content: [{ type: 'text', text: `Error: File not found: ${full}${didYouMean(full)}` }],
               isError: true,
             };
           }
@@ -3616,7 +3616,7 @@ export class PiAgentEngine implements EngineAdapter {
             const granted = await ensureSearchPermission([path.dirname(full)], 'hash file');
             if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, [path.dirname(full)]) }], isError: true };
           }
-          if (!fs.existsSync(full)) return { content: [{ type: 'text', text: `Error: File not found: ${full}` }], isError: true };
+          if (!fs.existsSync(full)) return { content: [{ type: 'text', text: `Error: File not found: ${full}${didYouMean(full)}` }], isError: true };
           try {
             const stat = fs.statSync(full);
             if (stat.isDirectory()) return { content: [{ type: 'text', text: `Error: Path is a directory, not a file: ${full}. Hash one file at a time.` }], isError: true };
