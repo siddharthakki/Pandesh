@@ -82,3 +82,20 @@ describe('a path that does not exist gets no approval card', () => {
     expect(adapter.precheck!('read_file_outside_workspace', { path: path.join(dir, 'reprot.txt') })).toContain('report.txt');
   });
 });
+
+describe('reading one document inside the selected folder needs no card', () => {
+  it('readsInsideWorkspace: inside yes; outside, junction out, credential file, drive root no', async () => {
+    const { readsInsideWorkspace } = await import('../domain/capabilityDispatch');
+    const ws = path.join(dir, 'ws'); fs.mkdirSync(ws); fs.writeFileSync(path.join(ws, 'scan.png'), 'x'); fs.writeFileSync(path.join(ws, '.env'), 'x');
+    const outside = path.join(dir, 'outside'); fs.mkdirSync(outside); fs.writeFileSync(path.join(outside, 'a.pdf'), 'x');
+    fs.symlinkSync(outside, path.join(ws, 'jump'), 'junction');
+    expect(readsInsideWorkspace('scan.png', ws)).toBe(true);
+    expect(readsInsideWorkspace(path.join(ws, 'scan.png'), ws)).toBe(true);
+    expect(readsInsideWorkspace(path.join(outside, 'a.pdf'), ws)).toBe(false);
+    expect(readsInsideWorkspace('jump/a.pdf', ws)).toBe(false);
+    expect(readsInsideWorkspace('.env', ws)).toBe(false);
+    expect(readsInsideWorkspace('missing.pdf', ws)).toBe(false);
+    expect(readsInsideWorkspace('scan.png', null)).toBe(false);
+    expect(readsInsideWorkspace('Windows/win.ini', path.parse(ws).root)).toBe(false);
+  });
+});

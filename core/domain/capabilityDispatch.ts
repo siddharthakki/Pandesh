@@ -18,6 +18,8 @@
  * `core/domain/approvals.ts` 'mutation' gate and `core/domain/toolInvocations.ts`
  * evidence trail that Saath Kar attempts already use.
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { createRequest } from './requests';
 import { createAttempt, getAttempt, transitionAttempt, requestCancelAttempt, settleOwnedCapabilityAttempts, setCapabilityExecutionAbort } from './attempts';
@@ -864,6 +866,8 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   if (impossible) return { outcome: 'denied', attemptId, reason: `${impossible} Nothing was done and no approval was asked.` };
 
   const envelope = resolveDispatchEnvelope(db, input, attemptId);
+  // Reading one document inside the folder the user selected is like read_file there: no card (acceptance 507, 129).
+  const risk = classification.risk !== 'read_only' && readsInsideWorkspace(registry.readTarget(input.toolName, input.arguments), envelope.workspaceRoot) ? 'read_only' : classification.risk;
   const policy = evaluateInputPolicy(input, envelope);
   const redacted = registry.redactArguments(input.toolName, input.arguments);
   const { projected, projectedAny } = projectApprovalArguments(input.toolName, redacted);
@@ -918,7 +922,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     attemptIds: [input.permissionScope, input.scopeIdentity, attemptId],
     toolName: input.toolName,
     arguments: input.arguments,
-    mutating: classification.risk !== 'read_only',
+    mutating: risk !== 'read_only',
     workspaceRoot: envelope.workspaceRoot,
   });
   if (permission.decision === 'deny') {
@@ -932,7 +936,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   }
 
   const missionAttemptId = input.scopeIdentity ?? '';
-  if (missionAttemptId && input.toolName !== AUTHORIZE_MISSION_TOOL && classification.risk !== 'read_only') {
+  if (missionAttemptId && input.toolName !== AUTHORIZE_MISSION_TOOL && risk !== 'read_only') {
     const mission = evaluateAuthorizedDispatch(db, {
       attemptId: missionAttemptId,
       toolName: input.toolName,
@@ -1011,7 +1015,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     return { outcome: 'denied', attemptId, reason: 'this exact action was already denied and will not be retried' };
   }
 
-  if (classification.risk === 'read_only') {
+  if (risk === 'read_only') {
     return { outcome: 'executed', attemptId, toolInvocation: await executeAndRecord(db, registry, attemptId, input, undefined, undefined, undefined, undefined, envelope) };
   }
 
@@ -1204,4 +1208,17 @@ export function resolveCapabilityApproval(db: CoreDatabase, input: ResolveCapabi
     }
   }
   return approval;
+}
+
+/** True when the file is inside the selected folder on real paths (no junction or link out of it) and is not a credential file. */
+export function readsInsideWorkspace(target: string | null, workspaceRoot: string | null | undefined): boolean {
+  if (!target || !workspaceRoot) return false;
+  try {
+    const root = fs.realpathSync.native(workspaceRoot);
+    if (path.parse(root).root === root) return false; // a drive root is never a selected folder for this
+    const real = fs.realpathSync.native(path.resolve(root, target));
+    const rel = path.relative(root, real);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+    return !/(^|[\\/])(?:\.env[^\\/]*|[^\\/]*\.(?:pem|key|p12|pfx)|id_rsa[^\\/]*|credentials[^\\/]*|[^\\/]*secret[^\\/]*)$/i.test(real);
+  } catch { return false; }
 }

@@ -86,6 +86,11 @@ export interface GovernedCapabilityAdapter {
    * approval card. A card for an action that cannot happen is friction, not safety. Never used to allow anything.
    */
   precheck?(toolName: string, args: Record<string, unknown>): string | null;
+  /**
+   * Optional: the one file a consequential READ would open. When it lies inside the folder the user selected for this
+   * conversation (real paths, no link out of it, not a credential file), the read is treated like read_file there: no card.
+   */
+  readTarget?(toolName: string, args: Record<string, unknown>): string | null;
   run(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult>;
 }
 
@@ -153,6 +158,12 @@ export class GovernedCapabilityRegistry implements ToolRunner {
   precheck(toolName: string, args: Record<string, unknown>): string | null {
     const adapter = this.adaptersByTool.get(toolName);
     try { return adapter?.precheck ? adapter.precheck(toolName, args) : null; } catch { return null; }
+  }
+
+  /** The file a consequential read would open, when the adapter declares it. */
+  readTarget(toolName: string, args: Record<string, unknown>): string | null {
+    const adapter = this.adaptersByTool.get(toolName);
+    try { return adapter?.readTarget ? adapter.readTarget(toolName, args) : null; } catch { return null; }
   }
 
   /** The owning adapter's request-time enrichment, when it declares one. */
