@@ -53,6 +53,7 @@ import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
 import { describeFileMove, performFileMove, planFileMove } from './fileMove';
+import { fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp, resolveAppTarget } from './appLaunch';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
@@ -2336,7 +2337,7 @@ export class PiAgentEngine implements EngineAdapter {
                     const regex = new RegExp('^' + query.replace(/\./g, '\\.').replace(/\*/g, '.*') + '$', 'i');
                     isMatch = regex.test(entry.name);
                   } else {
-                    isMatch = nameLower.includes(queryLower);
+                    isMatch = nameLower.includes(queryLower) || fileNameMatches(entry.name, query);
                   }
                   if (ext && !nameLower.endsWith(ext)) {
                     isMatch = false;
