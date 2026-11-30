@@ -132,7 +132,7 @@ import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/co
 import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
 import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../shared/toolActivity';
-import { approveDevStoryReview, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
+import { approveDevStoryReview, assertClientPlanInput, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
 import { KandevClient } from './kandev/kandevClient';
 import { ensureModelResident } from './ollamaResidency';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
@@ -2414,6 +2414,8 @@ export class PiAgentEngine implements EngineAdapter {
         },
         execute: async (_id: string, args: any) => {
           try {
+            // A model's tool call is client input too: the bridge's internal fields (codeCopy with a grant, inspect) are Core's.
+            assertClientPlanInput(args);
             const planned = planDevStories(db, args);
             return { content: [{ type: 'text', text: `Recorded ${planned.stories.length} stories in project ${planned.projectId} (status ready, not started): ${JSON.stringify(planned.stories)}` }], details: planned };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not record the stories: ${err.message}` }], isError: true }; }

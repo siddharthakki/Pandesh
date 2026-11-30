@@ -36,7 +36,7 @@ import { asksForTests, isReadOnlyIntent, resolveTaskIntent, type TaskIntent, typ
 import { allDeclarations, BUILTIN_WORKFLOWS, routeTask, trackRecords } from './capabilityRegistry';
 import { judgeTests, type TestComparison } from './projectTests';
 import {
-  DEV_ACTOR, GRANT_REVOKED_TAG, TESTS_TAG, AGENT_IDS, approveDevStoryReview, bindBridgeConsent, checkoutFingerprint, devSpec, devStoryChangeDiff, devStoryDetail, devStoryWorkerEvents, dispatchDevStories, isLocalModel, planDevStories, retryDevStory, stopDevStory, usesLocalGpu, type DevAgent, type DevStorySpec,
+  DEV_ACTOR, GRANT_REVOKED_TAG, TESTS_TAG, AGENT_IDS, approveDevStoryReview, bindBridgeConsent, checkoutFingerprint, devSpec, devStoryChangeDiff, devStoryDetail, devStoryWorkerEvents, dispatchDevStories, planDevStories, resolveWorker, retryDevStory, stopDevStory, usesLocalGpu, type DevAgent, type DevStorySpec,
 } from './devStories';
 import { unavailableDiff, type ChangeDiff } from './changeDiff';
 
@@ -64,16 +64,14 @@ const KNOWN: Record<BridgeExecutorId, { label: string; binary: string | null; ex
   native: { label: 'Pandesh (native Windows capabilities)', binary: null, external: false },
 };
 
-/** One rule for "runs on this PC" across the bridge and dev-story dispatch (`devStories.isLocalModel`). */
-export { isLocalModel };
-
 export function transferInfo(executor: string, model: string | null | undefined): { id: string; label: string; external: boolean } {
   // Registered deterministic services run in-process on this PC; nothing is sent to a model.
   if (executor.startsWith('service:')) return { id: executor, label: executor, external: false };
   const known = KNOWN[executor as BridgeExecutorId];
   const label = known?.label ?? executor;
-  // Unknown executors are treated as external until proven otherwise.
-  const external = known ? (known.external || ((executor === 'opencode' || executor === 'hermes') && !isLocalModel(model))) : true;
+  // Unknown executors are treated as external until proven otherwise. One rule for "runs on this PC" across the bridge and
+  // dev-story dispatch: the worker's real configuration decides (`devStories.resolveWorker`), never the model's name.
+  const external = known ? (known.external || ((executor === 'opencode' || executor === 'hermes') && !resolveWorker({ agent: executor, model: model ?? undefined }).local)) : true;
   return { id: executor, label, external };
 }
 

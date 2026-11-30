@@ -503,10 +503,11 @@ export function buildRouter(
     }
     return { status: 200, body: await devStories.devStoryDetail(ctx.db, kandevClient, match.params.id) };
   });
-  router.post('/v1/dev-stories/plan', (ctx) => ({
-    status: 201,
-    body: devStories.planDevStories(ctx.db, asRecord(ctx.body) as unknown as devStories.PlanInput),
-  }));
+  router.post('/v1/dev-stories/plan', (ctx) => {
+    // The bridge's internal fields (a private copy with the owner's development grant, an inspection) are Core's, never a client's.
+    devStories.assertClientPlanInput(ctx.body);
+    return { status: 201, body: devStories.planDevStories(ctx.db, asRecord(ctx.body) as unknown as devStories.PlanInput) };
+  });
   router.post('/v1/dev-stories/dispatch', async (ctx) => {
     const body = asRecord(ctx.body);
     const storyIds = Array.isArray(body.storyIds) ? body.storyIds.map(String) : undefined;
@@ -617,6 +618,11 @@ export function buildRouter(
   router.post('/v1/stories', (ctx) => {
     const key = requireIdempotencyKey(ctx);
     const body = asRecord(ctx.body);
+    // A development story's spec decides which worker and model run it, what they are sent and what Core executes for it; only
+    // Core's planner writes it (POST /v1/dev-stories/plan). A client-written one could also forge Core-internal consent fields.
+    if (body.source && typeof body.source === 'object' && 'devStory' in (body.source as Record<string, unknown>)) {
+      throw new CoreError('invalid_request', 'source.devStory is written by Pandesh itself; plan development stories with POST /v1/dev-stories/plan');
+    }
     return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'stories.create' }, ctx.body, () => {
       const created = stories.createStory(ctx.db, {
         projectId: requireString(body, 'projectId'),

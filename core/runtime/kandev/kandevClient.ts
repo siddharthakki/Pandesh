@@ -79,7 +79,7 @@ export function readKandevEndpoint(): string | null {
 }
 
 /** scripts/kandev next to the running Core bundle (out-core/core.js) or the repo checkout. */
-function kandevScriptsDir(): string | null {
+export function kandevScriptsDir(): string | null {
   const candidates = [
     process.env.KARKEDIKHA_KANDEV_SCRIPTS,
     process.argv[1] ? path.resolve(path.dirname(process.argv[1]), '..', 'scripts', 'kandev') : undefined,

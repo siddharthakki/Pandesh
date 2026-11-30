@@ -18,7 +18,7 @@ import { createRequest } from '../domain/requests';
 import { createApproval, resolveApproval } from '../domain/approvals';
 import { decidePermission, alwaysEscalateReason } from '../domain/permissionModes';
 import {
-  bindBridgeConsent, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, cloudConsentScope, dispatchDevStories, planDevStories, reassignDevStory, reconcileDevStories, repairDevStory, retryDevStory,
+  bindBridgeConsent, CLOUD_CONSENT_CARD_ACTOR, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, cloudConsentScope, dispatchDevStories, planDevStories, reassignDevStory, reconcileDevStories, repairDevStory, retryDevStory,
   type CloudConsentScope,
 } from '../runtime/kandev/devStories';
 import { addComment, getStory, listComments, transitionStory } from '../domain/stories';
@@ -62,8 +62,11 @@ function project(stories: Array<{ key: string; agent: 'claude' | 'antigravity' |
   return planDevStories(db, { projectName: `P-${repoN}`, repoPath: repo, verify: ['npm', 'test'], stories: stories.map((s) => ({ key: s.key, title: `Story ${s.key}`, agent: s.agent, ...(s.model ? { model: s.model } : {}) })) });
 }
 
-/** The owner's consent card as the chat raises it, resolved by `actor`; `host` = it came over the app's host transport. */
-function consentCard(scopes: CloudConsentScope[], actor = 'client:desktop_test', initialResolution?: 'approved', host = true) {
+/**
+ * The owner's consent card as the chat raises it (`raisedBy` Core's chat engine), resolved by `actor`; `host` = it came over the
+ * app's host transport.
+ */
+function consentCard(scopes: CloudConsentScope[], actor = 'client:desktop_test', initialResolution?: 'approved', host = true, raisedBy = CLOUD_CONSENT_CARD_ACTOR) {
   const request = createRequest(db, {
     clientId: 'desktop_test', currentMessage: 'Run the stories', requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'test', correlationId: `corr-${repoN}-${Math.random()}`,
     contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false },
@@ -73,7 +76,7 @@ function consentCard(scopes: CloudConsentScope[], actor = 'client:desktop_test',
   transitionAttempt(db, attempt.id, { toStatus: 'running', fenceToken: fence.token, actor: 'test' });
   transitionAttempt(db, attempt.id, { toStatus: 'waiting_for_approval', fenceToken: fence.token, actor: 'test' });
   const summary = { toolName: CLOUD_DISPATCH_CONSENT_TOOL, consents: scopes.map((s) => ({ storyId: s.storyId, digest: s.digest, agent: s.agent, model: s.model })) };
-  const card = createApproval(db, { attemptId: attempt.id, kind: 'mutation', summary, presentation: { cardText: 'cloud workers' }, actor: 'test', ...(initialResolution ? { initialResolution, resolvedBy: actor } : {}) } as Parameters<typeof createApproval>[1]);
+  const card = createApproval(db, { attemptId: attempt.id, kind: 'mutation', summary, presentation: { cardText: 'cloud workers' }, actor: raisedBy, ...(initialResolution ? { initialResolution, resolvedBy: actor } : {}) } as Parameters<typeof createApproval>[1]);
   if (!initialResolution) {
     resolveApproval(db, card.id, {
       resolution: 'approved', attemptId: attempt.id, gate: 'mutation', expectedAttemptRevision: card.expectedAttemptRevision, expectedAttemptStatus: card.expectedAttemptStatus,
@@ -96,7 +99,7 @@ function pendingConsentCard(scopes: CloudConsentScope[]): string {
   transitionAttempt(db, attempt.id, { toStatus: 'running', fenceToken: fence.token, actor: 'test' });
   transitionAttempt(db, attempt.id, { toStatus: 'waiting_for_approval', fenceToken: fence.token, actor: 'test' });
   const summary = { toolName: CLOUD_DISPATCH_CONSENT_TOOL, consents: scopes.map((s) => ({ storyId: s.storyId, digest: s.digest, agent: s.agent, model: s.model })) };
-  return createApproval(db, { attemptId: attempt.id, kind: 'mutation', summary, presentation: summary, actor: 'test' }).id;
+  return createApproval(db, { attemptId: attempt.id, kind: 'mutation', summary, presentation: summary, actor: CLOUD_CONSENT_CARD_ACTOR }).id;
 }
 
 /** The owner's card, declined by the owner. */
@@ -109,7 +112,7 @@ function declinedCard(scopes: CloudConsentScope[]) {
   const fence = acquireFence(db, attempt.id, { owner: 'core:executor:1', actor: 'test', leaseMs: 120_000 });
   transitionAttempt(db, attempt.id, { toStatus: 'running', fenceToken: fence.token, actor: 'test' });
   transitionAttempt(db, attempt.id, { toStatus: 'waiting_for_approval', fenceToken: fence.token, actor: 'test' });
-  const card = createApproval(db, { attemptId: attempt.id, kind: 'mutation', summary: { toolName: CLOUD_DISPATCH_CONSENT_TOOL, consents: scopes.map((s) => ({ storyId: s.storyId, digest: s.digest })) }, presentation: { cardText: 'cloud workers' }, actor: 'test' });
+  const card = createApproval(db, { attemptId: attempt.id, kind: 'mutation', summary: { toolName: CLOUD_DISPATCH_CONSENT_TOOL, consents: scopes.map((s) => ({ storyId: s.storyId, digest: s.digest })) }, presentation: { cardText: 'cloud workers' }, actor: CLOUD_CONSENT_CARD_ACTOR });
   resolveApproval(db, card.id, {
     resolution: 'rejected', attemptId: attempt.id, gate: 'mutation', expectedAttemptRevision: card.expectedAttemptRevision, expectedAttemptStatus: card.expectedAttemptStatus,
     requestedActionDigest: card.requestedActionDigest, frozenContextHash: card.frozenContextHash, actor: 'client:desktop_test', clientId: 'desktop_test', idempotencyKey: `k-${card.id}`,

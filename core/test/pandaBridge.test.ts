@@ -15,7 +15,8 @@ import {
   listCheckpoints, recordBridgeStatus, redeemPairingCode, revokePairing, submitBridgeTask,
 } from '../domain/pandaBridge';
 import { parseNvidiaSmi, gpuLaneLimit } from '../runtime/hardwareCapacity';
-import { isLocalModel, prepareTaskWorkspace, transferInfo, TESTS_PRESENT_CHECK } from '../runtime/kandev/pandaBridge';
+import { prepareTaskWorkspace, transferInfo, TESTS_PRESENT_CHECK } from '../runtime/kandev/pandaBridge';
+import { resolveWorker } from '../runtime/kandev/devStories';
 import { spawnSync } from 'node:child_process';
 
 let dir: string;
@@ -129,7 +130,12 @@ describe('confidentiality and external transfer', () => {
     expect(evaluateTransferPolicy(secret, claude, { externalTransfer: true, confidentialOverride: true })).toEqual({ allowed: true });
     // a cloud model behind a local-looking agent is still external
     expect(transferInfo('opencode', 'anthropic/claude-sonnet').external).toBe(true);
-    expect(isLocalModel('ollama/qwen3-coder:swift-27b')).toBe(true);
+    expect(resolveWorker({ agent: 'opencode', model: 'ollama/qwen3-coder:swift-27b' }).local).toBe(true);
+    // Locality comes from the worker's own configuration, never from a name: a look-alike provider prefix is external, and
+    // Hermes (whose configuration Pandesh cannot read) is external whatever its model is called.
+    expect(transferInfo('opencode', 'ollama-cloud/qwen3-coder').external).toBe(true);
+    expect(transferInfo('hermes', 'ollama/qwen3-coder').external).toBe(true);
+    expect(transferInfo('hermes', null).external).toBe(true);
     expect(transferInfo('some-unknown-agent', null).external).toBe(true);
   });
 });

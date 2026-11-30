@@ -9,7 +9,7 @@ import { acquireFence } from '../../domain/fence';
 import { createRequest } from '../../domain/requests';
 import { createApproval, resolveApproval } from '../../domain/approvals';
 import { getStory } from '../../domain/stories';
-import { CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentScope } from '../../runtime/kandev/devStories';
+import { CLOUD_CONSENT_CARD_ACTOR, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentScope } from '../../runtime/kandev/devStories';
 
 export function grantCloudConsent(db: CoreDatabase, storyIds: string[]): string | null {
   const scopes = storyIds.map((id) => cloudConsentScope(getStory(db, id))).filter((s): s is NonNullable<typeof s> => s !== null);
@@ -26,7 +26,8 @@ export function grantCloudConsent(db: CoreDatabase, storyIds: string[]): string 
   const card = createApproval(db, {
     attemptId: attempt.id, kind: 'mutation',
     summary: { toolName: CLOUD_DISPATCH_CONSENT_TOOL, consents: scopes.map((s) => ({ storyId: s.storyId, digest: s.digest, agent: s.agent, model: s.model })) },
-    presentation: { cardText: 'cloud workers' }, actor: 'test',
+    // Raised by Core's chat engine, as the dev_stories_dispatch tool does (a card a client created would not count).
+    presentation: { cardText: 'cloud workers' }, actor: CLOUD_CONSENT_CARD_ACTOR,
   });
   resolveApproval(db, card.id, {
     resolution: 'approved', attemptId: attempt.id, gate: 'mutation', expectedAttemptRevision: card.expectedAttemptRevision, expectedAttemptStatus: card.expectedAttemptStatus,
