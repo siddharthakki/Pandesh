@@ -73,7 +73,7 @@ export function resolveAppTarget(name: string, lookup: InstalledAppLookup | null
     const listed = lookup.matches.slice(0, 5).map((m) => m.name).join(', ');
     return no('no program file found', listed
       ? `Windows lists ${listed} for "${name}", but none of them as a program file Pandesh can start (a Store app, or only an install folder).`
-      : `Windows does not list an app called "${name}" on this PC (registered app paths, Start menu and PATH were checked).`);
+      : `Windows does not list an app called "${name}" on this PC (registered app paths, Start menu and PATH were checked). If "${name}" is a window that is already on the screen, do not open it: call desktop_act directly with window="<part of its title>" to click or type in it (request_tools group pc if desktop_act is not offered). desktop_windows_list is only for when the user asks which windows are open.`);
   }
   const exact = programs.filter((m) => m.label.toLowerCase() === q || path.basename(m.file, '.exe').toLowerCase() === q);
   const tier = exact.length ? exact : programs;
