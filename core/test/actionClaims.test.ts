@@ -96,3 +96,13 @@ describe('withholdUnsupportedActionClaims (audit D1: no tool result, no claim)',
     }
   });
 });
+
+describe('copy_file is a file change (acceptance 73 retest, 2026-11-30)', () => {
+  it('keeps a reply about files copied by copy_file', () => {
+    const reply = 'I copied b.txt and c.txt from folderA into the backup folder; the originals are still in folderA.';
+    expect(withholdUnsupportedActionClaims(reply, ['list_directory', 'copy_file'])).toEqual({ text: reply, withheld: [] });
+  });
+  it('still withholds a copy claim when no file-changing tool succeeded', () => {
+    expect(withholdUnsupportedActionClaims('I copied b.txt into the backup folder.', ['list_directory']).withheld.length).toBeGreaterThan(0);
+  });
+});

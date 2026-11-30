@@ -3854,7 +3854,7 @@ export class PiAgentEngine implements EngineAdapter {
             return { content: [{ type: 'text', text }], details: { success: false, error: reason }, isError: true };
           };
           if (!plan.ok) return refuse(plan.text, plan.reason);
-          if (frozenPermissionFor(db, [attemptId]).mode === 'plan') return refuse('NOT DONE (Plan Only mode): move_file would change something, so nothing was copied. Describe this step in the plan instead.', 'Plan Only');
+          if (frozenPermissionFor(db, [attemptId]).mode === 'plan') return refuse('NOT DONE (Plan Only mode): copy_file would change something, so nothing was copied. Describe this step in the plan instead.', 'Plan Only');
           if (frozenWorkspaceAccess(db, [attemptId]) === 'read') return refuse('NOT DONE (read-only folder): the user let Pandesh read this folder but not change it, so nothing was copied. The user can allow changes and ask again.', 'read-only folder');
           // Where the paths really land (a junction inside the folder that points elsewhere is not the folder).
           if (!isPathAuthorized(plan.from) || !isPathAuthorized(path.dirname(plan.to))) return refuse('NOT COPIED: the file or its new place is outside the authorized folder. Nothing was changed.', 'outside every authorized folder');
@@ -3876,7 +3876,7 @@ export class PiAgentEngine implements EngineAdapter {
           if (fileFingerprint(plan.from) !== shownState) return refuse(`NOT COPIED: ${plan.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
           const done = performFileCopy(plan);
           if (!done.ok) return refuse(`NOT COPIED: ${done.error}. Check the folder with list_directory before saying what happened.`, done.error);
-          if (fileFingerprint(plan.to) !== shownState) return refuse(`NOT VERIFIED: ${plan.relTo} exists but its contents differ from ${plan.relFrom} before the move. Tell the user plainly.`, 'contents differ after the move');
+          if (fileFingerprint(plan.to) !== shownState) return refuse(`NOT VERIFIED: ${plan.relTo} exists but its contents differ from ${plan.relFrom} before the copy. Tell the user plainly.`, 'contents differ after the move');
           movedThisTurn.push(plan.to);
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_copied', { from: plan.from, to: plan.to, kind: plan.kind, bytes: done.bytes, approvalId: outcome.approvalId ?? null }, actor);
           const title = `Copied ${plan.relFrom} to ${plan.relTo}`;
@@ -7544,15 +7544,21 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // A request to make something whose reply says the work is starting, anywhere in it, with nothing produced yet,
       // gets the same one continuation.
       const startsWithoutWork = !didRealWork && asksToMakeSomething && announcesWorkStarting(finalReply);
+      // Acceptance 476 retest (2026-11-30): "Yes, search my Gmail for invoices" got "I am starting the search now" with
+      // the Gmail tools offered and not one tool call; only the correction was appended. A turn that calls no tool at
+      // all and says the work is starting gets the same one continuation, for a lookup as for something to make.
+      const startsWithNoToolCall = !startsWithoutWork && toolCallsRecorded.length === 0 && announcesWorkStarting(finalReply);
       // "Now the detailed build — proper storeys, visible floor slabs ...:" — a last paragraph that ends on a colon
       // introduces something that never came. It gets the same one continuation.
       const endsOnColon = endsOnAnnouncingColon(finalReply);
-      if (announcesNextStep || endsOnColon || startsWithoutWork) {
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : 'said_work_is_starting' }, actor);
+      if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall) {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : startsWithNoToolCall ? 'said_work_is_starting_without_a_tool_call' : 'said_work_is_starting' }, actor);
         try {
           const floor = agent.state.messages.length;
-          await promptWithinBudget(announcesNextStep || endsOnColon
-            ? 'Continue now: you said what you would do next but stopped before doing it. Carry out that step with your tools in this turn (write the file, run the check, open it), then give the final answer with what really happened.'
+          await promptWithinBudget(startsWithNoToolCall && !announcesNextStep && !endsOnColon
+            ? 'Continue now: you said the work is starting, but you called no tool in this turn, and nothing runs after your reply ends. Call the tool for that step now (for example the search you announced), then give the final answer with what it really returned. If no tool can do it, say plainly what is missing instead of saying it has started.'
+            : announcesNextStep || endsOnColon
+            ?'Continue now: you said what you would do next but stopped before doing it. Carry out that step with your tools in this turn (write the file, run the check, open it), then give the final answer with what really happened.'
             : 'Continue now: you said the work is starting, but nothing has been built — no file was written in this turn, and nothing runs after your reply ends. Do the first real step with your tools in this turn (create the files with write_file, run them), then give the final answer with what really exists. If you cannot build it, say plainly that nothing has been built yet and why.');
           await agent.waitForIdle();
           const continued = lastAssistantTextFrom(floor);
