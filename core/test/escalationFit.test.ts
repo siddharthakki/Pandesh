@@ -345,3 +345,12 @@ describe('a typo in a folder name is covered by reading the folder the user mean
     expect(readCoversTarget({ path: 'C:/work/inbox/other.txt' }, 'inbxo/todo.txt')).toBe(false);
   });
 });
+
+describe('a product name with a file-like ending is not a file to observe', () => {
+  it('Node.js LTS / Next.js 15 are products; app.js in a folder question stays a file', async () => {
+    const { namedDiskTargets } = await import('../runtime/diskObservation');
+    expect(namedDiskTargets('What is the latest Node.js LTS version right now? Check a current source.')).toEqual([]);
+    expect(namedDiskTargets('Is Next.js 15 stable?')).toEqual([]);
+    expect(namedDiskTargets('How many lines are in app.js?')).toEqual(['app.js']);
+  });
+});

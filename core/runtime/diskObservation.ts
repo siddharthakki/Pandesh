@@ -27,7 +27,7 @@ export function namedDiskTargets(text: string): string[] {
   // "folder inbox" names a folder; "this folder mention ..." does not (a determiner before "folder" means the word after it is the sentence going on).
   for (const m of t.matchAll(/(?<!\b(?:this|that|my|your|each|every|same|other|any|whole|entire)\s)\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?(?!(?:and|or|that|which|is|are|with|in|on|of|for|could|would|should|can|may|might|will|does|do|did|has|have|had|contains?|mentions?|holds?|looks?|seems?|exists?|include[sd]?|matches?)\b)([\w.-]+)/gi)) if (!STOP.test(m[1])) add(m[1]);
   for (const m of t.matchAll(/\b(?:ordner|verzeichnis\w*)\s+([\w.-]+)/gi)) add(m[1]);
-  for (const m of t.matchAll(/\b[\w-]+\.(?:txt|csv|tsv|json|md|pdf|docx?|xlsx?|pptx?|log|ts|tsx|js|mjs|py|html?|zip|eml|msg|png|jpe?g|yaml|yml|xml|ini)\b/gi)) add(m[0]);
+  for (const m of t.matchAll(/\b[\w-]+\.(?:txt|csv|tsv|json|md|pdf|docx?|xlsx?|pptx?|log|ts|tsx|js|mjs|py|html?|zip|eml|msg|png|jpe?g|yaml|yml|xml|ini)\b/gi)) { if (/^\s+(?:lts|v?\d+(?:\.\d+)*|versions?|releases?|runtime|framework|library)\b/i.test(t.slice((m.index ?? 0) + m[0].length))) continue; add(m[0]); }
   const all = [...found];
   // A name that is only the tail of a longer named path ("inbox" in "rw/inbox", "b.txt" in "a/b.txt") adds nothing.
   return all.filter((x) => !all.some((o) => o !== x && o.endsWith(`/${x}`)));
