@@ -405,18 +405,25 @@ export function cloudConsentFor(db: CoreDatabase, story: StoryRecord): string | 
     let consents: Array<{ storyId?: unknown; digest?: unknown }> = [];
     try { consents = (JSON.parse(card.summary) as { consents?: typeof consents }).consents ?? []; } catch { continue; }
     if (!consents.some(c => c.storyId === story.id && c.digest === scope.digest)) continue;
-    // A person decided it: an authenticated client resolved it as approved. Core's own actors (Auto, policy) never count.
+    // A person decided it in the Pandesh app (desktop, or the phone through it: both resolve as the desktop client). Core's own
+    // actors (Auto, policy) never count, and neither do other API clients, which a script can drive.
     const decided = db.get<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM runtime_events WHERE entityId = ? AND eventType = 'approval_resolved' AND actor LIKE 'client:%' AND json_extract(metadata, '$.resolution') = 'approved'`,
+      `SELECT COUNT(*) AS n FROM runtime_events WHERE entityId = ? AND eventType = 'approval_resolved' AND substr(actor, 1, 15) = 'client:desktop_' AND json_extract(metadata, '$.resolution') = 'approved'`,
       [card.id],
     );
     if ((decided?.n ?? 0) > 0) return `card ${card.id}`;
   }
-  const tasks = db.all<{ id: string; executor: string | null; model: string | null }>(
-    'SELECT id, executor, model FROM bridge_tasks WHERE storyId = ? OR (projectId IS NOT NULL AND projectId = ?)',
+  // A bridge approval covers only the stories its own task created: the task's story, or a mission's steps, whose project is
+  // created for that task alone ("Panda mission <task>"). Other bridge tasks plan into the shared "Panda bridge" project, so a
+  // project match there would let one old approval cover any later story in it.
+  const project = db.get<{ name: string }>('SELECT name FROM projects WHERE id = ?', [story.projectId]);
+  const tasks = db.all<{ id: string; executor: string | null; model: string | null; storyId: string | null; projectId: string | null }>(
+    'SELECT id, executor, model, storyId, projectId FROM bridge_tasks WHERE storyId = ? OR (projectId IS NOT NULL AND projectId = ?)',
     [story.id, story.projectId],
   );
   for (const task of tasks) {
+    const ownStory = task.storyId === story.id || (task.projectId === story.projectId && project?.name === `Panda mission ${task.id.slice(-12)}`);
+    if (!ownStory) continue;
     if (task.executor !== scope.agent || (task.model ?? null) !== scope.model) continue;
     if (listApprovalEvents(db, task.id).some(e => e.event === 'approved' && e.scope?.executor === scope.agent && (e.scope?.model ?? null) === scope.model)) return `bridge task ${task.id}`;
   }
@@ -1126,6 +1133,14 @@ export async function reconcileDevStories(db: CoreDatabase, kandev: KandevClient
       // once KKD itself has verified and integrated every predecessor: moving it to "In Progress" starts the worker.
       const openPreds = predecessors(db, story.id).filter(d => getStory(db, d).status !== 'done');
       if (story.status === 'implementing' && !openPreds.length && !(await waitsOnOverlap(db, kandev, workspaceId, story, spec)) && !(await waitsOnGpuLane(db, kandev, workspaceId, story, spec))) {
+        // Releasing it starts a worker: a cloud worker only with the owner's consent for this story as it is now (its text,
+        // paths or worker may have changed since it was dispatched).
+        const cloud = cloudConsentScope(story);
+        if (cloud && !cloudConsentFor(db, story)) {
+          const marker = '[kkd-dev:needs-human] [kkd-dev:cloud-consent-missing]';
+          if (!listComments(db, story.id).some(c => c.body.startsWith(marker))) addComment(db, story.id, { author: DEV_ACTOR, body: `${marker} Its predecessors are done, but it was not released: starting the ${cloud.agent} worker sends this story to ${cloud.provider}, which you have not approved for it as it is now.` });
+          continue;
+        }
         // Kandev must agree the predecessors are complete, or it refuses to start the dependent.
         for (const d of predecessors(db, story.id)) {
           const dt = await kandev.taskByExternalId(workspaceId, d);
