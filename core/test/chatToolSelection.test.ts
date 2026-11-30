@@ -19,11 +19,34 @@ const CAPS = new Map<string, { capabilityId?: string; deferred?: boolean }>([
   ['governed_research', { capabilityId: 'research' }],
   ['image_generate', { capabilityId: 'image-studio', deferred: true }],
   ['document_read', { capabilityId: 'document-tools', deferred: true }],
+  ['export_document_pdf', { capabilityId: 'document-tools', deferred: true }],
   ['system_hardware_telemetry', { capabilityId: 'system-management' }],
 ]);
 const ALL = [...NATIVE, ...CAPS.keys()];
 const offered = (requestText: string, extra: Partial<Parameters<typeof selectChatTools>[1]> = {}) =>
   selectChatTools(ALL, { requestText, capabilities: CAPS, ...extra }).offered;
+
+describe('a fact to remember is not a follow-up (Build 236: "Remember that…" ran the previous turn\'s PDF export)', () => {
+  const previous = { previousUserText: 'Convert project/docs/notes.md to a PDF saved as project/docs/notes_b235app.pdf.', recentToolNames: ['export_document_pdf'] };
+  it.each([
+    'Remember that my test word is banana',
+    'Note that my sister\'s birthday is in May',
+    'Keep in mind that I prefer tea',
+    'Don\'t forget that the meeting moved',
+    'Please remember this: my locker is 12',
+  ])('"%s" offers the memory tools and not the earlier export', (text) => {
+    const o = offered(text, previous);
+    expect(o.has('memory_remember')).toBe(true);
+    expect(o.has('export_document_pdf')).toBe(false);
+  });
+  it.each([
+    'Remember to export that as well',
+    'now make it a PDF',
+    'And save that to a file',
+  ])('a real follow-up "%s" still carries the earlier groups', (text) => {
+    expect(offered(text, previous).has('export_document_pdf')).toBe(true);
+  });
+});
 
 describe('base set', () => {
   it('with automatic learning on, a message about the user also gets the memory tools', () => {

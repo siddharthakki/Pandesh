@@ -333,7 +333,11 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // every call, and request_tools adds a missed one.
   const words = input.requestText.trim().split(/\s+/).length;
   const refersBack = words <= 14 && /\b(?:it|its|it's|that|this|those|them|they|he|she|also|too|again|same|one)\b/i.test(input.requestText);
-  if (matched.size === 0 || refersBack) {
+  // "Remember that my word is banana" states a fact to keep: its "that" is not a back-reference, and carrying the previous
+  // turn's tools over made the model run that turn's export instead of saving the fact (Build 236). "Remember to…" stays a
+  // follow-up.
+  const savesFact = matched.has('memory') && /^\s*(?:please\s+)?(?:remember|note|keep\s+in\s+mind|don'?t\s+forget)\b(?!\s+to\b)/i.test(input.requestText);
+  if (!savesFact && (matched.size === 0 || refersBack)) {
     for (const g of groupsForText(input.previousUserText ?? '')) if (!matched.has(g)) matched.set(g, 'previous_message');
     for (const name of input.recentToolNames ?? []) {
       const g = groupOfTool(name, caps.get(name));
