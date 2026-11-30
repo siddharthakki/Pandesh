@@ -159,6 +159,13 @@ describe('the needs-you list follows the tasks', () => {
     expect(src('Places.tsx')).toMatch(/snapshot\?\.pendingApproval\?\.approvalId,[\s\S]{0,200}taskPicture\]\);/);
     expect(src('App.tsx')).toContain('counts.needsYou}:${counts.inProgress}:${counts.stuck}:${counts.doneToday}:${counts.failedToday}');
   });
+
+  // Build 233 installed check: after a restart the recovery sweep expired an orphaned card one second after Home had read
+  // the list, and Home kept offering Approve for it (Core refused the click with 409; nothing ran).
+  it('is read again whenever Core reports an approval appeared, was answered or expired', () => {
+    const places = fs.readFileSync(path.join(__dirname, '../renderer-v2/src/Places.tsx'), 'utf8');
+    expect(places).toMatch(/onDesktopEvent\(\(e\) => \{ if \(e\.kind === 'assistant_approval_changed'\) void load\(\); \}\)/);
+  });
 });
 
 describe('Home counts the person\'s own requests', () => {
