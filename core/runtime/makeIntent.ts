@@ -9,20 +9,22 @@
  * the answer IS the reply text. An explicit "just show me / draft only" or a negated action ("don't send it") puts the destination
  * back in the reply.
  */
-const ACTION_VERB = /\b(?:build|create|make|write|generate|draft|fix|add|delete|install|organi[sz]e|save|open|move|rename|send|schedule|book|convert|export|download|upload|print|publish|post|set up)\b/i;
+const ACTION_VERB = /\b(?:copy|restore|extract|unzip|synchroni[sz]e|build|create|make|write|generate|draft|fix|add|delete|install|organi[sz]e|save|open|move|rename|send|schedule|book|convert|export|download|upload|print|publish|post|set up)\b/i;
 
 /** Kinds of artifact: output that exists outside the reply. */
 const ARTIFACT_WORDS = 'files?|folders?|director(?:y|ies)|pdfs?|docx?|xlsx?|pptx?|csv|spreadsheets?|slides?|slide ?deck|deck|presentations?|html|images?|pictures?|photos?|videos?|audio|logos?|websites?|web\\s*pages?|apps?|applications?|widgets?|dashboards?|plugins?|backups?|archives?|zip|repos?|repositor(?:y|ies)';
 const ARTIFACT_KIND = new RegExp('\\b(?:' + ARTIFACT_WORDS + ')\\b', 'i');
 
 /** A compound noun whose head is text ("video script", "page title", "ad copy"): the artifact word only describes the text. */
-const MODIFIER_OF_TEXT = new RegExp('\\b(?:' + ARTIFACT_WORDS + ')\\s+(?:script|concept|idea|outline|plan|storyboard|text|notes?|description|caption|title|summary|brief|ad|copy)\\b', 'gi');
+const MODIFIER_OF_TEXT = new RegExp('\\b(?:' + ARTIFACT_WORDS + '|invit(?:e|ation)s?|reminders?|tasks?|events?)\\s+(?:script|concept|idea|outline|plan|storyboard|text|wording|notes?|description|caption|title|summary|brief|ad|copy)\\b', 'gi');
 
 /** The artifact is the OBJECT of a producing verb ("write a python app", "create a backup", "make an image"), not what the text is about. */
 const PRODUCED_ARTIFACT = new RegExp('\\b(?:build|create|make|write|generate|draft|prepare|compose|design)\\s+(?:(?:an?|the|my|some|new|short|small|simple|quick|\\S+)\\s+){0,3}?(?:' + ARTIFACT_WORDS + ')\\b', 'i');
 
 /** Verbs that act on an existing thing: any artifact named is their target. */
-const ACTS_ON = /\b(?:organi[sz]e|fix|convert|add|edit|update|clean|compress|merge|split)\b/i;
+const VERB_LEAD = '(?:^|[.!?;,\\n:]\\s*|\\b(?:please|kindly|and|then|also|to|can you|could you|would you|will you|you|let\'s|should|must|need to|want to|that|which|who|or|so|will|would|can|could|may|might|shall)\\s+)(?:(?:now|just|also|quickly|first|then)\\s+)?';
+/** In verb position only: "the exact fix commands" is a noun, "fix the typo in README.md" is a request. */
+const ACTS_ON = new RegExp(VERB_LEAD + '(?:organi[sz]e|fix|convert|add|edit|update|clean|compress|merge|split)\\b(?!-)', 'i');
 
 /** A path or a file name with an extension. */
 const PATH_OR_EXTENSION = /\b[A-Za-z]:[\\/]|\w\.[a-z][a-z0-9]{1,4}\b/;
@@ -33,14 +35,19 @@ const PATH_AS_DESTINATION = /\b(?:to|into|as|called|named)\s+(?:the |a |an )?(?:
 /** A producing verb directly followed by a file name ("create index.html"). */
 const PRODUCED_FILE = /\b(?:create|make|write|generate|build)\s+(?:an?\s+|the\s+)?(?:\w+\s+)?\S*\w\.[a-z][a-z0-9]{1,4}\b/i;
 
+/** Code written INTO a named file ("write a unit test in tests/add.test.ts"); "the commands to run the tests in tests/x.py" has too many words between verb and noun to match. */
+const CODE_INTO_FILE = /\b(?:create|make|write|generate|build|add)\s+(?:an?\s+|the\s+|some\s+)?(?:[\w-]+\s+){0,3}(?:tests?|scripts?|modules?|classes|functions?|components?)\s+(?:in|into|at|under)\s+\S*\w\.[a-z][a-z0-9]{1,4}\b/i;
+
 /** Verbs whose whole point is a side effect somewhere else. */
-const SIDE_EFFECT = /\b(?:send|save|export|download|upload|install|delete|remove|rename|move|open|launch|print|publish|schedule|book|remind(?:er)?|post\s+(?:it|this|that|to))(?:s|es|d|ed|ing)?\b/i;
+const SIDE_EFFECT_VERB = '(?:copy|restore|extract|unzip|synchroni[sz]e|send|save|export|download|upload|install|delete|remove|rename|move|open|launch|print|publish|schedule|book|remind(?:er)?|post\\s+(?:it|this|that|to))(?:s|es|d|ed|ing)?\\b(?!-)';
+/** Only in VERB position: at the start of a clause or after "please / and / then / to / can you ...". "print(items[5])" and "a medication schedule table" are not requests to print or schedule. */
+const SIDE_EFFECT = new RegExp('(?:^|[.!?;,\\n:]\\s*|\\b(?:please|kindly|and|then|also|to|can you|could you|would you|will you|you|let\'s|should|must|need to|want to|that|which|who|or|so|will|would|can|could|may|might|shall)\\s+)(?:(?:now|just|also|quickly|first|then)\\s+)?' + SIDE_EFFECT_VERB, 'i');
 
 /** Objects that live in a tool rather than in the reply. */
 const TOOL_OBJECT = /\b(?:reminders?|calendar events?|appointments?|invit(?:e|ation)s?|tasks?|labels?|filters?|gmail|draft in|routines?)\b/i;
 
 /** The destination is the reply: "just show me", "draft only", "show me what you would add". */
-const REPLY_DESTINATION = /\b(?:draft|text|wording|outline)\s+only\b|\b(?:just|only)\s+(?:show|tell|list|give|write)\b|\bshow me what\b/i;
+const REPLY_DESTINATION = /\b(?:draft|text|wording|outline)\s+only\b|\b(?:just|only)\s+(?:show|tell|list|give|write)\b|\bshow me what\b|\b(?:explain(?:ing)?|explanation)\s+only\b|\bjust explain\b/i;
 
 /** "Add up the Amount column", "add these together": arithmetic, answered in the reply. Not "add a file". */
 const ARITHMETIC_ADD = /\badd(?:ing)?\s+(?:up|together)\b|\badd\s+(?:up\s+)?(?:the\s+|all\s+|these\s+|those\s+)?(?:numbers?|figures?|amounts?|totals?|values?|column|rows?)\b/gi;
@@ -51,12 +58,23 @@ const NEGATED_ACTION = /\b(?:do\s*not|don'?t|dont|never|without|no need to|not t
 /** "Save 6000 euros", "save money": saving in the financial sense is not saving a file. */
 const SAVE_MONEY = /\bsav(?:e|ing)\s+(?:up\s+)?(?:[0-9€$£]|money|time|energy|costs?|up\b)/gi;
 
+/**
+ * The user's own words without the material they pasted for the model to work on: quoted text, `code`, and a long block after a colon
+ * that holds line breaks or code characters. "Translate to German: "Please send the contract"" asks for a translation, not a send.
+ */
+export function withoutPastedData(text: string): string {
+  const t = String(text ?? '')
+    .replace(/"[^"\n]{8,}"|“[^”]{8,}”|`[^`]+`/g, ' ')
+    .replace(/:[ \t]*(?=[^\n:]*[\n(){}=\[\]][\s\S]{25,}$)[\s\S]+$/, ' ');
+  return t;
+}
+
 export function asksToMakeSomething(requestText: string): boolean {
-  const original = String(requestText ?? '');
+  const original = withoutPastedData(String(requestText ?? ''));
   const text = original.replace(ARITHMETIC_ADD, ' sum ').replace(NEGATED_ACTION, ' ').replace(SAVE_MONEY, ' ').replace(MODIFIER_OF_TEXT, ' text ');
   if (!ACTION_VERB.test(text)) return false;
   if (REPLY_DESTINATION.test(original)) return false;
-  return PRODUCED_ARTIFACT.test(text) || PATH_AS_DESTINATION.test(text) || PRODUCED_FILE.test(text) || (ACTS_ON.test(text) && PATH_OR_EXTENSION.test(text)) || SIDE_EFFECT.test(text) || TOOL_OBJECT.test(text) || (ACTS_ON.test(text) && ARTIFACT_KIND.test(text));
+  return PRODUCED_ARTIFACT.test(text) || CODE_INTO_FILE.test(text) || PATH_AS_DESTINATION.test(text) || PRODUCED_FILE.test(text) || (ACTS_ON.test(text) && PATH_OR_EXTENSION.test(text)) || SIDE_EFFECT.test(text) || TOOL_OBJECT.test(text) || (ACTS_ON.test(text) && ARTIFACT_KIND.test(text));
 }
 
 /**
@@ -85,4 +103,35 @@ export function isChatTextRequest(text: string): boolean {
 export function asksForTextOnly(text: string): boolean {
   const t = String(text ?? '');
   return isChatTextRequest(t) || REPLY_DESTINATION.test(t) || new RegExp(NEGATED_ACTION.source, 'i').test(t);
+}
+
+/**
+ * The message carries its own figures ("a flight price was 120, 118, 125 ...", "Item | Qty | Price; Pen | 3 | 1.20 ...") and asks for work on them:
+ * "price" or "buy" in it is data, not a shopping search. Explicit web intent (cheapest, where to buy, search, online) still counts.
+ */
+export function carriesOwnFigures(text: string): boolean {
+  const t = String(text ?? '');
+  return (t.match(/\d+(?:[.,]\d+)?/g) ?? []).length >= 3 && !/\b(?:cheapest|where to buy|search|look up|online)\b/i.test(t);
+}
+
+/** The message points at data it contains ("these tasks", "this table", "the following") and lists it: tools that fetch the user's own records are the wrong source. */
+/** The message holds a list of its own items ("Which of these attachments look suspicious: a.pdf.exe; b.js; c.docm", "Available slots: Dr A Mon 9:00, Dr B Fri 16:00, ..."). */
+export function listsItsOwnItems(text: string): boolean {
+  const t = String(text ?? '').replace(/\d{1,2}:\d{2}/g, 'T');
+  const listed = /(?:[,;][^,;\n]*){2,}/.test(t);
+  const pointer = /\b(?:these|this|those|following|below|given)\b/i.test(t);
+  return (pointer && listed) || /:[^:\n]*(?:[,;][^,;\n]*){2,}/.test(t) || (pointer && /:/.test(t));
+}
+
+export function suppliesItsOwnData(text: string): boolean {
+  const t = String(text ?? '');
+  if (!carriesOwnFigures(t) || asksToMakeSomething(t)) return false;
+  // The user states the facts about themselves ("I have reminders at 9:00, 10:00 and 15:00 and a meeting from 9:30"): that is the data to work on.
+  if (/\bI(?:'ve|\s+have|\s+am|\s+was|\s+drank|\s+ate|\s+paid|\s+bought|\s+slept)\b/.test(t)) return true;
+  return listsItsOwnItems(t);
+}
+
+/** The user wants sources, links, citations or official pages: an answer from memory cannot honour that. */
+export function asksForSources(text: string): boolean {
+  return /\b(?:sources?|cite|cited|citations?|references?|links?|official (?:pages?|sources?|directories|websites?)|with urls?)\b/i.test(String(text ?? ''));
 }

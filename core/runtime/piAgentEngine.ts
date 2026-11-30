@@ -138,7 +138,8 @@ import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudge
 import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { createPiCloudFetch, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
-import { asksToMakeSomething as asksToMakeOutsideChat, asksForTextOnly, isChatTextRequest, needsStepwiseWorking } from './makeIntent';
+import { toolsWithheldForOwnData } from './chatToolSelection';
+import { asksToMakeSomething as asksToMakeOutsideChat, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -220,6 +221,7 @@ export function isDegenerateReplacement(next: string, current: string | null | u
   return next.trim().length < 40 && (current ?? '').trim().length >= 200;
 }
 
+const INVENTED_TOOL_ERROR = /\b(?:encountered|ran into|hit|got|received)\s+(?:an?\s+)?(?:technical\s+)?(?:error|problem|issue|failure)\b[^.]{0,80}\b(?:tool|memory|calendar|reminder|function|saving|logging)\b|\b(?:tried|attempted)\s+to\b[^.]{0,80}\b(?:but|and)\b[^.]{0,60}\b(?:error|failed|failure)\b/i;
 const UNBACKED_ACTION_REQUEST = /\b(remember|remind|schedule|create|make|write|add|delete|remove|move|rename|organi[sz]e|fix|run|set up|book|save|generate|install|update|cancel|draft)\b/i;
 const UNBACKED_COMPLETION_CLAIM = /\b(done|remembered|noted|recorded|stored|scheduled|created|saved|set!|all set|deleted|removed|moved|renamed|fixed|updated|cancelled|generated|wrote|written|i've (?:remembered|set|added|made|created))\b/i;
 
@@ -1247,6 +1249,14 @@ export class PiAgentEngine implements EngineAdapter {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_started', { phase: 'loading', model: selectedModel }, actor);
       const residency = await ensureModelResident(selectedModel, { baseUrl: this.defaultUrl, signal, numCtx: baseNumCtx });
       modelResidentOk = residency.ok;
+      // The model did not load in time (Ollama wedged evicting/reloading, or the GPU is full of something else): fail now with an
+      // honest reason Auto can reroute on, instead of sending the chat into a 300 s + 300 s wait (live 2026-11-29: 10 minutes of silence).
+      if (residency.timedOut && !signal?.aborted) {
+        const reason = `${selectedModel} timed out loading after ${Math.round(residency.durationMs / 1000)} s: the local model server is busy or out of GPU memory`;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: false, timedOut: true, durationMs: residency.durationMs }, actor);
+        try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+        return { success: false, reply: `${reason}. Nothing was run.` };
+      }
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: residency.ok, durationMs: residency.durationMs }, actor);
       console.log(`[karkedikha-core ${new Date().toISOString()}] attemptId=${attemptId} stage=model_residency model=${selectedModel} ok=${residency.ok} durationMs=${residency.durationMs} numCtx=${baseNumCtx}${residency.error ? ' error=' + residency.error : ''}`);
     }
@@ -1523,6 +1533,32 @@ export class PiAgentEngine implements EngineAdapter {
       const prevRejected = existing.find(a => (a.summary as any)?.toolName === 'request_search_permission' && a.status === 'rejected');
       if (prevRejected) {
         return { outcome: 'denied' };
+      }
+
+      // Auto with the owner's opt-in "read_user_folders" grant (in force when this turn started): the owner's own Documents, Downloads and
+      // Desktop are read-only searchable without a card. Core judges the real folders against the grant; a cloud turn never takes this path.
+      if (!cloudTarget) {
+        const standing = decidePermission(db, { attemptIds: [attemptId], toolName: 'request_search_permission', arguments: { proposedRoots: unauthRoots }, mutating: false, workspaceRoot: selectedWorkspace || null });
+        if (standing.decision === 'auto_authorize' && standing.category === 'read_user_folders') {
+          let autoApprovalId: string | undefined;
+          try {
+            mutateWithBroadcast(db, broadcaster, () => {
+              const summary = { toolName: 'request_search_permission', proposedRoots: unauthRoots, purpose, accessLevel: 'read_only' };
+              const auto = createApproval(db, {
+                attemptId, kind: 'mutation',
+                summary: { ...summary, policyDecision: 'auto_authorize', policyReason: standing.reason, standingAuthorizationId: standing.authorizationId, standingAuthorizationCategory: standing.category },
+                presentation: summary, actor: STANDING_AUTHORIZATION_ACTOR, initialResolution: 'approved', resolvedBy: STANDING_AUTHORIZATION_ACTOR,
+              });
+              if (auto.status !== 'approved') return;
+              recordPermissionDecision(db, { attemptId, toolName: 'request_search_permission', arguments: summary, decision: standing, approvalId: auto.id });
+              autoApprovalId = auto.id;
+            });
+          } catch { autoApprovalId = undefined; }
+          if (autoApprovalId) {
+            for (const r of unauthRoots) authorizedSearchRoots.add(r);
+            return { outcome: 'granted' };
+          }
+        }
       }
 
       // Create approval record
@@ -2240,7 +2276,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'search_files',
         label: 'search_files',
-        description: 'Search for files by exact name, partial name, or extension within authorized project folders or search roots.',
+        description: 'Search for files by exact name, partial name, or extension within authorized project folders or search roots. Matches file NAMES only, never what is written inside them: to find a word inside files, list the folder and read the files.',
         parameters: {
           type: 'object',
           properties: {
@@ -3549,6 +3585,53 @@ export class PiAgentEngine implements EngineAdapter {
             };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error reading file: ${err.message}` }], isError: true };
+          }
+        },
+      },
+      {
+        name: 'file_hash',
+        label: 'file_hash',
+        description: 'Compute the SHA-256 (or SHA-1 / MD5) checksum of ONE file in the authorized workspace or search scope, to verify a download or compare two files. Read-only: returns the hash and the size, never the content.',
+        parameters: {
+          type: 'object',
+          properties: {
+            filePath: { type: 'string', description: 'Path to the file (relative to the authorized project or absolute)' },
+            algorithm: { type: 'string', enum: ['sha256', 'sha1', 'md5'], description: 'Hash algorithm (default sha256)' },
+          },
+          required: ['filePath'],
+        },
+        execute: async (_id: string, args: any) => {
+          const rawPath = String(args.filePath || '').trim();
+          if (!rawPath) return { content: [{ type: 'text', text: 'Error: filePath is required' }], isError: true };
+          const algorithm = ['sha256', 'sha1', 'md5'].includes(String(args.algorithm ?? 'sha256').toLowerCase()) ? String(args.algorithm ?? 'sha256').toLowerCase() : 'sha256';
+          let full: string;
+          if (path.isAbsolute(rawPath)) full = path.resolve(rawPath);
+          else if (selectedWorkspace) full = path.resolve(selectedWorkspace, rawPath);
+          else if (inspectedPath) full = path.resolve(inspectedPath, rawPath);
+          else return { content: [{ type: 'text', text: 'Error: Cannot resolve a relative path because no workspace is selected. Provide an absolute path or select a workspace.' }], isError: true };
+          if (isCredentialFilePath(full)) return { content: [{ type: 'text', text: `Refused: "${path.basename(full)}" holds credentials and is not read or hashed.` }], isError: true };
+          if (!isPathAuthorized(full)) {
+            const granted = await ensureSearchPermission([path.dirname(full)], 'hash file');
+            if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, [path.dirname(full)]) }], isError: true };
+          }
+          if (!fs.existsSync(full)) return { content: [{ type: 'text', text: `Error: File not found: ${full}` }], isError: true };
+          try {
+            const stat = fs.statSync(full);
+            if (stat.isDirectory()) return { content: [{ type: 'text', text: `Error: Path is a directory, not a file: ${full}. Hash one file at a time.` }], isError: true };
+            const hex = await new Promise<string>((resolve, reject) => {
+              const h = crypto.createHash(algorithm);
+              const stream = fs.createReadStream(full);
+              stream.on('data', (chunk) => h.update(chunk));
+              stream.on('error', reject);
+              stream.on('end', () => resolve(h.digest('hex')));
+            });
+            folderLedger.noteRead(full);
+            return {
+              content: [{ type: 'text', text: `${algorithm.toUpperCase()} of ${full}: ${hex} (${stat.size} bytes)` }],
+              details: { path: full, algorithm, hash: hex, bytes: stat.size, activity: fileActivity(full, {}) },
+            };
+          } catch (err: any) {
+            return { content: [{ type: 'text', text: `Error hashing file: ${err.message}` }], isError: true };
           }
         },
       },
@@ -5098,6 +5181,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     // Web-only scoping keeps nothing but web_research. Inside an agent scope without it (Coding, Operations) that left the
     // model with zero tools, and it looped on calls to tools that did not exist (519 model calls, live demo 2026-11-09).
     const isPublicResearch = !requestedSpecialist && isPublicResearchTask(requestText) && !requestReferencesLocalContent
+      && toolsWithheldForOwnData(requestText, ['web_research']).length === 0
       && tools.some((t) => t.name === 'web_research');
     // Kept before research scoping removes it from the offer: Core itself may open one price page in the browser when
     // a price search found nothing readable (see the product-research fallback). Taken after the agent scope and the
@@ -5146,6 +5230,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       // outline or savings plan to the Desktop, the write is refused, and the good answer is replaced by NOT DONE (live
       // 2026-11-29, "Outline a savings plan ..."). A request that names a file, save or export, or a chat that already wrote, keeps it.
       if (!selectedWorkspace && !asksToMakeOutsideChat(requestText) && !/\b(?:file|folder|save|put|store|export|document|desktop|download)\b/i.test(requestText) && !recentToolNames.includes('write_file')) activeToolNames.delete('write_file');
+      // A message that lists its own items ("Which of these tasks look stale? A: ...; B: ...") is answered from them: the record readers are withheld so the stored tasks are not read instead (retest 2026-11-29).
+      for (const name of toolsWithheldForOwnData(requestText, activeToolNames)) activeToolNames.delete(name);
       const addable = hiddenGroups(allNames, activeToolNames, capabilityMarks);
       if (addable.length > 0) {
         tools.push({
@@ -5170,7 +5256,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
             const known = asked.filter((g: string) => addable.includes(g));
             const unknown = asked.filter((g: string) => !addable.includes(g));
             if (requestToolsCalls > 4) return { content: [{ type: 'text', text: 'NOT DONE: request_tools was already used 4 times in this turn. Work with the tools you have and tell the user what is missing.' }], isError: true };
-            const added = toolsInGroups(tools.map((t) => t.name), known, capabilityMarks).filter((n) => !activeToolNames.has(n));
+            const blockedForData = new Set(toolsWithheldForOwnData(requestText, tools.map((t) => t.name)));
+            const added = toolsInGroups(tools.map((t) => t.name), known, capabilityMarks).filter((n) => !activeToolNames.has(n) && !blockedForData.has(n));
             for (const n of added) activeToolNames.add(n);
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_groups_added', { groups: known, unknown, added, reason: String(args?.reason ?? '').slice(0, 200) }, actor);
             if (added.length === 0) {
@@ -5211,7 +5298,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     const promptMentionsNonWorkspace = NON_WORKSPACE_MARKERS.some(([, pattern]: readonly [string, RegExp]) => pattern.test(prompt));
     // "This project" / "here" / "how do I run it" refer to the SELECTED workspace. Resolve it from the real folder
     // before anything else: the persona-only shortcut below has no workspace and would answer as KarkeDikha.
-    const projectInspection = isProjectInspectionRequest(requestText);
+    const projectInspection = isProjectInspectionRequest(requestText) && !suppliesItsOwnData(requestText) && !listsItsOwnItems(requestText);
     const projectResolution = projectInspection ? resolveActiveProject(ctx.workspaceRoot) : null;
     const projectEvidence = projectResolution?.ok ? gatherProjectEvidence(projectResolution.root) : null;
     const ollamaEndpoint = (process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
@@ -5547,6 +5634,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
 
 
     function isProductResearchRequest(text: string): boolean {
+      if (carriesOwnFigures(text)) return false;
+      text = withoutPastedData(text);
       return /\b(?:buy|buying|shop|shopping|price|prices|cheapest|offer|offers|deal|deals|discount|where to buy|retailer|retailers|kneading machine|kitchen machine|product)\b/i.test(text)
         || (/\b(?:under|budget|for|cost)\s+(?:\d+|€|\$|eur|euro)\b/i.test(text) && /\b(?:machine|appliance|device|gadget|item|hardware)\b/i.test(text));
     }
@@ -5852,6 +5941,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
     // Draft-only / "don't create anything" requests: models answered them with refusals or confessions about what they did not do (about 1 run in 4, 2026-11-29).
     if (asksForTextOnly(requestText)) addTurnFact('TEXT ONLY: the user wants only text in this reply (a draft, suggestion, plan or answer) and nothing created, sent or saved. Write that text now, directly. Do not refuse, do not describe what you did or did not do, and do not offer to send or save it unless asked.');
+    // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.
+    // A chosen folder is where the user's own words point: "the inbox folder", "data/sales.csv" are relative to it. Measured on a scratch instance (2026-11-29): models searched Documents/Downloads/Desktop for them instead and stopped at a consent card.
+    if (selectedWorkspace && !cloudTarget) addTurnFact(`WORKSPACE FIRST: the user chose ${selectedWorkspace}. Folders and files named in the request ("the inbox folder", "folderA", "data/sales.csv", "this folder") are inside it. Use list_directory and read_file there first, with paths under ${selectedWorkspace}. Search elsewhere only if the name is not found in it. Do not ask for the path. To find a word INSIDE files, read the files (list_directory, then read_file on each small text file); search_files finds names only, so "no match" from it says nothing about contents.`);
+    // Sources, links, citations or official pages asked for: measured 2026-11-30 on scratch, 6 of 12 such questions were answered from memory with no search, so any named source was unchecked.
+    if (asksForSources(requestText) && !suppliesItsOwnData(requestText) && tools.some((t) => t.name === 'web_research' || t.name === 'governed_research')) addTurnFact('SOURCES REQUESTED: the user asked for sources, links, citations or official pages. Search first with web_research (or governed_research) and cite only what the results show. Never write a URL or a source name from memory.');
+    // A requested change in a chosen folder is asked for by calling the tool: Pandesh shows its own approval card. Asking "please approve this plan" in text leaves the work undone (scratch retest 2026-11-30: 3 of 6 file-change prompts ended that way and were escalated for nothing).
+    if (selectedWorkspace && !cloudTarget && asksToMakeOutsideChat(requestText)) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, ...); Pandesh itself shows the approval card and waits for the click. Do not write "please approve this plan" or "would you like me to" instead of calling the tool, and do not say you cannot do it without approval.');
+    if (suppliesItsOwnData(requestText)) addTurnFact("DATA IN THE MESSAGE: the items, figures or text to work on are written in the user's message itself. Use exactly those. Do not look anything up with a tool and do not replace them with the user's stored tasks, files, mail or calendar.");
     if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
     addTurnFact(skillGuidance);
 
@@ -6940,7 +7037,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
 
     // A request for text in the reply (draft, outline, SEO copy, flashcards, an ad concept) with nothing to save, send or schedule: "here is the draft" is not a claim that a file was changed, and "product"/"shop" in it is not a shopping search.
-    const chatTextOnlyRequest = !asksToMakeOutsideChat(ctx.currentMessage ?? prompt) && /^\s*(?:please\s+|can you\s+|could you\s+)?(?:write|draft|make|create|generate|prepare|outline|compose|turn|design|plan|describe|brainstorm)\b/i.test(ctx.currentMessage ?? prompt);
+    const chatTextOnlyRequest = !asksToMakeOutsideChat(ctx.currentMessage ?? prompt) && /^\s*(?:please\s+|can you\s+|could you\s+)?(?:write|draft|make|create|generate|prepare|outline|compose|turn|design|plan|describe|brainstorm)\b/i.test(ctx.currentMessage ?? prompt) || suppliesItsOwnData(ctx.currentMessage ?? prompt);
     // A request about the user's own files is not a shopping search unless the user explicitly asked for the web, and even
     // then only a derived public query is sent — never the prompt itself (audit D2: M9 CV prompt, C1 price lists).
     const fallbackMessage = ctx.currentMessage ?? prompt;
@@ -7027,7 +7124,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // model one chance to really act or to correct itself.
     // With automatic learning on, a reply that says something was noted or updated must be backed by the memory call whatever the user's wording was ("actually it's a 3090 Ti").
     const learningCheck = !cloudTarget && (() => { try { return getMemoryLearningPolicy(db).enabled; } catch { return false; } })();
-    if (toolCallsRecorded.length === 0 && !chatTextOnlyRequest && ((UNBACKED_ACTION_REQUEST.test(ctx.currentMessage ?? prompt) && UNBACKED_COMPLETION_CLAIM.test(finalReply)) || (learningCheck && UNBACKED_MEMORY_CLAIM.test(finalReply))) && !signal?.aborted) {
+    if (toolCallsRecorded.length === 0 && !chatTextOnlyRequest && ((UNBACKED_ACTION_REQUEST.test(ctx.currentMessage ?? prompt) && (asksToMakeOutsideChat(ctx.currentMessage ?? prompt) || /(?:^|[.!?;,]\s*|\b(?:please|and|then|can you|could you|to)\s+)remember\b/i.test(ctx.currentMessage ?? prompt)) && UNBACKED_COMPLETION_CLAIM.test(finalReply)) || (learningCheck && UNBACKED_MEMORY_CLAIM.test(finalReply) && !isChatTextRequest(ctx.currentMessage ?? prompt))) && !signal?.aborted) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_action_claim_detected', { replyPreview: finalReply.slice(0, 200) }, actor);
       try {
         await promptWithinBudget('Verification: your reply says the action was done, but you called no tool in this turn, so nothing has actually happened. Call the required tool now to really do it, then report the stored result; or tell the user plainly that it has not been done.');
@@ -7533,7 +7630,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // succeeded this turn, the number or list in the reply was not observed, whatever the model wrote: say so, and the
     // task is not complete. Independent of routing and of permissions: it only ever adds a correction.
     if (!signal?.aborted && finalReply && asksForDiskObservation(requestText)) {
-      const DISK_READ = /^(?:list_directory|read_file|search_files|find_files|glob|grep|file_info|stat_file|get_file_info|document_read|pc_organize_scan|run_checks)$/;
+      const DISK_READ = /^(?:list_directory|read_file|file_hash|search_files|find_files|glob|grep|file_info|stat_file|get_file_info|document_read|pc_organize_scan|run_checks)$/;
       const reads = toolCallsRecorded.filter((t) => t.status === 'completed' && DISK_READ.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
       // The evidence must be about what was asked: a read of another folder does not observe the one the request names.
       const coverage = observationCoversRequest(requestText, reads);
@@ -7887,6 +7984,8 @@ ${screenCorrection}`;
       const stillBroken = suggestedCommandProblems(finalReply, selectedWorkspace, commandRunDirs(toolCallsRecorded, selectedWorkspace));
       if (stillBroken.length) coreNotes.push(`**Checked by Pandesh — commands:** ${stillBroken.join('; ')}.`);
     }
+    // A reply that says a tool failed or was tried, when no tool was called this turn, invents the attempt (scratch retest 2026-11-30: "I encountered a technical error when trying to use my memory tool" with zero tool calls).
+    if (toolCallsRecorded.length === 0 && finalReply && !signal?.aborted && INVENTED_TOOL_ERROR.test(finalReply)) coreNotes.push('**Checked by Pandesh:** no tool was called in this turn, so there was no tool error; nothing was attempted and nothing was saved.');
     if (coreNotes.length && !signal?.aborted) finalReply = `${finalReply.trimEnd()}\n\n${coreNotes.join('\n\n')}`;
 
     // What actually happened, decided from the tool ledger rather than from

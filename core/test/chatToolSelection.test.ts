@@ -243,3 +243,47 @@ describe('"inbox" as a folder is not mail (M2/M3 live runs: the inbox folder req
     expect(groupsForText('Draft a reply to the newsletter.').has('email')).toBe(true);
   });
 });
+
+describe('file_hash vocabulary', () => {
+  it('checksum and hash requests select the files_more group that holds file_hash', async () => {
+    const { TOOL_GROUPS, NATIVE_GROUP } = await import('../runtime/chatToolSelection') as any;
+    for (const t of ['Verify the SHA-256 checksum in checksums.txt', 'Is the md5 of this installer right?', 'verify this download']) expect(TOOL_GROUPS.files_more.pattern.test(t), t).toBe(true);
+    expect(NATIVE_GROUP.file_hash).toBe('files_more');
+  });
+});
+
+describe('a message that carries its own data withholds record writers and connector readers', () => {
+  const ACTIVE = ['list_commitments', 'read_file', 'list_directory', 'calculate', 'create_commitment', 'update_commitment', 'create_reminder', 'add_task', 'schedule_task', 'create_note', 'memory_remember', 'list_tasks', 'search_files', 'gmail_search', 'gmail_read_thread', 'calendar_list_events', 'calendar_check_availability', 'list_reminders'];
+  it('removes writers and readers of the owner records when the question lists its own items', async () => {
+    const { toolsWithheldForOwnData } = await import('../runtime/chatToolSelection');
+    const q = 'Which of these messages still need a follow-up? Anna asked about the contract 5 days ago, no reply from me; Ben asked for a quote 1 day ago, I replied; Cara asked for a meeting 8 days ago, no reply from me; Dan sent thanks 2 days ago.';
+    const withheld = toolsWithheldForOwnData(q, ACTIVE);
+    for (const writer of ['create_commitment', 'update_commitment', 'create_reminder', 'add_task', 'schedule_task', 'create_note', 'memory_remember']) expect(withheld, writer).toContain(writer);
+    for (const reader of ['list_commitments', 'gmail_search', 'gmail_read_thread', 'calendar_list_events', 'calendar_check_availability', 'list_tasks', 'search_files', 'list_reminders']) expect(withheld, reader).toContain(reader);
+    expect(withheld).not.toContain('calculate');
+    expect(withheld).not.toContain('read_file');
+  });
+  it('keeps everything when the user asks about their own records or the message holds no data', async () => {
+    const { toolsWithheldForOwnData } = await import('../runtime/chatToolSelection');
+    expect(toolsWithheldForOwnData('Which of my tasks are overdue?', ACTIVE)).toEqual([]);
+    expect(toolsWithheldForOwnData('Check my inbox: which of these 3 mails from Anna, Ben, Cara need a reply, 5 days old?', ACTIVE)).toEqual([]);
+    expect(toolsWithheldForOwnData('Remind me to call Anna at 10:00, 11:00 and 15:00 tomorrow', ACTIVE)).toEqual([]);
+  });
+});
+
+describe('web tools for a message that carries its own data', () => {
+  it('are withheld unless the user asks for the web', async () => {
+    const { toolsWithheldForOwnData } = await import('../runtime/chatToolSelection');
+    const active = ['web_research', 'governed_research', 'agent_reach', 'calculate'];
+    expect(toolsWithheldForOwnData('From this list of postings, which match junior analyst remote? A) senior posted today; B) junior posted 2 days ago; C) junior onsite posted 3 days ago; D) junior posted 12 days ago.', active)).toEqual(['web_research', 'governed_research', 'agent_reach']);
+    expect(toolsWithheldForOwnData('From this list of postings, which are new? A) posted 2 days ago; B) posted 3 days ago; C) posted 12 days ago. Check online for the latest.', active)).toEqual([]);
+  });
+});
+
+describe('mood and diary logging reaches the notes tools', () => {
+  it('"log my mood" selects the reminders and notes group', async () => {
+    const { TOOL_GROUPS } = await import('../runtime/chatToolSelection');
+    for (const t of ['Log my mood for today: 3 out of 5', 'add this to my diary', 'journal entry for tonight']) expect(TOOL_GROUPS.reminders.pattern.test(t), t).toBe(true);
+    expect(TOOL_GROUPS.reminders.pattern.test('Explain what a log file is')).toBe(false);
+  });
+});

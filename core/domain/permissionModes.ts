@@ -43,6 +43,7 @@ export const AUTHORIZATION_CATEGORIES = {
   workspace_git_commit: 'git add and git commit inside the trusted workspace, only while the repository has no git hooks',
   workspace_inspect_page: 'Inspecting an HTML page that lives inside the trusted workspace',
   web_research_public: 'Public web searches whose query contains no personal or confidential data',
+  read_user_folders: 'Read-only search and reading of file names and files inside your own Documents, Downloads and Desktop folders (nothing is written, moved or sent anywhere)',
 } as const;
 export type AuthorizationCategory = keyof typeof AUTHORIZATION_CATEGORIES;
 
@@ -517,6 +518,7 @@ const CATEGORY_SHORT_NAMES: Record<AuthorizationCategory, string> = {
   workspace_git_commit: 'git add/commit in the workspace',
   workspace_inspect_page: 'inspecting a workspace HTML page',
   web_research_public: 'public web searches',
+  read_user_folders: 'read-only access to your Documents, Downloads and Desktop',
 };
 
 export interface PermissionPromptState {
@@ -679,7 +681,43 @@ function matchAuthorization(auth: StandingAuthorization, input: { toolName: stri
     if (privacy.privacy !== 'public') return { category: null, reason: `the search query may contain private data (${privacy.reasons.join(', ')})` };
     return { category: 'web_research_public', detail: 'public query' };
   }
+  if (input.toolName === 'request_search_permission') {
+    if (!has('read_user_folders')) return { category: null, reason: 'reading your own folders is not authorized' };
+    const roots = Array.isArray(input.arguments.proposedRoots) ? input.arguments.proposedRoots.map(String) : [];
+    const outside = rootsOutsideUserFolders(roots);
+    if (outside) return { category: null, reason: outside };
+    return { category: 'read_user_folders', detail: 'your own Documents, Downloads or Desktop' };
+  }
   return { category: null, reason: `${input.toolName} is not covered by any standing authorization` };
+}
+
+/** The folders read_user_folders covers: the signed-in user's own Documents, Downloads and Desktop (their real locations). */
+export const USER_FOLDER_NAMES = ['Documents', 'Downloads', 'Desktop'] as const;
+
+function realOrNull(p: string): string | null {
+  try { return fs.realpathSync.native(p); } catch { return null; }
+}
+
+/**
+ * Null when every root is one of the user's own Documents/Downloads/Desktop folders or inside one (judged on real paths, so a
+ * junction or symbolic link that leaves them is outside); otherwise the reason the first root is not covered. Fail-closed:
+ * a root that does not exist, a relative path, the home folder itself, another user's folder or AppData are all refused.
+ */
+export function rootsOutsideUserFolders(roots: string[], home: string = os.homedir()): string | null {
+  if (roots.length === 0) return 'no folder was named';
+  const bases = USER_FOLDER_NAMES.map((n) => realOrNull(path.join(home, n))).filter((b): b is string => Boolean(b));
+  if (bases.length === 0) return 'your Documents, Downloads and Desktop folders could not be found';
+  for (const root of roots) {
+    if (!path.isAbsolute(root)) return 'a folder was not given as a full path';
+    const real = realOrNull(root);
+    if (!real) return 'a folder does not exist or cannot be resolved';
+    const inside = bases.some((b) => {
+      const rel = path.relative(b, real);
+      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    });
+    if (!inside) return 'only your own Documents, Downloads and Desktop are covered, not ' + path.basename(real);
+  }
+  return null;
 }
 
 /** Chat tools that only read (some still ask their own consent, e.g. web access). Anything not listed is a mutation. */
@@ -687,7 +725,7 @@ const CHAT_READ_TOOLS: ReadonlySet<string> = new Set([
   'recall_execution', 'personal_overview', 'search_second_brain', 'list_tasks',
   'get_system_info', 'list_system_drives', 'request_search_permission', 'find_project_roots', 'search_files', 'resolve_time',
   'dev_stories_status', 'list_reminders', 'list_commitments', 'list_scheduled_tasks', 'get_briefing_data', 'web_research', 'agent_reach',
-  'find_duplicate_files', 'list_directory', 'get_project_context', 'read_file', 'search_recent_projects', 'list_printers',
+  'find_duplicate_files', 'file_hash', 'list_directory', 'get_project_context', 'read_file', 'search_recent_projects', 'list_printers',
   'wish_status', 'calculate',
   // Reads what Windows lists as installed; opens a place in the Pandesh window (changes nothing, stops nothing).
   'find_installed_app', 'navigate_to',

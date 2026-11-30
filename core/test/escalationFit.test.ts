@@ -199,3 +199,134 @@ describe('a file path is a destination only when the output goes there', () => {
     expect(asksToMakeSomething('Fix the typo in README.md')).toBe(true);
   });
 });
+
+describe('a side-effect word counts only as a verb (acceptance retest 2026-11-29)', () => {
+  it('nouns, code and "invitation text" are content; real requests stay actions', () => {
+    for (const t of [
+      'Explain this error in plain words: IndexError: list index out of range when I run print(items[5]) with items = [1,2,3].',
+      'Make a medication schedule table from: Drug A twice daily morning and evening, Drug B once daily at night.',
+      'Write a family birthday invitation text for 14 December at 15:00 at Linden Street 5 (fictional).',
+    ]) expect(asksToMakeSomething(t), t).toBe(false);
+    for (const t of ['Send the apology to Anna', 'Write a note and send it to Ben', 'Please schedule a meeting with Anna tomorrow', 'Can you open Notepad', 'Write the report, then save it as report.md', 'I want you to delete the old backups']) expect(asksToMakeSomething(t), t).toBe(true);
+  });
+});
+
+describe('a message that carries its own figures is not a shopping search', () => {
+  it('"price" next to the user\'s numbers is data; explicit web intent still counts', async () => {
+    const { carriesOwnFigures } = await import('../runtime/makeIntent');
+    expect(carriesOwnFigures('If a flight price was 120, 118, 125, 130, 110 over five days, should I wait or buy?')).toBe(true);
+    expect(carriesOwnFigures('Extract the table as CSV text: Item | Qty | Price; Pen | 3 | 1.20; Notebook | 2 | 3.50')).toBe(true);
+    expect(carriesOwnFigures('Find the cheapest laptop under 800 euros')).toBe(false);
+    expect(carriesOwnFigures('Search online for the price of 2 monitors, 24 inch, 144 Hz')).toBe(false);
+    expect(carriesOwnFigures('What is the best price for a kneading machine?')).toBe(false);
+  });
+});
+
+describe('a message that lists its own data', () => {
+  it('is told to use that data, not the stored records', async () => {
+    const { suppliesItsOwnData } = await import('../runtime/makeIntent');
+    expect(suppliesItsOwnData('Which of these tasks look stale (no update for 30+ days)? A: updated 2 days ago; B: updated 45 days ago; C: updated 12 days ago; D: updated 90 days ago.')).toBe(true);
+    expect(suppliesItsOwnData('Which values are anomalies: 20, 22, 19, 21, 180, 23, 18, 20?')).toBe(true);
+    expect(suppliesItsOwnData('Which of my tasks are stale?')).toBe(false);
+  });
+});
+
+describe('pasted material is not part of the request (acceptance retest 2026-11-29)', () => {
+  it('quoted text and pasted code do not make a request an action or a shopping search', async () => {
+    const { asksToMakeSomething, withoutPastedData } = await import('../runtime/makeIntent');
+    expect(asksToMakeSomething('Translate to German: "Please send the signed contract by Friday. The invoice will be issued after we receive it."')).toBe(false);
+    expect(asksToMakeSomething('Improve this slide text: "Our product is good. Buy it now." Make it a clear 3-bullet slide.')).toBe(false);
+    expect(asksToMakeSomething('Send this to Anna: "Hi Anna, see you at 10"')).toBe(true);
+    expect(asksToMakeSomething('Save the following text to notes.txt: "remember the milk and the bread"')).toBe(true);
+    expect(withoutPastedData('Inspect this code for problems:\ndef total(items):\n    return sum(i["price"] for i in items)\n')).not.toMatch(/price/);
+    expect(withoutPastedData('Remind me about this: buy milk and bread tomorrow')).toMatch(/buy milk/);
+  });
+});
+
+describe('more general-rule fixes from the concrete retests (2026-11-29)', () => {
+  it('"fix commands" is a noun, "fix the typo in app.py" is a request', () => {
+    expect(asksToMakeSomething('This error appears: "ModuleNotFoundError: No module named yaml" when running python app.py. Give the likely cause and exact fix commands for Windows.')).toBe(false);
+    expect(asksToMakeSomething('Please fix the typo in app.py')).toBe(true);
+    expect(asksToMakeSomething('Fix the typo in README.md')).toBe(true);
+  });
+  it('a list of slots after a colon is data in the message; "offers" is not shopping', async () => {
+    const { suppliesItsOwnData, carriesOwnFigures } = await import('../runtime/makeIntent');
+    expect(suppliesItsOwnData('Available appointment slots: Dr A Mon 9:00, Dr A Wed 14:30, Dr B Tue 8:15, Dr B Fri 16:00. I am only free Tue and Wed afternoons. Which slot fits?')).toBe(true);
+    expect(suppliesItsOwnData('What is on my calendar tomorrow?')).toBe(false);
+    expect(carriesOwnFigures('Compare these two insurance offers: A 29 EUR per month with 500 deductible, B 39 EUR with 100 deductible')).toBe(true);
+  });
+  it('a denial is not an action claim; a real claim still is', async () => {
+    const { unsupportedActionClaim } = await import('../runtime/actionClaims');
+    expect(unsupportedActionClaim('I have not created the reminder.', [])).toBeNull();
+    expect(unsupportedActionClaim("I've created the reminder for 9:00.", [])).not.toBeNull();
+  });
+  it('units such as l/h are not folders', async () => {
+    const { namedDiskTargets } = await import('../runtime/diskObservation');
+    expect(namedDiskTargets('Water meter shows 2.5 l/h at night. Could this be a leak?')).toEqual([]);
+  });
+});
+
+describe('disk targets', () => {
+  it('"this folder mention" does not name a folder called mention; "folder inbox" does', async () => {
+    const { namedDiskTargets } = await import('../runtime/diskObservation');
+    expect(namedDiskTargets('Which files in this folder mention the word budget?')).toEqual([]);
+    expect(namedDiskTargets('Count the files in folder inbox')).toContain('inbox');
+  });
+});
+
+describe('facts the user states about themselves are data in the message', () => {
+  it('first-person statements with figures count; action requests do not', async () => {
+    const { suppliesItsOwnData } = await import('../runtime/makeIntent');
+    expect(suppliesItsOwnData('I have reminders at 9:00, 10:00 and 15:00 and a meeting from 9:30 to 11:00. Which reminders should be deferred?')).toBe(true);
+    expect(suppliesItsOwnData('I drank 0.5 l at 8:00, 0.3 l at 11:00. How much is left of 2 l?')).toBe(true);
+    expect(suppliesItsOwnData('I have a meeting at 14:00, please book a room for 15:30 and send Anna 2 invites')).toBe(false);
+  });
+});
+
+describe('lists in the message (acceptance retest batch 4, 2026-11-29)', () => {
+  it('a pointer word with a list, or a list after a colon, is the message data', async () => {
+    const { suppliesItsOwnData, listsItsOwnItems } = await import('../runtime/makeIntent');
+    expect(suppliesItsOwnData('Which of these messages still need a follow-up? Anna asked about the contract 5 days ago, no reply from me; Ben asked for a quote 1 day ago, I replied; Cara asked 8 days ago, no reply from me; Dan sent thanks 2 days ago.')).toBe(true);
+    expect(listsItsOwnItems('Which of these attachment names look suspicious and why: invoice_2026.pdf; scan.pdf.exe; photo_01.jpg; update_now.js?')).toBe(true);
+    expect(listsItsOwnItems('Which of my tasks are stale?')).toBe(false);
+    expect(listsItsOwnItems('Create a file called a.txt, b.txt and c.txt')).toBe(false);
+  });
+  it('listed file names are not a folder to observe', async () => {
+    const { asksForDiskObservation } = await import('../runtime/assistantStatus');
+    expect(asksForDiskObservation('Which of these attachment names look suspicious and why: invoice_2026.pdf; scan.pdf.exe; photo_01.jpg; update_now.js; report_q3.xlsx; resume.docm?')).toBe(false);
+    expect(asksForDiskObservation('How many files are in the folder inbox?')).toBe(true);
+  });
+});
+
+describe('hyphenated compounds are not verbs', () => {
+  it('"open-issue trend" and "open source" are not requests to open anything', () => {
+    expect(asksToMakeSomething('Assess the maintenance health of the open source project vitest: latest release date, activity, and open-issue trend, with sources.')).toBe(false);
+    expect(asksToMakeSomething('Please open Notepad')).toBe(true);
+    expect(asksToMakeSomething('Write the report and open it afterwards')).toBe(true);
+  });
+});
+
+describe('sources requested', () => {
+  it('detects a request for sources, links, citations or official pages', async () => {
+    const { asksForSources } = await import('../runtime/makeIntent');
+    for (const t of ['How do I find a doctor? Cite official sources.', 'Give 5 signals with sources.', 'Give me a link for each', 'Find two papers with citations']) expect(asksForSources(t), t).toBe(true);
+    for (const t of ['Explain what a firewall is', 'What is 2+2?']) expect(asksForSources(t), t).toBe(false);
+  });
+});
+
+describe('disk targets: auxiliary verbs after "folder"', () => {
+  it('"inbox folder could be scanned" names inbox only', async () => {
+    const { namedDiskTargets } = await import('../runtime/diskObservation');
+    expect(namedDiskTargets('Which of the files in the inbox folder could be scanned documents?')).toEqual(['inbox']);
+    expect(namedDiskTargets('Count the files in folder inbox')).toContain('inbox');
+  });
+});
+
+describe('copy and restore are changes outside the chat', () => {
+  it('copy/restore/extract in verb position are actions; "copy of the report" as text is not', () => {
+    expect(asksToMakeSomething('Copy the files that are missing from the backup folder from folderA into the backup folder.')).toBe(true);
+    expect(asksToMakeSomething('Restore folderB/c.txt to the content it had in folderA/c.txt.')).toBe(true);
+    expect(asksToMakeSomething('Extract data-archive.zip into a folder called extracted.')).toBe(true);
+    expect(asksToMakeSomething('Explain how to copy a file in PowerShell. Explain only.')).toBe(false);
+  });
+});

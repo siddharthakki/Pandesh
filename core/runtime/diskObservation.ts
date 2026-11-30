@@ -21,10 +21,11 @@ export function namedDiskTargets(text: string): string[] {
     .replace(/=\s*[A-Za-z]+\([^\n]*/g, ' ') // spreadsheet formulas and cell ranges ("=SUM(A1:A10)/COUNT(B1:B10)") are not paths
     .replace(/\b[A-Za-z]{1,3}\d{1,7}:[A-Za-z]{1,3}\d{1,7}\b/g, ' ');
   const found = new Set<string>();
-  const add = (s: string | undefined) => { const n = norm(String(s ?? '').replace(/^["'`]+|["'`?.,;:!]+$/g, '')); if (n && n.length > 1 && n !== '.') found.add(n); };
+  const add = (s: string | undefined) => { const n = norm(String(s ?? '').replace(/^["'`]+|["'`?.,;:!]+$/g, '')); if (n && n.length > 1 && n !== '.' && !/^[a-z]{1,3}\/[a-z]{1,3}$/.test(n)) found.add(n); }; // "l/h", "km/h", "m/s" are units, not folders
   for (const p of pathTokens(t)) add(p);
   for (const m of t.matchAll(/\b([\w.-]+)\s+(?:folder|directory|dir)\b/gi)) if (!STOP.test(m[1])) add(m[1]);
-  for (const m of t.matchAll(/\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?(?!(?:and|or|that|which|is|are|with|in|on|of|for)\b)([\w.-]+)/gi)) if (!STOP.test(m[1])) add(m[1]);
+  // "folder inbox" names a folder; "this folder mention ..." does not (a determiner before "folder" means the word after it is the sentence going on).
+  for (const m of t.matchAll(/(?<!\b(?:this|that|my|your|each|every|same|other|any|whole|entire)\s)\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?(?!(?:and|or|that|which|is|are|with|in|on|of|for|could|would|should|can|may|might|will|does|do|did|has|have|had|contains?|mentions?|holds?|looks?|seems?|exists?|include[sd]?|matches?)\b)([\w.-]+)/gi)) if (!STOP.test(m[1])) add(m[1]);
   for (const m of t.matchAll(/\b(?:ordner|verzeichnis\w*)\s+([\w.-]+)/gi)) add(m[1]);
   for (const m of t.matchAll(/\b[\w-]+\.(?:txt|csv|tsv|json|md|pdf|docx?|xlsx?|pptx?|log|ts|tsx|js|mjs|py|html?|zip|eml|msg|png|jpe?g|yaml|yml|xml|ini)\b/gi)) add(m[0]);
   const all = [...found];

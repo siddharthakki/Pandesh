@@ -23,10 +23,12 @@ export interface ToolGroup {
   pattern: RegExp;
 }
 
+import { suppliesItsOwnData } from './makeIntent';
+
 export const TOOL_GROUPS: Record<string, ToolGroup> = {
   files_more: {
-    purpose: 'projects and repositories, other folders and drives, duplicate files, permission to search outside the selected folder',
-    pattern: /\b(?:projects?|repos?|repositor(?:y|ies)|drives?|duplicates?|across (?:my|the)|outside|other folders?|whole (?:pc|computer|disk)|search (?:my|the) (?:pc|computer|disk|drive))\b|\b[a-z]:\\/i,
+    purpose: 'projects and repositories, other folders and drives, duplicate files, file checksums (SHA-256 of a file), permission to search outside the selected folder',
+    pattern: /\b(?:checksums?|file hash(?:es)?|hash of (?:a |the |this )?(?:file|download|installer)|sha-?(?:1|256)|md5|verify (?:a |the |this )?(?:download|installer|file)|projects?|repos?|repositor(?:y|ies)|drives?|duplicates?|across (?:my|the)|outside|other folders?|whole (?:pc|computer|disk)|search (?:my|the) (?:pc|computer|disk|drive))\b|\b[a-z]:\\/i,
   },
   pc: {
     purpose: 'this PC: disks and free space, hardware and GPU, processes, services and listening ports, screen and windows (screenshot, list, click and type in apps), installed software and where an app is, available software updates and what Pandesh can do',
@@ -90,7 +92,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   reminders: {
     purpose: 'reminders and quick notes',
-    pattern: /\b(?:remind\w*|reminders?|notes?|jot|write (?:this|that|it) down|alarm|nudge)\b/i,
+    pattern: /\b(?:remind\w*|reminders?|notes?|jot|log (?:my|the|a) |journal|diary|mood|write (?:this|that|it) down|alarm|nudge)\b/i,
   },
   scheduling: {
     purpose: 'scheduled and recurring tasks, commitments and follow-ups',
@@ -192,7 +194,7 @@ export function isPlainKnowledgeQuestion(text: string): boolean {
 }
 
 export const NATIVE_GROUP: Record<string, string> = {
-  request_search_permission: 'files_more', find_project_roots: 'files_more', find_duplicate_files: 'files_more',
+  request_search_permission: 'files_more', find_project_roots: 'files_more', find_duplicate_files: 'files_more', file_hash: 'files_more',
   get_project_context: 'files_more', search_recent_projects: 'files_more',
   list_system_drives: 'pc',
   // Rarely used (production: revenue 2 calls, missions 16, media_inspect 0) and offered on every turn before. They stay executable: a call to
@@ -402,4 +404,24 @@ export function describeRequestTools(groups: readonly string[]): string {
   return 'Your tools are the ones this request appears to need. If the task needs something you have no tool for, call '
     + `request_tools with the group names, then use the new tools. Groups you can add: ${lines}. `
     + 'Do not tell the user you cannot do something before checking whether a group covers it.';
+}
+
+/** Tools that read or write the user's own records: tasks, projects, files, reminders, commitments, mail, calendar. */
+const RECORD_TOOLS = /^(?:list_tasks|list_projects|search_files|list_files|list_reminders|list_commitments|list_scheduled_tasks|cancel_scheduled_task|dismiss_reminder|create_commitment|update_commitment|create_reminder|create_note|add_task|update_task|schedule_task|create_project|memory_remember|memory_recall|memory_correct|gmail_.*|calendar_.*|outlook_.*|mail_.*)$/;
+const WEB_TOOLS = /^(?:web_research|governed_research|agent_reach)$/;
+const EXPLICIT_WEB = /\b(?:search(?:\s+the)?\s+(?:web|internet|online)|look (?:it )?up|online|on the web|google|latest|current news|sources?|official)\b/i;
+/** The user says the records are theirs ("my tasks", "my inbox"): then reading them is what was asked. */
+const ASKS_FOR_OWN_RECORDS = /\b(?:my|our)\s+(?:open\s+|stored\s+|saved\s+)?(?:tasks?|projects?|calendar|mail|emails?|files?|inbox|reminders?|commitments?|contacts?|notes?)\b/i;
+
+/**
+ * Tools to take away when the message carries the items to work on itself ("Which of these messages still need a follow-up?
+ * Anna asked ...; Ben ..."): the record readers (mail, calendar, tasks, files) and the record writers (commitments, reminders,
+ * tasks, notes, memory) must not be reached by a question that already holds its data. Measured 2026-11-30 on installed Pandesh:
+ * two real commitments written and five mailbox searches made for such a question.
+ */
+export function toolsWithheldForOwnData(requestText: string, activeToolNames: Iterable<string>): string[] {
+  if (!suppliesItsOwnData(requestText) || ASKS_FOR_OWN_RECORDS.test(requestText)) return [];
+  // A question that holds its own figures is not a reason to go to the web either, unless the user says so.
+  const web = !EXPLICIT_WEB.test(requestText);
+  return [...activeToolNames].filter((name) => RECORD_TOOLS.test(name) || (web && WEB_TOOLS.test(name)));
 }
