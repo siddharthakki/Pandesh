@@ -268,6 +268,8 @@ describe('a message that carries its own data withholds record writers and conne
     expect(toolsWithheldForOwnData('Which of my tasks are overdue?', ACTIVE)).toEqual([]);
     expect(toolsWithheldForOwnData('Check my inbox: which of these 3 mails from Anna, Ben, Cara need a reply, 5 days old?', ACTIVE)).toEqual([]);
     expect(toolsWithheldForOwnData('Remind me to call Anna at 10:00, 11:00 and 15:00 tomorrow', ACTIVE)).toEqual([]);
+    expect(toolsWithheldForOwnData('Correct my stored main PC specs: the PC has a Ryzen 9 5900X, an RTX 3090 and 64 GB RAM, not 128 GB.', ACTIVE)).toEqual([]);
+    expect(toolsWithheldForOwnData('Forget what you saved about my colour: 3 entries, teal, violet, blue.', ACTIVE)).toEqual([]);
   });
 });
 

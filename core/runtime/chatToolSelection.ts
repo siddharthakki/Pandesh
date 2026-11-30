@@ -413,6 +413,9 @@ const EXPLICIT_WEB = /\b(?:search(?:\s+the)?\s+(?:web|internet|online)|look (?:i
 /** The user says the records are theirs ("my tasks", "my inbox"): then reading them is what was asked. */
 const ASKS_FOR_OWN_RECORDS = /\b(?:my|our)\s+(?:open\s+|stored\s+|saved\s+)?(?:tasks?|projects?|calendar|mail|emails?|files?|inbox|reminders?|commitments?|contacts?|notes?)\b/i;
 
+/** Naming what Pandesh has stored is a request about the stored records ("correct my stored PC specs", "forget what you saved about X"). */
+const ASKS_ABOUT_STORED = /\b(?:stored|saved|remembered)\b|\bmemor(?:y|ies)\b/i;
+
 /**
  * Tools to take away when the message carries the items to work on itself ("Which of these messages still need a follow-up?
  * Anna asked ...; Ben ..."): the record readers (mail, calendar, tasks, files) and the record writers (commitments, reminders,
@@ -420,7 +423,7 @@ const ASKS_FOR_OWN_RECORDS = /\b(?:my|our)\s+(?:open\s+|stored\s+|saved\s+)?(?:t
  * two real commitments written and five mailbox searches made for such a question.
  */
 export function toolsWithheldForOwnData(requestText: string, activeToolNames: Iterable<string>): string[] {
-  if (!suppliesItsOwnData(requestText) || ASKS_FOR_OWN_RECORDS.test(requestText)) return [];
+  if (!suppliesItsOwnData(requestText) || ASKS_FOR_OWN_RECORDS.test(requestText) || ASKS_ABOUT_STORED.test(requestText)) return [];
   // A question that holds its own figures is not a reason to go to the web either, unless the user says so.
   const web = !EXPLICIT_WEB.test(requestText);
   return [...activeToolNames].filter((name) => RECORD_TOOLS.test(name) || (web && WEB_TOOLS.test(name)));
