@@ -294,7 +294,20 @@ export function findCapabilityAttemptIds(db: CoreDatabase, correlationId: string
       ORDER BY anchor.createdAt`,
     [correlationId],
   ).map((row) => row.id);
-  return [...new Set([...direct.reverse(), ...owned, ...directAttempts, ...delegated, ...delegatedAnchors, ...childConversationAnchors])];
+  // Audit 2026-11-30: an unowned anchor is keyed by (correlationId, the clientId that started the turn), so `direct`
+  // finds it only for that same client. A turn started by any other client (the ChatGPT connector, a routine, a bot,
+  // an API client) left its governed cards invisible in the desktop chat and parked until they expired. Every anchor
+  // records its correlationId on its request, so anchors are found by conversation, whichever client made them.
+  // Discovery only: creating, resolving and authorizing a card are unchanged.
+  const anyClientAnchors = db.all<{ id: string }>(
+    `SELECT a.id AS id
+       FROM requests r
+       JOIN attempts a ON a.requestId = r.id
+      WHERE r.routeReason = 'm38_capability_dispatch' AND r.correlationId = ?
+      ORDER BY a.createdAt DESC, a.rowid DESC`,
+    [correlationId],
+  ).map((row) => row.id);
+  return [...new Set([...direct.reverse(), ...owned, ...directAttempts, ...delegated, ...delegatedAnchors, ...childConversationAnchors, ...anyClientAnchors])];
 }
 
 /**

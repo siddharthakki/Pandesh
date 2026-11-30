@@ -144,7 +144,8 @@ const CATEGORIES: ActionClaimCategory[] = [
     verbs: 'saved|created|written|wrote|exported|generated|converted|moved|renamed|copied|deleted|removed|downloaded|printed|organi[sz]ed|prepared|updated|modified|edited|rewritten|rewrote',
     // Tools that produce or change files; read-only tools (read_file, document_read, list_directory, list_printers)
     // never support it.
-    tools: /write|^move_file$|propose_|edit|create_note|export|build_|image_generate|comfyui_generate|media_|download|print_|organize_apply|pdf|file_change|delegate_to_opencode|delegate_to_coding_agent/i,
+    // copy_file added 2026-11-30 (acceptance 73 retest): two verified copies were reported as "Not done: no file change".
+    tools: /write|^move_file$|^copy_file$|propose_|edit|create_note|export|build_|image_generate|comfyui_generate|media_|download|print_|organize_apply|pdf|file_change|delegate_to_opencode|delegate_to_coding_agent/i,
     label: 'file change',
   },
   {
