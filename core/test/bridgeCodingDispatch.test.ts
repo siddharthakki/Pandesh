@@ -18,6 +18,7 @@ import { listPendingApprovals } from '../domain/bridgeApprovals';
 import { getStory, listComments, transitionStory } from '../domain/stories';
 import { approveBridgeChange, confirmWorkspace, dispatchBridgeTask, outcomeOf, rejectBridgeChange, type BridgeRuntime } from '../runtime/kandev/pandaBridge';
 import { checkoutFingerprint, DEV_ACTOR, devSpec, planDevStories, TESTS_TAG, verifyAndIntegrate } from '../runtime/kandev/devStories';
+import { grantCloudConsent } from './support/cloudConsent';
 import { compareTestRuns, judgeTests, parseTap, runProjectTests } from '../runtime/kandev/projectTests';
 import type { KandevClient } from '../runtime/kandev/kandevClient';
 
@@ -164,6 +165,7 @@ describe('verification, review and reporting', () => {
     const p = planDevStories(db, { projectName: 'Panda bridge', repoPath: copy, baseBranch: 'main', integrationBranch: 'panda/change-x', verify: ['git', 'status', '--porcelain'],
       stories: [{ key: 't', title: 'Change Calc', agent: 'claude', maxFiles: 20, codeCopy: { projectName: 'Calc', sourcePath: rw, ref: 'main', sourceHead: fp.head, sourceStatusSha: fp.statusSha, testsRequested: true } }] });
     const storyId = p.stories[0]!.id;
+    grantCloudConsent(db, [storyId]);
     for (const to of ['assigned', 'planning', 'proposal_approval', 'implementing'] as const) transitionStory(db, storyId, { toStatus: to, actor: DEV_ACTOR, reason: 't' });
     const t = submit(instruction, `req-v-${Math.random().toString(36).slice(2, 12)}`);
     attachBridgeExecution(db, t.id, { projectId: p.projectId, storyId, workspacePath: copy });

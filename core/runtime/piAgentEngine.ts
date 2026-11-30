@@ -132,7 +132,7 @@ import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/co
 import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
 import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../shared/toolActivity';
-import { approveDevStoryReview, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
+import { approveDevStoryReview, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
 import { KandevClient } from './kandev/kandevClient';
 import { ensureModelResident } from './ollamaResidency';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
@@ -2426,7 +2426,24 @@ export class PiAgentEngine implements EngineAdapter {
         parameters: { type: 'object', properties: { projectId: { type: 'string' }, storyIds: { type: 'array', items: { type: 'string' } } }, required: ['projectId'] },
         execute: async (_id: string, args: any) => {
           try {
-            const dispatched = await dispatchDevStories(db, new KandevClient(), { projectId: String(args.projectId), storyIds: args.storyIds, conversationId: conversationId || null });
+            const projectId = String(args.projectId);
+            const storyIds = Array.isArray(args.storyIds) ? args.storyIds.map(String) : undefined;
+            // Owner rule "ask before cloud": a story on a cloud worker needs the owner's card for that story, worker and data
+            // scope. dispatchDevStories refuses without it whatever the caller; asking here is how the chat gets it.
+            const cloud = cloudConsentNeeded(db, { projectId, storyIds });
+            if (cloud.length) {
+              const providers = [...new Set(cloud.map((c) => c.provider))].join(' and ');
+              const decision = await requestToolApproval({
+                toolName: CLOUD_DISPATCH_CONSENT_TOOL,
+                projectId,
+                consents: cloud.map((c) => ({ storyId: c.storyId, digest: c.digest, agent: c.agent, model: c.model, provider: c.provider })),
+                cardText: `Pandesh wants to start ${cloud.length === 1 ? 'a cloud worker' : `${cloud.length} cloud workers`} for:\n${cloud.map((c) => `- "${c.title}" on ${c.agent}${c.model ? ` (${c.model})` : ''}`).join('\n')}\nThe story text and every file the worker reads in ${[...new Set(cloud.map((c) => c.repoPath))].join(', ')}${cloud.some((c) => c.paths.length) ? ` (expected to touch ${[...new Set(cloud.flatMap((c) => c.paths))].join(', ')})` : ''} go to ${providers}. This approval covers only these stories on these workers.`,
+              });
+              if (decision.outcome !== 'approved') {
+                return { content: [{ type: 'text', text: `NOT started: ${decision.outcome === 'rejected' ? 'the user did not approve sending these stories to a cloud worker' : 'no approval for the cloud workers was recorded'}. Nothing was sent. Offer a local worker (opencode or hermes on a local model) or ask again.` }], isError: true };
+              }
+            }
+            const dispatched = await dispatchDevStories(db, new KandevClient(), { projectId, storyIds, conversationId: conversationId || null });
             return { content: [{ type: 'text', text: dispatched.length ? `Dispatched ${dispatched.length} stories (KarkeDikha posts progress and a final report into this chat by itself; the user can watch them in Tasks): ${JSON.stringify(dispatched)}` : 'Nothing to dispatch: no ready stories in that project.' }], details: dispatched };
           } catch (err: any) { return { content: [{ type: 'text', text: `NOT started: ${err.message}` }], isError: true }; }
         },

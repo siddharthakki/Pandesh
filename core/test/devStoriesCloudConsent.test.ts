@@ -1,0 +1,198 @@
+/**
+ * Owner rule: ask before using cloud models. `dev_stories_dispatch` (a chat tool, also POST /v1/dev-stories/dispatch and the
+ * automatic repair re-dispatch) handed stories to Claude / Antigravity workers through Kandev with no approval card; only the
+ * Panda Bridge path asked. Now nothing reaches Kandev for a cloud worker without the owner's consent for that story, that
+ * worker and that data scope, whoever calls. Consent is a card a person approved (Auto and standing grants never cover it)
+ * or the bridge's own owner approval. A local worker is unaffected.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { openCoreDatabase } from '../db/openCore';
+import type { CoreDatabase } from '../db/connection';
+import { createAttempt, transitionAttempt } from '../domain/attempts';
+import { acquireFence } from '../domain/fence';
+import { createRequest } from '../domain/requests';
+import { createApproval, resolveApproval } from '../domain/approvals';
+import { decidePermission, alwaysEscalateReason } from '../domain/permissionModes';
+import {
+  CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, cloudConsentScope, dispatchDevStories, planDevStories, reassignDevStory, repairDevStory, retryDevStory,
+  type CloudConsentScope,
+} from '../runtime/kandev/devStories';
+import { addComment, getStory, transitionStory } from '../domain/stories';
+import type { KandevClient } from '../runtime/kandev/kandevClient';
+
+let dir: string;
+let db: CoreDatabase;
+let saved: Record<string, string | undefined>;
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kkd-cloud-consent-'));
+  db = openCoreDatabase(path.join(dir, 'core.db')).db;
+  // A signed-in Claude Code (fake token, 1 h left), so a dispatch is never refused for a missing sign-in instead.
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'at-test', refreshToken: 'rt', expiresAt: Date.now() + 3_600_000, scopes: ['x'] } }));
+  saved = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME, KARKEDIKHA_KANDEV_HOME: process.env.KARKEDIKHA_KANDEV_HOME };
+  process.env.USERPROFILE = home; process.env.HOME = home; process.env.KARKEDIKHA_KANDEV_HOME = path.join(dir, 'kandev');
+});
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  db.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** Any use of Kandev means a worker is being started: every call is recorded, and none is answered. */
+const touched: string[] = [];
+const kandev = new Proxy({}, { get: (_t, prop) => () => { touched.push(String(prop)); throw new Error('KANDEV_TOUCHED'); } }) as unknown as KandevClient;
+/** Just enough Kandev for reassignDevStory (it releases the old task; there is none). */
+const kandevForReassign = { defaultWorkspaceId: async () => 'ws', taskByExternalId: async () => null } as unknown as KandevClient;
+
+let repoN = 0;
+function project(stories: Array<{ key: string; agent: 'claude' | 'antigravity' | 'opencode' | 'hermes'; model?: string }>) {
+  const repo = path.join(dir, `repo-${++repoN}`);
+  fs.mkdirSync(repo);
+  spawnSync('git', ['init', '-q', repo]);
+  return planDevStories(db, { projectName: `P-${repoN}`, repoPath: repo, verify: ['npm', 'test'], stories: stories.map((s) => ({ key: s.key, title: `Story ${s.key}`, agent: s.agent, ...(s.model ? { model: s.model } : {}) })) });
+}
+
+/** The owner's consent card as the chat raises it, resolved by `actor` (a person is `client:<id>`). */
+function consentCard(scopes: CloudConsentScope[], actor = 'client:desktop_test', initialResolution?: 'approved') {
+  const request = createRequest(db, {
+    clientId: 'desktop_test', currentMessage: 'Run the stories', requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'test', correlationId: `corr-${repoN}-${Math.random()}`,
+    contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false },
+  });
+  const attempt = createAttempt(db, { requestId: request.id, kind: 'baat_kar', actor: 'test' });
+  const fence = acquireFence(db, attempt.id, { owner: 'core:executor:1', actor: 'test', leaseMs: 120_000 });
+  transitionAttempt(db, attempt.id, { toStatus: 'running', fenceToken: fence.token, actor: 'test' });
+  transitionAttempt(db, attempt.id, { toStatus: 'waiting_for_approval', fenceToken: fence.token, actor: 'test' });
+  const summary = { toolName: CLOUD_DISPATCH_CONSENT_TOOL, consents: scopes.map((s) => ({ storyId: s.storyId, digest: s.digest, agent: s.agent, model: s.model })) };
+  const card = createApproval(db, { attemptId: attempt.id, kind: 'mutation', summary, presentation: { cardText: 'cloud workers' }, actor: 'test', ...(initialResolution ? { initialResolution, resolvedBy: actor } : {}) } as Parameters<typeof createApproval>[1]);
+  if (!initialResolution) {
+    resolveApproval(db, card.id, {
+      resolution: 'approved', attemptId: attempt.id, gate: 'mutation', expectedAttemptRevision: card.expectedAttemptRevision, expectedAttemptStatus: card.expectedAttemptStatus,
+      requestedActionDigest: card.requestedActionDigest, frozenContextHash: card.frozenContextHash, actor, clientId: 'desktop_test', idempotencyKey: `k-${card.id}`,
+    });
+  }
+  return card.id;
+}
+
+const scopeOf = (storyId: string) => cloudConsentScope(getStory(db, storyId))!;
+
+/** The owner's card, declined by the owner. */
+function declinedCard(scopes: CloudConsentScope[]) {
+  const request = createRequest(db, {
+    clientId: 'desktop_test', currentMessage: 'Run the stories', requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'test', correlationId: `corr-declined-${Math.random()}`,
+    contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false },
+  });
+  const attempt = createAttempt(db, { requestId: request.id, kind: 'baat_kar', actor: 'test' });
+  const fence = acquireFence(db, attempt.id, { owner: 'core:executor:1', actor: 'test', leaseMs: 120_000 });
+  transitionAttempt(db, attempt.id, { toStatus: 'running', fenceToken: fence.token, actor: 'test' });
+  transitionAttempt(db, attempt.id, { toStatus: 'waiting_for_approval', fenceToken: fence.token, actor: 'test' });
+  const card = createApproval(db, { attemptId: attempt.id, kind: 'mutation', summary: { toolName: CLOUD_DISPATCH_CONSENT_TOOL, consents: scopes.map((s) => ({ storyId: s.storyId, digest: s.digest })) }, presentation: { cardText: 'cloud workers' }, actor: 'test' });
+  resolveApproval(db, card.id, {
+    resolution: 'rejected', attemptId: attempt.id, gate: 'mutation', expectedAttemptRevision: card.expectedAttemptRevision, expectedAttemptStatus: card.expectedAttemptStatus,
+    requestedActionDigest: card.requestedActionDigest, frozenContextHash: card.frozenContextHash, actor: 'client:desktop_test', clientId: 'desktop_test', idempotencyKey: `k-${card.id}`,
+  });
+}
+
+/** A story whose worker failed: the state retry and repair act on. */
+function toBlocked(storyId: string) {
+  for (const to of ['assigned', 'planning', 'proposal_approval', 'implementing', 'blocked'] as const) transitionStory(db, storyId, { toStatus: to, actor: 'test', reason: 't' });
+  addComment(db, storyId, { author: 'kkd:dev-coordinator', body: '[kkd-dev:dispatched] test' });
+  addComment(db, storyId, { author: 'kkd:dev-coordinator', body: '[kkd-dev:verify-failed] tests failed' });
+}
+
+async function expectRefusedBeforeKandev(run: () => Promise<unknown>) {
+  touched.length = 0;
+  await expect(run()).rejects.toThrow(/would send .* you have not approved/i);
+  expect(touched).toEqual([]);
+}
+async function expectReachesKandev(run: () => Promise<unknown>) {
+  touched.length = 0;
+  await expect(run()).rejects.toThrow(/KANDEV_TOUCHED/);
+  expect(touched.length).toBeGreaterThan(0);
+}
+
+describe('dev story dispatch and cloud workers', () => {
+  for (const agent of ['claude', 'antigravity'] as const) {
+    it(`a ${agent} (cloud) story without the owner's consent is refused before anything reaches Kandev`, async () => {
+      const p = project([{ key: 'a', agent }]);
+      await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+    });
+  }
+
+  it('a local OpenCode story is not held by the cloud gate (it goes on to Kandev)', async () => {
+    const p = project([{ key: 'a', agent: 'opencode' }]);
+    await expectReachesKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+  });
+
+  it('OpenCode on a provider model counts as cloud', async () => {
+    const p = project([{ key: 'a', agent: 'opencode', model: 'openrouter/some-model' }]);
+    await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+  });
+
+  it('a person-approved card for that story and worker lets it through, and the card lists exactly what is missing', async () => {
+    const p = project([{ key: 'a', agent: 'claude' }]);
+    const [a] = p.stories.map((s) => s.id);
+    expect(cloudConsentNeeded(db, { projectId: p.projectId }).map((c) => c.storyId)).toEqual([a]);
+    consentCard([scopeOf(a)]);
+    expect(cloudConsentNeeded(db, { projectId: p.projectId })).toEqual([]);
+    await expectReachesKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+  });
+
+  it("consent for one story never covers another story", async () => {
+    const p = project([{ key: 'a', agent: 'claude' }, { key: 'b', agent: 'claude' }]);
+    const [a, b] = p.stories.map((s) => s.id);
+    consentCard([scopeOf(a)]);
+    await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+    await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId, storyIds: [b] }));
+    await expectReachesKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId, storyIds: [a] }));
+  });
+
+  it('consent for one worker never covers the same story on another worker', async () => {
+    const p = project([{ key: 'a', agent: 'claude' }]);
+    const [a] = p.stories.map((s) => s.id);
+    consentCard([scopeOf(a)]);
+    await reassignDevStory(db, kandevForReassign, a, 'antigravity');
+    await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+  });
+
+  it('no silent cloud fallback: a local story moved to a cloud worker needs its own consent', async () => {
+    const p = project([{ key: 'a', agent: 'opencode' }]);
+    const [a] = p.stories.map((s) => s.id);
+    await reassignDevStory(db, kandevForReassign, a, 'claude');
+    await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+  });
+
+  it('a card that Core approved by itself (Auto, a standing grant, policy) is not consent', async () => {
+    const p = project([{ key: 'a', agent: 'claude' }]);
+    const [a] = p.stories.map((s) => s.id);
+    consentCard([scopeOf(a)], 'core:standing_authorization', 'approved');
+    await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+  });
+
+  it('a declined card is not consent, and neither retry nor repair can send the story afterwards (zero Kandev calls)', async () => {
+    const p = project([{ key: 'a', agent: 'claude' }]);
+    const [a] = p.stories.map((s) => s.id);
+    declinedCard([scopeOf(a)]);
+    await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+    toBlocked(a);
+    await expectRefusedBeforeKandev(() => retryDevStory(db, kandev, a, 'try again'));
+    await expectRefusedBeforeKandev(() => repairDevStory(db, kandev, a, 'verification failed', 'user'));
+  });
+
+  it('a story that never had consent cannot reach a cloud worker through retry or repair either (zero Kandev calls)', async () => {
+    const p = project([{ key: 'a', agent: 'antigravity' }]);
+    const [a] = p.stories.map((s) => s.id);
+    toBlocked(a);
+    await expectRefusedBeforeKandev(() => retryDevStory(db, kandev, a));
+    await expectRefusedBeforeKandev(() => repairDevStory(db, kandev, a, 'worker silent', 'kkd:dev-coordinator'));
+  });
+
+  it('Auto mode never covers the cloud card', () => {
+    expect(alwaysEscalateReason(CLOUD_DISPATCH_CONSENT_TOOL, {})).toMatch(/cloud worker/);
+    expect(decidePermission(db, { attemptIds: [], toolName: CLOUD_DISPATCH_CONSENT_TOOL, arguments: {}, mutating: true }).decision).not.toBe('auto_authorize');
+  });
+});

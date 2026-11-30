@@ -36,7 +36,7 @@ import { asksForTests, isReadOnlyIntent, resolveTaskIntent, type TaskIntent, typ
 import { allDeclarations, BUILTIN_WORKFLOWS, routeTask, trackRecords } from './capabilityRegistry';
 import { judgeTests, type TestComparison } from './projectTests';
 import {
-  DEV_ACTOR, GRANT_REVOKED_TAG, TESTS_TAG, AGENT_IDS, approveDevStoryReview, checkoutFingerprint, devSpec, devStoryChangeDiff, devStoryDetail, devStoryWorkerEvents, dispatchDevStories, planDevStories, retryDevStory, stopDevStory, usesLocalGpu, type DevAgent, type DevStorySpec,
+  DEV_ACTOR, GRANT_REVOKED_TAG, TESTS_TAG, AGENT_IDS, approveDevStoryReview, checkoutFingerprint, devSpec, devStoryChangeDiff, devStoryDetail, devStoryWorkerEvents, dispatchDevStories, isLocalModel, planDevStories, retryDevStory, stopDevStory, usesLocalGpu, type DevAgent, type DevStorySpec,
 } from './devStories';
 import { unavailableDiff, type ChangeDiff } from './changeDiff';
 
@@ -64,10 +64,8 @@ const KNOWN: Record<BridgeExecutorId, { label: string; binary: string | null; ex
   native: { label: 'Pandesh (native Windows capabilities)', binary: null, external: false },
 };
 
-/** A model name that runs on this PC. Anything else (a provider-prefixed cloud model) is external. */
-export function isLocalModel(model: string | null | undefined): boolean {
-  return !model || /^(ollama|llama|local|lmstudio)/i.test(model);
-}
+/** One rule for "runs on this PC" across the bridge and dev-story dispatch (`devStories.isLocalModel`). */
+export { isLocalModel };
 
 export function transferInfo(executor: string, model: string | null | undefined): { id: string; label: string; external: boolean } {
   // Registered deterministic services run in-process on this PC; nothing is sent to a model.

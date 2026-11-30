@@ -9,6 +9,7 @@ import { getStory, listStories } from '../domain/stories';
 import { listDependencies } from '../domain/dependencies';
 import { devSpec, permissionDecision, planDevStories, type DevStorySpec } from '../runtime/kandev/devStories';
 import type { KandevPermission } from '../runtime/kandev/kandevClient';
+import { grantCloudConsent } from './support/cloudConsent';
 
 let dir: string;
 let db: CoreDatabase;
@@ -185,6 +186,7 @@ describe('chat reporting', () => {
     fs.mkdirSync(repo);
     spawnSync('git', ['init', '-q', repo]);
     const planned = planDevStories(db, { projectName: name, repoPath: repo, verify: ['npm', 'test'], stories: [{ key: 'a', title: 'Inspect', agent: 'claude' }] });
+    grantCloudConsent(db, planned.stories.map((s) => s.id));
     const conv = createConversation(db, { mode: 'baat_kar', title: 'chat', actor: 'user' });
     const a = planned.stories[0].id;
     addComment(db, a, { author: 'kkd', body: `[kkd-dev:report-to] ${conv.id} batch=${a}` });
@@ -341,6 +343,7 @@ describe('live worker narrative and the silence watchdog', () => {
     fs.mkdirSync(repo);
     spawnSync('git', ['init', '-q', repo]);
     const planned = planDevStories(db, { projectName: 'P3', repoPath: repo, verify: ['npm', 'test'], stories: [{ key: 'a', title: 'A', agent: 'claude' }] });
+    grantCloudConsent(db, planned.stories.map((s) => s.id));
     const conv = createConversation(db, { mode: 'baat_kar', title: 'chat', actor: 'user' });
     const id = planned.stories[0].id;
     for (const to of ['assigned', 'planning', 'proposal_approval', 'implementing'] as const) transitionStory(db, id, { toStatus: to, actor: 'kkd', reason: 't' });
