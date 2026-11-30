@@ -72,11 +72,26 @@ export function openDatabase(databasePath: string, opts?: { busyTimeoutMs?: numb
     // transaction; inner calls just run `fn()` inside it. A failure at any
     // depth still throws up to the outermost caller, which rolls back the
     // whole thing — there is no partial-commit path.
+    // Build 236: an inner call is a SAVEPOINT. When it fails, its own writes are rolled back before the error goes up,
+    // so a caller that catches an inner failure (one refused compare-and-set inside a batch of settlements) is never
+    // left with that unit's partial writes inside the outer transaction. Uncaught, it still rolls back everything.
     transaction<T>(fn: () => T): T {
       if (transactionDepth > 0) {
+        const savepoint = `kkd_sp_${transactionDepth}`;
         transactionDepth++;
+        raw.exec(`SAVEPOINT ${savepoint}`);
         try {
-          return fn();
+          const result = fn();
+          raw.exec(`RELEASE ${savepoint}`);
+          return result;
+        } catch (err) {
+          try {
+            raw.exec(`ROLLBACK TO ${savepoint}`);
+            raw.exec(`RELEASE ${savepoint}`);
+          } catch {
+            /* the outer transaction is already gone; the outermost caller rolls back */
+          }
+          throw err;
         } finally {
           transactionDepth--;
         }

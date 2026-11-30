@@ -45,17 +45,45 @@ export interface OwnerGoneOptions {
   why: string;
 }
 
-/** The one liveness rule. */
-export function ownerAlive(attempt: Pick<AttemptRecord, 'id' | 'claimOwner' | 'claimExpiresAt' | 'fenceToken'>, held: HeldByThisProcess, now: Date): boolean {
+/**
+ * An outside owner that declared no lease is not provably alive. It is given this long since the attempt's last
+ * recorded activity (its own update, a tool or model call starting or ending), then it counts as gone (Build 236 review).
+ */
+export const LEASELESS_OWNER_GRACE_MS = 30 * 60_000;
+
+/** The latest moment anything was recorded for the attempt: its own update, or a tool or model call on it. */
+export function lastRecordedActivity(db: CoreDatabase, attempt: Pick<AttemptRecord, 'id' | 'updatedAt'>): string {
+  const row = db.get<{ t: string | null }>(
+    `SELECT MAX(t) AS t FROM (
+       SELECT MAX(COALESCE(endedAt, startedAt)) AS t FROM tool_invocations WHERE attemptId = ?
+       UNION ALL SELECT MAX(COALESCE(endedAt, startedAt)) AS t FROM model_invocations WHERE attemptId = ?)`,
+    [attempt.id, attempt.id],
+  );
+  const other = row?.t ?? null;
+  return other && Date.parse(other) > Date.parse(attempt.updatedAt) ? other : attempt.updatedAt;
+}
+
+/**
+ * The one liveness rule. `lastActivityAt` (see lastRecordedActivity) bounds an outside owner that declared no lease;
+ * without it, such an owner is judged by the attempt's own last update.
+ */
+export function ownerAlive(
+  attempt: Pick<AttemptRecord, 'id' | 'claimOwner' | 'claimExpiresAt' | 'fenceToken' | 'updatedAt'>,
+  held: HeldByThisProcess,
+  now: Date,
+  lastActivityAt?: string,
+): boolean {
   if (held(attempt.id)) return true;
   const owner = attempt.claimOwner ?? '';
   // This Core is the only Core (the caller holds the singleton lock): a `core:` owner it does not hold is gone.
   if (owner.startsWith('core:')) return false;
   if (!owner) return false;
-  // Another owner (a worker that claimed it through the API): alive while its lease runs. One that declared no lease
-  // cannot be judged by time and is left to its own lifecycle (or a cancel request).
-  if (!attempt.claimExpiresAt) return true;
-  return Boolean(attempt.fenceToken) && Date.parse(attempt.claimExpiresAt) > now.getTime();
+  // Another owner (a worker that claimed it through the API): alive while its lease runs. Judged by the lease alone: the
+  // generic claim route (claimAttempt) takes a lease without a fence token, and such a worker is just as alive.
+  if (attempt.claimExpiresAt) return Date.parse(attempt.claimExpiresAt) > now.getTime();
+  // No lease: not provably alive. A bounded grace since its last recorded activity, then it is gone.
+  const last = Date.parse(lastActivityAt ?? attempt.updatedAt);
+  return Number.isFinite(last) && now.getTime() - last < LEASELESS_OWNER_GRACE_MS;
 }
 
 /** Closes the attempt's open ledgers: tool calls that may have run → outcome_unknown; model calls → failed. */
@@ -73,14 +101,40 @@ function closeLedgers(db: CoreDatabase, attemptId: string, actor: string): numbe
   return tools.length;
 }
 
+/** How long a never-started delegated child is given before it counts as orphaned (it normally starts within seconds). */
+export const ORPHAN_CHILD_GRACE_MS = 10 * 60_000;
+
+/**
+ * A delegated child (not a capability anchor) that is still `created` well after it was made, whose parent attempt is
+ * terminal, and that no running mission references. Anything without a parent (a client's own request) is never one.
+ */
+function neverStartedOrphan(db: CoreDatabase, attempt: AttemptRecord, now: Date): boolean {
+  if (!attempt.parentAttemptId) return false;
+  if (now.getTime() - Date.parse(attempt.createdAt) < ORPHAN_CHILD_GRACE_MS) return false;
+  const parent = db.get<{ status: string }>('SELECT status FROM attempts WHERE id = ?', [attempt.parentAttemptId]);
+  if (!parent || !isTerminalAttemptStatus(parent.status as AttemptRecord['status'])) return false;
+  const anchor = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM requests WHERE id = ? AND routeReason = 'm38_capability_dispatch'", [attempt.requestId])?.n ?? 0;
+  if (anchor > 0) return false;
+  const inRunningMission = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM mission_steps s JOIN missions m ON m.id = s.missionId WHERE s.childAttemptId = ? AND m.status = 'running'", [attempt.id])?.n ?? 0;
+  return inRunningMission === 0;
+}
+
 export function settleOwnerGone(db: CoreDatabase, attemptId: string, options: OwnerGoneOptions): OwnerGoneOutcome {
   const now = options.now ?? new Date();
   try {
     return db.transaction((): OwnerGoneOutcome => {
       const attempt = getAttempt(db, attemptId);
       if (isTerminalAttemptStatus(attempt.status)) return { attemptId, outcome: 'skipped', reason: 'terminal' };
-      if (ownerAlive(attempt, options.held, now)) return { attemptId, outcome: 'skipped', reason: 'alive' };
+      if (ownerAlive(attempt, options.held, now, lastRecordedActivity(db, attempt))) return { attemptId, outcome: 'skipped', reason: 'alive' };
       const cancelRequested = Boolean(attempt.cancelRequestedAt);
+      if (!cancelRequested && attempt.status === 'created' && neverStartedOrphan(db, attempt, now)) {
+        // Build 236 review (C): a delegated child that never started, whose parent has ended and that no running mission
+        // is about to start, will never run. Settled (it did nothing), so it is not left "created" for ever.
+        const failureReason = `${INTERRUPTED_PREFIX} the task that delegated this one ended before it started. It never ran; nothing was done.`;
+        failAttempt(db, attempt.id, { fenceToken: attempt.fenceToken, actor: options.actor, failureReason });
+        recordRuntimeEvent(db, { domain: 'attempt', entityId: attempt.id, eventType: 'attempt_owner_gone_settled', actor: options.actor, metadata: { previousStatus: 'created', outcome: 'failed', why: 'parent ended before it started', unknownTools: 0 } });
+        return { attemptId, outcome: 'failed', previousStatus: 'created', unknownTools: 0 };
+      }
       if (!cancelRequested && ['created', 'queued', 'paused', 'blocked', 'recovery_required'].includes(attempt.status)) {
         return { attemptId, outcome: 'skipped', reason: 'not_started' };
       }
@@ -127,10 +181,17 @@ export function settleOwnersGone(db: CoreDatabase, options: OwnerGoneOptions & {
       "SELECT id FROM attempts WHERE status NOT IN ('completed', 'failed', 'cancelled') AND id > ? ORDER BY id LIMIT 200",
       [cursor],
     );
-    for (const row of page) {
-      out.push(settleOwnerGone(db, row.id, options));
-      if (out.length >= limit) return out;
-    }
+    // One commit per page (a commit is an fsync: on a slow disk one per attempt made a boot with many orphans crawl).
+    // Each attempt is still its own unit: settleOwnerGone runs in a savepoint, and a refused compare-and-set rolls back
+    // only that attempt.
+    let full = false;
+    db.transaction(() => {
+      for (const row of page) {
+        out.push(settleOwnerGone(db, row.id, options));
+        if (out.length >= limit) { full = true; return; }
+      }
+    });
+    if (full) return out;
     if (page.length < 200) return out;
     cursor = page[page.length - 1].id;
   }

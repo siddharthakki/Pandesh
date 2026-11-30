@@ -268,6 +268,36 @@ describe('recovery for an abandoned cancellation (one settlement, Build 236)', (
     expect(db.get<{ status: string }>("SELECT status FROM tool_invocations WHERE id = 'tinv_gone'")?.status).toBe('outcome_unknown');
   });
 
+  // Build 236 review: an outside owner with no lease is not provably alive. Bounded grace since its last activity.
+  it('a lease-less outside claim is left alone while recent, settled as Interrupted once stale, and then never again', () => {
+    const fresh = seedAttempt('running').attemptId;
+    const stale = seedAttempt('running').attemptId;
+    db.run("UPDATE attempts SET claimOwner = 'kd-worker', claimExpiresAt = NULL WHERE id IN (?, ?)", [fresh, stale]);
+    db.run('UPDATE attempts SET updatedAt = ? WHERE id = ?', [new Date(Date.now() - 31 * 60_000).toISOString(), stale]);
+    const first = sweep();
+    expect(first.find((r) => r.attemptId === fresh)).toMatchObject({ outcome: 'skipped', reason: 'alive' });
+    expect(first.find((r) => r.attemptId === stale)).toMatchObject({ outcome: 'failed' });
+    expect(getAttempt(db, stale).failureReason).toMatch(/^Interrupted:/);
+    expect(getAttempt(db, stale).cancelRequestedAt).toBeFalsy();
+    expect(getAttempt(db, fresh).status).toBe('running');
+    const before = db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runtime_events')!.n;
+    for (let i = 0; i < 200; i += 1) sweep();
+    expect(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runtime_events')!.n).toBe(before);
+  });
+
+  it('a live lease taken through the generic claim route (no fence token) counts as alive', () => {
+    const { attemptId } = seedAttempt('running');
+    db.run("UPDATE attempts SET claimOwner = 'kd-worker', fenceToken = NULL, claimExpiresAt = ? WHERE id = ?", [new Date(Date.now() + 60_000).toISOString(), attemptId]);
+    expect(sweep().find((r) => r.attemptId === attemptId)).toMatchObject({ outcome: 'skipped', reason: 'alive' });
+  });
+
+  it('a lease-less outside claim with a recent tool call counts as active, by its last recorded activity', () => {
+    const { attemptId } = seedAttempt('running');
+    db.run("UPDATE attempts SET claimOwner = 'kd-worker', claimExpiresAt = NULL, updatedAt = ? WHERE id = ?", [new Date(Date.now() - 60 * 60_000).toISOString(), attemptId]);
+    db.run("INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt) VALUES ('tinv_recent', ?, 'read_file', '{}', 'succeeded', ?)", [attemptId, new Date().toISOString()]);
+    expect(sweep().find((r) => r.attemptId === attemptId)).toMatchObject({ outcome: 'skipped', reason: 'alive' });
+  });
+
   it('is idempotent: 200 more sweeps and a completed attempt write nothing', () => {
     const { attemptId } = seedAttempt('running');
     sweep();
@@ -278,10 +308,16 @@ describe('recovery for an abandoned cancellation (one settlement, Build 236)', (
   });
 
   it('F6: settles every abandoned attempt, not the first 200', () => {
-    const ids = Array.from({ length: 250 }, () => seedAttempt('running').attemptId);
+    // Seeded in one transaction: ~1,000 separate commits (each an fsync) were most of this test's time on a CI runner.
+    const ids = db.transaction(() => Array.from({ length: 250 }, () => seedAttempt('running').attemptId));
+    const t0 = Date.now();
     sweep();
+    const ms = Date.now() - t0;
     expect(ids.filter((id) => getAttempt(db, id).status !== 'failed')).toEqual([]);
-  });
+    // The sweep commits once per page of 200 (not once per attempt), so a boot with many orphans stays fast on a slow
+    // disk: ~0.5 s locally for 250. The bound is generous for a hosted runner; it catches a return to per-row commits.
+    expect(ms).toBeLessThan(10_000);
+  }, 60_000); // explicit: 250 attempts (more than one page of 200 is the point of the test) on a slow CI disk
 });
 
 describe('stop during an active inference (through the real API)', () => {

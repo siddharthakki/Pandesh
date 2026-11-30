@@ -106,6 +106,32 @@ describe('Stop follows ownership (Build 237, F4)', () => {
     expect(getAttempt(db, child.attemptId!).status).toBe('running');
   });
 
+  // Build 236 review (C): a delegated child that never started, whose parent ended, is settled; nothing else is.
+  it('a never-started child of a finished turn is settled after a grace; a fresh one, a mission\'s, and a parentless one are not', async () => {
+    const { settleOwnersGone } = await import('../domain/ownerSettlement');
+    const sweep = () => settleOwnersGone(db, { held: () => false, actor: 'test', why: 'its worker stopped' });
+    const l = lead(); const fence = run(l.attemptId);
+    const orphan = delegate(l.attemptId, 'operations', 'Check the free disk space on every drive').attemptId!;
+    const fresh = delegate(l.attemptId, 'research', 'Compare three local dentists by their public reviews').attemptId!;
+    const m = mission(l);
+    const inMission = delegate(l.attemptId, 'personal', 'Draft reminders for the dentist visit next week').attemptId!;
+    db.run('UPDATE mission_steps SET childAttemptId = ? WHERE missionId = ?', [inMission, m.id]);
+    transitionAttempt(db, l.attemptId, { toStatus: 'completed', fenceToken: fence, actor: 'test' });
+    const old = new Date(Date.now() - 11 * 60_000).toISOString();
+    db.run('UPDATE attempts SET createdAt = ? WHERE id IN (?, ?)', [old, orphan, inMission]);
+    const parentless = lead('A verification client request that was never run').attemptId;
+    db.run('UPDATE attempts SET createdAt = ? WHERE id = ?', [new Date(Date.now() - 14 * 86_400_000).toISOString(), parentless]);
+
+    sweep();
+    expect(getAttempt(db, orphan)).toMatchObject({ status: 'failed', failureReason: expect.stringMatching(/^Interrupted: .*never ran/) });
+    expect(getAttempt(db, fresh).status).toBe('created');
+    expect(getAttempt(db, inMission).status).toBe('created');
+    expect(getAttempt(db, parentless).status).toBe('created');
+    const before = db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runtime_events')!.n;
+    for (let i = 0; i < 200; i += 1) sweep();
+    expect(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runtime_events')!.n).toBe(before);
+  });
+
   it('a Stop in another conversation has no effect on an independent mission', () => {
     const a = lead(); run(a.attemptId);
     const b = lead('Organize the Downloads folder'); run(b.attemptId);

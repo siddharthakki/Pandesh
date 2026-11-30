@@ -214,6 +214,9 @@ export function startCancellationRecoveryLoop(
   };
   const timer = setInterval(tick, intervalMs);
   timer.unref?.();
-  setTimeout(tick, 5_000).unref?.();
-  return () => clearInterval(timer);
+  // Build 236: the first tick is cleared too. It used to survive stop() and fire on a closed database
+  // ("database is not open") after a shutdown within 5 s of start, and in every test that closed its database.
+  const first = setTimeout(tick, 5_000);
+  first.unref?.();
+  return () => { clearInterval(timer); clearTimeout(first); };
 }
