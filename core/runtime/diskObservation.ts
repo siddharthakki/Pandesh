@@ -47,11 +47,25 @@ function pathArgs(args: unknown): string[] {
   return out;
 }
 
-/** True when a read call was of the target: the path equals it or ends in it. */
+/** Two names that differ only by two neighbouring letters swapped ("inbxo" for "inbox"): a typo, not another folder. */
+function isTypoSwap(x: string, y: string): boolean {
+  if (x === y) return true;
+  if (x.length !== y.length || x.length < 4) return false;
+  let i = 0;
+  while (i < x.length && x[i] === y[i]) i++;
+  return i + 1 < x.length && x[i] === y[i + 1] && x[i + 1] === y[i] && x.slice(i + 2) === y.slice(i + 2);
+}
+
+/** True when a read call was of the target: the path equals it or ends in it (or in it with one typo swap the user made). */
 export function readCoversTarget(args: unknown, target: string): boolean {
+  const want = target.split('/');
   return pathArgs(args).some((a) => {
     const p = norm(a);
-    return p === target || p.endsWith(`/${target}`);
+    if (p === target || p.endsWith(`/${target}`)) return true;
+    const have = p.split('/');
+    if (have.length < want.length) return false;
+    const tail = have.slice(have.length - want.length);
+    return want.length > 0 && tail.every((seg, k) => isTypoSwap(seg, want[k])) && want.some((seg, k) => seg !== tail[k]);
   });
 }
 
