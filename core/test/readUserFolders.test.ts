@@ -136,3 +136,32 @@ describe('household_scan_obligations under read_user_folders', () => {
     expect(scan(turn(null), { folders: [path.join(home, 'Downloads')] }).decision).toBe('review');
   });
 });
+
+describe('desktop_test_window', () => {
+  const grant = (title: string | null, minutes = 60) => {
+    setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
+    createStandingAuthorization(db, { conversationId, categories: ['desktop_test_window'], workspaceRoot: null, expiresInMinutes: minutes, windowTitle: title, actor: 'desktop' });
+    return submitTurn();
+  };
+  const act = (attemptId: string, args: Record<string, unknown>, tool = 'desktop_act') => decidePermission(db, { attemptIds: [attemptId], toolName: tool, arguments: args, mutating: true });
+  it('only a dedicated PandeshTest window can be granted', () => {
+    setConversationPermissionMode(db, conversationId, 'auto', 'desktop');
+    for (const t of [null, '', 'Notepad', 'Chrome', 'PandeshTest<script>', 'PandeshTest' + 'x'.repeat(40)]) {
+      expect(() => createStandingAuthorization(db, { conversationId, categories: ['desktop_test_window'], expiresInMinutes: 30, windowTitle: t, actor: 'desktop' }), String(t)).toThrow();
+    }
+  });
+  it('covers click, set_text and type in that window and nothing else', () => {
+    const t = grant('PandeshTestWindow');
+    expect(act(t, { action: 'click', window: 'PandeshTestWindow', element: 'Press Me' })).toMatchObject({ decision: 'auto_authorize', category: 'desktop_test_window' });
+    expect(act(t, { action: 'set_text', window: 'PandeshTestWindow', text: 'x' }).decision).toBe('auto_authorize');
+    expect(act(t, { action: 'type', window: 'PandeshTestWindow', text: 'x' }).decision).toBe('auto_authorize');
+    expect(act(t, { action: 'key', window: 'PandeshTestWindow', text: '^s' }).decision).toBe('review');
+    expect(act(t, { action: 'click', window: 'Notepad', element: 'Save' }).decision).toBe('review');
+    expect(act(t, { action: 'click', window: 'Pandesh', element: 'Save' }).decision).toBe('review');
+    expect(act(t, {}, 'desktop_windows_list').decision).toBe('review');
+    expect(act(t, {}, 'desktop_screenshot').decision).toBe('review');
+  });
+  it('asks without the grant, after expiry and in Ask mode', () => {
+    expect(act(turn(['read_user_folders']), { action: 'click', window: 'PandeshTestWindow', element: 'b' }).decision).toBe('review');
+  });
+});

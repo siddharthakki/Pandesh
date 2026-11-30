@@ -1675,6 +1675,7 @@ export function buildRouter(
           conversationId: match.params.id,
           categories: Array.isArray(body.categories) ? body.categories.map(String) : [],
           workspaceRoot: typeof body.workspaceRoot === 'string' ? body.workspaceRoot : null,
+          windowTitle: typeof body.windowTitle === 'string' ? body.windowTitle : null,
           expiresInMinutes: Number(body.expiresInMinutes),
           actor: ctx.actor,
         }),

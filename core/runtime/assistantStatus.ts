@@ -15,6 +15,7 @@ import { progressOf, taskState, type GmailOrganizeTask } from './connectors/gmai
 
 export type StatusTopic = 'notifications' | 'gmail' | 'tasks' | 'reminders';
 
+const GMAIL_STRONG_WORDS = /\b(?:gmail|inbox|e-?mails?|mail)\b/i;
 const GMAIL_WORDS = /\b(?:gmail|inbox|e-?mails?|mail|organi[sz]\w*|labell?\w*|finance)\b/i;
 // "how many/much" is a progress question only when it asks about work being done ("how many have been organized");
 // "how many emails are in my inbox" is a count of mailbox contents and needs a Gmail tool, never the recorded status.
@@ -64,7 +65,7 @@ export function asksForDiskObservation(text: string): boolean {
   return /\b(?:how\s+(?:many|big|large|much)|count|list|show|what(?:'s|\s+is|\s+are)|which|is\s+there|are\s+there|exists?|contains?|size|newest|oldest|largest|biggest|names?|wie\s+viele|welche|zeig\w*)\b|\?\s*$/i.test(withoutQuoted(t));
 }
 /** A command to do Gmail work is a task, never a status question, even when it mentions progress. */
-const IMPERATIVE = /^\s*(?:please\s+)?(?:move|archive|label|organi[sz]e|delete|apply|start|create|run|continue|proceed|go|do|make|send|process)\b/i;
+const IMPERATIVE = /^\s*(?:please\s+)?(?:click|type|press|tap|select|enter|move|archive|label|organi[sz]e|delete|apply|start|create|run|continue|proceed|go|do|make|send|process)\b/i;
 const BARE_FOLLOW_UP = /^\s*(?:status|update(?: me)?|progress|and\s*\??|so\s*\??|any (?:news|update|progress)\s*\??|(?:is it |are you )?(?:still )?(?:not )?(?:done|finished|ready)(?: yet)?\s*\??|a?still not d\w+\s*\??)\s*[?!.]*\s*$/i;
 
 /**
@@ -97,7 +98,10 @@ function classifyStatusWords(t: string, hasRecentGmailWork: boolean): StatusTopi
   // Pandesh's background work; only questions about what Pandesh is running go to the recorded background state.
   const usersOwnTasks = /\b(?:my|i have|do i have|i've got|due|overdue|deadline|project)\b/i.test(t) && !/\b(?:you|pandesh)\b[^.?!]{0,30}\b(?:running|doing|working)\b/i.test(t);
   if (!usersOwnTasks && /\b(?:what|which)\b[^.?!]{0,40}\b(?:tasks?|jobs?|work)\b[^.?!]{0,30}\b(?:running|active|pending|doing|have)\b|\b(?:running|active|background|pending) (?:tasks?|jobs?)\b|\bwhat are you (?:doing|working on|running)\b/i.test(t)) topics.push('tasks');
-  if (GMAIL_WORDS.test(t) && PROGRESS_WORDS.test(t) && asksQuestion && !IMPERATIVE.test(t)) topics.push('gmail');
+  // "label", "organize" and "finance" alone are everyday words ("tell me what the status label says" in a UI test); they mean
+  // Gmail only next to a mail word or right after Gmail work.
+  const gmailContext = GMAIL_STRONG_WORDS.test(t) || (hasRecentGmailWork && GMAIL_WORDS.test(t));
+  if (gmailContext && PROGRESS_WORDS.test(t) && asksQuestion && !IMPERATIVE.test(t)) topics.push('gmail');
   if (topics.length === 0 && hasRecentGmailWork && BARE_FOLLOW_UP.test(t)) topics.push('gmail');
   return topics.length ? topics : null;
 }

@@ -43,10 +43,13 @@ export const AUTHORIZATION_CATEGORIES = {
   workspace_git_commit: 'git add and git commit inside the trusted workspace, only while the repository has no git hooks',
   workspace_inspect_page: 'Inspecting an HTML page that lives inside the trusted workspace',
   web_research_public: 'Public web searches whose query contains no personal or confidential data',
+  desktop_test_window: 'Click, set text or type in ONE dedicated test window whose title starts with PandeshTest (named when you grant this); nothing else on your screen, no key presses, no screenshots, no window list',
   read_user_folders: 'Read-only search and reading of file names and files inside your own Documents, Downloads and Desktop folders (nothing is written, moved or sent anywhere)',
 } as const;
 export type AuthorizationCategory = keyof typeof AUTHORIZATION_CATEGORIES;
 
+/** The only windows desktop control can be granted for: dedicated test windows, named exactly. */
+export const DESKTOP_TEST_WINDOW_TITLE = /^PandeshTest[A-Za-z0-9 .-]{0,29}$/;
 const WORKSPACE_CATEGORIES: readonly AuthorizationCategory[] = ['workspace_read_commands', 'workspace_validation', 'workspace_git_commit', 'workspace_inspect_page'];
 const VALIDATION_SCRIPTS = ['test', 'lint', 'typecheck', 'build', 'compile'] as const;
 /** The longest a standing authorization may last; the desktop offers shorter choices. */
@@ -58,7 +61,7 @@ export interface StandingAuthorization {
   workspaceRoot: string | null;
   categories: AuthorizationCategory[];
   /** Facts Core read from disk at grant time; a later mismatch means the grant no longer applies. */
-  pins: { npmScripts?: Record<string, string>; workspaceDigest?: string };
+  pins: { npmScripts?: Record<string, string>; workspaceDigest?: string; windowTitle?: string };
   createdAt: string;
   createdBy: string;
   expiresAt: string;
@@ -268,6 +271,8 @@ export function createStandingAuthorization(db: CoreDatabase, input: {
   categories: string[];
   workspaceRoot?: string | null;
   expiresInMinutes: number;
+  /** Only for desktop_test_window: the exact title of the dedicated test window (must start with PandeshTest). */
+  windowTitle?: string | null;
   actor: string;
 }): StandingAuthorization {
   const categories = [...new Set(input.categories)];
@@ -275,6 +280,10 @@ export function createStandingAuthorization(db: CoreDatabase, input: {
   for (const c of categories) if (!Object.hasOwn(AUTHORIZATION_CATEGORIES, c)) throw new CoreError('invalid_request', `'${c}' is not something a standing authorization can cover`);
   const minutes = Number(input.expiresInMinutes);
   if (!Number.isFinite(minutes) || minutes < 1 || minutes > MAX_AUTHORIZATION_MINUTES) throw new CoreError('invalid_request', `expiry must be between 1 and ${MAX_AUTHORIZATION_MINUTES} minutes`);
+  if (categories.includes('desktop_test_window')) {
+    const title = String(input.windowTitle ?? '').trim();
+    if (!DESKTOP_TEST_WINDOW_TITLE.test(title)) throw new CoreError('invalid_request', 'desktop control can only be authorized for a dedicated test window whose title starts with PandeshTest (letters, digits, space, dot, dash; at most 40 characters)');
+  }
   const needsWorkspace = categories.some((c) => WORKSPACE_CATEGORIES.includes(c as AuthorizationCategory));
   let workspaceRoot: string | null = null;
   const pins: StandingAuthorization['pins'] = {};
@@ -293,6 +302,7 @@ export function createStandingAuthorization(db: CoreDatabase, input: {
       pins.workspaceDigest = digest;
     }
   }
+  if (categories.includes('desktop_test_window')) pins.windowTitle = String(input.windowTitle).trim();
   return db.transaction(() => {
     if (!db.get('SELECT id FROM conversations WHERE id = ?', [input.conversationId])) throw new CoreError('not_found', `conversation '${input.conversationId}' not found`);
     const id = newId('sauth');
@@ -519,6 +529,7 @@ const CATEGORY_SHORT_NAMES: Record<AuthorizationCategory, string> = {
   workspace_inspect_page: 'inspecting a workspace HTML page',
   web_research_public: 'public web searches',
   read_user_folders: 'read-only access to your Documents, Downloads and Desktop',
+  desktop_test_window: 'clicking and typing in one dedicated test window',
 };
 
 export interface PermissionPromptState {
@@ -680,6 +691,15 @@ function matchAuthorization(auth: StandingAuthorization, input: { toolName: stri
     const privacy = classifyPrivacy(query, 'public_research');
     if (privacy.privacy !== 'public') return { category: null, reason: `the search query may contain private data (${privacy.reasons.join(', ')})` };
     return { category: 'web_research_public', detail: 'public query' };
+  }
+  if (input.toolName === 'desktop_act') {
+    // One dedicated test window, named in the grant; click, set_text and type only (never key presses), never any other window.
+    if (!has('desktop_test_window') || !auth.pins.windowTitle) return { category: null, reason: 'desktop control is not authorized' };
+    const win = String(input.arguments.window ?? '').trim();
+    const action = String(input.arguments.action ?? '');
+    if (win !== auth.pins.windowTitle) return { category: null, reason: 'only the dedicated test window named in the authorization is covered' };
+    if (!['click', 'set_text', 'type'].includes(action)) return { category: null, reason: `${action || 'this action'} is not covered by the test-window authorization` };
+    return { category: 'desktop_test_window', detail: `${action} in ${win}` };
   }
   if (input.toolName === 'household_scan_obligations') {
     // Reads files in the owner's own folders and writes only Pandesh's own "proposed" records; mail is never covered.
