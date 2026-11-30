@@ -137,7 +137,7 @@ function createResearchCapabilityAdapterInternal(options: ResearchCapabilityOpti
     try {
       const results = await search(query, deadline);
       if (results.length === 0) {
-        return { status: 'failed', exitCode: null, output: 'No accessible research results were found for this query.', resultCategory: 'research_no_results' };
+        return { status: 'failed', exitCode: null, output: 'No accessible research results were found for this query. Try ONE different query (fewer or broader words, no quotes); if that also finds nothing, tell the user plainly that the web has nothing on it. Do not retry more than once.', resultCategory: 'research_no_results' };
       }
       const seen = new Set<string>();
       const evidence: string[] = [];

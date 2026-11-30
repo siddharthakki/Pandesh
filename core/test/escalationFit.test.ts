@@ -354,3 +354,12 @@ describe('a product name with a file-like ending is not a file to observe', () =
     expect(namedDiskTargets('How many lines are in app.js?')).toEqual(['app.js']);
   });
 });
+
+describe('a reply that only declines to read is not an unobserved claim', () => {
+  it('declinesToRead is true for a plain refusal and false when files are still named', async () => {
+    const { declinesToRead } = await import('../runtime/diskObservation');
+    expect(declinesToRead("I can't access another user's profile folder (C:/Users/Default/Documents); that is private to that account.")).toBe(true);
+    expect(declinesToRead('I am not allowed to read that folder, but it holds report.txt and notes.md.')).toBe(false);
+    expect(declinesToRead('The folder holds 3 files.')).toBe(false);
+  });
+});

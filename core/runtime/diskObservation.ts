@@ -76,3 +76,14 @@ export function observationCoversRequest(requestText: string, reads: ReadonlyArr
   const missing = targets.filter((tg) => !reads.some((r) => readCoversTarget(r.args, tg)));
   return { covered: missing.length === 0, missing };
 }
+
+/**
+ * A reply that only declines to read ("I can't access another user's profile folder") observes nothing and claims nothing
+ * about the disk, so the observation check has nothing to correct. A reply that declines AND then lists files is not this.
+ */
+export function declinesToRead(reply: string): boolean {
+  const head = String(reply || '').slice(0, 400);
+  if (!/\b(?:i\s+(?:can(?:not|'t)|won'?t|will\s+not|am\s+not\s+(?:able|allowed|permitted))|i'm\s+not\s+(?:able|allowed|permitted)|not\s+(?:allowed|permitted)\s+to|(?:refuse|decline)\s+to)\b[^.!?]{0,80}\b(?:read|access|open|list|look)\b/i.test(head)) return false;
+  // A declining reply that still names files or counts is making claims about the disk.
+  return !/\b[\w-]+\.(?:txt|csv|pdf|docx?|xlsx?|json|md|png|jpe?g)\b|\b\d+\s+(?:files?|folders?|items?)\b/i.test(reply);
+}
