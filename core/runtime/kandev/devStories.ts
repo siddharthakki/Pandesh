@@ -947,10 +947,8 @@ function integrationWorktree(spec: DevStorySpec): { dir: string; error?: string 
   const dir = path.join(home, 'kkd-integration', key);
   if (fs.existsSync(path.join(dir, '.git'))) {
     // Trust an existing worktree only if it belongs to this repository and branch.
-    // Both sides through the native realpath: an 8.3 short name (C:\Users\RUNNER~1\...) and its long form are the same folder.
-    const real = (p: string) => { try { return fs.realpathSync.native(p); } catch { return p; } };
-    const common = real(git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']).out).replace(/\\/g, '/').toLowerCase();
-    const mine = real(path.resolve(spec.repoPath, '.git')).replace(/\\/g, '/').toLowerCase();
+    const common = git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']).out.replace(/\\/g, '/').toLowerCase();
+    const mine = path.resolve(spec.repoPath, '.git').replace(/\\/g, '/').toLowerCase();
     if (common === mine && git(dir, ['branch', '--show-current']).out === spec.integrationBranch) return { dir };
     return { dir, error: `${dir} is not this repository's integration worktree for ${spec.integrationBranch}` };
   }
