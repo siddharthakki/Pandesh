@@ -311,7 +311,7 @@ describe('folder search permission is read-only', () => {
 describe('Auto mode', () => {
   it('no standing authorization covers a write: the mission card still appears, with Core saying why', async () => {
     setConversationPermissionMode(db, conversationId, 'auto', 'test');
-    createStandingAuthorization(db, { conversationId, categories: Object.keys(AUTHORIZATION_CATEGORIES), workspaceRoot: ws, expiresInMinutes: 60, actor: 'test' });
+    createStandingAuthorization(db, { conversationId, categories: Object.keys(AUTHORIZATION_CATEGORIES), workspaceRoot: ws, expiresInMinutes: 60, windowTitle: 'PandeshTestWindow', actor: 'test' });
     human(() => 'approved');
     steps = [write('src/a.js'), write('src/b.js')];
     const { attemptId } = await turn('Build it');
@@ -425,7 +425,7 @@ describe('an approval for a file that changed while its card was open (micro-tes
 describe('A read-only workspace folder', () => {
   it('writes nothing, runs no program and shows no card, even under every Auto authorization; plain read commands still run', async () => {
     setConversationPermissionMode(db, conversationId, 'auto', 'test');
-    createStandingAuthorization(db, { conversationId, categories: Object.keys(AUTHORIZATION_CATEGORIES), workspaceRoot: ws, expiresInMinutes: 60, actor: 'test' });
+    createStandingAuthorization(db, { conversationId, categories: Object.keys(AUTHORIZATION_CATEGORIES), workspaceRoot: ws, expiresInMinutes: 60, windowTitle: 'PandeshTestWindow', actor: 'test' });
     fs.writeFileSync(path.join(ws, 'notes.txt'), 'read me\n');
     human(() => 'approved');
     steps = [
