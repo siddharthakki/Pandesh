@@ -250,6 +250,12 @@ describe('file_hash vocabulary', () => {
     for (const t of ['Verify the SHA-256 checksum in checksums.txt', 'Is the md5 of this installer right?', 'verify this download']) expect(TOOL_GROUPS.files_more.pattern.test(t), t).toBe(true);
     expect(NATIVE_GROUP.file_hash).toBe('files_more');
   });
+  it('PDF merge and page requests select the group that holds pdf_merge and pdf_extract_pages', async () => {
+    const { TOOL_GROUPS, NATIVE_GROUP } = await import('../runtime/chatToolSelection') as any;
+    for (const t of ['Merge these two PDFs into one file.', 'Combine a.pdf and b.pdf', 'Split report.pdf into single pages', 'Take pages 2-4 of contract.pdf into a new file', 'extract page 3 from the invoice pdf']) expect(TOOL_GROUPS.files_more.pattern.test(t), t).toBe(true);
+    expect(NATIVE_GROUP.pdf_merge).toBe('files_more');
+    expect(NATIVE_GROUP.pdf_extract_pages).toBe('files_more');
+  });
 });
 
 describe('a message that carries its own data withholds record writers and connector readers', () => {

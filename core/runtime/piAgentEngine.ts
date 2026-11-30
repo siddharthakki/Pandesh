@@ -53,6 +53,7 @@ import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
 import { describeFileMove, performFileMove, planFileMove } from './fileMove';
+import { describePdfPlan, performPdfPlan, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp, resolveAppTarget } from './appLaunch';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
 import { FolderReadLedger, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
@@ -3832,6 +3833,54 @@ export class PiAgentEngine implements EngineAdapter {
           };
         },
       },
+      ...(['pdf_merge', 'pdf_extract_pages'] as const).map((toolName) => ({
+        // Blocked scenarios 128/129 (2026-11-30): no PDF tool existed. Reuses the Poppler tools already on this PC.
+        name: toolName,
+        label: toolName,
+        description: toolName === 'pdf_merge'
+          ? 'Merge two or more PDF files in the selected folder, in the order given, into a NEW PDF. Originals are never changed and an existing file is never overwritten; the user approves each one. Poppler checks the page count of the result.'
+          : 'Copy a page or a range of pages of a PDF in the selected folder into a NEW PDF (split, "take pages 2-4"). The original is never changed and an existing file is never overwritten; the user approves each one. Poppler checks the page count of the result.',
+        parameters: toolName === 'pdf_merge'
+          ? { type: 'object', properties: { files: { type: 'array', items: { type: 'string' }, description: 'The PDFs to merge, in order, relative to the selected folder.' }, output: { type: 'string', description: 'Name of the new PDF (must end in .pdf and not exist yet).' } }, required: ['files', 'output'] }
+          : { type: 'object', properties: { file: { type: 'string', description: 'The PDF, relative to the selected folder.' }, first: { type: 'number', description: 'First page (1 = first).' }, last: { type: 'number', description: 'Last page; omit for just the first page.' }, output: { type: 'string', description: 'Name of the new PDF (must end in .pdf and not exist yet).' } }, required: ['file', 'first', 'output'] },
+        execute: async (_id: string, args: any) => {
+          const plan = toolName === 'pdf_merge'
+            ? planPdfMerge({ files: args?.files, output: args?.output, workspaceRoot: selectedWorkspace || null })
+            : planPdfExtract({ file: args?.file, first: args?.first, last: args?.last, output: args?.output, workspaceRoot: selectedWorkspace || null });
+          const refuse = (text: string, reason: string) => {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'pdf_tool_refused', { tool: toolName, reason }, actor);
+            return { content: [{ type: 'text', text }], details: { success: false, error: reason }, isError: true };
+          };
+          if (!plan.ok) return refuse(plan.text, plan.reason);
+          if (frozenPermissionFor(db, [attemptId]).mode === 'plan') return refuse(`NOT DONE (Plan Only mode): ${toolName} would create a file, so nothing was written. Describe this step in the plan instead.`, 'Plan Only');
+          if (frozenWorkspaceAccess(db, [attemptId]) === 'read') return refuse('NOT DONE (read-only folder): the user let Pandesh read this folder but not change it, so no PDF was created. The user can allow changes and ask again.', 'read-only folder');
+          if (![...plan.inputs, path.dirname(plan.output)].every((p) => isPathAuthorized(p))) return refuse('NOT DONE: a file or the new place is outside the authorized folder. Nothing was changed.', 'outside every authorized folder');
+          for (const p of [...plan.inputs, plan.output]) {
+            const protectedReason = protectedWriteReason(p) ?? (isCredentialFilePath(p) ? 'credential files are not authorized' : null);
+            if (protectedReason) return refuse(`NOT DONE: "${workspaceRelative(p) ?? path.basename(p)}" cannot be used: ${protectedReason}. Nothing was changed.`, protectedReason);
+          }
+          const what = describePdfPlan(plan);
+          const shown = plan.inputs.map((p) => fileFingerprint(p)).join('|');
+          const outcome = await requestToolApproval({
+            toolName,
+            filePath: plan.output,
+            arguments: { inputs: plan.inputs, output: plan.output },
+            workspaceRoot: selectedWorkspace || null,
+            cardText: `Pandesh wants to ${what} in ${selectedWorkspace}.\nThe originals stay as they are and nothing is overwritten (${plan.relOutput} does not exist yet).`,
+          });
+          if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
+          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
+          if (plan.inputs.map((p) => fileFingerprint(p)).join('|') !== shown) return refuse('NOT DONE: an input PDF changed while the approval card was open, so the approval no longer describes it. Nothing was changed.', 'an input changed while the approval card was open');
+          const done = await performPdfPlan(plan, undefined, { signal: ctx.signal });
+          if (!done.ok) return refuse(`NOT DONE: ${done.error}. Nothing was left behind. Tell the user why.`, done.error);
+          folderLedger.noteWritten(plan.output); folderLedger.noteCreated(plan.output);
+          movedThisTurn.push(plan.output);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'pdf_created', { tool: toolName, inputs: plan.relInputs, output: plan.output, pages: done.pages, bytes: done.bytes, approvalId: outcome.approvalId ?? null }, actor);
+          try { registerArtifact(db, { attemptId, requestId, conversationId: conversationId || null, kind: 'file', title: path.basename(plan.output), mimeType: 'application/pdf', absolutePath: plan.output, source: `pi:${toolName}`, metadata: { summary: what }, actor }); } catch { /* the file stands */ }
+          const title = `Created ${plan.relOutput} (${done.pages} page${done.pages === 1 ? '' : 's'})`;
+          return { content: [{ type: 'text', text: `${title}: ${what}. Checked with Poppler: the new PDF has ${done.pages} page${done.pages === 1 ? '' : 's'} and ${done.bytes} bytes. The originals were not changed.` }], details: { success: true, output: plan.output, activity: { kind: 'tool', title, path: plan.relOutput } } };
+        },
+      })),
       {
         // Everyday tasks 2026-11-24: "what did you do in the last hour" was answered "nothing" from the model's own view.
         name: 'activity_report',
@@ -5837,7 +5886,7 @@ ${learningOnLine}- When the user asks you to learn or remember things without as
 Product: KarkeDikha (KKD).
 Assistant Name: Pandesh. (You are Pandesh; the user is the human operator. The user is NOT Pandesh. When the user addresses you as Pandesh, acknowledge that you are Pandesh).
 Visual Mascot: Cyber Panda (the approved futuristic mascot of KarkeDikha).
-Where you run: on the user's own PC, inside the KarkeDikha desktop app, with a local model. You are not a cloud or remote service; never say you are. To show the user a file from the selected folder on their screen (an HTML page in their browser, a PDF, an image), call 'open_local_file'; to open an app (Notepad, Calculator, an installed program) call 'open_app'; never claim you opened something unless that tool succeeded. To rename or move a file in the selected folder call 'move_file' (never write a new file in its place).
+Where you run: on the user's own PC, inside the KarkeDikha desktop app, with a local model. You are not a cloud or remote service; never say you are. To show the user a file from the selected folder on their screen (an HTML page in their browser, a PDF, an image), call 'open_local_file'; to open an app (Notepad, Calculator, an installed program) call 'open_app'; never claim you opened something unless that tool succeeded. To rename or move a file in the selected folder call 'move_file' (never write a new file in its place). To merge PDFs or copy pages of a PDF into a new PDF call 'pdf_merge' or 'pdf_extract_pages' (never write_file for a PDF).
 Running on: ${process.platform}. TIME: the current local time, time zone and reference days are in the Pandesh state block at the start of the user's newest message. Interpret every time the user mentions in that zone. NEVER calculate dates or weekdays yourself: call 'resolve_time' for any relative expression (tomorrow, next Friday, in 8 days, 3pm on Thursday) and use its date/time/iso verbatim.
 
 ${TURN_STATE_PROMPT_RULE}

@@ -27,8 +27,8 @@ import { suppliesItsOwnData } from './makeIntent';
 
 export const TOOL_GROUPS: Record<string, ToolGroup> = {
   files_more: {
-    purpose: 'projects and repositories, other folders and drives, duplicate files, file checksums (SHA-256 of a file), permission to search outside the selected folder',
-    pattern: /\b(?:checksums?|file hash(?:es)?|hash of (?:a |the |this )?(?:file|download|installer)|sha-?(?:1|256)|md5|verify (?:a |the |this )?(?:download|installer|file)|projects?|repos?|repositor(?:y|ies)|drives?|duplicates?|across (?:my|the)|outside|other folders?|whole (?:pc|computer|disk)|search (?:my|the) (?:pc|computer|disk|drive))\b|\b[a-z]:\\/i,
+    purpose: 'projects and repositories, other folders and drives, duplicate files, file checksums (SHA-256 of a file), merging PDFs and taking pages out of a PDF, permission to search outside the selected folder',
+    pattern: /\b(?:(?:merge|combine|join|split|extract|take|pull|copy)\b[^?!]{0,60}pdfs?\b|pdfs?\b[^.?!]{0,60}\b(?:merge|combine|join|split)\b|pdf pages?|pages? \d+(?:\s*(?:-|to|and)\s*\d+)? (?:of|from|out of) [^.?!]{0,40}\bpdf)|\b(?:checksums?|file hash(?:es)?|hash of (?:a |the |this )?(?:file|download|installer)|sha-?(?:1|256)|md5|verify (?:a |the |this )?(?:download|installer|file)|projects?|repos?|repositor(?:y|ies)|drives?|duplicates?|across (?:my|the)|outside|other folders?|whole (?:pc|computer|disk)|search (?:my|the) (?:pc|computer|disk|drive))\b|\b[a-z]:\\/i,
   },
   pc: {
     purpose: 'this PC: disks and free space, hardware and GPU, processes, services and listening ports, screen and windows (screenshot, list, click and type in apps), installed software and where an app is, available software updates and what Pandesh can do',
@@ -194,7 +194,7 @@ export function isPlainKnowledgeQuestion(text: string): boolean {
 }
 
 export const NATIVE_GROUP: Record<string, string> = {
-  request_search_permission: 'files_more', find_project_roots: 'files_more', find_duplicate_files: 'files_more', file_hash: 'files_more',
+  request_search_permission: 'files_more', find_project_roots: 'files_more', find_duplicate_files: 'files_more', file_hash: 'files_more', pdf_merge: 'files_more', pdf_extract_pages: 'files_more',
   get_project_context: 'files_more', search_recent_projects: 'files_more',
   list_system_drives: 'pc',
   // Rarely used (production: revenue 2 calls, missions 16, media_inspect 0) and offered on every turn before. They stay executable: a call to
