@@ -56,7 +56,7 @@ export function RehearsalPane({ plan, onAuthorize, onCancel }: Props) {
         <div className="card">
           {hasConflicts(plan)
             ? plan.moves.filter((m) => m.conflict).map((m, i) => (
-                <div key={i} style={{ fontSize: '12px', marginBottom: '6px', color: 'var(--attention)' }}>
+                <div key={i} style={{ fontSize: '12px', marginBottom: '6px', color: 'var(--attention-ink)' }}>
                   ⚠ {m.source} → {m.destination} (destination exists)
                 </div>
               ))

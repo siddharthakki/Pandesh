@@ -56,7 +56,7 @@ export function ProviderCards({ snapshot, refresh }: { snapshot: Snapshot | null
       {p.apiKeysUrl && <button type="button" className="btn link" onClick={() => void api.openExternalUrl(p.apiKeysUrl as string)}>Get a key</button>}
     </form>
   );
-  const note = (id: string) => notice[id] && <p role={notice[id]!.error ? 'alert' : 'status'} className="settings-note" style={notice[id]!.error ? { color: 'var(--danger)' } : undefined}>{notice[id]!.text}</p>;
+  const note = (id: string) => notice[id] && <p role={notice[id]!.error ? 'alert' : 'status'} className="settings-note" style={notice[id]!.error ? { color: 'var(--danger-ink)' } : undefined}>{notice[id]!.text}</p>;
 
   return (
     <>
@@ -80,7 +80,7 @@ export function ProviderCards({ snapshot, refresh }: { snapshot: Snapshot | null
           <dt>Credential</dt><dd>None needed: Bots run on local Ollama models only</dd>
           <dt>Provides</dt><dd>My Bots: a persistent profile, instructions and memory per Bot. Pandesh keeps every action.</dd>
         </dl>
-        {hermes && !hermes.available && <p className="settings-note" style={{ color: 'var(--danger)' }}>{hermes.reason}</p>}
+        {hermes && !hermes.available && <p className="settings-note" style={{ color: 'var(--danger-ink)' }}>{hermes.reason}</p>}
         <div className="actions"><button type="button" className="btn small" disabled={Boolean(busy)} onClick={() => { setBusy('test:hermes'); void loadHermes(true).finally(() => setBusy(null)); }}>{busy === 'test:hermes' ? 'Testing…' : 'Test'}</button></div>
       </section>
 

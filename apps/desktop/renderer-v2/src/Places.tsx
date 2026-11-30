@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useDialogFocus } from './dialogFocus';
 import { api, errorText, type BriefAction, type BriefItem, type ConversationEntry, type Snapshot } from './bridge';
 import { Icon } from './ui';
 import { SETTINGS_TABS, WORK_TABS, isInternalConversation, needsThePerson, needsYouTotal, type HomeCounts, type Place, type SettingsTab, type SubLink, type WorkTab } from './placesModel';
@@ -187,6 +188,9 @@ export function UsabilityDialog({ where, onClose }: { where: string; onClose: ()
   const [outcome, setOutcome] = useState<NoteOutcome | ''>('');
   const [issues, setIssues] = useState<NoteIssue[]>([]);
   const canSave = Boolean(text.trim() || task.trim());
+  const panel = useRef<HTMLDivElement | null>(null);
+  // Modal: Tab stays inside. Escape and putting focus back are done by App (closePop), the note box takes focus itself.
+  useDialogFocus(true, panel, { trap: true, initial: 'none', restore: false });
   const save = () => {
     if (!canSave) return;
     setNotes(addNote(where, text, new Date(), { task, outcome: outcome || undefined, issues }));
@@ -195,7 +199,7 @@ export function UsabilityDialog({ where, onClose }: { where: string; onClose: ()
   const copy = async () => { try { await navigator.clipboard.writeText(usabilityReport()); setSaid('Copied.'); } catch { setSaid('Could not copy; select the text below instead.'); } };
   return (
     <div className="scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="palette usability" role="dialog" aria-label="Feedback">
+      <div ref={panel} className="palette usability" role="dialog" aria-modal="true" aria-label="Feedback">
         <div className="usability-body">
           <h2>What did you try, and how did it go?</h2>
           <p className="settings-note">One line is enough; everything here is optional. It stays on this PC, with a count of which places you opened each day. It never records what you asked Pandesh.</p>

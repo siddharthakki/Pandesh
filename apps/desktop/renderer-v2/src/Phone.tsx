@@ -15,12 +15,12 @@ const ACCESS: Array<{ id: MobileAccess; label: string; hint: string }> = [
 ];
 
 const SECURE_LABEL: Record<MobilePairing['secure']['state'], { text: string; tone: string }> = {
-  ready: { text: 'Ready', tone: 'var(--verified)' },
+  ready: { text: 'Ready', tone: 'var(--verified-ink)' },
   'not-installed': { text: 'Not set up', tone: 'var(--muted)' },
-  'not-running': { text: 'Tailscale is off', tone: 'var(--attention)' },
-  'not-serving': { text: 'Not served yet', tone: 'var(--attention)' },
-  funnel: { text: 'Public: turn Funnel off', tone: 'var(--danger)' },
-  error: { text: 'Could not check', tone: 'var(--attention)' },
+  'not-running': { text: 'Tailscale is off', tone: 'var(--attention-ink)' },
+  'not-serving': { text: 'Not served yet', tone: 'var(--attention-ink)' },
+  funnel: { text: 'Public: turn Funnel off', tone: 'var(--danger-ink)' },
+  error: { text: 'Could not check', tone: 'var(--attention-ink)' },
   unchecked: { text: 'Not checked', tone: 'var(--muted)' },
 };
 
@@ -166,7 +166,7 @@ export function PhoneCard() {
                 <span style={{ fontSize: 13, color: 'var(--muted)' }}>{showingSecure ? 'Secure link: works anywhere Tailscale is on, with voice and app install.' : 'Home Wi-Fi link: same Wi-Fi only, plain http (no voice, no install).'}</span>
               </>
             ) : (
-              <span style={{ fontSize: 13, color: 'var(--attention)' }}>No link yet: set up the secure link below.</span>
+              <span style={{ fontSize: 13, color: 'var(--attention-ink)' }}>No link yet: set up the secure link below.</span>
             )}
             <div className="actions" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button type="button" className="btn small" disabled={Boolean(busy)} onClick={() => void run('code', () => api.rotateMobilePairingCode(), 'New code ready.')}>New code</button>
@@ -228,7 +228,7 @@ export function PhoneCard() {
             {view.devices.map((d) => (
               <li key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 14 }}>
                 <span style={{ fontWeight: 500 }}>{d.name}</span>
-                <span style={{ color: d.connected ? 'var(--verified)' : 'var(--muted)', flex: '1 1 auto' }}>{deviceLine(d, now)}</span>
+                <span style={{ color: d.connected ? 'var(--verified-ink)' : 'var(--muted)', flex: '1 1 auto' }}>{deviceLine(d, now)}</span>
                 <button type="button" className="btn small" disabled={Boolean(busy)} onClick={() => forget(d)}>Forget</button>
               </li>
             ))}
@@ -239,7 +239,7 @@ export function PhoneCard() {
         )}
       </div>
 
-      <p role="status" aria-live="polite" style={{ margin: 0, fontSize: 14, minHeight: 1, color: note?.error ? 'var(--danger)' : 'var(--verified)' }}>{note?.text ?? ''}</p>
+      <p role="status" aria-live="polite" style={{ margin: 0, fontSize: 14, minHeight: 1, color: note?.error ? 'var(--danger-ink)' : 'var(--verified-ink)' }}>{note?.text ?? ''}</p>
     </section>
   );
 }

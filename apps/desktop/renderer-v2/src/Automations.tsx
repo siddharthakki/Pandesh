@@ -84,7 +84,7 @@ export function Automations({ onOpenConversation, onOpenBot }: { onOpenConversat
           <>
             <p className="settings-note">Everything Pandesh does on its own. To add one, say it in chat (“every morning check my email and tell me what's important”) or give a Bot a routine in My Bots.{scheduler ? ` All of these are fired by the ${scheduler}.` : ''}</p>
             <h2 style={{ margin: 0, fontSize: 15 }}>On ({on.length})</h2>
-            {on.length === 0 && <div className="empty" style={{ color: 'var(--faint)' }}>Nothing is switched on.</div>}
+            {on.length === 0 && <div className="empty" style={{ color: 'var(--faint-ink)' }}>Nothing is switched on.</div>}
             {on.map(renderRow)}
             {off.length > 0 && <h2 style={{ margin: '6px 0 0', fontSize: 15 }}>Paused ({off.length})</h2>}
             {off.map(renderRow)}

@@ -79,7 +79,7 @@ export function OutcomeReceipt({ receipt, onReviewDiff, onUndo, onShare, onNext 
 
       {hasPartial(receipt) && (
         <>
-          <div className="h3" style={{ color: 'var(--danger)', marginTop: '12px' }}>Not completed</div>
+          <div className="h3" style={{ color: 'var(--danger-ink)', marginTop: '12px' }}>Not completed</div>
           <div className="not-changed">
             <ul>
               {receipt.partialOrFailed.map((p, i) => (

@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
+import { useDialogFocus } from './dialogFocus';
 import { api, errorText, type Snapshot } from './bridge';
 import {
   AUTO_MODEL, EXPIRY_CHOICES, PERMISSION_LABELS, STILL_ASKS_NOTE,
@@ -58,13 +59,20 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
   };
 
   const confirmText = pendingCloud ? cloudConfirmation(snapshot, pendingCloud) : null;
+  // Keyboard: focus starts on "Stay on this PC", Tab stays inside, Escape is "Stay on this PC" and focus goes back to
+  // the model menu. Dismissing never selects the cloud model; only the "Use this cloud model" button does.
+  const confirmRef = useRef<HTMLElement | null>(null);
+  const stayRef = useRef<HTMLButtonElement | null>(null);
+  const modelRef = useRef<HTMLSelectElement | null>(null);
+  const confirmId = useId();
+  useDialogFocus(Boolean(pendingCloud && confirmText), confirmRef, { onEscape: () => setPendingCloud(null), trap: true, initial: stayRef, returnTo: modelRef });
   const cloudConfirm = pendingCloud && confirmText ? (
-    <section className="perm-panel cloud-confirm" role="alertdialog" aria-label="Confirm cloud model">
-      <p className="perm-title">{confirmText.title}</p>
-      <ul className="perm-items">{confirmText.lines.map((line) => <li key={line}>{line}</li>)}</ul>
+    <section ref={confirmRef} className="perm-panel cloud-confirm" role="alertdialog" aria-modal="true" aria-label="Confirm cloud model" aria-describedby={`${confirmId}-title ${confirmId}-lines`}>
+      <p className="perm-title" id={`${confirmId}-title`}>{confirmText.title}</p>
+      <ul className="perm-items" id={`${confirmId}-lines`}>{confirmText.lines.map((line) => <li key={line}>{line}</li>)}</ul>
       <div className="perm-actions">
         <button type="button" className="btn primary small" disabled={saving} onClick={() => { const value = pendingCloud; setPendingCloud(null); void run(() => api.selectModel(value)); }}>Use this cloud model</button>
-        <button type="button" className="btn small" onClick={() => setPendingCloud(null)}>Stay on this PC</button>
+        <button type="button" ref={stayRef} className="btn small" onClick={() => setPendingCloud(null)}>Stay on this PC</button>
       </div>
     </section>
   ) : null;
@@ -129,7 +137,7 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
   const modelControl = (
     <>
       <label className="sr-only" htmlFor="v2-model">Model for your next message</label>
-      <select id="v2-model" className="ctl-select" title="Model for your next message. Auto lets Pandesh pick for each request; the reply shows which model answered."
+      <select id="v2-model" ref={modelRef} className="ctl-select" title="Model for your next message. Auto lets Pandesh pick for each request; the reply shows which model answered."
         value={pendingCloud ?? menu.selected} disabled={disabled || saving || !snapshot || Boolean(snapshot?.running)} onChange={(e) => chooseModel(e.target.value)}>
         {menu.options.filter((o) => o.group === 'auto').map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
         <optgroup label="This PC — Ollama">

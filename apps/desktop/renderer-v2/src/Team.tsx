@@ -108,7 +108,7 @@ export function Team({ narrow, onMessage, latestAttemptId }: { narrow: boolean; 
             )}
             {tab === 'activity' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {(detail?.history ?? []).length === 0 && <div className="empty" style={{ color: 'var(--faint)' }}>No runs yet.</div>}
+                {(detail?.history ?? []).length === 0 && <div className="empty" style={{ color: 'var(--faint-ink)' }}>No runs yet.</div>}
                 {(detail?.history ?? []).map((h) => (
                   <div key={h.attemptId} className="card"><span className="title">{h.title}</span><span className="meta">{h.status} · {new Date(h.createdAt).toLocaleString()} · definition v{h.agentVersion}{h.handoffId ? ' · delegated' : ''}</span></div>
                 ))}
@@ -139,7 +139,7 @@ export function Team({ narrow, onMessage, latestAttemptId }: { narrow: boolean; 
             )}
             {tab === 'refusals' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {(detail?.refusals ?? []).length === 0 && <div className="empty" style={{ color: 'var(--faint)' }}>Core has not refused anything for this agent.</div>}
+                {(detail?.refusals ?? []).length === 0 && <div className="empty" style={{ color: 'var(--faint-ink)' }}>Core has not refused anything for this agent.</div>}
                 {(detail?.refusals ?? []).map((r, i) => <div key={i} className="card"><span className="title" style={{ fontFamily: 'var(--font-mono)' }}>{r.toolName}</span><span className="failure">{r.reason}</span><span className="meta">{new Date(r.createdAt).toLocaleString()}</span></div>)}
               </div>
             )}

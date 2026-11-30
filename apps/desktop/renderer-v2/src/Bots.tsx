@@ -63,7 +63,7 @@ export function Bots({ onOpenConversation, onAskPandesh }: { onOpenConversation:
             <p className="settings-note">A Bot has its own memory and a job. It only reads what you tick for it and tells you what it found; anything it proposes needs your approval in Pandesh.{data.hermes.available ? ` Runs on Hermes ${data.hermes.version}, on a local model.` : ''}</p>
             {creating && <CreateBot data={data} busy={busy === 'create'} onCancel={() => setCreating(false)}
               onCreate={(input) => void run('create', async () => { await call('botCreate', input); setCreating(false); }, `${input.name} created. Give it a routine, or ask it something.`)} />}
-            {data.bots.length === 0 && !creating && <div className="empty" style={{ color: 'var(--faint)' }}>No Bots yet.</div>}
+            {data.bots.length === 0 && !creating && <div className="empty" style={{ color: 'var(--faint-ink)' }}>No Bots yet.</div>}
             <div className="bot-grid">
               {data.bots.map((b) => <BotCard key={b.id} bot={b} data={data} onOpen={() => setOpenId(b.id)} />)}
             </div>

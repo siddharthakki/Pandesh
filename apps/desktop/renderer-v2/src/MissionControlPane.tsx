@@ -280,7 +280,7 @@ export function MissionControlPane({ mission, onPause, onStop, onTakeControl, on
                   <span> · {s.evidence.verified.map((v) => `${v.tool}×${v.count}`).join(', ')}</span>
                 )}
                 {s.evidence && s.evidence.unbacked.length > 0 && (
-                  <span style={{ color: 'var(--attention)' }}> · not verified: {s.evidence.unbacked.join(', ')}</span>
+                  <span style={{ color: 'var(--attention-ink)' }}> · not verified: {s.evidence.unbacked.join(', ')}</span>
                 )}
               </div>
               {s.artifacts && s.artifacts.length > 0 && (
