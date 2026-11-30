@@ -161,15 +161,17 @@ export function settleIdleCapabilityAnchorsForConversation(db: CoreDatabase, con
     `SELECT a.id AS id, a.status AS status
        FROM attempts a JOIN requests r ON r.id = a.requestId
       WHERE r.routeReason = 'm38_capability_dispatch' AND a.parentAttemptId IS NULL
-        AND r.correlationId = ? AND a.status IN ('created', 'running')`,
+        AND r.correlationId = ? AND a.status IN ('created', 'running', 'waiting_for_approval')`,
     [conversationId],
   );
   for (const anchor of anchors) {
+    // Build 232 verification: an anchor whose last card expired (its turn timed out or was stopped) stayed
+    // `waiting_for_approval` with nothing left to wait for. With no pending card it is as idle as a running one.
     if (listApprovalsForAttempt(db, anchor.id).some((approval) => approval.status === 'pending')) continue;
     if (loadLoopContinuation(db, anchor.id)?.pendingApprovalId) continue;
     if (db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tool_invocations WHERE attemptId = ? AND status IN ('pending', 'running')", [anchor.id])!.n > 0) continue;
     try {
-      if (anchor.status === 'created') transitionAttempt(db, anchor.id, { toStatus: 'running', actor });
+      if (anchor.status === 'created' || anchor.status === 'waiting_for_approval') transitionAttempt(db, anchor.id, { toStatus: 'running', actor });
       transitionAttempt(db, anchor.id, { toStatus: 'completed', actor, reason: 'idle capability anchor closed when its conversation turn ended' });
       settled.push(anchor.id);
     } catch {

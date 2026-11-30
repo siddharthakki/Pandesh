@@ -27,7 +27,8 @@
 import type { CoreDatabase } from '../db/connection';
 import { listAttempts, settleCancelledAttempt, getAttempt } from '../domain/attempts';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
-import { expireApproval, listApprovalsForAttempt } from '../domain/approvals';
+import { approvalOwnerEnded, expireApproval, listApprovalsForAttempt } from '../domain/approvals';
+import { settleIdleCapabilityAnchorsForConversation } from '../domain/bootReconciliation';
 import { loadLoopContinuation } from '../domain/attemptLoopContinuation';
 import { latestRuntimeSequence, listRuntimeEventsAfter } from '../domain/runtimeEvents';
 import type { EventBroadcaster } from '../ws/broadcaster';
@@ -145,11 +146,39 @@ export function retireOrphanedApprovals(
     // Re-run M11: a conversation's shared capability anchor (image generation and other client-driven calls) never
     // has a Core worker lease — the client that raised the card waits for the person and re-dispatches after the
     // answer, and restores the card after a restart. Retiring it killed the image card ~1 s after it appeared.
-    const anchor = db.get<{ routeReason: string | null }>(
-      'SELECT r.routeReason AS routeReason FROM requests r WHERE r.id = ?',
+    const anchor = db.get<{ routeReason: string | null; correlationId: string | null }>(
+      'SELECT r.routeReason AS routeReason, r.correlationId AS correlationId FROM requests r WHERE r.id = ?',
       [attempt.requestId],
     );
-    if (anchor?.routeReason === 'm38_capability_dispatch' && !attempt.parentAttemptId) continue;
+    if (anchor?.routeReason === 'm38_capability_dispatch' && !attempt.parentAttemptId) {
+      // Build 232 verification: a card a chat turn (or other request) raised on the anchor names that request
+      // (`scopeIdentity`), and only that request carries the card out. Once it has ended (its wait ran out, it was stopped,
+      // Core restarted) the card is retired here; cards with no owning request (the client-driven ones above) stay.
+      let retiredHere = 0;
+      for (const approval of listApprovalsForAttempt(db, attempt.id)) {
+        if (approval.status !== 'pending' || awaitedApprovals.has(approval.id)) continue;
+        const ended = approvalOwnerEnded(db, approval);
+        if (!ended) continue;
+        try {
+          const after = expireApproval(db, approval.id, { actor: ACTOR, reason: `${ended}; nothing was run. Ask again to retry.` });
+          if (after.status !== 'expired') continue;
+          recordRuntimeEvent(db, {
+            domain: 'attempt',
+            entityId: attempt.id,
+            eventType: 'attempt_approval_orphaned',
+            actor: ACTOR,
+            metadata: { approvalId: approval.id, reason: 'owning_request_ended' },
+          });
+          result.retired.push({ approvalId: approval.id, attemptId: attempt.id });
+          retiredHere += 1;
+        } catch (err) {
+          console.warn(`[karkedikha-core] orphaned approval ${approval.id} not retired: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      // With nothing pending any more the anchor is idle: close it like a finished turn does (the next call opens a new one).
+      if (retiredHere > 0 && anchor.correlationId) settleIdleCapabilityAnchorsForConversation(db, anchor.correlationId, ACTOR);
+      continue;
+    }
     // A Saath loop suspended on a governed approval keeps a durable continuation and resumes after the answer: its
     // approval is still actionable and is never retired here.
     const continuation = loadLoopContinuation(db, attempt.id);

@@ -4826,6 +4826,19 @@ ${String(args.objective ?? '').slice(0, 600)}`,
       } finally {
         release();
       }
+      // Nobody answered, or the turn was stopped while waiting: this turn is the only thing that would carry the card out,
+      // so retire it now instead of leaving it actionable for a request that is over (Build 232 verification). The same
+      // compare-and-set expiry as the restart sweep: if the person approved in the same instant, the approval wins.
+      if (current.status === 'pending') {
+        try {
+          mutateWithBroadcast(db, broadcaster, () => {
+            current = expireApproval(db, approvalId, {
+              actor,
+              reason: signal?.aborted ? 'the request was stopped before an answer was recorded; nothing was run' : 'no answer was recorded before the request stopped waiting; nothing was run',
+            });
+          });
+        } catch {}
+      }
       try {
         mutateWithBroadcast(db, broadcaster, () => {
           if (getAttempt(db, attemptId).status === 'waiting_for_approval') {

@@ -5103,7 +5103,8 @@ export class RuntimeExecutor {
         clientId,
         signal,
         ...(requestText ? { requestText } : {}),
-        ...(permissionScope ? { permissionScope } : {}),
+        // The chat turn waits for a Gmail/Calendar card and carries it out: it is the card's owner (approvalOwnerEnded).
+        ...(permissionScope ? { permissionScope, scopeIdentity: permissionScope } : {}),
       }),
       describeServices: () => adapters.map((adapter) => {
         const health = adapter.health();
