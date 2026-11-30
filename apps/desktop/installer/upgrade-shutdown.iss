@@ -205,8 +205,9 @@ begin
     Log('Found ' + IntToStr(Count) + ' running process(es) in ' + InstallDir + ': ' + FoundList);
     RequestGracefulShutdown(InstallDir);
 
-    // Bounded timeout: wait up to 10 seconds (50 x 200ms) for verified process termination
-    for Attempt := 1 to 50 do
+    // Bounded timeout: wait up to 50 seconds (250 x 200ms) for verified process termination. Build 236: Core's shutdown
+    // gives work in flight up to 30 s and settles the rest as interrupted before it exits; the host waits 45 s for it.
+    for Attempt := 1 to 250 do
     begin
       Sleep(200);
       Count := FindRunningProcessesInDir(InstallDir, FoundList);

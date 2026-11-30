@@ -278,6 +278,13 @@ function frozenModeOf(request: { toolPermissionPolicy?: Record<string, unknown> 
   return mode === 'auto' || mode === 'plan' ? mode : 'ask';
 }
 
+/**
+ * Build 236 (F3): how long the host waits for Core to exit after asking it to shut down. Core's shutdown gives work in
+ * flight up to 30 s, unwinds aborted executions for up to 5 s, then closes; the host, the installer and the deploy
+ * scripts all wait longer than that before they force-stop it.
+ */
+export const CORE_SHUTDOWN_WAIT_MS = 45_000;
+
 export class DesktopSession {
   readonly dataDir: string;
   readonly token: string;
@@ -3332,17 +3339,12 @@ export class DesktopSession {
    * to terminate cleanly so installed binaries and file handles are released.
    */
   async shutdown(options?: { timeoutMs?: number }): Promise<void> {
-    const timeoutMs = options?.timeoutMs ?? 5000;
+    // Core's own shutdown gives work in flight up to 30 s, settles what is left (5 s to unwind), then closes: wait longer.
+    const timeoutMs = options?.timeoutMs ?? CORE_SHUTDOWN_WAIT_MS;
 
-    // 1. Drain or safely interrupt active in-flight attempt if running
-    if (this.active?.attemptId) {
-      try {
-        this.options.log?.(`Interrupting active attempt ${this.active.attemptId} before shutdown`);
-        await this.client?.cancelAttempt(this.active.attemptId);
-      } catch (err) {
-        this.options.log?.(`Failed to cancel active attempt: ${(err as Error).message}`);
-      }
-    }
+    // 1. Build 236 (decision 6): the active attempt is NOT cancelled here. A cancellation is the user's Stop; a shutdown
+    //    is not. Core's shutdown settles it as "Interrupted:" (its open tool calls unknown), which can be resumed.
+    if (this.active?.attemptId) this.options.log?.(`Active attempt ${this.active.attemptId} is left to Core's shutdown (settled as interrupted, resumable)`);
 
     // 2. Authenticated shutdown of THIS profile's Core. core.json and
     //    core.token are plain files: a copied profile carries both, and

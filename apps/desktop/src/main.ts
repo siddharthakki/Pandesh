@@ -547,7 +547,8 @@ async function shutdownAndQuit(): Promise<void> {
   // 3. Gracefully stop active session and child Core process
   try {
     if (session) {
-      await session.shutdown({ timeoutMs: 5000 });
+      // Build 236: Core settles work in flight before it exits (up to ~40 s); the session's own default covers that.
+      await session.shutdown();
       session = undefined;
       hostLog('Session and child Core process shut down');
     }

@@ -91,6 +91,11 @@ export interface RunningApiServer {
   startLoops(): void;
   /** Stops every background loop this server started (idempotent). */
   stopLoops(): void;
+  /**
+   * Build 236 (F3): Core is shutting down. Stops the loops, makes the executor start nothing new (no reroute successor
+   * either), and answers every non-read request with 503. Reads keep answering until the server closes.
+   */
+  beginShutdown(): void;
   /** The executor this server runs attempts on. */
   executor: RuntimeExecutor;
 }
@@ -279,6 +284,12 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
     stopped = true;
     for (const stop of stops.splice(0)) { try { stop(); } catch { /* already stopped */ } }
   };
+  let shuttingDown = false;
+  const beginShutdown = (): void => {
+    shuttingDown = true;
+    stopLoops();
+    executor.beginShutdown();
+  };
   if (!options.deferLoops) startLoops();
   const router = buildRouter(options.broadcaster, coreInfo, options.onShutdown, executor, researchRunner, capabilityRegistry, connectorRegistry, options.gmailSummaryBackend, { dataDir: options.dataDir });
 
@@ -293,6 +304,13 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
       if (!loopsStarted && !UNAUTHENTICATED_ROUTES.has(routeKey)) {
         const { body } = toHttpError(new CoreError('conflict', 'Core is starting and does not hold its database yet; try again in a moment', { reason: 'core_starting' }), correlationId);
         res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '1' });
+        res.end(JSON.stringify(body));
+        return;
+      }
+      // Build 236 (F3): while Core shuts down it starts nothing new. Reads still answer.
+      if (shuttingDown && req.method !== 'GET' && req.method !== 'HEAD') {
+        const { body } = toHttpError(new CoreError('conflict', 'Pandesh Core is shutting down and is not starting anything new; try again after it restarts', { reason: 'core_shutting_down' }), correlationId);
+        res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '5' });
         res.end(JSON.stringify(body));
         return;
       }
@@ -379,6 +397,7 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
         executor,
         startLoops,
         stopLoops,
+        beginShutdown,
         close() {
           stopLoops();
           return new Promise((res, rej) => {

@@ -46,7 +46,7 @@ import { latestSequence } from './domain/events';
 import type { CoreInfo } from './shared/wireTypes';
 import { CORE_API_VERSION } from './shared/wireTypes';
 import { hashCoreBundle } from './runtime/coreBundle';
-import { drainWrites } from './runtime/updateGate';
+import { drainAndSettle } from './runtime/gracefulShutdown';
 import type { CoreDatabase } from './db/connection';
 import { LocalAutonomySecurityKernel } from './security/kernel';
 import { GovernedCapabilityRegistry, createWorkspaceCapabilityAdapter } from './runtime/governedCapability';
@@ -617,8 +617,15 @@ async function main(): Promise<void> {
   async function shutdown(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
-    // A Gmail write that has started always finishes: stop only after it has settled (bounded, so a hung call cannot block exit).
-    if (!(await drainWrites(30_000))) redactedLog('shutdown: a Gmail call was still running after 30s; continuing shutdown');
+    // Build 236 (F3): nothing new starts; work in flight (a Gmail write included) gets a bounded grace to finish; what is
+    // still running is settled as Interrupted (resumable, open tool calls unknown), missions as interrupted; then aborted.
+    try {
+      api.beginShutdown();
+      const r = await drainAndSettle({ db, executor: api.executor, graceMs: 30_000, unwindMs: 5_000 });
+      redactedLog(`shutdown: ${r.drained ? 'all work finished' : 'grace period ended with work in flight'}; settled ${r.settled.filter((s) => s.outcome !== 'skipped').length} attempt(s) as interrupted, ${r.missions.length} mission(s) interrupted, ${r.aborted} execution(s) aborted`);
+    } catch (err) {
+      redactedLog(`shutdown: settlement failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
     wsHandle.close();
     await companion.close().catch(() => undefined);
     await closeAllBrowserSessions();
