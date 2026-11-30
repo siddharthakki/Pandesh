@@ -363,3 +363,11 @@ describe('a reply that only declines to read is not an unobserved claim', () => 
     expect(declinesToRead('The folder holds 3 files.')).toBe(false);
   });
 });
+
+describe('a URL is not an output file', () => {
+  it('claimedOutputFiles ignores http(s) URLs but keeps real files', async () => {
+    const { claimedOutputFiles } = await import('../runtime/actionClaims');
+    expect(claimedOutputFiles('I filled the form at http://127.0.0.1:8777/form.html; it is ready.')).toEqual([]);
+    expect(claimedOutputFiles('I saved it as report.pdf.')).toEqual(['report.pdf']);
+  });
+});

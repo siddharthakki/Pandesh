@@ -304,3 +304,11 @@ describe('pictures select the group that holds media_inspect', () => {
     expect(NATIVE_GROUP.media_inspect).toBe('documents');
   });
 });
+
+describe('a URL or a web form selects the browser group', () => {
+  it('matches URLs, filling forms and signing in on a page', async () => {
+    const { TOOL_GROUPS } = await import('../runtime/chatToolSelection') as any;
+    for (const t of ['Open http://127.0.0.1:8777/form.html and fill the form', 'Summarise the page https://example.org/a in three bullets', 'Fill in the web form with my order details', 'Sign in on the login page']) expect(TOOL_GROUPS.browser.pattern.test(t), t).toBe(true);
+    expect(TOOL_GROUPS.browser.pattern.test('Write a haiku about rain')).toBe(false);
+  });
+});

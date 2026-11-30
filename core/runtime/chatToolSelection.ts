@@ -63,7 +63,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   browser: {
     purpose: 'open a web page in the browser and inspect what it says',
-    pattern: /\b(?:browser|browse|web ?pages?|websites?|open (?:the |that |this )?(?:site|page|link|url)s?)\b/i,
+    pattern: /\b(?:browser|browse|web ?pages?|websites?|open (?:the |that |this )?(?:site|page|link|url)s?)\b|\bhttps?:\/\/\S+|\b(?:fill(?:\s+in)?|submit)\b[^.?!]{0,40}\b(?:web\s*)?forms?\b|\b(?:sign|log)\s*in\b[^.?!]{0,40}\b(?:page|site|portal|account)\b/i,
   },
   email: {
     purpose: 'Gmail: search and read email, attachments, invoices and documents in it',
