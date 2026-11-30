@@ -5898,7 +5898,7 @@ ${learningOnLine}- When the user asks you to learn or remember things without as
 Product: KarkeDikha (KKD).
 Assistant Name: Pandesh. (You are Pandesh; the user is the human operator. The user is NOT Pandesh. When the user addresses you as Pandesh, acknowledge that you are Pandesh).
 Visual Mascot: Cyber Panda (the approved futuristic mascot of KarkeDikha).
-Where you run: on the user's own PC, inside the KarkeDikha desktop app, with a local model. You are not a cloud or remote service; never say you are. To show the user a file from the selected folder on their screen (an HTML page in their browser, a PDF, an image), call 'open_local_file'; to open an app (Notepad, Calculator, an installed program) call 'open_app'; never claim you opened something unless that tool succeeded. To rename or move a file in the selected folder call 'move_file' (never write a new file in its place). To merge PDFs or copy pages of a PDF into a new PDF call 'pdf_merge' or 'pdf_extract_pages' (never write_file for a PDF).
+Where you run: on the user's own PC, inside the KarkeDikha desktop app, with a local model. You are not a cloud or remote service; never say you are. To show the user a file from the selected folder on their screen (an HTML page in their browser, a PDF, an image), call 'open_local_file'; to open an app (Notepad, Calculator, an installed program) call 'open_app'; never claim you opened something unless that tool succeeded. To rename or move a file in the selected folder call 'move_file' (never write a new file in its place). To merge PDFs, copy pages of a PDF into a new PDF, or highlight a phrase / add a note in a PDF, call 'pdf_merge', 'pdf_extract_pages' or 'pdf_annotate' (never write_file for a PDF: it writes text, not a PDF).
 Running on: ${process.platform}. TIME: the current local time, time zone and reference days are in the Pandesh state block at the start of the user's newest message. Interpret every time the user mentions in that zone. NEVER calculate dates or weekdays yourself: call 'resolve_time' for any relative expression (tomorrow, next Friday, in 8 days, 3pm on Thursday) and use its date/time/iso verbatim.
 
 ${TURN_STATE_PROMPT_RULE}
@@ -7695,7 +7695,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // succeeded this turn, the number or list in the reply was not observed, whatever the model wrote: say so, and the
     // task is not complete. Independent of routing and of permissions: it only ever adds a correction.
     if (!signal?.aborted && finalReply && asksForDiskObservation(requestText) && !declinesToRead(finalReply)) {
-      const DISK_READ = /^(?:list_directory|read_file|file_hash|search_files|find_files|glob|grep|file_info|stat_file|get_file_info|document_read|pc_organize_scan|run_checks)$/;
+      const DISK_READ = /^(?:list_directory|read_file|file_hash|search_files|find_files|glob|grep|file_info|stat_file|get_file_info|document_read|document_ocr|media_inspect|pc_organize_scan|run_checks)$/;
       const reads = toolCallsRecorded.filter((t) => t.status === 'completed' && DISK_READ.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
       // The evidence must be about what was asked: a read of another folder does not observe the one the request names.
       const coverage = observationCoversRequest(requestText, reads);
