@@ -70,6 +70,7 @@ import {
 import { resolveHostBrowserBin } from '../../../../core/runtime/hostBrowserBin';
 import { reapOrphanedBrowsers } from '../../../../core/runtime/browserSession';
 import { AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL } from '../../../../core/domain/modelRouting';
+import { isApprovedLocalModel } from '../../../../core/shared/approvedModels';
 import { getOrCreateDesktopClientId, getOrCreateDesktopToken, getOrCreateHostToken } from './desktopToken';
 import {
   checkWorkspaceFolder, clearWorkspaceRecord, folderInside, isWorkspaceAccess, readRecentWorkspaces, readWorkspaceRecord,
@@ -1776,7 +1777,8 @@ export class DesktopSession {
     try {
       this.installedModels = await listInstalledOllamaModels(apiBase);
       this.modelServerReachable = true;
-      if (!this.operatorSelectedModel && this.installedModels.length === 1) {
+      // The only installed model is adopted as the selection only when it is an approved one (C1, Build 236).
+      if (!this.operatorSelectedModel && this.installedModels.length === 1 && isApprovedLocalModel(this.installedModels[0])) {
         this.operatorSelectedModel = this.installedModels[0];
         writeSelectedModel(this.dataDir, this.operatorSelectedModel);
       }
@@ -2535,7 +2537,10 @@ export class DesktopSession {
       const visionModels = await fetchOllamaVisionModels(this.provider?.apiBase ?? 'http://127.0.0.1:11434', [...this.installedModels]);
       visionChoice = chooseVisionModel({ selectedModel: isAutoModel ? '' : model, isAuto: isAutoModel, visionModels });
       if (!visionChoice) {
-        throw new Error('None of your installed models can see images. Install a vision model (for example: ollama pull gemma4:12b) and try again.');
+        // C1 (Build 236): Auto uses only approved models; one outside the list is the person's to pick by hand.
+        throw new Error(visionModels.length
+          ? `None of the approved models that can see images is installed, so Auto did not pick one. Vision-capable models you have installed and can pick by hand: ${visionModels.join(', ')}.`
+          : 'None of your installed models can see images. Install a vision model (for example: ollama pull gemma4:12b) and try again.');
       }
       if (visionChoice.differsFromSelection) {
         // The person chose this model explicitly: say what it lacks and offer alternatives; never swap it silently.

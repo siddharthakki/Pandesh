@@ -37,10 +37,30 @@ const OWNER_MODELS: InstalledModel[] = [
 ];
 const GPU = { name: 'NVIDIA test GPU', totalVramMb: 16 * 1024, freeVramMb: 4 * 1024 };
 
-const psFetch = (loaded: Array<{ name: string; size_vram: number }>) => (async () => new Response(JSON.stringify({ models: loaded }))) as unknown as typeof fetch;
+const psFetch = (loaded: Array<{ name: string; size_vram: number; size?: number; context_length?: number }>) => (async () => new Response(JSON.stringify({ models: loaded }))) as unknown as typeof fetch;
+/** These fixtures approve the 2026-11-14 list themselves (C1); the production list is tested below. */
+const FIXTURE_APPROVED = OWNER_MODELS.map((m) => m.name);
 const snap = (selected: string | null, loaded: string[] = [], kind?: 'cloud') => snapshotModels({
   baseUrl: 'http://127.0.0.1:11434', selectedModel: selected, provider: kind === 'cloud' ? 'openrouter' : 'ollama', gpu: GPU,
-  installed: async () => OWNER_MODELS, fetchFn: psFetch(loaded.map((name) => ({ name, size_vram: 8 * GB }))),
+  installed: async () => OWNER_MODELS, fetchFn: psFetch(loaded.map((name) => ({ name, size_vram: 8 * GB }))), approved: FIXTURE_APPROVED,
+});
+
+describe('C1 and G with the production list (Build 236)', () => {
+  beforeEach(() => clearModelAwarenessCache());
+  it('an unapproved vision model is never chosen automatically; the approved one that can see is', async () => {
+    const s = await snapshotModels({ baseUrl: 'http://127.0.0.1:11434', selectedModel: 'qwen3-coder:swift-27b', provider: 'ollama', gpu: GPU, installed: async () => OWNER_MODELS, fetchFn: psFetch([]) });
+    expect(s.models.find((m) => m.name === 'qwen2.5vl:7b')?.autoEligible).toBe(false);
+    const c = chooseModel(s, { vision: true });
+    expect(c.model).toBe('gemma4:12b');
+    expect(c.alternatives.find((a) => a.name === 'qwen2.5vl:7b')?.whyNot).toMatch(/approved model list/);
+  });
+  it('a loaded model fully in graphics memory at 32K fits, whatever the estimate says', async () => {
+    const big: InstalledModel = { name: 'gemma4:26b-a4b-it-qat', paramsB: 26, capabilities: ['completion', 'vision', 'tools'], estimatedBytes: 19 * GB };
+    const s = await snapshotModels({ baseUrl: 'http://127.0.0.1:11434', selectedModel: null, provider: 'ollama', gpu: GPU, installed: async () => [big],
+      fetchFn: psFetch([{ name: big.name, size: 15 * GB, size_vram: 15 * GB, context_length: 32_768 }]) });
+    expect(s.models[0].fitsGpu).toBe(true);
+    expect(chooseModel(s, { vision: true }).why).not.toMatch(/larger than this PC's graphics-memory budget/);
+  });
 });
 
 describe('snapshot keeps installed, loaded, selected and usable apart', () => {
@@ -212,9 +232,10 @@ describe('the active model receives the live summary in a real turn, local turns
         const json = body ? JSON.parse(body) : {};
         const send = (obj: unknown) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
         if (req.url?.startsWith('/api/generate')) return send({});
-        if (req.url?.startsWith('/api/tags')) return send({ models: [{ name: 'fake-model', size: 6e9 }, { name: 'fake-vision', size: 5e9 }] });
+        // The vision model is an approved one (C1: only approved models are offered as able).
+        if (req.url?.startsWith('/api/tags')) return send({ models: [{ name: 'fake-model', size: 6e9 }, { name: 'gemma4:12b', size: 5e9 }] });
         if (req.url?.startsWith('/api/ps')) return send({ models: [{ name: 'fake-model', size_vram: 6e9 }] });
-        if (req.url?.startsWith('/api/show')) return send({ capabilities: json.model === 'fake-vision' ? ['completion', 'vision'] : ['completion', 'tools'] });
+        if (req.url?.startsWith('/api/show')) return send({ capabilities: json.model === 'gemma4:12b' ? ['completion', 'vision'] : ['completion', 'tools'] });
         if (req.url?.startsWith('/api/chat')) {
           const last = [...json.messages].reverse().find((m: any) => m.role === 'user');
           seenUserText.push(String(last?.content ?? ''));
@@ -255,7 +276,7 @@ describe('the active model receives the live summary in a real turn, local turns
     const seen = seenUserText.join('\n');
     expect(seen).toMatch(/MODELS ON THIS PC \(live\)/);
     expect(seen).toMatch(/Active: fake-model \(loaded\) — uses tools/);
-    expect(seen).toMatch(/Also able to read images: fake-vision/);
+    expect(seen).toMatch(/Also able to read images: gemma4:12b/);
     expect(seen).toMatch(/not permission/);
   }, 60_000);
 });

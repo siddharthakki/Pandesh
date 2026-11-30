@@ -39,6 +39,18 @@ describe('workflow planning from one instruction', () => {
   });
 });
 
+describe('C1: a local model outside the approved list is used only when the user names it (Build 236)', () => {
+  const approved = entry({ id: 'ollama:gemma4:12b', label: 'gemma4:12b', kind: 'model', provides: ['local_model'], preference: 1 });
+  const other = entry({ id: 'ollama:aaa-new:7b', label: 'aaa-new:7b', kind: 'model', provides: ['local_model'], preference: 100, pinOnly: true, reason: 'not on the approved model list; used only when you choose it' });
+  it('is skipped when choosing, even if it is the only other one or sorts first', () => {
+    expect(selectTool('local_model', catalog(other, approved), { privacy: 'local_only' })).toMatchObject({ ok: true, entry: { id: 'ollama:gemma4:12b' } });
+    expect(selectTool('local_model', catalog(other), { privacy: 'local_only' }).ok).toBe(false);
+  });
+  it('is used when pinned', () => {
+    expect(selectTool('local_model', catalog(other, approved), { privacy: 'local_only', pinned: 'aaa-new:7b' })).toMatchObject({ ok: true, entry: { id: 'ollama:aaa-new:7b' } });
+  });
+});
+
 describe('tool selection under the privacy policy', () => {
   const opencode = entry({ id: 'executor:opencode', provides: ['coding_executor'], preference: 10 });
   const hermes = entry({ id: 'executor:hermes', provides: ['coding_executor'], preference: 20 });

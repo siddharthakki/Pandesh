@@ -9,6 +9,7 @@
 import { LOCAL_PROVIDER_ID, modelKey, satisfiesRequirements, type ModelDescriptor, type ModelRequirements } from './modelCatalog';
 import { rankPool, spendVerdict, type CloudSpendPolicy, type QuotaTracker } from './cloudRouting';
 import type { ProviderCatalog } from './providerCatalog';
+import { APPROVED_LOCAL_MODELS, approvedRank, isApprovedLocalModel } from '../shared/approvedModels';
 
 export type FailureFingerprint = 'model_output_truncated' | 'timeout' | 'provider_unavailable' | 'protocol_failure' | 'model_capability_unsupported' | 'empty_reply';
 
@@ -65,6 +66,8 @@ export interface RerouteInput {
   requirements?: ModelRequirements;
   cooldowns: FailureCooldowns;
   localFirst?: boolean;
+  /** The owner-approved local models (C1); defaults to the production list. Unapproved local models are never chosen. */
+  approved?: readonly string[];
 }
 
 export type RerouteDecision =
@@ -81,20 +84,22 @@ export function planAutoReroute(input: RerouteInput): RerouteDecision {
   if ((input.reroutesSoFar) >= (input.maxReroutes ?? DEFAULT_MAX_REROUTES)) return { kind: 'none', fingerprint, reason: 'The bounded reroute limit was reached.' };
   input.cooldowns.record(input.failedModelKey, fingerprint);
 
-  const eligible = (d: ModelDescriptor): boolean => {
+  const approved = input.approved ?? APPROVED_LOCAL_MODELS;
+  const eligible =(d: ModelDescriptor): boolean => {
     const key = modelKey(d);
     if (key === input.failedModelKey || input.cooldowns.isCooled(key, fingerprint)) return false;
     if (!satisfiesRequirements(d, input.requirements ?? {}).ok) return false;
-    if (d.locality === 'local') return d.provider === LOCAL_PROVIDER_ID && input.reachableLocalKeys.has(key);
+    if (d.locality === 'local') return d.provider === LOCAL_PROVIDER_ID && input.reachableLocalKeys.has(key) && isApprovedLocalModel(key, approved);
     return false;
   };
-  const local = input.models.filter(eligible).sort((a, b) => a.displayName.localeCompare(b.displayName));
+  // C1 (Build 236): approved local models only, in the approved order (it used to be any reachable model, alphabetically).
+  const local =input.models.filter(eligible).sort((a, b) => approvedRank(modelKey(a), approved) - approvedRank(modelKey(b), approved));
   const cloud = rankPool({
     models: input.models.filter(d => d.locality === 'cloud' && modelKey(d) !== input.failedModelKey && !input.cooldowns.isCooled(modelKey(d), fingerprint)),
     connectedProviders: input.connectedProviders, catalog: input.catalog, policy: input.policy, requirements: input.requirements, quota: input.quota,
   }).candidates.map(candidate => candidate.descriptor).filter(d => spendVerdict(input.policy, d).allowed);
   const ordered = input.localFirst === false ? [...cloud, ...local] : [...local, ...cloud];
   const next = ordered[0];
-  if (!next) return { kind: 'none', fingerprint, reason: 'No other eligible model is available (policy, reachability, capability and cooldowns considered).' };
+  if (!next) return { kind: 'none', fingerprint, reason: 'No other approved model is available (approval, policy, reachability, capability and cooldowns considered).' };
   return { kind: 'reroute', next, key: modelKey(next), fingerprint, reason: `${fingerprint} on ${input.failedModelKey}; rerouting to ${modelKey(next)} (reroute ${input.reroutesSoFar + 1}).` };
 }

@@ -31,6 +31,8 @@ export interface CatalogEntry {
   reason: string | null;
   /** Lower is preferred among equals. */
   preference: number;
+  /** Used only when the user names it (C1, Build 236: a local model outside the approved list). */
+  pinOnly?: boolean;
 }
 
 export interface ToolCatalog {
@@ -214,6 +216,10 @@ export function selectTool(need: CapabilityNeed, catalog: ToolCatalog, ctx: Sele
     }
     if (!entry.available) {
       considered.push({ id: entry.id, label: entry.label, verdict: 'rejected', why: entry.reason ?? 'unavailable' });
+      continue;
+    }
+    if (entry.pinOnly) {
+      considered.push({ id: entry.id, label: entry.label, verdict: 'rejected', why: entry.reason ?? 'used only when you choose it' });
       continue;
     }
     if (entry.locality === 'external' && !consented) {

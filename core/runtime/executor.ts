@@ -27,7 +27,7 @@ import { getAttempt, transitionAttempt, failAttempt, confirmAttemptCancelled, se
 import { settleIdleCapabilityAnchorsForConversation } from '../domain/bootReconciliation';
 import { acquireFence, renewFenceLease } from '../domain/fence';
 import { getRequest } from '../domain/requests';
-import { maybeEscalate, startAcceptedCloudOffer, type InstalledModel } from './escalation';
+import { maybeEscalate, startAcceptedCloudOffer, type InstalledModel, type ResidentModel } from './escalation';
 import { classifyAttemptLane, interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
 import { getAttemptContext } from '../domain/attemptContext';
 import { MAX_EXECUTION_EPOCHS, buildEpochCheckpoint } from './executionEpoch';
@@ -442,6 +442,8 @@ export interface RuntimeExecutorOptions {
    * Absent => no escalation (tests never reach the real Ollama unless they pass one).
    */
   escalationInventory?: () => Promise<InstalledModel[] | undefined>;
+  /** What Ollama has loaded right now (`/api/ps`); a loaded model's measured footprint replaces the estimate (G). */
+  escalationResidency?: () => Promise<ReadonlyMap<string, ResidentModel> | undefined>;
 }
 
 export class RuntimeExecutor {
@@ -477,6 +479,7 @@ export class RuntimeExecutor {
   private readonly rerouteEnvironment?: RerouteEnvironmentProvider;
   private readonly rerouteCooldowns = new FailureCooldowns();
   private readonly escalationInventory?: () => Promise<InstalledModel[] | undefined>;
+  private readonly escalationResidency?: () => Promise<ReadonlyMap<string, ResidentModel> | undefined>;
   private readonly defaultModel: string;
   private readonly defaultWorkingDirectory: string;
   private readonly dataDir: string;
@@ -496,6 +499,7 @@ export class RuntimeExecutor {
     this.validationCommandRunner = options.validationCommandRunner;
     this.rerouteEnvironment = options.rerouteEnvironment;
     this.escalationInventory = options.escalationInventory;
+    this.escalationResidency = options.escalationResidency;
     this.rawModelEvidence = options.rawModelEvidence ?? process.env.KKD_GOLDEN_RAW_MODEL_EVIDENCE === '1';
     this.defaultModel = options.defaultModel ?? process.env.KARKEDIKHA_DEFAULT_MODEL ?? 'qwen2.5-coder:1.5b';
     this.defaultWorkingDirectory = options.defaultWorkingDirectory ?? process.cwd();
@@ -835,6 +839,7 @@ export class RuntimeExecutor {
     if (this.escalationInventory) {
       const escalationDeps = {
         db: this.db, actor: CORE_ACTOR, installedModels: this.escalationInventory,
+        ...(this.escalationResidency ? { residentModels: this.escalationResidency } : {}),
         isMutatingTool: (name: string) => this.isMutatingCall(name),
         mutate: <T,>(fn: () => T) => this.mutate(fn),
         cloudOffer: () => (this.cloudCredentials ?? sharedCloudCredentials).offerableModel(),

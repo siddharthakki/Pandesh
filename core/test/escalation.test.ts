@@ -30,23 +30,33 @@ const INSTALLED: InstalledModel[] = [
 describe('planEscalation', () => {
   const base = { installed: INSTALLED, needsTools: true, needsVision: false, escalationsSoFar: 0 };
 
-  it('goes from gemma4:12b straight to the strongest installed model, a coder for a build request', () => {
+  // C1 (Build 236): only the approved models, in the approved order; never a larger or coder-named unapproved model.
+  it('goes from gemma4:12b to the next approved model, whatever the request, never to an unapproved coder', () => {
     expect(planEscalation({ ...base, usedModels: ['gemma4:12b'], requestText: 'Go ahead and build it. I want a working widget please' }))
-      .toMatchObject({ kind: 'escalate', model: 'qwen3-coder:swift-27b' });
+      .toMatchObject({ kind: 'escalate', model: 'gemma4:26b-a4b-it-qat' });
     expect(planEscalation({ ...base, usedModels: ['gemma4:12b'], requestText: 'Summarise these meeting notes for me' }))
+      .toMatchObject({ kind: 'escalate', model: 'gemma4:26b-a4b-it-qat' });
+  });
+
+  it('never picks an unapproved model of the same size by its name (the Qwen3.8 adapter on the owner\'s PC)', () => {
+    const withAdapter = [...INSTALLED, { name: 'hf.co/prithivMLmods/Qwen3.8-27B-pi-adapted-GGUF:Q4_K_M', paramsB: 27.3, capabilities: ['completion', 'vision', 'tools', 'thinking'] }];
+    expect(planEscalation({ ...base, installed: withAdapter, usedModels: ['gemma4:26b-a4b-it-qat'], requestText: 'Summarise my week' }))
       .toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
   });
 
-  it('never steps down, never picks an uncensored variant or an embedding model', () => {
-    const plan = planEscalation({ ...base, usedModels: ['gemma4:12b', 'qwen3-coder:swift-27b'], escalationsSoFar: 1, requestText: 'build it' });
+  it('never steps down; with no approved model left it reports the limitation', () => {
+    const plan = planEscalation({ ...base, usedModels: ['gemma4:12b', 'gemma4:26b-a4b-it-qat'], escalationsSoFar: 1, requestText: 'build it' });
     expect(plan).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
-    expect(planEscalation({ ...base, usedModels: ['gemma4:12b', 'qwen3-coder:swift-27b', 'qwen3.8:27b-mtp-q4_K_M'], escalationsSoFar: 1, requestText: 'build it' }))
-      .toEqual({ kind: 'exhausted', reason: 'no stronger model is installed on this PC' });
+    expect(planEscalation({ ...base, usedModels: ['gemma4:12b', 'gemma4:26b-a4b-it-qat', 'qwen3.8:27b-mtp-q4_K_M'], escalationsSoFar: 1, requestText: 'build it' }))
+      .toEqual({ kind: 'exhausted', reason: 'no other approved model that can take this over is installed on this PC' });
+    const onlyUnapproved = INSTALLED.filter((m) => m.name === 'gemma4:12b' || m.name === 'qwen3-coder:swift-27b');
+    expect(planEscalation({ ...base, installed: onlyUnapproved, usedModels: ['gemma4:12b'], requestText: 'build it' }))
+      .toMatchObject({ kind: 'exhausted', reason: expect.stringMatching(/approved/) });
   });
 
   it('stops at the limit and respects tools and vision needs', () => {
     expect(planEscalation({ ...base, usedModels: ['gemma4:12b'], escalationsSoFar: 2, requestText: 'x' }).kind).toBe('exhausted');
-    expect(planEscalation({ ...base, needsVision: true, usedModels: ['gpt-oss:20b'], requestText: 'describe' })).toMatchObject({ model: 'qwen3.8:27b-mtp-q4_K_M' });
+    expect(planEscalation({ ...base, needsVision: true, usedModels: ['gpt-oss:20b'], requestText: 'describe' })).toMatchObject({ model: 'gemma4:26b-a4b-it-qat' });
     expect(planEscalation({ ...base, installed: INSTALLED.filter((m) => m.name === 'gemma4:12b'), usedModels: ['gemma4:12b'], requestText: 'x' }).kind).toBe('exhausted');
   });
 
@@ -90,7 +100,7 @@ describe('maybeEscalate', () => {
   }
   const chat = () => listMessages(db, conversationId).map((m: { content: string }) => m.content);
 
-  it('replays the widget chat: gemma built nothing → coder → qwen3.8 → honest report', async () => {
+  it('replays the widget chat: gemma 12B built nothing → gemma 26B → qwen3.8 (approved order) → honest report', async () => {
     const first = submit('Go ahead and build it. I want a working widget please');
     tool(first, 'update_task_outcome'); tool(first, 'navigate_to'); tool(first, 'web_research'); tool(first, 'web_research');
     endUnfinished(first);
@@ -98,9 +108,9 @@ describe('maybeEscalate', () => {
     const second = await maybeEscalate(deps(), first);
     expect(second).toBeDefined();
     const ctx2 = getAttemptContext(db, second!.id);
-    expect(ctx2.selectedModel).toBe('qwen3-coder:swift-27b');
+    expect(ctx2.selectedModel).toBe('gemma4:26b-a4b-it-qat');
     expect(ctx2.retryGuidance).toMatch(/gemma4:12b did not finish it: nothing was built.*It ran: navigate_to, web_research ×2/);
-    expect(chat().at(-1)).toMatch(/\*\*gemma4:12b did not finish this:\*\* nothing was built.*Continuing with \*\*qwen3-coder:swift-27b\*\*/);
+    expect(chat().at(-1)).toMatch(/\*\*gemma4:12b did not finish this:\*\* nothing was built.*Continuing with \*\*gemma4:26b-a4b-it-qat\*\*/);
     // Asking again for the same attempt does not start a second successor.
     expect(await maybeEscalate(deps(), first)).toBeUndefined();
 
@@ -112,7 +122,7 @@ describe('maybeEscalate', () => {
     expect(await maybeEscalate(deps(), third!.id)).toBeUndefined();
     const report = chat().at(-1)!;
     expect(report).toMatch(/^\*\*This request is not done\.\*\*/);
-    expect(report).toMatch(/\*\*gemma4:12b\*\*: nothing was built.*\n- \*\*qwen3-coder:swift-27b\*\*.*\n- \*\*qwen3.8:27b-mtp-q4_K_M\*\*/);
+    expect(report).toMatch(/\*\*gemma4:12b\*\*: nothing was built.*\n- \*\*gemma4:26b-a4b-it-qat\*\*.*\n- \*\*qwen3.8:27b-mtp-q4_K_M\*\*/);
     expect(report).toMatch(/A cloud model is never used without your OK/);
   });
 
@@ -201,11 +211,11 @@ describe('maybeEscalate', () => {
     expect(await maybeEscalate(deps(), wrote)).toBeUndefined();
   });
 
-  it('continues a model failure with no side effect on a stronger model', async () => {
+  it('continues a model failure with no side effect on the next approved model', async () => {
     const failed = submit('Write me a python script that lists my files');
     db.run("UPDATE attempts SET status = 'failed', failureReason = 'timeout waiting for the model' WHERE id = ?", [failed]);
     const next = await maybeEscalate(deps(), failed);
-    expect(getAttemptContext(db, next!.id).selectedModel).toBe('qwen3-coder:swift-27b');
+    expect(getAttemptContext(db, next!.id).selectedModel).toBe('gemma4:26b-a4b-it-qat');
   });
 
   it('asks before any cloud use, and hands the task over only after "yes"', async () => {
@@ -240,7 +250,7 @@ describe('maybeEscalate', () => {
     expect(ctx.selectedProvider).toBe('orcarouter');
     expect(ctx.selectedModel).toBe('z-ai/glm-5.3-flash-free');
     expect(ctx.modelSelection).toMatchObject({ cloudChatApproved: true, cloudChatSource: 'approved_offer', cloudSpend: { mode: 'FREE_ONLY', modelFreeness: 'free' } });
-    expect(ctx.retryGuidance).toMatch(/local models gemma4:12b, qwen3-coder:swift-27b, qwen3\.8:27b-mtp-q4_K_M did not finish it/);
+    expect(ctx.retryGuidance).toMatch(/local models gemma4:12b, gemma4:26b-a4b-it-qat, qwen3\.8:27b-mtp-q4_K_M did not finish it/);
     // Answered once: the offer is no longer pending.
     expect(pendingCloudOffer(db, conversationId, getAttempt(db, submit('yes')).requestId)).toBeNull();
 

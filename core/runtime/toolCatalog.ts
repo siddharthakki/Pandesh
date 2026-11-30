@@ -10,6 +10,7 @@ import type { KandevClient } from './kandev/kandevClient';
 import { discoverExecutors } from './kandev/pandaBridge';
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
 import { nowIso } from '../domain/ids';
+import { AUTO_FALLBACK_MODEL, AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, isApprovedLocalModel } from '../shared/approvedModels';
 import { extractPdfFromBytes } from '../attachments/documentExtraction';
 
 export interface CatalogProbeDeps {
@@ -23,8 +24,11 @@ export interface CatalogProbeDeps {
   nativeAvailable?: boolean;
 }
 
-/** Local chat-capable models in the order Pandesh prefers them for synthesis; anything else installed follows. */
-const MODEL_PREFERENCE = ['gemma4:26b-a4b-it-qat', 'gemma4:12b', 'qwen3.8:27b-mtp-q4_K_M'];
+/**
+ * Local chat-capable models in the order Pandesh prefers them for synthesis: the approved list (C1, Build 236), the light
+ * model before the 27B for a synthesis step. Any other installed model is listed but used only when the user names it.
+ */
+const MODEL_PREFERENCE = [AUTO_PRIMARY_MODEL, AUTO_FALLBACK_MODEL, AUTO_RETAINED_MODEL];
 
 const EXECUTOR_PREFERENCE: Record<string, number> = { opencode: 10, hermes: 20, claude: 90, antigravity: 95 };
 
@@ -39,9 +43,11 @@ async function probeOllama(deps: CatalogProbeDeps): Promise<CatalogEntry[]> {
       .filter(m => (m.capabilities ?? ['completion']).includes('completion') && !/embed|rerank/i.test(m.name))
       .map((m): CatalogEntry => {
         const rank = MODEL_PREFERENCE.indexOf(m.name);
+        const approved = isApprovedLocalModel(m.name);
         return {
           id: `ollama:${m.name}`, kind: 'model', label: m.name, provides: ['local_model'], locality: 'local', available: true,
-          reason: null, preference: rank >= 0 ? rank : 100,
+          reason: approved ? null : 'not on the approved model list; used only when you choose it', preference: rank >= 0 ? rank : 100,
+          ...(approved ? {} : { pinOnly: true }),
         };
       });
   } catch (err) {

@@ -8,13 +8,10 @@ import { resolveContextWindowChain } from '../shared/contextBudget';
 import type { InstalledModelsCatalog } from '../runtime/ollamaCatalog';
 import { CoreError } from './errors';
 
-// One chain for every request kind (2026-11-28 evaluation: Gemma 4 26B-A4B matched Qwen3.8 27B's pass count at about
-// four times the speed, with vision, German and correct tool calls). The retained 27B stays installed as the second
-// opinion for a failed attempt (a different family) until the 26B is verified in normal use; the 12B is the light
-// fallback for when a GPU-heavy job needs the memory.
-export const AUTO_PRIMARY_MODEL = 'gemma4:26b-a4b-it-qat';
-export const AUTO_RETAINED_MODEL = 'qwen3.8:27b-mtp-q4_K_M';
-export const AUTO_FALLBACK_MODEL = 'gemma4:12b';
+import { APPROVED_LOCAL_MODELS } from '../shared/approvedModels';
+
+// The approved chain lives in core/shared/approvedModels.ts (one list for routing, reroute, escalation and the desktop).
+export { AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL, APPROVED_LOCAL_MODELS, isApprovedLocalModel } from '../shared/approvedModels';
 
 function routingKind(mode: ResolvedMode, profile?: string): 'chat' | 'question' | 'mutation' {
   if (mode === 'baat_kar') return 'chat';
@@ -23,22 +20,7 @@ function routingKind(mode: ResolvedMode, profile?: string): 'chat' | 'question' 
 }
 
 function chainFor(): string[] {
-  return [AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL];
-}
-
-/** Not a chat model: embedding/reranker tags cannot answer a request. */
-const NON_GENERATIVE = /embed|rerank|bge-|e5-|minilm/i;
-
-/**
- * D9: the preference chain names tags that are not installed on every PC. When
- * none of them is installed, Auto uses a model that is (the chat default's
- * family first, then the first generative model in the catalog) instead of
- * failing a request an installed model can serve.
- */
-function installedFallback(catalog: InstalledModelsCatalog): string | undefined {
-  const generative = catalog.models.filter((model) => !NON_GENERATIVE.test(model));
-  const family = AUTO_PRIMARY_MODEL.split(':')[0];
-  return generative.find((model) => model.split(':')[0] === family) ?? generative[0];
+  return [...APPROVED_LOCAL_MODELS];
 }
 
 function requirementsFor(
@@ -108,16 +90,14 @@ export function routeModel(
       'Ollama is not reachable, so Auto cannot choose an installed model. Start Ollama, then send again.',
     );
   }
-  const preferred = chainFor();
-  const chained = preferred.find((model) => installed.has(model));
-  const fallback = chained ? undefined : installedFallback(catalog);
-  const chain = fallback ? [...preferred, fallback] : preferred;
-  const selectedModel = chained ?? fallback;
+  const chain = chainFor();
+  const selectedModel = chain.find((model) => installed.has(model));
 
+  // C1: with no approved model installed, report the limitation; never pick an arbitrary installed model.
   if (!selectedModel) {
     throw new CoreError(
       'invalid_request',
-      `no installed Ollama model can serve '${kind}'; expected one of: ${preferred.join(', ')}`,
+      `none of the approved models is installed, so Auto cannot answer this '${kind}' request; approved: ${chain.join(', ')}. Install one of them, or pick a model by hand.`,
     );
   }
 

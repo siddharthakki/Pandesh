@@ -78,6 +78,28 @@ export async function loadedContextLength(model: string, options: { baseUrl?: st
   }
 }
 
+/**
+ * Every model Ollama has loaded right now (`/api/ps`), by name, with its measured footprint: total size, the part in
+ * graphics memory, and the context it was loaded with. Undefined when Ollama cannot say (then nothing counts as loaded).
+ */
+export async function residentModels(options: { baseUrl?: string; signal?: AbortSignal } = {}): Promise<Map<string, { sizeBytes: number; vramBytes: number; contextLength: number }> | undefined> {
+  try {
+    const timeout = AbortSignal.timeout(1_500);
+    const res = await fetch(`${ollamaBase(options.baseUrl)}/api/ps`, { signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout });
+    if (!res.ok) return undefined;
+    const body = await res.json() as { models?: Array<{ name?: string; model?: string; size?: number; size_vram?: number; context_length?: number }> };
+    const out = new Map<string, { sizeBytes: number; vramBytes: number; contextLength: number }>();
+    for (const m of body.models ?? []) {
+      const name = m.name ?? m.model;
+      if (!name || typeof m.size !== 'number' || m.size <= 0) continue;
+      out.set(name, { sizeBytes: m.size, vramBytes: typeof m.size_vram === 'number' ? m.size_vram : 0, contextLength: typeof m.context_length === 'number' ? m.context_length : 0 });
+    }
+    return out;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Reuse the loaded window when it already covers the request; otherwise keep the request's own sizing (a genuine grow). */
 export function adoptLoadedContext(requested: number | undefined, assumedDefault: number, loaded: number | undefined, maxContextTokens?: number): number | undefined {
   if (loaded == null) return requested;

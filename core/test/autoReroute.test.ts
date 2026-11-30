@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { FailureCooldowns, classifyFailureFingerprint, planAutoReroute, type RerouteInput } from '../platform/autoReroute';
 import { parseLocalOllamaModels, modelKey, type ModelDescriptor } from '../platform/modelCatalog';
 import type { ProviderCatalog } from '../platform/providerCatalog';
+import { AUTO_FALLBACK_MODEL, AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL } from '../shared/approvedModels';
 
 const local = parseLocalOllamaModels([{ name: 'qwen3-coder:30b' }, { name: 'spark-x2.5-4b' }, { name: 'qwen3-embedding:4b' }]);
 const cloud = (provider: string, modelId: string, freeness: ModelDescriptor['freeness']): ModelDescriptor => ({
@@ -18,7 +19,27 @@ const base = (over: Partial<RerouteInput> = {}): RerouteInput => ({
   selection: 'auto', failureReason: 'model_output_truncated: the reply hit its token/context limit', mutationApplied: false,
   failedModelKey: 'spark-x2.5-4b', reroutesSoFar: 0, models: [...local, FREE_A, FREE_B, PAID],
   reachableLocalKeys: new Set(local.map(modelKey)), connectedProviders: new Set(['prov-a', 'prov-b', 'prov-c']), catalog,
-  policy: { mode: 'FREE_ONLY', allowCredits: false }, cooldowns: new FailureCooldowns(), ...over,
+  policy: { mode: 'FREE_ONLY', allowCredits: false }, cooldowns: new FailureCooldowns(),
+  // These fixtures approve their own local models; the production list is tested below.
+  approved: local.map(modelKey), ...over,
+});
+
+describe('C1: Auto reroute chooses only approved local models, in the approved order (Build 236)', () => {
+  const chain = parseLocalOllamaModels([{ name: AUTO_PRIMARY_MODEL }, { name: AUTO_RETAINED_MODEL }, { name: AUTO_FALLBACK_MODEL }, { name: 'deepseek-r1:7b' }]);
+  const prod = (over: Partial<RerouteInput> = {}) => base({
+    failureReason: 'request timed out after 120s', failedModelKey: AUTO_PRIMARY_MODEL, models: chain,
+    reachableLocalKeys: new Set(chain.map(modelKey)), connectedProviders: new Set(), approved: undefined, ...over,
+  });
+  it('moves the primary to the retained model, never to an unapproved one that sorts first', () => {
+    const d = planAutoReroute(prod());
+    expect(d.kind).toBe('reroute');
+    if (d.kind === 'reroute') expect(d.key).toBe(AUTO_RETAINED_MODEL);
+  });
+  it('with only an unapproved model left, reports that no approved model is available', () => {
+    const only = parseLocalOllamaModels([{ name: AUTO_PRIMARY_MODEL }, { name: 'deepseek-r1:7b' }]);
+    const d = planAutoReroute(prod({ models: only, reachableLocalKeys: new Set(only.map(modelKey)) }));
+    expect(d).toMatchObject({ kind: 'none', reason: expect.stringMatching(/approved/) });
+  });
 });
 
 describe('failure fingerprints', () => {

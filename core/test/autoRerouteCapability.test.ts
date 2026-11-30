@@ -32,6 +32,8 @@ const NO_CHAT = '"clef-flash:latest" does not support chat';
 const models = parseLocalOllamaModels([{ name: 'clef-flash:latest' }, { name: 'alpha:1b' }, { name: 'beta:1b' }]);
 const environment: RerouteEnvironment = {
   models, reachableLocalKeys: new Set(models.map(modelKey)), connectedProviders: new Set(), catalog: new ProviderCatalog(),
+  // This fixture approves its own local models (C1); the production list is tested in autoReroute.test.ts.
+  approved: models.map(modelKey),
 };
 
 let dir: string;

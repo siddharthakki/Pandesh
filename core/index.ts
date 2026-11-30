@@ -77,6 +77,7 @@ import { configureDailyBriefRoutine, getDailyBriefRoutine } from './domain/assis
 import type { ConnectorId } from './shared/wireTypes';
 import { localRerouteEnvironment } from './runtime/autoRerouteRuntime';
 import { localInstalledModels } from './runtime/escalation';
+import { residentModels } from './runtime/ollamaResidency';
 import { hasConnectorPermission, setConnectorPermission } from './domain/connectors';
 import { createCapabilityInventoryAdapter } from './runtime/capabilityInventory';
 import { createPcOrganizerAdapter } from './runtime/pcOrganizer';
@@ -487,7 +488,7 @@ async function main(): Promise<void> {
     dataDir,
     // The packaged Saath Kar loop and direct capability API share one
     // registry and therefore one workspace-mutation approval boundary.
-    executorOptions: { dataDir, governedCapabilities: capabilityRegistry, connectorRegistry, rerouteEnvironment: localRerouteEnvironment, escalationInventory: () => localInstalledModels() },
+    executorOptions: { dataDir, governedCapabilities: capabilityRegistry, connectorRegistry, rerouteEnvironment: localRerouteEnvironment, escalationInventory: () => localInstalledModels(), escalationResidency: () => residentModels() },
     capabilityRegistry,
     connectorRegistry,
     scout,

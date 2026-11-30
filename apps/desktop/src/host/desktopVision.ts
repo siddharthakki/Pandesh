@@ -9,6 +9,7 @@
  * model used for a turn differs from the one the user selected, and why.
  */
 import type { ExecutionCapabilityRequirements, ModelSelectionEvidence } from '../../../../core/shared/wireTypes';
+import { approvedRank, isApprovedLocalModel } from '../../../../core/shared/approvedModels';
 
 export type VisionFetch = (url: string, init?: { method?: string; body?: string; signal?: AbortSignal }) => Promise<{ ok: boolean; json(): Promise<unknown> }>;
 
@@ -49,8 +50,6 @@ export function clearVisionCapabilityCache(): void {
   capabilityCache.clear();
 }
 
-/** Larger general models first; anything else in installed order. */
-const PREFERENCE = [/gemma4/i, /qwen3\.5/i, /qwen2\.5vl/i, /qwen3\.8/i, /llava/i, /muse/i, /qwen3-coder/i];
 
 export interface VisionChoice {
   model: string;
@@ -65,12 +64,10 @@ export function chooseVisionModel(input: { selectedModel: string; isAuto: boolea
   if (!isAuto && visionModels.includes(selectedModel)) {
     return { model: selectedModel, differsFromSelection: false, reason: 'Your selected model can see images.' };
   }
-  const ranked = [...visionModels].sort((a, b) => {
-    const ra = PREFERENCE.findIndex((re) => re.test(a));
-    const rb = PREFERENCE.findIndex((re) => re.test(b));
-    return (ra === -1 ? 99 : ra) - (rb === -1 ? 99 : rb);
-  });
+  // C1 (Build 236): only an approved model that can see, in the approved order; none → null, and the caller says so.
+  const ranked = visionModels.filter((m) => isApprovedLocalModel(m)).sort((a, b) => approvedRank(a) - approvedRank(b));
   const model = ranked[0];
+  if (!model) return null;
   return isAuto
     ? { model, differsFromSelection: false, reason: `Auto chose ${model} because this message includes an image.` }
     : { model, differsFromSelection: true, reason: `${selectedModel} can't see images, so ${model} is answering this message.` };

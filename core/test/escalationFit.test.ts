@@ -73,14 +73,32 @@ describe('planEscalation with the GPU budget', () => {
     expect(plan).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
     expect(plan.kind === 'escalate' && plan.reason).toMatch(/part of it runs on the CPU/);
   });
-  it('a model far beyond GPU plus RAM reach is still reported as not fitting', () => {
-    const huge: InstalledModel[] = [{ name: 'gemma4:26b-a4b-it-qat', paramsB: 25.2, capabilities: ['completion', 'tools'], estimatedBytes: 16.6 * GiB }, { name: 'giant:70b', paramsB: 70, capabilities: ['completion', 'tools'], estimatedBytes: 60 * GiB }];
+  it('an approved model far beyond GPU plus RAM reach is still reported as not fitting', () => {
+    const huge: InstalledModel[] = [{ name: 'gemma4:26b-a4b-it-qat', paramsB: 25.2, capabilities: ['completion', 'tools'], estimatedBytes: 16.6 * GiB }, { name: 'qwen3.8:27b-mtp-q4_K_M', paramsB: 27.3, capabilities: ['completion', 'tools'], estimatedBytes: 60 * GiB }];
     const plan = planEscalation({ ...base, installed: huge, usedModels: ['gemma4:26b-a4b-it-qat'] });
     expect(plan).toMatchObject({ kind: 'exhausted' });
     expect(plan.kind === 'exhausted' && plan.reason).toMatch(/do not fit in its graphics memory/);
   });
-  it('without a known GPU it behaves as before', () => {
-    expect(planEscalation({ ...base, gpuBudgetBytes: undefined, usedModels: ['gemma4:12b'] })).toMatchObject({ kind: 'escalate', model: 'qwen3-coder:swift-27b' });
+  it('without a known GPU it takes the next approved model', () => {
+    expect(planEscalation({ ...base, gpuBudgetBytes: undefined, usedModels: ['gemma4:12b'] })).toMatchObject({ kind: 'escalate', model: 'gemma4:26b-a4b-it-qat' });
+  });
+
+  // G (Build 236): a model Ollama has loaded is measured, not estimated; it is never "does not fit".
+  it('a resident model fully on the GPU at 32K fits, though the estimate says it would not', () => {
+    const resident = new Map([['qwen3.8:27b-mtp-q4_K_M', { sizeBytes: 21.7e9, vramBytes: 21.7e9, contextLength: 32_768 }]]);
+    const plan = planEscalation({ ...base, requestText: 'Summarise my week', usedModels: ['gemma4:26b-a4b-it-qat'], resident });
+    expect(plan).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
+    expect(plan.kind === 'escalate' && plan.reason).not.toMatch(/CPU/);
+    // Even an estimate far past GPU plus RAM: loaded and running, it is used.
+    const bloated = installed.map((m) => (m.name === 'qwen3.8:27b-mtp-q4_K_M' ? { ...m, estimatedBytes: 40 * GiB } : m));
+    expect(planEscalation({ ...base, installed: bloated, requestText: 'x', usedModels: ['gemma4:26b-a4b-it-qat'], resident })).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
+  });
+  it('a resident model already partly on the CPU is a partial offload, never "does not fit"', () => {
+    const bloated = installed.map((m) => (m.name === 'qwen3.8:27b-mtp-q4_K_M' ? { ...m, estimatedBytes: 40 * GiB } : m));
+    const resident = new Map([['qwen3.8:27b-mtp-q4_K_M', { sizeBytes: 26e9, vramBytes: 20e9, contextLength: 32_768 }]]);
+    const plan = planEscalation({ ...base, installed: bloated, requestText: 'x', usedModels: ['gemma4:26b-a4b-it-qat'], resident });
+    expect(plan).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
+    expect(plan.kind === 'escalate' && plan.reason).toMatch(/part of it runs on the CPU/);
   });
   it('a screen question only goes to a model that can see', () => {
     expect(needsSight("whats on my screen")).toBe(true);

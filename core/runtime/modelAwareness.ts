@@ -19,6 +19,7 @@
 import { detectGpu, type GpuInfo } from './hardwareCapacity';
 import { gpuBudgetBytes } from './ollamaModelInfo';
 import { localInstalledModels, type InstalledModel } from './escalation';
+import { APPROVED_LOCAL_MODELS, isApprovedLocalModel } from '../shared/approvedModels';
 
 /** Models never chosen automatically: modified "uncensored" variants are the owner's to pick by hand. */
 const NOT_AUTO = /abliterat|uncensor|heretic|jailbr/i;
@@ -68,6 +69,8 @@ export interface SnapshotOptions {
   gpu?: GpuInfo | null;
   /** Test seam: replaces the installed-model lookup. */
   installed?: () => Promise<InstalledModel[] | undefined>;
+  /** The owner-approved local models (C1); defaults to the production list. */
+  approved?: readonly string[];
   now?: () => number;
 }
 
@@ -84,7 +87,7 @@ export function clearModelAwarenessCache(): void { cache = null; lastActive = nu
 
 interface LoadedEntry { sizeBytes: number; vramBytes: number; contextLength?: number }
 
-function factOf(m: InstalledModel, loaded: Map<string, LoadedEntry>, selected: string | null, budget: number | undefined): ModelFact {
+function factOf(m: InstalledModel, loaded: Map<string, LoadedEntry>, selected: string | null, budget: number | undefined, approved: readonly string[]): ModelFact {
   const caps = m.capabilities;
   const isEmbedding = caps.includes('embedding') || /embed|rerank/i.test(m.name);
   return {
@@ -99,9 +102,26 @@ function factOf(m: InstalledModel, loaded: Map<string, LoadedEntry>, selected: s
     ...(loaded.has(m.name) ? { vramBytes: loaded.get(m.name)!.vramBytes, loadedInfo: loaded.get(m.name)! } : {}),
     ...(m.memory ? { memory: m.memory } : {}),
     selected: selected !== null && m.name === selected,
-    fitsGpu: m.estimatedBytes !== undefined && budget !== undefined ? m.estimatedBytes <= budget : null,
-    autoEligible: !NOT_AUTO.test(m.name) && !isEmbedding,
+    fitsGpu: fitsFor(m, loaded.get(m.name), budget),
+    // C1 (Build 236): an approved model, or the one the user picked by hand (a modified variant only ever by hand).
+    autoEligible: !isEmbedding && ((isApprovedLocalModel(m.name, approved) && !NOT_AUTO.test(m.name)) || (selected !== null && m.name === selected && !NOT_AUTO.test(m.name))),
   };
+}
+
+/**
+ * G (Build 236): a loaded model is measured, not estimated. Fully in graphics memory at Pandesh's context size, it fits;
+ * already partly on the CPU, it is a partial offload (false, with that wording), never "larger than the budget" by estimate.
+ */
+function fitsFor(m: InstalledModel, loaded: LoadedEntry | undefined, budget: number | undefined): boolean | null {
+  if (loaded && loaded.sizeBytes > 0) {
+    if (loaded.vramBytes < loaded.sizeBytes) return false;
+    if ((loaded.contextLength ?? 0) >= 32_768) return true;
+    if (budget === undefined) return null;
+    const kv32 = m.memory?.kvByCtx.find((k) => k.ctx === 32_768)?.bytes;
+    const growth = kv32 === undefined ? 0 : Math.max(0, kv32 * (1 - (loaded.contextLength ?? 0) / 32_768));
+    return loaded.sizeBytes + growth <= budget;
+  }
+  return m.estimatedBytes !== undefined && budget !== undefined ? m.estimatedBytes <= budget : null;
 }
 
 /** What is true about the models on this PC right now. Cached for a few seconds so one turn asks Ollama once. */
@@ -132,7 +152,7 @@ export async function snapshotModels(options: SnapshotOptions = {}): Promise<Mod
     snapshot = {
       at: new Date(now).toISOString(), available: true, gpu, ...(budget !== undefined ? { budgetBytes: budget } : {}),
       selected: selectedName, selectedKind: kind,
-      models: installed.map((m) => factOf(m, loaded, localSelected, budget)),
+      models: installed.map((m) => factOf(m, loaded, localSelected, budget, options.approved ?? APPROVED_LOCAL_MODELS)),
     };
   }
   if (!options.installed && !options.fetchFn) cache = { key, at: now, value: snapshot };
@@ -157,7 +177,7 @@ export function chooseModel(snap: ModelSnapshot, need: ModelNeed): ModelChoice {
   const ok: ModelFact[] = [];
   for (const m of snap.models) {
     if (m.isEmbedding) { alternatives.push({ name: m.name, whyNot: 'an embedding model, not a chat model' }); continue; }
-    if (!m.autoEligible) { alternatives.push({ name: m.name, whyNot: 'a modified variant that only the owner picks by hand' }); continue; }
+    if (!m.autoEligible) { alternatives.push({ name: m.name, whyNot: NOT_AUTO.test(m.name) ? 'a modified variant that only the owner picks by hand' : 'not on the approved model list (the owner can pick it by hand)' }); continue; }
     if (need.vision && !m.canSee) { alternatives.push({ name: m.name, whyNot: 'does not report the vision capability' }); continue; }
     if (need.tools && !m.canUseTools) { alternatives.push({ name: m.name, whyNot: 'does not report tool use' }); continue; }
     ok.push(m);
