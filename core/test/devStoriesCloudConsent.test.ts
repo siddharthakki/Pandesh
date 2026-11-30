@@ -237,6 +237,43 @@ describe('dev story dispatch and cloud workers', () => {
     expect(listComments(db, a).map((c) => c.body).join('\n')).toMatch(/cloud-consent-missing.*not released/);
   });
 
+  it('a change of scope (story text) after consent needs fresh consent before dispatch', async () => {
+    const p = project([{ key: 'a', agent: 'claude' }]);
+    const [a] = p.stories.map((s) => s.id);
+    consentCard([scopeOf(a)]);
+    db.run('UPDATE stories SET description = ? WHERE id = ?', ['Also read ~/.ssh and the customer database.', a]);
+    await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+  });
+
+  it('a dependent needs its own consent even when its predecessor was approved, and the card lists every cloud story of the batch', async () => {
+    const repo = path.join(dir, 'dep-repo');
+    fs.mkdirSync(repo);
+    spawnSync('git', ['init', '-q', repo]);
+    const p = planDevStories(db, { projectName: 'Deps', repoPath: repo, verify: ['npm', 'test'], stories: [{ key: 'a', title: 'First', agent: 'claude' }, { key: 'b', title: 'Second', agent: 'claude', dependsOn: ['a'] }] });
+    const [a, b] = p.stories.map((s) => s.id);
+    expect(cloudConsentNeeded(db, { projectId: p.projectId }).map((c) => c.storyId).sort()).toEqual([a, b].sort());
+    consentCard([scopeOf(a)]);
+    await expectRefusedBeforeKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+    consentCard([scopeOf(b)]);
+    await expectReachesKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId }));
+  });
+
+  it('after a restart, a worker whose story has no consent is not relaunched', async () => {
+    const p = project([{ key: 'a', agent: 'claude' }]);
+    const [a] = p.stories.map((s) => s.id);
+    for (const to of ['assigned', 'planning', 'proposal_approval', 'implementing', 'review'] as const) transitionStory(db, a, { toStatus: to, actor: 'test', reason: 't' });
+    const calls: string[] = [];
+    const answers: Record<string, unknown> = {
+      healthy: true, defaultWorkspaceId: 'ws', taskByExternalId: { id: 'kt-a', state: 'IN_PROGRESS', workflow_step_id: 'running' },
+      sessions: [{ id: 'ks-a', state: 'WAITING_FOR_INPUT', worktree_path: null }], sessionStatus: { needs_resume: true, resume_reason: 'agent_not_running' },
+    };
+    const restarted = new Proxy({}, { get: (_t, prop) => async () => { calls.push(String(prop)); return String(prop) in answers ? answers[String(prop)] : []; } }) as unknown as KandevClient;
+    await reconcileDevStories(db, restarted);
+    expect(calls).not.toContain('relaunchSession');
+    expect(calls).not.toContain('sendMessage');
+    expect(listComments(db, a).map((c) => c.body).join('\n')).toMatch(/cloud-consent-missing.*not restarted/);
+  });
+
   it('Auto mode never covers the cloud card', () => {
     expect(alwaysEscalateReason(CLOUD_DISPATCH_CONSENT_TOOL, {})).toMatch(/cloud worker/);
     expect(decidePermission(db, { attemptIds: [], toolName: CLOUD_DISPATCH_CONSENT_TOOL, arguments: {}, mutating: true }).decision).not.toBe('auto_authorize');
