@@ -113,6 +113,49 @@ describe('Core process (real spawn, real HTTP)', () => {
     expect(stillRecord.instanceId).toBe(first.instanceId);
   });
 
+  it('a second Core that loses the singleton changes nothing the running Core owns (Build 236, F2/F6)', async () => {
+    const dataDir = makeDataDir();
+    const token = 'integration-test-token';
+    spawnCore(dataDir, token);
+    await waitForDiscoveryRecord(dataDir);
+    // Work the running Core owns: an open conversation anchor, a running mission, a running routine run.
+    const { openCoreDatabase } = await import('../db/openCore');
+    const { ensureCapabilityAttempt } = await import('../domain/capabilityDispatch');
+    const { createConversation } = await import('../domain/conversations');
+    const { submitRequest } = await import('../domain/submission');
+    const { createMission } = await import('../domain/missions');
+    const { db } = openCoreDatabase(path.join(dataDir, 'core.db'));
+    let anchor = '';
+    let missionId = '';
+    try {
+      anchor = ensureCapabilityAttempt(db, { correlationId: 'conv_second_core', actor: 'test', clientId: 'test-client' });
+      const conv = createConversation(db, { mode: 'baat_kar', actor: 'test' });
+      const lead = submitRequest(db, {
+        clientId: 'test-client', currentMessage: 'Check the disks and report back', requestedMode: 'baat_kar', conversationId: conv.id, workspaceRoot: dataDir,
+        capability: { hasWorkspace: true, gitCapable: false }, correlationId: 'corr-second-core', toolPermissionPolicy: {}, selectedProvider: 'ollama', selectedModel: 'gemma4:12b',
+      });
+      missionId = createMission(db, { conversationId: conv.id, parentAttemptId: lead.attempt!.id, clientId: 'test-client', objective: 'Check the disks and report what is slow', workspaceRoot: dataDir,
+        steps: [{ agentId: 'operations', title: 'Disks', brief: 'Check the disk usage of this PC and report it.' }] }).id;
+      db.run("UPDATE missions SET status = 'running' WHERE id = ?", [missionId]);
+      // A routine run in progress, with whatever columns this schema requires.
+      const cols = db.all<{ name: string; notnull: number; dflt_value: unknown; pk: number }>('PRAGMA table_info(routine_runs)');
+      const values: Record<string, unknown> = { id: 'rrun_second_core', status: 'running', startedAt: new Date().toISOString() };
+      for (const c of cols) if (!(c.name in values) && c.notnull && c.dflt_value == null) values[c.name] = c.name.endsWith('At') ? new Date().toISOString() : 'x';
+      db.run('PRAGMA foreign_keys = OFF'); // the run's own routine is not needed for this check
+      db.run(`INSERT INTO routine_runs (${Object.keys(values).join(', ')}) VALUES (${Object.keys(values).map(() => '?').join(', ')})`, Object.values(values) as never[]);
+    } finally { db.close(); }
+
+    const second = spawnCore(dataDir, token);
+    expect(await new Promise<number | null>((resolve) => second.once('exit', resolve))).toBe(0);
+
+    const { db: check } = openCoreDatabase(path.join(dataDir, 'core.db'));
+    try {
+      expect(check.get<{ status: string }>('SELECT status FROM attempts WHERE id = ?', [anchor])?.status).not.toBe('completed');
+      expect(check.get<{ status: string }>('SELECT status FROM missions WHERE id = ?', [missionId])?.status).toBe('running');
+      expect(check.get<{ status: string }>("SELECT status FROM routine_runs WHERE id = 'rrun_second_core'")?.status).toBe('running');
+    } finally { check.close(); }
+  });
+
   it('authenticated POST /v1/core/shutdown gracefully removes the discovery record and lock file', async () => {
     // Windows has no POSIX signals: child.kill('SIGTERM') force-terminates without running any JS
     // signal handler, so the only reliable graceful-shutdown path (and the one the real "Restart

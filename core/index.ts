@@ -410,52 +410,6 @@ async function main(): Promise<void> {
     return;
   }
 
-  try {
-    const settled = failDeadExecutorAttemptsOnBoot(db);
-    if (settled.length > 0) {
-      redactedLog(`boot reconciliation: settled ${settled.length} attempt(s) left by a dead executor without replay (${settled.map((a) => `${a.attemptId}:${a.status}->${a.outcome}`).join(', ')})`);
-    }
-  } catch (err) {
-    redactedLog(`boot reconciliation: dead-executor settlement failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  try {
-    const anchors = settleIdleCapabilityAnchorsOnBoot(db);
-    if (anchors.length > 0) redactedLog(`boot reconciliation: closed ${anchors.length} idle conversation capability anchor(s)`);
-  } catch (err) {
-    redactedLog(`boot reconciliation: anchor settlement failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  try {
-    const purged = purgeExpiredResearchContent(db);
-    if (purged > 0) redactedLog(`research provenance: cleared the stored text of ${purged} source(s) past retention`);
-  } catch (err) {
-    redactedLog(`research provenance: retention purge failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  // Bounded retention of the bridge's private task copies: at start and every hour. Unresolved changes are kept as one patch; running tasks are never touched.
-  const sweepWorkspaces = () => { try { const r = sweepTaskWorkspaces(db, dataDir); if (r.removed.length || r.expiredPatches.length) redactedLog(`task copies: removed ${r.removed.length} (${Math.round(r.bytesFreed / 1048576)} MB), kept ${r.retainedPatches.length} patch(es), expired ${r.expiredPatches.length} old patch(es)`); } catch { /* a database from before the bridge */ } };
-  sweepWorkspaces();
-  setInterval(sweepWorkspaces, 3600_000).unref();
-  const prunePollKeys = () => { try { const pruned = pruneOfferPollKeys(db); if (pruned > 0) redactedLog(`idempotency: removed ${pruned} poll replay record(s) older than a day`); } catch (err) { redactedLog(`idempotency prune failed: ${err instanceof Error ? err.message : String(err)}`); } };
-  prunePollKeys();
-  setInterval(prunePollKeys, 3600_000).unref();
-  // Build 235: authority no person decided in the app (granted by a token client before the boundary existed) is withdrawn.
-  try {
-    const sweep = retireUnprovenGrants(db);
-    const n = sweep.connectorPermissions.length + sweep.autoChats.length + sweep.standingAuthorizations.length + sweep.missionAuthorizations.length;
-    if (n) redactedLog(`grant provenance: withdrew ${sweep.connectorPermissions.length} connector permission(s), ${sweep.autoChats.length} Auto chat(s), ${sweep.standingAuthorizations.length} standing authorization(s), ${sweep.missionAuthorizations.length} mission authorization(s) with no person decision on record`);
-  } catch (err) { redactedLog(`grant provenance sweep failed: ${err instanceof Error ? err.message : String(err)}`); }
-  const bootReconciliation = scanOrphanedAttemptsOnBoot(db);
-  // A mission that was running when Core stopped has no runner now: mark it interrupted (it can be continued).
-  try { const stopped = interruptRunningMissionsOnBoot(db); if (stopped.length) redactedLog(`boot reconciliation: ${stopped.length} mission(s) were running at shutdown and are now marked interrupted`); } catch { /* a database from before missions */ }
-  if (bootReconciliation.orphaned.length > 0) {
-    redactedLog(
-      `boot reconciliation: ${bootReconciliation.orphaned.length} orphaned attempt(s) require reconciliation `
-      + `(${bootReconciliation.orphaned.map((a) => `${a.attemptId}:${a.status}`).join(', ')}); `
-      + 'will be classified requires_reconciliation on the next client rehydration',
-    );
-  } else if (bootReconciliation.scanned > 0) {
-    redactedLog(`boot reconciliation: ${bootReconciliation.scanned} active attempt(s) found, none orphaned`);
-  }
-
   const instanceId = crypto.randomUUID();
   const broadcaster = new EventBroadcaster();
   const requestedPort = process.env.KARKEDIKHA_CORE_PORT ? Number(process.env.KARKEDIKHA_CORE_PORT) : undefined;
@@ -493,6 +447,8 @@ async function main(): Promise<void> {
     connectorRegistry,
     scout,
     scheduler: true,
+    // Build 236 (F2/F6): no loop runs and no route answers until this Core holds the singleton lock (below).
+    deferLoops: true,
     port: requestedPort,
     coreInfo: (): CoreInfo => ({
       coreVersion,
@@ -545,6 +501,58 @@ async function main(): Promise<void> {
 
   const singletonHandle = singleton.handle;
   singletonHandle.startHeartbeat();
+
+  // Build 236 (F2/F6): every boot reconciliation runs only now that this Core owns the database. A Core that lost the race
+  // above exited without touching attempts, missions, routine runs, grants or task copies.
+  try {
+    const settled = failDeadExecutorAttemptsOnBoot(db);
+    if (settled.length > 0) {
+      redactedLog(`boot reconciliation: settled ${settled.length} attempt(s) left by a dead executor without replay (${settled.map((a) => `${a.attemptId}:${a.status}->${a.outcome}`).join(', ')})`);
+    }
+  } catch (err) {
+    redactedLog(`boot reconciliation: dead-executor settlement failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  try {
+    const anchors = settleIdleCapabilityAnchorsOnBoot(db);
+    if (anchors.length > 0) redactedLog(`boot reconciliation: closed ${anchors.length} idle conversation capability anchor(s)`);
+  } catch (err) {
+    redactedLog(`boot reconciliation: anchor settlement failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  try {
+    const purged = purgeExpiredResearchContent(db);
+    if (purged > 0) redactedLog(`research provenance: cleared the stored text of ${purged} source(s) past retention`);
+  } catch (err) {
+    redactedLog(`research provenance: retention purge failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  // Bounded retention of the bridge's private task copies: at start and every hour. Unresolved changes are kept as one patch; running tasks are never touched.
+  const sweepWorkspaces = () => { try { const r = sweepTaskWorkspaces(db, dataDir); if (r.removed.length || r.expiredPatches.length) redactedLog(`task copies: removed ${r.removed.length} (${Math.round(r.bytesFreed / 1048576)} MB), kept ${r.retainedPatches.length} patch(es), expired ${r.expiredPatches.length} old patch(es)`); } catch { /* a database from before the bridge */ } };
+  sweepWorkspaces();
+  const sweepTimer = setInterval(sweepWorkspaces, 3600_000);
+  sweepTimer.unref();
+  const prunePollKeys = () => { try { const pruned = pruneOfferPollKeys(db); if (pruned > 0) redactedLog(`idempotency: removed ${pruned} poll replay record(s) older than a day`); } catch (err) { redactedLog(`idempotency prune failed: ${err instanceof Error ? err.message : String(err)}`); } };
+  prunePollKeys();
+  const pruneTimer = setInterval(prunePollKeys, 3600_000);
+  pruneTimer.unref();
+  // Build 235: authority no person decided in the app (granted by a token client before the boundary existed) is withdrawn.
+  try {
+    const sweep = retireUnprovenGrants(db);
+    const n = sweep.connectorPermissions.length + sweep.autoChats.length + sweep.standingAuthorizations.length + sweep.missionAuthorizations.length;
+    if (n) redactedLog(`grant provenance: withdrew ${sweep.connectorPermissions.length} connector permission(s), ${sweep.autoChats.length} Auto chat(s), ${sweep.standingAuthorizations.length} standing authorization(s), ${sweep.missionAuthorizations.length} mission authorization(s) with no person decision on record`);
+  } catch (err) { redactedLog(`grant provenance sweep failed: ${err instanceof Error ? err.message : String(err)}`); }
+  // A mission that was running when Core stopped has no runner now: mark it interrupted (it can be continued).
+  try { const stopped = interruptRunningMissionsOnBoot(db); if (stopped.length) redactedLog(`boot reconciliation: ${stopped.length} mission(s) were running at shutdown and are now marked interrupted`); } catch { /* a database from before missions */ }
+  const bootReconciliation = scanOrphanedAttemptsOnBoot(db);
+  if (bootReconciliation.orphaned.length > 0) {
+    redactedLog(
+      `boot reconciliation: ${bootReconciliation.orphaned.length} orphaned attempt(s) require reconciliation `
+      + `(${bootReconciliation.orphaned.map((a) => `${a.attemptId}:${a.status}`).join(', ')}); `
+      + 'will be classified requires_reconciliation on the next client rehydration',
+    );
+  } else if (bootReconciliation.scanned > 0) {
+    redactedLog(`boot reconciliation: ${bootReconciliation.scanned} active attempt(s) found, none orphaned`);
+  }
+  // Only now: the scheduler, the background, bridge, dev-story and follow-up loops, cancellation recovery, and every route.
+  api.startLoops();
 
   // Reap host browsers left behind when a previous Core process crashed. Uses
   // the existing browser lifecycle (process records + killProcessTree) so a
