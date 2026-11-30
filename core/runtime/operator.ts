@@ -31,6 +31,17 @@ import type { ToolExecutionResult } from './toolRunner';
 import { validateCitations } from './researchRunner';
 import { runNodeTests } from './operatorTestRun';
 import { cancelBridgeTask, discoverExecutors, dispatchBridgeTask, refreshBridgeTask, type BridgeRuntime } from './kandev/pandaBridge';
+import { decideAutoResume, MAX_AUTO_RESUMES } from './replayPolicy';
+import { enqueueNotification } from '../domain/notificationOutbox';
+
+/**
+ * Build 237: step kinds whose code in this engine only reads or computes (a web search, listing and reading files, the
+ * model's synthesis or proposal, checks that stat files). Moving files, running an executor, a model-declared step and
+ * running a deliverable's tests are not on it: an interrupted one is never repeated without the person.
+ */
+const READ_ONLY_STEP_KINDS: ReadonlySet<string> = new Set([
+  'search', 'synthesize', 'verify_research', 'discover_files', 'read_documents', 'propose_organization', 'verify_proposal', 'verify_move', 'select_executor',
+]);
 
 export interface OperatorDeps {
   db: CoreDatabase;
@@ -130,11 +141,46 @@ export class OperatorEngine {
     return p;
   }
 
-  /** After a restart: resume every run that was mid-flight. */
+  /**
+   * After a restart: a run that was mid-flight continues on its own only under the Build 237 replay policy (the
+   * interrupted step only reads, authorization is still current, at most MAX_AUTO_RESUMES automatic continuations,
+   * counted in the run's event trail so restarts do not reset them). Anything else stops as blocked ("Interrupted: …")
+   * for the person to decide; completed steps are kept.
+   */
   async recover(): Promise<number> {
-    const rows = this.deps.db.all<{ id: string }>("SELECT id FROM operator_runs WHERE status = 'running'");
+    const { db } = this.deps;
+    const rows = db.all<{ id: string }>("SELECT id FROM operator_runs WHERE status = 'running'");
     for (const r of rows) {
-      for (const s of listOperatorSteps(this.deps.db, r.id)) if (s.status === 'running') updateOperatorStep(this.deps.db, r.id, s.idx, { status: 'pending' });
+      const run = getOperatorRun(db, r.id);
+      const interrupted = listOperatorSteps(db, r.id).filter((s) => s.status === 'running');
+      let blockedBy: string | null = null;
+      for (const s of interrupted) {
+        const autoResumes = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM operator_events WHERE runId = ? AND stepIdx = ? AND kind = 'auto_resume'", [r.id, s.idx])?.n ?? 0;
+        const decision = decideAutoResume({
+          checkpointValid: true, // the run's steps and their outputs are the checkpoint (written before each step acts)
+          authorized: s.kind !== 'search' || run.consent.webEgress === true,
+          authorizationDetail: 'internet access for this run is no longer approved',
+          readOnlyKind: READ_ONLY_STEP_KINDS.has(s.kind) && !s.approval,
+          nonReadCalls: [],
+          unknownNonReads: 0,
+          autoResumes,
+          lastAutoResumeAt: null, // a restart is itself the backoff here; recovery runs once per Core start
+        });
+        if (decision.action === 'interrupt') {
+          blockedBy = `Interrupted: Pandesh restarted while "${s.title}" was running. It was not repeated automatically because ${decision.reason}. Earlier steps are kept; continue or cancel the run.`;
+          updateOperatorStep(db, r.id, s.idx, { status: 'blocked', error: blockedBy });
+          break;
+        }
+        recordOperatorEvent(db, r.id, 'auto_resume', `continued after a restart (${autoResumes + 1} of ${MAX_AUTO_RESUMES})`, s.idx);
+        // The interrupted execution did not fail; it is not charged to the step's own attempt budget (the automatic
+        // continuations have their own, persisted budget above).
+        updateOperatorStep(db, r.id, s.idx, { status: 'pending', attemptsDelta: s.attempts > 0 ? -1 : 0 });
+      }
+      if (blockedBy) {
+        updateOperatorRun(db, r.id, { status: 'blocked', statusDetail: blockedBy });
+        try { enqueueNotification(db, { kind: 'task_blocked', sourceId: `${r.id}:interrupted`, title: 'A task was interrupted', body: blockedBy.slice(0, 300) }); } catch { /* advisory */ }
+        continue;
+      }
       void this.advance(r.id).catch(() => undefined);
     }
     return rows.length;

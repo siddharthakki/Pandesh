@@ -299,3 +299,53 @@ describe('helpers', () => {
     expect(deriveFacts('recipe-book', 'Mix flour and water.', 0).invoice).toBe(false);
   });
 });
+
+// Build 237 (F9/F10): after a restart an interrupted step is repeated only if it only reads, at most twice (counted in
+// the run's event trail), and never a file move.
+describe('E. restart recovery: no blind replay', () => {
+  const FILES = 'Find PDF invoices in my Downloads folder and show me how they should be organized.';
+  const prepare = () => {
+    const d = path.join(dir, 'Downloads');
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'acme-invoice-0042.pdf'), 'INVOICE Invoice No 0042 From: Acme GmbH Date: 2025-03-14 Total due 120,50 EUR');
+    const { engine } = harness();
+    return { d, run: engine.start({ instruction: FILES, autoAdvance: false }) };
+  };
+  const interruptAt = (runId: string, kind: string) => {
+    const idx = listOperatorSteps(db, runId).find(s => s.kind === kind)!.idx;
+    // As the engine leaves it when Core stops mid-step: running, its attempt counted.
+    db.run("UPDATE operator_steps SET status = 'running', attempts = 1 WHERE runId = ? AND idx = ?", [runId, idx]);
+    db.run("UPDATE operator_runs SET status = 'running', completedAt = NULL WHERE id = ?", [runId]);
+    return idx;
+  };
+
+  it('an interrupted file move is never repeated on its own: the run is blocked as interrupted and the person is told', async () => {
+    const { d, run } = prepare();
+    const idx = interruptAt(run.id, 'apply_move');
+    const { engine } = harness();
+    await engine.recover();
+    const step = listOperatorSteps(db, run.id).find(s => s.idx === idx)!;
+    expect(step.status).toBe('blocked');
+    expect(step.error).toMatch(/^Interrupted: .*not repeated automatically/);
+    expect(getOperatorRun(db, run.id).status).toBe('blocked');
+    expect(fs.readdirSync(d)).toEqual(['acme-invoice-0042.pdf']);
+    expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM notification_outbox WHERE kind = 'task_blocked'")?.n).toBe(1);
+  });
+
+  it('an interrupted read continues on its own at most twice, across restarts; the third time the person decides', async () => {
+    const { run } = prepare();
+    for (let restart = 1; restart <= 3; restart += 1) {
+      const idx = interruptAt(run.id, 'discover_files');
+      const { engine } = harness();
+      await engine.recover();
+      await engine.advance(run.id);
+      const step = listOperatorSteps(db, run.id).find(s => s.idx === idx)!;
+      if (restart <= 2) expect(step.status).toBe('succeeded');
+      else {
+        expect(step.status).toBe('blocked');
+        expect(step.error).toMatch(/already continued automatically 2 times/);
+      }
+    }
+    expect(listOperatorEvents(db, run.id).filter(e => e.kind === 'auto_resume')).toHaveLength(2);
+  });
+});

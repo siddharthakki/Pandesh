@@ -456,7 +456,9 @@ describe('Pandesh P0 — Nonblocking Background Task Delegation Suite', () => {
       },
     };
 
-    // 2. Perform recovery run (simulating Core restart recovery loop with fresh process)
+    // 2. Perform recovery run (simulating Core restart recovery loop with fresh process). Build 237: a read-only task
+    //    continues on its own only while Gmail read access is still allowed (re-checked at recovery).
+    db.run("INSERT INTO connector_permissions (connectorId, tier, granted, updatedAt, updatedBy) VALUES ('gmail', 'read', 1, ?, 'test')", [new Date().toISOString()]);
     resetActiveWorkersForTesting();
     const recovered = await recoverBackgroundTasks(db, broadcaster, options);
     expect(recovered.length).toBe(1);
