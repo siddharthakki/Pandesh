@@ -77,7 +77,7 @@ function human(decide: (toolName: string) => 'approved' | 'rejected') {
       const toolName = String((a.summary as Record<string, unknown>).toolName ?? '');
       asked.push(toolName);
       try {
-        resolveCapabilityApproval(db, {
+        resolveCapabilityApproval(db, { hostVerified: true,
           approvalId: a.id, resolution: decide(toolName), attemptId: a.attemptId, expectedAttemptRevision: a.expectedAttemptRevision,
           expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash,
           actor: 'test-operator', clientId: 'desktop', idempotencyKey: `k-${a.id}`,
@@ -310,8 +310,8 @@ describe('folder search permission is read-only', () => {
 
 describe('Auto mode', () => {
   it('no standing authorization covers a write: the mission card still appears, with Core saying why', async () => {
-    setConversationPermissionMode(db, conversationId, 'auto', 'test');
-    createStandingAuthorization(db, { conversationId, categories: Object.keys(AUTHORIZATION_CATEGORIES), workspaceRoot: ws, expiresInMinutes: 60, windowTitle: 'PandeshTestWindow', actor: 'test' });
+    setConversationPermissionMode(db, conversationId, 'auto', 'test', true);
+    createStandingAuthorization(db, { hostVerified: true, conversationId, categories: Object.keys(AUTHORIZATION_CATEGORIES), workspaceRoot: ws, expiresInMinutes: 60, windowTitle: 'PandeshTestWindow', actor: 'test' });
     human(() => 'approved');
     steps = [write('src/a.js'), write('src/b.js')];
     const { attemptId } = await turn('Build it');
@@ -327,7 +327,7 @@ describe('Auto mode', () => {
 
 describe('Plan Only', () => {
   it('writes nothing and shows no card', async () => {
-    setConversationPermissionMode(db, conversationId, 'plan', 'test');
+    setConversationPermissionMode(db, conversationId, 'plan', 'test', true);
     human(() => 'approved');
     steps = [write('src/a.js'), write(path.join(outside, 'b.md'))];
     const { attemptId } = await turn('Plan the module');
@@ -424,8 +424,8 @@ describe('an approval for a file that changed while its card was open (micro-tes
 
 describe('A read-only workspace folder', () => {
   it('writes nothing, runs no program and shows no card, even under every Auto authorization; plain read commands still run', async () => {
-    setConversationPermissionMode(db, conversationId, 'auto', 'test');
-    createStandingAuthorization(db, { conversationId, categories: Object.keys(AUTHORIZATION_CATEGORIES), workspaceRoot: ws, expiresInMinutes: 60, windowTitle: 'PandeshTestWindow', actor: 'test' });
+    setConversationPermissionMode(db, conversationId, 'auto', 'test', true);
+    createStandingAuthorization(db, { hostVerified: true, conversationId, categories: Object.keys(AUTHORIZATION_CATEGORIES), workspaceRoot: ws, expiresInMinutes: 60, windowTitle: 'PandeshTestWindow', actor: 'test' });
     fs.writeFileSync(path.join(ws, 'notes.txt'), 'read me\n');
     human(() => 'approved');
     steps = [
@@ -482,8 +482,8 @@ describe('delegation cannot route around write approval', () => {
 describe('command validation pins installed dependencies', () => {
   const npmTest = (attemptId: string) => decidePermission(db, { attemptIds: [attemptId], toolName: 'run_checks', arguments: { command: 'npm test', workingDirectory: ws }, mutating: true, workspaceRoot: ws });
   function autoTurn() {
-    setConversationPermissionMode(db, conversationId, 'auto', 'test');
-    createStandingAuthorization(db, { conversationId, categories: ['workspace_validation'], workspaceRoot: ws, expiresInMinutes: 60, actor: 'test' });
+    setConversationPermissionMode(db, conversationId, 'auto', 'test', true);
+    createStandingAuthorization(db, { hostVerified: true, conversationId, categories: ['workspace_validation'], workspaceRoot: ws, expiresInMinutes: 60, actor: 'test' });
     return submitRequest(db, {
       clientId: 'desktop', currentMessage: 'test', requestedMode: 'saath_kar', conversationId, workspaceRoot: ws, requestedProvider: 'ollama',
       selectedModel: 'm', toolPermissionPolicy: {}, capability: { hasWorkspace: true, gitCapable: false }, correlationId: `c-${Math.random()}`,
@@ -502,8 +502,8 @@ describe('command validation pins installed dependencies', () => {
   it('a linked dependency cannot be pinned, so the grant is refused and validation keeps asking', () => {
     fs.mkdirSync(path.join(ws, 'node_modules'), { recursive: true });
     fs.symlinkSync(outside, path.join(ws, 'node_modules', 'linked-dep'), 'junction');
-    setConversationPermissionMode(db, conversationId, 'auto', 'test');
-    expect(() => createStandingAuthorization(db, { conversationId, categories: ['workspace_validation'], workspaceRoot: ws, expiresInMinutes: 60, actor: 'test' }))
+    setConversationPermissionMode(db, conversationId, 'auto', 'test', true);
+    expect(() => createStandingAuthorization(db, { hostVerified: true, conversationId, categories: ['workspace_validation'], workspaceRoot: ws, expiresInMinutes: 60, actor: 'test' }))
       .toThrow(/cannot verify/);
   });
 
@@ -523,8 +523,8 @@ describe('command validation pins installed dependencies', () => {
   it('git still never runs with workspace hooks (existing safeguard unchanged)', () => {
     cp.execFileSync('git', ['init', '-q', ws], { stdio: 'ignore' });
     fs.writeFileSync(path.join(ws, '.git', 'hooks', 'post-index-change'), '#!/bin/sh\n');
-    setConversationPermissionMode(db, conversationId, 'auto', 'test');
-    createStandingAuthorization(db, { conversationId, categories: ['workspace_read_commands'], workspaceRoot: ws, expiresInMinutes: 60, actor: 'test' });
+    setConversationPermissionMode(db, conversationId, 'auto', 'test', true);
+    createStandingAuthorization(db, { hostVerified: true, conversationId, categories: ['workspace_read_commands'], workspaceRoot: ws, expiresInMinutes: 60, actor: 'test' });
     const attemptId = submitRequest(db, {
       clientId: 'desktop', currentMessage: 'st', requestedMode: 'saath_kar', conversationId, workspaceRoot: ws, requestedProvider: 'ollama',
       selectedModel: 'm', toolPermissionPolicy: {}, capability: { hasWorkspace: true, gitCapable: true }, correlationId: `c-${Math.random()}`,

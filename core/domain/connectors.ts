@@ -13,6 +13,7 @@ import type { ConnectorId, ConnectorActionTier, ConnectorPermissions, ConnectorS
 import { CoreError } from './errors';
 import { nowIso } from './ids';
 import { recordRuntimeEvent } from './runtimeEvents';
+import { assertPersonDecision } from './personDecision';
 import { CONNECTOR_ACTION_TIERS, deriveConnectorState, noPermissions } from '../runtime/connectors/connectorTypes';
 import { CONNECTOR_LABELS } from '../runtime/connectors/connectorDefinitions';
 import type { ConnectorAdapter } from '../runtime/connectors/connectorCapability';
@@ -42,8 +43,10 @@ export function getConnectorPermissions(db: CoreDatabase, connectorId: Connector
  * config write. */
 export function setConnectorPermission(
   db: CoreDatabase,
-  input: { connectorId: ConnectorId; tier: string; granted: boolean; actor: string; clientId?: string | null },
+  input: { connectorId: ConnectorId; tier: string; granted: boolean; actor: string; clientId?: string | null; hostVerified?: boolean },
 ): ConnectorPermissions {
+  // Granting a tier is a person's decision on a device; withdrawing one only narrows and anyone may do it.
+  if (input.granted) assertPersonDecision(input.hostVerified, `Allowing ${input.connectorId} (${input.tier})`);
   assertTier(input.tier);
   const at = nowIso();
   db.transaction(() => {

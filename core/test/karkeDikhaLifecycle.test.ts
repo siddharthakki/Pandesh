@@ -58,7 +58,7 @@ function claim(attemptId: string, owner = 'm15-worker-1') {
 }
 
 function decision(approval: ApprovalRecord, credentials: KarkeDikhaWorkerCredentials, resolution: 'approved' | 'rejected' = 'approved') {
-  return {
+  return { hostVerified: true,
     ...credentials,
     resolution,
     attemptId: approval.attemptId,
@@ -144,13 +144,13 @@ describe('Core-owned Karke Dikha lifecycle', () => {
     const secondClaim = claim(second.id, 'worker-second');
     const gate = requestGate(first.id, firstClaim.credentials, 'proposal');
 
-    expect(() => resolveKarkeDikhaApproval(db, gate.approval.id, { ...decision(gate.approval, firstClaim.credentials), gate: 'mutation' }))
+    expect(() => resolveKarkeDikhaApproval(db, gate.approval.id, { hostVerified: true, ...decision(gate.approval, firstClaim.credentials), gate: 'mutation' }))
       .toThrowError(expect.objectContaining({ code: 'invalid_request' }));
-    expect(() => resolveKarkeDikhaApproval(db, gate.approval.id, { ...decision(gate.approval, secondClaim.credentials), attemptId: second.id }))
+    expect(() => resolveKarkeDikhaApproval(db, gate.approval.id, { hostVerified: true, ...decision(gate.approval, secondClaim.credentials), attemptId: second.id }))
       .toThrowError();
-    expect(() => resolveKarkeDikhaApproval(db, gate.approval.id, { ...decision(gate.approval, firstClaim.credentials), requestedActionDigest: 'f'.repeat(64) }))
+    expect(() => resolveKarkeDikhaApproval(db, gate.approval.id, { hostVerified: true, ...decision(gate.approval, firstClaim.credentials), requestedActionDigest: 'f'.repeat(64) }))
       .toThrowError(expect.objectContaining({ code: 'invalid_request' }));
-    expect(() => resolveKarkeDikhaApproval(db, gate.approval.id, { ...decision(gate.approval, firstClaim.credentials), expectedAttemptRevision: gate.approval.expectedAttemptRevision + 1 }))
+    expect(() => resolveKarkeDikhaApproval(db, gate.approval.id, { hostVerified: true, ...decision(gate.approval, firstClaim.credentials), expectedAttemptRevision: gate.approval.expectedAttemptRevision + 1 }))
       .toThrowError(expect.objectContaining({ code: 'revision_mismatch' }));
 
     resolveKarkeDikhaApproval(db, gate.approval.id, decision(gate.approval, firstClaim.credentials));
@@ -165,7 +165,7 @@ describe('Core-owned Karke Dikha lifecycle', () => {
     resolveKarkeDikhaApproval(db, proposal.approval.id, decision(proposal.approval, credentials));
 
     const mutation = requestGate(attempt.id, credentials, 'mutation');
-    const revisedMutation = resolveKarkeDikhaApproval(db, mutation.approval.id, {
+    const revisedMutation = resolveKarkeDikhaApproval(db, mutation.approval.id, { hostVerified: true,
       ...decision(mutation.approval, credentials, 'rejected'),
       disposition: 'revise' as const,
     });
@@ -186,7 +186,7 @@ describe('Core-owned Karke Dikha lifecycle', () => {
     });
     if (validation.outcome !== 'waiting_for_delivery_approval') throw new Error('unexpected validation outcome');
 
-    const revisedDelivery = resolveKarkeDikhaApproval(db, validation.approval.id, {
+    const revisedDelivery = resolveKarkeDikhaApproval(db, validation.approval.id, { hostVerified: true,
       ...decision(validation.approval, credentials, 'rejected'),
       disposition: 'revise' as const,
     });

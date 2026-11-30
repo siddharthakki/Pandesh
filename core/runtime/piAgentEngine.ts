@@ -132,7 +132,7 @@ import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/co
 import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
 import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../shared/toolActivity';
-import { approveDevStoryReview, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
+import { approveDevStoryReview, assertClientPlanInput, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
 import { KandevClient } from './kandev/kandevClient';
 import { ensureModelResident } from './ollamaResidency';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
@@ -2414,6 +2414,8 @@ export class PiAgentEngine implements EngineAdapter {
         },
         execute: async (_id: string, args: any) => {
           try {
+            // A model's tool call is client input too: the bridge's internal fields (codeCopy with a grant, inspect) are Core's.
+            assertClientPlanInput(args);
             const planned = planDevStories(db, args);
             return { content: [{ type: 'text', text: `Recorded ${planned.stories.length} stories in project ${planned.projectId} (status ready, not started): ${JSON.stringify(planned.stories)}` }], details: planned };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not record the stories: ${err.message}` }], isError: true }; }
@@ -2426,7 +2428,24 @@ export class PiAgentEngine implements EngineAdapter {
         parameters: { type: 'object', properties: { projectId: { type: 'string' }, storyIds: { type: 'array', items: { type: 'string' } } }, required: ['projectId'] },
         execute: async (_id: string, args: any) => {
           try {
-            const dispatched = await dispatchDevStories(db, new KandevClient(), { projectId: String(args.projectId), storyIds: args.storyIds, conversationId: conversationId || null });
+            const projectId = String(args.projectId);
+            const storyIds = Array.isArray(args.storyIds) ? args.storyIds.map(String) : undefined;
+            // Owner rule "ask before cloud": a story on a cloud worker needs the owner's card for that story, worker and data
+            // scope. dispatchDevStories refuses without it whatever the caller; asking here is how the chat gets it.
+            const cloud = cloudConsentNeeded(db, { projectId, storyIds });
+            if (cloud.length) {
+              const providers = [...new Set(cloud.map((c) => c.provider))].join(' and ');
+              const decision = await requestToolApproval({
+                toolName: CLOUD_DISPATCH_CONSENT_TOOL,
+                projectId,
+                consents: cloud.map((c) => ({ storyId: c.storyId, digest: c.digest, agent: c.agent, model: c.model, provider: c.provider })),
+                cardText: `Pandesh wants to start ${cloud.length === 1 ? 'a cloud worker' : `${cloud.length} cloud workers`} for:\n${cloud.map((c) => `- "${c.title}" on ${c.agent}${c.model ? ` (${c.model})` : ''}`).join('\n')}\nThe story text and every file the worker reads in ${[...new Set(cloud.map((c) => c.repoPath))].join(', ')}${cloud.some((c) => c.paths.length) ? ` (expected to touch ${[...new Set(cloud.flatMap((c) => c.paths))].join(', ')})` : ''} go to ${providers}. This approval covers only these stories on these workers.`,
+              });
+              if (decision.outcome !== 'approved') {
+                return { content: [{ type: 'text', text: `NOT started: ${decision.outcome === 'rejected' ? 'the user did not approve sending these stories to a cloud worker' : 'no approval for the cloud workers was recorded'}. Nothing was sent. Offer a local worker (opencode or hermes on a local model) or ask again.` }], isError: true };
+              }
+            }
+            const dispatched = await dispatchDevStories(db, new KandevClient(), { projectId, storyIds, conversationId: conversationId || null });
             return { content: [{ type: 'text', text: dispatched.length ? `Dispatched ${dispatched.length} stories (KarkeDikha posts progress and a final report into this chat by itself; the user can watch them in Tasks): ${JSON.stringify(dispatched)}` : 'Nothing to dispatch: no ready stories in that project.' }], details: dispatched };
           } catch (err: any) { return { content: [{ type: 'text', text: `NOT started: ${err.message}` }], isError: true }; }
         },
@@ -4809,6 +4828,19 @@ ${String(args.objective ?? '').slice(0, 600)}`,
       } finally {
         release();
       }
+      // Nobody answered, or the turn was stopped while waiting: this turn is the only thing that would carry the card out,
+      // so retire it now instead of leaving it actionable for a request that is over (Build 232 verification). The same
+      // compare-and-set expiry as the restart sweep: if the person approved in the same instant, the approval wins.
+      if (current.status === 'pending') {
+        try {
+          mutateWithBroadcast(db, broadcaster, () => {
+            current = expireApproval(db, approvalId, {
+              actor,
+              reason: signal?.aborted ? 'the request was stopped before an answer was recorded; nothing was run' : 'no answer was recorded before the request stopped waiting; nothing was run',
+            });
+          });
+        } catch {}
+      }
       try {
         mutateWithBroadcast(db, broadcaster, () => {
           if (getAttempt(db, attemptId).status === 'waiting_for_approval') {
@@ -5499,17 +5531,28 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     // The answer to Pandesh's cloud offer (escalation.ts): a short yes/no right after it. Answered by Core, no model; on
     // "yes" the executor starts the offered task on the cloud model once this turn ends. Nothing is sent before that.
     const cloudOffer = conversationId ? pendingCloudOffer(db, conversationId, requestId) : null;
-    const offerAnswer = cloudOffer ? classifyOfferReply(requestText) : null;
+    let offerAnswer = cloudOffer ? classifyOfferReply(requestText) : null;
+    // Accepting the offer is the person's consent to send the task to a cloud model: only a message a person typed or spoke in
+    // the Pandesh app (or on the paired phone through it) counts. A "yes" an API client or a script submitted is not consent;
+    // declining narrows and is accepted from anyone.
+    let refusedYes = false;
+    if (offerAnswer === 'yes') {
+      let personOrigin = false;
+      try { personOrigin = (getAttemptContext(db, attemptId).approvalPolicy as Record<string, unknown> | undefined)?.personOrigin === true; } catch { /* no frozen context: not a person's message */ }
+      if (!personOrigin) { refusedYes = true; offerAnswer = 'no'; }
+    }
     if (cloudOffer && offerAnswer) {
-      const reply = offerAnswer === 'yes' ? cloudOfferAcceptedReply(cloudOffer) : CLOUD_OFFER_DECLINED_REPLY;
+      const reply = refusedYes
+        ? 'That answer did not come from you in the Pandesh app, so it does not count as your OK. Nothing was sent to a cloud model. If you want it, answer "yes" here in Pandesh.'
+        : offerAnswer === 'yes' ? cloudOfferAcceptedReply(cloudOffer) : CLOUD_OFFER_DECLINED_REPLY;
       try {
         mutateWithBroadcast(db, broadcaster, () => {
           appendMessage(db, conversationId, { role: 'assistant', content: reply, actor });
           ensureTaskOutcome(db, { attemptId, conversationId, requestId, objective: objectiveFromRequest(requestText) });
-          finalizeTaskOutcome(db, attemptId, { verdict: 'conversational', reason: offerAnswer === 'yes' ? 'The user approved the cloud offer' : 'The user declined the cloud offer; nothing was sent', performed: [], refused: [], failed: [] });
+          finalizeTaskOutcome(db, attemptId, { verdict: 'conversational', reason: refusedYes ? 'A "yes" that did not come from the person in the app is not consent; nothing was sent' : offerAnswer === 'yes' ? 'The user approved the cloud offer' : 'The user declined the cloud offer; nothing was sent', performed: [], refused: [], failed: [] });
         });
       } catch {}
-      safeRecordRuntimeEvent(db, broadcaster, attemptId, offerAnswer === 'yes' ? 'cloud_offer_accepted' : 'cloud_offer_declined', { ...cloudOffer }, actor);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, refusedYes ? 'cloud_offer_answer_refused' : offerAnswer === 'yes' ? 'cloud_offer_accepted' : 'cloud_offer_declined', { ...cloudOffer }, actor);
       try { mutateWithBroadcast(db, broadcaster, () => { transitionAttempt(db, attemptId, { toStatus: 'completed', fenceToken, actor }); }); } catch {}
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_finish', { step: 1, engine: 'pi', durationMs: Date.now() - startTime, outcome: 'completed' }, actor);
       return { success: true, reply };

@@ -8,6 +8,7 @@ import { getAttemptContext } from './attemptContext';
 import { isTerminalAttemptStatus } from './attemptTransitions';
 import { canonicalArgumentsDigest, canonicalJson, MAX_APPROVAL_ACTION_ARGUMENTS_BYTES } from './approvalArguments';
 import { PLAN_ONLY_ACTOR, planOnlyApprovalVeto, READ_ONLY_WORKSPACE_ACTOR, readOnlyWorkspaceApprovalVeto } from './permissionModes';
+import { assertPersonDecision } from './personDecision';
 
 const MAX_SUMMARY_BYTES = 8192;
 /** The proposal-time presentation (a bounded diff) is rendering, not
@@ -116,7 +117,9 @@ export function expireApproval(
     if (existing.status !== 'pending') return getApproval(db, id);
     const now = nowIso();
     const newRevision = Number(existing.revision) + 1;
-    db.run(`UPDATE approvals SET status = 'expired', resolvedAt = ?, revision = ? WHERE id = ?`, [now, newRevision, id]);
+    // Compare-and-set: expiry and a decision race for the same pending row; only the one that still finds it pending wins.
+    const changed = db.run(`UPDATE approvals SET status = 'expired', resolvedAt = ?, revision = ? WHERE id = ? AND status = 'pending'`, [now, newRevision, id]);
+    if (Number(changed.changes) !== 1) return getApproval(db, id);
     recordRuntimeEvent(db, {
       domain: 'approval',
       entityId: id,
@@ -322,10 +325,45 @@ export interface ResolveApprovalInput {
   policyDecision?: string;
   policyReason?: string;
   requestedActor?: string;
+  /** The decision came over the host transport (the Pandesh app's X-Host-Token), not from any API-token client. */
+  hostVerified?: boolean;
 }
 
 /** Resolves a decision only while its complete durable envelope still matches. */
+/**
+ * A card raised for a request records it as `summary.scopeIdentity` (the chat turn or mission that waits for the answer
+ * and carries the action out). Once that request has ended (finished, failed, cancelled, or lost in a restart) nobody can
+ * carry the card out: approving it would only look like it ran. Returns why, or null while the request is live and for a
+ * card that names no other owning request (client-driven cards such as Image Studio, which their client re-dispatches;
+ * a card on the request's own attempt is covered by that attempt's own lifecycle).
+ */
+export function approvalOwnerEnded(db: CoreDatabase, approval: { attemptId: string; summary: unknown }): string | null {
+  const owner = (approval.summary as Record<string, unknown> | null)?.scopeIdentity;
+  if (typeof owner !== 'string' || !owner.startsWith('att_') || owner === approval.attemptId) return null;
+  // Attempts are never deleted: a scope that names no attempt row is not an owning request we can judge, so it is left alone.
+  const row = db.get<{ status: AttemptStatus }>('SELECT status FROM attempts WHERE id = ?', [owner]);
+  if (!row) return null;
+  return isTerminalAttemptStatus(row.status) ? `the request that asked for it has ended (${row.status})` : null;
+}
+
 export function resolveApproval(db: CoreDatabase, id: string, input: ResolveApprovalInput): ApprovalRecord {
+  // Core's own policy veto (a rejection Core records itself, e.g. capabilityDispatch.forceRejectForbiddenApproval) only narrows
+  // and is Core's decision, recorded as Core's. API callers can never claim it: their actor is the verified principal (client:,
+  // host:, agent:), never core:.
+  const coreVeto = input.resolution === 'rejected' && input.policyDecision === 'denied' && input.actor.startsWith('core:');
+  if (!coreVeto) assertPersonDecision(input.hostVerified, `Approving or rejecting '${id}'`);
+  // Approve on a card whose request has ended retires the card (the same expiry as a timeout or a restart) and is refused:
+  // nothing would run it, so "approved" would be a promise nobody keeps.
+  const pending = db.get<{ attemptId: string; summary: string | null; status: string }>('SELECT attemptId, summary, status FROM approvals WHERE id = ?', [id]);
+  if (pending?.status === 'pending') {
+    let summary: unknown = {};
+    try { summary = JSON.parse(String(pending.summary ?? '{}')); } catch { /* no owner recorded */ }
+    const ended = approvalOwnerEnded(db, { attemptId: pending.attemptId, summary });
+    if (ended) {
+      expireApproval(db, id, { actor: input.actor, clientId: input.clientId, reason: `${ended}; nothing was run` });
+      throw new CoreError('conflict', `approval '${id}' is no longer actionable: ${ended}. Nothing was run; ask again.`);
+    }
+  }
   return db.transaction(() => {
     if (input.resolution !== 'approved' && input.resolution !== 'rejected') {
       throw new CoreError('invalid_request', `approval resolution '${String(input.resolution)}' is invalid`);
@@ -365,13 +403,15 @@ export function resolveApproval(db: CoreDatabase, id: string, input: ResolveAppr
     }
     const now = nowIso();
     const newRevision = Number(existing.revision) + 1;
-    db.run(`UPDATE approvals SET status = ?, resolution = ?, resolvedAt = ?, revision = ? WHERE id = ?`, [
+    // Compare-and-set against expiry: only a row that is still pending can be decided.
+    const changed = db.run(`UPDATE approvals SET status = ?, resolution = ?, resolvedAt = ?, revision = ? WHERE id = ? AND status = 'pending'`, [
       input.resolution === 'approved' ? 'approved' : 'rejected',
       input.resolution,
       now,
       newRevision,
       id,
     ]);
+    if (Number(changed.changes) !== 1) throw new CoreError('conflict', `approval '${id}' is already resolved or no longer actionable`);
     recordRuntimeEvent(db, {
       domain: 'approval',
       entityId: id,
@@ -379,15 +419,18 @@ export function resolveApproval(db: CoreDatabase, id: string, input: ResolveAppr
       actor: input.actor,
       clientId: input.clientId,
       idempotencyKey: input.idempotencyKey,
-      metadata: approvalAuditMetadata(JSON.parse(String(existing.summary ?? '{}')) as Record<string, unknown>, {
-        attemptId: input.attemptId,
-        kind: existing.kind,
-        actor: input.actor,
-        requestedActor: input.requestedActor ?? input.actor,
-        policyDecision: input.policyDecision ?? (input.resolution === 'approved' ? 'approved' : 'denied'),
-        policyReason: input.policyReason ?? null,
-        resolution: input.resolution,
-      }),
+      metadata: {
+        ...approvalAuditMetadata(JSON.parse(String(existing.summary ?? '{}')) as Record<string, unknown>, {
+          attemptId: input.attemptId,
+          kind: existing.kind,
+          actor: input.actor,
+          requestedActor: input.requestedActor ?? input.actor,
+          policyDecision: input.policyDecision ?? (input.resolution === 'approved' ? 'approved' : 'denied'),
+          policyReason: input.policyReason ?? null,
+          resolution: input.resolution,
+        }),
+        hostVerified: input.hostVerified === true,
+      },
       resultingRevision: newRevision,
     });
     return getApproval(db, id);
@@ -425,10 +468,11 @@ export function expirePendingApprovalsForAttempt(
     const updated: ApprovalRecord[] = [];
     for (const row of pendingRows) {
       const newRevision = Number(row.revision) + 1;
-      db.run(
-        `UPDATE approvals SET status = 'expired', resolvedAt = ?, revision = ? WHERE id = ?`,
+      const changed = db.run(
+        `UPDATE approvals SET status = 'expired', resolvedAt = ?, revision = ? WHERE id = ? AND status = 'pending'`,
         [now, newRevision, row.id],
       );
+      if (Number(changed.changes) !== 1) continue;
       recordRuntimeEvent(db, {
         domain: 'approval',
         entityId: row.id,

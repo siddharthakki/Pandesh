@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useDialogFocus } from './dialogFocus';
-import { api, errorText, type BriefAction, type BriefItem, type ConversationEntry, type Snapshot } from './bridge';
+import { api, errorText, onDesktopEvent, type BriefAction, type BriefItem, type ConversationEntry, type Snapshot } from './bridge';
 import { Icon } from './ui';
 import { SETTINGS_TABS, WORK_TABS, isInternalConversation, needsThePerson, needsYouTotal, type HomeCounts, type Place, type SettingsTab, type SubLink, type WorkTab } from './placesModel';
 import { NOTE_ISSUES, type NoteIssue, type NoteOutcome, addNote, clearNotes, listNotes, usabilityReport, type UsabilityNote } from './usability';
@@ -56,6 +56,9 @@ export function useBrief(snapshot: Snapshot | null, refresh: () => void, onOpenW
   useEffect(() => { if (snapshot?.coreState === 'connected') void load(); }, [snapshot?.coreState, snapshot?.lastTurnOutcome, snapshot?.running, snapshot?.pendingApproval?.approvalId,
     // ...and when the board's numbers move: a task stopped elsewhere takes its approval with it, and the row must go too.
     taskPicture]);
+  // ...and whenever Core reports a decision appeared, was answered or expired anywhere (for instance the recovery sweep
+  // retiring a card whose request ended): an expired card must not stay on Home with an Approve button.
+  useEffect(() => onDesktopEvent((e) => { if (e.kind === 'assistant_approval_changed') void load(); }), []);
   const run = async (item: BriefItem, action: BriefAction) => {
     try {
       if (action.kind === 'resolve_approval' && action.approvalId) {

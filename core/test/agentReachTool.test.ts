@@ -139,7 +139,7 @@ describe('agent_reach through the real request path', () => {
     modelCalls = []; plan = null; decide = 'approved';
     approver = setInterval(() => {
       for (const a of listPendingApprovals(db)) {
-        try { resolveApproval(db, a.id, { resolution: decide, attemptId: a.attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'test-operator' }); } catch {}
+        try { resolveApproval(db, a.id, { hostVerified: true, resolution: decide, attemptId: a.attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'test-operator' }); } catch {}
       }
     }, 100);
   });

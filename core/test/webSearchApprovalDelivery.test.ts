@@ -96,7 +96,7 @@ beforeEach(async () => {
   broadcaster = new EventBroadcaster();
   api = await startApiServer({
     db,
-    token: TOKEN,
+    token: TOKEN, hostToken: TOKEN,
     broadcaster,
     dataDir: dir,
     coreInfo: () => ({

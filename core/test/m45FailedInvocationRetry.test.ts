@@ -22,7 +22,7 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const decide = (approval: ApprovalRecord) => ({
+const decide = (approval: ApprovalRecord) => ({ hostVerified: true,
   approvalId: approval.id,
   resolution: 'approved' as const,
   attemptId: approval.attemptId,

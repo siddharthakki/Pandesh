@@ -7,6 +7,7 @@ import { openCoreDatabase } from '../db/openCore';
 import type { CoreDatabase } from '../db/connection';
 import { addComment, getStory, listComments, transitionStory } from '../domain/stories';
 import { CRASH_TAG, DEV_ACTOR, planDevStories, reconcileDevStories } from '../runtime/kandev/devStories';
+import { grantCloudConsent } from './support/cloudConsent';
 
 // Live b188i 2026-11-23: claude.exe of a mission step was killed mid-turn. Kandev closed the turn like a normal one (marked
 // error_terminated), Pandesh verified it, read "the worker made no changes" and spent a verification attempt. A crash is resumed instead.
@@ -24,6 +25,8 @@ function setup() {
   const wt = path.join(process.env.KARKEDIKHA_KANDEV_HOME!, 'tasks', 's', 'repo'); git(repo, 'worktree', 'add', '-q', '-b', 'feature/s', wt, 'kkd/integration');
   const plan = planDevStories(db, { projectName: 'P', repoPath: repo, integrationBranch: 'kkd/integration', verify: ['git', 'status', '--porcelain'], stories: [{ key: 's', title: 'Add b', agent: 'claude' }] });
   const id = plan.stories[0]!.id;
+  // The worker was started with the owner's consent; resuming it sends the cloud worker a message, which needs that consent.
+  grantCloudConsent(db, [id]);
   for (const to of ['assigned', 'planning', 'proposal_approval', 'implementing'] as const) transitionStory(db, id, { toStatus: to, actor: DEV_ACTOR, reason: 't' });
   addComment(db, id, { author: DEV_ACTOR, body: '[kkd-dev:dispatched] claude · Kandev task t' });
   db.run("UPDATE story_comments SET createdAt = '2026-01-01T00:00:00.000Z' WHERE storyId = ?", [id]);

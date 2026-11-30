@@ -18,6 +18,7 @@ import {
 } from '../domain/pandaBridge';
 import { addComment, getStory, listComments, listStories, transitionStory } from '../domain/stories';
 import { DEV_ACTOR, devSpec, planDevStories, verificationOf, verifyAndIntegrate, waitsOnGpuLane } from '../runtime/kandev/devStories';
+import { grantCloudConsent } from './support/cloudConsent';
 import { dispatchBridgeTask, isAnswerOnly, mergeActivity, prepareTaskWorkspace, refersToCode, refreshBridgeTask, type BridgeRuntime } from '../runtime/kandev/pandaBridge';
 import { activityItem, deriveExecutionState } from '../runtime/kandev/bridgeActivity';
 import type { KandevClient } from '../runtime/kandev/kandevClient';
@@ -112,6 +113,7 @@ describe('verifying what the worker did', () => {
       stories: [kind === 'answer' ? { key: 't', title: 'Say hello', agent: 'claude', mode: 'inspect', answerOnly: true } : { key: 't', title: 'Fix the verifier', agent: 'claude' }],
     });
     const id = p.stories[0]!.id;
+    grantCloudConsent(db, [id]);
     for (const to of ['assigned', 'planning', 'proposal_approval', 'implementing'] as const) transitionStory(db, id, { toStatus: to, actor: DEV_ACTOR, reason: 't' });
     return id;
   }

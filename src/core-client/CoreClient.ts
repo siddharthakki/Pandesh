@@ -675,16 +675,18 @@ export class CoreClient {
     return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}/permission`);
   }
 
+  // Widening a chat's mode and granting a standing authorization are a person's decisions: sent as the host (the app), the
+  // only caller Core accepts them from.
   async setConversationPermissionMode(conversationId: string, mode: 'ask' | 'auto' | 'plan'): Promise<{ mode: string; revoked: string[] }> {
-    return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}/permission-mode`, { method: 'POST', body: { mode } });
+    return this.requestAsHost(`/v1/conversations/${encodeURIComponent(conversationId)}/permission-mode`, { method: 'POST', body: { mode } });
   }
 
   async grantStandingAuthorization(conversationId: string, input: { categories: string[]; workspaceRoot?: string | null; expiresInMinutes: number }): Promise<Record<string, unknown>> {
-    return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}/authorizations`, { method: 'POST', body: input });
+    return this.requestAsHost(`/v1/conversations/${encodeURIComponent(conversationId)}/authorizations`, { method: 'POST', body: input });
   }
 
   async revokeStandingAuthorization(id: string, reason?: string): Promise<Record<string, unknown>> {
-    return this.request(`/v1/authorizations/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: { reason: reason ?? 'revoked by the user' } });
+    return this.requestAsHost(`/v1/authorizations/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: { reason: reason ?? 'revoked by the user' } });
   }
 
   // --- Notification outbox (the host reports what the operating system really did) ---
@@ -824,7 +826,9 @@ export class CoreClient {
     /** The Pandesh window (interface) the message came from; only then may the assistant open places in it. */
     uiSurface?: 'v2' | 'classic';
   }): Promise<{ request: RequestEnvelopeRecord; attempt: AttemptRecord; planningOnly: boolean; messageId: string | null; modelSelection: ModelSelectionEvidence }> {
-    return this.request('/v1/submit', { method: 'POST', body: input });
+    // A message typed or spoken in the app (or on the paired phone through it) is the person's own: sent as the host, so Core
+    // can tell it from automation when it answers a consent question (Core's cloud offer).
+    return this.requestAsHost('/v1/submit', { method: 'POST', body: input });
   }
 
   async createRequestEnvelope(input: {
@@ -918,7 +922,8 @@ export class CoreClient {
     frozenContextHash?: string;
     expectedRevision?: number;
   }): Promise<ApprovalRecord> {
-    return this.request<ApprovalRecord>(`/v1/approvals/${id}/resolve`, { method: 'POST', body: input });
+    // A decision stands for the person at the Pandesh window: the app sends its host token (no-op for other clients).
+    return this.requestAsHost<ApprovalRecord>(`/v1/approvals/${id}/resolve`, { method: 'POST', body: input });
   }
 
   async createCheckpoint(attemptId: string, input: { kind: string; metadata?: Record<string, unknown> }): Promise<CheckpointRecord> {
@@ -1179,7 +1184,7 @@ export class CoreClient {
     requestedActionDigest: string;
     frozenContextHash: string;
   }): Promise<ApprovalRecord & { resumedAttemptId: string | null }> {
-    return this.request(`/v1/capabilities/approvals/${approvalId}/resolve`, { method: 'POST', body: input });
+    return this.requestAsHost(`/v1/capabilities/approvals/${approvalId}/resolve`, { method: 'POST', body: input });
   }
 
   /**
@@ -1249,7 +1254,7 @@ export class CoreClient {
     approvalId: string,
     resolution: 'approved' | 'rejected',
   ): Promise<{ id: string; status: string; resolution: string | null; resumedAttemptId: string | null }> {
-    return this.request(`/v1/assistant/approvals/${encodeURIComponent(approvalId)}/resolve`, {
+    return this.requestAsHost(`/v1/assistant/approvals/${encodeURIComponent(approvalId)}/resolve`, {
       method: 'POST',
       body: { resolution },
     });
@@ -1259,7 +1264,8 @@ export class CoreClient {
    * Reading a connector must never grant drafting or execution — each tier is
    * set independently. */
   async setConnectorPermission(connectorId: ConnectorId, input: { tier: 'read' | 'draft' | 'execute'; granted: boolean }): Promise<{ permissions: ConnectorPermissions }> {
-    return this.request(`/v1/connectors/${encodeURIComponent(connectorId)}/permissions`, { method: 'POST', body: input });
+    // Granting a tier is a person's decision: sent as the host (the app), the only caller Core accepts it from.
+    return this.requestAsHost(`/v1/connectors/${encodeURIComponent(connectorId)}/permissions`, { method: 'POST', body: input });
   }
 
   /**

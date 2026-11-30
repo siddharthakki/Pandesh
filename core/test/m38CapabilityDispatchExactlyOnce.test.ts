@@ -23,7 +23,7 @@ afterEach(() => {
 });
 
 function decisionFrom(approval: ApprovalRecord) {
-  return {
+  return { hostVerified: true,
     approvalId: approval.id,
     resolution: 'approved' as const,
     attemptId: approval.attemptId,

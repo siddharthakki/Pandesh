@@ -47,7 +47,7 @@ function dispatch(toolName: string, args: Record<string, unknown>, actor = 'core
 }
 
 function decisionFrom(approval: ApprovalRecord, resolution: 'approved' | 'rejected', actor = 'client-1') {
-  return {
+  return { hostVerified: true,
     approvalId: approval.id,
     resolution,
     attemptId: approval.attemptId,

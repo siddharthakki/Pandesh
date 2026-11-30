@@ -64,7 +64,7 @@ describe('destructive run_checks honours the operator decision', () => {
     decider = setInterval(() => {
       for (const a of listPendingApprovals(db)) {
         try {
-          resolveApproval(db, a.id, { resolution, attemptId: a.attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'test-operator' });
+          resolveApproval(db, a.id, { hostVerified: true, resolution, attemptId: a.attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'test-operator' });
         } catch {}
       }
     }, 50);

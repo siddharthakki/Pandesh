@@ -72,7 +72,7 @@ function submit(message: string, kind: 'baat_kar' | 'saath_kar' | 'karke_dikha' 
 }
 
 function approvalDecision(approval: ApprovalRecord, resolution: 'approved' | 'rejected' = 'approved') {
-  return {
+  return { hostVerified: true,
     resolution,
     attemptId: approval.attemptId,
     gate: approval.kind,

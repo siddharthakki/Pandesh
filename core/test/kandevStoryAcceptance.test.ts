@@ -158,6 +158,8 @@ describe('verification lifecycle (real git, fake Kandev)', () => {
         { key: 'next', title: 'Uses word count', agent: 'claude', dependsOn: ['wc'] },
       ],
     });
+    const { grantCloudConsent } = await import('./support/cloudConsent');
+    grantCloudConsent(db, planned.stories.map((s: { id: string }) => s.id));
     const sent: string[] = [];
     const states: string[] = [];
     const kandev = {

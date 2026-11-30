@@ -43,7 +43,7 @@ function submit(kind: 'baat_kar' | 'saath_kar' | 'karke_dikha' = 'karke_dikha') 
 }
 
 function decision(approval: ApprovalRecord, resolution: 'approved' | 'rejected' = 'approved') {
-  return {
+  return { hostVerified: true,
     resolution,
     attemptId: approval.attemptId,
     gate: approval.kind,
@@ -119,7 +119,7 @@ describe('frozen attempt context', () => {
   it('rejects a context-hash mismatch explicitly', () => {
     const { attempt } = submit();
     const approval = createApproval(db, { attemptId: attempt.id, kind: 'mutation', summary: { path: 'src/a.ts' }, actor: 'core' });
-    expect(() => resolveApproval(db, approval.id, { ...decision(approval), frozenContextHash: '0'.repeat(64) })).toThrowError(
+    expect(() => resolveApproval(db, approval.id, { hostVerified: true, ...decision(approval), frozenContextHash: '0'.repeat(64) })).toThrowError(
       expect.objectContaining({ code: 'context_mismatch' }),
     );
   });
@@ -184,13 +184,13 @@ describe('Core-validated approval envelope', () => {
     const wrongAttempt = submit().attempt;
     const otherAttempt = submit('saath_kar').attempt;
     const mismatched = createApproval(db, { attemptId: wrongAttempt.id, kind: 'mutation', summary: { path: 'x' }, actor: 'core' });
-    expect(() => resolveApproval(db, mismatched.id, { ...decision(mismatched), attemptId: otherAttempt.id })).toThrowError(
+    expect(() => resolveApproval(db, mismatched.id, { hostVerified: true, ...decision(mismatched), attemptId: otherAttempt.id })).toThrowError(
       expect.objectContaining({ code: 'invalid_request' }),
     );
-    expect(() => resolveApproval(db, mismatched.id, { ...decision(mismatched), gate: 'proposal' })).toThrowError(
+    expect(() => resolveApproval(db, mismatched.id, { hostVerified: true, ...decision(mismatched), gate: 'proposal' })).toThrowError(
       expect.objectContaining({ code: 'invalid_request' }),
     );
-    expect(() => resolveApproval(db, mismatched.id, { ...decision(mismatched), requestedActionDigest: 'f'.repeat(64) })).toThrowError(
+    expect(() => resolveApproval(db, mismatched.id, { hostVerified: true, ...decision(mismatched), requestedActionDigest: 'f'.repeat(64) })).toThrowError(
       expect.objectContaining({ code: 'invalid_request' }),
     );
 

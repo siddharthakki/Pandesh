@@ -88,7 +88,7 @@ function fakeGmail(thread: { id: string; from: string; receivedAt: string }[]): 
 }
 
 function grantGmailRead(): void {
-  setConnectorPermission(db, { connectorId: 'gmail', tier: 'read', granted: true, actor: 'test' });
+  setConnectorPermission(db, { hostVerified: true, connectorId: 'gmail', tier: 'read', granted: true, actor: 'test' });
 }
 
 describe('durable commitments', () => {

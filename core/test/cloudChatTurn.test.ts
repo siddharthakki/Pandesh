@@ -172,14 +172,31 @@ describe('a whole chat turn on the cloud model', () => {
     expect(JSON.stringify(db.all('SELECT metadata FROM runtime_events'))).not.toContain('sk-cloud-test');
   }, 60_000);
 
-  it('answers "yes" to a pending cloud offer itself, with no model call, and records the approval', async () => {
+  /** A pending cloud offer, and a "yes" to it; `person` = the "yes" came from the person in the app (the host transport). */
+  function offerAndYes(person: boolean) {
     const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'Offer' });
-    const offered = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: 'Go ahead and build it.', requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: 'offered' });
+    const offered = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: 'Go ahead and build it.', requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: `offered-${person}` });
     const offeredAttempt = createAttempt(db, { requestId: offered.id, kind: 'baat_kar', actor: 'client:desktop' });
     recordRuntimeEvent(db, { domain: 'attempt', entityId: offeredAttempt.id, eventType: 'cloud_offer', actor: 'test', metadata: { provider: 'orcarouter', model: 'z-ai/glm-5.3-flash-free' } });
-
     appendMessage(db, conv.id, { role: 'user', content: 'yes', actor: 'user' });
-    const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: 'yes', requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: 'yes' });
+    const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: 'yes', requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: `yes-${person}`, ...(person ? { toolPermissionPolicy: { personOrigin: true } } : {}) } as Parameters<typeof createRequest>[1]);
+    return { conv, offeredAttempt, req };
+  }
+
+  it('a "yes" that did not come from the person in the app is not consent: nothing is sent, the offer is not accepted', async () => {
+    const { conv, req } = offerAndYes(false);
+    const att = createAttempt(db, { requestId: req.id, kind: 'baat_kar', actor: 'client:acceptance-600' });
+    const fence = acquireFence(db, att.id, { owner: 'test', actor: 'test' });
+    await new PiAgentEngineCtor().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: 'yes', currentMessage: 'yes', fenceToken: fence.token, model: 'fake-model' });
+    expect(listMessages(db, conv.id).at(-1)?.content).toMatch(/did not come from you in the Pandesh app/);
+    expect(db.get("SELECT 1 FROM runtime_events WHERE eventType = 'cloud_offer_accepted'")).toBeUndefined();
+    expect(db.get("SELECT 1 FROM runtime_events WHERE eventType = 'cloud_offer_answer_refused'")).toBeTruthy();
+    expect(cloudCalls.length).toBe(0);
+    expect(ollamaChatCalls).toBe(0);
+  }, 60_000);
+
+  it('answers "yes" to a pending cloud offer itself, with no model call, and records the approval', async () => {
+    const { conv, offeredAttempt, req } = offerAndYes(true);
     const att = createAttempt(db, { requestId: req.id, kind: 'baat_kar', actor: 'client:desktop' });
     const fence = acquireFence(db, att.id, { owner: 'test', actor: 'test' });
     await new PiAgentEngineCtor().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: 'yes', currentMessage: 'yes', fenceToken: fence.token, model: 'fake-model' });

@@ -24,7 +24,8 @@ import type { CoreDatabase } from '../db/connection';
 import { createRequest } from './requests';
 import { createAttempt, getAttempt, transitionAttempt, requestCancelAttempt, settleOwnedCapabilityAttempts, setCapabilityExecutionAbort } from './attempts';
 import { isTerminalAttemptStatus } from './attemptTransitions';
-import { createApproval, resolveApproval as resolveApprovalRecord, listApprovalsForAttempt, getApproval, getApprovalActionArguments, expirePendingApprovalsForAttempt } from './approvals';
+import { assertPersonDecision } from './personDecision';
+import { approvalOwnerEnded, createApproval, expireApproval, resolveApproval as resolveApprovalRecord, listApprovalsForAttempt, getApproval, getApprovalActionArguments, expirePendingApprovalsForAttempt } from './approvals';
 import {
   canonicalArgumentsDigest,
   canonicalJson,
@@ -340,6 +341,14 @@ export function listCapabilityActions(
       try {
         expirePendingApprovalsForAttempt(db, approval.attemptId, { actor: 'system:reconcile', reason: 'terminal attempt reconciliation' });
         approval.status = 'expired';
+      } catch {}
+    }
+    // A card whose request has ended (timed out, stopped, lost in a restart) is retired as soon as the chat lists it, so it
+    // never shows as actionable; the recovery sweep does the same when no chat is open.
+    const ownerEnded = approval.status === 'pending' ? approvalOwnerEnded(db, approval) : null;
+    if (ownerEnded) {
+      try {
+        approval.status = expireApproval(db, approval.id, { actor: 'system:reconcile', reason: `${ownerEnded}; nothing was run` }).status;
       } catch {}
     }
 
@@ -1042,6 +1051,12 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     if (priorInvocation?.status !== undefined && priorInvocation.status !== 'pending') {
       return { outcome: 'executed', attemptId, toolInvocation: priorInvocation };
     }
+    // Re-read right before running: only a card that is still approved, for a request that is still live, runs.
+    const fresh = getApproval(db, existing.id);
+    const ended = approvalOwnerEnded(db, fresh);
+    if (fresh.status !== 'approved' || ended) {
+      return { outcome: 'denied', attemptId, reason: `${ended ?? `the approval is ${fresh.status}`}; nothing was run` };
+    }
     if (priorInvocation && activeExecutions.has(attemptId)) {
       throw new CoreError('conflict', `capability action for approval '${existing.id}' is already executing`);
     }
@@ -1141,12 +1156,16 @@ export interface ResolveCapabilityApprovalInput {
   actor: string;
   clientId: string;
   idempotencyKey: string;
+  /** Set by the API from the verified principal: the decision came from the Pandesh app over the host transport. */
+  hostVerified?: boolean;
 }
 
 /** The only way a human decision reaches Core: the caller relays exactly the
  * envelope fields from the approval record it was given — it never fabricates
  * or widens them. Resolution reuses `core/domain/approvals.ts` unchanged. */
 export function resolveCapabilityApproval(db: CoreDatabase, input: ResolveCapabilityApprovalInput): ApprovalRecord {
+  // A person's decision only, checked before the policy re-check below can reject or record anything.
+  assertPersonDecision(input.hostVerified, `Approving or rejecting '${input.approvalId}'`);
   const existing = getApproval(db, input.approvalId);
   const summary = existing.summary as Record<string, unknown>;
   const toolName = String(summary.toolName ?? '');
@@ -1203,6 +1222,7 @@ export function resolveCapabilityApproval(db: CoreDatabase, input: ResolveCapabi
     requestedActor: input.actor,
     policyDecision: input.resolution === 'approved' ? 'approved' : 'denied',
     policyReason: String(summary.policyReason ?? (input.resolution === 'approved' ? 'caller approved a Core-reviewed action' : 'caller rejected the action')),
+    hostVerified: input.hostVerified === true,
   });
   const attempt = getAttempt(db, input.attemptId);
   if (attempt.status === 'waiting_for_approval') {

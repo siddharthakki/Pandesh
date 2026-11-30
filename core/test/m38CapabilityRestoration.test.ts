@@ -39,7 +39,7 @@ function registryWithGithub(executor: GithubCommandExecutor): GovernedCapability
 }
 
 function decisionFrom(approval: ApprovalRecord, resolution: 'approved' | 'rejected') {
-  return {
+  return { hostVerified: true,
     approvalId: approval.id,
     resolution,
     attemptId: approval.attemptId,
@@ -178,7 +178,7 @@ describe('M38 listCapabilityActions (webview/restart restoration)', () => {
     // Simulate a restored card that captured the ORIGINAL (now-stale) envelope
     // fields attempting to resolve again with the same (now stale) values.
     expect(() =>
-      resolveCapabilityApproval(db, {
+      resolveCapabilityApproval(db, { hostVerified: true,
         approvalId: action.approvalId,
         resolution: 'rejected',
         attemptId: action.attemptId,

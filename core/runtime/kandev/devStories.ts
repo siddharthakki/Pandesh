@@ -28,12 +28,13 @@ import { findUnsafeDeliveryPaths } from '../missionDeliveryManifest';
 import { appendMessage } from '../../domain/conversations';
 import { latestRuntimeSequence, listRuntimeEventsAfter } from '../../domain/runtimeEvents';
 import type { RuntimeEventRecord } from '../../shared/wireTypes';
-import { KandevClient, kandevHome, type KandevPermission, type KandevSession } from './kandevClient';
+import { KandevClient, kandevHome, kandevScriptsDir, type KandevPermission, type KandevSession } from './kandevClient';
 import { prepareWorkerProfile } from './workerProfile';
 import { gpuLaneLimit } from '../hardwareCapacity';
 import { readChangeDiff, unavailableDiff, type ChangeDiff } from './changeDiff';
 import { automatedChecks, deviceChecks, examineDiff, runAcceptance, validateAcceptanceChecks, type AcceptanceCheck, type VerificationLevel } from './storyAcceptance';
 import { compareTestRuns, judgeTests, runProjectTests, type ProjectTestRun } from './projectTests';
+import { listApprovalEvents } from '../../domain/bridgeApprovals';
 
 export const DEV_ACTOR = 'kkd:dev-coordinator';
 const MAX_VERIFY_RETRIES = 2;
@@ -49,6 +50,78 @@ export const AGENT_IDS: Record<DevAgent, string> = { claude: 'claude-acp', openc
 /** Agents whose default model runs on the local GPU; at most one of them runs at a time. */
 const GPU_AGENTS = new Set<DevAgent>(['opencode', 'hermes']);
 export const usesLocalGpu = (spec: Pick<DevStorySpec, 'agent' | 'model'>) => GPU_AGENTS.has(spec.agent) && (!spec.model || /^(ollama|llama|local)/i.test(spec.model));
+
+interface OpencodeWorkerConfig { model?: unknown; provider?: Record<string, { options?: { baseURL?: unknown } } | undefined> }
+let opencodeConfigCache: { file: string; mtimeMs: number; config: OpencodeWorkerConfig | null } | null = null;
+
+/** The configuration Kandev starts OpenCode workers with (scripts/kandev/opencode-worker.json, passed as OPENCODE_CONFIG), or null. */
+export function opencodeWorkerConfig(): OpencodeWorkerConfig | null {
+  const dir = kandevScriptsDir();
+  if (!dir) return null;
+  const file = path.join(dir, 'opencode-worker.json');
+  try {
+    const mtimeMs = fs.statSync(file).mtimeMs;
+    if (opencodeConfigCache?.file === file && opencodeConfigCache.mtimeMs === mtimeMs) return opencodeConfigCache.config;
+    const config = JSON.parse(fs.readFileSync(file, 'utf8')) as OpencodeWorkerConfig;
+    opencodeConfigCache = { file, mtimeMs, config };
+    return config;
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackUrl(url: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  try {
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return host === 'localhost' || host === '::1' || /^127(\.\d{1,3}){3}$/.test(host);
+  } catch {
+    return false;
+  }
+}
+
+export interface ResolvedWorker {
+  agent: DevAgent;
+  /** The model the worker will really run: the story's, or the worker's own configured default. Null when Pandesh cannot know it. */
+  model: string | null;
+  /** True only when the worker's own configuration proves the model is served on this PC. */
+  local: boolean;
+  /** Who receives the data, in the owner's words. */
+  provider: string;
+}
+
+/**
+ * What a story's worker will really run, and whether that stays on this PC, decided from the worker's actual configuration and
+ * never from a model name alone (a name prefix or an unset model proves nothing: a worker with no model uses its own default).
+ * - Claude and Antigravity always send to their cloud provider.
+ * - OpenCode runs the story's model, or its worker configuration's default. It is local only when that model's provider is
+ *   defined in the worker configuration with a loopback endpoint; dispatch then pins Kandev to exactly that model.
+ * - Hermes reads its own configuration, which Pandesh does not control or read, so it is never proven local.
+ */
+export function resolveWorker(spec: Pick<DevStorySpec, 'agent' | 'model'>): ResolvedWorker {
+  const model = spec.model?.trim() || null;
+  if (spec.agent === 'opencode') {
+    const config = opencodeWorkerConfig();
+    const effective = model ?? (typeof config?.model === 'string' && config.model.trim() ? config.model.trim() : null);
+    const providerId = effective && effective.includes('/') ? effective.slice(0, effective.indexOf('/')) : null;
+    const local = Boolean(providerId) && isLoopbackUrl(config?.provider?.[providerId!]?.options?.baseURL);
+    return {
+      agent: 'opencode', model: effective, local,
+      provider: local ? 'this PC' : effective ? `the provider behind OpenCode model "${effective}"` : 'OpenCode\'s default model provider (not known to Pandesh)',
+    };
+  }
+  if (spec.agent === 'claude') return { agent: 'claude', model: model ?? DEFAULT_CLAUDE_MODEL, local: false, provider: 'Anthropic (Claude, your Claude account; may cost money)' };
+  if (spec.agent === 'antigravity') return { agent: 'antigravity', model, local: false, provider: 'Google (Antigravity)' };
+  return {
+    agent: spec.agent, model, local: false,
+    provider: `Hermes's model provider${model ? ` for "${model}"` : ''} (Hermes reads its own configuration, which Pandesh cannot check)`,
+  };
+}
+
+/** Does this worker send the story outside this PC? Anything not proven local does. */
+export function isCloudWorker(spec: Pick<DevStorySpec, 'agent' | 'model'>): boolean {
+  return !resolveWorker(spec).local;
+}
 
 export interface DevStorySpec {
   kind: 'kkd-dev-story';
@@ -334,14 +407,215 @@ function walk(db: CoreDatabase, story: StoryRecord, chain: StoryStatus[], reason
   return current;
 }
 
+// ---------------------------------------------------------------- cloud workers: the owner's consent
+
+/**
+ * Owner rule: ask before using cloud models. A story on a worker that is not proven local (`resolveWorker`) sends its text and
+ * every repository file the worker reads to that provider, so nothing reaches Kandev for it without the owner's consent for that
+ * very story, worker, model and data scope. Consent is one of two records only Core can write (never a story field, a comment or
+ * an event a client can post):
+ * - a card Core itself raised in the chat (`CLOUD_DISPATCH_CONSENT_TOOL`, requested by `CLOUD_CONSENT_CARD_ACTOR`) and a person
+ *   approved in the Pandesh app (host-verified; Auto, standing grants and API clients never count), listing the story's digest; or
+ * - a binding Core wrote into the Panda Bridge task's own audit trail when that task, approved by the owner for this executor and
+ *   model, created the story (`bindBridgeConsent`).
+ * A story moved to another worker or model, or whose text or spec changed in any way, needs its own consent again.
+ */
+export const CLOUD_DISPATCH_CONSENT_TOOL = 'dev_stories_cloud_dispatch';
+/** The actor Core's chat engine raises its cards with. A card created through the approvals API carries a client actor. */
+export const CLOUD_CONSENT_CARD_ACTOR = 'karkedikha:pi';
+const BINDING_PREFIX = '{"cloudConsentBinding":';
+
+export interface CloudConsentScope {
+  storyId: string;
+  title: string;
+  agent: DevAgent;
+  /** The model the worker will really run (resolved), or null when Pandesh cannot know it. */
+  model: string | null;
+  /** Who receives the data, in the owner's words. */
+  provider: string;
+  repoPath: string;
+  paths: string[];
+  /** Binds the consent to the story, the resolved worker and model, and everything the worker is sent: its text and its whole spec. */
+  digest: string;
+}
+
+/** JSON with object keys sorted, so the same content always gives the same digest. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value as Record<string, unknown>).sort().filter(k => (value as Record<string, unknown>)[k] !== undefined)
+      .map(k => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+/** The consent a story needs before it may run on its worker, or null when the worker is proven local. */
+export function cloudConsentScope(story: StoryRecord): CloudConsentScope | null {
+  const spec = devSpec(story);
+  if (!spec) return null;
+  const worker = resolveWorker(spec);
+  if (worker.local) return null;
+  // Everything that reaches the worker or decides where it runs: the story's text and acceptance criteria, and the whole spec
+  // (repository, branches, paths, verify command, mode, copy or inspection details, file limit, hidden checks). A field left
+  // over from an earlier build (`bridgeConsent`) is ignored: it was client-writable and proves nothing.
+  const { bridgeConsent: _ignored, ...rest } = spec as DevStorySpec & { bridgeConsent?: unknown };
+  const bound = {
+    storyId: story.id, agent: spec.agent, model: worker.model,
+    repoPath: path.resolve(spec.repoPath).toLowerCase(), paths: [...(spec.paths ?? [])].sort(),
+    title: story.title, description: story.description ?? '', acceptanceCriteria: story.acceptanceCriteria ?? [],
+    spec: { ...rest, repoPath: undefined, paths: undefined, model: undefined },
+  };
+  return {
+    storyId: story.id, title: story.title, agent: spec.agent, model: worker.model, provider: worker.provider,
+    repoPath: spec.repoPath, paths: bound.paths, digest: createHash('sha256').update(canonicalJson(bound)).digest('hex'),
+  };
+}
+
+/** The bridge task's approval names this executor and, resolved the same way, this model. */
+function sameWorker(scope: CloudConsentScope, executor: string | null | undefined, model: string | null | undefined): boolean {
+  return executor === scope.agent && resolveWorker({ agent: scope.agent, model: model ?? undefined }).model === scope.model;
+}
+
+/** Where this story's cloud consent comes from ("card appr_…" / "bridge task bt_…"), or null when there is none. */
+export function cloudConsentFor(db: CoreDatabase, story: StoryRecord): string | null {
+  const scope = cloudConsentScope(story);
+  if (!scope) return null;
+  const cards = db.all<{ id: string; summary: string }>(
+    `SELECT id, summary FROM approvals WHERE status = 'approved' AND json_extract(summary, '$.toolName') = ? AND instr(summary, ?) > 0`,
+    [CLOUD_DISPATCH_CONSENT_TOOL, scope.digest],
+  );
+  for (const card of cards) {
+    let consents: Array<{ storyId?: unknown; digest?: unknown }> = [];
+    try { consents = (JSON.parse(card.summary) as { consents?: typeof consents }).consents ?? []; } catch { continue; }
+    if (!consents.some(c => c.storyId === story.id && c.digest === scope.digest)) continue;
+    // Core raised this card itself, so its consent list is Core's. Anyone holding the Core token can create an approval with any
+    // summary through the approvals API; such a card is recorded with that client's actor and proves nothing.
+    const raised = db.get<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM runtime_events WHERE entityId = ? AND eventType = 'approval_requested' AND actor = ?`,
+      [card.id, CLOUD_CONSENT_CARD_ACTOR],
+    );
+    if ((raised?.n ?? 0) === 0) continue;
+    // A person decided it in the Pandesh app: the decision came over the host transport (the app's X-Host-Token; the phone
+    // goes through the app). Core's own actors (Auto, policy) never count, and neither does any API-token client (a script
+    // can drive one and send any client id), the same line the host-only routes draw (`requireHost`).
+    const decided = db.get<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM runtime_events WHERE entityId = ? AND eventType = 'approval_resolved' AND json_extract(metadata, '$.resolution') = 'approved' AND json_extract(metadata, '$.hostVerified') = 1`,
+      [card.id],
+    );
+    if ((decided?.n ?? 0) > 0) return `card ${card.id}`;
+  }
+  // A bridge approval covers only a story that bridge task created, as it was then: Core wrote the task, the story and its digest
+  // into the task's own audit trail when it created the story (bindBridgeConsent). No client can write that trail; shared project
+  // names prove nothing; a story whose text, spec, worker or model changed since needs fresh consent.
+  const bindings = db.all<{ taskId: string; snapshot: string }>(
+    `SELECT taskId, snapshot FROM bridge_task_checkpoints WHERE substr(snapshot, 1, ?) = ? AND instr(snapshot, ?) > 0 AND instr(snapshot, ?) > 0 ORDER BY id`,
+    [BINDING_PREFIX.length, BINDING_PREFIX, story.id, scope.digest],
+  );
+  for (const row of bindings) {
+    let binding: { storyId?: unknown; digest?: unknown } | undefined;
+    try { binding = (JSON.parse(row.snapshot) as { cloudConsentBinding?: typeof binding }).cloudConsentBinding; } catch { continue; }
+    if (binding?.storyId !== story.id || binding.digest !== scope.digest) continue;
+    const task = db.get<{ id: string; executor: string | null; model: string | null }>('SELECT id, executor, model FROM bridge_tasks WHERE id = ?', [row.taskId]);
+    if (task && sameWorker(scope, task.executor, task.model)
+      && listApprovalEvents(db, task.id).some(e => e.event === 'approved' && sameWorker(scope, e.scope?.executor, e.scope?.model))) {
+      return `bridge task ${task.id}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The Panda Bridge created these stories under its task's owner approval: record, in that task's own audit trail, each story and
+ * its digest as created. Only Core calls this (pandaBridge.startAcp); the trail has no client write path.
+ */
+export function bindBridgeConsent(db: CoreDatabase, storyIds: string[], bridgeTaskId: string): void {
+  const task = db.get<{ id: string }>('SELECT id FROM bridge_tasks WHERE id = ?', [bridgeTaskId]);
+  if (!task) throw new CoreError('not_found', `bridge task '${bridgeTaskId}' does not exist`);
+  for (const id of storyIds) {
+    const scope = cloudConsentScope(getStory(db, id));
+    if (!scope) continue;
+    // Its own status value: not a step of the task's timeline (listCheckpoints leaves these rows out).
+    db.run('INSERT INTO bridge_task_checkpoints (taskId, status, detail, snapshot, createdAt) VALUES (?, ?, ?, ?, ?)', [
+      task.id, 'consent_bound', `cloud consent bound to story ${id}`,
+      JSON.stringify({ cloudConsentBinding: { storyId: id, digest: scope.digest, agent: scope.agent, model: scope.model } }), new Date().toISOString(),
+    ]);
+  }
+}
+
+/** The stories a dispatch would hand over: the named ones, or every ready one of the project. */
+export function storiesToDispatch(db: CoreDatabase, input: { projectId: string; storyIds?: string[] }): StoryRecord[] {
+  const all = listStories(db, { projectId: input.projectId, limit: 200 }).filter(s => devSpec(s));
+  return input.storyIds?.length ? all.filter(s => input.storyIds!.includes(s.id)) : all.filter(s => s.status === 'ready');
+}
+
+/** The stories of a dispatch that would run on a cloud worker and have no consent yet (what the owner's card must list). */
+export function cloudConsentNeeded(db: CoreDatabase, input: { projectId: string; storyIds?: string[] }): CloudConsentScope[] {
+  return storiesToDispatch(db, input).flatMap(s => (cloudConsentScope(s) && !cloudConsentFor(db, s) ? [cloudConsentScope(s)!] : []));
+}
+
+/**
+ * Refuses, before anything reaches Kandev, a cloud worker for a story with no consent. Called at every point a worker is
+ * started, restarted, released or messaged for a story, immediately before that transmission and on the story as it is in the
+ * database at that moment, so no caller (chat tool, REST, repair, retry, coordinator) and no change made meanwhile can bypass it.
+ */
+export function assertCloudConsent(db: CoreDatabase, stories: StoryRecord[]): void {
+  const missing = stories.flatMap(s => { const scope = cloudConsentScope(s); return scope && !cloudConsentFor(db, s) ? [scope] : []; });
+  if (!missing.length) return;
+  throw new CoreError(
+    'forbidden',
+    `Not started: ${missing.map(m => `"${m.title}" on ${m.agent}${m.model ? ` (${m.model})` : ''}`).join(', ')} would send the story and the repository files it reads to ${[...new Set(missing.map(m => m.provider))].join(' and ')}, and you have not approved that for ${missing.length === 1 ? 'this story' : 'these stories'}. Nothing was sent. Approve the cloud card in Pandesh, or choose a local worker.`,
+    { reason: 'cloud_consent_required', storyIds: missing.map(m => m.storyId) },
+  );
+}
+
+/** Everything a dispatch sends or decides for a story: its text, its spec and the worker it really resolves to. */
+function dispatchFingerprint(story: StoryRecord): string {
+  const spec = devSpec(story);
+  return canonicalJson({ title: story.title, description: story.description ?? '', acceptanceCriteria: story.acceptanceCriteria ?? [], spec, worker: spec ? resolveWorker(spec) : null });
+}
+
+/** The same check on the story as it is in the database right now (used immediately before each transmission). */
+function assertCloudConsentNow(db: CoreDatabase, storyId: string): void {
+  assertCloudConsent(db, [getStory(db, storyId)]);
+}
+
+/**
+ * Client input to the planner may not carry the bridge's internal fields: `codeCopy` (with the owner's development grant, which
+ * lets mission steps commit in a private copy without a click) and `inspect` are written by Core's Panda Bridge only.
+ */
+export function assertClientPlanInput(input: unknown): void {
+  const stories = (input as { stories?: unknown })?.stories;
+  if (!Array.isArray(stories)) return;
+  for (const s of stories) {
+    if (s && typeof s === 'object' && ('codeCopy' in s || 'inspect' in s || 'bridgeConsent' in s)) {
+      throw new CoreError('invalid_request', 'codeCopy, inspect and bridgeConsent are set by Pandesh itself (Panda Bridge), not by a client plan');
+    }
+  }
+}
+
 /**
  * Hands ready stories to Kandev in dependency order. Story dependencies become Kandev `blocked_by`; overlapping
  * `paths` and the single GPU lane add ordering edges that exist only in Kandev and are recorded on the story.
  */
 export async function dispatchDevStories(db: CoreDatabase, kandev: KandevClient, input: { projectId: string; storyIds?: string[]; conversationId?: string | null; repair?: Record<string, { prompt: string; baseBranch: string }> }): Promise<Array<{ storyId: string; kandevTaskId: string; waitsFor: string[] }>> {
   const all = listStories(db, { projectId: input.projectId, limit: 200 }).filter(s => devSpec(s));
-  const wanted = input.storyIds?.length ? all.filter(s => input.storyIds!.includes(s.id)) : all.filter(s => s.status === 'ready');
+  const wanted = storiesToDispatch(db, input);
   if (!wanted.length) return [];
+  // Owner rule "ask before cloud": checked first, before the sign-in, Kandev or any worktree is touched.
+  assertCloudConsent(db, wanted);
+  // A repair is Core's own (repairDevStory): its prompt is built from the story and the story's own verification output, and its
+  // base is the story's integration branch or the branch Pandesh preserved for this very story. Anything else would widen what
+  // the worker is sent beyond what the owner approved.
+  for (const [id, repair] of Object.entries(input.repair ?? {})) {
+    const spec = devSpec(wanted.find(w => w.id === id) ?? getStory(db, id));
+    if (!spec || !wanted.some(w => w.id === id)) throw new CoreError('invalid_request', `a repair was given for story '${id}', which is not part of this dispatch`);
+    const own = `kkd/preserved/${id.replace(/^story_/, '').slice(0, 8)}-`;
+    if (repair.baseBranch !== spec.integrationBranch && !(repair.baseBranch.startsWith(own) && /^\d+$/.test(repair.baseBranch.slice(own.length)))) {
+      throw new CoreError('invalid_request', `repair base '${repair.baseBranch}' is neither the story's integration branch nor the branch Pandesh preserved for it`);
+    }
+  }
+  // What each story looked like when this dispatch decided to send it (see the transmission check below).
+  const prepared = new Map(wanted.map(s => [s.id, dispatchFingerprint(s)]));
   const profile = prepareWorkerProfile();
   if (wanted.some(s => devSpec(s)!.agent === 'claude') && (!profile.claude.present || (profile.claude.expiresInMin ?? 0) < 20)) {
     throw new CoreError('invalid_request', profile.claude.present
@@ -399,8 +673,17 @@ export async function dispatchDevStories(db: CoreDatabase, kandev: KandevClient,
       const gate = gpuPeers[gpuPeers.length - lanes];
       if (!blockers.has(gate.tid)) blockers.set(gate.tid, `local GPU lane (${lanes} at a time) after "${gate.title}"`);
     }
-    const profileId = await profileFor(kandev, spec.agent, spec.model);
+    // Kandev runs exactly the model consent and locality were decided for (an OpenCode story without a model gets its worker
+    // configuration's default pinned, never whatever profile Kandev lists first).
+    const profileId = await profileFor(kandev, spec.agent, resolveWorker(spec).model ?? undefined);
     const repositoryId = await kandevRepositoryId(kandev, ctx.workspaceId, spec);
+    // The transmission boundary. Everything above awaited Kandev and git, and meanwhile the story, its spec or the worker's
+    // configuration could have changed: re-read the story now, send only what was prepared, and only with consent for it as it is.
+    const current = getStory(db, story.id);
+    assertCloudConsent(db, [current]);
+    if (dispatchFingerprint(current) !== prepared.get(story.id)) {
+      throw new CoreError('conflict', `"${current.title}" changed while its worker was being prepared; nothing was sent for it. Dispatch it again.`);
+    }
     const task = await kandev.tool<{ id: string }>('create_task_kandev', {
       title: story.title.slice(0, 60), external_id: story.id, prompt: input.repair?.[story.id]?.prompt ?? workerPrompt(story, spec), workspace_id: ctx.workspaceId,
       workflow_id: ctx.workflowId, repository_id: repositoryId, base_branch: input.repair?.[story.id]?.baseBranch ?? spec.integrationBranch,
@@ -695,13 +978,18 @@ async function sendFeedback(db: CoreDatabase, kandev: KandevClient, storyId: str
   // be recorded afterwards. Turns are compared against this instant (see handOffEpoch).
   let sentAt = new Date().toISOString();
   try {
+    // A message to a cloud worker is a transmission too: only with the owner's consent for this story and worker, checked on the
+    // story as it is immediately before each send (the relaunch below awaits, and the story may change meanwhile).
+    assertCloudConsentNow(db, storyId);
     try {
       await kandev.sendMessage(taskId, sessionId, text);
     } catch (err) {
       // The session ended (stopped, crashed): relaunch it once and deliver the message to the revived agent.
       if (!/session has ended|not running|no agent/i.test((err as Error).message)) throw err;
+      assertCloudConsentNow(db, storyId);
       await kandev.relaunchSession(taskId, sessionId);
       sentAt = new Date().toISOString();
+      assertCloudConsentNow(db, storyId);
       await kandev.sendMessage(taskId, sessionId, text);
     }
     addComment(db, storyId, { author: DEV_ACTOR, body: `[kkd-dev:feedback-sent] @${sentAt} ${text.split('\n')[0].slice(0, 200)}` });
@@ -1007,6 +1295,18 @@ export async function reconcileDevStories(db: CoreDatabase, kandev: KandevClient
       // once KKD itself has verified and integrated every predecessor: moving it to "In Progress" starts the worker.
       const openPreds = predecessors(db, story.id).filter(d => getStory(db, d).status !== 'done');
       if (story.status === 'implementing' && !openPreds.length && !(await waitsOnOverlap(db, kandev, workspaceId, story, spec)) && !(await waitsOnGpuLane(db, kandev, workspaceId, story, spec))) {
+        // Releasing it starts a worker: a cloud worker only with the owner's consent for this story as it is now (its text,
+        // paths or worker may have changed since it was dispatched).
+        // Checked here and again on the story as it is immediately before the move (the awaits in between may see it change).
+        const heldForConsent = (): boolean => {
+          const now = getStory(db, story.id);
+          const cloud = cloudConsentScope(now);
+          if (!cloud || cloudConsentFor(db, now)) return false;
+          const marker = '[kkd-dev:needs-human] [kkd-dev:cloud-consent-missing]';
+          if (!listComments(db, story.id).some(c => c.author === DEV_ACTOR && c.body.startsWith(marker))) addComment(db, story.id, { author: DEV_ACTOR, body: `${marker} Its predecessors are done, but it was not released: starting the ${cloud.agent} worker sends this story to ${cloud.provider}, which you have not approved for it as it is now.` });
+          return true;
+        };
+        if (heldForConsent()) continue;
         // Kandev must agree the predecessors are complete, or it refuses to start the dependent.
         for (const d of predecessors(db, story.id)) {
           const dt = await kandev.taskByExternalId(workspaceId, d);
@@ -1015,6 +1315,7 @@ export async function reconcileDevStories(db: CoreDatabase, kandev: KandevClient
         }
         ctx ??= await kandevContext(kandev);
         if (ctx.backlogStepId && ctx.runningStepId && task.workflow_step_id === ctx.backlogStepId) {
+          if (heldForConsent()) continue;
           await kandev.tool('move_task_kandev', { task_id: task.id, workflow_id: ctx.workflowId, workflow_step_id: ctx.runningStepId });
           addComment(db, story.id, { author: DEV_ACTOR, body: '[kkd-dev:released] All predecessors are verified and integrated; handed to a worker.' });
         }
@@ -1095,6 +1396,15 @@ export async function reconcileDevStories(db: CoreDatabase, kandev: KandevClient
     const turnOver = Boolean(turn?.completed_at) && session.state !== 'RUNNING' && session.state !== 'STARTING'
       && (!lastFeedback || turn!.started_at > lastFeedback);
     if (status?.needs_resume && status.resume_reason === 'agent_not_running' && !turnOver) {
+      // A restarted cloud worker sends data again: only with the owner's consent for this story and worker, as the story is now
+      // (re-read: the awaits above may have seen it change).
+      const now = getStory(db, story.id);
+      const scope = cloudConsentScope(now);
+      if (scope && !cloudConsentFor(db, now)) {
+        const marker = '[kkd-dev:needs-human] [kkd-dev:cloud-consent-missing]';
+        if (!listComments(db, story.id).some(c => c.author === DEV_ACTOR && c.body.startsWith(marker))) addComment(db, story.id, { author: DEV_ACTOR, body: `${marker} The ${scope.agent} worker stopped and was not restarted: running it sends this story to ${scope.provider}, which you have not approved for it.` });
+        continue;
+      }
       await kandev.relaunchSession(task.id, session.id);
       addComment(db, story.id, { author: DEV_ACTOR, body: '[kkd-dev:resumed] Worker process was gone (restart); relaunched the same agent session.' });
       continue;
@@ -1232,6 +1542,13 @@ function alreadyRepaired(db: CoreDatabase, storyId: string): boolean {
  */
 async function repairOrPark(db: CoreDatabase, kandev: KandevClient, storyId: string, why: string): Promise<boolean> {
   const story = getStory(db, storyId);
+  // A fresh cloud session sends the story again: without the owner's consent for this story and worker it is parked instead.
+  const cloud = cloudConsentScope(story);
+  if (cloud && !cloudConsentFor(db, story)) {
+    walk(db, story, ['blocked'], why);
+    addComment(db, storyId, { author: DEV_ACTOR, body: `[kkd-dev:needs-human] [kkd-dev:cloud-consent-missing] ${why}. Not restarted: a fresh ${cloud.agent} session sends this story to ${cloud.provider}, which you have not approved for it.` });
+    return true;
+  }
   const workspaceId = await kandev.defaultWorkspaceId();
   const task = await kandev.taskByExternalId(workspaceId, storyId);
   if (alreadyRepaired(db, storyId) || !task) {
@@ -1246,7 +1563,8 @@ async function repairOrPark(db: CoreDatabase, kandev: KandevClient, storyId: str
 
 /** Latest verification failure on the story, as the worker should read it. */
 function lastFailure(db: CoreDatabase, storyId: string): string | null {
-  const c = [...listComments(db, storyId)].reverse().find(x => x.body.startsWith('[kkd-dev:verify-failed]'));
+  // Only Core's own record: a repair prompt carries this text to the worker, and clients can post story comments of their own.
+  const c = [...listComments(db, storyId)].reverse().find(x => x.author === DEV_ACTOR && x.body.startsWith('[kkd-dev:verify-failed]'));
   return c ? c.body.replace(/^\[kkd-dev:verify-failed\]\s*/, '') : null;
 }
 
@@ -1260,6 +1578,8 @@ export async function repairDevStory(db: CoreDatabase, kandev: KandevClient, sto
   const story = getStory(db, storyId);
   const spec = devSpec(story);
   if (!spec) throw new CoreError('invalid_request', 'not a development story');
+  // Owner rule "ask before cloud", before Kandev or any worker is touched (the re-dispatch below checks again).
+  assertCloudConsent(db, [story]);
   await kandev.ensureRunning();
   const workspaceId = await kandev.defaultWorkspaceId();
   const task = await kandev.taskByExternalId(workspaceId, storyId);
@@ -1356,6 +1676,8 @@ export async function approveDevStoryReview(db: CoreDatabase, kandev: KandevClie
 export async function retryDevStory(db: CoreDatabase, kandev: KandevClient, storyId: string, note?: string): Promise<void> {
   const story = getStory(db, storyId);
   if (story.status !== 'blocked' && story.status !== 'delivery_approval') throw new CoreError('conflict', `story is ${story.status}, not blocked or waiting for review`);
+  // A retry restarts or messages the worker: owner rule "ask before cloud", before Kandev is touched.
+  assertCloudConsent(db, [story]);
   const open = predecessors(db, storyId).filter(d => getStory(db, d).status !== 'done');
   await kandev.ensureRunning();
   const workspaceId = await kandev.defaultWorkspaceId();
@@ -1370,7 +1692,9 @@ export async function retryDevStory(db: CoreDatabase, kandev: KandevClient, stor
   if (!task || open.length) return; // not dispatched yet, or still waits for predecessors (KKD releases it later)
   const ctx = await kandevContext(kandev);
   if (wasStopped && ctx.runningStepId && task.workflow_step_id !== ctx.runningStepId) {
-    // Stop All parked the task in Backlog; put it back in the step that admits workers.
+    // Stop All parked the task in Backlog; put it back in the step that admits workers. That starts the worker: a transmission,
+    // checked on the story as it is now.
+    assertCloudConsentNow(db, storyId);
     await kandev.tool('move_task_kandev', { task_id: task.id, workflow_id: ctx.workflowId, workflow_step_id: ctx.runningStepId }).catch(() => { /* already there */ });
   }
   const session = (await kandev.sessions(task.id))[0];
@@ -1378,11 +1702,16 @@ export async function retryDevStory(db: CoreDatabase, kandev: KandevClient, stor
   // The stopped/failed session has ended. Relaunch it (agents with ACP session/load keep their context) and start a
   // new turn; verification only counts a turn that starts after this point.
   const status = await kandev.sessionStatus(task.id, session.id).catch(() => null);
-  if (!status?.is_agent_running) await kandev.relaunchSession(task.id, session.id);
-  const spec = devSpec(story)!;
-  await sendFeedback(db, kandev, storyId, task.id, session.id, note ?? [
-    'You were stopped before finishing. Continue this story from where you left off:', '', workerPrompt(story, spec),
-  ].join('\n'));
+  if (!status?.is_agent_running) {
+    assertCloudConsentNow(db, storyId);
+    await kandev.relaunchSession(task.id, session.id);
+  }
+  const current = getStory(db, storyId);
+  const spec = devSpec(current)!;
+  const continuation = ['You were stopped before finishing. Continue this story from where you left off:', '', workerPrompt(current, spec)].join('\n');
+  // A cloud worker receives only what its consent covers: the story itself. The caller's note (free text from an API client or
+  // a model's tool call) is kept on the story's record but never sent to a cloud provider; a local worker gets it as before.
+  await sendFeedback(db, kandev, storyId, task.id, session.id, cloudConsentScope(current) ? continuation : (note ?? continuation));
 }
 
 export interface RetryReport {

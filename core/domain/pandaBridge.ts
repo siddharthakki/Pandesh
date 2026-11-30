@@ -438,7 +438,8 @@ function addCheckpoint(db: CoreDatabase, taskId: string, status: BridgeTaskStatu
 
 export function listCheckpoints(db: CoreDatabase, taskId: string, limit = 100): Array<{ id: number; status: BridgeTaskStatus; detail: string | null; createdAt: string }> {
   return db.all<{ id: number; status: BridgeTaskStatus; detail: string | null; createdAt: string }>(
-    'SELECT id, status, detail, createdAt FROM bridge_task_checkpoints WHERE taskId = ? ORDER BY id DESC LIMIT ?', [taskId, limit],
+    // Cloud-consent bindings (devStories.bindBridgeConsent) are audit records, not steps of the task's timeline.
+    "SELECT id, status, detail, createdAt FROM bridge_task_checkpoints WHERE taskId = ? AND status <> 'consent_bound' ORDER BY id DESC LIMIT ?", [taskId, limit],
   ).reverse();
 }
 

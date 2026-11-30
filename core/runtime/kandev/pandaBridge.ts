@@ -36,7 +36,7 @@ import { asksForTests, isReadOnlyIntent, resolveTaskIntent, type TaskIntent, typ
 import { allDeclarations, BUILTIN_WORKFLOWS, routeTask, trackRecords } from './capabilityRegistry';
 import { judgeTests, type TestComparison } from './projectTests';
 import {
-  DEV_ACTOR, GRANT_REVOKED_TAG, TESTS_TAG, AGENT_IDS, approveDevStoryReview, checkoutFingerprint, devSpec, devStoryChangeDiff, devStoryDetail, devStoryWorkerEvents, dispatchDevStories, planDevStories, retryDevStory, stopDevStory, usesLocalGpu, type DevAgent, type DevStorySpec,
+  DEV_ACTOR, GRANT_REVOKED_TAG, TESTS_TAG, AGENT_IDS, approveDevStoryReview, bindBridgeConsent, checkoutFingerprint, devSpec, devStoryChangeDiff, devStoryDetail, devStoryWorkerEvents, dispatchDevStories, planDevStories, resolveWorker, retryDevStory, stopDevStory, usesLocalGpu, type DevAgent, type DevStorySpec,
 } from './devStories';
 import { unavailableDiff, type ChangeDiff } from './changeDiff';
 
@@ -64,18 +64,14 @@ const KNOWN: Record<BridgeExecutorId, { label: string; binary: string | null; ex
   native: { label: 'Pandesh (native Windows capabilities)', binary: null, external: false },
 };
 
-/** A model name that runs on this PC. Anything else (a provider-prefixed cloud model) is external. */
-export function isLocalModel(model: string | null | undefined): boolean {
-  return !model || /^(ollama|llama|local|lmstudio)/i.test(model);
-}
-
 export function transferInfo(executor: string, model: string | null | undefined): { id: string; label: string; external: boolean } {
   // Registered deterministic services run in-process on this PC; nothing is sent to a model.
   if (executor.startsWith('service:')) return { id: executor, label: executor, external: false };
   const known = KNOWN[executor as BridgeExecutorId];
   const label = known?.label ?? executor;
-  // Unknown executors are treated as external until proven otherwise.
-  const external = known ? (known.external || ((executor === 'opencode' || executor === 'hermes') && !isLocalModel(model))) : true;
+  // Unknown executors are treated as external until proven otherwise. One rule for "runs on this PC" across the bridge and
+  // dev-story dispatch: the worker's real configuration decides (`devStories.resolveWorker`), never the model's name.
+  const external = known ? (known.external || ((executor === 'opencode' || executor === 'hermes') && !resolveWorker({ agent: executor, model: model ?? undefined }).local)) : true;
   return { id: executor, label, external };
 }
 
@@ -618,6 +614,8 @@ async function startAcp(rt: BridgeRuntime, task: BridgeTaskRecord, agent: DevAge
     storyIds = plan.stories.map(s => s.id);
     storyId = storyIds[0]!;
     projectId = plan.projectId;
+    // The owner approved this task (consent gate above): bind it to the stories it just created, as they are now.
+    bindBridgeConsent(db, storyIds ?? [storyId!], task.id);
     attachBridgeExecution(db, task.id, { projectId, storyId, workspacePath: workspace });
   } else if (!storyId && inspection?.mode === 'code') {
     // A5: the change is made in Kandev's worktree of the private copy, verified, held for the owner's review, then integrated onto a
@@ -639,6 +637,8 @@ async function startAcp(rt: BridgeRuntime, task: BridgeTaskRecord, agent: DevAge
     });
     storyId = plan.stories[0].id;
     projectId = plan.projectId;
+    // The owner approved this task (consent gate above): bind it to the stories it just created, as they are now.
+    bindBridgeConsent(db, storyIds ?? [storyId!], task.id);
     attachBridgeExecution(db, task.id, { projectId, storyId, workspacePath: workspace });
   } else if (!storyId && inspection) {
     workspace = inspection.cloneDir;
@@ -658,6 +658,8 @@ async function startAcp(rt: BridgeRuntime, task: BridgeTaskRecord, agent: DevAge
     });
     storyId = plan.stories[0].id;
     projectId = plan.projectId;
+    // The owner approved this task (consent gate above): bind it to the stories it just created, as they are now.
+    bindBridgeConsent(db, storyIds ?? [storyId!], task.id);
     attachBridgeExecution(db, task.id, { projectId, storyId, workspacePath: workspace });
   } else if (!storyId) {
     // No project: an answer-only task (dispatch refused anything that may change files). The worker's working directory is an empty
@@ -675,6 +677,8 @@ async function startAcp(rt: BridgeRuntime, task: BridgeTaskRecord, agent: DevAge
     });
     storyId = plan.stories[0].id;
     projectId = plan.projectId;
+    // The owner approved this task (consent gate above): bind it to the stories it just created, as they are now.
+    bindBridgeConsent(db, storyIds ?? [storyId!], task.id);
     attachBridgeExecution(db, task.id, { projectId, storyId, workspacePath: workspace });
   }
   // A mission retried after a failed start re-dispatches all its steps (handing over is idempotent per story).

@@ -65,7 +65,7 @@ describe('standing write permission for a scheduled routine', () => {
     decider = setInterval(() => {
       for (const a of listPendingApprovals(db)) {
         approvalsAsked += 1;
-        try { resolveApproval(db, a.id, { resolution: 'rejected', attemptId: a.attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'test-operator' }); } catch { /* decided */ }
+        try { resolveApproval(db, a.id, { hostVerified: true, resolution: 'rejected', attemptId: a.attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'test-operator' }); } catch { /* decided */ }
       }
     }, 50);
     taskId = createScheduledTask(db, { title: 'Daily report', instruction: INSTRUCTION, dailyTime: '09:00', timezone: 'UTC', model: 'fake-model', scope: { workspaceRoot: ws, workspaceAccess: 'read_write' } }).id;

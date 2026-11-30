@@ -58,7 +58,8 @@ export function buildPiMemoryBridge(options: BuildPiMemoryBridgeOptions): PiMemo
     })),
     dispatch: (toolName, args) => dispatchCapability(options.db, registry, {
       correlationId: options.correlationId,
-      ...(options.actingAttemptId ? { actingAttemptId: options.actingAttemptId } : {}),
+      // The turn that waits for a memory card and carries it out: when it ends, the card is retired (approvalOwnerEnded).
+      ...(options.actingAttemptId ? { actingAttemptId: options.actingAttemptId, scopeIdentity: options.actingAttemptId } : {}),
       toolName,
       arguments: args,
       cwd: options.cwd,

@@ -131,6 +131,15 @@ import { autoRoutingCandidateModels } from '../domain/modelRouting';
 
 const MAX_LIST_LIMIT = 200;
 
+/**
+ * The caller is the Pandesh app itself (its X-Host-Token over the host transport), the same check the host-only routes
+ * (`requireHost`) make. A client id proves nothing: any holder of the Core bearer token can send any client id.
+ */
+function isTrustedHostCaller(ctx: ApiContext): boolean {
+  const p = ctx.principal;
+  return Boolean(p?.isTrustedHost && p.source === 'host_transport' && !p.isModelOrTool);
+}
+
 function requireIdempotencyKey(ctx: ApiContext): string {
   if (!ctx.idempotencyKey) {
     throw new CoreError('invalid_request', 'Idempotency-Key header is required for mutating requests');
@@ -494,10 +503,11 @@ export function buildRouter(
     }
     return { status: 200, body: await devStories.devStoryDetail(ctx.db, kandevClient, match.params.id) };
   });
-  router.post('/v1/dev-stories/plan', (ctx) => ({
-    status: 201,
-    body: devStories.planDevStories(ctx.db, asRecord(ctx.body) as unknown as devStories.PlanInput),
-  }));
+  router.post('/v1/dev-stories/plan', (ctx) => {
+    // The bridge's internal fields (a private copy with the owner's development grant, an inspection) are Core's, never a client's.
+    devStories.assertClientPlanInput(ctx.body);
+    return { status: 201, body: devStories.planDevStories(ctx.db, asRecord(ctx.body) as unknown as devStories.PlanInput) };
+  });
   router.post('/v1/dev-stories/dispatch', async (ctx) => {
     const body = asRecord(ctx.body);
     const storyIds = Array.isArray(body.storyIds) ? body.storyIds.map(String) : undefined;
@@ -608,6 +618,11 @@ export function buildRouter(
   router.post('/v1/stories', (ctx) => {
     const key = requireIdempotencyKey(ctx);
     const body = asRecord(ctx.body);
+    // A development story's spec decides which worker and model run it, what they are sent and what Core executes for it; only
+    // Core's planner writes it (POST /v1/dev-stories/plan). A client-written one could also forge Core-internal consent fields.
+    if (body.source && typeof body.source === 'object' && 'devStory' in (body.source as Record<string, unknown>)) {
+      throw new CoreError('invalid_request', 'source.devStory is written by Pandesh itself; plan development stories with POST /v1/dev-stories/plan');
+    }
     return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'stories.create' }, ctx.body, () => {
       const created = stories.createStory(ctx.db, {
         projectId: requireString(body, 'projectId'),
@@ -1250,6 +1265,7 @@ export function buildRouter(
           attachmentIds: Array.isArray(body.attachmentIds) ? (body.attachmentIds as string[]) : undefined,
           inputModality: parseInputModality(body.inputModality),
           uiSurface: parseUiSurface(body.uiSurface),
+          personOrigin: isTrustedHostCaller(ctx),
         });
         if (agentId && !submitted.duplicateOfActiveAttempt && !agentScopeForAttempt(ctx.db, submitted.attempt.id)) {
           assignAgentRun(ctx.db, { requestId: submitted.request.id, agentId, conversationRoot: (body.workspaceRoot as string) ?? null });
@@ -1660,7 +1676,7 @@ export function buildRouter(
     return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: `permission.mode:${match.params.id}` }, ctx.body, () =>
       withRuntimeBroadcast(ctx, broadcaster, () => ({
         status: 200,
-        body: permissionModes.setConversationPermissionMode(ctx.db, match.params.id, requireString(body, 'mode') as permissionModes.PermissionMode, ctx.actor),
+        body: permissionModes.setConversationPermissionMode(ctx.db, match.params.id, requireString(body, 'mode') as permissionModes.PermissionMode, ctx.actor, isTrustedHostCaller(ctx)),
       })),
     );
   });
@@ -1678,6 +1694,7 @@ export function buildRouter(
           windowTitle: typeof body.windowTitle === 'string' ? body.windowTitle : null,
           expiresInMinutes: Number(body.expiresInMinutes),
           actor: ctx.actor,
+          hostVerified: isTrustedHostCaller(ctx),
         }),
       })),
     );
@@ -1838,6 +1855,8 @@ export function buildRouter(
         actor: ctx.actor,
         clientId: ctx.clientId,
         idempotencyKey: key,
+        // A worker's fenced credentials prove which attempt it is, not that a person decided: only the app's host transport does.
+        hostVerified: isTrustedHostCaller(ctx),
       }),
     }));
   });
@@ -2030,6 +2049,7 @@ export function buildRouter(
           actor: ctx.actor,
           clientId: ctx.clientId,
           idempotencyKey: key,
+          hostVerified: isTrustedHostCaller(ctx),
         }),
       }));
   });
@@ -2188,6 +2208,7 @@ export function buildRouter(
         actor: ctx.actor,
         clientId: ctx.clientId,
         idempotencyKey: key,
+        hostVerified: isTrustedHostCaller(ctx),
       }),
       resumedAttemptId: findAttemptIdByPendingApproval(ctx.db, approval.id) ?? null,
     }));
@@ -2213,6 +2234,7 @@ export function buildRouter(
           granted: Boolean(body.granted),
           actor: ctx.actor,
           clientId: ctx.clientId,
+          hostVerified: isTrustedHostCaller(ctx),
         }),
       },
     }));
@@ -2327,6 +2349,7 @@ export function buildRouter(
         actor: ctx.actor,
         clientId: ctx.clientId,
         idempotencyKey: key,
+        hostVerified: isTrustedHostCaller(ctx),
       }),
       resumedAttemptId: findAttemptIdByPendingApproval(ctx.db, match.params.id) ?? null,
     }));

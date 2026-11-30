@@ -25,9 +25,12 @@ import { newId, nowIso } from './ids';
 import { recordRuntimeEvent } from './runtimeEvents';
 import { getAttemptContext } from './attemptContext';
 import { classifyPrivacy } from './operatorPlan';
+import { assertPersonDecision } from './personDecision';
 
 export type PermissionMode = 'ask' | 'auto' | 'plan';
 export const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'auto', 'plan'];
+/** How much a mode lets happen without a card: a move up widens authority. */
+const MODE_RANK: Record<PermissionMode, number> = { plan: 0, ask: 1, auto: 2 };
 
 /** Actor recorded on approvals Core resolves itself under a permission mode. */
 export const STANDING_AUTHORIZATION_ACTOR = 'core:standing_authorization';
@@ -92,11 +95,13 @@ export function getConversationPermissionMode(db: CoreDatabase, conversationId: 
  * Changes the mode for the conversation's NEXT turns. Leaving Auto also revokes the conversation's standing
  * authorizations, so the change narrows authority immediately and never leaves a grant behind.
  */
-export function setConversationPermissionMode(db: CoreDatabase, conversationId: string, mode: PermissionMode, actor: string): { mode: PermissionMode; revoked: string[] } {
+export function setConversationPermissionMode(db: CoreDatabase, conversationId: string, mode: PermissionMode, actor: string, hostVerified = false): { mode: PermissionMode; revoked: string[] } {
   if (!PERMISSION_MODES.includes(mode)) throw new CoreError('invalid_request', `permission mode '${String(mode)}' is invalid`);
   return db.transaction(() => {
     if (!db.get('SELECT id FROM conversations WHERE id = ?', [conversationId])) throw new CoreError('not_found', `conversation '${conversationId}' not found`);
     const previous = getConversationPermissionMode(db, conversationId);
+    // Widening (Plan Only -> Ask -> Auto) is a person's decision on a device; anyone may narrow.
+    if (MODE_RANK[mode] > MODE_RANK[previous]) assertPersonDecision(hostVerified, `Changing this chat to ${mode === 'auto' ? 'Auto' : 'Ask'}`);
     db.run(
       `INSERT INTO conversation_permission_modes (conversationId, mode, updatedAt, updatedBy) VALUES (?, ?, ?, ?)
        ON CONFLICT(conversationId) DO UPDATE SET mode = excluded.mode, updatedAt = excluded.updatedAt, updatedBy = excluded.updatedBy`,
@@ -274,7 +279,10 @@ export function createStandingAuthorization(db: CoreDatabase, input: {
   /** Only for desktop_test_window: the exact title of the dedicated test window (must start with PandeshTest). */
   windowTitle?: string | null;
   actor: string;
+  /** The request came from a person in the Pandesh app (host transport). A standing grant is never created otherwise. */
+  hostVerified?: boolean;
 }): StandingAuthorization {
+  assertPersonDecision(input.hostVerified, 'Creating a standing authorization');
   const categories = [...new Set(input.categories)];
   if (categories.length === 0) throw new CoreError('invalid_request', 'choose at least one thing to authorize');
   for (const c of categories) if (!Object.hasOwn(AUTHORIZATION_CATEGORIES, c)) throw new CoreError('invalid_request', `'${c}' is not something a standing authorization can cover`);
@@ -329,7 +337,7 @@ export function revokeStandingAuthorization(db: CoreDatabase, id: string, actor:
 // ------------------------------------------------------------------ freezing at submission
 
 /** Keys a client may never set on a request's tool permission policy: Core derives them. */
-const CORE_OWNED_POLICY_KEYS = ['permission', 'machineControlAuthorized'] as const;
+const CORE_OWNED_POLICY_KEYS = ['permission', 'machineControlAuthorized', 'personOrigin'] as const;
 
 /**
  * Builds the tool permission policy Core stores on a new request: whatever the client sent, minus every key that could
@@ -596,6 +604,8 @@ export function alwaysEscalateReason(toolName: string, args: Record<string, unkn
   if (/purchase|payment|checkout|order|pay_|transfer|invoice|contract|subscribe/.test(name)) return 'purchases, payments and contracts always need your explicit approval';
   if (/delete|trash|remove|kill|terminate|stop_service|uninstall|format/.test(name)) return 'destructive operations always need your explicit approval';
   if (/^(propose_file_change|propose_text_edit|write_file|authorize_mission|print_test_page|delegate_to_opencode)$/.test(name)) return `${toolName} always needs your explicit approval (or a frozen mission envelope)`;
+  // Owner rule "ask before cloud": sending a story and its repository to a cloud worker is never covered by Auto.
+  if (name === 'dev_stories_cloud_dispatch') return 'starting a cloud worker always needs your explicit approval';
   if (/^calendar_/.test(name) && !/^calendar_(list|get|search|find)/.test(name)) return 'calendar changes always need your explicit approval';
   if (args.alwaysAsk === true) return 'destructive operations always need your explicit approval';
   const command = typeof args.command === 'string' ? args.command : '';

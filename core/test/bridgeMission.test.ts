@@ -14,6 +14,7 @@ import { registerProject } from '../domain/projectRegistry';
 import { addComment, getStory, listComments, transitionStory } from '../domain/stories';
 import { cancelBridgeTask, dispatchBridgeTask, missionStories, type BridgeRuntime } from '../runtime/kandev/pandaBridge';
 import { checkoutFingerprint, DEV_ACTOR, devSpec, GRANT_REVOKED_TAG, planDevStories, TESTS_TAG, verifyAndIntegrate } from '../runtime/kandev/devStories';
+import { grantCloudConsent } from './support/cloudConsent';
 import type { KandevClient } from '../runtime/kandev/kandevClient';
 
 const git = (cwd: string, ...a: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, encoding: 'utf8' });
@@ -103,6 +104,7 @@ describe('development grant at verification', () => {
     const p = planDevStories(db, { projectName: 'Panda mission x', repoPath: copy, baseBranch: 'main', integrationBranch: 'panda/mission-x', verify: ['git', 'status', '--porcelain'],
       stories: [{ key: 'divide', title: 'Calc 1/3: divide', agent: 'claude', maxFiles: 20, codeCopy: { projectName: 'Calc', sourcePath: rw, ref: 'main', sourceHead: fp.head, sourceStatusSha: fp.statusSha, testsRequested: true, ...(grant ? { grant } : {}) } }] });
     const storyId = p.stories[0]!.id;
+    grantCloudConsent(db, [storyId]);
     for (const to of ['assigned', 'planning', 'proposal_approval', 'implementing'] as const) transitionStory(db, storyId, { toStatus: to, actor: DEV_ACTOR, reason: 't' });
     const wt = path.join(dir, 'wt'); git(copy, 'worktree', 'add', '-q', '-b', 'feature/w', wt, 'panda/mission-x');
     fs.writeFileSync(path.join(wt, 'src', 'divide.js'), "export const divide = (a, b) => { if (b === 0) throw new RangeError('division by zero'); return a / b; };\n");
@@ -143,6 +145,7 @@ describe('development grant at verification', () => {
     const p = planDevStories(db, { projectName: 'Panda mission x', repoPath: copy, baseBranch: 'main', integrationBranch: 'panda/mission-x', verify: ['git', 'status', '--porcelain'],
       stories: [{ key: 'power', title: 'Calc 2/2: power', agent: 'claude', maxFiles: 20, codeCopy: { projectName: 'Calc', sourcePath: rw, ref: 'main', sourceHead: fp.head, sourceStatusSha: fp.statusSha, testsRequested: true, grant: live, step: 2 } }] });
     const storyId = p.stories[0]!.id;
+    grantCloudConsent(db, [storyId]);
     for (const to of ['assigned', 'planning', 'proposal_approval', 'implementing'] as const) transitionStory(db, storyId, { toStatus: to, actor: DEV_ACTOR, reason: 't' });
     const wt = path.join(dir, 'wt2'); git(copy, 'worktree', 'add', '-q', '-b', 'feature/p', wt, 'panda/mission-x');
     fs.writeFileSync(path.join(wt, 'src', 'power.js'), "import { multiply } from './multiply.js';\nexport const power = (b, e) => { let r = 1; for (let i = 0; i < e; i++) r = multiply(r, b); return r; };\n");

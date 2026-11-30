@@ -122,6 +122,18 @@ foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, [S
 if ($hits.Count -eq 0) { Write-Output "NOT DONE: no window whose title contains '$Window'"; exit 3 }
 if ($hits.Count -gt 1) { Write-Output ("NOT DONE: " + $hits.Count + " windows match '$Window': " + (($hits | ForEach-Object { "'" + $_.Current.Name + "'" }) -join ', ') + ". Use a more exact title."); exit 3 }
 $win = $hits[0]
+# Pandesh never operates its own windows (its approval cards, grants, settings and pairing code live there): a person decides in
+# Pandesh, an agent never does it for them. Own = the window belongs to Core or the app that started Core, or to another process of
+# the same executable, or its title says Pandesh.
+$wpid = [int]$win.Current.ProcessId
+$own = $OwnPids -contains $wpid
+if (-not $own) {
+  try {
+    $wpath = (Get-Process -Id $wpid -ErrorAction Stop).Path
+    foreach ($o in $OwnPids) { try { $opath = (Get-Process -Id $o -ErrorAction Stop).Path; if ($wpath -and $opath -and ($wpath -ieq $opath)) { $own = $true } } catch {} }
+  } catch {}
+}
+if ($own -or ($win.Current.Name -match '^\s*Pandesh\b')) { Write-Output "NOT DONE: '$($win.Current.Name)' is a Pandesh window. Pandesh does not operate its own windows (its approvals, permissions and settings are for you to decide there)."; exit 3 }
 [void][KkdInput]::ShowWindow([IntPtr]$win.Current.NativeWindowHandle, 9)
 [void][KkdInput]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle)
 function Find-El($name) {
@@ -284,6 +296,8 @@ ${SCREENSHOT_CONTENTS_NOTE}`
       `$Element = ${psQuote(String(a.element ?? ''))}`,
       `$Text = ${psQuote(String(a.text ?? ''))}`,
       `$Replace = ${psQuote(a.replace === true ? 'true' : 'false')}`,
+      // Core and the app that started it (the Pandesh desktop): their windows are never operated (see the script).
+      `$OwnPids = @(${[process.pid, process.ppid].filter((p) => Number.isInteger(p) && p > 0).join(', ')})`,
     ].join(String.fromCharCode(10));
     const result = await run(`${header}${String.fromCharCode(10)}${DESKTOP_ACT_SCRIPT}`, { maxOutputChars: 4_000, timeoutMs: 30_000 });
     const out = result.output.trim();
