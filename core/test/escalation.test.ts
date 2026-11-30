@@ -12,7 +12,9 @@ import { submitRequest } from '../domain/submission';
 import { createConversation, listMessages } from '../domain/conversations';
 import { getAttemptContext } from '../domain/attemptContext';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
-import { classifyOfferReply, maybeEscalate, parseParamsB, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { classifyOfferReply, INVENTORY_MAX_STALE_MS, invalidateLocalModelInventory, localInstalledModels, maybeEscalate, parseParamsB, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
 import { getAttempt } from '../domain/attempts';
 
 /** The owner's PC on 2026-11-12 (Ollama /api/show), trimmed. */
@@ -64,6 +66,41 @@ describe('planEscalation', () => {
     expect(parseParamsB('27.3B')).toBe(27.3);
     expect(parseParamsB('137M')).toBeCloseTo(0.137);
     expect(parseParamsB('')).toBeUndefined();
+  });
+});
+
+describe('C4: the inventory survives a brief Ollama outage, boundedly, and never caches a failure (Build 236)', () => {
+  let server: http.Server;
+  let url: string;
+  let showFails = 0;
+  beforeEach(async () => {
+    invalidateLocalModelInventory();
+    showFails = 0;
+    server = http.createServer((req, res) => {
+      const send = (status: number, obj: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+      if (req.url?.startsWith('/api/tags')) return send(200, { models: [{ name: 'gemma4:26b-a4b-it-qat', size: 15e9, details: { parameter_size: '25.2B' } }] });
+      if (req.url?.startsWith('/api/show')) { if (showFails > 0) { showFails -= 1; return send(500, {}); } return send(200, { capabilities: ['completion', 'tools', 'vision'], model_info: {} }); }
+      res.writeHead(404); res.end();
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterEach(async () => { if (server.listening) await new Promise<void>((r) => server.close(() => r())); invalidateLocalModelInventory(); });
+
+  it('reuses the last list while Ollama does not answer, until the bound or an invalidation', async () => {
+    const t0 = Date.now();
+    expect((await localInstalledModels(url, t0))?.map((m) => m.name)).toEqual(['gemma4:26b-a4b-it-qat']);
+    await new Promise<void>((r) => server.close(() => r()));
+    expect((await localInstalledModels(url, t0 + 60_000))?.map((m) => m.name)).toEqual(['gemma4:26b-a4b-it-qat']);
+    expect(await localInstalledModels(url, t0 + INVENTORY_MAX_STALE_MS + 1)).toBeUndefined();
+    invalidateLocalModelInventory();
+    expect(await localInstalledModels(url, t0 + 60_000)).toBeUndefined();
+  });
+
+  it('one failed /api/show does not hide the model\'s capabilities for the next 5 minutes', async () => {
+    showFails = 1;
+    expect((await localInstalledModels(url))?.[0].capabilities).toEqual([]);
+    expect((await localInstalledModels(url))?.[0].capabilities).toEqual(['completion', 'tools', 'vision']);
   });
 });
 

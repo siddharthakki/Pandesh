@@ -79,11 +79,15 @@ export function gpuBudgetBytes(totalVramMb: number | undefined): number | undefi
 interface ShowResult { capabilities: string[]; modelInfo: ModelInfo }
 const showCache = new Map<string, { at: number; value: ShowResult | null }>();
 
-/** `/api/show` for one model, cached for 5 minutes. Null when Ollama does not answer. */
+/**
+ * `/api/show` for one model, cached for 5 minutes. When Ollama does not answer: the last answer it gave for this model
+ * (C4, Build 236: a failed lookup is never cached, so one timeout under load no longer hides the model's capabilities and
+ * reads as "no stronger model is installed" for 5 minutes), or null when it never answered.
+ */
 export async function showModel(baseUrl: string, model: string, now = Date.now()): Promise<ShowResult | null> {
   const key = `${baseUrl}|${model}`;
   const hit = showCache.get(key);
-  if (hit && now - hit.at < 5 * 60_000) return hit.value;
+  if (hit && hit.value && now - hit.at < 5 * 60_000) return hit.value;
   let value: ShowResult | null = null;
   try {
     const res = await fetch(`${baseUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '')}/api/show`, {
@@ -94,6 +98,7 @@ export async function showModel(baseUrl: string, model: string, now = Date.now()
       value = { capabilities: body.capabilities ?? [], modelInfo: body.model_info ?? {} };
     }
   } catch { /* unknown */ }
+  if (!value) return hit?.value ?? null;
   showCache.set(key, { at: now, value });
   return value;
 }

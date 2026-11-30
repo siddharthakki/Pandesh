@@ -27,7 +27,8 @@ import { providerDeclaresNoChat } from '../domain/empiricalRouting';
 import { cloudProviderLabel } from './attemptModelBackend';
 import type { PreferredCloudModel } from './cloudCredentials';
 import { detectGpu } from './hardwareCapacity';
-import { estimateModelBytes, gpuBudgetBytes, modelMemoryProfile, showModel, type ModelMemoryProfile } from './ollamaModelInfo';
+import { clearModelInfoCache, estimateModelBytes, gpuBudgetBytes, modelMemoryProfile, showModel, type ModelMemoryProfile } from './ollamaModelInfo';
+import { clearOllamaCapabilitiesCache } from './ollamaCatalog';
 import { APPROVED_LOCAL_MODELS, approvedRank, isApprovedLocalModel } from '../shared/approvedModels';
 
 /** The context size Pandesh runs local models at (piAgentEngine PI_CONTEXT_WINDOW). */
@@ -148,14 +149,34 @@ export function planEscalation(input: {
     : `${next.name} (${next.paramsB}B) is the next approved model that fits this PC's graphics memory and has not tried this yet` };
 }
 
-/** What Ollama has installed right now, with parameter counts and capabilities. Undefined when Ollama is unreachable. */
-export async function localInstalledModels(baseUrl = process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434'): Promise<InstalledModel[] | undefined> {
+/**
+ * How long the last list Ollama gave stays usable when it does not answer (C4, Build 236). Checked when read; no timer.
+ * The list is the raw inventory only: approval, used-model and capability filters run on every escalation, so a cached
+ * list can never bring back a model that is excluded.
+ */
+export const INVENTORY_MAX_STALE_MS = 10 * 60_000;
+let lastGoodInventory: { baseUrl: string; at: number; models: InstalledModel[] } | null = null;
+
+/** Forget every cached model fact: after a pull or a delete (model availability changed), and for tests. */
+export function invalidateLocalModelInventory(): void {
+  lastGoodInventory = null;
+  clearModelInfoCache();
+  clearOllamaCapabilitiesCache();
+}
+
+/**
+ * What Ollama has installed right now, with parameter counts and capabilities. When Ollama does not answer, the last
+ * list it gave within INVENTORY_MAX_STALE_MS; undefined when there is none.
+ */
+export async function localInstalledModels(baseUrl = process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434', now = Date.now()): Promise<InstalledModel[] | undefined> {
+  const stale = (): InstalledModel[] | undefined =>
+    lastGoodInventory && lastGoodInventory.baseUrl === baseUrl && now - lastGoodInventory.at <= INVENTORY_MAX_STALE_MS ? lastGoodInventory.models : undefined;
   try {
     const tags = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(5_000) });
-    if (!tags.ok) return undefined;
+    if (!tags.ok) return stale();
     const body = await tags.json() as { models?: Array<{ name: string; size?: number; details?: { parameter_size?: string } }> };
     const models = body.models ?? [];
-    return await Promise.all(models.map(async (m) => {
+    const list = await Promise.all(models.map(async (m) => {
       const shown = await showModel(baseUrl, m.name);
       return {
         name: m.name,
@@ -166,8 +187,10 @@ export async function localInstalledModels(baseUrl = process.env.KARKEDIKHA_OLLA
         memory: modelMemoryProfile(m.size, shown?.modelInfo),
       };
     }));
+    lastGoodInventory = { baseUrl, at: now, models: list };
+    return list;
   } catch {
-    return undefined;
+    return stale();
   }
 }
 
