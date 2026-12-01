@@ -131,15 +131,14 @@ const withLog = async (run: (fd: number, file: string) => Promise<void>) => {
 };
 
 describe('a frozen loop is reported while it is frozen (worker thread: its own thread, isolate and event loop)', () => {
-  it('logs FROZEN during a synchronous block (not only after), names the blocking child, masks secrets, keeps paths, logs the resume', async () => {
+  it('logs FROZEN during a synchronous block (not only after), names the blocking child by PID, name, parent and age, never its command line, logs the resume', async () => {
     await withLog(async (fd, file) => {
       const stop = startFrozenLoopWatchdog({ thresholdMs: 400, checkMs: 100, repeatMs: 60_000, logFd: fd, label: 'core', listChildren: true });
       try {
         await new Promise((r) => setTimeout(r, 300)); // worker up, heartbeat flowing
         // The suspected mechanism: a synchronous child holding the loop. It holds it until the worker has written the
         // child listing (a cold PowerShell + CIM query can take longer than a fixed sleep on CI runners), at most 40 s.
-        // A script file keeps the child's command line short, and the evidence arguments come before the (long, on CI) log
-        // path, so they fit the listing's 300-char per-line cap.
+        // Its command line carries secret-looking and path arguments: none of it may reach the log.
         const holder = path.join(path.dirname(file), 'hold.js');
         fs.writeFileSync(holder, `const fs=require('fs');const f=process.argv[process.argv.length-1];const end=Date.now()+40000;`
           + `const t=setInterval(()=>{let s='';try{s=fs.readFileSync(f,'utf8');}catch{}if(s.includes('children while frozen')||Date.now()>end){clearInterval(t);}},100);`);
@@ -154,13 +153,11 @@ describe('a frozen loop is reported while it is frozen (worker thread: its own t
         expect(at).toBeGreaterThanOrEqual(blockStart);
         expect(at).toBeLessThan(blockEnd); // written WHILE the main loop was blocked
         const children = text.split('\n').find((l) => l.includes('children while frozen'))!;
-        expect(children).toMatch(/node/i); // the blocking child is named
-        expect(children).not.toMatch(/Get-CimInstance/); // the listing's own process is left out
+        expect(children).toMatch(/pid \d+ node(\.exe)? ppid \d+ age \d+s/i); // the blocking child: PID, name, parent, age
+        expect(children).not.toMatch(/powershell/i); // the listing's own process is left out
         expect(text).toMatch(/event loop resumed after \d+ ms frozen/);
-        // The worker writes outside the main thread's redaction: secret-looking arguments are masked, paths are not.
-        expect(text).not.toMatch(/hunter2-not-for-logs|Zm9vYmFyYmF6/);
-        expect(text).toMatch(/\[redacted\]/);
-        expect(text).toContain('C:/data/models/blobs/abcdefghij0123456789abcdefghij0123');
+        // The worker writes outside the main thread's redaction, so command lines are never queried: no argument appears.
+        expect(text).not.toMatch(/hunter2-not-for-logs|Zm9vYmFyYmF6|C:\/data\/models|hold\.js|--token/);
       } finally { stop(); }
     });
   }, 60_000);

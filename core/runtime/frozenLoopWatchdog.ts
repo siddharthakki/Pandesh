@@ -42,8 +42,8 @@ const clock = workerData.testClock ? new BigInt64Array(workerData.testClock) : n
 const nowMs = () => Number((clock ? Atomics.load(clock, 0) : process.hrtime.bigint()) / 1000000n);
 let frozenSince = 0, lastReport = 0, listing = false, lastCheck = nowMs(), floor = 0;
 const write = (msg) => { try { fs.writeSync(o.logFd, '[karkedikha-core ' + new Date().toISOString() + '] ' + o.label + ': ' + msg + '\\n'); } catch {} };
-// Core's log is normally redacted on the main thread, which is frozen here: mask anything secret-looking ourselves.
-// Long digit-bearing tokens without path separators are masked; paths stay readable.
+// Core's log is normally redacted on the main thread, which is frozen here. The only free text written is the listing
+// command's own error text on failure: mask anything secret-looking in it.
 const mask = (s) => s
   .replace(/((?:token|key|secret|password|passwd|auth|bearer)[\\w-]*\\s*[=: ]\\s*)\\S+/gi, '$1[redacted]')
   .replace(/(?<![\\\\/])\\b(?=[A-Za-z0-9+_=-]*\\d)[A-Za-z0-9+_=-]{32,}/g, '[redacted]');
@@ -60,8 +60,9 @@ const listChildren = () => {
         const why = err.killed ? 'timed out after 30 s' : 'exit ' + err.code + ': ' + mask(String(errOut || '').replace(/\\s+/g, ' ').trim()).slice(0, 300);
         return done('listing failed (' + why + ')');
       }
-      const lines = String(out).trim().split(/\\r?\\n/).filter((l) => l && !(!win && l.includes('--ppid ' + workerData.pid)));
-      done(lines.map((l) => mask(l).slice(0, 300)).join(' | ').slice(0, 4000));
+      // ps lists itself: its own line (comm "ps") is left out. The fields are PID, name, parent PID and age only.
+      const lines = String(out).trim().split(/\\r?\\n/).map((l) => l.trim()).filter((l) => l && !(!win && /^\\d+\\s+ps\\s/.test(l)));
+      done(lines.map((l) => l.slice(0, 300)).join(' | ').slice(0, 4000));
     });
   } catch (err) { done('listing failed: ' + err.message); }
 };
@@ -92,8 +93,10 @@ setInterval(() => {
 export function listingCommand(pid: number, platform: NodeJS.Platform = process.platform): { file: string; args: string[] } {
   return platform === 'win32'
     // Importing CimCmdlets up front spares command discovery a module scan (measured: not slower, ~0.9 s locally).
-    ? { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', `Import-Module CimCmdlets; Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { "$($_.ProcessId) $($_.Name) since $($_.CreationDate.ToUniversalTime().ToString('o')) :: $($_.CommandLine)" }`] }
-    : { file: 'ps', args: ['-o', 'pid=,etime=,args=', '--ppid', String(pid)] };
+    // Privacy-safe evidence only: PID, executable name, parent PID and age. Command lines are never queried (they can
+    // carry secrets or personal data, and this output bypasses the main thread's log redaction).
+    ? { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', `Import-Module CimCmdlets; Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" -Property ProcessId,Name,ParentProcessId,CreationDate | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { $age = if ($_.CreationDate) { [int]((Get-Date) - $_.CreationDate).TotalSeconds } else { '?' }; "pid $($_.ProcessId) $($_.Name) ppid $($_.ParentProcessId) age $($age)s" }`] }
+    : { file: 'ps', args: ['-o', 'pid=,comm=,ppid=,etimes=', '--ppid', String(pid)] };
 }
 
 /**
