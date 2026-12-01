@@ -97,17 +97,22 @@ export function parseRelativeDuration(raw: string): { ms: number; label: string 
 
 /**
  * A request for the briefing Pandesh can produce from real sources.
+ *
+ * "brief" also accepts the common "breif" transposition. Installed check 2026-12-01: "daily breif" missed every
+ * pattern, went to the model as a free-form turn (2 min 41 s through two bots, no calendar read) instead of the
+ * brief that reads the calendar and mailbox directly.
  */
+const BRIEF = String.raw`b(?:rie|rei)f`;
 const DAILY_BRIEF_PATTERNS: RegExp[] = [
-  /^(?:please\s+)?(?:give|show|send|read)\s+me\s+(?:my\s+|the\s+|a\s+)?(?:daily\s+|today'?s\s+)?brief(?:ing)?(?:\s+for\s+today)?\s*[.!?]?$/i,
+  new RegExp(String.raw`^(?:please\s+)?(?:give|show|send|read)\s+me\s+(?:my\s+|the\s+|a\s+)?(?:daily\s+|today'?s\s+)?${BRIEF}(?:ing)?(?:\s+for\s+today)?\s*[.!?]?$`, 'i'),
   /^(?:please\s+)?what(?:'s| is)\s+on\s+(?:my\s+)?(?:plate|agenda)(?:\s+(?:today|right\s+now))?\s*[.!?]?$/i,
   /^(?:what(?:'s| is)\s+)?(?:on\s+)?my\s+plate\s+(?:today|right\s+now|for\s+today)\s*[.!?]?$/i,
   /^(?:what\s+do\s+i\s+have\s+(?:on\s+)?today)\s*[.!?]?$/i,
   /^(?:what(?:'s| is)\s+)?(?:today'?s|today)\s+(?:schedule|agenda)\s*[.!?]?$/i,
-  /^(?:please\s+)?(?:refresh|update|rerun)\s+(?:my\s+|the\s+)?(?:daily\s+)?brief(?:ing)?\s*[.!?]?$/i,
-  /^(?:daily\s+brief(?:ing)?|my\s+brief(?:ing)?|the\s+brief(?:ing)?)\s*[.!?]?$/i,
+  new RegExp(String.raw`^(?:please\s+)?(?:refresh|update|rerun)\s+(?:my\s+|the\s+)?(?:daily\s+)?${BRIEF}(?:ing)?\s*[.!?]?$`, 'i'),
+  new RegExp(String.raw`^(?:daily\s+${BRIEF}(?:ing)?|my\s+${BRIEF}(?:ing)?|the\s+${BRIEF}(?:ing)?)\s*[.!?]?$`, 'i'),
   /^(?:summar(?:y|ise|ize)\s+(?:my\s+)?day)\s*[.!?]?$/i,
-  /^(?:brief\s+me)\s*[.!?]?$/i,
+  new RegExp(String.raw`^(?:${BRIEF}\s+me)\s*[.!?]?$`, 'i'),
 ];
 
 function looksLikeDailyBrief(text: string): boolean {
@@ -137,7 +142,10 @@ export function isPersonalFact(body: string): boolean {
   if (/^to\s+/i.test(text)) return false; // "remember to call John" is a jotting
   // "our flour supplier is \u2026" / "we deliver on Tuesdays" are facts about the user's own household or business (live demo
   // 2026-11-09: they were saved as a plain note, so memory recall and the Second Brain never found them).
-  return /\b(?:about (?:me|us)|(?:my|our)\s+\w+(?:\s+\w+){0,3}\s+(?:is|are|was|were)|i\s+(?:am|live|work|prefer|like|use|speak|moved)|we\s+(?:are|live|work|prefer|like|use|sell|deliver|open|close|run|own|charge|offer)|i['\u2019]m|we['\u2019]re|(?:is|are)\s+(?:in|at)\s+\w+,?\s+not|correction)\b/i.test(text)
+  // Installed check 2026-12-01: "Remember that I don't like coffee" became a quick note ("Saved note: …"), so no memory
+  // was written and no Allow card was shown: "I like" counted as a fact about the person, "I don't like" did not.
+  // Likes, dislikes and habits, plain or negated, are facts about the person.
+  return /\b(?:about (?:me|us)|(?:my|our)\s+\w+(?:\s+\w+){0,3}\s+(?:is|are|was|were)|i\s+(?:(?:do\s+not|don['’]t|never|no\s+longer|can(?:not|['’]t|\s+not))\s+)?(?:am|live|work|prefer|like|love|enjoy|dislike|hate|use|speak|moved|eat|drink)|we\s+(?:are|live|work|prefer|like|use|sell|deliver|open|close|run|own|charge|offer)|i['\u2019]m|we['\u2019]re|(?:is|are)\s+(?:in|at)\s+\w+,?\s+not|correction)\b/i.test(text)
     || /\bmy\s+(?:home|address|city|name|birthday|timezone|time zone|language|job|company|email|phone)\b/i.test(text)
     // Micro-test FIN-021: "Remember my synthetic test stock watchlist: NVDA and SAP" became a note the next question never
     // found. "my/our <thing>: <value>" is a fact about the user's own things.
