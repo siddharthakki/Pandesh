@@ -184,6 +184,44 @@ describe('Core process (real spawn, real HTTP)', () => {
     expect(fs.readdirSync(backupDir).sort()).toEqual(before.backups);
   });
 
+  // Build 236 review (final P0): the lock file is acquired atomically BEFORE the database is opened. Two Cores started
+  // at the same instant on a database one schema behind (both would migrate it): exactly one proceeds and migrates
+  // (one pre-migration backup), the other opens nothing. With and without a dead owner's lock left behind.
+  for (const withStaleLock of [false, true]) {
+    it(`two Cores starting at the same instant: exactly one opens and migrates the database${withStaleLock ? ' (a dead owner\'s lock is taken over by exactly one)' : ''}`, async () => {
+      const dataDir = makeDataDir();
+      const token = 'integration-test-token';
+      // A database one schema behind, made by a Core that then stopped.
+      const { openCoreDatabase } = await import('../db/openCore');
+      openCoreDatabase(path.join(dataDir, 'core.db')).db.close();
+      const { DatabaseSync } = await import('node:sqlite');
+      const raw = new DatabaseSync(path.join(dataDir, 'core.db'));
+      const latest = Number((raw.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number }).v);
+      raw.prepare('DELETE FROM schema_migrations WHERE version = ?').run(latest);
+      raw.close();
+      if (withStaleLock) {
+        fs.writeFileSync(path.join(dataDir, 'core.lock'), JSON.stringify({ instanceId: 'dead-owner', pid: 2_147_000_000, processStartedAtIso: null, port: 1, apiVersion: 1, coreVersion: 'old', heartbeatAt: new Date().toISOString(), dataDir }));
+      }
+      const outputs = ['', ''];
+      const starters = [spawnCore(dataDir, token), spawnCore(dataDir, token)];
+      starters.forEach((c, i) => { c.stdout?.on('data', (d) => { outputs[i] += String(d); }); c.stderr?.on('data', (d) => { outputs[i] += String(d); }); });
+      const exits = starters.map((c) => new Promise<number | null>((resolve) => c.once('exit', resolve)));
+      const record = await waitForDiscoveryRecord(dataDir);
+      const loserIndex = await Promise.race(exits.map((p, i) => p.then(() => i)));
+      expect(await exits[loserIndex]).toBe(0);
+      expect(outputs[loserIndex]).toMatch(/exiting before opening it/);
+      expect(outputs[loserIndex]).not.toMatch(/database upgraded/);
+      const winner = 1 - loserIndex;
+      expect(record.pid).toBe(starters[winner].pid);
+      expect(outputs[winner]).toMatch(/database upgraded/);
+      const backups = fs.readdirSync(path.join(dataDir, 'migration-backups'));
+      expect(backups).toHaveLength(1);
+      const lockNow = JSON.parse(fs.readFileSync(path.join(dataDir, 'core.lock'), 'utf8'));
+      expect(lockNow.pid).toBe(starters[winner].pid);
+      expect(lockNow.port).toBe(record.port);
+    }, 60_000);
+  }
+
   it('authenticated POST /v1/core/shutdown gracefully removes the discovery record and lock file', async () => {
     // Windows has no POSIX signals: child.kill('SIGTERM') force-terminates without running any JS
     // signal handler, so the only reliable graceful-shutdown path (and the one the real "Restart

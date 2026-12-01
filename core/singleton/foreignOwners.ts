@@ -24,7 +24,8 @@ const PROBE_TIMEOUT_MS = 1_500;
 export async function findForeignLiveOwners(input: {
   lockFilePath: string;
   discoveryRecordPath: string;
-  db: CoreDatabase;
+  /** Absent before the database is opened (Build 236): only the lock file's owner is probed then. */
+  db?: CoreDatabase;
   token: string;
   dataDir: string;
   fetchImpl?: typeof fetch;
@@ -38,7 +39,7 @@ export async function findForeignLiveOwners(input: {
   }
   let owner: { instanceId: string; pid: number; dataDir?: string } | undefined;
   try {
-    owner = getCurrentOwner(input.db);
+    owner = input.db ? getCurrentOwner(input.db) : undefined;
   } catch {
     owner = undefined;
   }

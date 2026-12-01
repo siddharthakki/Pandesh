@@ -34,7 +34,8 @@ import { createLocalVisionInspector } from './runtime/localVisionInspector';
 import { createHermesSkillCapabilityAdapter } from './runtime/hermesSkillCapability';
 import { createBotCapabilityAdapter } from './runtime/bots/botCapability';
 import { createPortProcessManager } from './runtime/portManager';
-import { acquireSingleton, liveLockOwnerOfThisProfile } from './singleton/acquireSingleton';
+import { acquireLockFile, claimSingletonDatabase } from './singleton/acquireSingleton';
+import { removeLockFile } from './singleton/lockFile';
 import { sweepTaskWorkspaces } from './runtime/kandev/workspaceSweep';
 import { findForeignLiveOwners } from './singleton/foreignOwners';
 import { watchEventLoopStalls } from './runtime/eventLoopWatch';
@@ -393,11 +394,17 @@ async function main(): Promise<void> {
   const coreVersion = resolveCoreVersion();
   const startedAt = new Date().toISOString();
 
-  // Build 236 review (B): a live Core of this profile already holds the lock: exit BEFORE opening the database, so no
-  // migration, pre-migration backup, backup prune or write happens under the running Core.
-  const liveOwner = liveLockOwnerOfThisProfile(paths.lockFilePath, dataDir);
-  if (liveOwner) {
-    console.log(`[karkedikha-core ${new Date().toISOString()}] another Core instance already owns this database (lock file held by a live owner, pid ${liveOwner.pid}); exiting before opening it`);
+  const instanceId = crypto.randomUUID();
+
+  // Build 236 review (final P0): ATOMICALLY take this profile's lock file BEFORE the database is opened. Of two Cores
+  // starting at once exactly one ever opens, migrates, backs up or prunes it; the other exits having opened nothing.
+  // A lock copied from another profile (a Build 160 one names no directory) is recognised by asking the live Core it
+  // names which directory it serves; a dead owner's lock is taken over by exactly one starter.
+  const lockForeign = await findForeignLiveOwners({ lockFilePath: paths.lockFilePath, discoveryRecordPath: paths.discoveryRecordPath, token: token as string, dataDir })
+    .catch(() => new Set<string>());
+  const lock = acquireLockFile({ lockFilePath: paths.lockFilePath, instanceId, apiVersion: CORE_API_VERSION, coreVersion, dataDir, foreignInstanceIds: lockForeign });
+  if (!lock.acquired) {
+    console.log(`[karkedikha-core ${new Date().toISOString()}] another Core instance already owns this database (${lock.reason}); exiting before opening it`);
     process.exit(0);
     return;
   }
@@ -415,11 +422,11 @@ async function main(): Promise<void> {
     } else {
       console.error(`[karkedikha-core ${new Date().toISOString()}] database_failed: unexpected error opening database`, err);
     }
+    removeLockFile(paths.lockFilePath);
     process.exit(1);
     return;
   }
 
-  const instanceId = crypto.randomUUID();
   const broadcaster = new EventBroadcaster();
   const requestedPort = process.env.KARKEDIKHA_CORE_PORT ? Number(process.env.KARKEDIKHA_CORE_PORT) : undefined;
   const connectorRegistry = buildConnectorRegistry(dataDir, db);
@@ -485,20 +492,17 @@ async function main(): Promise<void> {
     token: token as string,
     dataDir,
   }).catch(() => new Set<string>());
+  // What the lock-file check proved before the database was opened still holds: this process has since replaced that
+  // lock, so the copied owner it named can no longer be probed through it (the launcher may also have dropped the
+  // copied discovery record).
+  for (const id of lockForeign) foreignInstanceIds.add(id);
   if (foreignInstanceIds.size > 0) {
     redactedLog(`ignoring ${foreignInstanceIds.size} lock/claim record(s) copied from another profile's running Core`);
   }
 
-  const singleton = acquireSingleton({
-    lockFilePath: paths.lockFilePath,
-    db,
-    port: api.port,
-    apiVersion: CORE_API_VERSION,
-    coreVersion,
-    instanceId,
-    dataDir,
-    foreignInstanceIds,
-  });
+  // The second layer: this process already holds the lock file (taken before the database was opened); now the
+  // authoritative database claim. Losing it releases the lock file.
+  const singleton = claimSingletonDatabase({ lockFilePath: paths.lockFilePath, db, record: lock.record, dataDir, foreignInstanceIds });
 
   if (!singleton.acquired) {
     redactedLog(`another Core instance already owns this database (${singleton.reason}); exiting`);
@@ -509,6 +513,7 @@ async function main(): Promise<void> {
   }
 
   const singletonHandle = singleton.handle;
+  singletonHandle.setPort?.(api.port);
   singletonHandle.startHeartbeat();
 
   // Build 236 (F2/F6): every boot reconciliation runs only now that this Core owns the database. A Core that lost the race

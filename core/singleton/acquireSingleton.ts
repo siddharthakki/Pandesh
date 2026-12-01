@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
 import type { CoreDatabase } from '../db/connection';
 import { tryCreateLockFile, readLockFile, writeLockFileAtomic, removeLockFile, type LockRecord } from './lockFile';
 import { checkStaleness, HEARTBEAT_INTERVAL_MS } from './staleness';
@@ -7,6 +8,8 @@ import { getProcessStartTimeIso } from './processStartTime';
 
 export interface SingletonHandle {
   instanceId: string;
+  /** Records the API port in the lock once the server listens (the lock is taken before, with port 0). */
+  setPort?(port: number): void;
   startHeartbeat(): void;
   stopHeartbeat(): void;
   release(): void;
@@ -34,21 +37,127 @@ export interface AcquireSingletonInput {
 
 export type AcquireSingletonResult = { acquired: true; handle: SingletonHandle } | { acquired: false; reason: string };
 
+export interface AcquireLockFileInput {
+  lockFilePath: string;
+  instanceId: string;
+  apiVersion: number;
+  coreVersion: string;
+  dataDir?: string;
+  /** 0 until the API listens; the owner rewrites the record with its port (see SingletonHandle.setPort). */
+  port?: number;
+  foreignInstanceIds?: ReadonlySet<string>;
+}
+
+export type AcquireLockFileResult = { acquired: true; record: LockRecord } | { acquired: false; reason: string };
+
+/** A takeover marker older than this was left by a starter that died mid-takeover. */
+const TAKEOVER_STALE_MS = 30_000;
+
+function tryCreateTakeover(takeoverPath: string): boolean {
+  try {
+    const fd = fs.openSync(takeoverPath, 'wx', 0o600);
+    try { fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() })); } finally { fs.closeSync(fd); }
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw err;
+  }
+}
+
 /**
- * Build 236 review (B): the live Core of THIS profile that holds the lock file, if any — read without opening the
- * database. Core checks it before it opens the database, so a second Core (a newer build included) never migrates,
- * backs up or prunes the database a running Core is using. A lock that names another profile's directory, or whose
- * owner is gone, is not one. The full two-layer acquisition below still decides; this only refuses early.
+ * Build 236 review (final P0): ATOMICALLY acquire this profile's lock file — the existing OS-level mutex (`wx`
+ * create) — BEFORE the database is opened, so of two Cores starting at the same instant exactly one ever opens,
+ * migrates, backs up or prunes the database. Database ownership is established afterwards (claimSingletonDatabase).
+ *
+ * - No lock: the exclusive create decides; exactly one starter wins.
+ * - A live owner of this profile: refused, nothing is touched.
+ * - A stale lock (its owner is gone) or one copied from another profile (it names another directory, or a live Core
+ *   proven to serve another directory — `foreignInstanceIds`): taken over by exactly one starter. The takeover runs
+ *   under a second exclusive marker (`<lock>.takeover`), so two starters that both saw the same stale lock cannot both
+ *   remove it: the one without the marker stops, and a third starter that creates the lock meanwhile simply wins.
  */
-export function liveLockOwnerOfThisProfile(lockFilePath: string, dataDir: string): LockRecord | null {
-  const existing = readLockFile(lockFilePath);
-  if (!existing) return null;
-  // Only a lock that RECORDS this profile's directory is provably ours. A legacy lock without one (a Build 160 profile,
-  // possibly copied from another profile whose Core is alive) goes through the full acquisition, which asks that Core
-  // which directory it serves (findForeignLiveOwners) — refusing it here would block a copied profile for ever.
-  if (!existing.dataDir || isForeignOwner(existing, dataDir, {})) return null;
-  const staleness = checkStaleness({ pid: existing.pid, processStartedAtIso: existing.processStartedAtIso, heartbeatAt: existing.heartbeatAt });
-  return staleness.stale || existing.pid === process.pid ? null : existing;
+export function acquireLockFile(input: AcquireLockFileInput): AcquireLockFileResult {
+  const record: LockRecord = {
+    instanceId: input.instanceId,
+    pid: process.pid,
+    processStartedAtIso: getProcessStartTimeIso(process.pid),
+    port: input.port ?? 0,
+    apiVersion: input.apiVersion,
+    coreVersion: input.coreVersion,
+    heartbeatAt: new Date().toISOString(),
+    ...(input.dataDir ? { dataDir: input.dataDir } : {}),
+  };
+  const takeoverPath = `${input.lockFilePath}.takeover`;
+  for (let round = 0; round < 3; round += 1) {
+    if (tryCreateLockFile(input.lockFilePath, record)) return { acquired: true, record };
+    const existing = readLockFile(input.lockFilePath);
+    if (!existing) continue; // removed between our create and our read: try the exclusive create again
+    const foreign = isForeignOwner(existing, input.dataDir, { foreignInstanceIds: input.foreignInstanceIds });
+    const stale = foreign || checkStaleness({ pid: existing.pid, processStartedAtIso: existing.processStartedAtIso, heartbeatAt: existing.heartbeatAt }).stale;
+    if (!stale) return { acquired: false, reason: `lock file held by a live owner (pid ${existing.pid})` };
+    if (!tryCreateTakeover(takeoverPath)) {
+      let age = 0;
+      try { age = Date.now() - fs.statSync(takeoverPath).mtimeMs; } catch { continue; } // the other takeover just ended
+      if (age > TAKEOVER_STALE_MS) { removeLockFile(takeoverPath); continue; }
+      return { acquired: false, reason: 'another starter is taking over the stale lock' };
+    }
+    try {
+      const again = readLockFile(input.lockFilePath);
+      if (again && again.instanceId !== existing.instanceId) return { acquired: false, reason: 'the lock changed hands while it was being taken over' };
+      removeLockFile(input.lockFilePath);
+      if (tryCreateLockFile(input.lockFilePath, record)) return { acquired: true, record };
+      return { acquired: false, reason: 'lost the lock-file creation race to another process' };
+    } finally {
+      removeLockFile(takeoverPath);
+    }
+  }
+  return { acquired: false, reason: 'the lock file kept changing; another Core is starting' };
+}
+
+/**
+ * The second layer, once this process holds the lock file and has opened the database: the authoritative
+ * `singleton_owner` claim. Losing it releases the lock file this process holds.
+ */
+export function claimSingletonDatabase(input: {
+  lockFilePath: string;
+  db: CoreDatabase;
+  record: LockRecord;
+  dataDir?: string;
+  foreignInstanceIds?: ReadonlySet<string>;
+}): AcquireSingletonResult {
+  const { record } = input;
+  const dbClaim = claimDatabaseOwnership(input.db, { instanceId: record.instanceId, pid: record.pid, processStartedAtIso: record.processStartedAtIso, dataDir: input.dataDir }, { foreignInstanceIds: input.foreignInstanceIds });
+  if (!dbClaim.claimed) {
+    removeLockFile(input.lockFilePath);
+    return { acquired: false, reason: `database is already owned by instance ${dbClaim.existingOwner.instanceId}` };
+  }
+  let current = record;
+  let heartbeatTimer: NodeJS.Timeout | null = null;
+  const handle: SingletonHandle = {
+    instanceId: record.instanceId,
+    setPort(port: number) {
+      current = { ...current, port, heartbeatAt: new Date().toISOString() };
+      writeLockFileAtomic(input.lockFilePath, current);
+    },
+    startHeartbeat() {
+      if (heartbeatTimer) return;
+      heartbeatTimer = setInterval(() => {
+        current = { ...current, heartbeatAt: new Date().toISOString() };
+        writeLockFileAtomic(input.lockFilePath, current);
+        heartbeatOwnership(input.db, record.instanceId);
+      }, HEARTBEAT_INTERVAL_MS);
+      heartbeatTimer.unref();
+    },
+    stopHeartbeat() {
+      if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+    },
+    release() {
+      handle.stopHeartbeat();
+      releaseOwnership(input.db, record.instanceId);
+      removeLockFile(input.lockFilePath);
+    },
+  };
+  return { acquired: true, handle };
 }
 
 /**
@@ -59,75 +168,12 @@ export function liveLockOwnerOfThisProfile(lockFilePath: string, dataDir: string
  * own) this database, and this process must not serve traffic.
  */
 export function acquireSingleton(input: AcquireSingletonInput): AcquireSingletonResult {
-  const instanceId = input.instanceId ?? crypto.randomUUID();
-  const pid = process.pid;
-  const processStartedAtIso = getProcessStartTimeIso(pid);
-
-  const foreign = { foreignInstanceIds: input.foreignInstanceIds };
-  const existingLock = readLockFile(input.lockFilePath);
-  if (existingLock) {
-    // A lock copied from another profile names a live Core that does not serve
-    // this directory; it is as stale as a lock whose process is gone.
-    const copiedFromAnotherProfile = isForeignOwner(existingLock, input.dataDir, foreign);
-    const staleness = copiedFromAnotherProfile
-      ? { stale: true }
-      : checkStaleness({
-        pid: existingLock.pid,
-        processStartedAtIso: existingLock.processStartedAtIso,
-        heartbeatAt: existingLock.heartbeatAt,
-      });
-    if (!staleness.stale) {
-      return { acquired: false, reason: `lock file held by a live owner (pid ${existingLock.pid})` };
-    }
-    removeLockFile(input.lockFilePath);
-  }
-
-  const record: LockRecord = {
-    instanceId,
-    pid,
-    processStartedAtIso,
-    port: input.port,
-    apiVersion: input.apiVersion,
-    coreVersion: input.coreVersion,
-    heartbeatAt: new Date().toISOString(),
-    ...(input.dataDir ? { dataDir: input.dataDir } : {}),
-  };
-
-  if (!tryCreateLockFile(input.lockFilePath, record)) {
-    return { acquired: false, reason: 'lost the lock-file creation race to another process' };
-  }
-
-  const dbClaim = claimDatabaseOwnership(input.db, { instanceId, pid, processStartedAtIso, dataDir: input.dataDir }, foreign);
-  if (!dbClaim.claimed) {
-    // Won the OS-level race (possibly against a stale lock file) but the DB says a fresher owner
-    // already exists — DB ownership is authoritative, so back out of the lock file we just wrote.
-    removeLockFile(input.lockFilePath);
-    return { acquired: false, reason: `database is already owned by instance ${dbClaim.existingOwner.instanceId}` };
-  }
-
-  let heartbeatTimer: NodeJS.Timeout | null = null;
-  const handle: SingletonHandle = {
-    instanceId,
-    startHeartbeat() {
-      if (heartbeatTimer) return;
-      heartbeatTimer = setInterval(() => {
-        const now = new Date().toISOString();
-        writeLockFileAtomic(input.lockFilePath, { ...record, heartbeatAt: now });
-        heartbeatOwnership(input.db, instanceId);
-      }, HEARTBEAT_INTERVAL_MS);
-      heartbeatTimer.unref();
-    },
-    stopHeartbeat() {
-      if (heartbeatTimer) {
-        clearInterval(heartbeatTimer);
-        heartbeatTimer = null;
-      }
-    },
-    release() {
-      handle.stopHeartbeat();
-      releaseOwnership(input.db, instanceId);
-      removeLockFile(input.lockFilePath);
-    },
-  };
-  return { acquired: true, handle };
+  // One mechanism (Build 236 review): the atomic lock-file layer, then the database claim. Core itself runs the two
+  // layers apart, the lock file before it opens the database (core/index.ts).
+  const lock = acquireLockFile({
+    lockFilePath: input.lockFilePath, instanceId: input.instanceId ?? crypto.randomUUID(), apiVersion: input.apiVersion,
+    coreVersion: input.coreVersion, dataDir: input.dataDir, port: input.port, foreignInstanceIds: input.foreignInstanceIds,
+  });
+  if (!lock.acquired) return lock;
+  return claimSingletonDatabase({ lockFilePath: input.lockFilePath, db: input.db, record: lock.record, dataDir: input.dataDir, foreignInstanceIds: input.foreignInstanceIds });
 }
