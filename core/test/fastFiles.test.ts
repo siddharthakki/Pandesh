@@ -1,0 +1,111 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { searchContent, findFiles, findRipgrep, globToRegExp } from '../runtime/fastFiles';
+import { parseRegQuery, resolveUserFolderAlias, userFolders } from '../platform/userFolders';
+
+/**
+ * Build 247 Fast Files. Live baseline 2026-12-01: chat matched file NAMES only, so "find the invoice that mentions
+ * Acme" meant listing folders and reading files one model round at a time. These tests run both engines (ripgrep when
+ * this PC has it, and the Node fallback) over the same small tree.
+ */
+let dir: string;
+beforeAll(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fastfiles-'));
+  const w = (rel: string, text: string | Buffer) => { const p = path.join(dir, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); };
+  w('notes/meeting.md', '# Meeting\nAgenda\nThe Acme invoice is overdue\n');
+  w('notes/todo.txt', 'buy milk\ncall ACME support\n');
+  w('src/app.ts', 'export const total = 42;\n// acme helper\n');
+  w('node_modules/pkg/index.js', 'acme inside node_modules\n');
+  w('secrets/.env', 'ACME_TOKEN=abc\n');
+  w('bin/blob.dat', Buffer.from([0, 1, 2, 65, 99, 109, 101, 0]));
+  w('reports/2026/q4-invoice.pdf', 'fake pdf');
+});
+afterAll(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+const engines: Array<{ name: string; forceNode: boolean }> = [{ name: 'node', forceNode: true }];
+if (findRipgrep()) engines.push({ name: 'ripgrep', forceNode: false });
+
+for (const e of engines) {
+  describe(`searchContent (${e.name})`, () => {
+    it('finds text inside files with path and line, case-insensitive by default, skipping node_modules and binaries', async () => {
+      const r = await searchContent({ pattern: 'acme', roots: [dir], forceNode: e.forceNode });
+      const hits = r.matches.map((m) => `${path.relative(dir, m.path).replace(/\\/g, '/')}:${m.line}`).sort();
+      expect(hits).toEqual(['notes/meeting.md:3', 'notes/todo.txt:2', 'src/app.ts:2']);
+      expect(r.engine).toBe(e.name);
+    });
+
+    it('narrows by glob and honours the exclude predicate (credential files)', async () => {
+      const md = await searchContent({ pattern: 'acme', roots: [dir], glob: '*.md', forceNode: e.forceNode });
+      expect(md.matches.map((m) => path.basename(m.path))).toEqual(['meeting.md']);
+      const excl = await searchContent({ pattern: 'acme', roots: [dir], exclude: (p) => p.endsWith('todo.txt'), forceNode: e.forceNode });
+      expect(excl.matches.some((m) => m.path.endsWith('todo.txt'))).toBe(false);
+    });
+
+    it('treats the pattern as plain text unless regex is set', async () => {
+      const plain = await searchContent({ pattern: 'total = 4.', roots: [dir], forceNode: e.forceNode });
+      expect(plain.matches).toHaveLength(0);
+      const re = await searchContent({ pattern: 'total = 4.', roots: [dir], regex: true, forceNode: e.forceNode });
+      expect(re.matches.map((m) => path.basename(m.path))).toEqual(['app.ts']);
+    });
+
+    it('caps results and says so', async () => {
+      const r = await searchContent({ pattern: 'a', roots: [dir], maxResults: 1, forceNode: e.forceNode });
+      expect(r.matches).toHaveLength(1);
+      expect(r.truncated).toBe(true);
+    });
+  });
+
+  describe(`findFiles (${e.name})`, () => {
+    it('finds by glob and by part of a name', async () => {
+      const pdf = await findFiles({ glob: '**/*.pdf', roots: [dir], forceNode: e.forceNode });
+      expect(pdf.files.map((f) => path.basename(f.path))).toEqual(['q4-invoice.pdf']);
+      const part = await findFiles({ glob: 'invoice', roots: [dir], forceNode: e.forceNode });
+      expect(part.files.map((f) => path.basename(f.path))).toEqual(['q4-invoice.pdf']);
+    });
+  });
+}
+
+describe('globToRegExp', () => {
+  it('matches names anywhere and path globs', () => {
+    expect(globToRegExp('*.md').test('a/b/c.md')).toBe(true);
+    expect(globToRegExp('src/**/*.ts').test('src/x/y/z.ts')).toBe(true);
+    expect(globToRegExp('src/**/*.ts').test('lib/z.ts')).toBe(false);
+    expect(globToRegExp('*.{md,txt}').test('n/t.txt')).toBe(true);
+  });
+});
+
+describe('user folders (real locations, never an invented account)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'home-'));
+  const docsElsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'onedrive-docs-'));
+  fs.mkdirSync(path.join(home, 'Downloads'));
+  fs.mkdirSync(path.join(home, 'Desktop'));
+  const shell = new Map([['Personal', docsElsewhere], ['{374DE290-123F-4565-9164-39C4925E467B}', '%NO_SUCH_VAR%\\Downloads']]);
+  const folders = userFolders({ home, shellValues: shell });
+
+  it('reads moved folders from the shell key and falls back to <home>\\<Name>', () => {
+    expect(folders.Documents).toBe(fs.realpathSync.native(docsElsewhere));
+    expect(folders.Downloads).toBe(fs.realpathSync.native(path.join(home, 'Downloads')));
+    expect(folders.Desktop).toBe(fs.realpathSync.native(path.join(home, 'Desktop')));
+  });
+
+  it('resolves "Downloads", "~/Desktop" and an invented C:\\Users\\<other>\\Documents to the real folder', () => {
+    expect(resolveUserFolderAlias('Downloads', folders, home)).toBe(folders.Downloads);
+    expect(resolveUserFolderAlias('my documents', folders, home)).toBe(folders.Documents);
+    expect(resolveUserFolderAlias('~/Desktop/a.txt', folders, home)).toBe(path.join(folders.Desktop!, 'a.txt'));
+    expect(resolveUserFolderAlias('C:\\Users\\SomeoneInvented\\Documents\\cv.pdf', folders, home)).toBe(path.join(folders.Documents!, 'cv.pdf'));
+  });
+
+  it('leaves ordinary paths alone', () => {
+    expect(resolveUserFolderAlias('D:\\Work\\Downloads', folders, home)).toBe('D:\\Work\\Downloads');
+    expect(resolveUserFolderAlias('notes.md', folders, home)).toBe('notes.md');
+  });
+
+  it('parses reg query output', () => {
+    const out = 'HKEY_CURRENT_USER\\...\\User Shell Folders\r\n    Personal    REG_EXPAND_SZ    %USERPROFILE%\\Documents\r\n    Desktop    REG_SZ    D:\\Desk\r\n';
+    const m = parseRegQuery(out);
+    expect(m.get('Personal')).toBe('%USERPROFILE%\\Documents');
+    expect(m.get('Desktop')).toBe('D:\\Desk');
+  });
+});

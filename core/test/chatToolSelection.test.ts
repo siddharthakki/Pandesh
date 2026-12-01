@@ -5,7 +5,7 @@ import { buildPiCapabilityBridge } from '../runtime/piCapabilityBridge';
 import { GovernedCapabilityRegistry } from '../runtime/governedCapability';
 
 const NATIVE = [
-  'get_system_info', 'open_local_file', 'list_system_drives', 'request_search_permission', 'find_project_roots', 'search_files', 'resolve_time',
+  'get_system_info', 'open_local_file', 'list_system_drives', 'request_search_permission', 'find_project_roots', 'search_files', 'search_content', 'find_files', 'resolve_time',
   'dev_stories_plan', 'dev_stories_status', 'create_reminder', 'list_reminders', 'create_note', 'update_task_outcome',
   'create_commitment', 'create_wish_goal', 'wish_order', 'schedule_task', 'get_briefing_data', 'web_research',
   'list_directory', 'read_file', 'write_file', 'run_checks', 'delegate_to_opencode', 'calculate', 'list_printers',
@@ -74,7 +74,7 @@ describe('base set', () => {
     for (const q of ['What is the capital of Australia?', 'Who wrote Faust?', 'What is 17 times 23?', 'Explain how a heat pump works.']) {
       const o = offered(q);
       for (const n of ['request_tools', 'resolve_time', 'calculate', 'memory_recall']) expect(o.has(n), `${q} ${n}`).toBe(true);
-      for (const n of ['list_directory', 'read_file', 'write_file', 'search_files', 'get_system_info', 'update_task_outcome', 'open_app', 'move_file']) expect(o.has(n), `${q} ${n}`).toBe(false);
+      for (const n of ['list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'find_files', 'get_system_info', 'update_task_outcome', 'open_app', 'move_file']) expect(o.has(n), `${q} ${n}`).toBe(false);
     }
   });
 

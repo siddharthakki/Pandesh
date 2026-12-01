@@ -1693,6 +1693,8 @@ export function buildRouter(
       authorizations: permissionModes.listStandingAuthorizations(ctx.db, match.params.id).map((a) => ({ ...a, active: permissionModes.isActive(a) })),
       categories: permissionModes.AUTHORIZATION_CATEGORIES,
       maxMinutes: permissionModes.MAX_AUTHORIZATION_MINUTES,
+      // Build 247: remembered folder reads apply to every conversation, so every conversation lists them.
+      folderGrants: permissionModes.activeFolderReadGrants(ctx.db),
     },
   }));
 
@@ -2378,11 +2380,16 @@ export function buildRouter(
         hostVerified: isTrustedHostCaller(ctx),
       }),
       resumedAttemptId: findAttemptIdByPendingApproval(ctx.db, match.params.id) ?? null,
+      // Build 247: "Always allow reading this folder (90 days)" on a folder-read card, by a person in the app, for
+      // exactly the folders the card named. A plain "Allow" never creates one.
+      rememberedFolders: body.remember === permissionModes.FOLDER_READ_REMEMBER && body.resolution === 'approved'
+        ? rememberFolderReadApproval(ctx.db, match.params.id, ctx.actor, isTrustedHostCaller(ctx))
+        : [],
     }));
     if (result.resumedAttemptId && executor) {
       void executor.execute(result.resumedAttemptId);
     }
-    return { status: 200, body: { ...result.approval, resumedAttemptId: result.resumedAttemptId } };
+    return { status: 200, body: { ...result.approval, resumedAttemptId: result.resumedAttemptId, rememberedFolders: result.rememberedFolders } };
   });
 
   // Idempotent: cancelling an already-cancelling/terminal attempt is a no-op
@@ -2752,4 +2759,18 @@ export function buildRouter(
   });
 
   return router;
+}
+
+/**
+ * Build 247: turns an approved folder-read card into remembered folder grants (90 days) when the person chose "Always
+ * allow reading this folder". Only read-only search-permission cards qualify; the folders are exactly the card's.
+ */
+function rememberFolderReadApproval(db: CoreDatabase, approvalId: string, actor: string, hostVerified: boolean): permissionModes.FolderReadGrant[] {
+  const approval = approvals.getApproval(db, approvalId);
+  const summary = (approval.summary ?? {}) as Record<string, unknown>;
+  if (approval.status !== 'approved' || summary.toolName !== 'request_search_permission' || summary.accessLevel !== 'read_only') return [];
+  const row = db.get<{ conversationId: string | null }>('SELECT r.conversationId FROM attempts a JOIN requests r ON r.id = a.requestId WHERE a.id = ?', [approval.attemptId]);
+  if (!row?.conversationId) return [];
+  const folders = Array.isArray(summary.proposedRoots) ? (summary.proposedRoots as unknown[]).map(String) : [];
+  return permissionModes.createFolderReadGrants(db, { conversationId: row.conversationId, folders, actor, approvalId, hostVerified });
 }

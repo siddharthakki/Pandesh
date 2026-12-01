@@ -94,7 +94,7 @@ const TOOL_WORDS: Record<string, { title: string; allow: string; why?: string }>
 function humanize(id: string): string { const s = id.replace(/[_-]+/g, ' ').trim(); return s.charAt(0).toUpperCase() + s.slice(1); }
 
 /** Which pending approval (if any) belongs in the conversation right now. */
-function pendingDecision(s: Snapshot | null): null | { kind: 'tool' | 'image' | 'weather'; approvalId: string; title: string; rows: Array<[string, string]>; detail: string; allowLabel: string } {
+function pendingDecision(s: Snapshot | null): null | { kind: 'tool' | 'image' | 'weather'; approvalId: string; title: string; rows: Array<[string, string]>; detail: string; allowLabel: string; toolName?: string } {
   if (!s) return null;
   if (s.pendingApproval) {
     const a: ApprovalCard = s.pendingApproval;
@@ -104,7 +104,7 @@ function pendingDecision(s: Snapshot | null): null | { kind: 'tool' | 'image' | 
     if (a.paths?.length) rows.push(['Affects', a.paths.join('\n')]);
     const why = named?.why ?? (/^(?:write_file|authorize_mission|propose_)/.test(a.toolName) ? 'It changes files' : /^(?:run_|delegate_to_opencode)/.test(a.toolName) ? 'It runs code' : /^(?:browser_|inspect_page|gmail_|calendar_)/.test(a.toolName) ? 'It acts outside this PC' : a.gate === 'mutation' ? 'It acts outside this chat' : a.gate);
     if (why) rows.push(['Why it asks', why]);
-    return { kind: 'tool', approvalId: a.approvalId, title, rows, detail: a.detail, allowLabel: named?.allow ?? `Allow: ${title}` };
+    return { kind: 'tool', approvalId: a.approvalId, title, rows, detail: a.detail, allowLabel: named?.allow ?? `Allow: ${title}`, toolName: a.toolName };
   }
   if (s.pendingImageApproval) {
     const r = s.pendingImageApproval.request;
@@ -357,16 +357,16 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     setNotice((n) => (n && n.text.startsWith('Approved:') ? null : n));
   }, [runningHere]);
 
-  const resolve = async (resolution: 'approved' | 'rejected') => {
+  const resolve = async (resolution: 'approved' | 'rejected', rememberFolder = false) => {
     if (!decision) return;
     setDeciding(true);
     try {
-      if (decision.kind === 'tool') await api.resolveApproval(decision.approvalId, resolution);
+      if (decision.kind === 'tool') await api.resolveApproval(decision.approvalId, resolution, rememberFolder ? { rememberFolder: true } : undefined);
       else if (decision.kind === 'image') await api.resolveImageApproval(decision.approvalId, resolution);
       else await api.resolveWeatherApproval(decision.approvalId, resolution);
       setDeclined(resolution === 'rejected');
       approvedNotice.current = resolution === 'approved';
-      setNotice({ text: resolution === 'approved' ? `Approved: ${decision.title}. Core runs it now.` : `Declined: ${decision.title}. Nothing was run.` });
+      setNotice({ text: resolution === 'approved' ? `Approved${rememberFolder ? ' for 90 days (revoke in Permissions)' : ''}: ${decision.title}. Core runs it now.` : `Declined: ${decision.title}. Nothing was run.` });
     } catch (err) {
       setNotice({ text: `The decision was not recorded: ${errorText(err)}`, error: true });
     } finally {
@@ -666,6 +666,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                   {!narrow && (
                     <div className="actions">
                       <button type="button" className="btn primary" disabled={deciding} onClick={() => void resolve('approved')}>{decision.allowLabel}</button>
+{decision.toolName === 'request_search_permission' && <button type="button" className="btn" disabled={deciding} onClick={() => void resolve('approved', true)}>Always allow reading this folder (90 days)</button>}
                       <button type="button" className="btn" disabled={deciding} onClick={() => void resolve('rejected')}>Don't allow</button>
                     </div>
                   )}
@@ -698,6 +699,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
             {showDecisionBar && decision ? (
               <div className="decision-bar" role="group" aria-label={`Decide: ${decision.title}`}>
                 <button type="button" className="btn primary" disabled={deciding} onClick={() => void resolve('approved')}>{decision.allowLabel}</button>
+{decision.toolName === 'request_search_permission' && <button type="button" className="btn" disabled={deciding} onClick={() => void resolve('approved', true)}>Always allow reading this folder (90 days)</button>}
                 <div className="row"><button type="button" className="btn" disabled={deciding} onClick={() => void resolve('rejected')}>Don't allow</button></div>
               </div>
             ) : voice.state === 'listening' || voice.state === 'transcribing' ? (

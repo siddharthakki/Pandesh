@@ -74,7 +74,10 @@ export function isFreeCloudPublicTextAttempt(context: AttemptContextRecord, cred
  */
 export function isChosenCloudChat(context: AttemptContextRecord, credentials: CloudCredentialStore = sharedCloudCredentials): boolean {
   const provider = context.selectedProvider;
-  return Boolean(provider) && context.modelSelection?.cloudChatApproved === true && isPoolProvider(provider, credentials);
+  // Build 247: OpenRouter as a free-pool member (key pushed, no legacy spend cap) counts too. Live 2026-12-01: every
+  // OpenRouter pick was refused in 40 ms as a "local read-only Core question" because isPoolProvider excludes 'openrouter'.
+  return Boolean(provider) && context.modelSelection?.cloudChatApproved === true
+    && (isPoolProvider(provider, credentials) || usesOpenRouterPool(context, credentials));
 }
 
 export function cloudProviderLabel(provider: string): string {

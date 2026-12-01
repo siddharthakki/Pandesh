@@ -1,0 +1,260 @@
+/**
+ * Fast local file search (Build 247): content search and glob file-finding for chat tools.
+ *
+ * Live baseline 2026-12-01 (production, 14 days): disk reads were already fast (read_file p50 32 ms), but chat could only
+ * match file NAMES, so finding a word meant listing folders and reading files one model round at a time. This module
+ * uses ripgrep when it is on this PC (an existing tool, no new dependency) and a bounded Node walk otherwise.
+ *
+ * Authorization is NOT decided here: callers pass roots they already authorized and an `exclude` predicate (credential
+ * files). Results are capped in count, line length and time; a cancelled turn stops the search.
+ */
+import * as cp from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+/** Folders never searched (same spirit as the engine's search_files list). */
+export const SEARCH_SKIP_DIRS = new Set([
+  'node_modules', '.git', '.venv', 'venv', '__pycache__', '.next', '.cache',
+  '.idea', '.vscode', '$recycle.bin', 'system volume information', 'appdata',
+]);
+
+const MAX_LINE_CHARS = 300;
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
+
+let ripgrepPath: string | null | undefined;
+
+function exists(p: string): boolean { try { return fs.statSync(p).isFile(); } catch { return false; } }
+
+/** Locates rg.exe once: PANDESH_RG, beside the app, on PATH, or a winget install. Null when absent. */
+export function findRipgrep(env: NodeJS.ProcessEnv = process.env, refresh = false): string | null {
+  if (ripgrepPath !== undefined && !refresh) return ripgrepPath;
+  const exe = process.platform === 'win32' ? 'rg.exe' : 'rg';
+  const candidates: string[] = [];
+  if (env.PANDESH_RG) candidates.push(env.PANDESH_RG);
+  const resources = (process as any).resourcesPath as string | undefined;
+  if (resources) candidates.push(path.join(resources, exe), path.join(resources, 'bin', exe));
+  for (const dir of String(env.PATH ?? env.Path ?? '').split(path.delimiter)) if (dir) candidates.push(path.join(dir, exe));
+  if (process.platform === 'win32') {
+    const winget = path.join(env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Microsoft', 'WinGet', 'Packages');
+    try {
+      for (const pkg of fs.readdirSync(winget)) {
+        if (!/^BurntSushi\.ripgrep/i.test(pkg)) continue;
+        for (const sub of fs.readdirSync(path.join(winget, pkg))) candidates.push(path.join(winget, pkg, sub, exe));
+      }
+    } catch { /* no winget folder */ }
+  }
+  ripgrepPath = candidates.find(exists) ?? null;
+  return ripgrepPath;
+}
+
+export interface ContentMatch { path: string; line: number; text: string }
+export interface ContentSearchResult {
+  matches: ContentMatch[];
+  /** Files with at least one match (may exceed matches.length when capped). */
+  files: number;
+  truncated: boolean;
+  engine: 'ripgrep' | 'node';
+  durationMs: number;
+  /** Set when the search stopped early (time limit) or the pattern was invalid. */
+  note?: string;
+}
+
+export interface ContentSearchInput {
+  pattern: string;
+  roots: string[];
+  /** Glob over file paths, e.g. "*.md" or "src/**\/*.ts". */
+  glob?: string;
+  /** Treat the pattern as plain text (default) or as a regular expression. */
+  regex?: boolean;
+  caseSensitive?: boolean;
+  maxResults?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  exclude?: (filePath: string) => boolean;
+  /** Tests: use the Node walk even when ripgrep exists. */
+  forceNode?: boolean;
+}
+
+const clip = (s: string) => (s.length > MAX_LINE_CHARS ? `${s.slice(0, MAX_LINE_CHARS)}…` : s);
+
+/** Converts a simple glob (*, **, ?, {a,b}) into a RegExp over forward-slash paths. */
+export function globToRegExp(glob: string): RegExp {
+  let re = '';
+  const g = glob.replace(/\\/g, '/');
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (c === '*') {
+      if (g[i + 1] === '*') { re += '.*'; i++; if (g[i + 1] === '/') i++; } else re += '[^/]*';
+    } else if (c === '?') re += '[^/]';
+    else if (c === '{') { const end = g.indexOf('}', i); if (end > i) { re += `(?:${g.slice(i + 1, end).split(',').map((p) => p.replace(/[.+^$()|[\]\\]/g, '\\$&')).join('|')})`; i = end; } else re += '\\{'; }
+    else re += c.replace(/[.+^$()|[\]\\]/g, '\\$&');
+  }
+  // A glob without a slash matches the file name anywhere ("*.md").
+  return g.includes('/') ? new RegExp(`(^|/)${re}$`, 'i') : new RegExp(`(^|/)${re}$`, 'i');
+}
+
+function runRipgrep(rg: string, args: string[], timeoutMs: number, signal: AbortSignal | undefined, onLine: (line: string) => boolean): Promise<{ timedOut: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    const child = cp.spawn(rg, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let buf = '';
+    let stopped = false;
+    let stderr = '';
+    const stop = () => { if (!stopped) { stopped = true; try { child.kill(); } catch { /* gone */ } } };
+    const timer = setTimeout(() => { stop(); resolve({ timedOut: true }); }, timeoutMs);
+    const onAbort = () => stop();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      if (stopped) return;
+      buf += chunk;
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!onLine(line)) { stop(); break; }
+      }
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (c: string) => { if (stderr.length < 2000) stderr += c; });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (buf && !stopped) onLine(buf);
+      // rg exits 1 when nothing matched; 2 means an error (bad pattern, unreadable path) but may still have results.
+      resolve({ timedOut: false, error: code === 2 && stderr ? stderr.split('\n')[0].slice(0, 200) : undefined });
+    });
+    child.on('error', (err) => { clearTimeout(timer); resolve({ timedOut: false, error: err.message }); });
+  });
+}
+
+async function* walk(root: string, depth: number, signal?: AbortSignal): AsyncGenerator<string> {
+  if (depth > 12 || signal?.aborted) return;
+  let entries: fs.Dirent[];
+  try { entries = await fs.promises.readdir(root, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (signal?.aborted) return;
+    const full = path.join(root, e.name);
+    if (e.isDirectory()) {
+      if (e.name.startsWith('.') || SEARCH_SKIP_DIRS.has(e.name.toLowerCase())) continue;
+      yield* walk(full, depth + 1, signal);
+    } else if (e.isFile() && !e.name.startsWith('.')) yield full; // hidden files skipped, as ripgrep does by default
+  }
+}
+
+function relForGlob(root: string, file: string): string {
+  return path.relative(root, file).replace(/\\/g, '/');
+}
+
+/** Content search over authorized roots. Plain text by default; `regex: true` for a regular expression. */
+export async function searchContent(input: ContentSearchInput): Promise<ContentSearchResult> {
+  const started = Date.now();
+  const maxResults = Math.max(1, Math.min(Number(input.maxResults ?? 50), 200));
+  const timeoutMs = Math.max(500, Math.min(Number(input.timeoutMs ?? 15_000), 60_000));
+  const exclude = input.exclude ?? (() => false);
+  const matches: ContentMatch[] = [];
+  const files = new Set<string>();
+  let truncated = false;
+  const rg = input.forceNode ? null : findRipgrep();
+  if (rg) {
+    const args = ['--json', '--max-columns', String(MAX_LINE_CHARS), '--max-filesize', '4M', '--max-count', '20'];
+    if (!input.regex) args.push('--fixed-strings');
+    args.push(input.caseSensitive ? '--case-sensitive' : '--smart-case');
+    for (const d of SEARCH_SKIP_DIRS) args.push('--glob', `!${d}`);
+    if (input.glob) args.push('--glob', input.glob);
+    args.push('--regexp', input.pattern, '--', ...input.roots);
+    const run = await runRipgrep(rg, args, timeoutMs, input.signal, (line) => {
+      let evt: any;
+      try { evt = JSON.parse(line); } catch { return true; }
+      if (evt?.type !== 'match') return true;
+      const file = evt.data?.path?.text;
+      if (!file || exclude(file)) return true;
+      files.add(file);
+      if (matches.length >= maxResults) { truncated = true; return files.size < maxResults * 4; }
+      matches.push({ path: file, line: Number(evt.data.line_number ?? 0), text: clip(String(evt.data.lines?.text ?? '').replace(/\r?\n$/, '')) });
+      return true;
+    });
+    return { matches, files: files.size, truncated: truncated || run.timedOut, engine: 'ripgrep', durationMs: Date.now() - started, ...(run.timedOut ? { note: `stopped after ${timeoutMs} ms` } : run.error ? { note: run.error } : {}) };
+  }
+  // Node fallback: bounded walk, plain-text or regex line match, binary files skipped.
+  let test: (line: string) => boolean;
+  try {
+    if (input.regex) { const re = new RegExp(input.pattern, input.caseSensitive ? '' : 'i'); test = (l) => re.test(l); }
+    else if (input.caseSensitive) test = (l) => l.includes(input.pattern);
+    else { const p = input.pattern.toLowerCase(); test = (l) => l.toLowerCase().includes(p); }
+  } catch (err: any) {
+    return { matches, files: 0, truncated: false, engine: 'node', durationMs: Date.now() - started, note: `invalid pattern: ${err?.message ?? err}` };
+  }
+  const globRe = input.glob ? globToRegExp(input.glob) : null;
+  const deadline = started + timeoutMs;
+  let note: string | undefined;
+  outer: for (const root of input.roots) {
+    for await (const file of walk(root, 0, input.signal)) {
+      if (Date.now() > deadline) { truncated = true; note = `stopped after ${timeoutMs} ms`; break outer; }
+      if (globRe && !globRe.test(relForGlob(root, file))) continue;
+      if (exclude(file)) continue;
+      let data: Buffer;
+      try { const st = await fs.promises.stat(file); if (st.size > MAX_FILE_BYTES) continue; data = await fs.promises.readFile(file); } catch { continue; }
+      if (data.subarray(0, 8000).includes(0)) continue;
+      const lines = data.toString('utf8').split(/\r?\n/);
+      let perFile = 0;
+      for (let i = 0; i < lines.length; i++) {
+        if (!test(lines[i])) continue;
+        files.add(file);
+        if (matches.length >= maxResults) { truncated = true; break; }
+        matches.push({ path: file, line: i + 1, text: clip(lines[i]) });
+        if (++perFile >= 20) break;
+      }
+      if (truncated && files.size >= maxResults * 4) break outer;
+    }
+  }
+  return { matches, files: files.size, truncated, engine: 'node', durationMs: Date.now() - started, ...(note ? { note } : {}) };
+}
+
+export interface FindFilesResult { files: Array<{ path: string; size: number; modified: string }>; truncated: boolean; engine: 'ripgrep' | 'node'; durationMs: number; note?: string }
+
+/** Glob file-finding ("**\/*.pdf", "invoice*", "src/**\/*.ts"), newest first. */
+export async function findFiles(input: { glob: string; roots: string[]; maxResults?: number; timeoutMs?: number; signal?: AbortSignal; exclude?: (p: string) => boolean; includeHidden?: boolean; forceNode?: boolean }): Promise<FindFilesResult> {
+  const started = Date.now();
+  const maxResults = Math.max(1, Math.min(Number(input.maxResults ?? 50), 500));
+  const timeoutMs = Math.max(500, Math.min(Number(input.timeoutMs ?? 15_000), 60_000));
+  const exclude = input.exclude ?? (() => false);
+  const found: string[] = [];
+  let truncated = false;
+  let engine: 'ripgrep' | 'node' = 'node';
+  let note: string | undefined;
+  // A bare name without wildcards finds that name anywhere ("report.pdf" -> "**/report.pdf"); a name fragment matches loosely.
+  const glob = /[*?{]/.test(input.glob) ? input.glob : `*${input.glob}*`;
+  const cap = maxResults * 10;
+  const rg = input.forceNode ? null : findRipgrep();
+  if (rg) {
+    engine = 'ripgrep';
+    const args = ['--files', '--glob-case-insensitive'];
+    if (input.includeHidden) args.push('--hidden');
+    for (const d of SEARCH_SKIP_DIRS) args.push('--glob', `!${d}`);
+    args.push('--glob', glob, '--', ...input.roots);
+    const run = await runRipgrep(rg, args, timeoutMs, input.signal, (line) => {
+      const file = line.trim();
+      if (!file || exclude(file)) return true;
+      found.push(file);
+      if (found.length >= cap) { truncated = true; return false; }
+      return true;
+    });
+    if (run.timedOut) { truncated = true; note = `stopped after ${timeoutMs} ms`; }
+  } else {
+    const re = globToRegExp(glob);
+    const deadline = started + timeoutMs;
+    outer: for (const root of input.roots) {
+      for await (const file of walk(root, 0, input.signal)) {
+        if (Date.now() > deadline) { truncated = true; note = `stopped after ${timeoutMs} ms`; break outer; }
+        if (!re.test(relForGlob(root, file)) || exclude(file)) continue;
+        found.push(file);
+        if (found.length >= cap) { truncated = true; break outer; }
+      }
+    }
+  }
+  const stats = await Promise.all(found.map(async (p) => { try { const s = await fs.promises.stat(p); return { path: p, size: s.size, modified: s.mtime.toISOString(), t: s.mtimeMs }; } catch { return null; } }));
+  const files = stats.filter((s): s is NonNullable<typeof s> => Boolean(s)).sort((a, b) => b.t - a.t);
+  if (files.length > maxResults) truncated = true;
+  return { files: files.slice(0, maxResults).map(({ t: _t, ...f }) => f), truncated, engine, durationMs: Date.now() - started, ...(note ? { note } : {}) };
+}

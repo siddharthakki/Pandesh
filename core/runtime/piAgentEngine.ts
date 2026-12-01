@@ -110,7 +110,7 @@ import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetL
 import { cancelScheduledTask, createScheduledTask, listScheduledTasks } from '../domain/scheduledTasks';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
-import { asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
+import { activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
 import { getAttemptContext } from '../domain/attemptContext';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
 import { GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
@@ -165,6 +165,9 @@ import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, sta
 import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork } from './missionTools';
 import { asksForIndependentCheck, independentCheckBrief, reviewerReport, reviewerTookPart } from './independentCheck';
 import { drivesAsked, formatDiskSpace, isDiskSpaceRequest } from './directSystemAnswers';
+import { searchContent, findFiles } from './fastFiles';
+import { parseDirectFileRequest, directFileToolArgs } from './directFileRequest';
+import { resolveUserFolderAlias, userFolders, userFoldersLine } from '../platform/userFolders';
 import {
   isGmailContractExtractionRequest,
   isTaskStatusRequest,
@@ -203,6 +206,11 @@ const PI_MAX_OUTPUT_TOKENS = 12_288;
  * GLM thought for 378 s and 263 s and wrote no text at 12288. Pi still clamps it to the context window minus the prompt.
  */
 const PI_REASONING_MAX_OUTPUT_TOKENS = 32_768;
+/** Build 247: how long a folder-read card parks the turn (as long as other cards wait), and when the GPU is released. */
+export const SEARCH_PERMISSION_WAIT_MS = 15 * 60_000;
+export const PARKED_RELEASE_AFTER_MS = 30_000;
+/** Tools whose time counts as file work in the per-turn timing split. */
+const FILE_OP_TOOLS = new Set(['read_file', 'list_directory', 'search_files', 'search_content', 'find_files', 'file_hash', 'find_duplicate_files', 'get_project_context', 'find_project_roots', 'write_file', 'move_file', 'copy_file']);
 /** Cloud models (provider::model) seen streaming reasoning in this Core process: later turns start with the larger budget. */
 const cloudModelsThatThink = new Set<string>();
 /** The reply when a cloud model spent its whole output budget thinking, even after one retry with a larger budget. */
@@ -1330,13 +1338,21 @@ export class PiAgentEngine implements EngineAdapter {
       ? resolvePiCloudTarget({ provider: ctx.provider, context: ctx.cloud?.context, credentials: ctx.cloud?.credentials })
       : null;
     noteActiveModel(selectedModel, cloudTarget ? cloudTarget.provider : 'ollama');
+    // Build 247: remembered folder reads ("Always allow reading this folder (90 days)"), local turns only.
+    const rememberedReadRoots = new Set<string>();
+    /** Build 247: where this turn's time went, so file work is measured apart from waiting and the model. */
+    const turnTiming = { fileToolMs: 0, fileToolCalls: 0, permissionWaitMs: 0, modelLoadMs: 0 };
+    const fileToolStarts = new Map<string, { at: number; waitBefore: number }>();
+    if (!cloudTarget) {
+      try { for (const g of activeFolderReadGrants(db)) rememberedReadRoots.add(g.folder); } catch { /* fail closed: ask as before */ }
+    }
     const controls = resolveOllamaChatControls({ profile: 'pi', model: selectedModel });
     const baseNumCtx = controls.numCtx ?? PI_CONTEXT_WINDOW;
     let modelResidentOk = false;
     // Loads the local model (GPU lease admission, then residency). A clear save (clearSaveRequest) defers it: the save
     // needs no model, and the 2026-12-01 scratch smoke spent 18.3 s loading before a 2 s deterministic save. If the save
     // turns out not to apply, the same load runs right before the first model call.
-    const loadLocalModel = async (): Promise<{ success: false; reply: string } | null> => {
+    const loadLocalModelOnce = async (): Promise<{ success: false; reply: string } | null> => {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_started', { phase: 'loading', model: selectedModel }, actor);
       // Build 241: GPU lease admission (no-op unless PANDESH_GPU_LEASE_MODE is observe/enforce). Never swaps the model.
       const admit = await getActiveInferenceCoordinator()?.admitLoad({ model: selectedModel, engine: 'ollama', numCtx: baseNumCtx, attemptId, signal });
@@ -1363,8 +1379,14 @@ export class PiAgentEngine implements EngineAdapter {
       console.log(`[karkedikha-core ${new Date().toISOString()}] attemptId=${attemptId} stage=model_residency model=${selectedModel} ok=${residency.ok} durationMs=${residency.durationMs} numCtx=${baseNumCtx}${residency.error ? ' error=' + residency.error : ''}`);
       return null;
     };
-    const modelLoadDeferred = !cloudTarget && clearSaveRequest(String(ctx.currentMessage ?? prompt)) !== null;
-    if (modelLoadDeferred) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_load_deferred', { reason: 'clear_save_request' }, actor);
+    const loadLocalModel = async (): Promise<{ success: false; reply: string } | null> => {
+      const t0 = Date.now();
+      try { return await loadLocalModelOnce(); } finally { turnTiming.modelLoadMs += Date.now() - t0; }
+    };
+    // Build 247: a plain file request ("find all pdf files in downloads") is answered from the tool; the model loads only if it is needed.
+    const directFile = !cloudTarget && !ctx.images?.length ? parseDirectFileRequest(String(ctx.currentMessage ?? prompt)) : null;
+    const modelLoadDeferred = !cloudTarget && (clearSaveRequest(String(ctx.currentMessage ?? prompt)) !== null || directFile !== null);
+    if (modelLoadDeferred) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_load_deferred', { reason: directFile ? 'direct_file_request' : 'clear_save_request' }, actor);
     else if (!cloudTarget) {
       const loadFailed = await loadLocalModel();
       if (loadFailed) return loadFailed;
@@ -1463,7 +1485,7 @@ export class PiAgentEngine implements EngineAdapter {
      * Core runs the real read_file tool (same authorization, credential refusal and redaction) on documents the model
      * skipped, recorded as tool invocations, so the completeness check is tool execution, not a model saying it checked.
      */
-    async function coreRunTool(toolName: 'read_file' | 'list_directory' | 'run_checks' | 'delegate_to_agent', args: Record<string, unknown>, initiatedBy = 'core_evidence_completeness'): Promise<{ ok: boolean; text: string }> {
+    async function coreRunTool(toolName: 'read_file' | 'list_directory' | 'run_checks' | 'delegate_to_agent' | 'search_content' | 'find_files', args: Record<string, unknown>, initiatedBy = 'core_evidence_completeness'): Promise<{ ok: boolean; text: string }> {
       const tool = tools.find((t) => t.name === toolName);
       if (!tool || signal?.aborted) return { ok: false, text: `the ${toolName} tool is not available` };
       let invId: string | undefined;
@@ -1603,6 +1625,16 @@ export class PiAgentEngine implements EngineAdapter {
     }
 
     /**
+     * Build 247: for READ-ONLY tools (search, list, read, hash) a folder the person chose "Always allow reading this
+     * folder (90 days)" for also counts. Write, move, copy and run checks never consult this: they use isPathAuthorized.
+     */
+    function isReadAuthorized(targetPath: string): boolean {
+      if (isPathAuthorized(targetPath)) return true;
+      for (const root of rememberedReadRoots) if (reallyInside(targetPath, root)) return true;
+      return false;
+    }
+
+    /**
      * Search-permission outcome as a fact. `granted` / `denied` (a recorded
      * decision) / `unanswered` (nobody responded) / `not_requested` (the request
      * could not be created).
@@ -1711,13 +1743,37 @@ export class PiAgentEngine implements EngineAdapter {
         return { outcome: 'not_requested', reason: err instanceof Error ? err.message : String(err) };
       }
 
-      // Poll for user decision
+      // Poll for user decision. Build 247 (live 2026-12-01: 65 folder cards expired at the old 60 s timer, each one a failed
+      // tool call): the turn PARKS until the person answers or cancels, as long as other cards wait (15 min). After 30 s
+      // of waiting the local model is released (only when no other turn is running) so the GPU is free meanwhile; it is
+      // loaded again on approval. Tool calls already made stay in this turn's state, so nothing is repeated.
       const pollStart = Date.now();
-      const timeoutMs = 60_000;
+      const timeoutMs = SEARCH_PERMISSION_WAIT_MS;
+      let releasedWhileParked = false;
       let currentApproval = getApproval(db, approval.id);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_parked', { reason: 'waiting_for_folder_permission', approvalId: approval.id, roots: unauthRoots.length }, actor);
       while (currentApproval.status === 'pending' && Date.now() - pollStart < timeoutMs && !signal?.aborted) {
         await new Promise(r => setTimeout(r, 400));
         currentApproval = getApproval(db, approval.id);
+        if (!releasedWhileParked && !cloudTarget && modelResidentOk && Date.now() - pollStart >= PARKED_RELEASE_AFTER_MS) {
+          releasedWhileParked = true;
+          const othersRunning = (db.get<{ n: number }>("SELECT COUNT(*) AS n FROM attempts WHERE status = 'running' AND id != ?", [attemptId])?.n ?? 0) > 0;
+          const coordinator = getActiveInferenceCoordinator();
+          if (!othersRunning && coordinator) {
+            const released = await coordinator.unloadVerified('ollama', selectedModel, 0).catch((err) => ({ result: { outcome: 'error', detail: String(err?.message ?? err) }, freedMiB: 0 }));
+            modelResidentOk = false;
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'parked_model_released', { model: selectedModel, outcome: released.result.outcome, freedMiB: released.freedMiB, waitedMs: Date.now() - pollStart }, actor);
+          } else {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'parked_model_kept', { model: selectedModel, reason: othersRunning ? 'another turn is running' : 'no inference coordinator' }, actor);
+          }
+        }
+      }
+      turnTiming.permissionWaitMs += Date.now() - pollStart;
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unparked', { outcome: currentApproval.status, waitedMs: Date.now() - pollStart, cancelled: Boolean(signal?.aborted) }, actor);
+      // Released while parked and approved: load the model again before the turn continues.
+      if (currentApproval.status === 'approved' && releasedWhileParked && !modelResidentOk && !signal?.aborted) {
+        const reload = await loadLocalModel();
+        if (reload) return { outcome: 'not_requested', reason: 'the model could not be loaded again after the approval' };
       }
 
       if (currentApproval.status === 'approved') {
@@ -2174,6 +2230,17 @@ export class PiAgentEngine implements EngineAdapter {
       return { approver };
     }
 
+    /** Build 247: folders a search tool should cover. Named folders ("Downloads", an invented C:\Users\<other>\Documents)
+     * resolve to the user's real ones; with none named, the authorized workspace and folders. Authorization is judged later. */
+    const searchRootsFrom = (named: unknown): string[] => {
+      const list = Array.isArray(named) ? named.map((r) => String(r ?? '').trim()).filter(Boolean) : [];
+      if (list.length > 0) return [...new Set(list.map((r) => path.resolve(resolveUserFolderAlias(r))))];
+      // Live 2026-12-01: 13 of 51 failed searches were "no search roots" (no workspace, no folder named). The user's own
+      // folders are the sensible place to look; reading them still needs a card or a remembered grant.
+      const authorized = Array.from(new Set([...authorizedSearchRoots, ...rememberedReadRoots]));
+      return authorized.length > 0 ? authorized : Object.values(userFolders()).filter((p): p is string => Boolean(p));
+    };
+
     // Construct native tools
     const tools: any[] = [
       {
@@ -2280,7 +2347,7 @@ export class PiAgentEngine implements EngineAdapter {
         },
         execute: async (_id: string, args: any) => {
           let roots: string[] = Array.isArray(args?.searchRoots) && args.searchRoots.length > 0
-            ? args.searchRoots.map((r: string) => path.resolve(r))
+            ? args.searchRoots.map((r: string) => path.resolve(resolveUserFolderAlias(r)))
             : Array.from(authorizedSearchRoots);
 
           if (roots.length === 0) {
@@ -2290,7 +2357,7 @@ export class PiAgentEngine implements EngineAdapter {
             };
           }
 
-          const unauthorized = roots.filter(r => !isPathAuthorized(r));
+          const unauthorized = roots.filter(r => !isReadAuthorized(r));
           if (unauthorized.length > 0) {
             const granted = await ensureSearchPermission(unauthorized, 'search for software projects and git repositories');
             if (granted.outcome !== 'granted') {
@@ -2396,7 +2463,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'search_files',
         label: 'search_files',
-        description: 'Search for files by exact name, partial name, or extension within authorized project folders or search roots. Matches file NAMES only, never what is written inside them: to find a word inside files, list the folder and read the files.',
+        description: 'Search for files by exact name, partial name, or extension within authorized project folders or search roots. Matches file NAMES only. To find text INSIDE files use search_content; for glob patterns use find_files.',
         parameters: {
           type: 'object',
           properties: {
@@ -2408,9 +2475,7 @@ export class PiAgentEngine implements EngineAdapter {
           required: ['query'],
         },
         execute: async (_id: string, args: any) => {
-          let roots: string[] = Array.isArray(args?.searchRoots) && args.searchRoots.length > 0
-            ? args.searchRoots.map((r: string) => path.resolve(r))
-            : Array.from(authorizedSearchRoots);
+          const roots: string[] = searchRootsFrom(args?.searchRoots);
 
           if (roots.length === 0) {
             return {
@@ -2419,7 +2484,7 @@ export class PiAgentEngine implements EngineAdapter {
             };
           }
 
-          const unauthorized = roots.filter(r => !isPathAuthorized(r));
+          const unauthorized = roots.filter(r => !isReadAuthorized(r));
           if (unauthorized.length > 0) {
             const granted = await ensureSearchPermission(unauthorized, 'search for files');
             if (granted.outcome !== 'granted') {
@@ -2430,60 +2495,83 @@ export class PiAgentEngine implements EngineAdapter {
             }
           }
 
+          // Build 247: async ripgrep/Node finder (the old synchronous walk blocked Core; p50 3.4 s over drive roots).
           const query = String(args.query || '').trim();
-          const queryLower = query.toLowerCase();
-          const ext = args?.extension ? String(args.extension).toLowerCase() : '';
-          const maxResults = Math.min(Number(args?.maxResults || 20), 50);
-          const matches: Array<{ name: string; path: string; size: number; lastModified: string }> = [];
-
-          const searchDir = (dir: string, depth: number) => {
-            if (depth > 6 || matches.length >= maxResults) return;
-            try {
-              if (!fs.existsSync(dir)) return;
-              const entries = fs.readdirSync(dir, { withFileTypes: true });
-              for (const entry of entries) {
-                if (matches.length >= maxResults) break;
-                const full = path.join(dir, entry.name);
-                if (entry.isDirectory()) {
-                  if (!SKIP_DIRS.has(entry.name.toLowerCase()) && !entry.name.startsWith('.')) {
-                    searchDir(full, depth + 1);
-                  }
-                } else if (entry.isFile()) {
-                  const nameLower = entry.name.toLowerCase();
-                  let isMatch = false;
-                  if (query.includes('*')) {
-                    const regex = new RegExp('^' + query.replace(/\./g, '\\.').replace(/\*/g, '.*') + '$', 'i');
-                    isMatch = regex.test(entry.name);
-                  } else {
-                    isMatch = nameLower.includes(queryLower) || fileNameMatches(entry.name, query);
-                  }
-                  if (ext && !nameLower.endsWith(ext)) {
-                    isMatch = false;
-                  }
-                  if (isMatch) {
-                    try {
-                      const s = fs.statSync(full);
-                      matches.push({
-                        name: entry.name,
-                        path: full,
-                        size: s.size,
-                        lastModified: s.mtime.toISOString(),
-                      });
-                    } catch {}
-                  }
-                }
-              }
-            } catch {}
-          };
-
-          for (const r of roots) {
-            searchDir(r, 0);
-          }
-
+          const ext = args?.extension ? String(args.extension).toLowerCase().replace(/^\*?\.?/, '.') : '';
+          const glob = query.includes('*') ? query : (ext && !query ? `*${ext}` : query);
+          const found = await findFiles({ glob: ext && query && !query.includes('*') ? `*${query}*${ext}` : glob, roots, maxResults: Math.min(Number(args?.maxResults || 20), 50), signal, exclude: (p) => isCredentialFilePath(p) });
+          const matches = found.files.map((f) => ({ name: path.basename(f.path), path: f.path, size: f.size, lastModified: f.modified }));
           return {
-            content: [{ type: 'text', text: JSON.stringify(matches, null, 2) }],
+            content: [{ type: 'text', text: JSON.stringify(matches, null, 2) + (found.truncated ? `\n(more files match; narrow the name or folder)` : '') }],
             details: matches,
           };
+        },
+      },
+      {
+        name: 'search_content',
+        label: 'search_content',
+        description: 'Search INSIDE files for text (like grep/ripgrep) in authorized folders. Returns path, line number and the matching line, so you can read just those lines with read_file startLine/endLine. Plain text by default; set regex for a regular expression; narrow with glob (e.g. "*.md", "src/**/*.ts"). Use this instead of listing folders and reading files one by one.',
+        parameters: {
+          type: 'object',
+          properties: {
+            pattern: { type: 'string', description: 'Text (or regular expression when regex is true) to find inside files' },
+            searchRoots: { type: 'array', items: { type: 'string' }, description: 'Folders to search (default: the authorized workspace and folders). "Documents", "Downloads" and "Desktop" mean the user\'s real folders.' },
+            glob: { type: 'string', description: 'Only files whose path matches this glob, e.g. "*.md" or "docs/**/*.txt"' },
+            regex: { type: 'boolean', description: 'Treat pattern as a regular expression (default false: plain text)' },
+            caseSensitive: { type: 'boolean', description: 'Match case exactly (default: case-insensitive unless the pattern has capitals)' },
+            maxResults: { type: 'number', description: 'Maximum matching lines (default 50, max 200)' },
+          },
+          required: ['pattern'],
+        },
+        execute: async (_id: string, args: any) => {
+          const pattern = String(args?.pattern ?? '');
+          if (!pattern.trim()) return { content: [{ type: 'text', text: 'Error: pattern is required' }], isError: true };
+          const roots = searchRootsFrom(args?.searchRoots);
+          if (roots.length === 0) return { content: [{ type: 'text', text: 'Error: No folder to search. Name a folder (searchRoots) or select a workspace.' }], isError: true };
+          const unauthorized = roots.filter((r) => !isReadAuthorized(r));
+          if (unauthorized.length > 0) {
+            const granted = await ensureSearchPermission(unauthorized, 'search inside files');
+            if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, unauthorized) }], isError: true };
+          }
+          const r = await searchContent({ pattern, roots, glob: args?.glob ? String(args.glob) : undefined, regex: args?.regex === true, caseSensitive: args?.caseSensitive === true, maxResults: Number(args?.maxResults ?? 50), signal, exclude: (p) => isCredentialFilePath(p) });
+          for (const m of r.matches) folderLedger.noteRead(m.path);
+          const lines = r.matches.map((m) => `${m.path}:${m.line}: ${redactCredentialShapes(m.text)}`);
+          const head = r.matches.length === 0
+            ? `No matches for ${JSON.stringify(pattern)} in ${roots.join(', ')}${r.note ? ` (${r.note})` : ''}.`
+            : `${r.matches.length} matching line(s) in ${r.files} file(s)${r.truncated ? ' (more exist; narrow the pattern, glob or folder)' : ''}${r.note ? ` (${r.note})` : ''}:`;
+          return {
+            content: [{ type: 'text', text: [head, ...lines].join('\n') }],
+            details: { matches: r.matches.length, files: r.files, truncated: r.truncated, engine: r.engine, durationMs: r.durationMs },
+          };
+        },
+      },
+      {
+        name: 'find_files',
+        label: 'find_files',
+        description: 'Find files by name or glob pattern in authorized folders, newest first: "*.pdf", "**/invoice*", "src/**/*.ts", or part of a name. Returns path, size and modified time.',
+        parameters: {
+          type: 'object',
+          properties: {
+            pattern: { type: 'string', description: 'Glob or part of a file name' },
+            searchRoots: { type: 'array', items: { type: 'string' }, description: 'Folders to search (default: the authorized workspace and folders). "Documents", "Downloads" and "Desktop" mean the user\'s real folders.' },
+            maxResults: { type: 'number', description: 'Maximum files (default 50, max 500)' },
+          },
+          required: ['pattern'],
+        },
+        execute: async (_id: string, args: any) => {
+          const pattern = String(args?.pattern ?? '').trim();
+          if (!pattern) return { content: [{ type: 'text', text: 'Error: pattern is required' }], isError: true };
+          const roots = searchRootsFrom(args?.searchRoots);
+          if (roots.length === 0) return { content: [{ type: 'text', text: 'Error: No folder to search. Name a folder (searchRoots) or select a workspace.' }], isError: true };
+          const unauthorized = roots.filter((r) => !isReadAuthorized(r));
+          if (unauthorized.length > 0) {
+            const granted = await ensureSearchPermission(unauthorized, 'find files');
+            if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, unauthorized) }], isError: true };
+          }
+          const r = await findFiles({ glob: pattern, roots, maxResults: Number(args?.maxResults ?? 50), signal, exclude: (p) => isCredentialFilePath(p) });
+          const lines = r.files.map((f) => `${f.path}  (${f.size} bytes, modified ${f.modified.slice(0, 16).replace('T', ' ')})`);
+          const head = r.files.length === 0 ? `No files match ${JSON.stringify(pattern)} in ${roots.join(', ')}${r.note ? ` (${r.note})` : ''}.` : `${r.files.length} file(s)${r.truncated ? ' (more exist; narrow the pattern or folder)' : ''}:`;
+          return { content: [{ type: 'text', text: [head, ...lines].join('\n') }], details: { files: r.files, truncated: r.truncated, engine: r.engine, durationMs: r.durationMs } };
         },
       },
       {
@@ -3424,7 +3512,7 @@ export class PiAgentEngine implements EngineAdapter {
         execute: async (_id: string, args: any) => {
           const rawPath = String(args.dirPath || selectedWorkspace || '');
           const root = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(selectedWorkspace || '.', rawPath);
-          if (!isPathAuthorized(root)) {
+          if (!isReadAuthorized(root)) {
             const granted = await ensureSearchPermission([root], 'find duplicate files');
             if (granted.outcome !== 'granted') {
               return { content: [{ type: 'text', text: searchPermissionRefusal(granted, [root]) }], isError: true };
@@ -3485,7 +3573,7 @@ export class PiAgentEngine implements EngineAdapter {
             ? path.resolve(rawPath)
             : (selectedWorkspace ? path.resolve(selectedWorkspace, rawPath) : path.resolve(rawPath));
 
-          if (!isPathAuthorized(targetDir)) {
+          if (!isReadAuthorized(targetDir)) {
             const granted = await ensureSearchPermission([targetDir], 'list directory contents');
             if (granted.outcome !== 'granted') {
               return {
@@ -3554,7 +3642,7 @@ export class PiAgentEngine implements EngineAdapter {
             ? path.resolve(rawPath)
             : (selectedWorkspace ? path.resolve(selectedWorkspace, rawPath) : path.resolve(rawPath));
 
-          if (!isPathAuthorized(p)) {
+          if (!isReadAuthorized(p)) {
             const granted = await ensureSearchPermission([p], 'inspect project context and manifests');
             if (granted.outcome !== 'granted') {
               return {
@@ -3667,18 +3755,42 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'read_file',
         label: 'read_file',
-        description: 'Read the contents of a file in the authorized workspace or search scope.',
+        description: 'Read the contents of a file in the authorized workspace or search scope. Read only the lines you need with startLine/endLine (search_content gives line numbers). To read several files or ranges at once, pass `files` instead of filePath: they are read together in one call.',
         parameters: {
           type: 'object',
           properties: {
             filePath: { type: 'string', description: 'Path to file (relative to authorized project or absolute)' },
             startLine: { type: 'number', description: 'Starting line number (1-indexed, optional)' },
             endLine: { type: 'number', description: 'Ending line number (1-indexed, optional)' },
+            files: {
+              type: 'array', maxItems: 10,
+              description: 'Several reads in one call (up to 10): each { filePath, startLine?, endLine? }. Use instead of filePath.',
+              items: { type: 'object', properties: { filePath: { type: 'string' }, startLine: { type: 'number' }, endLine: { type: 'number' } }, required: ['filePath'] },
+            },
           },
-          required: ['filePath'],
         },
         execute: async (_id: string, args: any) => {
-          const rawPath = String(args.filePath || '').trim();
+          // Build 247: several independent reads in one call. Folders are authorized together (one card at most), then
+          // the files are read in parallel through the same single-file path below.
+          if (Array.isArray(args?.files) && args.files.length > 0 && !args.filePath) {
+            const batch = args.files.slice(0, 10).map((f: any) => ({ ...f, filePath: resolveUserFolderAlias(String(f?.filePath ?? '').trim()) }));
+            const dirs = [...new Set(batch.map((f: any) => f.filePath).filter((p: string) => path.isAbsolute(p)).map((p: string) => path.dirname(path.resolve(p))))] as string[];
+            const unauth = dirs.filter((d) => !isReadAuthorized(d));
+            if (unauth.length > 0) {
+              const granted = await ensureSearchPermission(unauth, 'read files');
+              if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, unauth) }], isError: true };
+            }
+            const self = (tools as any[]).find((t) => t.name === 'read_file');
+            const results = await Promise.all(batch.map((f: any) => self.execute(_id, { filePath: f.filePath, startLine: f.startLine, endLine: f.endLine })));
+            const text = results.map((r: any) => r.content?.[0]?.text ?? '').join('\n\n');
+            const failed = results.filter((r: any) => r.isError).length;
+            return {
+              content: [{ type: 'text', text }],
+              ...(failed === results.length ? { isError: true } : {}),
+              details: { batch: results.map((r: any) => r.details ?? null), failed },
+            };
+          }
+          const rawPath = resolveUserFolderAlias(String(args.filePath || '').trim());
           if (!rawPath) {
             return { content: [{ type: 'text', text: 'Error: filePath is required' }], isError: true };
           }
@@ -3704,7 +3816,7 @@ export class PiAgentEngine implements EngineAdapter {
             };
           }
 
-          if (!isPathAuthorized(full)) {
+          if (!isReadAuthorized(full)) {
             const granted = await ensureSearchPermission([path.dirname(full)], 'read file');
             if (granted.outcome !== 'granted') {
               return {
@@ -3771,7 +3883,7 @@ export class PiAgentEngine implements EngineAdapter {
           else if (inspectedPath) full = path.resolve(inspectedPath, rawPath);
           else return { content: [{ type: 'text', text: 'Error: Cannot resolve a relative path because no workspace is selected. Provide an absolute path or select a workspace.' }], isError: true };
           if (isCredentialFilePath(full)) return { content: [{ type: 'text', text: `Refused: "${path.basename(full)}" holds credentials and is not read or hashed.` }], isError: true };
-          if (!isPathAuthorized(full)) {
+          if (!isReadAuthorized(full)) {
             const granted = await ensureSearchPermission([path.dirname(full)], 'hash file');
             if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, [path.dirname(full)]) }], isError: true };
           }
@@ -4700,7 +4812,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           const searchRoots: string[] = [];
           if (args?.searchRoot) {
             const p = path.resolve(args.searchRoot);
-            if (!isPathAuthorized(p)) {
+            if (!isReadAuthorized(p)) {
               const granted = await ensureSearchPermission([p], 'search for recent projects');
               if (granted.outcome !== 'granted') {
                 return {
@@ -6130,6 +6242,7 @@ ${availableToolNames.has('capability_explain') ? `- "What can you do / can you s
 
     const filesPromptSection = availableToolNames.has('read_file') || availableToolNames.has('search_files') ? `6a. FILES & DOCUMENTS (invoices, receipts, statements, contracts, PDFs, photos):
 - These are files on this computer unless the user says email, mail or inbox. Look in the User-Selected Workspace first with 'search_files' or 'list_directory' and use 'lastModified' (or the date inside the document) for "newest" or "latest". If nothing is there, ask with 'request_search_permission' to look in Downloads or Documents. Use gmail_* tools only when the user mentions email.
+- To find a word, name or number INSIDE files, call 'search_content' once (it returns file:line matches) instead of listing folders and reading files one by one; for patterns like "*.pdf" use 'find_files'. Read only the lines you need ('read_file' startLine/endLine), several files in one call with 'files'. ${cloudTarget ? '' : `${userFoldersLine()} Use these exact paths; never guess a user name.`}
 - Read the file with 'read_file' before quoting anything from it, and name the file you used in the answer.
 - In a follow-up, "that one", "it" or "this file" means the file named in your previous answer: open it again by that name instead of asking which file.
 ` : '';
@@ -6710,6 +6823,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const toolName = hookCtx.toolCall.name;
         const callId = hookCtx.toolCall.id || `${toolName}_${Date.now()}`;
         const args = hookCtx.args || {};
+        if (FILE_OP_TOOLS.has(toolName)) fileToolStarts.set(String(hookCtx.toolCall.id ?? callId), { at: Date.now(), waitBefore: turnTiming.permissionWaitMs });
 
         // A real tool the model was not offered (named in earlier history, or guessed right): its group joins the
         // offered set and the call goes through the same checks as any other.
@@ -6820,6 +6934,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       afterToolCall: async (afterCtx: any) => {
         const toolName = afterCtx.toolCall.name;
         const callId = afterCtx.toolCall.id || `${toolName}_${Date.now()}`;
+        {
+          const started = fileToolStarts.get(String(afterCtx.toolCall.id ?? callId));
+          if (started) {
+            fileToolStarts.delete(String(afterCtx.toolCall.id ?? callId));
+            turnTiming.fileToolCalls += 1;
+            turnTiming.fileToolMs += Math.max(0, Date.now() - started.at - (turnTiming.permissionWaitMs - started.waitBefore));
+          }
+        }
         const output = afterCtx.result;
 
         const invId = (afterCtx.toolCall.id && invocationMap.get(afterCtx.toolCall.id)) || invocationMap.get(callId) || pendingInvocations.shift();
@@ -7013,6 +7135,17 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         coreRoutedSpecialist = requestedSpecialist;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'specialist_routed_by_core', { agent: requestedSpecialist, ok: handed.ok }, actor);
         firstPrompt = `${prompt}\n\n[Pandesh Core already handed this request to the ${name} agent, as the user asked. Its outcome, verbatim:]\n${handed.text.slice(0, 7_000)}\n\n[Answer the user from this outcome only. ${handed.ok ? `Say the ${name} agent did the work and report its real results (files, commands, exit codes, sources) without adding facts it does not contain.` : `The hand-off did not complete: report exactly what was refused or failed and why, and stop.`} Do not call delegate_to_agent again, and do not redo the agent's task yourself.]`;
+      }
+      // Build 247: the direct file lane. Same tool, same authorization, card and credential refusal; recorded as a tool
+      // invocation. A refusal is answered as it is; a tool error (file not found...) falls through to the model, which loads now.
+      if (directFile && !agentScope && !requestedSpecialist && !signal?.aborted && tools.some((t) => t.name === directFile.tool)) {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'direct_file_request', { tool: directFile.tool }, actor);
+        const ran = await coreRunTool(directFile.tool, directFileToolArgs(directFile), 'core_direct_file_request');
+        const refused = /^(?:Permission DENIED|No answer to the search-permission request|Refused:)/.test(ran.text);
+        if ((ran.ok || refused) && ran.text.trim() && !signal?.aborted) {
+          return finishWithoutModel(ran.text, directFile.tool, ran.ok ? 'Answered directly from a read-only file tool' : 'The file request was refused or unanswered');
+        }
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'direct_file_request_fell_through', { tool: directFile.tool }, actor);
       }
       // Deterministic save (P1, 2026-12-01): a clear "Note: …" or "Remember that …" on a local lead turn skips the model
       // call. With no tool call recorded, Core's own save below runs at once: the same create_note / memory_remember
@@ -8618,6 +8751,13 @@ ${screenCorrection}`;
       attemptId,
       model: selectedModel,
       provider: cloudTarget?.provider ?? 'ollama',
+      // Build 247: where the user-visible time went. otherMs = Core work, verification and streaming around the model.
+      timing: (() => {
+        const totalMs = Date.now() - startTime;
+        const modelMs = modelCalls.reduce((s, c) => s + (Number(c.totalMs) || 0), 0);
+        const known = turnTiming.fileToolMs + turnTiming.permissionWaitMs + turnTiming.modelLoadMs + modelMs;
+        return { totalMs, fileToolMs: turnTiming.fileToolMs, fileToolCalls: turnTiming.fileToolCalls, permissionWaitMs: turnTiming.permissionWaitMs, modelLoadMs: turnTiming.modelLoadMs, modelMs, modelCalls: modelCalls.length, otherMs: Math.max(0, totalMs - known) };
+      })(),
       // Build 246: each model call's finish reason and text/reasoning size, so a thinking-only turn is provable.
       modelCalls: modelCalls.map((c) => ({ provider: c.provider ?? 'ollama', status: c.status, finishReason: c.finishReason ?? null, textChars: c.textChars ?? null, reasoningChars: c.reasoningChars ?? c.thinkingChars ?? null, totalMs: c.totalMs })).slice(-10),
       currentUserMessage: prompt.slice(0, 300),

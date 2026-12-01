@@ -64,7 +64,7 @@ export interface StandingAuthorization {
   workspaceRoot: string | null;
   categories: AuthorizationCategory[];
   /** Facts Core read from disk at grant time; a later mismatch means the grant no longer applies. */
-  pins: { npmScripts?: Record<string, string>; workspaceDigest?: string; windowTitle?: string };
+  pins: { npmScripts?: Record<string, string>; workspaceDigest?: string; windowTitle?: string; folder?: string };
   createdAt: string;
   createdBy: string;
   expiresAt: string;
@@ -324,6 +324,74 @@ export function createStandingAuthorization(db: CoreDatabase, input: {
     recordRuntimeEvent(db, { domain: 'authorization', entityId: id, eventType: 'standing_authorization_granted', actor: input.actor, metadata: { conversationId: input.conversationId, categories, workspaceRoot, expiresAt, pinnedScripts: Object.keys(pins.npmScripts ?? {}) } });
     return getStandingAuthorization(db, id);
   });
+}
+
+// ------------------------------------------------------------------ remembered folder reads (Build 247)
+
+/**
+ * "Always allow reading this folder (90 days)": a person's answer on a folder-read card, kept in the same
+ * standing_authorizations table under the category 'read_folder', pinned to the folder's REAL location.
+ *
+ * Live 2026-12-01 (production, 14 days): 133 of 201 approval cards expired unanswered and a folder approval lasted one
+ * attempt, so the next turn asked again. Unlike the other standing grants these are not tied to one conversation or to
+ * Auto mode (owner + reviewer decision 2026-12-01: conversation-scoped grants would recreate the problem), but they are
+ * narrow: read-only tools (search, list, read) inside that folder, local turns only, never writes, never a cloud turn.
+ * A one-time "Allow" never becomes one of these; only the explicit choice does. Revocable like any grant.
+ */
+export const FOLDER_READ_CATEGORY = 'read_folder';
+export const FOLDER_READ_GRANT_DAYS = 90;
+export const FOLDER_READ_REMEMBER = 'folder_read_90d';
+
+export interface FolderReadGrant { id: string; folder: string; conversationId: string; createdAt: string; expiresAt: string }
+
+/** Why a folder cannot be remembered (it may still be allowed once), or null. Drive roots and the home folder itself are too broad. */
+export function folderReadGrantRefusal(folder: string, home: string = os.homedir()): string | null {
+  const real = canonicalDir(folder);
+  if (!real) return 'the folder does not exist';
+  if (path.parse(real).root === real) return 'a whole drive cannot be remembered';
+  const homeReal = canonicalDir(home);
+  if (homeReal && path.relative(real, homeReal) === '') return 'your whole user folder cannot be remembered';
+  return null;
+}
+
+export function createFolderReadGrants(db: CoreDatabase, input: { conversationId: string; folders: string[]; actor: string; approvalId: string; hostVerified?: boolean }): FolderReadGrant[] {
+  assertPersonDecision(input.hostVerified, 'Remembering a folder');
+  const created: FolderReadGrant[] = [];
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + FOLDER_READ_GRANT_DAYS * 24 * 60 * 60_000).toISOString();
+  const existing = new Set(activeFolderReadGrants(db).map((g) => g.folder.toLowerCase()));
+  for (const raw of [...new Set(input.folders)]) {
+    if (folderReadGrantRefusal(raw)) continue;
+    const folder = canonicalDir(raw)!;
+    if (existing.has(folder.toLowerCase())) continue;
+    const id = newId('sauth');
+    db.run(
+      `INSERT INTO standing_authorizations (id, conversationId, workspaceRoot, categoriesJson, pinsJson, createdAt, createdBy, expiresAt)
+       VALUES (?, ?, NULL, ?, ?, ?, ?, ?)`,
+      [id, input.conversationId, JSON.stringify([FOLDER_READ_CATEGORY]), JSON.stringify({ folder }), now.toISOString(), input.actor, expiresAt],
+    );
+    recordRuntimeEvent(db, { domain: 'authorization', entityId: id, eventType: 'standing_authorization_granted', actor: input.actor, metadata: { conversationId: input.conversationId, categories: [FOLDER_READ_CATEGORY], folder, expiresAt, approvalId: input.approvalId } });
+    existing.add(folder.toLowerCase());
+    created.push({ id, folder, conversationId: input.conversationId, createdAt: now.toISOString(), expiresAt });
+  }
+  return created;
+}
+
+/** Active remembered folders, from every conversation. A folder that now resolves elsewhere (a re-pointed junction) is dropped. */
+export function activeFolderReadGrants(db: CoreDatabase, nowMs = Date.now()): FolderReadGrant[] {
+  const rows = db.all<Record<string, unknown>>(
+    `SELECT * FROM standing_authorizations WHERE revokedAt IS NULL AND categoriesJson LIKE ? ORDER BY createdAt DESC`,
+    [`%"${FOLDER_READ_CATEGORY}"%`],
+  );
+  const grants: FolderReadGrant[] = [];
+  for (const row of rows) {
+    const a = rowToAuthorization(row);
+    if (!isActive(a, nowMs) || !(a.categories as string[]).includes(FOLDER_READ_CATEGORY) || !a.pins.folder) continue;
+    const real = canonicalDir(a.pins.folder);
+    if (!real || real.toLowerCase() !== a.pins.folder.toLowerCase()) continue;
+    grants.push({ id: a.id, folder: a.pins.folder, conversationId: a.conversationId, createdAt: a.createdAt, expiresAt: a.expiresAt });
+  }
+  return grants;
 }
 
 export function revokeStandingAuthorization(db: CoreDatabase, id: string, actor: string, reason = 'revoked by the user'): StandingAuthorization {
@@ -763,7 +831,7 @@ export function rootsOutsideUserFolders(roots: string[], home: string = os.homed
 /** Chat tools that only read (some still ask their own consent, e.g. web access). Anything not listed is a mutation. */
 const CHAT_READ_TOOLS: ReadonlySet<string> = new Set([
   'recall_execution', 'personal_overview', 'search_second_brain', 'list_tasks',
-  'get_system_info', 'list_system_drives', 'request_search_permission', 'find_project_roots', 'search_files', 'resolve_time',
+  'get_system_info', 'list_system_drives', 'request_search_permission', 'find_project_roots', 'search_files', 'search_content', 'find_files', 'resolve_time',
   'dev_stories_status', 'list_reminders', 'list_commitments', 'list_scheduled_tasks', 'get_briefing_data', 'web_research', 'agent_reach',
   'find_duplicate_files', 'file_hash', 'list_directory', 'get_project_context', 'read_file', 'search_recent_projects', 'list_printers',
   'wish_status', 'calculate',

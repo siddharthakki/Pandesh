@@ -1171,9 +1171,9 @@ function registerIpc(): void {
     await session.cancel();
     sendSnapshot();
   });
-  ipcMain.handle(DESKTOP_CHANNELS.resolveApproval, async (_event, approvalId: string, resolution: 'approved' | 'rejected') => {
+  ipcMain.handle(DESKTOP_CHANNELS.resolveApproval, async (_event, approvalId: string, resolution: 'approved' | 'rejected', options?: { rememberFolder?: boolean }) => {
     if (!session) throw new Error('desktop session is not started');
-    await session.resolvePending(String(approvalId ?? ''), resolution === 'approved' ? 'approved' : 'rejected');
+    await session.resolvePending(String(approvalId ?? ''), resolution === 'approved' ? 'approved' : 'rejected', { rememberFolder: options?.rememberFolder === true });
     sendSnapshot();
   });
   ipcMain.handle(DESKTOP_CHANNELS.setOpenRouterApiKey, (_event, apiKey: string) => {

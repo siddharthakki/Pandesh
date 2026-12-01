@@ -19,6 +19,8 @@ export interface PermissionState {
   authorizations: PermissionAuthorization[];
   /** Category id -> plain description, from Core (core/domain/permissionModes.ts AUTHORIZATION_CATEGORIES). */
   categories: Record<string, string>;
+  /** Build 247: remembered folder reads (every chat). */
+  folderGrants?: Array<{ id: string; folder: string; expiresAt: string }>;
   pending: boolean;
   pendingWorkspaceRoot?: string | null;
   activeTurnMode?: PermissionMode | null;

@@ -65,6 +65,7 @@ export function Settings({ snapshot, refresh, narrow, initialSection, theme, set
                 <li><strong>{PERMISSION_LABELS.plan}.</strong> Pandesh researches and plans. Nothing is created, changed, sent or run.</li>
               </ul>
               {controls.panel}
+              <FolderGrants grants={snapshot?.permission?.folderGrants ?? []} refresh={refresh} setNotice={setNotice} />
             </section>
           )}
           {section === 'diagnostics' && <DiagnosticsSection snapshot={snapshot} refresh={refresh} setNotice={setNotice} onGo={onGo} />}
@@ -84,6 +85,28 @@ export function Settings({ snapshot, refresh, narrow, initialSection, theme, set
         </div>
       </div>
     </>
+  );
+}
+
+/** Build 247: folders Pandesh reads without asking ("Always allow reading this folder (90 days)" on a folder card), with Revoke. */
+function FolderGrants({ grants, refresh, setNotice }: { grants: Array<{ id: string; folder: string; expiresAt: string }>; refresh: () => void; setNotice: (n: Notice) => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const revoke = async (id: string, folder: string) => {
+    setBusy(id);
+    try { await api.revokeAuthorization(id); setNotice({ text: `Pandesh will ask again before reading ${folder}.` }); }
+    catch (err) { setNotice({ text: errorText(err), error: true }); }
+    finally { setBusy(null); refresh(); }
+  };
+  return (
+    <div className="settings-row" aria-label="Folders Pandesh may read without asking">
+      <span className="title" style={{ fontSize: 14 }}>Folders Pandesh may read without asking</span>
+      {grants.length === 0
+        ? <p className="settings-note">None. On a folder card, "Always allow reading this folder (90 days)" adds one here. Reading only: nothing is changed, and cloud models never get these.</p>
+        : <ul className="settings-modes">{grants.map((g) => (
+            <li key={g.id}><span>{g.folder} (until {new Date(g.expiresAt).toLocaleDateString()})</span>{' '}
+              <button type="button" className="btn small" disabled={busy === g.id} onClick={() => void revoke(g.id, g.folder)}>Revoke</button></li>
+          ))}</ul>}
+    </div>
   );
 }
 

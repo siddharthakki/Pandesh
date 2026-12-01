@@ -1,0 +1,103 @@
+/**
+ * The signed-in user's own Documents, Downloads and Desktop as Windows knows them (Build 247).
+ *
+ * Live 2026-12-01: models searched "C:\Users\Siddharth\Documents" (an invented account name) and folders moved to
+ * OneDrive or another drive were missed because everything assumed `<home>\<Name>`. Windows records the real locations
+ * under the user's "User Shell Folders" key; this module READS it once per process (`reg query`, never a write) and falls
+ * back to `<home>\<Name>` when the key or a value is missing. Only folders that exist are returned.
+ */
+import * as cp from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+export type UserFolderName = 'Documents' | 'Downloads' | 'Desktop';
+export const USER_FOLDER_LIST: readonly UserFolderName[] = ['Documents', 'Downloads', 'Desktop'];
+
+/** Value names under HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders. */
+const SHELL_VALUE: Record<UserFolderName, string> = {
+  Documents: 'Personal',
+  Downloads: '{374DE290-123F-4565-9164-39C4925E467B}',
+  Desktop: 'Desktop',
+};
+
+let cached: Record<UserFolderName, string> | null = null;
+
+function expandEnv(value: string): string {
+  return value.replace(/%([^%]+)%/g, (whole, name: string) => process.env[name] ?? process.env[name.toUpperCase()] ?? whole);
+}
+
+/** Parses `reg query` output ("    Personal    REG_EXPAND_SZ    %USERPROFILE%\Documents") into name -> value. */
+export function parseRegQuery(output: string): Map<string, string> {
+  const values = new Map<string, string>();
+  for (const line of output.split(/\r?\n/)) {
+    const m = /^\s{2,}(\S.*?)\s{2,}REG_(?:EXPAND_)?SZ\s{2,}(.*\S)\s*$/.exec(line);
+    if (m) values.set(m[1], m[2]);
+  }
+  return values;
+}
+
+function readShellFolders(): Map<string, string> {
+  if (process.platform !== 'win32') return new Map();
+  try {
+    const out = cp.execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders'], {
+      encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return parseRegQuery(out);
+  } catch {
+    return new Map();
+  }
+}
+
+function realOrNull(p: string): string | null {
+  try { return fs.realpathSync.native(p); } catch { return null; }
+}
+
+/** Real paths of the user's folders that exist. Cached for the process; `refresh` re-reads (tests, a moved folder). */
+export function userFolders(options: { refresh?: boolean; home?: string; shellValues?: Map<string, string> } = {}): Partial<Record<UserFolderName, string>> {
+  if (cached && !options.refresh && !options.home && !options.shellValues) return cached;
+  const home = options.home ?? os.homedir();
+  const shell = options.shellValues ?? readShellFolders();
+  const result: Partial<Record<UserFolderName, string>> = {};
+  for (const name of USER_FOLDER_LIST) {
+    const fromShell = shell.get(SHELL_VALUE[name]);
+    const candidates = [fromShell ? expandEnv(fromShell) : null, path.join(home, name)].filter((c): c is string => Boolean(c));
+    for (const c of candidates) {
+      const real = realOrNull(c);
+      if (real) { result[name] = real; break; }
+    }
+  }
+  if (!options.home && !options.shellValues) cached = result as Record<UserFolderName, string>;
+  return result;
+}
+
+/**
+ * Resolves a folder the model named: "Downloads", "my downloads", "~/Downloads" or a path under ANOTHER account's
+ * profile folder that ends in Documents/Downloads/Desktop (an invented user name) become the real folder. Anything else
+ * is returned unchanged, so ordinary paths are untouched and authorization still judges the result.
+ */
+export function resolveUserFolderAlias(input: string, folders: Partial<Record<UserFolderName, string>> = userFolders(), home: string = os.homedir()): string {
+  const raw = String(input ?? '').trim();
+  if (!raw) return raw;
+  const bare = /^(?:my\s+|the\s+)?(documents|downloads|desktop)(?:\s+folder)?[\\/]*$/i.exec(raw);
+  const tilde = /^~[\\/](documents|downloads|desktop)([\\/].*)?$/i.exec(raw);
+  const otherUser = /^[a-z]:[\\/]users[\\/]([^\\/]+)[\\/](documents|downloads|desktop)([\\/].*)?$/i.exec(raw);
+  const pick = (name: string, rest = '') => {
+    const key = (name[0].toUpperCase() + name.slice(1).toLowerCase()) as UserFolderName;
+    const base = folders[key];
+    return base ? path.join(base, rest.replace(/^[\\/]+/, '')) : raw;
+  };
+  if (bare) return pick(bare[1]);
+  if (tilde) return pick(tilde[1], tilde[2] ?? '');
+  if (otherUser && otherUser[1].toLowerCase() !== path.basename(home).toLowerCase()) {
+    const literal = path.resolve(raw);
+    if (!fs.existsSync(literal)) return pick(otherUser[2], otherUser[3] ?? '');
+  }
+  return raw;
+}
+
+/** One line for prompts/tool descriptions: where the user's folders really are. */
+export function userFoldersLine(folders: Partial<Record<UserFolderName, string>> = userFolders()): string {
+  const parts = USER_FOLDER_LIST.filter((n) => folders[n]).map((n) => `${n}: ${folders[n]}`);
+  return parts.length ? `The user's own folders are ${parts.join('; ')}.` : '';
+}

@@ -119,6 +119,12 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   // Outlook over COM. The worker has no write command; every call has a timeout that ends the whole process tree.
   'core/runtime/mail/outlookConnector.ts',
 
+  // Build 247 Fast Files: starts rg.exe directly (no shell) with a fixed argv over folders the caller already authorized,
+  // read-only, capped in output and time; killed on timeout or cancel.
+  'core/runtime/fastFiles.ts',
+  // Build 247: reads (never writes) the user's "User Shell Folders" with `reg query`, no shell, 3 s timeout, once per process.
+  'core/platform/userFolders.ts',
+
   // Core external engine and agent runtimes
   'core/runtime/hermesEngine.ts',
   'core/runtime/opencodeEngine.ts',
