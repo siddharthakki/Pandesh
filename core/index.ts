@@ -206,6 +206,10 @@ function buildConnectorRegistry(dataDir: string, db: CoreDatabase): Map<Connecto
           }
           if (toolName === 'gmail_read_attachment') {
             const attId = String(args.attachmentId || '');
+            // Like Gmail: an id the fixture does not hold is an invalid token (no default attachment), so a mis-copied id fails.
+            if (fixtureData.strictAttachmentIds === true && !fixtureData.attachments?.[attId]) {
+              return { status: 'failed', exitCode: 1, output: 'Invalid attachment token', resultCategory: 'gmail_read_attachment_failed' } as ToolExecutionResult;
+            }
             const att = fixtureData.attachments?.[attId] ?? fixtureData.attachments?.default ?? {
               filename: String(args.filename || 'contract.pdf'),
               mimeType: 'application/pdf',
@@ -277,6 +281,7 @@ function buildConnectorRegistry(dataDir: string, db: CoreDatabase): Map<Connecto
       probe: testGmailOverride?.probe ?? createGwsGmailProbe(gmailAdapterConfig),
       executor: (testGmailOverride?.executor as any) ?? createGwsGmailExecutor(gmailAdapterConfig),
       prepare: createGwsGmailPrepare(gmailAdapterConfig),
+      accountKey: testGmailOverride ? () => 'fixture' : () => getGmailAccountEmail(),
     },
     google_calendar: {
       isConnected: () => getGmailAccountEmail() !== null && googleScopeGranted(CALENDAR_EVENTS_SCOPE),

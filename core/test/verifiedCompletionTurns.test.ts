@@ -127,7 +127,9 @@ describe('verified completion: whole turns', () => {
     script = (call) => afterToolResult(call)
       ? { text: 'I have saved it to your memory: your dentist is Dr Rao.' }
       : { tool: { name: 'memory_remember', args: { value: 'my dentist is Dr Rao', subject: 'dentist', predicate: 'is' } } };
-    const t = await turn('Remember that my dentist is Dr Rao.', ghost);
+    // P1 2026-12-01: a clear one-sentence save skips the model (deterministic path); this test covers the model-made
+    // path, so the request is phrased so that it still goes to the model.
+    const t = await turn('Hi Pandesh. Remember that my dentist is Dr Rao.', ghost);
     expect(t.outcome).toMatchObject({ state: 'failed', cause: 'verification_failed', passed: false });
     expect(t.reply.startsWith('**NOT DONE**')).toBe(true);
     expect(t.reply).toMatch(/\[Not done/);
@@ -143,7 +145,9 @@ describe('verified completion: whole turns', () => {
     script = (call) => afterToolResult(call)
       ? { text: "I've noted that you don't like coffee. (I'll ask you to confirm this if you'd like me to store it permanently in my long-term memory)." }
       : { tool: { name: 'memory_remember', args: { value: "I don't like coffee", subject: 'beverages', predicate: 'dislikes coffee' } } };
-    const t = await turn("Remember that I don't like coffee.", unanswered);
+    // P1 2026-12-01: a clear one-sentence save skips the model (deterministic path); this test covers the model-made
+    // path, so the request is phrased so that it still goes to the model.
+    const t = await turn("Hi Pandesh. Remember that I don't like coffee.", unanswered);
     expect(t.outcome).toMatchObject({ state: 'blocked', passed: false });
     expect(t.reply.startsWith('**NOT DONE**')).toBe(true);
     expect(t.reply).not.toMatch(/I've noted that you don't like coffee/);
