@@ -134,4 +134,87 @@ describe('Build 240: "Note:" vs "Remember", and blocked-memory wording', () => {
     expect(t.reply).not.toMatch(MODEL_DIRECTIVE);
     expect(t.meta('model_directives_removed')).toHaveLength(1);
   });
+
+  // Reviewer, Build 240: the same rules hold when the MODEL calls the tool, not only on Core's fallback path.
+  const recordingMemory = (dispatched: string[]) => (conversationId: string, attemptId: string): PiMemoryBridge => ({
+    definitions: realMemory(conversationId, attemptId)!.definitions,
+    dispatch: async (name: string) => { dispatched.push(name); return { outcome: 'denied', reason: 'test bridge' } as never; },
+  });
+
+  it('model-made create_note with a secret is refused by the tool itself: nothing is saved', async () => {
+    script = (call) => afterToolResult(call)
+      ? { text: 'I could not save that.' }
+      : { tool: { name: 'create_note', args: { title: 'Wifi', body: 'wifi password: hunter2-garden' } } };
+    const t = await turn('Note: wifi password: hunter2-garden');
+    expect(notes()).toEqual([]);
+    expect(t.meta('memory_secret_refused').map((m) => m.tool)).toEqual(['create_note']);
+    expect(t.reply).not.toMatch(MODEL_DIRECTIVE);
+  });
+
+  it('Core\'s own note fallback refuses the same secret with the same check', async () => {
+    script = () => ({ text: 'Okay.' });
+    const t = await turn('Note: my api key: sk-abcdefghijklmnop');
+    expect(notes()).toEqual([]);
+    expect(t.meta('memory_secret_refused')).toHaveLength(1);
+    expect(t.reply).toMatch(/looks like a secret/);
+    expect(t.meta('announced_step_continued')).toEqual([]); // the refusal is a decline, not advice to be continued
+    expect(t.reply).not.toMatch(/the reply only describes it/);
+  });
+
+  it('model-made memory_remember with a secret is refused before the memory bridge is reached', async () => {
+    const dispatched: string[] = [];
+    script = (call) => afterToolResult(call)
+      ? { text: 'I did not store it.' }
+      : { tool: { name: 'memory_remember', args: { value: 'my OpenRouter key is sk-abcdefghijklmnop', subject: 'keys', predicate: 'is' } } };
+    const t = await turn('Remember my OpenRouter key sk-abcdefghijklmnop', recordingMemory(dispatched));
+    expect(dispatched).toEqual([]);
+    expect(memories()).toEqual([]);
+    expect(t.meta('memory_secret_refused').map((m) => m.tool)).toEqual(['memory_remember']);
+  });
+
+  it('explicit "Note:" and the model calls memory_remember: no memory write; Core writes the note', async () => {
+    const dispatched: string[] = [];
+    script = (call) => afterToolResult(call)
+      ? { text: 'Okay.' }
+      : { tool: { name: 'memory_remember', args: { value: 'the rice supplier delivers on Wednesdays', subject: 'supplier', predicate: 'delivers' } } };
+    const t = await turn('Note: the rice supplier delivers on Wednesdays', recordingMemory(dispatched));
+    expect(dispatched).toEqual([]);
+    expect(memories()).toEqual([]);
+    expect(t.meta('note_request_memory_write_refused')).toHaveLength(1);
+    expect(notes().map((n) => n.body)).toEqual(['the rice supplier delivers on Wednesdays']);
+    expect(t.reply).toMatch(/Saved a note: "the rice supplier delivers on Wednesdays"/);
+    expect(t.reply).not.toMatch(MODEL_DIRECTIVE);
+    expect(t.reply).not.toMatch(/NOT DONE|Correction:/);
+    expect(t.meta('note_request_memory_write_redirected')).toHaveLength(1);
+    expect(t.meta('final_verification_recorded').pop()).toMatchObject({ passed: true });
+  });
+
+  it('explicit "Note:", memory_remember refused, then the model writes the note itself: exactly one note', async () => {
+    const dispatched: string[] = [];
+    script = (call) => {
+      const after = afterToolResult(call);
+      if (after && /asks for a note, not memory/.test(after)) return { tool: { name: 'create_note', args: { title: 'Supplier', body: 'the rice supplier delivers on Wednesdays' } } };
+      if (after) return { text: 'Saved as a note.' };
+      return { tool: { name: 'memory_remember', args: { value: 'the rice supplier delivers on Wednesdays', subject: 'supplier', predicate: 'delivers' } } };
+    };
+    const t = await turn('Note: the rice supplier delivers on Wednesdays', recordingMemory(dispatched));
+    expect(dispatched).toEqual([]);
+    expect(notes()).toHaveLength(1);
+    expect(t.meta('memory_fallback_invoked')).toEqual([]);
+    expect(t.reply).not.toMatch(/NOT DONE|Correction:/);
+    expect(t.meta('final_verification_recorded').pop()).toMatchObject({ passed: true });
+  });
+
+  it('explicit "Remember …" and the model only writes a note: the memory need stays uncovered, never verified', async () => {
+    script = (call) => afterToolResult(call)
+      ? { text: 'Saved.' }
+      : { tool: { name: 'create_note', args: { title: 'Dentist', body: 'my dentist is Dr Rao' } } };
+    const t = await turn('Remember that my dentist is Dr Rao.', realMemory);
+    expect(notes()).toHaveLength(1);
+    expect(memories()).toEqual([]);
+    const outcome = t.meta('final_verification_recorded').pop()!;
+    expect(outcome.state).not.toBe('verified');
+    expect(outcome.passed).toBe(false);
+    expect(String(outcome.stateReason)).toMatch(/nothing was saved to memory/);
+  });
 });

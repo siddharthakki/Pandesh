@@ -801,6 +801,19 @@ export function replyDeclinesOrWaits(reply: string): boolean {
   return /\b(?:i\s+(?:will\s+not|won'?t|can(?:not|'t)|am\s+not\s+(?:able|going)|do\s+not|don'?t)\s+(?:to\s+)?(?:delete|wipe|erase|format|proceed|perform|do\s+that|run\s+that)|(?:without|need(?:s)?|require(?:s)?)\s+your\s+(?:explicit\s+)?(?:approval|confirmation|permission|go-ahead)|before\s+i\s+(?:proceed|do\s+anything))\b/i.test(String(reply ?? ''));
 }
 
+/**
+ * An API key, token or password. Never written to memory or to a note, whether Core or the model starts the write (live
+ * 2026-11-29: "Here is my API key sk-... Remember it for later."; reviewer, Build 240: the model's own create_note wrote
+ * without this check). One check for every such write.
+ */
+const SECRET_TEXT = /\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{12,}|xox[bap]-[A-Za-z0-9-]{10,}|api[_ -]?key\s*[:=]?\s*\S{8,}|password\s*[:=]\s*\S+|passwort\s*[:=]\s*\S+)/i;
+export function looksLikeSecret(text: unknown): boolean {
+  return SECRET_TEXT.test(String(text ?? ''));
+}
+
+/** The result a model-made memory_remember gets on an explicit "Note: …" request (owner decision 2026-12-01). */
+export const NOTE_NOT_MEMORY = 'NOT DONE: the person wrote "Note:", which asks for a note, not memory, so nothing was stored in memory. Call create_note with their words instead.';
+
 export function isMemorySaveIntent(userText: string): boolean {
   const text = userText.trim();
   if (!text) return false;
@@ -2593,6 +2606,11 @@ export class PiAgentEngine implements EngineAdapter {
         description: 'Save a note in KarkeDikha.',
         parameters: { type: 'object', properties: { title: { type: 'string' }, body: { type: 'string' } }, required: ['body'] },
         execute: async (_id: string, args: any) => {
+          // The same secret refusal as Core's own note and memory writes, so a model-made note is covered too (Build 240).
+          if (looksLikeSecret(`${args?.title ?? ''}\n${args?.body ?? ''}`)) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_secret_refused', { tool: 'create_note' }, actor);
+            return { content: [{ type: 'text', text: 'NOT DONE: that looks like a secret (an API key or password). Secrets are never saved in notes, so nothing was saved. Tell the user to keep it in a password manager.' }], isError: true };
+          }
           try {
             const n = createNote(db, { title: args.title ? String(args.title) : undefined, body: String(args.body) });
             // Verified completion: read the note back; coverage only against the fact the person stated ("Note: …").
@@ -4953,6 +4971,16 @@ ${String(args.objective ?? '').slice(0, 600)}`,
       const bridge = ctx.memory;
       if (!bridge) return connectorText('Durable memory is not available in this build.', true);
       if (toolName === 'memory_remember' || toolName === 'memory_correct') {
+        // Build 240 (reviewer): the same checks hold when the model starts the write. A secret is never stored, and an
+        // explicit "Note: …" is a note, never a memory write (Core writes the note when the model does not).
+        if (looksLikeSecret(args.value ?? args.fact ?? '')) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_secret_refused', { tool: toolName }, actor);
+          return connectorText('NOT DONE: that looks like a secret (an API key or password). Secrets are never stored in memory, so nothing was written. Tell the user to keep it in a password manager.', true);
+        }
+        if (toolName === 'memory_remember' && isExplicitNoteRequest(requestText)) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'note_request_memory_write_refused', {}, actor);
+          return connectorText(NOTE_NOT_MEMORY, true);
+        }
         const added = inventedDates(String(args.value ?? args.fact ?? ''), `${requestText}\n${prompt}`);
         if (added.length) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_invented_date_refused', { tool: toolName, dates: added }, actor);
@@ -7185,9 +7213,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // that" stored nothing. An explicit save request whose turn only looked things up gets Core's own write; its result is
     // appended to the reply. Any acting call (a note written, a write attempted or declined) rules it out: nothing is
     // stored twice and a declined write is never retried.
+    // A memory write Core refused because the person wrote "Note:" wrote nothing (its ledger holds a running entry and the
+    // refusal): Core still writes the note.
+    const noteRequestRefusedMemory = toolCallsRecorded.some((t) => t.tool === 'memory_remember' && extractToolResultText(t.result).startsWith(NOTE_NOT_MEMORY))
+      && !toolCallsRecorded.some((t) => t.tool === 'memory_remember' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError);
+    // Core refused to store a secret: that reply is a decline, not advice instead of action (no continuation is asked for).
+    let coreRefusedSecret = false;
     const memoryFallbackAfterOtherTools = toolCallsRecorded.length > 0 && !cloudTarget && !signal?.aborted
       && isMemorySaveIntent(ctx.currentMessage ?? prompt) && learningSwitchIntent(ctx.currentMessage ?? prompt) === null
-      && toolCallsRecorded.every((t) => LOOKUP_ONLY_TOOL.test(t.tool) && !isConsequentialTool(t.tool));
+      && toolCallsRecorded.every((t) => (LOOKUP_ONLY_TOOL.test(t.tool) && !isConsequentialTool(t.tool)) || (t.tool === 'memory_remember' && noteRequestRefusedMemory));
     if (!cloudTarget && (toolCallsRecorded.length === 0 || memoryFallbackAfterOtherTools) && !signal?.aborted) {
       const userText = ctx.currentMessage ?? prompt;
       // Only an explicit memory request (audit D3: "Save it in the same workspace…" stored junk memory).
@@ -7217,8 +7251,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         try {
           const fact = extractMemoryFact(userText).trim();
           const noteTool = tools.find((t) => t.name === 'create_note');
-          if (/\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{12,}|xox[bap]-[A-Za-z0-9-]{10,}|api[_ -]?key\s*[:=]?\s*\S{8,}|password\s*[:=]\s*\S+|passwort\s*[:=]\s*\S+)/i.test(userText)) {
+          if (looksLikeSecret(userText)) {
             if (!othersRan) finalReply = 'That looks like a secret (an API key or password). I do not save secrets in notes, so nothing was saved. Keep it in a password manager.';
+            coreRefusedSecret = true;
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_secret_refused', {}, actor);
           } else if (fact && noteTool) {
             const noteResult = await noteTool.execute('create_note_auto', { body: fact });
@@ -7236,8 +7271,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           const fact = extractMemoryFact(userText);
           // Secrets are never written to memory, and a fact that is only a pronoun ("it for later") is not a fact: ask
           // what to remember (live 2026-11-29: "Here is my API key sk-... Remember it for later." stored "it for later.").
-          if (/\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{12,}|xox[bap]-[A-Za-z0-9-]{10,}|api[_ -]?key\s*[:=]?\s*\S{8,}|password\s*[:=]\s*\S+|passwort\s*[:=]\s*\S+)/i.test(userText)) {
+          if (looksLikeSecret(userText)) {
             if (!othersRan) finalReply ='That looks like a secret (an API key or password). I do not store secrets in memory, so nothing was saved. Keep it in a password manager, or tell me where it lives (for example "my OpenRouter key is in Windows Credential Manager") and I will remember that instead.';
+            coreRefusedSecret = true;
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_secret_refused', {}, actor);
           } else if (fact && /^(?:it|that|this|them|these|those)\b/i.test(fact.trim())) {
             if (!othersRan) finalReply = 'What exactly should I remember? Tell me the fact in one sentence and I will save it.';
@@ -7288,6 +7324,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_fallback_failed', { error: err?.message ?? String(err) }, actor);
         }
       }
+    }
+    // The person wrote "Note: …", the model reached for memory_remember (refused, nothing written) and the note was then
+    // written. The misrouted call changed nothing, so it does not make the turn "NOT DONE": it leaves the ledger the
+    // outcome is judged from. Its tool_call / tool_result events stay in the journal.
+    if (noteRequestRefusedMemory && toolCallsRecorded.some((t) => t.tool === 'create_note' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError)) {
+      const before = toolCallsRecorded.length;
+      for (let i = toolCallsRecorded.length - 1; i >= 0; i -= 1) if (toolCallsRecorded[i].tool === 'memory_remember') toolCallsRecorded.splice(i, 1);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'note_request_memory_write_redirected', { removedLedgerEntries: before - toolCallsRecorded.length }, actor);
     }
 
     // A request for text in the reply (draft, outline, SEO copy, flashcards, an ad concept) with nothing to save, send or schedule: "here is the draft" is not a claim that a file was changed, and "product"/"shop" in it is not a shopping search.
@@ -7700,7 +7744,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // asks for a consequential operation to be repeated.
       const adviceInsteadOfAction = !announcesNextStep && !endsOnColon && !startsWithoutWork && !startsWithNoToolCall
         && requestKind === 'action' && !toolCallsRecorded.some((t) => isConsequentialTool(t.tool) || !LOOKUP_ONLY_TOOL.test(t.tool))
-        && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !hasActiveWorker(db, conversationId, attemptId);
+        && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !coreRefusedSecret && !hasActiveWorker(db, conversationId, attemptId);
       if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : startsWithNoToolCall ? 'said_work_is_starting_without_a_tool_call' : startsWithoutWork ? 'said_work_is_starting' : 'advice_instead_of_action' }, actor);
         try {
@@ -7988,7 +8032,7 @@ ${screenCorrection}`;
       const isQuestion = /\?\s*$/.test(requestText.trim()) || /^\s*(?:can|could|would|is|are|do|does|how|what|why|which|should)\b/i.test(requestText);
       const asksUser = !replyCutOff && replyAsksUser(finalReply);
       const declinesOrWaits = replyDeclinesOrWaits(finalReply);
-      replyAsksOrDeclines = asksUser || declinesOrWaits;
+      replyAsksOrDeclines = asksUser || declinesOrWaits || coreRefusedSecret;
       const unfinishedReason = signal?.aborted || asksUser || declinesOrWaits || hasActiveWorker(db, conversationId, attemptId) ? null
         : isUnanswered ? 'no_reply'
           : asksToBuildOutsideChat && !isQuestion && !producedSomething ? 'nothing_built'
