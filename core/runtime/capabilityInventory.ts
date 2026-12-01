@@ -23,7 +23,7 @@ import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
-import { detectGpuAsync } from './hardwareCapacity';
+import { detectGpuAsync, gpuDetectionKnown } from './hardwareCapacity';
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { nowIso } from '../domain/ids';
 
@@ -326,7 +326,10 @@ async function probeDevices(adbItem: InventoryItem | undefined, deps: Required<P
   const gpu = await detectGpuAsync();
   items.push(gpu
     ? { id: 'gpu', category: 'devices', label: gpu.name, status: 'working', permission: 'none', provides: ['gpu'], driver: 'tool:system_hardware_telemetry', detail: `${Math.round(gpu.totalVramMb / 1024)} GB VRAM, ${Math.round(gpu.freeVramMb / 1024)} GB free now` }
-    : { id: 'gpu', category: 'devices', label: 'GPU', status: 'missing', permission: 'none', provides: [], driver: 'detected_only', detail: 'no NVIDIA GPU reported by nvidia-smi' });
+    : gpuDetectionKnown()
+      ? { id: 'gpu', category: 'devices', label: 'GPU', status: 'missing', permission: 'none', provides: [], driver: 'detected_only', detail: 'no NVIDIA GPU reported by nvidia-smi' }
+      // nvidia-smi has not answered yet (a busy or stuck driver): unknown, not "no GPU".
+      : { id: 'gpu', category: 'devices', label: 'GPU', status: 'unreachable', permission: 'none', provides: [], driver: 'detected_only', detail: 'GPU state unknown: nvidia-smi has not answered yet' });
   if (process.platform === 'win32') {
     for (const letter of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {
       const root = `${letter}:\\`;

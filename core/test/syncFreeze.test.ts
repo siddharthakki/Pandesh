@@ -7,11 +7,21 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { detectGpu, detectGpuAsync, gpuLaneLimit, parseNvidiaSmi, setGpuQueryForTests } from '../runtime/hardwareCapacity';
-import { startFrozenLoopWatchdog } from '../runtime/frozenLoopWatchdog';
+import { detectGpu, detectGpuAsync, gpuDetectionKnown, gpuLaneLimit, parseNvidiaSmi, setGpuQueryForTests, type GpuQuery } from '../runtime/hardwareCapacity';
+import { startFrozenLoopWatchdog, startFrozenLoopWatchdogSafely } from '../runtime/frozenLoopWatchdog';
 
 const CSV = 'NVIDIA GeForce RTX 3090, 24576, 21000\n';
-const NEVER = new Promise<never>(() => { /* a driver-stuck nvidia-smi */ });
+const NEVER = new Promise<never>(() => { /* never settles */ });
+
+/**
+ * A fake nvidia-smi child, shaped like production's: the answer settles by itself within the bound (an answer, or
+ * "timed out"), while `exited` resolves only when the child really closes, which a driver-stuck one does not.
+ */
+function child(answer: { out: string | null; timedOut: boolean } | 'never', exits: boolean): ReturnType<GpuQuery> & { exit: () => void } {
+  let exit = () => {};
+  const exited = exits ? Promise.resolve() : new Promise<void>((r) => { exit = r; });
+  return { result: answer === 'never' ? NEVER : Promise.resolve(answer), exited, exit: () => exit() };
+}
 
 /** Longest gap between 10 ms ticks while `during` runs: how long the loop was blocked. */
 async function maxLoopGap<T>(during: () => Promise<T>): Promise<{ value: T; gapMs: number }> {
@@ -23,9 +33,9 @@ async function maxLoopGap<T>(during: () => Promise<T>): Promise<{ value: T; gapM
 afterEach(() => setGpuQueryForTests(null));
 
 describe('GPU detection never blocks the event loop', () => {
-  it('a query that never returns: detectGpu answers at once, detectGpuAsync within the bound, the loop keeps running', async () => {
+  it('a query that never answers: detectGpu answers at once, the first detectGpuAsync within the bound, the loop keeps running; the state is unknown', async () => {
     let calls = 0;
-    setGpuQueryForTests(() => { calls += 1; return NEVER; }, 200);
+    setGpuQueryForTests(() => { calls += 1; return child('never', false); }, 200);
     const started = Date.now();
     expect(detectGpu()).toBeNull(); // nothing known yet; returned immediately
     expect(Date.now() - started).toBeLessThan(50);
@@ -33,28 +43,56 @@ describe('GPU detection never blocks the event loop', () => {
     expect(value).toBeNull();
     expect(gapMs).toBeLessThan(150); // the loop ran throughout the 450 ms wait
     expect(calls).toBe(1);
+    expect(gpuDetectionKnown()).toBe(false); // a timeout is "unknown", never "no GPU"
   });
 
-  it('a stuck query is never joined by a second one, and callers keep getting the last known answer', async () => {
-    let calls = 0;
-    let answer: ((v: string | null) => void) | undefined;
-    setGpuQueryForTests(() => { calls += 1; return calls === 1 ? Promise.resolve(CSV) : new Promise((r) => { answer = r; }); }, 100);
-    const now = Date.now();
-    expect((await detectGpuAsync(now))?.totalVramMb).toBe(24_576);
-    // 31 s later the cache is stale; the second query hangs.
-    for (let i = 0; i < 20; i += 1) expect(detectGpu(now + 31_000 + i)?.totalVramMb).toBe(24_576);
-    expect((await detectGpuAsync(now + 31_500))?.totalVramMb).toBe(24_576);
-    expect(calls).toBe(2); // one stuck query, not twenty
-    answer?.(null);
+  it('a child that keeps running after its answer timed out is never joined: no new nvidia-smi until it EXITS', async () => {
+    const spawned: Array<ReturnType<typeof child>> = [];
+    setGpuQueryForTests(() => {
+      // First: answers and exits. Then: a driver-stuck child, whose answer times out but which does not exit.
+      const c = spawned.length === 0 ? child({ out: CSV, timedOut: false }, true) : child({ out: null, timedOut: true }, false);
+      spawned.push(c); return c;
+    }, 100);
+    const t0 = Date.now();
+    expect((await detectGpuAsync(t0))?.totalVramMb).toBe(24_576);
+    await detectGpuAsync(t0 + 31_000); // stale: starts the stuck child (answered from cache)
+    await new Promise((r) => setTimeout(r, 400)); // its answer times out; the child keeps running
+    // Two minutes of stale periods with the child still alive: not one more nvidia-smi.
+    for (let i = 2; i <= 5; i += 1) {
+      expect(detectGpu(t0 + i * 31_000)?.totalVramMb).toBe(24_576);
+      expect((await detectGpuAsync(t0 + i * 31_000 + 1))?.totalVramMb).toBe(24_576);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(spawned).toHaveLength(2);
+    spawned[1].exit(); // the driver lets it go
+    await new Promise((r) => setTimeout(r, 20));
+    detectGpu(t0 + 7 * 31_000);
+    expect(spawned).toHaveLength(3); // only now a new query starts
   });
 
-  it('a failed query keeps the last good answer (a busy driver is not "no GPU")', async () => {
+  it('with any earlier answer, detectGpuAsync answers at once while a stuck refresh runs (a stuck driver never costs a turn)', async () => {
     let n = 0;
-    setGpuQueryForTests(async () => (n++ === 0 ? CSV : null), 100);
-    const now = Date.now();
-    expect((await detectGpuAsync(now))?.name).toMatch(/3090/);
-    expect((await detectGpuAsync(now + 31_000))?.name).toMatch(/3090/);
-    expect(gpuLaneLimit(await detectGpuAsync(now + 31_000), {})).toBe(1);
+    setGpuQueryForTests(() => (n++ === 0 ? child({ out: CSV, timedOut: false }, true) : child('never', false)), 2_000);
+    const t0 = Date.now();
+    await detectGpuAsync(t0);
+    const started = Date.now();
+    expect((await detectGpuAsync(t0 + 31_000))?.name).toMatch(/3090/);
+    expect(Date.now() - started).toBeLessThan(50);
+  });
+
+  it('a failed query keeps the last good answer; a completed failure with nothing earlier is "no GPU", known', async () => {
+    let n = 0;
+    setGpuQueryForTests(() => (n++ === 0 ? child({ out: CSV, timedOut: false }, true) : child({ out: null, timedOut: false }, true)), 100);
+    const t0 = Date.now();
+    expect((await detectGpuAsync(t0))?.name).toMatch(/3090/);
+    detectGpu(t0 + 31_000);
+    await new Promise((r) => setTimeout(r, 20));
+    expect((await detectGpuAsync(t0 + 31_001))?.name).toMatch(/3090/);
+    expect(gpuLaneLimit(await detectGpuAsync(t0 + 31_002), {})).toBe(1);
+
+    setGpuQueryForTests(() => child({ out: null, timedOut: false }, true), 100); // e.g. no nvidia-smi on this PC
+    expect(await detectGpuAsync()).toBeNull();
+    expect(gpuDetectionKnown()).toBe(true);
   });
 
   it('parses the nvidia-smi line as before', () => {
@@ -63,43 +101,74 @@ describe('GPU detection never blocks the event loop', () => {
   });
 });
 
-describe('a frozen loop is reported while it is frozen', () => {
-  it('logs FROZEN during a synchronous block (not only after), names the blocking child, and logs the resume', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-'));
-    const file = path.join(dir, 'core.log');
-    const fd = fs.openSync(file, 'a');
-    const stop = startFrozenLoopWatchdog({ thresholdMs: 400, checkMs: 100, repeatMs: 60_000, logFd: fd, label: 'core', listChildren: true });
-    try {
-      await new Promise((r) => setTimeout(r, 300)); // worker up, heartbeat flowing
-      // The suspected mechanism: a synchronous child holding the loop (here a node that sleeps 6 s).
-      const blockStart = Date.now();
-      spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 6000)', '--', '--token=hunter2-not-for-logs', 'Zm9vYmFyYmF6cXV4cXV1eHF1dXhxdXV4cXV1eHF1dXg='], { windowsHide: true });
-      const blockEnd = Date.now();
-      await new Promise((r) => setTimeout(r, 400)); // let the resume line land
-      const text = fs.readFileSync(file, 'utf8');
-      const frozen = text.split('\n').find((l) => l.includes('event loop FROZEN'));
-      expect(frozen).toBeTruthy();
-      const at = Date.parse(/\[karkedikha-core ([^\]]+)\]/.exec(frozen!)![1]);
-      expect(at).toBeGreaterThanOrEqual(blockStart);
-      expect(at).toBeLessThan(blockEnd); // written WHILE the loop was blocked
-      expect(text).toMatch(/children while frozen: .*node/i); // the blocking child is named
-      expect(text).toMatch(/event loop resumed after \d+ ms frozen/);
-      // The worker writes outside the main thread's redaction: secret-looking arguments are masked.
-      expect(text).not.toMatch(/hunter2-not-for-logs|Zm9vYmFyYmF6/);
-      expect(text).toMatch(/\[redacted\]/);
-    } finally {
-      stop(); fs.closeSync(fd); fs.rmSync(dir, { recursive: true, force: true });
-    }
+const withLog = async (run: (fd: number, file: string) => Promise<void>) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-'));
+  const file = path.join(dir, 'core.log');
+  const fd = fs.openSync(file, 'a');
+  try { await run(fd, file); } finally { fs.closeSync(fd); fs.rmSync(dir, { recursive: true, force: true }); }
+};
+
+describe('a frozen loop is reported while it is frozen (worker thread: its own thread, isolate and event loop)', () => {
+  it('logs FROZEN during a synchronous block (not only after), names the blocking child, masks secrets, keeps paths, logs the resume', async () => {
+    await withLog(async (fd, file) => {
+      const stop = startFrozenLoopWatchdog({ thresholdMs: 400, checkMs: 100, repeatMs: 60_000, logFd: fd, label: 'core', listChildren: true });
+      try {
+        await new Promise((r) => setTimeout(r, 300)); // worker up, heartbeat flowing
+        // The suspected mechanism: a synchronous child holding the loop (here a node that sleeps 6 s).
+        const blockStart = Date.now();
+        spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 6000)', '--', '--token=hunter2-not-for-logs', 'Zm9vYmFyYmF6cXV4cXV1eHF1dXhxdXV4cXV1eHF1dXg0=', 'C:/data/models/blobs/abcdefghij0123456789abcdefghij0123'], { windowsHide: true });
+        const blockEnd = Date.now();
+        await new Promise((r) => setTimeout(r, 400)); // let the resume line land
+        const text = fs.readFileSync(file, 'utf8');
+        const frozen = text.split('\n').find((l) => l.includes('event loop FROZEN'));
+        expect(frozen).toBeTruthy();
+        const at = Date.parse(/\[karkedikha-core ([^\]]+)\]/.exec(frozen!)![1]);
+        expect(at).toBeGreaterThanOrEqual(blockStart);
+        expect(at).toBeLessThan(blockEnd); // written WHILE the main loop was blocked
+        const children = text.split('\n').find((l) => l.includes('children while frozen'))!;
+        expect(children).toMatch(/node/i); // the blocking child is named
+        expect(children).not.toMatch(/Get-CimInstance/); // the listing's own process is left out
+        expect(text).toMatch(/event loop resumed after \d+ ms frozen/);
+        // The worker writes outside the main thread's redaction: secret-looking arguments are masked, paths are not.
+        expect(text).not.toMatch(/hunter2-not-for-logs|Zm9vYmFyYmF6/);
+        expect(text).toMatch(/\[redacted\]/);
+        expect(text).toContain('C:/data/models/blobs/abcdefghij0123456789abcdefghij0123');
+      } finally { stop(); }
+    });
   }, 30_000);
 
+  it('a suspended process (sleep/resume: both threads stopped, the clock jumped an hour) is not reported as a freeze', async () => {
+    await withLog(async (fd, file) => {
+      const clockSab = new SharedArrayBuffer(8);
+      const clock = new BigInt64Array(clockSab);
+      Atomics.store(clock, 0, 1_000_000_000_000n);
+      const stop = startFrozenLoopWatchdog({ thresholdMs: 400, checkMs: 100, logFd: fd, listChildren: true, testClock: clockSab });
+      try {
+        await new Promise((r) => setTimeout(r, 500));
+        Atomics.add(clock, 0, 3_600_000_000_000n); // one hour passes for both threads at once
+        // After the resume the worker runs first: the main thread has not renewed its heartbeat yet (held here for
+        // 600 ms, several worker checks). Without the suspend check this reads as "FROZEN for 3,600,000 ms".
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+        await new Promise((r) => setTimeout(r, 500));
+        expect(fs.readFileSync(file, 'utf8')).toBe('');
+      } finally { stop(); }
+    });
+  });
+
   it('a healthy loop writes nothing', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-'));
-    const file = path.join(dir, 'core.log');
-    const fd = fs.openSync(file, 'a');
-    const stop = startFrozenLoopWatchdog({ thresholdMs: 400, checkMs: 100, logFd: fd, listChildren: false });
-    try {
-      await new Promise((r) => setTimeout(r, 1_500));
-      expect(fs.readFileSync(file, 'utf8')).toBe('');
-    } finally { stop(); fs.closeSync(fd); fs.rmSync(dir, { recursive: true, force: true }); }
+    await withLog(async (fd, file) => {
+      const stop = startFrozenLoopWatchdog({ thresholdMs: 2_000, checkMs: 250, logFd: fd, listChildren: false });
+      try {
+        await new Promise((r) => setTimeout(r, 3_000));
+        expect(fs.readFileSync(file, 'utf8')).toBe('');
+      } finally { stop(); }
+    });
+  });
+
+  it('when a worker cannot be created, Core logs one line and runs on without the watchdog', () => {
+    const lines: string[] = [];
+    const stop = startFrozenLoopWatchdogSafely((m) => lines.push(m), {}, () => { throw new Error('ERR_WORKER_INIT_FAILED'); });
+    expect(stop).toBeUndefined();
+    expect(lines).toEqual(['frozen-loop watchdog not started: ERR_WORKER_INIT_FAILED']);
   });
 });

@@ -1,14 +1,20 @@
 /**
  * Reports a frozen event loop WHILE it is frozen (observe-mode hang, 2026-12-01: Core stopped for 6 minutes and left no
- * trace, because the in-loop watcher can only log after the loop resumes). A worker thread watches a heartbeat the main
- * thread stamps; past the threshold it writes straight to Core's log file descriptor (a synchronous write from the worker,
- * which needs nothing from the frozen thread) and lists this process's child processes, which names a synchronous child
- * (nvidia-smi, powershell, git) holding the loop. Bounded: one report when the freeze starts, then one every `repeatMs`,
- * one on resume; the child listing has its own timeout and never overlaps itself.
+ * trace, because the in-loop watcher can only log after the loop resumes). A worker thread (its own thread, V8 isolate
+ * and event loop) watches a heartbeat the main thread stamps; past the threshold it writes straight to Core's log file
+ * descriptor (a synchronous write from the worker, which needs nothing from the frozen thread) and lists this process's
+ * child processes, which names a synchronous child (nvidia-smi, powershell, git) holding the loop. Bounded: one report
+ * when the freeze starts, then one every `repeatMs`, one on resume; the child listing has its own timeout and never
+ * overlaps itself.
+ *
+ * Both sides use the monotonic clock (process.hrtime, shared by all threads), so a wall-clock jump never reads as a
+ * freeze; and when the worker itself did not run for longer than the threshold, the whole process was suspended
+ * (sleep/resume), which is not a frozen loop either: that tick is skipped.
  *
  * The worker is evaluated from a string so it survives the single-file Core bundle (esbuild).
  */
 import { Worker } from 'node:worker_threads';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 
 export interface FrozenLoopWatchdogOptions {
   /** Report when the loop has not run for this long. */
@@ -22,6 +28,8 @@ export interface FrozenLoopWatchdogOptions {
   label?: string;
   /** List this process's children when a freeze is reported (Windows: Win32_Process; elsewhere: ps). */
   listChildren?: boolean;
+  /** Test seam: a shared monotonic clock in nanoseconds, read by both threads instead of process.hrtime. */
+  testClock?: SharedArrayBuffer;
 }
 
 const WORKER_SOURCE = `
@@ -30,31 +38,45 @@ const fs = require('node:fs');
 const { execFile } = require('node:child_process');
 const beat = new BigInt64Array(workerData.sab);
 const o = workerData.opts;
-let frozenSince = 0, lastReport = 0, listing = false;
+const clock = workerData.testClock ? new BigInt64Array(workerData.testClock) : null;
+const nowMs = () => Number((clock ? Atomics.load(clock, 0) : process.hrtime.bigint()) / 1000000n);
+let frozenSince = 0, lastReport = 0, listing = false, lastCheck = nowMs(), floor = 0;
 const write = (msg) => { try { fs.writeSync(o.logFd, '[karkedikha-core ' + new Date().toISOString() + '] ' + o.label + ': ' + msg + '\\n'); } catch {} };
 // Core's log is normally redacted on the main thread, which is frozen here: mask anything secret-looking ourselves.
+// Long digit-bearing tokens without path separators are masked; paths stay readable.
 const mask = (s) => s
   .replace(/((?:token|key|secret|password|passwd|auth|bearer)[\\w-]*\\s*[=: ]\\s*)\\S+/gi, '$1[redacted]')
-  .replace(/[A-Za-z0-9+\\/_=-]{32,}/g, '[redacted]');
+  .replace(/(?<![\\\\/])\\b(?=[A-Za-z0-9+_=-]*\\d)[A-Za-z0-9+_=-]{32,}/g, '[redacted]');
 const listChildren = () => {
   if (!o.listChildren || listing) return;
   listing = true;
   const done = (text) => { listing = false; write('children while frozen: ' + (text || '(none)')); };
   const win = process.platform === 'win32';
   const file = win ? 'powershell.exe' : 'ps';
+  // The listing's own process is left out ($PID in PowerShell; the ps line itself).
   const args = win
-    ? ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process -Filter "ParentProcessId=' + workerData.pid + '" | ForEach-Object { "$($_.ProcessId) $($_.Name) since $($_.CreationDate.ToUniversalTime().ToString(\\'o\\')) :: $($_.CommandLine)" }']
+    ? ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process -Filter "ParentProcessId=' + workerData.pid + '" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { "$($_.ProcessId) $($_.Name) since $($_.CreationDate.ToUniversalTime().ToString(\\'o\\')) :: $($_.CommandLine)" }']
     : ['-o', 'pid=,etime=,args=', '--ppid', String(workerData.pid)];
   try {
-    execFile(file, args, { encoding: 'utf8', timeout: 15000, windowsHide: true, maxBuffer: 256 * 1024 }, (err, out) => done(err && !out ? 'listing failed: ' + err.message : String(out).trim().split(/\\r?\\n/).map((l) => mask(l).slice(0, 300)).join(' | ').slice(0, 4000)));
+    execFile(file, args, { encoding: 'utf8', timeout: 15000, windowsHide: true, maxBuffer: 256 * 1024, env: workerData.env }, (err, out) => {
+      if (err && !out) return done('listing failed: ' + err.message);
+      const lines = String(out).trim().split(/\\r?\\n/).filter((l) => l && !(!win && l.includes('--ppid ' + workerData.pid)));
+      done(lines.map((l) => mask(l).slice(0, 300)).join(' | ').slice(0, 4000));
+    });
   } catch (err) { done('listing failed: ' + err.message); }
 };
 setInterval(() => {
-  const now = Date.now();
-  const last = Number(Atomics.load(beat, 0));
+  const now = nowMs();
+  const ownGap = now - lastCheck;
+  lastCheck = now;
+  // The worker itself did not run either: the whole process was suspended (sleep/resume), not a frozen loop. Freeze
+  // time then counts from the resume, not from a heartbeat the main thread has had no chance to renew yet.
+  if (ownGap >= o.thresholdMs) { floor = now; return; }
+  const last = Math.max(Number(Atomics.load(beat, 0) / 1000000n), floor);
   const lag = now - last;
   if (lag >= o.thresholdMs) {
-    if (!frozenSince) { frozenSince = last; lastReport = now; write('event loop FROZEN for ' + lag + ' ms (since ' + new Date(last).toISOString() + ', still frozen)'); listChildren(); }
+    const since = new Date(Date.now() - lag).toISOString();
+    if (!frozenSince) { frozenSince = last; lastReport = now; write('event loop FROZEN for ' + lag + ' ms (since ' + since + ', still frozen)'); listChildren(); }
     else if (now - lastReport >= o.repeatMs) { lastReport = now; write('event loop still FROZEN after ' + lag + ' ms'); listChildren(); }
   } else if (frozenSince) {
     write('event loop resumed after ' + (last - frozenSince) + ' ms frozen');
@@ -63,7 +85,10 @@ setInterval(() => {
 }, o.checkMs);
 `;
 
-/** Starts the watchdog; returns a stop function. The worker and the heartbeat timer never keep the process alive. */
+/**
+ * Starts the watchdog; returns a stop function. The worker and the heartbeat timer never keep the process alive.
+ * Throws when a worker cannot be created; the caller decides whether to carry on without it.
+ */
 export function startFrozenLoopWatchdog(options: FrozenLoopWatchdogOptions = {}): () => void {
   const opts = {
     thresholdMs: options.thresholdMs ?? 10_000,
@@ -73,14 +98,28 @@ export function startFrozenLoopWatchdog(options: FrozenLoopWatchdogOptions = {})
     label: options.label ?? 'core',
     listChildren: options.listChildren ?? true,
   };
+  const clock = options.testClock ? new BigInt64Array(options.testClock) : null;
   const sab = new SharedArrayBuffer(8);
   const beat = new BigInt64Array(sab);
-  const stamp = () => Atomics.store(beat, 0, BigInt(Date.now()));
+  const stamp = () => Atomics.store(beat, 0, clock ? Atomics.load(clock, 0) : process.hrtime.bigint());
   stamp();
-  const heartbeat = setInterval(stamp, 250);
-  heartbeat.unref?.();
-  const worker = new Worker(WORKER_SOURCE, { eval: true, workerData: { sab, opts, pid: process.pid } });
+  const worker = new Worker(WORKER_SOURCE, { eval: true, workerData: { sab, opts, pid: process.pid, env: createSanitizedChildEnvironment(), testClock: options.testClock } });
   worker.unref();
   worker.on('error', () => { /* a broken watchdog must never take Core down */ });
+  const heartbeat = setInterval(stamp, 250);
+  heartbeat.unref?.();
   return () => { clearInterval(heartbeat); void worker.terminate(); };
+}
+
+/**
+ * The watchdog is optional: when a worker cannot be created (ERR_WORKER_INIT_FAILED, low memory, code generation
+ * disallowed), Core logs one line and runs on without it. Never throws.
+ */
+export function startFrozenLoopWatchdogSafely(log: (message: string) => void, options: FrozenLoopWatchdogOptions = {}, start: typeof startFrozenLoopWatchdog = startFrozenLoopWatchdog): (() => void) | undefined {
+  try {
+    return start(options);
+  } catch (err) {
+    log(`frozen-loop watchdog not started: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
+  }
 }

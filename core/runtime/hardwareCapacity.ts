@@ -5,10 +5,12 @@
  * Never blocks the event loop (observe-mode hang, 2026-12-01): `nvidia-smi` used to run through spawnSync on the turn
  * path. On Windows a timed-out spawnSync only asks the child to terminate; an nvidia-smi stuck in a driver call (a large
  * model mapping VRAM) cannot die until that call returns, and spawnSync waits for it, freezing every timer, heartbeat and
- * HTTP answer in Core. Now the query is asynchronous and bounded, at most one runs at a time (a stuck one is never
- * joined by another), and callers get the last known answer.
+ * HTTP answer in Core. Now the query is asynchronous and bounded, callers get the last known answer, and a new query
+ * starts only after the previous nvidia-smi has really EXITED: a stuck one is never joined by another (which would pile
+ * up one more process holding NVML every 30 s).
  */
 import { execFile } from 'node:child_process';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 
 export interface GpuInfo { name: string; totalVramMb: number; freeVramMb: number }
 
@@ -18,29 +20,42 @@ export const VRAM_PER_GPU_WORKLOAD_MB = 20 * 1024;
 const CACHE_MS = 30_000;
 const QUERY_TIMEOUT_MS = 4_000;
 
-/** Runs the query; resolves with stdout or null. Must never block and must settle by itself within `timeoutMs`. */
-export type GpuQuery = (timeoutMs: number) => Promise<string | null>;
+/**
+ * One query. `result` settles within the bound (stdout, or null; `timedOut` when there was no answer in time);
+ * `exited` resolves only when the child process has actually closed, which a driver-stuck child may never do.
+ */
+export type GpuQuery = (timeoutMs: number) => { result: Promise<{ out: string | null; timedOut: boolean }>; exited: Promise<void> };
 
-export const nvidiaSmiQuery: GpuQuery = (timeoutMs) => new Promise((resolve) => {
-  let settled = false;
-  const done = (v: string | null) => { if (!settled) { settled = true; clearTimeout(timer); resolve(v); } };
-  // execFile's own timeout sends the kill; this timer settles the promise even if the child never exits.
-  const timer = setTimeout(() => done(null), timeoutMs + 250);
-  timer.unref?.();
-  try {
-    execFile('nvidia-smi', ['--query-gpu=name,memory.total,memory.free', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: timeoutMs, windowsHide: true },
-      (err, stdout) => done(err ? null : String(stdout ?? '')));
-  } catch { done(null); }
-});
+export const nvidiaSmiQuery: GpuQuery = (timeoutMs) => {
+  let markExited: () => void = () => {};
+  const exited = new Promise<void>((r) => { markExited = r; });
+  const result = new Promise<{ out: string | null; timedOut: boolean }>((resolve) => {
+    let settled = false;
+    const done = (v: { out: string | null; timedOut: boolean }) => { if (!settled) { settled = true; clearTimeout(timer); resolve(v); } };
+    // execFile's own timeout sends the kill; this timer settles the answer even if the child never exits.
+    const timer = setTimeout(() => done({ out: null, timedOut: true }), timeoutMs + 250);
+    timer.unref?.();
+    try {
+      const child = execFile('nvidia-smi', ['--query-gpu=name,memory.total,memory.free', '--format=csv,noheader,nounits'],
+        { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, env: createSanitizedChildEnvironment() },
+        (err, stdout) => done(err ? { out: null, timedOut: Boolean((err as { killed?: boolean }).killed) } : { out: String(stdout ?? ''), timedOut: false }));
+      child.once('close', () => markExited());
+      child.once('error', () => markExited());
+    } catch { done({ out: null, timedOut: false }); markExited(); }
+  });
+  return { result, exited };
+};
 
 let query: GpuQuery = nvidiaSmiQuery;
 let timeoutMs = QUERY_TIMEOUT_MS;
-let cached: { at: number; gpu: GpuInfo | null } | null = null;
+/** `known`: some query has completed (an answer, or a definite failure such as no nvidia-smi); false = no answer yet. */
+let cached: { at: number; gpu: GpuInfo | null; known: boolean } | null = null;
 let inFlight: Promise<GpuInfo | null> | null = null;
-let running: Promise<unknown> | null = null;
+/** The previous nvidia-smi has not exited yet: no new one starts. */
+let childAlive = false;
 
 /** Test seam: replaces the query (and its bound) and forgets everything known. */
-export function setGpuQueryForTests(q: GpuQuery | null, boundMs = QUERY_TIMEOUT_MS): void { query = q ?? nvidiaSmiQuery; timeoutMs = boundMs; cached = null; inFlight = null; running = null; }
+export function setGpuQueryForTests(q: GpuQuery | null, boundMs = QUERY_TIMEOUT_MS): void { query = q ?? nvidiaSmiQuery; timeoutMs = boundMs; cached = null; inFlight = null; childAlive = false; }
 
 export function parseNvidiaSmi(csv: string): GpuInfo | null {
   const line = csv.split(/\r?\n/).map(l => l.trim()).find(Boolean);
@@ -52,23 +67,24 @@ export function parseNvidiaSmi(csv: string): GpuInfo | null {
   return { name, totalVramMb, freeVramMb: Number.isFinite(freeVramMb) ? freeVramMb : 0 };
 }
 
-/**
- * Starts a refresh. Callers wait at most the bound; a query still running past it (a stuck nvidia-smi) is not joined by
- * a second one: until it settles, callers get the last known answer.
- */
+/** Starts a refresh, unless one is running or the previous nvidia-smi is still alive (then: the last known answer). */
 function refresh(now: number): Promise<GpuInfo | null> {
   if (inFlight) return inFlight;
-  if (running) return Promise.resolve(cached?.gpu ?? null);
-  const q = query(timeoutMs).catch(() => null);
-  running = q.finally(() => { running = null; });
+  if (childAlive) return Promise.resolve(cached?.gpu ?? null);
+  let q: ReturnType<GpuQuery>;
+  try { q = query(timeoutMs); } catch { q = { result: Promise.resolve({ out: null, timedOut: false }), exited: Promise.resolve() }; }
+  childAlive = true;
+  const mine = q;
+  void q.exited.catch(() => undefined).then(() => { if (q === mine) childAlive = false; });
   let timer: NodeJS.Timeout | undefined;
-  const bound = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs + 250); timer.unref?.(); });
-  inFlight = Promise.race([q, bound])
+  const bound = new Promise<{ out: null; timedOut: true }>((resolve) => { timer = setTimeout(() => resolve({ out: null, timedOut: true }), timeoutMs + 250); timer.unref?.(); });
+  inFlight = Promise.race([q.result.catch(() => ({ out: null, timedOut: false })), bound])
     .finally(() => clearTimeout(timer))
-    .then((out) => {
+    .then(({ out, timedOut }) => {
       const gpu = out == null ? null : parseNvidiaSmi(out);
-      // A failed or timed-out query keeps the last good answer: a busy driver is not "no GPU".
-      cached = { at: now, gpu: gpu ?? cached?.gpu ?? null };
+      // A failed or timed-out query keeps the last good answer: a busy driver is not "no GPU". Only a query that
+      // completed makes the state known; a timeout with nothing earlier stays unknown.
+      cached = { at: now, gpu: gpu ?? cached?.gpu ?? null, known: Boolean(gpu) || (cached?.known ?? false) || !timedOut };
       return cached.gpu;
     })
     .catch(() => cached?.gpu ?? null)
@@ -77,19 +93,28 @@ function refresh(now: number): Promise<GpuInfo | null> {
 }
 
 /**
- * The first NVIDIA GPU, or null when there is none (or nothing is known yet). Never blocks: returns the last answer and,
- * when it is older than 30 s, refreshes it in the background. Core warms it at start (warmGpuDetection).
+ * The first NVIDIA GPU, or null when there is none or nothing is known yet (see gpuDetectionKnown). Never blocks:
+ * returns the last answer and, when it is older than 30 s, refreshes it in the background. Warmed at Core start.
  */
 export function detectGpu(now = Date.now()): GpuInfo | null {
   if (!cached || now - cached.at >= CACHE_MS) void refresh(now);
   return cached?.gpu ?? null;
 }
 
-/** Awaitable form for callers that can wait: at most `QUERY_TIMEOUT_MS` (+250 ms), then the last known answer. */
+/**
+ * Awaitable form. With any earlier answer it returns that at once (refreshing behind it when stale), so a stuck driver
+ * never costs a turn; only the very first call, with nothing known, waits for the bound (~4.25 s at most).
+ */
 export async function detectGpuAsync(now = Date.now()): Promise<GpuInfo | null> {
-  if (cached && now - cached.at < CACHE_MS) return cached.gpu;
+  if (cached) {
+    if (now - cached.at >= CACHE_MS) void refresh(now);
+    return cached.gpu;
+  }
   return refresh(now);
 }
+
+/** False while no GPU query has completed (null then means "unknown", not "no GPU"). */
+export function gpuDetectionKnown(): boolean { return cached?.known ?? false; }
 
 /** Called once at Core start so the first turn already has an answer without waiting. */
 export function warmGpuDetection(): void { void refresh(Date.now()); }

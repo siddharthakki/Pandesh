@@ -17,7 +17,7 @@ import { buildDailyBriefing, type BriefingReader } from '../dailyBriefing';
 import { collectSoftwareInventory, type SoftwareInventory } from '../software/inventory';
 import { checkForUpdates, readUpdateState, type UpdateState } from '../software/updates';
 import { scanAiRadar, readRadarState, type RadarScanResult } from '../aiRadar';
-import { detectGpu, type GpuInfo } from '../hardwareCapacity';
+import { detectGpu, gpuDetectionKnown, type GpuInfo } from '../hardwareCapacity';
 import type { BotRecord, BotSourceId } from './botStore';
 import { mailIndexFor } from '../mail/mailHub';
 
@@ -239,7 +239,7 @@ async function aiRadar(deps: BotSourceDeps): Promise<BotEvidence> {
     const state = scan.state ?? readRadarState(deps.dataDir);
     const gpu = (deps.gpu ?? detectGpu)();
     const models = inv.items.filter((i) => i.kind === 'model').map((i) => i.name);
-    const lines: string[] = [`Scanned ${scan.scannedAt}. GPU here: ${gpu ? `${gpu.name}, ${Math.round(gpu.totalVramMb / 1024)} GB VRAM (${Math.round(gpu.freeVramMb / 1024)} GB free now)` : 'not detected'}.`,
+    const lines: string[] = [`Scanned ${scan.scannedAt}. GPU here: ${gpu ? `${gpu.name}, ${Math.round(gpu.totalVramMb / 1024)} GB VRAM (${Math.round(gpu.freeVramMb / 1024)} GB free now)` : (deps.gpu || gpuDetectionKnown() ? 'not detected' : 'unknown (nvidia-smi has not answered yet)')}.`,
       `Local models installed (${models.length}): ${clip(models.join(', '), 600) || 'none read'}`];
     if (scan.errors.length) lines.push(`Sources that could not be read: ${clip(scan.errors.join('; '), 300)}`);
     const items: BotEvidenceItem[] = [];

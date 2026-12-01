@@ -39,7 +39,7 @@ import { removeLockFile } from './singleton/lockFile';
 import { sweepTaskWorkspaces } from './runtime/kandev/workspaceSweep';
 import { findForeignLiveOwners } from './singleton/foreignOwners';
 import { watchEventLoopStalls } from './runtime/eventLoopWatch';
-import { startFrozenLoopWatchdog } from './runtime/frozenLoopWatchdog';
+import { startFrozenLoopWatchdogSafely } from './runtime/frozenLoopWatchdog';
 import { warmGpuDetection } from './runtime/hardwareCapacity';
 import { writeDiscoveryRecord, removeDiscoveryRecord } from './discovery/record';
 import { startApiServer } from './api/server';
@@ -625,7 +625,8 @@ async function main(): Promise<void> {
   void companion.apply().catch((err) => redactedLog(`companion: ${err instanceof Error ? err.message : String(err)}`));
   watchEventLoopStalls(redactedLog, { label: 'core' });
   // A freeze is reported while it lasts (from a worker thread), naming the child process that holds the loop.
-  startFrozenLoopWatchdog({ label: 'core' });
+  // Optional: when a worker cannot be created (low memory, code generation disallowed), Core runs on without it.
+  startFrozenLoopWatchdogSafely(redactedLog, { label: 'core' });
   // The first turn gets a GPU answer without waiting (nvidia-smi runs asynchronously, never on the turn path).
   warmGpuDetection();
 
