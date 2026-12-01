@@ -26,9 +26,14 @@ export interface PermissionState {
 
 interface CloudProvider { id: string; displayName?: string; enabled?: boolean; configured?: boolean; privacyWarning?: string | null }
 interface CloudListing { ok?: boolean; checkedAt?: string; error?: string; errorClass?: string; pool?: Array<{ id: string; displayName?: string; vision?: boolean | 'unknown'; tools?: boolean | 'unknown' }> }
+/** Core's PANDESH_MEASURED_ROUTING, read from /v1/core/info (Build 242). Absent on older Cores = 'off'. */
+export type AutoRoutingMode = 'off' | 'shadow' | 'on';
+
 export interface ModelSnapshot {
   model: string | null;
   modelIsAuto: boolean;
+  /** What Auto does on this Core: only 'on' means the measured choice runs (owner decision D2, 2026-12-01). */
+  autoRouting?: AutoRoutingMode;
   installedModels?: string[];
   running?: boolean;
   cloud?: { selectedModel?: string | null; providers?: CloudProvider[]; listings?: Record<string, CloudListing>; [k: string]: unknown } | null;
@@ -61,8 +66,17 @@ export function isCloudValue(value: string | null | undefined): boolean {
  * the person switched on and gave a key. The selected value is always one of the options, so the menu never shows a
  * model that is not chosen. Picking a cloud model is confirmed first (ComposerControls): the whole chat then runs there.
  */
+/**
+ * The Auto entry's name. "Auto (measured)" only when Core actually routes by measurement ('on'). In 'shadow' the static
+ * choice still runs, so the label must not claim measurement. Only the label changes: a stored explicit pick stays
+ * selected (modelMenu below never moves `selected` off it), and fresh or unset state already lands on Auto in the host.
+ */
+export function autoModelOptionLabel(mode: AutoRoutingMode | undefined): string {
+  return mode === 'on' ? 'Auto (measured)' : 'Auto (recommended)';
+}
+
 export function modelMenu(s: ModelSnapshot | null): { options: ModelOption[]; selected: string } {
-  const options: ModelOption[] = [{ value: AUTO_MODEL, label: 'Auto (recommended)', group: 'auto' }];
+  const options: ModelOption[] = [{ value: AUTO_MODEL, label: autoModelOptionLabel(s?.autoRouting), group: 'auto' }];
   const installed = s?.installedModels ?? [];
   for (const name of installed) options.push({ value: name, label: name, group: 'local' });
   const cloud = s?.cloud ?? null;
@@ -166,7 +180,10 @@ export function cloudConfirmation(s: ModelSnapshot | null, value: string): { tit
 /** What the route line says about the model: "Auto" is a choice, not a missing one. */
 export function modelLabel(s: ModelSnapshot | null): string {
   if (!s) return 'model not chosen';
-  if (s.modelIsAuto) return s.model ? `${s.model} (auto)` : 'Auto — picks a model per message';
+  if (s.modelIsAuto) {
+    const measured = s.autoRouting === 'on';
+    return s.model ? `${s.model} (${measured ? 'auto, measured' : 'auto'})` : measured ? 'Auto (measured) — picks a model per message from measurements' : 'Auto — picks a model per message';
+  }
   return s.model ?? 'model not chosen';
 }
 

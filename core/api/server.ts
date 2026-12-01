@@ -28,6 +28,7 @@ import { createMemoryCapabilityAdapter } from '../runtime/memoryCapability';
 import { createBrowserCapabilityAdapter } from '../runtime/browserCapability';
 import { resolveHostBrowserBin } from '../runtime/hostBrowserBin';
 import { buildConnectorAdapters } from '../runtime/connectors/connectorDefinitions';
+import { resolveRoutingMode } from '../runtime/routing/measuredRouting';
 import type { ConnectorAdapter } from '../runtime/connectors/connectorCapability';
 import type { ConnectorId } from '../shared/wireTypes';
 import type { ModelBackend } from '../runtime/modelBackend';
@@ -245,6 +246,8 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
       ...info,
       bundleHash: info.bundleHash ?? hashCoreBundle(process.argv[1]),
       busy: info.busy ?? (executor.activeCount() > 0 || hasInFlightCapabilityExecutions()),
+      // Build 242: the desktop names Auto "measured" only when this is 'on'.
+      measuredRouting: info.measuredRouting ?? resolveRoutingMode(),
     };
   };
   const operatorToken = options.operatorToken ?? process.env.KARKEDIKHA_OPERATOR_TOKEN ?? crypto.randomBytes(32).toString('hex');

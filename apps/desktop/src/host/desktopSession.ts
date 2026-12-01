@@ -300,6 +300,8 @@ export class DesktopSession {
   private modelAvailable: boolean | null = null;
   private installedModels: string[] = [];
   private operatorSelectedModel: string | null = null;
+  /** Build 242: Core's measured-routing mode, read once per connect. Only the Auto label follows it; no stored pick changes. */
+  private autoRouting: 'off' | 'shadow' | 'on' = 'off';
   private coreState: DesktopSnapshot['coreState'] = 'starting';
   private coreDetail: string | undefined;
   /** The Core this session is currently attached to. */
@@ -899,6 +901,7 @@ export class DesktopSession {
       recentWorkspaces: this.recentWorkspaces.map((r) => ({ ...r })),
       model: displayModel,
       modelIsAuto,
+      autoRouting: this.autoRouting,
       modelAvailable: displayProvider === 'openrouter' ? null : this.modelAvailable,
       modelServerReachable: displayProvider === 'openrouter' ? null : this.modelServerReachable,
       installedModels: [...this.installedModels],
@@ -1494,6 +1497,7 @@ export class DesktopSession {
     await this.refreshCommandQueue();
     this.scheduleQueueOffer();
     await this.refreshModelAvailability();
+    await this.refreshAutoRoutingMode();
     this.emit({
       kind: 'status',
       at: nowIso(),
@@ -1776,6 +1780,21 @@ export class DesktopSession {
     if (this.selectedInferenceProvider === 'cloud') saveCloudSettings(this.dataDir, { selectedModel: null });
     this.selectedInferenceProvider = provider;
     return this.snapshot();
+  }
+
+  /**
+   * Build 242 (owner decision D2): read Core's measured-routing mode from /v1/core/info. It changes only how the Auto
+   * entry is named ("Auto (measured)" when 'on'); it never writes or replaces the stored model selection. An older or
+   * unreachable Core counts as 'off'.
+   */
+  private async refreshAutoRoutingMode(): Promise<void> {
+    try {
+      const probe = await probeOwnedCore({ dataDir: this.dataDir, token: this.token, timeoutMs: 2_000 });
+      const mode = probe.state === 'owned' ? probe.info.measuredRouting : undefined;
+      this.autoRouting = mode === 'on' || mode === 'shadow' ? mode : 'off';
+    } catch {
+      this.autoRouting = 'off';
+    }
   }
 
   async refreshInstalledModels(): Promise<string[]> {

@@ -1,0 +1,66 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { AUTO_FALLBACK_MODEL as G12, AUTO_PRIMARY_MODEL as G26, AUTO_RETAINED_MODEL as Q27 } from '../shared/approvedModels';
+import { MODEL_CAPABILITIES, type ClassEvidence, type ModelCapabilityEntry } from '../shared/modelCapabilities';
+import { evaluateSwitchOn, switchOnReport, withQualification, type QualPrompt, type QualRow } from '../runtime/routing/switchOnCriterion';
+
+const prompts = (JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../scripts/routing-qualification/prompts.json'), 'utf8')) as { prompts: QualPrompt[] }).prompts;
+const prov = { source: 'qualification:test', date: '2026-12-01', conditions: 'synthetic test rows' };
+const rec = (pass: number, n: number): ClassEvidence => ({ passCount: pass, sampleCount: n, scenarioCount: Math.min(n, 3), provenance: prov });
+const rows = (ok: (model: string, p: QualPrompt) => boolean, ms = 5_000): QualRow[] =>
+  [G26, Q27, G12].flatMap((model) => prompts.flatMap((p) => [1, 2].map(() => ({ model, id: p.id, class: p.class, success: ok(model, p), toolSelectionOk: ok(model, p), totalMs: ms }))));
+const patch = (model: string, classes: ModelCapabilityEntry['classes']): ModelCapabilityEntry[] =>
+  MODEL_CAPABILITIES.map((e) => (e.model === model ? { ...e, classes: { ...e.classes, ...classes } } : e));
+
+describe('switch-on criterion for measured routing (D2)', () => {
+  it('passes when the measured picks do as well as the static ones', () => {
+    const r = evaluateSwitchOn({ rows: rows(() => true), prompts, table: MODEL_CAPABILITIES });
+    expect(r.pass).toBe(true);
+    expect(r.scenarios.find((s) => s.scenario === 'gpu_free')?.failures).toEqual([]);
+    // Reported scenarios still show where the picks move (ComfyUI resident -> 12B).
+    expect(r.scenarios.find((s) => s.scenario === 'comfyui_resident')?.picks.every((p) => p.measured === G12)).toBe(true);
+  });
+
+  it('fails when the measured policy moves a class to a model that did worse on it', () => {
+    const table = patch(G12, { everyday_action: rec(9, 10) }).map((e) => (e.model === G26 ? { ...e, classes: { ...e.classes, everyday_action: rec(3, 5) } } : e));
+    const r = evaluateSwitchOn({ rows: rows((m, p) => !(m === G12 && p.class === 'everyday_action')), prompts, table });
+    expect(r.pass).toBe(false);
+    const gate = r.scenarios.find((s) => s.gated)!;
+    expect(gate.picks.filter((p) => p.measured === G12).length).toBeGreaterThan(0);
+    expect(gate.failures.join('\n')).toMatch(/everyday_action: measured 0% < static 100%/);
+  });
+
+  it('fails when a measured pick carries a poor record, or when rows are missing', () => {
+    const allPoor = MODEL_CAPABILITIES.map((e) => ({ ...e, classes: { ...e.classes, build: rec(1, 6) } }));
+    expect(evaluateSwitchOn({ rows: rows(() => true), prompts, table: allPoor }).scenarios[0].failures.join('\n')).toMatch(/poor build record/);
+    const partial = rows(() => true).filter((r) => !(r.model === G26 && r.id === 'chat-01'));
+    expect(evaluateSwitchOn({ rows: partial, prompts, table: MODEL_CAPABILITIES }).scenarios[0].failures.join('\n')).toMatch(/chat-01: fewer than 2/);
+  });
+
+  it('fails when the measured picks are more than 10 % slower', () => {
+    const table = patch(G12, { chat: rec(10, 10) }).map((e) => (e.model === G26 ? { ...e, classes: { ...e.classes, chat: rec(3, 5) } } : e));
+    const slowSmall = rows(() => true).map((r) => (r.model === G12 ? { ...r, totalMs: 60_000 } : r));
+    // chat is 5 of 30 prompts; make the 12B so slow that the median across picks moves.
+    const r = evaluateSwitchOn({ rows: slowSmall, prompts: prompts.filter((p) => p.class === 'chat'), table });
+    expect(r.scenarios[0].failures.join('\n')).toMatch(/median turn time/);
+  });
+
+  it('merges a run\'s class records into the table and writes a report without prompt text', () => {
+    const merged = withQualification(MODEL_CAPABILITIES, { [G12]: { lookup: rec(6, 6) } });
+    expect(merged.find((e) => e.model === G12)?.classes.lookup?.passCount).toBe(6);
+    const md = switchOnReport(evaluateSwitchOn({ rows: rows(() => true), prompts, table: merged }), 'rq-test');
+    expect(md).toMatch(/Verdict: PASS/);
+    for (const p of prompts) expect(md).not.toContain(p.text.slice(0, 25));
+  });
+
+  // The real gate. Run after the qualification: ROUTING_QUAL_RESULTS=<run folder> npx vitest run ... routingSwitchOnCriterion
+  const runDir = process.env.ROUTING_QUAL_RESULTS;
+  it.skipIf(!runDir)('qualification run meets the switch-on criterion', () => {
+    const real = fs.readFileSync(path.join(runDir!, 'results.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as QualRow);
+    const table = withQualification(MODEL_CAPABILITIES, JSON.parse(fs.readFileSync(path.join(runDir!, 'capability-table.json'), 'utf8')));
+    const result = evaluateSwitchOn({ rows: real, prompts, table });
+    fs.writeFileSync(path.join(runDir!, 'switch-on.md'), switchOnReport(result, path.basename(runDir!)));
+    expect(result.scenarios.find((s) => s.gated)?.failures).toEqual([]);
+  });
+});

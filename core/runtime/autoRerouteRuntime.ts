@@ -14,6 +14,17 @@ import { DEFAULT_SPEND_POLICY, type CloudSpendPolicy, type QuotaTracker } from '
 import { ProviderCatalog } from '../platform/providerCatalog';
 import { providerDeclaresNoChat } from '../domain/empiricalRouting';
 import { fetchOllamaCatalog, getOllamaCapabilities } from './ollamaCatalog';
+import { classifyTurnFailure, type TurnFailureCause } from './routing/failureCause';
+import { turnFailureFacts } from './routing/turnFailureFacts';
+
+/**
+ * Build 242: causes another model of the reroute pool cannot fix. Reroute declines them and leaves the decision to
+ * escalation (maybeEscalate), the one place that acts on the cause: step down after a resource failure (Auto), or report.
+ */
+const NOT_A_REROUTE_CAUSE: ReadonlySet<TurnFailureCause> = new Set<TurnFailureCause>([
+  'oom', 'partial_offload', 'load_timeout', 'lease_refused', 'lease_wait',
+  'policy_block', 'consent_declined', 'permission_block', 'tool_execution_failure', 'context_exhausted',
+]);
 
 /** Host-supplied facts about what could take over right now. Absent => Auto never reroutes (fail closed). */
 export interface RerouteEnvironment {
@@ -91,6 +102,8 @@ export async function maybeAutoReroute(deps: AutoRerouteDeps, attemptId: string)
       return undefined;
     };
     if (!isAutoSelection(context)) return decline('Manual selection is exact; no model was substituted.');
+    const cause = classifyTurnFailure(turnFailureFacts(deps.db, attemptId, { isMutatingTool: deps.isMutatingTool }));
+    if (NOT_A_REROUTE_CAUSE.has(cause)) return decline(`The failure is ${cause.replace(/_/g, ' ')}: another model of the same size would hit it too; escalation decides.`);
     const env = await deps.environment?.();
     if (!env) return decline('No alternative model inventory is available.');
 

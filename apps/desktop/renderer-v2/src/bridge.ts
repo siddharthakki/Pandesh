@@ -35,6 +35,8 @@ export interface Snapshot {
   coreDetail?: string;
   model: string | null;
   modelIsAuto: boolean;
+  /** Build 242: Core's measured-routing mode; Auto reads "measured" only for 'on'. */
+  autoRouting?: 'off' | 'shadow' | 'on';
   modelServerReachable?: boolean | null;
   provider: string;
   selectedInferenceProvider: string;

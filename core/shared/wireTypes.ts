@@ -182,6 +182,32 @@ export interface CoreInfo {
   bundleHash?: string;
   /** True while this process has in-flight model or capability work. */
   busy?: boolean;
+  /** Build 242: PANDESH_MEASURED_ROUTING of this Core. Absent on older builds (= 'off'). The desktop names Auto "measured" only for 'on'. */
+  measuredRouting?: MeasuredRoutingMode;
+}
+
+/** Build 242 measured routing: 'off' static chain only; 'shadow' static runs, measured recorded; 'on' measured runs. */
+export type MeasuredRoutingMode = 'off' | 'shadow' | 'on';
+
+/**
+ * What measured routing decided for an Auto turn, frozen with the selection (model_selection_decided metadata and the
+ * attempt context). Labels, model names, verdicts and numbers only: never request text.
+ */
+export interface MeasuredRoutingEvidence {
+  mode: MeasuredRoutingMode;
+  taskClass: string;
+  complexity: string;
+  signals: string[];
+  measuredModel: string | null;
+  staticModel: string;
+  /** True when the measured choice is the one that runs ('on' and a model was found). */
+  applied: boolean;
+  why: string;
+  ranked: Array<{ model: string; rank: number; behindBecauseOf: string | null; taskFit: string; tier: string; evidence: string; fit: string; resident?: boolean; typicalCallMs?: number }>;
+  excluded: Array<{ model: string; reason: string }>;
+  snapshotMs?: number;
+  policy: string;
+  tableVersion: string;
 }
 
 export interface StructuredErrorBody {
@@ -574,6 +600,8 @@ export interface ModelSelectionEvidence {
    * qualified, not cooled down) at the moment it would be used. Same public text, same privacy class, never paid.
    */
   cloudFallback?: Array<{ provider: string; model: string }>;
+  /** Build 242: the measured-routing decision for an Auto selection (shadow or applied). */
+  measuredRouting?: MeasuredRoutingEvidence;
   /** Frozen routing label for authorization envelopes. */
   routingPolicy?: 'local-only' | 'local-first-cloud-fallback' | 'explicit-openrouter' | 'explicit-orcarouter' | 'explicit-cloud';
   /**

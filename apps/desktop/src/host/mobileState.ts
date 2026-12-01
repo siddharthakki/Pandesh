@@ -108,7 +108,7 @@ export function phoneState(s: DesktopSnapshot): PhoneState {
   const folder = typeof s.folder === 'string' && s.folder.trim() ? path.win32.basename(s.folder.replace(/[\\/]+$/, '')) : null;
   return {
     coreState: s.coreState === 'connected' ? 'connected' : s.coreState === 'starting' || s.coreState === 'reconnecting' ? 'connecting' : 'offline',
-    model: s.modelIsAuto ? 'Auto' : (s.model || 'Auto'),
+    model: s.modelIsAuto ? (s.autoRouting === 'on' ? 'Auto (measured)' : 'Auto') : (s.model || 'Auto'),
     running,
     attemptId: s.attemptId ?? null,
     conversationId: s.selectedConversationId ?? s.activeConversationId ?? null,

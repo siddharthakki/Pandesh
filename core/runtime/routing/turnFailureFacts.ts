@@ -1,0 +1,78 @@
+/**
+ * Reads the facts `classifyTurnFailure` needs from Core's own records for one attempt. Read-only; a handful of indexed
+ * lookups. Tool evidence text is matched in memory only (to tell "the tool failed on its own" from "the model chose
+ * wrong") and never returned or recorded.
+ *
+ * The permission-block check stays in escalation.ts (`permissionBlockOf`); its result is passed in, so this module does
+ * not import escalation.ts and escalation.ts can import this one.
+ */
+import type { CoreDatabase } from '../../db/connection';
+import { classifyFailureFingerprint } from '../../platform/autoReroute';
+import type { EngineOutcomeWord, TurnFailureFacts } from './failureCause';
+
+const NON_ACTING = /^(?:update_task_outcome|request_tools)$/;
+/** A tool failure that another model would hit the same way: connector, file system, network, quota, access. */
+export const EXTERNAL_TOOL_FAILURE = /\b(?:not connected|reconnect|no (?:google|gmail|calendar)\b|connector|ENOENT|no such file|does not exist|not found|network|ECONN\w*|ETIMEDOUT|timed? ?out|rate.?limit|quota|HTTP (?:401|403|429|5\d\d)|access (?:is )?denied|permission denied|offline|unavailable)\b/i;
+/** Core refused a call on policy grounds (production event types, 2026-12-01). */
+export const POLICY_EVENTS = [
+  'repeated_failed_call_refused', 'pdf_tool_refused', 'journal_foreign_reference_refused', 'web_research_query_refused',
+  'connector_action_refused_by_request_intent', 'memory_secret_refused', 'memory_invented_date_refused', 'turn_blocked',
+] as const;
+const ENGINE_WORD = /\((oom|partial_offload|load_timeout|engine_down|model_not_found|refused_no_lease|lease_wait|context_exceeded|truncated|unsupported)\)/;
+
+type Db = Pick<CoreDatabase, 'get' | 'all'>;
+const meta = (row: { metadata?: string } | undefined): Record<string, unknown> => {
+  try { return row?.metadata ? JSON.parse(row.metadata) as Record<string, unknown> : {}; } catch { return {}; }
+};
+
+export function turnFailureFacts(db: Db, attemptId: string, opts: { isMutatingTool: (tool: string) => boolean; permissionBlock?: boolean }): TurnFailureFacts {
+  const attempt = db.get<{ status: string; failureReason: string | null; cancelRequestedAt: string | null }>(
+    'SELECT status, failureReason, cancelRequestedAt FROM attempts WHERE id = ?', [attemptId]);
+  const lastEvent = (type: string) => db.get<{ metadata: string }>(
+    'SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = ? ORDER BY sequence DESC LIMIT 1', [attemptId, type]);
+  const failureReason = attempt?.failureReason ?? '';
+
+  // Engine / admission outcome (Build 241 records it on the load event and in the failure reason).
+  const loading = meta(lastEvent('model_loading_finished'));
+  let engineOutcome: EngineOutcomeWord | undefined =
+    typeof loading.outcome === 'string' && loading.outcome !== 'ok' ? loading.outcome as EngineOutcomeWord
+      : loading.timedOut === true ? 'load_timeout' : undefined;
+  if (!engineOutcome && lastEvent('gpu_admission_refused')) engineOutcome = 'refused_no_lease';
+  const word = ENGINE_WORD.exec(failureReason)?.[1] as EngineOutcomeWord | undefined;
+  if (!engineOutcome && word) engineOutcome = word;
+
+  const unfinishedReason = meta(lastEvent('turn_unfinished')).reason;
+  const unfinished: TurnFailureFacts['unfinished'] = unfinishedReason === 'no_reply' || unfinishedReason === 'reply_cut_off' ? 'no_reply'
+    : unfinishedReason === 'nothing_built' ? 'nothing_built' : undefined;
+  const judged = meta(lastEvent('final_verification_recorded'));
+
+  const calls = db.all<{ toolName: string; status: string; evidence: string | null }>(
+    'SELECT toolName, status, evidence FROM tool_invocations WHERE attemptId = ?', [attemptId]).filter((c) => !NON_ACTING.test(c.toolName));
+  const failed = calls.filter((c) => c.status === 'failed');
+  const contextExhausted = db.all<{ metadata: string }>(
+    "SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'model_call' ORDER BY sequence DESC LIMIT 3", [attemptId])
+    .some((r) => meta(r).contextExhausted === true);
+  const policyBlock = Boolean(db.get(
+    `SELECT 1 FROM runtime_events WHERE entityId = ? AND eventType IN (${POLICY_EVENTS.map(() => '?').join(',')}) LIMIT 1`, [attemptId, ...POLICY_EVENTS]));
+  const consentDeclined = Boolean(db.get("SELECT 1 FROM approvals WHERE attemptId = ? AND status = 'rejected' LIMIT 1", [attemptId]));
+
+  const fingerprint = failureReason ? classifyFailureFingerprint(failureReason) : undefined;
+  return {
+    lifecycle: attempt?.status ?? 'unknown',
+    ...(attempt?.cancelRequestedAt ? { cancelRequested: true } : {}),
+    ...(fingerprint ? { fingerprint } : {}),
+    ...(engineOutcome ? { engineOutcome } : {}),
+    ...(unfinished ? { unfinished } : {}),
+    ...(typeof judged.cause === 'string' ? { judgedCause: judged.cause } : {}),
+    ...(typeof judged.state === 'string' ? { judgedState: judged.state } : {}),
+    ...(typeof judged.requestKind === 'string' ? { requestKind: judged.requestKind as 'action' | 'answer' } : {}),
+    actingCalls: calls.length,
+    failedActingCalls: failed.length,
+    failedForExternalReason: failed.length > 0 && failed.every((c) => EXTERNAL_TOOL_FAILURE.test(String(c.evidence ?? ''))),
+    permissionBlock: Boolean(opts.permissionBlock),
+    policyBlock,
+    consentDeclined,
+    contextExhausted,
+    sideEffectApplied: calls.some((c) => opts.isMutatingTool(c.toolName) && c.status !== 'failed' && c.status !== 'cancelled'),
+  };
+}
