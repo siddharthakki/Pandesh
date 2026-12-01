@@ -53,6 +53,7 @@ export function registerGpuLeaseRoutes(router: Router<ApiContext, ApiResult>, op
       holder: str(b, 'holder', 80), purpose: typeof b.purpose === 'string' ? b.purpose.slice(0, 200) : '',
       priority: priority as AcquireBody['priority'],
       expected_peak_vram_mib: int(b, 'expected_peak_vram_mib', 0, 262_144),
+      expected_peak_ram_mib: b.expected_peak_ram_mib == null ? undefined : int(b, 'expected_peak_ram_mib', 0, 1_048_576),
       context: b.context == null ? undefined : int(b, 'context', 0, 1_048_576),
       max_duration_s: int(b, 'max_duration_s', 30, 6 * 3600, 1800),
       model_id: typeof b.model_id === 'string' ? b.model_id.slice(0, 200) : undefined,

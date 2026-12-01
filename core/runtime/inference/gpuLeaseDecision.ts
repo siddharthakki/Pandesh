@@ -62,6 +62,8 @@ export interface ActiveLease {
    * Until then its full need stays reserved, however the GPU total moves (another workload growing proves nothing).
    */
   materialized: boolean;
+  /** System RAM/commit the holder said it needs (CPU-only engines: the main cost). */
+  needRamMiB?: number;
   releaseRequested: boolean;
 }
 
@@ -72,6 +74,8 @@ export interface AcquireRequest {
   /** When the request is to load a model Core manages, the model/engine; a resident match is granted at no cost. */
   modelId?: string;
   engine?: string;
+  /** System RAM/commit the load needs (measured peak_ram_mib, or the caller's expected_peak_ram_mib). */
+  needRamMiB?: number;
   /** Context the load asks for; "already resident" only counts when the resident context covers it. */
   numCtx?: number;
 }
@@ -85,6 +89,49 @@ export interface DecideOptions {
   nowMs: number;
   safetyMiB?: number;
   maxStatusAgeMs?: number;
+  /** System memory (InferenceLab status `memory` block); undefined = unknown. */
+  memory?: MemoryView;
+}
+
+/**
+ * System memory, beside VRAM (owner requirement 2026-12-01): CPU-only engines filled the commit limit (124.4 of
+ * 154.3 GB) and grew the page file to 92.5 GB while using almost no VRAM, so VRAM-only admission saw nothing.
+ */
+export interface MemoryView {
+  availableRamMiB: number;
+  commitLimitMiB: number;
+  commitUsedMiB: number;
+  pageFileUsedMiB?: number;
+}
+export const RAM_SAFETY_MIB = 4096;
+export const COMMIT_SAFETY_MIB = 8192;
+/** At or above this share of the commit limit every new load waits (each engine runner commits memory too). */
+export const COMMIT_PRESSURE_RATIO = 0.9;
+
+/** The memory part of a decision; undefined = no objection. A load must pass both memory and VRAM. */
+export function decideMemory(memory: MemoryView | undefined, leases: ActiveLease[], ramNeedMiB: number): { kind: 'wait' | 'refuse'; reason: string } | undefined {
+  const need = Math.max(0, Math.round(ramNeedMiB));
+  if (!memory) {
+    return need > 0 ? { kind: 'refuse', reason: `system memory state unknown (no commit/RAM reading): a load that needs ${need} MiB of RAM is refused, fail closed` } : undefined;
+  }
+  const pressure = memory.commitUsedMiB / memory.commitLimitMiB;
+  if (pressure >= COMMIT_PRESSURE_RATIO) {
+    return { kind: 'wait', reason: `commit pressure: ${memory.commitUsedMiB} of ${memory.commitLimitMiB} MiB committed (${Math.round(pressure * 100)} %); new loads wait` };
+  }
+  if (need === 0) return undefined;
+  // Unconfirmed reservations are not in the readings yet; confirmed ones are, and they are temporary.
+  const reserved = leases.filter((l) => !l.materialized).reduce((s, l) => s + (l.needRamMiB ?? 0), 0);
+  const leased = leases.filter((l) => l.materialized).reduce((s, l) => s + (l.needRamMiB ?? 0), 0);
+  const commitFree = memory.commitLimitMiB - memory.commitUsedMiB - COMMIT_SAFETY_MIB;
+  const ramFree = memory.availableRamMiB - RAM_SAFETY_MIB;
+  const figures = `commit ${memory.commitUsedMiB}/${memory.commitLimitMiB} MiB, RAM available ${memory.availableRamMiB} MiB${memory.pageFileUsedMiB != null ? `, page file in use ${memory.pageFileUsedMiB} MiB` : ''}`;
+  if (need > commitFree + leased || need > ramFree + leased) {
+    return { kind: 'refuse', reason: `not enough system memory: need ${need} MiB of RAM (${figures}; ${COMMIT_SAFETY_MIB} MiB commit and ${RAM_SAFETY_MIB} MiB RAM safety). Nothing was stopped.` };
+  }
+  if (need > commitFree - reserved || need > ramFree - reserved) {
+    return { kind: 'wait', reason: `system memory is reserved by other holders: need ${need} MiB of RAM (${figures}, ${reserved} MiB reserved)` };
+  }
+  return undefined;
 }
 
 export function decideAcquire(gpu: GpuView | undefined, core: CoreResidentModel[], leases: ActiveLease[], req: AcquireRequest, opts: DecideOptions): Decision {
@@ -96,11 +143,19 @@ export function decideAcquire(gpu: GpuView | undefined, core: CoreResidentModel[
   if (gpu.statusAgeMs > (opts.maxStatusAgeMs ?? MAX_STATUS_AGE_MS)) {
     return { kind: 'refuse', needMiB: need, availableMiB: 0, ceilingMiB: 0, reason: `GPU state is stale (${Math.round(gpu.statusAgeMs / 1000)} s old): refusing, fail closed` };
   }
-
   const sameModel = (m: CoreResidentModel) => m.modelId === req.modelId && (!req.engine || m.engine === req.engine);
   const coversCtx = (m: CoreResidentModel) => req.numCtx == null || (m.contextLength ?? 0) >= req.numCtx;
   if (req.modelId && core.some((m) => sameModel(m) && coversCtx(m))) {
     return { kind: 'grant', needMiB: 0, availableMiB: freeMiB(gpu, leases, opts.nowMs, safety), evict: [], reason: `${req.modelId} is already resident at this context` };
+  }
+
+  // System memory before VRAM: a CPU-only load (VRAM 0) is decided here alone.
+  const mem = decideMemory(opts.memory, leases, req.needRamMiB ?? 0);
+  if (mem) {
+    const ceilingMiB = gpu.totalMiB - gpu.externalMiB - safety;
+    return mem.kind === 'refuse'
+      ? { kind: 'refuse', needMiB: need, availableMiB: freeMiB(gpu, leases, opts.nowMs, safety), ceilingMiB, reason: mem.reason }
+      : { kind: 'wait', needMiB: need, availableMiB: freeMiB(gpu, leases, opts.nowMs, safety), ceilingMiB, requestRelease: [], reason: mem.reason };
   }
 
   const available = freeMiB(gpu, leases, opts.nowMs, safety);

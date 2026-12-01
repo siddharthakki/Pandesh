@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS gpu_leases (
   purpose TEXT NOT NULL DEFAULT '',
   priority TEXT NOT NULL CHECK (priority IN ('interactive','background','batch')),
   needMiB INTEGER NOT NULL,
+  -- System RAM/commit the holder needs (memory-aware admission; 0 = VRAM only / not stated).
+  needRamMiB INTEGER NOT NULL DEFAULT 0,
   modelId TEXT,
   engine TEXT,
   context INTEGER,

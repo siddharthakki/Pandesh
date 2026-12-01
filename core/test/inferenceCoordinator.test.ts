@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { openCoreDatabase } from '../db/openCore';
 import { InferenceCoordinator } from '../runtime/inference/inferenceCoordinator';
-import { InferenceLabStatusReader, type InferenceLabStatus } from '../runtime/inference/inferenceLabStatus';
+import { InferenceLabStatusReader, type InferenceLabStatus, type StatusMemory } from '../runtime/inference/inferenceLabStatus';
 import type { EngineAdapter, EngineOpResult } from '../runtime/inference/engineAdapters';
 
 /** A tiny simulated machine: an Ollama with resident models, external VRAM, and a status command reading it. */
@@ -21,6 +21,10 @@ class Machine {
   failLoad = new Set<string>();
   /** When set, footprints carry this KV type and the status echoes it as the server's (D1 exact provenance). */
   exactKv: string | undefined;
+  /** System memory block; undefined = the status command does not report it (yet). */
+  memory: StatusMemory | undefined;
+  /** Measured RAM/commit peaks per model (InferenceLab footprints `peak_ram_mib`). */
+  ramPeaks: Record<string, number> = {};
   get used(): number { return this.external + [...this.resident.values()].reduce((a, b) => a + b, 0); }
   status(): InferenceLabStatus {
     return {
@@ -29,7 +33,8 @@ class Machine {
       loadedModels: [...this.resident].map(([id, vramMiB]) => ({ id, engine: 'ollama', vramMiB, context: 32_768 })),
       gpu: { totalMiB: 24_576, usedMiB: this.used, freeMiB: 24_576 - this.used },
       externalVramMiB: this.external,
-      footprints: { entries: Object.entries(this.footprints).map(([model_id, peak]) => ({ model_id, engine: 'ollama', ctx: 32_768, peak_mib_above_baseline: peak, ...(this.exactKv ? { kv_type: this.exactKv } : {}) })) },
+      footprints: { entries: Object.entries(this.footprints).map(([model_id, peak]) => ({ model_id, engine: 'ollama', ctx: 32_768, peak_mib_above_baseline: peak, ...(this.exactKv ? { kv_type: this.exactKv } : {}), ...(this.ramPeaks[model_id] != null ? { peak_ram_mib: this.ramPeaks[model_id] } : {}) })) },
+      ...(this.memory ? { memory: this.memory } : {}),
       ...(this.exactKv ? { ollamaKvCacheType: this.exactKv } : {}),
       loopbackOnly: true,
     };
@@ -227,5 +232,39 @@ describe('D1 in admission', () => {
     await c.unloadVerified('ollama', 'gemma4:26b-a4b-it-qat', 16_186);
     const ext = await c.acquire({ holder: 'inferencelab-x', priority: 'background', expected_peak_vram_mib: 16_186 });
     expect(ext.status).toBe('refuse');
+  });
+});
+
+describe('system memory in admission (RAM, commit, page file)', () => {
+  const incident: StatusMemory = { totalRamMiB: 65_200, availableRamMiB: 9_000, commitLimitMiB: 158_003, commitUsedMiB: 127_385, pageFileAllocatedMiB: 94_720, pageFileUsedMiB: 94_720 };
+
+  it('an InferenceLab holder declaring a large RAM peak is refused on commit headroom, with VRAM to spare', async () => {
+    m.memory = incident;
+    const r = await coordinator().acquire({ holder: 'inferencelab-cpu', priority: 'background', expected_peak_vram_mib: 0, expected_peak_ram_mib: 40_000 });
+    expect(r.status).toBe('refuse');
+    expect(String(r.reason)).toMatch(/not enough system memory/);
+    expect(db.all('SELECT * FROM gpu_leases')).toHaveLength(0);
+  });
+
+  it('a Pandesh load uses the measured RAM peak: refused under the incident, admitted with room', async () => {
+    m.ramPeaks['gemma4:12b'] = 30_000;
+    m.memory = incident;
+    const refused = await coordinator().admitLoad({ model: 'gemma4:12b', engine: 'ollama', numCtx: 32_768, attemptId: 'a1' });
+    expect(refused.kind).toBe('refuse');
+    m.memory = { ...incident, availableRamMiB: 50_000, commitUsedMiB: 60_000 };
+    const ok = await coordinator().admitLoad({ model: 'gemma4:12b', engine: 'ollama', numCtx: 32_768, attemptId: 'a2' });
+    expect(ok.kind).toBe('proceed');
+  });
+
+  it('commit pressure at 90 % makes a VRAM-only acquire wait; status echoes the memory block', async () => {
+    m.memory = { totalRamMiB: 65_200, availableRamMiB: 20_000, commitLimitMiB: 100_000, commitUsedMiB: 92_000 };
+    const c = coordinator();
+    expect((await c.acquire({ holder: 'inferencelab-x', priority: 'background', expected_peak_vram_mib: 2_000 })).status).toBe('wait');
+    expect(await c.statusBody()).toMatchObject({ memory: { commitUsedMiB: 92_000, commitLimitMiB: 100_000 } });
+  });
+
+  it('without a memory block, VRAM-only admission is unchanged', async () => {
+    m.memory = undefined;
+    expect((await coordinator().acquire({ holder: 'inferencelab-x', priority: 'background', expected_peak_vram_mib: 2_000 })).status).toBe('grant');
   });
 });

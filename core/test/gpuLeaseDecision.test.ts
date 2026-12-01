@@ -3,7 +3,7 @@
  * from 2026-12-01: 24,576 MiB card, ~6.7 GB held by other applications, gemma4:26b 16,186 MiB above baseline at 32K.
  */
 import { describe, it, expect } from 'vitest';
-import { decideAcquire, safetyMarginMiB, SAFETY_MEASURED_MIB, SAFETY_MIB, type ActiveLease, type CoreResidentModel, type GpuView } from '../runtime/inference/gpuLeaseDecision';
+import { COMMIT_PRESSURE_RATIO, decideAcquire, decideMemory, safetyMarginMiB, SAFETY_MEASURED_MIB, SAFETY_MIB, type ActiveLease, type MemoryView, type CoreResidentModel, type GpuView } from '../runtime/inference/gpuLeaseDecision';
 
 const NOW = 1_000_000_000;
 const gpu = (usedMiB: number, externalMiB: number, statusAgeMs = 500): GpuView => ({ totalMiB: 24_576, usedMiB, externalMiB, statusAgeMs });
@@ -101,5 +101,42 @@ describe('refuse ceiling counts only confirmed leases (qualification run 4)', ()
     const unconfirmed = lease({ needMiB: 10_000, materialized: false });
     const d = decideAcquire(gpu(9_300, 9_300), [], [unconfirmed], { holder: 'other', priority: 'background', needMiB: 19_000 }, { nowMs: NOW });
     expect(d).toMatchObject({ kind: 'refuse', ceilingMiB: 24_576 - 9_300 - SAFETY_MIB });
+  });
+});
+
+describe('system memory admission (RAM, commit, page file; owner requirement 2026-12-01)', () => {
+  // The incident: CPU-only engines committed 124.4 of 154.3 GB and grew the page file to 92.5 GB with almost no VRAM.
+  const incident: MemoryView = { availableRamMiB: 9_000, commitLimitMiB: 158_003, commitUsedMiB: 127_385, pageFileUsedMiB: 94_720 };
+  const roomy: MemoryView = { availableRamMiB: 40_000, commitLimitMiB: 158_003, commitUsedMiB: 60_000 };
+
+  it('refuses a CPU-only load (no VRAM) that does not fit the remaining commit, and stops nothing', () => {
+    const d = decideAcquire(gpu(6_700, 6_700), [], [], { holder: 'inferencelab-cpu', priority: 'background', needMiB: 0, needRamMiB: 40_000 }, { nowMs: NOW, memory: incident });
+    expect(d.kind).toBe('refuse');
+    if (d.kind === 'refuse') expect(d.reason).toMatch(/not enough system memory.*page file in use 94720 MiB.*Nothing was stopped/);
+  });
+
+  it('at 90 % of the commit limit every new load waits, even one that needs only VRAM', () => {
+    const tight: MemoryView = { availableRamMiB: 20_000, commitLimitMiB: 100_000, commitUsedMiB: 90_000 };
+    const d = decideAcquire(gpu(6_700, 6_700), [], [], { holder: 'x', priority: 'background', needMiB: 4_000 }, { nowMs: NOW, memory: tight });
+    expect(d).toMatchObject({ kind: 'wait' });
+    if (d.kind === 'wait') expect(d.reason).toMatch(/commit pressure/);
+  });
+
+  it('memory unknown: a load that declares RAM is refused (fail closed); a VRAM-only load is decided on VRAM as before', () => {
+    expect(decideAcquire(gpu(6_700, 6_700), [], [], { holder: 'x', priority: 'background', needMiB: 0, needRamMiB: 8_000 }, { nowMs: NOW }).kind).toBe('refuse');
+    expect(decideAcquire(gpu(6_700, 6_700), [], [], { holder: 'x', priority: 'background', needMiB: 4_000 }, { nowMs: NOW }).kind).toBe('grant');
+  });
+
+  it('an unconfirmed lease reserves its RAM: the second holder waits rather than overcommitting', () => {
+    // RAM free after safety 35,904; commit free after safety 89,811. 20,000 fits alone, not beside a 20,000 reservation.
+    const other = lease({ needMiB: 0, needRamMiB: 20_000, materialized: false });
+    const req = { holder: 'second', priority: 'background' as const, needMiB: 0, needRamMiB: 20_000 };
+    expect(decideAcquire(gpu(6_700, 6_700), [], [], req, { nowMs: NOW, memory: roomy }).kind).toBe('grant');
+    expect(decideAcquire(gpu(6_700, 6_700), [], [other], req, { nowMs: NOW, memory: roomy }).kind).toBe('wait');
+  });
+
+  it('decideMemory has no objection when there is room', () => {
+    expect(decideMemory(roomy, [], 10_000)).toBeUndefined();
+    expect(roomy.commitUsedMiB / roomy.commitLimitMiB).toBeLessThan(COMMIT_PRESSURE_RATIO);
   });
 });

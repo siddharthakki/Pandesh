@@ -321,11 +321,15 @@ try {
     return { pass: sw.json?.load?.outcome === 'ok' && inf.json?.outcome === 'ok' && un.json?.outcome === 'ok', switch: sw.json, infer: inf.json, unload: un.json, note: `load ${sw.json?.load?.outcome} ${sw.json?.load?.latencyMs} ms (+${sw.json?.load?.vramDeltaMiB} MiB), infer ${inf.json?.outcome} ${inf.json?.latencyMs} ms, unload ${un.json?.outcome}` };
   });
 
-  await step('7 insufficient VRAM: a 19,000 MiB request is refused and nothing is stopped', async () => {
+  await step('7 insufficient VRAM: a request larger than the whole card is refused and nothing is stopped', async () => {
     const before = await gpuProcesses();
-    const r = await http(`${scratch.url}/v1/gpu/lease/acquire`, { method: 'POST', headers: scratchAuth, timeoutMs: 60_000, body: { holder: 'qualification-oversize', purpose: 'NInfer-class load', priority: 'background', expected_peak_vram_mib: 19_000, max_duration_s: 60 } });
+    // More than the card can ever give, read live. A fixed 19,000 MiB fits a 24 GB card once our own lease ends, so
+    // "wait" is the correct answer to it (runs 4 and 5).
+    const st0 = (await http(`${scratch.url}/v1/inference/status`, { headers: hostAuth, timeoutMs: 20_000 })).json;
+    const OVERSIZE = (st0?.gpu?.totalMiB ?? 24_576) + 1024;
+    const r = await http(`${scratch.url}/v1/gpu/lease/acquire`, { method: 'POST', headers: scratchAuth, timeoutMs: 60_000, body: { holder: 'qualification-oversize', purpose: 'NInfer-class load', priority: 'background', expected_peak_vram_mib: OVERSIZE, max_duration_s: 60 } });
     // The real InferenceLab client too: exit 1 = refuse.
-    const ps = await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LEASE_SCRIPT, '-Action', 'acquire', '-Holder', 'inferencelab-qualification', '-Purpose', 'oversize', '-Priority', 'background', '-ExpectedPeakVramMib', '19000', '-MaxDurationS', '60'],
+    const ps = await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LEASE_SCRIPT, '-Action', 'acquire', '-Holder', 'inferencelab-qualification', '-Purpose', 'oversize', '-Priority', 'background', '-ExpectedPeakVramMib', String(OVERSIZE), '-MaxDurationS', '60'],
       60_000, { ...process.env, INFERENCELAB_CORE_URL: scratch.url, INFERENCELAB_CORE_TOKEN_FILE: path.join(SCRATCH_PROFILE, 'core.token') });
     const after = await gpuProcesses();
     const unchanged = JSON.stringify(before) === JSON.stringify(after);
@@ -340,7 +344,7 @@ try {
       concurrent = { each_mib: each, gap_mib: gap, statuses: [a.json?.status, b.json?.status].sort() };
     }
     const oneWins = !('statuses' in concurrent) || JSON.stringify(concurrent.statuses) === JSON.stringify(['grant', 'wait']);
-    return { pass: r.json?.status === 'refuse' && ps.status === 1 && unchanged && oneWins, response: r.json, leaseScriptExit: ps.status, leaseScriptOut: String(ps.stdout).slice(-400), gpuProcessesUnchanged: unchanged, concurrent, note: `${r.json?.status}: ${String(r.json?.reason ?? '').slice(0, 140)}; gpu-lease.ps1 exit ${ps.status}; GPU processes unchanged ${unchanged}; two holders x ${concurrent.each_mib ?? '-'} MiB at once -> ${JSON.stringify(concurrent.statuses ?? concurrent.skipped)}` };
+    return { pass: r.json?.status === 'refuse' && ps.status === 1 && unchanged && oneWins, response: r.json, leaseScriptExit: ps.status, leaseScriptOut: String(ps.stdout).slice(-400), gpuProcessesUnchanged: unchanged, concurrent, oversizeMiB: OVERSIZE, note: `${OVERSIZE} MiB -> ${r.json?.status}:${String(r.json?.reason ?? '').slice(0, 140)}; gpu-lease.ps1 exit ${ps.status}; GPU processes unchanged ${unchanged}; two holders x ${concurrent.each_mib ?? '-'} MiB at once -> ${JSON.stringify(concurrent.statuses ?? concurrent.skipped)}` };
   });
 
   await step('8 recover from a failed load', async () => {

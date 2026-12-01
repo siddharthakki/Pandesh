@@ -8,7 +8,7 @@ import { newId } from '../../domain/ids';
 import type { ActiveLease, LeasePriority } from './gpuLeaseDecision';
 
 export interface LeaseRow {
-  id: string; holder: string; purpose: string; priority: LeasePriority; needMiB: number;
+  id: string; holder: string; purpose: string; priority: LeasePriority; needMiB: number; needRamMiB: number;
   modelId: string | null; engine: string | null; context: number | null;
   status: 'active' | 'released' | 'expired';
   grantedAtMs: number; usedAtGrantMiB: number; expiresAtMs: number; lastRenewedAtMs: number;
@@ -33,12 +33,12 @@ export class GpuLeaseStore {
     return this.db.get<LeaseRow>(`SELECT * FROM gpu_leases WHERE holder = ? AND status = 'active'`, [holder]);
   }
 
-  insert(input: { holder: string; purpose: string; priority: LeasePriority; needMiB: number; modelId?: string; engine?: string; context?: number; nowMs: number; usedAtGrantMiB: number; maxDurationS: number }): LeaseRow {
+  insert(input: { holder: string; purpose: string; priority: LeasePriority; needMiB: number; needRamMiB?: number; modelId?: string; engine?: string; context?: number; nowMs: number; usedAtGrantMiB: number; maxDurationS: number }): LeaseRow {
     const id = newId('gpul');
     this.db.run(
-      `INSERT INTO gpu_leases (id, holder, purpose, priority, needMiB, modelId, engine, context, status, grantedAtMs, usedAtGrantMiB, expiresAtMs, lastRenewedAtMs)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
-      [id, input.holder, input.purpose.slice(0, 200), input.priority, input.needMiB, input.modelId ?? null, input.engine ?? null, input.context ?? null,
+      `INSERT INTO gpu_leases (id, holder, purpose, priority, needMiB, needRamMiB, modelId, engine, context, status, grantedAtMs, usedAtGrantMiB, expiresAtMs, lastRenewedAtMs)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
+      [id, input.holder, input.purpose.slice(0, 200), input.priority, input.needMiB, input.needRamMiB ?? 0, input.modelId ?? null, input.engine ?? null, input.context ?? null,
         input.nowMs, input.usedAtGrantMiB, input.nowMs + input.maxDurationS * 1000, input.nowMs],
     );
     return this.get(id)!;
@@ -88,5 +88,5 @@ export class GpuLeaseStore {
 
 /** `materialized`: the coordinator confirmed THIS lease's model resident in its engine (never inferred from GPU totals). */
 export function toActiveLease(row: LeaseRow, materialized: boolean): ActiveLease {
-  return { id: row.id, holder: row.holder, priority: row.priority, needMiB: row.needMiB, materialized, releaseRequested: row.releaseRequestedAtMs != null };
+  return { id: row.id, holder: row.holder, priority: row.priority, needMiB: row.needMiB, needRamMiB: row.needRamMiB ?? 0, materialized, releaseRequested: row.releaseRequestedAtMs != null };
 }

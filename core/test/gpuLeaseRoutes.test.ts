@@ -130,3 +130,12 @@ describe('inference operations are host-only', () => {
     expect(await (await call('/v1/inference/unload', { method: 'POST', headers: h, body: { engine: 'ollama', model: 'gemma4:12b', expected_mib: 8581 } })).json()).toMatchObject({ outcome: 'ok', freed_mib: 8581 });
   });
 });
+
+describe('system memory on the lease route', () => {
+  it('accepts expected_peak_ram_mib; with no memory reading yet, a RAM-declaring request is refused (fail closed)', async () => {
+    const r = await (await call('/v1/gpu/lease/acquire', { method: 'POST', body: { holder: 'inferencelab-cpu', priority: 'background', expected_peak_vram_mib: 0, expected_peak_ram_mib: 30_000 } })).json();
+    expect(r).toMatchObject({ status: 'refuse', lease_id: null });
+    expect(String(r.reason)).toMatch(/system memory state unknown/);
+    expect((await call('/v1/gpu/lease/acquire', { method: 'POST', body: { holder: 'x', priority: 'background', expected_peak_vram_mib: 1, expected_peak_ram_mib: -5 } })).status).toBe(400);
+  });
+});

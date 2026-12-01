@@ -12,7 +12,9 @@ const SCRIPT_ENV = 'PANDESH_INFERENCELAB_STATUS_SCRIPT';
 
 export interface StatusEngine { id: string; url: string; reachable: boolean; responseMs: number }
 export interface StatusLoadedModel { id: string; engine: string; vramMiB: number; context: number }
-export interface FootprintEntry { model_id: string; engine: string; ctx: number; kv_type?: string; peak_mib_above_baseline: number; load_s?: number; tok_s?: number }
+export interface FootprintEntry { model_id: string; engine: string; ctx: number; kv_type?: string; peak_mib_above_baseline: number; peak_ram_mib?: number; load_s?: number; tok_s?: number }
+/** System memory block (inferencelab-status/1, optional; omitted whole when unreadable, never zeros). */
+export interface StatusMemory { totalRamMiB: number; availableRamMiB: number; commitLimitMiB: number; commitUsedMiB: number; pageFileAllocatedMiB?: number; pageFileUsedMiB?: number }
 
 export interface InferenceLabStatus {
   schema: typeof STATUS_SCHEMA;
@@ -25,6 +27,7 @@ export interface InferenceLabStatus {
   loopbackOnly: boolean;
   /** Optional blocks OpenCode is adding (llama-swap running keys, engine adapters); tolerated when absent. */
   llamaSwapRunning?: Array<{ model: string; state: string }>;
+  memory?: StatusMemory;
 }
 
 export type StatusRead =
@@ -149,4 +152,20 @@ export function measuredFootprintMiB(status: InferenceLabStatus, modelId: string
     .filter((e) => e.model_id === modelId && e.engine === engine && e.ctx >= numCtx)
     .sort((a, b) => a.ctx - b.ctx);
   return candidates[0]?.peak_mib_above_baseline;
+}
+
+/** The memory block as a decision input, or undefined (unknown) when absent or implausible. */
+export function memoryView(status: InferenceLabStatus | undefined): { availableRamMiB: number; commitLimitMiB: number; commitUsedMiB: number; pageFileUsedMiB?: number } | undefined {
+  const m = status?.memory;
+  const ok = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  if (!m || !ok(m.availableRamMiB) || !ok(m.commitLimitMiB) || !ok(m.commitUsedMiB) || !(m.commitLimitMiB > 0) || m.commitUsedMiB > m.commitLimitMiB) return undefined;
+  return { availableRamMiB: m.availableRamMiB, commitLimitMiB: m.commitLimitMiB, commitUsedMiB: m.commitUsedMiB, ...(ok(m.pageFileUsedMiB) ? { pageFileUsedMiB: m.pageFileUsedMiB } : {}) };
+}
+
+/** Measured RAM/commit peak for a model at a context (smallest covering entry), when InferenceLab measured it. */
+export function measuredRamMiB(status: InferenceLabStatus, modelId: string, engine: string, numCtx: number): number | undefined {
+  const entry = (status.footprints?.entries ?? [])
+    .filter((e) => e.model_id === modelId && e.engine === engine && e.ctx >= numCtx && typeof e.peak_ram_mib === 'number')
+    .sort((a, b) => a.ctx - b.ctx)[0];
+  return entry?.peak_ram_mib;
 }
