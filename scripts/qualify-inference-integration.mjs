@@ -114,7 +114,11 @@ async function step(name, fn) {
   // after the pre-load check) stops the run before the next step instead of at the next load.
   const after = await ownerConditions();
   evidence.conditionChecks.push({ after: name, ok: after.ok, reason: after.reason ?? null, at: after.details.at });
+  const onGpu = await productionModelsOnGpu();
+  if (!onGpu.ok) { after.ok = false; after.reason = `production's model is partly offloaded: ${JSON.stringify(onGpu.partial)}`; }
+  if (emergency) { after.ok = false; after.reason = after.reason ?? emergency; }
   if (!after.ok) {
+    await emergencyUnload(after.reason);
     s.conditionsChangedDuring = after.reason;
     evidence.steps.push(s);
     log(`${s.pass ? 'PASS' : 'FAIL'} ${name} (${s.ms} ms) - then conditions changed`);
@@ -173,6 +177,7 @@ class StopQualification extends Error {}
 evidence.conditionChecks = [];
 /** Called right before every model load: stops the run at once if the owner's conditions changed. */
 async function guard(label) {
+  if (emergency) throw new StopQualification(`stopped before "${label}": ${emergency}`);
   const c = await ownerConditions();
   evidence.conditionChecks.push({ before: label, ok: c.ok, reason: c.reason ?? null, at: c.details.at });
   if (!c.ok) throw new StopQualification(`stopped before "${label}": ${c.reason}`);
@@ -200,7 +205,52 @@ if (DRY) { evidence.result = 'dry-run'; writeEvidence(); console.log('dry-run: p
 // Steps
 // ---------------------------------------------------------------------------------------------------------------
 const loadedByUs = new Set();
+/** Everything this run may have in VRAM, added BEFORE each load request (an in-flight load counts too). */
+const touched = new Set();
 let leaseId = null;
+
+// Owner-first watcher (lead rule after run 1, where the owner's 26B loaded partly offloaded beside this run's 12B):
+// production is polled every 500 ms; the moment it is not idle (a message, a turn, any activity), everything this run
+// may hold in VRAM is unloaded at once, before anything else, and the run stops. Never stops or touches production.
+let emergency = null;
+async function emergencyUnload(reason) {
+  if (emergency) return;
+  emergency = reason;
+  const t = Date.now();
+  log(`OWNER ACTIVITY: ${reason} - unloading this run's models first`);
+  await Promise.all([...touched].map(async (key) => {
+    const [engine, ...rest] = key.split(':');
+    const model = rest.join(':');
+    if (engine === 'ollama') await http(`${OLLAMA}/api/generate`, { method: 'POST', timeoutMs: 15_000, body: { model, keep_alive: 0 } });
+    else await http(`http://127.0.0.1:18090/api/models/unload/${encodeURIComponent(model)}`, { method: 'POST', timeoutMs: 15_000 });
+  }));
+  evidence.emergency = { reason, at: new Date(t).toISOString(), unloaded: [...touched], unloadMs: Date.now() - t };
+}
+let watching = false;
+let watchTicks = 0;
+const watcher = setInterval(async () => {
+  if (watching || emergency) return;
+  watching = true;
+  try {
+    watchTicks += 1;
+    if (prod) {
+      const r = await http(`${prod.url}/v1/core/update-readiness`, { headers: { Authorization: `Bearer ${prod.token}`, 'X-Client-Id': 'inference-qualification' }, timeoutMs: 2_000 });
+      if (!r.ok || r.json?.idle !== true) await emergencyUnload(`installed Pandesh not idle: ${JSON.stringify(r.json?.reasons ?? r.error ?? r.status)}`);
+    }
+    if (!emergency && watchTicks % 10 === 0) { // ComfyUI / Blender every ~5 s (process listing is slower)
+      const c = await ownerConditions();
+      if (!c.ok) await emergencyUnload(c.reason);
+    }
+  } finally { watching = false; }
+}, 500);
+
+/** Models resident in Ollama that this run did not load (production's) must be fully on the GPU. */
+async function productionModelsOnGpu() {
+  const ps = await http(`${OLLAMA}/api/ps`);
+  const partial = (ps.json?.models ?? []).filter((x) => !touched.has(`ollama:${x.name}`) && typeof x.size === 'number' && typeof x.size_vram === 'number' && x.size_vram < x.size * 0.98)
+    .map((x) => ({ model: x.name, size_mib: Math.round(x.size / 1048576), size_vram_mib: Math.round(x.size_vram / 1048576) }));
+  return { ok: partial.length === 0, partial };
+}
 try {
   await step('1 discover engines and models', async () => {
     const st = status0.json;
@@ -228,6 +278,7 @@ try {
 
   await step(`3 load ${MODEL} on Ollama at ${NUM_CTX}`, async () => {
     await guard(`3 load ${MODEL}`);
+    touched.add(`ollama:${MODEL}`);
     const r = await http(`${scratch.url}/v1/inference/load`, { method: 'POST', headers: hostAuth, timeoutMs: 240_000, body: { engine: 'ollama', model: MODEL, num_ctx: NUM_CTX, lease_id: leaseId } });
     if (r.json?.outcome === 'ok') loadedByUs.add(`ollama:${MODEL}`);
     return { pass: r.json?.outcome === 'ok', response: r.json, note: `${r.json?.outcome}, ${r.json?.latencyMs} ms, +${r.json?.vramDeltaMiB} MiB` };
@@ -247,6 +298,7 @@ try {
   await step('6 switch engine: Ollama → llama.cpp on GPU via llama-swap, then inference', async () => {
     if (!LLAMACPP_KEY) return { pass: null, note: 'not run: no --llamacpp-key (InferenceLab GPU entry not provided yet)' };
     await guard(`6 load ${LLAMACPP_KEY} on llama.cpp`);
+    touched.add(`llama-swap:${LLAMACPP_KEY}`);
     const sw = await http(`${scratch.url}/v1/inference/switch`, { method: 'POST', headers: hostAuth, timeoutMs: 600_000, body: { to: { engine: 'llama-swap', model: LLAMACPP_KEY }, lease_id: leaseId } });
     if (sw.json?.load?.outcome === 'ok') loadedByUs.add(`llama-swap:${LLAMACPP_KEY}`);
     const inf = await http(`${scratch.url}/v1/inference/infer`, { method: 'POST', headers: hostAuth, timeoutMs: 120_000, body: { engine: 'llama-swap', model: LLAMACPP_KEY, prompt: 'Reply with the single word PONG.', max_tokens: 8, lease_id: leaseId } });
@@ -268,6 +320,7 @@ try {
 
   await step('8 recover from a failed load', async () => {
     await guard('8 failed-load attempts');
+    touched.add(`ollama:${MODEL}`);
     const missing = await http(`${scratch.url}/v1/inference/switch`, { method: 'POST', headers: hostAuth, timeoutMs: 240_000, body: { to: { engine: 'ollama', model: 'pandesh-qualification:does-not-exist', num_ctx: NUM_CTX }, lease_id: leaseId } });
     let broken = null;
     if (BROKEN_KEY) broken = await http(`${scratch.url}/v1/inference/load`, { method: 'POST', headers: hostAuth, timeoutMs: 120_000, body: { engine: 'llama-swap', model: BROKEN_KEY, lease_id: leaseId } });
@@ -301,28 +354,55 @@ try {
   // The owner's model comes back FIRST (lead rule, 2026-12-01): drop what this run loaded without waiting, put the
   // owner's model back directly through Ollama at its context (the same call Pandesh makes to pin it, so the scratch
   // Core never claims it as its own), and only then release the lease.
+  clearInterval(watcher);
   const t0 = Date.now();
-  for (const key of loadedByUs) {
+  // Everything this run may hold (in-flight loads included), unloaded directly and in parallel.
+  await Promise.all([...touched].map(async (key) => {
     const [engine, ...rest] = key.split(':');
     const model = rest.join(':');
     if (engine === 'ollama') await http(`${OLLAMA}/api/generate`, { method: 'POST', timeoutMs: 30_000, body: { model, keep_alive: 0 } });
-    else await http(`${scratch.url}/v1/inference/unload`, { method: 'POST', headers: hostAuth, timeoutMs: 60_000, body: { engine, model } });
-  }
+    else await http(`http://127.0.0.1:18090/api/models/unload/${encodeURIComponent(model)}`, { method: 'POST', timeoutMs: 30_000 });
+  }));
+  const psOf = async () => (await http(`${OLLAMA}/api/ps`)).json?.models ?? [];
   const restored = [];
-  const residentNow = ((await http(`${OLLAMA}/api/ps`)).json?.models ?? []).map((x) => `${x.name}@${x.context_length}`);
   for (const m of startResident) {
-    if (residentNow.includes(`${m.model}@${m.context}`)) { restored.push({ model: m.model, context: m.context, via: 'already resident', ok: true, ms: 0 }); continue; }
+    const live = (await psOf()).find((x) => x.name === m.model && x.context_length === m.context);
+    if (live) { restored.push({ model: m.model, context: m.context, via: 'already resident', ok: true, ms: 0 }); continue; }
     const r = await http(`${OLLAMA}/api/generate`, { method: 'POST', timeoutMs: 240_000, body: { model: m.model, keep_alive: '30m', options: { num_ctx: m.context } } });
     restored.push({ model: m.model, context: m.context, via: 'ollama', ok: r.ok, ms: r.ms });
   }
+  // The owner's model must be 100 % on the GPU (size_vram == size). If it is partly offloaded, reload it, but only while
+  // production runs no turn (a reload mid-turn would break the owner's call): wait for that, bounded.
+  const fullOnGpu = [];
+  for (const m of startResident) {
+    let live = (await psOf()).find((x) => x.name === m.model);
+    let repaired = null;
+    if (live && live.size_vram < live.size * 0.98) {
+      const waitStart = Date.now();
+      let quiet = !prod;
+      while (!quiet && Date.now() - waitStart < 15 * 60_000) {
+        const r = await http(`${prod.url}/v1/core/update-readiness`, { headers: { Authorization: `Bearer ${prod.token}`, 'X-Client-Id': 'inference-qualification' }, timeoutMs: 5_000 });
+        quiet = r.ok && (r.json?.activeAttempts ?? 1) === 0 && (r.json?.runningAttempts ?? 1) === 0;
+        if (!quiet) await new Promise((res) => setTimeout(res, 5_000));
+      }
+      if (quiet) {
+        await http(`${OLLAMA}/api/generate`, { method: 'POST', timeoutMs: 30_000, body: { model: m.model, keep_alive: 0 } });
+        const r = await http(`${OLLAMA}/api/generate`, { method: 'POST', timeoutMs: 240_000, body: { model: m.model, keep_alive: '30m', options: { num_ctx: m.context } } });
+        repaired = { waitedMs: Date.now() - waitStart, reloadMs: r.ms, ok: r.ok };
+        live = (await psOf()).find((x) => x.name === m.model);
+      } else repaired = { waitedMs: Date.now() - waitStart, ok: false, note: 'production stayed busy; not reloaded mid-turn' };
+    }
+    fullOnGpu.push({ model: m.model, size_mib: live ? Math.round(live.size / 1048576) : null, size_vram_mib: live ? Math.round(live.size_vram / 1048576) : null, full: Boolean(live && live.size_vram >= live.size * 0.98), repaired });
+  }
   if (leaseId) await http(`${scratch.url}/v1/gpu/lease/release`, { method: 'POST', headers: scratchAuth, timeoutMs: 60_000, body: { lease_id: leaseId, holder: 'qualification' } });
-  const psEnd = await http(`${OLLAMA}/api/ps`);
-  const residentEnd = (psEnd.json?.models ?? []).map((m) => ({ model: m.name, context: m.context_length }));
+  const psEnd = await psOf();
+  const residentEnd = psEnd.map((m) => ({ model: m.name, context: m.context_length, size_mib: Math.round(m.size / 1048576), size_vram_mib: Math.round(m.size_vram / 1048576) }));
   const allBack = startResident.every((s) => residentEnd.some((e) => e.model === s.model && e.context === s.context));
+  const allFull = fullOnGpu.every((f) => f.full);
   const prodReady = prod ? await http(`${prod.url}/v1/core/update-readiness`, { headers: { Authorization: `Bearer ${prod.token}`, 'X-Client-Id': 'inference-qualification' }, timeoutMs: 5_000 }) : null;
   const leasesEnd = await http(`${scratch.url}/v1/gpu/lease/status`, { headers: scratchAuth, timeoutMs: 15_000 });
-  evidence.restore = { ok: allBack, ms: Date.now() - t0, models: restored, residentEnd, productionAnswers: prodReady ? prodReady.ok : 'not running', activeLeasesEnd: (leasesEnd.json?.leases ?? []).length, gpuProcessesEnd: gpuProcesses() };
-  evidence.steps.push({ name: '10 restore normal Pandesh operation', pass: allBack && (leasesEnd.json?.leases ?? []).length === 0 && (!prod || prodReady?.ok), ms: Date.now() - t0, note: `resident again: ${JSON.stringify(residentEnd)}; active leases ${(leasesEnd.json?.leases ?? []).length}` });
+  evidence.restore = { ok: allBack && allFull, ms: Date.now() - t0, models: restored, fullOnGpu, residentEnd, productionAnswers: prodReady ? prodReady.ok : 'not running', activeLeasesEnd: (leasesEnd.json?.leases ?? []).length, gpuProcessesEnd: gpuProcesses() };
+  evidence.steps.push({ name: '10 restore normal Pandesh operation', pass: allBack && allFull && (leasesEnd.json?.leases ?? []).length === 0 && (!prod || prodReady?.ok), ms: Date.now() - t0, note: `resident again: ${JSON.stringify(residentEnd)}; 100% on GPU: ${allFull}; active leases ${(leasesEnd.json?.leases ?? []).length}` });
   const required = evidence.steps.filter((s) => s.pass !== null);
   evidence.result = evidence.stopped ? 'stopped' : required.every((s) => s.pass) ? 'pass' : 'fail';
   evidence.finishedAt = new Date().toISOString();
