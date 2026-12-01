@@ -206,12 +206,11 @@ function buildConnectorRegistry(dataDir: string, db: CoreDatabase): Map<Connecto
           }
           if (toolName === 'gmail_read_attachment') {
             let attId = String(args.attachmentId || '');
-            // Like the real adapter: a handle ("att2", Gmail order) or a unique file name is resolved from the message's list.
+            // Like the real adapter: only a unique file name is resolved from the message's list (handles never by position).
             if (fixtureData.strictAttachmentIds === true && !fixtureData.attachments?.[attId]) {
               const listed = (fixtureData.search?.results ?? []).find((m: { id?: string }) => m.id === String(args.messageId || ''))?.attachments ?? [];
-              const byHandle = /^att(\d+)$/i.exec(attId);
               const named = listed.filter((a: { filename?: string }) => a.filename && a.filename.toLowerCase() === attId.toLowerCase());
-              const hit = byHandle ? listed[Number(byHandle[1]) - 1] : named.length === 1 ? named[0] : undefined;
+              const hit = named.length === 1 ? named[0] : undefined;
               if (hit?.id) attId = String(hit.id);
             }
             // Like Gmail: an id the fixture does not hold is an invalid token (no default attachment), so a mis-copied id fails.

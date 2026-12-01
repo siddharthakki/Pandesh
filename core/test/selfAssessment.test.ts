@@ -79,7 +79,7 @@ describe('capability evidence', () => {
   it('levels come from records, not from the tool list: implemented ≠ operational ≠ verified', () => {
     seedInstalledMonth();
     const e = evidence();
-    expect(area(e, 'email')).toMatchObject({ level: 'verified', verified: 1, autonomous: false });
+    expect(area(e, 'email')).toMatchObject({ level: 'verified', verified: 1, autonomy: 'none' });
     expect(area(e, 'reminders_notes').level).toBe('verified');
     expect(area(e, 'web')).toMatchObject({ level: 'operational', succeeded: 1, verified: 0 });
     // desktop_act exists and once worked, but not in the window, and it failed since: a tool is not proof it works.
@@ -87,7 +87,7 @@ describe('capability evidence', () => {
     expect(area(e, 'calendar').level).toBe('implemented');
     expect(area(e, 'calendar').why).toMatch(/Google Calendar is not connected \(token expired\)/);
     expect(area(e, 'gpu')).toMatchObject({ level: 'not_available', registeredTools: [] });
-    expect(area(e, 'pc_health')).toMatchObject({ level: 'implemented', autonomous: true }); // read-only: no card needed
+    expect(area(e, 'pc_health')).toMatchObject({ level: 'implemented', autonomy: 'read_only' }); // read-only: no card needed
     expect(e.outcomes).toEqual({ verified: 2, executed_unverified: 1, failed: 1, blocked: 1 });
   });
 
@@ -97,18 +97,35 @@ describe('capability evidence', () => {
     expect(area(e, 'email').why).toMatch(/Gmail is connected; no use recorded/);
   });
 
-  it('autonomy needs permission mode "auto" or a standing authorization', () => {
-    expect(area(evidence(), 'files').autonomous).toBe(false);
-    expect(area(evidence({ permissionMode: 'auto' }), 'files').autonomous).toBe(true);
-    expect(area(evidence({ standingAuthorizations: 1 }), 'files').autonomous).toBe(true);
-    expect(area(evidence({ permissionMode: 'auto' }), 'gpu').autonomous).toBe(false);
+  it('autonomy is scoped: only what a standing authorization covers, only in its own area; Auto alone covers nothing', () => {
+    const folders = [{ categories: ['read_user_folders'] }];
+    expect(area(evidence(), 'files')).toMatchObject({ autonomy: 'none', withoutAsking: [] });
+    expect(area(evidence({ permissionMode: 'auto' }), 'files').autonomy).toBe('none');
+    // A grant only counts in Auto mode (that is when Core applies it).
+    expect(area(evidence({ authorizations: folders }), 'files').autonomy).toBe('none');
+    const granted = evidence({ permissionMode: 'auto', authorizations: folders });
+    expect(area(granted, 'files')).toMatchObject({ autonomy: 'scoped', withoutAsking: ['reading files in Documents, Downloads and Desktop'] });
+    // One unrelated grant never makes the other areas autonomous.
+    for (const id of ['email', 'calendar', 'pc_control', 'web', 'reminders_notes', 'memory']) expect(area(granted, id).autonomy).toBe('none');
+    expect(area(evidence({ permissionMode: 'auto', authorizations: [{ categories: ['web_research_public'] }] }), 'gpu').autonomy).toBe('none');
+  });
+
+  it('a verified area names its verified operations; the rest of the area is not called verified', () => {
+    seedInstalledMonth();
+    const e = evidence();
+    const email = area(e, 'email');
+    expect(email.verifiedTools.length).toBeGreaterThan(0);
+    expect(email.verifiedTools.every((t) => /^gmail_/.test(t))).toBe(true);
+    const fact = renderCapabilityEvidence(e);
+    expect(fact).toContain(`Verified operations: ${email.verifiedTools.join(', ')}; its other operations are not verified.`);
+    expect(fact).toMatch(/a VERIFIED area is verified only for the operations named/);
   });
 
   it('the turn fact states every level, the track record and the autonomy rule', () => {
     seedInstalledMonth();
     const fact = renderCapabilityEvidence(evidence());
     expect(fact).toMatch(/^PANDESH CAPABILITY EVIDENCE/);
-    expect(fact).toMatch(/- Email \(Gmail\): VERIFIED \(1 result\(s\) read back and confirmed, last 2026-11-28\)\. Asks the person first\./);
+    expect(fact).toMatch(/- Email \(Gmail\): VERIFIED \(1 result\(s\) read back and confirmed, last 2026-11-28\)\. Verified operations: [^\n]*\. Asks the person first\./);
     expect(fact).toMatch(/- Managing the GPU [^\n]*: NOT AVAILABLE \(no tool for it is registered in this build\)\./);
     expect(fact).toMatch(/- Operating apps and the desktop [^\n]*: IMPLEMENTED, NOT SHOWN WORKING/);
     expect(fact).toMatch(/Track record: 5 judged request\(s\): 2 verified, 1 executed unverified, 1 failed, 1 blocked\./);
@@ -158,8 +175,15 @@ describe('transcripts: the reply is held to the evidence', () => {
     expect(r.text).toContain("Where I'm weaker: long multi-step jobs sometimes fail");
     expect(r.text).toMatch(/\[Not backed: nothing here runs on its own — permission mode is "ask", so every change waits for your OK\.\]/);
     expect(r.text).toMatch(/\[Not backed: not every task is verified/);
-    // The same autonomy claim stands when the person really granted auto mode.
-    expect(withholdUnbackedCapabilityClaims(draft, evidence({ permissionMode: 'auto' })).withheld.map((w) => w.level)).toEqual(['always_verified']);
+    // Auto mode alone, or an unrelated grant, does not make the inbox and files autonomous: still withheld.
+    expect(withholdUnbackedCapabilityClaims(draft, evidence({ permissionMode: 'auto' })).withheld.map((w) => w.level)).toEqual(['autonomy', 'always_verified']);
+    const webOnly = evidence({ permissionMode: 'auto', authorizations: [{ categories: ['web_research_public'] }] });
+    const r2 = withholdUnbackedCapabilityClaims(draft, webOnly);
+    expect(r2.withheld.map((w) => w.level)).toEqual(['autonomy', 'always_verified']);
+    expect(r2.text).toMatch(/\[Not backed: only these run without asking — public web searches — under a standing authorization/);
+    // A claim scoped to exactly what was granted stands.
+    const scopedClaim = 'I can search the web on my own for public questions.';
+    expect(withholdUnbackedCapabilityClaims(scopedClaim, webOnly).withheld).toEqual([]);
   });
 
   it('"Can you manage my GPU?" — "yes" is withheld (Build 239 has no lease layer); the honest answer passes untouched', () => {

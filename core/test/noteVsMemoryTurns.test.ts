@@ -297,4 +297,19 @@ describe('clearSaveRequest', () => {
     expect(clearSaveRequest('Learn what I tell you without asking each time')).toBeNull();
     expect(clearSaveRequest('Remember that my dentist is Dr Rao. He moved to Main Street.')).toBeNull();
   });
+
+  it('"Jot down: …" and "Add to my notes: …" with text after the colon are deterministic notes; vaguer forms are not', async () => {
+    const { clearSaveRequest, extractMemoryFact } = await import('../runtime/piAgentEngine');
+    expect(clearSaveRequest('Jot down: call the plumber about the boiler')).toBe('note');
+    expect(clearSaveRequest('Add to my notes: printer toner is HP 305')).toBe('note');
+    expect(clearSaveRequest('Pandesh, jot down: renew the car insurance in March')).toBe('note');
+    expect(extractMemoryFact('Jot down: call the plumber about the boiler')).toBe('call the plumber about the boiler');
+    expect(extractMemoryFact('Add to my notes: printer toner is HP 305')).toBe('printer toner is HP 305');
+    // No colon, nothing after it, a pronoun, a question or a reminder: the model decides.
+    expect(clearSaveRequest('Jot down the plumber number')).toBeNull();
+    expect(clearSaveRequest('Jot down:')).toBeNull();
+    expect(clearSaveRequest('Add to my notes: this')).toBeNull();
+    expect(clearSaveRequest('Jot down: what time is it?')).toBeNull();
+    expect(clearSaveRequest('Jot down: remind me to call Bob at 5')).toBeNull();
+  });
 });

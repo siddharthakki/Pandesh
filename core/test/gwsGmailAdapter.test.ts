@@ -555,30 +555,29 @@ describe('gmail_read_attachment', () => {
       return { calls, executor: createGwsGmailExecutor(baseConfig({ runGwsFn: runGwsFn as any })) };
     }
 
-    it('a handle from an earlier turn resolves from one read of the message, in Gmail order', async () => {
+    it('a handle is never mapped to an attachment by position: Gmail refuses it and the answer lists the file names', async () => {
       const g = fakeGmail(['INV-1.pdf', 'notes.txt']);
       const result = await g.executor('gmail_read_attachment', { messageId: 'msg-7', attachmentId: 'att2' }, ctx);
-      expect(result.status).toBe('succeeded');
-      expect(JSON.parse(result.output)).toMatchObject({ filename: 'notes.txt', extractedText: 'total' });
-      expect(g.calls.map((c) => c.kind)).toEqual(['message', 'attachment']);
-      expect(g.calls[1].params.id).toBe(TOKEN_B);
+      expect(result.status).toBe('failed');
+      expect(g.calls.filter((c) => c.kind === 'attachment').map((c) => c.params.id)).toEqual(['att2']);
+      expect(result.output).toMatch(/INV-1\.pdf; notes\.txt/);
     });
 
-    it('a unique file name resolves; a duplicate file name is refused with fresh handles', async () => {
+    it('a unique file name resolves; a duplicate file name is refused with the names', async () => {
       const unique = fakeGmail(['INV-1.pdf', 'notes.txt']);
       expect((await unique.executor('gmail_read_attachment', { messageId: 'msg-7', attachmentId: 'notes.txt' }, ctx)).status).toBe('succeeded');
       const dup = fakeGmail(['invoice.pdf', 'invoice.pdf']);
       const refused = await dup.executor('gmail_read_attachment', { messageId: 'msg-7', attachmentId: 'invoice.pdf' }, ctx);
       expect(refused.status).toBe('failed');
-      expect(refused.output).toMatch(/more than one attachment with that name.*att1: invoice\.pdf.*att2: invoice\.pdf/);
+      expect(refused.output).toMatch(/more than one attachment with that name.*invoice\.pdf; invoice\.pdf/);
       expect(dup.calls.filter((c) => c.kind === 'attachment')).toHaveLength(0);
     });
 
-    it('a token copied 1 character short fails once and answers with the handles; nothing is guessed', async () => {
+    it('a token copied 1 character short fails once and answers with the file names; nothing is guessed', async () => {
       const g = fakeGmail(['INV-1.pdf', 'notes.txt']);
       const result = await g.executor('gmail_read_attachment', { messageId: 'msg-7', attachmentId: TOKEN_A.slice(0, 403) }, ctx);
       expect(result.status).toBe('failed');
-      expect(result.output).toMatch(/att1: INV-1\.pdf.*att2: notes\.txt/);
+      expect(result.output).toMatch(/INV-1\.pdf; notes\.txt/);
       expect(g.calls.map((c) => c.kind)).toEqual(['attachment', 'message']);
     });
   });

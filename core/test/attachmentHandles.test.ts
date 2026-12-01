@@ -43,10 +43,14 @@ describe('OpaqueHandleRegistry', () => {
     expect(r.register('s1', [{ id: 'LONG_B', label: 'b.pdf' }]).map((i) => i.handle)).toEqual(['att2']);
   });
 
-  it('a handle never resolves in another scope', () => {
+  it('a handle never resolves in another scope, and handles are unique across scopes', () => {
     const r = new OpaqueHandleRegistry('att');
     r.register('s1', [{ id: 'LONG_A', label: 'a.pdf' }]);
-    expect(r.resolve('s2', 'att1')).toMatchObject({ ok: false, reason: 'unknown_scope' });
+    expect(r.resolve('s2', 'att1')).toMatchObject({ ok: false, reason: 'wrong_scope' });
+    expect(r.register('s2', [{ id: 'LONG_C', label: 'a.pdf' }]).map((i) => i.handle)).toEqual(['att2']);
+    // The label hint never lets another scope's handle through.
+    expect(r.resolve('s2', 'att1', 'a.pdf')).toMatchObject({ ok: false, reason: 'wrong_scope' });
+    expect(r.resolve('s2', 'att2')).toMatchObject({ ok: true, id: 'LONG_C' });
   });
 
   it('duplicate file names never resolve silently', () => {
@@ -67,12 +71,14 @@ describe('Gmail attachment handles', () => {
     expect(shown.output).not.toContain(ID_1042);
     expect(JSON.parse(shown.output).results[0].attachments).toEqual([{ attachmentId: 'att1', filename: 'INV-1042.pdf', mimeType: 'application/pdf', size: 48211 }]);
     const thread = withGmailAttachmentHandles(JSON.stringify({ threadId: 't', messages: [{ id: 'm2', attachments: [{ id: ID_1017, filename: 'INV-1017.pdf', mimeType: 'application/pdf', size: 1 }] }] }), 'acct-a', r);
-    expect(JSON.parse(thread.output).messages[0].attachments[0].attachmentId).toBe('att1');
+    expect(JSON.parse(thread.output).messages[0].attachments[0].attachmentId).toBe('att2');
     expect(resolveGmailAttachmentArgs({ messageId: MSG, attachmentId: 'att1' }, 'acct-a', r)).toMatchObject({ ok: true, args: { attachmentId: ID_1042, filename: 'INV-1042.pdf' } });
-    expect(resolveGmailAttachmentArgs({ messageId: 'm2', attachmentId: 'att1' }, 'acct-a', r)).toMatchObject({ ok: true, args: { attachmentId: ID_1017 } });
-    // Another account: this turn's id for that handle is never used; the handle goes on unresolved and the adapter reads
-    // the message with the connected account's own token.
-    expect(resolveGmailAttachmentArgs({ messageId: MSG, attachmentId: 'att1' }, 'acct-b', r)).toMatchObject({ ok: true, via: 'passthrough', args: { attachmentId: 'att1' } });
+    expect(resolveGmailAttachmentArgs({ messageId: 'm2', attachmentId: 'att2' }, 'acct-a', r)).toMatchObject({ ok: true, args: { attachmentId: ID_1017 } });
+    // A handle with the wrong message, or with another account, is refused: never the attachment in the same position.
+    expect(resolveGmailAttachmentArgs({ messageId: 'm2', attachmentId: 'att1' }, 'acct-a', r)).toMatchObject({ ok: false, reason: 'wrong_scope' });
+    expect(resolveGmailAttachmentArgs({ messageId: MSG, attachmentId: 'att1' }, 'acct-b', r)).toMatchObject({ ok: false, reason: 'wrong_scope' });
+    // A handle this registry never issued (another conversation, or before a restart) is refused, never passed on.
+    expect(resolveGmailAttachmentArgs({ messageId: MSG, attachmentId: 'att9' }, 'acct-a', r)).toMatchObject({ ok: false, reason: 'unknown_handle' });
   });
 
   it('the three production failures are refused with the list, never sent on', () => {
@@ -120,7 +126,7 @@ describe('a whole turn reads an invoice attachment by handle', () => {
 
   const def = (name: string) => ({ name, description: `${name} stub`, parameters: { type: 'object', properties: {} }, tier: 'read' as const });
 
-  async function turn(attachments: Array<{ id: string; filename: string }>, readArgs: (seen: string) => Record<string, unknown>, options: { search?: boolean } = {}) {
+  async function turn(attachments: Array<{ id: string; filename: string }>, readArgs: (seen: string) => Record<string, unknown>, options: { search?: boolean; conversationId?: string } = {}) {
     const dispatched: Array<{ tool: string; args: Record<string, unknown> }> = [];
     const executed = (output: string, ok = true) => ({ outcome: 'executed', toolInvocation: { status: ok ? 'succeeded' : 'failed', evidence: { output, ...(ok ? {} : { resultCategory: 'gmail_read_attachment_failed' }) } } });
     const connectors = {
@@ -148,14 +154,14 @@ describe('a whole turn reads an invoice attachment by handle', () => {
       return { text: after && /128\.40/.test(after) ? 'The invoice total is 128.40 EUR.' : 'I could not read the attachment.' };
     };
     const message = 'What is the total of the latest Acme invoice?';
-    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' });
+    const conv = options.conversationId ? { id: options.conversationId } : createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' });
     appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' });
     const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: message, requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: `turn_${Math.random()}` });
     const att = createAttempt(db, { requestId: req.id, kind: 'baat_kar', actor: 'client:desktop' });
     const fence = acquireFence(db, att.id, { owner: 'test', actor: 'test' });
     const result = await new Engine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model', connectors } as never);
     const toolResults = model.calls.map((c) => afterToolResult(c)).filter(Boolean).join('\n');
-    return { reply: String((result as { reply?: string }).reply ?? ''), dispatched, toolResults };
+    return { reply: String((result as { reply?: string }).reply ?? ''), dispatched, toolResults, conversationId: conv.id };
   }
 
   it('the model sees att1, never the 404-character token, and Core reads the exact attachment', async () => {
@@ -173,13 +179,25 @@ describe('a whole turn reads an invoice attachment by handle', () => {
     expect(run.toolResults).toMatch(/att1: INV-1042\.pdf/);
   }, 60_000);
 
-  it('two turns: a handle from turn 1 reaches the adapter in turn 2 (which re-reads the message), never refused by a stale registry', async () => {
-    await turn([{ id: ID_1042, filename: 'INV-1042.pdf' }], (seen) => ({ messageId: MSG, attachmentId: /"attachmentId":"(att\d+)"/.exec(seen)?.[1] ?? 'missing' }));
-    // Turn 2 is a new turn (a new registry): the model reuses the handle it saw earlier.
-    const second = await turn([{ id: ID_1042, filename: 'INV-1042.pdf' }], () => ({ messageId: MSG, attachmentId: 'att1' }), { search: false });
+  it('two turns in one conversation: the handle from turn 1 resolves in turn 2 to the exact attachment it was issued for', async () => {
+    const first = await turn([{ id: ID_1042, filename: 'INV-1042.pdf' }], (seen) => ({ messageId: MSG, attachmentId: /"attachmentId":"(att\d+)"/.exec(seen)?.[1] ?? 'missing' }));
+    const second = await turn([{ id: ID_1042, filename: 'INV-1042.pdf' }], () => ({ messageId: MSG, attachmentId: 'att1' }), { search: false, conversationId: first.conversationId });
     const reads = second.dispatched.filter((d) => d.tool === 'gmail_read_attachment');
     expect(reads).toHaveLength(1);
-    expect(reads[0].args.attachmentId).toBe('att1');
+    expect(reads[0].args.attachmentId).toBe(ID_1042);
+  }, 60_000);
+
+  it('two turns: the turn-1 handle with another message id is refused and nothing is read', async () => {
+    const first = await turn([{ id: ID_1042, filename: 'INV-1042.pdf' }], (seen) => ({ messageId: MSG, attachmentId: /"attachmentId":"(att\d+)"/.exec(seen)?.[1] ?? 'missing' }));
+    const second = await turn([{ id: ID_1042, filename: 'INV-1042.pdf' }], () => ({ messageId: '18c0000000000b02', attachmentId: 'att1' }), { search: false, conversationId: first.conversationId });
+    expect(second.dispatched.filter((d) => d.tool === 'gmail_read_attachment')).toHaveLength(0);
+    expect(second.toolResults).toMatch(/different message \(or account\)/);
+  }, 60_000);
+
+  it('a handle from another conversation is refused, never passed on', async () => {
+    const other = await turn([{ id: ID_1042, filename: 'INV-1042.pdf' }], () => ({ messageId: MSG, attachmentId: 'att1' }), { search: false });
+    expect(other.dispatched.filter((d) => d.tool === 'gmail_read_attachment')).toHaveLength(0);
+    expect(other.toolResults).toMatch(/not a known attachment handle in this conversation/);
   }, 60_000);
 
   it('a unique file name resolves; a duplicate file name does not', async () => {

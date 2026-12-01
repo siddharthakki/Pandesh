@@ -38,6 +38,20 @@ export interface CapabilityArea {
   readOnly?: boolean;
 }
 
+/**
+ * Which area each standing-authorization category belongs to (permissionModes.ts AUTHORIZATION_CATEGORIES). A grant
+ * covers only its own narrow kind of work, never the whole area, and never any other area.
+ */
+const CATEGORY_AREA: Record<string, { area: string; what: string }> = {
+  workspace_read_commands: { area: 'pc_control', what: 'read-only commands in the trusted workspace' },
+  workspace_validation: { area: 'pc_control', what: 'the pinned validation scripts in the trusted workspace' },
+  workspace_git_commit: { area: 'pc_control', what: 'git commits in the trusted workspace' },
+  workspace_inspect_page: { area: 'web', what: 'inspecting an HTML page inside the trusted workspace' },
+  web_research_public: { area: 'web', what: 'public web searches' },
+  desktop_test_window: { area: 'pc_control', what: 'one dedicated PandeshTest window' },
+  read_user_folders: { area: 'files', what: 'reading files in Documents, Downloads and Desktop' },
+};
+
 /** The areas people ask about. A tool outside every area is still counted in the overall record. */
 export const CAPABILITY_AREAS: readonly CapabilityArea[] = [
   { id: 'email', label: 'Email (Gmail)', connector: 'Gmail', tools: /^gmail_/,
@@ -118,8 +132,16 @@ export interface AreaEvidence {
   lastSucceededAt: string | null;
   lastVerifiedAt: string | null;
   connector?: ConnectorState;
-  /** Acts without a person's OK: read-only areas always; others only in "auto" mode or under a standing authorization. */
-  autonomous: boolean;
+  /** The area's tools that completed / were read back and confirmed in the window: individual operations, not the area. */
+  succeededTools: string[];
+  verifiedTools: string[];
+  /**
+   * What runs without a person's OK. 'read_only': the area only reads. 'scoped': only the listed kinds of work, under a
+   * standing authorization that covers them (Auto mode); everything else in the area asks. 'none': every change asks.
+   * Auto mode by itself authorizes nothing (permissionModes.ts), and one grant never widens another area.
+   */
+  autonomy: 'read_only' | 'scoped' | 'none';
+  withoutAsking: string[];
   why: string;
 }
 
@@ -136,7 +158,8 @@ export interface CollectInput {
   registeredTools: readonly string[];
   connectors?: readonly ConnectorState[];
   permissionMode?: string;
-  standingAuthorizations?: number;
+  /** Active standing authorizations frozen into this turn (permissionPromptState), with the categories each covers. */
+  authorizations?: ReadonlyArray<{ categories: readonly string[] }>;
   sinceDays?: number;
   nowMs?: number;
 }
@@ -163,7 +186,9 @@ export function collectCapabilityEvidence(db: CoreDatabase, input: CollectInput)
     return { at: r.createdAt, performed: asList(m.performed), verified: asList(m.verified), failed: [...asList(m.failed), ...asList(m.refused)] };
   });
   const mode = input.permissionMode ?? 'ask';
-  const standing = input.standingAuthorizations ?? 0;
+  const authorizations = mode === 'auto' ? input.authorizations ?? [] : [];
+  const standing = authorizations.length;
+  const grantedCategories = [...new Set(authorizations.flatMap((a) => [...a.categories]))];
   const areas = CAPABILITY_AREAS.map((area): AreaEvidence => {
     const registeredTools = [...new Set(input.registeredTools.filter((t) => area.tools.test(t)))].sort();
     const hit = (names: string[]) => names.some((n) => area.tools.test(n));
@@ -180,12 +205,17 @@ export function collectCapabilityEvidence(db: CoreDatabase, input: CollectInput)
     else if (connector?.connected) { level = 'operational'; why = `${area.connector} is connected; no use recorded in ${sinceDays} days`; }
     else { level = 'implemented'; why = `a tool exists, but no successful run is recorded in ${sinceDays} days`; }
     if (bad.length && level !== 'not_available') why += `; ${bad.length} failed or refused`;
+    const names = (list: Array<{ performed: string[]; verified: string[] }>, key: 'performed' | 'verified') =>
+      [...new Set(list.flatMap((t) => t[key].filter((n) => area.tools.test(n))))].sort();
+    const withoutAsking = level === 'not_available' ? [] : grantedCategories.filter((c) => CATEGORY_AREA[c]?.area === area.id).map((c) => CATEGORY_AREA[c].what);
+    const autonomy: AreaEvidence['autonomy'] = level === 'not_available' ? 'none' : area.readOnly === true ? 'read_only' : withoutAsking.length ? 'scoped' : 'none';
     return {
       id: area.id, label: area.label, level, registeredTools,
       succeeded: ok.length, verified: ver.length, failed: bad.length,
       lastSucceededAt: ok[0]?.at ?? null, lastVerifiedAt: ver[0]?.at ?? null,
       ...(connector ? { connector } : {}),
-      autonomous: level !== 'not_available' && (area.readOnly === true || mode === 'auto' || standing > 0),
+      succeededTools: names(ok, 'performed'), verifiedTools: names(ver, 'verified'),
+      autonomy, withoutAsking,
       why,
     };
   });
@@ -207,18 +237,34 @@ export function renderCapabilityEvidence(e: CapabilityEvidence): string {
     ? `${judged} judged request(s): ${order.filter((s) => e.outcomes[s]).map((s) => `${e.outcomes[s]} ${s.replace(/_/g, ' ')}`).concat(Object.keys(e.outcomes).filter((s) => !order.includes(s)).map((s) => `${e.outcomes[s]} ${s}`)).join(', ')}`
     : 'no judged requests recorded';
   const approval = e.permissionMode === 'auto'
-    ? 'Permission mode "auto": allowed changes run without a card; destructive or outside actions still ask.'
+    ? `Permission mode "auto": only what a standing authorization covers runs without a card (${e.standingAuthorizations ? `${e.standingAuthorizations} active, listed per area above` : 'none is active, so everything asks'}); everything else, and every destructive or outside action, still asks.`
     : e.permissionMode === 'plan'
       ? 'Permission mode "plan": nothing that changes anything runs in this conversation.'
       : `Permission mode "ask": every change waits for the person's OK on a card${e.standingAuthorizations ? `, except ${e.standingAuthorizations} standing authorization(s) the person granted` : ''}. Read-only checks run directly.`;
   return [
     `PANDESH CAPABILITY EVIDENCE (checked by Core from this install's own records, last ${e.sinceDays} days; answer questions about yourself from this):`,
     'Levels: IMPLEMENTED = a tool exists in this build; OPERATIONAL = it ran successfully here or its service is connected; VERIFIED = Core read a result back and confirmed it. A tool, engine or integration existing does NOT make it operational.',
-    ...e.areas.map((a) => `- ${a.label}: ${LEVEL_WORDS[a.level]} (${a.why}).${a.level !== 'not_available' ? (a.autonomous ? ' Runs without asking.' : ' Asks the person first.') : ''}`),
+    ...e.areas.map((a) => `- ${a.label}: ${LEVEL_WORDS[a.level]} (${a.why}).${scopeLine(a)}${autonomyLine(a)}`),
     `Track record: ${record}.`,
     `Autonomy: ${approval}`,
-    'Rules: describe each area at exactly its level above; say plainly what is NOT AVAILABLE or not shown working; never claim autonomy, full control, or that everything is verified beyond this record. Model abilities (seeing images, tool calling) are listed separately; they are not permissions and not proof that a tool works.',
+    'Rules: describe each area at exactly its level above; a VERIFIED area is verified only for the operations named, not for everything in it; say plainly what is NOT AVAILABLE or not shown working; never claim autonomy, full control, or that everything is verified beyond this record. Model abilities (seeing images, tool calling) are listed separately; they are not permissions and not proof that a tool works.',
   ].join('\n');
+}
+
+/** "Verified: gmail_search, gmail_read_thread; its other operations are not." — individual operations, not the area. */
+function scopeLine(a: AreaEvidence): string {
+  if (a.level !== 'verified' && a.level !== 'operational') return '';
+  const others = a.registeredTools.filter((t) => !a.verifiedTools.includes(t));
+  if (a.verifiedTools.length) return ` Verified operations: ${a.verifiedTools.join(', ')}${others.length ? '; its other operations are not verified' : ''}.`;
+  if (a.succeededTools.length) return ` Ran: ${a.succeededTools.join(', ')}; none read back and confirmed.`;
+  return '';
+}
+
+function autonomyLine(a: AreaEvidence): string {
+  if (a.level === 'not_available') return '';
+  if (a.autonomy === 'read_only') return ' Read-only: runs without asking.';
+  if (a.autonomy === 'scoped') return ` Asks the person first, except ${a.withoutAsking.join('; ')} (standing authorization).`;
+  return ' Asks the person first.';
 }
 
 export interface CapabilityClaimResult {
@@ -237,7 +283,7 @@ const BARE_YES = /^\s*(?:yes|yep|sure|absolutely|of\s+course|definitely|certainl
 export function withholdUnbackedCapabilityClaims(message: string, e: CapabilityEvidence): CapabilityClaimResult {
   const withheld: CapabilityClaimResult['withheld'] = [];
   const byId = new Map(e.areas.map((a) => [a.id, a]));
-  const anyAutonomy = e.permissionMode === 'auto' || e.standingAuthorizations > 0;
+  const scoped = e.areas.filter((a) => a.autonomy === 'scoped');
   const allVerified = (() => { const n = Object.values(e.outcomes).reduce((a, b) => a + b, 0); return n > 0 && (e.outcomes.verified ?? 0) + (e.outcomes.answered ?? 0) === n; })();
   const out: string[] = [];
   let inFence = false;
@@ -263,9 +309,17 @@ export function withholdUnbackedCapabilityClaims(message: string, e: CapabilityE
         for (const a of unbacked) withheld.push({ area: a.id, level: a.level, claim: echo(sentence) });
         return `[Not backed: ${unbacked.map((a) => `${a.label} is ${a.level === 'not_available' ? 'not available' : 'not shown working'} here (${a.why})`).join('; ')}.]`;
       }
-      if (AUTONOMY_CLAIM.test(sentence) && !anyAutonomy) {
-        changed = true; withheld.push({ area: 'all', level: 'autonomy', claim: echo(sentence) });
-        return `[Not backed: nothing here runs on its own — permission mode is "${e.permissionMode}", so every change waits for your OK.]`;
+      // Autonomy is claimed per area and only within what a grant covers. A claim stands only when every area it names
+      // runs without asking (read-only, or covered by a standing authorization); a claim naming no area, or any area that
+      // asks, is withheld. One unrelated grant never makes the rest autonomous.
+      if (AUTONOMY_CLAIM.test(sentence)) {
+        const named = CAPABILITY_AREAS.filter((area) => area.claim.test(sentence)).map((area) => byId.get(area.id)!);
+        if (!named.length || named.some((a) => a.autonomy === 'none')) {
+          changed = true; withheld.push({ area: 'all', level: 'autonomy', claim: echo(sentence) });
+          return scoped.length
+            ? `[Not backed: only these run without asking — ${scoped.map((a) => `${a.withoutAsking.join('; ')}`).join('; ')} — under a standing authorization; everything else waits for your OK.]`
+            : `[Not backed: nothing here runs on its own — permission mode is "${e.permissionMode}"${e.permissionMode === 'auto' ? ' with no standing authorization in force' : ''}, so every change waits for your OK.]`;
+        }
       }
       return sentence;
     });

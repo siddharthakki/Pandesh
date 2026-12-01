@@ -41,7 +41,7 @@ import {
 import { documentFacts, documentsTable, keyLines, sumTotals, type DocumentFacts } from './gmailDocumentFacts';
 import { summarizeGmailMessage, summarizeGmailThread, type GmailApiMessage, type GmailApiThread } from './gmailMime';
 import { extractPdfFromBytes } from '../../attachments/documentExtraction';
-import { describeCandidates, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry } from '../opaqueHandles';
+import { GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry } from '../opaqueHandles';
 import {
   buildGmailSendPresentation,
   canonicalizeGmailDraft,
@@ -446,11 +446,12 @@ async function resolveAttachmentFromMessage(deps: CallDeps, messageId: string, r
   registry.register('message', attachments.map((a) => ({ id: a.id, label: a.filename, mimeType: a.mimeType, size: a.size })));
   const resolved = registry.resolve('message', ref, filenameHint);
   if (resolved.ok) return { ok: true, id: resolved.id, ...(resolved.item.label ? { filename: resolved.item.label } : {}), ...(resolved.item.mimeType ? { mimeType: resolved.item.mimeType } : {}) };
-  const list = describeCandidates(resolved.candidates) || 'none';
+  // File names only: handles are issued per conversation by the engine, so the adapter never numbers attachments itself.
+  const list = resolved.candidates.map((c) => c.label ?? '(no name)').join('; ') || 'none';
   const why = resolved.reason === 'ambiguous_label'
     ? `message ${messageId} has more than one attachment with that name, so none was picked`
     : `that attachment is not in message ${messageId}`;
-  return { ok: false, result: { status: 'failed', exitCode: null, resultCategory: 'gmail_attachment_not_found', output: `${why}. Its attachments: ${list}. Call gmail_read_attachment again with one of these handles as attachmentId.` } };
+  return { ok: false, result: { status: 'failed', exitCode: null, resultCategory: 'gmail_attachment_not_found', output: `${why}. Its attachments: ${list}. Call gmail_read_thread for this message to get their handles, or pass a file name that appears exactly once.` } };
 }
 
 async function runGmailReadAttachment(args: Record<string, unknown>, deps: CallDeps): Promise<ToolExecutionResult> {
@@ -465,11 +466,11 @@ async function runGmailReadAttachment(args: Record<string, unknown>, deps: CallD
     mimeType = 'application/pdf';
   }
 
-  // P1 2026-12-01: a handle ("att1") from an earlier turn, a file name, or the message id given as the attachment id is
-  // resolved from one fresh read of the message. Handles number the message's attachments in Gmail's order, the same
-  // order the engine issued them in, so a handle stays meaningful across turns (opaqueHandles.ts).
+  // P1 2026-12-01: a file name, or the message id given as the attachment id, is resolved from one fresh read of this
+  // message (a unique name only). Handles are resolved by the engine's per-conversation registry, bound to their account
+  // and message; the adapter never maps a handle to an attachment by position (opaqueHandles.ts).
   let resolvedId = attachmentId;
-  const needsLookup = /^att\d+$/i.test(attachmentId) || attachmentId === messageId || (attachmentId.length < 200 && /\.[a-z0-9]{2,5}$/i.test(attachmentId));
+  const needsLookup = attachmentId === messageId || (attachmentId.length < 200 && /\.[a-z0-9]{2,5}$/i.test(attachmentId));
   if (needsLookup) {
     const found = await resolveAttachmentFromMessage(deps, messageId, attachmentId, trimmedNonEmptyString(args.filename) ?? '');
     if (!found.ok) return found.result;

@@ -7,8 +7,12 @@
  * name and size, and turns the handle back into the exact id itself.
  *
  * Rules:
- * - A handle is scoped: it resolves only in the scope it was issued in (for Gmail: the account and the message), and
- *   only through the registry that issued it, which lives for one execution context (one turn). Nothing is persisted.
+ * - A handle is scoped: it resolves only in the scope it was issued in (for Gmail: the account and the message). Handles
+ *   are unique within a registry, so "att3" names one attachment of one message of one account, never "the third
+ *   attachment of whatever message the caller names". A handle used with another message or account is refused.
+ * - One registry per conversation (conversationHandleRegistry), held in memory and bounded, so a handle from an earlier
+ *   turn still resolves to the exact item it was issued for. After a Core restart the registry is gone: an old handle is
+ *   refused with "list the message again", never re-derived from attachment order. Nothing is persisted.
  * - Resolution order: the handle, then the exact id, then a label (a file name) that names exactly one item.
  * - Two items with the same label never resolve by label: the caller gets the list and must pick a handle.
  * - An id that is not in the scope's list is refused with the list; it is never sent on as it is.
@@ -32,10 +36,13 @@ export interface HandledItem extends HandleItem {
 
 export type HandleResolution =
   | { ok: true; id: string; item: HandledItem; via: 'handle' | 'id' | 'label' }
-  | { ok: false; reason: 'unknown_scope' | 'not_found' | 'ambiguous_label'; candidates: HandledItem[] };
+  | { ok: false; reason: 'unknown_scope' | 'not_found' | 'ambiguous_label' | 'wrong_scope'; candidates: HandledItem[] };
 
 export class OpaqueHandleRegistry {
   private readonly scopes = new Map<string, HandledItem[]>();
+  /** handle (lower case) -> the scope it was issued in. Handles are unique across scopes. */
+  private readonly handleScopes = new Map<string, string>();
+  private nextHandle = 1;
   private readonly handlePattern: RegExp;
 
   constructor(private readonly prefix: string) {
@@ -54,7 +61,11 @@ export class OpaqueHandleRegistry {
       if (!item.id) continue;
       const existing = known.find((k) => k.id === item.id);
       if (existing) Object.assign(existing, { ...item, handle: existing.handle });
-      else known.push({ ...item, handle: `${this.prefix}${known.length + 1}` });
+      else {
+        const handle = `${this.prefix}${this.nextHandle++}`;
+        known.push({ ...item, handle });
+        this.handleScopes.set(handle.toLowerCase(), scope);
+      }
     }
     this.scopes.set(scope, known);
     return items.map((item) => known.find((k) => k.id === item.id)).filter((k): k is HandledItem => Boolean(k));
@@ -62,6 +73,11 @@ export class OpaqueHandleRegistry {
 
   has(scope: string): boolean {
     return this.scopes.has(scope);
+  }
+
+  /** The scope a handle was issued in, if this registry issued it. */
+  scopeOfHandle(ref: string): string | undefined {
+    return this.handleScopes.get(String(ref ?? '').trim().toLowerCase());
   }
 
   candidates(scope: string): HandledItem[] {
@@ -73,9 +89,12 @@ export class OpaqueHandleRegistry {
    * second hint (the filename argument) tried only when the reference itself does not resolve.
    */
   resolve(scope: string, ref: string, label?: string): HandleResolution {
+    const wanted = String(ref ?? '').trim();
+    const issuedIn = this.scopeOfHandle(wanted);
+    // A handle issued for another message or account is never resolved here, whatever the label hint says.
+    if (issuedIn !== undefined && issuedIn !== scope) return { ok: false, reason: 'wrong_scope', candidates: [...(this.scopes.get(scope) ?? [])] };
     const items = this.scopes.get(scope);
     if (!items) return { ok: false, reason: 'unknown_scope', candidates: [] };
-    const wanted = String(ref ?? '').trim();
     const byHandle = items.find((i) => i.handle.toLowerCase() === wanted.toLowerCase());
     if (byHandle) return { ok: true, id: byHandle.id, item: byHandle, via: 'handle' };
     const byId = items.find((i) => i.id === wanted);
@@ -93,6 +112,27 @@ export class OpaqueHandleRegistry {
 /** "att1: INV-1042.pdf (application/pdf, 48211 bytes)" lines, for a refusal the model can act on. */
 export function describeCandidates(items: readonly HandledItem[]): string {
   return items.map((i) => `${i.handle}: ${i.label ?? '(no name)'}${i.mimeType || i.size !== undefined ? ` (${[i.mimeType, i.size !== undefined ? `${i.size} bytes` : ''].filter(Boolean).join(', ')})` : ''}`).join('; ');
+}
+
+const CONVERSATION_REGISTRY_LIMIT = 200;
+const conversationRegistries = new Map<string, OpaqueHandleRegistry>();
+
+/**
+ * The handle registry of one conversation (per prefix), so handles stay valid across its turns. In memory only and
+ * bounded: the least recently used conversation's handles are dropped past CONVERSATION_REGISTRY_LIMIT.
+ */
+export function conversationHandleRegistry(conversationId: string, prefix: string): OpaqueHandleRegistry {
+  const key = `${prefix}\u0000${conversationId}`;
+  let registry = conversationRegistries.get(key);
+  if (registry) conversationRegistries.delete(key);
+  else registry = new OpaqueHandleRegistry(prefix);
+  conversationRegistries.set(key, registry);
+  while (conversationRegistries.size > CONVERSATION_REGISTRY_LIMIT) {
+    const oldest = conversationRegistries.keys().next().value;
+    if (oldest === undefined) break;
+    conversationRegistries.delete(oldest);
+  }
+  return registry;
 }
 
 // ── Gmail attachments ──
@@ -137,7 +177,7 @@ export function withGmailAttachmentHandles(output: string, account: string, regi
 
 export type GmailAttachmentArgsResolution =
   | { ok: true; args: Record<string, unknown>; via: 'handle' | 'id' | 'label' | 'passthrough' }
-  | { ok: false; message: string; reason: 'not_found' | 'ambiguous_label' };
+  | { ok: false; message: string; reason: 'not_found' | 'ambiguous_label' | 'wrong_scope' | 'unknown_handle' };
 
 /**
  * Turn gmail_read_attachment's attachmentId (a handle, the exact id or a file name) into the exact id for this account
@@ -149,8 +189,17 @@ export function resolveGmailAttachmentArgs(args: Record<string, unknown>, accoun
   const filename = typeof args.filename === 'string' ? args.filename.trim() : '';
   if (!messageId || (!ref && !filename)) return { ok: true, args, via: 'passthrough' };
   const scope = gmailScope(account, messageId);
-  // A message this turn never listed (a handle or file name from an earlier turn, or a real id): passed on unchanged.
-  // The adapter reads that message once and resolves the handle in Gmail's order, or answers with fresh handles.
+  if (registry.looksLikeHandle(ref)) {
+    const issuedIn = registry.scopeOfHandle(ref);
+    if (issuedIn !== undefined && issuedIn !== scope) {
+      return { ok: false, reason: 'wrong_scope', message: `NOT DONE: ${ref} is an attachment of a different message (or account), not of message ${messageId}, so Core did not read it. Call gmail_read_attachment with the messageId that ${ref} was listed under.` };
+    }
+    if (issuedIn === undefined) {
+      return { ok: false, reason: 'unknown_handle', message: `NOT DONE: ${ref} is not a known attachment handle in this conversation (handles do not survive a restart). Call gmail_read_thread (or gmail_search with includeAttachments: true) for message ${messageId}, then pass one of its handles.` };
+    }
+  }
+  // A message this conversation never listed, given a real id or a file name: passed on unchanged. The adapter checks a
+  // file name against that one message's attachments (unique names only); Gmail checks an id.
   if (!registry.has(scope)) return { ok: true, args, via: 'passthrough' };
   const resolved = registry.resolve(scope, ref, filename);
   if (resolved.ok) {

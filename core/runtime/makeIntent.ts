@@ -135,7 +135,8 @@ const DELIVERED_IN_REPLY = /\b(?:send|give|bring|post)\s+(?:me|us)\b(?![^.!?\n]*
  * Owner decision 2026-12-01 (Build 240): a message that starts with "Note:" asks for an actual note, never a memory write;
  * "Remember: …" / "Remember that …" ask for persistent memory. Only the explicit prefix decides.
  */
-const EXPLICIT_NOTE_PREFIX = /^\s*(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?note\s*:\s*\S/i;
+// "Note: …", and (decision 2026-12-01) "Jot down: …" and "Add to my notes: …", each with text after the colon.
+const EXPLICIT_NOTE_PREFIX = /^\s*(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?(?:note|jot\s+down|add\s+to\s+my\s+notes)\s*:\s*\S/i;
 export function isExplicitNoteRequest(text: string): boolean {
   return EXPLICIT_NOTE_PREFIX.test(String(text ?? ''));
 }

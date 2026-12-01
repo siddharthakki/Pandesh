@@ -1,5 +1,5 @@
 import { claimedOutputFiles, leadStatusLine, withholdUnsupportedActionClaims } from './actionClaims';
-import { GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
+import { conversationHandleRegistry, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
 import { collectCapabilityEvidence, isSelfAssessmentQuestion, parseConnectorLines, renderCapabilityEvidence, withholdUnbackedCapabilityClaims, type CapabilityEvidence } from './selfAssessment';
 import { userFacingToolFailure, withoutEchoedToolDirectives, withoutModelDirectives } from './userFacingToolText';
 import { answerTaskStatusQuestion, isTaskStatusQuestion, listPriorTurns, renderTaskHistorySection } from '../domain/conversationTaskHistory';
@@ -771,7 +771,7 @@ export function isDesktopOpenCommand(command: string): boolean {
  * in the same workspace" (a file), "I remember the old office" (a statement) and "remember to call mum" (a reminder) must
  * never write durable memory. "save" counts only with an explicit memory target.
  */
-const MEMORY_SAVE_LEAD = /(?:^|[.!?]\s+|\n)\s*(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?(?:(?:remember|note)(?:\s+(?:that|this|about\s+me(?:\s+that)?))?|keep\s+in\s+mind(?:\s+that)?|don'?t\s+forget(?:\s+that)?)\s*[:,\-]?\s+/i;
+const MEMORY_SAVE_LEAD = /(?:^|[.!?]\s+|\n)\s*(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?(?:(?:remember|note)(?:\s+(?:that|this|about\s+me(?:\s+that)?))?|keep\s+in\s+mind(?:\s+that)?|don'?t\s+forget(?:\s+that)?|jot\s+down\s*:|add\s+to\s+my\s+notes\s*:)\s*[:,\-]?\s+/i;
 const MEMORY_SAVE_EXPLICIT = /\b(?:save|store|add|put|write|keep|record)\s+(?:this|that|it|the\s+fact|my\s+preference)?\s*(?:to|in|into)\s+(?:your\s+|my\s+|durable\s+|long[-\s]term\s+)*memory\b|\bsave\s+my\s+preference\b|\bfor\s+future\s+(?:conversations|reference)\b.*\bremember\b/i;
 
 /** "Learn what I tell you without asking each time" is true, "ask me before you remember things again" is false, anything else null. */
@@ -4966,9 +4966,10 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     }
 
     // P1 2026-12-01: the model never copies a ~400-character Gmail attachment id. Results show short handles (att1, att2…)
-    // scoped to the account and the message, issued by this turn's registry; Core resolves the handle to the exact id
+    // scoped to the account and the message; Core resolves the handle to the exact id
     // before dispatch, so the tier gate, the card and the verified result all run on the real id (opaqueHandles.ts).
-    const attachmentHandles = new OpaqueHandleRegistry(GMAIL_ATTACHMENT_HANDLE_PREFIX);
+    // The registry is the conversation's, so a later turn's "att2" is still that exact attachment of that message.
+    const attachmentHandles = conversationId ? conversationHandleRegistry(conversationId, GMAIL_ATTACHMENT_HANDLE_PREFIX) : new OpaqueHandleRegistry(GMAIL_ATTACHMENT_HANDLE_PREFIX);
     const connectorAccount = () => String(ctx.connectors?.accountKey?.() ?? 'gmail');
 
     async function runConnectorTool(toolName: string, args: Record<string, unknown>) {
@@ -6563,7 +6564,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           registeredTools: tools.map((t) => String(t.name)),
           connectors: parseConnectorLines(ctx.connectors?.describeServices() ?? []),
           permissionMode: permission.mode,
-          standingAuthorizations: permission.authorizations.length,
+          authorizations: permission.authorizations,
         });
         if (!cloudTarget) addTurnFact(renderCapabilityEvidence(selfAssessment));
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'self_assessment_evidence', { levels: Object.fromEntries(selfAssessment.areas.map((a) => [a.id, a.level])), toModel: !cloudTarget }, actor);
