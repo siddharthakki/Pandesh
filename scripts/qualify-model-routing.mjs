@@ -209,14 +209,16 @@ function summarize(rows) {
   for (const r of rows) { const k = `${r.model}|${r.class}`; if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
   const table = {};
   const lines = [`# Routing qualification ${runId}`, '', `Scratch Core, ${new Date().toISOString()}. Synthetic prompts (${promptSet.version}); no reply text stored. Connector-dependent prompts score tool selection only.`, '',
-    '| Model | Class | Success | Tool selection | Escalated | Cards left pending | TTFR p50 | Total p50 / p90 | Load (sum) p50 |', '|---|---|---|---|---|---|---|---|---|'];
+    '| Model | Class | Success (decided turns) | Tool selection | Escalated | Needs approval | TTFR p50 | Total p50 / p90 | Load (sum) p50 |', '|---|---|---|---|---|---|---|---|---|'];
   for (const [k, rs] of [...by.entries()].sort()) {
     const [model, cls] = k.split('|');
-    const pass = rs.filter((r) => r.success).length;
+    // Needs approval (a turn stopped at a pending card): neither success nor failure, so not in pass/sample counts.
+    const decided = rs.filter((r) => r.error || r.card !== 'pending');
+    const pass = decided.filter((r) => r.success).length;
     const sel = rs.filter((r) => r.toolSelectionOk).length;
-    lines.push(`| ${model} | ${cls} | ${pass}/${rs.length} | ${sel}/${rs.length} | ${rs.filter((r) => r.escalated).length} | ${rs.filter((r) => r.card === 'pending').length} | ${q(rs.map((r) => r.ttfrMs), 0.5) ?? '–'} ms | ${q(rs.map((r) => r.totalMs), 0.5)} / ${q(rs.map((r) => r.totalMs), 0.9)} ms | ${q(rs.map((r) => r.loadMs), 0.5)} ms |`);
+    lines.push(`| ${model} | ${cls} | ${pass}/${decided.length} | ${sel}/${rs.length} | ${rs.filter((r) => r.escalated).length} | ${rs.length - decided.length} | ${q(rs.map((r) => r.ttfrMs), 0.5) ?? '–'} ms | ${q(rs.map((r) => r.totalMs), 0.5)} / ${q(rs.map((r) => r.totalMs), 0.9)} ms | ${q(rs.map((r) => r.loadMs), 0.5)} ms |`);
     (table[model] ??= {})[cls] = {
-      passCount: pass, sampleCount: rs.length, scenarioCount: new Set(rs.map((r) => r.id)).size,
+      passCount: pass, sampleCount: decided.length, scenarioCount: new Set(decided.map((r) => r.id)).size,
       toolSelectionCorrect: sel, toolSelectionTotal: rs.length, medianDurationMs: q(rs.map((r) => r.totalMs), 0.5),
       provenance: { source: `qualification:${runId}`, date: new Date().toISOString().slice(0, 10), conditions: `scratch Core, Pi loop, think:false, num_ctx ${NUM_CTX}, q8 KV, operator-pinned model, ${promptSet.version}` },
     };

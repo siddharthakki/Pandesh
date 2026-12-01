@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AUTO_FALLBACK_MODEL as G12, AUTO_PRIMARY_MODEL as G26, AUTO_RETAINED_MODEL as Q27 } from '../shared/approvedModels';
 import { MODEL_CAPABILITIES, type ClassEvidence, type ModelCapabilityEntry } from '../shared/modelCapabilities';
-import { evaluateSwitchOn, switchOnReport, withQualification, type QualPrompt, type QualRow } from '../runtime/routing/switchOnCriterion';
+import { classRecordsFromRows, evaluateSwitchOn, mergeQualRows, switchOnReport, withQualification, type QualPrompt, type QualRow } from '../runtime/routing/switchOnCriterion';
 
 const prompts = (JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../scripts/routing-qualification/prompts.json'), 'utf8')) as { prompts: QualPrompt[] }).prompts;
 const prov = { source: 'qualification:test', date: '2026-12-01', conditions: 'synthetic test rows' };
@@ -77,13 +77,50 @@ describe('switch-on criterion for measured routing (D2)', () => {
     expect(missing.picks.filter((p) => complexIds.includes(p.id)).every((p) => p.measured === Q27 && p.static === Q27)).toBe(true);
   });
 
-  // The real gate. Run after the qualification: ROUTING_QUAL_RESULTS=<run folder> npx vitest run ... routingSwitchOnCriterion
-  const runDir = process.env.ROUTING_QUAL_RESULTS;
-  it.skipIf(!runDir)('qualification run meets the switch-on criterion', () => {
-    const real = fs.readFileSync(path.join(runDir!, 'results.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as QualRow);
-    const table = withQualification(MODEL_CAPABILITIES, JSON.parse(fs.readFileSync(path.join(runDir!, 'capability-table.json'), 'utf8')));
+  it('a turn stopped at a pending approval card is "needs approval": not a success, not a failure', () => {
+    // The 26B's everyday_action turns all stop at a card; the 12B fails them. The 26B is not scored 0% for asking.
+    const pending = rows(() => true).map((r) => (r.model === G26 && r.class === 'everyday_action' ? { ...r, success: false, card: 'pending' } : r));
+    const gate = evaluateSwitchOn({ rows: pending, prompts, table: MODEL_CAPABILITIES }).scenarios[0];
+    expect(gate.static.perClass.everyday_action).toBeUndefined(); // no success rate, on either side
+    expect(gate.static.needsApproval).toBeGreaterThan(0);
+    expect(gate.needsApprovalOnly.length).toBe(prompts.filter((p) => p.class === 'everyday_action').length);
+    expect(gate.static.toolSelection).toBe(1); // the card shows the tool chosen: still counted
+    // Half the rows pending, half decided: the rate is over the decided rows only.
+    const half = rows(() => true).map((r, i) => (r.model === G26 && r.id === 'chat-01' && i % 2 === 0 ? { ...r, success: false, card: 'pending' } : r));
+    expect(evaluateSwitchOn({ rows: half, prompts, table: MODEL_CAPABILITIES }).scenarios[0].static.perClass.chat).toBe(1);
+    // An errored turn with a pending card is still a failed turn.
+    const errored = rows(() => true).map((r) => (r.model === G26 && r.id === 'chat-01' ? { ...r, card: 'pending', error: 'boom' } : r));
+    expect(evaluateSwitchOn({ rows: errored, prompts, table: MODEL_CAPABILITIES }).scenarios[0].static.perClass.chat).toBeCloseTo(0.8);
+  });
+
+  it('class records from merged runs: needs-approval rows out of the sample, duplicates of a later run dropped', () => {
+    const a: QualRow[] = [
+      { model: G12, id: 'every-01', class: 'everyday_action', rep: 1, success: true, toolSelectionOk: true, totalMs: 10 },
+      { model: G12, id: 'every-01', class: 'everyday_action', rep: 2, success: false, toolSelectionOk: true, totalMs: 20, card: 'pending' },
+    ];
+    const b: QualRow[] = [
+      { model: G12, id: 'every-01', class: 'everyday_action', rep: 1, success: false, toolSelectionOk: false, totalMs: 99 }, // duplicate of a's rep 1
+      { model: G12, id: 'every-02', class: 'everyday_action', rep: 1, success: false, toolSelectionOk: false, totalMs: 30 },
+    ];
+    const merged = mergeQualRows([a, b]);
+    expect(merged).toHaveLength(3);
+    const recs = classRecordsFromRows(merged, 'qualification:a+b', '2026-12-01', 'test');
+    expect(recs[G12].everyday_action).toMatchObject({ passCount: 1, sampleCount: 2, scenarioCount: 2, toolSelectionCorrect: 2, toolSelectionTotal: 3, medianDurationMs: 20 });
+  });
+
+  // The real gate. Run after the qualification:
+  //   ROUTING_QUAL_RESULTS=<run folder>[;<run folder>...] npx vitest run ... routingSwitchOnCriterion
+  // Several folders (a run resumed in a second run) are merged: one row per (model, prompt, rep), the earliest kept. The
+  // class records are rebuilt from the merged rows; switch-on.md goes to the last folder.
+  const runDirs = (process.env.ROUTING_QUAL_RESULTS ?? '').split(';').map((s) => s.trim()).filter(Boolean);
+  it.skipIf(runDirs.length === 0)('qualification run meets the switch-on criterion', () => {
+    const read = (dir: string) => fs.readFileSync(path.join(dir, 'results.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as QualRow);
+    const real = mergeQualRows(runDirs.map(read));
+    const runId = runDirs.map((d) => path.basename(d)).join('+');
+    const records = classRecordsFromRows(real, `qualification:${runId}`, new Date().toISOString().slice(0, 10), 'scratch Core, Pi loop, think:false, num_ctx 32768, q8 KV, operator-pinned model; needs-approval rows out of the sample');
+    const table = withQualification(MODEL_CAPABILITIES, records);
     const result = evaluateSwitchOn({ rows: real, prompts, table });
-    fs.writeFileSync(path.join(runDir!, 'switch-on.md'), switchOnReport(result, path.basename(runDir!)));
+    fs.writeFileSync(path.join(runDirs[runDirs.length - 1], 'switch-on.md'), switchOnReport(result, runId));
     expect(result.scenarios.find((s) => s.gated)?.failures).toEqual([]);
   });
 });

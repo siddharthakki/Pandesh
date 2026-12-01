@@ -16,6 +16,11 @@
  *   6. completeness: every prompt has ≥ 2 rows for every model the policies chose (no verdict from gaps).
  * Other scenarios (ComfyUI resident, small model resident) are reported, not gated: the static chain ignores the GPU
  * there, so its numbers would come from a different load state.
+ *
+ * Needs approval (north-star rules, lead 2026-12-01): a turn that stopped at a pending approval card is neither a success
+ * nor a failure. It is left out of the success rates (and of the class records' sampleCount); its tool selection still
+ * counts, since the card shows which tool the model chose. A prompt whose rows all need approval has no success rate and
+ * is left out of the success means for both policies, so neither side gains from it; it is reported.
  */
 import { estimateTaskProfile, type TaskProfile } from './taskProfile';
 import { selectMeasured, type RoutingSnapshot } from './measuredRouting';
@@ -24,11 +29,14 @@ import type { ModelCapabilityEntry, TaskClass } from '../../shared/modelCapabili
 import { assessQualification } from '../../domain/empiricalRouting';
 import { isMemorySaveIntent } from '../piAgentEngine';
 
-export interface QualRow { model: string; id: string; class: string; success: boolean; toolSelectionOk: boolean; totalMs?: number | null; error?: string }
+export interface QualRow { model: string; id: string; class: string; success: boolean; toolSelectionOk: boolean; totalMs?: number | null; error?: string; rep?: number; complexity?: string; card?: string | null }
+
+/** The turn stopped at an approval card nobody has answered: needs approval, not success or failure. */
+export const needsApproval = (r: QualRow): boolean => !r.error && r.card === 'pending';
 export interface QualPrompt { id: string; class: string; complexity: string; text: string }
 export interface Scenario { name: string; gated: boolean; snapshot?: RoutingSnapshot; /** Installed approved models in this scenario; defaults to the run's. */ installed?: readonly string[] }
 
-export interface PolicyScore { success: number; toolSelection: number; medianMs: number | null; perClass: Record<string, number> }
+export interface PolicyScore { success: number; toolSelection: number; medianMs: number | null; perClass: Record<string, number>; /** Picked rows that stopped at a pending approval card. */ needsApproval: number }
 export interface ScenarioResult {
   scenario: string;
   gated: boolean;
@@ -36,6 +44,8 @@ export interface ScenarioResult {
   measured: PolicyScore;
   picks: Array<{ id: string; static: string; measured: string | null }>;
   failures: string[];
+  /** Prompts left out of the success means: a pick's rows all stopped at a pending approval card. */
+  needsApprovalOnly: string[];
   pass: boolean;
 }
 
@@ -70,11 +80,14 @@ export function evaluateSwitchOn(input: {
   const rowsFor = (model: string, id: string) => input.rows.filter((r) => r.model === model && r.id === id);
   const scorePick = (model: string | null, id: string) => {
     const rs = model ? rowsFor(model, id) : [];
+    const decided = rs.filter((r) => !needsApproval(r));
     return {
       n: rs.length,
-      success: rs.length ? rs.filter((r) => r.success && !r.error).length / rs.length : 0,
+      // null: every row needs approval, so there is no success rate (not 0, not 1).
+      success: rs.length === 0 ? 0 : decided.length ? decided.filter((r) => r.success && !r.error).length / decided.length : null,
       toolSelection: rs.length ? rs.filter((r) => r.toolSelectionOk && !r.error).length / rs.length : 0,
       ms: median(rs.map((r) => r.totalMs)),
+      pending: rs.length - decided.length,
     };
   };
   const results = (input.scenarios ?? defaultScenarios()).map((sc): ScenarioResult => {
@@ -101,13 +114,20 @@ export function evaluateSwitchOn(input: {
         if (rec && assessQualification(rec).tier === 'poor') failures.push(`${p.id}: measured pick ${choice.model} has a poor ${p.class} record`);
       }
     }
+    // A prompt is in the success means only when both policies' picks have a success rate (same prompts on both sides).
+    const comparable = acc.static.map((s, i) => s.success !== null && acc.measured[i].success !== null);
     const score = (xs: typeof acc.static): PolicyScore => {
+      const ok = xs.filter((_, i) => comparable[i]);
       const perClass: Record<string, number> = {};
-      for (const cls of new Set(xs.map((x) => x.cls))) perClass[cls] = mean(xs.filter((x) => x.cls === cls).map((x) => x.success));
-      return { success: mean(xs.map((x) => x.success)), toolSelection: mean(xs.map((x) => x.toolSelection)), medianMs: median(xs.map((x) => x.ms)), perClass };
+      for (const cls of new Set(ok.map((x) => x.cls))) perClass[cls] = mean(ok.filter((x) => x.cls === cls).map((x) => x.success as number));
+      return {
+        success: mean(ok.map((x) => x.success as number)), toolSelection: mean(xs.map((x) => x.toolSelection)), medianMs: median(xs.map((x) => x.ms)), perClass,
+        needsApproval: xs.reduce((a, x) => a + x.pending, 0),
+      };
     };
     const st = score(acc.static);
     const me = score(acc.measured);
+    const needsApprovalOnly = input.prompts.filter((_, i) => !comparable[i]).map((p) => p.id);
     if (sc.gated) {
       const eps = 1e-9;
       if (me.success + eps < st.success) failures.push(`overall success: measured ${pct(me.success)} < static ${pct(st.success)}`);
@@ -115,7 +135,7 @@ export function evaluateSwitchOn(input: {
       if (me.toolSelection + eps < st.toolSelection) failures.push(`tool selection: measured ${pct(me.toolSelection)} < static ${pct(st.toolSelection)}`);
       if (st.medianMs !== null && me.medianMs !== null && me.medianMs > st.medianMs * 1.1) failures.push(`median turn time: measured ${me.medianMs} ms > 1.10 × static ${st.medianMs} ms`);
     }
-    return { scenario: sc.name, gated: sc.gated, static: st, measured: me, picks, failures, pass: !sc.gated || failures.length === 0 };
+    return { scenario: sc.name, gated: sc.gated, static: st, measured: me, picks, failures, needsApprovalOnly, pass: !sc.gated || failures.length === 0 };
   });
   return { pass: results.every((r) => r.pass), scenarios: results };
 }
@@ -127,9 +147,10 @@ export function switchOnReport(r: ReturnType<typeof evaluateSwitchOn>, runId: st
   const L = [`# Measured routing switch-on check (${runId})`, '', `**Verdict: ${r.pass ? 'PASS: measured routing may be switched on (owner OK still required)' : 'NOT YET: stay in shadow'}**`, ''];
   for (const s of r.scenarios) {
     L.push(`## ${s.scenario}${s.gated ? ' (gated)' : ' (reported only)'}`, '');
-    L.push('| Policy | Success | Tool selection | Median turn |', '|---|---|---|---|');
-    L.push(`| static | ${pct(s.static.success)} | ${pct(s.static.toolSelection)} | ${s.static.medianMs ?? '–'} ms |`);
-    L.push(`| measured | ${pct(s.measured.success)} | ${pct(s.measured.toolSelection)} | ${s.measured.medianMs ?? '–'} ms |`, '');
+    L.push('| Policy | Success | Tool selection | Median turn | Needs approval (rows) |', '|---|---|---|---|---|');
+    L.push(`| static | ${pct(s.static.success)} | ${pct(s.static.toolSelection)} | ${s.static.medianMs ?? '–'} ms | ${s.static.needsApproval} |`);
+    L.push(`| measured | ${pct(s.measured.success)} | ${pct(s.measured.toolSelection)} | ${s.measured.medianMs ?? '–'} ms | ${s.measured.needsApproval} |`, '');
+    if (s.needsApprovalOnly.length) L.push(`Needs approval only (no success rate, left out of the success means): ${s.needsApprovalOnly.join(', ')}`);
     L.push(`Per class (static → measured): ${Object.keys(s.static.perClass).map((c) => `${c} ${pct(s.static.perClass[c])} → ${pct(s.measured.perClass[c] ?? 0)}`).join('; ')}`);
     const differ = s.picks.filter((p) => p.measured !== p.static);
     L.push(`Different picks: ${differ.length ? differ.map((p) => `${p.id}: ${p.measured ?? 'none'}`).join(', ') : 'none'}`);
@@ -137,6 +158,41 @@ export function switchOnReport(r: ReturnType<typeof evaluateSwitchOn>, runId: st
     L.push('');
   }
   return L.join('\n');
+}
+
+/**
+ * Class records from qualification rows (one or several runs, already de-duplicated): what capability-table.json holds,
+ * with needs-approval rows out of pass/sample counts and in the tool-selection counts.
+ */
+export function classRecordsFromRows(rows: readonly QualRow[], source: string, date: string, conditions: string): Record<string, Record<string, ModelCapabilityEntry['classes'][TaskClass]>> {
+  const out: Record<string, Record<string, ModelCapabilityEntry['classes'][TaskClass]>> = {};
+  const groups = new Map<string, QualRow[]>();
+  for (const r of rows) { const k = `${r.model}|${r.class}`; groups.set(k, [...(groups.get(k) ?? []), r]); }
+  for (const [k, rs] of groups) {
+    const [model, cls] = k.split('|');
+    const decided = rs.filter((r) => !needsApproval(r));
+    const ms = median(rs.map((r) => r.totalMs));
+    (out[model] ??= {})[cls] = {
+      passCount: decided.filter((r) => r.success && !r.error).length, sampleCount: decided.length, scenarioCount: new Set(decided.map((r) => r.id)).size,
+      toolSelectionCorrect: rs.filter((r) => r.toolSelectionOk && !r.error).length, toolSelectionTotal: rs.length,
+      ...(ms !== null ? { medianDurationMs: ms } : {}),
+      provenance: { source, date, conditions },
+    } as ModelCapabilityEntry['classes'][TaskClass];
+  }
+  return out;
+}
+
+/** Rows of several runs of the same prompt set: one row per (model, prompt, rep), the earliest run's kept. */
+export function mergeQualRows(runs: ReadonlyArray<readonly QualRow[]>): QualRow[] {
+  const seen = new Set<string>();
+  const out: QualRow[] = [];
+  for (const run of runs) for (const r of run) {
+    const k = `${r.model}|${r.id}|${r.rep ?? ''}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(r);
+  }
+  return out;
 }
 
 /** Merge a qualification run's class records (capability-table.json) into the table, run id as provenance. */
