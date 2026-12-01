@@ -89,12 +89,15 @@ export interface ConnectorAdapterConfig {
   probe?: ConnectorProbe;
   executor?: ConnectorExecutor;
   probeTimeoutMs?: number;
+  /** The connected account, used only to scope short handles for opaque ids (opaqueHandles.ts). Never shown to a model. */
+  accountKey?: () => string | null;
 }
 
 export type ConnectorAdapter = ConnectorCapabilityAdapter & {
   probeHealth(signal?: AbortSignal): Promise<CapabilityHealth>;
   /** Present only for connectors that bind live state into an approval before it is shown. */
   prepare?: ConnectorPrepare;
+  accountKey?: () => string | null;
 };
 
 export function createConnectorCapabilityAdapter(config: ConnectorAdapterConfig): ConnectorAdapter {
@@ -175,5 +178,6 @@ export function createConnectorCapabilityAdapter(config: ConnectorAdapterConfig)
     },
     probeHealth,
     ...(config.prepare ? { prepare: config.prepare } : {}),
+    ...(config.accountKey ? { accountKey: config.accountKey } : {}),
   };
 }

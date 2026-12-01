@@ -128,7 +128,9 @@ describe('Build 240: "Note:" vs "Remember", and blocked-memory wording', () => {
     script = (call) => afterToolResult(call)
       ? { text: 'You declined the memory card, so nothing was saved. Do not claim it was remembered and do not retry it unless they ask again.' }
       : { tool: { name: 'memory_remember', args: { value: "I don't like coffee", subject: 'drinks', predicate: 'dislikes' } } };
-    const t = await turn("Remember that I don't like coffee.", realMemory);
+    // P1 2026-12-01: a clear one-sentence save skips the model (deterministic path); this test covers the model-made
+    // path, so the request is phrased so that it still goes to the model.
+    const t = await turn("Hi Pandesh. Remember that I don't like coffee.", realMemory);
     expect(memories()).toEqual([]);
     expect(t.reply).toMatch(/You declined the memory card, so nothing was saved\./);
     expect(t.reply).not.toMatch(MODEL_DIRECTIVE);
@@ -145,7 +147,9 @@ describe('Build 240: "Note:" vs "Remember", and blocked-memory wording', () => {
     script = (call) => afterToolResult(call)
       ? { text: 'I could not save that.' }
       : { tool: { name: 'create_note', args: { title: 'Wifi', body: 'wifi password: hunter2-garden' } } };
-    const t = await turn('Note: wifi password: hunter2-garden');
+    // P1 2026-12-01: a clear one-sentence save skips the model (deterministic path); this test covers the model-made
+    // path, so the request is phrased so that it still goes to the model.
+    const t = await turn('Note: wifi password: hunter2-garden. It is for the guest network.'); // gitleaks:allow (test fixture, not a secret)
     expect(notes()).toEqual([]);
     expect(t.meta('memory_secret_refused').map((m) => m.tool)).toEqual(['create_note']);
     expect(t.reply).not.toMatch(MODEL_DIRECTIVE);
@@ -166,7 +170,9 @@ describe('Build 240: "Note:" vs "Remember", and blocked-memory wording', () => {
     script = (call) => afterToolResult(call)
       ? { text: 'I did not store it.' }
       : { tool: { name: 'memory_remember', args: { value: 'my OpenRouter key is sk-abcdefghijklmnop', subject: 'keys', predicate: 'is' } } };
-    const t = await turn('Remember my OpenRouter key sk-abcdefghijklmnop', recordingMemory(dispatched));
+    // P1 2026-12-01: a clear one-sentence save skips the model (deterministic path); this test covers the model-made
+    // path, so the request is phrased so that it still goes to the model.
+    const t = await turn('Hi Pandesh. Remember my OpenRouter key sk-abcdefghijklmnop', recordingMemory(dispatched));
     expect(dispatched).toEqual([]);
     expect(memories()).toEqual([]);
     expect(t.meta('memory_secret_refused').map((m) => m.tool)).toEqual(['memory_remember']);
@@ -177,12 +183,14 @@ describe('Build 240: "Note:" vs "Remember", and blocked-memory wording', () => {
     script = (call) => afterToolResult(call)
       ? { text: 'Okay.' }
       : { tool: { name: 'memory_remember', args: { value: 'the rice supplier delivers on Wednesdays', subject: 'supplier', predicate: 'delivers' } } };
-    const t = await turn('Note: the rice supplier delivers on Wednesdays', recordingMemory(dispatched));
+    // P1 2026-12-01: a clear one-sentence save skips the model (deterministic path); this test covers the model-made
+    // path, so the request is phrased so that it still goes to the model.
+    const t = await turn('Note: the rice supplier delivers on Wednesdays. Order before noon.', recordingMemory(dispatched));
     expect(dispatched).toEqual([]);
     expect(memories()).toEqual([]);
     expect(t.meta('note_request_memory_write_refused')).toHaveLength(1);
-    expect(notes().map((n) => n.body)).toEqual(['the rice supplier delivers on Wednesdays']);
-    expect(t.reply).toMatch(/Saved a note: "the rice supplier delivers on Wednesdays"/);
+    expect(notes().map((n) => n.body)).toEqual(['the rice supplier delivers on Wednesdays. Order before noon.']);
+    expect(t.reply).toMatch(/Saved a note: "the rice supplier delivers on Wednesdays\. Order before noon"/);
     expect(t.reply).not.toMatch(MODEL_DIRECTIVE);
     expect(t.reply).not.toMatch(/NOT DONE|Correction:/);
     expect(t.meta('note_request_memory_write_redirected')).toHaveLength(1);
@@ -197,7 +205,9 @@ describe('Build 240: "Note:" vs "Remember", and blocked-memory wording', () => {
       if (after) return { text: 'Saved as a note.' };
       return { tool: { name: 'memory_remember', args: { value: 'the rice supplier delivers on Wednesdays', subject: 'supplier', predicate: 'delivers' } } };
     };
-    const t = await turn('Note: the rice supplier delivers on Wednesdays', recordingMemory(dispatched));
+    // P1 2026-12-01: a clear one-sentence save skips the model (deterministic path); this test covers the model-made
+    // path, so the request is phrased so that it still goes to the model.
+    const t = await turn('Note: the rice supplier delivers on Wednesdays. Order before noon.', recordingMemory(dispatched));
     expect(dispatched).toEqual([]);
     expect(notes()).toHaveLength(1);
     expect(t.meta('memory_fallback_invoked')).toEqual([]);
@@ -209,12 +219,97 @@ describe('Build 240: "Note:" vs "Remember", and blocked-memory wording', () => {
     script = (call) => afterToolResult(call)
       ? { text: 'Saved.' }
       : { tool: { name: 'create_note', args: { title: 'Dentist', body: 'my dentist is Dr Rao' } } };
-    const t = await turn('Remember that my dentist is Dr Rao.', realMemory);
+    // P1 2026-12-01: a clear one-sentence save skips the model (deterministic path); this test covers the model-made
+    // path, so the request is phrased so that it still goes to the model.
+    const t = await turn('Hi Pandesh. Remember that my dentist is Dr Rao.', realMemory);
     expect(notes()).toHaveLength(1);
     expect(memories()).toEqual([]);
     const outcome = t.meta('final_verification_recorded').pop()!;
     expect(outcome.state).not.toBe('verified');
     expect(outcome.passed).toBe(false);
     expect(String(outcome.stateReason)).toMatch(/nothing was saved to memory/);
+  });
+
+  // P1 2026-12-01: a clear explicit save takes Core's deterministic path before any model call. In production every
+  // explicit memory request since 2026-11-29 waited for a full model call (~30 s) whose reply Core then replaced.
+  it('"Note: …" is saved with zero model calls, read back and verified', async () => {
+    script = () => ({ text: 'Noted!' });
+    const t = await turn('Note: order more printer toner');
+    expect(model.calls).toHaveLength(0);
+    expect(t.meta('deterministic_save_path').map((m) => m.kind)).toEqual(['note']);
+    // Scratch smoke 2026-12-01: the model load (18.3 s) ran before the save; a clear save now never loads the model.
+    expect(t.meta('model_load_deferred')).toHaveLength(1);
+    expect(t.meta('model_loading_started')).toHaveLength(0);
+    expect(notes().map((n) => n.body)).toEqual(['order more printer toner']);
+    expect(t.reply).toMatch(/Saved a note: "order more printer toner"/);
+    expect(t.meta('final_verification_recorded').pop()).toMatchObject({ passed: true });
+  });
+
+  it('"Remember that …" shows the memory card with zero model calls (declined here, so nothing is stored)', async () => {
+    decide = 'rejected';
+    script = () => ({ text: 'Noted!' });
+    const t = await turn('Remember that my preferred seat on long flights is the aisle.', realMemory);
+    expect(model.calls).toHaveLength(0);
+    expect(t.meta('deterministic_save_path').map((m) => m.kind)).toEqual(['memory']);
+    expect(t.meta('memory_fallback_invoked').map((m) => m.type)).toEqual(['remember']);
+    expect(memories()).toEqual([]);
+    expect(t.reply).toContain(MEMORY_NOT_SAVED.declined);
+  });
+
+  it('a secret on the deterministic path is refused by the same check, with zero model calls', async () => {
+    const t = await turn('Note: my api key: sk-abcdefghijklmnop');
+    expect(model.calls).toHaveLength(0);
+    expect(notes()).toEqual([]);
+    expect(t.reply).toMatch(/looks like a secret/);
+  });
+
+  it('a clear save whose tool is not offered loads the model (lease and residency) before the model call', async () => {
+    script = () => ({ text: 'Okay.' });
+    const t = await turn('Remember that my preferred seat on long flights is the aisle.'); // no memory bridge in this run
+    expect(t.meta('deterministic_save_path')).toEqual([]);
+    expect(t.meta('model_load_deferred')).toHaveLength(1);
+    expect(t.meta('model_loading_started')).toHaveLength(1);
+    expect(model.calls.length).toBeGreaterThan(0);
+  });
+
+  it('ambiguous or compound requests still go to the model', async () => {
+    decide = 'rejected';
+    script = () => ({ text: 'Okay.' });
+    for (const message of ['Note that the rice supplier delivers on Wednesdays', 'Remember that I need to book the flights to Pune', 'Remember it for later', 'Note: call the plumber. Then email the landlord.']) {
+      model.calls.length = 0;
+      const t = await turn(message, realMemory);
+      expect(t.meta('deterministic_save_path'), message).toEqual([]);
+      expect(model.calls.length, message).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('clearSaveRequest', () => {
+  it('only a clear one-sentence explicit save is deterministic', async () => {
+    const { clearSaveRequest } = await import('../runtime/piAgentEngine');
+    expect(clearSaveRequest('Note: order more printer toner')).toBe('note');
+    expect(clearSaveRequest('Remember that my preferred seat on long flights is the aisle.')).toBe('memory');
+    expect(clearSaveRequest('Keep in mind that I am vegetarian')).toBe('memory');
+    expect(clearSaveRequest('Note that the supplier delivers on Wednesdays')).toBeNull();
+    expect(clearSaveRequest('Do you remember my seat preference?')).toBeNull();
+    expect(clearSaveRequest('Remember to call mum at 6')).toBeNull();
+    expect(clearSaveRequest('Remember that I need to send the invoice to Bob')).toBeNull();
+    expect(clearSaveRequest('Learn what I tell you without asking each time')).toBeNull();
+    expect(clearSaveRequest('Remember that my dentist is Dr Rao. He moved to Main Street.')).toBeNull();
+  });
+
+  it('"Jot down: …" and "Add to my notes: …" with text after the colon are deterministic notes; vaguer forms are not', async () => {
+    const { clearSaveRequest, extractMemoryFact } = await import('../runtime/piAgentEngine');
+    expect(clearSaveRequest('Jot down: call the plumber about the boiler')).toBe('note');
+    expect(clearSaveRequest('Add to my notes: printer toner is HP 305')).toBe('note');
+    expect(clearSaveRequest('Pandesh, jot down: renew the car insurance in March')).toBe('note');
+    expect(extractMemoryFact('Jot down: call the plumber about the boiler')).toBe('call the plumber about the boiler');
+    expect(extractMemoryFact('Add to my notes: printer toner is HP 305')).toBe('printer toner is HP 305');
+    // No colon, nothing after it, a pronoun, a question or a reminder: the model decides.
+    expect(clearSaveRequest('Jot down the plumber number')).toBeNull();
+    expect(clearSaveRequest('Jot down:')).toBeNull();
+    expect(clearSaveRequest('Add to my notes: this')).toBeNull();
+    expect(clearSaveRequest('Jot down: what time is it?')).toBeNull();
+    expect(clearSaveRequest('Jot down: remind me to call Bob at 5')).toBeNull();
   });
 });

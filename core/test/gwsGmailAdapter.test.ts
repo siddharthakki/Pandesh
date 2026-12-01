@@ -529,6 +529,59 @@ describe('gmail_read_attachment', () => {
     expect(parsed.filename).toBe('contract.txt');
   });
 
+  // P1 2026-12-01: handles from an earlier turn, file names, and mis-copied tokens (4 of 11 production calls failed).
+  describe('handles and mis-copied ids', () => {
+    const TOKEN_A = 'ANGjdJ_A'.padEnd(404, 'q');
+    const TOKEN_B = 'ANGjdJ_B'.padEnd(404, 'r');
+    const message = (names: [string, string]) => ({
+      id: 'msg-7', threadId: 'msg-7', payload: { mimeType: 'multipart/mixed', parts: [
+        { mimeType: 'text/plain', body: { data: Buffer.from('hi').toString('base64url') } },
+        { mimeType: 'application/pdf', filename: names[0], body: { attachmentId: TOKEN_A, size: 10 } },
+        { mimeType: 'text/plain', filename: names[1], body: { attachmentId: TOKEN_B, size: 5 } },
+      ] },
+    });
+    function fakeGmail(names: [string, string]) {
+      const calls: Array<{ kind: string; params: any }> = [];
+      const runGwsFn = async (input: { args: string[] }) => {
+        const params = JSON.parse(input.args[input.args.indexOf('--params') + 1]);
+        const kind = input.args.includes('attachments') ? 'attachment' : 'message';
+        calls.push({ kind, params });
+        const ok = (body: unknown) => ({ exitCode: 0, stdout: JSON.stringify(body), stderr: '', timedOut: false, aborted: false });
+        if (kind === 'message') return ok(message(names));
+        if (params.id === TOKEN_B) return ok({ size: 5, data: Buffer.from('total', 'utf8').toString('base64url') });
+        if (params.id === TOKEN_A) return ok({ size: 10, data: Buffer.from('a', 'utf8').toString('base64url') });
+        return { exitCode: 1, stdout: '{"error":{"code":400,"message":"Invalid attachment token","status":"INVALID_ARGUMENT"}}', stderr: '', timedOut: false, aborted: false };
+      };
+      return { calls, executor: createGwsGmailExecutor(baseConfig({ runGwsFn: runGwsFn as any })) };
+    }
+
+    it('a handle is never mapped to an attachment by position: Gmail refuses it and the answer lists the file names', async () => {
+      const g = fakeGmail(['INV-1.pdf', 'notes.txt']);
+      const result = await g.executor('gmail_read_attachment', { messageId: 'msg-7', attachmentId: 'att2' }, ctx);
+      expect(result.status).toBe('failed');
+      expect(g.calls.filter((c) => c.kind === 'attachment').map((c) => c.params.id)).toEqual(['att2']);
+      expect(result.output).toMatch(/INV-1\.pdf; notes\.txt/);
+    });
+
+    it('a unique file name resolves; a duplicate file name is refused with the names', async () => {
+      const unique = fakeGmail(['INV-1.pdf', 'notes.txt']);
+      expect((await unique.executor('gmail_read_attachment', { messageId: 'msg-7', attachmentId: 'notes.txt' }, ctx)).status).toBe('succeeded');
+      const dup = fakeGmail(['invoice.pdf', 'invoice.pdf']);
+      const refused = await dup.executor('gmail_read_attachment', { messageId: 'msg-7', attachmentId: 'invoice.pdf' }, ctx);
+      expect(refused.status).toBe('failed');
+      expect(refused.output).toMatch(/more than one attachment with that name.*invoice\.pdf; invoice\.pdf/);
+      expect(dup.calls.filter((c) => c.kind === 'attachment')).toHaveLength(0);
+    });
+
+    it('a token copied 1 character short fails once and answers with the file names; nothing is guessed', async () => {
+      const g = fakeGmail(['INV-1.pdf', 'notes.txt']);
+      const result = await g.executor('gmail_read_attachment', { messageId: 'msg-7', attachmentId: TOKEN_A.slice(0, 403) }, ctx);
+      expect(result.status).toBe('failed');
+      expect(result.output).toMatch(/INV-1\.pdf; notes\.txt/);
+      expect(g.calls.map((c) => c.kind)).toEqual(['attachment', 'message']);
+    });
+  });
+
   it('handles empty attachment data gracefully', async () => {
     const runGwsFn = async () => ({ exitCode: 0, stdout: JSON.stringify({ size: 0 }), stderr: '', timedOut: false, aborted: false });
     const executor = createGwsGmailExecutor(baseConfig({ runGwsFn: runGwsFn as any }));
