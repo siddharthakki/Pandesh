@@ -37,6 +37,8 @@ class ScriptedBackend implements ModelBackend {
 const localModels = parseLocalOllamaModels([{ name: 'zeta:1b' }, { name: 'alpha:1b' }, { name: 'beta:1b' }, { name: 'qwen3-embedding:4b' }]);
 const environment: RerouteEnvironment = {
   models: localModels, reachableLocalKeys: new Set(localModels.map(modelKey)), connectedProviders: new Set(), catalog: new ProviderCatalog(),
+  // This fixture approves its own local models (C1); the production list is tested in autoReroute.test.ts.
+  approved: localModels.map(modelKey),
 };
 
 let dir: string;

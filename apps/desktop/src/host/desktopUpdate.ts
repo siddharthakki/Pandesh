@@ -32,10 +32,25 @@ export interface UpdateResultRecord {
 }
 
 export interface UpdateReadiness {
+  /** Build 237: the one idle signal (shared with the deploy guard and the installer). Absent on an older Core. */
+  idle?: boolean;
+  reasons?: string[];
+  runningMissions?: number;
   quiescing: boolean;
   gmailWritesInFlight: number;
   activeAttempts: number;
   capabilityInFlight: boolean;
+}
+
+/** What the update dialog says about work in flight, from Core's readiness (null = nothing to say). */
+export function busyNotice(readiness: UpdateReadiness | null): string | null {
+  if (!readiness) return null;
+  const reasons = readiness.idle === false ? (readiness.reasons ?? []) : [];
+  const active = readiness.activeAttempts ?? 0;
+  if (!reasons.length && active === 0) return null;
+  const list = reasons.slice(0, 3).map((r) => `• ${r}`).join('\n');
+  return `Pandesh is still working${list ? `:\n${list}${reasons.length > 3 ? `\n• and ${reasons.length - 3} more` : ''}` : ` (${active} task(s) running)`}.\n`
+    + 'If you update now, running tasks are stopped at a safe point and shown as interrupted; you can resume them after the restart. A Gmail change that is already being written is always finished first.';
 }
 
 function updaterScript(productRoot: string): string {

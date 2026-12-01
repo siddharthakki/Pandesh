@@ -25,7 +25,10 @@
  *   cancellation is never fabricated.
  */
 import type { CoreDatabase } from '../db/connection';
-import { listAttempts, settleCancelledAttempt, getAttempt } from '../domain/attempts';
+import { listAttempts } from '../domain/attempts';
+import { settleOwnersGone, type HeldByThisProcess } from '../domain/ownerSettlement';
+import { isCapabilityAttemptInFlight } from '../domain/capabilityDispatch';
+import { isBackgroundAttemptActive } from './backgroundWorker';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { approvalOwnerEnded, expireApproval, listApprovalsForAttempt } from '../domain/approvals';
 import { settleIdleCapabilityAnchorsForConversation } from '../domain/bootReconciliation';
@@ -35,73 +38,37 @@ import type { EventBroadcaster } from '../ws/broadcaster';
 import type { RuntimeExecutor } from './executor';
 
 const ACTOR = 'core:cancellation-recovery';
+/** How long a client-driven card (no owning request) stays actionable without an answer. */
+export const CLIENT_CARD_MAX_AGE_MS = 24 * 60 * 60_000;
 
-export interface AbandonedCancellationSweepResult {
-  settled: Array<{ attemptId: string; outcome: 'cancelled' }>;
-  /** Attempts left alone, with the reason — never a silent skip. */
-  skipped: Array<{ attemptId: string; reason: 'executor_is_running' | 'lease_is_live' | 'settlement_refused' }>;
-}
-
-export interface AbandonedCancellationSweepOptions {
-  now?: Date;
-  /** True while this process is still executing the attempt. */
-  isExecuting?: (attemptId: string) => boolean;
-  limit?: number;
+/** Expire one card that nobody can act on and record why (never rejected: nobody decided anything). */
+function retireCard(db: CoreDatabase, result: OrphanedApprovalSweepResult, approvalId: string, attemptId: string, reason: string, why: string): boolean {
+  try {
+    const after = expireApproval(db, approvalId, { actor: ACTOR, reason });
+    if (after.status !== 'expired') return false;
+    recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'attempt_approval_orphaned', actor: ACTOR, metadata: { approvalId, reason: why } });
+    result.retired.push({ approvalId, attemptId });
+    return true;
+  } catch (err) {
+    console.warn(`[karkedikha-core] orphaned approval ${approvalId} not retired: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
 }
 
 /**
- * Settles every cancellation-requested attempt whose owner is gone.
- * Idempotent: an attempt that is already terminal is left alone.
+ * What this Core process holds right now (Build 236 liveness rule, ownerSettlement.ts): the executor's active set, an
+ * in-flight capability call, a background worker, or a card a turn is waiting on. Never a PID.
  */
-export function settleAbandonedCancellations(
-  db: CoreDatabase,
-  options: AbandonedCancellationSweepOptions = {},
-): AbandonedCancellationSweepResult {
-  const now = options.now ?? new Date();
-  const isExecuting = options.isExecuting ?? (() => false);
-  const limit = options.limit ?? 200;
-  const result: AbandonedCancellationSweepResult = { settled: [], skipped: [] };
+export function heldByThisProcess(db: CoreDatabase, executor: Pick<RuntimeExecutor, 'isExecuting'>): HeldByThisProcess {
+  return (attemptId) => executor.isExecuting(attemptId)
+    || isCapabilityAttemptInFlight(attemptId)
+    || isBackgroundAttemptActive(db, attemptId)
+    || attemptHasAwaitedCard(db, attemptId);
+}
 
-  for (const attempt of listAttempts(db, { activeOnly: true, limit, offset: 0 })) {
-    if (attempt.status !== 'cancelling') continue;
-    if (isExecuting(attempt.id)) {
-      result.skipped.push({ attemptId: attempt.id, reason: 'executor_is_running' });
-      continue;
-    }
-    // The owner's lease is renewed by its heartbeat. An expired lease means the
-    // owner stopped heart-beating: nobody is left to settle this attempt.
-    const leaseLive = Boolean(attempt.claimExpiresAt)
-      && new Date(attempt.claimExpiresAt as string).getTime() > now.getTime();
-    if (leaseLive) {
-      result.skipped.push({ attemptId: attempt.id, reason: 'lease_is_live' });
-      continue;
-    }
-    try {
-      const settled = settleCancelledAttempt(db, attempt.id, {
-        actor: ACTOR,
-        fenceToken: attempt.fenceToken,
-      });
-      if (settled.status === 'cancelled') {
-        recordRuntimeEvent(db, {
-          domain: 'attempt',
-          entityId: attempt.id,
-          eventType: 'attempt_cancellation_recovered',
-          actor: ACTOR,
-          metadata: { previousStatus: attempt.status, reason: 'owner_lease_expired' },
-        });
-        result.settled.push({ attemptId: attempt.id, outcome: 'cancelled' });
-      }
-    } catch (err) {
-      // A refused settlement (a newer executor took the fence) is reported, never
-      // forced: that owner settles the attempt.
-      result.skipped.push({ attemptId: attempt.id, reason: 'settlement_refused' });
-      console.warn(
-        `[karkedikha-core] abandoned cancellation not settled for ${attempt.id}: `
-        + `${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-  return result;
+function attemptHasAwaitedCard(db: CoreDatabase, attemptId: string): boolean {
+  if (awaitedApprovals.size === 0) return false;
+  return listApprovalsForAttempt(db, attemptId).some((approval) => awaitedApprovals.has(approval.id));
 }
 
 /**
@@ -138,6 +105,16 @@ export function retireOrphanedApprovals(
   const now = options.now ?? new Date();
   const isExecuting = options.isExecuting ?? (() => false);
   const result: OrphanedApprovalSweepResult = { retired: [] };
+  // Build 236 (carry-over d): a pending card on an attempt that has already finished. Nothing can carry it out (resolving it
+  // is refused), yet Home kept offering it: cards from before scopeIdentity, and any card a finished attempt left behind.
+  const onEnded = db.all<{ id: string; attemptId: string; status: string }>(
+    `SELECT ap.id AS id, ap.attemptId AS attemptId, at.status AS status FROM approvals ap JOIN attempts at ON at.id = ap.attemptId
+      WHERE ap.status = 'pending' AND at.status IN ('completed', 'failed', 'cancelled') ORDER BY ap.id LIMIT 500`,
+  );
+  for (const card of onEnded) {
+    if (awaitedApprovals.has(card.id)) continue;
+    retireCard(db, result, card.id, card.attemptId, `the request that asked for it has ended (${card.status}); nothing was run. Ask again to retry.`, 'owning_request_ended');
+  }
   for (const attempt of listAttempts(db, { activeOnly: true, limit: options.limit ?? 200, offset: 0 })) {
     if (attempt.status !== 'waiting_for_approval') continue;
     if (isExecuting(attempt.id)) continue;
@@ -157,23 +134,12 @@ export function retireOrphanedApprovals(
       let retiredHere = 0;
       for (const approval of listApprovalsForAttempt(db, attempt.id)) {
         if (approval.status !== 'pending' || awaitedApprovals.has(approval.id)) continue;
-        const ended = approvalOwnerEnded(db, approval);
+        // A client-driven card (no owning request) is restored by its client after a restart and stays actionable, but
+        // not forever: one nobody has answered for a day is abandoned (Build 236: a consequential Gmail card sat 5 days).
+        const unanswered = now.getTime() - Date.parse(approval.requestedAt) > CLIENT_CARD_MAX_AGE_MS;
+        const ended = approvalOwnerEnded(db, approval) ?? (unanswered ? 'nobody answered it for over a day' : null);
         if (!ended) continue;
-        try {
-          const after = expireApproval(db, approval.id, { actor: ACTOR, reason: `${ended}; nothing was run. Ask again to retry.` });
-          if (after.status !== 'expired') continue;
-          recordRuntimeEvent(db, {
-            domain: 'attempt',
-            entityId: attempt.id,
-            eventType: 'attempt_approval_orphaned',
-            actor: ACTOR,
-            metadata: { approvalId: approval.id, reason: 'owning_request_ended' },
-          });
-          result.retired.push({ approvalId: approval.id, attemptId: attempt.id });
-          retiredHere += 1;
-        } catch (err) {
-          console.warn(`[karkedikha-core] orphaned approval ${approval.id} not retired: ${err instanceof Error ? err.message : String(err)}`);
-        }
+        if (retireCard(db, result, approval.id, attempt.id, `${ended}; nothing was run. Ask again to retry.`, unanswered ? 'client_card_abandoned' : 'owning_request_ended')) retiredHere += 1;
       }
       // With nothing pending any more the anchor is idle: close it like a finished turn does (the next call opens a new one).
       if (retiredHere > 0 && anchor.correlationId) settleIdleCapabilityAnchorsForConversation(db, anchor.correlationId, ACTOR);
@@ -207,12 +173,6 @@ export function retireOrphanedApprovals(
   return result;
 }
 
-/** True when the attempt's cancellation is still waiting for an owner to settle it. */
-export function isPendingCancellation(db: CoreDatabase, attemptId: string): boolean {
-  const attempt = getAttempt(db, attemptId);
-  return attempt.status === 'cancelling' && Boolean(attempt.cancelRequestedAt);
-}
-
 /**
  * Runs the abandoned-cancellation sweep on a timer, inside Core, so the
  * recovery does not depend on a client being open. Settled attempts publish
@@ -228,8 +188,11 @@ export function startCancellationRecoveryLoop(
   const tick = () => {
     try {
       const before = latestRuntimeSequence(db);
-      const result = settleAbandonedCancellations(db, { isExecuting: (id) => executor.isExecuting(id) });
-      const orphaned = retireOrphanedApprovals(db, { isExecuting: (id) => executor.isExecuting(id) });
+      // Build 236: the one settlement for work whose owner is gone (cancel requested from any status, running work left
+      // by its worker, open ledgers), then the cards nobody can act on.
+      const held = heldByThisProcess(db, executor);
+      const result = { settled: settleOwnersGone(db, { held, actor: ACTOR, why: 'its worker stopped' }).filter((r) => r.outcome !== 'skipped') };
+      const orphaned = retireOrphanedApprovals(db, { isExecuting: held });
       if (orphaned.retired.length > 0) {
         for (const event of listRuntimeEventsAfter(db, before, 200)) broadcaster.publishRuntime(event);
         console.log(`[karkedikha-core ${new Date().toISOString()}] retired ${orphaned.retired.length} approval(s) whose worker is gone`);
@@ -237,9 +200,9 @@ export function startCancellationRecoveryLoop(
       if (result.settled.length > 0) {
         for (const event of listRuntimeEventsAfter(db, before, 200)) broadcaster.publishRuntime(event);
         console.log(
-          `[karkedikha-core ${new Date().toISOString()}] cancellation recovery settled `
-          + `${result.settled.length} abandoned attempt(s) as cancelled `
-          + `(${result.settled.map((s) => s.attemptId).join(', ')})`,
+          `[karkedikha-core ${new Date().toISOString()}] settled `
+          + `${result.settled.length} attempt(s) whose owner is gone `
+          + `(${result.settled.map((s) => `${s.attemptId}:${s.outcome}`).join(', ')})`,
         );
       }
     } catch (err) {
@@ -251,6 +214,9 @@ export function startCancellationRecoveryLoop(
   };
   const timer = setInterval(tick, intervalMs);
   timer.unref?.();
-  setTimeout(tick, 5_000).unref?.();
-  return () => clearInterval(timer);
+  // Build 236: the first tick is cleared too. It used to survive stop() and fire on a closed database
+  // ("database is not open") after a shutdown within 5 s of start, and in every test that closed its database.
+  const first = setTimeout(tick, 5_000);
+  first.unref?.();
+  return () => { clearInterval(timer); clearTimeout(first); };
 }

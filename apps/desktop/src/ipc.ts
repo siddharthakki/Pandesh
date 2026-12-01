@@ -98,6 +98,8 @@ export const DESKTOP_CHANNELS = {
   confirmNavigation: 'desktop:confirmNavigation',
   /** Incremental consent: the separate gmail.modify permission that lets Pandesh organize mail. */
   allowInboxOrganization: 'desktop:allowInboxOrganization',
+  /** A signed-in Google account whose Pandesh access is not granted: the person's Allow, through the host. */
+  allowGoogleAccess: 'desktop:allowGoogleAccess',
   /** Google onboarding: the operator's own OAuth Desktop client, stored encrypted by the host. */
   saveGoogleOAuthClient: 'desktop:saveGoogleOAuthClient',
   clearGoogleOAuthClient: 'desktop:clearGoogleOAuthClient',
@@ -953,6 +955,8 @@ export interface DesktopGmailStatus {
   calendarAccess?: 'granted' | 'not_granted';
   /** Core's live Calendar health behind the same grant; `null` when verified. */
   calendarBlocker?: string | null;
+  /** Core's own read grant for Gmail and Calendar (a signed-in account can have none); null until Core answered. */
+  coreAccess?: { gmail: boolean; calendar: boolean } | null;
   /** The last connect/refresh failure, with what to do about it. */
   recovery?: { code: string; title: string; steps: string[]; link?: { label: string; url: string } } | null;
 }

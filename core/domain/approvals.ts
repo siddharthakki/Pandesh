@@ -338,6 +338,10 @@ export interface ResolveApprovalInput {
  * a card on the request's own attempt is covered by that attempt's own lifecycle).
  */
 export function approvalOwnerEnded(db: CoreDatabase, approval: { attemptId: string; summary: unknown }): string | null {
+  // The card's own attempt first: once it has ended nothing can carry the card out, whatever the card names (Build 236:
+  // cards from before scopeIdentity existed stayed pending on finished attempts and Home kept offering them).
+  const own = db.get<{ status: AttemptStatus }>('SELECT status FROM attempts WHERE id = ?', [approval.attemptId]);
+  if (own && isTerminalAttemptStatus(own.status)) return `the request that asked for it has ended (${own.status})`;
   const owner = (approval.summary as Record<string, unknown> | null)?.scopeIdentity;
   if (typeof owner !== 'string' || !owner.startsWith('att_') || owner === approval.attemptId) return null;
   // Attempts are never deleted: a scope that names no attempt row is not an owning request we can judge, so it is left alone.

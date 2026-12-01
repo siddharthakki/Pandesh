@@ -1275,7 +1275,8 @@ export class AgentPanel implements vscode.WebviewViewProvider {
     }
     const resolved = !action.actionable;
     const outcome: 'approved' | 'rejected' | 'succeeded' | 'failed' | 'cancelled' | undefined = resolved
-      ? (action.outcome === 'pending' ? 'approved' : action.outcome)
+      // An approved call whose outcome is unknown (interrupted) shows as approved: it is not claimed to have run or failed.
+      ? (action.outcome === 'pending' || action.outcome === 'outcome_unknown' ? 'approved' : action.outcome)
       : undefined;
     this.postApprovalCardMessage({
       type: 'restoreCapabilityApprovalCard',

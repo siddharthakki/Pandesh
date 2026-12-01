@@ -19,7 +19,7 @@ import { resolveDataDir, resolvePaths } from './env/dataDir';
 import { openCoreDatabase } from './db/openCore';
 import { CoreDatabaseFailedError } from './db/preflight';
 import { pruneOfferPollKeys } from './domain/commandQueue';
-import { failDeadExecutorAttemptsOnBoot, scanOrphanedAttemptsOnBoot, settleIdleCapabilityAnchorsOnBoot } from './domain/bootReconciliation';
+import { settleAttemptsOnBoot, settleIdleCapabilityAnchorsOnBoot } from './domain/bootReconciliation';
 import { retireUnprovenGrants } from './domain/grantProvenance';
 import { purgeExpiredResearchContent } from './domain/researchProvenance';
 import { createWeatherCapabilityAdapter } from './runtime/weatherCapability';
@@ -34,7 +34,8 @@ import { createLocalVisionInspector } from './runtime/localVisionInspector';
 import { createHermesSkillCapabilityAdapter } from './runtime/hermesSkillCapability';
 import { createBotCapabilityAdapter } from './runtime/bots/botCapability';
 import { createPortProcessManager } from './runtime/portManager';
-import { acquireSingleton } from './singleton/acquireSingleton';
+import { acquireLockFile, claimSingletonDatabase } from './singleton/acquireSingleton';
+import { removeLockFile } from './singleton/lockFile';
 import { sweepTaskWorkspaces } from './runtime/kandev/workspaceSweep';
 import { findForeignLiveOwners } from './singleton/foreignOwners';
 import { watchEventLoopStalls } from './runtime/eventLoopWatch';
@@ -46,7 +47,7 @@ import { latestSequence } from './domain/events';
 import type { CoreInfo } from './shared/wireTypes';
 import { CORE_API_VERSION } from './shared/wireTypes';
 import { hashCoreBundle } from './runtime/coreBundle';
-import { drainWrites } from './runtime/updateGate';
+import { drainAndSettle } from './runtime/gracefulShutdown';
 import type { CoreDatabase } from './db/connection';
 import { LocalAutonomySecurityKernel } from './security/kernel';
 import { GovernedCapabilityRegistry, createWorkspaceCapabilityAdapter } from './runtime/governedCapability';
@@ -77,6 +78,7 @@ import { configureDailyBriefRoutine, getDailyBriefRoutine } from './domain/assis
 import type { ConnectorId } from './shared/wireTypes';
 import { localRerouteEnvironment } from './runtime/autoRerouteRuntime';
 import { localInstalledModels } from './runtime/escalation';
+import { residentModels } from './runtime/ollamaResidency';
 import { hasConnectorPermission, setConnectorPermission } from './domain/connectors';
 import { createCapabilityInventoryAdapter } from './runtime/capabilityInventory';
 import { createPcOrganizerAdapter } from './runtime/pcOrganizer';
@@ -392,6 +394,21 @@ async function main(): Promise<void> {
   const coreVersion = resolveCoreVersion();
   const startedAt = new Date().toISOString();
 
+  const instanceId = crypto.randomUUID();
+
+  // Build 236 review (final P0): ATOMICALLY take this profile's lock file BEFORE the database is opened. Of two Cores
+  // starting at once exactly one ever opens, migrates, backs up or prunes it; the other exits having opened nothing.
+  // A lock copied from another profile (a Build 160 one names no directory) is recognised by asking the live Core it
+  // names which directory it serves; a dead owner's lock is taken over by exactly one starter.
+  const lockForeign = await findForeignLiveOwners({ lockFilePath: paths.lockFilePath, discoveryRecordPath: paths.discoveryRecordPath, token: token as string, dataDir })
+    .catch(() => new Set<string>());
+  const lock = acquireLockFile({ lockFilePath: paths.lockFilePath, instanceId, apiVersion: CORE_API_VERSION, coreVersion, dataDir, foreignInstanceIds: lockForeign });
+  if (!lock.acquired) {
+    console.log(`[karkedikha-core ${new Date().toISOString()}] another Core instance already owns this database (${lock.reason}); exiting before opening it`);
+    process.exit(0);
+    return;
+  }
+
   let db: CoreDatabase;
   try {
     const opened = openCoreDatabase(paths.databasePath, { backupDir: paths.migrationBackupDir });
@@ -405,57 +422,11 @@ async function main(): Promise<void> {
     } else {
       console.error(`[karkedikha-core ${new Date().toISOString()}] database_failed: unexpected error opening database`, err);
     }
+    removeLockFile(paths.lockFilePath);
     process.exit(1);
     return;
   }
 
-  try {
-    const settled = failDeadExecutorAttemptsOnBoot(db);
-    if (settled.length > 0) {
-      redactedLog(`boot reconciliation: settled ${settled.length} attempt(s) left by a dead executor without replay (${settled.map((a) => `${a.attemptId}:${a.status}->${a.outcome}`).join(', ')})`);
-    }
-  } catch (err) {
-    redactedLog(`boot reconciliation: dead-executor settlement failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  try {
-    const anchors = settleIdleCapabilityAnchorsOnBoot(db);
-    if (anchors.length > 0) redactedLog(`boot reconciliation: closed ${anchors.length} idle conversation capability anchor(s)`);
-  } catch (err) {
-    redactedLog(`boot reconciliation: anchor settlement failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  try {
-    const purged = purgeExpiredResearchContent(db);
-    if (purged > 0) redactedLog(`research provenance: cleared the stored text of ${purged} source(s) past retention`);
-  } catch (err) {
-    redactedLog(`research provenance: retention purge failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  // Bounded retention of the bridge's private task copies: at start and every hour. Unresolved changes are kept as one patch; running tasks are never touched.
-  const sweepWorkspaces = () => { try { const r = sweepTaskWorkspaces(db, dataDir); if (r.removed.length || r.expiredPatches.length) redactedLog(`task copies: removed ${r.removed.length} (${Math.round(r.bytesFreed / 1048576)} MB), kept ${r.retainedPatches.length} patch(es), expired ${r.expiredPatches.length} old patch(es)`); } catch { /* a database from before the bridge */ } };
-  sweepWorkspaces();
-  setInterval(sweepWorkspaces, 3600_000).unref();
-  const prunePollKeys = () => { try { const pruned = pruneOfferPollKeys(db); if (pruned > 0) redactedLog(`idempotency: removed ${pruned} poll replay record(s) older than a day`); } catch (err) { redactedLog(`idempotency prune failed: ${err instanceof Error ? err.message : String(err)}`); } };
-  prunePollKeys();
-  setInterval(prunePollKeys, 3600_000).unref();
-  // Build 235: authority no person decided in the app (granted by a token client before the boundary existed) is withdrawn.
-  try {
-    const sweep = retireUnprovenGrants(db);
-    const n = sweep.connectorPermissions.length + sweep.autoChats.length + sweep.standingAuthorizations.length + sweep.missionAuthorizations.length;
-    if (n) redactedLog(`grant provenance: withdrew ${sweep.connectorPermissions.length} connector permission(s), ${sweep.autoChats.length} Auto chat(s), ${sweep.standingAuthorizations.length} standing authorization(s), ${sweep.missionAuthorizations.length} mission authorization(s) with no person decision on record`);
-  } catch (err) { redactedLog(`grant provenance sweep failed: ${err instanceof Error ? err.message : String(err)}`); }
-  const bootReconciliation = scanOrphanedAttemptsOnBoot(db);
-  // A mission that was running when Core stopped has no runner now: mark it interrupted (it can be continued).
-  try { const stopped = interruptRunningMissionsOnBoot(db); if (stopped.length) redactedLog(`boot reconciliation: ${stopped.length} mission(s) were running at shutdown and are now marked interrupted`); } catch { /* a database from before missions */ }
-  if (bootReconciliation.orphaned.length > 0) {
-    redactedLog(
-      `boot reconciliation: ${bootReconciliation.orphaned.length} orphaned attempt(s) require reconciliation `
-      + `(${bootReconciliation.orphaned.map((a) => `${a.attemptId}:${a.status}`).join(', ')}); `
-      + 'will be classified requires_reconciliation on the next client rehydration',
-    );
-  } else if (bootReconciliation.scanned > 0) {
-    redactedLog(`boot reconciliation: ${bootReconciliation.scanned} active attempt(s) found, none orphaned`);
-  }
-
-  const instanceId = crypto.randomUUID();
   const broadcaster = new EventBroadcaster();
   const requestedPort = process.env.KARKEDIKHA_CORE_PORT ? Number(process.env.KARKEDIKHA_CORE_PORT) : undefined;
   const connectorRegistry = buildConnectorRegistry(dataDir, db);
@@ -487,11 +458,13 @@ async function main(): Promise<void> {
     dataDir,
     // The packaged Saath Kar loop and direct capability API share one
     // registry and therefore one workspace-mutation approval boundary.
-    executorOptions: { dataDir, governedCapabilities: capabilityRegistry, connectorRegistry, rerouteEnvironment: localRerouteEnvironment, escalationInventory: () => localInstalledModels() },
+    executorOptions: { dataDir, governedCapabilities: capabilityRegistry, connectorRegistry, rerouteEnvironment: localRerouteEnvironment, escalationInventory: () => localInstalledModels(), escalationResidency: () => residentModels() },
     capabilityRegistry,
     connectorRegistry,
     scout,
     scheduler: true,
+    // Build 236 (F2/F6): no loop runs and no route answers until this Core holds the singleton lock (below).
+    deferLoops: true,
     port: requestedPort,
     coreInfo: (): CoreInfo => ({
       coreVersion,
@@ -519,20 +492,17 @@ async function main(): Promise<void> {
     token: token as string,
     dataDir,
   }).catch(() => new Set<string>());
+  // What the lock-file check proved before the database was opened still holds: this process has since replaced that
+  // lock, so the copied owner it named can no longer be probed through it (the launcher may also have dropped the
+  // copied discovery record).
+  for (const id of lockForeign) foreignInstanceIds.add(id);
   if (foreignInstanceIds.size > 0) {
     redactedLog(`ignoring ${foreignInstanceIds.size} lock/claim record(s) copied from another profile's running Core`);
   }
 
-  const singleton = acquireSingleton({
-    lockFilePath: paths.lockFilePath,
-    db,
-    port: api.port,
-    apiVersion: CORE_API_VERSION,
-    coreVersion,
-    instanceId,
-    dataDir,
-    foreignInstanceIds,
-  });
+  // The second layer: this process already holds the lock file (taken before the database was opened); now the
+  // authoritative database claim. Losing it releases the lock file.
+  const singleton = claimSingletonDatabase({ lockFilePath: paths.lockFilePath, db, record: lock.record, dataDir, foreignInstanceIds });
 
   if (!singleton.acquired) {
     redactedLog(`another Core instance already owns this database (${singleton.reason}); exiting`);
@@ -543,7 +513,50 @@ async function main(): Promise<void> {
   }
 
   const singletonHandle = singleton.handle;
+  singletonHandle.setPort?.(api.port);
   singletonHandle.startHeartbeat();
+
+  // Build 236 (F2/F6): every boot reconciliation runs only now that this Core owns the database. A Core that lost the race
+  // above exited without touching attempts, missions, routine runs, grants or task copies.
+  try {
+    const settled = settleAttemptsOnBoot(db);
+    if (settled.length > 0) {
+      redactedLog(`boot reconciliation: settled ${settled.length} attempt(s) whose owner is gone, without replay (${settled.map((a) => `${a.attemptId}:${a.previousStatus}->${a.outcome}${a.unknownTools ? ` (${a.unknownTools} unknown)` : ''}`).join(', ')})`);
+    }
+  } catch (err) {
+    redactedLog(`boot reconciliation: settlement failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  try {
+    const anchors = settleIdleCapabilityAnchorsOnBoot(db);
+    if (anchors.length > 0) redactedLog(`boot reconciliation: closed ${anchors.length} idle conversation capability anchor(s)`);
+  } catch (err) {
+    redactedLog(`boot reconciliation: anchor settlement failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  try {
+    const purged = purgeExpiredResearchContent(db);
+    if (purged > 0) redactedLog(`research provenance: cleared the stored text of ${purged} source(s) past retention`);
+  } catch (err) {
+    redactedLog(`research provenance: retention purge failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  // Bounded retention of the bridge's private task copies: at start and every hour. Unresolved changes are kept as one patch; running tasks are never touched.
+  const sweepWorkspaces = () => { try { const r = sweepTaskWorkspaces(db, dataDir); if (r.removed.length || r.expiredPatches.length) redactedLog(`task copies: removed ${r.removed.length} (${Math.round(r.bytesFreed / 1048576)} MB), kept ${r.retainedPatches.length} patch(es), expired ${r.expiredPatches.length} old patch(es)`); } catch { /* a database from before the bridge */ } };
+  sweepWorkspaces();
+  const sweepTimer = setInterval(sweepWorkspaces, 3600_000);
+  sweepTimer.unref();
+  const prunePollKeys = () => { try { const pruned = pruneOfferPollKeys(db); if (pruned > 0) redactedLog(`idempotency: removed ${pruned} poll replay record(s) older than a day`); } catch (err) { redactedLog(`idempotency prune failed: ${err instanceof Error ? err.message : String(err)}`); } };
+  prunePollKeys();
+  const pruneTimer = setInterval(prunePollKeys, 3600_000);
+  pruneTimer.unref();
+  // Build 235: authority no person decided in the app (granted by a token client before the boundary existed) is withdrawn.
+  try {
+    const sweep = retireUnprovenGrants(db);
+    const n = sweep.connectorPermissions.length + sweep.autoChats.length + sweep.standingAuthorizations.length + sweep.missionAuthorizations.length;
+    if (n) redactedLog(`grant provenance: withdrew ${sweep.connectorPermissions.length} connector permission(s), ${sweep.autoChats.length} Auto chat(s), ${sweep.standingAuthorizations.length} standing authorization(s), ${sweep.missionAuthorizations.length} mission authorization(s) with no person decision on record`);
+  } catch (err) { redactedLog(`grant provenance sweep failed: ${err instanceof Error ? err.message : String(err)}`); }
+  // A mission that was running when Core stopped has no runner now: mark it interrupted (it can be continued).
+  try { const stopped = interruptRunningMissionsOnBoot(db); if (stopped.length) redactedLog(`boot reconciliation: ${stopped.length} mission(s) were running at shutdown and are now marked interrupted`); } catch { /* a database from before missions */ }
+  // Only now: the scheduler, the background, bridge, dev-story and follow-up loops, cancellation recovery, and every route.
+  api.startLoops();
 
   // Reap host browsers left behind when a previous Core process crashed. Uses
   // the existing browser lifecycle (process records + killProcessTree) so a
@@ -618,8 +631,15 @@ async function main(): Promise<void> {
   async function shutdown(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
-    // A Gmail write that has started always finishes: stop only after it has settled (bounded, so a hung call cannot block exit).
-    if (!(await drainWrites(30_000))) redactedLog('shutdown: a Gmail call was still running after 30s; continuing shutdown');
+    // Build 236 (F3): nothing new starts; work in flight (a Gmail write included) gets a bounded grace to finish; what is
+    // still running is settled as Interrupted (resumable, open tool calls unknown), missions as interrupted; then aborted.
+    try {
+      api.beginShutdown();
+      const r = await drainAndSettle({ db, executor: api.executor, graceMs: 30_000, unwindMs: 5_000 });
+      redactedLog(`shutdown: ${r.drained ? 'all work finished' : 'grace period ended with work in flight'}; settled ${r.settled.filter((s) => s.outcome !== 'skipped').length} attempt(s) as interrupted, ${r.missions.length} mission(s) interrupted, ${r.aborted} execution(s) aborted`);
+    } catch (err) {
+      redactedLog(`shutdown: settlement failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
     wsHandle.close();
     await companion.close().catch(() => undefined);
     await closeAllBrowserSessions();

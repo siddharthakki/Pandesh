@@ -34,7 +34,7 @@ import {
   updateBackgroundTask,
   type BackgroundTaskRecord,
 } from '../domain/backgroundTasks';
-import { failDeadExecutorAttemptsOnBoot } from '../domain/bootReconciliation';
+import { settleAttemptsOnBoot } from '../domain/bootReconciliation';
 import { interactiveLane, classifyAttemptLane } from '../runtime/interactiveLane';
 import { buildMinimalPdf } from './fixtures/documentFixtures';
 import { buildRouter } from '../api/routes';
@@ -403,7 +403,7 @@ describe('Pandesh P0 — Nonblocking Background Task Delegation Suite', () => {
     // 1. Verify boot reconciliation does not mark background task attempt as dead
     const beforeAttempt = getAttempt(db, task.attemptId);
     expect(beforeAttempt.status).toBe('running');
-    failDeadExecutorAttemptsOnBoot(db);
+    settleAttemptsOnBoot(db);
     const afterAttempt = getAttempt(db, task.attemptId);
     // Background task attempt should NOT be failed on boot!
     expect(afterAttempt.status).toBe('running');
@@ -456,7 +456,9 @@ describe('Pandesh P0 — Nonblocking Background Task Delegation Suite', () => {
       },
     };
 
-    // 2. Perform recovery run (simulating Core restart recovery loop with fresh process)
+    // 2. Perform recovery run (simulating Core restart recovery loop with fresh process). Build 237: a read-only task
+    //    continues on its own only while Gmail read access is still allowed (re-checked at recovery).
+    db.run("INSERT INTO connector_permissions (connectorId, tier, granted, updatedAt, updatedBy) VALUES ('gmail', 'read', 1, ?, 'test')", [new Date().toISOString()]);
     resetActiveWorkersForTesting();
     const recovered = await recoverBackgroundTasks(db, broadcaster, options);
     expect(recovered.length).toBe(1);

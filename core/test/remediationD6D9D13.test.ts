@@ -62,9 +62,9 @@ describe('D9: Auto routing only selects what is installed', () => {
     expect(() => routeModel('saath_kar', undefined, { reachable: false, models: [] } as any)).toThrow(/not reachable/);
   });
 
-  it('serves a question with an installed model when no chain tag is installed', () => {
-    const evidence = routeModel('saath_kar', undefined, { reachable: true, models: ['nomic-embed-text:latest', 'gemma3:4b'] } as any);
-    expect(evidence.selectedModel).toBe('gemma3:4b');
+  // Build 236 (C1) replaces D9's "any installed model": with no approved model installed Auto reports it and picks nothing.
+  it('reports the limitation instead of picking an unapproved installed model', () => {
+    expect(() => routeModel('saath_kar', undefined, { reachable: true, models: ['nomic-embed-text:latest', 'gemma3:4b'] } as any)).toThrow(/approved/);
   });
 
   it('uses the installed chat model for a question before falling back', () => {

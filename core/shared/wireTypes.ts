@@ -740,7 +740,12 @@ export interface ModelInvocationRecord {
   usageMetadata: Record<string, unknown>;
 }
 
-export type ToolInvocationStatus = 'pending' | 'succeeded' | 'failed' | 'cancelled';
+/**
+ * `outcome_unknown` (Build 236, F7): the call may have run, but its owner stopped before it reported back (Core restarted,
+ * the process died). It is never converted to success or failure automatically, and it counts as possibly executed
+ * everywhere a repeat could cause harm (the replay guard).
+ */
+export type ToolInvocationStatus = 'pending' | 'succeeded' | 'failed' | 'cancelled' | 'outcome_unknown';
 
 export interface ToolInvocationRecord {
   id: string;
@@ -819,7 +824,8 @@ export interface CapabilityActionRestoreEntry {
   revision: number;
   /** The approval's frozen proposal-time presentation (see `ApprovalRecord`). */
   presentation: Record<string, unknown> | null;
-  outcome: 'pending' | 'approved' | 'rejected' | 'succeeded' | 'failed' | 'cancelled';
+  /** `outcome_unknown`: approved and started, but whether it ran is not known (Build 236). */
+  outcome: 'pending' | 'approved' | 'rejected' | 'succeeded' | 'failed' | 'cancelled' | 'outcome_unknown';
   invocation: { id: string; status: ToolInvocationStatus; evidence: Record<string, unknown>; exitCode: number | null } | null;
   /** The specialist agent that asked, or null when Pandesh itself asked. Absent from Cores before Build 161. */
   requestedBy?: { agentId: string; agentName: string } | null;

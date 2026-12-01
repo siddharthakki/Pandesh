@@ -103,6 +103,16 @@ describe('semantic twins: the same action in other words (M2)', () => {
     expect(findPriorTwin(db, second.id, 'create_note', { title: 'Other', body: 'Something entirely different' })).toBeNull();
   });
 
+  // Build 236 (F7): a call whose owner stopped mid-way is `outcome_unknown`. It may have run: a resume or retry must never
+  // repeat it blindly (a second email sent), exactly like a call that was started and never finished.
+  it('an outcome_unknown send is a possibly-executed twin: never replayed blindly', () => {
+    const { first, second } = chain();
+    const inv = done('gmail_send_draft', { draftId: 'draft-42' }, first, 'pending');
+    db.run("UPDATE tool_invocations SET status = 'outcome_unknown', endedAt = ? WHERE id = ?", [new Date().toISOString(), inv.id]);
+    expect(findPriorTwin(db, second.id, 'gmail_send_draft', { draftId: 'draft-42' })).toMatchObject({ kind: 'unknown', invocationId: inv.id });
+    expect(reconcileOwnAction(db, 'gmail_send_draft', { draftId: 'draft-42' }, new Date(0).toISOString()).state).toBe('unverifiable');
+  });
+
   it('Core reconciles its own stores for an unknown outcome and fails closed for email and calendar', () => {
     const since = new Date(Date.now() - 1000).toISOString();
     expect(reconcileOwnAction(db, 'create_reminder', { title: 'Call Keller', date: '2026-11-14', time: '09:00' }, since).state).toBe('not_happened');

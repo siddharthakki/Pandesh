@@ -31,6 +31,68 @@ import type { ToolExecutionResult } from './toolRunner';
 import { validateCitations } from './researchRunner';
 import { runNodeTests } from './operatorTestRun';
 import { cancelBridgeTask, discoverExecutors, dispatchBridgeTask, refreshBridgeTask, type BridgeRuntime } from './kandev/pandaBridge';
+import { decideAutoResume, ledgerFacts, MAX_AUTO_RESUMES, type AutoResumeDecision, type AutoResumeFacts } from './replayPolicy';
+import { isProtectedDocumentPath } from './documentToolsCapability';
+import { enqueueNotification } from '../domain/notificationOutbox';
+
+/**
+ * Build 237: step kinds whose code in this engine only reads or computes (a web search, listing and reading files, the
+ * model's synthesis or proposal, checks that stat files). Moving files, running an executor, a model-declared step and
+ * running a deliverable's tests are not on it: an interrupted one is never repeated without the person.
+ */
+const READ_ONLY_STEP_KINDS: ReadonlySet<string> = new Set([
+  'search', 'synthesize', 'verify_research', 'discover_files', 'read_documents', 'propose_organization', 'verify_proposal', 'verify_move', 'select_executor',
+]);
+/** Tools a read-only step records when it ran: web search, listing/reading files, the PDF reader, a local model. */
+const OPERATOR_READ_TOOL = /^(capability:(web_research|local_filesystem|pdf_reader)|ollama:.+|model:.+)$/;
+/** Event kinds that are bookkeeping, not an action the step took. */
+const BOOKKEEPING_EVENTS: ReadonlySet<string> = new Set(['auto_resume', 'retry', 'planned', 'plan_declared']);
+/** Steps that read the run's folder: their access is re-checked before an automatic continuation. */
+const FOLDER_STEP_KINDS: ReadonlySet<string> = new Set(['discover_files', 'read_documents', 'propose_organization', 'verify_proposal', 'verify_move']);
+
+/**
+ * Build 237 (review): the replay-policy facts for an interrupted operator step, from what the run recorded (never
+ * assumed). Throws when the records cannot be read; the caller then interrupts the step.
+ */
+export function operatorResumeFacts(db: CoreDatabase, run: OperatorRun, steps: OperatorStep[], step: OperatorStep, home: string): AutoResumeFacts {
+  // Checkpoint: the persisted state is the one this step continues from — every earlier step finished with its output
+  // (an approval has none), nothing else is mid-flight, and no later step has run.
+  const others = steps.filter((x) => x.idx !== step.idx);
+  const checkpointValid = others.filter((x) => x.idx < step.idx).every((x) => x.status === 'skipped' || (x.status === 'succeeded' && (x.output !== null || x.kind.startsWith('approve_'))))
+    && others.every((x) => x.status !== 'running')
+    && others.filter((x) => x.idx > step.idx).every((x) => x.status === 'pending');
+  // Recorded actions of this step: the tool it used, and any non-bookkeeping event recorded for it.
+  const nonReadCalls: string[] = [];
+  if (step.tool && !OPERATOR_READ_TOOL.test(step.tool)) nonReadCalls.push(step.tool);
+  const events = db.all<{ kind: string; at: string }>('SELECT kind, at FROM operator_events WHERE runId = ? AND stepIdx = ? ORDER BY id', [run.id, step.idx]);
+  // Status transitions (step_*/run_*) are bookkeeping; any other event is something the step did.
+  for (const e of events) if (!BOOKKEEPING_EVENTS.has(e.kind) && !/^(step|run)_/.test(e.kind)) nonReadCalls.push(`${e.kind} (recorded)`);
+  // An executor this run dispatched: its own ledger (with unknown outcomes) is part of what happened.
+  let unknownNonReads = 0;
+  const bridgeTaskId = typeof run.context.bridgeTaskId === 'string' ? run.context.bridgeTaskId : null;
+  if (bridgeTaskId) {
+    nonReadCalls.push(`executor task ${bridgeTaskId}`);
+    const attemptId = db.get<{ attemptId: string | null }>('SELECT attemptId FROM bridge_tasks WHERE id = ?', [bridgeTaskId])?.attemptId ?? null;
+    if (attemptId) unknownNonReads += ledgerFacts(db, [attemptId], new Set()).unknownNonReads;
+  }
+  // Authorization now: internet for a search; the folder (still there, not protected data) for a folder step.
+  let authorized = true; let authorizationDetail: string | undefined;
+  if (step.kind === 'search' && run.consent.webEgress !== true) { authorized = false; authorizationDetail = 'internet access for this run is no longer approved'; }
+  if (FOLDER_STEP_KINDS.has(step.kind)) {
+    const folder = resolveFolder(run, home);
+    if (!folder || !fs.existsSync(folder) || !fs.statSync(folder).isDirectory() || isProtectedDocumentPath(folder)) {
+      authorized = false; authorizationDetail = `its folder${folder ? ` ${folder}` : ''} is no longer available to read`;
+    }
+  }
+  const resumes = events.filter((e) => e.kind === 'auto_resume');
+  return {
+    checkpointValid, authorized, authorizationDetail,
+    readOnlyKind: READ_ONLY_STEP_KINDS.has(step.kind) && !step.approval,
+    nonReadCalls, unknownNonReads,
+    autoResumes: resumes.length,
+    lastAutoResumeAt: resumes.length ? resumes[resumes.length - 1].at : null,
+  };
+}
 
 export interface OperatorDeps {
   db: CoreDatabase;
@@ -130,14 +192,53 @@ export class OperatorEngine {
     return p;
   }
 
-  /** After a restart: resume every run that was mid-flight. */
+  /**
+   * After a restart: a run that was mid-flight continues on its own only under the Build 237 replay policy (the
+   * interrupted step only reads, authorization is still current, at most MAX_AUTO_RESUMES automatic continuations,
+   * counted in the run's event trail so restarts do not reset them). Anything else stops as blocked ("Interrupted: …")
+   * for the person to decide; completed steps are kept.
+   */
   async recover(): Promise<number> {
     const rows = this.deps.db.all<{ id: string }>("SELECT id FROM operator_runs WHERE status = 'running'");
-    for (const r of rows) {
-      for (const s of listOperatorSteps(this.deps.db, r.id)) if (s.status === 'running') updateOperatorStep(this.deps.db, r.id, s.idx, { status: 'pending' });
-      void this.advance(r.id).catch(() => undefined);
-    }
+    for (const r of rows) this.recoverRun(r.id);
     return rows.length;
+  }
+
+  /** One run after a restart. Facts that cannot be established interrupt the step; it is never replayed on a guess. */
+  private recoverRun(runId: string): void {
+    const { db } = this.deps;
+    if (this.running.has(runId)) return;
+    let run: OperatorRun; let steps: OperatorStep[];
+    try { run = getOperatorRun(db, runId); steps = listOperatorSteps(db, runId); } catch { return; }
+    if (run.status !== 'running') return;
+    for (const s of steps.filter((x) => x.status === 'running')) {
+      let decision: AutoResumeDecision; let autoResumes = 0;
+      try {
+        const facts = operatorResumeFacts(db, run, steps, s, this.deps.homeDir ?? os.homedir());
+        autoResumes = facts.autoResumes;
+        decision = decideAutoResume(facts);
+      } catch (error) {
+        decision = { action: 'interrupt', reason: `its recorded state could not be read (${error instanceof Error ? error.message : String(error)})` };
+      }
+      if (decision.action === 'wait') {
+        // Bounded backoff across restarts: the step stays as recorded until the wait is over, then this is decided again.
+        const timer = setTimeout(() => this.recoverRun(runId), Math.max(1_000, Date.parse(decision.until) - Date.now()));
+        timer.unref?.();
+        return;
+      }
+      if (decision.action === 'interrupt') {
+        const blockedBy = `Interrupted: Pandesh restarted while "${s.title}" was running. It was not repeated automatically because ${decision.reason}. Earlier steps are kept; continue or cancel the run.`;
+        updateOperatorStep(db, runId, s.idx, { status: 'blocked', error: blockedBy });
+        updateOperatorRun(db, runId, { status: 'blocked', statusDetail: blockedBy });
+        try { enqueueNotification(db, { kind: 'task_blocked', sourceId: `${runId}:interrupted:${s.idx}`, title: 'A task was interrupted', body: blockedBy.slice(0, 300) }); } catch { /* advisory */ }
+        return;
+      }
+      recordOperatorEvent(db, runId, 'auto_resume', `continued after a restart (${autoResumes + 1} of ${MAX_AUTO_RESUMES})`, s.idx);
+      // The interrupted execution did not fail; it is not charged to the step's own attempt budget (the automatic
+      // continuations have their own, persisted budget above).
+      updateOperatorStep(db, runId, s.idx, { status: 'pending', attemptsDelta: s.attempts > 0 ? -1 : 0 });
+    }
+    void this.advance(runId).catch(() => undefined);
   }
 
   /** A human decision on a step that stopped for approval. Only the Pandesh host should reach this. */

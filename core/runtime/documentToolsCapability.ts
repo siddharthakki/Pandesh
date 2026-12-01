@@ -383,42 +383,55 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     }
   }
 
-  /** Audit D5: Markdown or a text report becomes a verified PDF, printed locally by the browser Windows ships. */
-  async function runExport(call: ModelToolCall, signal?: AbortSignal): Promise<ToolExecutionResult> {
-    const args = call.arguments ?? {};
+  /**
+   * Every deterministic check of an export, in one place. The run and the pre-approval precheck both use it, so an
+   * export that cannot happen never gets an approval card, and the two can never disagree.
+   */
+  function validateExport(args: Record<string, unknown>):
+    | { error: ToolExecutionResult }
+    | { sourcePath: string | null; content: string; outputPath: string; browserBin: string } {
     const markdownArg = typeof args.markdown === 'string' ? args.markdown : '';
     const sourceArg = typeof args.source === 'string' ? args.source.trim() : '';
     if (!!markdownArg.trim() === !!sourceArg) {
-      return failure('give exactly one of "source" (a .md or .txt file) or "markdown" (the report text)', 'invalid_arguments');
+      return { error: failure('give exactly one of "source" (a .md or .txt file) or "markdown" (the report text)', 'invalid_arguments') };
     }
     let content = markdownArg;
     let sourcePath: string | null = null;
     if (sourceArg) {
       const resolved = resolveDocumentPath(sourceArg);
-      if (resolved.error) return resolved.error;
+      if (resolved.error) return { error: resolved.error };
       sourcePath = resolved.path!;
       const extension = path.extname(sourcePath).toLowerCase();
       if (!EXPORTABLE_SOURCE_EXTENSIONS.has(extension)) {
-        return failure(`only Markdown or plain-text files can be exported to PDF; "${path.basename(sourcePath)}" is ${extension || 'unknown'}`, 'pdf_export_unsupported_source');
+        return { error: failure(`only Markdown or plain-text files can be exported to PDF; "${path.basename(sourcePath)}" is ${extension || 'unknown'}`, 'pdf_export_unsupported_source') };
       }
-      if (fs.statSync(sourcePath).size > 2 * 1024 * 1024) return failure('the source file is larger than 2 MB', 'pdf_export_source_too_large');
+      if (fs.statSync(sourcePath).size > 2 * 1024 * 1024) return { error: failure('the source file is larger than 2 MB', 'pdf_export_source_too_large') };
       content = fs.readFileSync(sourcePath, 'utf8');
     }
-    if (!content.trim()) return failure('there is no text to put in the PDF', 'invalid_arguments');
+    if (!content.trim()) return { error: failure('there is no text to put in the PDF', 'invalid_arguments') };
 
     const outputArg = typeof args.output === 'string' ? args.output.trim() : '';
     const outputRaw = outputArg || (sourcePath ? sourcePath.replace(/\.[^.\\/]+$/, '.pdf') : '');
-    if (!outputRaw) return failure('"output" is required when exporting text: the full path of the .pdf to write', 'invalid_arguments');
-    if (!path.isAbsolute(outputRaw)) return failure(`"${outputRaw}" is a relative path and no folder is selected to resolve it against; give the full path`, 'invalid_arguments');
+    if (!outputRaw) return { error: failure('"output" is required when exporting text: the full path of the .pdf to write', 'invalid_arguments') };
+    if (!path.isAbsolute(outputRaw)) return { error: failure(`"${outputRaw}" is a relative path and no folder is selected to resolve it against; give the full path`, 'invalid_arguments') };
     const outputPath = path.resolve(outputRaw);
-    if (path.extname(outputPath).toLowerCase() !== '.pdf') return failure('the output file must end in .pdf', 'invalid_arguments');
-    if (isProtectedDocumentPath(outputPath)) return failure('that location holds credentials or protected application data; PDFs are never written there', 'pdf_export_refused');
-    if (!fs.existsSync(path.dirname(outputPath))) return failure(`the folder "${path.dirname(outputPath)}" does not exist`, 'pdf_export_no_folder');
+    if (path.extname(outputPath).toLowerCase() !== '.pdf') return { error: failure('the output file must end in .pdf', 'invalid_arguments') };
+    if (isProtectedDocumentPath(outputPath)) return { error: failure('that location holds credentials or protected application data; PDFs are never written there', 'pdf_export_refused') };
+    if (!fs.existsSync(path.dirname(outputPath))) return { error: failure(`the folder "${path.dirname(outputPath)}" does not exist`, 'pdf_export_no_folder') };
     if (fs.existsSync(outputPath) && args.overwrite !== true) {
-      return failure(`"${path.basename(outputPath)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'pdf_export_exists');
+      return { error: failure(`"${path.basename(outputPath)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'pdf_export_exists') };
     }
     const browserBin = options.browserBin === undefined ? resolveHostBrowserBin() : options.browserBin;
-    if (!browserBin) return failure('no Edge or Chrome browser was found on this PC, so a PDF cannot be printed', 'pdf_export_unavailable');
+    if (!browserBin) return { error: failure('no Edge or Chrome browser was found on this PC, so a PDF cannot be printed', 'pdf_export_unavailable') };
+    return { sourcePath, content, outputPath, browserBin };
+  }
+
+  /** Audit D5: Markdown or a text report becomes a verified PDF, printed locally by the browser Windows ships. */
+  async function runExport(call: ModelToolCall, signal?: AbortSignal): Promise<ToolExecutionResult> {
+    const args = call.arguments ?? {};
+    const checked = validateExport(args);
+    if ('error' in checked) return checked.error;
+    const { sourcePath, content, outputPath, browserBin } = checked;
 
     const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : path.basename(outputPath, '.pdf');
     const plainText = sourcePath ? path.extname(sourcePath).toLowerCase() === '.txt' : false;
@@ -520,6 +533,12 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         return { state: 'degraded', reason: `missing ${missing.join(', ')}`, checkedAt: nowIso() };
       }
       return { state: 'available', checkedAt: nowIso() };
+    },
+    // An export that cannot happen (no source, bad arguments, an existing PDF without overwrite) gets no approval card.
+    precheck: (toolName, args) => {
+      if (toolName !== 'export_document_pdf') return null;
+      const checked = validateExport(args ?? {});
+      return 'error' in checked ? `NOT DONE: ${checked.error.output}.` : null;
     },
     redactArguments: (_toolName, args) => ({ ...args, ...(typeof args.markdown === 'string' && args.markdown.length > 400 ? { markdown: `${args.markdown.slice(0, 400)}… (${args.markdown.length} characters)` } : {}) }),
     run,

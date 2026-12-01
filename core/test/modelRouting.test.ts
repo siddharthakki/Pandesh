@@ -27,11 +27,16 @@ describe('Core-owned local model routing', () => {
     expect(result.candidates.find((candidate) => candidate.model === AUTO_FALLBACK_MODEL)).toMatchObject({ available: true });
   });
 
-  // D9: an installed model serves when no chain tag is installed; only a catalog with no generative model fails closed.
-  it('fails closed when Ollama is reachable but no generative model is installed', () => {
+  // C1 (Build 236): only an approved model is ever selected; with none installed, the limitation is reported.
+  it('fails closed with the approved list named when no approved model is installed, whatever else is installed', () => {
     expect(() => routeModel('karke_dikha', AUTONOMOUS_MISSION_PROFILE, reachable(['nomic-embed-text:latest'])))
       .toThrow(CoreError);
-    expect(routeModel('karke_dikha', AUTONOMOUS_MISSION_PROFILE, reachable(['unrelated:model'])).selectedModel).toBe('unrelated:model');
+    expect(() => routeModel('karke_dikha', AUTONOMOUS_MISSION_PROFILE, reachable(['unrelated:model']))).toThrow(/approved/);
+    expect(() => routeModel('baat_kar', undefined, reachable(['gemma4:e4b', 'gemma3:4b']))).toThrow(/approved/);
+    // A newly installed, unapproved model never becomes a candidate next to an approved one.
+    const result = routeModel('baat_kar', undefined, reachable(['hf.co/prithivMLmods/Qwen3.8-27B-pi-adapted-GGUF:Q4_K_M', AUTO_FALLBACK_MODEL]));
+    expect(result.selectedModel).toBe(AUTO_FALLBACK_MODEL);
+    expect(result.candidates.map((c) => c.model)).toEqual([AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL]);
   });
 
   // D9: an unreachable catalog never "selects" a model it cannot see installed.

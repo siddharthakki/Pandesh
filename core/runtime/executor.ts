@@ -24,10 +24,11 @@ import type { EventBroadcaster } from '../ws/broadcaster';
 import { maybeAutoReroute, type RerouteEnvironmentProvider } from './autoRerouteRuntime';
 import { FailureCooldowns } from '../platform/autoReroute';
 import { getAttempt, transitionAttempt, failAttempt, confirmAttemptCancelled, settleCancelledAttempt } from '../domain/attempts';
+import { settleOwnerGone } from '../domain/ownerSettlement';
 import { settleIdleCapabilityAnchorsForConversation } from '../domain/bootReconciliation';
 import { acquireFence, renewFenceLease } from '../domain/fence';
 import { getRequest } from '../domain/requests';
-import { maybeEscalate, startAcceptedCloudOffer, type InstalledModel } from './escalation';
+import { maybeEscalate, startAcceptedCloudOffer, type InstalledModel, type ResidentModel } from './escalation';
 import { classifyAttemptLane, interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
 import { getAttemptContext } from '../domain/attemptContext';
 import { MAX_EXECUTION_EPOCHS, buildEpochCheckpoint } from './executionEpoch';
@@ -442,6 +443,8 @@ export interface RuntimeExecutorOptions {
    * Absent => no escalation (tests never reach the real Ollama unless they pass one).
    */
   escalationInventory?: () => Promise<InstalledModel[] | undefined>;
+  /** What Ollama has loaded right now (`/api/ps`); a loaded model's measured footprint replaces the estimate (G). */
+  escalationResidency?: () => Promise<ReadonlyMap<string, ResidentModel> | undefined>;
 }
 
 export class RuntimeExecutor {
@@ -477,6 +480,7 @@ export class RuntimeExecutor {
   private readonly rerouteEnvironment?: RerouteEnvironmentProvider;
   private readonly rerouteCooldowns = new FailureCooldowns();
   private readonly escalationInventory?: () => Promise<InstalledModel[] | undefined>;
+  private readonly escalationResidency?: () => Promise<ReadonlyMap<string, ResidentModel> | undefined>;
   private readonly defaultModel: string;
   private readonly defaultWorkingDirectory: string;
   private readonly dataDir: string;
@@ -496,6 +500,7 @@ export class RuntimeExecutor {
     this.validationCommandRunner = options.validationCommandRunner;
     this.rerouteEnvironment = options.rerouteEnvironment;
     this.escalationInventory = options.escalationInventory;
+    this.escalationResidency = options.escalationResidency;
     this.rawModelEvidence = options.rawModelEvidence ?? process.env.KKD_GOLDEN_RAW_MODEL_EVIDENCE === '1';
     this.defaultModel = options.defaultModel ?? process.env.KARKEDIKHA_DEFAULT_MODEL ?? 'qwen2.5-coder:1.5b';
     this.defaultWorkingDirectory = options.defaultWorkingDirectory ?? process.cwd();
@@ -648,6 +653,23 @@ export class RuntimeExecutor {
     return this.active.has(attemptId);
   }
 
+  private shuttingDown = false;
+  /** Build 236 (F3): Core is shutting down. Nothing new starts here, not even an Auto reroute successor. */
+  beginShutdown(): void {
+    this.shuttingDown = true;
+    this.missionRunner?.beginShutdown();
+  }
+
+  /**
+   * Build 236 (F3): aborts every live execution in this process. Shutdown calls it only after the settlement has made
+   * those attempts terminal ("Interrupted:"), so an engine that unwinds cannot rewrite them as cancelled or failed.
+   */
+  abortAll(): number {
+    let n = 0;
+    for (const controller of this.active.values()) { controller.abort(); n += 1; }
+    return n;
+  }
+
   /**
    * Settles an attempt whose cancellation was requested into the authoritative
    * terminal state (`cancelled`).
@@ -657,11 +679,16 @@ export class RuntimeExecutor {
    * fence: a stale token means another executor owns the attempt now, and that
    * owner settles it — this one steps aside and says so.
    */
-  private settleRequestedCancellation(attemptId: string, fenceToken: string): void {
+  private settleRequestedCancellation(attemptId: string): void {
     try {
       const attempt = getAttempt(this.db, attemptId);
       if (!attempt.cancelRequestedAt || isTerminalAttemptStatus(attempt.status)) return;
-      this.mutate(() => settleCancelledAttempt(this.db, attemptId, { actor: CORE_ACTOR, fenceToken }));
+      // Build 236 (decision 4): the one settlement. This execution is ending, so its owner is gone; open tool calls
+      // become outcome_unknown, open model calls fail, and the attempt is cancelled against its current fence.
+      const outcome = this.mutate(() => settleOwnerGone(this.db, attemptId, { held: () => false, actor: CORE_ACTOR, why: 'You stopped it' }));
+      if (outcome.outcome === 'skipped' && outcome.reason !== 'terminal') {
+        console.log(`[karkedikha-core ${new Date().toISOString()}] cancel settlement skipped for ${attemptId}: ${outcome.reason}${'detail' in outcome && outcome.detail ? ` ${outcome.detail}` : ''}`);
+      }
     } catch (err) {
       console.log(
         `[karkedikha-core ${new Date().toISOString()}] cancel settlement skipped for ${attemptId}: `
@@ -679,6 +706,7 @@ export class RuntimeExecutor {
   async execute(attemptId: string, options: ExecuteOptions = {}): Promise<void> {
     console.log('[karkedikha-core executor.execute] attemptId=' + attemptId + ' options=' + JSON.stringify(options));
     if (this.active.has(attemptId)) return; // already running here
+    if (this.shuttingDown) return; // Build 236 (F3): nothing new starts while Core shuts down
     let attempt;
     try {
       attempt = getAttempt(this.db, attemptId);
@@ -805,7 +833,7 @@ export class RuntimeExecutor {
       // settling it, threw, or the model call completed before the abort landed.
       // Skipping this leaves the attempt in `cancelling` forever and every client
       // behind it waits on a "Working" state that never ends.
-      this.settleRequestedCancellation(attemptId, fence.token);
+      this.settleRequestedCancellation(attemptId);
       clearInterval(heartbeat);
       releaseLane?.();
       this.active.delete(attemptId);
@@ -820,6 +848,7 @@ export class RuntimeExecutor {
       } catch { /* bookkeeping only; the boot sweep settles anything left */ }
     }
     // Live Auto recovery: the fence is released, so a bounded successor on another model may continue the objective.
+    if (this.shuttingDown) return;
     const sequenceBefore = latestRuntimeSequence(this.db);
     const successor = await maybeAutoReroute({
       db: this.db, actor: CORE_ACTOR, environment: this.rerouteEnvironment, cooldowns: this.rerouteCooldowns,
@@ -835,6 +864,7 @@ export class RuntimeExecutor {
     if (this.escalationInventory) {
       const escalationDeps = {
         db: this.db, actor: CORE_ACTOR, installedModels: this.escalationInventory,
+        ...(this.escalationResidency ? { residentModels: this.escalationResidency } : {}),
         isMutatingTool: (name: string) => this.isMutatingCall(name),
         mutate: <T,>(fn: () => T) => this.mutate(fn),
         cloudOffer: () => (this.cloudCredentials ?? sharedCloudCredentials).offerableModel(),

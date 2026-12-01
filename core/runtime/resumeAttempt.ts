@@ -34,7 +34,7 @@ export function summarizeForResume(db: CoreDatabase, attemptId: string): ResumeS
       }
       if (e.status === 'succeeded') done.push(`${e.toolName} ${JSON.stringify(e.args).slice(0, 110)}${detail}`);
     }
-    for (const r of db.all<{ toolName: string; argsSummary: string }>("SELECT toolName, argsSummary FROM tool_invocations WHERE attemptId = ? AND status = 'pending'", [id])) {
+    for (const r of db.all<{ toolName: string; argsSummary: string }>("SELECT toolName, argsSummary FROM tool_invocations WHERE attemptId = ? AND status IN ('pending','outcome_unknown')", [id])) {
       if (isConsequentialTool(r.toolName)) unknown.push(`${r.toolName} ${r.argsSummary.slice(0, 110)}`);
     }
   }

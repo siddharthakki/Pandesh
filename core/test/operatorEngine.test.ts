@@ -299,3 +299,114 @@ describe('helpers', () => {
     expect(deriveFacts('recipe-book', 'Mix flour and water.', 0).invoice).toBe(false);
   });
 });
+
+// Build 237 (F9/F10): after a restart an interrupted step is repeated only if it only reads, at most twice (counted in
+// the run's event trail), and never a file move.
+describe('E. restart recovery: no blind replay', () => {
+  const FILES = 'Find PDF invoices in my Downloads folder and show me how they should be organized.';
+  const prepare = () => {
+    const d = path.join(dir, 'Downloads');
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'acme-invoice-0042.pdf'), 'INVOICE Invoice No 0042 From: Acme GmbH Date: 2025-03-14 Total due 120,50 EUR');
+    const { engine } = harness();
+    return { d, run: engine.start({ instruction: FILES, autoAdvance: false }) };
+  };
+  const interruptAt = (runId: string, kind: string) => {
+    const idx = listOperatorSteps(db, runId).find(s => s.kind === kind)!.idx;
+    // As the engine leaves it when Core stops mid-step: running, its attempt counted.
+    db.run("UPDATE operator_steps SET status = 'running', attempts = 1 WHERE runId = ? AND idx = ?", [runId, idx]);
+    db.run("UPDATE operator_runs SET status = 'running', completedAt = NULL WHERE id = ?", [runId]);
+    return idx;
+  };
+
+  it('an interrupted file move is never repeated on its own: the run is blocked as interrupted and the person is told', async () => {
+    const { d, run } = prepare();
+    const idx = interruptAt(run.id, 'apply_move');
+    const { engine } = harness();
+    await engine.recover();
+    const step = listOperatorSteps(db, run.id).find(s => s.idx === idx)!;
+    expect(step.status).toBe('blocked');
+    expect(step.error).toMatch(/^Interrupted: .*not repeated automatically/);
+    expect(getOperatorRun(db, run.id).status).toBe('blocked');
+    expect(fs.readdirSync(d)).toEqual(['acme-invoice-0042.pdf']);
+    expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM notification_outbox WHERE kind = 'task_blocked'")?.n).toBe(1);
+  });
+
+  it('an interrupted read continues on its own at most twice, across restarts; the third time the person decides', async () => {
+    const { run } = prepare();
+    for (let restart = 1; restart <= 3; restart += 1) {
+      // Each restart interrupts the same read again, with nothing after it run and the backoff long past.
+      db.run("UPDATE operator_steps SET status = 'pending', output = NULL, error = NULL WHERE runId = ? AND kind != 'discover_files'", [run.id]);
+      db.run("UPDATE operator_events SET at = ? WHERE runId = ? AND kind = 'auto_resume'", [new Date(Date.now() - 3600_000).toISOString(), run.id]);
+      const idx = interruptAt(run.id, 'discover_files');
+      const { engine } = harness();
+      await engine.recover();
+      await engine.advance(run.id);
+      const step = listOperatorSteps(db, run.id).find(s => s.idx === idx)!;
+      if (restart <= 2) expect(`${restart}:${step.status}:${step.error ?? ''}`).toBe(`${restart}:succeeded:`);
+      else {
+        expect(step.status).toBe('blocked');
+        expect(step.error).toMatch(/already continued automatically 2 times/);
+      }
+    }
+    expect(listOperatorEvents(db, run.id).filter(e => e.kind === 'auto_resume')).toHaveLength(2);
+  });
+
+  // Build 236 review: the policy gets facts from the run's records, never assumptions.
+  const blockedError = (runId: string, idx: number) => listOperatorSteps(db, runId).find(s => s.idx === idx)!.error ?? '';
+
+  it('a read step with a recorded non-read action is interrupted, not repeated', async () => {
+    const { run } = prepare();
+    const idx = interruptAt(run.id, 'discover_files');
+    db.run("INSERT INTO operator_events (runId, stepIdx, kind, detail, at) VALUES (?, ?, 'executor', 'dispatched', ?)", [run.id, idx, new Date().toISOString()]);
+    await harness().engine.recover();
+    expect(blockedError(run.id, idx)).toMatch(/^Interrupted: .*executor \(recorded\)/);
+  });
+
+  it('a read step whose run dispatched an executor with an unknown outcome is interrupted', async () => {
+    const { run } = prepare();
+    const idx = interruptAt(run.id, 'discover_files');
+    db.run('PRAGMA foreign_keys = OFF');
+    const cols = db.all<{ name: string; notnull: number; dflt_value: unknown }>("PRAGMA table_info('bridge_tasks')");
+    const values: Record<string, unknown> = { id: 'bt_v236', attemptId: 'att_bridge_v236' };
+    for (const c of cols) if (c.notnull && c.dflt_value === null && !(c.name in values)) values[c.name] = c.name.endsWith('At') ? new Date().toISOString() : 'x';
+    db.run(`INSERT INTO bridge_tasks (${Object.keys(values).join(',')}) VALUES (${Object.keys(values).map(() => '?').join(',')})`, Object.values(values) as never[]);
+    db.run("INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt) VALUES ('ti_bridge', 'att_bridge_v236', 'write_file', '{}', 'outcome_unknown', ?)", [new Date().toISOString()]);
+    db.run('UPDATE operator_runs SET context = ? WHERE id = ?', [JSON.stringify({ ...getOperatorRun(db, run.id).context, bridgeTaskId: 'bt_v236' }), run.id]);
+    await harness().engine.recover();
+    expect(blockedError(run.id, idx)).toMatch(/^Interrupted: /);
+  });
+
+  it('a step whose checkpoint is not consistent (an earlier step without its output) is interrupted', async () => {
+    const { run } = prepare();
+    const steps = listOperatorSteps(db, run.id);
+    const discover = steps.find(s => s.kind === 'discover_files')!.idx;
+    db.run("UPDATE operator_steps SET status = 'succeeded', output = NULL WHERE runId = ? AND idx = ?", [run.id, discover]);
+    const idx = interruptAt(run.id, 'read_documents');
+    await harness().engine.recover();
+    expect(blockedError(run.id, idx)).toMatch(/no saved point to continue from/);
+  });
+
+  it('a folder step whose folder is gone is interrupted (authorization re-checked for local folders too)', async () => {
+    const { d, run } = prepare();
+    const idx = interruptAt(run.id, 'discover_files');
+    fs.rmSync(d, { recursive: true, force: true });
+    await harness().engine.recover();
+    expect(blockedError(run.id, idx)).toMatch(/no longer available to read/);
+  });
+
+  it('the backoff holds across a restart: a second continuation too soon waits, and does not count', async () => {
+    const { run } = prepare();
+    const idx = interruptAt(run.id, 'discover_files');
+    db.run("INSERT INTO operator_events (runId, stepIdx, kind, detail, at) VALUES (?, ?, 'auto_resume', 'continued after a restart (1 of 2)', ?)", [run.id, idx, new Date(Date.now() - 5_000).toISOString()]);
+    await harness().engine.recover();
+    expect(listOperatorSteps(db, run.id).find(s => s.idx === idx)!.status).toBe('running');
+    expect(listOperatorEvents(db, run.id).filter(e => e.kind === 'auto_resume')).toHaveLength(1);
+    db.run("UPDATE operator_events SET at = ? WHERE runId = ? AND kind = 'auto_resume'", [new Date(Date.now() - 10 * 60_000).toISOString(), run.id]);
+    const { engine } = harness();
+    await engine.recover();
+    await engine.advance(run.id);
+    expect(listOperatorSteps(db, run.id).find(s => s.idx === idx)!.status).toBe('succeeded');
+    expect(listOperatorEvents(db, run.id).filter(e => e.kind === 'auto_resume')).toHaveLength(2);
+  });
+});

@@ -203,6 +203,8 @@ export interface DesktopApi {
   retryGmailProbe(): Promise<GmailStatus>;
   disconnectGmail(): Promise<GmailStatus>;
   allowInboxOrganization(): Promise<GmailStatus>;
+  /** Grants Pandesh Gmail/Calendar access for the account that is already signed in (through the host). */
+  allowGoogleAccess(): Promise<GmailStatus>;
   saveGoogleOAuthClient(clientId: string, clientSecret: string): Promise<GmailStatus>;
   clearGoogleOAuthClient(): Promise<GmailStatus>;
   importGoogleOAuthClientFile(): Promise<{ cancelled: boolean; status?: GmailStatus }>;

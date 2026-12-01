@@ -24,7 +24,7 @@ import { attachBridgeExecution, claimBridgeDispatch, createPairingCode, listChec
 import { recordDirectApproval } from '../domain/bridgeApprovals';
 import {
   assertClientPlanInput, bindBridgeConsent, CLOUD_CONSENT_CARD_ACTOR, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentFor, cloudConsentScope, dispatchDevStories,
-  planDevStories, repairDevStory, resolveWorker, retryDevStory, type CloudConsentScope, type DevAgent,
+  integrationWorktree, planDevStories, repairDevStory, resolveWorker, retryDevStory, type CloudConsentScope, type DevAgent,
 } from '../runtime/kandev/devStories';
 import { startApiServer } from '../api/server';
 import { EventBroadcaster } from '../ws/broadcaster';
@@ -226,6 +226,37 @@ describe('1-3. consent metadata is Core-written only', () => {
     expect(cloudConsentFor(db, getStory(db, a))).toBe(`bridge task ${task.id}`);
     expect(listCheckpoints(db, task.id).some((c) => String(c.status) === 'consent_bound')).toBe(false);
     await expectReachesKandev(() => dispatchDevStories(db, kandev, { projectId: p.projectId, storyIds: [a] }));
+  });
+
+  it('a repository named by its 8.3 short path owns the same integration worktree as its long spelling (Build 236 carry-over c)', () => {
+    const r = repo();
+    // The 8.3 spelling, from cmd; skipped where the volume keeps no short names (then there is nothing to compare).
+    const out = spawnSync('cmd', ['/d', '/c', `for %I in ("${r}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true });
+    const short = out.stdout.trim();
+    if (process.platform !== 'win32' || !short || short.toLowerCase() === r.toLowerCase()) return;
+    const spec = { integrationBranch: 'kkd/integration-short', baseBranch: 'main' };
+    const viaShort = integrationWorktree({ ...spec, repoPath: short });
+    expect(viaShort.error).toBeUndefined();
+    const again = integrationWorktree({ ...spec, repoPath: short });
+    expect(again.error).toBeUndefined();
+    const viaLong = integrationWorktree({ ...spec, repoPath: r });
+    expect(viaLong.error).toBeUndefined();
+    expect(viaLong.dir).toBe(viaShort.dir);
+  });
+
+  it('a binding snapshot in any checkpoint other than Core\'s consent_bound row authorizes nothing', () => {
+    const p = plan([{ key: 'a', agent: 'claude' }]);
+    const a = p.stories[0].id;
+    const task = approvedBridgeTask('other-writer');
+    attachBridgeExecution(db, task.id, { projectId: p.projectId, storyId: a });
+    const scope = scopeOf(a);
+    // The same snapshot bindBridgeConsent writes, but in an ordinary task-status checkpoint.
+    db.run('INSERT INTO bridge_task_checkpoints (taskId, status, detail, snapshot, createdAt) VALUES (?, ?, ?, ?, ?)', [
+      task.id, 'running', 'status', JSON.stringify({ cloudConsentBinding: { storyId: a, digest: scope.digest, agent: scope.agent, model: scope.model } }), new Date().toISOString(),
+    ]);
+    expect(cloudConsentFor(db, getStory(db, a))).toBeNull();
+    bindBridgeConsent(db, [a], task.id);
+    expect(cloudConsentFor(db, getStory(db, a))).toBe(`bridge task ${task.id}`);
   });
 
   it('a cloud card a client created through the approvals API is not consent, even approved in the app; Core\'s own card is', async () => {

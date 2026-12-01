@@ -113,6 +113,115 @@ describe('Core process (real spawn, real HTTP)', () => {
     expect(stillRecord.instanceId).toBe(first.instanceId);
   });
 
+  it('a second Core that loses the singleton changes nothing the running Core owns (Build 236, F2/F6)', async () => {
+    const dataDir = makeDataDir();
+    const token = 'integration-test-token';
+    spawnCore(dataDir, token);
+    await waitForDiscoveryRecord(dataDir);
+    // Work the running Core owns: an open conversation anchor, a running mission, a running routine run.
+    const { openCoreDatabase } = await import('../db/openCore');
+    const { ensureCapabilityAttempt } = await import('../domain/capabilityDispatch');
+    const { createConversation } = await import('../domain/conversations');
+    const { submitRequest } = await import('../domain/submission');
+    const { createMission } = await import('../domain/missions');
+    const { db } = openCoreDatabase(path.join(dataDir, 'core.db'));
+    let anchor = '';
+    let missionId = '';
+    try {
+      anchor = ensureCapabilityAttempt(db, { correlationId: 'conv_second_core', actor: 'test', clientId: 'test-client' });
+      const conv = createConversation(db, { mode: 'baat_kar', actor: 'test' });
+      const lead = submitRequest(db, {
+        clientId: 'test-client', currentMessage: 'Check the disks and report back', requestedMode: 'baat_kar', conversationId: conv.id, workspaceRoot: dataDir,
+        capability: { hasWorkspace: true, gitCapable: false }, correlationId: 'corr-second-core', toolPermissionPolicy: {}, selectedProvider: 'ollama', selectedModel: 'gemma4:12b',
+      });
+      missionId = createMission(db, { conversationId: conv.id, parentAttemptId: lead.attempt!.id, clientId: 'test-client', objective: 'Check the disks and report what is slow', workspaceRoot: dataDir,
+        steps: [{ agentId: 'operations', title: 'Disks', brief: 'Check the disk usage of this PC and report it.' }] }).id;
+      db.run("UPDATE missions SET status = 'running' WHERE id = ?", [missionId]);
+      // A routine run in progress, with whatever columns this schema requires.
+      const cols = db.all<{ name: string; notnull: number; dflt_value: unknown; pk: number }>('PRAGMA table_info(routine_runs)');
+      const values: Record<string, unknown> = { id: 'rrun_second_core', status: 'running', startedAt: new Date().toISOString() };
+      for (const c of cols) if (!(c.name in values) && c.notnull && c.dflt_value == null) values[c.name] = c.name.endsWith('At') ? new Date().toISOString() : 'x';
+      db.run('PRAGMA foreign_keys = OFF'); // the run's own routine is not needed for this check
+      db.run(`INSERT INTO routine_runs (${Object.keys(values).join(', ')}) VALUES (${Object.keys(values).map(() => '?').join(', ')})`, Object.values(values) as never[]);
+    } finally { db.close(); }
+
+    const second = spawnCore(dataDir, token);
+    expect(await new Promise<number | null>((resolve) => second.once('exit', resolve))).toBe(0);
+
+    const { db: check } = openCoreDatabase(path.join(dataDir, 'core.db'));
+    try {
+      expect(check.get<{ status: string }>('SELECT status FROM attempts WHERE id = ?', [anchor])?.status).not.toBe('completed');
+      expect(check.get<{ status: string }>('SELECT status FROM missions WHERE id = ?', [missionId])?.status).toBe('running');
+      expect(check.get<{ status: string }>("SELECT status FROM routine_runs WHERE id = 'rrun_second_core'")?.status).toBe('running');
+    } finally { check.close(); }
+  });
+
+  it('a second Core against a held lock opens nothing: schema version, backups and the database file are untouched (Build 236 review B)', async () => {
+    const dataDir = makeDataDir();
+    const token = 'integration-test-token';
+    spawnCore(dataDir, token);
+    await waitForDiscoveryRecord(dataDir);
+    // Make the running Core's database look one schema older, as a newer build would see it: that build would back it
+    // up, prune old backups and migrate. The second Core must do none of it while the first holds the lock.
+    const { DatabaseSync } = await import('node:sqlite');
+    const raw = new DatabaseSync(path.join(dataDir, 'core.db'));
+    const latest = Number((raw.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number }).v);
+    raw.prepare('DELETE FROM schema_migrations WHERE version = ?').run(latest);
+    raw.close();
+    const backupDir = path.join(dataDir, 'migration-backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    for (let i = 0; i < 4; i += 1) fs.writeFileSync(path.join(backupDir, `core-schema1-old${i}.db`), 'x');
+    const before = { backups: fs.readdirSync(backupDir).sort(), mtime: fs.statSync(path.join(dataDir, 'core.db')).mtimeMs };
+
+    const second = spawnCore(dataDir, token);
+    let out = '';
+    second.stdout?.on('data', (d) => { out += String(d); });
+    expect(await new Promise<number | null>((resolve) => second.once('exit', resolve))).toBe(0);
+    expect(out).toMatch(/exiting before opening it/);
+
+    const check = new DatabaseSync(path.join(dataDir, 'core.db'), { readOnly: true });
+    try { expect(Number((check.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number }).v)).toBe(latest - 1); } finally { check.close(); }
+    expect(fs.readdirSync(backupDir).sort()).toEqual(before.backups);
+  });
+
+  // Build 236 review (final P0): the lock file is acquired atomically BEFORE the database is opened. Two Cores started
+  // at the same instant on a database one schema behind (both would migrate it): exactly one proceeds and migrates
+  // (one pre-migration backup), the other opens nothing. With and without a dead owner's lock left behind.
+  for (const withStaleLock of [false, true]) {
+    it(`two Cores starting at the same instant: exactly one opens and migrates the database${withStaleLock ? ' (a dead owner\'s lock is taken over by exactly one)' : ''}`, async () => {
+      const dataDir = makeDataDir();
+      const token = 'integration-test-token';
+      // A database one schema behind, made by a Core that then stopped.
+      const { openCoreDatabase } = await import('../db/openCore');
+      openCoreDatabase(path.join(dataDir, 'core.db')).db.close();
+      const { DatabaseSync } = await import('node:sqlite');
+      const raw = new DatabaseSync(path.join(dataDir, 'core.db'));
+      const latest = Number((raw.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number }).v);
+      raw.prepare('DELETE FROM schema_migrations WHERE version = ?').run(latest);
+      raw.close();
+      if (withStaleLock) {
+        fs.writeFileSync(path.join(dataDir, 'core.lock'), JSON.stringify({ instanceId: 'dead-owner', pid: 2_147_000_000, processStartedAtIso: null, port: 1, apiVersion: 1, coreVersion: 'old', heartbeatAt: new Date().toISOString(), dataDir }));
+      }
+      const outputs = ['', ''];
+      const starters = [spawnCore(dataDir, token), spawnCore(dataDir, token)];
+      starters.forEach((c, i) => { c.stdout?.on('data', (d) => { outputs[i] += String(d); }); c.stderr?.on('data', (d) => { outputs[i] += String(d); }); });
+      const exits = starters.map((c) => new Promise<number | null>((resolve) => c.once('exit', resolve)));
+      const record = await waitForDiscoveryRecord(dataDir);
+      const loserIndex = await Promise.race(exits.map((p, i) => p.then(() => i)));
+      expect(await exits[loserIndex]).toBe(0);
+      expect(outputs[loserIndex]).toMatch(/exiting before opening it/);
+      expect(outputs[loserIndex]).not.toMatch(/database upgraded/);
+      const winner = 1 - loserIndex;
+      expect(record.pid).toBe(starters[winner].pid);
+      expect(outputs[winner]).toMatch(/database upgraded/);
+      const backups = fs.readdirSync(path.join(dataDir, 'migration-backups'));
+      expect(backups).toHaveLength(1);
+      const lockNow = JSON.parse(fs.readFileSync(path.join(dataDir, 'core.lock'), 'utf8'));
+      expect(lockNow.pid).toBe(starters[winner].pid);
+      expect(lockNow.port).toBe(record.port);
+    }, 60_000);
+  }
+
   it('authenticated POST /v1/core/shutdown gracefully removes the discovery record and lock file', async () => {
     // Windows has no POSIX signals: child.kill('SIGTERM') force-terminates without running any JS
     // signal handler, so the only reliable graceful-shutdown path (and the one the real "Restart

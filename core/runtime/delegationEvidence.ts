@@ -94,7 +94,7 @@ export function buildLedger(records: readonly InvocationRecord[], report: string
     if (r.status === 'succeeded') {
       if (topics === null || isRelevantEvidence(r, topics)) ok.set(r.toolName, (ok.get(r.toolName) ?? 0) + 1);
       else ranButUnrelated.add(r.toolName);
-    } else if (r.status !== 'running') failed.add(r.toolName);
+    } else if (r.status !== 'running' && r.status !== 'pending' && r.status !== 'outcome_unknown') failed.add(r.toolName);
   }
   const unbacked = citedTools(report, knownToolNames).filter((t) => !ok.has(t) && !NOT_EVIDENCE.has(t));
   return { verified: [...ok].map(([tool, count]) => ({ tool, count })), unrelated: [...ranButUnrelated].filter((t) => !ok.has(t)), failed: [...failed].filter((t) => !ok.has(t)), unbacked, totalCalls: counted.length };

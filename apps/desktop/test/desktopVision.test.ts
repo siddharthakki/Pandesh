@@ -50,6 +50,12 @@ describe('choosing the model for an image', () => {
   it('returns null when nothing installed can see images (the caller must say so, not guess)', () => {
     expect(chooseVisionModel({ selectedModel: 'lfm:24b', isAuto: false, visionModels: [] })).toBeNull();
   });
+  // C1 (Build 236): Auto uses only approved models, in the approved order.
+  it('Auto never picks an unapproved vision model, and prefers the primary over the light model', () => {
+    expect(chooseVisionModel({ selectedModel: '', isAuto: true, visionModels: ['gemma4:e4b', 'llava:13b'] })).toBeNull();
+    expect(chooseVisionModel({ selectedModel: '', isAuto: true, visionModels: ['qwen2.5vl:7b', 'gemma4:12b', 'gemma4:26b-a4b-it-qat'] }))
+      .toMatchObject({ model: 'gemma4:26b-a4b-it-qat' });
+  });
 });
 
 describe('frozen selection evidence', () => {

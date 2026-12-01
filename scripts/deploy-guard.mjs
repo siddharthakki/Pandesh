@@ -1,48 +1,28 @@
-// Deploy idle guard: prints one JSON line {"busy":bool,"reasons":[...]} read from the production core.db (read-only).
-// Fails closed: any error reading the database counts as busy. Exit code 0 = idle, 2 = busy or unreadable.
-// Used by scripts/deploy-core-fast.ps1 (and any full deploy) before stopping production. Never writes anything.
-import { DatabaseSync } from 'node:sqlite';
+// Deploy idle guard: prints one JSON line {"busy":bool,"reasons":[...]}. Exit code 0 = idle, 2 = busy or unknown.
+// Build 237: ONE idle signal. The guard asks the running Core (GET /v1/core/update-readiness, the same answer the in-app
+// updater and the installer use) instead of guessing from database rows. Core judges work by the one owner-liveness rule,
+// so a "running" row nobody owns any more no longer blocks a deploy, and a long quiet job still does.
+// Fails closed: no core.json / token, a Core that does not answer, or an unreadable answer all count as busy.
+// Used by scripts/deploy-core-fast.ps1 (and any full deploy) before stopping production. Read-only: never writes anything.
+import fs from 'node:fs';
 import path from 'node:path';
 
-const MIN = 60_000;
-const reasons = [];
+const dataDir = process.env.KARKEDIKHA_DESKTOP_DATA_DIR || path.join(process.env.LOCALAPPDATA ?? '', 'KarkeDikha', 'desktop');
+let out;
 try {
-  const db = new DatabaseSync(path.join(process.env.LOCALAPPDATA, 'KarkeDikha', 'desktop', 'core.db'), { readOnly: true });
-  const one = (sql, ...p) => db.prepare(sql).get(...p);
-  const all = (sql, ...p) => db.prepare(sql).all(...p);
-  const now = Date.now();
-  const ago = (iso) => (iso ? (now - Date.parse(iso)) / MIN : Infinity);
-
-  const lastUser = one("SELECT MAX(createdAt) AS t FROM conversation_messages WHERE role='user'").t;
-  if (ago(lastUser) < 5) reasons.push(`user message ${ago(lastUser).toFixed(1)} min ago (< 5)`);
-
-  // Any running attempt blocks, however long it has been quiet: a long model call or tool run does not touch the row.
-  // Rows that have said "running" for over 12 h are crashed leftovers, not work.
-  for (const a of all("SELECT id, updatedAt FROM attempts WHERE status = 'running'")) {
-    if (ago(a.updatedAt) < 12 * 60) reasons.push(`attempt ${a.id} is running (quiet for ${ago(a.updatedAt).toFixed(1)} min)`);
-  }
-  for (const a of all("SELECT id, updatedAt FROM attempts WHERE status = 'created'")) {
-    if (ago(a.updatedAt) < 10) reasons.push(`attempt ${a.id} was just created`);
-  }
-  for (const t of all("SELECT id, startedAt FROM tool_invocations WHERE status IN ('running','started','in_progress')")) {
-    if (ago(t.startedAt) < 12 * 60) reasons.push(`tool call ${t.id} in flight`);
-  }
-  for (const m of all("SELECT id, updatedAt FROM missions WHERE status NOT IN ('completed','completed_with_issues','cancelled','interrupted','failed')")) {
-    if (ago(m.updatedAt) < 12 * 60) reasons.push(`mission ${m.id} is active`);
-  }
-  for (const b of all("SELECT id, updatedAt FROM background_tasks WHERE status IN ('running','queued','pending')")) {
-    if (ago(b.updatedAt) < 12 * 60) reasons.push(`background task ${b.id} is ${'active'}`);
-  }
-  // A scheduled task about to fire (or that just fired) would be cut off by a restart.
-  for (const s of all("SELECT id, nextRunAt FROM scheduled_tasks WHERE nextRunAt IS NOT NULL")) {
-    const d = (Date.parse(s.nextRunAt) - now) / MIN;
-    if (d > -2 && d < 5) reasons.push(`scheduled task ${s.id} runs in ${d.toFixed(1)} min`);
-  }
-  // Anything at all written to the event log in the last 2 minutes means Core is doing something.
-  const lastEvent = one('SELECT MAX(createdAt) AS t FROM runtime_events').t;
-  if (ago(lastEvent) < 2) reasons.push(`runtime event ${(ago(lastEvent) * 60).toFixed(0)} s ago`);
+  const record = JSON.parse(fs.readFileSync(path.join(dataDir, 'core.json'), 'utf8'));
+  const token = fs.readFileSync(path.join(dataDir, 'core.token'), 'utf8').trim();
+  if (!Number.isInteger(record.port) || !token) throw new Error('core.json or core.token is incomplete');
+  const res = await fetch(`http://127.0.0.1:${record.port}/v1/core/update-readiness`, {
+    headers: { Authorization: `Bearer ${token}`, 'X-Client-Id': 'deploy-guard' },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) throw new Error(`Core answered HTTP ${res.status}`);
+  const r = await res.json();
+  if (typeof r.idle !== 'boolean' || !Array.isArray(r.reasons)) throw new Error('Core is too old to report readiness (no "idle")');
+  out = { busy: !r.idle, reasons: r.idle ? [] : r.reasons.map(String) };
 } catch (error) {
-  reasons.push(`guard could not read the database: ${(error && error.message) || error}`);
+  out = { busy: true, reasons: [`guard could not read Core's readiness: ${(error && error.message) || error}`] };
 }
-console.log(JSON.stringify({ busy: reasons.length > 0, reasons }));
-process.exit(reasons.length ? 2 : 0);
+console.log(JSON.stringify(out));
+process.exit(out.busy ? 2 : 0);

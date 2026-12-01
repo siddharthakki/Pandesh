@@ -75,12 +75,29 @@ export interface StartApiServerOptions {
    * (`POST /v1/gmail/summarize-thread`). Production always uses a fresh,
    * local-only `OllamaModelBackend`, independent of `executor`'s own backend. */
   gmailSummaryBackend?: ModelBackend;
+  /**
+   * Build 236 (F2/F6): listen, but start no background loop and answer nothing but `GET /v1/health` (503 otherwise)
+   * until `startLoops()` is called. The production Core calls it only after it holds the singleton lock, so a Core that
+   * loses the race never changes anything the running Core owns. Tests that omit it start as before.
+   */
+  deferLoops?: boolean;
 }
 
 export interface RunningApiServer {
   server: http.Server;
   port: number;
   close(): Promise<void>;
+  /** Starts the background loops and opens every route (idempotent). Returns nothing to await. */
+  startLoops(): void;
+  /** Stops every background loop this server started (idempotent). */
+  stopLoops(): void;
+  /**
+   * Build 236 (F3): Core is shutting down. Stops the loops, makes the executor start nothing new (no reroute successor
+   * either), and answers every non-read request with 503. Reads keep answering until the server closes.
+   */
+  beginShutdown(): void;
+  /** The executor this server runs attempts on. */
+  executor: RuntimeExecutor;
 }
 
 function readBody(req: http.IncomingMessage): Promise<unknown> {
@@ -232,29 +249,48 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
   };
   const operatorToken = options.operatorToken ?? process.env.KARKEDIKHA_OPERATOR_TOKEN ?? crypto.randomBytes(32).toString('hex');
   const hostToken = options.hostToken ?? process.env.KARKEDIKHA_HOST_TOKEN ?? crypto.randomBytes(32).toString('hex');
-  if (options.scheduler) {
-    startScheduledTaskLoop(options.db, options.broadcaster, executor, 30_000, {
-      connectorRegistry,
-      cwd: options.dataDir,
-      ...(options.scout ? { scout: options.scout } : {}),
-    });
-    startDevStoryLoop(options.db, options.broadcaster);
-    startPandaBridgeLoop({ db: options.db, kandev: new KandevClient(), dataDir: options.dataDir, executor, services: bridgeServices(options.dataDir) });
-    // The promise keeper: open commitments whose due moment has arrived are
-    // checked against live mail. It runs in Core, so it keeps working while
-    // the desktop window is closed, and it only ever reads.
-    startFollowUpCheckLoop(options.db, options.broadcaster, 60_000, {
-      connectorRegistry,
-      cwd: options.dataDir,
-    });
-    startBackgroundTaskLoop(options.db, options.broadcaster, 5_000, {
-      connectorRegistry,
-      cwd: options.dataDir,
-    });
-  }
-  // A cancellation whose owner stopped heart-beating must still reach a terminal
-  // state, even when no client is watching at the time.
-  startCancellationRecoveryLoop(options.db, options.broadcaster, executor);
+  const stops: Array<() => void> = [];
+  const keep = (stop: unknown) => { if (typeof stop === 'function') stops.push(stop as () => void); };
+  let loopsStarted = false;
+  let stopped = false;
+  const startLoops = (): void => {
+    if (loopsStarted || stopped) return;
+    loopsStarted = true;
+    if (options.scheduler) {
+      keep(startScheduledTaskLoop(options.db, options.broadcaster, executor, 30_000, {
+        connectorRegistry,
+        cwd: options.dataDir,
+        ...(options.scout ? { scout: options.scout } : {}),
+      }));
+      keep(startDevStoryLoop(options.db, options.broadcaster));
+      keep(startPandaBridgeLoop({ db: options.db, kandev: new KandevClient(), dataDir: options.dataDir, executor, services: bridgeServices(options.dataDir) }));
+      // The promise keeper: open commitments whose due moment has arrived are
+      // checked against live mail. It runs in Core, so it keeps working while
+      // the desktop window is closed, and it only ever reads.
+      keep(startFollowUpCheckLoop(options.db, options.broadcaster, 60_000, {
+        connectorRegistry,
+        cwd: options.dataDir,
+      }));
+      keep(startBackgroundTaskLoop(options.db, options.broadcaster, 5_000, {
+        connectorRegistry,
+        cwd: options.dataDir,
+      }));
+    }
+    // A cancellation whose owner stopped heart-beating must still reach a terminal
+    // state, even when no client is watching at the time.
+    keep(startCancellationRecoveryLoop(options.db, options.broadcaster, executor));
+  };
+  const stopLoops = (): void => {
+    stopped = true;
+    for (const stop of stops.splice(0)) { try { stop(); } catch { /* already stopped */ } }
+  };
+  let shuttingDown = false;
+  const beginShutdown = (): void => {
+    shuttingDown = true;
+    stopLoops();
+    executor.beginShutdown();
+  };
+  if (!options.deferLoops) startLoops();
   const router = buildRouter(options.broadcaster, coreInfo, options.onShutdown, executor, researchRunner, capabilityRegistry, connectorRegistry, options.gmailSummaryBackend, { dataDir: options.dataDir });
 
   const server = http.createServer(async (req, res) => {
@@ -263,6 +299,21 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const routeKey = `${req.method} ${url.pathname}`;
+
+      // Until this Core holds the singleton lock (deferLoops), it serves nothing that reads or changes state.
+      if (!loopsStarted && !UNAUTHENTICATED_ROUTES.has(routeKey)) {
+        const { body } = toHttpError(new CoreError('conflict', 'Core is starting and does not hold its database yet; try again in a moment', { reason: 'core_starting' }), correlationId);
+        res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '1' });
+        res.end(JSON.stringify(body));
+        return;
+      }
+      // Build 236 (F3): while Core shuts down it starts nothing new. Reads still answer.
+      if (shuttingDown && req.method !== 'GET' && req.method !== 'HEAD') {
+        const { body } = toHttpError(new CoreError('conflict', 'Pandesh Core is shutting down and is not starting anything new; try again after it restarts', { reason: 'core_shutting_down' }), correlationId);
+        res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '5' });
+        res.end(JSON.stringify(body));
+        return;
+      }
 
       if (!UNAUTHENTICATED_ROUTES.has(routeKey)) {
         const token = extractBearerToken(req.headers.authorization);
@@ -343,7 +394,12 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
       resolve({
         server,
         port,
+        executor,
+        startLoops,
+        stopLoops,
+        beginShutdown,
         close() {
+          stopLoops();
           return new Promise((res, rej) => {
             server.close((err) => (err ? rej(err) : res()));
           });

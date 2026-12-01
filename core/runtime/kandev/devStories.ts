@@ -508,7 +508,8 @@ export function cloudConsentFor(db: CoreDatabase, story: StoryRecord): string | 
   // into the task's own audit trail when it created the story (bindBridgeConsent). No client can write that trail; shared project
   // names prove nothing; a story whose text, spec, worker or model changed since needs fresh consent.
   const bindings = db.all<{ taskId: string; snapshot: string }>(
-    `SELECT taskId, snapshot FROM bridge_task_checkpoints WHERE substr(snapshot, 1, ?) = ? AND instr(snapshot, ?) > 0 AND instr(snapshot, ?) > 0 ORDER BY id`,
+    // Only the row bindBridgeConsent writes: its own status, which no other checkpoint writer uses.
+    `SELECT taskId, snapshot FROM bridge_task_checkpoints WHERE status = 'consent_bound' AND substr(snapshot, 1, ?) = ? AND instr(snapshot, ?) > 0 AND instr(snapshot, ?) > 0 ORDER BY id`,
     [BINDING_PREFIX.length, BINDING_PREFIX, story.id, scope.digest],
   );
   for (const row of bindings) {
@@ -940,15 +941,30 @@ function changedFiles(worktree: string, base: string): string[] {
   return [...new Set([...committed, ...dirty].map(s => s.trim()).filter(Boolean))];
 }
 
+/**
+ * One spelling per folder: the native realpath (an 8.3 short name such as C:\Users\RUNNER~1, a junction, or a different
+ * letter case all resolve to the folder's own long path), with forward slashes, lower case. Paths that cannot be resolved
+ * are compared as spelled.
+ */
+export function realPathKey(p: string): string {
+  let resolved = path.resolve(p);
+  try { resolved = fs.realpathSync.native(resolved); } catch { /* compared as spelled */ }
+  return resolved.replace(/\\/g, '/').toLowerCase();
+}
+
 /** The integration worktree lives beside Kandev's data, never in the user's checkout. */
-function integrationWorktree(spec: DevStorySpec): { dir: string; error?: string } {
+export function integrationWorktree(spec: Pick<DevStorySpec, 'repoPath' | 'integrationBranch' | 'baseBranch'>): { dir: string; error?: string } {
   const home = process.env.KARKEDIKHA_KANDEV_HOME || path.join(process.env.USERPROFILE || process.env.HOME || '.', '.kkd-kandev');
-  const key = `${path.basename(spec.repoPath)}-${createHash('sha1').update(path.resolve(spec.repoPath).toLowerCase()).digest('hex').slice(0, 8)}`;
-  const dir = path.join(home, 'kkd-integration', key);
+  const keyFor = (name: string, spelling: string) => `${name}-${createHash('sha1').update(spelling).digest('hex').slice(0, 8)}`;
+  const real = realPathKey(spec.repoPath);
+  // Keyed by the repository's real folder, so every spelling of it shares one worktree. A worktree created by an earlier
+  // build under the spelling it was given is kept (its branch is checked out there; a second worktree could not take it).
+  const legacy = path.join(home, 'kkd-integration', keyFor(path.basename(spec.repoPath), path.resolve(spec.repoPath).toLowerCase()));
+  const dir = fs.existsSync(path.join(legacy, '.git')) ? legacy : path.join(home, 'kkd-integration', keyFor(path.basename(real), real));
   if (fs.existsSync(path.join(dir, '.git'))) {
     // Trust an existing worktree only if it belongs to this repository and branch.
-    const common = git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']).out.replace(/\\/g, '/').toLowerCase();
-    const mine = path.resolve(spec.repoPath, '.git').replace(/\\/g, '/').toLowerCase();
+    const common = realPathKey(git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']).out);
+    const mine = realPathKey(path.join(spec.repoPath, '.git'));
     if (common === mine && git(dir, ['branch', '--show-current']).out === spec.integrationBranch) return { dir };
     return { dir, error: `${dir} is not this repository's integration worktree for ${spec.integrationBranch}` };
   }
@@ -1807,11 +1823,7 @@ function reconcileWorktree(spec: DevStorySpec, session: KandevSession): Reconcil
   // Compared where the paths really are: git reports the repository's full spelling, a story may hold an 8.3 short
   // or junction spelling of the same folder (Build 161 audit; the CI-only kandevStoryAcceptance failure). A junction
   // that points elsewhere now resolves to where it points, which only makes these checks stricter.
-  const norm = (p: string) => {
-    let resolved = path.resolve(p);
-    try { resolved = fs.realpathSync.native(resolved); } catch { /* compared as spelled */ }
-    return resolved.replace(/\\/g, '/').toLowerCase();
-  };
+  const norm = realPathKey;
   if (!norm(worktree).startsWith(`${norm(path.join(kandevHome(), 'tasks'))}/`)) return { error: 'the worktree is not one of Kandev\'s task worktrees' };
   const common = git(worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']).out;
   if (!common || norm(common) !== norm(path.join(spec.repoPath, '.git'))) return { error: 'the worktree belongs to a different repository than this story\'s' };

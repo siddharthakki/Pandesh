@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { CoreLauncher, defaultCorePath } from '../../../../src/core-client/CoreLauncher';
 import { CoreClient } from '../../../../src/core-client/CoreClient';
 import { discardForeignDiscoveryRecord, lifecycleAddress, probeOwnedCore } from '../../../../src/core-client/coreOwnership';
-import type { RuntimeEventRecord, RuntimeTokenFrame, ConnectorId, ApprovalRecord, CapabilityDispatchResult } from '../../../../core/shared/wireTypes';
+import type { RuntimeEventRecord, RuntimeTokenFrame, ConnectorId, ConnectorStatus, ApprovalRecord, CapabilityDispatchResult } from '../../../../core/shared/wireTypes';
 import {
   assertLocalModelInstalled,
   buildDesktopCoreExtraEnv,
@@ -70,6 +70,7 @@ import {
 import { resolveHostBrowserBin } from '../../../../core/runtime/hostBrowserBin';
 import { reapOrphanedBrowsers } from '../../../../core/runtime/browserSession';
 import { AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL } from '../../../../core/domain/modelRouting';
+import { isApprovedLocalModel } from '../../../../core/shared/approvedModels';
 import { getOrCreateDesktopClientId, getOrCreateDesktopToken, getOrCreateHostToken } from './desktopToken';
 import {
   checkWorkspaceFolder, clearWorkspaceRecord, folderInside, isWorkspaceAccess, readRecentWorkspaces, readWorkspaceRecord,
@@ -277,6 +278,13 @@ function frozenModeOf(request: { toolPermissionPolicy?: Record<string, unknown> 
   return mode === 'auto' || mode === 'plan' ? mode : 'ask';
 }
 
+/**
+ * Build 236 (F3): how long the host waits for Core to exit after asking it to shut down. Core's shutdown gives work in
+ * flight up to 30 s, unwinds aborted executions for up to 5 s, then closes; the host, the installer and the deploy
+ * scripts all wait longer than that before they force-stop it.
+ */
+export const CORE_SHUTDOWN_WAIT_MS = 45_000;
+
 export class DesktopSession {
   readonly dataDir: string;
   readonly token: string;
@@ -383,6 +391,8 @@ export class DesktopSession {
   /** Last failed browser sign-in (never a token). Cleared on the next attempt. */
   private googleConnectError: string | null = null;
   private googleConnecting = false;
+  /** Core's read grant for Gmail / Calendar (a signed-in account can still have none). Null until Core has answered. */
+  private googleCoreAccess: { gmail: boolean; calendar: boolean } | null = null;
   /** A single in-flight Gmail UI action approval, entirely independent of
    * the chat/task `this.pending` slot — Gmail's Search/Thread/Draft surface
    * is driven directly by the renderer, never by a Saath Kar attempt. */
@@ -1040,6 +1050,7 @@ export class DesktopSession {
       calendarAccess: cache.scopes.includes(GOOGLE_CALENDAR_SCOPE) ? 'granted' : 'not_granted',
       inboxOrganization: cache.scopes.includes(GMAIL_MODIFY_SCOPE) ? 'granted' : 'not_granted',
       calendarBlocker: cache.calendarBlocker,
+      coreAccess: this.googleCoreAccess,
       helperStaged: this.googleHelperPath() !== null,
       recovery: classifyGoogleError(failure),
     };
@@ -1105,13 +1116,47 @@ export class DesktopSession {
     } finally {
       this.googleConnecting = false;
     }
+    await this.refreshGoogleCoreAccess();
     return this.gmailStatus();
+  }
+
+  /**
+   * "Allow" on a Google account that is still signed in but whose Pandesh access is not granted (Build 236: Build 235 withdrew
+   * grants that no person had made; the only way back was Disconnect → Connect Google). The person's click in the app, sent
+   * through the host like every grant, so Core records it as a person's decision. Nothing else changes.
+   */
+  async allowGoogleAccess(): Promise<DesktopSnapshot['gmail']> {
+    this.googleConnectError = null;
+    try {
+      await this.grantGmailPermissions();
+    } catch (err) {
+      this.googleConnectError = err instanceof Error ? err.message : String(err);
+    }
+    await this.refreshGoogleCoreAccess();
+    return this.gmailStatus();
+  }
+
+  /** Core's own read grant for Gmail and Calendar; unknown (null) until Core has answered once. */
+  private async refreshGoogleCoreAccess(): Promise<void> {
+    try {
+      const { connectors } = await this.requireClient().listConnectors();
+      this.setGoogleCoreAccess(connectors);
+    } catch {
+      /* unknown: the card keeps its sign-in wording */
+    }
+  }
+
+  private setGoogleCoreAccess(connectors: ConnectorStatus[]): void {
+    const read = (id: string) => Boolean(connectors.find((c) => c.id === id)?.permissions?.read);
+    if (!connectors.some((c) => c.id === 'gmail')) return;
+    this.googleCoreAccess = { gmail: read('gmail'), calendar: read('google_calendar') };
   }
 
   async disconnectGmail(): Promise<DesktopSnapshot['gmail']> {
     this.googleConnectError = null;
     await this.gmailTokenManager.disconnect();
     await this.revokeGmailPermissions();
+    await this.refreshGoogleCoreAccess();
     this.pendingGmailApproval = null;
     return this.gmailStatus();
   }
@@ -1136,6 +1181,7 @@ export class DesktopSession {
    * without touching OAuth connection state at all. */
   async retryGmailProbe(): Promise<DesktopSnapshot['gmail']> {
     await this.gmailTokenManager.retryProbe();
+    await this.refreshGoogleCoreAccess();
     return this.gmailStatus();
   }
 
@@ -1497,6 +1543,7 @@ export class DesktopSession {
     this.client = client;
     this.coreBaseUrl = baseUrl;
     await client.start();
+    void this.refreshGoogleCoreAccess();
   }
 
   /**
@@ -1737,7 +1784,8 @@ export class DesktopSession {
     try {
       this.installedModels = await listInstalledOllamaModels(apiBase);
       this.modelServerReachable = true;
-      if (!this.operatorSelectedModel && this.installedModels.length === 1) {
+      // The only installed model is adopted as the selection only when it is an approved one (C1, Build 236).
+      if (!this.operatorSelectedModel && this.installedModels.length === 1 && isApprovedLocalModel(this.installedModels[0])) {
         this.operatorSelectedModel = this.installedModels[0];
         writeSelectedModel(this.dataDir, this.operatorSelectedModel);
       }
@@ -2496,7 +2544,10 @@ export class DesktopSession {
       const visionModels = await fetchOllamaVisionModels(this.provider?.apiBase ?? 'http://127.0.0.1:11434', [...this.installedModels]);
       visionChoice = chooseVisionModel({ selectedModel: isAutoModel ? '' : model, isAuto: isAutoModel, visionModels });
       if (!visionChoice) {
-        throw new Error('None of your installed models can see images. Install a vision model (for example: ollama pull gemma4:12b) and try again.');
+        // C1 (Build 236): Auto uses only approved models; one outside the list is the person's to pick by hand.
+        throw new Error(visionModels.length
+          ? `None of the approved models that can see images is installed, so Auto did not pick one. Vision-capable models you have installed and can pick by hand: ${visionModels.join(', ')}.`
+          : 'None of your installed models can see images. Install a vision model (for example: ollama pull gemma4:12b) and try again.');
       }
       if (visionChoice.differsFromSelection) {
         // The person chose this model explicitly: say what it lacks and offer alternatives; never swap it silently.
@@ -3288,17 +3339,12 @@ export class DesktopSession {
    * to terminate cleanly so installed binaries and file handles are released.
    */
   async shutdown(options?: { timeoutMs?: number }): Promise<void> {
-    const timeoutMs = options?.timeoutMs ?? 5000;
+    // Core's own shutdown gives work in flight up to 30 s, settles what is left (5 s to unwind), then closes: wait longer.
+    const timeoutMs = options?.timeoutMs ?? CORE_SHUTDOWN_WAIT_MS;
 
-    // 1. Drain or safely interrupt active in-flight attempt if running
-    if (this.active?.attemptId) {
-      try {
-        this.options.log?.(`Interrupting active attempt ${this.active.attemptId} before shutdown`);
-        await this.client?.cancelAttempt(this.active.attemptId);
-      } catch (err) {
-        this.options.log?.(`Failed to cancel active attempt: ${(err as Error).message}`);
-      }
-    }
+    // 1. Build 236 (decision 6): the active attempt is NOT cancelled here. A cancellation is the user's Stop; a shutdown
+    //    is not. Core's shutdown settles it as "Interrupted:" (its open tool calls unknown), which can be resumed.
+    if (this.active?.attemptId) this.options.log?.(`Active attempt ${this.active.attemptId} is left to Core's shutdown (settled as interrupted, resumable)`);
 
     // 2. Authenticated shutdown of THIS profile's Core. core.json and
     //    core.token are plain files: a copied profile carries both, and
@@ -3476,6 +3522,7 @@ export class DesktopSession {
       // defaults rather than blocking the whole Everyday Tools refresh.
       client.listConnectors().catch(() => ({ connectors: [] })),
     ]);
+    this.setGoogleCoreAccess(connectorsResult.connectors);
     this.everydayTools = {
       timezone,
       alertsWhileClosed: true,

@@ -20,6 +20,12 @@ export function startDelegation(db: CoreDatabase, input: {
   defaults?: DelegationDefaults; workspaceRoot?: string | null;
   /** `own` = the child gets its own conversation (its transcript is the result record); `parent` = the parent's conversation. */
   conversation: 'own' | 'parent';
+  /**
+   * Build 236 review (A): the earlier child this one re-runs (a continued mission step). Linked as its predecessor, so
+   * the replay guard sees every call the earlier child made — one whose outcome is unknown included — and never
+   * repeats it blindly.
+   */
+  predecessorAttemptId?: string | null;
 }): StartedDelegation {
   const parent = db.get<{ requestId: string; conversationId: string | null }>('SELECT a.requestId AS requestId, q.conversationId AS conversationId FROM attempts a JOIN requests q ON q.id = a.requestId WHERE a.id = ?', [input.parentAttemptId]);
   if (!parent) throw new CoreError('not_found', `parent task '${input.parentAttemptId}' does not exist`);
@@ -53,6 +59,10 @@ export function startDelegation(db: CoreDatabase, input: {
       correlationId: `delegation:${handoff.id}`,
       idempotencyKey: `delegation:${handoff.id}`,
     } as Parameters<typeof submitRequest>[1]);
+    // Build 237 (F4): the child is owned by the attempt that delegated it (a mission step by the mission's lead turn), so
+    // a Stop on that turn reaches it. Before, only agent_handoffs knew, and the generic propagation never fired.
+    const predecessor = input.predecessorAttemptId && db.get('SELECT id FROM attempts WHERE id = ?', [input.predecessorAttemptId]) ? input.predecessorAttemptId : null;
+    db.run('UPDATE attempts SET parentAttemptId = ?, predecessorAttemptId = COALESCE(?, predecessorAttemptId) WHERE id = ?', [input.parentAttemptId, predecessor, submitted.attempt.id]);
     // A parent without its own agent scope is an ordinary Pandesh turn: it delegates within the user's turn
     // (the conversation's folder; internet only with the user's OK).
     const parentEffective = parentScope ?? chiefDelegationScope(workspaceRoot);

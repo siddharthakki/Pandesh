@@ -27,7 +27,9 @@ import { providerDeclaresNoChat } from '../domain/empiricalRouting';
 import { cloudProviderLabel } from './attemptModelBackend';
 import type { PreferredCloudModel } from './cloudCredentials';
 import { detectGpu } from './hardwareCapacity';
-import { estimateModelBytes, gpuBudgetBytes, modelMemoryProfile, showModel, type ModelMemoryProfile } from './ollamaModelInfo';
+import { clearModelInfoCache, estimateModelBytes, gpuBudgetBytes, modelMemoryProfile, showModel, type ModelMemoryProfile } from './ollamaModelInfo';
+import { clearOllamaCapabilitiesCache } from './ollamaCatalog';
+import { APPROVED_LOCAL_MODELS, approvedRank, isApprovedLocalModel } from '../shared/approvedModels';
 
 /** The context size Pandesh runs local models at (piAgentEngine PI_CONTEXT_WINDOW). */
 const ESCALATION_NUM_CTX = 32_768;
@@ -54,9 +56,8 @@ export type EscalationPlan =
   | { kind: 'escalate'; model: string; reason: string }
   | { kind: 'exhausted'; reason: string };
 
-/** Models never chosen automatically: modified "uncensored" variants are the owner's to pick by hand. */
-const NOT_AUTO = /abliterat|uncensor|heretic|jailbr/i;
-const CODING_REQUEST = /\b(?:code|coding|script|program|app|widget|website|web\s*page|dashboard|function|bug|compile|build|python|javascript|typescript|html|css|api)\b/i;
+/** A model Ollama has loaded right now (`/api/ps`): its measured footprint, not an estimate. */
+export interface ResidentModel { sizeBytes: number; vramBytes: number; contextLength: number }
 
 export function parseParamsB(text: string | undefined): number | undefined {
   const m = String(text ?? '').trim().match(/^([\d.]+)\s*([BMK])?/i);
@@ -67,15 +68,28 @@ export function parseParamsB(text: string | undefined): number | undefined {
   return unit === 'B' ? n : unit === 'M' ? n / 1000 : n / 1_000_000;
 }
 
-/**
- * The next model to try: the strongest installed local model that can chat (and use tools, when the task needs them),
- * has not tried this task yet, and is at least as strong as the strongest one that already tried. Strength is the
- * parameter count Ollama reports; ties go to a coding model for a coding request and a general one otherwise, then to
- * the name.
- */
 /** How far past the GPU budget a model may be and still be used with part of it on the CPU. */
 const PARTIAL_OFFLOAD_FACTOR = 1.5;
 
+/**
+ * What a model needs in graphics memory to run this task at Pandesh's context size. For a model Ollama has loaded, its
+ * measured footprint counts (G, Build 236): the existing allocation is already there, so only the context cache it still
+ * has to grow is added. Otherwise the estimate. `onCpu`: it is loaded right now with part of it on the CPU.
+ */
+function memoryNeed(m: InstalledModel, resident: ResidentModel | undefined): { bytes?: number; measured: boolean; onCpu: boolean } {
+  if (!resident || resident.sizeBytes <= 0) return { bytes: m.estimatedBytes, measured: false, onCpu: false };
+  const onCpu = resident.vramBytes < resident.sizeBytes;
+  if (resident.contextLength >= ESCALATION_NUM_CTX) return { bytes: resident.sizeBytes, measured: true, onCpu };
+  const kv32 = m.memory?.kvByCtx.find((k) => k.ctx === ESCALATION_NUM_CTX)?.bytes;
+  const growth = kv32 === undefined ? 0 : Math.max(0, kv32 * (1 - resident.contextLength / ESCALATION_NUM_CTX));
+  return { bytes: resident.sizeBytes + growth, measured: true, onCpu };
+}
+
+/**
+ * The next model to try (C1, Build 236): the first owner-approved model, in the approved order, that is installed, can
+ * chat (and use tools / see, when the task needs it), has not tried this task yet, and is not weaker than the strongest one
+ * that already tried. A model outside the approved list is never chosen; when none is left the limitation is reported.
+ */
 export function planEscalation(input: {
   usedModels: readonly string[];
   installed: readonly InstalledModel[];
@@ -85,54 +99,84 @@ export function planEscalation(input: {
   escalationsSoFar: number;
   /** Usable GPU memory. A model that would not fit runs partly on the CPU: far slower, and it blocks the next turns. */
   gpuBudgetBytes?: number;
+  /** The owner-approved local models; defaults to the production list. */
+  approved?: readonly string[];
+  /** Models Ollama has loaded right now (`/api/ps`), by name: their measured footprint replaces the estimate. */
+  resident?: ReadonlyMap<string, ResidentModel>;
 }): EscalationPlan {
   if (input.escalationsSoFar >= MAX_ESCALATIONS) {
     return { kind: 'exhausted', reason: `${input.escalationsSoFar} stronger model${input.escalationsSoFar === 1 ? '' : 's'} already tried (the limit is ${MAX_ESCALATIONS})` };
   }
+  const approved = input.approved ?? APPROVED_LOCAL_MODELS;
   const used = new Set(input.usedModels);
   const sizeOf = (name: string) => input.installed.find((m) => m.name === name)?.paramsB;
   const floor = Math.max(0, ...input.usedModels.map((m) => sizeOf(m) ?? 0));
-  const coding = CODING_REQUEST.test(input.requestText);
   const candidates = input.installed.filter((m) =>
     !used.has(m.name)
-    && !NOT_AUTO.test(m.name)
+    && isApprovedLocalModel(m.name, approved)
     && !providerDeclaresNoChat(m.capabilities)
     && m.capabilities.includes('completion')
     && (!input.needsTools || m.capabilities.includes('tools'))
     && (!input.needsVision || m.capabilities.includes('vision'))
     && m.paramsB !== undefined && m.paramsB >= floor);
-  const fitsGpu = (m: InstalledModel) => input.gpuBudgetBytes === undefined || m.estimatedBytes === undefined || m.estimatedBytes <= input.gpuBudgetBytes;
+  const need = (m: InstalledModel) => memoryNeed(m, input.resident?.get(m.name));
+  const fitsGpu = (m: InstalledModel) => {
+    const n = need(m);
+    if (n.onCpu) return false;
+    return input.gpuBudgetBytes === undefined || n.bytes === undefined || n.bytes <= input.gpuBudgetBytes;
+  };
   // A model that does not fully fit still runs: Ollama keeps part of it on the CPU. Measured 2026-11-29 on this PC: Qwen3.8 27B
   // (about 24 GiB at 32K) ran at 6-32 s per answer with roughly a quarter of it on the CPU. It is the last resort, used only
-  // when no stronger model fits entirely, and only up to PARTIAL_OFFLOAD_FACTOR times the GPU budget (the rest must fit in RAM).
+  // when no approved model fits entirely, and only up to PARTIAL_OFFLOAD_FACTOR times the GPU budget (the rest must fit in RAM).
+  // A model already loaded partly on the CPU is a measured partial offload (it is running as it is), never "does not fit".
   const fitting = candidates.filter(fitsGpu);
-  const offloadable = candidates.filter((m) => !fitsGpu(m) && input.gpuBudgetBytes !== undefined && m.estimatedBytes !== undefined && m.estimatedBytes <= input.gpuBudgetBytes * PARTIAL_OFFLOAD_FACTOR);
+  const offloadable = candidates.filter((m) => {
+    if (fitsGpu(m)) return false;
+    const n = need(m);
+    if (n.measured && n.onCpu) return true;
+    return input.gpuBudgetBytes !== undefined && n.bytes !== undefined && n.bytes <= input.gpuBudgetBytes * PARTIAL_OFFLOAD_FACTOR;
+  });
   const usingOffload = fitting.length === 0 && offloadable.length > 0;
-  candidates.length = 0;
-  candidates.push(...(usingOffload ? offloadable : fitting));
-  candidates.sort((a, b) => (b.paramsB! - a.paramsB!)
-    // Equal size: a coding model for a coding request, a general model for anything else.
-    || (Number(/coder/i.test(b.name) === coding) - Number(/coder/i.test(a.name) === coding))
-    || a.name.localeCompare(b.name));
-  const next = candidates[0];
+  const ordered = (usingOffload ? offloadable : fitting).sort((a, b) => approvedRank(a.name, approved) - approvedRank(b.name, approved));
+  const next = ordered[0];
   if (!next) {
-    const tooBig = input.gpuBudgetBytes !== undefined && input.installed.some((m) => !used.has(m.name) && m.paramsB !== undefined && m.paramsB >= floor
-      && m.estimatedBytes !== undefined && m.estimatedBytes > input.gpuBudgetBytes!);
-    return { kind: 'exhausted', reason: tooBig ? 'the stronger models installed on this PC do not fit in its graphics memory' : 'no stronger model is installed on this PC' };
+    const tooBig = input.gpuBudgetBytes !== undefined && input.installed.some((m) => !used.has(m.name) && isApprovedLocalModel(m.name, approved)
+      && m.paramsB !== undefined && m.paramsB >= floor && !need(m).measured && m.estimatedBytes !== undefined && m.estimatedBytes > input.gpuBudgetBytes!);
+    return { kind: 'exhausted', reason: tooBig ? 'the other approved models installed on this PC do not fit in its graphics memory' : 'no other approved model that can take this over is installed on this PC' };
   }
   return { kind: 'escalate', model: next.name, reason: usingOffload
-    ? `${next.name} (${next.paramsB}B) is the strongest installed model that has not tried this yet; it does not fit entirely in graphics memory, so part of it runs on the CPU (slower)`
-    : `${next.name} (${next.paramsB}B) is the strongest installed model that fits this PC's graphics memory and has not tried this yet` };
+    ? `${next.name} (${next.paramsB}B) is the next approved model that has not tried this yet; it does not fit entirely in graphics memory, so part of it runs on the CPU (slower)`
+    : `${next.name} (${next.paramsB}B) is the next approved model that fits this PC's graphics memory and has not tried this yet` };
 }
 
-/** What Ollama has installed right now, with parameter counts and capabilities. Undefined when Ollama is unreachable. */
-export async function localInstalledModels(baseUrl = process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434'): Promise<InstalledModel[] | undefined> {
+/**
+ * How long the last list Ollama gave stays usable when it does not answer (C4, Build 236). Checked when read; no timer.
+ * The list is the raw inventory only: approval, used-model and capability filters run on every escalation, so a cached
+ * list can never bring back a model that is excluded.
+ */
+export const INVENTORY_MAX_STALE_MS = 10 * 60_000;
+let lastGoodInventory: { baseUrl: string; at: number; models: InstalledModel[] } | null = null;
+
+/** Forget every cached model fact: after a pull or a delete (model availability changed), and for tests. */
+export function invalidateLocalModelInventory(): void {
+  lastGoodInventory = null;
+  clearModelInfoCache();
+  clearOllamaCapabilitiesCache();
+}
+
+/**
+ * What Ollama has installed right now, with parameter counts and capabilities. When Ollama does not answer, the last
+ * list it gave within INVENTORY_MAX_STALE_MS; undefined when there is none.
+ */
+export async function localInstalledModels(baseUrl = process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434', now = Date.now()): Promise<InstalledModel[] | undefined> {
+  const stale = (): InstalledModel[] | undefined =>
+    lastGoodInventory && lastGoodInventory.baseUrl === baseUrl && now - lastGoodInventory.at <= INVENTORY_MAX_STALE_MS ? lastGoodInventory.models : undefined;
   try {
     const tags = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(5_000) });
-    if (!tags.ok) return undefined;
+    if (!tags.ok) return stale();
     const body = await tags.json() as { models?: Array<{ name: string; size?: number; details?: { parameter_size?: string } }> };
     const models = body.models ?? [];
-    return await Promise.all(models.map(async (m) => {
+    const list = await Promise.all(models.map(async (m) => {
       const shown = await showModel(baseUrl, m.name);
       return {
         name: m.name,
@@ -143,8 +187,10 @@ export async function localInstalledModels(baseUrl = process.env.KARKEDIKHA_OLLA
         memory: modelMemoryProfile(m.size, shown?.modelInfo),
       };
     }));
+    lastGoodInventory = { baseUrl, at: now, models: list };
+    return list;
   } catch {
-    return undefined;
+    return stale();
   }
 }
 
@@ -424,6 +470,8 @@ export interface EscalationDeps {
   db: CoreDatabase;
   actor: string;
   installedModels: () => Promise<InstalledModel[] | undefined>;
+  /** What Ollama has loaded right now (`/api/ps`), read fresh each time: a loaded model's measured footprint counts. */
+  residentModels?: () => Promise<ReadonlyMap<string, ResidentModel> | undefined>;
   isMutatingTool: (toolName: string) => boolean;
   /** Runs a mutation and broadcasts what it changed. */
   mutate: <T>(fn: () => T) => T;
@@ -486,9 +534,11 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
     const usedModels = chain.map((a) => getAttemptContext(db, a.id).selectedModel);
     const escalationsSoFar = chain.filter((a) => db.get("SELECT 1 FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'attempt_escalated' LIMIT 1", [a.id])).length;
     const installed = await deps.installedModels();
+    const resident = installed ? await deps.residentModels?.().catch(() => undefined) : undefined;
     const plan: EscalationPlan = installed
       ? planEscalation({
         usedModels, installed, escalationsSoFar, requestText: request.currentMessage,
+        ...(resident ? { resident } : {}),
         needsTools: attempt.kind === 'saath_kar',
         // The routing estimate misses "what's on my screen" (owner test, 2026-11-12): a text-only model cannot answer it.
         needsVision: Boolean(context.modelSelection?.requiredCapabilities?.vision) || needsSight(request.currentMessage),

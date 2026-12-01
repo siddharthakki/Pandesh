@@ -24,6 +24,8 @@ import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
 import { nowIso } from '../domain/ids';
+import { invalidateLocalModelInventory } from './escalation';
+import { clearModelAwarenessCache } from './modelAwareness';
 
 export interface OllamaManagementOptions {
   db?: CoreDatabase;
@@ -306,6 +308,9 @@ export function createOllamaManagementAdapter(options: OllamaManagementOptions =
       if (pullError) {
         return failure(`Ollama could not pull "${requested}": ${pullError.slice(0, 300)}`, 'ollama_pull_failed');
       }
+      // Model availability changed: every cached model fact is dropped (C4).
+      invalidateLocalModelInventory();
+      clearModelAwarenessCache();
       const after = await listOllamaModels(options);
       const now = after.find((model) => model.name === requested);
       if (!now) return failure(`Ollama reported the pull finished but "${requested}" is not in the model list.`, 'ollama_pull_unverified');
@@ -389,6 +394,8 @@ export function createOllamaManagementAdapter(options: OllamaManagementOptions =
         const text = await response.text().catch(() => '');
         return failure(`Ollama could not delete "${requested}" (${response.status}): ${text.slice(0, 200)}`, 'ollama_delete_failed');
       }
+      invalidateLocalModelInventory();
+      clearModelAwarenessCache();
       const after = await listOllamaModels(options);
       if (after.some((model) => isProtectedMatch(model.name, requested))) {
         return failure(`Ollama reported the delete finished but "${requested}" is still listed.`, 'ollama_delete_unverified');

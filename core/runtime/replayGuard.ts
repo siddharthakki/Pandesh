@@ -167,7 +167,7 @@ export function findPriorTwin(db: CoreDatabase, attemptId: string, toolName: str
   const rows = db.all<{ id: string; attemptId: string; argsSummary: string; status: string; startedAt: string; endedAt: string | null; result: string | null }>(
     `SELECT ti.id, ti.attemptId, ti.argsSummary, ti.status, ti.startedAt, ti.endedAt, tj.resultText AS result
        FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
-      WHERE ti.attemptId IN (${chain.map(() => '?').join(',')}) AND ti.toolName = ? AND ti.status IN ('succeeded','pending')
+      WHERE ti.attemptId IN (${chain.map(() => '?').join(',')}) AND ti.toolName = ? AND ti.status IN ('succeeded','pending','outcome_unknown')
       ORDER BY ti.startedAt DESC`,
     [...chain, toolName],
   );

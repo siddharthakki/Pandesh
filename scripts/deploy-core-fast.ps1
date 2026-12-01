@@ -53,10 +53,20 @@ function Backup-Name($f) { return $f.Replace('\', '_') }
 foreach ($f in $files) { Copy-Item "$prod\$f" (Join-Path $rb (Backup-Name $f)) -Force }
 function Restore-Previous { foreach ($f in $files) { Copy-Item (Join-Path $rb (Backup-Name $f)) "$prod\$f" -Force } }
 function Stop-Prod {
-  $procs = Get-Process | Where-Object { $_.Path -and $_.Path -like "$prod\*" }
-  foreach ($p in $procs) { try { [void]$p.CloseMainWindow() } catch {} }
-  Start-Sleep -Seconds 6
-  foreach ($p in (Get-Process | Where-Object { $_.Path -and $_.Path -like "$prod\*" })) { try { Stop-Process -Id $p.Id -Force } catch {} }
+  # Build 236 (F3): ask the running app to shut down (second instance with --shutdown-for-upgrade). CloseMainWindow only hid
+  # the window to the tray, so Core's shutdown never ran. Core gives work in flight up to 30 s, settles the rest as
+  # interrupted (resumable) and exits; the host waits 45 s for it. Only then is anything left force-stopped.
+  foreach ($v in 'ELECTRON_RUN_AS_NODE','GCM_INTERACTIVE','PSExecutionPolicyPreference') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
+  if (Get-Process | Where-Object { $_.Path -and $_.Path -like "$prod\*" }) {
+    Start-Process -FilePath "$prod\electron\electron.exe" -ArgumentList "`"$prod\app`"", '--shutdown-for-upgrade' -WindowStyle Hidden
+    for ($i = 0; $i -lt 120; $i++) {
+      Start-Sleep -Milliseconds 500
+      if (-not (Get-Process | Where-Object { $_.Path -and $_.Path -like "$prod\*" })) { break }
+    }
+  }
+  $left = @(Get-Process | Where-Object { $_.Path -and $_.Path -like "$prod\*" })
+  if ($left.Count) { Say "graceful shutdown did not finish in 60 s; force-stopping $($left.Count) process(es)" }
+  foreach ($p in $left) { try { Stop-Process -Id $p.Id -Force } catch {} }
   Start-Sleep -Seconds 2
 }
 function Start-Prod {

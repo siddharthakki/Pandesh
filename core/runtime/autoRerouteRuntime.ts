@@ -22,6 +22,8 @@ export interface RerouteEnvironment {
   connectedProviders: ReadonlySet<string>;
   catalog: ProviderCatalog;
   quota?: QuotaTracker;
+  /** The owner-approved local models (C1). Production leaves it unset: the approved list in core/shared/approvedModels. */
+  approved?: readonly string[];
 }
 
 export type RerouteEnvironmentProvider = () => Promise<RerouteEnvironment | undefined> | RerouteEnvironment | undefined;
@@ -138,6 +140,7 @@ export async function maybeAutoReroute(deps: AutoRerouteDeps, attemptId: string)
       quota: env.quota,
       requirements,
       cooldowns: deps.cooldowns,
+      ...(env.approved ? { approved: env.approved } : {}),
     });
     if (decision.kind !== 'reroute') {
       recordRuntimeEvent(deps.db, {

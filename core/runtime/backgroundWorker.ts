@@ -51,6 +51,8 @@ import type { ConnectorId } from '../shared/wireTypes';
 import { CoreError } from '../domain/errors';
 import { nowIso } from '../domain/ids';
 import { enqueueNotification } from '../domain/notificationOutbox';
+import { hasConnectorPermission } from '../domain/connectors';
+import { decideAutoResume, ledgerFacts, type AutoResumeDecision, type AutoResumeFacts } from './replayPolicy';
 
 export const BACKGROUND_WORKER_ACTOR = 'core:background_worker';
 export const BACKGROUND_WORKER_CLIENT_ID = 'core:background_worker';
@@ -69,6 +71,22 @@ export interface BackgroundWorkerOptions {
 }
 
 const activeWorkerControllers = new Map<string, AbortController>();
+
+/** True while a background worker in this process runs the task this attempt belongs to (Build 236 liveness rule). */
+/** Build 237: the background tasks a worker in this process is running now (the update-readiness signal). */
+export function activeBackgroundTaskIds(): string[] {
+  return [...activeWorkerControllers.keys()];
+}
+
+export function isBackgroundAttemptActive(db: CoreDatabase, attemptId: string): boolean {
+  if (activeWorkerControllers.size === 0) return false;
+  try {
+    const task = db.get<{ id: string }>('SELECT id FROM background_tasks WHERE attemptId = ? LIMIT 1', [attemptId]);
+    return Boolean(task && activeWorkerControllers.has(task.id));
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Checks if a user message is a request to extract Gmail contracts.
@@ -1005,8 +1023,64 @@ async function executeGmailContractExtraction(
   }
 }
 
+/** The calls a Gmail contract extraction makes: reads only (its attempts are frozen to these tools). */
+const GMAIL_EXTRACTION_READS: ReadonlySet<string> = new Set(['gmail_search', 'gmail_read_thread', 'gmail_read_attachment']);
+/** Background task types whose code only reads (external effects: none; local effects: its own result record). */
+const READ_ONLY_BACKGROUND_TASKS: ReadonlySet<string> = new Set(['gmail_contract_extraction']);
+
+/** Build 237: what the replay policy needs to know about an interrupted background task. */
+export function backgroundResumeFacts(db: CoreDatabase, task: BackgroundTaskRecord): AutoResumeFacts {
+  const payload = task.payload ?? {};
+  // Every attempt this task has had (a resume runs under a new one): the current one and those its checkpoints name.
+  const attemptIds = new Set<string>([task.attemptId]);
+  for (const c of task.checkpoints ?? []) {
+    const m = ((c as { metadata?: Record<string, unknown> }).metadata ?? {}) as Record<string, unknown>;
+    for (const key of ['attemptId', 'previousAttemptId']) if (typeof m[key] === 'string' && m[key]) attemptIds.add(m[key] as string);
+  }
+  const ledger = ledgerFacts(db, [...attemptIds], GMAIL_EXTRACTION_READS);
+  const recorded = Array.isArray(payload.toolCallsRecorded) ? (payload.toolCallsRecorded as Array<{ tool?: unknown }>) : [];
+  const recordedNonReads = recorded.map((c) => String(c.tool ?? '')).filter((t) => t && !GMAIL_EXTRACTION_READS.has(t));
+  const autoResume = (payload.autoResume ?? {}) as { count?: number; lastAt?: string };
+  const authorized = hasConnectorPermission(db, 'gmail', 'read');
+  // A real checkpoint: a stage this task's code knows, with the state that stage continues from.
+  const checkpointValid = payload.stage === 'search'
+    || (payload.stage === 'inspect_threads' && Array.isArray(payload.candidateThreadIds)
+      && (payload.processedThreadIds === undefined || Array.isArray(payload.processedThreadIds)));
+  return {
+    checkpointValid,
+    authorized,
+    authorizationDetail: authorized ? undefined : 'Pandesh is no longer allowed to read Gmail',
+    readOnlyKind: READ_ONLY_BACKGROUND_TASKS.has(task.taskType),
+    nonReadCalls: [...ledger.nonReadCalls, ...recordedNonReads],
+    unknownNonReads: ledger.unknownNonReads,
+    autoResumes: Number(autoResume.count ?? 0),
+    lastAutoResumeAt: autoResume.lastAt ?? null,
+  };
+}
+
+/** Interrupted and not continued automatically: kept (with its checkpoint), shown now, and continued only by the person. */
+function markBackgroundTaskInterrupted(db: CoreDatabase, broadcaster: EventBroadcaster | undefined, task: BackgroundTaskRecord, reason: string): void {
+  const message = `Interrupted: Pandesh restarted while this task ran. It was not continued automatically because ${reason}. What it had already done is kept; press Continue to resume it.`;
+  updateBackgroundTask(db, task.id, { status: 'failed', error: message, completedAt: nowIso() });
+  try {
+    const attempt = getAttempt(db, task.attemptId);
+    if (!['completed', 'failed', 'cancelled'].includes(attempt.status)) {
+      failAttempt(db, task.attemptId, { actor: BACKGROUND_WORKER_ACTOR, failureReason: message });
+    }
+  } catch { /* the task record carries the state */ }
+  try {
+    enqueueNotification(db, { kind: 'task_blocked', sourceId: `${task.id}:interrupted:${task.attemptId}`, title: 'A background task was interrupted', body: message.slice(0, 300) });
+  } catch { /* advisory */ }
+  const event = recordRuntimeEvent(db, {
+    domain: 'background_task', entityId: task.id, eventType: 'background_task_interrupted', actor: BACKGROUND_WORKER_ACTOR, clientId: BACKGROUND_WORKER_CLIENT_ID,
+    metadata: { taskId: task.id, attemptId: task.attemptId, conversationId: task.conversationId, reason },
+  });
+  if (broadcaster && typeof broadcaster.publishRuntime === 'function') broadcaster.publishRuntime(event);
+}
+
 /**
- * Scans for interrupted background tasks on Core boot and resumes execution.
+ * Scans for interrupted background tasks on Core boot (and every few seconds) and decides, by the Build 237 replay
+ * policy, whether each may continue on its own; anything else is marked interrupted for the person to decide.
  */
 export async function recoverBackgroundTasks(
   db: CoreDatabase,
@@ -1018,6 +1092,19 @@ export async function recoverBackgroundTasks(
 
   for (const task of pending) {
     if (activeWorkerControllers.has(task.id)) continue;
+    // In progress with no worker in this process: it was interrupted (a restart). Build 237: never replayed blindly.
+    // Facts that cannot be established mean the task is interrupted, never replayed.
+    let decision: AutoResumeDecision;
+    try { decision = decideAutoResume(backgroundResumeFacts(db, task)); } catch (error) {
+      decision = { action: 'interrupt', reason: `its recorded state could not be read (${error instanceof Error ? error.message : String(error)})` };
+    }
+    if (decision.action === 'wait') continue;
+    if (decision.action === 'interrupt') {
+      markBackgroundTaskInterrupted(db, broadcaster, task, decision.reason);
+      continue;
+    }
+    const autoResume = (task.payload.autoResume ?? {}) as { count?: number };
+    updateBackgroundTask(db, task.id, { payload: { ...task.payload, autoResume: { count: (autoResume.count ?? 0) + 1, lastAt: nowIso() } } });
     const attempt = getAttempt(db, task.attemptId);
     if (!attempt || ['completed', 'failed', 'cancelled'].includes(attempt.status)) {
       const res = resumeBackgroundTask(db, broadcaster, task.id, options);
