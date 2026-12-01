@@ -205,7 +205,18 @@ function buildConnectorRegistry(dataDir: string, db: CoreDatabase): Map<Connecto
             };
           }
           if (toolName === 'gmail_read_attachment') {
-            const attId = String(args.attachmentId || '');
+            let attId = String(args.attachmentId || '');
+            // Like the real adapter: only a unique file name is resolved from the message's list (handles never by position).
+            if (fixtureData.strictAttachmentIds === true && !fixtureData.attachments?.[attId]) {
+              const listed = (fixtureData.search?.results ?? []).find((m: { id?: string }) => m.id === String(args.messageId || ''))?.attachments ?? [];
+              const named = listed.filter((a: { filename?: string }) => a.filename && a.filename.toLowerCase() === attId.toLowerCase());
+              const hit = named.length === 1 ? named[0] : undefined;
+              if (hit?.id) attId = String(hit.id);
+            }
+            // Like Gmail: an id the fixture does not hold is an invalid token (no default attachment), so a mis-copied id fails.
+            if (fixtureData.strictAttachmentIds === true && !fixtureData.attachments?.[attId]) {
+              return { status: 'failed', exitCode: 1, output: 'Invalid attachment token', resultCategory: 'gmail_read_attachment_failed' } as ToolExecutionResult;
+            }
             const att = fixtureData.attachments?.[attId] ?? fixtureData.attachments?.default ?? {
               filename: String(args.filename || 'contract.pdf'),
               mimeType: 'application/pdf',
@@ -277,6 +288,7 @@ function buildConnectorRegistry(dataDir: string, db: CoreDatabase): Map<Connecto
       probe: testGmailOverride?.probe ?? createGwsGmailProbe(gmailAdapterConfig),
       executor: (testGmailOverride?.executor as any) ?? createGwsGmailExecutor(gmailAdapterConfig),
       prepare: createGwsGmailPrepare(gmailAdapterConfig),
+      accountKey: testGmailOverride ? () => 'fixture' : () => getGmailAccountEmail(),
     },
     google_calendar: {
       isConnected: () => getGmailAccountEmail() !== null && googleScopeGranted(CALENDAR_EVENTS_SCOPE),

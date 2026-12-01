@@ -5143,6 +5143,7 @@ export class RuntimeExecutor {
           ? `- ${label}: connected and verified`
           : `- ${label}: NOT CONNECTED — ${health.reason ?? health.state}`;
       }),
+      accountKey: () => adapters.find((a) => a.connectorId === 'gmail')?.accountKey?.() ?? null,
     };
   }
 

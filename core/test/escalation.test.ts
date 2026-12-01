@@ -50,10 +50,28 @@ describe('planEscalation', () => {
     const plan = planEscalation({ ...base, usedModels: ['gemma4:12b', 'gemma4:26b-a4b-it-qat'], escalationsSoFar: 1, requestText: 'build it' });
     expect(plan).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
     expect(planEscalation({ ...base, usedModels: ['gemma4:12b', 'gemma4:26b-a4b-it-qat', 'qwen3.8:27b-mtp-q4_K_M'], escalationsSoFar: 1, requestText: 'build it' }))
-      .toEqual({ kind: 'exhausted', reason: 'no other approved model that can take this over is installed on this PC' });
+      .toEqual({ kind: 'exhausted', reason: 'qwen3.8:27b-mtp-q4_K_M was already the strongest approved model on this PC that can do this task' });
     const onlyUnapproved = INSTALLED.filter((m) => m.name === 'gemma4:12b' || m.name === 'qwen3-coder:swift-27b');
     expect(planEscalation({ ...base, installed: onlyUnapproved, usedModels: ['gemma4:12b'], requestText: 'build it' }))
       .toMatchObject({ kind: 'exhausted', reason: expect.stringMatching(/approved/) });
+  });
+
+  // P1 2026-12-01: the exhausted reason states the real cause, never graphics memory when the strongest model already failed.
+  it('says the failing model was already the strongest, not that others do not fit', () => {
+    const GiB = 1024 ** 3;
+    const sized = INSTALLED.map((m) => ({ ...m, estimatedBytes: m.paramsB > 25 ? 40 * GiB : 10 * GiB }));
+    const plan = planEscalation({ ...base, installed: sized, gpuBudgetBytes: 16 * GiB, usedModels: ['gemma4:26b-a4b-it-qat', 'qwen3.8:27b-mtp-q4_K_M'], escalationsSoFar: 1, requestText: 'Jot down: buy toner' });
+    expect(plan).toEqual({ kind: 'exhausted', reason: 'qwen3.8:27b-mtp-q4_K_M was already the strongest approved model on this PC that can do this task' });
+  });
+
+  it('a larger model that cannot do the task (no vision) is not reported as "does not fit"', () => {
+    const GiB = 1024 ** 3;
+    const installed: InstalledModel[] = [
+      { name: 'gemma4:26b-a4b-it-qat', paramsB: 25.2, capabilities: ['completion', 'vision', 'tools'], estimatedBytes: 16 * GiB },
+      { name: 'qwen3.8:27b-mtp-q4_K_M', paramsB: 27.3, capabilities: ['completion', 'tools'], estimatedBytes: 60 * GiB },
+    ];
+    const plan = planEscalation({ ...base, installed, needsVision: true, gpuBudgetBytes: 20 * GiB, usedModels: ['gemma4:26b-a4b-it-qat'], requestText: 'describe the photo' });
+    expect(plan).toEqual({ kind: 'exhausted', reason: 'gemma4:26b-a4b-it-qat was already the strongest approved model on this PC that can do this task' });
   });
 
   it('stops at the limit and respects tools and vision needs', () => {

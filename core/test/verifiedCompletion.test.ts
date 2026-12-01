@@ -190,6 +190,34 @@ describe('classifyRequestKind (B, Rule J guard)', () => {
     expect(requestNeeds('Note that the rice supplier delivers on Wednesdays', kindOpts(true))).toEqual(['note_or_memory']);
   });
 
+  // P1 2026-12-01: everyday action phrasings that were classified 'answer', so Rule J never asked for the action.
+  const everyday: Array<[string, string[]]> = [
+    ['Jot down: buy printer toner on Friday', ['note']],
+    ['Add to my notes: the plumber comes at 10', ['note']],
+    ['Forget my seat preference.', ['forget']],
+    ["Can you make sure I don't forget to call mum on Sunday at 6pm?", ['reminder']],
+    ["Draft a reply to the latest email from the supplier. Don't send it.", []],
+    ['Prepare a polite reply to that message from the landlord.', []],
+    ['Turn D:\\sandbox\\expenses.csv into a PDF table.', []],
+  ];
+  for (const [text, needs] of everyday) {
+    it(`action (everyday phrasing): ${text}`, () => {
+      expect(classifyRequestKind(text, kindOpts())).toBe('action');
+      expect(requestNeeds(text, kindOpts())).toEqual(needs);
+    });
+  }
+  const controls = [
+    'How do I add a reminder on an Android phone?',
+    "What's the difference between a note and a reminder?",
+    'Draft a reply I can paste into WhatsApp.',
+    'Turn this paragraph into a bulleted list.',
+    'Forget it, never mind.',
+    "Forget that, let's talk about dinner.",
+    'Forget about the meeting, it is cancelled.',
+    'Just show me a reply to the latest email here in the chat.',
+  ];
+  for (const text of controls) it(`answer (control): ${text}`, () => expect(classifyRequestKind(text, kindOpts())).toBe('answer'));
+
   it('a reminder request needs a reminder; a how-to question about reminders needs nothing', () => {
     expect(requestNeeds('Could you remind me tomorrow at 09:00 to call the dentist?', kindOpts())).toEqual(['reminder']);
     expect(requestNeeds('How do I set a reminder in Windows 11?', kindOpts())).toEqual([]);

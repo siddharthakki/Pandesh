@@ -83,6 +83,19 @@ const HOW_TO_QUESTION = /^\s*(?:(?:so|and|but|ok(?:ay)?|hi|hey|please)[,\s]+)*(?
 /** A request for a reminder, in any polite form ("Could you remind me at 9?", "set a reminder for 5 pm"). */
 const REMINDER_REQUEST = /\bremind\s+(?:me|us|him|her|them)\b|\b(?:set|create|add|make|schedule|put\s+in)\s+(?:me\s+)?(?:a|an|the|my)?\s*(?:\w+\s+)?reminders?\b/i;
 
+/**
+ * Everyday phrasings measured as missed on 2026-12-01 (P1 audit, 7 of 45 synthetic everyday prompts): each one names a
+ * destination outside the reply in its own words, so it is an action like any other. One pattern per kind of destination.
+ * "Make sure I don't forget to …" is a reminder; "Jot down …" / "Add to my notes …" is a note; "Forget my …" changes
+ * memory; "Draft a reply to the latest email" is a reply to a message that lives in Gmail; "Turn notes.txt into a PDF"
+ * makes a file.
+ */
+const FORGET_TO_REMINDER = /\bmake\s+sure\s+(?:i|we)\s+(?:don'?t|do\s+not|never)\s+forget\s+to\b/i;
+const NOTE_REQUEST = /^(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?(?:jot\s+(?:(?:this|it|that)\s+)?down|jot\b|write\s+(?:this|it|that)\s+down|take\s+(?:a\s+)?note\b|add\s+(?:this\s+|it\s+|that\s+)?to\s+(?:my\s+)?notes?\b)/i;
+const FORGET_REQUEST = /^(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?forget\s+(?:my|that\s+(?:i|my|we)|about\s+my|what\s+i\s+(?:said|told\s+you))\b/i;
+const REPLY_TO_MESSAGE = /\b(?:draft|prepare|write|compose)\s+(?:a\s+|an\s+)?(?:[\w-]+\s+){0,2}?(?:reply|response|answer)\s+to\s+(?:the|my|that|this|her|his|their|latest|last|most\s+recent)\b[^.?!\n]*?\b(?:e-?mails?|mails?|messages?|gmail)\b/i;
+const CONVERT_INTO_FILE = /\b(?:turn|convert|export|save)\s+(?:[^.?!\n]|\.(?=\S)){1,80}?\s+(?:in)?to\s+(?:an?\s+)?(?:pdf|csv|xlsx|docx|excel|word\s+document|spreadsheet|file)\b/i;
+
 /** The request's clauses (sentence ends followed by space, line breaks, semicolons); a dot inside "notes.txt" does not split. */
 function requestClauses(text: string): string[] {
   return withoutPastedData(String(text ?? '')).split(/(?<=[.!?])\s+|\n+|;\s*/).map((c) => c.trim()).filter(Boolean);
@@ -105,10 +118,15 @@ export function classifyRequestKind(text: string, options: RequestKindOptions = 
   for (const clause of requestClauses(text)) {
     if (HOW_TO_QUESTION.test(clause)) continue;
     if (options.isConditional?.(clause)) continue;
-    if (REMINDER_REQUEST.test(clause) || asksToMakeSomething(clause.replace(DELIVERED_IN_REPLY, ' tell me '))) return 'action';
+    if (REMINDER_REQUEST.test(clause) || FORGET_TO_REMINDER.test(clause) || NOTE_REQUEST.test(clause) || FORGET_REQUEST.test(clause)) return 'action';
+    if (!NEGATED_REPLY_ACTION.test(clause) && (REPLY_TO_MESSAGE.test(clause) || CONVERT_INTO_FILE.test(clause))) return 'action';
+    if (asksToMakeSomething(clause.replace(DELIVERED_IN_REPLY, ' tell me '))) return 'action';
   }
   return 'answer';
 }
+
+/** "Just show me a reply to the email here", "draft only": the destination is the reply after all. */
+const NEGATED_REPLY_ACTION = new RegExp(REPLY_DESTINATION.source + '|\\b(?:here\\s+in\\s+(?:the\\s+)?chat|in\\s+this\\s+chat|i\\s+can\\s+(?:paste|copy))\\b', 'i');
 
 /** "Send me a summary of today's news": with no channel named, the reply in this chat is the delivery. */
 const DELIVERED_IN_REPLY = /\b(?:send|give|bring|post)\s+(?:me|us)\b(?![^.!?\n]*\b(?:e-?mail|gmail|mail|phone|whats\s?app|telegram|signal|sms|text message|notification|inbox|desktop|folder|file)\b)/gi;
@@ -117,15 +135,19 @@ const DELIVERED_IN_REPLY = /\b(?:send|give|bring|post)\s+(?:me|us)\b(?![^.!?\n]*
  * Owner decision 2026-12-01 (Build 240): a message that starts with "Note:" asks for an actual note, never a memory write;
  * "Remember: …" / "Remember that …" ask for persistent memory. Only the explicit prefix decides.
  */
-const EXPLICIT_NOTE_PREFIX = /^\s*(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?note\s*:\s*\S/i;
+// "Note: …", and (decision 2026-12-01) "Jot down: …" and "Add to my notes: …", each with text after the colon.
+const EXPLICIT_NOTE_PREFIX = /^\s*(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?(?:note|jot\s+down|add\s+to\s+my\s+notes)\s*:\s*\S/i;
 export function isExplicitNoteRequest(text: string): boolean {
   return EXPLICIT_NOTE_PREFIX.test(String(text ?? ''));
 }
 
-/** What the request needs done, as NEED_TOOLS keys (Rule K): 'reminder', 'note' and/or 'memory'. */
+/** What the request needs done, as NEED_TOOLS keys (Rule K): 'reminder', 'note', 'memory' and/or 'forget'. */
 export function requestNeeds(text: string, options: RequestKindOptions = {}): string[] {
   const needs: string[] = [];
-  if (requestClauses(text).some((c) => !HOW_TO_QUESTION.test(c) && !options.isConditional?.(c) && REMINDER_REQUEST.test(c))) needs.push('reminder');
+  const clauses = requestClauses(text).filter((c) => !HOW_TO_QUESTION.test(c) && !options.isConditional?.(c));
+  if (clauses.some((c) => REMINDER_REQUEST.test(c) || FORGET_TO_REMINDER.test(c))) needs.push('reminder');
+  if (!options.memorySave && clauses.some((c) => NOTE_REQUEST.test(c))) needs.push('note');
+  if (!options.memorySave && clauses.some((c) => FORGET_REQUEST.test(c))) needs.push('forget');
   if (options.memorySave) needs.push(isExplicitNoteRequest(text) ? 'note' : /\b(?:remember|memory|keep\s+in\s+mind|don'?t\s+forget)\b/i.test(String(text ?? '')) ? 'memory' : 'note_or_memory');
   return needs;
 }

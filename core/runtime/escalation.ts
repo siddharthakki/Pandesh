@@ -168,9 +168,14 @@ export function planEscalation(input: {
     return { kind: 'exhausted', reason: 'a stronger model would be bigger than one that already could not run in this PC\'s graphics memory' };
   }
   if (!next) {
-    const tooBig = input.gpuBudgetBytes !== undefined && input.installed.some((m) => !used.has(m.name) && isApprovedLocalModel(m.name, approved)
-      && m.paramsB !== undefined && m.paramsB >= floor && !need(m).measured && m.estimatedBytes !== undefined && m.estimatedBytes > input.gpuBudgetBytes!);
-    return { kind: 'exhausted', reason: tooBig ? 'the other approved models installed on this PC do not fit in its graphics memory' : 'no other approved model that can take this over is installed on this PC' };
+    // State the real cause (P1, 2026-12-01). Graphics memory is blamed only when a model that could do this task exists
+    // and is too big; a larger model that cannot use tools or see does not count. When the model that failed was already
+    // the strongest approved one that can do this task, say exactly that: nothing on this PC would do better.
+    const tooBig = input.gpuBudgetBytes !== undefined && candidates.some((m) => !need(m).measured && m.estimatedBytes !== undefined && m.estimatedBytes > input.gpuBudgetBytes!);
+    if (tooBig) return { kind: 'exhausted', reason: 'the other approved models on this PC that can do this task do not fit in its graphics memory' };
+    const strongestTried = input.usedModels.filter((m) => isApprovedLocalModel(m, approved) && sizeOf(m) === floor)[0];
+    if (floor > 0 && strongestTried) return { kind: 'exhausted', reason: `${strongestTried} was already the strongest approved model on this PC that can do this task` };
+    return { kind: 'exhausted', reason: 'no other approved model that can take this over is installed on this PC' };
   }
   return { kind: 'escalate', model: next.name, reason: smaller
     ? `${next.name} (${next.paramsB}B) is a smaller approved model that fits this PC's graphics memory; the model that tried could not run here`
