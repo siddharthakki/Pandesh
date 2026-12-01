@@ -272,6 +272,29 @@ describe('Build 240: "Note:" vs "Remember", and blocked-memory wording', () => {
     expect(model.calls.length).toBeGreaterThan(0);
   });
 
+  // Build 246 (live 2026-12-01): "remember <word> as password for devfactory and jenkins" was saved as a plain note.
+  it('a password stated in words is refused for memory and notes; nothing is stored', async () => {
+    decide = 'rejected';
+    script = (call) => afterToolResult(call) ? { text: 'Okay.' } : { tool: { name: 'create_note', args: { title: 'devfactory and jenkins', body: 'hunter2-garden' } } };
+    for (const message of [
+      'remember hunter2-garden as password for devfactory and jenkins', // gitleaks:allow (test fixture, not a secret)
+      'Note: my password for jenkins is hunter2-garden', // gitleaks:allow (test fixture, not a secret)
+      'Merke dir hunter2-garden als Passwort für Jenkins', // gitleaks:allow (test fixture, not a secret)
+    ]) {
+      const t = await turn(message, realMemory);
+      expect(notes(), message).toEqual([]);
+      expect(memories(), message).toEqual([]);
+      expect(t.meta('memory_secret_refused').length, message).toBeGreaterThan(0);
+    }
+  });
+
+  it('a harmless mention of a password is still saved (negative control)', async () => {
+    script = () => ({ text: 'Okay.' });
+    const t = await turn('Note: change my password for jenkins on Friday');
+    expect(t.meta('memory_secret_refused')).toEqual([]);
+    expect(notes().map((n) => n.body)).toEqual(['change my password for jenkins on Friday']);
+  });
+
   it('ambiguous or compound requests still go to the model', async () => {
     decide = 'rejected';
     script = () => ({ text: 'Okay.' });
@@ -281,6 +304,25 @@ describe('Build 240: "Note:" vs "Remember", and blocked-memory wording', () => {
       expect(t.meta('deterministic_save_path'), message).toEqual([]);
       expect(model.calls.length, message).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('looksLikeSecret: passwords stated in words (Build 246)', () => {
+  it('refuses "remember X as password", "my password is X", "the password for Y is X" (English and German)', async () => {
+    const { looksLikeSecret } = await import('../runtime/piAgentEngine');
+    for (const text of [
+      'remember hunter2 as password for devfactory and jenkins', 'Save 4821 as my PIN', 'store abc123 as the password for the wifi',
+      'my password for devfactory is hunter2', 'My jenkins password is s3cret!', 'the password for jenkins is hunter2',
+      'merke dir hunter2 als Passwort für Jenkins', 'mein Passwort für Jenkins ist hunter2', 'das Kennwort für das WLAN ist abc123',
+    ]) expect(looksLikeSecret(text), text).toBe(true); // gitleaks:allow (test fixtures, not secrets)
+  });
+  it('allows harmless mentions', async () => {
+    const { looksLikeSecret } = await import('../runtime/piAgentEngine');
+    for (const text of [
+      'where do I keep my passwords?', 'remind me to change my password', 'remember to change my password tomorrow',
+      'my password is too weak, how do I make a better one?', 'my password for jenkins is in 1Password',
+      'How do I reset the password for jenkins?', 'the password for jenkins is stored in the vault', 'Remember that my favourite colour is green',
+    ]) expect(looksLikeSecret(text), text).toBe(false);
   });
 });
 

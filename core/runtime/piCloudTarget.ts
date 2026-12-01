@@ -38,23 +38,110 @@ export function resolvePiCloudTarget(input: { provider: string; context?: Attemp
   };
 }
 
-export interface PiCloudCall { provider: string; status: number | 'error'; totalMs: number; promptTokens?: number; outputTokens?: number; error?: string }
+export interface PiCloudCall {
+  provider: string;
+  status: number | 'error';
+  totalMs: number;
+  promptTokens?: number;
+  outputTokens?: number;
+  error?: string;
+  /** The provider's finish_reason ('stop', 'length', 'tool_calls'...); absent when the stream ended without one. */
+  finishReason?: string;
+  /** Answer text and reasoning ("thinking") characters the model produced, and tool calls it issued. */
+  textChars?: number;
+  reasoningChars?: number;
+  toolCalls?: number;
+  /** The output budget this call asked for (max_tokens / max_completion_tokens). */
+  maxTokens?: number;
+}
 
-/** The fetch a cloud Pi turn uses: plain HTTPS to the provider, with each call's outcome recorded (no body, no key). */
+/** OpenAI-compatible providers put reasoning in one of these fields (the same list Pi reads). */
+const REASONING_FIELDS = ['reasoning_content', 'reasoning', 'reasoning_text'] as const;
+
+/** Accumulates one OpenAI-compatible chat completion (streamed chunks or a whole body) into a PiCloudCall's counts. */
+class CompletionTally {
+  finishReason?: string;
+  textChars = 0;
+  reasoningChars = 0;
+  private toolIds = new Set<string>();
+  promptTokens?: number;
+  outputTokens?: number;
+  add(payload: any): void {
+    if (payload?.usage) { this.promptTokens = payload.usage.prompt_tokens ?? this.promptTokens; this.outputTokens = payload.usage.completion_tokens ?? this.outputTokens; }
+    const choice = payload?.choices?.[0];
+    if (!choice) return;
+    if (choice.finish_reason) this.finishReason = String(choice.finish_reason);
+    const part = choice.delta ?? choice.message ?? {};
+    if (typeof part.content === 'string') this.textChars += part.content.length;
+    const reasoning = REASONING_FIELDS.map((f) => part[f]).find((v) => typeof v === 'string' && v.length > 0);
+    if (reasoning) this.reasoningChars += reasoning.length;
+    for (const [i, call] of (Array.isArray(part.tool_calls) ? part.tool_calls : []).entries()) this.toolIds.add(String(call?.id ?? call?.index ?? i));
+  }
+  counts() {
+    return { finishReason: this.finishReason, textChars: this.textChars, reasoningChars: this.reasoningChars, toolCalls: this.toolIds.size, promptTokens: this.promptTokens, outputTokens: this.outputTokens };
+  }
+}
+
+function requestedMaxTokens(body: unknown): number | undefined {
+  try { const b = JSON.parse(String(body)); const n = b.max_completion_tokens ?? b.max_tokens; return typeof n === 'number' ? n : undefined; } catch { return undefined; }
+}
+
+/**
+ * The fetch a cloud Pi turn uses: plain HTTPS to the provider, with each call's outcome recorded (no body, no key).
+ * A streamed answer is passed through unchanged and read on the way (Build 246): its finish_reason and how much was text
+ * and how much reasoning are reported when the stream ends, so "thought until the budget ran out" is recorded, not guessed.
+ */
 export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof fetch; onCall?: (call: PiCloudCall) => void }): typeof fetch {
   const base = options.fetchFn ?? fetch;
   return (async (input: any, init?: any) => {
     const started = Date.now();
+    const maxTokens = requestedMaxTokens(init?.body);
     try {
       const response = await base(input, init);
-      let usage: { prompt_tokens?: number; completion_tokens?: number } | undefined;
-      if (!(init?.body && /"stream"\s*:\s*true/.test(String(init.body)))) {
-        try { usage = ((await response.clone().json()) as { usage?: typeof usage }).usage; } catch { /* streaming or not JSON */ }
+      const streamed = Boolean(init?.body && /"stream"\s*:\s*true/.test(String(init.body)));
+      if (!streamed || !response.ok || !response.body) {
+        const tally = new CompletionTally();
+        if (!streamed) { try { tally.add(await response.clone().json()); } catch { /* not JSON */ } }
+        options.onCall?.({ provider: options.provider, status: response.status, totalMs: Date.now() - started, maxTokens, ...tally.counts() });
+        return response;
       }
-      options.onCall?.({ provider: options.provider, status: response.status, totalMs: Date.now() - started, promptTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens });
-      return response;
+      const tally = new CompletionTally();
+      const decoder = new TextDecoder();
+      let pending = '';
+      const scan = (line: string) => {
+        const data = /^data:\s*(.*)$/.exec(line.trim())?.[1];
+        if (!data || data === '[DONE]') return;
+        try { tally.add(JSON.parse(data)); } catch { /* a partial or non-JSON line */ }
+      };
+      let reported = false;
+      const report = (extra: Partial<PiCloudCall> = {}) => {
+        if (reported) return;
+        reported = true;
+        options.onCall?.({ provider: options.provider, status: response.status, totalMs: Date.now() - started, maxTokens, ...tally.counts(), ...extra });
+      };
+      const reader = response.body.getReader();
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          try {
+            const { done, value } = await reader.read();
+            if (done) { scan(pending); pending = ''; report(); controller.close(); return; }
+            controller.enqueue(value);
+            pending += decoder.decode(value, { stream: true });
+            let nl: number;
+            while ((nl = pending.indexOf('\n')) >= 0) { scan(pending.slice(0, nl)); pending = pending.slice(nl + 1); }
+          } catch (error) {
+            report({ status: 'error', error: error instanceof Error ? error.message : String(error) });
+            controller.error(error);
+          }
+        },
+        cancel(reason) {
+          report({ error: 'stream cancelled' });
+          return reader.cancel(reason);
+        },
+      });
+      return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     } catch (error) {
-      options.onCall?.({ provider: options.provider, status: 'error', totalMs: Date.now() - started, error: error instanceof Error ? error.message : String(error) });
+      options.onCall?.({ provider: options.provider, status: 'error', totalMs: Date.now() - started, maxTokens, error: error instanceof Error ? error.message : String(error) });
       throw error;
     }
   }) as typeof fetch;
