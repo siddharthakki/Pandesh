@@ -12,9 +12,9 @@
  */
 import type { CoreDatabase } from '../../db/connection';
 import { recordRuntimeEvent } from '../../domain/runtimeEvents';
-import { decideAcquire, type CoreResidentModel, type Decision, type GpuView, type LeasePriority } from './gpuLeaseDecision';
+import { decideAcquire, safetyMarginMiB, SAFETY_MIB, type CoreResidentModel, type Decision, type GpuView, type LeasePriority } from './gpuLeaseDecision';
 import { GpuLeaseStore, toActiveLease, type LeaseRow } from './gpuLeaseStore';
-import { measuredFootprintMiB, type InferenceLabStatusReader, type StatusRead } from './inferenceLabStatus';
+import { measuredFootprint, serverKvType, type InferenceLabStatusReader, type StatusRead } from './inferenceLabStatus';
 import type { EngineAdapter, EngineOpResult, EngineOutcome } from './engineAdapters';
 
 export type LeaseMode = 'off' | 'observe' | 'enforce';
@@ -82,9 +82,9 @@ export class InferenceCoordinator {
     return { read, gpu, core };
   }
 
-  private decide(snap: Snapshot, req: { holder: string; priority: LeasePriority; needMiB: number; modelId?: string; engine?: string }): Decision {
+  private decide(snap: Snapshot, req: { holder: string; priority: LeasePriority; needMiB: number; modelId?: string; engine?: string }, safetyMiB = SAFETY_MIB): Decision {
     const leases = this.store.active().filter((l) => l.holder !== req.holder).map(toActiveLease);
-    return decideAcquire(snap.gpu, snap.core, leases, req, { nowMs: this.now() });
+    return decideAcquire(snap.gpu, snap.core, leases, req, { nowMs: this.now(), safetyMiB });
   }
 
   private event(entityId: string, eventType: string, metadata: Record<string, unknown>): void {
@@ -102,7 +102,11 @@ export class InferenceCoordinator {
       return this.grantBody(renewed, 'already held by this holder', []);
     }
     const snap = await this.snapshot(true);
-    const decision = this.decide(snap, { holder: body.holder, priority: body.priority, needMiB: body.expected_peak_vram_mib, modelId: body.model_id, engine: body.engine });
+    const fp = snap.read.ok && body.model_id && body.engine && body.context
+      ? measuredFootprint(snap.read.status, body.model_id, body.engine, body.context, serverKvType(snap.read.status))
+      : undefined;
+    const safetyMiB = safetyMarginMiB(fp && body.expected_peak_vram_mib <= fp.mib ? fp : undefined);
+    const decision = this.decide(snap, { holder: body.holder, priority: body.priority, needMiB: body.expected_peak_vram_mib, modelId: body.model_id, engine: body.engine }, safetyMiB);
     if (decision.kind === 'refuse') {
       this.event(body.holder, 'gpu_lease_refused', { holder: body.holder, purpose: body.purpose, need_mib: decision.needMiB, ceiling_mib: decision.ceilingMiB, reason: decision.reason });
       return { status: 'refuse', lease_id: null, reason: decision.reason, need_mib: decision.needMiB, available_mib: decision.availableMiB };
@@ -232,8 +236,10 @@ export class InferenceCoordinator {
     const started = this.now();
     for (;;) {
       const snap = await this.snapshot(true, input.attemptId);
-      const measured = snap.read.ok ? measuredFootprintMiB(snap.read.status, input.model, input.engine, input.numCtx) : undefined;
+      const fp = snap.read.ok ? measuredFootprint(snap.read.status, input.model, input.engine, input.numCtx, serverKvType(snap.read.status)) : undefined;
+      const measured = fp?.mib;
       const need = measured ?? UNMEASURED_DEFAULT_MIB;
+      const safetyMiB = safetyMarginMiB(fp);
       // A load done under a lease the caller already holds is covered by that reservation (it must not count against itself).
       const lease = input.leaseId ? this.store.get(input.leaseId) : undefined;
       if (lease?.status === 'active' && need <= lease.needMiB) {
@@ -241,9 +247,9 @@ export class InferenceCoordinator {
         return { kind: 'proceed', waitedMs: this.now() - started };
       }
       // The calling turn is excluded from "busy": its model is not loaded yet, so only OTHER running work blocks eviction.
-      const decision = this.decide(snap, { holder: lease?.status === 'active' ? lease.holder : `core:${input.attemptId}`, priority: 'interactive', needMiB: need, modelId: input.model, engine: input.engine });
+      const decision = this.decide(snap, { holder: lease?.status === 'active' ? lease.holder : `core:${input.attemptId}`, priority: 'interactive', needMiB: need, modelId: input.model, engine: input.engine }, safetyMiB);
       if (this.mode === 'observe') {
-        this.event(input.attemptId, 'gpu_admission_observed', { model: input.model, decision: decision.kind, need_mib: decision.needMiB, reason: decision.reason });
+        this.event(input.attemptId, 'gpu_admission_observed', { model: input.model, decision: decision.kind, need_mib: decision.needMiB, safety_mib: safetyMiB, exact_footprint: Boolean(fp?.exact), reason: decision.reason });
         return { kind: 'proceed', waitedMs: 0 };
       }
       if (decision.kind === 'grant') {
@@ -251,11 +257,11 @@ export class InferenceCoordinator {
           const r = await this.unloadVerified(m.engine, m.modelId, m.vramMiB);
           if (r.result.outcome !== 'ok') return { kind: 'refuse', outcome: r.result.outcome, reason: `could not free ${m.modelId}: ${r.result.outcome}`, waitedMs: this.now() - started };
         }
-        this.event(input.attemptId, 'gpu_admission_granted', { model: input.model, need_mib: decision.needMiB, evicted: decision.evict.map((m) => m.modelId), waited_ms: this.now() - started });
+        this.event(input.attemptId, 'gpu_admission_granted', { model: input.model, need_mib: decision.needMiB, safety_mib: safetyMiB, exact_footprint: Boolean(fp?.exact), evicted: decision.evict.map((m) => m.modelId), waited_ms: this.now() - started });
         return { kind: 'proceed', waitedMs: this.now() - started };
       }
       if (decision.kind === 'refuse') {
-        this.event(input.attemptId, 'gpu_admission_refused', { model: input.model, need_mib: decision.needMiB, reason: decision.reason });
+        this.event(input.attemptId, 'gpu_admission_refused', { model: input.model, need_mib: decision.needMiB, safety_mib: safetyMiB, exact_footprint: Boolean(fp?.exact), reason: decision.reason });
         return { kind: 'refuse', outcome: 'refused_no_lease', reason: decision.reason, waitedMs: this.now() - started };
       }
       for (const id of decision.requestRelease) this.requestRelease(id, `Pandesh needs the GPU for a conversation (${input.model})`);

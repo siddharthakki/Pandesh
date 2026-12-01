@@ -6,7 +6,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { OllamaAdapter, LlamaSwapAdapter, classifyEngineFailure } from '../runtime/inference/engineAdapters';
-import { InferenceLabStatusReader, measuredFootprintMiB, validateStatus } from '../runtime/inference/inferenceLabStatus';
+import { InferenceLabStatusReader, measuredFootprint, measuredFootprintMiB, serverKvType, validateStatus } from '../runtime/inference/inferenceLabStatus';
 
 let server: http.Server | undefined;
 afterEach(async () => { await new Promise<void>((r) => (server ? server.close(() => r()) : r())); server = undefined; });
@@ -120,5 +120,34 @@ describe('InferenceLab status reader', () => {
     expect(measuredFootprintMiB(s.status, 'gemma4:12b', 'ollama', 32_768)).toBe(8581);
     expect(measuredFootprintMiB(s.status, 'gemma4:12b', 'ollama', 40_000)).toBe(9474);
     expect(measuredFootprintMiB(s.status, 'gemma4:12b', 'ollama', 131_072)).toBeUndefined();
+  });
+});
+
+describe('D1: footprint provenance', () => {
+  const status = (entries: Array<{ ctx: number; kv_type?: string }>) => {
+    const s = validateStatus({ schema: 'inferencelab-status/1', checkedAt: 'x', engines: [], loadedModels: [], gpu: { totalMiB: 24576, usedMiB: 7000, freeMiB: 1 }, externalVramMiB: 7000, loopbackOnly: true,
+      footprints: { entries: entries.map((e) => ({ model_id: 'gemma4:26b-a4b-it-qat', engine: 'ollama', peak_mib_above_baseline: 16_186, ...e })) } });
+    if (!('status' in s)) throw new Error('bad fixture');
+    return s.status;
+  };
+
+  it('exact only for the same context and the server KV type', () => {
+    expect(measuredFootprint(status([{ ctx: 32768, kv_type: 'q8_0' }]), 'gemma4:26b-a4b-it-qat', 'ollama', 32768, 'q8_0')).toEqual({ mib: 16_186, exact: true });
+  });
+
+  it('a covering but larger context is used, not exact', () => {
+    expect(measuredFootprint(status([{ ctx: 65536, kv_type: 'q8_0' }]), 'gemma4:26b-a4b-it-qat', 'ollama', 32768, 'q8_0')).toEqual({ mib: 16_186, exact: false });
+  });
+
+  it('another KV type, or an unknown server KV type, is not exact', () => {
+    expect(measuredFootprint(status([{ ctx: 32768, kv_type: 'f16' }]), 'gemma4:26b-a4b-it-qat', 'ollama', 32768, 'q8_0')?.exact).toBe(false);
+    expect(measuredFootprint(status([{ ctx: 32768, kv_type: 'q8_0' }]), 'gemma4:26b-a4b-it-qat', 'ollama', 32768, undefined)?.exact).toBe(false);
+  });
+
+  it('server KV type: the status echo first, then the environment, else unknown', () => {
+    const s = status([]);
+    expect(serverKvType({ ...s, ollamaKvCacheType: 'q8_0' } as typeof s, {})).toBe('q8_0');
+    expect(serverKvType(s, { OLLAMA_KV_CACHE_TYPE: 'q4_0' })).toBe('q4_0');
+    expect(serverKvType(s, {})).toBeUndefined();
   });
 });

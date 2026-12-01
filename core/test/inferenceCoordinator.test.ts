@@ -19,6 +19,8 @@ class Machine {
   footprints: Record<string, number> = { 'gemma4:12b': 8_581, 'gemma4:26b-a4b-it-qat': 16_186 };
   statusRuns = 0;
   failLoad = new Set<string>();
+  /** When set, footprints carry this KV type and the status echoes it as the server's (D1 exact provenance). */
+  exactKv: string | undefined;
   get used(): number { return this.external + [...this.resident.values()].reduce((a, b) => a + b, 0); }
   status(): InferenceLabStatus {
     return {
@@ -27,7 +29,8 @@ class Machine {
       loadedModels: [...this.resident].map(([id, vramMiB]) => ({ id, engine: 'ollama', vramMiB, context: 32_768 })),
       gpu: { totalMiB: 24_576, usedMiB: this.used, freeMiB: 24_576 - this.used },
       externalVramMiB: this.external,
-      footprints: { entries: Object.entries(this.footprints).map(([model_id, peak]) => ({ model_id, engine: 'ollama', ctx: 32_768, peak_mib_above_baseline: peak })) },
+      footprints: { entries: Object.entries(this.footprints).map(([model_id, peak]) => ({ model_id, engine: 'ollama', ctx: 32_768, peak_mib_above_baseline: peak, ...(this.exactKv ? { kv_type: this.exactKv } : {}) })) },
+      ...(this.exactKv ? { ollamaKvCacheType: this.exactKv } : {}),
       loopbackOnly: true,
     };
   }
@@ -209,5 +212,19 @@ describe('Core\'s own loads', () => {
     const r = await coordinator().switchModel({ engine: 'ollama', model: 'gemma4:26b-a4b-it-qat', vramMiB: 16_186 }, { engine: 'ollama', model: 'gemma4:12b' });
     expect(r.load.outcome).toBe('ok');
     expect([...m.resident.keys()]).toEqual(['gemma4:12b']);
+  });
+});
+
+describe('D1 in admission', () => {
+  it('loads the primary 26B beside 7.27 GB of other applications when its footprint is exact (1,024), refuses an unmeasured-ctx external request (1,536)', async () => {
+    m.external = 7_270;
+    m.exactKv = 'q8_0';
+    const c = coordinator();
+    const load = await c.load('ollama', 'gemma4:26b-a4b-it-qat', { numCtx: 32_768 });
+    expect(load.outcome).toBe('ok');
+    expect(db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE eventType = 'gpu_admission_granted' ORDER BY sequence DESC LIMIT 1")!.metadata).toContain('"safety_mib":1024');
+    await c.unloadVerified('ollama', 'gemma4:26b-a4b-it-qat', 16_186);
+    const ext = await c.acquire({ holder: 'inferencelab-x', priority: 'background', expected_peak_vram_mib: 16_186 });
+    expect(ext.status).toBe('refuse');
   });
 });

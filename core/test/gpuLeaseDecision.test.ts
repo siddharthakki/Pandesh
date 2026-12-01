@@ -3,7 +3,7 @@
  * from 2026-12-01: 24,576 MiB card, ~6.7 GB held by other applications, gemma4:26b 16,186 MiB above baseline at 32K.
  */
 import { describe, it, expect } from 'vitest';
-import { decideAcquire, SAFETY_MIB, type ActiveLease, type CoreResidentModel, type GpuView } from '../runtime/inference/gpuLeaseDecision';
+import { decideAcquire, safetyMarginMiB, SAFETY_MEASURED_MIB, SAFETY_MIB, type ActiveLease, type CoreResidentModel, type GpuView } from '../runtime/inference/gpuLeaseDecision';
 
 const NOW = 1_000_000_000;
 const gpu = (usedMiB: number, externalMiB: number, statusAgeMs = 500): GpuView => ({ totalMiB: 24_576, usedMiB, externalMiB, statusAgeMs });
@@ -74,5 +74,24 @@ describe('decideAcquire', () => {
     const loaded = lease({ needMiB: 9_000, grantedAtMs: NOW - 5_000, usedAtGrantMiB: 6_700 });
     const d = decideAcquire(gpu(15_700, 15_700), [], [loaded], { holder: 'other', priority: 'background', needMiB: 6_000 }, { nowMs: NOW });
     expect(d.kind).toBe('grant');
+  });
+});
+
+describe('D1 safety margin: 1,024 MiB only for an exact measured footprint', () => {
+  // gemma4:26b@32K peaks at 16,186 MiB; the 11-30 baseline had ~7,270 MiB held by other applications.
+  const req = { holder: 'core:a1', priority: 'interactive' as const, needMiB: 16_186, modelId: 'gemma4:26b-a4b-it-qat', engine: 'ollama' };
+
+  it('refuses Pandesh\'s primary model at the default 1,536 MiB margin, by the ceiling (24,576 - 7,270 - 1,536 = 15,770 < 16,186)', () => {
+    expect(decideAcquire(gpu(7_270, 7_270), [], [], req, { nowMs: NOW })).toMatchObject({ kind: 'refuse', ceilingMiB: 15_770 });
+  });
+
+  it('grants it at 1,024 MiB when the footprint was measured at this context and KV type', () => {
+    expect(decideAcquire(gpu(7_270, 7_270), [], [], req, { nowMs: NOW, safetyMiB: safetyMarginMiB({ exact: true }) }).kind).toBe('grant');
+  });
+
+  it('anything not exact keeps 1,536', () => {
+    expect(safetyMarginMiB({ exact: false })).toBe(SAFETY_MIB);
+    expect(safetyMarginMiB(undefined)).toBe(SAFETY_MIB);
+    expect(SAFETY_MEASURED_MIB).toBe(1024);
   });
 });

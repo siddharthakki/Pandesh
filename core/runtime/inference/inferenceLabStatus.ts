@@ -114,6 +114,30 @@ export class InferenceLabStatusReader {
 }
 
 /**
+ * The KV-cache type the Ollama server runs with: InferenceLab's status echo when it reports one, else this process's
+ * OLLAMA_KV_CACHE_TYPE (set at user level on this PC, so Ollama and Core see the same value), else unknown.
+ */
+export function serverKvType(status: InferenceLabStatus | undefined, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const echoed = (status as { ollamaKvCacheType?: unknown } | undefined)?.ollamaKvCacheType;
+  if (typeof echoed === 'string' && echoed.trim()) return echoed.trim();
+  const fromEnv = env.OLLAMA_KV_CACHE_TYPE?.trim();
+  return fromEnv ? fromEnv : undefined;
+}
+
+/**
+ * Measured footprint with provenance: `exact` only when an entry was measured at exactly this context AND with the
+ * server's KV type (known). A covering-but-larger context is used (conservatively) but is not exact.
+ */
+export function measuredFootprint(status: InferenceLabStatus, modelId: string, engine: string, numCtx: number, kvType: string | undefined): { mib: number; exact: boolean } | undefined {
+  const covering = (status.footprints?.entries ?? [])
+    .filter((e) => e.model_id === modelId && e.engine === engine && e.ctx >= numCtx)
+    .sort((a, b) => a.ctx - b.ctx);
+  if (!covering.length) return undefined;
+  const exact = kvType ? covering.find((e) => e.ctx === numCtx && e.kv_type === kvType) : undefined;
+  return exact ? { mib: exact.peak_mib_above_baseline, exact: true } : { mib: covering[0].peak_mib_above_baseline, exact: false };
+}
+
+/**
  * Measured footprint (MiB above the external baseline) for a model at a context, from InferenceLab's table: the
  * smallest measured context that covers the request. Undefined when the model was never measured (callers then use
  * the requester's own figure or Core's estimate, marked unmeasured).

@@ -17,6 +17,17 @@
  */
 
 export const SAFETY_MIB = 1536;
+/**
+ * D1 (2026-12-01): a footprint InferenceLab measured at exactly this context and KV type leaves less to guess, so it
+ * keeps 1,024 MiB of headroom. Estimates, a larger-context entry, an unknown server KV type and an external holder's own
+ * expected peak keep SAFETY_MIB. (gemma4:26b@32K peaks at 16,186 MiB; beside ~7.27 GB of other applications only
+ * 1,120 MiB remain, so 1,536 would refuse Pandesh's primary model.) The only place these numbers live.
+ */
+export const SAFETY_MEASURED_MIB = 1024;
+
+export function safetyMarginMiB(footprint: { exact: boolean } | undefined): number {
+  return footprint?.exact ? SAFETY_MEASURED_MIB : SAFETY_MIB;
+}
 /** A grant whose memory is not visible yet (the holder is still loading) is reserved in full for this long. */
 export const PENDING_RESERVATION_MS = 120_000;
 export const MAX_STATUS_AGE_MS = 10_000;
