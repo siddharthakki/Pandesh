@@ -1297,6 +1297,8 @@ export class PiAgentEngine implements EngineAdapter {
       }
       const residency = await ensureModelResident(selectedModel, { baseUrl: this.defaultUrl, signal, numCtx: baseNumCtx });
       modelResidentOk = residency.ok;
+      // Ends the GPU reservation; the model becomes Pandesh's only when the engine confirms it resident.
+      await getActiveInferenceCoordinator()?.confirmLoad(admit, residency.ok).catch(() => undefined);
       // The model did not load in time (Ollama wedged evicting/reloading, or the GPU is full of something else): fail now with an
       // honest reason Auto can reroute on, instead of sending the chat into a 300 s + 300 s wait (live 2026-11-29: 10 minutes of silence).
       if (residency.timedOut && !signal?.aborted) {

@@ -35,7 +35,7 @@ const statusJson = () => JSON.stringify({
 const ollama: EngineAdapter = {
   id: 'ollama', baseUrl: 'fake',
   listModels: async () => ['gemma4:12b'],
-  resident: async () => [...resident.keys()].map((model) => ({ model })),
+  resident: async () => [...resident.keys()].map((model) => ({ model, contextLength: 32768 })),
   load: async (model) => { resident.set(model, 8_581); return { outcome: 'ok', engine: 'ollama', model, latencyMs: 1 }; },
   unload: async (model) => { resident.delete(model); return { outcome: 'ok', engine: 'ollama', model, latencyMs: 1 }; },
   infer: async (model) => ({ outcome: 'ok', engine: 'ollama', model, latencyMs: 1, text: 'PONG' }),

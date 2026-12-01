@@ -39,7 +39,7 @@ class Machine {
     return {
       id: 'ollama', baseUrl: 'fake',
       listModels: async () => Object.keys(this.footprints),
-      resident: async () => [...this.resident].map(([model]) => ({ model })),
+      resident: async () => [...this.resident].map(([model]) => ({ model, contextLength: 32_768 })),
       load: async (model) => {
         if (this.failLoad.has(model)) return op(model, 'model_not_found');
         this.resident.set(model, this.footprints[model] ?? 4_000);

@@ -28,8 +28,6 @@ export const SAFETY_MEASURED_MIB = 1024;
 export function safetyMarginMiB(footprint: { exact: boolean } | undefined): number {
   return footprint?.exact ? SAFETY_MEASURED_MIB : SAFETY_MIB;
 }
-/** A grant whose memory is not visible yet (the holder is still loading) is reserved in full for this long. */
-export const PENDING_RESERVATION_MS = 120_000;
 export const MAX_STATUS_AGE_MS = 10_000;
 
 export type LeasePriority = 'interactive' | 'background' | 'batch';
@@ -59,9 +57,11 @@ export interface ActiveLease {
   holder: string;
   priority: LeasePriority;
   needMiB: number;
-  grantedAtMs: number;
-  /** GPU used memory when the lease was granted; once used has grown by most of `needMiB`, the load is visible. */
-  usedAtGrantMiB: number;
+  /**
+   * True only when THIS lease's load is confirmed: the engine reports its model resident at the requested context.
+   * Until then its full need stays reserved, however the GPU total moves (another workload growing proves nothing).
+   */
+  materialized: boolean;
   releaseRequested: boolean;
 }
 
@@ -123,8 +123,9 @@ export function decideAcquire(gpu: GpuView | undefined, core: CoreResidentModel[
   }
 
   // Ceiling: what could ever fit beside the applications Pandesh does not manage.
-  // Memory of visible (loaded) lease holders shows up as "external"; it is not permanent, so it does not lower the ceiling.
-  const leasedMiB = leases.filter((l) => !isPending(gpu, l, opts.nowMs)).reduce((s, l) => s + l.needMiB, 0);
+  // Lease holders' memory (confirmed or not) is temporary: it never lowers the ceiling. Discounting a lease that has
+  // not loaded yet can only turn a refusal into a wait, never into a grant (free memory still reserves it in full).
+  const leasedMiB = leases.reduce((s, l) => s + l.needMiB, 0);
   const externalUnleased = Math.max(0, gpu.externalMiB - leasedMiB);
   const ceiling = gpu.totalMiB - externalUnleased - safety;
   if (need > ceiling) {
@@ -148,15 +149,11 @@ export function decideAcquire(gpu: GpuView | undefined, core: CoreResidentModel[
 }
 
 /**
- * Free memory now, minus the safety margin and minus grants whose memory is not visible yet (granted recently and
- * used memory has not grown by 80 % of the grant). Counting a visible grant twice would turn grants into waits;
- * not counting an invisible one would let two holders load into the same gap.
+ * Free memory now, minus the safety margin and minus every reservation whose load is not confirmed yet. Only a
+ * specific confirmation (the engine reports that model resident) ends a reservation: an unrelated workload growing
+ * must never release it early. A lease whose load cannot be confirmed stays reserved for its whole life (conservative).
  */
-export function freeMiB(gpu: GpuView, leases: ActiveLease[], nowMs: number, safety = SAFETY_MIB): number {
-  const pending = leases.filter((l) => isPending(gpu, l, nowMs)).reduce((s, l) => s + l.needMiB, 0);
-  return Math.max(0, gpu.totalMiB - gpu.usedMiB - safety - pending);
-}
-
-export function isPending(gpu: GpuView, lease: ActiveLease, nowMs: number): boolean {
-  return nowMs - lease.grantedAtMs < PENDING_RESERVATION_MS && gpu.usedMiB - lease.usedAtGrantMiB < 0.8 * lease.needMiB;
+export function freeMiB(gpu: GpuView, leases: ActiveLease[], _nowMs: number, safety = SAFETY_MIB): number {
+  const reserved = leases.filter((l) => !l.materialized).reduce((s, l) => s + l.needMiB, 0);
+  return Math.max(0, gpu.totalMiB - gpu.usedMiB - safety - reserved);
 }

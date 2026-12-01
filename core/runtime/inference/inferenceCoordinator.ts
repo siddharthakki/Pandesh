@@ -17,7 +17,7 @@
  */
 import type { CoreDatabase } from '../../db/connection';
 import { recordRuntimeEvent } from '../../domain/runtimeEvents';
-import { decideAcquire, isPending, safetyMarginMiB, SAFETY_MIB, type ActiveLease, type CoreResidentModel, type Decision, type GpuView, type LeasePriority } from './gpuLeaseDecision';
+import { decideAcquire, safetyMarginMiB, SAFETY_MIB, type ActiveLease, type CoreResidentModel, type Decision, type GpuView, type LeasePriority } from './gpuLeaseDecision';
 import { GpuLeaseStore, toActiveLease, type LeaseRow } from './gpuLeaseStore';
 import { measuredFootprint, serverKvType, type InferenceLabStatusReader, type StatusRead } from './inferenceLabStatus';
 import type { EngineAdapter, EngineOpResult, EngineOutcome } from './engineAdapters';
@@ -49,8 +49,16 @@ export interface CoordinatorDeps {
 }
 
 interface Snapshot { read: StatusRead; gpu?: GpuView; core: CoreResidentModel[] }
-/** A model this Core loaded (or admitted for loading). Only these are ever Core's to unload. */
+/** A model this Core OWNS: it issued the load and the engine confirmed it. Only these are ever Core's to unload. */
 interface CoreLoaded { engine: string; model: string; numCtx: number; vramMiB?: number }
+/**
+ * A load Core admitted and is about to issue. With `reserve` its need stays reserved until THIS load is confirmed,
+ * fails or is cancelled (confirmLoad), or the ticket expires (a caller that died); never on GPU totals moving.
+ */
+interface LoadTicket { id: string; engine: string; model: string; numCtx: number; needMiB: number; reserve: boolean; expiresAtMs: number }
+/** Bound for a caller that never reports back (Pi's load itself times out at 180 s). */
+export const LOAD_TICKET_TTL_MS = 10 * 60_000;
+export type AdmitResult = { kind: 'proceed'; waitedMs: number; ticket?: string } | { kind: 'refuse'; outcome: EngineOutcome; reason: string; waitedMs: number };
 
 export class InferenceCoordinator {
   readonly mode: LeaseMode;
@@ -59,8 +67,8 @@ export class InferenceCoordinator {
   private readonly sleep: (ms: number) => Promise<void>;
   /** This Core's residency record, keyed engine:model. Anything else resident is external. */
   private readonly coreLoaded = new Map<string, CoreLoaded>();
-  /** Core's own admitted loads whose memory is not visible yet (reserved like a fresh lease). */
-  private readonly pendingCore = new Map<string, ActiveLease>();
+  /** Core's admitted loads not yet confirmed. */
+  private readonly tickets = new Map<string, LoadTicket>();
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: CoordinatorDeps) {
@@ -110,17 +118,49 @@ export class InferenceCoordinator {
       externalMiB: Math.max(0, s.gpu.usedMiB - coreMiB),
       statusAgeMs: this.now() - read.readAtMs,
     };
-    // A reservation for Core's own load ends once its memory is visible (or after the pending window).
-    for (const [id, p] of this.pendingCore) if (!isPending(gpu, p, this.now())) this.pendingCore.delete(id);
+    for (const [id, t] of this.tickets) if (t.expiresAtMs < this.now()) this.tickets.delete(id);
     return { read, gpu, core };
   }
 
+  /** A lease's load is confirmed only when its engine reports THAT model resident (at its context, where known). */
+  private leaseMaterialized(row: LeaseRow, snap: Snapshot): boolean {
+    if (!row.modelId || !row.engine || !snap.read.ok) return false;
+    const s = snap.read.status;
+    if (row.engine === 'ollama') return s.loadedModels.some((m) => m.engine === 'ollama' && m.id === row.modelId && m.context >= (row.context ?? 0));
+    if (row.engine === 'llama-swap') return (s.llamaSwapRunning ?? []).some((m) => m.model === row.modelId && m.state === 'ready');
+    return false;
+  }
+
   private decide(snap: Snapshot, req: { holder: string; priority: LeasePriority; needMiB: number; modelId?: string; engine?: string; numCtx?: number }, safetyMiB = SAFETY_MIB): Decision {
-    const leases = [
-      ...this.store.active().filter((l) => l.holder !== req.holder).map(toActiveLease),
-      ...[...this.pendingCore.values()].filter((p) => p.holder !== req.holder),
+    const leases: ActiveLease[] = [
+      ...this.store.active().filter((l) => l.holder !== req.holder).map((row) => toActiveLease(row, this.leaseMaterialized(row, snap))),
+      ...[...this.tickets.values()].filter((t) => t.reserve && `core:${t.id}` !== req.holder)
+        .map((t) => ({ id: `core:${t.id}`, holder: `core:${t.id}`, priority: 'interactive' as const, needMiB: t.needMiB, materialized: false, releaseRequested: false })),
     ];
     return decideAcquire(snap.gpu, snap.core, leases, req, { nowMs: this.now(), safetyMiB });
+  }
+
+  /**
+   * The caller reports what happened to an admitted load. Ownership needs proof: only a load this Core issued that the
+   * engine now reports resident (at the requested context) makes the model Core's. Either way the reservation ends.
+   */
+  async confirmLoad(admit: AdmitResult | undefined, ok: boolean, vramMiB?: number): Promise<boolean> {
+    if (!admit || admit.kind !== 'proceed' || !admit.ticket) return false;
+    const t = this.tickets.get(admit.ticket);
+    if (!t) return false;
+    this.tickets.delete(admit.ticket);
+    if (!ok) return false;
+    const engine = this.deps.engines[t.engine];
+    const resident = engine ? await engine.resident().catch(() => undefined) : undefined;
+    const confirmed = Boolean(resident?.some((m) => m.model === t.model && (t.engine !== 'ollama' || (m.contextLength ?? 0) >= t.numCtx)));
+    if (confirmed) this.noteCoreLoaded(t.engine, t.model, t.numCtx, vramMiB);
+    return confirmed;
+  }
+
+  private newTicket(input: { model: string; engine: string; numCtx: number; attemptId: string }, needMiB: number, reserve: boolean): string {
+    const id = input.attemptId;
+    this.tickets.set(id, { id, engine: input.engine, model: input.model, numCtx: input.numCtx, needMiB, reserve, expiresAtMs: this.now() + LOAD_TICKET_TTL_MS });
+    return id;
   }
 
   private event(entityId: string, eventType: string, metadata: Record<string, unknown>): void {
@@ -177,7 +217,16 @@ export class InferenceCoordinator {
       evicted.push({ model_id: m.modelId, freed_mib: r.freedMiB, outcome: r.result.outcome });
       if (r.result.outcome !== 'ok') return { status: 'wait', lease_id: null, reason: `could not free Pandesh's ${m.modelId} (${r.result.outcome})`, need_mib: decision.needMiB };
     }
-    const used = (await this.snapshot(true)).gpu?.usedMiB ?? snap.gpu!.usedMiB;
+    // Something else may have taken the freed memory meanwhile: decide again on fresh numbers before granting.
+    const fresh = await this.snapshot(true);
+    if (decision.evict.length) {
+      const again = this.decide(fresh, { holder: body.holder, priority: body.priority, needMiB: n.needMiB, modelId: body.model_id, engine: body.engine, numCtx: body.context }, n.safetyMiB);
+      if (again.kind !== 'grant' || again.evict.length) {
+        this.event(body.holder, 'gpu_lease_recheck_failed', { holder: body.holder, need_mib: n.needMiB, evicted, after: again.kind, reason: again.reason });
+        return { status: again.kind === 'refuse' ? 'refuse' : 'wait', lease_id: null, reason: `after freeing Pandesh's model the fit no longer holds: ${again.reason}`, need_mib: n.needMiB, evicted };
+      }
+    }
+    const used = fresh.gpu?.usedMiB ?? snap.gpu!.usedMiB;
     const row = this.deps.db.transaction(() => {
       const again = this.store.activeForHolder(body.holder);
       if (again) return again;
@@ -298,16 +347,14 @@ export class InferenceCoordinator {
    * or refuse with the numbers. A model already resident at this context is admitted without reading the machine.
    * Never swaps the model: the caller decides what an explicit selection allows.
    */
-  async admitLoad(input: { model: string; engine: string; numCtx: number; attemptId: string; signal?: AbortSignal; leaseId?: string }): Promise<{ kind: 'proceed'; waitedMs: number } | { kind: 'refuse'; outcome: EngineOutcome; reason: string; waitedMs: number }> {
-    // Whatever the mode, a model this Core asks for is this Core's (only such models are ever Core's to unload).
-    if (this.mode === 'off') { this.noteCoreLoaded(input.engine, input.model, input.numCtx); return { kind: 'proceed', waitedMs: 0 }; }
+  async admitLoad(input: { model: string; engine: string; numCtx: number; attemptId: string; signal?: AbortSignal; leaseId?: string }): Promise<AdmitResult> {
+    // off: nothing is gated and nothing is evicted, so neither ownership nor reservations are tracked.
+    if (this.mode === 'off') return { kind: 'proceed', waitedMs: 0 };
     const started = this.now();
     const engine = this.deps.engines[input.engine];
     const resident = engine ? await engine.resident().catch(() => undefined) : undefined;
-    if (resident?.some((m) => m.model === input.model && (m.contextLength ?? 0) >= input.numCtx)) {
-      this.noteCoreLoaded(input.engine, input.model, input.numCtx);
-      return { kind: 'proceed', waitedMs: 0 };
-    }
+    // Using a model that is already resident (whoever loaded it) needs no admission and transfers no ownership.
+    if (resident?.some((m) => m.model === input.model && (m.contextLength ?? 0) >= input.numCtx)) return { kind: 'proceed', waitedMs: 0 };
     for (;;) {
       const step = await this.serial(() => this.admitOnce(input, started));
       if (step !== 'wait') return step;
@@ -318,37 +365,42 @@ export class InferenceCoordinator {
     }
   }
 
-  private async admitOnce(input: { model: string; engine: string; numCtx: number; attemptId: string; leaseId?: string }, started: number): Promise<{ kind: 'proceed'; waitedMs: number } | { kind: 'refuse'; outcome: EngineOutcome; reason: string; waitedMs: number } | 'wait'> {
+  private async admitOnce(input: { model: string; engine: string; numCtx: number; attemptId: string; leaseId?: string }, started: number): Promise<AdmitResult | 'wait'> {
     // observe never acts on the answer, so a cached read is enough; enforce decides on a fresh one.
     const snap = await this.snapshot(this.mode === 'enforce', input.attemptId);
     const n = this.needFor(snap, input.model, input.engine, input.numCtx, undefined);
     // A load done under a lease the caller already holds is covered by that reservation (it must not count against itself).
     const lease = input.leaseId ? this.store.get(input.leaseId) : undefined;
     if (lease?.status === 'active' && n.needMiB <= lease.needMiB) {
-      this.noteCoreLoaded(input.engine, input.model, input.numCtx);
       this.event(input.attemptId, 'gpu_admission_under_lease', { model: input.model, lease_id: lease.id, need_mib: n.needMiB, lease_mib: lease.needMiB, unmeasured: !n.measured });
-      return { kind: 'proceed', waitedMs: this.now() - started };
+      // The lease already reserves the memory; the ticket only records the load so a confirmed load becomes Core's.
+      return { kind: 'proceed', waitedMs: this.now() - started, ticket: this.newTicket(input, n.needMiB, false) };
     }
     const holder = lease?.status === 'active' ? lease.holder : `core:${input.attemptId}`;
     const decision = this.decide(snap, { holder, priority: 'interactive', needMiB: n.needMiB, modelId: input.model, engine: input.engine, numCtx: input.numCtx }, n.safetyMiB);
     const facts = { model: input.model, num_ctx: input.numCtx, need_mib: decision.needMiB, safety_mib: n.safetyMiB, exact_footprint: n.exact, unmeasured: !n.measured };
     if (this.mode === 'observe') {
-      this.noteCoreLoaded(input.engine, input.model, input.numCtx);
       this.event(input.attemptId, 'gpu_admission_observed', { ...facts, decision: decision.kind, reason: decision.reason });
-      return { kind: 'proceed', waitedMs: 0 };
+      // Nothing is gated in observe, so nothing is reserved; the ticket only lets a confirmed load become Core's.
+      return { kind: 'proceed', waitedMs: 0, ticket: this.newTicket(input, decision.needMiB, false) };
     }
     if (decision.kind === 'grant') {
       for (const m of decision.evict) {
         const r = await this.unloadVerifiedNow(m.engine, m.modelId, m.vramMiB);
         if (r.result.outcome !== 'ok') return { kind: 'refuse', outcome: r.result.outcome, reason: `could not free ${m.modelId}: ${r.result.outcome}`, waitedMs: this.now() - started };
       }
-      if (decision.needMiB > 0) {
-        const used = decision.evict.length ? (await this.snapshot(true)).gpu?.usedMiB ?? snap.gpu!.usedMiB : snap.gpu!.usedMiB;
-        this.pendingCore.set(holder, { id: holder, holder, priority: 'interactive', needMiB: decision.needMiB, grantedAtMs: this.now(), usedAtGrantMiB: used, releaseRequested: false });
+      if (decision.evict.length) {
+        // Something else may have taken the freed memory meanwhile: decide again on fresh numbers before admitting.
+        const fresh = await this.snapshot(true, input.attemptId);
+        const again = this.decide(fresh, { holder, priority: 'interactive', needMiB: n.needMiB, modelId: input.model, engine: input.engine, numCtx: input.numCtx }, n.safetyMiB);
+        if (again.kind !== 'grant' || again.evict.length) {
+          this.event(input.attemptId, 'gpu_admission_recheck_failed', { ...facts, evicted: decision.evict.map((m) => m.modelId), after: again.kind, reason: again.reason });
+          return again.kind === 'refuse' ? { kind: 'refuse', outcome: 'refused_no_lease', reason: again.reason, waitedMs: this.now() - started } : 'wait';
+        }
       }
-      this.noteCoreLoaded(input.engine, input.model, input.numCtx);
+      const ticket = this.newTicket(input, decision.needMiB, decision.needMiB > 0);
       this.event(input.attemptId, 'gpu_admission_granted', { ...facts, evicted: decision.evict.map((m) => m.modelId), waited_ms: this.now() - started });
-      return { kind: 'proceed', waitedMs: this.now() - started };
+      return { kind: 'proceed', waitedMs: this.now() - started, ticket };
     }
     if (decision.kind === 'refuse') {
       this.event(input.attemptId, 'gpu_admission_refused', { ...facts, reason: decision.reason });
@@ -383,9 +435,15 @@ export class InferenceCoordinator {
     if (!engine) return { result: { outcome: 'unsupported', engine: engineId, model, latencyMs: 0, detail: 'unknown engine' }, freedMiB: 0 };
     const before = (await this.snapshot(true)).gpu?.usedMiB;
     const result = await engine.unload(model);
-    if (result.outcome !== 'ok' || before == null) return { result, freedMiB: 0 };
-    const verified = await this.waitForFree(before, expectedMiB);
+    if (result.outcome !== 'ok') return { result, freedMiB: 0 };
     this.coreLoaded.delete(`${engineId}:${model}`);
+    // Unknown stays unknown: without a measurement the unload is not verified, and callers do not proceed on it.
+    if (before == null) {
+      const unknown: EngineOpResult = { ...result, outcome: 'unload_unverified', detail: 'GPU measurement unavailable: the freed memory could not be verified' };
+      this.event(`${engineId}:${model}`, 'inference_op', { op: 'unload', engine: engineId, model, outcome: unknown.outcome, latency_ms: result.latencyMs, detail: unknown.detail });
+      return { result: unknown, freedMiB: 0 };
+    }
+    const verified = await this.waitForFree(before, expectedMiB);
     const final: EngineOpResult = verified.ok ? result : { ...result, outcome: 'unload_unverified', detail: `VRAM dropped ${verified.freedMiB} MiB of ~${expectedMiB} within ${VERIFY_FREE_TIMEOUT_MS / 1000} s` };
     this.event(`${engineId}:${model}`, 'inference_op', { op: 'unload', engine: engineId, model, outcome: final.outcome, latency_ms: result.latencyMs, vram_before: before, freed_mib: verified.freedMiB });
     return { result: final, freedMiB: verified.freedMiB };
@@ -394,10 +452,12 @@ export class InferenceCoordinator {
   private async waitForFree(usedBefore: number, expectedMiB: number): Promise<{ ok: boolean; freedMiB: number }> {
     const deadline = this.now() + VERIFY_FREE_TIMEOUT_MS;
     let freed = 0;
+    let measured = false;
     for (;;) {
       const used = (await this.snapshot(true)).gpu?.usedMiB;
-      if (used != null) freed = usedBefore - used;
-      if (freed >= 0.8 * expectedMiB) return { ok: true, freedMiB: freed };
+      if (used != null) { freed = usedBefore - used; measured = true; }
+      // Verified only on a real measurement (never on "no reading", even when little was expected).
+      if (measured && freed >= 0.8 * expectedMiB) return { ok: true, freedMiB: freed };
       if (this.now() >= deadline) return { ok: false, freedMiB: Math.max(0, freed) };
       await this.sleep(2_000);
     }
@@ -414,10 +474,12 @@ export class InferenceCoordinator {
     const before = (await this.snapshot(true)).gpu?.usedMiB;
     const result = await engine.load(model, { numCtx: opts.numCtx });
     const after = (await this.snapshot(true)).gpu?.usedMiB;
-    this.pendingCore.delete(`core:${attemptId}`);
     const delta = before != null && after != null ? after - before : undefined;
-    if (result.outcome === 'ok') this.noteCoreLoaded(engineId, model, numCtx, engineId !== 'ollama' && delta != null ? Math.max(0, delta) : undefined);
-    else this.coreLoaded.delete(`${engineId}:${model}`);
+    // Ownership only on a confirmed load (the engine reports it resident); the reservation ends either way.
+    const vramMiB = engineId !== 'ollama' && delta != null ? Math.max(0, delta) : undefined;
+    if (admit.ticket) await this.confirmLoad(admit, result.outcome === 'ok', vramMiB);
+    else if (result.outcome === 'ok' && this.mode === 'off') this.noteCoreLoaded(engineId, model, numCtx, vramMiB); // explicit host load, issued by this Core
+    if (result.outcome !== 'ok') this.coreLoaded.delete(`${engineId}:${model}`);
     this.event(`${engineId}:${model}`, 'inference_op', { op: 'load', engine: engineId, model, outcome: result.outcome, latency_ms: result.latencyMs, vram_before: before, vram_after: after, num_ctx: opts.numCtx, detail: result.detail?.slice(0, 200) });
     return { ...result, vramDeltaMiB: delta };
   }

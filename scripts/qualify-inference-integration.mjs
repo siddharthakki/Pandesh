@@ -319,7 +319,18 @@ try {
       { encoding: 'utf8', timeout: 60_000, windowsHide: true, env: { ...process.env, INFERENCELAB_CORE_URL: scratch.url, INFERENCELAB_CORE_TOKEN_FILE: path.join(SCRATCH_PROFILE, 'core.token') } });
     const after = gpuProcesses();
     const unchanged = JSON.stringify(before) === JSON.stringify(after);
-    return { pass: r.json?.status === 'refuse' && ps.status === 1 && unchanged, response: r.json, leaseScriptExit: ps.status, leaseScriptOut: String(ps.stdout).slice(-400), gpuProcessesUnchanged: unchanged, note: `${r.json?.status}: ${String(r.json?.reason ?? '').slice(0, 140)}; gpu-lease.ps1 exit ${ps.status}; GPU processes unchanged ${unchanged}` };
+    // Concurrent workloads: two holders ask for the same free gap at the same moment; exactly one may get it.
+    const st = (await http(`${scratch.url}/v1/inference/status`, { headers: hostAuth, timeoutMs: 20_000 })).json;
+    const gap = st?.gpu ? st.gpu.totalMiB - st.gpu.usedMiB - 1536 - LEASE_MIB : 0;
+    const each = Math.floor(gap * 0.75);
+    let concurrent = { skipped: `free gap ${gap} MiB too small` };
+    if (each >= 500) {
+      const [a, b] = await Promise.all(['qualification-a', 'qualification-b'].map((holder) => http(`${scratch.url}/v1/gpu/lease/acquire`, { method: 'POST', headers: scratchAuth, timeoutMs: 60_000, body: { holder, purpose: 'concurrency check', priority: 'background', expected_peak_vram_mib: each, max_duration_s: 60 } })));
+      for (const [holder, x] of [['qualification-a', a], ['qualification-b', b]]) if (x.json?.lease_id) await http(`${scratch.url}/v1/gpu/lease/release`, { method: 'POST', headers: scratchAuth, timeoutMs: 30_000, body: { lease_id: x.json.lease_id, holder } });
+      concurrent = { each_mib: each, gap_mib: gap, statuses: [a.json?.status, b.json?.status].sort() };
+    }
+    const oneWins = !('statuses' in concurrent) || JSON.stringify(concurrent.statuses) === JSON.stringify(['grant', 'wait']);
+    return { pass: r.json?.status === 'refuse' && ps.status === 1 && unchanged && oneWins, response: r.json, leaseScriptExit: ps.status, leaseScriptOut: String(ps.stdout).slice(-400), gpuProcessesUnchanged: unchanged, concurrent, note: `${r.json?.status}: ${String(r.json?.reason ?? '').slice(0, 140)}; gpu-lease.ps1 exit ${ps.status}; GPU processes unchanged ${unchanged}; two holders x ${concurrent.each_mib ?? '-'} MiB at once -> ${JSON.stringify(concurrent.statuses ?? concurrent.skipped)}` };
   });
 
   await step('8 recover from a failed load', async () => {

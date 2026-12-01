@@ -8,7 +8,7 @@ import { decideAcquire, safetyMarginMiB, SAFETY_MEASURED_MIB, SAFETY_MIB, type A
 const NOW = 1_000_000_000;
 const gpu = (usedMiB: number, externalMiB: number, statusAgeMs = 500): GpuView => ({ totalMiB: 24_576, usedMiB, externalMiB, statusAgeMs });
 const core = (modelId: string, vramMiB: number, busy = false): CoreResidentModel => ({ modelId, engine: 'ollama', vramMiB, busy });
-const lease = (over: Partial<ActiveLease> = {}): ActiveLease => ({ id: 'gpul_1', holder: 'inferencelab-ninfer', priority: 'background', needMiB: 8_000, grantedAtMs: NOW - 600_000, usedAtGrantMiB: 6_700, releaseRequested: false, ...over });
+const lease = (over: Partial<ActiveLease> = {}): ActiveLease => ({ id: 'gpul_1', holder: 'inferencelab-ninfer', priority: 'background', needMiB: 8_000, materialized: true, releaseRequested: false, ...over });
 
 describe('decideAcquire', () => {
   it('grants when it fits beside what is there, evicting nothing', () => {
@@ -46,7 +46,7 @@ describe('decideAcquire', () => {
 
   it('a visible lease holder is not permanent external memory: the next request waits, not refused', () => {
     // NInfer-class lease holds 10 GB (visible in used, so counted in "external" by the status command).
-    const held = lease({ needMiB: 10_000, usedAtGrantMiB: 6_700 });
+    const held = lease({ needMiB: 10_000, materialized: true });
     const d = decideAcquire(gpu(16_700, 16_700), [], [held], { holder: 'core:a1', priority: 'background', needMiB: 12_000 }, { nowMs: NOW });
     expect(d.kind).toBe('wait');
   });
@@ -64,14 +64,14 @@ describe('decideAcquire', () => {
     expect(d).toMatchObject({ kind: 'wait', requestRelease: [] });
   });
 
-  it('a fresh grant whose memory is not visible yet is reserved, so two holders cannot load into the same gap', () => {
-    const fresh = lease({ needMiB: 9_000, grantedAtMs: NOW - 5_000, usedAtGrantMiB: 6_700 });
+  it('a grant whose load is not confirmed is reserved, so two holders cannot load into the same gap', () => {
+    const fresh = lease({ needMiB: 9_000, materialized: false });
     const d = decideAcquire(gpu(6_700, 6_700), [], [fresh], { holder: 'other', priority: 'background', needMiB: 9_000 }, { nowMs: NOW });
     expect(d.kind).toBe('wait');
   });
 
-  it('once that grant is visible it is not counted twice', () => {
-    const loaded = lease({ needMiB: 9_000, grantedAtMs: NOW - 5_000, usedAtGrantMiB: 6_700 });
+  it('once that load is confirmed it is not counted twice', () => {
+    const loaded = lease({ needMiB: 9_000, materialized: true });
     const d = decideAcquire(gpu(15_700, 15_700), [], [loaded], { holder: 'other', priority: 'background', needMiB: 6_000 }, { nowMs: NOW });
     expect(d.kind).toBe('grant');
   });

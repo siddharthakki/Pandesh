@@ -19,6 +19,10 @@ class Machine {
   ctx = new Map<string, number>();
   footprints: Record<string, number> = { 'gemma4:12b': 8_581, 'gemma4:26b-a4b-it-qat': 16_186 };
   statusRuns = 0;
+  /** Another workload (e.g. ComfyUI) grows by this much the moment something is unloaded. */
+  growOnUnload = 0;
+  /** The status command fails (nvidia-smi / InferenceLab unavailable). */
+  statusDown = false;
   get used(): number { return this.external + [...this.resident.values()].reduce((a, b) => a + b, 0); }
   status(): InferenceLabStatus {
     return {
@@ -43,7 +47,7 @@ class Machine {
         this.ctx.set(model, opts.numCtx ?? 32_768);
         return op(model);
       },
-      unload: async (model) => { this.resident.delete(model); this.ctx.delete(model); return op(model); },
+      unload: async (model) => { this.resident.delete(model); this.ctx.delete(model); this.external += this.growOnUnload; return op(model); },
       infer: async (model) => ({ ...op(model), text: 'PONG' }),
     };
   }
@@ -57,7 +61,7 @@ let clock: number;
 function coordinator(mode: LeaseMode = 'enforce', cacheMs = 0): InferenceCoordinator {
   const status = new InferenceLabStatusReader({
     script: 'fake.ps1', exists: () => true, now: () => clock, cacheMs,
-    run: async () => { m.statusRuns += 1; await new Promise((r) => setTimeout(r, 2)); return { code: 0, stdout: JSON.stringify(m.status()), timedOut: false }; },
+    run: async () => { m.statusRuns += 1; await new Promise((r) => setTimeout(r, 2)); return m.statusDown ? { code: 1, stdout: '', timedOut: false } : { code: 0, stdout: JSON.stringify(m.status()), timedOut: false }; },
   });
   return new InferenceCoordinator({ db, status, engines: { ollama: m.ollama() }, coreBusy: () => false, mode, now: () => clock, sleep: async (ms) => { clock += ms; } });
 }
@@ -197,5 +201,77 @@ describe('NIT: release is idempotent', () => {
     const g = await c.acquire({ holder: 'h', priority: 'background', expected_peak_vram_mib: 1_000 });
     await Promise.all([c.release({ lease_id: String(g.lease_id), holder: 'h' }), c.release({ lease_id: String(g.lease_id), holder: 'h' })]);
     expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM runtime_events WHERE eventType = 'gpu_lease_released'")!.n).toBe(1);
+  });
+});
+
+// ---- Reviewer corrections on a588e9b -------------------------------------------------------------------------
+
+describe('REVIEWER 1: using a resident model never makes it Core\'s', () => {
+  it('a turn on a model another client loaded does not let Core evict it later', async () => {
+    m.resident.set('gemma4:26b-a4b-it-qat', 16_648); // loaded by someone else (e.g. production Pandesh)
+    const c = coordinator();
+    const admit = await c.admitLoad({ model: 'gemma4:26b-a4b-it-qat', engine: 'ollama', numCtx: 32_768, attemptId: 'a1' });
+    expect(admit.kind).toBe('proceed'); // used, as it is
+    const r = await c.acquire({ holder: 'inferencelab-x', priority: 'background', expected_peak_vram_mib: 8_000 });
+    expect(r.status).not.toBe('grant');
+    expect(m.resident.has('gemma4:26b-a4b-it-qat')).toBe(true);
+  });
+
+  it('a load this Core issued and confirmed is Core\'s (evictable when idle)', async () => {
+    const c = coordinator();
+    const admit = await c.admitLoad({ model: 'gemma4:26b-a4b-it-qat', engine: 'ollama', numCtx: 32_768, attemptId: 'a1' });
+    await m.ollama().load('gemma4:26b-a4b-it-qat', { numCtx: 32_768 }); // what Pi's ensureModelResident does
+    await c.confirmLoad(admit, true);
+    const r = await c.acquire({ holder: 'inferencelab-x', priority: 'background', expected_peak_vram_mib: 8_000 });
+    expect(r).toMatchObject({ status: 'grant', evicted: [{ model_id: 'gemma4:26b-a4b-it-qat', outcome: 'ok' }] });
+  });
+});
+
+describe('REVIEWER 2: a reservation lasts until THAT load is confirmed, failed or cancelled', () => {
+  it('an unrelated workload growing (ComfyUI) does not release Core\'s reservation', async () => {
+    const c = coordinator();
+    const admit = await c.admitLoad({ model: 'gemma4:12b', engine: 'ollama', numCtx: 32_768, attemptId: 'a1' });
+    expect(admit.kind).toBe('proceed');
+    m.external += 9_000; // ComfyUI, not our load
+    const r = await c.acquire({ holder: 'inferencelab-x', priority: 'background', expected_peak_vram_mib: 6_000 });
+    expect(r.status).toBe('wait');
+  });
+
+  it('no 120 s auto-release: still reserved minutes later while the load is unconfirmed', async () => {
+    const c = coordinator();
+    await c.admitLoad({ model: 'gemma4:12b', engine: 'ollama', numCtx: 32_768, attemptId: 'a1' });
+    clock += 200_000;
+    const r = await c.acquire({ holder: 'inferencelab-x', priority: 'background', expected_peak_vram_mib: 9_000 });
+    expect(r.status).toBe('wait');
+  });
+
+  it('a failed load ends the reservation', async () => {
+    const c = coordinator();
+    const admit = await c.admitLoad({ model: 'gemma4:12b', engine: 'ollama', numCtx: 32_768, attemptId: 'a1' });
+    await c.confirmLoad(admit, false);
+    const r = await c.acquire({ holder: 'inferencelab-x', priority: 'background', expected_peak_vram_mib: 9_000 });
+    expect(r.status).toBe('grant');
+  });
+});
+
+describe('REVIEWER 3: fit is decided again after any eviction; unknown is never verified', () => {
+  it('if another workload takes the freed memory during the eviction, nothing is granted', async () => {
+    m.external = 10_000;
+    const c = coordinator();
+    await c.load('ollama', 'gemma4:12b', { numCtx: 32_768 }); // Core's own, idle (8,581 MiB)
+    // Plan: free 4,459 + reclaim 8,581 >= 12,000. The unload verifies (7,081 MiB freed), but ComfyUI takes 1,500 MiB
+    // meanwhile, so only 11,540 MiB is free afterwards: the grant must not stand.
+    m.growOnUnload = 1_500;
+    const r = await c.acquire({ holder: 'inferencelab-x', priority: 'background', expected_peak_vram_mib: 12_000 });
+    expect(r.status).not.toBe('grant');
+    expect(leaseRows()).toBe(0);
+  });
+
+  it('an unload whose effect cannot be measured is unverified, not ok', async () => {
+    const c = coordinator();
+    await c.load('ollama', 'gemma4:12b', { numCtx: 32_768 });
+    m.statusDown = true;
+    const r = await c.unloadVerified('ollama', 'gemma4:12b', 8_581);
+    expect(r.result.outcome).toBe('unload_unverified');
   });
 });

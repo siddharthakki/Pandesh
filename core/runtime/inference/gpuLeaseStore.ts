@@ -86,6 +86,7 @@ export class GpuLeaseStore {
   }
 }
 
-export function toActiveLease(row: LeaseRow): ActiveLease {
-  return { id: row.id, holder: row.holder, priority: row.priority, needMiB: row.needMiB, grantedAtMs: row.grantedAtMs, usedAtGrantMiB: row.usedAtGrantMiB, releaseRequested: row.releaseRequestedAtMs != null };
+/** `materialized`: the coordinator confirmed THIS lease's model resident in its engine (never inferred from GPU totals). */
+export function toActiveLease(row: LeaseRow, materialized: boolean): ActiveLease {
+  return { id: row.id, holder: row.holder, priority: row.priority, needMiB: row.needMiB, materialized, releaseRequested: row.releaseRequestedAtMs != null };
 }
