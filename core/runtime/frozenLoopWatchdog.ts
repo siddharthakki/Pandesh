@@ -91,16 +91,25 @@ setInterval(() => {
  */
 export function listingCommand(pid: number, platform: NodeJS.Platform = process.platform): { file: string; args: string[] } {
   return platform === 'win32'
-    ? { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { "$($_.ProcessId) $($_.Name) since $($_.CreationDate.ToUniversalTime().ToString('o')) :: $($_.CommandLine)" }`] }
+    // Importing CimCmdlets up front spares command discovery a module scan (measured: not slower, ~0.9 s locally).
+    ? { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', `Import-Module CimCmdlets; Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { "$($_.ProcessId) $($_.Name) since $($_.CreationDate.ToUniversalTime().ToString('o')) :: $($_.CommandLine)" }`] }
     : { file: 'ps', args: ['-o', 'pid=,etime=,args=', '--ppid', String(pid)] };
 }
 
 /**
- * The listing's environment: the one the sanctioned PowerShell runners use (windowsShellExec, processTree): the shared
- * allowlist, no credentials. Computed on the main thread (the eval'd worker cannot import Core's modules).
+ * The listing's environment: the one the sanctioned PowerShell runners use (windowsShellExec, processTree), i.e. the
+ * shared allowlist with no credentials, plus one non-secret path: PSModuleAnalysisCachePath.
+ *
+ * Evidence (PR #170, CI run 46648311694, bisection of the runner's non-allowlisted variables): under the allowlist alone
+ * the listing timed out at 15 s on a cold CI runner; with PSModuleAnalysisCachePath added it took ~440 ms (twice), and no
+ * other single variable helped. Without it, Windows PowerShell rebuilds its command-analysis cache under the user
+ * profile before running the command (~12-15 s+ on a fresh host); where that default cache already exists (a used PC)
+ * the allowlist alone is fast. Computed on the main thread (the eval'd worker cannot import Core's modules).
  */
 export function listingEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return createSanitizedChildEnvironment(source);
+  const env = createSanitizedChildEnvironment(source);
+  if (source.PSModuleAnalysisCachePath) env.PSModuleAnalysisCachePath = source.PSModuleAnalysisCachePath;
+  return env;
 }
 
 /**

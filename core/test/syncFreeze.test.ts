@@ -202,12 +202,13 @@ describe('a frozen loop is reported while it is frozen (worker thread: its own t
 });
 
 describe('the child listing environment', () => {
-  it('is the sanctioned runners\' allowlist environment: system paths pass, no secret under any name', () => {
+  it('is the sanctioned runners\' allowlist plus PSModuleAnalysisCachePath only: no secret under any name', () => {
     const env = listingEnvironment({
-      SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32', TEMP: 'C:\\Temp', SOME_RUNNER_SETTING: '1',
+      SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32', TEMP: 'C:\\Temp', SOME_RUNNER_SETTING: '1', PSModuleAnalysisCachePath: 'C:\\cache\\ModuleAnalysisCache',
       KARKEDIKHA_CORE_TOKEN: 'secret', GITHUB_TOKEN: 'secret', OPENAI_API_KEY: 'secret', FOO_SECRET: 'secret', UNEXPECTED_NAME: 'secret',
     });
-    expect(env).toEqual(createSanitizedChildEnvironment({ SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32', TEMP: 'C:\\Temp' }));
+    expect(env).toEqual({ ...createSanitizedChildEnvironment({ SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32', TEMP: 'C:\\Temp' }), PSModuleAnalysisCachePath: 'C:\\cache\\ModuleAnalysisCache' });
+    expect(listingEnvironment({ PATH: 'C:\\Windows\\System32' }).PSModuleAnalysisCachePath).toBeUndefined(); // only when set
     for (const k of ['KARKEDIKHA_CORE_TOKEN', 'GITHUB_TOKEN', 'OPENAI_API_KEY', 'FOO_SECRET', 'UNEXPECTED_NAME', 'SOME_RUNNER_SETTING']) expect(env[k]).toBeUndefined();
   });
 });
