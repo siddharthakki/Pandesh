@@ -1,10 +1,10 @@
 /**
  * Reads the machine through InferenceLab's status command (schema `inferencelab-status/1`), so Core keeps no second
- * nvidia-smi/engine parser. Bounded (5 s), cached (2 s), and fail-closed: anything unexpected is "unknown", and the
+ * nvidia-smi/engine parser. Bounded (12 s), cached (2 s), and fail-closed: anything unexpected is "unknown", and the
  * lease decision refuses on unknown.
  */
-import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
+import { runPowerShellScript as runSanctionedPowerShell } from '../windowsShellExec';
 
 export const STATUS_SCHEMA = 'inferencelab-status/1';
 export const DEFAULT_STATUS_SCRIPT = 'D:\\AI\\InferenceLab\\scripts\\inferencelab-status.ps1';
@@ -36,12 +36,16 @@ export type StatusRead =
 
 export type RunScript = (script: string, timeoutMs: number) => Promise<{ code: number | null; stdout: string; timedOut: boolean }>;
 
-export const runPowerShellScript: RunScript = (script, timeoutMs) => new Promise((resolve) => {
-  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { timeout: timeoutMs, windowsHide: true, maxBuffer: 1 << 20 }, (err, stdout) => {
-    const timedOut = Boolean(err && (err as NodeJS.ErrnoException & { killed?: boolean }).killed);
-    resolve({ code: err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : null) : 0, stdout: String(stdout ?? ''), timedOut });
-  });
-});
+/**
+ * Runs the status command through Core's sanctioned PowerShell runner (windowsShellExec): SAFE_MODE-aware, registered
+ * with the kill switch, sanitized environment, bounded timeout with a verified process-tree kill. The script path is
+ * the fixed default or the host's env override, never model input; no execution-policy override is passed.
+ */
+export const runPowerShellScript: RunScript = async (script, timeoutMs) => {
+  const r = await runSanctionedPowerShell(`& '${script.replace(/'/g, "''")}'`, { timeoutMs, maxOutputChars: 512_000 });
+  const timedOut = r.exitCode === null && /\[timed out after \d+ms\]/.test(r.output);
+  return { code: r.exitCode, stdout: r.output, timedOut };
+};
 
 /** Validates the parsed JSON; returns a reason string when it is not a usable status. */
 export function validateStatus(value: unknown): { status: InferenceLabStatus } | { reason: string } {
@@ -108,7 +112,8 @@ export class InferenceLabStatusReader {
       return fail(`status command failed to start: ${err instanceof Error ? err.message : String(err)}`);
     }
     if (out.timedOut) return fail(`status command timed out after ${this.timeoutMs} ms`);
-    const line = out.stdout.trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
+    // stdout and stderr arrive merged: the status object is the last line that is a JSON object.
+    const line = out.stdout.trim().split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('{')).pop() ?? '';
     let parsed: unknown;
     try { parsed = JSON.parse(line); } catch { return fail(`status output is not JSON (exit ${String(out.code)})`); }
     const checked = validateStatus(parsed);

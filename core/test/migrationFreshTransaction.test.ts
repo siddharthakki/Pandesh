@@ -31,7 +31,11 @@ describe('migrations on a new and on an existing database', () => {
     const full = tables(db);
     // Put it back to the previous build's schema: forget the last migration and what it created.
     const last = MIGRATIONS[MIGRATIONS.length - 1];
-    db.exec('DROP TABLE IF EXISTS mail_coverage;');
+    // The tables the last migration creates (their indexes go with them), read from its SQL rather than named here,
+    // so the test follows whichever migration is last.
+    const created = [...last.sql.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/gi)].map((m) => m[1]);
+    expect(created.length).toBeGreaterThan(0);
+    for (const t of created) db.exec(`DROP TABLE IF EXISTS ${t};`);
     db.run('DELETE FROM schema_migrations WHERE version = ?', [last.version]);
     expect(appliedSchemaVersion(db)).toBe(last.version - 1);
     expect(runMigrations(db).applied).toEqual([last.version]);
