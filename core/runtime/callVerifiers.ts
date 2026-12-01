@@ -56,16 +56,17 @@ function entities(text: string): string[] {
  * deterministic, no semantic guessing:
  *  - false (not as asked): the negation differs, or a name or number they said is missing or different;
  *  - true (covered) ONLY when every content word they said is in the stored record AND every content word of the stored
- *    value is in what they said, with no name or number they did not say. Equivalence is deterministic only: case,
- *    punctuation, plural/possessive -s, and a shared prefix of at least 4 letters (prefer / prefers);
+ *    value is in what they said, with no name or number they did not say. Equivalence is known inflections only: case,
+ *    punctuation, possessive 's, plural/3rd-person -s and -es (prefer / prefers, box / boxes);
  *  - anything else (overlap without a hard contradiction: "red" for "blue", "confirm" for "cancel") is undefined, which
  *    keeps the turn executed_unverified. Overlap may suggest a match; it never verifies one.
  */
 export function coversRequest(objective: string, stored: string, extraStop: ReadonlySet<string> = new Set(), storedValue: string = stored): boolean | undefined {
   const have = tokens(stored);
   const asked = tokens(objective);
-  // Deterministic equivalence only: equal after normalization, a plural -s, or a shared prefix of at least 4 letters.
-  const near = (list: string[], t: string) => list.some((s) => s === t || s === `${t}s` || t === `${s}s` || (Math.min(s.length, t.length) >= 4 && (s.startsWith(t) || t.startsWith(s))));
+  // Known inflections only: equal after normalization (case, punctuation, possessive 's), plural or 3rd-person -s, or -es.
+  // No generic prefix match and no -ed/-ing/-al: approve/approved/approval and care/career are different things.
+  const near = (list: string[], t: string) => list.some((s) => s === t || s === `${t}s` || t === `${s}s` || s === `${t}es` || t === `${s}es`);
   const present = (t: string) => near(have, t);
   // Polarity: "I don't like coffee" is not covered by "likes coffee", whatever the overlap.
   if (NEGATION.test(objective) !== NEGATION.test(storedValue)) return false;

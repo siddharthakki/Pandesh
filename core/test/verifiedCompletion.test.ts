@@ -284,6 +284,12 @@ describe('read-back verifiers (D)', () => {
     expect(coversRequest('My favorite color is blue', 'my favorite color is Blue.')).toBe(true);
     expect(coversRequest('I prefer tea', 'prefers tea')).toBe(true);
     expect(coversRequest("my sister's birthday card", 'Sister birthday cards')).toBe(true);
+    expect(coversRequest('the spare key is in the box', 'spare keys in the boxes')).toBe(true);
+    // Known inflections only: a shared prefix is not equivalence (different states / different words).
+    expect(coversRequest('the invoice needs to be approved', 'invoice needs to be approve')).toBeUndefined();
+    expect(coversRequest('remember to approve the invoice', 'approved the invoice')).toBeUndefined();
+    expect(coversRequest('my focus is career', 'my focus is care')).toBeUndefined();
+    expect(coversRequest('my wifi pass is on the fridge', 'my wifi password is on the fridge')).toBeUndefined();
     // "Remember that my dentist is Dr. Sharma" stored as subject dentist / value "Dr. Sharma".
     expect(coversRequest('my dentist is Dr. Sharma', 'dentist is Dr. Sharma', new Set(), 'Dr. Sharma')).toBe(true);
   });
