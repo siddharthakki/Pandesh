@@ -180,11 +180,18 @@ export function verifyFileWrite(filePath: string, written: string, check?: { syn
   return { ok: true, checks };
 }
 
+/** Letters and digits only, case-folded: markup, punctuation and layout whitespace do not count. */
+function contentKey(text: string): string {
+  return String(text ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
 /**
  * Reads a saved PDF back from disk (it exists, starts with %PDF-, has the size the export reported) and carries the export's
- * own page count and text extraction. Covers the objective only when text could be extracted from it.
+ * own page count and text extraction. Extractable text alone proves nothing about WHAT it says: the objective is covered
+ * only for a SOURCE-based export whose extracted text contains the source file's text (both reduced to letters and digits,
+ * case-folded). An inline-Markdown export, or text that does not contain the source, stays executed_unverified.
  */
-export function verifyPdfExport(outputPath: string, reported: { bytes: number; pages: number | null; textChars: number | null }): CallVerification {
+export function verifyPdfExport(outputPath: string, reported: { bytes: number; pages: number | null; textChars: number | null; text?: string | null }, sourceText: string | null = null): CallVerification {
   const checks: VerificationCheck[] = [];
   let size = -1;
   let header = '';
@@ -203,7 +210,11 @@ export function verifyPdfExport(outputPath: string, reported: { bytes: number; p
   checks.push({ name: 'text_extracted', ok: textOk, detail: reported.textChars === null ? 'not measured (pdftotext unavailable)' : `${reported.textChars} characters` });
   const persisted = size >= 0 && header === '%PDF-' && size === reported.bytes;
   if (!persisted) return { ok: false, checks, detail: `${outputPath} was reported saved, but reading it back did not find the same PDF` };
-  return { ok: true, ...(textOk ? { coversObjective: true } : {}), checks };
+  const source = sourceText ? contentKey(sourceText) : '';
+  if (!source || !textOk || typeof reported.text !== 'string') return { ok: true, checks };
+  const matches = contentKey(reported.text).includes(source);
+  checks.push({ name: 'source_text_in_pdf', ok: matches });
+  return { ok: true, ...(matches ? { coversObjective: true } : {}), checks };
 }
 
 export interface ReminderObjective {

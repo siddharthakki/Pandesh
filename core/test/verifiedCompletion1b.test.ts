@@ -52,25 +52,47 @@ describe('write_file read-back', () => {
   it('a write that did not parse, then rewritten and read back ok, is recovered (not partial)', () => {
     const bad: CallVerification = { ok: false, checks: [{ name: 'parses', ok: false }], detail: 'a.py does not parse' };
     const good: CallVerification = { ok: true, checks: [{ name: 'content_as_written', ok: true }] };
-    const calls: TurnToolCall[] = [
-      { tool: 'write_file', status: 'completed', callId: 'w1', result: { content: [{ type: 'text', text: 'Successfully wrote file: a.py' }], details: { success: true, verification: bad } } },
-      { tool: 'write_file', status: 'completed', callId: 'w2', result: { content: [{ type: 'text', text: 'Successfully wrote file: a.py' }], details: { success: true, verification: good } } },
-    ];
-    const j = judgeTurn({ calls, legacy: evaluateTurnOutcome(calls), unanswered: false, requestKind: 'action', asksOrDeclines: false, withheldCount: 0, missingDeliverables: 0 });
-    expect(j.state).toBe('executed_unverified');
-    const only = calls.slice(0, 1);
-    expect(judgeTurn({ calls: only, legacy: evaluateTurnOutcome(only), unanswered: false, requestKind: 'action', asksOrDeclines: false, withheldCount: 0, missingDeliverables: 0 }).state).toBe('failed');
+    const judgeCalls = (calls: TurnToolCall[]) => judgeTurn({ calls, legacy: evaluateTurnOutcome(calls), unanswered: false, requestKind: 'action', asksOrDeclines: false, withheldCount: 0, missingDeliverables: 0 }).state;
+    const wrote = (callId: string, filePath: string, verification: CallVerification): TurnToolCall => ({ tool: 'write_file', status: 'completed', callId, args: { filePath, content: 'x' }, result: { content: [{ type: 'text', text: `Successfully wrote file: ${filePath}` }], details: { success: true, verification } } });
+    const a = path.join(dir, 'a.py');
+    // Same file (spelled differently) rewritten successfully → recovered.
+    expect(judgeCalls([wrote('w1', a, bad), wrote('w2', a.toUpperCase().replace(/\.PY$/, '.py'), good)])).toBe(process.platform === 'win32' ? 'executed_unverified' : 'partial');
+    expect(judgeCalls([wrote('w1', a, bad), wrote('w2', a, good)])).toBe('executed_unverified');
+    expect(judgeCalls([wrote('w1', a, bad)])).toBe('failed');
+  });
+
+  it('recovery refers to the same deliverable: report.txt failed + notes.txt written is partial, not recovered', () => {
+    const judgeCalls = (calls: TurnToolCall[]) => judgeTurn({ calls, legacy: evaluateTurnOutcome(calls), unanswered: false, requestKind: 'action', asksOrDeclines: false, withheldCount: 0, missingDeliverables: 0 }).state;
+    const failedWrite = (callId: string, filePath?: string): TurnToolCall => ({ tool: 'write_file', status: 'completed', callId, ...(filePath ? { args: { filePath } } : {}), result: { content: [{ type: 'text', text: 'Error writing file: EACCES' }], isError: true } });
+    const okWrite = (callId: string, filePath: string): TurnToolCall => ({ tool: 'write_file', status: 'completed', callId, args: { filePath }, result: { content: [{ type: 'text', text: `Successfully wrote file: ${filePath}` }], details: { success: true } } });
+    const report = path.join(dir, 'report.txt');
+    const notes = path.join(dir, 'notes.txt');
+    expect(judgeCalls([failedWrite('f', report), okWrite('o', notes)])).toBe('partial');
+    expect(judgeCalls([failedWrite('f', report), okWrite('o', report)])).toBe('executed_unverified');
+    // A producing call that names no destination is never recovered.
+    expect(judgeCalls([failedWrite('f'), okWrite('o', report)])).toBe('partial');
   });
 });
 
 describe('export_document_pdf read-back', () => {
-  it('the saved PDF is read back from disk; it covers the objective only when text was extracted', () => {
+  it('the saved PDF is read back from disk; extractable text alone never covers the objective', () => {
     const pdf = path.join(dir, 'r.pdf');
     fs.writeFileSync(pdf, '%PDF-1.4\n% synthetic\n');
     const bytes = fs.statSync(pdf).size;
-    const withText = verifyPdfExport(pdf, { bytes, pages: 1, textChars: 42 });
-    expect(withText).toMatchObject({ ok: true, coversObjective: true });
+    // Inline-Markdown export (no source file): readable, but what it says is not confirmed → not verified.
+    const withText = verifyPdfExport(pdf, { bytes, pages: 1, textChars: 42, text: 'Quarterly catering report' });
+    expect(withText.ok).toBe(true);
+    expect(withText.coversObjective).toBeUndefined();
     expect(withText.checks.map((c) => c.name)).toEqual(['file_exists', 'pdf_header', 'size_as_reported', 'page_count', 'text_extracted']);
+    // Source-based export whose PDF holds unrelated text → not verified.
+    const source = '# Catering report\n\n| Item | Qty |\n|---|---|\n| Rice | **12** |\n\nDelivered on *Wednesday*.';
+    const unrelated = verifyPdfExport(pdf, { bytes, pages: 1, textChars: 30, text: 'Lorem ipsum dolor sit amet, completely different.' }, source);
+    expect(unrelated.ok).toBe(true);
+    expect(unrelated.coversObjective).toBeUndefined();
+    expect(unrelated.checks.find((c) => c.name === 'source_text_in_pdf')?.ok).toBe(false);
+    // Source-based export whose extracted text holds the source's words (markup and layout aside) → verified.
+    const matching = verifyPdfExport(pdf, { bytes, pages: 1, textChars: 50, text: 'catering_report\nCatering report\nItem   Qty\nRice   12\nDelivered on Wednesday.\n' }, source);
+    expect(matching).toMatchObject({ ok: true, coversObjective: true });
     const noText = verifyPdfExport(pdf, { bytes, pages: 1, textChars: null });
     expect(noText.ok).toBe(true);
     expect(noText.coversObjective).toBeUndefined();

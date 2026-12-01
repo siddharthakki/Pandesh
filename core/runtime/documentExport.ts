@@ -127,7 +127,13 @@ ${body}
 </body></html>`;
 }
 
-export interface PdfVerification { bytes: number; pages: number | null; textChars: number | null }
+export interface PdfVerification {
+  bytes: number;
+  pages: number | null;
+  textChars: number | null;
+  /** The text extracted from the saved PDF (pdftotext), when it could be read: compared with the source by the read-back. */
+  text?: string | null;
+}
 
 export class PdfExportError extends Error {
   constructor(message: string, readonly reason: string) { super(message); }
@@ -163,9 +169,11 @@ export async function printHtmlToPdf(html: string, outputPath: string, options: 
     try { fs.readSync(fd, head, 0, 5, 0); } finally { fs.closeSync(fd); }
     if (head.toString('latin1') !== '%PDF-') throw new PdfExportError('the browser wrote a file that is not a PDF', 'not_pdf');
     let textChars: number | null = null;
+    let extracted: string | null = null;
     if (options.pdftotext) {
       const text = await runLocalTool(options.pdftotext, ['-enc', 'UTF-8', tempPdf, '-'], { timeoutMs: 30_000 }).catch(() => null);
       if (text && text.code === 0) {
+        extracted = text.stdout;
         textChars = text.stdout.replace(/\s+/g, '').length;
         if (textChars === 0) throw new PdfExportError('the PDF was written but has no readable text', 'empty_pdf');
       }
@@ -177,7 +185,7 @@ export async function printHtmlToPdf(html: string, outputPath: string, options: 
       if (m) pages = Number(m[1]);
     }
     fs.copyFileSync(tempPdf, outputPath);
-    return { bytes: fs.statSync(outputPath).size, pages, textChars };
+    return { bytes: fs.statSync(outputPath).size, pages, textChars, text: extracted };
   } finally {
     try { fs.rmSync(work, { recursive: true, force: true }); } catch { /* temp cleanup is best effort */ }
   }

@@ -1,3 +1,5 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { classifyEffect } from '../domain/toolJournal';
 import type { TaskOutcomeState } from '../domain/taskOutcomes';
 /**
@@ -29,6 +31,21 @@ export interface TurnToolCall {
   result?: unknown;
   /** The model's tool-call id: pairs a 'running' entry with its finished entry (one invocation). */
   callId?: string;
+  /** The call's arguments (used only to tell which deliverable a write targets). */
+  args?: unknown;
+}
+
+/**
+ * The deliverable a producing call writes to, normalized (absolute, real path when it exists, case-folded on Windows),
+ * or null when the call names no destination (a hand-off, a change proposal without a path).
+ */
+export function destinationOf(call: TurnToolCall | undefined): string | null {
+  const a = (call?.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>;
+  const raw = [a.filePath, a.path, a.file, a.output, a.target].find((v) => typeof v === 'string' && v.trim()) as string | undefined;
+  if (!raw) return null;
+  let full = path.resolve(raw.trim());
+  try { full = fs.realpathSync.native(full); } catch { /* not there (yet): the resolved path stands */ }
+  return process.platform === 'win32' ? full.toLowerCase() : full;
 }
 
 export type TurnOutcomeVerdict =
@@ -374,10 +391,16 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   // T13: a producing step that did not work, followed later by a producing step that did, is a recovery. A declined
   // approval is never recovered (the person said no).
   // A write whose read-back failed (e.g. a file that did not parse) and was then rewritten successfully is recovered too.
+  // Only the SAME deliverable recovers it: the later successful write must target the same normalized destination
+  // (report.txt failed + notes.txt written is not a recovery). A call that names no destination is never recovered.
   const readBackBadOf = (k: { v?: CallVerification }) => Boolean(k.v && (!k.v.ok || k.v.coversObjective === false));
-  const recovered = (k: (typeof kinds)[number]) => PRODUCING_TOOL.test(k.tool) && (k.kind === 'refused' || k.kind === 'failed' || (k.kind === 'performed' && readBackBadOf(k)))
-    && !/declin|did not approve|didn't approve|not approved/i.test(resultText(k.call!.result))
-    && kinds.some((o) => o.index > k.index && PRODUCING_TOOL.test(o.tool) && o.kind === 'performed' && !readBackBadOf(o));
+  const recovered = (k: (typeof kinds)[number]) => {
+    if (!PRODUCING_TOOL.test(k.tool) || !(k.kind === 'refused' || k.kind === 'failed' || (k.kind === 'performed' && readBackBadOf(k)))) return false;
+    if (/declin|did not approve|didn't approve|not approved/i.test(resultText(k.call!.result))) return false;
+    const dest = destinationOf(k.call);
+    if (!dest) return false;
+    return kinds.some((o) => o.index > k.index && PRODUCING_TOOL.test(o.tool) && o.kind === 'performed' && !readBackBadOf(o) && destinationOf(o.call) === dest);
+  };
   const checks: JudgedTurn['checks'] = [];
   const refusedInv: typeof kinds = [];
   const failedInv: typeof kinds = [];

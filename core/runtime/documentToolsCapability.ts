@@ -448,7 +448,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         resultCategory: 'pdf_export_completed',
         normalizedArguments: { source: sourcePath, output: outputPath },
         // Verified completion: the saved file read back from disk, with the export's own page and text checks.
-        verification: verifyPdfExport(outputPath, verified),
+        // Only a source-file export can be confirmed against its source; inline Markdown stays executed_unverified.
+        verification: verifyPdfExport(outputPath, verified, sourcePath ? content : null),
       };
     } catch (error) {
       if (error instanceof PdfExportError) return failure(`NOT SAVED: ${error.message}`, `pdf_export_${error.reason}`);

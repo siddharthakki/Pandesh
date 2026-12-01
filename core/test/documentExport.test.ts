@@ -102,6 +102,11 @@ describe('export_document_pdf (audit D5)', () => {
     expect(result.verification?.ok).toBe(true);
     expect(result.verification?.checks.find((c) => c.name === 'pdf_header')?.ok).toBe(true);
     expect(result.verification?.checks.find((c) => c.name === 'size_as_reported')?.ok).toBe(true);
+    // A source-file export is covered only when the PDF's extracted text holds the source's words (where pdftotext exists).
+    if (result.verification?.checks.find((c) => c.name === 'text_extracted')?.ok) {
+      expect(result.verification?.checks.find((c) => c.name === 'source_text_in_pdf')?.ok).toBe(true);
+      expect(result.verification?.coversObjective).toBe(true);
+    }
 
     const before = fs.statSync(pdf).mtimeMs;
     const again = await run(adapter, 'export_document_pdf', { source });

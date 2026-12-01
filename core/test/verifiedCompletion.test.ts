@@ -139,14 +139,15 @@ describe('judgeTurn (B)', () => {
   });
 
   it('a producing step that failed and was redone successfully is recovered (T13), but a declined one is not', () => {
+    // 1b review: recovery needs the same destination, so the redo names its file (this test relied on name-less recovery).
     const redo: TurnToolCall[] = [
-      { tool: 'write_file', status: 'completed', callId: 'w1', result: err('EACCES writing D:/x/a.txt') },
-      { tool: 'write_file', status: 'completed', callId: 'w2', result: ok('Wrote D:/x/a.txt') },
+      { tool: 'write_file', status: 'completed', callId: 'w1', args: { filePath: 'D:/x/a.txt' }, result: err('EACCES writing D:/x/a.txt') },
+      { tool: 'write_file', status: 'completed', callId: 'w2', args: { filePath: 'D:/x/a.txt' }, result: ok('Wrote D:/x/a.txt') },
     ];
     expect(judge(redo).state).toBe('executed_unverified');
     const declined: TurnToolCall[] = [
-      { tool: 'write_file', status: 'completed', callId: 'w1', result: err('The user declined this write. Nothing was written.') },
-      { tool: 'write_file', status: 'completed', callId: 'w2', result: ok('Wrote D:/x/b.txt') },
+      { tool: 'write_file', status: 'completed', callId: 'w1', args: { filePath: 'D:/x/b.txt' }, result: err('The user declined this write. Nothing was written.') },
+      { tool: 'write_file', status: 'completed', callId: 'w2', args: { filePath: 'D:/x/b.txt' }, result: ok('Wrote D:/x/b.txt') },
     ];
     expect(judge(declined).state).toBe('partial');
   });
