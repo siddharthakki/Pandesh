@@ -97,7 +97,7 @@ import {
 } from '../domain/commitments';
 import { finalizeTaskOutcome, ensureTaskOutcome, listTaskOutcomes, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
-import { memoryIdFromOutput, reminderObjective, verifyMemoryWrite, verifyReminder } from './callVerifiers';
+import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyMemoryWrite, verifyReminder } from './callVerifiers';
 import { evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
@@ -1345,7 +1345,7 @@ export class PiAgentEngine implements EngineAdapter {
     const models = createModels();
     models.setProvider(provider);
 
-    const toolCallsRecorded: Array<{ tool: string; args?: unknown; status: string; result?: unknown }> = [];
+    const toolCallsRecorded: Array<{ tool: string; args?: unknown; status: string; result?: unknown; callId?: string }> = [];
     // Audit C1: which files this turn listed, read and wrote, for questions about a folder's files as a set.
     const folderLedger = new FolderReadLedger(requestText);
     /** Audit D12: Core-verified reports of this turn's coding delegations, appended to the final reply. */
@@ -2553,7 +2553,7 @@ export class PiAgentEngine implements EngineAdapter {
             const r = createReminder(db, { title: String(args.title), body: args.body ? String(args.body) : undefined, dueAt, timezone: localTimeZone });
             // Verified completion: read the stored reminder back and compare its time with the one the request named.
             // A wrong time is reported, never removed (the person decides).
-            const verification = verifyReminder(db, r.id, { title: r.title, dueAt: r.dueAt }, reminderObjective(requestText, Date.now(), localTimeZone));
+            const verification = verifyReminder(db, r.id, { title: r.title, dueAt: r.dueAt }, reminderObjective(requestText, Date.now(), localTimeZone), reminderSubject(requestText));
             const created = `Reminder created (id ${r.id}): "${r.title}" due ${formatLocal(r.dueAt)}.`;
             if (!verification.ok) {
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'create_reminder', reminderId: r.id, detail: verification.detail, checks: verification.checks }, actor);
@@ -4965,10 +4965,16 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           // Verified completion: a memory write counts only when Core reads the stored row back (it exists, is active and
           // holds the value). An ambiguous correction that changed nothing and names no row is passed through as it is.
           if ((toolName === 'memory_remember' || toolName === 'memory_correct') && !(toolName === 'memory_correct' && !memoryIdFromOutput(output) && /"changed"\s*:\s*false/.test(output))) {
-            const verification = verifyMemoryWrite(db, toolName, output, String(args.value ?? args.fact ?? args.text ?? args.content ?? ''));
+            // Coverage is judged against the person's own words (the fact their request asks to be remembered), never the model's arguments.
+            const askedFact = isMemorySaveIntent(requestText) ? (extractMemoryFact(requestText) || null) : null;
+            const verification = verifyMemoryWrite(db, toolName, output, String(args.value ?? args.fact ?? args.text ?? args.content ?? ''), askedFact);
             if (!verification.ok) {
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: toolName, detail: verification.detail, checks: verification.checks }, actor);
               return { ...connectorText(`NOT VERIFIED: ${verification.detail}. Do not say it was remembered.`, true), details: { verification } };
+            }
+            if (verification.coversObjective === false) {
+              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: toolName, detail: verification.detail, checks: verification.checks }, actor);
+              return { ...connectorText(`${output}\n${verification.detail}. Tell the user exactly what is stored; do not say it was remembered as asked.`), details: { verification } };
             }
             return { ...connectorText(output), details: { verification } };
           }
@@ -6619,7 +6625,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           invocationId: invRec?.id,
         }, actor);
 
-        toolCallsRecorded.push({ tool: toolName, args, status: 'running' });
+        // The call's own id pairs this entry with its result, so each invocation is judged on its own (verified completion).
+        toolCallsRecorded.push({ tool: toolName, args, status: 'running', ...(hookCtx.toolCall.id ? { callId: String(hookCtx.toolCall.id) } : {}) });
         return undefined; // allow
       },
       afterToolCall: async (afterCtx: any) => {
@@ -6672,7 +6679,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           refusedRepeats = 0;
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'failed_call_memory_cleared', { after: toolName }, actor);
         }
-        toolCallsRecorded.push({ tool: toolName, args: toolArgs, result: output, status: toolStatus });
+        toolCallsRecorded.push({ tool: toolName, args: toolArgs, result: output, status: toolStatus, ...(afterCtx.toolCall.id ? { callId: String(afterCtx.toolCall.id) } : {}) });
         // One tool result may not flood the model's window (a 50-message Gmail search added ~25K characters). The journal
         // above and the evidence list keep the complete result; the model gets a bounded view that says it is partial.
         const modelText = extractToolResultText(output);

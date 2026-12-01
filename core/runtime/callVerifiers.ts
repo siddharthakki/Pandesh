@@ -15,6 +15,56 @@ import type { CallVerification, VerificationCheck } from './turnOutcome';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
+const STOP_WORDS = new Set(('a an the my our your his her their its i me we us you he she they it is am are was were be been being to of and or in on at for '
+  + 'with by from that this these those please remember note keep mind don dont t forget save store stored memory also just now so as about can could would '
+  + 'will should do does did have has had not no yes there here what which who whom whose fact know want like to-do s').split(' '));
+const REMINDER_WORDS = new Set(('remind reminder reminders set create add make schedule put tomorrow today tonight morning afternoon evening night noon midnight '
+  + 'am pm minute minutes min mins hour hours hr hrs day days week weeks after next coming this on monday tuesday wednesday thursday friday saturday sunday').split(' '));
+const TITLES = new Set(['dr', 'mr', 'mrs', 'ms', 'prof', 'sir']);
+
+function tokens(text: string): string[] { return normalizeMemoryText(text).split(' ').filter(Boolean); }
+
+/** Names and numbers the person said: capitalised words after the first word, and figures (not titles like "Dr"). */
+function entities(text: string): string[] {
+  const words = String(text ?? '').replace(/[“”"']/g, ' ').split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  words.forEach((w, i) => {
+    const bare = w.replace(/[^\p{L}\p{N}]/gu, '');
+    if (!bare) return;
+    const norm = normalizeMemoryText(bare);
+    if (!norm || TITLES.has(norm) || STOP_WORDS.has(norm)) return;
+    const afterSentenceEnd = i > 0 && /[.!?:]$/.test(words[i - 1]) && !TITLES.has(normalizeMemoryText(words[i - 1]));
+    if (/\d/.test(bare) || (i > 0 && /^\p{Lu}/u.test(bare) && !afterSentenceEnd)) out.push(norm);
+  });
+  return [...new Set(out)];
+}
+
+/**
+ * Does what was stored cover what the PERSON asked for (their words, never the model's arguments)? Every name and number
+ * they said must be there, and most of their content words. A fragment ("dentist" for "my dentist is Dr. Sharma") is not
+ * coverage. Returns undefined when it cannot be judged (no content words, or an in-between overlap).
+ */
+export function coversRequest(objective: string, stored: string, extraStop: ReadonlySet<string> = new Set()): boolean | undefined {
+  const have = tokens(stored);
+  const present = (t: string) => have.some((s) => s === t || (Math.min(s.length, t.length) >= 4 && (s.startsWith(t) || t.startsWith(s))));
+  if (entities(objective).filter((e) => !extraStop.has(e)).some((e) => !present(e))) return false;
+  const want = [...new Set(tokens(objective).filter((t) => !STOP_WORDS.has(t) && !TITLES.has(t) && !extraStop.has(t)))];
+  if (!want.length) return undefined;
+  const ratio = want.filter(present).length / want.length;
+  return ratio >= 0.6 ? true : ratio < 0.34 ? false : undefined;
+}
+
+/** What a reminder request asks to be reminded of: its sentence, without the time words. Null when the request names no reminder. */
+export function reminderSubject(requestText: string): string | null {
+  const sentence = withoutPastedData(String(requestText ?? '')).split(/(?<=[.!?])\s+|\n+/).find((s) => /\bremind|\breminder/i.test(s));
+  if (!sentence) return null;
+  return sentence
+    .replace(/\b\d{1,2}(?::[0-5]\d)?\s*(?:am|pm|a\.m\.|p\.m\.)(?![a-z])/gi, ' ')
+    .replace(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g, ' ')
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
+    .replace(/\bin\s+(?:\d+|an?|one|two|three|four|five|ten|fifteen|twenty|thirty)\s+(?:minutes?|mins?|hours?|hrs?|days?)\b/gi, ' ');
+}
+
 /** The memory id a memory_remember / memory_correct result names, or null. */
 export function memoryIdFromOutput(outputText: string): string | null {
   const m = /"memoryId"\s*:\s*"([^"]+)"/.exec(String(outputText ?? ''));
@@ -22,10 +72,11 @@ export function memoryIdFromOutput(outputText: string): string | null {
 }
 
 /**
- * Reads the memory row back. It must exist, be active, and hold the requested value (unless the value was redacted on
- * the way in, which makes the value not comparable: then coversObjective stays undefined).
+ * Reads the memory row back. Persistence: it must exist, be active, and hold the value the call wrote. Coverage is judged
+ * against the PERSON's request (`objective`, the fact they asked to be remembered), never the model's arguments: a row that
+ * holds only a fragment of it does not cover it. No objective, or a redacted value → coversObjective undefined.
  */
-export function verifyMemoryWrite(db: CoreDatabase, toolName: string, outputText: string, requestedValue: string): CallVerification {
+export function verifyMemoryWrite(db: CoreDatabase, toolName: string, outputText: string, requestedValue: string, objective: string | null = null): CallVerification {
   const checks: VerificationCheck[] = [];
   const id = memoryIdFromOutput(outputText);
   checks.push({ name: 'memory_id_returned', ok: Boolean(id), ...(id ? { detail: id } : {}) });
@@ -38,16 +89,27 @@ export function verifyMemoryWrite(db: CoreDatabase, toolName: string, outputText
   if (row.state !== 'active') return { ok: false, checks, detail: `memory ${id} is ${row.state}, not active` };
   let redacted = false;
   try { redacted = Boolean((JSON.parse(outputText) as { redaction?: { applied?: boolean } }).redaction?.applied); } catch { /* plain text */ }
-  const want = normalizeMemoryText(requestedValue);
-  if (redacted || !want) {
-    checks.push({ name: 'value_matches', ok: true, detail: redacted ? 'value redacted on storage; not comparable' : 'no requested value to compare' });
+  if (redacted) {
+    checks.push({ name: 'value_as_written', ok: true, detail: 'value redacted on storage; not comparable' });
     return { ok: true, checks };
   }
+  // Persistence: the row holds (at least) what the call wrote.
+  const written = normalizeMemoryText(requestedValue);
   const have = normalizeMemoryText(row.displayValue || row.normalizedValue);
-  const matches = have === want || have.includes(want) || want.includes(have);
-  checks.push({ name: 'value_matches', ok: matches });
-  if (!matches) return { ok: false, coversObjective: false, checks, detail: `memory ${id} holds "${row.displayValue.slice(0, 120)}", not the value that was asked to be stored` };
-  return { ok: true, coversObjective: true, checks };
+  const persisted = !written || have === written || have.includes(written);
+  checks.push({ name: 'value_as_written', ok: persisted });
+  if (!persisted) return { ok: false, checks, detail: `memory ${id} holds "${row.displayValue.slice(0, 120)}", not the value the call wrote` };
+  // Coverage: what the person asked to be remembered, in their own words.
+  if (!objective || !objective.trim()) {
+    checks.push({ name: 'covers_request', ok: true, detail: 'no stated fact to compare; not judged' });
+    return { ok: true, checks };
+  }
+  const covers = coversRequest(objective, `${row.subject} ${row.predicate} ${row.displayValue}`);
+  checks.push({ name: 'covers_request', ok: covers !== false, ...(covers === undefined ? { detail: 'could not be judged' } : {}) });
+  if (covers === false) {
+    return { ok: true, coversObjective: false, checks, detail: `STORED, BUT NOT AS ASKED: memory ${id} holds "${row.displayValue.slice(0, 120)}", which does not cover what was asked to be remembered ("${objective.slice(0, 160)}")` };
+  }
+  return { ok: true, ...(covers ? { coversObjective: true } : {}), checks };
 }
 
 export interface ReminderObjective {
@@ -100,7 +162,7 @@ export function reminderObjective(requestText: string, nowMs: number, timeZone: 
  * Reads the reminder back: it must exist, be scheduled, and carry exactly the title and due time the call stored; then,
  * when the request named its time unambiguously, the due time must be that time.
  */
-export function verifyReminder(db: CoreDatabase, reminderId: string, stored: { title: string; dueAt: string }, objective: ReminderObjective | null): CallVerification {
+export function verifyReminder(db: CoreDatabase, reminderId: string, stored: { title: string; dueAt: string }, objective: ReminderObjective | null, subject: string | null = null): CallVerification {
   const checks: VerificationCheck[] = [];
   let row: ReturnType<typeof getReminder> | null = null;
   try { row = getReminder(db, reminderId); } catch { row = null; }
@@ -111,22 +173,28 @@ export function verifyReminder(db: CoreDatabase, reminderId: string, stored: { t
   const dueMs = Date.parse(row.dueAt);
   checks.push({ name: 'due_matches_call', ok: dueMs === Date.parse(stored.dueAt), detail: row.dueAt });
   if (!checks.every((c) => c.ok)) return { ok: false, checks, detail: `reminder ${reminderId} as stored does not match what the call wrote` };
-  if (!objective) return { ok: true, checks };
   const tz = row.timezone || 'UTC';
-  let asked: string;
-  let matches: boolean;
-  if (objective.kind === 'instant') {
-    const want = Date.parse(objective.utc!);
-    matches = Math.abs(dueMs - want) <= (objective.toleranceMs ?? 60_000);
-    asked = formatZoned(want, tz);
-  } else {
-    const p = zonedParts(dueMs, tz);
-    matches = `${pad(p.hour)}:${pad(p.minute)}` === objective.hm;
-    asked = `${objective.hm} (${tz})`;
+  // Coverage of WHAT to be reminded of: the person's words against the stored title and text.
+  const about = subject ? coversRequest(subject, `${row.title} ${row.body ?? ''}`, REMINDER_WORDS) : undefined;
+  if (subject) checks.push({ name: 'content_as_requested', ok: about !== false, ...(about === undefined ? { detail: 'could not be judged' } : {}) });
+  // Coverage of WHEN: only when the request named the time unambiguously.
+  let timeOk: boolean | undefined;
+  let asked = '';
+  if (objective) {
+    if (objective.kind === 'instant') {
+      const want = Date.parse(objective.utc!);
+      timeOk = Math.abs(dueMs - want) <= (objective.toleranceMs ?? 60_000);
+      asked = formatZoned(want, tz);
+    } else {
+      const p = zonedParts(dueMs, tz);
+      timeOk = `${pad(p.hour)}:${pad(p.minute)}` === objective.hm;
+      asked = `${objective.hm} (${tz})`;
+    }
+    checks.push({ name: 'time_as_requested', ok: timeOk, detail: `asked "${objective.phrase}"` });
   }
-  checks.push({ name: 'time_as_requested', ok: matches, detail: `asked "${objective.phrase}"` });
-  if (!matches) {
-    return { ok: false, coversObjective: false, checks, detail: `STORED, BUT NOT AS ASKED: the reminder is due ${formatZoned(dueMs, tz)}, but the request asked for ${asked}; the reminder was not removed` };
-  }
-  return { ok: true, coversObjective: true, checks };
+  const wrong: string[] = [];
+  if (timeOk === false) wrong.push(`the reminder is due ${formatZoned(dueMs, tz)}, but the request asked for ${asked}`);
+  if (about === false) wrong.push(`the reminder says "${row.title.slice(0, 120)}", which is not what the request asked to be reminded of`);
+  if (wrong.length) return { ok: false, coversObjective: false, checks, detail: `STORED, BUT NOT AS ASKED: ${wrong.join('; ')}; the reminder was not removed` };
+  return { ok: true, ...(timeOk === true && about === true ? { coversObjective: true } : {}), checks };
 }

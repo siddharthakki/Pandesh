@@ -27,6 +27,8 @@ export interface TurnToolCall {
   tool: string;
   status?: string;
   result?: unknown;
+  /** The model's tool-call id: pairs a 'running' entry with its finished entry (one invocation). */
+  callId?: string;
 }
 
 export type TurnOutcomeVerdict =
@@ -158,6 +160,28 @@ function resultText(result: unknown): string {
 /** Tools that keep Core's own records. A refusal or failure of one still counts; its success is not an action. */
 const BOOKKEEPING_TOOL = /^(?:update_task_outcome|request_tools)$/;
 
+/** What one finished consequential call says about itself: refused (nothing happened), failed, performed, or bookkeeping. */
+function classifyFinishedCall(tool: string, call: TurnToolCall): 'refused' | 'failed' | 'performed' | 'bookkeeping' {
+  const full = resultText(call.result);
+  const errored = Boolean((call.result as ToolResultShape | undefined)?.isError);
+  // A refusal is what a tool says about itself: its first line, or the text of an error result. The rest of a result
+  // is its output — a hand-off's report (live revenue run 2026-11-09: a completed offer was judged "did not happen"),
+  // a test run, a file name — which may legitimately say "declined", "refused" or "denied" about its subject (Build 161
+  // audit: a passing test run that printed "connection refused" was reported as refused). A result that declares its
+  // own success is performed.
+  const declaredSuccess = !errored && (call.result as { details?: { success?: unknown } } | undefined)?.details?.success === true;
+  const text = tool === 'delegate_to_agent' || !errored ? full.split('\n')[0] : full;
+  if (!declaredSuccess && !(tool === 'write_file' && /^UNCHANGED:/i.test(text.trim())) && REFUSED_PATTERN.test(text)) return 'refused';
+  if (errored) return 'failed';
+  // Writing "in progress" into the task record, or asking for more tools, changed nothing the person asked for
+  // (live run 2026-11-23: a turn whose only successful call was update_task_outcome(in_progress) was "verified").
+  if (BOOKKEEPING_TOOL.test(tool)) return 'bookkeeping';
+  return 'performed';
+}
+
+/** Producing steps: a later success of one recovers an earlier failure of one (real-world challenge T13). */
+const PRODUCING_TOOL = /^(?:write_file|propose_file_change|propose_text_edit|delegate_to_opencode|delegate_to_coding_agent|delegate_to_agent)$/;
+
 export function evaluateTurnOutcome(calls: readonly TurnToolCall[]): TurnOutcome {
   const performed: string[] = [];
   const refused: string[] = [];
@@ -177,26 +201,10 @@ export function evaluateTurnOutcome(calls: readonly TurnToolCall[]): TurnOutcome
   }
 
   for (const [tool, call] of completed) {
-    const full = resultText(call.result);
-    const errored = Boolean((call.result as ToolResultShape | undefined)?.isError);
-    // A refusal is what a tool says about itself: its first line, or the text of an error result. The rest of a result
-    // is its output — a hand-off's report (live revenue run 2026-11-09: a completed offer was judged "did not happen"),
-    // a test run, a file name — which may legitimately say "declined", "refused" or "denied" about its subject (Build 161
-    // audit: a passing test run that printed "connection refused" was reported as refused). A result that declares its
-    // own success is performed.
-    const declaredSuccess = !errored && (call.result as { details?: { success?: unknown } } | undefined)?.details?.success === true;
-    const text = tool === 'delegate_to_agent' || !errored ? full.split('\n')[0] : full;
-    if (!declaredSuccess && !(tool === 'write_file' && /^UNCHANGED:/i.test(text.trim())) && REFUSED_PATTERN.test(text)) {
-      if (!refused.includes(tool)) refused.push(tool);
-    } else if (errored) {
-      if (!failed.includes(tool)) failed.push(tool);
-    } else if (BOOKKEEPING_TOOL.test(tool)) {
-      // Writing "in progress" into the task record, or asking for more tools, changed nothing the person asked for
-      // (live run 2026-11-23: a turn whose only successful call was update_task_outcome(in_progress) was "verified").
-      continue;
-    } else if (!performed.includes(tool)) {
-      performed.push(tool);
-    }
+    const kind = classifyFinishedCall(tool, call);
+    if (kind === 'refused') { if (!refused.includes(tool)) refused.push(tool); }
+    else if (kind === 'failed') { if (!failed.includes(tool)) failed.push(tool); }
+    else if (kind === 'performed' && !performed.includes(tool)) performed.push(tool);
   }
 
   // A consequential call that started and never finished: the turn was
@@ -341,52 +349,70 @@ export interface JudgedTurn {
  */
 export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   const { calls, legacy } = input;
-  const finished = new Map<string, TurnToolCall>();
-  const startedOnly = new Set<string>();
-  for (const call of calls) {
-    if (!isConsequentialTool(call.tool) || BOOKKEEPING_TOOL.test(call.tool)) continue;
-    if (call.status === 'running') { startedOnly.add(call.tool); continue; }
-    finished.set(call.tool, call);
-  }
-  const unknown = [...startedOnly].filter((t) => !finished.has(t));
-  const consequentialCalled = finished.size > 0 || unknown.length > 0;
-  // A recovered refusal or failure (legacy 'verified') does not count against the turn.
-  const refused = legacy.verdict === 'verified' ? [] : legacy.refused.filter((t) => finished.has(t));
-  // A check that ran and failed is a finding, not a broken task: it counts as performed (never as verified).
-  const findings = legacy.failed.filter((t) => FINDING_TOOL.test(t) && finished.has(t) && !verificationOf(finished.get(t)?.result));
-  const failed = legacy.verdict === 'verified' ? [] : legacy.failed.filter((t) => finished.has(t) && !findings.includes(t));
-  const checks: JudgedTurn['checks'] = [];
-  const performed: string[] = [...findings];
-  const verified: string[] = [];
-  const readBackFailed: string[] = [];
-  for (const tool of legacy.performed) {
-    const call = finished.get(tool);
-    if (!call) continue;
-    const v = verificationOf(call.result);
-    for (const c of v?.checks ?? []) checks.push({ tool, ...c });
-    if (v && (!v.ok || v.coversObjective === false)) {
-      readBackFailed.push(tool);
-      if (!failed.includes(tool)) failed.push(tool);
-      continue;
+  // Each INVOCATION is judged on its own: a finished call of a tool never hides another call of the same tool that failed
+  // or never reported back. Entries pair by callId; entries without one pair a finished entry with the oldest open entry of
+  // the same tool (or stand alone).
+  interface Invocation { tool: string; index: number; call?: TurnToolCall }
+  const invocations: Invocation[] = [];
+  const byId = new Map<string, Invocation>();
+  const openNoId = new Map<string, Invocation[]>();
+  calls.forEach((call, index) => {
+    if (!isConsequentialTool(call.tool) || BOOKKEEPING_TOOL.test(call.tool)) return;
+    if (call.status === 'running') {
+      const inv: Invocation = { tool: call.tool, index };
+      invocations.push(inv);
+      if (call.callId) byId.set(call.callId, inv); else openNoId.set(call.tool, [...(openNoId.get(call.tool) ?? []), inv]);
+      return;
     }
-    performed.push(tool);
+    const open = call.callId ? byId.get(call.callId) : openNoId.get(call.tool)?.shift();
+    if (open && !open.call) { open.call = call; open.index = index; } else invocations.push({ tool: call.tool, index, call });
+  });
+  const unknownInv = invocations.filter((i) => !i.call);
+  const unknown = [...new Set(unknownInv.map((i) => i.tool))];
+  const consequentialCalled = invocations.length > 0;
+  const kinds = invocations.filter((i) => i.call).map((i) => ({ ...i, kind: classifyFinishedCall(i.tool, i.call!), v: verificationOf(i.call!.result) }));
+  // T13: a producing step that did not work, followed later by a producing step that did, is a recovery. A declined
+  // approval is never recovered (the person said no).
+  const recovered = (k: (typeof kinds)[number]) => PRODUCING_TOOL.test(k.tool) && (k.kind === 'refused' || k.kind === 'failed')
+    && !/declin|did not approve|didn't approve|not approved/i.test(resultText(k.call!.result))
+    && kinds.some((o) => o.index > k.index && PRODUCING_TOOL.test(o.tool) && o.kind === 'performed' && !(o.v && (!o.v.ok || o.v.coversObjective === false)));
+  const checks: JudgedTurn['checks'] = [];
+  const refusedInv: typeof kinds = [];
+  const failedInv: typeof kinds = [];
+  const performedInv: typeof kinds = [];
+  const verifiedInv: typeof kinds = [];
+  const readBackFailedInv: typeof kinds = [];
+  for (const k of kinds) {
+    for (const c of k.v?.checks ?? []) checks.push({ tool: k.tool, ...c });
+    if (recovered(k)) continue;
+    const readBackBad = Boolean(k.v && (!k.v.ok || k.v.coversObjective === false));
+    if (k.kind === 'refused') { refusedInv.push(k); continue; }
+    // A check that ran and failed is a finding, not a broken task: it counts as performed (never as verified).
+    if (k.kind === 'failed' && FINDING_TOOL.test(k.tool) && !k.v) { performedInv.push(k); continue; }
+    if (k.kind === 'failed' || readBackBad) { failedInv.push(k); if (readBackBad) readBackFailedInv.push(k); continue; }
+    performedInv.push(k);
     // Verified only when the read-back also showed it is what was asked for; an objective that could not be checked
     // (a redacted value, a PDF with no extractable text, a reminder with no named time) stays executed_unverified.
-    if (v?.ok && v.coversObjective === true) verified.push(tool);
+    if (k.v?.ok && k.v.coversObjective === true) verifiedInv.push(k);
   }
-  // A failed call's own read-back (e.g. a memory write whose row is missing) is evidence too.
-  for (const tool of failed) {
-    if (readBackFailed.includes(tool)) continue;
-    const v = verificationOf(finished.get(tool)?.result);
-    if (v) { for (const c of v.checks) checks.push({ tool, ...c }); if (!v.ok || v.coversObjective === false) readBackFailed.push(tool); }
-  }
+  const names = (list: typeof kinds) => [...new Set(list.map((k) => k.tool))];
+  const performed = names(performedInv);
+  const verified = names(verifiedInv);
+  const refused = names(refusedInv);
+  const failed = names(failedInv);
+  const readBackFailed = names(readBackFailedInv);
   const needs = input.needs ?? [];
   const uncovered = needs.filter((n) => !(NEED_TOOLS[n] ?? []).some((t) => performed.includes(t)));
   const out = (state: JudgedState, cause: string, reason: string): JudgedTurn => ({ state, cause, legacyVerdict: legacy.verdict, reason, performed, verified, refused, failed, unknown, checks });
-  const readBackReason = (tool: string) => verificationOf(finished.get(tool)?.result)?.detail ?? `${tool} could not be confirmed by reading back what it stored`;
+  const readBackReason = (tool: string) => readBackFailedInv.filter((k) => k.tool === tool).map((k) => k.v?.detail ?? `${tool} could not be confirmed by reading back what it stored`).join('; ');
+  const allPerformedVerified = performedInv.length > 0 && performedInv.every((k) => verifiedInv.includes(k));
 
+  // An action that may have happened outranks everything, including a missing reply: the person must check before repeating it.
+  if (unknownInv.length) {
+    const also = performed.length ? ` (${performed.join(', ')} did complete)` : '';
+    return out('unknown', 'started_not_finished', `${unknownInv.length} call${unknownInv.length === 1 ? '' : 's'} of ${unknown.join(', ')} started and never reported back${also}, so it is not known whether ${unknownInv.length === 1 ? 'it' : 'they'} happened; check before repeating it`);
+  }
   if (input.unanswered) return out('failed', 'no_reply', legacy.reason);
-  if (unknown.length) return out('unknown', 'started_not_finished', `${unknown.join(', ')} started and never reported back, so it is not known whether it happened; check before repeating it`);
   if (!performed.length && refused.length) return out('blocked', 'refused', legacy.reason);
   if (!performed.length && failed.length) {
     return readBackFailed.length ? out('failed', 'verification_failed', readBackFailed.map(readBackReason).join('; ')) : out('failed', 'tool_failed', legacy.reason);
@@ -406,7 +432,11 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   }
   const gaps: string[] = [];
   if (refused.length) gaps.push(`${refused.join(', ')} did not happen`);
-  for (const t of failed) gaps.push(readBackFailed.includes(t) ? readBackReason(t) : `${t} reported a failure`);
+  for (const t of failed) {
+    if (readBackFailed.includes(t)) gaps.push(readBackReason(t));
+    const plain = failedInv.filter((k) => k.tool === t && !readBackFailedInv.includes(k)).length;
+    if (plain) gaps.push(`${plain} call${plain === 1 ? '' : 's'} of ${t} reported a failure`);
+  }
   if (input.missingDeliverables) gaps.push(legacy.verdict === 'partial' ? legacy.reason.replace(/^Partly done:\s*/i, '') : `${input.missingDeliverables} deliverable(s) missing`);
   if (input.withheldCount) gaps.push(`${input.withheldCount} claim(s) in the reply had no tool behind them`);
   for (const n of uncovered) gaps.push(n === 'reminder' ? 'no reminder was created' : n === 'memory' ? 'nothing was saved to memory' : n === 'note_or_memory' ? 'nothing was saved as a note or to memory' : `${n} was not done`);
@@ -414,6 +444,6 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
     const cause = readBackFailed.length ? 'verification_failed' : uncovered.length ? 'need_uncovered' : 'partial';
     return out('partial', cause, `${performed.join(', ')} done, but ${gaps.join('; ')}`);
   }
-  if (performed.every((t) => verified.includes(t))) return out('verified', 'read_back', `${verified.join(', ')} confirmed by reading back what was stored`);
+  if (allPerformedVerified) return out('verified', 'read_back', `${verified.join(', ')} confirmed by reading back what was stored`);
   return out('executed_unverified', 'not_verified', legacy.reason);
 }

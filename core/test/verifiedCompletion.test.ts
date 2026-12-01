@@ -12,7 +12,7 @@ import { evaluateTurnOutcome, judgeTurn, type CallVerification, type TurnToolCal
 import { classifyRequestKind, requestNeeds } from '../runtime/makeIntent';
 import { conditionalMutationDirective } from '../domain/actionIntent';
 import { leadStatusLine } from '../runtime/actionClaims';
-import { reminderObjective, verifyMemoryWrite, verifyReminder } from '../runtime/callVerifiers';
+import { reminderObjective, reminderSubject, verifyMemoryWrite, verifyReminder } from '../runtime/callVerifiers';
 import { createReminder } from '../domain/everydayTools';
 import { rememberMemory } from '../domain/memory';
 import { appendMessage, createConversation } from '../domain/conversations';
@@ -102,6 +102,54 @@ describe('judgeTurn (B)', () => {
   it('no reply is failed', () => {
     expect(judge([], { unanswered: true }).state).toBe('failed');
   });
+
+  it('each invocation counts: a finished reminder does not hide a second one that never reported back → unknown', () => {
+    const calls: TurnToolCall[] = [
+      { tool: 'create_reminder', status: 'running', callId: 'c1' },
+      { tool: 'create_reminder', status: 'completed', callId: 'c1', result: ok('Reminder created', readBack(true)) },
+      { tool: 'create_reminder', status: 'running', callId: 'c2' },
+    ];
+    const j = judge(calls, { needs: ['reminder'] });
+    expect(j.state).toBe('unknown');
+    expect(j.reason).toMatch(/1 call of create_reminder started and never reported back \(create_reminder did complete\)/);
+    // Without call ids the same ledger pairs in order and gives the same answer.
+    expect(judge(calls.map(({ callId, ...c }) => c), { needs: ['reminder'] }).state).toBe('unknown');
+  });
+
+  it('an unknown consequential outcome outranks a missing reply', () => {
+    expect(judge([{ tool: 'gmail_send_draft', status: 'running', callId: 'x' }], { unanswered: true }).state).toBe('unknown');
+  });
+
+  it('each invocation counts: one memory write failed and one succeeded is partial, not verified', () => {
+    const calls: TurnToolCall[] = [
+      { tool: 'memory_remember', status: 'running', callId: 'm1' },
+      { tool: 'memory_remember', status: 'completed', callId: 'm1', result: err('NOT VERIFIED: memory_remember reported memory mem_ghost, but reading it back found no such memory; nothing is stored', { ok: false, checks: [{ name: 'row_exists', ok: false }], detail: 'memory mem_ghost was not found' }) },
+      { tool: 'memory_remember', status: 'running', callId: 'm2' },
+      { tool: 'memory_remember', status: 'completed', callId: 'm2', result: ok('{"memoryId":"mem_2"}', readBack(true)) },
+    ];
+    const j = judge(calls, { needs: ['memory'] });
+    expect(j.legacyVerdict).toBe('verified');
+    expect(j.state).toBe('partial');
+    expect(j.reason).toMatch(/mem_ghost was not found/);
+    const plainFail: TurnToolCall[] = [
+      { tool: 'memory_remember', status: 'completed', callId: 'a', result: ok('{"memoryId":"mem_1"}', readBack(true)) },
+      { tool: 'memory_remember', status: 'completed', callId: 'b', result: err('Could not store the fact') },
+    ];
+    expect(judge(plainFail, { needs: ['memory'] }).state).toBe('partial');
+  });
+
+  it('a producing step that failed and was redone successfully is recovered (T13), but a declined one is not', () => {
+    const redo: TurnToolCall[] = [
+      { tool: 'write_file', status: 'completed', callId: 'w1', result: err('EACCES writing D:/x/a.txt') },
+      { tool: 'write_file', status: 'completed', callId: 'w2', result: ok('Wrote D:/x/a.txt') },
+    ];
+    expect(judge(redo).state).toBe('executed_unverified');
+    const declined: TurnToolCall[] = [
+      { tool: 'write_file', status: 'completed', callId: 'w1', result: err('The user declined this write. Nothing was written.') },
+      { tool: 'write_file', status: 'completed', callId: 'w2', result: ok('Wrote D:/x/b.txt') },
+    ];
+    expect(judge(declined).state).toBe('partial');
+  });
 });
 
 describe('classifyRequestKind (B, Rule J guard)', () => {
@@ -174,9 +222,42 @@ describe('read-back verifiers (D)', () => {
     const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'm' });
     const msg = appendMessage(db, conv.id, { role: 'user', content: 'Remember that my dentist is Dr Rao.', actor: 'user' });
     const r = rememberMemory(db, { memoryType: 'user', scopeType: 'user', scopeId: 'user_profile', subject: 'user_fact', predicate: 'preference_or_fact', value: 'my dentist is Dr Rao', sensitivity: 'internal', sourceConversationId: conv.id, sourceMessageId: msg.id, actor: 'test' });
-    const v = verifyMemoryWrite(db, 'memory_remember', JSON.stringify({ memoryId: r.memory.id }), 'My dentist is Dr Rao.');
+    const v = verifyMemoryWrite(db, 'memory_remember', JSON.stringify({ memoryId: r.memory.id }), 'my dentist is Dr Rao', 'my dentist is Dr Rao.');
     expect(v).toMatchObject({ ok: true, coversObjective: true });
-    expect(verifyMemoryWrite(db, 'memory_remember', JSON.stringify({ memoryId: r.memory.id }), 'my car is blue')).toMatchObject({ ok: false, coversObjective: false });
+    // Persistence: the row must hold what the call wrote.
+    expect(verifyMemoryWrite(db, 'memory_remember', JSON.stringify({ memoryId: r.memory.id }), 'my car is blue', null)).toMatchObject({ ok: false });
+    // No stated fact to compare with: persisted, but coverage is not judged (never verified).
+    expect(verifyMemoryWrite(db, 'memory_remember', JSON.stringify({ memoryId: r.memory.id }), 'my dentist is Dr Rao', null).coversObjective).toBeUndefined();
+  });
+
+  it('coverage is judged against the person\'s words, not the model\'s value: "dentist" does not cover "my dentist is Dr. Sharma"', () => {
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'm' });
+    const msg = appendMessage(db, conv.id, { role: 'user', content: 'Remember that my dentist is Dr. Sharma.', actor: 'user' });
+    const fragment = rememberMemory(db, { memoryType: 'user', scopeType: 'user', scopeId: 'user_profile', subject: 'user_fact', predicate: 'preference_or_fact', value: 'dentist', sensitivity: 'internal', sourceConversationId: conv.id, sourceMessageId: msg.id, actor: 'test' });
+    const v = verifyMemoryWrite(db, 'memory_remember', JSON.stringify({ memoryId: fragment.memory.id }), 'dentist', 'my dentist is Dr. Sharma.');
+    expect(v).toMatchObject({ ok: true, coversObjective: false });
+    expect(v.detail).toMatch(/STORED, BUT NOT AS ASKED/);
+    expect(judge([call('memory_remember', ok('{}', v))], { needs: ['memory'] }).state).toBe('failed');
+    const exact = rememberMemory(db, { memoryType: 'user', scopeType: 'user', scopeId: 'user_profile', subject: 'dentist', predicate: 'is', value: 'My dentist is Dr. Sharma', sensitivity: 'internal', sourceConversationId: conv.id, sourceMessageId: msg.id, actor: 'test' });
+    const good = verifyMemoryWrite(db, 'memory_remember', JSON.stringify({ memoryId: exact.memory.id }), 'My dentist is Dr. Sharma', 'my dentist is Dr. Sharma.');
+    expect(good).toMatchObject({ ok: true, coversObjective: true });
+    expect(judge([call('memory_remember', ok('{}', good))], { needs: ['memory'] }).state).toBe('verified');
+  });
+
+  it('a reminder at the right time with an unrelated title is not verified; the reminder is kept', () => {
+    const tz = 'Europe/Berlin';
+    const now = Date.now();
+    const at = (resolveTimeExpression('tomorrow at 09:00', now, tz) as { utc: string }).utc;
+    const request = 'Could you remind me tomorrow at 09:00 to call the dentist?';
+    const wrong = createReminder(db, { title: 'Buy milk', dueAt: at, timezone: tz });
+    const v = verifyReminder(db, wrong.id, { title: wrong.title, dueAt: wrong.dueAt }, reminderObjective(request, now, tz), reminderSubject(request));
+    expect(v).toMatchObject({ ok: false, coversObjective: false });
+    expect(v.detail).toMatch(/STORED, BUT NOT AS ASKED: the reminder says "Buy milk"/);
+    const right = createReminder(db, { title: 'Call the dentist', dueAt: at, timezone: tz });
+    expect(verifyReminder(db, right.id, { title: right.title, dueAt: right.dueAt }, reminderObjective(request, now, tz), reminderSubject(request))).toMatchObject({ ok: true, coversObjective: true });
+    // The right content but no time named in the request: coverage of WHEN cannot be judged → not verified.
+    expect(verifyReminder(db, right.id, { title: right.title, dueAt: right.dueAt }, null, reminderSubject('Remind me to call the dentist')).coversObjective).toBeUndefined();
+    expect(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM everyday_reminders')?.n).toBe(2);
   });
 
   it('the requested reminder time is read only when it is unambiguous', () => {
@@ -199,7 +280,7 @@ describe('read-back verifiers (D)', () => {
     expect(v).toMatchObject({ ok: false, coversObjective: false });
     expect(v.detail).toMatch(/^STORED, BUT NOT AS ASKED/);
     expect(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM everyday_reminders')?.n).toBe(1);
-    const right = verifyReminder(db, r.id, { title: r.title, dueAt: r.dueAt }, reminderObjective('Remind me tomorrow at 10:00 to call the dentist', now, tz));
+    const right = verifyReminder(db, r.id, { title: r.title, dueAt: r.dueAt }, reminderObjective('Remind me tomorrow at 10:00 to call the dentist', now, tz), reminderSubject('Remind me tomorrow at 10:00 to call the dentist'));
     expect(right).toMatchObject({ ok: true, coversObjective: true });
   });
 });
