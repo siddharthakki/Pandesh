@@ -17,6 +17,7 @@ import { createAttempt } from '../domain/attempts';
 import { recordExecutionQuality } from '../domain/executionQuality';
 import { GovernedCapabilityRegistry, type GovernedCapabilityAdapter } from '../runtime/governedCapability';
 import { verifyFileWrite, verifyNote, verifyPdfExport } from '../runtime/callVerifiers';
+import { renderReportHtml } from '../runtime/documentExport';
 import { evaluateTurnOutcome, judgeTurn, type CallVerification, type TurnToolCall } from '../runtime/turnOutcome';
 
 let dir: string;
@@ -84,15 +85,22 @@ describe('export_document_pdf read-back', () => {
     expect(withText.ok).toBe(true);
     expect(withText.coversObjective).toBeUndefined();
     expect(withText.checks.map((c) => c.name)).toEqual(['file_exists', 'pdf_header', 'size_as_reported', 'page_count', 'text_extracted']);
-    // Source-based export whose PDF holds unrelated text → not verified.
-    const source = '# Catering report\n\n| Item | Qty |\n|---|---|\n| Rice | **12** |\n\nDelivered on *Wednesday*.';
-    const unrelated = verifyPdfExport(pdf, { bytes, pages: 1, textChars: 30, text: 'Lorem ipsum dolor sit amet, completely different.' }, source);
+    // Source-based export: compared with what Pandesh RENDERED (heading; a link as "text (url)", as the renderer prints it,
+    // never the raw [text](url) syntax; list; table cells).
+    const md = '# Catering report for Friday\n\nSee the [full menu](https://example.com/menu.pdf) before ordering.\n\n- Delivery on Wednesday morning\n- Setup by the venue team\n\n| Item | Quantity |\n| :--- | ---: |\n| Chicken Biryani | **40** |\n';
+    const html = renderReportHtml(md, 'catering_report');
+    // How pdftotext lays it out: blocks in another order, table cells on their own lines, a page break, a page number.
+    const pdfText = 'Catering report for Friday\nSee the full menu (https://example.com/me-\nnu.pdf) before ordering.\n\n• Delivery on Wednesday morning\n• Setup by the venue team\n\fItem\nChicken Biryani\nQuantity\n40\n1\n';
+    expect(verifyPdfExport(pdf, { bytes, pages: 2, textChars: 120, text: pdfText }, html)).toMatchObject({ ok: true, coversObjective: true });
+    // A PDF whose text is unrelated → not verified.
+    const unrelated = verifyPdfExport(pdf, { bytes, pages: 1, textChars: 30, text: 'Lorem ipsum dolor sit amet, completely different.' }, html);
     expect(unrelated.ok).toBe(true);
     expect(unrelated.coversObjective).toBeUndefined();
     expect(unrelated.checks.find((c) => c.name === 'source_text_in_pdf')?.ok).toBe(false);
-    // Source-based export whose extracted text holds the source's words (markup and layout aside) → verified.
-    const matching = verifyPdfExport(pdf, { bytes, pages: 1, textChars: 50, text: 'catering_report\nCatering report\nItem   Qty\nRice   12\nDelivered on Wednesday.\n' }, source);
-    expect(matching).toMatchObject({ ok: true, coversObjective: true });
+    // One source block missing from the PDF → not verified; the detail names its position only (no text by default).
+    const missing = verifyPdfExport(pdf, { bytes, pages: 1, textChars: 90, text: pdfText.replace('Setup by the venue team', '') }, html);
+    expect(missing.coversObjective).toBeUndefined();
+    expect(missing.checks.find((c) => c.name === 'source_text_in_pdf')?.detail).toMatch(/^block \d+ of \d+ \(\d+ chars\) not found in the PDF text$/);
     const noText = verifyPdfExport(pdf, { bytes, pages: 1, textChars: null });
     expect(noText.ok).toBe(true);
     expect(noText.coversObjective).toBeUndefined();

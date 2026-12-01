@@ -185,13 +185,37 @@ function contentKey(text: string): string {
   return String(text ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 }
 
+const HTML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
+
+/**
+ * The text blocks Pandesh RENDERED into the PDF (not the raw Markdown): the HTML body with head, styles and tags removed,
+ * one block per paragraph, heading, list item, table cell or line of preformatted text. Link URLs, image refs and
+ * Markdown markers never reach the PDF, so they are not in here either.
+ */
+export function renderedTextBlocks(html: string): string[] {
+  return String(html ?? '')
+    .replace(/<head[\s\S]*?<\/head>/i, ' ')
+    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<\/(?:p|li|h[1-6]|tr|td|th|div|pre|blockquote|table|ul|ol|dt|dd|figcaption)>|<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&(#\d+|#x[0-9a-f]+|[a-z]+);/gi, (m, e: string) => HTML_ENTITIES[e.toLowerCase()] ?? (/^#x/i.test(e) ? String.fromCodePoint(parseInt(e.slice(2), 16)) : /^#\d/.test(e) ? String.fromCodePoint(Number(e.slice(1))) : m))
+    .split(/\n+/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+}
+
+/** Blocks shorter than this (in letters and digits) are not checked: a lone number or a two-word cell proves little. */
+const MIN_BLOCK_KEY_CHARS = 12;
+
 /**
  * Reads a saved PDF back from disk (it exists, starts with %PDF-, has the size the export reported) and carries the export's
  * own page count and text extraction. Extractable text alone proves nothing about WHAT it says: the objective is covered
- * only for a SOURCE-based export whose extracted text contains the source file's text (both reduced to letters and digits,
- * case-folded). An inline-Markdown export, or text that does not contain the source, stays executed_unverified.
+ * only for a SOURCE-based export where EVERY non-trivial block Pandesh rendered (≥ 12 letters/digits) appears in the PDF's
+ * extracted text, both reduced to letters and digits, case-folded, so page breaks, line wraps and table layout do not
+ * matter. Any missing block, or no checkable block, leaves it executed_unverified (fail-safe). An inline-Markdown export
+ * is never confirmed.
  */
-export function verifyPdfExport(outputPath: string, reported: { bytes: number; pages: number | null; textChars: number | null; text?: string | null }, sourceText: string | null = null): CallVerification {
+export function verifyPdfExport(outputPath: string, reported: { bytes: number; pages: number | null; textChars: number | null; text?: string | null }, renderedHtml: string | null = null): CallVerification {
   const checks: VerificationCheck[] = [];
   let size = -1;
   let header = '';
@@ -210,11 +234,19 @@ export function verifyPdfExport(outputPath: string, reported: { bytes: number; p
   checks.push({ name: 'text_extracted', ok: textOk, detail: reported.textChars === null ? 'not measured (pdftotext unavailable)' : `${reported.textChars} characters` });
   const persisted = size >= 0 && header === '%PDF-' && size === reported.bytes;
   if (!persisted) return { ok: false, checks, detail: `${outputPath} was reported saved, but reading it back did not find the same PDF` };
-  const source = sourceText ? contentKey(sourceText) : '';
-  if (!source || !textOk || typeof reported.text !== 'string') return { ok: true, checks };
-  const matches = contentKey(reported.text).includes(source);
-  checks.push({ name: 'source_text_in_pdf', ok: matches });
-  return { ok: true, ...(matches ? { coversObjective: true } : {}), checks };
+  if (!renderedHtml || !textOk || typeof reported.text !== 'string') return { ok: true, checks };
+  const blocks = renderedTextBlocks(renderedHtml).map(contentKey).filter((k) => k.length >= MIN_BLOCK_KEY_CHARS);
+  if (!blocks.length) return { ok: true, checks };
+  const pdfKey = contentKey(reported.text);
+  const missing = blocks.findIndex((k) => !pdfKey.includes(k));
+  if (missing >= 0) {
+    // The diagnostic names only the block's position and size; its text only when explicitly asked for (tests, fixtures).
+    const snippet = process.env.PANDESH_VERIFY_DIAGNOSTIC === '1' ? `: "${blocks[missing].slice(0, 80)}"` : '';
+    checks.push({ name: 'source_text_in_pdf', ok: false, detail: `block ${missing + 1} of ${blocks.length} (${blocks[missing].length} chars) not found in the PDF text${snippet}` });
+    return { ok: true, checks };
+  }
+  checks.push({ name: 'source_text_in_pdf', ok: true, detail: `${blocks.length} block(s) found` });
+  return { ok: true, coversObjective: true, checks };
 }
 
 export interface ReminderObjective {
