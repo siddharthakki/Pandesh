@@ -12,7 +12,7 @@ import { evaluateTurnOutcome, judgeTurn, type CallVerification, type TurnToolCal
 import { classifyRequestKind, requestNeeds } from '../runtime/makeIntent';
 import { conditionalMutationDirective } from '../domain/actionIntent';
 import { leadStatusLine } from '../runtime/actionClaims';
-import { reminderObjective, reminderSubject, verifyMemoryWrite, verifyReminder } from '../runtime/callVerifiers';
+import { coversRequest, reminderObjective, reminderSubject, verifyMemoryWrite, verifyReminder } from '../runtime/callVerifiers';
 import { createReminder } from '../domain/everydayTools';
 import { rememberMemory } from '../domain/memory';
 import { appendMessage, createConversation } from '../domain/conversations';
@@ -242,6 +242,45 @@ describe('read-back verifiers (D)', () => {
     const good = verifyMemoryWrite(db, 'memory_remember', JSON.stringify({ memoryId: exact.memory.id }), 'My dentist is Dr. Sharma', 'my dentist is Dr. Sharma.');
     expect(good).toMatchObject({ ok: true, coversObjective: true });
     expect(judge([call('memory_remember', ok('{}', good))], { needs: ['memory'] }).state).toBe('verified');
+  });
+
+  it('overlap alone never establishes coverage: a flipped negation or a wrong number is not covered; an extra name or number is not verified', () => {
+    // Polarity.
+    expect(coversRequest("I don't like coffee", 'likes coffee')).toBe(false);
+    expect(coversRequest("I don't like coffee", 'does not like coffee')).toBe(true);
+    expect(coversRequest('I like coffee', 'does not like coffee')).toBe(false);
+    expect(coversRequest('Ich mag keinen Kaffee', 'mag Kaffee')).toBe(false);
+    // A wrong value.
+    expect(coversRequest('my locker is 12', 'locker 21')).toBe(false);
+    // A value or name the person never said: cannot be confirmed → undefined (executed_unverified, never verified).
+    expect(coversRequest('my locker is 12', 'locker 12 or 21')).toBeUndefined();
+    expect(coversRequest('my dentist is Dr. Sharma', 'my dentist is Dr. Sharma, recommended by Priya')).toBeUndefined();
+    // The exact fact still covers.
+    expect(coversRequest('my locker is 12', 'my locker is 12')).toBe(true);
+    expect(coversRequest('my dentist is Dr. Sharma', 'My dentist is Dr. Sharma')).toBe(true);
+    // Reminder subject: same rules; the reminder's time in its title is not an extra value.
+    const tz = 'Europe/Berlin';
+    const now = Date.now();
+    const at = (resolveTimeExpression('tomorrow at 09:00', now, tz) as { utc: string }).utc;
+    const negated = 'Remind me tomorrow at 09:00 not to call the dentist';
+    const r1 = createReminder(db, { title: 'Call the dentist', dueAt: at, timezone: tz });
+    expect(verifyReminder(db, r1.id, { title: r1.title, dueAt: r1.dueAt }, reminderObjective(negated, now, tz), reminderSubject(negated))).toMatchObject({ ok: false, coversObjective: false });
+    const plain = 'Remind me tomorrow at 09:00 to call the dentist';
+    const r2 = createReminder(db, { title: 'Call the dentist at 09:00', dueAt: at, timezone: tz });
+    expect(verifyReminder(db, r2.id, { title: r2.title, dueAt: r2.dueAt }, reminderObjective(plain, now, tz), reminderSubject(plain))).toMatchObject({ ok: true, coversObjective: true });
+    const r3 = createReminder(db, { title: 'Call the dentist about invoice 4471', dueAt: at, timezone: tz });
+    const extra = verifyReminder(db, r3.id, { title: r3.title, dueAt: r3.dueAt }, reminderObjective(plain, now, tz), reminderSubject(plain));
+    expect(extra.ok).toBe(true);
+    expect(extra.coversObjective).toBeUndefined();
+  });
+
+  it('through the memory read-back: "I don\'t like coffee" stored as "likes coffee" is not verified', () => {
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'm' });
+    const msg = appendMessage(db, conv.id, { role: 'user', content: "Remember that I don't like coffee.", actor: 'user' });
+    const r = rememberMemory(db, { memoryType: 'user', scopeType: 'user', scopeId: 'user_profile', subject: 'user_fact', predicate: 'preference_or_fact', value: 'likes coffee', sensitivity: 'internal', sourceConversationId: conv.id, sourceMessageId: msg.id, actor: 'test' });
+    const v = verifyMemoryWrite(db, 'memory_remember', JSON.stringify({ memoryId: r.memory.id }), 'likes coffee', "I don't like coffee.");
+    expect(v.coversObjective).toBe(false);
+    expect(judge([call('memory_remember', ok('{}', v))], { needs: ['memory'] }).state).toBe('failed');
   });
 
   it('a reminder at the right time with an unrelated title is not verified; the reminder is kept', () => {

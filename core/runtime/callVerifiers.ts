@@ -24,6 +24,18 @@ const TITLES = new Set(['dr', 'mr', 'mrs', 'ms', 'prof', 'sir']);
 
 function tokens(text: string): string[] { return normalizeMemoryText(text).split(' ').filter(Boolean); }
 
+/** A negated statement (English, and German if cheap): compared between the request and what was stored. */
+const NEGATION = /\b(?:not|no|never|none|nobody|nothing|neither|nor|without|dont|doesnt|didnt|isnt|arent|wasnt|werent|wont|cant|cannot|shouldnt|nicht|kein|keine|keinen|keiner|nie|niemals)\b|n['’]t\b/i;
+
+/** Clock times, dates and "in N minutes" taken out, so the time of a reminder is not read as a stated value. */
+function withoutTimes(text: string): string {
+  return String(text ?? '')
+    .replace(/\b\d{1,2}(?::[0-5]\d)?\s*(?:am|pm|a\.m\.|p\.m\.)(?![a-z])/gi, ' ')
+    .replace(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g, ' ')
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
+    .replace(/\bin\s+(?:\d+|an?|one|two|three|four|five|ten|fifteen|twenty|thirty)\s+(?:minutes?|mins?|hours?|hrs?|days?)\b/gi, ' ');
+}
+
 /** Names and numbers the person said: capitalised words after the first word, and figures (not titles like "Dr"). */
 function entities(text: string): string[] {
   const words = String(text ?? '').replace(/[“”"']/g, ' ').split(/\s+/).filter(Boolean);
@@ -44,10 +56,17 @@ function entities(text: string): string[] {
  * they said must be there, and most of their content words. A fragment ("dentist" for "my dentist is Dr. Sharma") is not
  * coverage. Returns undefined when it cannot be judged (no content words, or an in-between overlap).
  */
-export function coversRequest(objective: string, stored: string, extraStop: ReadonlySet<string> = new Set()): boolean | undefined {
+export function coversRequest(objective: string, stored: string, extraStop: ReadonlySet<string> = new Set(), storedValue: string = stored): boolean | undefined {
   const have = tokens(stored);
-  const present = (t: string) => have.some((s) => s === t || (Math.min(s.length, t.length) >= 4 && (s.startsWith(t) || t.startsWith(s))));
+  const asked = tokens(objective);
+  const near = (list: string[], t: string) => list.some((s) => s === t || (Math.min(s.length, t.length) >= 4 && (s.startsWith(t) || t.startsWith(s))));
+  const present = (t: string) => near(have, t);
+  // Polarity: "I don't like coffee" is not covered by "likes coffee", whatever the overlap.
+  if (NEGATION.test(objective) !== NEGATION.test(storedValue)) return false;
+  // Every name and number the person said must be there.
   if (entities(objective).filter((e) => !extraStop.has(e)).some((e) => !present(e))) return false;
+  // A name or number the person never said ("locker 12 or 21", a name the model added) cannot be confirmed: never verified.
+  if (entities(storedValue).filter((e) => !extraStop.has(e)).some((e) => !near(asked, e))) return undefined;
   const want = [...new Set(tokens(objective).filter((t) => !STOP_WORDS.has(t) && !TITLES.has(t) && !extraStop.has(t)))];
   if (!want.length) return undefined;
   const ratio = want.filter(present).length / want.length;
@@ -58,11 +77,7 @@ export function coversRequest(objective: string, stored: string, extraStop: Read
 export function reminderSubject(requestText: string): string | null {
   const sentence = withoutPastedData(String(requestText ?? '')).split(/(?<=[.!?])\s+|\n+/).find((s) => /\bremind|\breminder/i.test(s));
   if (!sentence) return null;
-  return sentence
-    .replace(/\b\d{1,2}(?::[0-5]\d)?\s*(?:am|pm|a\.m\.|p\.m\.)(?![a-z])/gi, ' ')
-    .replace(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g, ' ')
-    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
-    .replace(/\bin\s+(?:\d+|an?|one|two|three|four|five|ten|fifteen|twenty|thirty)\s+(?:minutes?|mins?|hours?|hrs?|days?)\b/gi, ' ');
+  return withoutTimes(sentence);
 }
 
 /** The memory id a memory_remember / memory_correct result names, or null. */
@@ -104,7 +119,7 @@ export function verifyMemoryWrite(db: CoreDatabase, toolName: string, outputText
     checks.push({ name: 'covers_request', ok: true, detail: 'no stated fact to compare; not judged' });
     return { ok: true, checks };
   }
-  const covers = coversRequest(objective, `${row.subject} ${row.predicate} ${row.displayValue}`);
+  const covers = coversRequest(objective, `${row.subject} ${row.predicate} ${row.displayValue}`, new Set(), row.displayValue);
   checks.push({ name: 'covers_request', ok: covers !== false, ...(covers === undefined ? { detail: 'could not be judged' } : {}) });
   if (covers === false) {
     return { ok: true, coversObjective: false, checks, detail: `STORED, BUT NOT AS ASKED: memory ${id} holds "${row.displayValue.slice(0, 120)}", which does not cover what was asked to be remembered ("${objective.slice(0, 160)}")` };
@@ -175,7 +190,7 @@ export function verifyReminder(db: CoreDatabase, reminderId: string, stored: { t
   if (!checks.every((c) => c.ok)) return { ok: false, checks, detail: `reminder ${reminderId} as stored does not match what the call wrote` };
   const tz = row.timezone || 'UTC';
   // Coverage of WHAT to be reminded of: the person's words against the stored title and text.
-  const about = subject ? coversRequest(subject, `${row.title} ${row.body ?? ''}`, REMINDER_WORDS) : undefined;
+  const about = subject ? coversRequest(subject, withoutTimes(`${row.title} ${row.body ?? ''}`), REMINDER_WORDS) : undefined;
   if (subject) checks.push({ name: 'content_as_requested', ok: about !== false, ...(about === undefined ? { detail: 'could not be judged' } : {}) });
   // Coverage of WHEN: only when the request named the time unambiguously.
   let timeOk: boolean | undefined;
