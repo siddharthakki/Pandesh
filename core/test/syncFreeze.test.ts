@@ -179,15 +179,17 @@ describe('a frozen loop is reported while it is frozen (worker thread: its own t
 });
 
 describe('the child listing environment', () => {
-  it('adds the non-secret Windows system variables PowerShell/CIM expect, and still never passes Core\'s secrets', () => {
+  it('inherits the environment (what PowerShell/CIM needs on a clean host) but drops every secret by name or prefix', () => {
     const env = listingEnvironment({
-      SystemRoot: 'C:\Windows', PATH: 'C:\Windows\System32', PSModulePath: 'C:\Windows\system32\WindowsPowerShell\v1.0\Modules',
-      ALLUSERSPROFILE: 'C:\ProgramData', COMPUTERNAME: 'PC', USERNAME: 'u', USERDOMAIN: 'PC', ProgramW6432: 'C:\Program Files', CommonProgramW6432: 'C:\Program Files\Common Files',
-      KARKEDIKHA_CORE_TOKEN: 'secret', GITHUB_TOKEN: 'secret', OPENAI_API_KEY: 'secret',
+      SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32', PSModulePath: 'C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules',
+      ALLUSERSPROFILE: 'C:\\ProgramData', COMPUTERNAME: 'PC', USERNAME: 'u', WINDIR: 'C:\\Windows', SOME_RUNNER_SETTING: '1',
+      KARKEDIKHA_CORE_TOKEN: 'secret', KARKEDIKHA_DATA_DIR: 'D:\\data', GITHUB_TOKEN: 'secret', GH_HOST: 'x', OPENAI_API_KEY: 'secret',
+      ANTHROPIC_BASE_URL: 'x', OLLAMA_HOST: 'x', AWS_REGION: 'x', AZURE_TENANT: 'x', GOOGLE_PROJECT: 'x', NPM_CONFIG_REGISTRY: 'x',
+      FOO_SECRET: 'secret', MY_PASSWORD: 'secret', SESSION_ID: 'secret', AUTH_HEADER: 'secret', COOKIE_JAR: 'secret', DB_CREDENTIALS: 'secret',
     });
-    expect(env).toMatchObject({ PSModulePath: expect.any(String), ALLUSERSPROFILE: 'C:\ProgramData', COMPUTERNAME: 'PC', USERNAME: 'u', USERDOMAIN: 'PC', ProgramW6432: 'C:\Program Files', CommonProgramW6432: 'C:\Program Files\Common Files' });
-    expect(env.KARKEDIKHA_CORE_TOKEN).toBeUndefined();
-    expect(env.GITHUB_TOKEN).toBeUndefined();
-    expect(env.OPENAI_API_KEY).toBeUndefined();
+    expect(env).toEqual({
+      SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32', PSModulePath: 'C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules',
+      ALLUSERSPROFILE: 'C:\\ProgramData', COMPUTERNAME: 'PC', USERNAME: 'u', WINDIR: 'C:\\Windows', SOME_RUNNER_SETTING: '1',
+    });
   });
 });

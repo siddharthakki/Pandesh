@@ -14,7 +14,6 @@
  * The worker is evaluated from a string so it survives the single-file Core bundle (esbuild).
  */
 import { Worker } from 'node:worker_threads';
-import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 
 export interface FrozenLoopWatchdogOptions {
   /** Report when the loop has not run for this long. */
@@ -90,16 +89,17 @@ setInterval(() => {
 `;
 
 /**
- * Non-secret Windows system variables that PowerShell and CIM can expect on a clean host (module autoload, profile and
- * machine identity), added for the child listing only; the shared allowlist is unchanged. On CI the listing's PowerShell
- * failed with the sanitized environment alone (2026-12-01); it succeeds locally either way, so which one it needs is not
- * established.
+ * The child listing's environment: this process's environment minus anything secret-looking. The listing is one fixed,
+ * read-only PowerShell/ps command, and on a clean Windows host (the CI runner, 2026-12-01) CIM in PowerShell failed or
+ * hung under the shared allowlist (sanitized env), while the inherited environment worked; which variable it needs is not
+ * established, so the listing inherits the environment and drops secrets by a deny-list instead.
  */
-const LISTING_SYSTEM_VARS = ['PSModulePath', 'ALLUSERSPROFILE', 'COMPUTERNAME', 'USERNAME', 'USERDOMAIN', 'ProgramW6432', 'CommonProgramW6432'];
+const SECRET_NAME = /token|secret|password|passwd|key|auth|credential|cookie|session/i;
+const SECRET_PREFIX = /^(KARKEDIKHA_|GITHUB_|GH_|OPENAI_|ANTHROPIC_|OLLAMA_|AWS_|AZURE_|GOOGLE_|NPM_)/i;
 
 export function listingEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env = createSanitizedChildEnvironment(source);
-  for (const k of LISTING_SYSTEM_VARS) if (source[k] != null) env[k] = source[k];
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(source)) if (v != null && !SECRET_NAME.test(k) && !SECRET_PREFIX.test(k)) env[k] = v;
   return env;
 }
 
