@@ -25,6 +25,9 @@ export interface ActionClaimCategory {
   exclude?: RegExp;
 }
 
+/** A stored-instruction promise ("I've noted your instruction", "noted … and will …"): judged by the standing_note rule. */
+const STANDING_NOTE_CLAIM = /\bi(?:'ve|\s+have)\s+(?:(?:now|just|already|successfully)\s+)*noted\b[^.!?]{0,140}?\b(?:won't|will\s+not|will\s+never|from\s+now\s+on|going\s+forward|in\s+(?:the\s+)?future|future\s+\w+|next\s+time|again|and\s+(?:I\s+)?will\s+\w+)\b|\bi(?:'ve|\s+have)\s+(?:(?:now|just|already)\s+)*noted\s+your\s+(?:instruction|preference|request|choice)s?\b/i;
+
 const CATEGORIES: ActionClaimCategory[] = [
   {
     kind: 'timer',
@@ -47,8 +50,26 @@ const CATEGORIES: ActionClaimCategory[] = [
     kind: 'reminder',
     object: /\b(?:reminders?|remind you|scheduled task|routine)\b/i,
     verbs: 'set|created|added|scheduled|cancell?ed|dismissed|removed|deleted|updated|snoozed',
-    tools: /reminder|schedul|routine|commitment/i,
+    // Only a tool that CHANGES a reminder supports the claim: a successful list_reminders / routine_list read does not.
+    tools: /^(?:create_reminder|dismiss_reminder|schedule_task|cancel_scheduled_task|routine_create|routine_control|create_commitment|update_commitment)$/i,
     label: 'reminder change',
+  },
+  {
+    // Verified completion follow-up: "I'll remind you tomorrow at 9" is a promise only a stored reminder or schedule keeps.
+    kind: 'reminder',
+    object: /\S/,
+    verbs: '',
+    claim: /\bi(?:'ll|\s+will)\s+(?:(?:definitely|be\s+sure\s+to|make\s+sure\s+to)\s+)?remind\s+you\b|\byou(?:'ll|\s+will)\s+(?:get|receive)\s+a\s+reminder\b/i,
+    tools: /^(?:create_reminder|schedule_task|routine_create|create_commitment)$/i,
+    label: 'reminder change',
+  },
+  {
+    // Verified completion follow-up: "I've saved a note …" / "added it to your notes" only after a note (or file) write.
+    kind: 'note',
+    object: /\bnotes?\b/i,
+    verbs: 'saved|created|added|written|made|taken|updated|deleted|removed',
+    tools: /^(?:create_note|update_note|delete_note|write_file|memory_remember|memory_correct)$/i,
+    label: 'note change',
   },
   {
     // Micro-tests D-TSK-1 and D-TSK-4 (TSK-001, TSK-002, TSK-017, GML-010): "I've created the task 'Review insurance
@@ -103,6 +124,19 @@ const CATEGORIES: ActionClaimCategory[] = [
     object: /\b(?:memor(?:y|ies)|memory_\w+|remember|preferences?|profile|(?:my|your) (?:records|notes))\b|\bmemory_\w+/i,
     verbs: 'saved|stored|remembered|noted|added|recorded|forgotten|deleted|removed|updated',
     tools: /^memory_(?:remember|correct|forget|resolve)|remember/i,
+    label: 'memory change',
+  },
+  {
+    // Installed Build 237 check: "Remember that I don't like coffee." with the memory card unanswered was correctly NOT DONE,
+    // yet "I've noted that you don't like coffee." stood under it: a claim about the person that names no memory. Promises
+    // to remember, and "noted/saved that you…", stand only after a memory (or note) write succeeded.
+    kind: 'memory',
+    object: /\S/,
+    verbs: '',
+    claim: /\bi(?:'ll|\s+will)\s+(?:(?:definitely|always|now|certainly)\s+)?(?:remember|not\s+forget|keep\s+(?:that|this|it)\s+in\s+mind|make\s+(?:a\s+)?note\b|note\s+(?:that|it|this)\b)|\bi(?:'ve|\s+have)\s+(?:(?:now|just|already|also)\s+)*(?:noted|saved|stored|recorded|remembered)\s+(?:down\s+)?(?:that\s+)?(?:you|your)\b|\bi(?:'ve|\s+have)\s+(?:(?:now|just|already|also)\s+)*(?:made\s+a\s+note|taken\s+note|jotted\s+(?:it\s+|that\s+)?down)\b|\bgot\s+it\W{0,3}\s*(?:i(?:'ve|\s+have)\s+)?(?:saved|noted|stored)\b|\b(?:noted|saved|stored)\s+(?:it\s+|that\s+|this\s+)?for\s+(?:later|the\s+future|future\s+(?:reference|conversations)|next\s+time)\b/i,
+    // A stored-instruction promise is the standing_note rule's (it is also kept by a routine or radar change).
+    exclude: STANDING_NOTE_CLAIM,
+    tools: /^(?:memory_remember|memory_correct|create_note|update_note)$/i,
     label: 'memory change',
   },
   {
@@ -255,7 +289,7 @@ const CATEGORIES: ActionClaimCategory[] = [
     verbs: '',
     // Fix-build round 2 (RAD-010): "I've noted that the current AI Radar recommendation is irrelevant and will treat it as
     // such" — "and will <do>" after "noted" is the same stored-promise claim.
-    claim: /\bi(?:'ve|\s+have)\s+(?:(?:now|just|already|successfully)\s+)*noted\b[^.!?]{0,140}?\b(?:won't|will\s+not|will\s+never|from\s+now\s+on|going\s+forward|in\s+(?:the\s+)?future|future\s+\w+|next\s+time|again|and\s+(?:I\s+)?will\s+\w+)\b|\bi(?:'ve|\s+have)\s+(?:(?:now|just|already)\s+)*noted\s+your\s+(?:instruction|preference|request|choice)s?\b/i,
+    claim: STANDING_NOTE_CLAIM,
     tools: /^memory_(?:remember|correct|forget|resolve)$|preference|^radar_|^routine_control$|^schedule_task$|^cancel_scheduled_task$|^create_commitment$|^update_commitment$/i,
     label: 'stored instruction',
   },
