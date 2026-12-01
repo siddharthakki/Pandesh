@@ -1,4 +1,5 @@
 import { classifyEffect } from '../domain/toolJournal';
+import type { TaskOutcomeState } from '../domain/taskOutcomes';
 /**
  * What actually happened in a turn — decided from evidence, not from the
  * model's own claim that it finished.
@@ -261,4 +262,156 @@ export function evaluateTurnOutcome(calls: readonly TurnToolCall[]): TurnOutcome
     refused,
     failed,
   };
+}
+
+// ── Verified completion, slice 1: one judged outcome per turn ──────────────────────────────────────────────────────
+
+/** A tool's own read-back of what it stored (carried in `result.details.verification`). */
+export interface VerificationCheck { name: string; ok: boolean; detail?: string }
+export interface CallVerification {
+  /** The read-back found what the call says it stored. */
+  ok: boolean;
+  checks: VerificationCheck[];
+  /** The stored thing is what the user asked for (false: stored, but not as asked). Undefined: not checkable. */
+  coversObjective?: boolean;
+  detail?: string;
+}
+
+export function verificationOf(result: unknown): CallVerification | undefined {
+  const v = (result as { details?: { verification?: unknown } } | undefined)?.details?.verification as CallVerification | undefined;
+  return v && typeof v === 'object' && typeof v.ok === 'boolean' && Array.isArray(v.checks) ? v : undefined;
+}
+
+/** Tool groups a request needs (Rule K). Any one tool of a group covers the need. */
+export const NEED_TOOLS: Readonly<Record<string, readonly string[]>> = {
+  reminder: ['create_reminder', 'schedule_task'],
+  memory: ['memory_remember', 'memory_correct'],
+};
+
+export type JudgedState = Exclude<TaskOutcomeState, 'awaiting_approval'>;
+
+const FINDING_TOOL = /^run_checks$/;
+
+export interface JudgeTurnInput {
+  calls: readonly TurnToolCall[];
+  /** evaluateTurnOutcome's verdict after the engine's own overrides (unanswered, research, project, deliverables). */
+  legacy: TurnOutcome;
+  /** The model produced no reply (or the model call failed before one). */
+  unanswered: boolean;
+  requestKind: 'action' | 'answer';
+  /** Needs named by the request (keys of NEED_TOOLS). */
+  needs?: readonly string[];
+  /** The reply asks the user something, declines on safety grounds or waits for their go-ahead. */
+  asksOrDeclines: boolean;
+  withheldCount: number;
+  missingDeliverables: number;
+  /** A non-lookup tool did something this turn although none of it is consequential (open a file, run a check). */
+  otherWork?: boolean;
+  /** Non-lookup, non-consequential tools that were tried and failed (image generation down, a scan that errored). */
+  otherFailed?: readonly string[];
+  /** Work for this request is still running elsewhere (an active worker in this chat). */
+  workInProgress?: boolean;
+}
+
+export interface JudgedTurn {
+  state: JudgedState;
+  /** A short machine-readable cause, e.g. 'advice_instead_of_action', 'verification_failed'. */
+  cause: string;
+  legacyVerdict: TurnOutcomeVerdict;
+  /** Plain words for the person. */
+  reason: string;
+  performed: string[];
+  verified: string[];
+  refused: string[];
+  failed: string[];
+  unknown: string[];
+  checks: Array<VerificationCheck & { tool: string }>;
+}
+
+/**
+ * Decides the turn's outcome from evidence, never from the reply's wording (decision table, first match wins):
+ *  1 no reply → failed · 2 a consequential call started and never finished → unknown · 3 nothing performed and a call was
+ *  refused → blocked · 4 nothing performed and a call failed (including a read-back that did not match) → failed ·
+ *  5 no consequential call, action request, the reply asks/declines/waits → blocked · 6 no consequential call, action
+ *  request → failed (Rule J) · 7 answer with withheld claims → failed · 8 answer → answered · 9 something performed plus a
+ *  refusal, failure, missing deliverable, withheld claim or uncovered need → partial · 10 every performed call read back
+ *  ok and covers its objective, every need covered → verified · 11 otherwise → executed_unverified.
+ */
+export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
+  const { calls, legacy } = input;
+  const finished = new Map<string, TurnToolCall>();
+  const startedOnly = new Set<string>();
+  for (const call of calls) {
+    if (!isConsequentialTool(call.tool) || BOOKKEEPING_TOOL.test(call.tool)) continue;
+    if (call.status === 'running') { startedOnly.add(call.tool); continue; }
+    finished.set(call.tool, call);
+  }
+  const unknown = [...startedOnly].filter((t) => !finished.has(t));
+  const consequentialCalled = finished.size > 0 || unknown.length > 0;
+  // A recovered refusal or failure (legacy 'verified') does not count against the turn.
+  const refused = legacy.verdict === 'verified' ? [] : legacy.refused.filter((t) => finished.has(t));
+  // A check that ran and failed is a finding, not a broken task: it counts as performed (never as verified).
+  const findings = legacy.failed.filter((t) => FINDING_TOOL.test(t) && finished.has(t) && !verificationOf(finished.get(t)?.result));
+  const failed = legacy.verdict === 'verified' ? [] : legacy.failed.filter((t) => finished.has(t) && !findings.includes(t));
+  const checks: JudgedTurn['checks'] = [];
+  const performed: string[] = [...findings];
+  const verified: string[] = [];
+  const readBackFailed: string[] = [];
+  for (const tool of legacy.performed) {
+    const call = finished.get(tool);
+    if (!call) continue;
+    const v = verificationOf(call.result);
+    for (const c of v?.checks ?? []) checks.push({ tool, ...c });
+    if (v && (!v.ok || v.coversObjective === false)) {
+      readBackFailed.push(tool);
+      if (!failed.includes(tool)) failed.push(tool);
+      continue;
+    }
+    performed.push(tool);
+    // Verified only when the read-back also showed it is what was asked for; an objective that could not be checked
+    // (a redacted value, a PDF with no extractable text, a reminder with no named time) stays executed_unverified.
+    if (v?.ok && v.coversObjective === true) verified.push(tool);
+  }
+  // A failed call's own read-back (e.g. a memory write whose row is missing) is evidence too.
+  for (const tool of failed) {
+    if (readBackFailed.includes(tool)) continue;
+    const v = verificationOf(finished.get(tool)?.result);
+    if (v) { for (const c of v.checks) checks.push({ tool, ...c }); if (!v.ok || v.coversObjective === false) readBackFailed.push(tool); }
+  }
+  const needs = input.needs ?? [];
+  const uncovered = needs.filter((n) => !(NEED_TOOLS[n] ?? []).some((t) => performed.includes(t)));
+  const out = (state: JudgedState, cause: string, reason: string): JudgedTurn => ({ state, cause, legacyVerdict: legacy.verdict, reason, performed, verified, refused, failed, unknown, checks });
+  const readBackReason = (tool: string) => verificationOf(finished.get(tool)?.result)?.detail ?? `${tool} could not be confirmed by reading back what it stored`;
+
+  if (input.unanswered) return out('failed', 'no_reply', legacy.reason);
+  if (unknown.length) return out('unknown', 'started_not_finished', `${unknown.join(', ')} started and never reported back, so it is not known whether it happened; check before repeating it`);
+  if (!performed.length && refused.length) return out('blocked', 'refused', legacy.reason);
+  if (!performed.length && failed.length) {
+    return readBackFailed.length ? out('failed', 'verification_failed', readBackFailed.map(readBackReason).join('; ')) : out('failed', 'tool_failed', legacy.reason);
+  }
+  if (!consequentialCalled) {
+    if (input.requestKind === 'action' && !input.otherWork) {
+      if (input.workInProgress) return out('executed_unverified', 'work_in_progress', 'the work continues elsewhere in this chat');
+      if (input.asksOrDeclines) return out('blocked', 'needs_input', 'the reply asks for something before the work can be done');
+      if (input.otherFailed?.length) return out('failed', 'tool_failed', `${input.otherFailed.join(', ')} did not succeed, so the requested work was not done`);
+      return out('failed', 'advice_instead_of_action', 'the request asked for something to be done, and no tool did it in this turn; the reply only describes it');
+    }
+    if (input.requestKind === 'action') {
+      return input.missingDeliverables ? out('partial', 'missing_deliverable', legacy.reason) : out('executed_unverified', 'not_verified', legacy.reason);
+    }
+    if (input.withheldCount > 0) return out('failed', 'claims_withheld', `the reply claimed ${input.withheldCount} action${input.withheldCount === 1 ? '' : 's'} that no tool carried out`);
+    return out('answered', 'answered', legacy.reason);
+  }
+  const gaps: string[] = [];
+  if (refused.length) gaps.push(`${refused.join(', ')} did not happen`);
+  for (const t of failed) gaps.push(readBackFailed.includes(t) ? readBackReason(t) : `${t} reported a failure`);
+  if (input.missingDeliverables) gaps.push(legacy.verdict === 'partial' ? legacy.reason.replace(/^Partly done:\s*/i, '') : `${input.missingDeliverables} deliverable(s) missing`);
+  if (input.withheldCount) gaps.push(`${input.withheldCount} claim(s) in the reply had no tool behind them`);
+  for (const n of uncovered) gaps.push(n === 'reminder' ? 'no reminder was created' : n === 'memory' ? 'nothing was saved to memory' : `${n} was not done`);
+  if (gaps.length) {
+    const cause = readBackFailed.length ? 'verification_failed' : uncovered.length ? 'need_uncovered' : 'partial';
+    return out('partial', cause, `${performed.join(', ')} done, but ${gaps.join('; ')}`);
+  }
+  if (performed.every((t) => verified.includes(t))) return out('verified', 'read_back', `${verified.join(', ')} confirmed by reading back what was stored`);
+  return out('executed_unverified', 'not_verified', legacy.reason);
 }

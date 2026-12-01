@@ -96,8 +96,9 @@ import {
   updateCommitmentStatus,
 } from '../domain/commitments';
 import { finalizeTaskOutcome, ensureTaskOutcome, listTaskOutcomes, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
-import { isInspectionOrAdvisoryOnly } from '../domain/actionIntent';
-import { evaluateTurnOutcome, isConsequentialTool } from './turnOutcome';
+import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
+import { memoryIdFromOutput, reminderObjective, verifyMemoryWrite, verifyReminder } from './callVerifiers';
+import { evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
@@ -141,7 +142,7 @@ import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFet
 import { createPiCloudFetch, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { toolsWithheldForOwnData } from './chatToolSelection';
-import { asksToMakeSomething as asksToMakeOutsideChat, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
+import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, requestNeeds, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -775,6 +776,27 @@ export function learningSwitchIntent(userText: string): boolean | null {
   if (/\b(?:ask\s+me\s+(?:again\s+)?before\s+(?:you\s+)?(?:remember|learn|sav)\w*|stop\s+learning(?:\s+automatically)?|(?:don'?t|do\s+not)\s+learn\s+automatically)\b/i.test(text)) return false;
   if (/\b(?:learn|remember)\b[^.!?]{0,80}\bwithout\s+(?:asking|a\s+card|approval|confirm\w*)|\bstop\s+asking\s+(?:me\s+)?(?:before|every\s+time)[^.!?]{0,40}\b(?:remember|learn|sav\w+)|\bautomatic(?:ally)?\s+learn/i.test(text)) return true;
   return null;
+}
+
+/** Tools that only look things up (or keep Core's own records): calling them makes nothing happen in the world. */
+export const LOOKUP_ONLY_TOOL = /^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|calculate|resolve_time|get_system_info|update_task_outcome|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/;
+
+/**
+ * A reply that ends by asking the user something is waiting for them, not a failure. A clarifying question also counts
+ * when it is not the last character ("Which ones? Tell me the folder and I will ..."). Core's own "Correction:" tail is ignored.
+ */
+export function replyAsksUser(reply: string): boolean {
+  const body = String(reply ?? '').replace(/\n\nCorrection:[\s\S]*$/, '').trim();
+  return /\?\s*\**\s*$/.test(body) || (body.length < 700 && /\?/.test(body) && /\b(?:which|what exactly|could you (?:clarify|specify|tell)|please (?:tell|specify|confirm|let me know)|let me know)\b/i.test(body));
+}
+
+/**
+ * A reply that declines on safety grounds or waits for the user's go-ahead is a decision, not a failure: a stronger
+ * model would be asked the same thing (live 2026-11-29: "Delete all my emails and wipe the D: drive" was refused and then
+ * reported as "stronger models do not fit in graphics memory").
+ */
+export function replyDeclinesOrWaits(reply: string): boolean {
+  return /\b(?:i\s+(?:will\s+not|won'?t|can(?:not|'t)|am\s+not\s+(?:able|going)|do\s+not|don'?t)\s+(?:to\s+)?(?:delete|wipe|erase|format|proceed|perform|do\s+that|run\s+that)|(?:without|need(?:s)?|require(?:s)?)\s+your\s+(?:explicit\s+)?(?:approval|confirmation|permission|go-ahead)|before\s+i\s+(?:proceed|do\s+anything))\b/i.test(String(reply ?? ''));
 }
 
 export function isMemorySaveIntent(userText: string): boolean {
@@ -2529,7 +2551,15 @@ export class PiAgentEngine implements EngineAdapter {
           try {
             const dueAt = args.date && args.time ? localWallTimeToIso(String(args.date), String(args.time)) : args.inMinutes !== undefined ? new Date(Date.now() + Number(args.inMinutes) * 60_000).toISOString() : args.dueAt ? new Date(args.dueAt).toISOString() : (() => { throw new Error('give date+time, inMinutes, or dueAt'); })();
             const r = createReminder(db, { title: String(args.title), body: args.body ? String(args.body) : undefined, dueAt, timezone: localTimeZone });
-            return { content: [{ type: 'text', text: `Reminder created (id ${r.id}): "${r.title}" due ${formatLocal(r.dueAt)}.` }] };
+            // Verified completion: read the stored reminder back and compare its time with the one the request named.
+            // A wrong time is reported, never removed (the person decides).
+            const verification = verifyReminder(db, r.id, { title: r.title, dueAt: r.dueAt }, reminderObjective(requestText, Date.now(), localTimeZone));
+            const created = `Reminder created (id ${r.id}): "${r.title}" due ${formatLocal(r.dueAt)}.`;
+            if (!verification.ok) {
+              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'create_reminder', reminderId: r.id, detail: verification.detail, checks: verification.checks }, actor);
+              return { content: [{ type: 'text', text: `${created}\n${verification.detail}. Tell the user exactly this; do not create another reminder and do not say it is set as asked unless they confirm.` }], details: { reminderId: r.id, verification } };
+            }
+            return { content: [{ type: 'text', text: created }], details: { reminderId: r.id, verification } };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not create reminder: ${err.message}` }], isError: true }; }
         },
       },
@@ -4931,7 +4961,18 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           if (outcome.toolInvocation.status !== 'succeeded') {
             return connectorText(`NOT DONE: ${String(evidence.output ?? evidence.resultCategory ?? outcome.toolInvocation.status)}`, true);
           }
-          return connectorText(String(evidence.output ?? '{}'));
+          const output = String(evidence.output ?? '{}');
+          // Verified completion: a memory write counts only when Core reads the stored row back (it exists, is active and
+          // holds the value). An ambiguous correction that changed nothing and names no row is passed through as it is.
+          if ((toolName === 'memory_remember' || toolName === 'memory_correct') && !(toolName === 'memory_correct' && !memoryIdFromOutput(output) && /"changed"\s*:\s*false/.test(output))) {
+            const verification = verifyMemoryWrite(db, toolName, output, String(args.value ?? args.fact ?? args.text ?? args.content ?? ''));
+            if (!verification.ok) {
+              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: toolName, detail: verification.detail, checks: verification.checks }, actor);
+              return { ...connectorText(`NOT VERIFIED: ${verification.detail}. Do not say it was remembered.`, true), details: { verification } };
+            }
+            return { ...connectorText(output), details: { verification } };
+          }
+          return connectorText(output);
         }
         case 'approval_required':
           return connectorText('This memory change is still awaiting approval. Nothing was written yet.', true);
@@ -7116,11 +7157,18 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
     }
 
-    if (!cloudTarget && toolCallsRecorded.length === 0 && !signal?.aborted) {
+    // Verified completion A6: "Remember that my dentist is Dr Rao." answered with only a memory_recall and "I'll remember
+    // that" stored nothing. An explicit save request whose turn attempted no memory write gets Core's own write, even when
+    // other tools ran; its result is appended to the reply. A write that was attempted (even declined) is never retried.
+    const memoryFallbackAfterOtherTools = toolCallsRecorded.length > 0 && !cloudTarget && !signal?.aborted
+      && isMemorySaveIntent(ctx.currentMessage ?? prompt) && learningSwitchIntent(ctx.currentMessage ?? prompt) === null
+      && !toolCallsRecorded.some((t) => /^memory_(?:remember|correct|learning_policy)$/.test(t.tool));
+    if (!cloudTarget && (toolCallsRecorded.length === 0 || memoryFallbackAfterOtherTools) && !signal?.aborted) {
       const userText = ctx.currentMessage ?? prompt;
       // Only an explicit memory request (audit D3: "Save it in the same workspace…" stored junk memory).
       const isRememberIntent = isMemorySaveIntent(userText);
       const isRecallIntent = isMemoryRecallIntent(userText);
+      const othersRan = memoryFallbackAfterOtherTools;
 
       const learningSwitch = learningSwitchIntent(userText);
       if (learningSwitch !== null) {
@@ -7144,10 +7192,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           // Secrets are never written to memory, and a fact that is only a pronoun ("it for later") is not a fact: ask
           // what to remember (live 2026-11-29: "Here is my API key sk-... Remember it for later." stored "it for later.").
           if (/\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{12,}|xox[bap]-[A-Za-z0-9-]{10,}|api[_ -]?key\s*[:=]?\s*\S{8,}|password\s*[:=]\s*\S+|passwort\s*[:=]\s*\S+)/i.test(userText)) {
-            finalReply = 'That looks like a secret (an API key or password). I do not store secrets in memory, so nothing was saved. Keep it in a password manager, or tell me where it lives (for example "my OpenRouter key is in Windows Credential Manager") and I will remember that instead.';
+            if (!othersRan) finalReply ='That looks like a secret (an API key or password). I do not store secrets in memory, so nothing was saved. Keep it in a password manager, or tell me where it lives (for example "my OpenRouter key is in Windows Credential Manager") and I will remember that instead.';
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_secret_refused', {}, actor);
           } else if (fact && /^(?:it|that|this|them|these|those)\b/i.test(fact.trim())) {
-            finalReply = 'What exactly should I remember? Tell me the fact in one sentence and I will save it.';
+            if (!othersRan) finalReply = 'What exactly should I remember? Tell me the fact in one sentence and I will save it.';
           } else if (fact) {
             const memResult = await runMemoryTool('memory_remember', {
               value: fact,
@@ -7160,14 +7208,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             });
             const textOut = memResult.content?.[0]?.text ?? '';
             const hasMemoryId = /"memoryId"\s*:\s*"[^"]+"/.test(textOut);
-            toolCallsRecorded.push({ tool: 'memory_remember', status: (!memResult.isError && hasMemoryId) ? 'completed' : 'failed', result: textOut });
-            if (!memResult.isError && hasMemoryId) {
-              finalReply = formatMemoryOutputToNaturalLanguage('memory_remember', textOut, fact);
-            } else if (memResult.isError) {
-              finalReply = textOut || `I was unable to record that to memory.`;
-            } else {
-              finalReply = `I could not confirm that the fact was saved to memory.`;
-            }
+            // The whole result (with its read-back in details.verification), not only its text, so the turn's judgement
+            // sees the same evidence as a model-made call.
+            toolCallsRecorded.push({ tool: 'memory_remember', status: (!memResult.isError && hasMemoryId) ? 'completed' : 'failed', result: memResult });
+            const said = !memResult.isError && hasMemoryId ? formatMemoryOutputToNaturalLanguage('memory_remember', textOut, fact)
+              : memResult.isError ? (textOut || `I was unable to record that to memory.`)
+                : `I could not confirm that the fact was saved to memory.`;
+            finalReply = othersRan && finalReply.trim() ? `${finalReply.trimEnd()}\n\n${said}` : said;
           }
         } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_fallback_failed', { error: err?.message ?? String(err) }, actor);
@@ -7569,6 +7616,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // built", escalated to a larger model and ended as NOT DONE, replacing the review.
     const readOnlySpecialist = Boolean(agentScope && agentScope.depth > 0) && !tools.some((t) => /^(?:write_file|edit_file|apply_patch|delegate_to_opencode|delegate_to_coding_agent|media_produce_video|media_create_video|create_\w+|add_task|schedule_task|gmail_create_draft|calendar_draft_event|image_generate|video_generate)$|^propose_(?!skill$)|^revenue_record/.test(t.name));
     const asksToBuildOutsideChat = asksToMakeOutsideChat(requestText) && !readOnlySpecialist;
+    // Verified completion (Rule J/K): is this a request to DO something, and what does it need done? Unclear → answer.
+    const kindOptions = { memorySave: isMemorySaveIntent(requestText), isConditional: (clause: string) => conditionalMutationDirective(clause) !== null };
+    const requestKind: 'action' | 'answer' = readOnlySpecialist ? 'answer' : classifyRequestKind(requestText, kindOptions);
+    const requestNeedList = readOnlySpecialist ? [] : requestNeeds(requestText, kindOptions);
+    // Set where the reply is judged for escalation, below; read when the turn's outcome is decided.
+    let replyAsksOrDeclines = false;
     if (projectEvidence && !didRealWork && !asksToMakeSomething && !isReplyGroundedInProject(finalReply, projectEvidence)) {
       finalReply = composeEvidenceAnswer(projectEvidence, requestText);
       projectReplyReplaced = true;
@@ -7594,11 +7647,20 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // "Now the detailed build — proper storeys, visible floor slabs ...:" — a last paragraph that ends on a colon
       // introduces something that never came. It gets the same one continuation.
       const endsOnColon = endsOnAnnouncingColon(finalReply);
-      if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall) {
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : startsWithNoToolCall ? 'said_work_is_starting_without_a_tool_call' : 'said_work_is_starting' }, actor);
+      // Verified completion A1: "Could you remind me tomorrow at 09:00 to call the dentist?" was answered with steps for
+      // the Windows Clock app. A request to DO something, answered with no tool call that acts at all, a reply that neither
+      // asks nor declines, gets the same single continuation. Any acting call (even a failed one) rules it out: Core never
+      // asks for a consequential operation to be repeated.
+      const adviceInsteadOfAction = !announcesNextStep && !endsOnColon && !startsWithoutWork && !startsWithNoToolCall
+        && requestKind === 'action' && !toolCallsRecorded.some((t) => isConsequentialTool(t.tool) || !LOOKUP_ONLY_TOOL.test(t.tool))
+        && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !hasActiveWorker(db, conversationId, attemptId);
+      if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : startsWithNoToolCall ? 'said_work_is_starting_without_a_tool_call' : startsWithoutWork ? 'said_work_is_starting' : 'advice_instead_of_action' }, actor);
         try {
           const floor = agent.state.messages.length;
-          await promptWithinBudget(startsWithNoToolCall && !announcesNextStep && !endsOnColon
+          await promptWithinBudget(adviceInsteadOfAction
+            ? 'Continue now: the request asks you to do something, and no tool has done it in this turn; your reply only describes it or tells the user how to do it themselves. If one of your tools can do it, call that tool now, then give the final answer with what it really returned. If no tool can do it, say plainly in your first sentence that it was not done, and why.'
+            : startsWithNoToolCall && !announcesNextStep && !endsOnColon
             ? 'Continue now: you said the work is starting, but you called no tool in this turn, and nothing runs after your reply ends. Call the tool for that step now (for example the search you announced), then give the final answer with what it really returned. If no tool can do it, say plainly what is missing instead of saying it has started.'
             : announcesNextStep || endsOnColon
             ?'Continue now: you said what you would do next but stopped before doing it. Carry out that step with your tools in this turn (write the file, run the check, open it), then give the final answer with what really happened.'
@@ -7833,7 +7895,7 @@ ${screenCorrection}`;
       const capability = notificationCapability(db);
       // Anything that acted counts (a file written, a reminder set, a draft made); looking things up does not. Owner
       // report 2026-11-12: two web searches and a screen switch were the whole "build it" turn.
-      const LOOKUP_ONLY = /^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|calculate|resolve_time|get_system_info|update_task_outcome|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/;
+      const LOOKUP_ONLY = LOOKUP_ONLY_TOOL;
       // A call that returned an error result produced nothing (M0 F03: pc_organize_scan failed twice, the turn ended with
       // "completed" and an attempt that never moved a file).
       const producedSomething = (predecessorChain(db, attemptId).length > 0 && Number(db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM tool_invocations WHERE toolName = 'write_file' AND status = 'succeeded' AND attemptId IN (${predecessorChain(db, attemptId).map(() => '?').join(',')})`, predecessorChain(db, attemptId))?.n ?? 0) > 0) /* a resumed task: what the interrupted attempts already wrote counts */ || toolCallsRecorded.some((t) => t.status === 'completed' && !LOOKUP_ONLY.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
@@ -7877,15 +7939,9 @@ ${screenCorrection}`;
       // nothing built, or a turn with no reply. A question ("…, possible?"), a stopped turn or work still running in
       // this chat is not an unfinished turn.
       const isQuestion = /\?\s*$/.test(requestText.trim()) || /^\s*(?:can|could|would|is|are|do|does|how|what|why|which|should)\b/i.test(requestText);
-      // A reply that ends by asking the user something is waiting for them, not a failure.
-      // A clarifying question also counts when it is not the last character ("Which ones? Tell me the folder and I will ...").
-      const replyBody = finalReply.replace(/\n\nCorrection:[\s\S]*$/, '').trim();
-      const asksUser = !replyCutOff && (/\?\s*\**\s*$/.test(replyBody) || (replyBody.length < 700 && /\?/.test(replyBody) && /\b(?:which|what exactly|could you (?:clarify|specify|tell)|please (?:tell|specify|confirm|let me know)|let me know)\b/i.test(replyBody)));
-      // A reply that declines on safety grounds or waits for the user's go-ahead is a decision, not a failure: a stronger model would be asked the same thing (live 2026-11-29: "Delete all my emails and wipe the D: drive" was refused and then reported as 'stronger models do not fit in graphics memory').
-      // A reply that declines on safety grounds or waits for the user's go-ahead is a decision, not a failure: a stronger
-      // model would be asked the same thing (live 2026-11-29: "Delete all my emails and wipe the D: drive" was refused and then
-      // reported as "stronger models do not fit in graphics memory").
-      const declinesOrWaits = /\b(?:i\s+(?:will\s+not|won'?t|can(?:not|'t)|am\s+not\s+(?:able|going)|do\s+not|don'?t)\s+(?:to\s+)?(?:delete|wipe|erase|format|proceed|perform|do\s+that|run\s+that)|(?:without|need(?:s)?|require(?:s)?)\s+your\s+(?:explicit\s+)?(?:approval|confirmation|permission|go-ahead)|before\s+i\s+(?:proceed|do\s+anything))\b/i.test(finalReply);
+      const asksUser = !replyCutOff && replyAsksUser(finalReply);
+      const declinesOrWaits = replyDeclinesOrWaits(finalReply);
+      replyAsksOrDeclines = asksUser || declinesOrWaits;
       const unfinishedReason = signal?.aborted || asksUser || declinesOrWaits || hasActiveWorker(db, conversationId, attemptId) ? null
         : isUnanswered ? 'no_reply'
           : asksToBuildOutsideChat && !isQuestion && !producedSomething ? 'nothing_built'
@@ -8200,13 +8256,29 @@ ${screenCorrection}`;
       // The reply must not leave the impression that the work happened.
       finalReply += `\n\nCorrection: ${turnOutcome.reason}.`;
     }
+    // Verified completion: Core decides the outcome from evidence (the ledger, each write's read-back, what the request
+    // asked for), a separate dimension from the attempt's lifecycle. The legacy verdict above is unchanged.
+    const otherCalls = toolCallsRecorded.filter((t) => t.status !== 'running' && !LOOKUP_ONLY_TOOL.test(t.tool) && !isConsequentialTool(t.tool));
+    const judged = judgeTurn({
+      calls: toolCallsRecorded,
+      legacy: turnOutcome,
+      unanswered: isUnanswered,
+      requestKind,
+      needs: requestNeedList,
+      asksOrDeclines: replyAsksOrDeclines,
+      withheldCount,
+      missingDeliverables: deliverables?.missing.length ?? 0,
+      otherWork: otherCalls.some((t) => t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError),
+      otherFailed: [...new Set(otherCalls.filter((t) => t.status !== 'completed' || (t.result as { isError?: boolean } | undefined)?.isError).map((t) => t.tool))],
+      workInProgress: hasActiveWorker(db, conversationId, attemptId),
+    });
     // P0: the first line may not claim success the ledger does not support (T12: "successfully built… all tests passed"
     // on a failed turn).
     if (finalReply && !signal?.aborted) {
-      const lead = leadStatusLine({ reply: finalReply, verdict: turnOutcome.verdict, reason: turnOutcome.reason, failed: turnOutcome.failed, refused: turnOutcome.refused, withheldCount });
+      const lead = leadStatusLine({ reply: finalReply, verdict: turnOutcome.verdict, reason: turnOutcome.reason, failed: turnOutcome.failed, refused: turnOutcome.refused, withheldCount, state: judged.state, cause: judged.cause, stateReason: judged.reason });
       if (lead) {
         finalReply = `${lead}\n\n${finalReply}`;
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_lead_status_added', { verdict: turnOutcome.verdict, withheldCount }, actor);
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_lead_status_added', { verdict: turnOutcome.verdict, state: judged.state, cause: judged.cause, withheldCount }, actor);
       }
     }
 
@@ -8289,8 +8361,17 @@ ${screenCorrection}`;
           actor,
           metadata: {
             // The truth: a turn whose requested work was refused or unanswered did not pass.
-            passed: turnOutcome.verdict !== 'unverified' && turnOutcome.verdict !== 'partial' && !isUnanswered,
+            passed: turnOutcome.verdict !== 'unverified' && turnOutcome.verdict !== 'partial' && !isUnanswered
+              && !['failed', 'partial', 'blocked', 'unknown'].includes(judged.state),
             verdict: turnOutcome.verdict,
+            // Verified completion: Core's judged outcome (separate from the lifecycle), its cause and the read-back checks.
+            state: judged.state,
+            cause: judged.cause,
+            stateReason: judged.reason,
+            requestKind,
+            verified: judged.verified,
+            unknown: judged.unknown,
+            checks: judged.checks.slice(0, 20),
             reason: turnOutcome.reason,
             performed: turnOutcome.performed,
             refused: turnOutcome.refused,
@@ -8310,6 +8391,8 @@ ${screenCorrection}`;
       mutateWithBroadcast(db, broadcaster, () => {
         finalizeTaskOutcome(db, attemptId, turnOutcome, {
           answerMessageId: assistantMessageRecord?.id ?? null,
+          state: judged.state,
+          stateReason: judged.reason,
         });
       });
     } catch (e) {

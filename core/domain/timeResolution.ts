@@ -90,7 +90,7 @@ export interface ResolvedTime {
   basis: string;
 }
 
-function parseClock(text: string): { time: string | null; rest: string } | { error: string } {
+export function parseClock(text: string): { time: string | null; rest: string } | { error: string } {
   let rest = text;
   let time: string | null = null;
   const m = /\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)\b/.exec(rest)

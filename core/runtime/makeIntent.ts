@@ -77,6 +77,47 @@ export function asksToMakeSomething(requestText: string): boolean {
   return PRODUCED_ARTIFACT.test(text) || CODE_INTO_FILE.test(text) || PATH_AS_DESTINATION.test(text) || PRODUCED_FILE.test(text) || (ACTS_ON.test(text) && PATH_OR_EXTENSION.test(text)) || SIDE_EFFECT.test(text) || TOOL_OBJECT.test(text) || (ACTS_ON.test(text) && ARTIFACT_KIND.test(text));
 }
 
+/** A clause that asks how something is done, or for an explanation: the answer is the reply ("How do I set a reminder in Windows 11?"). */
+const HOW_TO_QUESTION = /^\s*(?:(?:so|and|but|ok(?:ay)?|hi|hey|please)[,\s]+)*(?:how|what|why|where|when|which|who|whose|is|are|was|were|does|did|do\s+(?:you|i|we)|can\s+(?:i|we)|could\s+(?:i|we)|should\s+(?:i|we)|would\s+it|will\s+it)\b|\b(?:explain|describe|tell\s+me\s+(?:how|why|what|about|whether|if)|show\s+me\s+how|walk\s+me\s+through|instructions?\s+(?:for|to|on))\b/i;
+
+/** A request for a reminder, in any polite form ("Could you remind me at 9?", "set a reminder for 5 pm"). */
+const REMINDER_REQUEST = /\bremind\s+(?:me|us|him|her|them)\b|\b(?:set|create|add|make|schedule|put\s+in)\s+(?:me\s+)?(?:a|an|the|my)?\s*(?:\w+\s+)?reminders?\b/i;
+
+/** The request's clauses (sentence ends followed by space, line breaks, semicolons); a dot inside "notes.txt" does not split. */
+function requestClauses(text: string): string[] {
+  return withoutPastedData(String(text ?? '')).split(/(?<=[.!?])\s+|\n+|;\s*/).map((c) => c.trim()).filter(Boolean);
+}
+
+export interface RequestKindOptions {
+  /** The request explicitly asks Pandesh to remember something (isMemorySaveIntent). */
+  memorySave?: boolean;
+  /** A conditional mutation detector ("if the file exists, delete it"): a clause it matches is not an action now. */
+  isConditional?: (clause: string) => boolean;
+}
+
+/**
+ * Verified completion, Rule J: does the request ask Pandesh to DO something (action) or to answer (answer)? Per clause:
+ * an action is a memory-save request, a reminder request, or a clause asksToMakeSomething accepts, unless the clause is a
+ * how-to question or a conditional instruction. When unclear, 'answer' (a question is never judged a failed action).
+ */
+export function classifyRequestKind(text: string, options: RequestKindOptions = {}): 'action' | 'answer' {
+  if (options.memorySave) return 'action';
+  for (const clause of requestClauses(text)) {
+    if (HOW_TO_QUESTION.test(clause)) continue;
+    if (options.isConditional?.(clause)) continue;
+    if (REMINDER_REQUEST.test(clause) || asksToMakeSomething(clause)) return 'action';
+  }
+  return 'answer';
+}
+
+/** What the request needs done, as NEED_TOOLS keys (Rule K): 'reminder' and/or 'memory'. */
+export function requestNeeds(text: string, options: RequestKindOptions = {}): string[] {
+  const needs: string[] = [];
+  if (requestClauses(text).some((c) => !HOW_TO_QUESTION.test(c) && !options.isConditional?.(c) && REMINDER_REQUEST.test(c))) needs.push('reminder');
+  if (options.memorySave) needs.push('memory');
+  return needs;
+}
+
 /**
  * A multi-step word problem or logic puzzle. Measured 2026-11-29 on the installed models (same prompt, repeated): with "answer with
  * just the number" Gemma 26B, Gemma 12B and Qwen 27B all gave a wrong number first (19, 35, 15, 29) in 8 of 9 runs; told to work
