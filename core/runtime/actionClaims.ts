@@ -66,7 +66,8 @@ const CATEGORIES: ActionClaimCategory[] = [
   {
     // Verified completion follow-up: "I've saved a note …" / "added it to your notes" only after a note (or file) write.
     kind: 'note',
-    object: /\bnotes?\b/i,
+    // The word on its own: "note-saath.txt" or "notes.md" is a file name, judged by the file rules.
+    object: /(?<![\w.\\/-])notes?(?![\w.\\/-])/i,
     verbs: 'saved|created|added|written|made|taken|updated|deleted|removed',
     tools: /^(?:create_note|update_note|delete_note|write_file|memory_remember|memory_correct)$/i,
     label: 'note change',

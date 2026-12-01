@@ -48,5 +48,8 @@ describe('reminder and note claims without a write', () => {
     expect(guard("I've saved a note about the rice supplier.", []).withheld.map((w) => w.kind)).toContain('note');
     expect(guard("I've saved a note about the rice supplier.", ['create_note']).withheld).toEqual([]);
     expect(guard('Here are my notes on the draft.', []).withheld).toEqual([]);
+    // A file whose name contains "note" is a file claim, not a note claim (rejectedProposalMessagePersistence).
+    expect(guard('I\'ve successfully created the file note-saath.txt with the content "Hello from Saath Kar".', ['propose_file_change']).withheld).toEqual([]);
+    expect(guard("I've updated notes.md with the summary.", ['write_file']).withheld).toEqual([]);
   });
 });
