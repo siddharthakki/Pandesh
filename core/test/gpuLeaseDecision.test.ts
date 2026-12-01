@@ -95,3 +95,11 @@ describe('D1 safety margin: 1,024 MiB only for an exact measured footprint', () 
     expect(SAFETY_MEASURED_MIB).toBe(1024);
   });
 });
+
+describe('refuse ceiling counts only confirmed leases (qualification run 4)', () => {
+  it('a 19,000 MiB request is refused, not "wait", while an unconfirmed 10,000 MiB lease holds nothing', () => {
+    const unconfirmed = lease({ needMiB: 10_000, materialized: false });
+    const d = decideAcquire(gpu(9_300, 9_300), [], [unconfirmed], { holder: 'other', priority: 'background', needMiB: 19_000 }, { nowMs: NOW });
+    expect(d).toMatchObject({ kind: 'refuse', ceilingMiB: 24_576 - 9_300 - SAFETY_MIB });
+  });
+});

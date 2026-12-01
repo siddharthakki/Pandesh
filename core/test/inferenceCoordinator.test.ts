@@ -126,9 +126,9 @@ describe('cooperative preemption', () => {
   it('a Pandesh turn that needs the GPU asks the background holder to release; the holder sees it on renew', async () => {
     // (When the holder does release in time, admission proceeds: covered live by qualification leg (b).)
     const c = coordinator();
-    const g = await c.acquire({ holder: 'inferencelab-bench', priority: 'background', expected_peak_vram_mib: 12_000 });
-    m.external += 12_000;
-    clock += 300_000; // the grant is long visible
+    // The holder names its model, so Core can confirm the load (engine reports it resident) and knows it is temporary.
+    const g = await c.acquire({ holder: 'inferencelab-bench', priority: 'background', expected_peak_vram_mib: 16_186, model_id: 'gemma4:26b-a4b-it-qat', engine: 'ollama', context: 32_768 });
+    m.resident.set('gemma4:26b-a4b-it-qat', 16_186); // the holder loaded it
     // The holder never releases: after the bounded wait the turn is refused with a reason; nothing is killed.
     const admit = await c.admitLoad({ model: 'gemma4:12b', engine: 'ollama', numCtx: 32_768, attemptId: 'att_1' });
     expect(admit).toMatchObject({ kind: 'refuse', outcome: 'lease_wait' });

@@ -123,9 +123,10 @@ export function decideAcquire(gpu: GpuView | undefined, core: CoreResidentModel[
   }
 
   // Ceiling: what could ever fit beside the applications Pandesh does not manage.
-  // Lease holders' memory (confirmed or not) is temporary: it never lowers the ceiling. Discounting a lease that has
-  // not loaded yet can only turn a refusal into a wait, never into a grant (free memory still reserves it in full).
-  const leasedMiB = leases.reduce((s, l) => s + l.needMiB, 0);
+  // A confirmed lease's memory is in "used" and is temporary, so it does not lower the ceiling. An unconfirmed lease's
+  // memory is not in "used" (nothing to discount): discounting it would inflate the ceiling and answer "wait" to a
+  // request that can never fit (qualification run 4, 2026-12-01). Holders that name their model can be confirmed.
+  const leasedMiB = leases.filter((l) => l.materialized).reduce((s, l) => s + l.needMiB, 0);
   const externalUnleased = Math.max(0, gpu.externalMiB - leasedMiB);
   const ceiling = gpu.totalMiB - externalUnleased - safety;
   if (need > ceiling) {
