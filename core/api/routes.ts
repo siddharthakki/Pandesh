@@ -85,7 +85,7 @@ import { cancelBackgroundTaskWorker, resumeBackgroundTask } from '../runtime/bac
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
 import { isTerminalAttemptStatus } from '../domain/attemptTransitions';
 import { steerPiAttempt } from '../runtime/piAgentEngine';
-import { getTaskOutcome, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
+import { getTaskOutcome, judgedOutcomeOf, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
 import { classifyRequest } from '../domain/routing';
 import { buildContextPolicy } from '../domain/contextPolicy';
 import { parseInputModality } from '../domain/spokenInput';
@@ -1361,7 +1361,10 @@ export function buildRouter(
   router.get('/v1/attempts/:id', (ctx, match) => {
     const attempt = attempts.getAttempt(ctx.db, match.params.id);
     const result = deriveResultStatus(ctx.db, match.params.id);
-    return { status: 200, body: { ...attempt, resultStatus: result.status, resultReason: result.reason } };
+    // Verified completion: Core's judged outcome (answered · verified · executed_unverified · partial · blocked · failed ·
+    // unknown), a separate dimension from the lifecycle and from resultStatus. Present only when one was recorded.
+    const outcome = judgedOutcomeOf(ctx.db, match.params.id);
+    return { status: 200, body: { ...attempt, resultStatus: result.status, resultReason: result.reason, ...(outcome ? { outcome } : {}) } };
   });
   router.get('/v1/attempts/:id/context', (ctx, match) => ({ status: 200, body: getAttemptContext(ctx.db, match.params.id) }));
 

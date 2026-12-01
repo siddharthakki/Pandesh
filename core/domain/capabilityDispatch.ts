@@ -793,6 +793,8 @@ async function executeAndRecord(
         resultCategory: result.resultCategory ?? null,
         normalizedArguments: result.normalizedArguments ?? evidenceArguments,
         ...(activity ? { activity } : {}),
+        // Verified completion: the tool's own read-back is stored with the evidence and carried to the turn's judgement.
+        ...(result.verification ? { verification: result.verification } : {}),
       },
     actor: input.actor,
     clientId: input.clientId,

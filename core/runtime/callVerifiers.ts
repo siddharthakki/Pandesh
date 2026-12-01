@@ -6,7 +6,9 @@
  *
  * Never deletes or undoes anything: a reminder stored at the wrong time is reported, not removed.
  */
+import * as fs from 'node:fs';
 import type { CoreDatabase } from '../db/connection';
+import { getNote } from '../domain/everydayTools';
 import { getMemoryFact, normalizeMemoryText } from '../domain/memory';
 import { getReminder } from '../domain/everydayTools';
 import { formatZoned, parseClock, resolveTimeExpression, zonedParts } from '../domain/timeResolution';
@@ -135,6 +137,124 @@ export function verifyMemoryWrite(db: CoreDatabase, toolName: string, outputText
     return { ok: true, coversObjective: false, checks, detail: `STORED, BUT NOT AS ASKED: memory ${id} holds "${row.displayValue.slice(0, 120)}", which does not cover what was asked to be remembered ("${objective.slice(0, 160)}")` };
   }
   return { ok: true, ...(covers ? { coversObjective: true } : {}), checks };
+}
+
+/**
+ * Reads a note back: it exists, is not deleted, and holds exactly the title and body the call wrote (persistence).
+ * Coverage is judged against the person's own words only when the request states the fact to keep (`objective`); without
+ * it coverage is not judged and the call stays executed_unverified.
+ */
+export function verifyNote(db: CoreDatabase, noteId: string, written: { title: string; body: string }, objective: string | null = null): CallVerification {
+  const checks: VerificationCheck[] = [];
+  let row: ReturnType<typeof getNote> | null = null;
+  try { row = getNote(db, noteId); } catch { row = null; }
+  checks.push({ name: 'row_exists', ok: Boolean(row && !row.deletedAt), detail: noteId });
+  if (!row || row.deletedAt) return { ok: false, checks, detail: `note ${noteId} was reported saved, but reading it back found nothing` };
+  checks.push({ name: 'title_as_written', ok: row.title === written.title });
+  checks.push({ name: 'body_as_written', ok: row.body === written.body });
+  if (!checks.every((c) => c.ok)) return { ok: false, checks, detail: `note ${noteId} as stored does not match what the call wrote` };
+  if (!objective || !objective.trim()) return { ok: true, checks };
+  const covers = coversRequest(objective, `${row.title} ${row.body}`, new Set(), row.body);
+  checks.push({ name: 'covers_request', ok: covers !== false, ...(covers === undefined ? { detail: 'could not be judged' } : {}) });
+  if (covers === false) return { ok: true, coversObjective: false, checks, detail: `STORED, BUT NOT AS ASKED: note ${noteId} says "${row.body.slice(0, 120)}", which does not cover what was asked ("${objective.slice(0, 160)}")` };
+  return { ok: true, ...(covers ? { coversObjective: true } : {}), checks };
+}
+
+/**
+ * Reads a written file back from disk: it exists and holds exactly the text the call wrote; Core's own parse check of it
+ * (syntaxOk) must not have failed. Whether the file is what the person asked for is not judged here (executed_unverified).
+ */
+export function verifyFileWrite(filePath: string, written: string, check?: { syntaxOk?: boolean | null; syntaxProblem?: string | null }): CallVerification {
+  const checks: VerificationCheck[] = [];
+  let text: string | null = null;
+  try { text = fs.readFileSync(filePath, 'utf8'); } catch { text = null; }
+  checks.push({ name: 'file_exists', ok: text !== null, detail: filePath });
+  if (text === null) return { ok: false, checks, detail: `${filePath} was reported written, but reading it back found no file` };
+  checks.push({ name: 'content_as_written', ok: text === written });
+  if (text !== written) return { ok: false, checks, detail: `${filePath} does not hold the text that was written (read back ${text.length} characters, wrote ${written.length})` };
+  if (check && check.syntaxOk === false) {
+    checks.push({ name: 'parses', ok: false, ...(check.syntaxProblem ? { detail: check.syntaxProblem } : {}) });
+    return { ok: false, checks, detail: `${filePath} was written but does not parse${check.syntaxProblem ? `: ${check.syntaxProblem}` : ''}` };
+  }
+  if (check && check.syntaxOk === true) checks.push({ name: 'parses', ok: true });
+  return { ok: true, checks };
+}
+
+/** Letters and digits only, case-folded: markup, punctuation and layout whitespace do not count. */
+function contentKey(text: string): string {
+  return String(text ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+const HTML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
+
+/**
+ * The text blocks Pandesh RENDERED into the PDF (not the raw Markdown): the HTML body with head, styles and tags removed,
+ * one block per paragraph, heading, list item, table cell or line of preformatted text. Link URLs, image refs and
+ * Markdown markers never reach the PDF, so they are not in here either.
+ */
+export function renderedTextBlocks(html: string): string[] {
+  return String(html ?? '')
+    .replace(/<head[\s\S]*?<\/head>/i, ' ')
+    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<\/(?:p|li|h[1-6]|tr|td|th|div|pre|blockquote|table|ul|ol|dt|dd|figcaption)>|<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&(#\d+|#x[0-9a-f]+|[a-z]+);/gi, (m, e: string) => HTML_ENTITIES[e.toLowerCase()] ?? (/^#x/i.test(e) ? String.fromCodePoint(parseInt(e.slice(2), 16)) : /^#\d/.test(e) ? String.fromCodePoint(Number(e.slice(1))) : m))
+    .split(/\n+/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Blocks at least this long (in letters and digits) are compared layout-independently (whitespace and hyphenated wraps
+ * ignored); shorter ones ("€120", "Tea", "5 pm") must appear as whole words, so "120" never matches inside "1120".
+ */
+const LONG_BLOCK_KEY_CHARS = 12;
+const words = (text: string) => String(text ?? '').normalize('NFKC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/**
+ * Reads a saved PDF back from disk (it exists, starts with %PDF-, has the size the export reported) and carries the export's
+ * own page count and text extraction. Extractable text alone proves nothing about WHAT it says: the objective is covered
+ * only for a SOURCE-based export where EVERY non-empty block Pandesh rendered appears in the PDF's extracted text (long
+ * blocks reduced to letters and digits, case-folded, so page breaks, line wraps and table layout do not matter; short
+ * blocks as whole words). Any missing block, or no checkable block, leaves it executed_unverified (fail-safe). An
+ * inline-Markdown export is never confirmed.
+ */
+export function verifyPdfExport(outputPath: string, reported: { bytes: number; pages: number | null; textChars: number | null; text?: string | null }, renderedHtml: string | null = null): CallVerification {
+  const checks: VerificationCheck[] = [];
+  let size = -1;
+  let header = '';
+  try {
+    size = fs.statSync(outputPath).size;
+    const buf = Buffer.alloc(5);
+    const fd = fs.openSync(outputPath, 'r');
+    try { fs.readSync(fd, buf, 0, 5, 0); } finally { fs.closeSync(fd); }
+    header = buf.toString('latin1');
+  } catch { /* missing or unreadable */ }
+  checks.push({ name: 'file_exists', ok: size >= 0, detail: outputPath });
+  checks.push({ name: 'pdf_header', ok: header === '%PDF-' });
+  checks.push({ name: 'size_as_reported', ok: size === reported.bytes, detail: `${size} bytes` });
+  checks.push({ name: 'page_count', ok: (reported.pages ?? 0) > 0, detail: reported.pages === null ? 'not measured (pdfinfo unavailable)' : `${reported.pages} page(s)` });
+  const textOk = (reported.textChars ?? 0) > 0;
+  checks.push({ name: 'text_extracted', ok: textOk, detail: reported.textChars === null ? 'not measured (pdftotext unavailable)' : `${reported.textChars} characters` });
+  const persisted = size >= 0 && header === '%PDF-' && size === reported.bytes;
+  if (!persisted) return { ok: false, checks, detail: `${outputPath} was reported saved, but reading it back did not find the same PDF` };
+  if (!renderedHtml || !textOk || typeof reported.text !== 'string') return { ok: true, checks };
+  // EVERY non-empty block must be there: the complete content, not an excerpt.
+  const rendered = renderedTextBlocks(renderedHtml).filter((b) => contentKey(b).length > 0);
+  if (!rendered.length) return { ok: true, checks };
+  const blocks = rendered.map(contentKey);
+  const pdfKey = contentKey(reported.text);
+  const pdfWords = ` ${words(reported.text).join(' ')} `;
+  const found = (block: string, i: number) => (block.length >= LONG_BLOCK_KEY_CHARS ? pdfKey.includes(block) : pdfWords.includes(` ${words(rendered[i]).join(' ')} `));
+  const missing = blocks.findIndex((k, i) => !found(k, i));
+  if (missing >= 0) {
+    // The diagnostic names only the block's position and size; its text only when explicitly asked for (tests, fixtures).
+    const snippet = process.env.PANDESH_VERIFY_DIAGNOSTIC === '1' ? `: "${blocks[missing].slice(0, 80)}"` : '';
+    checks.push({ name: 'source_text_in_pdf', ok: false, detail: `block ${missing + 1} of ${blocks.length} (${blocks[missing].length} chars) not found in the PDF text${snippet}` });
+    return { ok: true, checks };
+  }
+  checks.push({ name: 'source_text_in_pdf', ok: true, detail: `${blocks.length} block(s) found` });
+  return { ok: true, coversObjective: true, checks };
 }
 
 export interface ReminderObjective {

@@ -32,6 +32,7 @@ import { isNonPublicAddress } from './browserHostPolicy';
 import { startEgressProxy, vetHost, type EgressProxy } from './browserEgressProxy';
 import { EXPORTABLE_SOURCE_EXTENSIONS, PdfExportError, printHtmlToPdf, renderReportHtml } from './documentExport';
 import { resolveHostBrowserBin } from './hostBrowserBin';
+import { verifyPdfExport } from './callVerifiers';
 
 const MAX_OCR_CHARS = 120_000;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
@@ -437,7 +438,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const plainText = sourcePath ? path.extname(sourcePath).toLowerCase() === '.txt' : false;
     const ocr = toolsFor();
     try {
-      const verified = await printHtmlToPdf(renderReportHtml(content, title, plainText), outputPath, {
+      const html = renderReportHtml(content, title, plainText);
+      const verified = await printHtmlToPdf(html, outputPath, {
         browserBin, pdftotext: ocr.pdftotext, pdfinfo: ocr.pdfinfo, signal,
       });
       const facts = [`${verified.bytes} bytes`, verified.pages !== null ? `${verified.pages} page(s)` : null, verified.textChars !== null ? `${verified.textChars} characters of text verified` : null].filter(Boolean).join(', ');
@@ -446,6 +448,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         output: `Saved PDF: ${outputPath} (${facts}). Printed locally${sourcePath ? ` from ${path.basename(sourcePath)}` : ''}; nothing was sent off this PC.`,
         resultCategory: 'pdf_export_completed',
         normalizedArguments: { source: sourcePath, output: outputPath },
+        // Verified completion: the saved file read back from disk, with the export's own page and text checks.
+        // Only a source-file export can be confirmed, against what Pandesh rendered from it; inline Markdown stays executed_unverified.
+        verification: verifyPdfExport(outputPath, verified, sourcePath ? html : null),
       };
     } catch (error) {
       if (error instanceof PdfExportError) return failure(`NOT SAVED: ${error.message}`, `pdf_export_${error.reason}`);

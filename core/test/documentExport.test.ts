@@ -91,13 +91,26 @@ describe('export_document_pdf (audit D5)', () => {
 
   it.skipIf(!browser)('prints a Markdown file to a verified PDF next to it, and never overwrites silently', async () => {
     const source = path.join(work, 'catering_report.md');
-    fs.writeFileSync(source, CATERING_MD);
+    // The fixture adds a link and a plain list to the heading, emphasis and table above (synthetic text only).
+    fs.writeFileSync(source, `${CATERING_MD}\nSee the [full menu](https://example.com/menu.pdf) before ordering.\n\n- Delivery on Wednesday morning\n- Setup by the venue team\n`);
+    process.env.PANDESH_VERIFY_DIAGNOSTIC = '1';
     const adapter = createDocumentToolsAdapter({ browserBin: browser });
     const result = await run(adapter, 'export_document_pdf', { source });
     const pdf = path.join(work, 'catering_report.pdf');
     expect(result.status).toBe('succeeded');
     expect(result.output).toContain(`Saved PDF: ${pdf}`);
     expect(fs.readFileSync(pdf).subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    // Verified completion 1b: the saved file is read back from disk; text extraction decides coverage.
+    expect(result.verification?.ok).toBe(true);
+    expect(result.verification?.checks.find((c) => c.name === 'pdf_header')?.ok).toBe(true);
+    expect(result.verification?.checks.find((c) => c.name === 'size_as_reported')?.ok).toBe(true);
+    // A source-file export is covered when every block Pandesh rendered appears in the PDF's extracted text; wherever
+    // pdftotext exists this real export must be confirmed. The diagnostic (fixture text only) names a missing block.
+    if (result.verification?.checks.find((c) => c.name === 'text_extracted')?.ok) {
+      const sourceCheck = result.verification?.checks.find((c) => c.name === 'source_text_in_pdf');
+      expect(sourceCheck?.ok, sourceCheck?.detail).toBe(true);
+      expect(result.verification?.coversObjective).toBe(true);
+    }
 
     const before = fs.statSync(pdf).mtimeMs;
     const again = await run(adapter, 'export_document_pdf', { source });

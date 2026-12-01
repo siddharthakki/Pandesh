@@ -7,6 +7,7 @@ import type { CoreDatabase } from '../db/connection';
 import { isTerminalAttemptStatus } from './attemptTransitions';
 import type { AttemptStatus } from '../shared/wireTypes';
 import { deriveResultStatus } from './resultStatus';
+import { judgedOutcomeOf, type JudgedOutcome } from './taskOutcomes';
 
 export interface TaskOverviewRow {
   attemptId: string;
@@ -48,6 +49,8 @@ export interface TaskOverviewRow {
   resultStatus: string;
   /** True when the owner may press Resume: the task was interrupted or ended partly done, was not stopped or declined, and nothing continued it yet. Nothing resumes automatically. */
   resumable: boolean;
+  /** Core's judged outcome (verified completion), separate from the lifecycle and resultStatus; present only when one was recorded. */
+  outcome?: JudgedOutcome;
 }
 
 const WORKER_LABELS: Array<[string, string]> = [
@@ -173,7 +176,10 @@ export function listTaskOverview(db: CoreDatabase, limit = 20, nowMs: number = D
         && !db.get('SELECT 1 FROM attempts WHERE predecessorAttemptId = ? LIMIT 1', [attemptId])
         && !db.get("SELECT 1 FROM approvals WHERE attemptId = ? AND status = 'rejected' LIMIT 1", [attemptId]);
     } catch { /* the overview never fails on one odd row */ }
+    let outcome: JudgedOutcome | null = null;
+    try { outcome = terminal ? judgedOutcomeOf(db, attemptId) : null; } catch { /* the overview never fails on one odd row */ }
     return {
+      ...(outcome ? { outcome } : {}),
       attemptId,
       requestId: String(row.requestId),
       conversationId: (row.conversationId as string | null) ?? null,
