@@ -204,16 +204,20 @@ export function renderedTextBlocks(html: string): string[] {
     .filter(Boolean);
 }
 
-/** Blocks shorter than this (in letters and digits) are not checked: a lone number or a two-word cell proves little. */
-const MIN_BLOCK_KEY_CHARS = 12;
+/**
+ * Blocks at least this long (in letters and digits) are compared layout-independently (whitespace and hyphenated wraps
+ * ignored); shorter ones ("€120", "Tea", "5 pm") must appear as whole words, so "120" never matches inside "1120".
+ */
+const LONG_BLOCK_KEY_CHARS = 12;
+const words = (text: string) => String(text ?? '').normalize('NFKC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 /**
  * Reads a saved PDF back from disk (it exists, starts with %PDF-, has the size the export reported) and carries the export's
  * own page count and text extraction. Extractable text alone proves nothing about WHAT it says: the objective is covered
- * only for a SOURCE-based export where EVERY non-trivial block Pandesh rendered (≥ 12 letters/digits) appears in the PDF's
- * extracted text, both reduced to letters and digits, case-folded, so page breaks, line wraps and table layout do not
- * matter. Any missing block, or no checkable block, leaves it executed_unverified (fail-safe). An inline-Markdown export
- * is never confirmed.
+ * only for a SOURCE-based export where EVERY non-empty block Pandesh rendered appears in the PDF's extracted text (long
+ * blocks reduced to letters and digits, case-folded, so page breaks, line wraps and table layout do not matter; short
+ * blocks as whole words). Any missing block, or no checkable block, leaves it executed_unverified (fail-safe). An
+ * inline-Markdown export is never confirmed.
  */
 export function verifyPdfExport(outputPath: string, reported: { bytes: number; pages: number | null; textChars: number | null; text?: string | null }, renderedHtml: string | null = null): CallVerification {
   const checks: VerificationCheck[] = [];
@@ -235,10 +239,14 @@ export function verifyPdfExport(outputPath: string, reported: { bytes: number; p
   const persisted = size >= 0 && header === '%PDF-' && size === reported.bytes;
   if (!persisted) return { ok: false, checks, detail: `${outputPath} was reported saved, but reading it back did not find the same PDF` };
   if (!renderedHtml || !textOk || typeof reported.text !== 'string') return { ok: true, checks };
-  const blocks = renderedTextBlocks(renderedHtml).map(contentKey).filter((k) => k.length >= MIN_BLOCK_KEY_CHARS);
-  if (!blocks.length) return { ok: true, checks };
+  // EVERY non-empty block must be there: the complete content, not an excerpt.
+  const rendered = renderedTextBlocks(renderedHtml).filter((b) => contentKey(b).length > 0);
+  if (!rendered.length) return { ok: true, checks };
+  const blocks = rendered.map(contentKey);
   const pdfKey = contentKey(reported.text);
-  const missing = blocks.findIndex((k) => !pdfKey.includes(k));
+  const pdfWords = ` ${words(reported.text).join(' ')} `;
+  const found = (block: string, i: number) => (block.length >= LONG_BLOCK_KEY_CHARS ? pdfKey.includes(block) : pdfWords.includes(` ${words(rendered[i]).join(' ')} `));
+  const missing = blocks.findIndex((k, i) => !found(k, i));
   if (missing >= 0) {
     // The diagnostic names only the block's position and size; its text only when explicitly asked for (tests, fixtures).
     const snippet = process.env.PANDESH_VERIFY_DIAGNOSTIC === '1' ? `: "${blocks[missing].slice(0, 80)}"` : '';

@@ -87,11 +87,18 @@ describe('export_document_pdf read-back', () => {
     expect(withText.checks.map((c) => c.name)).toEqual(['file_exists', 'pdf_header', 'size_as_reported', 'page_count', 'text_extracted']);
     // Source-based export: compared with what Pandesh RENDERED (heading; a link as "text (url)", as the renderer prints it,
     // never the raw [text](url) syntax; list; table cells).
-    const md = '# Catering report for Friday\n\nSee the [full menu](https://example.com/menu.pdf) before ordering.\n\n- Delivery on Wednesday morning\n- Setup by the venue team\n\n| Item | Quantity |\n| :--- | ---: |\n| Chicken Biryani | **40** |\n';
+    const md = '# Catering report for Friday\n\nSee the [full menu](https://example.com/menu.pdf) before ordering.\n\n- Delivery on Wednesday morning\n- Setup by the venue team\n\n| Item | Quantity |\n| :--- | ---: |\n| Chicken Biryani | **40** |\n| Tea | €120 |\n';
     const html = renderReportHtml(md, 'catering_report');
     // How pdftotext lays it out: blocks in another order, table cells on their own lines, a page break, a page number.
-    const pdfText = 'Catering report for Friday\nSee the full menu (https://example.com/me-\nnu.pdf) before ordering.\n\n• Delivery on Wednesday morning\n• Setup by the venue team\n\fItem\nChicken Biryani\nQuantity\n40\n1\n';
+    const pdfText = 'Catering report for Friday\nSee the full menu (https://example.com/me-\nnu.pdf) before ordering.\n\n• Delivery on Wednesday morning\n• Setup by the venue team\n\fItem\nChicken Biryani\nTea\nQuantity\n40\n€120\n1\n';
     expect(verifyPdfExport(pdf, { bytes, pages: 2, textChars: 120, text: pdfText }, html)).toMatchObject({ ok: true, coversObjective: true });
+    // The complete content, not an excerpt: ONE short cell changed ("€120" → "€130") → not verified.
+    const wrongPrice = verifyPdfExport(pdf, { bytes, pages: 2, textChars: 120, text: pdfText.replace('€120', '€130') }, html);
+    expect(wrongPrice.ok).toBe(true);
+    expect(wrongPrice.coversObjective).toBeUndefined();
+    expect(wrongPrice.checks.find((c) => c.name === 'source_text_in_pdf')?.ok).toBe(false);
+    // A short value is matched as a whole word: "120" inside "1120" is not "120".
+    expect(verifyPdfExport(pdf, { bytes, pages: 2, textChars: 120, text: pdfText.replace('€120', '€1120') }, html).coversObjective).toBeUndefined();
     // A PDF whose text is unrelated → not verified.
     const unrelated = verifyPdfExport(pdf, { bytes, pages: 1, textChars: 30, text: 'Lorem ipsum dolor sit amet, completely different.' }, html);
     expect(unrelated.ok).toBe(true);
