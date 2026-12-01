@@ -138,12 +138,13 @@ describe('a frozen loop is reported while it is frozen (worker thread: its own t
         await new Promise((r) => setTimeout(r, 300)); // worker up, heartbeat flowing
         // The suspected mechanism: a synchronous child holding the loop. It holds it until the worker has written the
         // child listing (a cold PowerShell + CIM query can take longer than a fixed sleep on CI runners), at most 40 s.
-        // A script file keeps the child's command line short, so the masked arguments fit the listing's 300-char cap.
+        // A script file keeps the child's command line short, and the evidence arguments come before the (long, on CI) log
+        // path, so they fit the listing's 300-char per-line cap.
         const holder = path.join(path.dirname(file), 'hold.js');
-        fs.writeFileSync(holder, `const fs=require('fs');const f=process.argv[2];const end=Date.now()+40000;`
+        fs.writeFileSync(holder, `const fs=require('fs');const f=process.argv[process.argv.length-1];const end=Date.now()+40000;`
           + `const t=setInterval(()=>{let s='';try{s=fs.readFileSync(f,'utf8');}catch{}if(s.includes('children while frozen')||Date.now()>end){clearInterval(t);}},100);`);
         const blockStart = Date.now();
-        spawnSync(process.execPath, [holder, file, '--token=hunter2-not-for-logs', 'Zm9vYmFyYmF6cXV4cXV1eHF1dXhxdXV4cXV1eHF1dXg0=', 'C:/data/models/blobs/abcdefghij0123456789abcdefghij0123'], { windowsHide: true });
+        spawnSync(process.execPath, [holder, '--token=hunter2-not-for-logs', 'Zm9vYmFyYmF6cXV4cXV1eHF1dXhxdXV4cXV1eHF1dXg0=', 'C:/data/models/blobs/abcdefghij0123456789abcdefghij0123', file], { windowsHide: true });
         const blockEnd = Date.now();
         await new Promise((r) => setTimeout(r, 400)); // let the resume line land
         const text = fs.readFileSync(file, 'utf8');
