@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadExceptions, isApproved, isBranchApproved, checkGoldenEvidence } from './lib/storage-policy.mjs';
+import { loadExceptions, isApproved, isBranchApproved, checkGoldenEvidence, readBuildNumber, classifyRollbackCopies } from './lib/storage-policy.mjs';
 
 const mode = process.argv[2] === 'postflight' ? 'postflight' : 'preflight';
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
@@ -57,11 +57,13 @@ const LEGIT = new Map([
   ['pandeshassets', 'shared 3D/asset library'],
 ]);
 const PROTECTED = /^pandeshjugaad/i; // user data: never counted as removable, never deleted by policy work
+const ROLLBACK_COPY = /^Pandesh-b\d+/i;
 const seen = [];
 const protectedSeen = [];
 for (const r of ['C:\\', 'D:\\', 'E:\\'].filter((x) => fs.existsSync(x))) {
   for (const n of dirs(r)) {
     if (!/^pandesh/i.test(n) || LEGIT.has(n.toLowerCase()) || ok(path.join(r, n))) continue;
+    if (r === 'E:\\' && ROLLBACK_COPY.test(n)) continue; // rollback copies next to the installed app: rule 5 decides
     if (PROTECTED.test(n)) { protectedSeen.push(path.join(r, n)); continue; }
     seen.push(path.join(r, n));
   }
@@ -72,11 +74,17 @@ if (fs.existsSync('D:\\Projects')) for (const n of dirs('D:\\Projects')) {
 }
 for (const s of seen) bad('extra Pandesh directory', s);
 
-// 5. Rollback copies: the installed app's previous stable build only.
+// 5. Rollback copies: the installed app's previous stable build only. "Previous stable" is read from the build identities
+// (E:\Pandesh and each copy's build-identity.json), never from a folder name; a copy with an exact, valid exception in
+// .storage-approved is not counted (scripts/lib/storage-policy.mjs classifyRollbackCopies). Nothing is deleted.
+let rollbackInfo = '';
 if (fs.existsSync('E:\\')) {
-  const copies = dirs('E:\\').filter((n) => /^Pandesh-b\d+/i.test(n) || /^Pandesh-Backups$/i.test(n)).sort();
-  const rollback = copies.filter((n) => /^Pandesh-b\d+/i.test(n));
-  if (rollback.length > 1) bad('rollback copies (keep only the previous stable one)', rollback.join(', '));
+  const copies = dirs('E:\\').filter((n) => ROLLBACK_COPY.test(n) || /^Pandesh-Backups$/i.test(n)).sort();
+  const rollback = copies.filter((n) => ROLLBACK_COPY.test(n)).map((n) => ({ path: path.join('E:\\', n), buildNumber: readBuildNumber(path.join('E:\\', n)) }));
+  const installedBuild = readBuildNumber('E:\\Pandesh');
+  const r = classifyRollbackCopies(installedBuild, rollback, approved);
+  for (const x of r.extra) bad('rollback copy other than the previous stable build', `${x.path}: ${x.why}`);
+  if (rollback.length) rollbackInfo = `rollback copies: installed build ${installedBuild ?? 'unknown'}, previous stable ${r.previous ?? 'none'}${r.approved.length ? `; not counted (approved exception): ${r.approved.join(', ')}` : ''}`;
   if (copies.includes('Pandesh-Backups')) bad('old backup folder', 'E:\\Pandesh-Backups');
 }
 
@@ -117,6 +125,7 @@ let free = '';
 try { free = ['C:\\', 'D:\\', 'E:\\'].filter((r) => fs.existsSync(r)).map((r) => { const s = fs.statfsSync(r); return `${r[0]}: ${(s.bavail * s.bsize / 2 ** 30).toFixed(0)} GB free`; }).join(', '); } catch { /* optional */ }
 console.log(`storage ${mode}: repo ${repo}, branch ${current}, ${wt.length - 1} extra worktrees, ${branches.length} branches; ${free}`);
 if (goldenInfo) console.log(goldenInfo);
+if (rollbackInfo) console.log(rollbackInfo);
 if (approved.size) console.log(`approved exceptions (exact, temporary): ${[...approved.entries()].map(([k, f]) => `${k.replace(/^branch:/, 'branch ')} until ${f.expires}`).join('; ')}`);
 if (protectedSeen.length) console.log(`protected user data (not counted, never removed by policy work): ${protectedSeen.join(', ')}`);
 if (violations.length) {

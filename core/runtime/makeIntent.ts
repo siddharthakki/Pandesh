@@ -113,11 +113,20 @@ export function classifyRequestKind(text: string, options: RequestKindOptions = 
 /** "Send me a summary of today's news": with no channel named, the reply in this chat is the delivery. */
 const DELIVERED_IN_REPLY = /\b(?:send|give|bring|post)\s+(?:me|us)\b(?![^.!?\n]*\b(?:e-?mail|gmail|mail|phone|whats\s?app|telegram|signal|sms|text message|notification|inbox|desktop|folder|file)\b)/gi;
 
-/** What the request needs done, as NEED_TOOLS keys (Rule K): 'reminder' and/or 'memory'. */
+/**
+ * Owner decision 2026-12-01 (Build 240): a message that starts with "Note:" asks for an actual note, never a memory write;
+ * "Remember: …" / "Remember that …" ask for persistent memory. Only the explicit prefix decides.
+ */
+const EXPLICIT_NOTE_PREFIX = /^\s*(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?note\s*:\s*\S/i;
+export function isExplicitNoteRequest(text: string): boolean {
+  return EXPLICIT_NOTE_PREFIX.test(String(text ?? ''));
+}
+
+/** What the request needs done, as NEED_TOOLS keys (Rule K): 'reminder', 'note' and/or 'memory'. */
 export function requestNeeds(text: string, options: RequestKindOptions = {}): string[] {
   const needs: string[] = [];
   if (requestClauses(text).some((c) => !HOW_TO_QUESTION.test(c) && !options.isConditional?.(c) && REMINDER_REQUEST.test(c))) needs.push('reminder');
-  if (options.memorySave) needs.push(/\b(?:remember|memory|keep\s+in\s+mind|don'?t\s+forget)\b/i.test(String(text ?? '')) ? 'memory' : 'note_or_memory');
+  if (options.memorySave) needs.push(isExplicitNoteRequest(text) ? 'note' : /\b(?:remember|memory|keep\s+in\s+mind|don'?t\s+forget)\b/i.test(String(text ?? '')) ? 'memory' : 'note_or_memory');
   return needs;
 }
 

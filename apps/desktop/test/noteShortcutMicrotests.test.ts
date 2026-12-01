@@ -42,7 +42,8 @@ describe('"Remember …" routing (micro-tests)', () => {
   });
 
   it.each([
-    'Remember that I need to buy milk',
+    // Owner decision 2026-12-01 (Build 240): "Remember that …" is memory, so this jotting is written without "that".
+    'Remember I need to buy milk',
     'Remember I left the keys in the car',
     "Remember to tell Anna I don't like the new logo",
   ])('a jotting about something to do stays a quick note: %s', (text) => {

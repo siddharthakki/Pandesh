@@ -48,7 +48,7 @@ afterEach(() => { fs.rmSync(dataDir, { recursive: true, force: true }); });
 
 describe('Plan only and the host shortcuts', () => {
   it('knows which shortcuts act', () => {
-    const acting = ['remind me in 10 minutes to call the bank', 'remember that the gate code is in the blue folder', 'start a timer for 5 minutes'];
+    const acting = ['remind me in 10 minutes to call the bank', 'note: the gate code is in the blue folder', 'start a timer for 5 minutes'];
     for (const text of acting) expect(everydayIntentActs(parseEverydayIntent(text)!), text).toBe(true);
     for (const text of ['show my reminders', 'how much time is left on my timer']) {
       const intent = parseEverydayIntent(text);
