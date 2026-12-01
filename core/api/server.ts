@@ -29,6 +29,7 @@ import { createBrowserCapabilityAdapter } from '../runtime/browserCapability';
 import { resolveHostBrowserBin } from '../runtime/hostBrowserBin';
 import { buildConnectorAdapters } from '../runtime/connectors/connectorDefinitions';
 import { resolveRoutingMode } from '../runtime/routing/measuredRouting';
+import { getRoutingFitOracle, setRoutingFitOracle } from '../runtime/routing/routingSnapshot';
 import type { ConnectorAdapter } from '../runtime/connectors/connectorCapability';
 import type { ConnectorId } from '../shared/wireTypes';
 import type { ModelBackend } from '../runtime/modelBackend';
@@ -271,7 +272,10 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
     coreBusy: (excluding) => executor.activeCount() - (excluding && executor.isActive(excluding) ? 1 : 0) > 0 || hasInFlightCapabilityExecutions(),
   });
   setActiveInferenceCoordinator(inferenceCoordinator);
+  // Build 242: measured routing reads GPU fit and residency from this coordinator (read-only, bounded at 1.5 s per submit).
+  setRoutingFitOracle(inferenceCoordinator);
   const stops: Array<() => void> = [];
+  stops.push(() => { if (getRoutingFitOracle() === inferenceCoordinator) setRoutingFitOracle(undefined); });
   const keep = (stop: unknown) => { if (typeof stop === 'function') stops.push(stop as () => void); };
   let loopsStarted = false;
   let stopped = false;

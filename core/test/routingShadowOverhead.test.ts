@@ -7,7 +7,14 @@
  * 'off' and 'shadow' alternate submit by submit over the same synthetic prompts, so drift affects both equally.
  *
  *   ROUTING_OVERHEAD=1 [ROUTING_OVERHEAD_DB=<a scratch core.db to copy>] [ROUTING_OVERHEAD_N=400]
- *   [ROUTING_OVERHEAD_OUT=<folder>] npx vitest run core/test/routingShadowOverhead.test.ts
+ *   [ROUTING_OVERHEAD_OUT=<folder>] [ROUTING_OVERHEAD_ORACLE=coordinator [ROUTING_OVERHEAD_CACHE_MS=0]]
+ *   npx vitest run core/test/routingShadowOverhead.test.ts
+ *
+ * ROUTING_OVERHEAD_ORACLE=coordinator gives shadow Build 241's InferenceCoordinator as the fit oracle (lease mode observe)
+ * with the real InferenceLab status command (read-only: nvidia-smi, process list, Ollama /api/ps). With the cache at 0
+ * the reader never serves a cached read on its own. Shadow uses only a read the coordinator already holds;
+ * ROUTING_OVERHEAD_PRIME=1 makes one (untimed) before every pair, as a recent turn's load admission would.
+ * ROUTING_OVERHEAD_COMPARE=on measures 'on' against off instead of shadow (on reads the machine, bounded at 1.5 s).
  *
  * ROUTING_OVERHEAD_DB is copied to a temp folder first; the source is never opened. Prints timings only, no prompt text.
  */
@@ -21,6 +28,9 @@ import { submitRequest } from '../domain/submission';
 import { createConversation } from '../domain/conversations';
 import { measuredRoutingInputFor } from '../runtime/routing/measuredRoutingInput';
 import { isMemorySaveIntent } from '../runtime/piAgentEngine';
+import { InferenceCoordinator } from '../runtime/inference/inferenceCoordinator';
+import { InferenceLabStatusReader } from '../runtime/inference/inferenceLabStatus';
+import type { FitOracle } from '../runtime/routing/routingSnapshot';
 
 const G12 = 'gemma4:12b';
 const G26 = 'gemma4:26b-a4b-it-qat';
@@ -45,7 +55,16 @@ describe.skipIf(!enabled)('shadow-mode overhead on the submit path (Build 242, g
     if (source) fs.copyFileSync(source, dbPath);
     const db = openCoreDatabase(dbPath).db;
     const n = Number(process.env.ROUTING_OVERHEAD_N ?? '400');
-    const warmup = 40;
+    const useCoordinator = process.env.ROUTING_OVERHEAD_ORACLE === 'coordinator';
+    const cacheMs = Number(process.env.ROUTING_OVERHEAD_CACHE_MS ?? '0');
+    const coordinator = useCoordinator
+      ? new InferenceCoordinator({ db, mode: 'observe', engines: {}, coreBusy: () => false, status: new InferenceLabStatusReader({ cacheMs }) })
+      : undefined;
+    const oracle: FitOracle | undefined = coordinator;
+    const prime = process.env.ROUTING_OVERHEAD_PRIME === '1';
+    const compare: 'shadow' | 'on' = process.env.ROUTING_OVERHEAD_COMPARE === 'on' ? 'on' : 'shadow';
+    const warmup = useCoordinator ? 3 : 40;
+    let withFitView = 0;
     const times: Record<'off' | 'shadow', { total: number[]; routing: number[]; eventBytes: number[] }> = {
       off: { total: [], routing: [], eventBytes: [] },
       shadow: { total: [], routing: [], eventBytes: [] },
@@ -56,12 +75,13 @@ describe.skipIf(!enabled)('shadow-mode overhead on the submit path (Build 242, g
       for (let i = 0; i < warmup + n; i += 1) {
         // Alternate the order inside each pair so neither mode always runs second.
         const order: Array<'off' | 'shadow'> = i % 2 === 0 ? ['off', 'shadow'] : ['shadow', 'off'];
+        if (prime && coordinator) await coordinator.statusBody();
         for (const mode of order) {
           const text = prompts[k % prompts.length];
           k += 1;
           const conversationId = createConversation(db, { mode: 'baat_kar', actor: 'overhead' }).id;
           const t0 = performance.now();
-          const measuredRouting = await measuredRoutingInputFor({ db, text, hasWorkspace: true, memorySave: isMemorySaveIntent(text), candidates: CANDIDATES, mode });
+          const measuredRouting = await measuredRoutingInputFor({ db, text, hasWorkspace: true, memorySave: isMemorySaveIntent(text), candidates: CANDIDATES, mode: mode === 'shadow' ? compare : mode, ...(oracle ? { oracle } : {}) });
           const t1 = performance.now();
           const r = db.transaction(() => submitRequest(db, {
             clientId: 'overhead-client', currentMessage: text, requestedMode: 'baat_kar', conversationId, capability: { hasWorkspace: true, gitCapable: true },
@@ -69,6 +89,7 @@ describe.skipIf(!enabled)('shadow-mode overhead on the submit path (Build 242, g
           }));
           const t2 = performance.now();
           if (i < warmup) continue;
+          if (measuredRouting?.snapshot?.fit) withFitView += 1;
           const ev = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'model_selection_decided'", [r.attempt!.id]);
           times[mode].total.push(t2 - t0);
           times[mode].routing.push(t1 - t0);
@@ -85,10 +106,11 @@ describe.skipIf(!enabled)('shadow-mode overhead on the submit path (Build 242, g
     const paired = times.shadow.total.map((t, i) => t - times.off.total[i]);
     const added = stats(paired);
     const lines = [
-      `# Shadow-mode overhead per submit (Build 242)`,
+      `# ${compare === 'on' ? "'on'" : 'Shadow'}-mode overhead per submit (Build 242); rows named shadow are ${compare}`,
       ``,
       `- Database: ${source ? 'copy of a scratch core.db' : 'fresh migrated core.db'}; ${n} submits per mode after ${warmup} warm-up pairs; off/shadow alternate.`,
-      `- Timed: measured-routing input (task signals + GPU view; no fit oracle registered on this build) + the submit transaction (routeModel, request/attempt rows, model_selection_decided event). The Ollama catalog read is the same in both modes and not timed.`,
+      `- Fit oracle: ${useCoordinator ? `Build 241 InferenceCoordinator (observe), real InferenceLab status command, reader cache ${cacheMs} ms, ${prime ? 'a status read held before every pair (untimed)' : 'no status read held'}; ${withFitView}/${n} ${compare} submits got a fit view within the 1.5 s budget` : 'none registered (main without 241)'}.`,
+      `- Timed: measured-routing input (task signals + GPU view) + the submit transaction (routeModel, request/attempt rows, model_selection_decided event). The Ollama catalog read is the same in both modes and not timed.`,
       ``,
       `| | p50 | p95 | p99 | mean |`,
       `|---|---|---|---|---|`,

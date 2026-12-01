@@ -17,11 +17,14 @@ export type PreviewDecision =
   | { kind: 'wait'; needMiB: number; reason: string }
   | { kind: 'refuse'; needMiB: number; reason: string };
 
+/** cachedOnly: answer only from a status the oracle already holds, never measuring the machine now (shadow: zero wait). */
+export interface FitQueryOptions { cachedOnly?: boolean }
+
 export interface FitOracle {
   /** Read-only: decideAcquire for each model at numCtx as an interactive Pandesh load; no lease is written, nothing is evicted. Undefined when status is unknown/stale. */
-  previewFit(models: ReadonlyArray<{ model: string; engine: string; numCtx: number }>): Promise<ReadonlyMap<string, PreviewDecision> | undefined>;
+  previewFit(models: ReadonlyArray<{ model: string; engine: string; numCtx: number }>, opts?: FitQueryOptions): Promise<ReadonlyMap<string, PreviewDecision> | undefined>;
   /** Models resident in the engines right now (status `loadedModels`). */
-  residentModels(): Promise<ReadonlySet<string> | undefined>;
+  residentModels(opts?: FitQueryOptions): Promise<ReadonlySet<string> | undefined>;
 }
 
 /**
@@ -42,7 +45,7 @@ export function fitVerdictOf(decision: PreviewDecision | undefined): FitVerdict 
 export async function buildRoutingSnapshot(
   oracle: FitOracle | undefined,
   models: readonly string[],
-  opts: { numCtx: number; engine?: string; budgetMs?: number; now?: () => number } = { numCtx: 32_768 },
+  opts: { numCtx: number; engine?: string; budgetMs?: number; now?: () => number; cachedOnly?: boolean } = { numCtx: 32_768 },
 ): Promise<RoutingSnapshot | undefined> {
   if (!oracle || models.length === 0) return undefined;
   const now = opts.now ?? Date.now;
@@ -54,8 +57,8 @@ export async function buildRoutingSnapshot(
   try {
     const work = (async () => {
       const [fit, resident] = await Promise.all([
-        safely(() => oracle.previewFit(models.map((model) => ({ model, engine: opts.engine ?? 'ollama', numCtx: opts.numCtx })))),
-        safely(() => oracle.residentModels()),
+        safely(() => oracle.previewFit(models.map((model) => ({ model, engine: opts.engine ?? 'ollama', numCtx: opts.numCtx })), { cachedOnly: opts.cachedOnly === true })),
+        safely(() => oracle.residentModels({ cachedOnly: opts.cachedOnly === true })),
       ]);
       if (!fit && !resident) return undefined;
       const fitViews = fit ? new Map<string, FitView>(models.map((m) => {

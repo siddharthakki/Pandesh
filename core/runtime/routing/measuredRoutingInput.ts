@@ -29,7 +29,10 @@ export async function measuredRoutingInputFor(input: {
     hasImage = ids.length > 0
       && input.db.all<{ kind: string }>(`SELECT kind FROM attachments WHERE id IN (${ids.map(() => '?').join(',')})`, [...ids]).some((a) => a.kind === 'image');
   } catch { /* fail soft: routing inputs never stop a submit */ }
-  const snapshot = await buildRoutingSnapshot(input.oracle ?? getRoutingFitOracle(), input.candidates, { numCtx: ROUTING_NUM_CTX }).catch(() => undefined);
+  // Shadow only records, so it never waits for the machine to be measured: it uses a GPU view the coordinator already
+  // holds (its last status read, at most 10 s old) or none. 'on' decides with it, so it may wait up to the budget; that
+  // read is not wasted, the turn's own load admission reuses it from the coordinator's cache.
+  const snapshot = await buildRoutingSnapshot(input.oracle ?? getRoutingFitOracle(), input.candidates, { numCtx: ROUTING_NUM_CTX, cachedOnly: mode !== 'on' }).catch(() => undefined);
   return {
     mode,
     task: { text: input.text, hasWorkspace: input.hasWorkspace, hasImage, memorySave: input.memorySave },
