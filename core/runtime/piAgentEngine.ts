@@ -166,7 +166,7 @@ import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, onlyAsksBack,
 import { asksForIndependentCheck, independentCheckBrief, reviewerReport, reviewerTookPart } from './independentCheck';
 import { drivesAsked, formatDiskSpace, isDiskSpaceRequest } from './directSystemAnswers';
 import { searchContent, findFiles } from './fastFiles';
-import { parseDirectFileRequest, directFileToolArgs } from './directFileRequest';
+import { parseDirectFileRequest, directFileToolArgs, formatDirectAnswer } from './directFileRequest';
 import { resolveUserFolderAlias, userFolders, userFoldersLine } from '../platform/userFolders';
 import {
   isGmailContractExtractionRequest,
@@ -7143,7 +7143,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const ran = await coreRunTool(directFile.tool, directFileToolArgs(directFile), 'core_direct_file_request');
         const refused = /^(?:Permission DENIED|No answer to the search-permission request|Refused:)/.test(ran.text);
         if ((ran.ok || refused) && ran.text.trim() && !signal?.aborted) {
-          return finishWithoutModel(ran.text, directFile.tool, ran.ok ? 'Answered directly from a read-only file tool' : 'The file request was refused or unanswered');
+          return finishWithoutModel(ran.ok ? formatDirectAnswer(directFile.tool, ran.text) : ran.text, directFile.tool, ran.ok ? 'Answered directly from a read-only file tool' : 'The file request was refused or unanswered');
         }
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'direct_file_request_fell_through', { tool: directFile.tool }, actor);
       }

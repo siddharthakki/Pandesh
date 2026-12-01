@@ -61,6 +61,21 @@ export function parseDirectFileRequest(text: string): DirectFileRequest | null {
   return null;
 }
 
+/** A readable reply from the tool's text: list_directory returns JSON for the model; people get a list. */
+export function formatDirectAnswer(tool: DirectFileRequest['tool'], text: string): string {
+  if (tool !== 'list_directory') return text;
+  try {
+    const j = JSON.parse(text) as { directory?: string; fileCount?: number; folderCount?: number; totalCount?: number; returnedCount?: number; items?: Array<{ name: string; isDirectory?: boolean; size?: number; lastModified?: string }> };
+    if (!Array.isArray(j.items)) return text;
+    const size = (b?: number) => (typeof b !== 'number' ? '' : b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1048576).toFixed(1)} MB`);
+    const lines = j.items.map((i) => i.isDirectory ? `- ${i.name}\\ (folder)` : `- ${i.name} (${size(i.size)}${i.lastModified ? `, ${i.lastModified.slice(0, 10)}` : ''})`);
+    const more = typeof j.totalCount === 'number' && typeof j.returnedCount === 'number' && j.totalCount > j.returnedCount ? `\n(${j.totalCount - j.returnedCount} more not shown)` : '';
+    return `${j.directory ?? 'The folder'}: ${j.fileCount ?? 0} file(s), ${j.folderCount ?? 0} folder(s)\n${lines.join('\n')}${more}`;
+  } catch {
+    return text;
+  }
+}
+
 /** The tool arguments for a parsed request (the tools resolve "Downloads" and invented user folders themselves). */
 export function directFileToolArgs(r: DirectFileRequest): Record<string, unknown> {
   switch (r.tool) {

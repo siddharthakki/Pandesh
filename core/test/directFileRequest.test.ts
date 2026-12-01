@@ -37,3 +37,13 @@ describe('direct file requests (no model)', () => {
     expect(directFileToolArgs({ tool: 'list_directory', folder: 'D:\\Temp' })).toEqual({ dirPath: 'D:\\Temp' });
   });
 });
+
+describe('direct answers are readable', () => {
+  it('turns list_directory JSON into a list', async () => {
+    const { formatDirectAnswer } = await import('../runtime/directFileRequest');
+    const json = JSON.stringify({ directory: 'D:/x', fileCount: 1, folderCount: 1, totalCount: 2, returnedCount: 2, items: [{ name: 'a.md', isDirectory: false, size: 2048, lastModified: '2026-11-15T12:00:00Z' }, { name: 'img', isDirectory: true }] });
+    expect(formatDirectAnswer('list_directory', json)).toBe('D:/x: 1 file(s), 1 folder(s)\n- a.md (2.0 KB, 2026-11-15)\n- img\\ (folder)');
+    expect(formatDirectAnswer('find_files', 'as is')).toBe('as is');
+    expect(formatDirectAnswer('list_directory', 'not json')).toBe('not json');
+  });
+});
