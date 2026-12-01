@@ -8271,10 +8271,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // succeeded this turn, the number or list in the reply was not observed, whatever the model wrote: say so, and the
     // task is not complete. Independent of routing and of permissions: it only ever adds a correction.
     if (!signal?.aborted && finalReply && asksForDiskObservation(requestText) && !declinesToRead(finalReply)) {
-      const DISK_READ = /^(?:list_directory|read_file|file_hash|search_files|find_files|glob|grep|file_info|stat_file|get_file_info|document_read|document_ocr|media_inspect|pc_organize_scan|run_checks)$/;
+      const DISK_READ = /^(?:list_directory|read_file|file_hash|search_files|search_content|find_files|glob|grep|file_info|stat_file|get_file_info|document_read|document_ocr|media_inspect|pc_organize_scan|run_checks)$/;
       const reads = toolCallsRecorded.filter((t) => t.status === 'completed' && DISK_READ.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
       // The evidence must be about what was asked: a read of another folder does not observe the one the request names.
-      const coverage = observationCoversRequest(requestText, reads);
+      const coverage = observationCoversRequest(requestText, reads, selectedWorkspace);
       const observed = coverage.covered;
       if (!observed) {
         const note = reads.length === 0
