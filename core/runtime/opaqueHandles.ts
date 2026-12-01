@@ -137,7 +137,7 @@ export function withGmailAttachmentHandles(output: string, account: string, regi
 
 export type GmailAttachmentArgsResolution =
   | { ok: true; args: Record<string, unknown>; via: 'handle' | 'id' | 'label' | 'passthrough' }
-  | { ok: false; message: string; reason: 'unknown_handle' | 'not_found' | 'ambiguous_label' };
+  | { ok: false; message: string; reason: 'not_found' | 'ambiguous_label' };
 
 /**
  * Turn gmail_read_attachment's attachmentId (a handle, the exact id or a file name) into the exact id for this account
@@ -149,12 +149,9 @@ export function resolveGmailAttachmentArgs(args: Record<string, unknown>, accoun
   const filename = typeof args.filename === 'string' ? args.filename.trim() : '';
   if (!messageId || (!ref && !filename)) return { ok: true, args, via: 'passthrough' };
   const scope = gmailScope(account, messageId);
-  if (!registry.has(scope)) {
-    if (registry.looksLikeHandle(ref)) {
-      return { ok: false, reason: 'unknown_handle', message: `NOT DONE: "${ref}" is not an attachment of message ${messageId} in this request. Call gmail_read_thread (or gmail_search with includeAttachments: true) for this message, then pass one of its attachment handles.` };
-    }
-    return { ok: true, args, via: 'passthrough' };
-  }
+  // A message this turn never listed (a handle or file name from an earlier turn, or a real id): passed on unchanged.
+  // The adapter reads that message once and resolves the handle in Gmail's order, or answers with fresh handles.
+  if (!registry.has(scope)) return { ok: true, args, via: 'passthrough' };
   const resolved = registry.resolve(scope, ref, filename);
   if (resolved.ok) {
     return { ok: true, via: resolved.via, args: { ...args, attachmentId: resolved.id, ...(resolved.item.label && !filename ? { filename: resolved.item.label } : {}), ...(resolved.item.mimeType && !args.mimeType ? { mimeType: resolved.item.mimeType } : {}) } };

@@ -41,6 +41,7 @@ import {
 import { documentFacts, documentsTable, keyLines, sumTotals, type DocumentFacts } from './gmailDocumentFacts';
 import { summarizeGmailMessage, summarizeGmailThread, type GmailApiMessage, type GmailApiThread } from './gmailMime';
 import { extractPdfFromBytes } from '../../attachments/documentExtraction';
+import { describeCandidates, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry } from '../opaqueHandles';
 import {
   buildGmailSendPresentation,
   canonicalizeGmailDraft,
@@ -432,21 +433,60 @@ async function runGmailReadThread(args: Record<string, unknown>, deps: CallDeps)
   return succeeded('gmail_read_thread_succeeded', { threadId, messages });
 }
 
+/**
+ * Read one message's attachment list (the same messages.get call gmail_search makes) and resolve a reference to it with
+ * the shared handle rules: handle, exact id, then a file name naming exactly one attachment. A failure carries the
+ * message's attachments as fresh handles, so the model's next call can pick one.
+ */
+async function resolveAttachmentFromMessage(deps: CallDeps, messageId: string, ref: string, filenameHint: string): Promise<{ ok: true; id: string; filename?: string; mimeType?: string } | { ok: false; result: ToolExecutionResult }> {
+  const got = await callGws(deps, ['gmail', 'users', 'messages', 'get', '--params', JSON.stringify({ userId: 'me', id: messageId, format: 'full' })], 'gmail_read_attachment_failed', { timeoutMs: 30_000 });
+  if (!got.ok) return { ok: false, result: got.result };
+  const attachments = summarizeGmailMessage(got.data as GmailApiMessage, deps.timeZone).attachments.filter((a) => a.id);
+  const registry = new OpaqueHandleRegistry(GMAIL_ATTACHMENT_HANDLE_PREFIX);
+  registry.register('message', attachments.map((a) => ({ id: a.id, label: a.filename, mimeType: a.mimeType, size: a.size })));
+  const resolved = registry.resolve('message', ref, filenameHint);
+  if (resolved.ok) return { ok: true, id: resolved.id, ...(resolved.item.label ? { filename: resolved.item.label } : {}), ...(resolved.item.mimeType ? { mimeType: resolved.item.mimeType } : {}) };
+  const list = describeCandidates(resolved.candidates) || 'none';
+  const why = resolved.reason === 'ambiguous_label'
+    ? `message ${messageId} has more than one attachment with that name, so none was picked`
+    : `that attachment is not in message ${messageId}`;
+  return { ok: false, result: { status: 'failed', exitCode: null, resultCategory: 'gmail_attachment_not_found', output: `${why}. Its attachments: ${list}. Call gmail_read_attachment again with one of these handles as attachmentId.` } };
+}
+
 async function runGmailReadAttachment(args: Record<string, unknown>, deps: CallDeps): Promise<ToolExecutionResult> {
   const messageId = trimmedNonEmptyString(args.messageId);
   const attachmentId = trimmedNonEmptyString(args.attachmentId);
   if (!messageId || !attachmentId) {
     return invalidArgs('gmail_read_attachment: "messageId" (the id of the message, from gmail_read_thread messages[].id, not the threadId) and "attachmentId" (messages[].attachments[].id) are both required');
   }
-  const filename = trimmedNonEmptyString(args.filename) || 'attachment';
+  let filename = trimmedNonEmptyString(args.filename) || 'attachment';
   let mimeType = trimmedNonEmptyString(args.mimeType) || '';
   if (!mimeType && filename.toLowerCase().endsWith('.pdf')) {
     mimeType = 'application/pdf';
   }
 
-  const params = { userId: 'me', messageId, id: attachmentId };
+  // P1 2026-12-01: a handle ("att1") from an earlier turn, a file name, or the message id given as the attachment id is
+  // resolved from one fresh read of the message. Handles number the message's attachments in Gmail's order, the same
+  // order the engine issued them in, so a handle stays meaningful across turns (opaqueHandles.ts).
+  let resolvedId = attachmentId;
+  const needsLookup = /^att\d+$/i.test(attachmentId) || attachmentId === messageId || (attachmentId.length < 200 && /\.[a-z0-9]{2,5}$/i.test(attachmentId));
+  if (needsLookup) {
+    const found = await resolveAttachmentFromMessage(deps, messageId, attachmentId, trimmedNonEmptyString(args.filename) ?? '');
+    if (!found.ok) return found.result;
+    resolvedId = found.id;
+    if (!trimmedNonEmptyString(args.filename) && found.filename) filename = found.filename;
+    if (!mimeType && found.mimeType) mimeType = found.mimeType;
+  }
+  const params = { userId: 'me', messageId, id: resolvedId };
   const outcome = await callGws(deps, ['gmail', 'users', 'messages', 'attachments', 'get', '--params', JSON.stringify(params)], 'gmail_read_attachment_failed', { maxOutputChars: ATTACHMENT_MAX_OUTPUT_CHARS, timeoutMs: 60_000 });
-  if (!outcome.ok) return outcome.result;
+  if (!outcome.ok) {
+    // A mis-copied or invented id: never guess. Read the message once and give the model its attachment handles.
+    if (!needsLookup && /invalid attachment token|invalid.{0,20}attachment/i.test(String(outcome.result.output ?? ''))) {
+      const listed = await resolveAttachmentFromMessage(deps, messageId, '\u0000no-match', '');
+      if (!listed.ok) return listed.result;
+    }
+    return outcome.result;
+  }
 
   const data = outcome.data as { size?: number; data?: string } | null;
   const rawData = data?.data;

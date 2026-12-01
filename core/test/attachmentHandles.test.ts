@@ -70,8 +70,9 @@ describe('Gmail attachment handles', () => {
     expect(JSON.parse(thread.output).messages[0].attachments[0].attachmentId).toBe('att1');
     expect(resolveGmailAttachmentArgs({ messageId: MSG, attachmentId: 'att1' }, 'acct-a', r)).toMatchObject({ ok: true, args: { attachmentId: ID_1042, filename: 'INV-1042.pdf' } });
     expect(resolveGmailAttachmentArgs({ messageId: 'm2', attachmentId: 'att1' }, 'acct-a', r)).toMatchObject({ ok: true, args: { attachmentId: ID_1017 } });
-    // Another account: the handle is unknown there.
-    expect(resolveGmailAttachmentArgs({ messageId: MSG, attachmentId: 'att1' }, 'acct-b', r)).toMatchObject({ ok: false, reason: 'unknown_handle' });
+    // Another account: this turn's id for that handle is never used; the handle goes on unresolved and the adapter reads
+    // the message with the connected account's own token.
+    expect(resolveGmailAttachmentArgs({ messageId: MSG, attachmentId: 'att1' }, 'acct-b', r)).toMatchObject({ ok: true, via: 'passthrough', args: { attachmentId: 'att1' } });
   });
 
   it('the three production failures are refused with the list, never sent on', () => {
@@ -119,7 +120,7 @@ describe('a whole turn reads an invoice attachment by handle', () => {
 
   const def = (name: string) => ({ name, description: `${name} stub`, parameters: { type: 'object', properties: {} }, tier: 'read' as const });
 
-  async function turn(attachments: Array<{ id: string; filename: string }>, readArgs: (seen: string) => Record<string, unknown>) {
+  async function turn(attachments: Array<{ id: string; filename: string }>, readArgs: (seen: string) => Record<string, unknown>, options: { search?: boolean } = {}) {
     const dispatched: Array<{ tool: string; args: Record<string, unknown> }> = [];
     const executed = (output: string, ok = true) => ({ outcome: 'executed', toolInvocation: { status: ok ? 'succeeded' : 'failed', evidence: { output, ...(ok ? {} : { resultCategory: 'gmail_read_attachment_failed' }) } } });
     const connectors = {
@@ -141,6 +142,7 @@ describe('a whole turn reads an invoice attachment by handle', () => {
     script = (call) => {
       const after = afterToolResult(call);
       step += 1;
+      if (options.search === false && step === 1) step = 2;
       if (step === 1) return { tool: { name: 'gmail_search', args: { query: 'from:acme invoice', includeAttachments: true } } };
       if (step === 2) return { tool: { name: 'gmail_read_attachment', args: readArgs(after ?? '') } };
       return { text: after && /128\.40/.test(after) ? 'The invoice total is 128.40 EUR.' : 'I could not read the attachment.' };
@@ -169,6 +171,15 @@ describe('a whole turn reads an invoice attachment by handle', () => {
     const run = await turn([{ id: ID_1042, filename: 'INV-1042.pdf' }], () => ({ messageId: MSG, attachmentId: ID_1042.slice(0, 403) }));
     expect(run.dispatched.filter((d) => d.tool === 'gmail_read_attachment')).toHaveLength(0);
     expect(run.toolResults).toMatch(/att1: INV-1042\.pdf/);
+  }, 60_000);
+
+  it('two turns: a handle from turn 1 reaches the adapter in turn 2 (which re-reads the message), never refused by a stale registry', async () => {
+    await turn([{ id: ID_1042, filename: 'INV-1042.pdf' }], (seen) => ({ messageId: MSG, attachmentId: /"attachmentId":"(att\d+)"/.exec(seen)?.[1] ?? 'missing' }));
+    // Turn 2 is a new turn (a new registry): the model reuses the handle it saw earlier.
+    const second = await turn([{ id: ID_1042, filename: 'INV-1042.pdf' }], () => ({ messageId: MSG, attachmentId: 'att1' }), { search: false });
+    const reads = second.dispatched.filter((d) => d.tool === 'gmail_read_attachment');
+    expect(reads).toHaveLength(1);
+    expect(reads[0].args.attachmentId).toBe('att1');
   }, 60_000);
 
   it('a unique file name resolves; a duplicate file name does not', async () => {
