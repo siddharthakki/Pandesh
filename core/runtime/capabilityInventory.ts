@@ -23,7 +23,7 @@ import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
-import { detectGpu } from './hardwareCapacity';
+import { detectGpuAsync } from './hardwareCapacity';
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { nowIso } from '../domain/ids';
 
@@ -323,7 +323,7 @@ async function probeDevices(adbItem: InventoryItem | undefined, deps: Required<P
       });
     }
   }
-  const gpu = detectGpu();
+  const gpu = await detectGpuAsync();
   items.push(gpu
     ? { id: 'gpu', category: 'devices', label: gpu.name, status: 'working', permission: 'none', provides: ['gpu'], driver: 'tool:system_hardware_telemetry', detail: `${Math.round(gpu.totalVramMb / 1024)} GB VRAM, ${Math.round(gpu.freeVramMb / 1024)} GB free now` }
     : { id: 'gpu', category: 'devices', label: 'GPU', status: 'missing', permission: 'none', provides: [], driver: 'detected_only', detail: 'no NVIDIA GPU reported by nvidia-smi' });

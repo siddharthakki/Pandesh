@@ -46,6 +46,8 @@ export interface CoordinatorDeps {
   mode?: LeaseMode;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /** Bound on each engine call the turn path makes through the coordinator (the adapters bound themselves too). */
+  engineCallTimeoutMs?: number;
 }
 
 interface Snapshot { read: StatusRead; gpu?: GpuView; core: CoreResidentModel[]; memory?: MemoryView }
@@ -83,6 +85,13 @@ export class InferenceCoordinator {
     const run = this.chain.then(fn, fn);
     this.chain = run.catch(() => undefined);
     return run;
+  }
+
+  /** An engine's resident list, or undefined when it does not answer within the bound (a wedged engine never holds a turn). */
+  private async residentBounded(engine: EngineAdapter): Promise<Awaited<ReturnType<EngineAdapter['resident']>>> {
+    let timer: NodeJS.Timeout | undefined;
+    const bound = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), this.deps.engineCallTimeoutMs ?? 3_000); timer.unref?.(); });
+    try { return await Promise.race([engine.resident().catch(() => undefined), bound]); } finally { clearTimeout(timer); }
   }
 
   private noteCoreLoaded(engine: string, model: string, numCtx: number, vramMiB?: number): void {
@@ -151,7 +160,7 @@ export class InferenceCoordinator {
     this.tickets.delete(admit.ticket);
     if (!ok) return false;
     const engine = this.deps.engines[t.engine];
-    const resident = engine ? await engine.resident().catch(() => undefined) : undefined;
+    const resident = engine ? await this.residentBounded(engine) : undefined;
     const confirmed = Boolean(resident?.some((m) => m.model === t.model && (t.engine !== 'ollama' || (m.contextLength ?? 0) >= t.numCtx)));
     if (confirmed) this.noteCoreLoaded(t.engine, t.model, t.numCtx, vramMiB);
     return confirmed;
@@ -356,7 +365,7 @@ export class InferenceCoordinator {
     if (this.mode === 'off') return { kind: 'proceed', waitedMs: 0 };
     const started = this.now();
     const engine = this.deps.engines[input.engine];
-    const resident = engine ? await engine.resident().catch(() => undefined) : undefined;
+    const resident = engine ? await this.residentBounded(engine) : undefined;
     // Using a model that is already resident (whoever loaded it) needs no admission and transfers no ownership.
     if (resident?.some((m) => m.model === input.model && (m.contextLength ?? 0) >= input.numCtx)) return { kind: 'proceed', waitedMs: 0 };
     for (;;) {
@@ -421,7 +430,7 @@ export class InferenceCoordinator {
   async classifyLoadFailure(engineId: string, model: string): Promise<EngineOutcome> {
     if (this.mode === 'off') return 'load_timeout';
     const engine = this.deps.engines[engineId];
-    const resident = engine ? await engine.resident() : undefined;
+    const resident = engine ? await this.residentBounded(engine) : undefined;
     const entry = resident?.find((m) => m.model === model);
     if (entry && typeof entry.vramBytes === 'number' && typeof entry.sizeBytes === 'number' && entry.vramBytes < entry.sizeBytes * 0.98) return 'partial_offload';
     const snap = await this.snapshot(true);
