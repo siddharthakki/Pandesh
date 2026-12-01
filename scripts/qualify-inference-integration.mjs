@@ -228,14 +228,18 @@ async function emergencyUnload(reason) {
 }
 let watching = false;
 let watchTicks = 0;
+let unanswered = 0;
 const watcher = setInterval(async () => {
   if (watching || emergency) return;
   watching = true;
   try {
     watchTicks += 1;
     if (prod) {
-      const r = await http(`${prod.url}/v1/core/update-readiness`, { headers: { Authorization: `Bearer ${prod.token}`, 'X-Client-Id': 'inference-qualification' }, timeoutMs: 2_000 });
-      if (!r.ok || r.json?.idle !== true) await emergencyUnload(`installed Pandesh not idle: ${JSON.stringify(r.json?.reasons ?? r.error ?? r.status)}`);
+      const r = await http(`${prod.url}/v1/core/update-readiness`, { headers: { Authorization: `Bearer ${prod.token}`, 'X-Client-Id': 'inference-qualification' }, timeoutMs: 4_000 });
+      // A clear "not idle" stops at once; a missing answer (slow readiness under load, run 2) stops on the second in a row.
+      if (r.ok && r.json?.idle !== true) await emergencyUnload(`installed Pandesh not idle: ${JSON.stringify(r.json?.reasons)}`);
+      else if (!r.ok) { unanswered += 1; if (unanswered >= 2) await emergencyUnload(`installed Pandesh readiness unanswered twice: ${r.error ?? r.status}`); }
+      else unanswered = 0;
     }
     if (!emergency && watchTicks % 10 === 0) { // ComfyUI / Blender every ~5 s (process listing is slower)
       const c = await ownerConditions();
