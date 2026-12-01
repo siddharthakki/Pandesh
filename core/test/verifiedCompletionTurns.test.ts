@@ -134,6 +134,22 @@ describe('verified completion: whole turns', () => {
     expect(t.meta('tool_read_back_mismatch')).toHaveLength(1);
   });
 
+  it('claim guard: the installed coffee case (memory card unanswered) is blocked and "I\'ve noted that you don\'t like coffee" is withheld', async () => {
+    const unanswered = (conversationId: string, attemptId: string): PiMemoryBridge => ({
+      definitions: realMemory(conversationId, attemptId)!.definitions,
+      // What the installed Build 237 check returned: the approval was never answered, so nothing was written.
+      dispatch: async () => ({ outcome: 'denied', reason: 'The user did not respond to the memory approval in time. NOTHING was written.' }) as never,
+    });
+    script = (call) => afterToolResult(call)
+      ? { text: "I've noted that you don't like coffee. (I'll ask you to confirm this if you'd like me to store it permanently in my long-term memory)." }
+      : { tool: { name: 'memory_remember', args: { value: "I don't like coffee", subject: 'beverages', predicate: 'dislikes coffee' } } };
+    const t = await turn("Remember that I don't like coffee.", unanswered);
+    expect(t.outcome).toMatchObject({ state: 'blocked', passed: false });
+    expect(t.reply.startsWith('**NOT DONE**')).toBe(true);
+    expect(t.reply).not.toMatch(/I've noted that you don't like coffee/);
+    expect(t.reply).toMatch(/\[Not done: no memory change was performed/);
+  });
+
   it('1b: "Note: the rice supplier delivers on Wednesdays" kept with create_note is read back and verified', async () => {
     script = (call) => afterToolResult(call)
       ? { text: 'Saved as a note.' }
