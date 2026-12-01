@@ -58,8 +58,12 @@ const listChildren = () => {
     ? ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process -Filter "ParentProcessId=' + workerData.pid + '" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { "$($_.ProcessId) $($_.Name) since $($_.CreationDate.ToUniversalTime().ToString(\\'o\\')) :: $($_.CommandLine)" }']
     : ['-o', 'pid=,etime=,args=', '--ppid', String(workerData.pid)];
   try {
-    execFile(file, args, { encoding: 'utf8', timeout: 15000, windowsHide: true, maxBuffer: 256 * 1024, env: workerData.env }, (err, out) => {
-      if (err && !out) return done('listing failed: ' + err.message);
+    execFile(file, args, { encoding: 'utf8', timeout: 30000, windowsHide: true, maxBuffer: 256 * 1024, env: workerData.env }, (err, out, errOut) => {
+      if (err && !out) {
+        // Say why: a timeout, or the command's own error text (masked, capped), not just "Command failed: <argv>".
+        const why = err.killed ? 'timed out after 30 s' : 'exit ' + err.code + ': ' + mask(String(errOut || '').replace(/\\s+/g, ' ').trim()).slice(0, 300);
+        return done('listing failed (' + why + ')');
+      }
       const lines = String(out).trim().split(/\\r?\\n/).filter((l) => l && !(!win && l.includes('--ppid ' + workerData.pid)));
       done(lines.map((l) => mask(l).slice(0, 300)).join(' | ').slice(0, 4000));
     });
@@ -86,6 +90,20 @@ setInterval(() => {
 `;
 
 /**
+ * Non-secret Windows system variables that PowerShell and CIM can expect on a clean host (module autoload, profile and
+ * machine identity), added for the child listing only; the shared allowlist is unchanged. On CI the listing's PowerShell
+ * failed with the sanitized environment alone (2026-12-01); it succeeds locally either way, so which one it needs is not
+ * established.
+ */
+const LISTING_SYSTEM_VARS = ['PSModulePath', 'ALLUSERSPROFILE', 'COMPUTERNAME', 'USERNAME', 'USERDOMAIN', 'ProgramW6432', 'CommonProgramW6432'];
+
+export function listingEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = createSanitizedChildEnvironment(source);
+  for (const k of LISTING_SYSTEM_VARS) if (source[k] != null) env[k] = source[k];
+  return env;
+}
+
+/**
  * Starts the watchdog; returns a stop function. The worker and the heartbeat timer never keep the process alive.
  * Throws when a worker cannot be created; the caller decides whether to carry on without it.
  */
@@ -103,7 +121,7 @@ export function startFrozenLoopWatchdog(options: FrozenLoopWatchdogOptions = {})
   const beat = new BigInt64Array(sab);
   const stamp = () => Atomics.store(beat, 0, clock ? Atomics.load(clock, 0) : process.hrtime.bigint());
   stamp();
-  const worker = new Worker(WORKER_SOURCE, { eval: true, workerData: { sab, opts, pid: process.pid, env: createSanitizedChildEnvironment(), testClock: options.testClock } });
+  const worker = new Worker(WORKER_SOURCE, { eval: true, workerData: { sab, opts, pid: process.pid, env: listingEnvironment(), testClock: options.testClock } });
   worker.unref();
   worker.on('error', () => { /* a broken watchdog must never take Core down */ });
   const heartbeat = setInterval(stamp, 250);

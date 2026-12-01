@@ -8,7 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { detectGpu, detectGpuAsync, gpuDetectionKnown, gpuLaneLimit, parseNvidiaSmi, setGpuQueryForTests, type GpuQuery } from '../runtime/hardwareCapacity';
-import { startFrozenLoopWatchdog, startFrozenLoopWatchdogSafely } from '../runtime/frozenLoopWatchdog';
+import { listingEnvironment, startFrozenLoopWatchdog, startFrozenLoopWatchdogSafely } from '../runtime/frozenLoopWatchdog';
 
 const CSV = 'NVIDIA GeForce RTX 3090, 24576, 21000\n';
 const NEVER = new Promise<never>(() => { /* never settles */ });
@@ -115,10 +115,10 @@ describe('a frozen loop is reported while it is frozen (worker thread: its own t
       try {
         await new Promise((r) => setTimeout(r, 300)); // worker up, heartbeat flowing
         // The suspected mechanism: a synchronous child holding the loop. It holds it until the worker has written the
-        // child listing (a cold PowerShell + CIM query can take longer than a fixed sleep on CI runners), at most 25 s.
+        // child listing (a cold PowerShell + CIM query can take longer than a fixed sleep on CI runners), at most 40 s.
         // A script file keeps the child's command line short, so the masked arguments fit the listing's 300-char cap.
         const holder = path.join(path.dirname(file), 'hold.js');
-        fs.writeFileSync(holder, `const fs=require('fs');const f=process.argv[2];const end=Date.now()+25000;`
+        fs.writeFileSync(holder, `const fs=require('fs');const f=process.argv[2];const end=Date.now()+40000;`
           + `const t=setInterval(()=>{let s='';try{s=fs.readFileSync(f,'utf8');}catch{}if(s.includes('children while frozen')||Date.now()>end){clearInterval(t);}},100);`);
         const blockStart = Date.now();
         spawnSync(process.execPath, [holder, file, '--token=hunter2-not-for-logs', 'Zm9vYmFyYmF6cXV4cXV1eHF1dXhxdXV4cXV1eHF1dXg0=', 'C:/data/models/blobs/abcdefghij0123456789abcdefghij0123'], { windowsHide: true });
@@ -140,7 +140,7 @@ describe('a frozen loop is reported while it is frozen (worker thread: its own t
         expect(text).toContain('C:/data/models/blobs/abcdefghij0123456789abcdefghij0123');
       } finally { stop(); }
     });
-  }, 45_000);
+  }, 60_000);
 
   it('a suspended process (sleep/resume: both threads stopped, the clock jumped an hour) is not reported as a freeze', async () => {
     await withLog(async (fd, file) => {
@@ -175,5 +175,19 @@ describe('a frozen loop is reported while it is frozen (worker thread: its own t
     const stop = startFrozenLoopWatchdogSafely((m) => lines.push(m), {}, () => { throw new Error('ERR_WORKER_INIT_FAILED'); });
     expect(stop).toBeUndefined();
     expect(lines).toEqual(['frozen-loop watchdog not started: ERR_WORKER_INIT_FAILED']);
+  });
+});
+
+describe('the child listing environment', () => {
+  it('adds the non-secret Windows system variables PowerShell/CIM expect, and still never passes Core\'s secrets', () => {
+    const env = listingEnvironment({
+      SystemRoot: 'C:\Windows', PATH: 'C:\Windows\System32', PSModulePath: 'C:\Windows\system32\WindowsPowerShell\v1.0\Modules',
+      ALLUSERSPROFILE: 'C:\ProgramData', COMPUTERNAME: 'PC', USERNAME: 'u', USERDOMAIN: 'PC', ProgramW6432: 'C:\Program Files', CommonProgramW6432: 'C:\Program Files\Common Files',
+      KARKEDIKHA_CORE_TOKEN: 'secret', GITHUB_TOKEN: 'secret', OPENAI_API_KEY: 'secret',
+    });
+    expect(env).toMatchObject({ PSModulePath: expect.any(String), ALLUSERSPROFILE: 'C:\ProgramData', COMPUTERNAME: 'PC', USERNAME: 'u', USERDOMAIN: 'PC', ProgramW6432: 'C:\Program Files', CommonProgramW6432: 'C:\Program Files\Common Files' });
+    expect(env.KARKEDIKHA_CORE_TOKEN).toBeUndefined();
+    expect(env.GITHUB_TOKEN).toBeUndefined();
+    expect(env.OPENAI_API_KEY).toBeUndefined();
   });
 });
