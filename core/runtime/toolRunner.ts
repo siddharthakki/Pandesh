@@ -131,6 +131,8 @@ export interface ToolExecutionResult {
   pathRecovery?: RepositoryPathRecoveryResult;
   /** What the contextual workspace shows for this call (see core/shared/toolActivity.ts). */
   activity?: ToolActivity;
+  /** Verified completion: the tool's read-back of what it persisted (same shape as turnOutcome's CallVerification). */
+  verification?: { ok: boolean; checks: Array<{ name: string; ok: boolean; detail?: string }>; coversObjective?: boolean; detail?: string };
   /** Research tools: every fetched source with its full readable text, persisted by Core (core/domain/researchProvenance.ts). */
   researchProvenance?: {
     query: string;

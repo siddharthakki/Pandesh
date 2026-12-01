@@ -134,6 +134,15 @@ describe('verified completion: whole turns', () => {
     expect(t.meta('tool_read_back_mismatch')).toHaveLength(1);
   });
 
+  it('1b: "Note: the rice supplier delivers on Wednesdays" kept with create_note is read back and verified', async () => {
+    script = (call) => afterToolResult(call)
+      ? { text: 'Saved as a note.' }
+      : { tool: { name: 'create_note', args: { title: 'Supplier', body: 'the rice supplier delivers on Wednesdays' } } };
+    const t = await turn('Note: the rice supplier delivers on Wednesdays');
+    expect(t.outcome).toMatchObject({ state: 'verified', passed: true });
+    expect((t.outcome.checks as Array<{ tool: string; name: string; ok: boolean }>).filter((c) => c.tool === 'create_note').map((c) => `${c.name}:${c.ok}`)).toEqual(['row_exists:true', 'title_as_written:true', 'body_as_written:true', 'covers_request:true']);
+  });
+
   it('A6: "Remember that my dentist is Dr Rao." with only a memory_recall gets Core\'s own write, read back: verified', async () => {
     setMemoryLearningPolicy(db, true, null);
     script = (call) => afterToolResult(call)

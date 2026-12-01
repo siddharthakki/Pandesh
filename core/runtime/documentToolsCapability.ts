@@ -32,6 +32,7 @@ import { isNonPublicAddress } from './browserHostPolicy';
 import { startEgressProxy, vetHost, type EgressProxy } from './browserEgressProxy';
 import { EXPORTABLE_SOURCE_EXTENSIONS, PdfExportError, printHtmlToPdf, renderReportHtml } from './documentExport';
 import { resolveHostBrowserBin } from './hostBrowserBin';
+import { verifyPdfExport } from './callVerifiers';
 
 const MAX_OCR_CHARS = 120_000;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
@@ -446,6 +447,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         output: `Saved PDF: ${outputPath} (${facts}). Printed locally${sourcePath ? ` from ${path.basename(sourcePath)}` : ''}; nothing was sent off this PC.`,
         resultCategory: 'pdf_export_completed',
         normalizedArguments: { source: sourcePath, output: outputPath },
+        // Verified completion: the saved file read back from disk, with the export's own page and text checks.
+        verification: verifyPdfExport(outputPath, verified),
       };
     } catch (error) {
       if (error instanceof PdfExportError) return failure(`NOT SAVED: ${error.message}`, `pdf_export_${error.reason}`);

@@ -36,6 +36,26 @@ export type TaskOutcomeStatus = (typeof TASK_OUTCOME_STATUSES)[number];
 export const TASK_OUTCOME_STATES = ['answered', 'verified', 'executed_unverified', 'partial', 'blocked', 'failed', 'unknown', 'awaiting_approval'] as const;
 export type TaskOutcomeState = (typeof TASK_OUTCOME_STATES)[number];
 
+/** Core's judged outcome of an attempt, as recorded with its final verification. Separate from the lifecycle. */
+export interface JudgedOutcome { state: TaskOutcomeState; cause: string | null; reason: string | null }
+
+/**
+ * The judged outcome recorded for an attempt (verified completion), or null when none was recorded (a turn from before
+ * Build 237, a non-Pi engine, or one still running). Read-only; one indexed lookup.
+ */
+export function judgedOutcomeOf(db: CoreDatabase, attemptId: string): JudgedOutcome | null {
+  const row = db.get<{ metadata: string }>(
+    "SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'final_verification_recorded' ORDER BY sequence DESC LIMIT 1",
+    [attemptId],
+  );
+  if (!row) return null;
+  try {
+    const m = JSON.parse(row.metadata) as { state?: unknown; cause?: unknown; stateReason?: unknown };
+    if (typeof m.state !== 'string' || !(TASK_OUTCOME_STATES as readonly string[]).includes(m.state)) return null;
+    return { state: m.state as TaskOutcomeState, cause: typeof m.cause === 'string' ? m.cause : null, reason: typeof m.stateReason === 'string' ? m.stateReason : null };
+  } catch { return null; }
+}
+
 export const TASK_OUTCOME_MAX_OBJECTIVE = 1_000;
 export const TASK_OUTCOME_MAX_CRITERIA = 400;
 export const TASK_OUTCOME_MAX_ITEMS = 20;

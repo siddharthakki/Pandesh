@@ -98,6 +98,10 @@ describe('export_document_pdf (audit D5)', () => {
     expect(result.status).toBe('succeeded');
     expect(result.output).toContain(`Saved PDF: ${pdf}`);
     expect(fs.readFileSync(pdf).subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    // Verified completion 1b: the saved file is read back from disk; text extraction decides coverage.
+    expect(result.verification?.ok).toBe(true);
+    expect(result.verification?.checks.find((c) => c.name === 'pdf_header')?.ok).toBe(true);
+    expect(result.verification?.checks.find((c) => c.name === 'size_as_reported')?.ok).toBe(true);
 
     const before = fs.statSync(pdf).mtimeMs;
     const again = await run(adapter, 'export_document_pdf', { source });

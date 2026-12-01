@@ -6,7 +6,9 @@
  *
  * Never deletes or undoes anything: a reminder stored at the wrong time is reported, not removed.
  */
+import * as fs from 'node:fs';
 import type { CoreDatabase } from '../db/connection';
+import { getNote } from '../domain/everydayTools';
 import { getMemoryFact, normalizeMemoryText } from '../domain/memory';
 import { getReminder } from '../domain/everydayTools';
 import { formatZoned, parseClock, resolveTimeExpression, zonedParts } from '../domain/timeResolution';
@@ -135,6 +137,73 @@ export function verifyMemoryWrite(db: CoreDatabase, toolName: string, outputText
     return { ok: true, coversObjective: false, checks, detail: `STORED, BUT NOT AS ASKED: memory ${id} holds "${row.displayValue.slice(0, 120)}", which does not cover what was asked to be remembered ("${objective.slice(0, 160)}")` };
   }
   return { ok: true, ...(covers ? { coversObjective: true } : {}), checks };
+}
+
+/**
+ * Reads a note back: it exists, is not deleted, and holds exactly the title and body the call wrote (persistence).
+ * Coverage is judged against the person's own words only when the request states the fact to keep (`objective`); without
+ * it coverage is not judged and the call stays executed_unverified.
+ */
+export function verifyNote(db: CoreDatabase, noteId: string, written: { title: string; body: string }, objective: string | null = null): CallVerification {
+  const checks: VerificationCheck[] = [];
+  let row: ReturnType<typeof getNote> | null = null;
+  try { row = getNote(db, noteId); } catch { row = null; }
+  checks.push({ name: 'row_exists', ok: Boolean(row && !row.deletedAt), detail: noteId });
+  if (!row || row.deletedAt) return { ok: false, checks, detail: `note ${noteId} was reported saved, but reading it back found nothing` };
+  checks.push({ name: 'title_as_written', ok: row.title === written.title });
+  checks.push({ name: 'body_as_written', ok: row.body === written.body });
+  if (!checks.every((c) => c.ok)) return { ok: false, checks, detail: `note ${noteId} as stored does not match what the call wrote` };
+  if (!objective || !objective.trim()) return { ok: true, checks };
+  const covers = coversRequest(objective, `${row.title} ${row.body}`, new Set(), row.body);
+  checks.push({ name: 'covers_request', ok: covers !== false, ...(covers === undefined ? { detail: 'could not be judged' } : {}) });
+  if (covers === false) return { ok: true, coversObjective: false, checks, detail: `STORED, BUT NOT AS ASKED: note ${noteId} says "${row.body.slice(0, 120)}", which does not cover what was asked ("${objective.slice(0, 160)}")` };
+  return { ok: true, ...(covers ? { coversObjective: true } : {}), checks };
+}
+
+/**
+ * Reads a written file back from disk: it exists and holds exactly the text the call wrote; Core's own parse check of it
+ * (syntaxOk) must not have failed. Whether the file is what the person asked for is not judged here (executed_unverified).
+ */
+export function verifyFileWrite(filePath: string, written: string, check?: { syntaxOk?: boolean | null; syntaxProblem?: string | null }): CallVerification {
+  const checks: VerificationCheck[] = [];
+  let text: string | null = null;
+  try { text = fs.readFileSync(filePath, 'utf8'); } catch { text = null; }
+  checks.push({ name: 'file_exists', ok: text !== null, detail: filePath });
+  if (text === null) return { ok: false, checks, detail: `${filePath} was reported written, but reading it back found no file` };
+  checks.push({ name: 'content_as_written', ok: text === written });
+  if (text !== written) return { ok: false, checks, detail: `${filePath} does not hold the text that was written (read back ${text.length} characters, wrote ${written.length})` };
+  if (check && check.syntaxOk === false) {
+    checks.push({ name: 'parses', ok: false, ...(check.syntaxProblem ? { detail: check.syntaxProblem } : {}) });
+    return { ok: false, checks, detail: `${filePath} was written but does not parse${check.syntaxProblem ? `: ${check.syntaxProblem}` : ''}` };
+  }
+  if (check && check.syntaxOk === true) checks.push({ name: 'parses', ok: true });
+  return { ok: true, checks };
+}
+
+/**
+ * Reads a saved PDF back from disk (it exists, starts with %PDF-, has the size the export reported) and carries the export's
+ * own page count and text extraction. Covers the objective only when text could be extracted from it.
+ */
+export function verifyPdfExport(outputPath: string, reported: { bytes: number; pages: number | null; textChars: number | null }): CallVerification {
+  const checks: VerificationCheck[] = [];
+  let size = -1;
+  let header = '';
+  try {
+    size = fs.statSync(outputPath).size;
+    const buf = Buffer.alloc(5);
+    const fd = fs.openSync(outputPath, 'r');
+    try { fs.readSync(fd, buf, 0, 5, 0); } finally { fs.closeSync(fd); }
+    header = buf.toString('latin1');
+  } catch { /* missing or unreadable */ }
+  checks.push({ name: 'file_exists', ok: size >= 0, detail: outputPath });
+  checks.push({ name: 'pdf_header', ok: header === '%PDF-' });
+  checks.push({ name: 'size_as_reported', ok: size === reported.bytes, detail: `${size} bytes` });
+  checks.push({ name: 'page_count', ok: (reported.pages ?? 0) > 0, detail: reported.pages === null ? 'not measured (pdfinfo unavailable)' : `${reported.pages} page(s)` });
+  const textOk = (reported.textChars ?? 0) > 0;
+  checks.push({ name: 'text_extracted', ok: textOk, detail: reported.textChars === null ? 'not measured (pdftotext unavailable)' : `${reported.textChars} characters` });
+  const persisted = size >= 0 && header === '%PDF-' && size === reported.bytes;
+  if (!persisted) return { ok: false, checks, detail: `${outputPath} was reported saved, but reading it back did not find the same PDF` };
+  return { ok: true, ...(textOk ? { coversObjective: true } : {}), checks };
 }
 
 export interface ReminderObjective {

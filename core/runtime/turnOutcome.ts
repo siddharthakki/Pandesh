@@ -373,9 +373,11 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   const kinds = invocations.filter((i) => i.call).map((i) => ({ ...i, kind: classifyFinishedCall(i.tool, i.call!), v: verificationOf(i.call!.result) }));
   // T13: a producing step that did not work, followed later by a producing step that did, is a recovery. A declined
   // approval is never recovered (the person said no).
-  const recovered = (k: (typeof kinds)[number]) => PRODUCING_TOOL.test(k.tool) && (k.kind === 'refused' || k.kind === 'failed')
+  // A write whose read-back failed (e.g. a file that did not parse) and was then rewritten successfully is recovered too.
+  const readBackBadOf = (k: { v?: CallVerification }) => Boolean(k.v && (!k.v.ok || k.v.coversObjective === false));
+  const recovered = (k: (typeof kinds)[number]) => PRODUCING_TOOL.test(k.tool) && (k.kind === 'refused' || k.kind === 'failed' || (k.kind === 'performed' && readBackBadOf(k)))
     && !/declin|did not approve|didn't approve|not approved/i.test(resultText(k.call!.result))
-    && kinds.some((o) => o.index > k.index && PRODUCING_TOOL.test(o.tool) && o.kind === 'performed' && !(o.v && (!o.v.ok || o.v.coversObjective === false)));
+    && kinds.some((o) => o.index > k.index && PRODUCING_TOOL.test(o.tool) && o.kind === 'performed' && !readBackBadOf(o));
   const checks: JudgedTurn['checks'] = [];
   const refusedInv: typeof kinds = [];
   const failedInv: typeof kinds = [];

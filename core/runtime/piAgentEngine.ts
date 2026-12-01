@@ -97,7 +97,7 @@ import {
 } from '../domain/commitments';
 import { finalizeTaskOutcome, ensureTaskOutcome, listTaskOutcomes, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
-import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyMemoryWrite, verifyReminder } from './callVerifiers';
+import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
@@ -2593,7 +2593,15 @@ export class PiAgentEngine implements EngineAdapter {
         execute: async (_id: string, args: any) => {
           try {
             const n = createNote(db, { title: args.title ? String(args.title) : undefined, body: String(args.body) });
-            return { content: [{ type: 'text', text: `Note saved (id ${n.id}): "${n.title}".` }] };
+            // Verified completion: read the note back; coverage only against the fact the person stated ("Note: …").
+            const askedFact = isMemorySaveIntent(requestText) ? (extractMemoryFact(requestText) || null) : null;
+            const verification = verifyNote(db, n.id, { title: n.title, body: n.body }, askedFact);
+            const saved = `Note saved (id ${n.id}): "${n.title}".`;
+            if (!verification.ok || verification.coversObjective === false) {
+              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'create_note', noteId: n.id, detail: verification.detail, checks: verification.checks }, actor);
+              return { content: [{ type: 'text', text: `${saved}\n${verification.detail}. Tell the user exactly this; do not say it was saved as asked.` }], details: { noteId: n.id, verification } };
+            }
+            return { content: [{ type: 'text', text: saved }], details: { noteId: n.id, verification } };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not save note: ${err.message}` }], isError: true }; }
         },
       },
@@ -3825,7 +3833,11 @@ export class PiAgentEngine implements EngineAdapter {
               if (check.summary) checkNote = `\n${check.summary}`;
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_checked', { path: full, syntaxOk: check.syntaxOk, problem: check.syntaxProblem, ungrounded: check.ungrounded }, actor);
             } catch { /* the write itself stands */ }
-            return { content: [{ type: 'text', text: `Successfully wrote file: ${args.filePath}${unescapeNote}${checkNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' } } };
+            // Verified completion: every write is read back from disk; a file Core could not parse is not verified.
+            const verification = verifyFileWrite(full, String(args.content), outputChecks.get(full));
+            if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
+            const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
+            return { content: [{ type: 'text', text: `Successfully wrote file: ${args.filePath}${unescapeNote}${checkNote}${readBackNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
           }
@@ -5079,7 +5091,10 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           const evidence = outcome.toolInvocation.evidence as Record<string, unknown>;
           const output = typeof evidence.output === 'string' ? evidence.output : JSON.stringify(evidence);
           // The capability's own workspace view (page, screenshot, artifact) travels with the result.
-          const details = evidence.activity ? { activity: evidence.activity } : undefined;
+          // Verified completion: the capability's read-back (e.g. export_document_pdf) reaches judgeTurn in details.verification.
+          const details = evidence.activity || evidence.verification
+            ? { ...(evidence.activity ? { activity: evidence.activity } : {}), ...(evidence.verification ? { verification: evidence.verification } : {}) }
+            : undefined;
           if (outcome.toolInvocation.status !== 'succeeded') {
             return { ...connectorText(`NOT DONE (${String(evidence.resultCategory ?? outcome.toolInvocation.status)}): ${output}`, true), ...(details ? { details } : {}) };
           }
