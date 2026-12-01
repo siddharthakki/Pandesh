@@ -29,6 +29,8 @@ import { registerSecondBrainRoutes } from './secondBrainRoutes';
 import { registerProcessRoutes } from './processRoutes';
 import { registerProjectPortsRoutes } from './projectPortsRoutes';
 import { registerWorkspaceRoutes } from './workspaceRoutes';
+import { registerGpuLeaseRoutes } from './gpuLeaseRoutes';
+import type { InferenceCoordinator } from '../runtime/inference/inferenceCoordinator';
 import { agentScopeForAttempt, assignAgentRun } from '../domain/agents';
 import { sameDataDir } from '../env/dataDir';
 
@@ -220,6 +222,7 @@ export function buildRouter(
   // always gets a fresh local-only OllamaModelBackend.
   gmailSummaryBackend?: ModelBackend,
   bridge?: { dataDir: string },
+  inferenceCoordinator?: InferenceCoordinator,
 ): Router<ApiContext, ApiResult> {
   const router = new Router<ApiContext, ApiResult>();
   const capabilities = capabilityRegistry ?? new GovernedCapabilityRegistry().register(createWorkspaceCapabilityAdapter());
@@ -600,6 +603,8 @@ export function buildRouter(
   if (bridge) registerProjectPortsRoutes(router, { dataDir: bridge.dataDir });
   // --- User workspaces: Social Studio drafts (core/api/workspaceRoutes.ts) ---
   registerWorkspaceRoutes(router);
+  // Build 241: GPU Lease Protocol v1.1 (InferenceLab) + host-only inference operations.
+  if (inferenceCoordinator) registerGpuLeaseRoutes(router, { coordinator: inferenceCoordinator });
 
   // --- Stories ---
   router.get('/v1/stories', (ctx) => {
