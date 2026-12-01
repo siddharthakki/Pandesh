@@ -17,7 +17,7 @@
  */
 import type { CoreDatabase } from '../../db/connection';
 import { recordRuntimeEvent } from '../../domain/runtimeEvents';
-import { decideAcquire, safetyMarginMiB, SAFETY_MIB, type ActiveLease, type CoreResidentModel, type Decision, type GpuView, type LeasePriority, type MemoryView } from './gpuLeaseDecision';
+import { decideAcquire, safetyMarginMiB, SAFETY_MIB, type AcquireRequest, type ActiveLease, type CoreResidentModel, type Decision, type GpuView, type LeasePriority, type MemoryView } from './gpuLeaseDecision';
 import { GpuLeaseStore, toActiveLease, type LeaseRow } from './gpuLeaseStore';
 import { measuredFootprint, measuredRamMiB, memoryView, serverKvType, type InferenceLabStatusReader, type StatusRead } from './inferenceLabStatus';
 import type { EngineAdapter, EngineOpResult, EngineOutcome } from './engineAdapters';
@@ -131,7 +131,7 @@ export class InferenceCoordinator {
     return false;
   }
 
-  private decide(snap: Snapshot, req: { holder: string; priority: LeasePriority; needMiB: number; modelId?: string; engine?: string; numCtx?: number }, safetyMiB = SAFETY_MIB): Decision {
+  private decide(snap: Snapshot, req: AcquireRequest, safetyMiB = SAFETY_MIB): Decision {
     const leases: ActiveLease[] = [
       ...this.store.active().filter((l) => l.holder !== req.holder).map((row) => toActiveLease(row, this.leaseMaterialized(row, snap))),
       ...[...this.tickets.values()].filter((t) => t.reserve && `core:${t.id}` !== req.holder)
