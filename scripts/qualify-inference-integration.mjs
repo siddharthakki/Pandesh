@@ -110,6 +110,16 @@ async function step(name, fn) {
   }
   s.ms = Date.now() - t0;
   s.gpuAfter = labStatus()?.gpu ?? null;
+  // Also re-check right after every step: a change during a step (run 1, 2026-12-01: the owner sent a message 7 s
+  // after the pre-load check) stops the run before the next step instead of at the next load.
+  const after = await ownerConditions();
+  evidence.conditionChecks.push({ after: name, ok: after.ok, reason: after.reason ?? null, at: after.details.at });
+  if (!after.ok) {
+    s.conditionsChangedDuring = after.reason;
+    evidence.steps.push(s);
+    log(`${s.pass ? 'PASS' : 'FAIL'} ${name} (${s.ms} ms) - then conditions changed`);
+    throw new StopQualification(`stopped after "${name}": ${after.reason}`);
+  }
   evidence.steps.push(s);
   log(`${s.pass ? 'PASS' : s.pass === null ? 'NOT RUN' : 'FAIL'} ${name} (${s.ms} ms)${s.note ? ' - ' + s.note : ''}${s.error ? ' - ' + s.error : ''}`);
   return s;
