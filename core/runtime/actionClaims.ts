@@ -418,6 +418,10 @@ export interface LeadStatusInput {
   refused: readonly string[];
   /** Claims the guard withheld in this reply. */
   withheldCount: number;
+  /** judgeTurn's outcome (verified completion), when known. */
+  state?: string;
+  cause?: string;
+  stateReason?: string;
 }
 
 /**
@@ -429,6 +433,16 @@ export interface LeadStatusInput {
 export function leadStatusLine(input: LeadStatusInput): string | null {
   const opening = input.reply.split(/\n\s*\n/).find((p) => p.trim()) ?? '';
   const readsAsSuccess = OPENING_SUCCESS.test(opening) && !OPENING_NEGATED.test(opening);
+  // Verified completion: outcomes only the judged state knows about. The legacy lines below are unchanged.
+  if (input.state === 'unknown') {
+    return `**OUTCOME UNKNOWN** (checked by Pandesh Core): ${input.stateReason ?? input.reason}.`;
+  }
+  if (input.state === 'failed' && (input.cause === 'advice_instead_of_action' || input.cause === 'verification_failed')) {
+    return `**NOT DONE** (checked by Pandesh Core): ${input.stateReason ?? input.reason}.${readsAsSuccess ? ' The model\'s draft below says otherwise; it is wrong where it claims success.' : ''}`;
+  }
+  if (input.state === 'partial' && input.verdict !== 'partial' && (input.cause === 'verification_failed' || input.cause === 'need_uncovered')) {
+    return `**PARTLY DONE** (checked by Pandesh Core): ${input.stateReason ?? input.reason}.${readsAsSuccess ? ' The model\'s draft below says it is finished; it is not.' : ''}`;
+  }
   if (input.verdict === 'partial') {
     return `**PARTLY DONE** (checked by Pandesh Core): ${input.reason}.${readsAsSuccess ? ' The model\'s draft below says it is finished; it is not.' : ''}`;
   }

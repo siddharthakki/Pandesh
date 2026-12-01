@@ -29,6 +29,13 @@ import { nowIso } from './ids';
 export const TASK_OUTCOME_STATUSES = ['in_progress', 'satisfied', 'partial', 'blocked'] as const;
 export type TaskOutcomeStatus = (typeof TASK_OUTCOME_STATUSES)[number];
 
+/**
+ * What a turn achieved, judged by Core from evidence (verified-completion slice 1). A separate dimension from the
+ * attempt's lifecycle status: a completed attempt can carry any of these. `awaiting_approval` is a projection only.
+ */
+export const TASK_OUTCOME_STATES = ['answered', 'verified', 'executed_unverified', 'partial', 'blocked', 'failed', 'unknown', 'awaiting_approval'] as const;
+export type TaskOutcomeState = (typeof TASK_OUTCOME_STATES)[number];
+
 export const TASK_OUTCOME_MAX_OBJECTIVE = 1_000;
 export const TASK_OUTCOME_MAX_CRITERIA = 400;
 export const TASK_OUTCOME_MAX_ITEMS = 20;
@@ -327,10 +334,11 @@ export function finalizeTaskOutcome(
   db: CoreDatabase,
   attemptId: string,
   outcome: { verdict: 'verified' | 'unverified' | 'attempted_failed' | 'conversational' | 'partial'; reason: string; performed: string[]; refused: string[]; failed: string[] },
-  context: { answerMessageId?: string | null } = {},
+  context: { answerMessageId?: string | null; state?: TaskOutcomeState; stateReason?: string } = {},
 ): TaskOutcomeRecord | undefined {
   const existing = getTaskOutcome(db, attemptId);
   if (!existing) return undefined;
+  const legacyLooksDone = outcome.verdict === 'conversational' || outcome.verdict === 'verified';
   // A turn Core recorded as unfinished (a build request that ended with nothing built, or with no reply) is never
   // 'satisfied', whatever the model wrote into update_task_outcome (M0: C01 and F03 ended with the attempt failed and the
   // task record satisfied — a status/outcome contradiction).
@@ -346,9 +354,28 @@ export function finalizeTaskOutcome(
       summary: existing.summary ?? outcome.reason,
     });
   }
+  // Verified completion (slice 1): Core's judged outcome says the work did not (fully) happen although the legacy verdict
+  // looked done (an action answered with advice, a reminder stored at the wrong time, a call that never reported back).
+  // The task record is never left 'satisfied' then.
+  if (legacyLooksDone && context.state && existing.status !== 'blocked') {
+    const why = (context.stateReason ?? outcome.reason).slice(0, TASK_OUTCOME_MAX_BLOCKER);
+    if (context.state === 'blocked') {
+      return updateTaskOutcome(db, { attemptId, status: 'blocked', evidence: existing.evidence, blocker: why, nextAction: existing.nextAction ?? 'Answer the question in the reply, or give what is missing, then ask again.', summary: existing.summary ?? outcome.reason });
+    }
+    if (context.state === 'failed' || context.state === 'partial' || context.state === 'unknown') {
+      return updateTaskOutcome(db, {
+        attemptId,
+        status: 'partial',
+        evidence: existing.evidence,
+        blocker: why,
+        nextAction: existing.nextAction ?? (context.state === 'unknown' ? 'Check whether the action happened before repeating it.' : 'Ask again; Pandesh will do the missing step with its tools.'),
+        summary: existing.summary ?? outcome.reason,
+      });
+    }
+  }
   // The work was blocked by a tool that failed and the reply asked the user how to go on: the task is blocked, with the
   // tool's own error as the blocker (M0 E01).
-  if (outcome.verdict === 'conversational' || outcome.verdict === 'verified') {
+  if (legacyLooksDone) {
     const blocked = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'turn_blocked' ORDER BY sequence DESC LIMIT 1", [attemptId]);
     if (blocked) {
       let blocker = 'a tool this task needs failed';
