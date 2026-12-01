@@ -106,10 +106,18 @@ export class InferenceLabStatusReader {
     const fail = (reason: string): StatusRead => ({ ok: false, reason, readAtMs: this.now(), durationMs: this.now() - started });
     if (!this.exists(this.script)) return fail(`InferenceLab status command not found at ${this.script}`);
     let out: Awaited<ReturnType<RunScript>>;
+    // The reader bounds itself: a runner that never settles (a kill that never completes) must not hold the read, nor
+    // every read after it (they share this in-flight promise). 500 ms of grace lets the runner report its own timeout.
+    let timer: NodeJS.Timeout | undefined;
+    const bound = new Promise<'bound'>((resolve) => { timer = setTimeout(() => resolve('bound'), this.timeoutMs + 500); timer.unref?.(); });
     try {
-      out = await this.run(this.script, this.timeoutMs);
+      const r = await Promise.race([this.run(this.script, this.timeoutMs), bound]);
+      if (r === 'bound') return fail(`status command timed out after ${this.timeoutMs} ms (no answer from the runner)`);
+      out = r;
     } catch (err) {
       return fail(`status command failed to start: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      clearTimeout(timer);
     }
     if (out.timedOut) return fail(`status command timed out after ${this.timeoutMs} ms`);
     // stdout and stderr arrive merged: the status object is the last line that is a JSON object.

@@ -16,7 +16,7 @@
  *               private screen, and a model that can call tools is not permitted to call them. Authorization stays
  *               with the approval gates; nothing in this module grants, widens or replaces one.
  */
-import { detectGpu, type GpuInfo } from './hardwareCapacity';
+import { detectGpuAsync, type GpuInfo } from './hardwareCapacity';
 import { gpuBudgetBytes } from './ollamaModelInfo';
 import { localInstalledModels, type InstalledModel } from './escalation';
 import { APPROVED_LOCAL_MODELS, isApprovedLocalModel } from '../shared/approvedModels';
@@ -134,7 +134,7 @@ export async function snapshotModels(options: SnapshotOptions = {}): Promise<Mod
     : (lastActive && selectedName === lastActive.name ? lastActive.kind : 'unknown');
   const key = `${root}|${selectedName}|${kind}`;
   if (!options.installed && !options.fetchFn && cache && cache.key === key && now - cache.at < SNAPSHOT_TTL_MS) return cache.value;
-  const gpu = options.gpu !== undefined ? options.gpu : detectGpu();
+  const gpu = options.gpu !== undefined ? options.gpu : await detectGpuAsync();
   const budget = gpuBudgetBytes(gpu?.totalVramMb);
   const installed = await (options.installed ? options.installed() : localInstalledModels(root));
   let snapshot: ModelSnapshot;

@@ -26,7 +26,7 @@ import { classifyFailureFingerprint } from '../platform/autoReroute';
 import { providerDeclaresNoChat } from '../domain/empiricalRouting';
 import { cloudProviderLabel } from './attemptModelBackend';
 import type { PreferredCloudModel } from './cloudCredentials';
-import { detectGpu } from './hardwareCapacity';
+import { detectGpuAsync } from './hardwareCapacity';
 import { clearModelInfoCache, estimateModelBytes, gpuBudgetBytes, modelMemoryProfile, showModel, type ModelMemoryProfile } from './ollamaModelInfo';
 import { clearOllamaCapabilitiesCache } from './ollamaCatalog';
 import { APPROVED_LOCAL_MODELS, approvedRank, isApprovedLocalModel } from '../shared/approvedModels';
@@ -623,7 +623,7 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
         needsTools: attempt.kind === 'saath_kar',
         // The routing estimate misses "what's on my screen" (owner test, 2026-11-12): a text-only model cannot answer it.
         needsVision: Boolean(context.modelSelection?.requiredCapabilities?.vision) || needsSight(request.currentMessage),
-        gpuBudgetBytes: gpuBudgetBytes(detectGpu()?.totalVramMb),
+        gpuBudgetBytes: gpuBudgetBytes((await detectGpuAsync())?.totalVramMb),
         direction,
         ...(resourceFailedModels.length ? { resourceFailedModels } : {}),
         // An applied measured selection froze its recovery order (best record for this task class first).

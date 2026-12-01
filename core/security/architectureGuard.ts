@@ -80,6 +80,12 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   'core/runtime/watchdogRoutine.ts',
   // Reads the local GPU's name and VRAM with one fixed-argument `nvidia-smi` query (no caller-supplied input); bounds concurrent GPU workloads.
   'core/runtime/hardwareCapacity.ts',
+  // Frozen-loop watchdog (worker thread): only while Core's event loop is frozen, lists THIS process's own child
+  // processes with one fixed read-only argv (`powershell -Command Get-CimInstance Win32_Process -Filter
+  // "ParentProcessId=<own pid>"`, or `ps --ppid <own pid>`): no shell string from any input, a 30 s timeout, never
+  // overlapping itself; it reports only PID, executable name, parent PID and age (never command lines). It starts
+  // nothing else and stops nothing.
+  'core/runtime/frozenLoopWatchdog.ts',
   // Opens one named everyday app (Notepad, Calculator, a registered app) from a fixed target table, never with
   // arguments, never a shell, script host or installer (deny-list), and probes the result with a fixed `tasklist` argv.
   'core/runtime/appLaunch.ts',
