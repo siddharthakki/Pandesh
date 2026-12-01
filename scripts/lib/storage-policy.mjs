@@ -117,3 +117,40 @@ export function checkGoldenEvidence(dir, { maxBytes = GOLDEN_MAX_BYTES, verifyHa
   for (const r of retained) if (!listed.has(norm(r))) out.violations.push(`retained evidence without a manifest entry: ${r}`);
   return out;
 }
+
+/** The build number a folder's `build-identity.json` records, or null when it is missing or unreadable. */
+export function readBuildNumber(dir) {
+  try {
+    const n = JSON.parse(fs.readFileSync(path.join(dir, 'build-identity.json'), 'utf8')).buildNumber;
+    return Number.isInteger(n) && n > 0 ? n : null;
+  } catch { return null; }
+}
+
+/**
+ * Rollback copies (E:\Pandesh-b<N>…) next to the installed app. Policy: keep the installed app's previous stable build.
+ * The previous stable build is the copy with the highest build number below the installed one, read from each copy's
+ * own build-identity.json and the installed app's (never from a folder name or a hard-coded number). A copy with a
+ * valid exact exception in `.storage-approved` is not counted. Every other copy is extra; a copy without a readable
+ * identity cannot be shown to be the previous stable build, so it is extra too. Nothing is deleted here.
+ *   installedBuild: number | null
+ *   copies: [{ path, buildNumber: number | null }]
+ *   approved: the valid exception map from loadExceptions
+ * Returns { previous: path | null, approved: path[], extra: [{ path, why }] }.
+ */
+export function classifyRollbackCopies(installedBuild, copies, approved) {
+  const known = Number.isInteger(installedBuild);
+  const previous = known
+    ? copies.filter((c) => Number.isInteger(c.buildNumber) && c.buildNumber < installedBuild).sort((a, b) => b.buildNumber - a.buildNumber)[0] ?? null
+    : null;
+  const out = { previous: previous?.path ?? null, approved: [], extra: [] };
+  for (const c of copies) {
+    if (c === previous) continue;
+    if (isApproved(approved, c.path)) { out.approved.push(c.path); continue; }
+    const why = !known ? 'the installed build-identity.json is unreadable, so no copy can be confirmed as the previous stable build'
+      : !Number.isInteger(c.buildNumber) ? 'no readable build-identity.json'
+        : c.buildNumber >= installedBuild ? `build ${c.buildNumber} is not older than the installed build ${installedBuild}`
+          : `build ${c.buildNumber} is older than the previous stable build ${previous.buildNumber}`;
+    out.extra.push({ path: c.path, why });
+  }
+  return out;
+}

@@ -311,7 +311,9 @@ export function verificationOf(result: unknown): CallVerification | undefined {
 export const NEED_TOOLS: Readonly<Record<string, readonly string[]>> = {
   reminder: ['create_reminder', 'schedule_task'],
   memory: ['memory_remember', 'memory_correct'],
-  /** "Note: the supplier delivers on Wednesdays" is kept by a note as well as by a memory write. */
+  /** "Note: the supplier delivers on Wednesdays" asks for an actual note (owner decision 2026-12-01), not a memory write. */
+  note: ['create_note', 'update_note'],
+  /** "Note that …" / "keep this": kept by a note as well as by a memory write. */
   note_or_memory: ['memory_remember', 'memory_correct', 'create_note', 'update_note', 'write_file'],
 };
 
@@ -464,7 +466,7 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   }
   if (input.missingDeliverables) gaps.push(legacy.verdict === 'partial' ? legacy.reason.replace(/^Partly done:\s*/i, '') : `${input.missingDeliverables} deliverable(s) missing`);
   if (input.withheldCount) gaps.push(`${input.withheldCount} claim(s) in the reply had no tool behind them`);
-  for (const n of uncovered) gaps.push(n === 'reminder' ? 'no reminder was created' : n === 'memory' ? 'nothing was saved to memory' : n === 'note_or_memory' ? 'nothing was saved as a note or to memory' : `${n} was not done`);
+  for (const n of uncovered) gaps.push(n === 'reminder' ? 'no reminder was created' : n === 'memory' ? 'nothing was saved to memory' : n === 'note' ? 'nothing was saved as a note' : n === 'note_or_memory' ? 'nothing was saved as a note or to memory' : `${n} was not done`);
   if (gaps.length) {
     const cause = readBackFailed.length ? 'verification_failed' : uncovered.length ? 'need_uncovered' : 'partial';
     return out('partial', cause, `${performed.join(', ')} done, but ${gaps.join('; ')}`);

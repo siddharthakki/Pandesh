@@ -388,6 +388,16 @@ export function parseEverydayIntent(text: string, nowMs: number = Date.now()): E
     return { kind: 'queue_add', instruction: queueAdd[1].trim() };
   }
 
+  // Owner decision 2026-12-01 (Build 240): an explicit prefix decides. "Note: …" is an actual note (Everyday Notes, saved
+  // at once); "Remember: …" and "Remember that …" are persistent memory (Core, behind the memory Allow card), whatever
+  // follows. A "Note:" message that carries more than one sentence also asks for something else, so Core reads it whole.
+  const note = trimmed.match(/^(?:please\s+)?note\s*:\s*(.+)$/i);
+  if (note?.[1]) {
+    const body = note[1].trim();
+    return /[.!?;]\s+\S/.test(body) ? null : { kind: 'remember_note', body };
+  }
+  if (/^(?:please\s+)?remember(?:\s*:|\s+that\b)/i.test(trimmed)) return null;
+
   const remember = trimmed.match(/^(?:please\s+)?remember(?:\s+(?:that|this))?\s+(.+)$/i);
   if (remember?.[1]) {
     const body = remember[1].trim();

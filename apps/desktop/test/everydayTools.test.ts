@@ -11,7 +11,9 @@ afterEach(() => {
 describe('everyday tools intent parsing', () => {
   it('parses remember / find / relative remind phrases', () => {
     const now = Date.parse('2026-09-15T12:00:00.000Z');
-    expect(parseEverydayIntent('Remember that my printer uses A4', now)).toEqual({
+    // Owner decision 2026-12-01 (Build 240): "Note: …" is the quick note; "Remember that …" goes to Core memory.
+    expect(parseEverydayIntent('Remember that my printer uses A4', now)).toBeNull();
+    expect(parseEverydayIntent('Note: my printer uses A4', now)).toEqual({
       kind: 'remember_note',
       body: 'my printer uses A4',
     });

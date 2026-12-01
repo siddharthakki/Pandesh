@@ -23,7 +23,8 @@ describe('"remember ..." goes to durable memory when it is a fact about the pers
 
   it.each([
     'Remember to call Anna tomorrow',
-    'Remember that the invoice is due on Friday',
+    // Owner decision 2026-12-01 (Build 240): "Remember that …" is memory; "Note: …" is the quick note.
+    'Note: the invoice is due on Friday',
     'remember the wifi password is on the fridge',
   ])('stays a quick note: %s', (text) => {
     expect(parseEverydayIntent(text)).toMatchObject({ kind: 'remember_note' });

@@ -178,10 +178,16 @@ describe('classifyRequestKind (B, Rule J guard)', () => {
     expect(requestNeeds('Remember that my dentist is Dr Rao.', kindOpts(true))).toEqual(['memory']);
   });
 
-  it('"Note: …" is kept by a note or by a memory write', () => {
-    expect(requestNeeds('Note: the rice supplier delivers on Wednesdays', kindOpts(true))).toEqual(['note_or_memory']);
-    const j = judge([call('create_note', ok('Note created'))], { needs: ['note_or_memory'] });
-    expect(j.state).toBe('executed_unverified');
+  it('"Note: …" needs an actual note (owner decision 2026-12-01, Build 240); a memory write does not cover it', () => {
+    expect(requestNeeds('Note: the rice supplier delivers on Wednesdays', kindOpts(true))).toEqual(['note']);
+    expect(judge([call('create_note', ok('Note created'))], { needs: ['note'] }).state).toBe('executed_unverified');
+    const memoryOnly = judge([call('memory_remember', ok('{"memoryId":"mem_1"}'))], { needs: ['note'] });
+    expect(memoryOnly.state).toBe('partial');
+    expect(memoryOnly.reason).toMatch(/nothing was saved as a note/);
+  });
+
+  it('"Note that …" (no colon) is still kept by a note or by a memory write', () => {
+    expect(requestNeeds('Note that the rice supplier delivers on Wednesdays', kindOpts(true))).toEqual(['note_or_memory']);
   });
 
   it('a reminder request needs a reminder; a how-to question about reminders needs nothing', () => {
