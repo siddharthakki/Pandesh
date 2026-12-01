@@ -44,9 +44,10 @@ export interface FootprintMeasure { ctx: number; mib: number; provenance: Proven
 
 /**
  * A declared prior for complex tasks, used only while no class evidence meets the M50 policy. It is replaced by
- * measurement, never the other way round.
+ * measurement, never the other way round. 'below' = measured weaker on complex work than the other approved models:
+ * still usable (when it is the only one that fits), ranked last for complex tasks.
  */
-export interface ComplexPrior { fit: 'comfortable' | 'adequate'; provenance: Provenance }
+export interface ComplexPrior { fit: 'comfortable' | 'adequate' | 'below'; provenance: Provenance }
 
 export interface ModelCapabilityEntry {
   model: string;
@@ -144,7 +145,8 @@ export const MODEL_CAPABILITIES: readonly ModelCapabilityEntry[] = Object.freeze
       { ctx: 65_536, mib: 9_474, provenance: FOOTPRINTS_1130 },
     ],
     latency: { ttftMs: 152, tokPerS: 70.21, loadMs: 10_220, provenance: FOOTPRINTS_1130 },
-    complexPrior: { fit: 'adequate', provenance: BENCH_1123 },
+    // 35/60 vs the 26B's 50/60 on code+reason (AISignalCheck, 11-25): weaker on complex work, so it ranks last there.
+    complexPrior: { fit: 'below', provenance: BENCH_1123 },
     classes: {},
     general: { passCount: 24, sampleCount: 24, scenarioCount: 24, provenance: ROUTING_VALIDATION_1130 },
     notes: ['AISignalCheck 35/60 vs Gemma 26B 50/60 (code+reason, num_ctx 8192): weaker on complex work, not measured under Pi.'],

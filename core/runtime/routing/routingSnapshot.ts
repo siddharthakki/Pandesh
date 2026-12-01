@@ -49,11 +49,13 @@ export async function buildRoutingSnapshot(
   const started = now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), opts.budgetMs ?? SNAPSHOT_BUDGET_MS); });
+  // A synchronous throw inside the oracle must not reject the submit: every call goes through a promise and is caught.
+  const safely = <T>(call: () => Promise<T>): Promise<T | undefined> => Promise.resolve().then(call).catch(() => undefined);
   try {
     const work = (async () => {
       const [fit, resident] = await Promise.all([
-        oracle.previewFit(models.map((model) => ({ model, engine: opts.engine ?? 'ollama', numCtx: opts.numCtx }))).catch(() => undefined),
-        oracle.residentModels().catch(() => undefined),
+        safely(() => oracle.previewFit(models.map((model) => ({ model, engine: opts.engine ?? 'ollama', numCtx: opts.numCtx })))),
+        safely(() => oracle.residentModels()),
       ]);
       if (!fit && !resident) return undefined;
       const fitViews = fit ? new Map<string, FitView>(models.map((m) => {
@@ -62,7 +64,9 @@ export async function buildRoutingSnapshot(
       })) : undefined;
       return { ...(fitViews ? { fit: fitViews } : {}), ...(resident ? { resident } : {}), elapsedMs: now() - started } satisfies RoutingSnapshot;
     })();
-    return await Promise.race([work, timeout]);
+    return await Promise.race([work.catch(() => undefined), timeout]);
+  } catch {
+    return undefined;
   } finally {
     if (timer) clearTimeout(timer);
   }

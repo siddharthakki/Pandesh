@@ -50,6 +50,17 @@ describe('measured routing (Build 242)', () => {
     expect(c.ranked[1].behindBecauseOf).toBe('task_fit');
   });
 
+  // Lead review of #168: with the 26B missing, complex work must go to the 27B, not the 12B the table calls weaker.
+  it('without the primary, complex work goes to the 27B; the 12B (weaker on complex work) only when nothing else can run', () => {
+    const complex = profile({ taskClass: 'build', complexity: 'complex', needsTools: true });
+    const c = selectMeasured({ profile: complex, installed: [Q27, G12] });
+    expect(c.model).toBe(Q27);
+    expect(c.ranked.find((r) => r.model === G12)).toMatchObject({ taskFit: 'below', behindBecauseOf: 'task_fit' });
+    expect(selectMeasured({ profile: complex, installed: [Q27, G12], snapshot: snap({ [Q27]: 'refuse', [G12]: 'fits' }) }).model).toBe(G12);
+    // Simple work is unaffected: every qualified model is comfortable and cost decides.
+    expect(selectMeasured({ profile: profile(), installed: [Q27, G12] }).model).toBe(G12);
+  });
+
   it('puts a model that would have to wait for the GPU behind every model that can run now', () => {
     const c = selectMeasured({ profile: profile({ taskClass: 'build', complexity: 'complex', needsTools: true }), installed: ALL, snapshot: snap({ [G26]: 'wait', [Q27]: 'refuse', [G12]: 'fits' }) });
     expect(c.ranked.map((r) => [r.model, r.behindBecauseOf])).toEqual([[G12, null], [G26, 'gpu_wait']]);
@@ -104,6 +115,7 @@ describe('measured routing (Build 242)', () => {
   });
 
   it('ranks escalation by the record for the task, excluding models that already tried', () => {
-    expect(rankForEscalation({ profile: profile({ taskClass: 'build', needsTools: true }), installed: ALL, usedModels: [G26] })).toEqual([G12, Q27]);
+    // The 12B's complex prior is 'below' (weaker on complex work), so after the 26B the 27B comes first.
+    expect(rankForEscalation({ profile: profile({ taskClass: 'build', needsTools: true }), installed: ALL, usedModels: [G26] })).toEqual([Q27, G12]);
   });
 });

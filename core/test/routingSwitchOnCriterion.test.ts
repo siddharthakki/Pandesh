@@ -54,6 +54,29 @@ describe('switch-on criterion for measured routing (D2)', () => {
     for (const p of prompts) expect(md).not.toContain(p.text.slice(0, 25));
   });
 
+  // Lead review of #168 (nits): a missing timing is a gap, never 0 ms; a row whose turn errored counts as a failure.
+  it('a missing turn timing is a gap that fails the gate, never 0 ms', () => {
+    const noTiming = rows(() => true).map((r) => (r.model === G26 && r.id === 'chat-01' ? { ...r, totalMs: null } : r));
+    const r = evaluateSwitchOn({ rows: noTiming, prompts, table: MODEL_CAPABILITIES });
+    expect(r.scenarios[0].failures.join('\n')).toMatch(/chat-01: no turn timing recorded/);
+    expect(r.scenarios[0].static.medianMs).toBe(5_000);
+  });
+
+  it('a row whose turn errored counts as a failed turn, not as a missing one', () => {
+    const errored = rows(() => true).map((r) => (r.model === G26 && r.id === 'chat-01' ? { ...r, error: 'POST /v1/submit -> 500', success: true, toolSelectionOk: true } : r));
+    const gate = evaluateSwitchOn({ rows: errored, prompts, table: MODEL_CAPABILITIES }).scenarios[0];
+    expect(gate.static.perClass.chat).toBeCloseTo(0.8); // 4 of 5 chat prompts, not 5 of 5
+    expect(gate.failures.join('\n')).not.toMatch(/chat-01: fewer than 2/);
+  });
+
+  it('reports a primary-missing scenario where complex work goes to the 27B, not the 12B', () => {
+    const r = evaluateSwitchOn({ rows: rows(() => true), prompts, table: MODEL_CAPABILITIES });
+    const missing = r.scenarios.find((s) => s.scenario === 'primary_missing')!;
+    expect(missing.gated).toBe(false);
+    const complexIds = prompts.filter((p) => p.complexity === 'complex').map((p) => p.id);
+    expect(missing.picks.filter((p) => complexIds.includes(p.id)).every((p) => p.measured === Q27 && p.static === Q27)).toBe(true);
+  });
+
   // The real gate. Run after the qualification: ROUTING_QUAL_RESULTS=<run folder> npx vitest run ... routingSwitchOnCriterion
   const runDir = process.env.ROUTING_QUAL_RESULTS;
   it.skipIf(!runDir)('qualification run meets the switch-on criterion', () => {

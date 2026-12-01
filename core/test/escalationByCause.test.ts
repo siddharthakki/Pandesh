@@ -46,7 +46,12 @@ describe('maybeEscalate / maybeAutoReroute by cause (Build 242)', () => {
   let db: CoreDatabase;
   let conversationId: string;
   let n = 0;
-  const deps = () => ({ db, actor: 'test', installedModels: async () => INSTALLED, isMutatingTool: (t: string) => t === 'write_file', mutate: <T,>(fn: () => T) => fn() });
+  // The cause gate acts only with measured routing 'on'; the shadow block below proves the default changes nothing.
+  const deps = (routingMode: 'on' | 'shadow' | 'off' = 'on') => ({ db, actor: 'test', installedModels: async () => INSTALLED, isMutatingTool: (t: string) => t === 'write_file', mutate: <T,>(fn: () => T) => fn(), routingMode });
+  const rerouteDeps = (routingMode: 'on' | 'shadow' | 'off') => ({
+    db, actor: 'test', cooldowns: new FailureCooldowns(), isMutatingTool: () => false, routingMode,
+    environment: () => ({ models: [], reachableLocalKeys: new Set<string>(), connectedProviders: new Set<string>(), catalog: undefined as never }),
+  });
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'escalation-cause-'));
     db = openCoreDatabase(path.join(dir, 'core.db')).db;
@@ -89,7 +94,8 @@ describe('maybeEscalate / maybeAutoReroute by cause (Build 242)', () => {
     fail(a, `${G26} timed out loading after 180 s: the local model server is busy or out of GPU memory`);
     expect(await maybeEscalate(deps(), a)).toBeUndefined();
     expect(JSON.parse(skipped(a)!.metadata)).toMatchObject({ cause: 'load_timeout', action: 'report' });
-    expect(chat().at(-1)).toMatch(/^\*\*Not handed to another model:\*\* the model did not finish loading/);
+    // One attempt, nothing freed: the line says exactly that, never "twice".
+    expect(chat().at(-1)).toBe('**Not handed to another model:** the model did not finish loading.');
   });
 
   it('out of GPU memory steps down to the smaller model for Auto and is reported for an explicit pick', async () => {
@@ -105,7 +111,20 @@ describe('maybeEscalate / maybeAutoReroute by cause (Build 242)', () => {
     fail(pick, `${G26} was not loaded: does not fit beside the other GPU users (oom)`);
     expect(await maybeEscalate(deps(), pick)).toBeUndefined();
     expect(JSON.parse(skipped(pick)!.metadata)).toMatchObject({ cause: 'oom', action: 'report' });
-    expect(chat().at(-1)).toMatch(/the model you picked does not fit/);
+    // Nothing freed memory on this build, so the line does not say it did.
+    expect(chat().at(-1)).toBe('**Not handed to another model:** the model you picked does not fit in graphics memory right now.');
+  });
+
+  it('after an out-of-memory step-down, a later capability failure never picks a model bigger than the one that could not run', async () => {
+    const first = submit('Write the summary to summary.md', G26);
+    fail(first, `${G26} was not loaded: does not fit beside the other GPU users (oom)`);
+    const stepped = await maybeEscalate(deps(), first);
+    expect(getAttemptContext(db, stepped!.id).selectedModel).toBe(G12);
+    unfinished(stepped!.id); // the 12B then built nothing: a capability failure, which normally goes up
+    expect(await maybeEscalate(deps(), stepped!.id)).toBeUndefined();
+    const exhausted = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'escalation_exhausted'", [stepped!.id]);
+    expect(JSON.parse(exhausted!.metadata).reason).toMatch(/bigger than one that already could not run/);
+    expect(db.get("SELECT 1 AS x FROM attempts a JOIN attempt_contexts c ON c.attemptId = a.id WHERE a.predecessorAttemptId = ?", [stepped!.id])).toBeUndefined();
   });
 
   it('a connector failure and a policy refusal are not handed to another model', async () => {
@@ -126,9 +145,44 @@ describe('maybeEscalate / maybeAutoReroute by cause (Build 242)', () => {
     const a = submit('Summarise my notes', G26);
     event(a, 'model_loading_finished', { phase: 'loading', ok: false, timedOut: true });
     fail(a, `${G26} timed out loading after 180 s: the local model server is busy or out of GPU memory`);
-    const env = () => ({ models: [], reachableLocalKeys: new Set<string>(), connectedProviders: new Set<string>(), catalog: undefined as never });
-    expect(await maybeAutoReroute({ db, actor: 'test', environment: env, cooldowns: new FailureCooldowns(), isMutatingTool: () => false }, a)).toBeUndefined();
+    expect(await maybeAutoReroute(rerouteDeps('on'), a)).toBeUndefined();
     const declined = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'attempt_reroute_declined'", [a]);
     expect(JSON.parse(declined!.metadata).reason).toMatch(/load timeout: .*escalation decides/);
+  });
+
+  // Lead review of #168: shadow (the default) must change nothing; it only records what the gate would have done.
+  describe('in shadow and off, today\'s ladder runs unchanged', () => {
+    for (const mode of ['shadow', 'off'] as const) {
+      it(`${mode}: a load timeout still goes up the ladder as before; the gate's decision is only recorded`, async () => {
+        const a = submit(`Summarise my notes (${mode})`, G26);
+        event(a, 'model_loading_finished', { phase: 'loading', ok: false, timedOut: true, durationMs: 180_000 });
+        fail(a, `${G26} timed out loading after 180 s: the local model server is busy or out of GPU memory`);
+        const before = chat().length;
+        const next = await maybeEscalate(deps(mode), a);
+        expect(getAttemptContext(db, next!.id).selectedModel).toBe(Q27); // exactly what main does
+        expect(skipped(a)).toBeUndefined();
+        const observed = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'escalation_cause_observed'", [a]);
+        expect(JSON.parse(observed!.metadata)).toMatchObject({ cause: 'load_timeout', wouldDo: 'report', mode });
+        expect(chat().slice(before).join('\n')).not.toMatch(/Not handed to another model/);
+      });
+
+      it(`${mode}: Auto reroute is not declined for the cause; it is only recorded`, async () => {
+        const a = submit(`Summarise my notes again (${mode})`, G26);
+        event(a, 'model_loading_finished', { phase: 'loading', ok: false, timedOut: true });
+        fail(a, `${G26} timed out loading after 180 s: the local model server is busy or out of GPU memory`);
+        await maybeAutoReroute(rerouteDeps(mode), a);
+        const declined = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'attempt_reroute_declined'", [a]);
+        expect(JSON.parse(declined?.metadata ?? '{}').reason ?? '').not.toMatch(/escalation decides/);
+        expect(db.get("SELECT 1 AS x FROM runtime_events WHERE entityId = ? AND eventType = 'reroute_cause_observed'", [a])).toBeTruthy();
+      });
+
+      it(`${mode}: a failed load with an outcome word ("(oom)") reaches escalation only in 'on', as before`, async () => {
+        const a = submit(`Write the summary (${mode})`, G26);
+        fail(a, `${G26} was not loaded: does not fit beside the other GPU users (oom)`);
+        expect(await maybeEscalate(deps(mode), a)).toBeUndefined();
+        expect(db.get("SELECT 1 AS x FROM runtime_events WHERE entityId = ? AND eventType LIKE 'escalation%'", [a])).toBeUndefined();
+        expect(db.get('SELECT 1 AS x FROM attempts WHERE predecessorAttemptId = ?', [a])).toBeUndefined();
+      });
+    }
   });
 });

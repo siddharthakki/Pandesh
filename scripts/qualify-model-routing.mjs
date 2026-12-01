@@ -21,8 +21,10 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { isProductionActivityReason, planResidencyCleanup } from './lib/routing-qual-cleanup.mjs';
 
 const SCRATCH_PROFILE = 'D:\\PandeshP0Dev\\profile';
+const SCRATCH_CORE_PORT = 3992;
 const PROD_PROFILE = path.join(process.env.LOCALAPPDATA ?? '', 'KarkeDikha', 'desktop');
 const OLLAMA = process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434';
 const APPROVED = ['gemma4:26b-a4b-it-qat', 'qwen3.8:27b-mtp-q4_K_M', 'gemma4:12b'];
@@ -61,7 +63,8 @@ async function guards() {
   let scratch;
   try {
     scratch = readCoreRecord(SCRATCH_PROFILE);
-    if (scratch.port === 3030) reasons.push('scratch core.json names port 3030 (production port)');
+    // Only the scratch Core (safe-launch.mjs) is ever driven: its Core port is 3992. Anything else is refused.
+    if (scratch.port !== SCRATCH_CORE_PORT) reasons.push(`scratch core.json names port ${scratch.port}, not the scratch Core port ${SCRATCH_CORE_PORT}`);
     else await getJson(`http://127.0.0.1:${scratch.port}/v1/health`, null, 3_000);
   } catch (e) { reasons.push(`scratch Core not answering (${String(e.message).slice(0, 80)})`); }
   try {
@@ -81,18 +84,38 @@ async function guards() {
     const q = await getJson('http://127.0.0.1:8188/queue', null, 2_000);
     if ((q.queue_running?.length ?? 0) + (q.queue_pending?.length ?? 0) > 0) reasons.push('ComfyUI queue is not empty');
   } catch { /* ComfyUI not running: fine */ }
-  return { ok: reasons.length === 0, reasons, scratch };
+  return { ok: reasons.length === 0, reasons, scratch, productionActive: reasons.some(isProductionActivityReason) };
+}
+
+/** Models production is using or about to use (read-only): its picker selection and its model calls of the last 30 min. */
+function productionModels() {
+  const models = new Set();
+  try {
+    const sel = JSON.parse(fs.readFileSync(path.join(PROD_PROFILE, 'selected-model.json'), 'utf8')).model;
+    if (typeof sel === 'string' && sel !== '__auto__') models.add(sel);
+  } catch { /* no stored pick */ }
+  try {
+    const db = new DatabaseSync(path.join(PROD_PROFILE, 'core.db'), { readOnly: true });
+    const since = new Date(Date.now() - 30 * 60_000).toISOString();
+    for (const r of db.prepare("SELECT DISTINCT json_extract(metadata, '$.model') AS m FROM runtime_events WHERE eventType IN ('model_call', 'model_loading_started') AND createdAt >= ?").all(since)) if (r.m) models.add(String(r.m));
+    db.close();
+  } catch { /* unknown: treated as "every resident model may be production's" below */ return null; }
+  return [...models];
 }
 
 // ---------- Ollama residency (restore at the end) ----------
 async function residentNow() {
   try { return ((await getJson(`${OLLAMA}/api/ps`, null, 5_000)).models ?? []).map((m) => ({ name: m.name, ctx: m.context_length ?? NUM_CTX })); } catch { return []; }
 }
-async function restore(before) {
+async function restore(before, { productionActive }) {
   const now = await residentNow();
   if (before.map((m) => m.name).sort().join() === now.map((m) => m.name).sort().join()) return 'unchanged';
-  for (const m of now) if (!before.some((b) => b.name === m.name)) await fetch(`${OLLAMA}/api/generate`, { method: 'POST', body: JSON.stringify({ model: m.name, keep_alive: 0 }) }).catch(() => {});
-  for (const m of before) await fetch(`${OLLAMA}/api/generate`, { method: 'POST', body: JSON.stringify({ model: m.name, prompt: '', keep_alive: '30m', options: { num_ctx: m.ctx } }), signal: AbortSignal.timeout(180_000) }).catch(() => {});
+  // Production in use: an unknown production model set means every resident model may be production's (unload nothing).
+  const prodModels = productionActive ? (productionModels() ?? now.map((m) => m.name)) : [];
+  const plan = planResidencyCleanup({ before: before.map((m) => m.name), now: now.map((m) => m.name), runModels: models, productionActive, productionModels: prodModels });
+  for (const name of plan.unload) await fetch(`${OLLAMA}/api/generate`, { method: 'POST', body: JSON.stringify({ model: name, keep_alive: 0 }) }).catch(() => {});
+  for (const m of before.filter((b) => plan.reload.includes(b.name))) await fetch(`${OLLAMA}/api/generate`, { method: 'POST', body: JSON.stringify({ model: m.name, prompt: '', keep_alive: '30m', options: { num_ctx: m.ctx } }), signal: AbortSignal.timeout(180_000) }).catch(() => {});
+  if (productionActive) return `production in use: left as is${plan.unload.length ? `, released own scratch model ${plan.unload.join(', ')}` : ''}`;
   const after = await residentNow();
   return before.every((b) => after.some((a) => a.name === b.name)) ? 'restored' : `restore incomplete (now: ${after.map((a) => a.name).join(', ') || 'none'})`;
 }
@@ -204,47 +227,53 @@ function summarize(rows) {
 }
 
 // ---------- main ----------
-const g = await guards();
-if (!g.ok) { console.log(JSON.stringify({ result: 'skipped', reasons: g.reasons })); process.exit(0); }
-const prompts = promptSet.prompts.filter((p) => !only || only.has(p.id));
-const perClass = prompts.reduce((m, p) => ({ ...m, [p.class]: (m[p.class] ?? 0) + 1 }), {});
-const repsFor = (p) => Math.max(baseReps, Math.ceil(5 / perClass[p.class])); // M50: ≥5 samples per class
-const plan = models.flatMap((model) => prompts.flatMap((p) => Array.from({ length: repsFor(p) }, (_, i) => ({ model, p, rep: i + 1 }))));
-fs.mkdirSync(outDir, { recursive: true });
-fs.mkdirSync(sandbox, { recursive: true });
-if (flag('--dry-run')) {
-  console.log(JSON.stringify({ result: 'dry-run', runId, turns: plan.length, perClass, outDir, sandbox }));
-  fs.rmSync(sandboxRoot, { recursive: true, force: true });
-  process.exit(0);
-}
-const before = await residentNow();
-const rows = [];
-let stopped = null;
-const cleanup = async () => {
-  const r = await restore(before).catch((e) => `restore failed: ${e.message}`);
-  fs.rmSync(sandboxRoot, { recursive: true, force: true });
-  if (rows.length) summarize(rows);
-  console.log(JSON.stringify({ result: stopped ? 'stopped' : 'done', runId, turns: rows.length, of: plan.length, stopped, residency: r, outDir }));
-};
-process.on('SIGINT', () => { stopped = 'interrupted'; });
-try {
-  for (const step of plan) {
-    if (stopped) break;
-    const g2 = await guards();
-    if (!g2.ok) { stopped = g2.reasons.join('; '); break; }
-    // Fresh fixtures for every turn: one turn's files never decide another's check.
-    fs.rmSync(sandbox, { recursive: true, force: true });
-    fs.mkdirSync(sandbox, { recursive: true });
-    for (const [name, body] of Object.entries(promptSet.fixtures)) fs.writeFileSync(path.join(sandbox, name), body);
-    try {
-      const row = await runTurn(g2.scratch, step.model, step.p, step.rep);
-      rows.push(row);
-    } catch (e) {
-      rows.push({ runId, model: step.model, id: step.p.id, class: step.p.class, rep: step.rep, success: false, toolSelectionOk: false, error: String(e.message).slice(0, 160) });
-    }
-    fs.appendFileSync(path.join(outDir, 'results.jsonl'), `${JSON.stringify(rows[rows.length - 1])}\n`);
-    console.log(`${rows.length}/${plan.length} ${step.model} ${step.p.id}#${step.rep} ${rows[rows.length - 1].success ? 'PASS' : 'fail'}`);
+// Returns instead of process.exit(): on Windows, exiting while fetch sockets are still closing aborts Node (libuv assert).
+async function main() {
+  const g = await guards();
+  if (!g.ok) { console.log(JSON.stringify({ result: 'skipped', reasons: g.reasons })); return; }
+  const prompts = promptSet.prompts.filter((p) => !only || only.has(p.id));
+  const perClass = prompts.reduce((m, p) => ({ ...m, [p.class]: (m[p.class] ?? 0) + 1 }), {});
+  const repsFor = (p) => Math.max(baseReps, Math.ceil(5 / perClass[p.class])); // M50: ≥5 samples per class
+  const plan = models.flatMap((model) => prompts.flatMap((p) => Array.from({ length: repsFor(p) }, (_, i) => ({ model, p, rep: i + 1 }))));
+  if (flag('--dry-run')) {
+    console.log(JSON.stringify({ result: 'dry-run', runId, turns: plan.length, perClass, outDir, sandbox }));
+    return;
   }
-} finally {
-  await cleanup();
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.mkdirSync(sandbox, { recursive: true });
+  const before = await residentNow();
+  const rows = [];
+  let stopped = null;
+  let stoppedForProduction = false;
+  const cleanup = async () => {
+    // After a stop because production became active, nothing production may be using is unloaded and nothing is loaded.
+    const r = await restore(before, { productionActive: stoppedForProduction }).catch((e) => `restore failed: ${e.message}`);
+    fs.rmSync(sandboxRoot, { recursive: true, force: true });
+    if (rows.length) summarize(rows);
+    console.log(JSON.stringify({ result: stopped ? 'stopped' : 'done', runId, turns: rows.length, of: plan.length, stopped, residency: r, outDir }));
+  };
+  process.on('SIGINT', () => { stopped = 'interrupted'; });
+  try {
+    for (const step of plan) {
+      if (stopped) break;
+      const g2 = await guards();
+      if (!g2.ok) { stopped = g2.reasons.join('; '); stoppedForProduction = g2.productionActive; break; }
+      // Fresh fixtures for every turn: one turn's files never decide another's check.
+      fs.rmSync(sandbox, { recursive: true, force: true });
+      fs.mkdirSync(sandbox, { recursive: true });
+      for (const [name, body] of Object.entries(promptSet.fixtures)) fs.writeFileSync(path.join(sandbox, name), body);
+      try {
+        const row = await runTurn(g2.scratch, step.model, step.p, step.rep);
+        rows.push(row);
+      } catch (e) {
+        rows.push({ runId, model: step.model, id: step.p.id, class: step.p.class, rep: step.rep, success: false, toolSelectionOk: false, error: String(e.message).slice(0, 160) });
+      }
+      fs.appendFileSync(path.join(outDir, 'results.jsonl'), `${JSON.stringify(rows[rows.length - 1])}\n`);
+      console.log(`${rows.length}/${plan.length} ${step.model} ${step.p.id}#${step.rep} ${rows[rows.length - 1].success ? 'PASS' : 'fail'}`);
+    }
+  } finally {
+    await cleanup();
+  }
 }
+
+await main();

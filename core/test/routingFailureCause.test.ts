@@ -25,10 +25,21 @@ describe('failure cause → recovery (Build 242)', () => {
     for (const engineOutcome of ['oom', 'partial_offload'] as const) {
       const cause = classifyTurnFailure({ ...base, lifecycle: 'failed', engineOutcome });
       expect(causeAllowsStrongerModel(cause)).toBe(false);
-      expect(recoveryFor(cause, auto)).toEqual({ kind: 'free_and_retry_same' });
-      expect(recoveryFor(cause, { ...auto, retriedAfterFree: true })).toEqual({ kind: 'step_down' });
-      expect(recoveryFor(cause, { ...explicit, retriedAfterFree: true }).kind).toBe('report');
+      expect(recoveryFor(cause, { ...auto, canFreeMemory: true })).toEqual({ kind: 'free_and_retry_same' });
+      expect(recoveryFor(cause, { ...auto, canFreeMemory: true, retriedAfterFree: true })).toEqual({ kind: 'step_down' });
+      expect(recoveryFor(cause, { ...explicit, canFreeMemory: true, retriedAfterFree: true }).kind).toBe('report');
     }
+  });
+
+  // Lead review of #168: the text says only what happened. Without a way to free memory there is no retry, and no "twice".
+  it('without a way to free memory: no same-model retry, and no claim of a retry or of freed memory', () => {
+    const timeout = recoveryFor('load_timeout', auto);
+    expect(timeout).toEqual({ kind: 'report', reason: 'the model did not finish loading' });
+    expect(recoveryFor('load_timeout', { ...auto, canFreeMemory: true, retriedAfterFree: true })).toEqual({ kind: 'report', reason: 'the model did not finish loading, twice' });
+    expect(recoveryFor('oom', auto)).toEqual({ kind: 'step_down' });
+    const pick = recoveryFor('oom', explicit);
+    expect(pick).toEqual({ kind: 'report', reason: 'the model you picked does not fit in graphics memory right now' });
+    expect(JSON.stringify(pick)).not.toMatch(/freed/);
   });
 
   it('a lease refusal steps down for Auto and is reported for an explicit pick; nothing is ever killed', () => {

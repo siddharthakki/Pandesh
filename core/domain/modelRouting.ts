@@ -86,6 +86,8 @@ export interface RouteModelOptions {
   contextWindowOverrideTokens?: number;
   /** Build 242 measured routing; omitted or mode 'off' keeps the static chain. */
   measured?: MeasuredRoutingInput;
+  /** Test seam: the measured selector (defaults to selectMeasured). */
+  select?: typeof selectMeasured;
 }
 
 /** Pure, deterministic request-kind routing over a Core-observed catalog. */
@@ -120,24 +122,32 @@ export function routeModel(
   let measuredRouting: MeasuredRoutingEvidence | undefined;
   let taskProfile: TaskProfile | undefined;
   if (options.measured && options.measured.mode !== 'off') {
-    taskProfile = estimateTaskProfile({ ...options.measured.task, mode: resolvedMode, ...(profile ? { profile } : {}) });
-    const choice = selectMeasured({ profile: taskProfile, installed: catalog.models, approved: chain, tableVersion: MODEL_CAPABILITY_TABLE_VERSION, ...(options.measured.snapshot ? { snapshot: options.measured.snapshot } : {}) });
-    const applied = options.measured.mode === 'on' && choice.model !== null;
-    measuredRouting = {
-      mode: options.measured.mode,
-      taskClass: taskProfile.taskClass,
-      complexity: taskProfile.complexity,
-      signals: taskProfile.signals,
-      measuredModel: choice.model,
-      staticModel,
-      applied,
-      why: choice.why,
-      ranked: choice.ranked,
-      excluded: choice.excluded,
-      ...(options.measured.snapshot ? { snapshotMs: options.measured.snapshot.elapsedMs } : {}),
-      policy: choice.policy,
-      tableVersion: MODEL_CAPABILITY_TABLE_VERSION,
-    };
+    // Runs inside the submit transaction: it fails soft. Any error leaves the static selection and records nothing, so
+    // measured routing can never stop a message from being sent.
+    try {
+      const measuredProfile = estimateTaskProfile({ ...options.measured.task, mode: resolvedMode, ...(profile ? { profile } : {}) });
+      const choice = (options.select ?? selectMeasured)({ profile: measuredProfile, installed: catalog.models, approved: chain, tableVersion: MODEL_CAPABILITY_TABLE_VERSION, ...(options.measured.snapshot ? { snapshot: options.measured.snapshot } : {}) });
+      const applied = options.measured.mode === 'on' && choice.model !== null;
+      measuredRouting = {
+        mode: options.measured.mode,
+        taskClass: measuredProfile.taskClass,
+        complexity: measuredProfile.complexity,
+        signals: measuredProfile.signals,
+        measuredModel: choice.model,
+        staticModel,
+        applied,
+        why: choice.why,
+        ranked: choice.ranked,
+        excluded: choice.excluded,
+        ...(options.measured.snapshot ? { snapshotMs: options.measured.snapshot.elapsedMs } : {}),
+        policy: choice.policy,
+        tableVersion: MODEL_CAPABILITY_TABLE_VERSION,
+      };
+      taskProfile = measuredProfile;
+    } catch {
+      measuredRouting = undefined;
+      taskProfile = undefined;
+    }
   }
   const selectedModel = measuredRouting?.applied && measuredRouting.measuredModel ? measuredRouting.measuredModel : staticModel;
 

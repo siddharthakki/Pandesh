@@ -50,4 +50,15 @@ describe('routeModel with measured routing (Build 242)', () => {
     const r = routeModel('baat_kar', undefined, catalog, { measured: { mode: 'on', task: { text: 'What is in this picture?', hasImage: true } } });
     expect(r.requiredCapabilities.vision).toBe(true);
   });
+
+  // Lead review of #168: the measured work runs inside the submit transaction and must fail soft.
+  it('an error in measured routing leaves the static selection and records nothing, in shadow and on', () => {
+    const boom = () => { throw new Error('selector bug'); };
+    for (const mode of ['shadow', 'on'] as const) {
+      const r = routeModel('baat_kar', undefined, catalog, { measured: { mode, task: { text } }, select: boom });
+      expect(r.selectedModel).toBe(G26);
+      expect(r.selectionReason).toBe('Core selected the first installed model in the preference chain.');
+      expect(r).not.toHaveProperty('measuredRouting');
+    }
+  });
 });

@@ -76,6 +76,8 @@ export const LARGE_CONTEXT_TOKENS = 12_000;
 const FILE_PATH = /[a-z]:\\|\\\\|[\w-]+\.(?:txt|md|csv|json|html?|py|js|ts|pdf|docx?|xlsx?)\b/i;
 const FILE_WRITE = /\b(?:write|save|create|make|export|put)\b[^.?!]{0,80}\b(?:file|folder|\.(?:txt|md|csv|json|html?|py|js|ts|pdf|docx?|xlsx?))\b|\binto\s+\S*[\\/]/i;
 const CODE_ARTIFACT = /\b(?:html|css|javascript|python|script|program|app|web ?page|csv|spreadsheet|function)\b/i;
+/** A source file named in a request made inside a workspace: code work. A PDF, note or document is not. */
+const CODE_FILE = /\b[\w-]+\.(?:py|js|mjs|cjs|ts|tsx|jsx|html?|css|json|sh|ps1|java|go|rs|cs|cpp|c|h)\b/i;
 
 export function estimateTaskProfile(input: TaskProfileInput): TaskProfile {
   const text = String(input.text ?? '');
@@ -114,7 +116,7 @@ export function estimateTaskProfile(input: TaskProfileInput): TaskProfile {
     || (parts.length > 1 && kind === 'action' && groups.size > 0)
     || (writesFile && READS_FIRST.test(text))) {
     taskClass = 'multi_step'; complexity = 'complex';
-  } else if ((makes || writesFile) && (inGroups(BUILD_GROUPS) || CODE_ARTIFACT.test(text) || (input.hasWorkspace && mentionsFile))) {
+  } else if ((makes || writesFile) && (inGroups(BUILD_GROUPS) || CODE_ARTIFACT.test(text) || (input.hasWorkspace && CODE_FILE.test(text)))) {
     taskClass = 'build'; complexity = 'complex';
   } else if (needs.length > 0 || (groups.size > 0 && onlyIn(EVERYDAY_GROUPS)) || /\b(?:what time|time is it|calculate|convert)\b/i.test(text)) {
     taskClass = 'everyday_action'; complexity = 'simple';

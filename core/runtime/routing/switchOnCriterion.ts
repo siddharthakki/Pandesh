@@ -22,10 +22,11 @@ import { selectMeasured, type RoutingSnapshot } from './measuredRouting';
 import { APPROVED_LOCAL_MODELS } from '../../shared/approvedModels';
 import type { ModelCapabilityEntry, TaskClass } from '../../shared/modelCapabilities';
 import { assessQualification } from '../../domain/empiricalRouting';
+import { isMemorySaveIntent } from '../piAgentEngine';
 
 export interface QualRow { model: string; id: string; class: string; success: boolean; toolSelectionOk: boolean; totalMs?: number | null; error?: string }
 export interface QualPrompt { id: string; class: string; complexity: string; text: string }
-export interface Scenario { name: string; gated: boolean; snapshot?: RoutingSnapshot }
+export interface Scenario { name: string; gated: boolean; snapshot?: RoutingSnapshot; /** Installed approved models in this scenario; defaults to the run's. */ installed?: readonly string[] }
 
 export interface PolicyScore { success: number; toolSelection: number; medianMs: number | null; perClass: Record<string, number> }
 export interface ScenarioResult {
@@ -38,8 +39,11 @@ export interface ScenarioResult {
   pass: boolean;
 }
 
-const MEMORY_SAVE = /^(?:remember that|forget that|note\s*:)/i;
-const median = (xs: number[]) => { const s = xs.filter(Number.isFinite).sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null; };
+/** A missing timing is no timing: never Number(null) = 0 ms. */
+const median = (xs: ReadonlyArray<number | null | undefined>) => {
+  const s = xs.filter((x): x is number => typeof x === 'number' && Number.isFinite(x)).sort((a, b) => a - b);
+  return s.length ? s[Math.floor(s.length / 2)] : null;
+};
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 
 export function defaultScenarios(models: readonly string[] = APPROVED_LOCAL_MODELS): Scenario[] {
@@ -48,6 +52,8 @@ export function defaultScenarios(models: readonly string[] = APPROVED_LOCAL_MODE
     { name: 'gpu_free', gated: true },
     { name: 'comfyui_resident', gated: false, snapshot: { fit: new Map([[primary, { verdict: 'refuse' }], [retained, { verdict: 'refuse' }], [small, { verdict: 'fits' }]]), elapsedMs: 0 } },
     { name: 'small_model_resident', gated: false, snapshot: { fit: new Map([[primary, { verdict: 'fits_after_evicting_idle' }], [retained, { verdict: 'fits_after_evicting_idle' }], [small, { verdict: 'fits' }]]), resident: new Set([small]), elapsedMs: 0 } },
+    // The primary not installed (or removed): complex work must go to the retained model, not the small one.
+    { name: 'primary_missing', gated: false, installed: [retained, small] },
   ];
 }
 
@@ -59,33 +65,37 @@ export function evaluateSwitchOn(input: {
   scenarios?: readonly Scenario[];
   sandbox?: string;
 }): { pass: boolean; scenarios: ScenarioResult[] } {
-  const installed = input.installed ?? APPROVED_LOCAL_MODELS;
-  const staticModel = APPROVED_LOCAL_MODELS.find((m) => installed.includes(m))!;
-  const rowsFor = (model: string, id: string) => input.rows.filter((r) => r.model === model && r.id === id && !r.error);
+  const runInstalled = input.installed ?? APPROVED_LOCAL_MODELS;
+  // A row whose turn errored is a failed turn, never dropped (dropping it would make a crashing model look better).
+  const rowsFor = (model: string, id: string) => input.rows.filter((r) => r.model === model && r.id === id);
   const scorePick = (model: string | null, id: string) => {
     const rs = model ? rowsFor(model, id) : [];
     return {
       n: rs.length,
-      success: rs.length ? rs.filter((r) => r.success).length / rs.length : 0,
-      toolSelection: rs.length ? rs.filter((r) => r.toolSelectionOk).length / rs.length : 0,
-      ms: median(rs.map((r) => Number(r.totalMs))),
+      success: rs.length ? rs.filter((r) => r.success && !r.error).length / rs.length : 0,
+      toolSelection: rs.length ? rs.filter((r) => r.toolSelectionOk && !r.error).length / rs.length : 0,
+      ms: median(rs.map((r) => r.totalMs)),
     };
   };
   const results = (input.scenarios ?? defaultScenarios()).map((sc): ScenarioResult => {
     const picks: ScenarioResult['picks'] = [];
     const failures: string[] = [];
+    const installed = sc.installed ?? runInstalled;
+    const staticModel = APPROVED_LOCAL_MODELS.find((m) => installed.includes(m)) ?? null;
     const acc = { static: [] as Array<ReturnType<typeof scorePick> & { cls: string }>, measured: [] as Array<ReturnType<typeof scorePick> & { cls: string }> };
     for (const p of input.prompts) {
       const text = p.text.replace(/\{SANDBOX\}/g, input.sandbox ?? 'D:\\PandeshP0Dev\\routing-qual\\run\\sandbox');
-      const profile: TaskProfile = estimateTaskProfile({ text, mode: 'baat_kar', memorySave: MEMORY_SAVE.test(text) });
+      // Profiled exactly as /v1/submit profiles a request (routes.ts: hasWorkspace defaults to true; isMemorySaveIntent).
+      const profile: TaskProfile = estimateTaskProfile({ text, mode: 'baat_kar', hasWorkspace: true, memorySave: isMemorySaveIntent(text) });
       const choice = selectMeasured({ profile, installed, table: input.table, ...(sc.snapshot ? { snapshot: sc.snapshot } : {}) });
-      picks.push({ id: p.id, static: staticModel, measured: choice.model });
+      picks.push({ id: p.id, static: staticModel ?? 'none', measured: choice.model });
       const s = scorePick(staticModel, p.id);
       const m = scorePick(choice.model, p.id);
       acc.static.push({ ...s, cls: p.class });
       acc.measured.push({ ...m, cls: p.class });
       if (sc.gated) {
         if (s.n < 2 || (choice.model && m.n < 2)) failures.push(`${p.id}: fewer than 2 qualification rows for the chosen model`);
+        if ((s.n > 0 && s.ms === null) || (choice.model && m.n > 0 && m.ms === null)) failures.push(`${p.id}: no turn timing recorded for the chosen model`);
         const entry = input.table.find((e) => e.model === choice.model);
         const rec = entry?.classes[p.class as TaskClass];
         if (rec && assessQualification(rec).tier === 'poor') failures.push(`${p.id}: measured pick ${choice.model} has a poor ${p.class} record`);
@@ -94,7 +104,7 @@ export function evaluateSwitchOn(input: {
     const score = (xs: typeof acc.static): PolicyScore => {
       const perClass: Record<string, number> = {};
       for (const cls of new Set(xs.map((x) => x.cls))) perClass[cls] = mean(xs.filter((x) => x.cls === cls).map((x) => x.success));
-      return { success: mean(xs.map((x) => x.success)), toolSelection: mean(xs.map((x) => x.toolSelection)), medianMs: median(xs.map((x) => Number(x.ms))), perClass };
+      return { success: mean(xs.map((x) => x.success)), toolSelection: mean(xs.map((x) => x.toolSelection)), medianMs: median(xs.map((x) => x.ms)), perClass };
     };
     const st = score(acc.static);
     const me = score(acc.measured);

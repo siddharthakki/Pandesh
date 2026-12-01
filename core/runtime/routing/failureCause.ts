@@ -110,8 +110,13 @@ export type RecoveryAction =
 export interface RecoveryContext {
   /** The operator picked this model (userOverrode). */
   explicitSelection: boolean;
-  /** This turn already had one free-and-retry for a memory cause. */
+  /** This turn already had one free-and-retry for a memory cause (a recorded retry, never assumed). */
   retriedAfterFree?: boolean;
+  /**
+   * Pandesh can free its own idle models before a retry (the inference coordinator, Build 241+). False on a Core without
+   * one: then no same-model retry is offered, because nothing would be different the second time.
+   */
+  canFreeMemory?: boolean;
   /** Which capability the failing model lacked, when known. */
   missingCapability?: 'tools' | 'vision';
 }
@@ -133,12 +138,18 @@ export function recoveryFor(cause: TurnFailureCause, ctx: RecoveryContext): Reco
       return { kind: 'escalate' };
     case 'capability_missing':
       return { kind: 'escalate', ...(ctx.missingCapability ? { requireCapability: ctx.missingCapability } : {}) };
+    // Each line says only what happened: "twice" and "after freeing" only when a retry after freeing really ran.
     case 'oom':
     case 'partial_offload':
-      if (!ctx.retriedAfterFree) return { kind: 'free_and_retry_same' };
-      return ctx.explicitSelection ? report('the model you picked does not fit in graphics memory right now, even after Pandesh freed its own idle models') : { kind: 'step_down' };
+      if (ctx.canFreeMemory && !ctx.retriedAfterFree) return { kind: 'free_and_retry_same' };
+      return ctx.explicitSelection
+        ? report(ctx.retriedAfterFree
+          ? 'the model you picked does not fit in graphics memory right now, even after Pandesh freed its own idle models'
+          : 'the model you picked does not fit in graphics memory right now')
+        : { kind: 'step_down' };
     case 'load_timeout':
-      return ctx.retriedAfterFree ? report('the model did not finish loading, twice') : { kind: 'free_and_retry_same' };
+      if (ctx.canFreeMemory && !ctx.retriedAfterFree) return { kind: 'free_and_retry_same' };
+      return report(ctx.retriedAfterFree ? 'the model did not finish loading, twice' : 'the model did not finish loading');
     case 'engine_down':
     case 'model_not_found':
       return ctx.explicitSelection ? report('the model you picked is not available on its engine right now') : { kind: 'switch_model' };

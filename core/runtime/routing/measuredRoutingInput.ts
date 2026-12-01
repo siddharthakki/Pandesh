@@ -24,9 +24,12 @@ export async function measuredRoutingInputFor(input: {
   const mode = resolveRoutingMode(input.mode);
   if (mode === 'off') return undefined;
   const ids = (input.attachmentIds ?? []).filter((id) => typeof id === 'string' && id.length > 0);
-  const hasImage = ids.length > 0
-    && input.db.all<{ kind: string }>(`SELECT kind FROM attachments WHERE id IN (${ids.map(() => '?').join(',')})`, [...ids]).some((a) => a.kind === 'image');
-  const snapshot = await buildRoutingSnapshot(input.oracle ?? getRoutingFitOracle(), input.candidates, { numCtx: ROUTING_NUM_CTX });
+  let hasImage = false;
+  try {
+    hasImage = ids.length > 0
+      && input.db.all<{ kind: string }>(`SELECT kind FROM attachments WHERE id IN (${ids.map(() => '?').join(',')})`, [...ids]).some((a) => a.kind === 'image');
+  } catch { /* fail soft: routing inputs never stop a submit */ }
+  const snapshot = await buildRoutingSnapshot(input.oracle ?? getRoutingFitOracle(), input.candidates, { numCtx: ROUTING_NUM_CTX }).catch(() => undefined);
   return {
     mode,
     task: { text: input.text, hasWorkspace: input.hasWorkspace, hasImage, memorySave: input.memorySave },

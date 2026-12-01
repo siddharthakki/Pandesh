@@ -2,19 +2,18 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { estimateTaskProfile, LARGE_CONTEXT_TOKENS } from '../runtime/routing/taskProfile';
+import { isMemorySaveIntent } from '../runtime/piAgentEngine';
 
 const promptsFile = path.resolve(__dirname, '../../scripts/routing-qualification/prompts.json');
 const qual = JSON.parse(fs.readFileSync(promptsFile, 'utf8')) as { prompts: Array<{ id: string; class: string; complexity: string; text: string }> };
 const SANDBOX = 'D:\\PandeshP0Dev\\routing-qual\\run-x';
-// Memory-save is decided by piAgentEngine.isMemorySaveIntent in production; the two memory prompts set it the same way here.
-const memorySave = (t: string) => /^(?:remember that|forget that|note\s*:)/i.test(t); // MEMORY_SAVE_LEAD includes "note"
-
 describe('task profile (Build 242)', () => {
-  it('classifies every qualification prompt as the prompt set declares it', () => {
+  // Profiled exactly as /v1/submit does (routes.ts): hasWorkspace defaults to true, memory-save from isMemorySaveIntent.
+  it('classifies every qualification prompt as the prompt set declares it, profiled the way production profiles a request', () => {
     const wrong: string[] = [];
     for (const p of qual.prompts) {
       const text = p.text.replace(/\{SANDBOX\}/g, SANDBOX);
-      const got = estimateTaskProfile({ text, mode: 'baat_kar', memorySave: memorySave(text) });
+      const got = estimateTaskProfile({ text, mode: 'baat_kar', hasWorkspace: true, memorySave: isMemorySaveIntent(text) });
       if (got.taskClass !== p.class || got.complexity !== p.complexity) wrong.push(`${p.id}: expected ${p.class}/${p.complexity}, got ${got.taskClass}/${got.complexity} [${got.signals.join(' ')}]`);
     }
     expect(wrong).toEqual([]);

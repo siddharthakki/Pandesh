@@ -32,4 +32,15 @@ describe('routing snapshot from the Build 241 coordinator', () => {
     expect(await buildRoutingSnapshot(slow, ['x'], { numCtx: 32_768, budgetMs: 100 })).toBeUndefined();
     expect(Date.now() - t0).toBeLessThan(1_000);
   });
+
+  // Lead review of #168: a synchronous throw (not a rejected promise) inside the oracle must not reject the submit.
+  it('an oracle that throws synchronously yields no snapshot instead of an error', async () => {
+    const sync = oracle({
+      previewFit: (() => { throw new Error('sync boom'); }) as FitOracle['previewFit'],
+      residentModels: (() => { throw new Error('sync boom'); }) as FitOracle['residentModels'],
+    });
+    await expect(buildRoutingSnapshot(sync, ['x'], { numCtx: 32_768 })).resolves.toBeUndefined();
+    const half = oracle({ previewFit: (() => { throw new Error('sync boom'); }) as FitOracle['previewFit'] });
+    expect((await buildRoutingSnapshot(half, ['small'], { numCtx: 32_768 }))?.resident?.has('small')).toBe(true);
+  });
 });
