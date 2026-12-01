@@ -97,6 +97,7 @@ import {
   updateCommitmentStatus,
 } from '../domain/commitments';
 import { finalizeTaskOutcome, ensureTaskOutcome, listTaskOutcomes, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
+import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
@@ -1286,12 +1287,21 @@ export class PiAgentEngine implements EngineAdapter {
     let modelResidentOk = false;
     if (!cloudTarget) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_started', { phase: 'loading', model: selectedModel }, actor);
+      // Build 241: GPU lease admission (no-op unless PANDESH_GPU_LEASE_MODE is observe/enforce). Never swaps the model.
+      const admit = await getActiveInferenceCoordinator()?.admitLoad({ model: selectedModel, engine: 'ollama', numCtx: baseNumCtx, attemptId, signal });
+      if (admit?.kind === 'refuse') {
+        const reason = `${selectedModel} was not loaded (${admit.outcome}): ${admit.reason}`;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: false, outcome: admit.outcome, durationMs: admit.waitedMs }, actor);
+        try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+        return { success: false, reply: `${reason}. Nothing was run.` };
+      }
       const residency = await ensureModelResident(selectedModel, { baseUrl: this.defaultUrl, signal, numCtx: baseNumCtx });
       modelResidentOk = residency.ok;
       // The model did not load in time (Ollama wedged evicting/reloading, or the GPU is full of something else): fail now with an
       // honest reason Auto can reroute on, instead of sending the chat into a 300 s + 300 s wait (live 2026-11-29: 10 minutes of silence).
       if (residency.timedOut && !signal?.aborted) {
-        const reason = `${selectedModel} timed out loading after ${Math.round(residency.durationMs / 1000)} s: the local model server is busy or out of GPU memory`;
+        const cause = await getActiveInferenceCoordinator()?.classifyLoadFailure('ollama', selectedModel).catch(() => undefined);
+        const reason = `${selectedModel} timed out loading after ${Math.round(residency.durationMs / 1000)} s: the local model server is busy or out of GPU memory${cause && cause !== 'load_timeout' ? ` (${cause})` : ''}`;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: false, timedOut: true, durationMs: residency.durationMs }, actor);
         try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
         return { success: false, reply: `${reason}. Nothing was run.` };

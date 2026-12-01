@@ -1,0 +1,127 @@
+/**
+ * Reads the machine through InferenceLab's status command (schema `inferencelab-status/1`), so Core keeps no second
+ * nvidia-smi/engine parser. Bounded (5 s), cached (2 s), and fail-closed: anything unexpected is "unknown", and the
+ * lease decision refuses on unknown.
+ */
+import { execFile } from 'node:child_process';
+import * as fs from 'node:fs';
+
+export const STATUS_SCHEMA = 'inferencelab-status/1';
+export const DEFAULT_STATUS_SCRIPT = 'D:\\AI\\InferenceLab\\scripts\\inferencelab-status.ps1';
+const SCRIPT_ENV = 'PANDESH_INFERENCELAB_STATUS_SCRIPT';
+
+export interface StatusEngine { id: string; url: string; reachable: boolean; responseMs: number }
+export interface StatusLoadedModel { id: string; engine: string; vramMiB: number; context: number }
+export interface FootprintEntry { model_id: string; engine: string; ctx: number; kv_type?: string; peak_mib_above_baseline: number; load_s?: number; tok_s?: number }
+
+export interface InferenceLabStatus {
+  schema: typeof STATUS_SCHEMA;
+  checkedAt: string;
+  engines: StatusEngine[];
+  loadedModels: StatusLoadedModel[];
+  gpu: { totalMiB: number; usedMiB: number; freeMiB: number };
+  externalVramMiB: number;
+  footprints: { entries?: FootprintEntry[]; conditions?: string; measured_date?: string } | null;
+  loopbackOnly: boolean;
+  /** Optional blocks OpenCode is adding (llama-swap running keys, engine adapters); tolerated when absent. */
+  llamaSwapRunning?: Array<{ model: string; state: string }>;
+}
+
+export type StatusRead =
+  | { ok: true; status: InferenceLabStatus; readAtMs: number; durationMs: number }
+  | { ok: false; reason: string; readAtMs: number; durationMs: number };
+
+export type RunScript = (script: string, timeoutMs: number) => Promise<{ code: number | null; stdout: string; timedOut: boolean }>;
+
+export const runPowerShellScript: RunScript = (script, timeoutMs) => new Promise((resolve) => {
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { timeout: timeoutMs, windowsHide: true, maxBuffer: 1 << 20 }, (err, stdout) => {
+    const timedOut = Boolean(err && (err as NodeJS.ErrnoException & { killed?: boolean }).killed);
+    resolve({ code: err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : null) : 0, stdout: String(stdout ?? ''), timedOut });
+  });
+});
+
+/** Validates the parsed JSON; returns a reason string when it is not a usable status. */
+export function validateStatus(value: unknown): { status: InferenceLabStatus } | { reason: string } {
+  if (!value || typeof value !== 'object') return { reason: 'status is not a JSON object' };
+  const v = value as Partial<InferenceLabStatus> & { error?: unknown };
+  if (v.schema !== STATUS_SCHEMA) return { reason: `unexpected schema ${String(v.schema)}` };
+  if (v.error) return { reason: `status command error: ${String(v.error).slice(0, 200)}` };
+  const gpu = v.gpu;
+  if (!gpu || !(Number(gpu.totalMiB) > 0) || !(Number(gpu.usedMiB) >= 0)) return { reason: 'GPU totals missing (nvidia-smi unavailable?)' };
+  if (v.loopbackOnly !== true) return { reason: 'an engine endpoint is not loopback-only: refusing to use it' };
+  if (!Array.isArray(v.engines) || !Array.isArray(v.loadedModels)) return { reason: 'engines/loadedModels missing' };
+  return { status: v as InferenceLabStatus };
+}
+
+export interface StatusReaderOptions {
+  script?: string;
+  timeoutMs?: number;
+  cacheMs?: number;
+  run?: RunScript;
+  now?: () => number;
+  exists?: (p: string) => boolean;
+}
+
+export class InferenceLabStatusReader {
+  private readonly script: string;
+  private readonly timeoutMs: number;
+  private readonly cacheMs: number;
+  private readonly run: RunScript;
+  private readonly now: () => number;
+  private readonly exists: (p: string) => boolean;
+  private last: StatusRead | undefined;
+  private inFlight: Promise<StatusRead> | undefined;
+
+  constructor(options: StatusReaderOptions = {}) {
+    this.script = options.script ?? process.env[SCRIPT_ENV] ?? DEFAULT_STATUS_SCRIPT;
+    this.timeoutMs = options.timeoutMs ?? 5_000;
+    this.cacheMs = options.cacheMs ?? 2_000;
+    this.run = options.run ?? runPowerShellScript;
+    this.now = options.now ?? Date.now;
+    this.exists = options.exists ?? fs.existsSync;
+  }
+
+  /** The last read without running the script (for /health, which must answer even while the GPU is busy). */
+  cached(): StatusRead | undefined { return this.last; }
+
+  async read(options: { fresh?: boolean } = {}): Promise<StatusRead> {
+    const now = this.now();
+    if (!options.fresh && this.last && now - this.last.readAtMs < this.cacheMs) return this.last;
+    if (this.inFlight) return this.inFlight;
+    this.inFlight = this.readOnce().finally(() => { this.inFlight = undefined; });
+    this.last = await this.inFlight;
+    return this.last;
+  }
+
+  private async readOnce(): Promise<StatusRead> {
+    const started = this.now();
+    const fail = (reason: string): StatusRead => ({ ok: false, reason, readAtMs: this.now(), durationMs: this.now() - started });
+    if (!this.exists(this.script)) return fail(`InferenceLab status command not found at ${this.script}`);
+    let out: Awaited<ReturnType<RunScript>>;
+    try {
+      out = await this.run(this.script, this.timeoutMs);
+    } catch (err) {
+      return fail(`status command failed to start: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (out.timedOut) return fail(`status command timed out after ${this.timeoutMs} ms`);
+    const line = out.stdout.trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
+    let parsed: unknown;
+    try { parsed = JSON.parse(line); } catch { return fail(`status output is not JSON (exit ${String(out.code)})`); }
+    const checked = validateStatus(parsed);
+    if ('reason' in checked) return fail(checked.reason);
+    return { ok: true, status: checked.status, readAtMs: this.now(), durationMs: this.now() - started };
+  }
+}
+
+/**
+ * Measured footprint (MiB above the external baseline) for a model at a context, from InferenceLab's table: the
+ * smallest measured context that covers the request. Undefined when the model was never measured (callers then use
+ * the requester's own figure or Core's estimate, marked unmeasured).
+ */
+export function measuredFootprintMiB(status: InferenceLabStatus, modelId: string, engine: string, numCtx: number): number | undefined {
+  const entries = status.footprints?.entries ?? [];
+  const candidates = entries
+    .filter((e) => e.model_id === modelId && e.engine === engine && e.ctx >= numCtx)
+    .sort((a, b) => a.ctx - b.ctx);
+  return candidates[0]?.peak_mib_above_baseline;
+}

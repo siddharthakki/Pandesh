@@ -662,7 +662,7 @@ export interface AttemptContextRecord {
   contextHash: string;
 }
 
-export type RuntimeEventDomain = 'conversation' | 'request' | 'attempt' | 'model_invocation' | 'tool_invocation' | 'approval' | 'execution_quality' | 'research' | 'memory' | 'connector' | 'assistant_routine' | 'scout_routine' | 'watchdog_routine' | 'background_task' | 'notification' | 'authorization' | 'ui_navigation' | 'workshop';
+export type RuntimeEventDomain = 'conversation' | 'request' | 'attempt' | 'model_invocation' | 'tool_invocation' | 'approval' | 'execution_quality' | 'research' | 'memory' | 'connector' | 'assistant_routine' | 'scout_routine' | 'watchdog_routine' | 'background_task' | 'notification' | 'authorization' | 'ui_navigation' | 'workshop' | 'gpu';
 
 export type ExecutionQualityEventType =
   | 'model_selection_decided'

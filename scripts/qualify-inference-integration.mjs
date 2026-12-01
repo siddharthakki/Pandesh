@@ -1,0 +1,313 @@
+#!/usr/bin/env node
+// Live qualification of Core's inference integration (GPU lease + engine control), SCRATCH INSTANCE ONLY.
+//
+// usage: node scripts/qualify-inference-integration.mjs [--llamacpp-key <llama-swap key on GPU>] [--broken-key <llama-swap key that fails>]
+//                                                        [--model gemma4:12b] [--dry-run]
+//
+// Safety (each one exits before the GPU is touched):
+// - Talks only to the scratch Core (D:\PandeshP0Dev\profile\core.json, port 3992). Refuses 3030 and production's data folder.
+// - Owner conditions (2026-12-01): installed Pandesh idle (deploy-guard readiness: no active work, no owner message for
+//   5 min) and no ComfyUI/Blender job on the GPU. Checked before starting AND again before every model load; if either
+//   changes mid-run the script stops at once (result "stopped", exit 3), skips the remaining steps and restores.
+// - Skips (exit 0, "skipped") when ComfyUI or Blender is using the GPU, when production Pandesh is not idle, when the
+//   scratch Core is not in lease mode "enforce", or when the InferenceLab status command is unavailable.
+// - Records the models Ollama had resident at the start and ALWAYS restores them (finally), verified via /api/ps,
+//   falling back to Ollama directly if the scratch Core is gone.
+// - Never stops or kills any process. Never uses a cloud model. Writes evidence only to PandeshPrivate\acceptance.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const SCRATCH_PROFILE = 'D:\\PandeshP0Dev\\profile';
+const PROD_DATA = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'KarkeDikha', 'desktop');
+const OLLAMA = 'http://127.0.0.1:11434';
+const STATUS_SCRIPT = 'D:\\AI\\InferenceLab\\scripts\\inferencelab-status.ps1';
+const LEASE_SCRIPT = 'D:\\AI\\InferenceLab\\scripts\\gpu-lease.ps1';
+const COMFY_URLS = ['http://127.0.0.1:8188', 'http://127.0.0.1:8000'];
+const EVIDENCE_ROOT = process.env.PANDESH_QUALIFICATION_EVIDENCE_DIR || path.join(os.homedir(), 'PandeshPrivate', 'acceptance', 'inference-integration');
+
+const arg = (name, fallback) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : fallback; };
+const DRY = process.argv.includes('--dry-run');
+const MODEL = arg('--model', 'gemma4:12b');
+const LLAMACPP_KEY = arg('--llamacpp-key', null);
+const BROKEN_KEY = arg('--broken-key', null);
+const NUM_CTX = 32_768;
+// The qualification lease covers every load it makes (12B at 32K is 8,581 MiB measured; the llama.cpp GPU entry is set by InferenceLab).
+const LEASE_MIB = Number(arg('--lease-mib', '10000'));
+
+const startedAt = new Date();
+const evidence = { schema: 'pandesh-inference-qualification/1', startedAt: startedAt.toISOString(), host: os.hostname(), model: MODEL, preconditions: {}, steps: [], restore: null, result: 'running' };
+const log = (...a) => console.log(`[qualify ${new Date().toISOString().slice(11, 19)}]`, ...a);
+
+function skip(reason, details = {}) {
+  evidence.result = 'skipped';
+  evidence.skipReason = reason;
+  Object.assign(evidence.preconditions, details);
+  writeEvidence();
+  console.log(`skipped: ${reason}`);
+  process.exit(0);
+}
+
+async function http(url, { method = 'GET', body, headers = {}, timeoutMs = 10_000 } = {}) {
+  const started = Date.now();
+  try {
+    const res = await fetch(url, { method, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs) });
+    const text = await res.text();
+    let json; try { json = JSON.parse(text); } catch { json = undefined; }
+    return { ok: res.ok, status: res.status, json, text, ms: Date.now() - started };
+  } catch (err) {
+    return { ok: false, status: 0, error: String(err?.cause?.code ?? err?.message ?? err), ms: Date.now() - started };
+  }
+}
+
+function readCoreEndpoint(dataDir) {
+  const rec = JSON.parse(fs.readFileSync(path.join(dataDir, 'core.json'), 'utf8'));
+  return { url: `http://127.0.0.1:${rec.port}`, port: rec.port, token: fs.readFileSync(path.join(dataDir, 'core.token'), 'utf8').trim(), hostToken: fs.existsSync(path.join(dataDir, 'host.token')) ? fs.readFileSync(path.join(dataDir, 'host.token'), 'utf8').trim() : null };
+}
+
+function labStatus() {
+  const started = Date.now();
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', STATUS_SCRIPT], { encoding: 'utf8', timeout: 8_000, windowsHide: true });
+  try { return { ...JSON.parse(String(r.stdout).trim().split(/\r?\n/).pop()), _ms: Date.now() - started }; } catch { return null; }
+}
+
+function gpuProcesses() {
+  // nvidia-smi lists GPU-using processes (memory is [N/A] on WDDM, but the PID set still shows nothing was stopped).
+  const r = spawnSync('nvidia-smi', ['--query-compute-apps=pid,process_name', '--format=csv,noheader'], { encoding: 'utf8', timeout: 5_000, windowsHide: true });
+  return String(r.stdout ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).sort();
+}
+
+function runningProcessNames() {
+  const r = spawnSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 10_000, windowsHide: true });
+  return String(r.stdout ?? '').split(/\r?\n/).map((l) => (l.split('","')[0] ?? '').replace(/^"/, '').toLowerCase()).filter(Boolean);
+}
+
+async function comfyBusy() {
+  for (const base of COMFY_URLS) {
+    const q = await http(`${base}/queue`, { timeoutMs: 2_000 });
+    if (!q.ok || !q.json) continue;
+    const running = q.json.queue_running?.length ?? 0;
+    const pending = q.json.queue_pending?.length ?? 0;
+    const stats = await http(`${base}/system_stats`, { timeoutMs: 2_000 });
+    const dev = stats.json?.devices?.[0];
+    const torchReservedMiB = dev && typeof dev.torch_vram_total === 'number' ? Math.round(dev.torch_vram_total / 1048576) : null;
+    return { reachable: base, running, pending, torchReservedMiB, busy: running + pending > 0 || (torchReservedMiB ?? 0) > 1024 };
+  }
+  return { reachable: null, busy: false };
+}
+
+async function step(name, fn) {
+  const s = { name, startedAt: new Date().toISOString() };
+  const t0 = Date.now();
+  s.gpuBefore = labStatus()?.gpu ?? null;
+  try {
+    Object.assign(s, await fn());
+  } catch (err) {
+    s.pass = false;
+    s.error = String(err?.message ?? err);
+    if (err instanceof StopQualification) { s.pass = null; s.note = 'stopped: owner conditions changed'; s.ms = Date.now() - t0; evidence.steps.push(s); throw err; }
+  }
+  s.ms = Date.now() - t0;
+  s.gpuAfter = labStatus()?.gpu ?? null;
+  evidence.steps.push(s);
+  log(`${s.pass ? 'PASS' : s.pass === null ? 'NOT RUN' : 'FAIL'} ${name} (${s.ms} ms)${s.note ? ' - ' + s.note : ''}${s.error ? ' - ' + s.error : ''}`);
+  return s;
+}
+
+function writeEvidence() {
+  const dir = path.join(EVIDENCE_ROOT, startedAt.toISOString().replace(/[:.]/g, '-'));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'qualification.json'), JSON.stringify(evidence, null, 2));
+  const lines = [`# Inference integration qualification ${evidence.startedAt}`, '', `Result: **${evidence.result}**${evidence.skipReason ? ` (${evidence.skipReason})` : ''}`, '', '| # | Step | Result | ms | GPU used before → after (MiB) | Note |', '|---|---|---|---|---|---|'];
+  evidence.steps.forEach((s, i) => lines.push(`| ${i + 1} | ${s.name} | ${s.pass ? 'PASS' : s.pass === null ? 'not run' : 'FAIL'} | ${s.ms ?? ''} | ${s.gpuBefore?.usedMiB ?? '?'} → ${s.gpuAfter?.usedMiB ?? '?'} | ${(s.note ?? s.error ?? '').replace(/\|/g, '/')} |`));
+  if (evidence.restore) lines.push('', `Restore: ${evidence.restore.ok ? 'OK' : 'FAILED'}: ${JSON.stringify(evidence.restore.models)}`);
+  fs.writeFileSync(path.join(dir, 'SUMMARY.md'), lines.join('\n') + '\n');
+  evidence.evidenceDir = dir;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Preconditions
+// ---------------------------------------------------------------------------------------------------------------
+let scratch;
+try { scratch = readCoreEndpoint(SCRATCH_PROFILE); } catch { skip('scratch Core is not running (no D:\\PandeshP0Dev\\profile\\core.json); start it with safe-launch.mjs and PANDESH_GPU_LEASE_MODE=enforce'); }
+if (scratch.port === 3030) { console.error('REFUSED: the scratch profile points at port 3030'); process.exit(2); }
+if (path.resolve(SCRATCH_PROFILE).toLowerCase().startsWith(path.resolve(PROD_DATA).toLowerCase())) { console.error('REFUSED: production data folder'); process.exit(2); }
+if (!scratch.hostToken) skip('scratch host.token missing: the inference routes are host-only');
+const scratchAuth = { Authorization: `Bearer ${scratch.token}`, 'X-Client-Id': 'inference-qualification' };
+const hostAuth = { ...scratchAuth, 'X-Host-Token': scratch.hostToken };
+
+let prod = null;
+try { prod = readCoreEndpoint(PROD_DATA); } catch { /* production not running: nothing to protect */ }
+
+/** The owner's conditions, read fresh: installed Pandesh idle and no ComfyUI/Blender job on the GPU. */
+async function ownerConditions() {
+  const procs = runningProcessNames();
+  const blender = procs.filter((p) => p.startsWith('blender'));
+  const comfy = await comfyBusy();
+  const comfyProcess = procs.filter((p) => /comfy/i.test(p));
+  const details = { at: new Date().toISOString(), blenderProcesses: blender, comfyui: { ...comfy, processes: comfyProcess } };
+  if (blender.length) return { ok: false, reason: 'Blender is running (its GPU use cannot be measured per process on this PC)', details };
+  if (comfy.busy) return { ok: false, reason: `ComfyUI is using the GPU (queue ${comfy.running}+${comfy.pending}, torch reserved ${comfy.torchReservedMiB} MiB)`, details };
+  if (comfyProcess.length && !comfy.reachable) return { ok: false, reason: 'a ComfyUI process is running but its API does not answer, so its GPU use cannot be checked', details };
+  if (prod) {
+    const ready = await http(`${prod.url}/v1/core/update-readiness`, { headers: { Authorization: `Bearer ${prod.token}`, 'X-Client-Id': 'inference-qualification' }, timeoutMs: 5_000 });
+    details.production = { port: prod.port, idle: ready.json?.idle ?? null, reasons: ready.json?.reasons ?? null };
+    // Fail closed: a readiness that cannot be read is not "idle".
+    if (!ready.ok || ready.json?.idle !== true) return { ok: false, reason: `installed Pandesh is not idle: ${JSON.stringify(ready.json?.reasons ?? ready.error ?? ready.status)}`, details };
+  }
+  return { ok: true, details };
+}
+
+class StopQualification extends Error {}
+evidence.conditionChecks = [];
+/** Called right before every model load: stops the run at once if the owner's conditions changed. */
+async function guard(label) {
+  const c = await ownerConditions();
+  evidence.conditionChecks.push({ before: label, ok: c.ok, reason: c.reason ?? null, at: c.details.at });
+  if (!c.ok) throw new StopQualification(`stopped before "${label}": ${c.reason}`);
+}
+
+const start = await ownerConditions();
+Object.assign(evidence.preconditions, start.details);
+if (!start.ok) skip(start.reason);
+
+const health = await http(`${scratch.url}/v1/gpu/lease/health`, { headers: scratchAuth });
+const status0 = await http(`${scratch.url}/v1/inference/status`, { headers: hostAuth, timeoutMs: 15_000 });
+evidence.preconditions.scratch = { port: scratch.port, health: health.json, mode: status0.json?.mode };
+if (!status0.ok) skip(`scratch Core inference status unavailable (${status0.status} ${status0.error ?? ''})`);
+if (status0.json?.mode !== 'enforce') skip(`scratch Core lease mode is "${status0.json?.mode}", qualification needs "enforce"`);
+if (!status0.json?.status_ok) skip(`InferenceLab status command unavailable: ${status0.json?.status_reason}`);
+
+const ps0 = await http(`${OLLAMA}/api/ps`);
+const startResident = (ps0.json?.models ?? []).map((m) => ({ model: m.name, context: m.context_length || NUM_CTX }));
+evidence.preconditions.startResident = startResident;
+evidence.preconditions.gpuProcessesStart = gpuProcesses();
+log('preconditions OK; resident at start:', JSON.stringify(startResident));
+if (DRY) { evidence.result = 'dry-run'; writeEvidence(); console.log('dry-run: preconditions met, nothing loaded'); process.exit(0); }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Steps
+// ---------------------------------------------------------------------------------------------------------------
+const loadedByUs = new Set();
+let leaseId = null;
+try {
+  await step('1 discover engines and models', async () => {
+    const st = status0.json;
+    const lab = labStatus();
+    const engines = (lab?.engines ?? []).filter((e) => e.reachable).map((e) => e.id);
+    const ollamaModels = ((await http(`${OLLAMA}/api/tags`)).json?.models ?? []).map((m) => m.name);
+    const swapModels = ((await http('http://127.0.0.1:18090/v1/models')).json?.data ?? []).map((m) => m.id);
+    return { pass: engines.length >= 2 && ollamaModels.includes(MODEL), engines, ollamaModels, swapModels, footprints: lab?.footprints?.entries?.length ?? 0, statusMs: lab?._ms, coreOwn: st.core_own_leases, note: `${engines.length} engines, ${ollamaModels.length} Ollama models, ${swapModels.length} llama-swap keys` };
+  });
+
+  await step('2 acquire a GPU lease (Core makes room by unloading only its own idle model)', async () => {
+    await guard('2 acquire (may unload the shared model)');
+    const r = await http(`${scratch.url}/v1/gpu/lease/acquire`, { method: 'POST', headers: scratchAuth, timeoutMs: 90_000, body: { holder: 'qualification', purpose: `load ${MODEL}`, priority: 'background', expected_peak_vram_mib: LEASE_MIB, context: NUM_CTX, max_duration_s: 1_800 } });
+    leaseId = r.json?.lease_id ?? null;
+    return { pass: r.json?.status === 'grant', response: r.json, acquireMs: r.ms, note: `${r.json?.status}; evicted ${JSON.stringify(r.json?.evicted ?? [])}` };
+  });
+
+  await step(`3 load ${MODEL} on Ollama at ${NUM_CTX}`, async () => {
+    await guard(`3 load ${MODEL}`);
+    const r = await http(`${scratch.url}/v1/inference/load`, { method: 'POST', headers: hostAuth, timeoutMs: 240_000, body: { engine: 'ollama', model: MODEL, num_ctx: NUM_CTX, lease_id: leaseId } });
+    if (r.json?.outcome === 'ok') loadedByUs.add(`ollama:${MODEL}`);
+    return { pass: r.json?.outcome === 'ok', response: r.json, note: `${r.json?.outcome}, ${r.json?.latencyMs} ms, +${r.json?.vramDeltaMiB} MiB` };
+  });
+
+  await step('4 run inference', async () => {
+    const r = await http(`${scratch.url}/v1/inference/infer`, { method: 'POST', headers: hostAuth, timeoutMs: 120_000, body: { engine: 'ollama', model: MODEL, prompt: 'Reply with the single word PONG.', num_ctx: NUM_CTX, max_tokens: 8, lease_id: leaseId } });
+    return { pass: r.json?.outcome === 'ok' && Boolean(r.json?.text?.trim()), response: r.json, note: `${r.json?.outcome}: "${String(r.json?.text ?? '').trim().slice(0, 30)}" ${r.json?.latencyMs} ms, first token ${r.json?.firstTokenMs} ms` };
+  });
+
+  await step('5 unload (memory verified back)', async () => {
+    const r = await http(`${scratch.url}/v1/inference/unload`, { method: 'POST', headers: hostAuth, timeoutMs: 60_000, body: { engine: 'ollama', model: MODEL, expected_mib: 8_581 } });
+    if (r.json?.outcome === 'ok') loadedByUs.delete(`ollama:${MODEL}`);
+    return { pass: r.json?.outcome === 'ok', response: r.json, note: `${r.json?.outcome}, freed ${r.json?.freed_mib} MiB` };
+  });
+
+  await step('6 switch engine: Ollama → llama.cpp on GPU via llama-swap, then inference', async () => {
+    if (!LLAMACPP_KEY) return { pass: null, note: 'not run: no --llamacpp-key (InferenceLab GPU entry not provided yet)' };
+    await guard(`6 load ${LLAMACPP_KEY} on llama.cpp`);
+    const sw = await http(`${scratch.url}/v1/inference/switch`, { method: 'POST', headers: hostAuth, timeoutMs: 600_000, body: { to: { engine: 'llama-swap', model: LLAMACPP_KEY }, lease_id: leaseId } });
+    if (sw.json?.load?.outcome === 'ok') loadedByUs.add(`llama-swap:${LLAMACPP_KEY}`);
+    const inf = await http(`${scratch.url}/v1/inference/infer`, { method: 'POST', headers: hostAuth, timeoutMs: 120_000, body: { engine: 'llama-swap', model: LLAMACPP_KEY, prompt: 'Reply with the single word PONG.', max_tokens: 8, lease_id: leaseId } });
+    const un = await http(`${scratch.url}/v1/inference/unload`, { method: 'POST', headers: hostAuth, timeoutMs: 60_000, body: { engine: 'llama-swap', model: LLAMACPP_KEY, expected_mib: Math.max(0, sw.json?.load?.vramDeltaMiB ?? 0) } });
+    if (un.json?.outcome === 'ok') loadedByUs.delete(`llama-swap:${LLAMACPP_KEY}`);
+    return { pass: sw.json?.load?.outcome === 'ok' && inf.json?.outcome === 'ok' && un.json?.outcome === 'ok', switch: sw.json, infer: inf.json, unload: un.json, note: `load ${sw.json?.load?.outcome} ${sw.json?.load?.latencyMs} ms (+${sw.json?.load?.vramDeltaMiB} MiB), infer ${inf.json?.outcome} ${inf.json?.latencyMs} ms, unload ${un.json?.outcome}` };
+  });
+
+  await step('7 insufficient VRAM: a 19,000 MiB request is refused and nothing is stopped', async () => {
+    const before = gpuProcesses();
+    const r = await http(`${scratch.url}/v1/gpu/lease/acquire`, { method: 'POST', headers: scratchAuth, timeoutMs: 60_000, body: { holder: 'qualification-oversize', purpose: 'NInfer-class load', priority: 'background', expected_peak_vram_mib: 19_000, max_duration_s: 60 } });
+    // The real InferenceLab client too: exit 1 = refuse.
+    const ps = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LEASE_SCRIPT, '-Action', 'acquire', '-Holder', 'inferencelab-qualification', '-Purpose', 'oversize', '-Priority', 'background', '-ExpectedPeakVramMib', '19000', '-MaxDurationS', '60'],
+      { encoding: 'utf8', timeout: 60_000, windowsHide: true, env: { ...process.env, INFERENCELAB_CORE_URL: scratch.url, INFERENCELAB_CORE_TOKEN_FILE: path.join(SCRATCH_PROFILE, 'core.token') } });
+    const after = gpuProcesses();
+    const unchanged = JSON.stringify(before) === JSON.stringify(after);
+    return { pass: r.json?.status === 'refuse' && ps.status === 1 && unchanged, response: r.json, leaseScriptExit: ps.status, leaseScriptOut: String(ps.stdout).slice(-400), gpuProcessesUnchanged: unchanged, note: `${r.json?.status}: ${String(r.json?.reason ?? '').slice(0, 140)}; gpu-lease.ps1 exit ${ps.status}; GPU processes unchanged ${unchanged}` };
+  });
+
+  await step('8 recover from a failed load', async () => {
+    await guard('8 failed-load attempts');
+    const missing = await http(`${scratch.url}/v1/inference/switch`, { method: 'POST', headers: hostAuth, timeoutMs: 240_000, body: { to: { engine: 'ollama', model: 'pandesh-qualification:does-not-exist', num_ctx: NUM_CTX }, lease_id: leaseId } });
+    let broken = null;
+    if (BROKEN_KEY) broken = await http(`${scratch.url}/v1/inference/load`, { method: 'POST', headers: hostAuth, timeoutMs: 120_000, body: { engine: 'llama-swap', model: BROKEN_KEY, lease_id: leaseId } });
+    // Recovery: the next normal load works.
+    await guard(`8 reload ${MODEL}`);
+    const again = await http(`${scratch.url}/v1/inference/load`, { method: 'POST', headers: hostAuth, timeoutMs: 240_000, body: { engine: 'ollama', model: MODEL, num_ctx: NUM_CTX, lease_id: leaseId } });
+    if (again.json?.outcome === 'ok') loadedByUs.add(`ollama:${MODEL}`);
+    const pass = missing.json?.load?.outcome === 'model_not_found' && (!BROKEN_KEY || ['engine_down', 'load_timeout'].includes(broken?.json?.outcome)) && again.json?.outcome === 'ok';
+    return { pass, missing: missing.json, broken: broken?.json ?? 'not run (no --broken-key)', recovered: again.json, note: `missing → ${missing.json?.load?.outcome}; broken → ${broken?.json?.outcome ?? 'not run'}; reload → ${again.json?.outcome} ${again.json?.latencyMs} ms` };
+  });
+
+  await step('9 release the lease (memory verified)', async () => {
+    if (loadedByUs.has(`ollama:${MODEL}`)) {
+      const un = await http(`${scratch.url}/v1/inference/unload`, { method: 'POST', headers: hostAuth, timeoutMs: 60_000, body: { engine: 'ollama', model: MODEL, expected_mib: 8_581 } });
+      if (un.json?.outcome === 'ok') loadedByUs.delete(`ollama:${MODEL}`);
+    }
+    if (!leaseId) return { pass: false, note: 'no lease was granted in step 2' };
+    const r = await http(`${scratch.url}/v1/gpu/lease/release`, { method: 'POST', headers: scratchAuth, timeoutMs: 60_000, body: { lease_id: leaseId, holder: 'qualification' } });
+    const st = await http(`${scratch.url}/v1/gpu/lease/status`, { headers: scratchAuth, timeoutMs: 15_000 });
+    leaseId = r.json?.status === 'released' ? null : leaseId;
+    return { pass: r.json?.status === 'released' && (st.json?.leases ?? []).length === 0, response: r.json, leasesAfter: st.json?.leases, note: `${r.json?.status}, verified_free ${r.json?.verified_free}, active leases now ${(st.json?.leases ?? []).length}` };
+  });
+} catch (err) {
+  if (!(err instanceof StopQualification)) throw err;
+  evidence.stopped = err.message;
+  log(err.message, '- restoring now');
+} finally {
+  // -------------------------------------------------------------------------------------------------------------
+  // 10. Restore normal operation, whatever happened above.
+  // -------------------------------------------------------------------------------------------------------------
+  if (leaseId) await http(`${scratch.url}/v1/gpu/lease/release`, { method: 'POST', headers: scratchAuth, timeoutMs: 60_000, body: { lease_id: leaseId, holder: 'qualification' } });
+  for (const key of loadedByUs) {
+    const [engine, ...rest] = key.split(':');
+    await http(`${scratch.url}/v1/inference/unload`, { method: 'POST', headers: hostAuth, timeoutMs: 60_000, body: { engine, model: rest.join(':') } });
+  }
+  const t0 = Date.now();
+  const restored = [];
+  const residentNow = ((await http(`${OLLAMA}/api/ps`)).json?.models ?? []).map((x) => `${x.name}@${x.context_length}`);
+  for (const m of startResident) {
+    if (residentNow.includes(`${m.model}@${m.context}`)) { restored.push({ model: m.model, context: m.context, via: 'already resident', ok: true }); continue; }
+    let r = await http(`${scratch.url}/v1/inference/load`, { method: 'POST', headers: hostAuth, timeoutMs: 240_000, body: { engine: 'ollama', model: m.model, num_ctx: m.context } });
+    if (r.json?.outcome !== 'ok') {
+      // Scratch Core gone or refusing: put production's model back directly (the same call Pandesh makes to pin it).
+      r = await http(`${OLLAMA}/api/generate`, { method: 'POST', timeoutMs: 240_000, body: { model: m.model, keep_alive: '30m', options: { num_ctx: m.context } } });
+    }
+    restored.push({ model: m.model, context: m.context, via: r.json?.outcome ? 'core' : 'ollama', ok: r.ok });
+  }
+  const psEnd = await http(`${OLLAMA}/api/ps`);
+  const residentEnd = (psEnd.json?.models ?? []).map((m) => ({ model: m.name, context: m.context_length }));
+  const allBack = startResident.every((s) => residentEnd.some((e) => e.model === s.model && e.context === s.context));
+  const prodReady = prod ? await http(`${prod.url}/v1/core/update-readiness`, { headers: { Authorization: `Bearer ${prod.token}`, 'X-Client-Id': 'inference-qualification' }, timeoutMs: 5_000 }) : null;
+  const leasesEnd = await http(`${scratch.url}/v1/gpu/lease/status`, { headers: scratchAuth, timeoutMs: 15_000 });
+  evidence.restore = { ok: allBack, ms: Date.now() - t0, models: restored, residentEnd, productionAnswers: prodReady ? prodReady.ok : 'not running', activeLeasesEnd: (leasesEnd.json?.leases ?? []).length, gpuProcessesEnd: gpuProcesses() };
+  evidence.steps.push({ name: '10 restore normal Pandesh operation', pass: allBack && (leasesEnd.json?.leases ?? []).length === 0 && (!prod || prodReady?.ok), ms: Date.now() - t0, note: `resident again: ${JSON.stringify(residentEnd)}; active leases ${(leasesEnd.json?.leases ?? []).length}` });
+  const required = evidence.steps.filter((s) => s.pass !== null);
+  evidence.result = evidence.stopped ? 'stopped' : required.every((s) => s.pass) ? 'pass' : 'fail';
+  evidence.finishedAt = new Date().toISOString();
+  writeEvidence();
+  log(`result: ${evidence.result}; evidence: ${evidence.evidenceDir}`);
+  process.exitCode = evidence.result === 'pass' ? 0 : evidence.result === 'stopped' ? 3 : 1;
+}

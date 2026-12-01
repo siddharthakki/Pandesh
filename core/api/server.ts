@@ -31,6 +31,10 @@ import { buildConnectorAdapters } from '../runtime/connectors/connectorDefinitio
 import type { ConnectorAdapter } from '../runtime/connectors/connectorCapability';
 import type { ConnectorId } from '../shared/wireTypes';
 import type { ModelBackend } from '../runtime/modelBackend';
+import { InferenceCoordinator } from '../runtime/inference/inferenceCoordinator';
+import { InferenceLabStatusReader } from '../runtime/inference/inferenceLabStatus';
+import { LlamaSwapAdapter, OllamaAdapter } from '../runtime/inference/engineAdapters';
+import { setActiveInferenceCoordinator } from '../runtime/inference/activeCoordinator';
 
 const MAX_BODY_BYTES = 1_000_000; // 1MB bound on request bodies
 const UNAUTHENTICATED_ROUTES = new Set(['GET /v1/health']);
@@ -75,6 +79,9 @@ export interface StartApiServerOptions {
    * (`POST /v1/gmail/summarize-thread`). Production always uses a fresh,
    * local-only `OllamaModelBackend`, independent of `executor`'s own backend. */
   gmailSummaryBackend?: ModelBackend;
+  /** Build 241: GPU lease authority + engine control. Production builds one from the environment (mode from
+   * PANDESH_GPU_LEASE_MODE, default off); tests inject one with a scripted machine. */
+  inferenceCoordinator?: InferenceCoordinator;
   /**
    * Build 236 (F2/F6): listen, but start no background loop and answer nothing but `GET /v1/health` (503 otherwise)
    * until `startLoops()` is called. The production Core calls it only after it holds the singleton lock, so a Core that
@@ -249,6 +256,14 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
   };
   const operatorToken = options.operatorToken ?? process.env.KARKEDIKHA_OPERATOR_TOKEN ?? crypto.randomBytes(32).toString('hex');
   const hostToken = options.hostToken ?? process.env.KARKEDIKHA_HOST_TOKEN ?? crypto.randomBytes(32).toString('hex');
+  const inferenceCoordinator = options.inferenceCoordinator ?? new InferenceCoordinator({
+    db: options.db,
+    status: new InferenceLabStatusReader(),
+    engines: { ollama: new OllamaAdapter(), 'llama-swap': new LlamaSwapAdapter(process.env.PANDESH_LLAMA_SWAP_URL ?? 'http://127.0.0.1:18090') },
+    // A turn asking for its own load is not "busy" for itself: only other running work blocks evicting an idle model.
+    coreBusy: (excluding) => executor.activeCount() - (excluding && executor.isActive(excluding) ? 1 : 0) > 0 || hasInFlightCapabilityExecutions(),
+  });
+  setActiveInferenceCoordinator(inferenceCoordinator);
   const stops: Array<() => void> = [];
   const keep = (stop: unknown) => { if (typeof stop === 'function') stops.push(stop as () => void); };
   let loopsStarted = false;
@@ -256,6 +271,10 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
   const startLoops = (): void => {
     if (loopsStarted || stopped) return;
     loopsStarted = true;
+    // GPU leases: auto-release holders that stopped renewing; report (once) holders that ignore a release request.
+    const leaseSweep = setInterval(() => { try { inferenceCoordinator.sweep(); } catch { /* next tick */ } }, 15_000);
+    leaseSweep.unref?.();
+    keep(() => clearInterval(leaseSweep));
     if (options.scheduler) {
       keep(startScheduledTaskLoop(options.db, options.broadcaster, executor, 30_000, {
         connectorRegistry,
@@ -291,7 +310,7 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
     executor.beginShutdown();
   };
   if (!options.deferLoops) startLoops();
-  const router = buildRouter(options.broadcaster, coreInfo, options.onShutdown, executor, researchRunner, capabilityRegistry, connectorRegistry, options.gmailSummaryBackend, { dataDir: options.dataDir });
+  const router = buildRouter(options.broadcaster, coreInfo, options.onShutdown, executor, researchRunner, capabilityRegistry, connectorRegistry, options.gmailSummaryBackend, { dataDir: options.dataDir }, inferenceCoordinator);
 
   const server = http.createServer(async (req, res) => {
     const correlationId = newId('corr');
