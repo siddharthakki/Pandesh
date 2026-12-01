@@ -43,7 +43,10 @@ export type AcquireSingletonResult = { acquired: true; handle: SingletonHandle }
 export function liveLockOwnerOfThisProfile(lockFilePath: string, dataDir: string): LockRecord | null {
   const existing = readLockFile(lockFilePath);
   if (!existing) return null;
-  if (isForeignOwner(existing, dataDir, {})) return null;
+  // Only a lock that RECORDS this profile's directory is provably ours. A legacy lock without one (a Build 160 profile,
+  // possibly copied from another profile whose Core is alive) goes through the full acquisition, which asks that Core
+  // which directory it serves (findForeignLiveOwners) — refusing it here would block a copied profile for ever.
+  if (!existing.dataDir || isForeignOwner(existing, dataDir, {})) return null;
   const staleness = checkStaleness({ pid: existing.pid, processStartedAtIso: existing.processStartedAtIso, heartbeatAt: existing.heartbeatAt });
   return staleness.stale || existing.pid === process.pid ? null : existing;
 }
