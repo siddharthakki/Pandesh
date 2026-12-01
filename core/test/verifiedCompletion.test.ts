@@ -118,12 +118,21 @@ describe('classifyRequestKind (B, Rule J guard)', () => {
     ['Send an email to anna@example.com and add the call to my calendar', 'action'],
     ['If the build fails, delete the dist folder.', 'answer'],
     ['Draft a reply to John, text only.', 'answer'],
+    ["Send me a summary of today's news.", 'answer'],
+    ['Send me the summary on my phone.', 'action'],
+    ['Book a table for two at 8 pm.', 'action'],
   ];
   for (const [text, kind] of cases) it(`${kind}: ${text}`, () => expect(classifyRequestKind(text, kindOpts())).toBe(kind));
 
   it('an explicit memory-save request is an action that needs memory', () => {
     expect(classifyRequestKind('Remember that my dentist is Dr Rao.', kindOpts(true))).toBe('action');
     expect(requestNeeds('Remember that my dentist is Dr Rao.', kindOpts(true))).toEqual(['memory']);
+  });
+
+  it('"Note: …" is kept by a note or by a memory write', () => {
+    expect(requestNeeds('Note: the rice supplier delivers on Wednesdays', kindOpts(true))).toEqual(['note_or_memory']);
+    const j = judge([call('create_note', ok('Note created'))], { needs: ['note_or_memory'] });
+    expect(j.state).toBe('executed_unverified');
   });
 
   it('a reminder request needs a reminder; a how-to question about reminders needs nothing', () => {

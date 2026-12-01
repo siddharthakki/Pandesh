@@ -99,7 +99,7 @@ describe('the engine uses them', () => {
     expect(engine).toContain('partialChars:');
   });
   it('continues a reply that ends on a colon, and records an unfinished turn from the record or the failed call', () => {
-    expect(engine).toContain('if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall) {');
+    expect(engine).toContain('if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {');
     expect(engine).toContain("nothingMade: (asksToBuildOutsideChat || stillInProgress) && !producedSomething,");
     expect(engine).toContain(": stillInProgress && !isQuestion && !producedSomething ? 'nothing_built'");
     expect(engine).toContain(": replyCutOff && !producedSomething ? 'reply_cut_off'");

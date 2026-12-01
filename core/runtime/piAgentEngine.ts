@@ -7158,11 +7158,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
 
     // Verified completion A6: "Remember that my dentist is Dr Rao." answered with only a memory_recall and "I'll remember
-    // that" stored nothing. An explicit save request whose turn attempted no memory write gets Core's own write, even when
-    // other tools ran; its result is appended to the reply. A write that was attempted (even declined) is never retried.
+    // that" stored nothing. An explicit save request whose turn only looked things up gets Core's own write; its result is
+    // appended to the reply. Any acting call (a note written, a write attempted or declined) rules it out: nothing is
+    // stored twice and a declined write is never retried.
     const memoryFallbackAfterOtherTools = toolCallsRecorded.length > 0 && !cloudTarget && !signal?.aborted
       && isMemorySaveIntent(ctx.currentMessage ?? prompt) && learningSwitchIntent(ctx.currentMessage ?? prompt) === null
-      && !toolCallsRecorded.some((t) => /^memory_(?:remember|correct|learning_policy)$/.test(t.tool));
+      && toolCallsRecorded.every((t) => LOOKUP_ONLY_TOOL.test(t.tool) && !isConsequentialTool(t.tool));
     if (!cloudTarget && (toolCallsRecorded.length === 0 || memoryFallbackAfterOtherTools) && !signal?.aborted) {
       const userText = ctx.currentMessage ?? prompt;
       // Only an explicit memory request (audit D3: "Save it in the same workspace…" stored junk memory).

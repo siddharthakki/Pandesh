@@ -105,16 +105,19 @@ export function classifyRequestKind(text: string, options: RequestKindOptions = 
   for (const clause of requestClauses(text)) {
     if (HOW_TO_QUESTION.test(clause)) continue;
     if (options.isConditional?.(clause)) continue;
-    if (REMINDER_REQUEST.test(clause) || asksToMakeSomething(clause)) return 'action';
+    if (REMINDER_REQUEST.test(clause) || asksToMakeSomething(clause.replace(DELIVERED_IN_REPLY, ' tell me '))) return 'action';
   }
   return 'answer';
 }
+
+/** "Send me a summary of today's news": with no channel named, the reply in this chat is the delivery. */
+const DELIVERED_IN_REPLY = /\b(?:send|give|bring|post)\s+(?:me|us)\b(?![^.!?\n]*\b(?:e-?mail|gmail|mail|phone|whats\s?app|telegram|signal|sms|text message|notification|inbox|desktop|folder|file)\b)/gi;
 
 /** What the request needs done, as NEED_TOOLS keys (Rule K): 'reminder' and/or 'memory'. */
 export function requestNeeds(text: string, options: RequestKindOptions = {}): string[] {
   const needs: string[] = [];
   if (requestClauses(text).some((c) => !HOW_TO_QUESTION.test(c) && !options.isConditional?.(c) && REMINDER_REQUEST.test(c))) needs.push('reminder');
-  if (options.memorySave) needs.push('memory');
+  if (options.memorySave) needs.push(/\b(?:remember|memory|keep\s+in\s+mind|don'?t\s+forget)\b/i.test(String(text ?? '')) ? 'memory' : 'note_or_memory');
   return needs;
 }
 
