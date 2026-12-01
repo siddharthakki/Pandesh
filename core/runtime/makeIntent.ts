@@ -11,8 +11,9 @@
  */
 const ACTION_VERB = /\b(?:copy|restore|extract(?!\s+(?:(?:the|all|every|these|those|my|any)\s+)?(?:contacts?|names?|numbers?|dates?|text|data|tables?|key|figures?|items?|rows?|columns?|amounts?|emails?|addresses|entities|information|details|facts|lines?|sentences?|quotes?|values?|keywords?|totals?|prices?|links?|phone)(?![-.\w]))|unzip|synchroni[sz]e|build|create|make|write|generate|draft|fix|add|delete|install|organi[sz]e|save|open|move|rename|send|schedule|book|convert|export|download|upload|print|publish|post|set up)\b/i;
 
-/** Kinds of artifact: output that exists outside the reply. */
-const ARTIFACT_WORDS = 'files?|folders?|director(?:y|ies)|pdfs?|docx?|xlsx?|pptx?|csv|spreadsheets?|slides?|slide ?deck|deck|presentations?|html|images?|pictures?|photos?|videos?|audio|logos?|websites?|web\\s*pages?|apps?|applications?|widgets?|dashboards?|plugins?|backups?|archives?|zip|repos?|repositor(?:y|ies)';
+/** Kinds of artifact: output that exists outside the reply. "Website" tolerates one stray space ("web site", and the owner's
+ * live 2026-12-01 typo "we bsite", which classified a build request as a question). */
+const ARTIFACT_WORDS = 'files?|folders?|director(?:y|ies)|pdfs?|docx?|xlsx?|pptx?|csv|spreadsheets?|slides?|slide ?deck|deck|presentations?|html|images?|pictures?|photos?|videos?|audio|logos?|w ?e ?b ?s ?i ?t ?es?|web\\s*pages?|apps?|applications?|widgets?|dashboards?|plugins?|backups?|archives?|zip|repos?|repositor(?:y|ies)';
 const ARTIFACT_KIND = new RegExp('\\b(?:' + ARTIFACT_WORDS + ')\\b', 'i');
 
 /** A compound noun whose head is text ("video script", "page title", "ad copy"): the artifact word only describes the text. */

@@ -198,6 +198,15 @@ const RUN_CHECKS_TIMEOUT_MS = 120_000;
 const PI_CONTEXT_WINDOW = 32_768;
 /** Output cap per model call: large enough for one complete file (a dashboard, a report) inside a write_file call. */
 const PI_MAX_OUTPUT_TOKENS = 12_288;
+/**
+ * Build 246: the output budget for a cloud model that streams reasoning ("thinking") before its answer. Live 2026-12-01:
+ * GLM thought for 378 s and 263 s and wrote no text at 12288. Pi still clamps it to the context window minus the prompt.
+ */
+const PI_REASONING_MAX_OUTPUT_TOKENS = 32_768;
+/** Cloud models (provider::model) seen streaming reasoning in this Core process: later turns start with the larger budget. */
+const cloudModelsThatThink = new Set<string>();
+/** The reply when a cloud model spent its whole output budget thinking, even after one retry with a larger budget. */
+export const THOUGHT_OUT_OF_BUDGET_REPLY = 'The model used its whole answer budget thinking and wrote no answer. Try a smaller request, or pick another model (a local model in the model menu) and send it again.';
 
 /** D15: the replies `describeUnansweredTurn` writes when the model produced no answer (with Core's correction line). */
 export function isUnansweredTurnNotice(text: string): boolean {
@@ -810,8 +819,22 @@ export function replyDeclinesOrWaits(reply: string): boolean {
  * without this check). One check for every such write.
  */
 const SECRET_TEXT = /\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{12,}|xox[bap]-[A-Za-z0-9-]{10,}|api[_ -]?key\s*[:=]?\s*\S{8,}|password\s*[:=]\s*\S+|passwort\s*[:=]\s*\S+)/i;
+/**
+ * A password stated in words (Build 246; live 2026-12-01: "remember <word> as password for devfactory and jenkins" was
+ * saved as a plain note): "remember/save/store X as (my) password|PIN (for Y)", "my password (for Y) is X", "the password
+ * for Y is X", in English and German. "Where do I keep my passwords?", "remind me to change my password" and "my password
+ * is too weak" / "is in 1Password" are not secrets.
+ */
+const SECRET_WORD = String.raw`(?:password|passwort|kennwort|passcode|pin(?:\s*code)?)`;
+const NOT_A_VALUE = String.raw`(?!(?:too|not|very|weak|strong|wrong|incorrect|expired|correct|right|invalid|the\s+same|same|still|also|so|really|being|probably|locked|blocked|changed|stored|saved|written|kept|in|on|at|somewhere|zu|nicht|falsch|abgelaufen|gespeichert|im)\b)`;
+const SECRET_STATEMENT = new RegExp([
+  String.raw`\b(?:remember|save|note|store|keep|record|merke?|speicher[ne]?|notiere?)\b[^.!?\n]{1,80}?\b(?:as|als)\s+(?:(?:my|the|a|an|mein(?:e|en)?|das|die)\s+)?(?:\w+\s+)?${SECRET_WORD}\b`,
+  String.raw`\b(?:my|meine?)\s+(?:\w+\s+)?${SECRET_WORD}\s+(?:(?:for|to|on|at|f(?:ü|ue)r|bei|von)\s+[^.!?\n]{1,60}?\s+)?(?:is|ist|=|:)\s*${NOT_A_VALUE}\S`,
+  String.raw`\b(?:the|das)\s+(?:\w+\s+)?${SECRET_WORD}\s+(?:for|to|on|at|f(?:ü|ue)r|bei|von)\s+[^.!?\n]{1,60}?\s+(?:is|ist)\s+${NOT_A_VALUE}\S`,
+].join('|'), 'i');
 export function looksLikeSecret(text: unknown): boolean {
-  return SECRET_TEXT.test(String(text ?? ''));
+  const t = String(text ?? '');
+  return SECRET_TEXT.test(t) || SECRET_STATEMENT.test(t);
 }
 
 /** The result a model-made memory_remember gets on an explicit "Note: …" request (owner decision 2026-12-01). */
@@ -1347,11 +1370,21 @@ export class PiAgentEngine implements EngineAdapter {
       if (loadFailed) return loadFailed;
     }
     const ollamaRoot = this.defaultUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '');
-    const modelCalls: OllamaCallMetrics[] = [];
+    /** Every model call of this turn, local (Ollama metrics) or cloud (Build 246: counted too, so step_finish is true). */
+    const modelCalls: Array<Partial<OllamaCallMetrics> & { totalMs: number; provider?: string; textChars?: number; reasoningChars?: number }> = [];
+    const cloudModelKey = cloudTarget ? `${cloudTarget.provider}::${selectedModel}` : '';
     const piFetch: typeof fetch = cloudTarget ? createPiCloudFetch({
       fetchFn: ctx.cloud?.fetchFn,
       provider: cloudTarget.provider,
-      onCall: (call) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, ...call }, actor),
+      onCall: (call) => {
+        modelCalls.push({
+          provider: call.provider, model: selectedModel, totalMs: call.totalMs, status: call.status === 'error' || (typeof call.status === 'number' && call.status >= 400) ? 'error' : 'ok',
+          error: call.error, finishReason: call.finishReason, promptTokens: call.promptTokens, outputTokens: call.outputTokens,
+          toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars,
+        });
+        if ((call.reasoningChars ?? 0) > 0) cloudModelsThatThink.add(cloudModelKey);
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, ...call }, actor);
+      },
     }) : createPiOllamaFetch({
       baseUrl: ollamaRoot,
       // Grow only when the prompt genuinely needs it: a different num_ctx makes Ollama reload the model.
@@ -1391,7 +1424,8 @@ export class PiAgentEngine implements EngineAdapter {
       contextWindow: PI_CONTEXT_WINDOW,
       // Final run F13c: a write_file call carrying a full dashboard hit the old 4096-token cap twice, was cut off mid-
       // content, and no tool ran ("Now I'll build the dashboard…"). 12288 still leaves the prompt ~20k of the 32k window.
-      maxTokens: PI_MAX_OUTPUT_TOKENS,
+      // Build 246: a cloud model already seen thinking starts with the reasoning budget (Pi clamps it to the window).
+      maxTokens: cloudTarget && cloudModelsThatThink.has(cloudModelKey) ? PI_REASONING_MAX_OUTPUT_TOKENS : PI_MAX_OUTPUT_TOKENS,
       compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
     };
 
@@ -2654,7 +2688,8 @@ export class PiAgentEngine implements EngineAdapter {
         parameters: { type: 'object', properties: { title: { type: 'string' }, body: { type: 'string' } }, required: ['body'] },
         execute: async (_id: string, args: any) => {
           // The same secret refusal as Core's own note and memory writes, so a model-made note is covered too (Build 240).
-          if (looksLikeSecret(`${args?.title ?? ''}\n${args?.body ?? ''}`)) {
+          // Build 246: the user's own words count too; a model note "devfactory and jenkins: hunter2" hides the word "password".
+          if (looksLikeSecret(`${args?.title ?? ''}\n${args?.body ?? ''}`) || looksLikeSecret(requestText)) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_secret_refused', { tool: 'create_note' }, actor);
             return { content: [{ type: 'text', text: 'NOT DONE: that looks like a secret (an API key or password). Secrets are never saved in notes, so nothing was saved. Tell the user to keep it in a password manager.' }], isError: true };
           }
@@ -5034,7 +5069,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
       if (toolName === 'memory_remember' || toolName === 'memory_correct') {
         // Build 240 (reviewer): the same checks hold when the model starts the write. A secret is never stored, and an
         // explicit "Note: …" is a note, never a memory write (Core writes the note when the model does not).
-        if (looksLikeSecret(args.value ?? args.fact ?? '')) {
+        if (looksLikeSecret(args.value ?? args.fact ?? '') || looksLikeSecret(requestText)) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_secret_refused', { tool: toolName }, actor);
           return connectorText('NOT DONE: that looks like a secret (an API key or password). Secrets are never stored in memory, so nothing was written. Tell the user to keep it in a password manager.', true);
         }
@@ -5458,6 +5493,34 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       tools.push(...allowed);
       cloudWithheldTools = withheld.length;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_private_tools_withheld', { provider: cloudTarget.provider, offered: allowed.map((t) => t.name), withheldCount: withheld.length, withheld: withheld.slice(0, 80) }, actor);
+    }
+
+    // Build 246 (live 2026-12-01): "build a three-js website with cats" on GLM ran 641 s and ended "no reply" with only
+    // calculate/request_tools/resolve_time/update_task_outcome offered. A request to DO something on this PC (create or
+    // change files, notes, reminders, memory...) needs tools the boundary above withholds, so Core says so at once,
+    // before any model call, with the remedy. Questions and public research still go to the cloud model.
+    if (cloudTarget && cloudWithheldTools > 0) {
+      const userWords = String(ctx.currentMessage ?? requestText);
+      const needsLocalTools = classifyRequestKind(userWords, { memorySave: isMemorySaveIntent(userWords), isConditional: (clause: string) => conditionalMutationDirective(clause) !== null }) === 'action';
+      if (needsLocalTools) {
+        const localDefault = String(process.env.KARKEDIKHA_DEFAULT_MODEL ?? '').trim();
+        const reply = [
+          `This chat runs on ${selectedModel} (${cloudTarget.label}), a cloud model. On cloud models Pandesh cannot create or change files or anything else on this PC, so this request cannot be done here, and nothing was sent to ${cloudTarget.label}.`,
+          `To do it: pick a local model in the model menu${localDefault ? ` (for example ${localDefault}, your local default)` : ''} and send the request again.`,
+        ].join('\n\n');
+        let replyRecord: any = null;
+        try { mutateWithBroadcast(db, broadcaster, () => { replyRecord = appendMessage(db, conversationId, { role: 'assistant', content: reply, actor }); }); } catch {}
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_tools_needed_notice', { provider: cloudTarget.provider, model: selectedModel, withheldCount: cloudWithheldTools, localDefault: localDefault || null }, actor);
+        try {
+          mutateWithBroadcast(db, broadcaster, () => {
+            ensureTaskOutcome(db, { attemptId, conversationId: conversationId || null, requestId, objective: objectiveFromRequest(requestText) });
+            finalizeTaskOutcome(db, attemptId, { verdict: 'unverified', reason: 'Needs tools that cloud models do not get (files and other local data); nothing was sent to the cloud model', performed: [], refused: ['cloud_private_tools'], failed: [] }, { answerMessageId: replyRecord?.id ?? null });
+          });
+        } catch {}
+        try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: 'cloud_tools_needed: this request needs local tools that cloud models do not get', fenceToken, actor }); }); } catch {}
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_finish', { step: 1, engine: 'pi', durationMs: Date.now() - startTime, modelCalls: 0, outcome: 'unverified', reason: 'cloud_tools_needed' }, actor);
+        return { success: false, reply };
+      }
     }
 
     // A request about the user's own files (CV, price lists in this folder) is answered from those files first: research
@@ -7679,7 +7742,41 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Live run AG2: after recording the task, the model's next call came back empty (0 tokens in under a second) and the
     // turn went straight to the tool-evidence synthesis, which answered "the tool results only show a status update".
     // An empty answer before any real work is retried once with the full context and tools.
-    if (!isPublicResearch && !signal?.aborted && isIncompleteReply(finalReply, false)
+    // Build 246 (live 2026-12-01): a cloud reasoning model that stopped for length with only thinking and no text is not
+    // sent the identical call again (that cost GLM another 263 s of thinking). It is retried once with the larger
+    // reasoning budget; if that also ends thinking-only, the turn ends at once with the cause.
+    const lastCallThoughtOutOfBudget = (): boolean => {
+      const last = modelCalls[modelCalls.length - 1];
+      return Boolean(cloudTarget) && last?.finishReason === 'length' && !(last.textChars ?? 0) && (last.reasoningChars ?? 0) > 0 && !(last.toolCalls ?? 0);
+    };
+    let reasoningBudgetHandled = false;
+    if (!signal?.aborted && isIncompleteReply(finalReply, false) && lastCallThoughtOutOfBudget()) {
+      reasoningBudgetHandled = true;
+      const budgetBefore = Number(agent.state.model?.maxTokens ?? PI_MAX_OUTPUT_TOKENS);
+      if (budgetBefore < PI_REASONING_MAX_OUTPUT_TOKENS) {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reasoning_budget_retry', { provider: cloudTarget?.provider, model: selectedModel, fromMaxTokens: budgetBefore, toMaxTokens: PI_REASONING_MAX_OUTPUT_TOKENS }, actor);
+        try {
+          agent.state.model = { ...agent.state.model, maxTokens: PI_REASONING_MAX_OUTPUT_TOKENS };
+          // The thinking-only message is dropped: the retry starts from the same request with room to finish.
+          const msgs: any[] = agent.state.messages;
+          if (msgs[msgs.length - 1]?.role === 'assistant') agent.state.messages = msgs.slice(0, -1);
+          const floor = agent.state.messages.length;
+          await agent.continue();
+          await agent.waitForIdle();
+          const retried = lastAssistantTextFrom(floor);
+          if (retried && !isTruncationArtifact(retried)) finalReply = retried;
+        } catch (err: any) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reasoning_budget_retry_failed', { error: err?.message ?? String(err) }, actor);
+        }
+      }
+      if (!signal?.aborted && isIncompleteReply(finalReply, false) && lastCallThoughtOutOfBudget()) {
+        const last = modelCalls[modelCalls.length - 1];
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reasoning_budget_exhausted', { provider: cloudTarget?.provider, model: selectedModel, finishReason: last?.finishReason, reasoningChars: last?.reasoningChars, maxTokens: Number(agent.state.model?.maxTokens ?? 0), modelCalls: modelCalls.length }, actor);
+        finalReply = THOUGHT_OUT_OF_BUDGET_REPLY;
+        isUnanswered = true;
+      }
+    }
+    if (!reasoningBudgetHandled && !isPublicResearch && !signal?.aborted && isIncompleteReply(finalReply, false)
       && !toolCallsRecorded.some((t) => t.status === 'completed' && !/^(?:update_task_outcome|request_tools|resolve_time|get_system_info)$/.test(t.tool))) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'empty_reply_retried', { modelCalls: modelCalls.length }, actor);
       try {
@@ -8135,7 +8232,8 @@ ${screenCorrection}`;
                 : null;
       if (unfinishedReason) {
         const ran = toolCallsRecorded.filter((t) => t.status === 'completed' && !/^(?:update_task_outcome|request_tools)$/.test(t.tool)).map((t) => t.tool);
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unfinished', { reason: unfinishedReason, model: selectedModel, toolsRun: ran }, actor);
+        const lastCall = modelCalls[modelCalls.length - 1];
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unfinished', { reason: unfinishedReason, model: selectedModel, toolsRun: ran, ...(lastCall?.finishReason ? { lastFinishReason: lastCall.finishReason } : {}), ...(lastCallThoughtOutOfBudget() ? { cause: 'reasoning_used_output_budget' } : {}) }, actor);
       } else if (!signal?.aborted && asksUser && asksToBuildOutsideChat && !isQuestion && !producedSomething) {
         // The reply asks the user something ("try again?") but the work the request named was not done because a tool it needed
         // failed (M0 E01: Image Studio down, status 'completed'). Not a model failure, so no escalation (a stronger model would
@@ -8424,7 +8522,11 @@ ${screenCorrection}`;
       // D8: when the last model call failed (Ollama stopped or the connection dropped), say so — the model did not
       // "complete without a reply".
       const lastCall = modelCalls[modelCalls.length - 1];
-      const reason = lastCall?.status === 'error'
+      const reason = lastCallThoughtOutOfBudget()
+        ? `${selectedModel} used its whole output budget thinking (finish_reason length, ${lastCall?.reasoningChars ?? 0} reasoning characters) and wrote no answer`
+        : lastCall?.status === 'error' && lastCall.provider
+          ? `The cloud model call failed before a reply was generated: ${lastCall.error ?? 'unknown error'}`
+        : lastCall?.status === 'error'
         ? /^no output from Ollama/.test(lastCall.error ?? '')
           ? `The local model (Ollama) stopped responding before a reply was generated: ${lastCall.error}`
           : /does not support tools/i.test(lastCall.error ?? '')
@@ -8515,7 +8617,9 @@ ${screenCorrection}`;
       requestId,
       attemptId,
       model: selectedModel,
-      provider: 'ollama',
+      provider: cloudTarget?.provider ?? 'ollama',
+      // Build 246: each model call's finish reason and text/reasoning size, so a thinking-only turn is provable.
+      modelCalls: modelCalls.map((c) => ({ provider: c.provider ?? 'ollama', status: c.status, finishReason: c.finishReason ?? null, textChars: c.textChars ?? null, reasoningChars: c.reasoningChars ?? c.thinkingChars ?? null, totalMs: c.totalMs })).slice(-10),
       currentUserMessage: prompt.slice(0, 300),
       selectedWorkspace: selectedWorkspace || null,
       messageHistoryCount: priorMessages.length,
