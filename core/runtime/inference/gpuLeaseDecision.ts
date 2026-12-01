@@ -48,6 +48,8 @@ export interface CoreResidentModel {
   modelId: string;
   engine: string;
   vramMiB: number;
+  /** Context the model is loaded with; a request for a larger one is a reload, not "already resident". */
+  contextLength?: number;
   /** In use by an active Pandesh turn: never evicted, only waited for. */
   busy: boolean;
 }
@@ -70,6 +72,8 @@ export interface AcquireRequest {
   /** When the request is to load a model Core manages, the model/engine; a resident match is granted at no cost. */
   modelId?: string;
   engine?: string;
+  /** Context the load asks for; "already resident" only counts when the resident context covers it. */
+  numCtx?: number;
 }
 
 export type Decision =
@@ -93,8 +97,10 @@ export function decideAcquire(gpu: GpuView | undefined, core: CoreResidentModel[
     return { kind: 'refuse', needMiB: need, availableMiB: 0, ceilingMiB: 0, reason: `GPU state is stale (${Math.round(gpu.statusAgeMs / 1000)} s old): refusing, fail closed` };
   }
 
-  if (req.modelId && core.some((m) => m.modelId === req.modelId && (!req.engine || m.engine === req.engine))) {
-    return { kind: 'grant', needMiB: 0, availableMiB: freeMiB(gpu, leases, opts.nowMs, safety), evict: [], reason: `${req.modelId} is already resident` };
+  const sameModel = (m: CoreResidentModel) => m.modelId === req.modelId && (!req.engine || m.engine === req.engine);
+  const coversCtx = (m: CoreResidentModel) => req.numCtx == null || (m.contextLength ?? 0) >= req.numCtx;
+  if (req.modelId && core.some((m) => sameModel(m) && coversCtx(m))) {
+    return { kind: 'grant', needMiB: 0, availableMiB: freeMiB(gpu, leases, opts.nowMs, safety), evict: [], reason: `${req.modelId} is already resident at this context` };
   }
 
   const available = freeMiB(gpu, leases, opts.nowMs, safety);
@@ -103,7 +109,8 @@ export function decideAcquire(gpu: GpuView | undefined, core: CoreResidentModel[
   }
 
   // Core may unload its own idle models (largest first, only as many as needed). Never anything external.
-  const idle = core.filter((m) => !m.busy && m.modelId !== req.modelId).sort((a, b) => b.vramMiB - a.vramMiB);
+  // The same model at a smaller context is replaced by the reload, so it counts as reclaimable too.
+  const idle = core.filter((m) => !m.busy && (!sameModel(m) || !coversCtx(m))).sort((a, b) => b.vramMiB - a.vramMiB);
   const evict: CoreResidentModel[] = [];
   let reclaimable = 0;
   for (const m of idle) {

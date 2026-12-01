@@ -106,16 +106,17 @@ describe('lease lifecycle', () => {
   });
 
   it('makes room by unloading Pandesh\'s idle model only, verified', async () => {
-    m.resident.set('gemma4:26b-a4b-it-qat', 16_648);
     const c = coordinator();
+    await c.load('ollama', 'gemma4:26b-a4b-it-qat', { numCtx: 32_768 }); // this Core's own model
     const r = await c.acquire({ holder: 'inferencelab-llamacpp', priority: 'background', expected_peak_vram_mib: 8_000 });
     expect(r).toMatchObject({ status: 'grant', evicted: [{ model_id: 'gemma4:26b-a4b-it-qat', outcome: 'ok' }] });
   });
 
   it('waits while a Pandesh turn is using its model', async () => {
-    m.resident.set('gemma4:26b-a4b-it-qat', 16_648);
+    const c = coordinator();
+    await c.load('ollama', 'gemma4:26b-a4b-it-qat', { numCtx: 32_768 });
     busy = true;
-    const r = await coordinator().acquire({ holder: 'inferencelab-llamacpp', priority: 'background', expected_peak_vram_mib: 8_000 });
+    const r = await c.acquire({ holder: 'inferencelab-llamacpp', priority: 'background', expected_peak_vram_mib: 8_000 });
     expect(r).toMatchObject({ status: 'wait' });
     expect(m.resident.has('gemma4:26b-a4b-it-qat')).toBe(true);
   });

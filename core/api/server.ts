@@ -259,7 +259,11 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
   const inferenceCoordinator = options.inferenceCoordinator ?? new InferenceCoordinator({
     db: options.db,
     status: new InferenceLabStatusReader(),
-    engines: { ollama: new OllamaAdapter(), 'llama-swap': new LlamaSwapAdapter(process.env.PANDESH_LLAMA_SWAP_URL ?? 'http://127.0.0.1:18090') },
+    // An engine whose configured URL is not loopback is left out (no path off this PC), never a startup failure.
+    engines: Object.fromEntries(([
+      ['ollama', () => new OllamaAdapter()],
+      ['llama-swap', () => new LlamaSwapAdapter(process.env.PANDESH_LLAMA_SWAP_URL ?? 'http://127.0.0.1:18090')],
+    ] as const).flatMap(([id, make]) => { try { return [[id, make()]]; } catch (err) { console.warn(`[karkedikha-core] inference engine ${id} disabled: ${(err as Error).message}`); return []; } })),
     // A turn asking for its own load is not "busy" for itself: only other running work blocks evicting an idle model.
     coreBusy: (excluding) => executor.activeCount() - (excluding && executor.isActive(excluding) ? 1 : 0) > 0 || hasInFlightCapabilityExecutions(),
   });

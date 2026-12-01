@@ -211,11 +211,19 @@ try {
     return { pass: engines.length >= 2 && ollamaModels.includes(MODEL), engines, ollamaModels, swapModels, footprints: lab?.footprints?.entries?.length ?? 0, statusMs: lab?._ms, coreOwn: st.core_own_leases, note: `${engines.length} engines, ${ollamaModels.length} Ollama models, ${swapModels.length} llama-swap keys` };
   });
 
-  await step('2 acquire a GPU lease (Core makes room by unloading only its own idle model)', async () => {
-    await guard('2 acquire (may unload the shared model)');
+  await step('2 acquire a GPU lease (after freeing the GPU of the owner\'s model, which is restored at the end)', async () => {
+    await guard('2 unload the owner\'s model, then acquire');
+    // Core never evicts a model it did not load (here: production Pandesh's). Freeing it is this run's explicit,
+    // owner-approved operator action, verified, and undone first on any stop.
+    const freed = [];
+    for (const m of startResident) {
+      const vram = (ps0.json?.models ?? []).find((x) => x.name === m.model)?.size_vram ?? 0;
+      const u = await http(`${scratch.url}/v1/inference/unload`, { method: 'POST', headers: hostAuth, timeoutMs: 60_000, body: { engine: 'ollama', model: m.model, expected_mib: Math.round(vram / 1048576) } });
+      freed.push({ model: m.model, outcome: u.json?.outcome, freed_mib: u.json?.freed_mib, ms: u.ms });
+    }
     const r = await http(`${scratch.url}/v1/gpu/lease/acquire`, { method: 'POST', headers: scratchAuth, timeoutMs: 90_000, body: { holder: 'qualification', purpose: `load ${MODEL}`, priority: 'background', expected_peak_vram_mib: LEASE_MIB, context: NUM_CTX, max_duration_s: 1_800 } });
     leaseId = r.json?.lease_id ?? null;
-    return { pass: r.json?.status === 'grant', response: r.json, acquireMs: r.ms, note: `${r.json?.status}; evicted ${JSON.stringify(r.json?.evicted ?? [])}` };
+    return { pass: freed.every((f) => f.outcome === 'ok') && r.json?.status === 'grant', freed, response: r.json, acquireMs: r.ms, note: `freed ${JSON.stringify(freed.map((f) => `${f.model} ${f.freed_mib} MiB ${f.ms} ms`))}; acquire ${r.json?.status} in ${r.ms} ms (need ${r.json?.need_mib} MiB)` };
   });
 
   await step(`3 load ${MODEL} on Ollama at ${NUM_CTX}`, async () => {
@@ -290,23 +298,24 @@ try {
   // -------------------------------------------------------------------------------------------------------------
   // 10. Restore normal operation, whatever happened above.
   // -------------------------------------------------------------------------------------------------------------
-  if (leaseId) await http(`${scratch.url}/v1/gpu/lease/release`, { method: 'POST', headers: scratchAuth, timeoutMs: 60_000, body: { lease_id: leaseId, holder: 'qualification' } });
+  // The owner's model comes back FIRST (lead rule, 2026-12-01): drop what this run loaded without waiting, put the
+  // owner's model back directly through Ollama at its context (the same call Pandesh makes to pin it, so the scratch
+  // Core never claims it as its own), and only then release the lease.
+  const t0 = Date.now();
   for (const key of loadedByUs) {
     const [engine, ...rest] = key.split(':');
-    await http(`${scratch.url}/v1/inference/unload`, { method: 'POST', headers: hostAuth, timeoutMs: 60_000, body: { engine, model: rest.join(':') } });
+    const model = rest.join(':');
+    if (engine === 'ollama') await http(`${OLLAMA}/api/generate`, { method: 'POST', timeoutMs: 30_000, body: { model, keep_alive: 0 } });
+    else await http(`${scratch.url}/v1/inference/unload`, { method: 'POST', headers: hostAuth, timeoutMs: 60_000, body: { engine, model } });
   }
-  const t0 = Date.now();
   const restored = [];
   const residentNow = ((await http(`${OLLAMA}/api/ps`)).json?.models ?? []).map((x) => `${x.name}@${x.context_length}`);
   for (const m of startResident) {
-    if (residentNow.includes(`${m.model}@${m.context}`)) { restored.push({ model: m.model, context: m.context, via: 'already resident', ok: true }); continue; }
-    let r = await http(`${scratch.url}/v1/inference/load`, { method: 'POST', headers: hostAuth, timeoutMs: 240_000, body: { engine: 'ollama', model: m.model, num_ctx: m.context } });
-    if (r.json?.outcome !== 'ok') {
-      // Scratch Core gone or refusing: put production's model back directly (the same call Pandesh makes to pin it).
-      r = await http(`${OLLAMA}/api/generate`, { method: 'POST', timeoutMs: 240_000, body: { model: m.model, keep_alive: '30m', options: { num_ctx: m.context } } });
-    }
-    restored.push({ model: m.model, context: m.context, via: r.json?.outcome ? 'core' : 'ollama', ok: r.ok });
+    if (residentNow.includes(`${m.model}@${m.context}`)) { restored.push({ model: m.model, context: m.context, via: 'already resident', ok: true, ms: 0 }); continue; }
+    const r = await http(`${OLLAMA}/api/generate`, { method: 'POST', timeoutMs: 240_000, body: { model: m.model, keep_alive: '30m', options: { num_ctx: m.context } } });
+    restored.push({ model: m.model, context: m.context, via: 'ollama', ok: r.ok, ms: r.ms });
   }
+  if (leaseId) await http(`${scratch.url}/v1/gpu/lease/release`, { method: 'POST', headers: scratchAuth, timeoutMs: 60_000, body: { lease_id: leaseId, holder: 'qualification' } });
   const psEnd = await http(`${OLLAMA}/api/ps`);
   const residentEnd = (psEnd.json?.models ?? []).map((m) => ({ model: m.name, context: m.context_length }));
   const allBack = startResident.every((s) => residentEnd.some((e) => e.model === s.model && e.context === s.context));

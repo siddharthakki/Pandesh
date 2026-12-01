@@ -74,7 +74,8 @@ export class InferenceLabStatusReader {
 
   constructor(options: StatusReaderOptions = {}) {
     this.script = options.script ?? process.env[SCRIPT_ENV] ?? DEFAULT_STATUS_SCRIPT;
-    this.timeoutMs = options.timeoutMs ?? 5_000;
+    // The status command probes four engines (2 s each) plus nvidia-smi: up to ~12 s on a busy GPU.
+    this.timeoutMs = options.timeoutMs ?? 12_000;
     this.cacheMs = options.cacheMs ?? 2_000;
     this.run = options.run ?? runPowerShellScript;
     this.now = options.now ?? Date.now;

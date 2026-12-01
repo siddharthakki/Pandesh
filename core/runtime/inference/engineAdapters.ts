@@ -33,7 +33,14 @@ export interface EngineAdapter {
   infer(model: string, prompt: string, opts?: { numCtx?: number; maxTokens?: number; signal?: AbortSignal; timeoutMs?: number }): Promise<EngineOpResult & { text?: string; outputTokens?: number; firstTokenMs?: number }>;
 }
 
-const OOM = /out of memory|cudaMalloc|CUDA error: out of memory|insufficient (?:v?ram|memory)|failed to allocate|unable to allocate/i;
+/** Engines are local by construction: a URL that is not loopback would be a path off this PC (no cloud inference). */
+export function assertLoopbackUrl(url: string): void {
+  let host: string;
+  try { host = new URL(url).hostname.toLowerCase(); } catch { throw new Error(`engine URL is not a valid loopback URL: ${url}`); }
+  if (!['127.0.0.1', 'localhost', '[::1]', '::1'].includes(host)) throw new Error(`engine URL must be loopback (127.0.0.1, localhost or ::1), got ${host}`);
+}
+
+const OOM =/out of memory|cudaMalloc|CUDA error: out of memory|insufficient (?:v?ram|memory)|failed to allocate|unable to allocate/i;
 const NOT_FOUND = /not found|no such model|unknown model|does not exist|pull it first/i;
 const CTX = /context (?:length|window) exceeded|exceeds the context|too many tokens/i;
 const UNSUPPORTED = /does not support|not supported|unsupported/i;
@@ -71,7 +78,9 @@ async function bounded(url: string, init: RequestInit & { timeoutMs?: number }):
 
 export class OllamaAdapter implements EngineAdapter {
   readonly id = 'ollama';
-  constructor(readonly baseUrl: string = (process.env.KARKEDIKHA_OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\/v1\/?$/, '').replace(/\/$/, '')) {}
+  constructor(readonly baseUrl: string = (process.env.KARKEDIKHA_OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\/v1\/?$/, '').replace(/\/$/, '')) {
+    assertLoopbackUrl(baseUrl);
+  }
 
   async listModels(): Promise<string[]> {
     const r = await bounded(`${this.baseUrl}/api/tags`, { timeoutMs: 3_000 });
@@ -130,7 +139,9 @@ export class OllamaAdapter implements EngineAdapter {
  */
 export class LlamaSwapAdapter implements EngineAdapter {
   readonly id = 'llama-swap';
-  constructor(readonly baseUrl: string = 'http://127.0.0.1:18090', private readonly unloadPath: (key: string) => string = (key) => `/api/models/unload/${encodeURIComponent(key)}`) {}
+  constructor(readonly baseUrl: string = 'http://127.0.0.1:18090', private readonly unloadPath: (key: string) => string = (key) => `/api/models/unload/${encodeURIComponent(key)}`) {
+    assertLoopbackUrl(baseUrl);
+  }
 
   async listModels(): Promise<string[]> {
     const r = await bounded(`${this.baseUrl}/v1/models`, { timeoutMs: 3_000 });
