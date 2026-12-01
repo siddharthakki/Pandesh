@@ -14,6 +14,7 @@
  * The worker is evaluated from a string so it survives the single-file Core bundle (esbuild).
  */
 import { Worker } from 'node:worker_threads';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 
 export interface FrozenLoopWatchdogOptions {
   /** Report when the loop has not run for this long. */
@@ -51,11 +52,7 @@ const listChildren = () => {
   listing = true;
   const done = (text) => { listing = false; write('children while frozen: ' + (text || '(none)')); };
   const win = process.platform === 'win32';
-  const file = win ? 'powershell.exe' : 'ps';
-  // The listing's own process is left out ($PID in PowerShell; the ps line itself).
-  const args = win
-    ? ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process -Filter "ParentProcessId=' + workerData.pid + '" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { "$($_.ProcessId) $($_.Name) since $($_.CreationDate.ToUniversalTime().ToString(\\'o\\')) :: $($_.CommandLine)" }']
-    : ['-o', 'pid=,etime=,args=', '--ppid', String(workerData.pid)];
+  const { file, args } = workerData.listing;
   try {
     execFile(file, args, { encoding: 'utf8', timeout: 30000, windowsHide: true, maxBuffer: 256 * 1024, env: workerData.env }, (err, out, errOut) => {
       if (err && !out) {
@@ -89,18 +86,21 @@ setInterval(() => {
 `;
 
 /**
- * The child listing's environment: this process's environment minus anything secret-looking. The listing is one fixed,
- * read-only PowerShell/ps command, and on a clean Windows host (the CI runner, 2026-12-01) CIM in PowerShell failed or
- * hung under the shared allowlist (sanitized env), while the inherited environment worked; which variable it needs is not
- * established, so the listing inherits the environment and drops secrets by a deny-list instead.
+ * The child listing: one fixed, read-only command (built here, on the main thread, so the worker and the tests run the
+ * same thing). The listing's own process is left out ($PID in PowerShell; the ps line itself in the worker).
  */
-const SECRET_NAME = /token|secret|password|passwd|key|auth|credential|cookie|session/i;
-const SECRET_PREFIX = /^(KARKEDIKHA_|GITHUB_|GH_|OPENAI_|ANTHROPIC_|OLLAMA_|AWS_|AZURE_|GOOGLE_|NPM_)/i;
+export function listingCommand(pid: number, platform: NodeJS.Platform = process.platform): { file: string; args: string[] } {
+  return platform === 'win32'
+    ? { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { "$($_.ProcessId) $($_.Name) since $($_.CreationDate.ToUniversalTime().ToString('o')) :: $($_.CommandLine)" }`] }
+    : { file: 'ps', args: ['-o', 'pid=,etime=,args=', '--ppid', String(pid)] };
+}
 
+/**
+ * The listing's environment: the one the sanctioned PowerShell runners use (windowsShellExec, processTree): the shared
+ * allowlist, no credentials. Computed on the main thread (the eval'd worker cannot import Core's modules).
+ */
 export function listingEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(source)) if (v != null && !SECRET_NAME.test(k) && !SECRET_PREFIX.test(k)) env[k] = v;
-  return env;
+  return createSanitizedChildEnvironment(source);
 }
 
 /**
@@ -121,7 +121,7 @@ export function startFrozenLoopWatchdog(options: FrozenLoopWatchdogOptions = {})
   const beat = new BigInt64Array(sab);
   const stamp = () => Atomics.store(beat, 0, clock ? Atomics.load(clock, 0) : process.hrtime.bigint());
   stamp();
-  const worker = new Worker(WORKER_SOURCE, { eval: true, workerData: { sab, opts, pid: process.pid, env: listingEnvironment(), testClock: options.testClock } });
+  const worker = new Worker(WORKER_SOURCE, { eval: true, workerData: { sab, opts, pid: process.pid, env: listingEnvironment(), listing: listingCommand(process.pid), testClock: options.testClock } });
   worker.unref();
   worker.on('error', () => { /* a broken watchdog must never take Core down */ });
   const heartbeat = setInterval(stamp, 250);

@@ -53,9 +53,14 @@ let cached: { at: number; gpu: GpuInfo | null; known: boolean } | null = null;
 let inFlight: Promise<GpuInfo | null> | null = null;
 /** The previous nvidia-smi has not exited yet: no new one starts. */
 let childAlive = false;
+/** When the last successful answer arrived, and whether the latest query failed or timed out. */
+let lastSuccessAt: number | null = null;
+let lastFailed = false;
+/** Without a successful answer for this long while queries fail or hang, the last figures are stale, not authoritative. */
+export const GPU_STALE_AFTER_MS = 2 * CACHE_MS;
 
 /** Test seam: replaces the query (and its bound) and forgets everything known. */
-export function setGpuQueryForTests(q: GpuQuery | null, boundMs = QUERY_TIMEOUT_MS): void { query = q ?? nvidiaSmiQuery; timeoutMs = boundMs; cached = null; inFlight = null; childAlive = false; }
+export function setGpuQueryForTests(q: GpuQuery | null, boundMs = QUERY_TIMEOUT_MS): void { query = q ?? nvidiaSmiQuery; timeoutMs = boundMs; cached = null; inFlight = null; childAlive = false; lastSuccessAt = null; lastFailed = false; }
 
 export function parseNvidiaSmi(csv: string): GpuInfo | null {
   const line = csv.split(/\r?\n/).map(l => l.trim()).find(Boolean);
@@ -67,10 +72,24 @@ export function parseNvidiaSmi(csv: string): GpuInfo | null {
   return { name, totalVramMb, freeVramMb: Number.isFinite(freeVramMb) ? freeVramMb : 0 };
 }
 
+/**
+ * How far the GPU figures can be trusted: fresh (a recent answer, or nothing failing), stale (queries have failed or
+ * hung for more than GPU_STALE_AFTER_MS since the last answer: a stuck driver), unknown (no answer has ever arrived).
+ */
+export function gpuStateFreshness(now = Date.now()): 'fresh' | 'stale' | 'unknown' {
+  if (lastSuccessAt == null) return 'unknown';
+  return lastFailed && now - lastSuccessAt > GPU_STALE_AFTER_MS ? 'stale' : 'fresh';
+}
+
+/** The last answer, unless it is stale: stale figures are never handed out as if they were current. */
+function current(now: number): GpuInfo | null {
+  return gpuStateFreshness(now) === 'stale' ? null : cached?.gpu ?? null;
+}
+
 /** Starts a refresh, unless one is running or the previous nvidia-smi is still alive (then: the last known answer). */
 function refresh(now: number): Promise<GpuInfo | null> {
   if (inFlight) return inFlight;
-  if (childAlive) return Promise.resolve(cached?.gpu ?? null);
+  if (childAlive) return Promise.resolve(current(now));
   let q: ReturnType<GpuQuery>;
   try { q = query(timeoutMs); } catch { q = { result: Promise.resolve({ out: null, timedOut: false }), exited: Promise.resolve() }; }
   childAlive = true;
@@ -82,23 +101,25 @@ function refresh(now: number): Promise<GpuInfo | null> {
     .finally(() => clearTimeout(timer))
     .then(({ out, timedOut }) => {
       const gpu = out == null ? null : parseNvidiaSmi(out);
+      if (gpu) { lastSuccessAt = now; lastFailed = false; } else lastFailed = true;
       // A failed or timed-out query keeps the last good answer: a busy driver is not "no GPU". Only a query that
       // completed makes the state known; a timeout with nothing earlier stays unknown.
       cached = { at: now, gpu: gpu ?? cached?.gpu ?? null, known: Boolean(gpu) || (cached?.known ?? false) || !timedOut };
-      return cached.gpu;
+      return current(now);
     })
-    .catch(() => cached?.gpu ?? null)
+    .catch(() => current(now))
     .finally(() => { inFlight = null; });
   return inFlight;
 }
 
 /**
- * The first NVIDIA GPU, or null when there is none or nothing is known yet (see gpuDetectionKnown). Never blocks:
+ * The first NVIDIA GPU, or null when there is none, nothing is known yet, or the last figures are stale (see
+ * gpuDetectionKnown, gpuStateFreshness). Never blocks:
  * returns the last answer and, when it is older than 30 s, refreshes it in the background. Warmed at Core start.
  */
 export function detectGpu(now = Date.now()): GpuInfo | null {
   if (!cached || now - cached.at >= CACHE_MS) void refresh(now);
-  return cached?.gpu ?? null;
+  return current(now);
 }
 
 /**
@@ -108,7 +129,7 @@ export function detectGpu(now = Date.now()): GpuInfo | null {
 export async function detectGpuAsync(now = Date.now()): Promise<GpuInfo | null> {
   if (cached) {
     if (now - cached.at >= CACHE_MS) void refresh(now);
-    return cached.gpu;
+    return current(now);
   }
   return refresh(now);
 }

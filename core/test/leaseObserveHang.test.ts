@@ -104,6 +104,32 @@ describe('mode observe: a turn is never held by the lease layer', () => {
   });
 });
 
+describe('lease admission on stale or unknown GPU figures (a stuck nvidia-smi inside the status command)', () => {
+  const hungReader = () => new InferenceLabStatusReader({ script: 'fake.ps1', exists: () => true, timeoutMs: 100, cacheMs: 0, run: () => NEVER });
+  it('enforce: fails closed (refused with the reason), within the bound', async () => {
+    const c = new InferenceCoordinator({ db, mode: 'enforce', status: hungReader(), engines: { ollama: wedgedEngine({ n: 0 }) }, coreBusy: () => false, engineCallTimeoutMs: 100 } as never);
+    const admit = await within(c.admitLoad({ model: 'gemma4:12b', engine: 'ollama', numCtx: 32_768, attemptId: 'att_enf' }));
+    expect(admit.kind).toBe('refuse');
+    if (admit.kind === 'refuse') expect(admit.reason).toMatch(/unknown|stale/i);
+  });
+
+  it('enforce: after good figures, a status command that stops answering is refused; the earlier figures are never reused', async () => {
+    let runs = 0;
+    const reader = new InferenceLabStatusReader({ script: 'fake.ps1', exists: () => true, timeoutMs: 100, cacheMs: 60_000,
+      run: () => (runs++ === 0 ? Promise.resolve({ code: 0, stdout: JSON.stringify(status()), timedOut: false }) : NEVER) });
+    expect((await reader.read()).ok).toBe(true); // the last good figures, still in the cache
+    const c = new InferenceCoordinator({ db, mode: 'enforce', status: reader, engines: { ollama: wedgedEngine({ n: 0 }) }, coreBusy: () => false, engineCallTimeoutMs: 100 } as never);
+    const n = await within(c.acquire({ holder: 'inferencelab-x', priority: 'background', expected_peak_vram_mib: 1_000 }));
+    expect(n.status).toBe('refuse'); // decided on a fresh read, which failed: unknown, fail closed
+    expect(runs).toBe(2);
+  });
+
+  it('observe: records and proceeds (never gates), within the bound', async () => {
+    const c = new InferenceCoordinator({ db, mode: 'observe', status: hungReader(), engines: { ollama: wedgedEngine({ n: 0 }) }, coreBusy: () => false, engineCallTimeoutMs: 100 } as never);
+    expect((await within(c.admitLoad({ model: 'gemma4:12b', engine: 'ollama', numCtx: 32_768, attemptId: 'att_obs2' }))).kind).toBe('proceed');
+  });
+});
+
 describe('mode off: the turn path touches nothing', () => {
   it('admitLoad, confirmLoad and classifyLoadFailure read no status, call no engine, write nothing', async () => {
     const runs = { n: 0 };

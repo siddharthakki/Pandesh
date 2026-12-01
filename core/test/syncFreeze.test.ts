@@ -7,8 +7,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { detectGpu, detectGpuAsync, gpuDetectionKnown, gpuLaneLimit, parseNvidiaSmi, setGpuQueryForTests, type GpuQuery } from '../runtime/hardwareCapacity';
+import { detectGpu, detectGpuAsync, gpuDetectionKnown, gpuLaneLimit, gpuStateFreshness, parseNvidiaSmi, setGpuQueryForTests, type GpuQuery } from '../runtime/hardwareCapacity';
 import { listingEnvironment, startFrozenLoopWatchdog, startFrozenLoopWatchdogSafely } from '../runtime/frozenLoopWatchdog';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 
 const CSV = 'NVIDIA GeForce RTX 3090, 24576, 21000\n';
 const NEVER = new Promise<never>(() => { /* never settles */ });
@@ -57,10 +58,12 @@ describe('GPU detection never blocks the event loop', () => {
     expect((await detectGpuAsync(t0))?.totalVramMb).toBe(24_576);
     await detectGpuAsync(t0 + 31_000); // stale: starts the stuck child (answered from cache)
     await new Promise((r) => setTimeout(r, 400)); // its answer times out; the child keeps running
-    // Two minutes of stale periods with the child still alive: not one more nvidia-smi.
+    // Two minutes of stale periods with the child still alive: not one more nvidia-smi. Past 60 s without an answer the
+    // old figures are stale and no longer handed out.
     for (let i = 2; i <= 5; i += 1) {
-      expect(detectGpu(t0 + i * 31_000)?.totalVramMb).toBe(24_576);
-      expect((await detectGpuAsync(t0 + i * 31_000 + 1))?.totalVramMb).toBe(24_576);
+      expect(detectGpu(t0 + i * 31_000)).toBeNull();
+      expect(await detectGpuAsync(t0 + i * 31_000 + 1)).toBeNull();
+      expect(gpuStateFreshness(t0 + i * 31_000)).toBe('stale');
       await new Promise((r) => setTimeout(r, 20));
     }
     expect(spawned).toHaveLength(2);
@@ -93,6 +96,25 @@ describe('GPU detection never blocks the event loop', () => {
     setGpuQueryForTests(() => child({ out: null, timedOut: false }, true), 100); // e.g. no nvidia-smi on this PC
     expect(await detectGpuAsync()).toBeNull();
     expect(gpuDetectionKnown()).toBe(true);
+  });
+
+  it('figures go stale after 60 s without an answer while queries fail: never handed out as current, fresh again on an answer', async () => {
+    let n = 0;
+    setGpuQueryForTests(() => (n++ === 0 || n > 4 ? child({ out: CSV, timedOut: false }, true) : child({ out: null, timedOut: true }, true)), 100);
+    const t0 = Date.now();
+    expect(gpuStateFreshness(t0)).toBe('unknown');
+    expect((await detectGpuAsync(t0))?.name).toMatch(/3090/);
+    expect(gpuStateFreshness(t0)).toBe('fresh');
+    detectGpu(t0 + 31_000); await new Promise((r) => setTimeout(r, 200)); // fails; still within 60 s of the answer
+    expect(gpuStateFreshness(t0 + 31_000)).toBe('fresh');
+    expect(detectGpu(t0 + 31_000)?.name).toMatch(/3090/);
+    detectGpu(t0 + 62_000); await new Promise((r) => setTimeout(r, 200)); // fails again, 62 s after the last answer
+    expect(gpuStateFreshness(t0 + 62_000)).toBe('stale');
+    expect(detectGpu(t0 + 62_000)).toBeNull(); // the old numbers are not authoritative
+    expect(await detectGpuAsync(t0 + 62_001)).toBeNull();
+    for (const t of [t0 + 93_000, t0 + 124_000]) { detectGpu(t); await new Promise((r) => setTimeout(r, 200)); } // an answer arrives
+    expect(gpuStateFreshness(t0 + 124_000)).toBe('fresh');
+    expect(detectGpu(t0 + 124_000)?.name).toMatch(/3090/);
   });
 
   it('parses the nvidia-smi line as before', () => {
@@ -179,17 +201,12 @@ describe('a frozen loop is reported while it is frozen (worker thread: its own t
 });
 
 describe('the child listing environment', () => {
-  it('inherits the environment (what PowerShell/CIM needs on a clean host) but drops every secret by name or prefix', () => {
+  it('is the sanctioned runners\' allowlist environment: system paths pass, no secret under any name', () => {
     const env = listingEnvironment({
-      SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32', PSModulePath: 'C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules',
-      ALLUSERSPROFILE: 'C:\\ProgramData', COMPUTERNAME: 'PC', USERNAME: 'u', WINDIR: 'C:\\Windows', SOME_RUNNER_SETTING: '1',
-      KARKEDIKHA_CORE_TOKEN: 'secret', KARKEDIKHA_DATA_DIR: 'D:\\data', GITHUB_TOKEN: 'secret', GH_HOST: 'x', OPENAI_API_KEY: 'secret',
-      ANTHROPIC_BASE_URL: 'x', OLLAMA_HOST: 'x', AWS_REGION: 'x', AZURE_TENANT: 'x', GOOGLE_PROJECT: 'x', NPM_CONFIG_REGISTRY: 'x',
-      FOO_SECRET: 'secret', MY_PASSWORD: 'secret', SESSION_ID: 'secret', AUTH_HEADER: 'secret', COOKIE_JAR: 'secret', DB_CREDENTIALS: 'secret',
+      SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32', TEMP: 'C:\\Temp', SOME_RUNNER_SETTING: '1',
+      KARKEDIKHA_CORE_TOKEN: 'secret', GITHUB_TOKEN: 'secret', OPENAI_API_KEY: 'secret', FOO_SECRET: 'secret', UNEXPECTED_NAME: 'secret',
     });
-    expect(env).toEqual({
-      SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32', PSModulePath: 'C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules',
-      ALLUSERSPROFILE: 'C:\\ProgramData', COMPUTERNAME: 'PC', USERNAME: 'u', WINDIR: 'C:\\Windows', SOME_RUNNER_SETTING: '1',
-    });
+    expect(env).toEqual(createSanitizedChildEnvironment({ SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32', TEMP: 'C:\\Temp' }));
+    for (const k of ['KARKEDIKHA_CORE_TOKEN', 'GITHUB_TOKEN', 'OPENAI_API_KEY', 'FOO_SECRET', 'UNEXPECTED_NAME', 'SOME_RUNNER_SETTING']) expect(env[k]).toBeUndefined();
   });
 });
