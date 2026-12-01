@@ -237,6 +237,9 @@ describe('Build 240: "Note:" vs "Remember", and blocked-memory wording', () => {
     const t = await turn('Note: order more printer toner');
     expect(model.calls).toHaveLength(0);
     expect(t.meta('deterministic_save_path').map((m) => m.kind)).toEqual(['note']);
+    // Scratch smoke 2026-12-01: the model load (18.3 s) ran before the save; a clear save now never loads the model.
+    expect(t.meta('model_load_deferred')).toHaveLength(1);
+    expect(t.meta('model_loading_started')).toHaveLength(0);
     expect(notes().map((n) => n.body)).toEqual(['order more printer toner']);
     expect(t.reply).toMatch(/Saved a note: "order more printer toner"/);
     expect(t.meta('final_verification_recorded').pop()).toMatchObject({ passed: true });
@@ -258,6 +261,15 @@ describe('Build 240: "Note:" vs "Remember", and blocked-memory wording', () => {
     expect(model.calls).toHaveLength(0);
     expect(notes()).toEqual([]);
     expect(t.reply).toMatch(/looks like a secret/);
+  });
+
+  it('a clear save whose tool is not offered loads the model (lease and residency) before the model call', async () => {
+    script = () => ({ text: 'Okay.' });
+    const t = await turn('Remember that my preferred seat on long flights is the aisle.'); // no memory bridge in this run
+    expect(t.meta('deterministic_save_path')).toEqual([]);
+    expect(t.meta('model_load_deferred')).toHaveLength(1);
+    expect(t.meta('model_loading_started')).toHaveLength(1);
+    expect(model.calls.length).toBeGreaterThan(0);
   });
 
   it('ambiguous or compound requests still go to the model', async () => {

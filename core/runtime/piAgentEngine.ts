@@ -1310,7 +1310,10 @@ export class PiAgentEngine implements EngineAdapter {
     const controls = resolveOllamaChatControls({ profile: 'pi', model: selectedModel });
     const baseNumCtx = controls.numCtx ?? PI_CONTEXT_WINDOW;
     let modelResidentOk = false;
-    if (!cloudTarget) {
+    // Loads the local model (GPU lease admission, then residency). A clear save (clearSaveRequest) defers it: the save
+    // needs no model, and the 2026-12-01 scratch smoke spent 18.3 s loading before a 2 s deterministic save. If the save
+    // turns out not to apply, the same load runs right before the first model call.
+    const loadLocalModel = async (): Promise<{ success: false; reply: string } | null> => {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_started', { phase: 'loading', model: selectedModel }, actor);
       // Build 241: GPU lease admission (no-op unless PANDESH_GPU_LEASE_MODE is observe/enforce). Never swaps the model.
       const admit = await getActiveInferenceCoordinator()?.admitLoad({ model: selectedModel, engine: 'ollama', numCtx: baseNumCtx, attemptId, signal });
@@ -1335,6 +1338,13 @@ export class PiAgentEngine implements EngineAdapter {
       }
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: residency.ok, durationMs: residency.durationMs }, actor);
       console.log(`[karkedikha-core ${new Date().toISOString()}] attemptId=${attemptId} stage=model_residency model=${selectedModel} ok=${residency.ok} durationMs=${residency.durationMs} numCtx=${baseNumCtx}${residency.error ? ' error=' + residency.error : ''}`);
+      return null;
+    };
+    const modelLoadDeferred = !cloudTarget && clearSaveRequest(String(ctx.currentMessage ?? prompt)) !== null;
+    if (modelLoadDeferred) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_load_deferred', { reason: 'clear_save_request' }, actor);
+    else if (!cloudTarget) {
+      const loadFailed = await loadLocalModel();
+      if (loadFailed) return loadFailed;
     }
     const ollamaRoot = this.defaultUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '');
     const modelCalls: OllamaCallMetrics[] = [];
@@ -6948,6 +6958,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const deterministicSave = saveKind === 'note' ? tools.some((t) => t.name === 'create_note')
         : saveKind === 'memory' ? Boolean(ctx.memory) && tools.some((t) => t.name === 'memory_remember') : false;
       if (deterministicSave) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'deterministic_save_path', { kind: saveKind }, actor);
+      else if (modelLoadDeferred) {
+        const loadFailed = await loadLocalModel();
+        if (loadFailed) return loadFailed;
+      }
       if (!deterministicSave) await tolerateSupersede(async () => {
         if (ctx.images?.length) await agent.prompt(firstPrompt, ctx.images as any);
         else await agent.prompt(firstPrompt);
