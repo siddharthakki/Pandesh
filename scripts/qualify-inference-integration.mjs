@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 
 const SCRATCH_PROFILE = 'D:\\PandeshP0Dev\\profile';
 const PROD_DATA = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'KarkeDikha', 'desktop');
@@ -66,21 +66,31 @@ function readCoreEndpoint(dataDir) {
   return { url: `http://127.0.0.1:${rec.port}`, port: rec.port, token: fs.readFileSync(path.join(dataDir, 'core.token'), 'utf8').trim(), hostToken: fs.existsSync(path.join(dataDir, 'host.token')) ? fs.readFileSync(path.join(dataDir, 'host.token'), 'utf8').trim() : null };
 }
 
-function labStatus() {
+// Every child process runs asynchronously: a synchronous spawn blocks this script's event loop for seconds, and the
+// owner watcher's in-flight readiness request then "times out" on resume (run 3, 2026-12-01: a false stop).
+function run(cmd, args, timeoutMs, env) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, maxBuffer: 4 << 20, ...(env ? { env } : {}) }, (err, stdout) => {
+      resolve({ status: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout ?? '') });
+    });
+  });
+}
+
+async function labStatus() {
   const started = Date.now();
-  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', STATUS_SCRIPT], { encoding: 'utf8', timeout: 8_000, windowsHide: true });
-  try { return { ...JSON.parse(String(r.stdout).trim().split(/\r?\n/).pop()), _ms: Date.now() - started }; } catch { return null; }
+  const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', STATUS_SCRIPT], 12_000);
+  try { return { ...JSON.parse(r.stdout.trim().split(/\r?\n/).pop()), _ms: Date.now() - started }; } catch { return null; }
 }
 
-function gpuProcesses() {
+async function gpuProcesses() {
   // nvidia-smi lists GPU-using processes (memory is [N/A] on WDDM, but the PID set still shows nothing was stopped).
-  const r = spawnSync('nvidia-smi', ['--query-compute-apps=pid,process_name', '--format=csv,noheader'], { encoding: 'utf8', timeout: 5_000, windowsHide: true });
-  return String(r.stdout ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).sort();
+  const r = await run('nvidia-smi', ['--query-compute-apps=pid,process_name', '--format=csv,noheader'], 5_000);
+  return r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).sort();
 }
 
-function runningProcessNames() {
-  const r = spawnSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 10_000, windowsHide: true });
-  return String(r.stdout ?? '').split(/\r?\n/).map((l) => (l.split('","')[0] ?? '').replace(/^"/, '').toLowerCase()).filter(Boolean);
+async function runningProcessNames() {
+  const r = await run('tasklist', ['/FO', 'CSV', '/NH'], 10_000);
+  return r.stdout.split(/\r?\n/).map((l) => (l.split('","')[0] ?? '').replace(/^"/, '').toLowerCase()).filter(Boolean);
 }
 
 async function comfyBusy() {
@@ -100,7 +110,7 @@ async function comfyBusy() {
 async function step(name, fn) {
   const s = { name, startedAt: new Date().toISOString() };
   const t0 = Date.now();
-  s.gpuBefore = labStatus()?.gpu ?? null;
+  s.gpuBefore = (await labStatus())?.gpu ?? null;
   try {
     Object.assign(s, await fn());
   } catch (err) {
@@ -109,7 +119,7 @@ async function step(name, fn) {
     if (err instanceof StopQualification) { s.pass = null; s.note = 'stopped: owner conditions changed'; s.ms = Date.now() - t0; evidence.steps.push(s); throw err; }
   }
   s.ms = Date.now() - t0;
-  s.gpuAfter = labStatus()?.gpu ?? null;
+  s.gpuAfter = (await labStatus())?.gpu ?? null;
   // Also re-check right after every step: a change during a step (run 1, 2026-12-01: the owner sent a message 7 s
   // after the pre-load check) stops the run before the next step instead of at the next load.
   const after = await ownerConditions();
@@ -156,7 +166,7 @@ try { prod = readCoreEndpoint(PROD_DATA); } catch { /* production not running: n
 
 /** The owner's conditions, read fresh: installed Pandesh idle and no ComfyUI/Blender job on the GPU. */
 async function ownerConditions() {
-  const procs = runningProcessNames();
+  const procs = await runningProcessNames();
   const blender = procs.filter((p) => p.startsWith('blender'));
   const comfy = await comfyBusy();
   const comfyProcess = procs.filter((p) => /comfy/i.test(p));
@@ -197,7 +207,7 @@ if (!status0.json?.status_ok) skip(`InferenceLab status command unavailable: ${s
 const ps0 = await http(`${OLLAMA}/api/ps`);
 const startResident = (ps0.json?.models ?? []).map((m) => ({ model: m.name, context: m.context_length || NUM_CTX }));
 evidence.preconditions.startResident = startResident;
-evidence.preconditions.gpuProcessesStart = gpuProcesses();
+evidence.preconditions.gpuProcessesStart = await gpuProcesses();
 log('preconditions OK; resident at start:', JSON.stringify(startResident));
 if (DRY) { evidence.result = 'dry-run'; writeEvidence(); console.log('dry-run: preconditions met, nothing loaded'); process.exit(0); }
 
@@ -258,7 +268,7 @@ async function productionModelsOnGpu() {
 try {
   await step('1 discover engines and models', async () => {
     const st = status0.json;
-    const lab = labStatus();
+    const lab = await labStatus();
     const engines = (lab?.engines ?? []).filter((e) => e.reachable).map((e) => e.id);
     const ollamaModels = ((await http(`${OLLAMA}/api/tags`)).json?.models ?? []).map((m) => m.name);
     const swapModels = ((await http('http://127.0.0.1:18090/v1/models')).json?.data ?? []).map((m) => m.id);
@@ -312,12 +322,12 @@ try {
   });
 
   await step('7 insufficient VRAM: a 19,000 MiB request is refused and nothing is stopped', async () => {
-    const before = gpuProcesses();
+    const before = await gpuProcesses();
     const r = await http(`${scratch.url}/v1/gpu/lease/acquire`, { method: 'POST', headers: scratchAuth, timeoutMs: 60_000, body: { holder: 'qualification-oversize', purpose: 'NInfer-class load', priority: 'background', expected_peak_vram_mib: 19_000, max_duration_s: 60 } });
     // The real InferenceLab client too: exit 1 = refuse.
-    const ps = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LEASE_SCRIPT, '-Action', 'acquire', '-Holder', 'inferencelab-qualification', '-Purpose', 'oversize', '-Priority', 'background', '-ExpectedPeakVramMib', '19000', '-MaxDurationS', '60'],
-      { encoding: 'utf8', timeout: 60_000, windowsHide: true, env: { ...process.env, INFERENCELAB_CORE_URL: scratch.url, INFERENCELAB_CORE_TOKEN_FILE: path.join(SCRATCH_PROFILE, 'core.token') } });
-    const after = gpuProcesses();
+    const ps = await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LEASE_SCRIPT, '-Action', 'acquire', '-Holder', 'inferencelab-qualification', '-Purpose', 'oversize', '-Priority', 'background', '-ExpectedPeakVramMib', '19000', '-MaxDurationS', '60'],
+      60_000, { ...process.env, INFERENCELAB_CORE_URL: scratch.url, INFERENCELAB_CORE_TOKEN_FILE: path.join(SCRATCH_PROFILE, 'core.token') });
+    const after = await gpuProcesses();
     const unchanged = JSON.stringify(before) === JSON.stringify(after);
     // Concurrent workloads: two holders ask for the same free gap at the same moment; exactly one may get it.
     const st = (await http(`${scratch.url}/v1/inference/status`, { headers: hostAuth, timeoutMs: 20_000 })).json;
@@ -416,7 +426,7 @@ try {
   const allFull = fullOnGpu.every((f) => f.full);
   const prodReady = prod ? await http(`${prod.url}/v1/core/update-readiness`, { headers: { Authorization: `Bearer ${prod.token}`, 'X-Client-Id': 'inference-qualification' }, timeoutMs: 5_000 }) : null;
   const leasesEnd = await http(`${scratch.url}/v1/gpu/lease/status`, { headers: scratchAuth, timeoutMs: 15_000 });
-  evidence.restore = { ok: allBack && allFull, ms: Date.now() - t0, models: restored, fullOnGpu, residentEnd, productionAnswers: prodReady ? prodReady.ok : 'not running', activeLeasesEnd: (leasesEnd.json?.leases ?? []).length, gpuProcessesEnd: gpuProcesses() };
+  evidence.restore = { ok: allBack && allFull, ms: Date.now() - t0, models: restored, fullOnGpu, residentEnd, productionAnswers: prodReady ? prodReady.ok : 'not running', activeLeasesEnd: (leasesEnd.json?.leases ?? []).length, gpuProcessesEnd: await gpuProcesses() };
   evidence.steps.push({ name: '10 restore normal Pandesh operation', pass: allBack && allFull && (leasesEnd.json?.leases ?? []).length === 0 && (!prod || prodReady?.ok), ms: Date.now() - t0, note: `resident again: ${JSON.stringify(residentEnd)}; 100% on GPU: ${allFull}; active leases ${(leasesEnd.json?.leases ?? []).length}` });
   const required = evidence.steps.filter((s) => s.pass !== null);
   evidence.result = evidence.stopped ? 'stopped' : required.every((s) => s.pass) ? 'pass' : 'fail';
