@@ -114,9 +114,14 @@ describe('a frozen loop is reported while it is frozen (worker thread: its own t
       const stop = startFrozenLoopWatchdog({ thresholdMs: 400, checkMs: 100, repeatMs: 60_000, logFd: fd, label: 'core', listChildren: true });
       try {
         await new Promise((r) => setTimeout(r, 300)); // worker up, heartbeat flowing
-        // The suspected mechanism: a synchronous child holding the loop (here a node that sleeps 6 s).
+        // The suspected mechanism: a synchronous child holding the loop. It holds it until the worker has written the
+        // child listing (a cold PowerShell + CIM query can take longer than a fixed sleep on CI runners), at most 25 s.
+        // A script file keeps the child's command line short, so the masked arguments fit the listing's 300-char cap.
+        const holder = path.join(path.dirname(file), 'hold.js');
+        fs.writeFileSync(holder, `const fs=require('fs');const f=process.argv[2];const end=Date.now()+25000;`
+          + `const t=setInterval(()=>{let s='';try{s=fs.readFileSync(f,'utf8');}catch{}if(s.includes('children while frozen')||Date.now()>end){clearInterval(t);}},100);`);
         const blockStart = Date.now();
-        spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 6000)', '--', '--token=hunter2-not-for-logs', 'Zm9vYmFyYmF6cXV4cXV1eHF1dXhxdXV4cXV1eHF1dXg0=', 'C:/data/models/blobs/abcdefghij0123456789abcdefghij0123'], { windowsHide: true });
+        spawnSync(process.execPath, [holder, file, '--token=hunter2-not-for-logs', 'Zm9vYmFyYmF6cXV4cXV1eHF1dXhxdXV4cXV1eHF1dXg0=', 'C:/data/models/blobs/abcdefghij0123456789abcdefghij0123'], { windowsHide: true });
         const blockEnd = Date.now();
         await new Promise((r) => setTimeout(r, 400)); // let the resume line land
         const text = fs.readFileSync(file, 'utf8');
@@ -135,7 +140,7 @@ describe('a frozen loop is reported while it is frozen (worker thread: its own t
         expect(text).toContain('C:/data/models/blobs/abcdefghij0123456789abcdefghij0123');
       } finally { stop(); }
     });
-  }, 30_000);
+  }, 45_000);
 
   it('a suspended process (sleep/resume: both threads stopped, the clock jumped an hour) is not reported as a freeze', async () => {
     await withLog(async (fd, file) => {
