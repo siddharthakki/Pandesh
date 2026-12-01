@@ -17,10 +17,11 @@
  */
 import type { CoreDatabase } from '../../db/connection';
 import { recordRuntimeEvent } from '../../domain/runtimeEvents';
-import { decideAcquire, safetyMarginMiB, SAFETY_MIB, type AcquireRequest, type ActiveLease, type CoreResidentModel, type Decision, type GpuView, type LeasePriority, type MemoryView } from './gpuLeaseDecision';
+import { decideAcquire, safetyMarginMiB, MAX_STATUS_AGE_MS, SAFETY_MIB, type AcquireRequest, type ActiveLease, type CoreResidentModel, type Decision, type GpuView, type LeasePriority, type MemoryView } from './gpuLeaseDecision';
 import { GpuLeaseStore, toActiveLease, type LeaseRow } from './gpuLeaseStore';
 import { measuredFootprint, measuredRamMiB, memoryView, serverKvType, type InferenceLabStatusReader, type StatusRead } from './inferenceLabStatus';
 import type { EngineAdapter, EngineOpResult, EngineOutcome } from './engineAdapters';
+import type { FitOracle } from '../routing/routingSnapshot';
 
 export type LeaseMode = 'off' | 'observe' | 'enforce';
 export function resolveLeaseMode(raw: string | undefined = process.env.PANDESH_GPU_LEASE_MODE): LeaseMode {
@@ -62,7 +63,8 @@ interface LoadTicket { id: string; engine: string; model: string; numCtx: number
 export const LOAD_TICKET_TTL_MS = 10 * 60_000;
 export type AdmitResult = { kind: 'proceed'; waitedMs: number; ticket?: string } | { kind: 'refuse'; outcome: EngineOutcome; reason: string; waitedMs: number };
 
-export class InferenceCoordinator {
+/** Also measured routing's fit oracle (Build 242): previewFit and residentModels are read-only. */
+export class InferenceCoordinator implements FitOracle {
   readonly mode: LeaseMode;
   private readonly store: GpuLeaseStore;
   private readonly now: () => number;
@@ -100,8 +102,11 @@ export class InferenceCoordinator {
 
   // ---- measurements --------------------------------------------------------------------------------------------
 
-  private async snapshot(fresh = false, excludingAttemptId?: string): Promise<Snapshot> {
-    const read = await this.deps.status.read({ fresh });
+  private async snapshot(fresh = false, excludingAttemptId?: string, cachedOnly = false): Promise<Snapshot> {
+    // cachedOnly (measured routing in shadow): the last read as it is, never running the status command.
+    const read = cachedOnly
+      ? this.deps.status.cached() ?? { ok: false as const, reason: 'no status read yet', readAtMs: this.now(), durationMs: 0 }
+      : await this.deps.status.read({ fresh });
     if (!read.ok) return { read, core: [] };
     const s = read.status;
     const kv = serverKvType(s);
@@ -325,6 +330,35 @@ export class InferenceCoordinator {
     const last = this.deps.status.cached();
     if (!last || !last.ok) return { ok: false, mode: this.mode, reason: last && !last.ok ? last.reason : 'no status read yet' };
     return { ok: true, mode: this.mode, baseline_mib: last.status.externalVramMiB, free_mib: last.status.gpu.freeMiB, status_age_ms: this.now() - last.readAtMs };
+  }
+
+  // ---- Build 242: measured routing's fit oracle --------------------------------------------------------------------
+
+  /**
+   * Read-only dry run of the admission decision for each candidate, as an interactive Pandesh load at numCtx: the same
+   * measured need, safety margin (safetyMarginMiB) and decideAcquire as admitLoad, on the status read (2 s cache). Writes
+   * no lease, ticket or event and evicts nothing. cachedOnly: only the read the coordinator already has, never running the
+   * status command. Undefined when leasing is off (nothing is read), status is unknown, or the status is older than
+   * decideAcquire accepts (it would refuse every model as stale, which is not a fit verdict).
+   */
+  async previewFit(models: ReadonlyArray<{ model: string; engine: string; numCtx: number }>, opts: { cachedOnly?: boolean } = {}): Promise<ReadonlyMap<string, Decision> | undefined> {
+    if (this.mode === 'off') return undefined;
+    const snap = await this.snapshot(false, undefined, opts.cachedOnly);
+    if (!snap.read.ok || !snap.gpu || snap.gpu.statusAgeMs > MAX_STATUS_AGE_MS) return undefined;
+    const out = new Map<string, Decision>();
+    for (const m of models) {
+      const n = this.needFor(snap, m.model, m.engine, m.numCtx, undefined);
+      out.set(m.model, this.decide(snap, { holder: 'routing-preview', priority: 'interactive', needMiB: n.needMiB, needRamMiB: n.needRamMiB, modelId: m.model, engine: m.engine, numCtx: m.numCtx }, n.safetyMiB));
+    }
+    return out;
+  }
+
+  /** Models the engines report resident (status read, 2 s cache; cachedOnly as for previewFit). Undefined when unknown or stale. */
+  async residentModels(opts: { cachedOnly?: boolean } = {}): Promise<ReadonlySet<string> | undefined> {
+    if (this.mode === 'off') return undefined;
+    const read = opts.cachedOnly ? this.deps.status.cached() : await this.deps.status.read();
+    if (!read?.ok || this.now() - read.readAtMs > MAX_STATUS_AGE_MS) return undefined;
+    return new Set(read.status.loadedModels.map((m) => m.id));
   }
 
   /**

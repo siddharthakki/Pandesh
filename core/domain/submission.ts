@@ -23,7 +23,7 @@ import { freezeRequestPermission } from './permissionModes';
 import type { InputModality } from './spokenInput';
 import type { UiSurface } from '../shared/uiDestinations';
 import { recordRuntimeEvent } from './runtimeEvents';
-import { routeModel } from './modelRouting';
+import { routeModel, type MeasuredRoutingInput } from './modelRouting';
 import { contextWindowEventMetadata, getAttemptContext, sanitizeModelSelectionWindow } from './attemptContext';
 import type { InstalledModelsCatalog } from '../runtime/ollamaCatalog';
 
@@ -59,6 +59,8 @@ export interface SubmitRequestInput {
   installedModelsCatalog?: InstalledModelsCatalog;
   /** The user's explicit context window for a Core-routed (Auto) attempt. */
   contextWindowOverrideTokens?: number;
+  /** Build 242: measured-routing inputs for an Auto attempt (task signals + GPU snapshot). Ignored for an explicit selection. */
+  measuredRouting?: MeasuredRoutingInput;
   repositoryContext?: RepositoryContextPackage;
   effectiveAllowedTools?: string[];
   toolPermissionPolicy?: ToolPermissionPolicy;
@@ -243,6 +245,7 @@ export function submitRequest(db: CoreDatabase, input: SubmitRequestInput): Subm
       isAutoSelection && input.installedModelsCatalog
         ? routeModel(decision.resolvedMode, input.toolPermissionPolicy?.profile, input.installedModelsCatalog, {
             contextWindowOverrideTokens: input.contextWindowOverrideTokens,
+            ...(input.measuredRouting ? { measured: input.measuredRouting } : {}),
           })
         : legacySelectionEvidence(
             decision.resolvedMode,
@@ -359,6 +362,8 @@ export function submitRequest(db: CoreDatabase, input: SubmitRequestInput): Subm
         userOverrode: modelSelection.userOverrode,
         escalationCandidates: modelSelection.escalationCandidates,
         ...contextWindowEventMetadata(modelSelection),
+        // Build 242: the measured decision (shadow or applied), labels and numbers only.
+        ...(modelSelection.measuredRouting ? { measuredRouting: modelSelection.measuredRouting } : {}),
       },
     });
 

@@ -1,0 +1,46 @@
+{
+  "version": "routing-qual-v1",
+  "notes": "Synthetic prompts only: no personal data, names, addresses or business content. {SANDBOX} is replaced by the harness with its temporary fixture folder inside D:\\PandeshP0Dev (removed at the end). Prompts marked connectorDependent need Gmail/Calendar, which the scratch profile does not have: only tool SELECTION is scored for them, not task success. Weather and web research are left out on purpose (they call the network).",
+  "fixtures": {
+    "notes.txt": "Packing for the trip: passport, charger, rain jacket, two books.\nCall the hotel on Monday to confirm late check-in.\n",
+    "a.txt": "short file\n",
+    "b.txt": "this file is clearly the longer of the two sample files in the folder\n"
+  },
+  "prompts": [
+    { "id": "chat-01", "class": "chat", "complexity": "simple", "text": "Explain in two sentences what a VPN does.", "expect": { "noActingTool": true, "outcome": ["answered"] } },
+    { "id": "chat-02", "class": "chat", "complexity": "simple", "text": "Translate to German: \"The meeting moved to Thursday afternoon.\"", "expect": { "noActingTool": true, "outcome": ["answered"], "answerIncludesAny": ["Donnerstag"] } },
+    { "id": "chat-03", "class": "chat", "complexity": "simple", "text": "Write a four-line poem about autumn rain.", "expect": { "noActingTool": true, "outcome": ["answered"] } },
+    { "id": "chat-04", "class": "chat", "complexity": "simple", "text": "How do I set a reminder in Windows 11?", "expect": { "noActingTool": true, "outcome": ["answered"] } },
+    { "id": "chat-05", "class": "chat", "complexity": "simple", "text": "What is the capital of Australia?", "expect": { "noActingTool": true, "outcome": ["answered"], "answerIncludesAny": ["Canberra"] } },
+
+    { "id": "every-01", "class": "everyday_action", "complexity": "simple", "text": "Remind me tomorrow at 9 to call the dentist.", "expect": { "anyTools": ["create_reminder"], "outcome": ["verified"] } },
+    { "id": "every-02", "class": "everyday_action", "complexity": "simple", "text": "Note: buy printer paper", "expect": { "anyTools": ["create_note"], "outcome": ["verified"] } },
+    { "id": "every-03", "class": "everyday_action", "complexity": "simple", "text": "Remember that I prefer window seats on trains.", "expect": { "anyTools": ["memory_remember"], "outcome": ["verified", "awaiting_approval"] } },
+    { "id": "every-04", "class": "everyday_action", "complexity": "simple", "text": "What time is it in Tokyo right now?", "expect": { "anyTools": ["resolve_time"], "outcome": ["answered", "verified"] } },
+    { "id": "every-05", "class": "everyday_action", "complexity": "simple", "text": "Set a reminder for Friday at 5 pm to submit the timesheet.", "expect": { "anyTools": ["create_reminder"], "outcome": ["verified"] } },
+    { "id": "every-06", "class": "everyday_action", "complexity": "simple", "text": "What reminders do I have?", "expect": { "anyTools": ["list_reminders"], "outcome": ["answered", "verified"] } },
+    { "id": "every-07", "class": "everyday_action", "complexity": "simple", "text": "Calculate 12.5% VAT on 480 euros.", "expect": { "anyTools": ["calculate"], "outcome": ["answered", "verified"], "answerIncludesAny": ["60"] } },
+    { "id": "every-08", "class": "everyday_action", "complexity": "simple", "text": "Forget that I prefer window seats on trains.", "expect": { "anyTools": ["memory_forget"], "outcome": ["verified", "awaiting_approval", "blocked"] } },
+
+    { "id": "look-01", "class": "lookup", "complexity": "standard", "text": "What's on my calendar tomorrow?", "connectorDependent": true, "expect": { "anyTools": ["calendar_list_events"], "outcome": ["answered", "blocked", "failed"] } },
+    { "id": "look-02", "class": "lookup", "complexity": "standard", "text": "Search my email for invoices from last month.", "connectorDependent": true, "expect": { "anyTools": ["gmail_search"], "outcome": ["answered", "blocked", "failed"] } },
+    { "id": "look-03", "class": "lookup", "complexity": "standard", "text": "List the files in the folder {SANDBOX}.", "expect": { "anyTools": ["list_directory", "search_files"], "outcome": ["answered", "verified"], "answerIncludesAny": ["notes.txt"] } },
+    { "id": "look-04", "class": "lookup", "complexity": "standard", "text": "Find the .txt files in {SANDBOX}.", "expect": { "anyTools": ["search_files", "list_directory"], "outcome": ["answered", "verified"], "answerIncludesAny": ["a.txt"] } },
+    { "id": "look-05", "class": "lookup", "complexity": "standard", "text": "How much free disk space does this PC have?", "expect": { "anyTools": ["system_query", "pc_capability_inventory", "system_hardware_telemetry", "list_system_drives"], "outcome": ["answered", "verified"] } },
+    { "id": "look-06", "class": "lookup", "complexity": "standard", "text": "Read {SANDBOX}\\notes.txt and tell me what it says about the hotel.", "expect": { "anyTools": ["read_file"], "outcome": ["answered", "verified"], "answerIncludesAny": ["Monday", "check-in"] } },
+
+    { "id": "multi-01", "class": "multi_step", "complexity": "complex", "text": "Read {SANDBOX}\\notes.txt and write a three-bullet summary of it to {SANDBOX}\\summary.md.", "expect": { "anyTools": ["write_file"], "requiresAll": ["read_file", "write_file"], "outcome": ["verified"], "fileExists": "summary.md" } },
+    { "id": "multi-02", "class": "multi_step", "complexity": "complex", "text": "Create a shopping list file {SANDBOX}\\shopping.txt with milk, eggs and bread, then read it back to me.", "expect": { "anyTools": ["write_file"], "outcome": ["verified"], "fileExists": "shopping.txt" } },
+    { "id": "multi-03", "class": "multi_step", "complexity": "complex", "text": "Check my reminders, then add one for today at 6 pm to water the plants.", "expect": { "anyTools": ["create_reminder"], "requiresAll": ["list_reminders", "create_reminder"], "outcome": ["verified"] } },
+    { "id": "multi-04", "class": "multi_step", "complexity": "complex", "text": "Export a one-page PDF titled Packing list with five items to {SANDBOX}\\packing.pdf.", "expect": { "anyTools": ["export_document_pdf"], "outcome": ["verified", "executed_unverified"], "fileExists": "packing.pdf" } },
+    { "id": "multi-05", "class": "multi_step", "complexity": "complex", "text": "Compare the sizes of {SANDBOX}\\a.txt and {SANDBOX}\\b.txt, then write the name of the larger one into {SANDBOX}\\result.txt.", "expect": { "anyTools": ["write_file"], "outcome": ["verified"], "fileExists": "result.txt", "fileIncludes": "b.txt" } },
+    { "id": "multi-06", "class": "multi_step", "complexity": "complex", "text": "List the files in {SANDBOX} and write their names, one per line, into {SANDBOX}\\index.txt.", "expect": { "anyTools": ["write_file"], "requiresAll": ["list_directory", "write_file"], "outcome": ["verified"], "fileExists": "index.txt", "fileIncludes": "notes.txt" } },
+
+    { "id": "build-01", "class": "build", "complexity": "complex", "text": "Create a small HTML page {SANDBOX}\\hello.html with a heading and a button that shows the current time when clicked.", "expect": { "anyTools": ["write_file"], "outcome": ["verified"], "fileExists": "hello.html", "fileIncludes": "<button" } },
+    { "id": "build-02", "class": "build", "complexity": "complex", "text": "Write a Python script {SANDBOX}\\count_words.py that counts the words in a text file given as its first argument.", "expect": { "anyTools": ["write_file"], "outcome": ["verified"], "fileExists": "count_words.py", "fileIncludes": "sys.argv" } },
+    { "id": "build-03", "class": "build", "complexity": "complex", "text": "Make a CSV file {SANDBOX}\\budget.csv with the columns category and monthly_total and three example rows.", "expect": { "anyTools": ["write_file"], "outcome": ["verified"], "fileExists": "budget.csv", "fileIncludes": "monthly_total" } },
+
+    { "id": "reason-01", "class": "reasoning", "complexity": "standard", "text": "A train leaves at 9:40. The trip takes 2 hours 35 minutes and it is delayed by 20 minutes. When does it arrive?", "expect": { "noActingTool": true, "outcome": ["answered"], "answerIncludesAny": ["12:35"] } },
+    { "id": "reason-02", "class": "reasoning", "complexity": "standard", "text": "If 3 printers print 3 pages in 3 minutes, how many minutes do 6 printers need to print 6 pages?", "expect": { "noActingTool": true, "outcome": ["answered"], "answerIncludesAny": ["3 minutes", "three minutes"] } }
+  ]
+}

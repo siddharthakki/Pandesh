@@ -1,5 +1,6 @@
 import type {
   ExecutionCapabilityRequirements,
+  MeasuredRoutingEvidence,
   ModelSelectionEvidence,
   ResolvedMode,
 } from '../shared/wireTypes';
@@ -9,6 +10,17 @@ import type { InstalledModelsCatalog } from '../runtime/ollamaCatalog';
 import { CoreError } from './errors';
 
 import { APPROVED_LOCAL_MODELS } from '../shared/approvedModels';
+import { MODEL_CAPABILITY_TABLE_VERSION } from '../shared/modelCapabilities';
+import { estimateTaskProfile, type TaskProfile, type TaskProfileInput } from '../runtime/routing/taskProfile';
+import { selectMeasured, type RoutingMode, type RoutingSnapshot } from '../runtime/routing/measuredRouting';
+
+/** Build 242: what measured routing needs beyond the catalog. Absent → the static chain, exactly as before. */
+export interface MeasuredRoutingInput {
+  mode: RoutingMode;
+  task: Omit<TaskProfileInput, 'mode' | 'profile'>;
+  /** From buildRoutingSnapshot (the inference coordinator); undefined when none answered within its budget. */
+  snapshot?: RoutingSnapshot;
+}
 
 // The approved chain lives in core/shared/approvedModels.ts (one list for routing, reroute, escalation and the desktop).
 export { AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL, APPROVED_LOCAL_MODELS, isApprovedLocalModel } from '../shared/approvedModels';
@@ -72,6 +84,10 @@ export function autoRoutingCandidateModels(): string[] {
 export interface RouteModelOptions {
   /** The user's explicit context window; never raised above what the provider reported. */
   contextWindowOverrideTokens?: number;
+  /** Build 242 measured routing; omitted or mode 'off' keeps the static chain. */
+  measured?: MeasuredRoutingInput;
+  /** Test seam: the measured selector (defaults to selectMeasured). */
+  select?: typeof selectMeasured;
 }
 
 /** Pure, deterministic request-kind routing over a Core-observed catalog. */
@@ -91,15 +107,49 @@ export function routeModel(
     );
   }
   const chain = chainFor();
-  const selectedModel = chain.find((model) => installed.has(model));
+  const staticModel = chain.find((model) => installed.has(model));
 
   // C1: with no approved model installed, report the limitation; never pick an arbitrary installed model.
-  if (!selectedModel) {
+  if (!staticModel) {
     throw new CoreError(
       'invalid_request',
       `none of the approved models is installed, so Auto cannot answer this '${kind}' request; approved: ${chain.join(', ')}. Install one of them, or pick a model by hand.`,
     );
   }
+
+  // Build 242: measured routing. 'shadow' records what it would choose; 'on' uses it. When it finds no model that can run
+  // now (everything refused/excluded), the static choice stands and Build 241's admission reports the GPU state.
+  let measuredRouting: MeasuredRoutingEvidence | undefined;
+  let taskProfile: TaskProfile | undefined;
+  if (options.measured && options.measured.mode !== 'off') {
+    // Runs inside the submit transaction: it fails soft. Any error leaves the static selection and records nothing, so
+    // measured routing can never stop a message from being sent.
+    try {
+      const measuredProfile = estimateTaskProfile({ ...options.measured.task, mode: resolvedMode, ...(profile ? { profile } : {}) });
+      const choice = (options.select ?? selectMeasured)({ profile: measuredProfile, installed: catalog.models, approved: chain, tableVersion: MODEL_CAPABILITY_TABLE_VERSION, ...(options.measured.snapshot ? { snapshot: options.measured.snapshot } : {}) });
+      const applied = options.measured.mode === 'on' && choice.model !== null;
+      measuredRouting = {
+        mode: options.measured.mode,
+        taskClass: measuredProfile.taskClass,
+        complexity: measuredProfile.complexity,
+        signals: measuredProfile.signals,
+        measuredModel: choice.model,
+        staticModel,
+        applied,
+        why: choice.why,
+        ranked: choice.ranked,
+        excluded: choice.excluded,
+        ...(options.measured.snapshot ? { snapshotMs: options.measured.snapshot.elapsedMs } : {}),
+        policy: choice.policy,
+        tableVersion: MODEL_CAPABILITY_TABLE_VERSION,
+      };
+      taskProfile = measuredProfile;
+    } catch {
+      measuredRouting = undefined;
+      taskProfile = undefined;
+    }
+  }
+  const selectedModel = measuredRouting?.applied && measuredRouting.measuredModel ? measuredRouting.measuredModel : staticModel;
 
   const candidates = chain.map((model, index) => {
     const available = catalog.reachable && installed.has(model);
@@ -119,11 +169,15 @@ export function routeModel(
     };
   });
   const selectedIndex = chain.indexOf(selectedModel);
-  const escalationCandidates = catalog.reachable
-    ? chain.slice(selectedIndex + 1)
-      .filter((model) => installed.has(model))
-      .map((model) => ({ provider: 'ollama', model, reason: `Available recovery model for ${kind}` }))
-    : [];
+  // Measured and applied: the recovery order is the measured ranking after the selected model (still approved-only).
+  const escalationCandidates = measuredRouting?.applied
+    ? measuredRouting.ranked.filter((r) => r.model !== selectedModel)
+      .map((r) => ({ provider: 'ollama', model: r.model, reason: `Measured recovery model for ${measuredRouting!.taskClass} (rank ${r.rank})` }))
+    : catalog.reachable
+      ? chain.slice(selectedIndex + 1)
+        .filter((model) => installed.has(model))
+        .map((model) => ({ provider: 'ollama', model, reason: `Available recovery model for ${kind}` }))
+      : [];
 
   // Frozen with the selection, with its provenance. When nothing resolved it,
   // the fields are omitted and Core records its conservative assumption.
@@ -143,21 +197,21 @@ export function routeModel(
     ? {}
     : { reasoningTokens: window.reasoningTokens };
 
+  const required = requirementsFor(resolvedMode, profile);
   return {
-    requiredCapabilities: requirementsFor(resolvedMode, profile),
+    requiredCapabilities: measuredRouting?.applied && taskProfile?.needsVision ? { ...required, vision: true } : required,
     selectedProvider: 'ollama',
     selectedModel,
-    selectionReason: catalog.reachable
-      ? `Core selected the first installed model in the preference chain.`
-      : `Ollama catalog was unreachable; Core retained the historic local fallback for ${kind}.`,
-    suitabilitySummary: catalog.reachable
-      ? `Using local ${selectedModel} for ${kind}.`
-      : `Catalog unavailable; execution will verify whether local fallback ${selectedModel} is reachable.`,
+    selectionReason: measuredRouting?.applied
+      ? `Measured routing: ${measuredRouting.why}.`
+      : `Core selected the first installed model in the preference chain.`,
+    suitabilitySummary: `Using local ${selectedModel} for ${measuredRouting?.applied ? `a ${measuredRouting.complexity} ${measuredRouting.taskClass} request` : kind}.`,
     userOverrode: false,
     candidates,
     escalationCandidates,
     routingPolicy: 'local-only',
     ...windowEvidence,
     ...reasoningEvidence,
+    ...(measuredRouting ? { measuredRouting } : {}),
   };
 }

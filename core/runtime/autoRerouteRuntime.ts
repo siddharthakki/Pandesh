@@ -14,6 +14,18 @@ import { DEFAULT_SPEND_POLICY, type CloudSpendPolicy, type QuotaTracker } from '
 import { ProviderCatalog } from '../platform/providerCatalog';
 import { providerDeclaresNoChat } from '../domain/empiricalRouting';
 import { fetchOllamaCatalog, getOllamaCapabilities } from './ollamaCatalog';
+import { classifyTurnFailure, type TurnFailureCause } from './routing/failureCause';
+import { turnFailureFacts } from './routing/turnFailureFacts';
+import { resolveRoutingMode, type RoutingMode } from './routing/measuredRouting';
+
+/**
+ * Build 242: causes another model of the reroute pool cannot fix. Reroute declines them and leaves the decision to
+ * escalation (maybeEscalate), the one place that acts on the cause: step down after a resource failure (Auto), or report.
+ */
+const NOT_A_REROUTE_CAUSE: ReadonlySet<TurnFailureCause> = new Set<TurnFailureCause>([
+  'oom', 'partial_offload', 'load_timeout', 'lease_refused', 'lease_wait',
+  'policy_block', 'consent_declined', 'permission_block', 'tool_execution_failure', 'context_exhausted',
+]);
 
 /** Host-supplied facts about what could take over right now. Absent => Auto never reroutes (fail closed). */
 export interface RerouteEnvironment {
@@ -70,6 +82,8 @@ export interface AutoRerouteDeps {
   cooldowns: FailureCooldowns;
   /** True for tool names that mutate (workspace mutators + non-read-only governed capabilities). */
   isMutatingTool: (toolName: string) => boolean;
+  /** Build 242: PANDESH_MEASURED_ROUTING; the cause gate acts only in 'on'. Defaults to the environment. */
+  routingMode?: RoutingMode;
 }
 
 /** Returns the successor attempt to run, or undefined when no reroute is permitted. Never throws. */
@@ -91,6 +105,12 @@ export async function maybeAutoReroute(deps: AutoRerouteDeps, attemptId: string)
       return undefined;
     };
     if (!isAutoSelection(context)) return decline('Manual selection is exact; no model was substituted.');
+    const cause = classifyTurnFailure(turnFailureFacts(deps.db, attemptId, { isMutatingTool: deps.isMutatingTool }));
+    if (NOT_A_REROUTE_CAUSE.has(cause)) {
+      // Only with measured routing 'on'; in shadow and off the reroute runs exactly as before and this is only recorded.
+      if ((deps.routingMode ?? resolveRoutingMode()) === 'on') return decline(`The failure is ${cause.replace(/_/g, ' ')}: another model of the same size would hit it too; escalation decides.`);
+      recordRuntimeEvent(deps.db, { domain: 'attempt', entityId: attemptId, eventType: 'reroute_cause_observed', actor: deps.actor, metadata: { cause, wouldDecline: true, failedModel: context.selectedModel } });
+    }
     const env = await deps.environment?.();
     if (!env) return decline('No alternative model inventory is available.');
 

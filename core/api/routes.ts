@@ -86,7 +86,8 @@ import * as permissionModes from '../domain/permissionModes';
 import { cancelBackgroundTaskWorker, resumeBackgroundTask } from '../runtime/backgroundWorker';
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
 import { isTerminalAttemptStatus } from '../domain/attemptTransitions';
-import { steerPiAttempt } from '../runtime/piAgentEngine';
+import { isMemorySaveIntent, steerPiAttempt } from '../runtime/piAgentEngine';
+import { measuredRoutingInputFor } from '../runtime/routing/measuredRoutingInput';
 import { getTaskOutcome, judgedOutcomeOf, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
 import { classifyRequest } from '../domain/routing';
 import { buildContextPolicy } from '../domain/contextPolicy';
@@ -1236,6 +1237,17 @@ export function buildRouter(
     const installedModelsCatalog = wantsAutoRouting && !isDuplicateSubmit
       ? await withContextWindows(await fetchOllamaCatalog(), autoRoutingCandidateModels())
       : undefined;
+    // Build 242: measured routing inputs for an Auto turn (task signals + the GPU view, bounded at 1.5 s). Never for an explicit pick.
+    const measuredRouting = installedModelsCatalog
+      ? await measuredRoutingInputFor({
+        db: ctx.db,
+        text: String(body.currentMessage ?? ''),
+        hasWorkspace: body.hasWorkspace === undefined ? true : Boolean(body.hasWorkspace),
+        attachmentIds: Array.isArray(body.attachmentIds) ? (body.attachmentIds as string[]) : undefined,
+        memorySave: isMemorySaveIntent(String(body.currentMessage ?? '')),
+        candidates: autoRoutingCandidateModels(),
+      })
+      : undefined;
     return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'submit' }, ctx.body, () =>
       withRuntimeBroadcast(ctx, broadcaster, () => {
         const hasWorkspace = body.hasWorkspace === undefined ? true : Boolean(body.hasWorkspace);
@@ -1260,6 +1272,7 @@ export function buildRouter(
           selectedModel: wantsAutoRouting ? null : selection?.selectedModel ?? (body.requestedModel as string) ?? defaults?.selectedModel,
           modelSelection: selection,
           installedModelsCatalog,
+          ...(measuredRouting ? { measuredRouting } : {}),
           contextWindowOverrideTokens: typeof body.contextWindowOverrideTokens === 'number' ? body.contextWindowOverrideTokens : undefined,
           repositoryContext: body.repositoryContext as RepositoryContextPackage | undefined,
           effectiveAllowedTools: Array.isArray((body.toolPermissionPolicy as { allowedTools?: unknown } | undefined)?.allowedTools)

@@ -30,6 +30,9 @@ import { detectGpuAsync } from './hardwareCapacity';
 import { clearModelInfoCache, estimateModelBytes, gpuBudgetBytes, modelMemoryProfile, showModel, type ModelMemoryProfile } from './ollamaModelInfo';
 import { clearOllamaCapabilitiesCache } from './ollamaCatalog';
 import { APPROVED_LOCAL_MODELS, approvedRank, isApprovedLocalModel } from '../shared/approvedModels';
+import { causeAllowsStrongerModel, classifyTurnFailure, recoveryFor, type TurnFailureCause } from './routing/failureCause';
+import { turnFailureFacts } from './routing/turnFailureFacts';
+import { resolveRoutingMode, type RoutingMode } from './routing/measuredRouting';
 
 /** The context size Pandesh runs local models at (piAgentEngine PI_CONTEXT_WINDOW). */
 const ESCALATION_NUM_CTX = 32_768;
@@ -103,14 +106,27 @@ export function planEscalation(input: {
   approved?: readonly string[];
   /** Models Ollama has loaded right now (`/api/ps`), by name: their measured footprint replaces the estimate. */
   resident?: ReadonlyMap<string, ResidentModel>;
+  /**
+   * Build 242: 'smaller' after a resource failure (out of memory, lease refused): a smaller approved model that fits
+   * entirely, never a bigger one and never partial CPU offload. Default 'stronger' (today's ladder).
+   */
+  direction?: 'stronger' | 'smaller';
+  /** Build 242: the measured recovery order frozen with an applied measured selection; replaces the approved order among candidates. */
+  order?: readonly string[];
+  /** Build 242: models in this chain that could not run for a memory reason. No candidate may be bigger than the smallest of them. */
+  resourceFailedModels?: readonly string[];
 }): EscalationPlan {
   if (input.escalationsSoFar >= MAX_ESCALATIONS) {
     return { kind: 'exhausted', reason: `${input.escalationsSoFar} stronger model${input.escalationsSoFar === 1 ? '' : 's'} already tried (the limit is ${MAX_ESCALATIONS})` };
   }
   const approved = input.approved ?? APPROVED_LOCAL_MODELS;
+  const smaller = input.direction === 'smaller';
   const used = new Set(input.usedModels);
   const sizeOf = (name: string) => input.installed.find((m) => m.name === name)?.paramsB;
   const floor = Math.max(0, ...input.usedModels.map((m) => sizeOf(m) ?? 0));
+  const ceiling = Math.min(Number.POSITIVE_INFINITY, ...input.usedModels.map((m) => sizeOf(m) ?? Number.POSITIVE_INFINITY));
+  // A model that could not run here for a memory reason caps every later pick at its size.
+  const memoryCap = Math.min(Number.POSITIVE_INFINITY, ...(input.resourceFailedModels ?? []).map((m) => sizeOf(m) ?? Number.POSITIVE_INFINITY));
   const candidates = input.installed.filter((m) =>
     !used.has(m.name)
     && isApprovedLocalModel(m.name, approved)
@@ -118,7 +134,12 @@ export function planEscalation(input: {
     && m.capabilities.includes('completion')
     && (!input.needsTools || m.capabilities.includes('tools'))
     && (!input.needsVision || m.capabilities.includes('vision'))
-    && m.paramsB !== undefined && m.paramsB >= floor);
+    && m.paramsB !== undefined && (smaller ? m.paramsB < ceiling : m.paramsB >= floor)
+    && m.paramsB <= memoryCap);
+  const rank = (name: string) => {
+    const i = input.order?.indexOf(name) ?? -1;
+    return i >= 0 ? i : (input.order?.length ?? 0) + approvedRank(name, approved);
+  };
   const need = (m: InstalledModel) => memoryNeed(m, input.resident?.get(m.name));
   const fitsGpu = (m: InstalledModel) => {
     const n = need(m);
@@ -136,9 +157,16 @@ export function planEscalation(input: {
     if (n.measured && n.onCpu) return true;
     return input.gpuBudgetBytes !== undefined && n.bytes !== undefined && n.bytes <= input.gpuBudgetBytes * PARTIAL_OFFLOAD_FACTOR;
   });
-  const usingOffload = fitting.length === 0 && offloadable.length > 0;
-  const ordered = (usingOffload ? offloadable : fitting).sort((a, b) => approvedRank(a.name, approved) - approvedRank(b.name, approved));
+  // After a resource failure only a model that fits entirely helps; partial offload is what just failed.
+  const usingOffload = !smaller && fitting.length === 0 && offloadable.length > 0;
+  const ordered = (usingOffload ? offloadable : fitting).sort((a, b) => rank(a.name) - rank(b.name));
   const next = ordered[0];
+  if (!next && smaller) {
+    return { kind: 'exhausted', reason: 'no smaller approved model that fits this PC\'s graphics memory right now is installed' };
+  }
+  if (!next && Number.isFinite(memoryCap)) {
+    return { kind: 'exhausted', reason: 'a stronger model would be bigger than one that already could not run in this PC\'s graphics memory' };
+  }
   if (!next) {
     // State the real cause (P1, 2026-12-01). Graphics memory is blamed only when a model that could do this task exists
     // and is too big; a larger model that cannot use tools or see does not count. When the model that failed was already
@@ -149,9 +177,11 @@ export function planEscalation(input: {
     if (floor > 0 && strongestTried) return { kind: 'exhausted', reason: `${strongestTried} was already the strongest approved model on this PC that can do this task` };
     return { kind: 'exhausted', reason: 'no other approved model that can take this over is installed on this PC' };
   }
-  return { kind: 'escalate', model: next.name, reason: usingOffload
-    ? `${next.name} (${next.paramsB}B) is the next approved model that has not tried this yet; it does not fit entirely in graphics memory, so part of it runs on the CPU (slower)`
-    : `${next.name} (${next.paramsB}B) is the next approved model that fits this PC's graphics memory and has not tried this yet` };
+  return { kind: 'escalate', model: next.name, reason: smaller
+    ? `${next.name} (${next.paramsB}B) is a smaller approved model that fits this PC's graphics memory; the model that tried could not run here`
+    : usingOffload
+      ? `${next.name} (${next.paramsB}B) is the next approved model that has not tried this yet; it does not fit entirely in graphics memory, so part of it runs on the CPU (slower)`
+      : `${next.name} (${next.paramsB}B) is the next approved model that fits this PC's graphics memory and has not tried this yet` };
 }
 
 /**
@@ -216,8 +246,11 @@ function toolsRunBy(db: CoreDatabase, attemptId: string): string[] {
     .map((r) => r.toolName).filter((t) => !/^(?:update_task_outcome|request_tools)$/.test(t));
 }
 
+/** Outcome words Build 241 puts into a failed load's reason ("… (oom)"), same vocabulary as turnFailureFacts. */
+const RESOURCE_FAILURE_WORD = /\((?:oom|partial_offload|refused_no_lease|lease_wait)\)/;
+
 /** Why this attempt did not finish its task, from Core's records; null when it did (or was stopped by the user). */
-export function unfinishedTurnOf(db: CoreDatabase, attemptId: string, isMutatingTool: (tool: string) => boolean): UnfinishedTurn | null {
+export function unfinishedTurnOf(db: CoreDatabase, attemptId: string, isMutatingTool: (tool: string) => boolean, routingMode: RoutingMode = resolveRoutingMode()): UnfinishedTurn | null {
   const attempt = getAttempt(db, attemptId);
   if (attempt.cancelRequestedAt || attempt.status === 'cancelled') return null;
   if (attempt.status === 'completed') {
@@ -233,7 +266,10 @@ export function unfinishedTurnOf(db: CoreDatabase, attemptId: string, isMutating
         ? { reason: 'no_reply', detail: 'the model stopped before finishing its reply; the step it announced was not carried out', toolsRun }
         : { reason: 'nothing_built', detail: 'nothing was built — no file was written or changed', toolsRun };
   }
-  if (attempt.status === 'failed' && attempt.failureReason && classifyFailureFingerprint(attempt.failureReason)) {
+  // Build 242: a load the GPU could not take (Build 241's outcome words in the reason) is also a failure escalation decides
+  // on; the cause gate in maybeEscalate then steps down (Auto) or reports, never up. Only with measured routing 'on':
+  // in shadow and off, which failures reach escalation stays exactly as before.
+  if (attempt.status === 'failed' && attempt.failureReason && (classifyFailureFingerprint(attempt.failureReason) || (routingMode === 'on' && RESOURCE_FAILURE_WORD.test(attempt.failureReason)))) {
     // A side effect already applied is never repeated by another model.
     const applied = db.all<{ toolName: string; status: string }>('SELECT toolName, status FROM tool_invocations WHERE attemptId = ?', [attemptId])
       .some((r) => isMutatingTool(r.toolName) && r.status !== 'failed' && r.status !== 'cancelled');
@@ -347,6 +383,16 @@ export function escalationNotice(failedModel: string, why: UnfinishedTurn, nextM
   const ran = why.toolsRun.length ? ` (it only ran ${counted(why.toolsRun)})` : '';
   return `**${failedModel} did not finish this:** ${why.detail}${ran}. Continuing with **${nextModel}**, a stronger model on this PC — same request, nothing to do on your side.`;
 }
+
+/** Build 242: the chat line when a resource failure hands the request to a smaller model that fits (Auto only). */
+export function stepDownNotice(failedModel: string, why: UnfinishedTurn, nextModel: string): string {
+  return `**${failedModel} could not run here:** ${why.detail}. Continuing with **${nextModel}**, a smaller model that fits this PC's graphics memory — same request, nothing to do on your side.`;
+}
+
+/** Causes where the model never got to work: the person is told why no other model was tried. */
+const RESOURCE_CAUSES: ReadonlySet<TurnFailureCause> = new Set<TurnFailureCause>(['oom', 'partial_offload', 'load_timeout', 'lease_refused', 'engine_down', 'model_not_found']);
+/** Causes that say the model was too big for the GPU right now: they cap the size of any later model in the chain. */
+const MEMORY_CAUSES: ReadonlySet<TurnFailureCause> = new Set<TurnFailureCause>(['oom', 'partial_offload', 'load_timeout', 'lease_refused']);
 
 /** What the stronger model is told before it starts (from Core's records, never from the weaker model's reply). */
 export function escalationGuidance(failedModel: string, why: UnfinishedTurn): string {
@@ -482,6 +528,8 @@ export interface EscalationDeps {
   mutate: <T>(fn: () => T) => T;
   /** The free cloud model the user chose, when its key is delivered — offered (never used) once the local ladder ends. */
   cloudOffer?: () => PreferredCloudModel | undefined;
+  /** Build 242: PANDESH_MEASURED_ROUTING; the cause gate acts only in 'on'. Defaults to the environment. */
+  routingMode?: RoutingMode;
 }
 
 /**
@@ -500,7 +548,8 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
     if (attempt.kind !== 'baat_kar' && attempt.kind !== 'saath_kar') return undefined;
     // An Auto reroute already took over this attempt.
     if (db.get('SELECT 1 FROM attempts WHERE predecessorAttemptId = ? LIMIT 1', [attemptId])) return undefined;
-    const why = unfinishedTurnOf(db, attemptId, deps.isMutatingTool);
+    const routingMode = deps.routingMode ?? resolveRoutingMode();
+    const why = unfinishedTurnOf(db, attemptId, deps.isMutatingTool, routingMode);
     if (!why) return undefined;
     const context = getAttemptContext(db, attemptId);
     const request = getRequest(db, attempt.requestId);
@@ -523,7 +572,7 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
       return undefined;
     }
     const chain = chainOf(db, attempt);
-    const stepsOf = () => chain.slice().reverse().map((a) => ({ model: getAttemptContext(db, a.id).selectedModel, why: unfinishedTurnOf(db, a.id, deps.isMutatingTool) }))
+    const stepsOf = () => chain.slice().reverse().map((a) => ({ model: getAttemptContext(db, a.id).selectedModel, why: unfinishedTurnOf(db, a.id, deps.isMutatingTool, routingMode) }))
       .filter((s): s is { model: string; why: UnfinishedTurn } => Boolean(s.why));
     if (context.selectedProvider !== OLLAMA) {
       // The cloud model the user approved after the local ladder did not finish either: the top of the ladder. A cloud
@@ -536,6 +585,38 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
       }
       return undefined;
     }
+    // Build 242: escalate by the actual cause. Only a model-capability failure (wrong or no tool, empty or cut-off reply,
+    // missing capability) goes to a stronger model. A resource failure steps down (Auto) or is reported (an explicit
+    // pick is never swapped for a resource reason); a tool, policy or consent failure never tries another model.
+    // This acts only when measured routing is 'on'. In shadow and off the ladder runs exactly as before, and the
+    // decision the gate would have taken is only recorded (escalation_cause_observed).
+    const cause = classifyTurnFailure(turnFailureFacts(db, attemptId, { isMutatingTool: deps.isMutatingTool }));
+    const explicitSelection = Boolean(context.modelSelection?.userOverrode);
+    // Nothing frees Pandesh's idle models before a retry on this build (that arrives with the inference coordinator),
+    // and no retry ran, so neither is claimed.
+    const recovery = { explicitSelection, canFreeMemory: false, retriedAfterFree: false };
+    let direction: 'stronger' | 'smaller' = 'stronger';
+    if (!causeAllowsStrongerModel(cause)) {
+      const action = recoveryFor(cause, recovery);
+      if (routingMode !== 'on') {
+        deps.mutate(() => recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'escalation_cause_observed', actor: deps.actor, metadata: { cause, wouldDo: action.kind, mode: routingMode, model: context.selectedModel } }));
+      } else {
+        deps.mutate(() => {
+          recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'escalation_skipped_cause', actor: deps.actor, metadata: { cause, action: action.kind, model: context.selectedModel } });
+          if (action.kind === 'report' && RESOURCE_CAUSES.has(cause) && request.conversationId) {
+            appendMessage(db, request.conversationId, { role: 'assistant', content: `**Not handed to another model:** ${action.reason}.`, actor: deps.actor });
+          }
+        });
+        if (action.kind === 'step_down') direction = 'smaller';
+        else if (action.kind !== 'switch_model') return undefined;
+      }
+    }
+    // Once a model in this chain could not run for a resource reason, never go above the smallest such model: a bigger
+    // one would not fit either (lead review of #168: 26B oom -> 12B, then a capability failure must not pick the 27B).
+    const resourceFailedModels = routingMode === 'on'
+      ? chain.filter((a) => MEMORY_CAUSES.has(classifyTurnFailure(turnFailureFacts(db, a.id, { isMutatingTool: deps.isMutatingTool }))))
+        .map((a) => getAttemptContext(db, a.id).selectedModel)
+      : [];
     const usedModels = chain.map((a) => getAttemptContext(db, a.id).selectedModel);
     const escalationsSoFar = chain.filter((a) => db.get("SELECT 1 FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'attempt_escalated' LIMIT 1", [a.id])).length;
     const installed = await deps.installedModels();
@@ -548,6 +629,10 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
         // The routing estimate misses "what's on my screen" (owner test, 2026-11-12): a text-only model cannot answer it.
         needsVision: Boolean(context.modelSelection?.requiredCapabilities?.vision) || needsSight(request.currentMessage),
         gpuBudgetBytes: gpuBudgetBytes((await detectGpuAsync())?.totalVramMb),
+        direction,
+        ...(resourceFailedModels.length ? { resourceFailedModels } : {}),
+        // An applied measured selection froze its recovery order (best record for this task class first).
+        ...(context.modelSelection?.measuredRouting?.applied ? { order: context.modelSelection.escalationCandidates.map((c) => c.model) } : {}),
       })
       : { kind: 'exhausted', reason: 'the local model server (Ollama) could not list its models' };
 
@@ -564,7 +649,7 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
     }
 
     return deps.mutate(() => {
-      if (request.conversationId) appendMessage(db, request.conversationId, { role: 'assistant', content: escalationNotice(context.selectedModel, why, plan.model), actor: deps.actor });
+      if (request.conversationId) appendMessage(db, request.conversationId, { role: 'assistant', content: direction === 'smaller' ? stepDownNotice(context.selectedModel, why, plan.model) : escalationNotice(context.selectedModel, why, plan.model), actor: deps.actor });
       const successor = rerouteAttempt(db, {
         predecessorAttemptId: attemptId,
         actor: deps.actor,

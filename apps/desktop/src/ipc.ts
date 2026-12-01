@@ -667,6 +667,8 @@ export interface DesktopSnapshot {
   model: string | null;
   /** True when the next local submit delegates model choice to Core. */
   modelIsAuto: boolean;
+  /** Build 242: Core's measured-routing mode (/v1/core/info). Auto is labelled "measured" only for 'on'. */
+  autoRouting?: 'off' | 'shadow' | 'on';
   modelAvailable: boolean | null;
   /** D8: false when the local model server (Ollama) did not answer the last probe; null when unknown or cloud. */
   modelServerReachable?: boolean | null;
