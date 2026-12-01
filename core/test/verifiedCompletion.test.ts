@@ -274,6 +274,33 @@ describe('read-back verifiers (D)', () => {
     expect(extra.coversObjective).toBeUndefined();
   });
 
+  it('overlap never verifies: only exact content words both ways (with deterministic equivalences) do', () => {
+    // A different word in the stored value, no name/number/negation to trip: not verified, not failed.
+    expect(coversRequest('My favorite color is blue', 'Favorite color is red')).toBeUndefined();
+    expect(coversRequest('Call dentist to cancel appointment', 'Call dentist to confirm appointment')).toBeUndefined();
+    // A reworded value with an extra word: not verified.
+    expect(coversRequest('I prefer tea', 'prefers green tea')).toBeUndefined();
+    // The exact fact, and deterministic equivalences only (case, punctuation, plural/possessive -s, prefer/prefers).
+    expect(coversRequest('My favorite color is blue', 'my favorite color is Blue.')).toBe(true);
+    expect(coversRequest('I prefer tea', 'prefers tea')).toBe(true);
+    expect(coversRequest("my sister's birthday card", 'Sister birthday cards')).toBe(true);
+    // "Remember that my dentist is Dr. Sharma" stored as subject dentist / value "Dr. Sharma".
+    expect(coversRequest('my dentist is Dr. Sharma', 'dentist is Dr. Sharma', new Set(), 'Dr. Sharma')).toBe(true);
+  });
+
+  it('through the memory read-back: subject dentist / value "Dr. Sharma" is verified; "red" for "blue" is executed_unverified', () => {
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'm' });
+    const msg = appendMessage(db, conv.id, { role: 'user', content: 'Remember that my dentist is Dr. Sharma.', actor: 'user' });
+    const split = rememberMemory(db, { memoryType: 'user', scopeType: 'user', scopeId: 'user_profile', subject: 'dentist', predicate: 'is', value: 'Dr. Sharma', sensitivity: 'internal', sourceConversationId: conv.id, sourceMessageId: msg.id, actor: 'test' });
+    const v = verifyMemoryWrite(db, 'memory_remember', JSON.stringify({ memoryId: split.memory.id }), 'Dr. Sharma', 'my dentist is Dr. Sharma.');
+    expect(v).toMatchObject({ ok: true, coversObjective: true });
+    const red = rememberMemory(db, { memoryType: 'user', scopeType: 'user', scopeId: 'user_profile', subject: 'favorite color', predicate: 'is', value: 'Favorite color is red', sensitivity: 'internal', sourceConversationId: conv.id, sourceMessageId: msg.id, actor: 'test' });
+    const vr = verifyMemoryWrite(db, 'memory_remember', JSON.stringify({ memoryId: red.memory.id }), 'Favorite color is red', 'My favorite color is blue');
+    expect(vr.ok).toBe(true);
+    expect(vr.coversObjective).toBeUndefined();
+    expect(judge([call('memory_remember', ok('{}', vr))], { needs: ['memory'] }).state).toBe('executed_unverified');
+  });
+
   it('through the memory read-back: "I don\'t like coffee" stored as "likes coffee" is not verified', () => {
     const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'm' });
     const msg = appendMessage(db, conv.id, { role: 'user', content: "Remember that I don't like coffee.", actor: 'user' });
@@ -290,8 +317,10 @@ describe('read-back verifiers (D)', () => {
     const request = 'Could you remind me tomorrow at 09:00 to call the dentist?';
     const wrong = createReminder(db, { title: 'Buy milk', dueAt: at, timezone: tz });
     const v = verifyReminder(db, wrong.id, { title: wrong.title, dueAt: wrong.dueAt }, reminderObjective(request, now, tz), reminderSubject(request));
-    expect(v).toMatchObject({ ok: false, coversObjective: false });
-    expect(v.detail).toMatch(/STORED, BUT NOT AS ASKED: the reminder says "Buy milk"/);
+    // No hard contradiction (no name, number or negation): not verified → executed_unverified, never failed.
+    expect(v.ok).toBe(true);
+    expect(v.coversObjective).toBeUndefined();
+    expect(judge([call('create_reminder', ok('Reminder created', v))], { needs: ['reminder'] }).state).toBe('executed_unverified');
     const right = createReminder(db, { title: 'Call the dentist', dueAt: at, timezone: tz });
     expect(verifyReminder(db, right.id, { title: right.title, dueAt: right.dueAt }, reminderObjective(request, now, tz), reminderSubject(request))).toMatchObject({ ok: true, coversObjective: true });
     // The right content but no time named in the request: coverage of WHEN cannot be judged → not verified.

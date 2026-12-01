@@ -52,14 +52,20 @@ function entities(text: string): string[] {
 }
 
 /**
- * Does what was stored cover what the PERSON asked for (their words, never the model's arguments)? Every name and number
- * they said must be there, and most of their content words. A fragment ("dentist" for "my dentist is Dr. Sharma") is not
- * coverage. Returns undefined when it cannot be judged (no content words, or an in-between overlap).
+ * Does what was stored cover what the PERSON asked for (their words, never the model's arguments)? Conservative and
+ * deterministic, no semantic guessing:
+ *  - false (not as asked): the negation differs, or a name or number they said is missing or different;
+ *  - true (covered) ONLY when every content word they said is in the stored record AND every content word of the stored
+ *    value is in what they said, with no name or number they did not say. Equivalence is deterministic only: case,
+ *    punctuation, plural/possessive -s, and a shared prefix of at least 4 letters (prefer / prefers);
+ *  - anything else (overlap without a hard contradiction: "red" for "blue", "confirm" for "cancel") is undefined, which
+ *    keeps the turn executed_unverified. Overlap may suggest a match; it never verifies one.
  */
 export function coversRequest(objective: string, stored: string, extraStop: ReadonlySet<string> = new Set(), storedValue: string = stored): boolean | undefined {
   const have = tokens(stored);
   const asked = tokens(objective);
-  const near = (list: string[], t: string) => list.some((s) => s === t || (Math.min(s.length, t.length) >= 4 && (s.startsWith(t) || t.startsWith(s))));
+  // Deterministic equivalence only: equal after normalization, a plural -s, or a shared prefix of at least 4 letters.
+  const near = (list: string[], t: string) => list.some((s) => s === t || s === `${t}s` || t === `${s}s` || (Math.min(s.length, t.length) >= 4 && (s.startsWith(t) || t.startsWith(s))));
   const present = (t: string) => near(have, t);
   // Polarity: "I don't like coffee" is not covered by "likes coffee", whatever the overlap.
   if (NEGATION.test(objective) !== NEGATION.test(storedValue)) return false;
@@ -67,10 +73,13 @@ export function coversRequest(objective: string, stored: string, extraStop: Read
   if (entities(objective).filter((e) => !extraStop.has(e)).some((e) => !present(e))) return false;
   // A name or number the person never said ("locker 12 or 21", a name the model added) cannot be confirmed: never verified.
   if (entities(storedValue).filter((e) => !extraStop.has(e)).some((e) => !near(asked, e))) return undefined;
-  const want = [...new Set(tokens(objective).filter((t) => !STOP_WORDS.has(t) && !TITLES.has(t) && !extraStop.has(t)))];
+  const content = (text: string) => [...new Set(tokens(text).filter((t) => !STOP_WORDS.has(t) && !TITLES.has(t) && !extraStop.has(t)))];
+  const want = content(objective);
   if (!want.length) return undefined;
-  const ratio = want.filter(present).length / want.length;
-  return ratio >= 0.6 ? true : ratio < 0.34 ? false : undefined;
+  // (1) every content word the person said is in the stored record; (2) the stored value adds no content word of its own.
+  if (!want.every(present)) return undefined;
+  if (!content(storedValue).every((t) => near(asked, t))) return undefined;
+  return true;
 }
 
 /** What a reminder request asks to be reminded of: its sentence, without the time words. Null when the request names no reminder. */
