@@ -152,7 +152,14 @@ describe('what the model and the user are told', () => {
   });
 
   it('capability_explain gives the detail and the reasoning, from the same snapshot', async () => {
-    const adapter = createCapabilityInventoryAdapter({ modelSnapshot: () => snap('qwen3-coder:swift-27b', ['qwen3-coder:swift-27b']) });
+    // The "capability" topic probes the PC inventory: scripted here (nothing installed, nothing reachable) so the test
+    // never starts real executables or touches the network (it took 9-15 s on CI runners).
+    const adapter = createCapabilityInventoryAdapter({
+      modelSnapshot: () => snap('qwen3-coder:swift-27b', ['qwen3-coder:swift-27b']),
+      exec: async () => ({ code: null, stdout: '', stderr: 'not found' }),
+      fetchFn: (async () => { throw new Error('offline'); }) as unknown as typeof fetch,
+      env: {}, probeWeb: false,
+    });
     expect(adapter.classify('capability_explain')).toBe('read_only');
     const run = (args: Record<string, unknown>) => adapter.run({ name: 'capability_explain', arguments: args } as never, {} as never);
     const models = await run({ topic: 'models' });
