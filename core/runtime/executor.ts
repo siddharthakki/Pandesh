@@ -51,6 +51,7 @@ import { LocalAutonomySecurityKernel } from '../security/kernel';
 import type { ExecutionGrant } from '../security/types';
 import { ModelBackendError, OllamaModelBackend, describeInlineToolCallFailure, isAbortError, recoverInlineToolCalls } from './modelBackend';
 import { inlineToolCallCorrection, validateNativeToolCalls, type StructuralRepairRecord } from './inlineToolCalls';
+import { isNonOllamaLocalRef, parseLocalModelRef } from './inference/engineRegistry';
 import { cloudProviderLabel, isChosenCloudChat, isCloudAttemptProvider, isFreeCloudPublicTextAttempt, isPoolProvider, isSupportedAttemptProvider, resolveAttemptModelBackend, usesOpenRouterPool } from './attemptModelBackend';
 import { decideCloudPublicText } from './cloudPublicText';
 import { activeFreeModelRegistry } from './freeModelRegistryService';
@@ -5158,6 +5159,14 @@ export class RuntimeExecutor {
     const explicitEngine = String((context.modelSelection?.requiredCapabilities as { engine?: unknown } | undefined)?.engine ?? '').toLowerCase();
     const preferredEngine = process.env.KKD_PREFERRED_ENGINE?.toLowerCase();
     const chosenForTask = (engine: string) => worker === engine || explicitEngine === engine;
+    // Build 249: a model on a local engine other than Ollama runs in Pi only (Hermes and OpenCode talk to Ollama).
+    if ((!context.selectedProvider || context.selectedProvider === 'ollama') && isNonOllamaLocalRef(context.selectedModel)) {
+      const engineId = parseLocalModelRef(String(context.selectedModel)).engine;
+      if (chosenForTask('hermes') || chosenForTask('opencode')) {
+        return { refused: `${chosenForTask('hermes') ? 'Hermes' : 'OpenCode'} was selected for this task, but it runs only on Ollama models and ${context.selectedModel} is on ${engineId}. Nothing was run; choose an Ollama model or run it in Pandesh's assistant.` };
+      }
+      return 'pi';
+    }
 
     if (chosenForTask('hermes') && !hermesTaskAllowed()) {
       return { refused: "Hermes was selected for this task, but Hermes' own file and terminal tools are not confined by Pandesh's permissions yet, so nothing was run and no other engine was substituted. Choose Pandesh's own assistant, or set PANDESH_HERMES_UNCONFINED=1 to allow Hermes deliberately." };

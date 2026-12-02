@@ -6,7 +6,7 @@ import { answerTaskStatusQuestion, isTaskStatusQuestion, listPriorTurns, renderT
 import { listEarlierReads, renderEarlierReadsSection } from '../domain/earlierReads';
 import { listOpenGmailPlans, renderOpenGmailPlansSection } from '../domain/openGmailPlans';
 import { homeLocationFact, readHomeLocation } from '../domain/homeLocation';
-import { cloudBoundaryFact, cloudVisibleHistory, isCloudProvider, isCloudSafeTool, partitionCloudTools, scrubLocalPaths } from './cloudDataBoundary';
+import { CLOUD_LOCAL_OUTPUT_TOOLS, cloudBoundaryFact, cloudMayOpen, cloudOutputReceipt, cloudVisibleHistory, insideChosenFolder, isCloudAllowedTool, isCloudProvider, isCloudSafeTool, partitionCloudTools, scrubLocalPaths } from './cloudDataBoundary';
 import { asksProviderReadiness } from './providerReadiness';
 const safeJson = (v: unknown): string => { try { return JSON.stringify(v ?? '').slice(0, 800); } catch { return ''; } };
 import { buildLedger, cannotVerifyReply, evidenceRetryPrompt, ledgerForLead, ledgerNeedsStatement, ledgerStatement, taskNeedsEvidence, userWordsOf, type EvidenceLedger } from './delegationEvidence';
@@ -143,6 +143,9 @@ import { ensureModelResident } from './ollamaResidency';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
 import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, TOOL_RESULT_MODEL_CAP_CHARS } from './contextBudget';
 import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFetch';
+import { parseLocalModelRef } from './inference/engineRegistry';
+import { checkModelChoice, type ModelChoiceVerdict } from './modelChoices';
+import { isApprovedLocalModel } from '../shared/approvedModels';
 import { createPiCloudFetch, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { toolsWithheldForOwnData } from './chatToolSelection';
@@ -1352,7 +1355,13 @@ export class PiAgentEngine implements EngineAdapter {
     const cloudTarget = ctx.provider && ctx.provider !== 'ollama'
       ? resolvePiCloudTarget({ provider: ctx.provider, context: ctx.cloud?.context, credentials: ctx.cloud?.credentials })
       : null;
-    noteActiveModel(selectedModel, cloudTarget ? cloudTarget.provider : 'ollama');
+    // Build 249: a local model on another engine (`llama-swap#qwen-3b`, `localai#x`) runs over that engine's own
+    // OpenAI-compatible API; a bare id stays on Ollama exactly as before. An engine that is not configured fails here.
+    const localRef = cloudTarget ? null : parseLocalModelRef(selectedModel);
+    const otherEngineId = localRef && localRef.engine !== 'ollama' ? localRef.engine : null;
+    const otherEngine = otherEngineId ? getActiveInferenceCoordinator()?.engine(otherEngineId) : undefined;
+    const engineModel = otherEngineId && localRef ? localRef.model : selectedModel;
+    noteActiveModel(selectedModel, cloudTarget ? cloudTarget.provider : (otherEngineId ?? 'ollama'));
     // Build 247: remembered folder reads ("Always allow reading this folder (90 days)"), local turns only.
     const rememberedReadRoots = new Set<string>();
     /** Build 247: where this turn's time went, so file work is measured apart from waiting and the model. */
@@ -1368,14 +1377,42 @@ export class PiAgentEngine implements EngineAdapter {
     // needs no model, and the 2026-12-01 scratch smoke spent 18.3 s loading before a 2 s deterministic save. If the save
     // turns out not to apply, the same load runs right before the first model call.
     const loadLocalModelOnce = async (): Promise<{ success: false; reply: string } | null> => {
+      // Build 249: checked here, when a model is really needed (answers that need none never pay for it).
+      if (otherEngineId && !otherEngine) {
+        const reason = `${selectedModel} needs the local engine "${otherEngineId}", which is not configured on this PC`;
+        try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+        return { success: false, reply: `${reason}. Nothing was run, and no other model was substituted.` };
+      }
+      // Build 249: the same rules the model menu uses (modelChoices.ts). An approved Ollama model always passes, so Auto pays nothing.
+      if (localRef && !(localRef.engine === 'ollama' && isApprovedLocalModel(localRef.model))) {
+        const verdict = await checkModelChoice(selectedModel).catch(() => ({ selectable: true } as ModelChoiceVerdict));
+        if (!verdict.selectable) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_choice_refused', { model: selectedModel, code: verdict.code, reason: verdict.reason }, actor);
+          const reason = `${selectedModel} cannot run this turn: ${verdict.reason}`;
+          try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+          return { success: false, reply: `${reason}. Nothing was run, and no other model was substituted.` };
+        }
+      }
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_started', { phase: 'loading', model: selectedModel }, actor);
       // Build 241: GPU lease admission (no-op unless PANDESH_GPU_LEASE_MODE is observe/enforce). Never swaps the model.
-      const admit = await getActiveInferenceCoordinator()?.admitLoad({ model: selectedModel, engine: 'ollama', numCtx: baseNumCtx, attemptId, signal });
+      const admit = await getActiveInferenceCoordinator()?.admitLoad({ model: engineModel, engine: otherEngineId ?? 'ollama', numCtx: baseNumCtx, attemptId, signal });
       if (admit?.kind === 'refuse') {
         const reason = `${selectedModel} was not loaded (${admit.outcome}): ${admit.reason}`;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: false, outcome: admit.outcome, durationMs: admit.waitedMs }, actor);
         try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
         return { success: false, reply: `${reason}. Nothing was run.` };
+      }
+      if (otherEngine) {
+        const loaded = await otherEngine.load(engineModel, { signal, timeoutMs: 300_000 });
+        modelResidentOk = loaded.outcome === 'ok';
+        await getActiveInferenceCoordinator()?.confirmLoad(admit, modelResidentOk).catch(() => undefined);
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, engine: otherEngine.id, ok: modelResidentOk, outcome: loaded.outcome, durationMs: loaded.latencyMs }, actor);
+        if (!modelResidentOk && !signal?.aborted) {
+          const reason = `${engineModel} could not be loaded on ${otherEngine.id} (${loaded.outcome}${loaded.detail ? `: ${loaded.detail.slice(0, 160)}` : ''})`;
+          try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+          return { success: false, reply: `${reason}. Nothing was run, and no other model was substituted.` };
+        }
+        return null;
       }
       const residency = await ensureModelResident(selectedModel, { baseUrl: this.defaultUrl, signal, numCtx: baseNumCtx });
       modelResidentOk = residency.ok;
@@ -1434,6 +1471,18 @@ export class PiAgentEngine implements EngineAdapter {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, ...call }, actor);
         enforceStepCeiling();
       },
+    }) : otherEngine ? createPiCloudFetch({
+      provider: otherEngine.id,
+      noRedirects: true,
+      onCall: (call) => {
+        modelCalls.push({
+          provider: call.provider, model: selectedModel, totalMs: call.totalMs, status: call.status === 'error' || (typeof call.status === 'number' && call.status >= 400) ? 'error' : 'ok',
+          error: call.error, finishReason: call.finishReason, promptTokens: call.promptTokens, outputTokens: call.outputTokens,
+          toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars,
+        });
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, engine: otherEngine.id, ...call }, actor);
+        enforceStepCeiling();
+      },
     }) : createPiOllamaFetch({
       baseUrl: ollamaRoot,
       // Grow only when the prompt genuinely needs it: a different num_ctx makes Ollama reload the model.
@@ -1458,13 +1507,13 @@ export class PiAgentEngine implements EngineAdapter {
       },
     });
 
-    const piProviderId = cloudTarget?.provider ?? 'ollama';
+    const piProviderId = cloudTarget?.provider ?? otherEngine?.id ?? 'ollama';
     const piApiKey = cloudTarget?.apiKey ?? 'no-key';
-    const baseUrl = cloudTarget?.baseUrl ?? (this.defaultUrl.endsWith('/v1') ? this.defaultUrl : `${this.defaultUrl}/v1`);
+    const baseUrl = cloudTarget?.baseUrl ?? (otherEngine ? `${otherEngine.baseUrl}/v1` : (this.defaultUrl.endsWith('/v1') ? this.defaultUrl : `${this.defaultUrl}/v1`));
     if (cloudTarget) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_turn_started', { provider: cloudTarget.provider, model: selectedModel, why: cloudTarget.why }, actor);
     const modelConfig: any = {
-      id: selectedModel,
-      name: cloudTarget ? `${cloudTarget.label} model` : 'ollama-model',
+      id: engineModel,
+      name: cloudTarget ? `${cloudTarget.label} model` : otherEngine ? `${otherEngine.id} model` : 'ollama-model',
       api: 'openai-completions',
       provider: piProviderId,
       baseUrl,
@@ -1481,9 +1530,9 @@ export class PiAgentEngine implements EngineAdapter {
 
     const provider = createProvider({
       id: piProviderId,
-      name: cloudTarget ? cloudTarget.label : 'Ollama Gateway',
+      name: cloudTarget ? cloudTarget.label : otherEngine ? otherEngine.id : 'Ollama Gateway',
       baseUrl,
-      auth: { apiKey: { name: cloudTarget ? cloudTarget.label : 'Ollama', resolve: async () => ({ auth: { apiKey: piApiKey } }) } },
+      auth: { apiKey: { name: cloudTarget ? cloudTarget.label : otherEngine ? otherEngine.id : 'Ollama', resolve: async () => ({ auth: { apiKey: piApiKey } }) } },
       models: [modelConfig],
       api: openAICompletionsApi(),
     });
@@ -1788,9 +1837,13 @@ export class PiAgentEngine implements EngineAdapter {
           const othersRunning = (db.get<{ n: number }>("SELECT COUNT(*) AS n FROM attempts WHERE status = 'running' AND id != ?", [attemptId])?.n ?? 0) > 0;
           const coordinator = getActiveInferenceCoordinator();
           if (!othersRunning && coordinator) {
-            const released = await coordinator.unloadVerified('ollama', selectedModel, 0).catch((err) => ({ result: { outcome: 'error', detail: String(err?.message ?? err) }, freedMiB: 0 }));
-            modelResidentOk = false;
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'parked_model_released', { model: selectedModel, outcome: released.result.outcome, freedMiB: released.freedMiB, waitedMs: Date.now() - pollStart }, actor);
+            // Build 249 (review): the engine that actually holds the model, and that engine's own model id (a
+            // `llama-swap#key` ref is unloaded as `key` on llama-swap, never as the full ref on Ollama).
+            const parkedEngine = otherEngineId ?? 'ollama';
+            const released = await coordinator.unloadVerified(parkedEngine, engineModel, 0).catch((err) => ({ result: { outcome: 'error', detail: String(err?.message ?? err) }, freedMiB: 0 }));
+            // An engine with no unload API still holds the model: it is not reloaded on approval.
+            if (released.result.outcome !== 'unsupported') modelResidentOk = false;
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'parked_model_released', { model: selectedModel, engine: parkedEngine, engineModel, outcome: released.result.outcome, freedMiB: released.freedMiB, waitedMs: Date.now() - pollStart }, actor);
           } else {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'parked_model_kept', { model: selectedModel, reason: othersRunning ? 'another turn is running' : 'no inference coordinator' }, actor);
           }
@@ -2834,7 +2887,7 @@ export class PiAgentEngine implements EngineAdapter {
         parameters: {
           type: 'object',
           properties: {
-            objective: { type: 'string', description: 'What the user actually wants, in their terms.' },
+            objective: { type: 'string', description: 'Optional and not stored: Core records the user\'s own words for this turn as the objective.' },
             successCriteria: { type: 'array', items: { type: 'string' }, description: 'The conditions that would make this task successful.' },
             capabilities: { type: 'array', items: { type: 'string' }, description: 'The tools or services this task is using.' },
             evidence: {
@@ -2862,7 +2915,10 @@ export class PiAgentEngine implements EngineAdapter {
               attemptId,
               conversationId: conversationId || null,
               requestId,
-              ...(args.objective !== undefined ? { objective: String(args.objective) } : {}),
+              // Build 249: this turn's objective is the person's own words for THIS turn. The model's `objective` is
+              // not stored: in a reused chat a cloud model wrote the previous turn's objective here, and the turn was
+              // judged against the wrong task ("partial").
+              objective: objectiveFromRequest(requestText),
               ...(args.successCriteria !== undefined ? { successCriteria: (args.successCriteria as string[]) ?? [] } : {}),
               ...(args.capabilities !== undefined ? { capabilities: (args.capabilities as string[]) ?? [] } : {}),
               ...(args.evidence !== undefined ? { evidence: (args.evidence as any[]) ?? [] } : {}),
@@ -5628,7 +5684,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     // neither offered nor addable with request_tools, and Pi cannot execute a tool it does not have.
     let cloudWithheldTools = 0;
     if (cloudTarget) {
-      const { allowed, withheld } = partitionCloudTools(tools);
+      // Build 249: in a folder the person chose, the write/open tools too (receipts only, approvals unchanged).
+      const { allowed, withheld } = partitionCloudTools(tools, { workspace: Boolean(selectedWorkspace) });
       tools.length = 0;
       tools.push(...allowed);
       cloudWithheldTools = withheld.length;
@@ -5639,7 +5696,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     // calculate/request_tools/resolve_time/update_task_outcome offered. A request to DO something on this PC (create or
     // change files, notes, reminders, memory...) needs tools the boundary above withholds, so Core says so at once,
     // before any model call, with the remedy. Questions and public research still go to the cloud model.
-    if (cloudTarget && cloudWithheldTools > 0) {
+    if (cloudTarget && cloudWithheldTools > 0 && !selectedWorkspace) {
       const userWords = String(ctx.currentMessage ?? requestText);
       const needsLocalTools = classifyRequestKind(userWords, { memorySave: isMemorySaveIntent(userWords), isConditional: (clause: string) => conditionalMutationDirective(clause) !== null }) === 'action';
       if (needsLocalTools) {
@@ -6652,7 +6709,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       } catch {}
     }
 
-    if (cloudTarget) addTurnFact(cloudBoundaryFact(cloudTarget.label, { withheldTools: cloudWithheldTools, withheldHistory: cloudWithheldHistory }));
+    if (cloudTarget) addTurnFact(cloudBoundaryFact(cloudTarget.label, { withheldTools: cloudWithheldTools, withheldHistory: cloudWithheldHistory, canWriteChosenFolder: Boolean(selectedWorkspace) }));
 
     let modelInvocationRecord: any = null;
     try {
@@ -6723,9 +6780,25 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // cloud turn keeps only CLOUD_SAFE_TOOLS, and each kept tool re-checks its name when it executes. A tool added
     // after the first partition (recall_execution was) can no longer slip through.
     if (cloudTarget) {
-      const late = tools.filter((t) => !isCloudSafeTool(t.name)).map((t) => t.name);
+      const cloudOpts = { workspace: Boolean(selectedWorkspace) };
+      // Build 249: files this cloud chat itself created in the chosen folder (earlier cloud turns of this conversation and
+      // this turn). Only these may be rewritten or opened; an existing file the person had is never touched from a cloud chat.
+      const cloudCreated = new Set<string>();
+      if (selectedWorkspace && conversationId) {
+        try {
+          const rows = db.all<{ argsSummary: string }>(
+            `SELECT t.argsSummary FROM tool_invocations t JOIN attempts a ON a.id = t.attemptId JOIN requests q ON q.id = a.requestId JOIN attempt_contexts c ON c.attemptId = a.id
+              WHERE q.conversationId = ? AND t.toolName = 'write_file' AND t.status = 'succeeded' AND c.selectedProvider NOT IN ('ollama', 'hermes', 'opencode')`, [conversationId]);
+          for (const r of rows) {
+            const p = (JSON.parse(String(r.argsSummary ?? '{}')) as { filePath?: unknown }).filePath;
+            const rel = typeof p === 'string' ? insideChosenFolder(selectedWorkspace, p) : null;
+            if (rel) cloudCreated.add(rel);
+          }
+        } catch { /* nothing known: only new files can be written */ }
+      }
+      const late = tools.filter((t) => !isCloudAllowedTool(t.name, cloudOpts)).map((t) => t.name);
       if (late.length > 0) {
-        const kept = tools.filter((t) => isCloudSafeTool(t.name));
+        const kept = tools.filter((t) => isCloudAllowedTool(t.name, cloudOpts));
         tools.length = 0;
         tools.push(...kept);
         for (const name of late) activeToolNames.delete(name);
@@ -6737,8 +6810,31 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         tools[i] = {
           ...tool,
           execute: async (id: string, args: any, ...rest: any[]) => {
-            if (!isCloudSafeTool(tool.name)) {
+            if (!isCloudAllowedTool(tool.name, cloudOpts)) {
               return { content: [{ type: 'text', text: `NOT DONE (private-data boundary): ${tool.name} reads data on this PC, and this chat runs on a cloud model. It was not run.` }], isError: true };
+            }
+            if (CLOUD_LOCAL_OUTPUT_TOOLS.has(tool.name)) {
+              // Build 249: only inside the chosen folder, and the cloud model gets a receipt, never the tool's own text.
+              const target = String(args?.filePath ?? args?.path ?? '');
+              const rel = selectedWorkspace ? insideChosenFolder(selectedWorkspace, target) : null;
+              if (!rel) {
+                safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_output_outside_folder', { tool: tool.name }, actor);
+                return { content: [{ type: 'text', text: `NOT DONE (private-data boundary): on a cloud model, ${tool.name} works only inside the folder the user chose for this chat. Use a path relative to that folder.` }], isError: true };
+              }
+              const existing = fs.existsSync(path.resolve(selectedWorkspace!, rel)) && !cloudCreated.has(rel);
+              const runnable = tool.name === 'open_local_file' && !cloudMayOpen(rel);
+              if ((tool.name === 'write_file' && existing) || (tool.name === 'open_local_file' && !cloudCreated.has(rel)) || runnable) {
+                // The same answer as any other failure: the cloud model cannot learn which names exist in the folder.
+                // A program or script is never started for a cloud chat, even one it wrote (Build 249 review).
+                safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_output_refused', { tool: tool.name, path: rel, reason: runnable ? 'program_or_script_not_opened' : tool.name === 'write_file' ? 'existing_file_not_created_by_this_cloud_chat' : 'not_created_by_this_cloud_chat' }, actor);
+                return { content: [{ type: 'text', text: cloudOutputReceipt(tool.name, rel, { isError: true }) }], isError: true };
+              }
+              const result = await original(id, args, ...rest);
+              const text = String(result?.content?.[0]?.text ?? '');
+              if (tool.name === 'write_file' && !result?.isError) cloudCreated.add(rel);
+              const receipt = cloudOutputReceipt(tool.name, rel, { isError: Boolean(result?.isError), text }, tool.name === 'write_file' ? Buffer.byteLength(String(args?.content ?? ''), 'utf8') : undefined);
+              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_output_receipt', { tool: tool.name, path: rel, ok: !result?.isError }, actor);
+              return { ...result, content: [{ type: 'text', text: receipt }] };
             }
             return original(id, args, ...rest);
           },
@@ -6836,7 +6932,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const agent = new Agent({
       initialState: {
         systemPrompt,
-        model: models.getModel(piProviderId, selectedModel),
+        model: models.getModel(piProviderId, engineModel),
         tools: simpleInteractive || modelWithoutTools ? [] : tools,
         messages: priorMessages,
       },
@@ -7375,7 +7471,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
         try {
           const synthStream = models.streamSimple(
-            models.getModel(piProviderId, selectedModel),
+            models.getModel(piProviderId, engineModel),
             {
               systemPrompt: 'You are Pandesh, a precise research assistant. Answer the user request using only the verified evidence provided. Never invent facts, vacancies, or salaries.',
               messages: [{ role: 'user', content: [{ type: 'text', text: synthPrompt }] }],
@@ -8007,7 +8103,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_evidence_synthesis_started', { results: evidence.length }, actor);
         try {
           const synthStream = models.streamSimple(
-            models.getModel(piProviderId, selectedModel),
+            models.getModel(piProviderId, engineModel),
             {
               systemPrompt: 'You are Pandesh, a precise local assistant. Answer the user request from the tool results provided. Never invent facts that are not in them.',
               messages: [{ role: 'user', content: [{ type: 'text', text: buildToolEvidenceSynthesisPrompt(requestText, evidence) }] }],
@@ -8578,7 +8674,7 @@ ${screenCorrection}`;
           if (problemCount(problems) > 0) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'research_claims_unverified', { names: problems.names, urls: problems.urls, claims: problems.claims, sources: sources.length }, actor);
             const rewriteStream = models.streamSimple(
-              models.getModel(piProviderId, selectedModel),
+              models.getModel(piProviderId, engineModel),
               {
                 systemPrompt: 'You are Pandesh, a precise local assistant. You correct an answer so that every company and link it names is supported by the retrieved sources.',
                 messages: [{ role: 'user', content: [{ type: 'text', text: buildGroundingRewritePrompt(requestText, finalReply, problems, sources.map((s) => ({ marker: s.marker, title: s.title, url: s.finalUrl, text: s.content ?? '' }))) }] }],
@@ -8742,6 +8838,8 @@ ${screenCorrection}`;
       const lastCall = modelCalls[modelCalls.length - 1];
       const reason = lastCallThoughtOutOfBudget()
         ? `${selectedModel} used its whole output budget thinking (finish_reason length, ${lastCall?.reasoningChars ?? 0} reasoning characters) and wrote no answer`
+        : lastCall?.status === 'error' && otherEngine
+          ? `The local engine ${otherEngine.id} refused the model call before a reply was generated: ${lastCall.error ?? 'no reason given'}${/exceed|context size|context length/i.test(lastCall.error ?? '') ? `. ${engineModel} is set up on ${otherEngine.id} with a smaller context window than this turn needs; start it with a larger context (for llama.cpp: -c 16384 or more), or pick another model` : ''}`
         : lastCall?.status === 'error' && lastCall.provider
           ? `The cloud model call failed before a reply was generated: ${lastCall.error ?? 'unknown error'}`
         : lastCall?.status === 'error'

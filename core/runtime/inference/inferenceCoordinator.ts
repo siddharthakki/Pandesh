@@ -332,6 +332,16 @@ export class InferenceCoordinator implements FitOracle {
     return { ok: true, mode: this.mode, baseline_mib: last.status.externalVramMiB, free_mib: last.status.gpu.freeMiB, status_age_ms: this.now() - last.readAtMs };
   }
 
+  /** Build 249: the configured engine with this id (undefined when not configured). */
+  engine(id: string): EngineAdapter | undefined {
+    return Object.prototype.hasOwnProperty.call(this.deps.engines, id) ? this.deps.engines[id] : undefined;
+  }
+
+  /** Build 249: every configured engine id. */
+  engineIds(): string[] {
+    return Object.keys(this.deps.engines);
+  }
+
   // ---- Build 242: measured routing's fit oracle --------------------------------------------------------------------
 
   /**

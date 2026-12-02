@@ -1,6 +1,13 @@
 import type { DesktopHostTelemetry } from './host/desktopHostTelemetry';
 import type { ToolActivity, ToolActivityKind } from '../../../core/shared/toolActivity';
 
+/** Build 249: Core's model choices (GET /v1/models/choices), as the renderer receives them. */
+export interface DesktopModelChoices {
+  auto: { selectable: boolean; code?: string; reason?: string };
+  engines: Array<{ id: string; label: string; reachable: boolean; modelCount: number }>;
+  choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; code?: string; reason?: string; note?: string; loaded?: boolean }>;
+}
+
 export type { DesktopHostTelemetry };
 
 export const DESKTOP_CHANNELS = {
@@ -148,6 +155,8 @@ export const DESKTOP_CHANNELS = {
   getDevStories: 'desktop:getDevStories',
   /** Tasks screen rows (durable attempts + queued instructions) and per-task Stop. */
   getTaskOverview: 'desktop:getTaskOverview',
+  /** Build 249: Home's System panel (engines, GPU, recent turns, last 24 h). */
+  getDashboard: 'desktop:getDashboard',
   cancelTask: 'desktop:cancelTask',
   /** Pandesh: the context-aware Home brief and the Today briefing. */
   getAssistantBrief: 'desktop:getAssistantBrief',
@@ -676,6 +685,8 @@ export interface DesktopSnapshot {
   modelServerReachable?: boolean | null;
   /** Installed Ollama model names for the picker. */
   installedModels: string[];
+  /** Build 249: Core's model choices on every configured local engine (null until Core answered). The menu is built from these. */
+  modelChoices?: DesktopModelChoices | null;
   /** Free cloud providers, verified free model pools and selection. Off by default. */
   cloud?: DesktopCloudState;
   /** Provider for the next submit (default ollama). Active attempt uses frozen context. */

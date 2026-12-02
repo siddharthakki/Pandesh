@@ -23,7 +23,7 @@ import { acquireFence } from '../domain/fence';
 import { startModelInvocation, completeModelInvocation } from '../domain/modelInvocations';
 import { startToolInvocation, completeToolInvocation } from '../domain/toolInvocations';
 import { CloudCredentialStore } from '../runtime/cloudCredentials';
-import { CLOUD_SAFE_TOOLS, cloudVisibleHistory, isCloudProvider, partitionCloudTools, scrubLocalPaths } from '../runtime/cloudDataBoundary';
+import { CLOUD_LOCAL_OUTPUT_TOOLS, CLOUD_SAFE_TOOLS, cloudVisibleHistory, isCloudProvider, partitionCloudTools, scrubLocalPaths } from '../runtime/cloudDataBoundary';
 
 describe('cloud data boundary rules', () => {
   it('withholds every tool that is not known to be safe, including tools nobody classified', () => {
@@ -194,11 +194,12 @@ describe('a cloud turn in a chat that holds private data', () => {
     const sent = cloudCalls.map((c) => c.body).join('\n');
     for (const marker of MARKERS) expect(sent, marker).not.toContain(marker);
     expect(sent).toContain('PRIVATE DATA BOUNDARY');
-    for (const call of cloudCalls) for (const tool of call.tools) expect(CLOUD_SAFE_TOOLS.has(tool), tool).toBe(true);
+    // Build 249: in a chosen folder the write/open tools are offered too (receipts only); never a reading tool.
+    for (const call of cloudCalls) for (const tool of call.tools) expect(CLOUD_SAFE_TOOLS.has(tool) || CLOUD_LOCAL_OUTPUT_TOOLS.has(tool), tool).toBe(true);
 
     // What actually RAN on the cloud turns: nothing outside the safe set succeeded.
     const ran = db.all<{ toolName: string; status: string }>('SELECT toolName, status FROM tool_invocations WHERE attemptId IN (?, ?)', [first, second]);
-    for (const r of ran) if (r.status === 'succeeded') expect(CLOUD_SAFE_TOOLS.has(r.toolName), r.toolName).toBe(true);
+    for (const r of ran) if (r.status === 'succeeded') expect(CLOUD_SAFE_TOOLS.has(r.toolName) || CLOUD_LOCAL_OUTPUT_TOOLS.has(r.toolName), r.toolName).toBe(true);
     // Core's local fallbacks stayed off on the cloud turn.
     expect(db.get("SELECT 1 FROM runtime_events WHERE entityId = ? AND eventType LIKE '%fallback_invoked'", [second])).toBeUndefined();
     const withheld = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'cloud_history_withheld'", [first]);

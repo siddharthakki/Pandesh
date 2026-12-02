@@ -35,7 +35,7 @@ import type { ConnectorId } from '../shared/wireTypes';
 import type { ModelBackend } from '../runtime/modelBackend';
 import { InferenceCoordinator } from '../runtime/inference/inferenceCoordinator';
 import { InferenceLabStatusReader } from '../runtime/inference/inferenceLabStatus';
-import { LlamaSwapAdapter, OllamaAdapter } from '../runtime/inference/engineAdapters';
+import { buildEngineAdapters, readEngineConfig, setActiveEngineConfig } from '../runtime/inference/engineRegistry';
 import { setActiveInferenceCoordinator } from '../runtime/inference/activeCoordinator';
 
 const MAX_BODY_BYTES = 1_000_000; // 1MB bound on request bodies
@@ -260,14 +260,16 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
   };
   const operatorToken = options.operatorToken ?? process.env.KARKEDIKHA_OPERATOR_TOKEN ?? crypto.randomBytes(32).toString('hex');
   const hostToken = options.hostToken ?? process.env.KARKEDIKHA_HOST_TOKEN ?? crypto.randomBytes(32).toString('hex');
+  // Build 249: engines come from configuration (built-ins + <dataDir>/engines.json + PANDESH_ENGINES), loopback only.
+  const engineConfig = readEngineConfig({ dataDir: options.dataDir });
+  const builtEngines = buildEngineAdapters(engineConfig);
+  setActiveEngineConfig(engineConfig, builtEngines.problems);
+  for (const problem of builtEngines.problems) console.warn(`[karkedikha-core] inference engine: ${problem}`);
   const inferenceCoordinator = options.inferenceCoordinator ?? new InferenceCoordinator({
     db: options.db,
     status: new InferenceLabStatusReader(),
     // An engine whose configured URL is not loopback is left out (no path off this PC), never a startup failure.
-    engines: Object.fromEntries(([
-      ['ollama', () => new OllamaAdapter()],
-      ['llama-swap', () => new LlamaSwapAdapter(process.env.PANDESH_LLAMA_SWAP_URL ?? 'http://127.0.0.1:18090')],
-    ] as const).flatMap(([id, make]) => { try { return [[id, make()]]; } catch (err) { console.warn(`[karkedikha-core] inference engine ${id} disabled: ${(err as Error).message}`); return []; } })),
+    engines: builtEngines.engines,
     // A turn asking for its own load is not "busy" for itself: only other running work blocks evicting an idle model.
     coreBusy: (excluding) => executor.activeCount() - (excluding && executor.isActive(excluding) ? 1 : 0) > 0 || hasInFlightCapabilityExecutions(),
   });

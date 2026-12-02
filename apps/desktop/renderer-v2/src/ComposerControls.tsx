@@ -3,8 +3,7 @@ import { useDialogFocus } from './dialogFocus';
 import { api, errorText, type Snapshot } from './bridge';
 import {
   AUTO_MODEL, EXPIRY_CHOICES, PERMISSION_LABELS, STILL_ASKS_NOTE,
-  cloudConfirmation, grantProblem, grantRows, isCloudValue, modelMenu, permissionChip, permissionStatus, type PermissionMode,
-} from './composerModel';
+  cloudConfirmation, grantProblem, grantRows, isCloudValue, modelMenu, permissionChip, permissionStatus, localEngineGroups, type PermissionMode } from './composerModel';
 
 type Notice = { text: string; error?: boolean } | null;
 
@@ -139,13 +138,16 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
       <label className="sr-only" htmlFor="v2-model">Model for your next message</label>
       <select id="v2-model" ref={modelRef} className="ctl-select" title="Model for your next message. Auto lets Pandesh pick for each request; the reply shows which model answered."
         value={pendingCloud ?? menu.selected} disabled={disabled || saving || !snapshot || Boolean(snapshot?.running)} onChange={(e) => chooseModel(e.target.value)}>
-        {menu.options.filter((o) => o.group === 'auto').map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-        <optgroup label="This PC — Ollama">
-          {menu.options.filter((o) => o.group === 'local').map((o) => <option key={o.value || 'none'} value={o.value} disabled={o.disabled}>{o.label}</option>)}
-        </optgroup>
+        {menu.options.filter((o) => o.group === 'auto').map((o) => <option key={o.value} value={o.value} disabled={o.disabled} title={o.hint}>{o.label}</option>)}
+        {/* Build 249: one group per local engine (Ollama, llama-swap, any configured OpenAI-compatible server). */}
+        {localEngineGroups(menu.options).map(([engine, list]) => (
+          <optgroup key={engine} label={`This PC — ${engine}`}>
+            {list.map((o) => <option key={o.value || 'none'} value={o.value} disabled={o.disabled} title={o.hint}>{o.label}</option>)}
+          </optgroup>
+        ))}
         {menu.options.some((o) => o.group === 'cloud') && (
           <optgroup label="Free cloud — the chat leaves this PC, asks first">
-            {menu.options.filter((o) => o.group === 'cloud').map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            {menu.options.filter((o) => o.group === 'cloud').map((o) => <option key={o.value} value={o.value} disabled={o.disabled} title={o.hint}>{o.label}</option>)}
           </optgroup>
         )}
       </select>

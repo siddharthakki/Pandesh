@@ -6,6 +6,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  ClipboardItem,
   dialog,
   ipcMain,
   Notification,
@@ -13,6 +14,7 @@ import {
   protocol,
   screen,
   shell,
+  Menu,
 } from 'electron';
 import { DesktopSession } from './host/desktopSession';
 import { DESIGN_PREVIEW_SCHEME, DesignPreviewStore, isDesignPreviewUrl } from './host/designPreview';
@@ -747,6 +749,7 @@ async function ensureMainWindow(): Promise<BrowserWindow> {
     },
   });
   window.webContents.setBackgroundThrottling(false);
+  attachStandardContextMenu(window);
   // A test copy keeps saying so: the page's own <title> must not replace "TEST COPY" (tracker item 23).
   if (windowTitle !== 'Pandesh') window.on('page-title-updated', (event) => event.preventDefault());
   // A link in a conversation opens in the system browser, never in a second
@@ -1521,8 +1524,10 @@ function registerIpc(): void {
     await shell.openExternal(url);
     return { opened: true };
   });
-  ipcMain.handle(DESKTOP_CHANNELS.copyToClipboard, async (_event, text: string) => {
-    clipboard.writeText(String(text ?? ''));
+  ipcMain.handle(DESKTOP_CHANNELS.copyToClipboard, async (_event, text: string, html?: string) => {
+    // Build 249: with the formatted version too (a reply keeps its lists, tables and links when pasted into mail or a document).
+    if (typeof html === 'string' && html.trim()) await clipboard.write([new ClipboardItem({ 'text/plain': String(text ?? ''), 'text/html': html.slice(0, 2_000_000) })]);
+    else await clipboard.writeText(String(text ?? ''));
     return { copied: true };
   });
   ipcMain.handle(DESKTOP_CHANNELS.openWorkspaceFolder, async () => {
@@ -1549,6 +1554,10 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.listArtifacts, async (_event, conversationId?: string) => {
     if (!session) throw new Error('desktop session is not started');
     return session.listArtifacts(conversationId ? String(conversationId) : undefined);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.getDashboard, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.getDashboard();
   });
   ipcMain.handle(DESKTOP_CHANNELS.getTaskOverview, async () => {
     if (!session) throw new Error('desktop session is not started');
@@ -1920,6 +1929,7 @@ function registerIpc(): void {
         spellcheck: false,
       },
     });
+    attachStandardContextMenu(popoutWindow);
     popoutWindow.on('closed', () => {
       popoutWindow = undefined;
       sendToRenderer(DESKTOP_CHANNELS.event, {
@@ -2130,5 +2140,29 @@ if (gotSingleInstanceLock) {
   });
   process.on('unhandledRejection', (err) => {
     hostLog(`unhandledRejection: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+  });
+}
+
+/**
+ * Build 249 (owner, basic usability): the standard right-click menu. Electron shows none by default. In a text field:
+ * undo, redo, cut, copy, paste, select all (enabled as Chromium reports); elsewhere: copy a selection, copy an image or
+ * a link address, select all. Only Electron's built-in roles; nothing custom touches the clipboard.
+ */
+function attachStandardContextMenu(target: BrowserWindow): void {
+  target.webContents.on('context-menu', (_event, params) => {
+    const f = params.editFlags;
+    const items: Electron.MenuItemConstructorOptions[] = [];
+    if (params.isEditable) {
+      items.push({ role: 'undo', enabled: f.canUndo }, { role: 'redo', enabled: f.canRedo }, { type: 'separator' },
+        { role: 'cut', enabled: f.canCut }, { role: 'copy', enabled: f.canCopy }, { role: 'paste', enabled: f.canPaste }, { type: 'separator' },
+        { role: 'selectAll', enabled: f.canSelectAll });
+    } else {
+      if (params.selectionText.trim()) items.push({ role: 'copy' });
+      if (params.mediaType === 'image') items.push({ label: 'Copy image', click: () => target.webContents.copyImageAt(params.x, params.y) });
+      if (/^https?:\/\//i.test(params.linkURL)) items.push({ label: 'Copy link address', click: () => { void clipboard.writeText(params.linkURL); } });
+      if (items.length) items.push({ type: 'separator' });
+      items.push({ role: 'selectAll' });
+    }
+    Menu.buildFromTemplate(items).popup({ window: target });
   });
 }

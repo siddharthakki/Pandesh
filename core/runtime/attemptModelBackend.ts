@@ -18,6 +18,17 @@ import {
   type CloudProviderCredential,
 } from './cloudCredentials';
 import { modelCallTracker } from './modelCallTracker';
+import { parseLocalModelRef } from './inference/engineRegistry';
+import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
+import type { ModelChatRequest, ModelChatResult } from './modelBackend';
+
+/** Build 249: sends the engine's own model id (without the `<engine>#` prefix) to a non-Ollama local engine. */
+class LocalEngineModelBackend implements ModelBackend {
+  constructor(private readonly inner: ModelBackend, private readonly engineModel: string) {}
+  streamChat(request: ModelChatRequest, onToken: (delta: string) => void): Promise<ModelChatResult> {
+    return this.inner.streamChat({ ...request, model: this.engineModel }, onToken);
+  }
+}
 import { ProviderCatalog } from '../platform/providerCatalog';
 import { spendVerdict } from '../platform/cloudRouting';
 import { CostGuard } from '../platform/cloudSkills';
@@ -172,6 +183,16 @@ function resolveAttemptModelBackendUntracked(input: ResolveAttemptModelBackendIn
   const { context, db } = input;
   const provider = context.selectedProvider;
   if (provider === 'ollama') {
+    // Build 249: a model on another local engine is reached over its OpenAI-compatible API, with the engine's own model id.
+    const ref = parseLocalModelRef(String(context.selectedModel ?? ''));
+    if (ref.engine !== 'ollama' && !input.injectedBackend) {
+      const engine = getActiveInferenceCoordinator()?.engine(ref.engine);
+      if (!engine) throw new ModelBackendError(`the local engine "${ref.engine}" is not configured on this PC; nothing was run`, 'unsupported_provider');
+      // Build 249 (review): a local engine's calls never follow a redirect (it could lead off this PC).
+      const base = input.fetchFn ?? fetch;
+      const noRedirect = ((url: any, init?: any) => base(url, { ...(init ?? {}), redirect: 'error' })) as typeof fetch;
+      return new LocalEngineModelBackend(new OpenAICompatibleModelBackend({ baseUrl: `${engine.baseUrl}/v1`, apiKey: 'no-key', provider: engine.id, label: engine.id, fetchFn: noRedirect }), ref.model);
+    }
     return input.injectedBackend ?? new OllamaModelBackend();
   }
   const credentials = input.cloudCredentials ?? sharedCloudCredentials;

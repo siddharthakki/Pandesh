@@ -91,9 +91,23 @@ function requestedMaxTokens(body: unknown): number | undefined {
  * A streamed answer is passed through unchanged and read on the way (Build 246): its finish_reason and how much was text
  * and how much reasoning are reported when the stream ends, so "thought until the budget ran out" is recorded, not guessed.
  */
-export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof fetch; onCall?: (call: PiCloudCall) => void }): typeof fetch {
+/** The message an OpenAI-compatible server put in its error body (`{ error: { message } }` or `{ message }`), else the text. */
+export function providerErrorMessage(body: string): string | undefined {
+  const text = body.trim();
+  if (!text) return undefined;
+  try {
+    const j = JSON.parse(text) as { error?: { message?: unknown } | string; message?: unknown };
+    const m = typeof j.error === 'string' ? j.error : j.error?.message ?? j.message;
+    if (typeof m === 'string' && m.trim()) return m.trim().slice(0, 300);
+  } catch { /* not JSON */ }
+  return text.replace(/\s+/g, ' ').slice(0, 300);
+}
+
+export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof fetch; onCall?: (call: PiCloudCall) => void; noRedirects?: boolean }): typeof fetch {
   const base = options.fetchFn ?? fetch;
-  return (async (input: any, init?: any) => {
+  return (async (input: any, rawInit?: any) => {
+    // Build 249 (review): a local engine's calls never follow a redirect (it could lead off this PC).
+    const init = options.noRedirects ? { ...(rawInit ?? {}), redirect: 'error' } : rawInit;
     const started = Date.now();
     const maxTokens = requestedMaxTokens(init?.body);
     try {
@@ -101,8 +115,11 @@ export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof
       const streamed = Boolean(init?.body && /"stream"\s*:\s*true/.test(String(init.body)));
       if (!streamed || !response.ok || !response.body) {
         const tally = new CompletionTally();
-        if (!streamed) { try { tally.add(await response.clone().json()); } catch { /* not JSON */ } }
-        options.onCall?.({ provider: options.provider, status: response.status, totalMs: Date.now() - started, maxTokens, ...tally.counts() });
+        if (!streamed && response.ok) { try { tally.add(await response.clone().json()); } catch { /* not JSON */ } }
+        // Build 249: a refused call keeps the server's own reason ("request (5015 tokens) exceeds the available context size").
+        let error: string | undefined;
+        if (!response.ok) { try { error = providerErrorMessage(await response.clone().text()); } catch { /* unreadable body */ } }
+        options.onCall?.({ provider: options.provider, status: response.status, totalMs: Date.now() - started, maxTokens, ...tally.counts(), ...(error ? { error } : {}) });
         return response;
       }
       const tally = new CompletionTally();

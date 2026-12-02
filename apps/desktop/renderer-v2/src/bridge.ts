@@ -222,6 +222,8 @@ export interface DesktopApi {
   listConversations(includeArchived?: boolean): Promise<ConversationEntry[]>;
   openConversation(id: string, select?: boolean): Promise<{ conversation: ConversationEntry; messages: TranscriptMessage[] }>;
   newConversation(): Promise<void>;
+  /** Build 249: Home's System panel (systemModel.ts reads it). */
+  getDashboard(): Promise<import('./systemModel').DashboardData>;
   getTaskOverview(): Promise<{ tasks: TaskRow[]; queued: QueuedCommand[] }>;
   getAssistantBrief(options?: { external?: boolean }): Promise<Brief>;
   retryCoreConnection(): Promise<Snapshot | null>;
@@ -229,7 +231,7 @@ export interface DesktopApi {
   openExternalUrl(url: string): Promise<{ opened: boolean }>;
   /** Writes text to the clipboard from the host. The app window grants pages no clipboard permission, so
    *  `navigator.clipboard` is refused there. */
-  copyToClipboard?(text: string): Promise<{ copied: boolean }>;
+  copyToClipboard?(text: string, html?: string): Promise<{ copied: boolean }>;
   listArtifacts(conversationId?: string): Promise<ArtifactView[]>;
   loadArtifactPreview(artifactId: string): Promise<{ artifact: ArtifactView; dataUrl: string; fileUrl?: string }>;
   openArtifactFile(artifactId: string): Promise<{ opened: boolean }>;
