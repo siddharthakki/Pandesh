@@ -111,7 +111,7 @@ describe('a turn on a configured OpenAI-compatible engine', () => {
     const { reply } = await turn('fakeswap#small-ctx', 'What is 2+3?');
     expect(reply).toMatch(/local engine fakeswap refused the model call/);
     expect(reply).toMatch(/exceeds the available context size \(4096 tokens\)/);
-    expect(reply).toMatch(/larger context/);
+    expect(reply).toMatch(/4096-token context window, and this turn needed \d+ tokens; start it with at least \d+ \(for llama\.cpp: -c \d+\)/);
     expect(reply).not.toMatch(/cloud/i);
   }, 60_000);
 

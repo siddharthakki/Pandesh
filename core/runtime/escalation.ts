@@ -264,7 +264,10 @@ export function unfinishedTurnOf(db: CoreDatabase, attemptId: string, isMutating
       // Recorded only when nothing acted in the turn, so handing it to another model repeats no side effect.
       : meta.reason === 'reply_cut_off'
         ? { reason: 'no_reply', detail: 'the model stopped before finishing its reply; the step it announced was not carried out', toolsRun }
-        : { reason: 'nothing_built', detail: 'nothing was built — no file was written or changed', toolsRun };
+        // Build 252: a stand-in was written (only workspace files, so a stronger model may write them again).
+        : meta.reason === 'built_incomplete'
+          ? { reason: 'nothing_built', detail: 'only a stand-in was built (a stub or simulation, or a step reported it could not do the work), not the working thing that was asked for', toolsRun }
+          : { reason: 'nothing_built', detail: 'nothing was built — no file was written or changed', toolsRun };
   }
   // Build 242: a load the GPU could not take (Build 241's outcome words in the reason) is also a failure escalation decides
   // on; the cause gate in maybeEscalate then steps down (Auto) or reports, never up. Only with measured routing 'on':

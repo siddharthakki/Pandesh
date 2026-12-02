@@ -103,7 +103,7 @@ import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { freePandeshModelsOnOtherEngines } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
-import { evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
+import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
@@ -8586,6 +8586,8 @@ ${screenCorrection}`;
             // request was worded. A cut-off reply with nothing done is unfinished too.
             : stillInProgress && !isQuestion && !producedSomething ? 'nothing_built'
               : replyCutOff && !producedSomething ? 'reply_cut_off'
+                // Build 252: a build answered with a stand-in (stub/simulation, or a producing tool said it could not) goes to a stronger model.
+                : asksToBuildOutsideChat && !isQuestion && producedSomething && builtStandIn({ reply: finalReply, calls: toolCallsRecorded, isLookup: (t) => LOOKUP_ONLY.test(t) }) ? 'built_incomplete'
                 : null;
       if (unfinishedReason) {
         const ran = toolCallsRecorded.filter((t) => t.status === 'completed' && !/^(?:update_task_outcome|request_tools)$/.test(t.tool)).map((t) => t.tool);

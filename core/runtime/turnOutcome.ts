@@ -476,3 +476,22 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   if (allPerformedVerified) return out('verified', 'read_back', `${verified.join(', ')} confirmed by reading back what was stored`);
   return out('executed_unverified', 'not_verified', legacy.reason);
 }
+
+/**
+ * Build 252 (owner, 2026-12-02): a build request answered with a STAND-IN — a file was written, but the model says it is a
+ * stub, a simulation or a template, or a producing tool reported it could not do the work. Scratch, Gemma 26B, "a real 3D
+ * Rubik's cube": it wrote a page whose Scramble/Solve only changed a status line, said so honestly, and offered a mission
+ * instead of a stronger model trying. Such a turn is unfinished, so escalation hands it to a stronger local model.
+ *
+ * Only when every acting step was a file in the workspace (re-running it overwrites the same files) and nothing else
+ * changed: a message sent, a command run or anything outside the folder is never repeated by another model.
+ */
+const STAND_IN_ADMISSION = /\b(?:stub|placeholder|simulation|simulated|mock(?:ed)?|visual template|not (?:yet |fully )?implemented|simplified (?:stub|version|template))\b/i;
+const WORKSPACE_FILE_STEP = /^(?:write_file|propose_file_change|propose_text_edit|create_design|open_local_file|update_task_outcome|request_tools)$/;
+
+export function builtStandIn(input: { reply: string; calls: readonly TurnToolCall[]; isLookup: (tool: string) => boolean }): boolean {
+  const acted = input.calls.filter((c) => c.status === 'completed' && !input.isLookup(c.tool));
+  if (!acted.length || acted.some((c) => !WORKSPACE_FILE_STEP.test(c.tool))) return false;
+  const refusedProducer = evaluateTurnOutcome(input.calls).verdict === 'unverified';
+  return refusedProducer || STAND_IN_ADMISSION.test(input.reply);
+}
