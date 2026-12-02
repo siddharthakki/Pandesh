@@ -11,7 +11,7 @@
  * A model estimated too large for the GPU stays selectable (it runs, partly on the CPU), with that note as a hint.
  */
 import { APPROVED_LOCAL_MODELS } from '../shared/approvedModels';
-import { snapshotModels, type ModelFact, type ModelSnapshot } from './modelAwareness';
+import { isManualOnlyModel, snapshotModels, type ModelFact, type ModelSnapshot } from './modelAwareness';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { classifyOpenAIModel, type EngineAdapter, type EngineModelInfo, type EngineModelKind } from './inference/engineAdapters';
 import { getActiveEngineConfig, localModelRef, parseLocalModelRef, DEFAULT_LOCAL_ENGINE } from './inference/engineRegistry';
@@ -37,6 +37,8 @@ export interface ModelChoiceEntry extends ModelChoiceVerdict {
   canUseTools?: boolean;
   /** Shown beside a selectable model, e.g. that it runs partly on the CPU. */
   note?: string;
+  /** Build 250: a modified (uncensored) variant: listed apart as advanced, picked by hand only, never by Auto. */
+  advanced?: true;
 }
 
 export interface EngineView {
@@ -137,6 +139,7 @@ export async function listModelChoices(deps: ModelChoiceDeps = {}): Promise<Mode
       ref: m.name, engine: DEFAULT_LOCAL_ENGINE, model: m.name, loaded: m.loaded, canSee: m.canSee, canUseTools: m.canUseTools,
       ...ollamaModelVerdict(m),
       ...(m.fitsGpu === false && !m.isEmbedding ? { note: 'estimated larger than the GPU memory Pandesh uses: it may run partly on the CPU, slower' } : {}),
+      ...(isManualOnlyModel(m.name) ? { advanced: true as const } : {}),
     });
   }
   const others = d.engineIds().filter((id) => id !== DEFAULT_LOCAL_ENGINE);
@@ -155,6 +158,7 @@ export async function listModelChoices(deps: ModelChoiceDeps = {}): Promise<Mode
         ...(result.residency === 'known' ? { loaded: result.loaded.includes(m.id) } : {}),
         ...(m.tools ? { canUseTools: true } : {}),
         ...verdict,
+        ...(isManualOnlyModel(m.id) ? { advanced: true as const } : {}),
       });
     }
   }

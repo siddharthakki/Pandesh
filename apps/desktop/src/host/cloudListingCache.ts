@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { DesktopCloudModelListing } from '../ipc';
 import { CLOUD_PROVIDER_ID_PATTERN } from './cloudProviderSettings';
+import { isChatModelId } from '../../../../core/platform/modelCatalog';
 
 export const CLOUD_LISTINGS_FILE = 'cloud-model-listings.json';
 /** A stored listing older than this is checked again in the background after Core connects. */
@@ -34,7 +35,8 @@ export function loadCloudListings(dataDir: string): Map<string, DesktopCloudMode
   try {
     const raw = JSON.parse(fs.readFileSync(cloudListingsPath(dataDir), 'utf8')) as { listings?: Record<string, unknown> };
     for (const [id, listing] of Object.entries(raw?.listings ?? {})) {
-      if (CLOUD_PROVIDER_ID_PATTERN.test(id) && isListing(listing)) out.set(id, listing);
+      // Build 250: a listing stored before the specialist rule keeps working, minus the models that are not chat models.
+      if (CLOUD_PROVIDER_ID_PATTERN.test(id) && isListing(listing)) out.set(id, { ...listing, pool: listing.pool.filter((m) => isChatModelId(m.id)) });
     }
   } catch { /* no file yet, or unreadable: start empty */ }
   return out;

@@ -4,7 +4,7 @@ import {
 } from '../platform/providerCatalog';
 import {
   ModelCatalog, classifyFreeness, decodeCloudModel, encodeCloudModel, modelBadges, parseLocalOllamaModels,
-  parseOpenAiCompatibleModels, recommendedModels, satisfiesRequirements, searchModels,
+  parseOpenAiCompatibleModels, modelKindOf, recommendedModels, satisfiesRequirements, searchModels,
 } from '../platform/modelCatalog';
 import { QuotaTracker, decidePool, isQuotaFailure, spendVerdict } from '../platform/cloudRouting';
 import { InMemoryCredentialStore, containsSecret, providerSecretKey, redactSecrets } from '../platform/credentialStore';
@@ -113,6 +113,21 @@ describe('model descriptors', () => {
     expect(classifyFreeness(provider('cohere'), 'command-a', undefined).freeness).toBe('trial');
     // Owner, 2026-11-13: NVIDIA's API Catalog counts as free (it was "never" before).
     expect(classifyFreeness(provider('nvidia'), 'meta/llama', undefined).freeness).toBe('free');
+  });
+
+  it('Build 250: task-specific models are not chat models, by provider metadata or by name (production picker)', () => {
+    const models = parseOpenAiCompatibleModels(provider('openrouter'), { data: [
+      { id: 'google/lyria-3-pro-preview', architecture: { input_modalities: ['text'], output_modalities: ['audio'] }, pricing: { prompt: '0', completion: '0' } },
+      { id: 'some/new-image-maker', architecture: { modality: 'text->image' }, pricing: { prompt: '0', completion: '0' } },
+      { id: 'meta/llama-chat', architecture: { input_modalities: ['text'], output_modalities: ['text'] }, pricing: { prompt: '0', completion: '0' } },
+    ] });
+    const kind = new Map(models.map((m) => [m.modelId, m.kind]));
+    expect(kind.get('google/lyria-3-pro-preview')).toBe('specialist');
+    expect(kind.get('some/new-image-maker')).toBe('specialist');
+    expect(kind.get('meta/llama-chat')).toBe('generative');
+    // NVIDIA's list carries no metadata: the production pool's specialists are caught by name, chat models are kept.
+    for (const id of ['fastino/gliner2-pii', 'nvidia/ai-synthetic-video-detector', 'nvidia/ising-calibration-1.5-31b', 'nvidia/nemotron-3.5-content-safety']) expect(modelKindOf(id)).toBe('specialist');
+    for (const id of ['nvidia/nemotron-3-ultra-550b-a55b', 'nvidia/cosmos-reason2-8b', 'moonshotai/kimi-k3.1-pro', 'google/gemma-3-12b-it', 'minimaxai/minimax-m3.1-flash']) expect(modelKindOf(id)).toBe('generative');
   });
 
   it('rejects malformed provider payloads', () => {

@@ -26,6 +26,12 @@ describe('cloud model listings kept across a restart', () => {
     expect(back.get('groq')?.checkedAt).toBe('2026-11-17T09:00:00.000Z');
   });
 
+  it('Build 250: a listing stored before the specialist rule comes back without the non-chat models', () => {
+    const dir = tempDir();
+    saveCloudListings(dir, new Map([['nvidia', listing({ pool: [{ id: 'nvidia/nemotron-3.5-content-safety' }, { id: 'fastino/gliner2-pii' }, { id: 'google/gemma-3-12b-it' }] as never })]]));
+    expect(loadCloudListings(dir).get('nvidia')?.pool.map((m) => m.id)).toEqual(['google/gemma-3-12b-it']);
+  });
+
   it('never stores a failed check, a key, or an invalid provider id', () => {
     const dir = tempDir();
     saveCloudListings(dir, new Map([

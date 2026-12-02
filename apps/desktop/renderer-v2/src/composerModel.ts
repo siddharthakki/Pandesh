@@ -104,7 +104,17 @@ export function modelMenu(s: ModelSnapshot | null): { options: ModelOption[]; se
     for (const c of choices.choices) {
       // A note is an estimate (fit at Pandesh's context size): a tooltip, never a label that may be wrong.
       const label = c.selectable ? c.model : `${c.model} — ${shortReason(c.reason)}`;
-      options.push({ value: c.ref, label, group: 'local', engineLabel: engineLabel.get(c.engine) ?? c.engine, ...(c.selectable ? (c.note ? { hint: c.note } : {}) : { disabled: true, hint: c.reason }) });
+      // Build 250: modified (uncensored) variants sit in their own clearly marked group, picked by hand only.
+      const group = engineLabel.get(c.engine) ?? c.engine;
+      options.push({ value: c.ref, label, group: 'local', engineLabel: c.advanced ? `${group} · advanced (manual pick only, never Auto)` : group, ...(c.selectable ? (c.note ? { hint: c.note } : {}) : { disabled: true, hint: c.reason }) });
+    }
+    // Build 250 (production 2026-12-02: "No local models found on any engine" while the engines were restarting): an engine
+    // that offers nothing says why, in its own group: not running is not the same as running with no models installed.
+    for (const e of choices.engines) {
+      if (e.reachable && e.modelCount > 0) continue;
+      options.push(e.reachable
+        ? { value: '', label: 'No models installed', group: 'local', engineLabel: e.label, disabled: true, hint: `${e.label} is running but has no models installed` }
+        : { value: '', label: 'Not running', group: 'local', engineLabel: e.label, disabled: true, hint: `${e.label} is not answering on this PC: start it, then the menu refreshes` });
     }
   } else {
     // Without Core's verdicts, the one rule a name alone decides (Core's isEmbedding uses the same pattern): an embedding
@@ -115,7 +125,7 @@ export function modelMenu(s: ModelSnapshot | null): { options: ModelOption[]; se
   }
   const cloud = s?.cloud ?? null;
   const selectedCloud = cloud?.selectedModel ?? null;
-  if (installed.length === 0) options.push({ value: '', label: choices ? 'No local models found on any engine' : 'No local Ollama models found', group: 'local', disabled: true });
+  if (installed.length === 0 && !(choices && choices.engines.length)) options.push({ value: '', label: choices ? 'No local engine is configured' : 'No local Ollama models found', group: 'local', disabled: true });
   for (const c of cloudChoices(s)) options.push({ value: c.value, label: `${c.label} · ${c.providerName}`, group: 'cloud' });
   if (selectedCloud && !options.some((o) => o.value === selectedCloud)) {
     // A stored pick whose list has not been checked yet (or that left the free list) is still shown as the selection.
@@ -311,5 +321,7 @@ export function localEngineGroups(options: ModelOption[]): Array<[string, ModelO
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(o);
   }
-  return [...groups.entries()].sort(([a], [b]) => (a === 'Ollama' ? -1 : b === 'Ollama' ? 1 : 0));
+  // Ollama first, then the other engines, and every advanced (manual-only) group last.
+  const rank = (g: string) => (g.includes('· advanced') ? 2 : g === 'Ollama' ? 0 : 1);
+  return [...groups.entries()].sort(([a], [b]) => rank(a) - rank(b));
 }

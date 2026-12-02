@@ -6887,6 +6887,17 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'single_choice_rule_applied', {}, actor);
     }
 
+    // Build 250 (production 2026-12-02: "I don't have the exact OpenRouter model name visible"): the model is told, from
+    // Core, which model and engine this turn runs on and what it has, so "which model are you" is answered, not guessed.
+    {
+      const where = cloudTarget ? `${cloudTarget.label} (a cloud provider, not this PC)` : otherEngine ? `the local engine ${otherEngine.id} on this PC` : 'Ollama on this PC';
+      const offered = simpleInteractive || modelWithoutTools ? [] : tools.map((t: any) => String(t.name));
+      const toolLine = offered.length === 0 ? 'no tools in this turn'
+        : offered.length <= 12 ? `tools: ${offered.join(', ')}`
+        : `${offered.length} tools (files, apps, web, memory and more; request_tools lists them)`;
+      addTurnFact(`MODEL IN USE (from Pandesh Core, exact): this turn runs on the model "${engineModel}" via ${where}. Pictures: ${ctx.images?.length ? 'attached to this message' : 'none attached'}. You have ${toolLine}.${cloudTarget ? ' Private data (local files, email, calendar, memory, tasks) stays off cloud models, so those tools are not available in this chat; a local model has them.' : ''} When asked which model you are or what you can do, answer from this line; never guess or say the name is unknown.`);
+    }
+
     // Messages that were in the conversation before this turn: the state block goes on the first user message after them.
     // A cloud turn does not learn local paths (they carry the Windows user name): the selected folder and the home folder
     // are replaced by neutral words (verification of #78, L5).

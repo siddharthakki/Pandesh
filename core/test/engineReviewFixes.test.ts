@@ -25,8 +25,8 @@ let offPcHits = 0;
 
 beforeAll(async () => {
   // LocalAI: says what each model can do on /v1/models/capabilities; null for a config entry without weights.
-  localai = await startScriptedOpenAI(['inkling-mini', 'granite-embedding-107m', 'config-only-27b', 'thinker'], (call) => (call.model === 'thinker' ? { thoughtOnly: 'Okay, the user says hi. I should' } : { text: 'hi' }), {
-    capabilities: { 'inkling-mini': ['chat', 'thinking'], 'granite-embedding-107m': ['embeddings'], 'config-only-27b': null, thinker: ['chat', 'thinking'] },
+  localai = await startScriptedOpenAI(['inkling-mini', 'granite-embedding-107m', 'config-only-27b', 'thinker', 'inkling-mini-heretic'], (call) => (call.model === 'thinker' ? { thoughtOnly: 'Okay, the user says hi. I should' } : { text: 'hi' }), {
+    capabilities: { 'inkling-mini': ['chat', 'thinking'], 'granite-embedding-107m': ['embeddings'], 'config-only-27b': null, thinker: ['chat', 'thinking'], 'inkling-mini-heretic': ['chat'] },
   });
   // llama-swap: metadata on some keys only.
   swap = await startScriptedOpenAI(['gpu-coder-3b', 'bare-key', 'bge-m3'], () => ({ text: 'hi' }), {
@@ -72,6 +72,9 @@ describe('generic engine models: chat, embedding-only or unqualified', () => {
     const byRef = new Map(c.choices.map((x) => [x.ref, x]));
     expect(byRef.get('localai#inkling-mini')).toMatchObject({ selectable: true, kind: 'chat' });
     expect(byRef.get('localai#inkling-mini')!.note).toBeUndefined();
+    expect(byRef.get('localai#inkling-mini')!.advanced).toBeUndefined();
+    // Build 250: a modified (uncensored) variant is offered as advanced, manual-only (the same rule Auto uses).
+    expect(byRef.get('localai#inkling-mini-heretic')).toMatchObject({ selectable: true, advanced: true });
     expect(byRef.get('localai#granite-embedding-107m')).toMatchObject({ selectable: false, code: 'embedding_only', kind: 'embedding' });
     // Build 250: LocalAI's capability route says null for a config-only entry: greyed out with the reason, never offered.
     expect(byRef.get('localai#config-only-27b')).toMatchObject({ selectable: false, kind: 'config_only', code: 'not_servable', reason: expect.stringMatching(/configuration entry with no capabilities/) });

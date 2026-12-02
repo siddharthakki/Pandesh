@@ -23,6 +23,10 @@ import { APPROVED_LOCAL_MODELS, isApprovedLocalModel } from '../shared/approvedM
 
 /** Models never chosen automatically: modified "uncensored" variants are the owner's to pick by hand. */
 const NOT_AUTO = /abliterat|uncensor|heretic|jailbr/i;
+/** Build 250: the same rule for the menu: such a model is listed apart, as an advanced, manual-only pick, on any engine. */
+export function isManualOnlyModel(name: string): boolean {
+  return NOT_AUTO.test(name);
+}
 
 export interface ModelFact {
   name: string;
