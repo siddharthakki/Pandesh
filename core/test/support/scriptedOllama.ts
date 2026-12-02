@@ -13,7 +13,7 @@ export interface ScriptedModelCall {
   tools: string[];
 }
 
-export type ScriptedReply = { text: string } | { tool: { name: string; args: Record<string, unknown> } };
+export type ScriptedReply = { text: string } | { tool: { name: string; args: Record<string, unknown> } } | { tools: Array<{ name: string; args: Record<string, unknown> }> };
 
 export interface ScriptedOllama {
   url: string;
@@ -57,6 +57,7 @@ export async function startScriptedOllama(script: (call: ScriptedModelCall) => S
       const reply = script(call);
       res.writeHead(200, { 'content-type': 'application/x-ndjson' });
       if ('tool' in reply) frame(res, { tool_calls: [{ function: { name: reply.tool.name, arguments: reply.tool.args } }] }, false);
+      else if ('tools' in reply) frame(res, { tool_calls: reply.tools.map((t) => ({ function: { name: t.name, arguments: t.args } })) }, false);
       else frame(res, { content: reply.text }, false);
       frame(res, {}, true);
       res.end();

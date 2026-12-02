@@ -69,6 +69,7 @@ import {
 } from './desktopTaskScope';
 import { resolveHostBrowserBin } from '../../../../core/runtime/hostBrowserBin';
 import { reapOrphanedBrowsers } from '../../../../core/runtime/browserSession';
+import { redactSecrets } from '../../../../core/platform/credentialStore';
 import { AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL } from '../../../../core/domain/modelRouting';
 import { isApprovedLocalModel } from '../../../../core/shared/approvedModels';
 import { getOrCreateDesktopClientId, getOrCreateDesktopToken, getOrCreateHostToken } from './desktopToken';
@@ -6167,7 +6168,43 @@ export function liveActivityDetail(metadata: Record<string, unknown> | undefined
   if (word(metadata['to'])) out.to = word(metadata['to']);
   const reason = metadata['failureReason'] ?? metadata['reason'];
   if (typeof reason === 'string' && reason.trim()) out.reason = reason.replace(/\s+/g, ' ').trim().slice(0, 240);
+  const label = toolStepLabel(metadata['toolName'], metadata['argsSummary']);
+  if (label) out.label = label;
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Build 248: what a running tool step does, in a few words, from a whitelist of argument fields (search term, file or
+ * folder NAME, line range). Never file contents or full paths; anything else keeps the tool's name.
+ */
+export function toolStepLabel(toolName: unknown, args: unknown): string | undefined {
+  // Build 248 review: search terms and file names reach the UI, so they go through the credential redaction.
+  const label = rawToolStepLabel(toolName, args);
+  return label === undefined ? undefined : redactSecrets(label);
+}
+function rawToolStepLabel(toolName: unknown, args: unknown): string | undefined {
+  if (typeof toolName !== 'string' || !args || typeof args !== 'object') return undefined;
+  const a = args as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim() : undefined);
+  const q = (v: unknown) => { const s = str(v); return s ? `"${s.length > 50 ? `${s.slice(0, 50)}…` : s}"` : undefined; };
+  const base = (v: unknown) => { const s = str(v); return s ? s.replace(/[\\/]+$/, '').split(/[\\/]/).pop() : undefined; };
+  const where = (v: unknown) => { const list = Array.isArray(v) ? v : []; const names = list.map(base).filter(Boolean).slice(0, 2); return names.length ? ` in ${names.join(', ')}` : ''; };
+  switch (toolName) {
+    case 'search_content': return q(a.pattern) ? `Searching inside files for ${q(a.pattern)}${where(a.searchRoots)}` : undefined;
+    case 'find_files': return q(a.pattern) ? `Finding files ${q(a.pattern)}${where(a.searchRoots)}` : undefined;
+    case 'search_files': return q(a.query) ? `Looking for files named ${q(a.query)}${where(a.searchRoots)}` : undefined;
+    case 'read_file': {
+      if (Array.isArray(a.files)) return `Reading ${a.files.length} files`;
+      const f = base(a.filePath ?? a.path);
+      if (!f) return undefined;
+      const range = typeof a.startLine === 'number' ? ` (lines ${a.startLine}${typeof a.endLine === 'number' ? `-${a.endLine}` : ''})` : '';
+      return `Reading ${f}${range}`;
+    }
+    case 'list_directory': { const d = base(a.dirPath ?? a.path); return d ? `Listing ${d}` : undefined; }
+    case 'write_file': { const f = base(a.filePath ?? a.path); return f ? `Writing ${f}` : undefined; }
+    case 'web_research': return q(a.query) ? `Searching the web for ${q(a.query)}` : undefined;
+    default: return undefined;
+  }
 }
 
 function toolActivity(metadata: Record<string, unknown> | undefined): DesktopActivityEvent['activity'] {

@@ -346,6 +346,8 @@ export function describeConversationTask(task: ConversationTask, activeWorker: b
   const objective = task.objective.replace(/\s+/g, ' ').trim();
   const shown = objective.length > 160 ? `${objective.slice(0, 160)}…` : objective;
   const state = task.status === 'satisfied' ? 'recorded as done'
+    : task.status === 'answered' ? 'answered (a reply, not completed work)'
+    : task.status === 'failed' ? `failed${task.blocker ? `: ${task.blocker}` : ''}`
     : task.status === 'partial' ? 'recorded as partly done'
       : task.status === 'blocked' ? `blocked${task.blocker ? `: ${task.blocker}` : ''}`
         : 'started but not finished';

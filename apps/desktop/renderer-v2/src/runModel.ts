@@ -57,7 +57,7 @@ export interface LiveEvent {
   invocationId?: string;
   invocationStatus?: string;
   summary?: string;
-  detail?: { pass?: number; phase?: string; toolCalls?: number; textChars?: number; reasoned?: boolean; ok?: boolean; durationMs?: number | null; reason?: string; kind?: string; to?: string; decision?: 'approved' | 'denied' | 'standing_rule' };
+  detail?: { label?: string; pass?: number; phase?: string; toolCalls?: number; textChars?: number; reasoned?: boolean; ok?: boolean; durationMs?: number | null; reason?: string; kind?: string; to?: string; decision?: 'approved' | 'denied' | 'standing_rule' };
 }
 
 const MAX_STEPS = 80;
@@ -174,7 +174,7 @@ export function applyEvent(current: RunState | null, e: LiveEvent): RunState | n
     if (e.eventType === 'tool_invocation_started') {
       if (r.steps.some((s) => s.invocationId === e.invocationId)) return r;
       r.toolCallsTotal += 1;
-      push(r, { id: e.invocationId, kind: 'tool', label: tool.replace(/_/g, ' '), state: 'running', startedAt: at, invocationId: e.invocationId, toolName: tool, facts: [`tool ${tool}`] });
+      push(r, { id: e.invocationId, kind: 'tool', label: d.label ?? tool.replace(/_/g, ' '), state: 'running', startedAt: at, invocationId: e.invocationId, toolName: tool, facts: [`tool ${tool}`] });
       setPhase(r, 'tool', at);
       return r;
     }

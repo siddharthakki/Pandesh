@@ -10,6 +10,7 @@ import { CoreError } from './errors';
 import { newId, nowIso } from './ids';
 import { recordRuntimeEvent } from './runtimeEvents';
 import { validateAttemptTransition, isTerminalAttemptStatus } from './attemptTransitions';
+import { closeOpenTaskOutcome } from './taskOutcomes';
 import { assertFence } from './fence';
 import { cancelNonterminalModelInvocationsForAttempt } from './modelInvocations';
 import { contextWindowEventMetadata, createAttemptContext, getAttemptContext, type AttemptContextInput } from './attemptContext';
@@ -155,6 +156,7 @@ export function transitionAttempt(db: CoreDatabase, id: string, input: Transitio
       });
     }
     synchronizeConversationTurnAttempt(db, id, input.toStatus, now);
+    if (isTerminalAttemptStatus(input.toStatus)) closeOpenTaskOutcome(db, id, input.toStatus, input.reason ?? null);
     recordRuntimeEvent(db, {
       domain: 'attempt',
       entityId: id,
@@ -213,6 +215,7 @@ export function failAttempt(db: CoreDatabase, id: string, input: FailAttemptInpu
       reason: input.failureReason,
     });
     synchronizeConversationTurnAttempt(db, id, 'failed', now);
+    closeOpenTaskOutcome(db, id, 'failed', input.failureReason);
     recordRuntimeEvent(db, {
       domain: 'attempt',
       entityId: id,
@@ -341,6 +344,7 @@ export function confirmAttemptCancelled(
       reason: 'attempt cancelled',
     });
     synchronizeConversationTurnAttempt(db, id, 'cancelled', now);
+    closeOpenTaskOutcome(db, id, 'cancelled', null);
     recordRuntimeEvent(db, {
       domain: 'attempt',
       entityId: id,

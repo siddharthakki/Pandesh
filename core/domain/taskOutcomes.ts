@@ -26,7 +26,12 @@ import type { CoreDatabase } from '../db/connection';
 import { CoreError } from './errors';
 import { nowIso } from './ids';
 
-export const TASK_OUTCOME_STATUSES = ['in_progress', 'satisfied', 'partial', 'blocked'] as const;
+/**
+ * in_progress, then exactly one of: satisfied (requested work done and verified by evidence), answered (a question was
+ * answered: NOT evidence of completed work), partial (work remains), blocked (a dependency or permission prevented it),
+ * failed (execution failed). Build 248 added answered and failed (reviewer 2026-12-02).
+ */
+export const TASK_OUTCOME_STATUSES = ['in_progress', 'satisfied', 'answered', 'partial', 'blocked', 'failed'] as const;
 export type TaskOutcomeStatus = (typeof TASK_OUTCOME_STATUSES)[number];
 
 /**
@@ -246,6 +251,12 @@ export function updateTaskOutcome(db: CoreDatabase, input: UpdateTaskOutcomeInpu
   if (status === 'satisfied' && evidence.length === 0) {
     throw new CoreError('invalid_request', 'a task can only be satisfied with evidence that the work happened');
   }
+  if (status === 'answered' && evidence.length === 0) {
+    throw new CoreError('invalid_request', 'an answered task must point at the answer');
+  }
+  if (status === 'failed' && !blocker) {
+    throw new CoreError('invalid_request', 'a failed task must say why it failed');
+  }
   if (status === 'blocked' && !blocker) {
     throw new CoreError('invalid_request', 'a blocked task must say what blocks it');
   }
@@ -368,6 +379,7 @@ export function finalizeTaskOutcome(
       status: existing.status === 'blocked' ? 'blocked' : 'partial',
       evidence: existing.evidence,
       blocker: getUnfinishedTurn(db, attemptId) === 'no_reply' ? 'the model produced no reply'
+        : getUnfinishedTurn(db, attemptId) === 'step_ceiling' ? 'stopped at the step limit for one turn before the task was finished'
         : getUnfinishedTurn(db, attemptId) === 'reply_cut_off' ? 'the model stopped before finishing its reply; the step it announced was not carried out'
           : 'nothing was built — no file was written or changed',
       nextAction: existing.nextAction ?? 'Ask again, split the request into smaller steps, or resume with a stronger model.',
@@ -421,14 +433,21 @@ export function finalizeTaskOutcome(
         if (evidence.length >= TASK_OUTCOME_MAX_ITEMS) break;
       }
     }
-    if (existing.status === 'in_progress' && evidence.length === 0) {
-      // Nothing to point at: leave the record as it is rather than claiming
-      // a satisfaction nobody can check.
-      return existing;
+    // Build 248 review: "answered" needs a recorded answer; earlier evidence (a tool that ran) is not one.
+    if (existing.status === 'in_progress' && answerEvidence.length === 0) {
+      // Nothing to point at: no satisfaction nobody can check. Build 247/248 (production 2026-12-01: 792 of 940
+      // outcomes stayed in_progress forever) - the record is closed as partial with the reason, never left open.
+      return updateTaskOutcome(db, {
+        attemptId, status: 'partial', evidence: existing.evidence,
+        blocker: 'the turn ended without a recorded answer',
+        nextAction: existing.nextAction ?? 'Ask again.',
+        summary: existing.summary ?? outcome.reason,
+      });
     }
     return updateTaskOutcome(db, {
       attemptId,
-      status: existing.status,
+      // An answered request is ANSWERED, not verified work (it used to stay in_progress forever).
+      status: existing.status === 'in_progress' ? 'answered' : existing.status,
       evidence,
       summary: existing.summary ?? outcome.reason,
     });
@@ -470,4 +489,29 @@ function getUnfinishedTurn(db: CoreDatabase, attemptId: string): string | null {
   const row = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'turn_unfinished' ORDER BY sequence DESC LIMIT 1", [attemptId]);
   if (!row) return null;
   try { return (JSON.parse(row.metadata) as { reason?: string }).reason ?? 'nothing_built'; } catch { return 'nothing_built'; }
+}
+
+/**
+ * Build 248: an attempt that reached a final state never leaves its task outcome open. Production 2026-12-01: 792 of
+ * 940 outcomes were still in_progress, so the ledger could not tell finished work from abandoned work. Called inside
+ * the attempt's own terminal transaction; a record a turn already closed is left exactly as it is (idempotent).
+ */
+export function closeOpenTaskOutcome(db: CoreDatabase, attemptId: string, terminal: string, reason?: string | null): TaskOutcomeRecord | undefined {
+  const existing = getTaskOutcome(db, attemptId);
+  if (!existing || existing.status !== 'in_progress') return existing;
+  const why = String(reason ?? '').trim();
+  if (terminal === 'failed') {
+    return updateTaskOutcome(db, {
+      attemptId, status: 'failed', evidence: existing.evidence,
+      blocker: (why ? `the task failed: ${why}` : 'the task failed').slice(0, TASK_OUTCOME_MAX_BLOCKER),
+      nextAction: existing.nextAction ?? 'Ask again; if it fails the same way, the reason above says what to fix.',
+      summary: existing.summary ?? undefined,
+    });
+  }
+  return updateTaskOutcome(db, {
+    attemptId, status: 'partial', evidence: existing.evidence,
+    blocker: terminal === 'cancelled' ? 'stopped before it finished' : (why || 'the turn ended without a recorded result').slice(0, TASK_OUTCOME_MAX_BLOCKER),
+    nextAction: existing.nextAction ?? 'Ask again to finish it.',
+    summary: existing.summary ?? undefined,
+  });
 }
