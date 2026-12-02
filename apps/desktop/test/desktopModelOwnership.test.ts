@@ -144,6 +144,29 @@ describe('Jarvis model selection ownership: fail-closed when a selected model di
     // Never silently substitutes a different model.
     expect(host.snapshot().model).toBe('my-model:7b');
   });
+
+  it('Build 251: a model on another local engine is judged by Core, never by Ollama\'s list (production: send refused)', async () => {
+    const dataDir = freshDataDir();
+    const productRoot = freshProductRoot();
+    stubOllamaCatalog(['gemma4:12b']); // the engine model is never in Ollama's list
+    const host = new DesktopSession({ productRoot, dataDir });
+    const verdicts: string[] = [];
+    let selectable = true;
+    (host as unknown as { client: unknown }).client = {
+      checkModelChoice: async (ref: string) => { verdicts.push(ref); return selectable ? { selectable: true } : { selectable: false, reason: 'the local engine "llama-swap" is not answering' }; },
+    };
+    await host.selectModel('llama-swap#llamacpp-gpu-inkling-2-mini');
+    const adapter = host as unknown as { refreshModelAvailability(): Promise<void>; localModelUnavailableMessage(): string };
+    await adapter.refreshModelAvailability();
+    expect(host.snapshot().modelAvailable).toBe(true);
+    expect(verdicts).toContain('llama-swap#llamacpp-gpu-inkling-2-mini');
+    // Core refuses (engine down): the send is refused with Core's reason, not "not installed in Ollama".
+    selectable = false;
+    await adapter.refreshModelAvailability();
+    expect(host.snapshot().modelAvailable).toBe(false);
+    expect(adapter.localModelUnavailableMessage()).toMatch(/llama-swap" is not answering/);
+    expect(adapter.localModelUnavailableMessage()).not.toMatch(/not installed in Ollama/);
+  });
 });
 
 describe('Jarvis model selection ownership: Gmail summarization model resolution', () => {

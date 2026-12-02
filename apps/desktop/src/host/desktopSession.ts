@@ -5390,6 +5390,8 @@ export class DesktopSession {
   }
 
   private localModelUnavailableMessage(): string {
+    // Build 251: a model on another local engine is judged by Core, not by Ollama's list.
+    if (this.provider?.model?.includes('#')) return this.coreDetail || `${this.provider.model} cannot be used right now`;
     if (this.modelServerReachable === false) return this.modelServerUnreachableMessage(this.provider?.apiBase ?? 'http://127.0.0.1:11434');
     return `configured local model '${this.provider?.model ?? 'unset'}' is not installed in Ollama`;
   }
@@ -5410,6 +5412,17 @@ export class DesktopSession {
     }
     if (!this.provider?.model) {
       this.modelAvailable = false;
+      return;
+    }
+    // Build 251 (production 2026-12-02: "configured local model 'llama-swap#llamacpp-gpu-inkling-2-mini' is not installed
+    // in Ollama"): a model on another local engine is never in Ollama's list. Core's verdict decides, as for the menu.
+    if (this.provider.model.includes('#')) {
+      const refused = await this.coreRefusesModel(this.provider.model);
+      this.modelAvailable = !refused;
+      if (refused) {
+        this.coreDetail = refused;
+        this.emit({ kind: 'error', at: nowIso(), summary: refused });
+      }
       return;
     }
     try {
