@@ -7,6 +7,7 @@ import { chooseEngineRoute, engineQualifiedFor, isEngineRef } from '../domain/en
 import { AUTO_FALLBACK_MODEL, AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, routeModel } from '../domain/modelRouting';
 import { engineRoutingInputFor } from '../runtime/routing/engineRoutingInput';
 import { freePandeshModelsOnOtherEngines } from '../runtime/inference/engineHandover';
+import { engineContextHint } from '../runtime/piAgentEngine';
 import { estimateTaskProfile } from '../runtime/routing/taskProfile';
 import { MODEL_CAPABILITIES, type ClassEvidence, type ModelCapabilityEntry } from '../shared/modelCapabilities';
 import type { EngineAdapter } from '../runtime/inference/engineAdapters';
@@ -162,5 +163,18 @@ describe('Build 252: engine handover (one GPU, several engines)', () => {
     const shipped = engines();
     await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', engine: shipped.engine, otherAttemptsRunning: false });
     expect(shipped.unloaded).toEqual([]);
+  });
+});
+
+describe('Build 252: engine context hint uses the real numbers', () => {
+  it('names the window, the need and a size that fits (production 2026-12-02: 20271 > 16384)', () => {
+    const h = engineContextHint('llamacpp-gpu-inkling-2-mini', 'llama-swap', 'request (20271 tokens) exceeds the available context size (16384 tokens), try increasing it');
+    expect(h).toMatch(/16384-token context window/);
+    expect(h).toMatch(/needed 20271 tokens/);
+    expect(h).toMatch(/-c 32768/);
+    expect(h).not.toMatch(/16384 or more/);
+  });
+  it('stays generic when the engine gives no numbers', () => {
+    expect(engineContextHint('m', 'e', 'context length exceeded')).toMatch(/larger context/);
   });
 });

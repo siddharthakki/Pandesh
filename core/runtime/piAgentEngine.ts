@@ -871,6 +871,20 @@ export function looksLikeSecret(text: unknown): boolean {
 /** The result a model-made memory_remember gets on an explicit "Note: …" request (owner decision 2026-12-01). */
 export const NOTE_NOT_MEMORY = 'NOT DONE: the person wrote "Note:", which asks for a note, not memory, so nothing was stored in memory. Call create_note with their words instead.';
 
+/**
+ * Build 252: what to change when another engine's context is too small for a turn, with the real numbers
+ * (2026-12-02: the old hint said "-c 16384 or more" to an engine already at 16384 for a 20,271-token turn).
+ */
+export function engineContextHint(model: string, engineId: string, error: string): string {
+  const m = /\((\d+) tokens\)[^(]*\((\d+) tokens\)/.exec(error);
+  const needed = m ? Number(m[1]) : undefined;
+  const has = m ? Number(m[2]) : undefined;
+  if (!needed || !has) return `${model} is set up on ${engineId} with a smaller context window than this turn needs; start it with a larger context, or pick another model`;
+  let suggest = 8192;
+  while (suggest < needed * 1.25) suggest *= 2;
+  return `${model} is set up on ${engineId} with a ${has}-token context window, and this turn needed ${needed} tokens; start it with at least ${suggest} (for llama.cpp: -c ${suggest}), or pick another model`;
+}
+
 export function isMemorySaveIntent(userText: string): boolean {
   const text = userText.trim();
   if (!text) return false;
@@ -8868,7 +8882,7 @@ ${screenCorrection}`;
       const reason = lastCallThoughtOutOfBudget()
         ? `${selectedModel} used its whole output budget thinking (finish_reason length, ${lastCall?.reasoningChars ?? 0} reasoning characters) and wrote no answer`
         : lastCall?.status === 'error' && otherEngine
-          ? `The local engine ${otherEngine.id} refused the model call before a reply was generated: ${lastCall.error ?? 'no reason given'}${/exceed|context size|context length/i.test(lastCall.error ?? '') ? `. ${engineModel} is set up on ${otherEngine.id} with a smaller context window than this turn needs; start it with a larger context (for llama.cpp: -c 16384 or more), or pick another model` : ''}`
+          ? `The local engine ${otherEngine.id} refused the model call before a reply was generated: ${lastCall.error ?? 'no reason given'}${/exceed|context size|context length/i.test(lastCall.error ?? '') ? `. ${engineContextHint(engineModel, otherEngine.id, lastCall.error ?? '')}` : ''}`
         : lastCall?.status === 'error' && lastCall.provider
           ? `The cloud model call failed before a reply was generated: ${lastCall.error ?? 'unknown error'}`
         : lastCall?.status === 'error'
