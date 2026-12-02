@@ -332,15 +332,6 @@ export class InferenceCoordinator implements FitOracle {
     return { ok: true, mode: this.mode, baseline_mib: last.status.externalVramMiB, free_mib: last.status.gpu.freeMiB, status_age_ms: this.now() - last.readAtMs };
   }
 
-  // ---- Build 242: measured routing's fit oracle --------------------------------------------------------------------
-
-  /**
-   * Read-only dry run of the admission decision for each candidate, as an interactive Pandesh load at numCtx: the same
-   * measured need, safety margin (safetyMarginMiB) and decideAcquire as admitLoad, on the status read (2 s cache). Writes
-   * no lease, ticket or event and evicts nothing. cachedOnly: only the read the coordinator already has, never running the
-   * status command. Undefined when leasing is off (nothing is read), status is unknown, or the status is older than
-   * decideAcquire accepts (it would refuse every model as stale, which is not a fit verdict).
-   */
   /** Build 249: the configured engine with this id (undefined when not configured). */
   engine(id: string): EngineAdapter | undefined {
     return Object.prototype.hasOwnProperty.call(this.deps.engines, id) ? this.deps.engines[id] : undefined;
@@ -351,6 +342,15 @@ export class InferenceCoordinator implements FitOracle {
     return Object.keys(this.deps.engines);
   }
 
+  // ---- Build 242: measured routing's fit oracle --------------------------------------------------------------------
+
+  /**
+   * Read-only dry run of the admission decision for each candidate, as an interactive Pandesh load at numCtx: the same
+   * measured need, safety margin (safetyMarginMiB) and decideAcquire as admitLoad, on the status read (2 s cache). Writes
+   * no lease, ticket or event and evicts nothing. cachedOnly: only the read the coordinator already has, never running the
+   * status command. Undefined when leasing is off (nothing is read), status is unknown, or the status is older than
+   * decideAcquire accepts (it would refuse every model as stale, which is not a fit verdict).
+   */
   async previewFit(models: ReadonlyArray<{ model: string; engine: string; numCtx: number }>, opts: { cachedOnly?: boolean } = {}): Promise<ReadonlyMap<string, Decision> | undefined> {
     if (this.mode === 'off') return undefined;
     const snap = await this.snapshot(false, undefined, opts.cachedOnly);

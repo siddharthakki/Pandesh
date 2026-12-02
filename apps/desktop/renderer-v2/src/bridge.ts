@@ -222,6 +222,8 @@ export interface DesktopApi {
   listConversations(includeArchived?: boolean): Promise<ConversationEntry[]>;
   openConversation(id: string, select?: boolean): Promise<{ conversation: ConversationEntry; messages: TranscriptMessage[] }>;
   newConversation(): Promise<void>;
+  /** Build 249: Home's System panel (systemModel.ts reads it). */
+  getDashboard(): Promise<import('./systemModel').DashboardData>;
   getTaskOverview(): Promise<{ tasks: TaskRow[]; queued: QueuedCommand[] }>;
   getAssistantBrief(options?: { external?: boolean }): Promise<Brief>;
   retryCoreConnection(): Promise<Snapshot | null>;

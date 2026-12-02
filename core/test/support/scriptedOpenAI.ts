@@ -13,7 +13,10 @@ export interface ScriptedOpenAI {
   close(): Promise<void>;
 }
 
-export async function startScriptedOpenAI(models: string[], script: (call: ScriptedModelCall & { model: string }) => ScriptedReply): Promise<ScriptedOpenAI> {
+/** A server refusal, as llama.cpp sends one (`{ error: { code, message, type } }`). */
+export type ScriptedHttpError = { httpError: { status: number; message: string } };
+
+export async function startScriptedOpenAI(models: string[], script: (call: ScriptedModelCall & { model: string }) => ScriptedReply | ScriptedHttpError): Promise<ScriptedOpenAI> {
   const calls: Array<ScriptedModelCall & { model: string }> = [];
   const server = http.createServer((req, res) => {
     let body = '';
@@ -37,7 +40,13 @@ export async function startScriptedOpenAI(models: string[], script: (call: Scrip
       // The engine's own load probe (1 token, not streamed) is not a model call of the turn.
       const isProbe = payload.max_tokens === 1 && !payload.stream;
       if (!isProbe) calls.push(call);
-      const reply = isProbe ? { text: 'ok' } : script(call);
+      const scripted = isProbe ? { text: 'ok' } : script(call);
+      if ('httpError' in scripted) {
+        res.writeHead(scripted.httpError.status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: scripted.httpError.status, message: scripted.httpError.message, type: 'exceed_context_size_error' } }));
+        return;
+      }
+      const reply: ScriptedReply = scripted;
       const toolCalls = 'tool' in reply ? [reply.tool] : 'tools' in reply ? reply.tools : [];
       if (!payload.stream) {
         res.writeHead(200, { 'content-type': 'application/json' });

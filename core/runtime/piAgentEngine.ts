@@ -8790,6 +8790,8 @@ ${screenCorrection}`;
       const lastCall = modelCalls[modelCalls.length - 1];
       const reason = lastCallThoughtOutOfBudget()
         ? `${selectedModel} used its whole output budget thinking (finish_reason length, ${lastCall?.reasoningChars ?? 0} reasoning characters) and wrote no answer`
+        : lastCall?.status === 'error' && otherEngine
+          ? `The local engine ${otherEngine.id} refused the model call before a reply was generated: ${lastCall.error ?? 'no reason given'}${/exceed|context size|context length/i.test(lastCall.error ?? '') ? `. ${engineModel} is set up on ${otherEngine.id} with a smaller context window than this turn needs; start it with a larger context (for llama.cpp: -c 16384 or more), or pick another model` : ''}`
         : lastCall?.status === 'error' && lastCall.provider
           ? `The cloud model call failed before a reply was generated: ${lastCall.error ?? 'unknown error'}`
         : lastCall?.status === 'error'

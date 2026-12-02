@@ -25,6 +25,7 @@ import { BUILTIN_SKILLS } from '../platform/skills/builtinSkills';
 import { probeCapabilityInventory, type InventoryProbeDeps } from '../runtime/capabilityInventory';
 import { snapshotModels, skillModelContext } from '../runtime/modelAwareness';
 import { checkModelChoice, listModelChoices } from '../runtime/modelChoices';
+import { buildDashboard } from '../runtime/dashboard';
 import { loadUserSkills } from '../platform/skills/skillService';
 import { AGENT_REACH_ALLOWED, readAgentReachConfig } from '../runtime/agentReachTool';
 import { explorerAgentReach, explorerModels, explorerSkill } from '../runtime/capabilityExplorer';
@@ -99,6 +100,12 @@ export function registerToolHubRoutes(router: Router<ApiContext, ApiResult>, opt
     const ref = ctx.query.get('ref');
     if (ref) return ok({ ref, ...(await checkModelChoice(ref)) });
     return ok(await listModelChoices());
+  });
+
+  /** Build 249: the dashboard's one read (engines, GPU, recent turns with model x engine and outcome, last 24 h). Read-only. */
+  router.get('/v1/dashboard', async (ctx) => {
+    requireHost(ctx);
+    return ok(await buildDashboard(ctx.db));
   });
 
   router.get('/v1/tools/explorer', async (ctx) => {

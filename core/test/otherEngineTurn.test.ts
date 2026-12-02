@@ -29,7 +29,9 @@ let db: CoreDatabase;
 let dir: string;
 
 beforeAll(async () => {
-  engine = await startScriptedOpenAI(['qwen-3b'], (call) => (afterToolResult(call) !== null
+  engine = await startScriptedOpenAI(['qwen-3b', 'small-ctx'], (call) => (call.model === 'small-ctx'
+    ? { httpError: { status: 400, message: 'request (5015 tokens) exceeds the available context size (4096 tokens), try increasing it' } }
+    : afterToolResult(call) !== null
     ? { text: 'The answer is 5.' }
     : { tool: { name: 'calculate', args: { expression: '2+3' } } }));
   previousUrl = process.env.KARKEDIKHA_OLLAMA_URL;
@@ -79,6 +81,14 @@ describe('a turn on a configured OpenAI-compatible engine', () => {
     expect(calls.every((c) => c.engine === 'fakeswap' && c.model === 'fakeswap#qwen-3b')).toBe(true);
     const loaded = events.find((e) => e.eventType === 'model_loading_finished');
     expect(JSON.parse(loaded!.metadata)).toMatchObject({ engine: 'fakeswap', ok: true });
+  }, 60_000);
+
+  it('an engine refusal is reported as that engine\'s, with its own reason and the fix (scratch 2026-12-02: 4096-token llama.cpp)', async () => {
+    const { reply } = await turn('fakeswap#small-ctx', 'What is 2+3?');
+    expect(reply).toMatch(/local engine fakeswap refused the model call/);
+    expect(reply).toMatch(/exceeds the available context size \(4096 tokens\)/);
+    expect(reply).toMatch(/larger context/);
+    expect(reply).not.toMatch(/cloud/i);
   }, 60_000);
 
   it('refuses a model on an engine that is not configured, before anything runs', async () => {

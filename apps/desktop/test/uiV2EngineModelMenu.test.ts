@@ -22,7 +22,7 @@ describe('model menu from Core\'s choices', () => {
     expect(byValue.get('qwen3.8:27b-mtp-q4_K_M')).toMatchObject({ label: 'qwen3.8:27b-mtp-q4_K_M' });
     expect(byValue.get('qwen3.8:27b-mtp-q4_K_M')!.disabled).toBeUndefined();
     expect(byValue.get('nomic-embed-text:latest')).toMatchObject({ disabled: true, label: 'nomic-embed-text:latest — embedding only, cannot chat', hint: expect.stringMatching(/cannot chat/) });
-    expect(byValue.get('big:70b')).toMatchObject({ label: 'big:70b (slower: partly on the CPU)' });
+    expect(byValue.get('big:70b')).toMatchObject({ label: 'big:70b', hint: expect.stringMatching(/partly on the CPU/) });
     expect(byValue.get('big:70b')!.disabled).toBeUndefined();
     expect(menu.selected).toBe(AUTO_MODEL);
   });
@@ -46,6 +46,12 @@ describe('model menu from Core\'s choices', () => {
     const menu = modelMenu({ model: 'gone:7b', modelIsAuto: false, modelChoices: choices() });
     expect(menu.selected).toBe('gone:7b');
     expect(menu.options.find((o) => o.value === 'gone:7b')).toMatchObject({ disabled: true, label: 'gone:7b (not installed)' });
+  });
+
+  it('without Core\'s choices an embedding model is still never offered (scratch 2026-12-02: nomic-embed-text was)', () => {
+    const menu = modelMenu({ model: null, modelIsAuto: true, installedModels: ['gemma4:12b', 'nomic-embed-text:latest'] });
+    expect(menu.options.find((o) => o.value === 'nomic-embed-text:latest')).toMatchObject({ disabled: true, label: 'nomic-embed-text:latest — embedding only, cannot chat' });
+    expect(menu.options.find((o) => o.value === 'gemma4:12b')!.disabled).toBeUndefined();
   });
 
   it('without Core\'s choices (older Core) the Ollama list is used as before', () => {

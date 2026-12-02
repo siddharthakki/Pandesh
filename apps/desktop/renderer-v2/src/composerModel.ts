@@ -102,11 +102,16 @@ export function modelMenu(s: ModelSnapshot | null): { options: ModelOption[]; se
   if (choices) {
     const engineLabel = new Map(choices.engines.map((e) => [e.id, e.label]));
     for (const c of choices.choices) {
-      const label = c.selectable ? (c.note ? `${c.model} (slower: partly on the CPU)` : c.model) : `${c.model} — ${shortReason(c.reason)}`;
+      // A note is an estimate (fit at Pandesh's context size): a tooltip, never a label that may be wrong.
+      const label = c.selectable ? c.model : `${c.model} — ${shortReason(c.reason)}`;
       options.push({ value: c.ref, label, group: 'local', engineLabel: engineLabel.get(c.engine) ?? c.engine, ...(c.selectable ? (c.note ? { hint: c.note } : {}) : { disabled: true, hint: c.reason }) });
     }
   } else {
-    for (const name of installed) options.push({ value: name, label: name, group: 'local' });
+    // Without Core's verdicts, the one rule a name alone decides (Core's isEmbedding uses the same pattern): an embedding
+    // model cannot chat, so it is shown but never offered.
+    for (const name of installed) options.push(/embed|rerank/i.test(name)
+      ? { value: name, label: `${name} — embedding only, cannot chat`, group: 'local', disabled: true, hint: 'An embedding model turns text into vectors and cannot chat' }
+      : { value: name, label: name, group: 'local' });
   }
   const cloud = s?.cloud ?? null;
   const selectedCloud = cloud?.selectedModel ?? null;

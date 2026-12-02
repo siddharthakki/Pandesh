@@ -1044,11 +1044,16 @@ export class CoreClient {
   /** Durable task rows for the Tasks screen: status, model, worker, current activity, last event. */
   /** Build 249: every model on every configured local engine with Core's verdict; `ref` checks one reference. */
   async getModelChoices(): Promise<DesktopModelChoicesWire> {
-    return this.request('/v1/models/choices');
+    return this.requestAsHost('/v1/models/choices');
+  }
+
+  /** Build 249: the dashboard's one read (GET /v1/dashboard, core/runtime/dashboard.ts). */
+  async getDashboard(): Promise<Record<string, unknown>> {
+    return this.requestAsHost('/v1/dashboard');
   }
 
   async checkModelChoice(ref: string): Promise<{ ref: string; selectable: boolean; code?: string; reason?: string }> {
-    return this.request('/v1/models/choices', { query: { ref } });
+    return this.requestAsHost('/v1/models/choices', { query: { ref } });
   }
 
   async getTaskOverview(limit = 20): Promise<{ tasks: TaskOverviewRow[] }> {

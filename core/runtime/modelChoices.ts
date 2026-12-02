@@ -8,7 +8,7 @@
  *  - the model is installed on that engine;
  *  - not an embedding-only model (they cannot chat; Ollama answered /api/chat with an error);
  *  - Auto only when Ollama answers and an approved model is installed (modelRouting.routeModel refuses otherwise).
- * A model too large for the GPU stays selectable (it runs, partly on the CPU), with that note.
+ * A model estimated too large for the GPU stays selectable (it runs, partly on the CPU), with that note as a hint.
  */
 import { APPROVED_LOCAL_MODELS } from '../shared/approvedModels';
 import { snapshotModels, type ModelFact, type ModelSnapshot } from './modelAwareness';
@@ -115,7 +115,7 @@ export async function listModelChoices(deps: ModelChoiceDeps = {}): Promise<Mode
     choices.push({
       ref: m.name, engine: DEFAULT_LOCAL_ENGINE, model: m.name, loaded: m.loaded, canSee: m.canSee, canUseTools: m.canUseTools,
       ...ollamaModelVerdict(m),
-      ...(m.fitsGpu === false && !m.isEmbedding ? { note: 'larger than the GPU: runs partly on the CPU, slower' } : {}),
+      ...(m.fitsGpu === false && !m.isEmbedding ? { note: 'estimated larger than the GPU memory Pandesh uses: it may run partly on the CPU, slower' } : {}),
     });
   }
   const others = d.engineIds().filter((id) => id !== DEFAULT_LOCAL_ENGINE);

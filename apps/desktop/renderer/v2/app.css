@@ -769,6 +769,19 @@ button.home-chip:hover { background: var(--raised); }
 .usability-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .usability-actions .grow { flex: 1; }
 .usability-report { margin: 0; max-height: 220px; overflow: auto; padding: 10px; border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; white-space: pre-wrap; color: var(--muted); }
+/* Build 249: Home's System row and its details (engines, GPU, recent turns). */
+.system-row { padding-top: 6px; }
+.system-details { flex: 0 0 auto; margin: 8px 40px 0; padding: 12px 14px; max-height: 40vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.narrow .system-details { margin: 8px 16px 0; }
+.system-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.system-table th { text-align: left; font-weight: 500; color: var(--muted); padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.system-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.system-table tr:last-child td { border-bottom: 0; }
+.system-table .mono, .system-block .mono { font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; overflow-wrap: anywhere; }
+.system-block { margin-top: 12px; }
+.system-block h3 { margin: 0 0 4px; font-size: 13.5px; font-weight: 600; }
+.system-block ul { margin: 0; padding-left: 18px; font-size: 13.5px; }
+.system-foot { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
 .needs-list { flex: 0 0 auto; list-style: none; margin: 8px 40px 0; padding: 0; max-height: 40vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .narrow .needs-list { margin: 8px 16px 0; }
 .needs-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px 14px; border-bottom: 1px solid var(--line); }

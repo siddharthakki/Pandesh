@@ -161,7 +161,7 @@ function ModelsSection({ snapshot, refresh, modelControl, cloudConfirm, chooseMo
           </ul>
         )}
         <div className="settings-row">
-          {enabled.length > 0 && <button type="button" className="btn small" disabled={checking || saving} onClick={() => void checkNow()}>{checking ? 'Checkingâ€¦' : 'Check free models now'}</button>}
+          {enabled.length > 0 && <button type="button" className="btn small" disabled={checking || saving} onClick={() => void checkNow()}>{checking ? 'Checking…' : 'Check free models now'}</button>}
           <button type="button" className="btn small" onClick={() => onGo('connections')}>Open Connections</button>
         </div>
         {cloudConfirm}
@@ -208,10 +208,10 @@ function DiagnosticsSection({ snapshot, refresh, setNotice, onGo }: { snapshot: 
       <section className="card" aria-label="Health">
         <span className="title" style={{ fontSize: 16 }}>Health</span>
         <dl className="settings-kv">
-          <dt>Core</dt><dd style={{ color: coreOk ? 'var(--verified-ink)' : 'var(--danger-ink)' }}>{coreOk ? 'Connected' : core}{snapshot?.coreDetail ? ` â€” ${snapshot.coreDetail}` : ''}</dd>
+          <dt>Core</dt><dd style={{ color: coreOk ? 'var(--verified-ink)' : 'var(--danger-ink)' }}>{coreOk ? 'Connected' : core}{snapshot?.coreDetail ? ` — ${snapshot.coreDetail}` : ''}</dd>
           <dt>Model server</dt><dd>{snapshot?.modelServerReachable === false ? 'Not answering' : snapshot?.modelServerReachable ? 'Answering' : 'Unknown'}</dd>
           <dt>Build</dt><dd>{meta ? `${meta.productName} ${meta.version}${meta.buildNumber ? ` · build b${meta.buildNumber}` : ''} · ${meta.buildKind}${meta.commit ? ` · ${meta.commit.slice(0, 8)}` : ''}` : 'Not reported'}</dd>
-          <dt>Core version</dt><dd>{meta?.coreVersion ?? 'Not reported'}{meta?.coreVersionMismatch ? ' â€” differs from this window' : ''}</dd>
+          <dt>Core version</dt><dd>{meta?.coreVersion ?? 'Not reported'}{meta?.coreVersionMismatch ? ' — differs from this window' : ''}</dd>
         </dl>
         {!coreOk && <div><button type="button" className="btn small" onClick={() => void api.retryCoreConnection().then(refresh).catch((err) => setNotice({ text: errorText(err), error: true }))}>Reconnect to Core</button></div>}
       </section>
@@ -236,7 +236,7 @@ function UpdatesSection() {
   const load = () => api.getUpdateStatus().then(setStatus).catch(() => setStatus(null));
   useEffect(() => { void load(); }, []);
   const start = async () => {
-    setBusy(true); setMsg('Checking the updateâ€¦');
+    setBusy(true); setMsg('Checking the update…');
     try {
       void api.acknowledgeUpdateResult?.();
       const r = await api.startUpdate();
@@ -249,7 +249,7 @@ function UpdatesSection() {
       <span className="title" style={{ fontSize: 16 }}>Updates</span>
       <p className="settings-note" role="status" style={{ color: TONE[t.tone] }}>{t.text}</p>
       <p className="settings-note">Pandesh does not download updates by itself. Choose an update package (.pdupdate) from your PC. It is checked first, Pandesh finishes safe work, installs it and restarts; if the new build does not start, the old one is restored.</p>
-      <div className="actions"><button type="button" className="btn primary small" disabled={busy || !status?.available} onClick={() => void start()}>Choose an update packageâ€¦</button></div>
+      <div className="actions"><button type="button" className="btn primary small" disabled={busy || !status?.available} onClick={() => void start()}>Choose an update package…</button></div>
       {msg && <p className="settings-note" role="status">{msg}</p>}
     </section>
   );

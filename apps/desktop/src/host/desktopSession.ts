@@ -3057,6 +3057,11 @@ export class DesktopSession {
     return { requested: true };
   }
 
+  /** Build 249: Home's System panel, read from Core as is (Core composes it; the host adds nothing). */
+  async getDashboard(): Promise<Record<string, unknown>> {
+    return this.requireClient().getDashboard();
+  }
+
   /** Tasks screen rows from Core's durable records (identical after a reconnect or restart) plus waiting instructions. */
   async getTaskOverview(): Promise<{ tasks: unknown[]; queued: CommandQueueItemView[] }> {
     const client = this.requireClient();

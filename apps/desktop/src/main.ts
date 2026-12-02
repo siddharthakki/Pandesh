@@ -1550,6 +1550,10 @@ function registerIpc(): void {
     if (!session) throw new Error('desktop session is not started');
     return session.listArtifacts(conversationId ? String(conversationId) : undefined);
   });
+  ipcMain.handle(DESKTOP_CHANNELS.getDashboard, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.getDashboard();
+  });
   ipcMain.handle(DESKTOP_CHANNELS.getTaskOverview, async () => {
     if (!session) throw new Error('desktop session is not started');
     return session.getTaskOverview();
