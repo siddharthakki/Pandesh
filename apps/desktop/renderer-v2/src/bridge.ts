@@ -215,7 +215,7 @@ export interface DesktopApi {
   cancel(): Promise<void>;
   cancelTask(attemptId: string): Promise<{ requested: boolean }>;
   resumeTask(attemptId: string): Promise<{ attemptId: string }>;
-  resolveApproval(approvalId: string, resolution: ApprovalResolution): Promise<void>;
+  resolveApproval(approvalId: string, resolution: ApprovalResolution, options?: { rememberFolder?: boolean }): Promise<void>;
   resolveAssistantApproval(approvalId: string, resolution: ApprovalResolution): Promise<{ status: string }>;
   resolveImageApproval(approvalId: string, resolution: ApprovalResolution): Promise<unknown>;
   resolveWeatherApproval(approvalId: string, resolution: ApprovalResolution): Promise<unknown>;

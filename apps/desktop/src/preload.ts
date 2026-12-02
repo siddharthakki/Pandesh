@@ -106,8 +106,8 @@ const desktopApi = {
   continueTask: (predecessorAttemptId: string, guidance: string): Promise<DesktopSubmitResult> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.continueTask, predecessorAttemptId, guidance),
   cancel: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.cancel),
-  resolveApproval: (approvalId: string, resolution: DesktopApprovalResolution): Promise<void> =>
-    ipcRenderer.invoke(DESKTOP_CHANNELS.resolveApproval, approvalId, resolution),
+  resolveApproval: (approvalId: string, resolution: DesktopApprovalResolution, options?: { rememberFolder?: boolean }): Promise<void> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.resolveApproval, approvalId, resolution, options),
   setOpenRouterApiKey: (apiKey: string): Promise<DesktopOpenRouterKeyResult> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.setOpenRouterApiKey, apiKey),
   clearOpenRouterApiKey: (): Promise<DesktopOpenRouterKeyResult> =>

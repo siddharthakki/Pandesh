@@ -3288,7 +3288,7 @@ export class DesktopSession {
     }
   }
 
-  async resolvePending(approvalId: string, resolution: DesktopApprovalResolution): Promise<void> {
+  async resolvePending(approvalId: string, resolution: DesktopApprovalResolution, options: { rememberFolder?: boolean } = {}): Promise<void> {
     if (!this.pending || this.pending.envelope.approvalId !== approvalId) {
       const convId = this.selectedConversationId ?? this.active?.conversationId;
       if (convId) {
@@ -3314,6 +3314,8 @@ export class DesktopSession {
         expectedAttemptStatus: payload.expectedAttemptStatus,
         requestedActionDigest: payload.requestedActionDigest,
         frozenContextHash: payload.frozenContextHash,
+        // Build 247: the explicit "Always allow reading this folder (90 days)" choice; Core honours it only on folder-read cards.
+        ...(options.rememberFolder && payload.resolution === 'approved' && held?.card.toolName === 'request_search_permission' ? { remember: 'folder_read_90d' as const } : {}),
       });
       this.recordEvidence({
         type: 'approval-resolved',
@@ -3999,6 +4001,7 @@ export class DesktopSession {
           id: a.id, categories: a.categories, workspaceRoot: a.workspaceRoot, expiresAt: a.expiresAt, pinnedScripts: Object.keys(a.pins?.npmScripts ?? {}),
         })),
         categories: state.categories,
+        folderGrants: (state.folderGrants ?? []).map((g) => ({ id: g.id, folder: g.folder, expiresAt: g.expiresAt })),
         pending: false,
       };
     }

@@ -161,7 +161,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
 /** Offered on every request. */
 export const BASE_TOOLS = new Set([
   'request_tools', 'get_system_info', 'resolve_time', 'calculate', 'update_task_outcome',
-  'list_directory', 'read_file', 'write_file', 'search_files', 'open_local_file',
+  'list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'find_files', 'open_local_file',
   // Everyday tasks 2026-11-24: renaming a file and opening an app had no tool at all. Two small definitions.
   'move_file', 'copy_file', 'open_app',
   // Challenge (Project Birch): "When and where is the Project Birch review?" in a new chat searched files and said

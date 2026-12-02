@@ -609,6 +609,8 @@ export interface DesktopPermissionState {
   authorizations: Array<{ id: string; categories: string[]; workspaceRoot: string | null; expiresAt: string; pinnedScripts: string[] }>;
   /** Category id -> plain description, from Core. */
   categories: Record<string, string>;
+  /** Build 247: folders Pandesh may read without asking ("Always allow reading this folder (90 days)"), in every chat. */
+  folderGrants?: Array<{ id: string; folder: string; expiresAt: string }>;
   /** True while the mode waits for the next message to create its conversation. */
   pending: boolean;
   /** The workspace a pending Auto grant is bound to (the folder selected when it was chosen). */

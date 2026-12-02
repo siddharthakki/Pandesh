@@ -33,16 +33,23 @@ export function namedDiskTargets(text: string): string[] {
   return all.filter((x) => !all.some((o) => o !== x && o.endsWith(`/${x}`)));
 }
 
-const PATH_KEYS = /^(?:path|paths|dir|dirpath|directory|cwd|root|file|files|filepath|filename|folder|target|source|src)$/i;
+const PATH_KEYS = /^(?:path|paths|dir|dirpath|directory|cwd|root|roots|searchroots|file|files|filepath|filename|folder|target|source|src)$/i;
 
 /** String values of path-like arguments only (never file content, search patterns or commands). */
-function pathArgs(args: unknown): string[] {
+function pathArgs(args: unknown, base?: string | null): string[] {
   const out: string[] = [];
   if (!args || typeof args !== 'object') return out;
+  // Build 247: a path relative to the turn's workspace is that workspace's file (live 2026-12-01: "show lines 1-20 of
+  // D:\\...\\docs\\PRIVACY.md" read "PRIVACY.md" in that workspace and was judged not observed).
+  const push = (v: string) => out.push(base && !path.isAbsolute(v) && !/^[a-z]:/i.test(v) ? path.resolve(base, v) : v);
   for (const [k, v] of Object.entries(args as Record<string, unknown>)) {
     if (!PATH_KEYS.test(k)) continue;
-    if (typeof v === 'string') out.push(v);
-    else if (Array.isArray(v)) for (const x of v) if (typeof x === 'string') out.push(x);
+    if (typeof v === 'string') push(v);
+    else if (Array.isArray(v)) for (const x of v) {
+      if (typeof x === 'string') push(x);
+      // Batched read_file: files: [{ filePath, startLine, endLine }]
+      else if (x && typeof x === 'object') for (const s of pathArgs(x, base)) out.push(s);
+    }
   }
   return out;
 }
@@ -57,9 +64,9 @@ function isTypoSwap(x: string, y: string): boolean {
 }
 
 /** True when a read call was of the target: the path equals it or ends in it (or in it with one typo swap the user made). */
-export function readCoversTarget(args: unknown, target: string): boolean {
+export function readCoversTarget(args: unknown, target: string, base?: string | null): boolean {
   const want = target.split('/');
-  return pathArgs(args).some((a) => {
+  return pathArgs(args, base).some((a) => {
     const p = norm(a);
     if (p === target || p.endsWith(`/${target}`)) return true;
     const have = p.split('/');
@@ -70,10 +77,10 @@ export function readCoversTarget(args: unknown, target: string): boolean {
 }
 
 /** Whether the successful reads of this turn cover every folder or file the request names. */
-export function observationCoversRequest(requestText: string, reads: ReadonlyArray<{ args?: unknown }>): { covered: boolean; missing: string[] } {
+export function observationCoversRequest(requestText: string, reads: ReadonlyArray<{ args?: unknown }>, base?: string | null): { covered: boolean; missing: string[] } {
   const targets = namedDiskTargets(requestText);
   if (targets.length === 0) return { covered: reads.length > 0, missing: [] };
-  const missing = targets.filter((tg) => !reads.some((r) => readCoversTarget(r.args, tg)));
+  const missing = targets.filter((tg) => !reads.some((r) => readCoversTarget(r.args, tg, base)));
   return { covered: missing.length === 0, missing };
 }
 

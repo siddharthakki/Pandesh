@@ -671,6 +671,7 @@ export class CoreClient {
     authorizations: Array<{ id: string; categories: string[]; workspaceRoot: string | null; expiresAt: string; createdAt: string; revokedAt: string | null; active: boolean; pins: { npmScripts?: Record<string, string> } }>;
     categories: Record<string, string>;
     maxMinutes: number;
+    folderGrants?: Array<{ id: string; folder: string; expiresAt: string }>;
   }> {
     return this.request(`/v1/conversations/${encodeURIComponent(conversationId)}/permission`);
   }
@@ -1183,7 +1184,9 @@ export class CoreClient {
     expectedAttemptStatus: AttemptStatus;
     requestedActionDigest: string;
     frozenContextHash: string;
-  }): Promise<ApprovalRecord & { resumedAttemptId: string | null }> {
+    /** Build 247: 'folder_read_90d' = "Always allow reading this folder (90 days)" on a folder-read card. */
+    remember?: 'folder_read_90d';
+  }): Promise<ApprovalRecord & { resumedAttemptId: string | null; rememberedFolders?: Array<{ id: string; folder: string; expiresAt: string }> }> {
     return this.requestAsHost(`/v1/capabilities/approvals/${approvalId}/resolve`, { method: 'POST', body: input });
   }
 
