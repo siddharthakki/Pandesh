@@ -319,8 +319,8 @@ const desktopApi = {
   closeWindow: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.closeWindow),
   popoutWorkbench: (): Promise<{ poppedOut: boolean }> => ipcRenderer.invoke(DESKTOP_CHANNELS.popoutWorkbench),
   closePopoutWorkbench: (): Promise<{ poppedOut: boolean }> => ipcRenderer.invoke(DESKTOP_CHANNELS.closePopoutWorkbench),
-  copyToClipboard: (text: string): Promise<{ copied: boolean }> =>
-    ipcRenderer.invoke(DESKTOP_CHANNELS.copyToClipboard, text),
+  copyToClipboard: (text: string, html?: string): Promise<{ copied: boolean }> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.copyToClipboard, text, html),
   quitApp: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.quitApp),
   getUpdateStatus: (): Promise<DesktopUpdateStatus> => ipcRenderer.invoke(DESKTOP_CHANNELS.getUpdateStatus),
   startUpdate: (testPackagePath?: string): Promise<DesktopUpdateStartResult> =>

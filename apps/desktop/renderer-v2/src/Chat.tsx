@@ -14,6 +14,7 @@ import { runFor, useRuns } from './runStore';
 import { useWorkshop } from './workshop/useWorkshop';
 import { WorkshopPanel } from './workshop/WorkshopPanel';
 import { Markdown } from './markdown';
+import { CopyButton, richHtmlOf } from './copyButton';
 import { useVoice } from './voice';
 import type { WakeWord } from './wake';
 import { useComposerControls } from './ComposerControls';
@@ -616,11 +617,15 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
               {messages.map((m) => m.role === 'user'
                 ? <div key={m.id} className="msg-user">{m.content}{m.attachments?.length ? <AttachmentChips items={m.attachments} /> : null}</div>
                 : (
-                  <div key={m.id} className="msg-assistant">
+                  <div key={m.id} className="msg-assistant" data-msg={m.id}>
                     <Mark />
                     <div className="content">
                       <Markdown text={m.content} />
-                      <div className="meta">{[m.model, timeOf(m.createdAt)].filter(Boolean).join(' · ')}</div>
+                      <div className="meta">
+                        {/* Build 249: Copy the whole reply (Markdown text + the formatting as shown), on every reply, old ones too. */}
+                        <CopyButton label="Copy" getText={() => m.content} getHtml={() => richHtmlOf(document.querySelector(`[data-msg="${m.id}"] .md-body`))} />
+                        <span>{[m.model, timeOf(m.createdAt)].filter(Boolean).join(' · ')}</span>
+                      </div>
                     </div>
                   </div>
                 ))}

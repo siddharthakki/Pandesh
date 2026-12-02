@@ -1,5 +1,6 @@
 import React from 'react';
 import { api } from './bridge';
+import { CopyButton } from './copyButton';
 
 /**
  * Minimal, safe Markdown for assistant answers: paragraphs, headings, bullet
@@ -43,7 +44,13 @@ export function Markdown({ text }: { text: string }) {
       const body: string[] = []; i++;
       while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) body.push(lines[i++]);
       i++;
-      blocks.push(<pre key={k++} style={{ margin: 0, padding: 12, borderRadius: 10, background: 'var(--canvas)', border: '1px solid var(--line)', fontFamily: 'var(--font-mono)', fontSize: 13, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{body.join('\n')}</pre>);
+      const code = body.join('\n');
+      // Build 249: every code block has its own Copy (the code only, exactly as shown).
+      blocks.push(
+        <div key={k++} className="code-block">
+          <CopyButton className="code-copy" label="Copy code" getText={() => code} />
+          <pre style={{ margin: 0, padding: 12, paddingRight: 96, borderRadius: 10, background: 'var(--canvas)', border: '1px solid var(--line)', fontFamily: 'var(--font-mono)', fontSize: 13, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{code}</pre>
+        </div>);
       continue;
     }
     const h = line.match(/^(#{1,4})\s+(.*)$/);
@@ -75,5 +82,5 @@ export function Markdown({ text }: { text: string }) {
     if (!para.length) { para.push(lines[i++]); }
     blocks.push(<p key={k++} style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{inline(para.join('\n'), `p${k}`)}</p>);
   }
-  return <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 16, lineHeight: 1.55 }}>{blocks}</div>;
+  return <div className="md-body" style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 16, lineHeight: 1.55 }}>{blocks}</div>;
 }
