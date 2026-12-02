@@ -233,6 +233,10 @@ const FILE_OP_TOOLS = new Set(['read_file', 'list_directory', 'search_files', 's
 const cloudModelsThatThink = new Set<string>();
 /** The reply when a cloud model spent its whole output budget thinking, even after one retry with a larger budget. */
 export const THOUGHT_OUT_OF_BUDGET_REPLY = 'The model used its whole answer budget thinking and wrote no answer. Try a smaller request, or pick another model (a local model in the model menu) and send it again.';
+/** Build 250: the same failure on a local engine (LocalAI reasoning models think even with thinking off). */
+export function thoughtOutOfBudgetLocalReply(engineId: string): string {
+  return `The model on ${engineId} used its whole answer budget thinking and wrote no answer (it thinks even when thinking is turned off). Pick another model in the model menu and send it again, or ask ${engineId} to give this model a larger answer budget.`;
+}
 
 /** D15: the replies `describeUnansweredTurn` writes when the model produced no answer (with Core's correction line). */
 export function isUnansweredTurnNotice(text: string): boolean {
@@ -8050,14 +8054,16 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // reasoning budget; if that also ends thinking-only, the turn ends at once with the cause.
     const lastCallThoughtOutOfBudget = (): boolean => {
       const last = modelCalls[modelCalls.length - 1];
-      return Boolean(cloudTarget) && last?.finishReason === 'length' && !(last.textChars ?? 0) && (last.reasoningChars ?? 0) > 0 && !(last.toolCalls ?? 0);
+      // Build 250: a local OpenAI-compatible engine (LocalAI reasoning models) fails the same way: every token went to
+      // reasoning even with thinking off, finish_reason length, empty content.
+      return Boolean(cloudTarget || otherEngine) && last?.finishReason === 'length' && !(last.textChars ?? 0) && (last.reasoningChars ?? 0) > 0 && !(last.toolCalls ?? 0);
     };
     let reasoningBudgetHandled = false;
     if (!signal?.aborted && isIncompleteReply(finalReply, false) && lastCallThoughtOutOfBudget()) {
       reasoningBudgetHandled = true;
       const budgetBefore = Number(agent.state.model?.maxTokens ?? PI_MAX_OUTPUT_TOKENS);
       if (budgetBefore < PI_REASONING_MAX_OUTPUT_TOKENS) {
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reasoning_budget_retry', { provider: cloudTarget?.provider, model: selectedModel, fromMaxTokens: budgetBefore, toMaxTokens: PI_REASONING_MAX_OUTPUT_TOKENS }, actor);
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reasoning_budget_retry', { provider: cloudTarget?.provider ?? otherEngine?.id, model: selectedModel, fromMaxTokens: budgetBefore, toMaxTokens: PI_REASONING_MAX_OUTPUT_TOKENS }, actor);
         try {
           agent.state.model = { ...agent.state.model, maxTokens: PI_REASONING_MAX_OUTPUT_TOKENS };
           // The thinking-only message is dropped: the retry starts from the same request with room to finish.
@@ -8074,8 +8080,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
       if (!signal?.aborted && isIncompleteReply(finalReply, false) && lastCallThoughtOutOfBudget()) {
         const last = modelCalls[modelCalls.length - 1];
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reasoning_budget_exhausted', { provider: cloudTarget?.provider, model: selectedModel, finishReason: last?.finishReason, reasoningChars: last?.reasoningChars, maxTokens: Number(agent.state.model?.maxTokens ?? 0), modelCalls: modelCalls.length }, actor);
-        finalReply = THOUGHT_OUT_OF_BUDGET_REPLY;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reasoning_budget_exhausted', { provider: cloudTarget?.provider ?? otherEngine?.id, model: selectedModel, finishReason: last?.finishReason, reasoningChars: last?.reasoningChars, maxTokens: Number(agent.state.model?.maxTokens ?? 0), modelCalls: modelCalls.length }, actor);
+        finalReply = otherEngine ? thoughtOutOfBudgetLocalReply(otherEngine.id) : THOUGHT_OUT_OF_BUDGET_REPLY;
         isUnanswered = true;
       }
     }

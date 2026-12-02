@@ -29,9 +29,12 @@ let db: CoreDatabase;
 let dir: string;
 
 beforeAll(async () => {
-  engine = await startScriptedOpenAI(['qwen-3b', 'small-ctx', 'stale-objective'], (call) => (call.model === 'small-ctx'
+  engine = await startScriptedOpenAI(['qwen-3b', 'small-ctx', 'stale-objective', 'thinker'], (call) => (call.model === 'small-ctx'
     ? { httpError: { status: 400, message: 'request (5015 tokens) exceeds the available context size (4096 tokens), try increasing it' } }
     // Scratch 2026-12-02: in a reused chat, the model wrote the PREVIOUS turn's objective into the task record.
+    // Build 250 (LocalAI live 2026-12-02): every token went to reasoning even with thinking off; finish_reason length.
+    : call.model === 'thinker'
+    ? { thoughtOnly: 'Let me think about the request carefully. First I should consider' }
     : call.model === 'stale-objective'
     ? (afterToolResult(call) !== null ? { text: 'Node.js 26 is the current release.' } : { tool: { name: 'update_task_outcome', args: { objective: 'Build a 3D page with walking cats', status: 'in_progress' } } })
     : afterToolResult(call) !== null
@@ -71,6 +74,21 @@ async function turn(model: string, message: string) {
 }
 
 describe('a turn on a configured OpenAI-compatible engine', () => {
+  it('Build 250: a local reasoning model that only thinks gets one retry with a larger budget, then a reply that says why', async () => {
+    const { reply, events } = await turn('fakeswap#thinker', 'What is the capital of France?');
+    // One normal call plus exactly one retry with the larger budget: never the identical call again and again.
+    expect(engine.calls.length).toBe(2);
+    expect(reply).toContain(piEngine.thoughtOutOfBudgetLocalReply('fakeswap'));
+    expect(reply).not.toMatch(/a local model in the model menu/);
+    const retry = events.filter((e) => e.eventType === 'reasoning_budget_retry');
+    expect(retry).toHaveLength(1);
+    expect(JSON.parse(retry[0].metadata)).toMatchObject({ provider: 'fakeswap', model: 'fakeswap#thinker' });
+    const exhausted = events.filter((e) => e.eventType === 'reasoning_budget_exhausted');
+    expect(exhausted).toHaveLength(1);
+    expect(JSON.parse(exhausted[0].metadata)).toMatchObject({ provider: 'fakeswap', finishReason: 'length' });
+    expect(events.some((e) => e.eventType === 'empty_reply_retried')).toBe(false);
+  });
+
   it('runs with a tool, sends the engine its own model id, and records model x engine', async () => {
     const { att, reply, events } = await turn('fakeswap#qwen-3b', 'What is 2+3? Use the calculator.');
     expect(reply).toMatch(/5/);

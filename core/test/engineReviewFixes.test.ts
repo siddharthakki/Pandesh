@@ -25,8 +25,8 @@ let offPcHits = 0;
 
 beforeAll(async () => {
   // LocalAI: says what each model can do on /v1/models/capabilities; null for a config entry without weights.
-  localai = await startScriptedOpenAI(['inkling-mini', 'granite-embedding-107m', 'config-only-27b'], () => ({ text: 'hi' }), {
-    capabilities: { 'inkling-mini': ['chat', 'thinking'], 'granite-embedding-107m': ['embeddings'], 'config-only-27b': null },
+  localai = await startScriptedOpenAI(['inkling-mini', 'granite-embedding-107m', 'config-only-27b', 'thinker'], (call) => (call.model === 'thinker' ? { thoughtOnly: 'Okay, the user says hi. I should' } : { text: 'hi' }), {
+    capabilities: { 'inkling-mini': ['chat', 'thinking'], 'granite-embedding-107m': ['embeddings'], 'config-only-27b': null, thinker: ['chat', 'thinking'] },
   });
   // llama-swap: metadata on some keys only.
   swap = await startScriptedOpenAI(['gpu-coder-3b', 'bare-key', 'bge-m3'], () => ({ text: 'hi' }), {
@@ -62,6 +62,8 @@ describe('generic engine models: chat, embedding-only or unqualified', () => {
     expect(classifyOpenAIModel({ id: 'bge-m3' }).kind).toBe('embedding');
     expect(classifyOpenAIModel({ id: 'qwen2.5-coder-3b' }).kind).toBe('unqualified');
     expect(classifyOpenAIModel({ id: 'qwen38-27b', capabilities: null }).kind).toBe('unqualified');
+    // Build 250: only the engine's own capability route saying null means "cannot run it here".
+    expect(classifyOpenAIModel({ id: 'qwen38-27b', capabilities: null, capabilityRouteSaysNone: true }).kind).toBe('config_only');
   });
 
   it('the menu greys out embedding models, marks unqualified ones as not checked, and the turn check agrees', async () => {
@@ -71,7 +73,8 @@ describe('generic engine models: chat, embedding-only or unqualified', () => {
     expect(byRef.get('localai#inkling-mini')).toMatchObject({ selectable: true, kind: 'chat' });
     expect(byRef.get('localai#inkling-mini')!.note).toBeUndefined();
     expect(byRef.get('localai#granite-embedding-107m')).toMatchObject({ selectable: false, code: 'embedding_only', kind: 'embedding' });
-    expect(byRef.get('localai#config-only-27b')).toMatchObject({ selectable: true, kind: 'unqualified', note: expect.stringMatching(/not yet checked/) });
+    // Build 250: LocalAI's capability route says null for a config-only entry: greyed out with the reason, never offered.
+    expect(byRef.get('localai#config-only-27b')).toMatchObject({ selectable: false, kind: 'config_only', code: 'not_servable', reason: expect.stringMatching(/configuration entry with no capabilities/) });
     expect(byRef.get('swap#gpu-coder-3b')).toMatchObject({ selectable: true, kind: 'chat', canUseTools: true });
     expect(byRef.get('swap#bare-key')).toMatchObject({ selectable: true, kind: 'unqualified' });
     expect(byRef.get('swap#bge-m3')).toMatchObject({ selectable: false, code: 'embedding_only' });
@@ -85,6 +88,18 @@ describe('generic engine models: chat, embedding-only or unqualified', () => {
     const c = await listModelChoices(deps({ localai: new OpenAICompatibleAdapter('localai', localai.url) }));
     expect(c.engines.find((e) => e.id === 'localai')).toMatchObject({ reachable: true, residency: 'unknown', loaded: [] });
     for (const choice of c.choices.filter((x) => x.engine === 'localai')) expect(choice.loaded).toBeUndefined();
+  });
+});
+
+describe('Build 250: a reasoning model that only thinks is not an answer and not a speed number', () => {
+  it('the engine probe reports truncated with the cause, and keeps a real answer as ok', async () => {
+    const adapter = new OpenAICompatibleAdapter('localai', localai.url);
+    const thought = await adapter.infer('thinker', 'Say hi.', { maxTokens: 40 });
+    expect(thought).toMatchObject({ outcome: 'truncated', thoughtOnly: true, detail: expect.stringMatching(/thinking used the whole budget/) });
+    expect(thought.text ?? '').toBe('');
+    const answered = await adapter.infer('inkling-mini', 'Say hi.', { maxTokens: 40 });
+    expect(answered).toMatchObject({ outcome: 'ok', text: 'hi' });
+    expect(answered.thoughtOnly).toBeUndefined();
   });
 });
 

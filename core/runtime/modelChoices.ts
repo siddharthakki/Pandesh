@@ -16,7 +16,7 @@ import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { classifyOpenAIModel, type EngineAdapter, type EngineModelInfo, type EngineModelKind } from './inference/engineAdapters';
 import { getActiveEngineConfig, localModelRef, parseLocalModelRef, DEFAULT_LOCAL_ENGINE } from './inference/engineRegistry';
 
-export type ModelChoiceCode = 'engine_not_configured' | 'engine_unreachable' | 'model_not_installed' | 'embedding_only' | 'auto_unavailable';
+export type ModelChoiceCode = 'engine_not_configured' | 'engine_unreachable' | 'model_not_installed' | 'embedding_only' | 'not_servable' | 'auto_unavailable';
 
 export interface ModelChoiceVerdict {
   selectable: boolean;
@@ -104,6 +104,7 @@ export function autoVerdict(snapshot: Pick<ModelSnapshot, 'available' | 'models'
  */
 export function engineModelVerdict(engineId: string, info: EngineModelInfo): ModelChoiceVerdict & { note?: string } {
   if (info.kind === 'embedding') return { selectable: false, code: 'embedding_only', reason: `${info.id} is an embedding model: it turns text into vectors and cannot chat` };
+  if (info.kind === 'config_only') return { selectable: false, code: 'not_servable', reason: `${engineId} lists ${info.id} as a configuration entry with no capabilities: it cannot run this model itself` };
   if (info.kind === 'unqualified') return { selectable: true, note: `${engineId} does not say what this model can do: not yet checked for chat or tools` };
   return { selectable: true };
 }

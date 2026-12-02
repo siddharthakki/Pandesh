@@ -142,6 +142,7 @@ export function modelMenu(s: ModelSnapshot | null): { options: ModelOption[]; se
 function shortReason(reason: string | undefined): string {
   if (!reason) return 'cannot be used';
   if (/embedding model/i.test(reason)) return 'embedding only, cannot chat';
+  if (/configuration entry with no capabilities/i.test(reason)) return 'not runnable on this engine';
   if (/not answering/i.test(reason)) return 'engine not running';
   if (/not installed|not available/i.test(reason)) return 'not installed';
   return reason.length > 40 ? `${reason.slice(0, 39)}…` : reason;

@@ -34,17 +34,20 @@ export interface EngineAdapter {
   /** Asks the engine to drop the model. Verification of the freed memory is the coordinator's job (status read). */
   unload(model: string, opts?: { signal?: AbortSignal }): Promise<EngineOpResult>;
   /** One short generation, for qualification and health. */
-  infer(model: string, prompt: string, opts?: { numCtx?: number; maxTokens?: number; signal?: AbortSignal; timeoutMs?: number }): Promise<EngineOpResult & { text?: string; outputTokens?: number; firstTokenMs?: number }>;
+  infer(model: string, prompt: string, opts?: { numCtx?: number; maxTokens?: number; signal?: AbortSignal; timeoutMs?: number }): Promise<EngineOpResult & { text?: string; outputTokens?: number; firstTokenMs?: number; thoughtOnly?: boolean }>;
 }
 
 /**
  * Build 249 (review): what a generic engine's model is, from the engine's own listing only.
  *  - chat: the engine says it chats (LocalAI `capabilities: ["chat", ...]`) or takes tools (`function_calling`, `tools`);
  *  - embedding: the engine says embeddings only, or the id is an embedding/reranker model's name;
- *  - unqualified: the engine says nothing (llama-swap keys without metadata, LocalAI `capabilities: null`). It may well
- *    chat; Pandesh has not confirmed it, and the menu says so instead of guessing either way.
+ *  - unqualified: the engine says nothing (llama-swap keys without metadata). It may well chat; Pandesh has not
+ *    confirmed it, and the menu says so instead of guessing either way.
+ *  - config_only (Build 250): the engine's own capability route lists the model with `capabilities: null` (LocalAI's
+ *    entries for models another backend serves: tqLLM, Flash-Next, Strata). The engine says it cannot run it, so the
+ *    menu greys it out instead of offering a pick that fails.
  */
-export type EngineModelKind = 'chat' | 'embedding' | 'unqualified';
+export type EngineModelKind = 'chat' | 'embedding' | 'unqualified' | 'config_only';
 
 export interface EngineModelInfo {
   id: string;
@@ -56,7 +59,7 @@ export interface EngineModelInfo {
 
 const EMBEDDING_NAME = /(?:^|[-_/.:])(?:embed(?:ding|dings)?|bge|e5|gte|minilm|rerank(?:er)?|nomic-embed|mxbai-embed|granite-embedding)(?:$|[-_/.:\d])/i;
 
-export function classifyOpenAIModel(entry: { id: string; capabilities?: unknown; supported_parameters?: unknown; context_length?: unknown; context_size?: unknown }): EngineModelInfo {
+export function classifyOpenAIModel(entry: { id: string; capabilities?: unknown; supported_parameters?: unknown; context_length?: unknown; context_size?: unknown; capabilityRouteSaysNone?: boolean }): EngineModelInfo {
   const ctx = typeof entry.context_length === 'number' ? entry.context_length : typeof entry.context_size === 'number' ? entry.context_size : undefined;
   const params = Array.isArray(entry.supported_parameters) ? entry.supported_parameters.map(String) : [];
   const caps = entry.capabilities;
@@ -66,6 +69,7 @@ export function classifyOpenAIModel(entry: { id: string; capabilities?: unknown;
   const base = { id: entry.id, ...(ctx ? { contextLength: ctx } : {}) };
   if (list.includes('chat') || list.includes('completion') || tools) return { ...base, kind: 'chat', ...(tools ? { tools: true } : {}) };
   if (list.some((c) => c.startsWith('embed')) || obj.embeddings === true || obj.embedding === true || EMBEDDING_NAME.test(entry.id)) return { ...base, kind: 'embedding' };
+  if (entry.capabilityRouteSaysNone) return { ...base, kind: 'config_only' };
   return { ...base, kind: 'unqualified' };
 }
 
@@ -198,7 +202,12 @@ export class OpenAICompatibleAdapter implements EngineAdapter {
     if (caps.res?.ok) {
       try {
         const byId = new Map(((JSON.parse(caps.text) as { data?: Array<Record<string, unknown> & { id: string }> }).data ?? []).map((m) => [m.id, m]));
-        entries = entries.map((e) => (byId.has(e.id) ? { ...e, ...byId.get(e.id)! } : e));
+        // An explicit `capabilities: null` on the capability route is the engine saying it cannot run this entry.
+        entries = entries.map((e) => {
+          const c = byId.get(e.id);
+          if (!c) return e;
+          return { ...e, ...c, ...(c.capabilities === null ? { capabilityRouteSaysNone: true } : {}) };
+        });
       } catch { /* the plain listing stands */ }
     }
     return entries.map((e) => classifyOpenAIModel(e));
@@ -226,10 +235,20 @@ export class OpenAICompatibleAdapter implements EngineAdapter {
       signal: opts.signal, timeoutMs: opts.timeoutMs ?? 120_000,
     });
     if (!r.res?.ok) return { outcome: classifyEngineFailure({ status: r.res?.status, text: r.text, errorCode: r.errorCode, timedOut: r.timedOut }), engine: this.id, model, latencyMs: r.ms, detail: r.text.slice(0, 300) };
-    let body: { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; usage?: { completion_tokens?: number } } = {};
+    type Msg = { content?: string | null; reasoning_content?: string | null; reasoning?: string | null; reasoning_text?: string | null };
+    let body: { choices?: Array<{ message?: Msg; finish_reason?: string }>; usage?: { completion_tokens?: number } } = {};
     try { body = JSON.parse(r.text); } catch { return { outcome: 'engine_down' as const, engine: this.id, model, latencyMs: r.ms, detail: 'the engine did not answer with JSON' }; }
     const choice = body.choices?.[0];
-    return { outcome: choice?.finish_reason === 'length' && opts.maxTokens !== 1 ? 'truncated' as const : 'ok' as const, engine: this.id, model, latencyMs: r.ms, text: choice?.message?.content, outputTokens: body.usage?.completion_tokens };
+    const text = choice?.message?.content ?? undefined;
+    const reasoningChars = String(choice?.message?.reasoning_content ?? choice?.message?.reasoning ?? choice?.message?.reasoning_text ?? '').length;
+    const truncated = choice?.finish_reason === 'length' && opts.maxTokens !== 1;
+    // Build 250 (LocalAI, live 2026-12-02): a reasoning model can spend every token thinking even with thinking off and
+    // return empty content. That is not an answer and not a speed number; say why.
+    const thoughtOnly = truncated && !String(text ?? '').trim() && reasoningChars > 0;
+    return {
+      outcome: truncated ? 'truncated' as const : 'ok' as const, engine: this.id, model, latencyMs: r.ms, text, outputTokens: body.usage?.completion_tokens,
+      ...(thoughtOnly ? { detail: `thinking used the whole budget (${reasoningChars} reasoning characters, no answer)`, thoughtOnly: true } : {}),
+    };
   }
 }
 
