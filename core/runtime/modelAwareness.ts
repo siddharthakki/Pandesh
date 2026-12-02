@@ -215,6 +215,8 @@ export function renderModelSummary(snap: ModelSnapshot): string {
   const active = snap.models.find((m) => m.selected);
   if (snap.selectedKind === 'cloud' && snap.selected) lines.push(`- Active: ${snap.selected} (a cloud model the user picked; its abilities are not listed here; private files, screens and messages are never given to it).`);
   else if (active) lines.push(`- Active: ${active.name}${active.loaded ? ' (loaded)' : ''} — ${abilities(active)}.`);
+  // Build 250: `<engine>#<model>` runs on another local engine; it is never in Ollama's list, and that is not a fault.
+  else if (snap.selected && snap.selected.indexOf('#') > 0) lines.push(`- Active: ${snap.selected.slice(snap.selected.indexOf('#') + 1)} on the local engine ${snap.selected.slice(0, snap.selected.indexOf('#'))} (not an Ollama model; the list below is Ollama's).`);
   else if (snap.selected) lines.push(`- Active: ${snap.selected} (not found among the installed models).`);
   const others = snap.models.filter((m) => !m.selected && m.autoEligible);
   const seers = others.filter((m) => m.canSee);
