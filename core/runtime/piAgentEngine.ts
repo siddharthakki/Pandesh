@@ -217,7 +217,8 @@ export function stepCeilingReply(partial: string, ceiling: { modelCalls: number;
   const counts = new Map<string, number>();
   for (const t of toolsRun) counts.set(t, (counts.get(t) ?? 0) + 1);
   const did = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([t, n]) => `${t} ×${n}`).join(', ');
-  const head = `I stopped after ${ceiling.modelCalls} model steps and ${ceiling.toolCalls} tool calls without finishing, so this task is NOT done.`;
+  // Worded so no action-claim check mistakes it for "I stopped <a process>".
+  const head = `This task is NOT done: it reached the limit for one turn (${ceiling.modelCalls} model steps, ${ceiling.toolCalls} tool calls) before finishing.`;
   const body = did ? ` What I ran: ${did}.` : '';
   const next = ' Say "continue" to carry on from here, or narrow the request (one folder, one file, one step) so it fits in one turn.';
   const kept = partial.trim() ? `${partial.trim()}\n\n` : '';
@@ -1409,6 +1410,17 @@ export class PiAgentEngine implements EngineAdapter {
     /** Every model call of this turn, local (Ollama metrics) or cloud (Build 246: counted too, so step_finish is true). */
     const modelCalls: Array<Partial<OllamaCallMetrics> & { totalMs: number; provider?: string; textChars?: number; reasoningChars?: number }> = [];
     const cloudModelKey = cloudTarget ? `${cloudTarget.provider}::${selectedModel}` : '';
+    // Build 248: a hard ceiling per turn, enforced where every model call is recorded (and where tools finish). Production
+    // 2026-12-01: one turn ran 221 model calls; the end-to-end test looped 2,641 times when only tool ends were checked.
+    let toolExecutions = 0;
+    let stepCeiling: { modelCalls: number; toolCalls: number } | null = null;
+    let stopTurnForCeiling: (() => void) | null = null;
+    const enforceStepCeiling = (): void => {
+      if (stepCeiling || (modelCalls.length < PI_MAX_MODEL_CALLS_PER_TURN && toolExecutions < PI_MAX_TOOL_CALLS_PER_TURN)) return;
+      stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions };
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_reached', { ...stepCeiling, maxModelCalls: PI_MAX_MODEL_CALLS_PER_TURN, maxToolCalls: PI_MAX_TOOL_CALLS_PER_TURN }, actor);
+      stopTurnForCeiling?.();
+    };
     const piFetch: typeof fetch = cloudTarget ? createPiCloudFetch({
       fetchFn: ctx.cloud?.fetchFn,
       provider: cloudTarget.provider,
@@ -1420,6 +1432,7 @@ export class PiAgentEngine implements EngineAdapter {
         });
         if ((call.reasoningChars ?? 0) > 0) cloudModelsThatThink.add(cloudModelKey);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, ...call }, actor);
+        enforceStepCeiling();
       },
     }) : createPiOllamaFetch({
       baseUrl: ollamaRoot,
@@ -1441,6 +1454,7 @@ export class PiAgentEngine implements EngineAdapter {
         modelCalls.push(m);
         console.log(`[karkedikha-core ${new Date().toISOString()}] attemptId=${attemptId} stage=model_call model=${m.model} numCtx=${m.numCtx} think=${m.think} promptTokens=${m.promptTokens} promptMs=${m.promptMs} outputTokens=${m.outputTokens} generationMs=${m.generationMs} loadMs=${m.loadMs} firstTokenMs=${m.firstTokenMs} totalMs=${m.totalMs} toolCalls=${m.toolCalls} tools=${m.toolDefinitions} chars=${JSON.stringify(m.chars)} status=${m.status}`);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { ...m }, actor);
+        enforceStepCeiling();
       },
     });
 
@@ -7020,6 +7034,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         return undefined;
       },
     });
+    stopTurnForCeiling = () => agent.abort();
 
     // Subscribe to token streaming to publish deltas to the UI
     // A model that keeps calling tools this turn does not have can never finish; stop it instead of spending minutes of GPU
@@ -7027,8 +7042,6 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     let unknownToolStreak = 0;
     // Build 248: a hard ceiling per turn. Production 2026-12-01: one turn ran 221 model calls and 218 tool calls. At the
     // ceiling the turn stops and says honestly how far it got, instead of looping on.
-    let toolExecutions = 0;
-    let stepCeiling: { modelCalls: number; toolCalls: number } | null = null;
     // Live-activity signals: counts and phase names only, never model text, reasoning or tool arguments. One event per
     // pass boundary and one per phase change, so a long pass is visible without token-by-token noise.
     let passNo = 0;
@@ -7063,11 +7076,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             agent.abort();
           }
           toolExecutions += 1;
-          if (!stepCeiling && (modelCalls.length >= PI_MAX_MODEL_CALLS_PER_TURN || toolExecutions >= PI_MAX_TOOL_CALLS_PER_TURN)) {
-            stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions };
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_reached', { ...stepCeiling, maxModelCalls: PI_MAX_MODEL_CALLS_PER_TURN, maxToolCalls: PI_MAX_TOOL_CALLS_PER_TURN }, actor);
-            agent.abort();
-          }
+          enforceStepCeiling();
         }
         if (event.type === 'message_update') {
           // pi-ai text_delta carries `delta` as a string; thinking/toolcall

@@ -26,7 +26,12 @@ import type { CoreDatabase } from '../db/connection';
 import { CoreError } from './errors';
 import { nowIso } from './ids';
 
-export const TASK_OUTCOME_STATUSES = ['in_progress', 'satisfied', 'partial', 'blocked'] as const;
+/**
+ * in_progress, then exactly one of: satisfied (requested work done and verified by evidence), answered (a question was
+ * answered: NOT evidence of completed work), partial (work remains), blocked (a dependency or permission prevented it),
+ * failed (execution failed). Build 248 added answered and failed (reviewer 2026-12-02).
+ */
+export const TASK_OUTCOME_STATUSES = ['in_progress', 'satisfied', 'answered', 'partial', 'blocked', 'failed'] as const;
 export type TaskOutcomeStatus = (typeof TASK_OUTCOME_STATUSES)[number];
 
 /**
@@ -246,6 +251,12 @@ export function updateTaskOutcome(db: CoreDatabase, input: UpdateTaskOutcomeInpu
   if (status === 'satisfied' && evidence.length === 0) {
     throw new CoreError('invalid_request', 'a task can only be satisfied with evidence that the work happened');
   }
+  if (status === 'answered' && evidence.length === 0) {
+    throw new CoreError('invalid_request', 'an answered task must point at the answer');
+  }
+  if (status === 'failed' && !blocker) {
+    throw new CoreError('invalid_request', 'a failed task must say why it failed');
+  }
   if (status === 'blocked' && !blocker) {
     throw new CoreError('invalid_request', 'a blocked task must say what blocks it');
   }
@@ -434,8 +445,8 @@ export function finalizeTaskOutcome(
     }
     return updateTaskOutcome(db, {
       attemptId,
-      // An answered request is done: the answer message is the evidence (it used to stay in_progress forever).
-      status: existing.status === 'in_progress' ? 'satisfied' : existing.status,
+      // An answered request is ANSWERED, not verified work (it used to stay in_progress forever).
+      status: existing.status === 'in_progress' ? 'answered' : existing.status,
       evidence,
       summary: existing.summary ?? outcome.reason,
     });
@@ -490,7 +501,7 @@ export function closeOpenTaskOutcome(db: CoreDatabase, attemptId: string, termin
   const why = String(reason ?? '').trim();
   if (terminal === 'failed') {
     return updateTaskOutcome(db, {
-      attemptId, status: 'blocked', evidence: existing.evidence,
+      attemptId, status: 'failed', evidence: existing.evidence,
       blocker: (why ? `the task failed: ${why}` : 'the task failed').slice(0, TASK_OUTCOME_MAX_BLOCKER),
       nextAction: existing.nextAction ?? 'Ask again; if it fails the same way, the reason above says what to fix.',
       summary: existing.summary ?? undefined,

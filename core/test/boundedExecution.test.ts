@@ -27,11 +27,11 @@ const open = (id: string) => ensureTaskOutcome(db, { attemptId: id, conversation
 const conversational = { verdict: 'conversational' as const, reason: 'answered', performed: [], refused: [], failed: [] };
 
 describe('task outcomes close when the turn ends', () => {
-  it('an answered question is satisfied, with the answer as evidence', () => {
+  it('an answered question is answered (not satisfied), with the answer as evidence', () => {
     open('a1');
     finalizeTaskOutcome(db, 'a1', conversational, { answerMessageId: 'msg_1' });
     const o = getTaskOutcome(db, 'a1')!;
-    expect(o.status).toBe('satisfied');
+    expect(o.status).toBe('answered');
     expect(o.evidence).toEqual([{ kind: 'answer', reference: 'msg_1' }]);
   });
 
@@ -41,11 +41,11 @@ describe('task outcomes close when the turn ends', () => {
     expect(getTaskOutcome(db, 'a2')!.status).toBe('partial');
   });
 
-  it('a failed attempt closes its open outcome as blocked with the failure reason', () => {
+  it('a failed attempt closes its open outcome as failed with the reason (not blocked)', () => {
     open('a3');
     closeOpenTaskOutcome(db, 'a3', 'failed', 'the model could not be loaded');
     const o = getTaskOutcome(db, 'a3')!;
-    expect(o.status).toBe('blocked');
+    expect(o.status).toBe('failed');
     expect(o.blocker).toMatch(/could not be loaded/);
   });
 
@@ -60,7 +60,7 @@ describe('task outcomes close when the turn ends', () => {
     open('a5');
     finalizeTaskOutcome(db, 'a5', conversational, { answerMessageId: 'msg_5' });
     closeOpenTaskOutcome(db, 'a5', 'failed', 'late failure');
-    expect(getTaskOutcome(db, 'a5')!.status).toBe('satisfied');
+    expect(getTaskOutcome(db, 'a5')!.status).toBe('answered');
     expect(closeOpenTaskOutcome(db, 'missing', 'failed', 'x')).toBeUndefined();
   });
 });
@@ -74,7 +74,7 @@ describe('the step ceiling', () => {
   it('says honestly that the task is not done, what ran, and how to go on', () => {
     const reply = stepCeilingReply('Found 3 of the 10 invoices so far.', { modelCalls: 30, toolCalls: 41 }, ['read_file', 'read_file', 'search_content', 'read_file']);
     expect(reply).toMatch(/^Found 3 of the 10 invoices so far\./);
-    expect(reply).toMatch(/30 model steps and 41 tool calls/);
+    expect(reply).toMatch(/30 model steps, 41 tool calls/);
     expect(reply).toMatch(/NOT done/);
     expect(reply).toMatch(/read_file ×3, search_content ×1/);
     expect(reply).toMatch(/"continue"/);
