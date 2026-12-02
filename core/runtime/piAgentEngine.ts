@@ -6823,10 +6823,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const run = tool?.execute;
       if (typeof run !== 'function') continue;
       tool.execute = async (...args: unknown[]) => {
-        if (stepCeiling) {
+        // The budget is reserved before the tool runs, so parallel calls and Core's own direct calls cannot pass 80.
+        if (stepCeiling || toolExecutions >= PI_MAX_TOOL_CALLS_PER_TURN) {
+          enforceStepCeiling();
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_step_ceiling', { tool: tool.name }, actor);
           return { content: [{ type: 'text', text: 'Not run: this turn reached its step limit.' }], isError: true };
         }
+        toolExecutions += 1;
         return run.apply(tool, args);
       };
     }
@@ -7100,7 +7103,6 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_loop_stopped', { toolName: String(event.toolName ?? ''), streak: unknownToolStreak }, actor);
             agent.abort();
           }
-          toolExecutions += 1;
           enforceStepCeiling();
         }
         if (event.type === 'message_update') {
@@ -8316,6 +8318,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
     }
     // Build 248 review: a recovery path above may have replaced the reply; a turn stopped at the ceiling still says so.
+    // The ceiling is read again here: one reached during a recovery path (after the snapshot above) counts the same.
+    const ceilingNow = stepCeiling as { modelCalls: number; toolCalls: number } | null;
+    if (ceilingNow && !ceilingReply && !signal?.aborted) {
+      ceilingReply = stepCeilingReply(finalReply, ceilingNow, toolCallsRecorded.map((t) => t.tool));
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unfinished', { reason: 'step_ceiling', during: 'recovery', model: selectedModel, toolsRun: toolCallsRecorded.length, modelCalls: ceilingNow.modelCalls, toolCalls: ceilingNow.toolCalls }, actor);
+    }
     if (ceilingReply && !finalReply.includes('This task is NOT done: it reached the limit for one turn')) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_reply_restored', {}, actor);
       finalReply = ceilingReply;

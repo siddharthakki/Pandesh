@@ -19,12 +19,16 @@ import { ensureTaskOutcome, getTaskOutcome } from '../domain/taskOutcomes';
 import { startScriptedOllama, type ScriptedOllama } from './support/scriptedOllama';
 
 let model: ScriptedOllama;
+let parallel = 1;
 let previousUrl: string | undefined;
 let engine: typeof import('../runtime/piAgentEngine');
 
 beforeAll(async () => {
   // Never stops on its own: every model call asks for one more calculation.
-  model = await startScriptedOllama(() => ({ tool: { name: 'calculate', args: { expression: '1+1' } } }));
+  // Never stops on its own: every model call asks for more calculations (several at once when `parallel` is set).
+  model = await startScriptedOllama(() => (parallel > 1
+    ? { tools: Array.from({ length: parallel }, (_, i) => ({ name: 'calculate', args: { expression: `${i}+1` } })) }
+    : { tool: { name: 'calculate', args: { expression: '1+1' } } }));
   previousUrl = process.env.KARKEDIKHA_OLLAMA_URL;
   process.env.KARKEDIKHA_OLLAMA_URL = model.url;
   engine = await import('../runtime/piAgentEngine');
@@ -42,6 +46,7 @@ describe('a looping agent stops at the step ceiling', () => {
     db = openDatabase(path.join(dir, 'core.db'));
     runMigrations(db);
     model.calls.length = 0;
+    parallel = 1;
   });
   afterEach(() => { try { db.close(); } catch {} fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -69,6 +74,28 @@ describe('a looping agent stops at the step ceiling', () => {
     const reply = String((result as { reply?: string }).reply ?? '');
     expect(reply).toMatch(/NOT done/);
     expect(reply).toMatch(/calculate ×\d+/);
+    expect(getTaskOutcome(db, att.id)?.status).toBe('partial');
+  }, 60_000);
+
+  it('reserves the tool budget before execution: parallel calls never pass the tool limit', async () => {
+    parallel = 7;
+    const message = 'Add many numbers at once, again and again.';
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' });
+    appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' });
+    const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: message, requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: `turn_${Math.random()}` });
+    const att = createAttempt(db, { requestId: req.id, kind: 'baat_kar', actor: 'client:desktop' });
+    ensureTaskOutcome(db, { attemptId: att.id, conversationId: conv.id, requestId: req.id, objective: message });
+    const fence = acquireFence(db, att.id, { owner: 'test', actor: 'test' });
+    const result = await new engine.PiAgentEngine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model' } as never);
+    const events = db.all<{ eventType: string; metadata: string }>('SELECT eventType, metadata FROM runtime_events WHERE entityId = ? ORDER BY sequence', [att.id]);
+    const ceiling = events.filter((e) => e.eventType === 'step_ceiling_reached').map((e) => JSON.parse(e.metadata) as { modelCalls: number; toolCalls: number });
+    expect(ceiling).toHaveLength(1);
+    expect(ceiling[0].toolCalls).toBe(engine.PI_MAX_TOOL_CALLS_PER_TURN);
+    const toolRuns = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tool_invocations WHERE attemptId = ? AND toolName = 'calculate' AND status = 'succeeded'", [att.id])!.n;
+    expect(toolRuns).toBeGreaterThanOrEqual(engine.PI_MAX_TOOL_CALLS_PER_TURN - 7);
+    expect(toolRuns).toBeLessThanOrEqual(engine.PI_MAX_TOOL_CALLS_PER_TURN);
+    expect(model.calls.length).toBeLessThan(engine.PI_MAX_MODEL_CALLS_PER_TURN);
+    expect(String((result as { reply?: string }).reply ?? '')).toMatch(/NOT done/);
     expect(getTaskOutcome(db, att.id)?.status).toBe('partial');
   }, 60_000);
 });
