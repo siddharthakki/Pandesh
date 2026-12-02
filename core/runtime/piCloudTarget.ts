@@ -136,13 +136,17 @@ export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof
       try { response = await base(input, init); } finally { clearTimeout(waiting); }
       const streamed = Boolean(init?.body && /"stream"\s*:\s*true/.test(String(init.body)));
       if (!streamed || !response.ok || !response.body) {
+        // Build 250 (review): a whole (non-streamed) answer or an error body is read here under the same silence limit,
+        // so a provider that sends headers and then stalls is stopped too. The caller gets the body already read.
+        const bodyTimer = setTimeout(() => silence.abort(new ModelSilenceError(options.provider, silenceMs, 'stream')), silenceMs);
+        let text = '';
+        try { text = await response.text(); } finally { clearTimeout(bodyTimer); }
         const tally = new CompletionTally();
-        if (!streamed && response.ok) { try { tally.add(await response.clone().json()); } catch { /* not JSON */ } }
+        if (!streamed && response.ok) { try { tally.add(JSON.parse(text)); } catch { /* not JSON */ } }
         // Build 249: a refused call keeps the server's own reason ("request (5015 tokens) exceeds the available context size").
-        let error: string | undefined;
-        if (!response.ok) { try { error = providerErrorMessage(await response.clone().text()); } catch { /* unreadable body */ } }
+        const error = !response.ok ? providerErrorMessage(text) : undefined;
         options.onCall?.({ provider: options.provider, status: response.status, totalMs: Date.now() - started, maxTokens, ...tally.counts(), ...(error ? { error } : {}) });
-        return response;
+        return new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers });
       }
       const tally = new CompletionTally();
       const decoder = new TextDecoder();

@@ -16,6 +16,7 @@ beforeAll(async () => {
   server = http.createServer((req, res) => {
     open.push(res);
     if (req.url === '/silent') return; // never answers
+    if (req.url === '/headers-only') { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"choices":'); return; } // headers, then the body stalls
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { reasoning_content: 'Let me think' }, finish_reason: null }] })}\n\n`);
     if (req.url === '/stall') return; // one chunk, then silence
@@ -53,6 +54,16 @@ describe('a model call that goes silent is stopped with the cause', () => {
     const res = await f(`${url}/stall`, { method: 'POST', body });
     expect(res.ok).toBe(true);
     await expect(readAll(res)).rejects.toThrow(/in the middle of the answer/);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ status: 'error', error: expect.stringMatching(/no data from nvidia/) });
+  });
+
+  it('a non-streamed answer whose body stalls after the headers is stopped too (review of #176)', async () => {
+    const calls: PiCloudCall[] = [];
+    const f = createPiCloudFetch({ provider: 'nvidia', silenceLimitMs: 300, onCall: (c) => calls.push(c) });
+    const started = Date.now();
+    await expect(f(url + '/headers-only', { method: 'POST', body: JSON.stringify({ model: 'm', stream: false, messages: [] }) })).rejects.toBeInstanceOf(ModelSilenceError);
+    expect(Date.now() - started).toBeLessThan(3_000);
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ status: 'error', error: expect.stringMatching(/no data from nvidia/) });
   });
