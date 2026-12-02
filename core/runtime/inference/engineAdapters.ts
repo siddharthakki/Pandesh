@@ -24,6 +24,8 @@ export interface EngineAdapter {
   readonly id: string;
   readonly baseUrl: string;
   listModels(): Promise<string[]>;
+  /** Build 249: the models, or null when the engine did not answer (listModels says [] for both). */
+  listModelsOrNull?(): Promise<string[] | null>;
   /** Resident models with what the engine reports (VRAM when it can say). */
   resident(): Promise<Array<{ model: string; vramBytes?: number; sizeBytes?: number; contextLength?: number }> | undefined>;
   load(model: string, opts: { numCtx?: number; keepAlive?: string; signal?: AbortSignal; timeoutMs?: number }): Promise<EngineOpResult>;
@@ -134,40 +136,38 @@ export class OllamaAdapter implements EngineAdapter {
 }
 
 /**
- * llama-swap (InferenceLab, :18090): an OpenAI-compatible proxy that starts the backend for a model key on first use.
- * Unload path is configurable until InferenceLab confirms the v270 endpoint (`/api/models/unload/<key>`, else `/unload`).
+ * Any OpenAI-compatible local server (Build 249): LocalAI, llama.cpp `llama-server`, vLLM-style servers. Models come
+ * from `/v1/models`; the server loads a model on its first request. It reports no residency and has no unload API, so
+ * those are honest "unknown" / "unsupported" outcomes instead of guesses.
  */
-export class LlamaSwapAdapter implements EngineAdapter {
-  readonly id = 'llama-swap';
-  constructor(readonly baseUrl: string = 'http://127.0.0.1:18090', private readonly unloadPath: (key: string) => string = (key) => `/api/models/unload/${encodeURIComponent(key)}`) {
+export class OpenAICompatibleAdapter implements EngineAdapter {
+  constructor(readonly id: string, readonly baseUrl: string) {
     assertLoopbackUrl(baseUrl);
   }
 
   async listModels(): Promise<string[]> {
+    return (await this.listModelsOrNull()) ?? [];
+  }
+
+  async listModelsOrNull(): Promise<string[] | null> {
     const r = await bounded(`${this.baseUrl}/v1/models`, { timeoutMs: 3_000 });
-    if (!r.res?.ok) return [];
-    return ((JSON.parse(r.text) as { data?: Array<{ id: string }> }).data ?? []).map((m) => m.id);
+    if (!r.res?.ok) return null;
+    try { return ((JSON.parse(r.text) as { data?: Array<{ id: string }> }).data ?? []).map((m) => m.id); } catch { return null; }
   }
 
   async resident(): Promise<Array<{ model: string }> | undefined> {
-    const r = await bounded(`${this.baseUrl}/running`, { timeoutMs: 1_500 });
-    if (!r.res?.ok) return undefined;
-    return ((JSON.parse(r.text) as { running?: Array<{ model: string; state: string }> }).running ?? []).filter((m) => m.state === 'ready').map((m) => ({ model: m.model }));
+    return undefined;
   }
 
   async load(model: string, opts: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<EngineOpResult> {
-    // llama-swap loads on the first request; a 1-token completion is the load.
+    // The server loads on the first request; a 1-token completion is the load.
     const r = await this.infer(model, 'ok', { maxTokens: 1, signal: opts.signal, timeoutMs: opts.timeoutMs ?? 600_000 });
     if (r.outcome !== 'ok' && r.outcome !== 'truncated') return r;
-    const ready = (await this.resident())?.some((m) => m.model === model);
-    return { outcome: ready ? 'ok' : 'engine_down', engine: this.id, model, latencyMs: r.latencyMs, detail: ready ? undefined : 'not in /running after load' };
+    return { outcome: 'ok', engine: this.id, model, latencyMs: r.latencyMs };
   }
 
-  async unload(model: string, opts: { signal?: AbortSignal } = {}): Promise<EngineOpResult> {
-    const r = await bounded(`${this.baseUrl}${this.unloadPath(model)}`, { method: 'POST', signal: opts.signal, timeoutMs: 30_000 });
-    if (!r.res?.ok) return { outcome: classifyEngineFailure({ status: r.res?.status, text: r.text, errorCode: r.errorCode, timedOut: r.timedOut }), engine: this.id, model, latencyMs: r.ms, detail: r.text.slice(0, 300) };
-    const still = (await this.resident())?.some((m) => m.model === model);
-    return { outcome: still ? 'unload_unverified' : 'ok', engine: this.id, model, latencyMs: r.ms };
+  async unload(model: string): Promise<EngineOpResult> {
+    return { outcome: 'unsupported', engine: this.id, model, latencyMs: 0, detail: 'this engine has no unload API' };
   }
 
   async infer(model: string, prompt: string, opts: { maxTokens?: number; signal?: AbortSignal; timeoutMs?: number } = {}) {
@@ -177,8 +177,40 @@ export class LlamaSwapAdapter implements EngineAdapter {
       signal: opts.signal, timeoutMs: opts.timeoutMs ?? 120_000,
     });
     if (!r.res?.ok) return { outcome: classifyEngineFailure({ status: r.res?.status, text: r.text, errorCode: r.errorCode, timedOut: r.timedOut }), engine: this.id, model, latencyMs: r.ms, detail: r.text.slice(0, 300) };
-    const body = JSON.parse(r.text) as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; usage?: { completion_tokens?: number } };
+    let body: { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; usage?: { completion_tokens?: number } } = {};
+    try { body = JSON.parse(r.text); } catch { return { outcome: 'engine_down' as const, engine: this.id, model, latencyMs: r.ms, detail: 'the engine did not answer with JSON' }; }
     const choice = body.choices?.[0];
     return { outcome: choice?.finish_reason === 'length' && opts.maxTokens !== 1 ? 'truncated' as const : 'ok' as const, engine: this.id, model, latencyMs: r.ms, text: choice?.message?.content, outputTokens: body.usage?.completion_tokens };
+  }
+}
+
+/**
+ * llama-swap (InferenceLab, :18090): an OpenAI-compatible proxy that starts the backend for a model key on first use,
+ * plus its own residency (`/running`) and unload endpoints.
+ * Unload path is configurable until InferenceLab confirms the v270 endpoint (`/api/models/unload/<key>`, else `/unload`).
+ */
+export class LlamaSwapAdapter extends OpenAICompatibleAdapter {
+  constructor(baseUrl: string = 'http://127.0.0.1:18090', private readonly unloadPath: (key: string) => string = (key) => `/api/models/unload/${encodeURIComponent(key)}`, id = 'llama-swap') {
+    super(id, baseUrl);
+  }
+
+  override async resident(): Promise<Array<{ model: string }> | undefined> {
+    const r = await bounded(`${this.baseUrl}/running`, { timeoutMs: 1_500 });
+    if (!r.res?.ok) return undefined;
+    try { return ((JSON.parse(r.text) as { running?: Array<{ model: string; state: string }> }).running ?? []).filter((m) => m.state === 'ready').map((m) => ({ model: m.model })); } catch { return undefined; }
+  }
+
+  override async load(model: string, opts: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<EngineOpResult> {
+    const r = await super.load(model, opts);
+    if (r.outcome !== 'ok') return r;
+    const ready = (await this.resident())?.some((m) => m.model === model);
+    return { outcome: ready ? 'ok' : 'engine_down', engine: this.id, model, latencyMs: r.latencyMs, detail: ready ? undefined : 'not in /running after load' };
+  }
+
+  override async unload(model: string, opts: { signal?: AbortSignal } = {}): Promise<EngineOpResult> {
+    const r = await bounded(`${this.baseUrl}${this.unloadPath(model)}`, { method: 'POST', signal: opts.signal, timeoutMs: 30_000 });
+    if (!r.res?.ok) return { outcome: classifyEngineFailure({ status: r.res?.status, text: r.text, errorCode: r.errorCode, timedOut: r.timedOut }), engine: this.id, model, latencyMs: r.ms, detail: r.text.slice(0, 300) };
+    const still = (await this.resident())?.some((m) => m.model === model);
+    return { outcome: still ? 'unload_unverified' : 'ok', engine: this.id, model, latencyMs: r.ms };
   }
 }

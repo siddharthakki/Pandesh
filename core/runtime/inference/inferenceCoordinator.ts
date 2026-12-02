@@ -341,6 +341,16 @@ export class InferenceCoordinator implements FitOracle {
    * status command. Undefined when leasing is off (nothing is read), status is unknown, or the status is older than
    * decideAcquire accepts (it would refuse every model as stale, which is not a fit verdict).
    */
+  /** Build 249: the configured engine with this id (undefined when not configured). */
+  engine(id: string): EngineAdapter | undefined {
+    return Object.prototype.hasOwnProperty.call(this.deps.engines, id) ? this.deps.engines[id] : undefined;
+  }
+
+  /** Build 249: every configured engine id. */
+  engineIds(): string[] {
+    return Object.keys(this.deps.engines);
+  }
+
   async previewFit(models: ReadonlyArray<{ model: string; engine: string; numCtx: number }>, opts: { cachedOnly?: boolean } = {}): Promise<ReadonlyMap<string, Decision> | undefined> {
     if (this.mode === 'off') return undefined;
     const snap = await this.snapshot(false, undefined, opts.cachedOnly);

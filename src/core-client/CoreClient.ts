@@ -86,6 +86,15 @@ const BASE_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_ATTEMPTS = 5;
 const HEARTBEAT_STALE_MS = 45_000; // no server ping/pong/message for this long => assume dead, reconnect
 
+/** Build 249: GET /v1/models/choices (core/runtime/modelChoices.ts). */
+export interface DesktopModelChoicesWire {
+  at: string;
+  auto: { selectable: boolean; code?: string; reason?: string };
+  engines: Array<{ id: string; label: string; kind: string; baseUrl: string; reachable: boolean; modelCount: number; loaded: string[] }>;
+  choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; code?: string; reason?: string; note?: string; loaded?: boolean; canSee?: boolean; canUseTools?: boolean }>;
+  problems: string[];
+}
+
 export interface CoreClientOptions {
   baseUrl: string;
   token: string;
@@ -1033,6 +1042,15 @@ export class CoreClient {
   }
 
   /** Durable task rows for the Tasks screen: status, model, worker, current activity, last event. */
+  /** Build 249: every model on every configured local engine with Core's verdict; `ref` checks one reference. */
+  async getModelChoices(): Promise<DesktopModelChoicesWire> {
+    return this.request('/v1/models/choices');
+  }
+
+  async checkModelChoice(ref: string): Promise<{ ref: string; selectable: boolean; code?: string; reason?: string }> {
+    return this.request('/v1/models/choices', { query: { ref } });
+  }
+
   async getTaskOverview(limit = 20): Promise<{ tasks: TaskOverviewRow[] }> {
     return this.request('/v1/tasks/overview', { query: { limit } });
   }

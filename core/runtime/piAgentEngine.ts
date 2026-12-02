@@ -143,6 +143,9 @@ import { ensureModelResident } from './ollamaResidency';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
 import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, TOOL_RESULT_MODEL_CAP_CHARS } from './contextBudget';
 import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFetch';
+import { parseLocalModelRef } from './inference/engineRegistry';
+import { checkModelChoice, type ModelChoiceVerdict } from './modelChoices';
+import { isApprovedLocalModel } from '../shared/approvedModels';
 import { createPiCloudFetch, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { toolsWithheldForOwnData } from './chatToolSelection';
@@ -1352,7 +1355,13 @@ export class PiAgentEngine implements EngineAdapter {
     const cloudTarget = ctx.provider && ctx.provider !== 'ollama'
       ? resolvePiCloudTarget({ provider: ctx.provider, context: ctx.cloud?.context, credentials: ctx.cloud?.credentials })
       : null;
-    noteActiveModel(selectedModel, cloudTarget ? cloudTarget.provider : 'ollama');
+    // Build 249: a local model on another engine (`llama-swap#qwen-3b`, `localai#x`) runs over that engine's own
+    // OpenAI-compatible API; a bare id stays on Ollama exactly as before. An engine that is not configured fails here.
+    const localRef = cloudTarget ? null : parseLocalModelRef(selectedModel);
+    const otherEngineId = localRef && localRef.engine !== 'ollama' ? localRef.engine : null;
+    const otherEngine = otherEngineId ? getActiveInferenceCoordinator()?.engine(otherEngineId) : undefined;
+    const engineModel = otherEngineId && localRef ? localRef.model : selectedModel;
+    noteActiveModel(selectedModel, cloudTarget ? cloudTarget.provider : (otherEngineId ?? 'ollama'));
     // Build 247: remembered folder reads ("Always allow reading this folder (90 days)"), local turns only.
     const rememberedReadRoots = new Set<string>();
     /** Build 247: where this turn's time went, so file work is measured apart from waiting and the model. */
@@ -1368,14 +1377,42 @@ export class PiAgentEngine implements EngineAdapter {
     // needs no model, and the 2026-12-01 scratch smoke spent 18.3 s loading before a 2 s deterministic save. If the save
     // turns out not to apply, the same load runs right before the first model call.
     const loadLocalModelOnce = async (): Promise<{ success: false; reply: string } | null> => {
+      // Build 249: checked here, when a model is really needed (answers that need none never pay for it).
+      if (otherEngineId && !otherEngine) {
+        const reason = `${selectedModel} needs the local engine "${otherEngineId}", which is not configured on this PC`;
+        try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+        return { success: false, reply: `${reason}. Nothing was run, and no other model was substituted.` };
+      }
+      // Build 249: the same rules the model menu uses (modelChoices.ts). An approved Ollama model always passes, so Auto pays nothing.
+      if (localRef && !(localRef.engine === 'ollama' && isApprovedLocalModel(localRef.model))) {
+        const verdict = await checkModelChoice(selectedModel).catch(() => ({ selectable: true } as ModelChoiceVerdict));
+        if (!verdict.selectable) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_choice_refused', { model: selectedModel, code: verdict.code, reason: verdict.reason }, actor);
+          const reason = `${selectedModel} cannot run this turn: ${verdict.reason}`;
+          try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+          return { success: false, reply: `${reason}. Nothing was run, and no other model was substituted.` };
+        }
+      }
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_started', { phase: 'loading', model: selectedModel }, actor);
       // Build 241: GPU lease admission (no-op unless PANDESH_GPU_LEASE_MODE is observe/enforce). Never swaps the model.
-      const admit = await getActiveInferenceCoordinator()?.admitLoad({ model: selectedModel, engine: 'ollama', numCtx: baseNumCtx, attemptId, signal });
+      const admit = await getActiveInferenceCoordinator()?.admitLoad({ model: engineModel, engine: otherEngineId ?? 'ollama', numCtx: baseNumCtx, attemptId, signal });
       if (admit?.kind === 'refuse') {
         const reason = `${selectedModel} was not loaded (${admit.outcome}): ${admit.reason}`;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: false, outcome: admit.outcome, durationMs: admit.waitedMs }, actor);
         try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
         return { success: false, reply: `${reason}. Nothing was run.` };
+      }
+      if (otherEngine) {
+        const loaded = await otherEngine.load(engineModel, { signal, timeoutMs: 300_000 });
+        modelResidentOk = loaded.outcome === 'ok';
+        await getActiveInferenceCoordinator()?.confirmLoad(admit, modelResidentOk).catch(() => undefined);
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, engine: otherEngine.id, ok: modelResidentOk, outcome: loaded.outcome, durationMs: loaded.latencyMs }, actor);
+        if (!modelResidentOk && !signal?.aborted) {
+          const reason = `${engineModel} could not be loaded on ${otherEngine.id} (${loaded.outcome}${loaded.detail ? `: ${loaded.detail.slice(0, 160)}` : ''})`;
+          try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+          return { success: false, reply: `${reason}. Nothing was run, and no other model was substituted.` };
+        }
+        return null;
       }
       const residency = await ensureModelResident(selectedModel, { baseUrl: this.defaultUrl, signal, numCtx: baseNumCtx });
       modelResidentOk = residency.ok;
@@ -1434,6 +1471,17 @@ export class PiAgentEngine implements EngineAdapter {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, ...call }, actor);
         enforceStepCeiling();
       },
+    }) : otherEngine ? createPiCloudFetch({
+      provider: otherEngine.id,
+      onCall: (call) => {
+        modelCalls.push({
+          provider: call.provider, model: selectedModel, totalMs: call.totalMs, status: call.status === 'error' || (typeof call.status === 'number' && call.status >= 400) ? 'error' : 'ok',
+          error: call.error, finishReason: call.finishReason, promptTokens: call.promptTokens, outputTokens: call.outputTokens,
+          toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars,
+        });
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, engine: otherEngine.id, ...call }, actor);
+        enforceStepCeiling();
+      },
     }) : createPiOllamaFetch({
       baseUrl: ollamaRoot,
       // Grow only when the prompt genuinely needs it: a different num_ctx makes Ollama reload the model.
@@ -1458,13 +1506,13 @@ export class PiAgentEngine implements EngineAdapter {
       },
     });
 
-    const piProviderId = cloudTarget?.provider ?? 'ollama';
+    const piProviderId = cloudTarget?.provider ?? otherEngine?.id ?? 'ollama';
     const piApiKey = cloudTarget?.apiKey ?? 'no-key';
-    const baseUrl = cloudTarget?.baseUrl ?? (this.defaultUrl.endsWith('/v1') ? this.defaultUrl : `${this.defaultUrl}/v1`);
+    const baseUrl = cloudTarget?.baseUrl ?? (otherEngine ? `${otherEngine.baseUrl}/v1` : (this.defaultUrl.endsWith('/v1') ? this.defaultUrl : `${this.defaultUrl}/v1`));
     if (cloudTarget) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_turn_started', { provider: cloudTarget.provider, model: selectedModel, why: cloudTarget.why }, actor);
     const modelConfig: any = {
-      id: selectedModel,
-      name: cloudTarget ? `${cloudTarget.label} model` : 'ollama-model',
+      id: engineModel,
+      name: cloudTarget ? `${cloudTarget.label} model` : otherEngine ? `${otherEngine.id} model` : 'ollama-model',
       api: 'openai-completions',
       provider: piProviderId,
       baseUrl,
@@ -1481,9 +1529,9 @@ export class PiAgentEngine implements EngineAdapter {
 
     const provider = createProvider({
       id: piProviderId,
-      name: cloudTarget ? cloudTarget.label : 'Ollama Gateway',
+      name: cloudTarget ? cloudTarget.label : otherEngine ? otherEngine.id : 'Ollama Gateway',
       baseUrl,
-      auth: { apiKey: { name: cloudTarget ? cloudTarget.label : 'Ollama', resolve: async () => ({ auth: { apiKey: piApiKey } }) } },
+      auth: { apiKey: { name: cloudTarget ? cloudTarget.label : otherEngine ? otherEngine.id : 'Ollama', resolve: async () => ({ auth: { apiKey: piApiKey } }) } },
       models: [modelConfig],
       api: openAICompletionsApi(),
     });
@@ -6836,7 +6884,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const agent = new Agent({
       initialState: {
         systemPrompt,
-        model: models.getModel(piProviderId, selectedModel),
+        model: models.getModel(piProviderId, engineModel),
         tools: simpleInteractive || modelWithoutTools ? [] : tools,
         messages: priorMessages,
       },
@@ -7375,7 +7423,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
         try {
           const synthStream = models.streamSimple(
-            models.getModel(piProviderId, selectedModel),
+            models.getModel(piProviderId, engineModel),
             {
               systemPrompt: 'You are Pandesh, a precise research assistant. Answer the user request using only the verified evidence provided. Never invent facts, vacancies, or salaries.',
               messages: [{ role: 'user', content: [{ type: 'text', text: synthPrompt }] }],
@@ -8007,7 +8055,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_evidence_synthesis_started', { results: evidence.length }, actor);
         try {
           const synthStream = models.streamSimple(
-            models.getModel(piProviderId, selectedModel),
+            models.getModel(piProviderId, engineModel),
             {
               systemPrompt: 'You are Pandesh, a precise local assistant. Answer the user request from the tool results provided. Never invent facts that are not in them.',
               messages: [{ role: 'user', content: [{ type: 'text', text: buildToolEvidenceSynthesisPrompt(requestText, evidence) }] }],
@@ -8578,7 +8626,7 @@ ${screenCorrection}`;
           if (problemCount(problems) > 0) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'research_claims_unverified', { names: problems.names, urls: problems.urls, claims: problems.claims, sources: sources.length }, actor);
             const rewriteStream = models.streamSimple(
-              models.getModel(piProviderId, selectedModel),
+              models.getModel(piProviderId, engineModel),
               {
                 systemPrompt: 'You are Pandesh, a precise local assistant. You correct an answer so that every company and link it names is supported by the retrieved sources.',
                 messages: [{ role: 'user', content: [{ type: 'text', text: buildGroundingRewritePrompt(requestText, finalReply, problems, sources.map((s) => ({ marker: s.marker, title: s.title, url: s.finalUrl, text: s.content ?? '' }))) }] }],

@@ -1,6 +1,13 @@
 import type { DesktopHostTelemetry } from './host/desktopHostTelemetry';
 import type { ToolActivity, ToolActivityKind } from '../../../core/shared/toolActivity';
 
+/** Build 249: Core's model choices (GET /v1/models/choices), as the renderer receives them. */
+export interface DesktopModelChoices {
+  auto: { selectable: boolean; code?: string; reason?: string };
+  engines: Array<{ id: string; label: string; reachable: boolean; modelCount: number }>;
+  choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; code?: string; reason?: string; note?: string; loaded?: boolean }>;
+}
+
 export type { DesktopHostTelemetry };
 
 export const DESKTOP_CHANNELS = {
@@ -676,6 +683,8 @@ export interface DesktopSnapshot {
   modelServerReachable?: boolean | null;
   /** Installed Ollama model names for the picker. */
   installedModels: string[];
+  /** Build 249: Core's model choices on every configured local engine (null until Core answered). The menu is built from these. */
+  modelChoices?: DesktopModelChoices | null;
   /** Free cloud providers, verified free model pools and selection. Off by default. */
   cloud?: DesktopCloudState;
   /** Provider for the next submit (default ollama). Active attempt uses frozen context. */

@@ -24,6 +24,7 @@ import { ALWAYS_ALLOWED, deriveScope, isToolAllowed, listAgentDefinitions } from
 import { BUILTIN_SKILLS } from '../platform/skills/builtinSkills';
 import { probeCapabilityInventory, type InventoryProbeDeps } from '../runtime/capabilityInventory';
 import { snapshotModels, skillModelContext } from '../runtime/modelAwareness';
+import { checkModelChoice, listModelChoices } from '../runtime/modelChoices';
 import { loadUserSkills } from '../platform/skills/skillService';
 import { AGENT_REACH_ALLOWED, readAgentReachConfig } from '../runtime/agentReachTool';
 import { explorerAgentReach, explorerModels, explorerSkill } from '../runtime/capabilityExplorer';
@@ -89,6 +90,17 @@ export function registerToolHubRoutes(router: Router<ApiContext, ApiResult>, opt
    * Agent Reach. Read-only; installed, usable and authorized are kept apart (core/runtime/capabilityExplorer.ts).
    * `?model=` names the model the user selected so the explorer can mark it; the cloud case is `?cloud=1`.
    */
+  /**
+   * Build 249: every model a person could pick, on every configured local engine, each with Core's verdict. The desktop
+   * builds its model menu from this, so it never offers a model Core would refuse. `?ref=` checks one reference.
+   */
+  router.get('/v1/models/choices', async (ctx) => {
+    requireHost(ctx);
+    const ref = ctx.query.get('ref');
+    if (ref) return ok({ ref, ...(await checkModelChoice(ref)) });
+    return ok(await listModelChoices());
+  });
+
   router.get('/v1/tools/explorer', async (ctx) => {
     requireHost(ctx);
     const cloud = ctx.query.get('cloud') === '1';

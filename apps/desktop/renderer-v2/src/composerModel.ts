@@ -37,11 +37,26 @@ export interface ModelSnapshot {
   /** What Auto does on this Core: only 'on' means the measured choice runs (owner decision D2, 2026-12-01). */
   autoRouting?: AutoRoutingMode;
   installedModels?: string[];
+  /** Build 249: Core's verdict on every model of every configured local engine. When present, the menu is built from it. */
+  modelChoices?: {
+    auto: { selectable: boolean; reason?: string };
+    engines: Array<{ id: string; label: string; reachable: boolean; modelCount: number }>;
+    choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; reason?: string; note?: string }>;
+  } | null;
   running?: boolean;
   cloud?: { selectedModel?: string | null; providers?: CloudProvider[]; listings?: Record<string, CloudListing>; [k: string]: unknown } | null;
 }
 
-export interface ModelOption { value: string; label: string; group: 'auto' | 'local' | 'cloud'; disabled?: boolean }
+export interface ModelOption {
+  value: string;
+  label: string;
+  group: 'auto' | 'local' | 'cloud';
+  disabled?: boolean;
+  /** Build 249: why it cannot be picked, or what to expect (shown as the option's tooltip). */
+  hint?: string;
+  /** Build 249: the local engine's name, for one menu group per engine. */
+  engineLabel?: string;
+}
 
 export const PERMISSION_LABELS: Record<PermissionMode, string> = { ask: 'Ask permission', auto: 'Auto (governed)', plan: 'Plan only' };
 
@@ -78,19 +93,32 @@ export function autoModelOptionLabel(mode: AutoRoutingMode | undefined): string 
 }
 
 export function modelMenu(s: ModelSnapshot | null): { options: ModelOption[]; selected: string } {
-  const options: ModelOption[] = [{ value: AUTO_MODEL, label: autoModelOptionLabel(s?.autoRouting), group: 'auto' }];
-  const installed = s?.installedModels ?? [];
-  for (const name of installed) options.push({ value: name, label: name, group: 'local' });
+  const choices = s?.modelChoices ?? null;
+  const autoOff = choices && !choices.auto.selectable ? choices.auto.reason ?? 'Core cannot choose a model right now' : null;
+  const options: ModelOption[] = [{ value: AUTO_MODEL, label: autoOff ? `${autoModelOptionLabel(s?.autoRouting)} — unavailable` : autoModelOptionLabel(s?.autoRouting), group: 'auto', ...(autoOff ? { disabled: true, hint: autoOff } : {}) }];
+  // Build 249: with Core's choices, every model on every configured local engine, each with Core's own verdict, so the
+  // menu never offers a model Core would refuse. Without them (older Core), the Ollama list as before.
+  const installed = choices ? choices.choices.map((c) => c.ref) : (s?.installedModels ?? []);
+  if (choices) {
+    const engineLabel = new Map(choices.engines.map((e) => [e.id, e.label]));
+    for (const c of choices.choices) {
+      const label = c.selectable ? (c.note ? `${c.model} (slower: partly on the CPU)` : c.model) : `${c.model} — ${shortReason(c.reason)}`;
+      options.push({ value: c.ref, label, group: 'local', engineLabel: engineLabel.get(c.engine) ?? c.engine, ...(c.selectable ? (c.note ? { hint: c.note } : {}) : { disabled: true, hint: c.reason }) });
+    }
+  } else {
+    for (const name of installed) options.push({ value: name, label: name, group: 'local' });
+  }
   const cloud = s?.cloud ?? null;
   const selectedCloud = cloud?.selectedModel ?? null;
-  if (installed.length === 0) options.push({ value: '', label: 'No local Ollama models found', group: 'local', disabled: true });
+  if (installed.length === 0) options.push({ value: '', label: choices ? 'No local models found on any engine' : 'No local Ollama models found', group: 'local', disabled: true });
   for (const c of cloudChoices(s)) options.push({ value: c.value, label: `${c.label} · ${c.providerName}`, group: 'cloud' });
   if (selectedCloud && !options.some((o) => o.value === selectedCloud)) {
     // A stored pick whose list has not been checked yet (or that left the free list) is still shown as the selection.
     const at = selectedCloud.indexOf('::');
     const providerId = at > 0 ? selectedCloud.slice(0, at) : 'cloud';
     const provider = (cloud?.providers ?? []).find((p) => p.id === providerId);
-    options.push({ value: selectedCloud, label: `${selectedCloud.slice(at + 2)} · ${provider?.displayName ?? providerId} (not on the checked free list)`, group: 'cloud' });
+    // Build 249: shown as the selection, never offered: sending it is refused until it is on the checked free list again.
+    options.push({ value: selectedCloud, label: `${selectedCloud.slice(at + 2)} · ${provider?.displayName ?? providerId} (not on the checked free list)`, group: 'cloud', disabled: true, hint: 'Not on the checked free list: pick another model' });
   }
   let selected = selectedCloud ?? (s?.modelIsAuto ? AUTO_MODEL : (s?.model ?? ''));
   if (!selected) {
@@ -100,9 +128,18 @@ export function modelMenu(s: ModelSnapshot | null): { options: ModelOption[]; se
     const tagged = installed.find((name) => name.startsWith(`${selected}:`));
     if (tagged) selected = tagged;
     // A configured model Ollama no longer lists is shown as such, never silently replaced by another entry.
-    else options.splice(1, 0, { value: selected, label: `${selected} (not installed)`, group: 'local' });
+    else options.splice(1, 0, { value: selected, label: `${selected} (not installed)`, group: 'local', disabled: true, hint: 'Not installed on this PC: pick another model' });
   }
   return { options, selected };
+}
+
+/** The first clause of Core's reason, for a menu label (the full reason is the tooltip). */
+function shortReason(reason: string | undefined): string {
+  if (!reason) return 'cannot be used';
+  if (/embedding model/i.test(reason)) return 'embedding only, cannot chat';
+  if (/not answering/i.test(reason)) return 'engine not running';
+  if (/not installed|not available/i.test(reason)) return 'not installed';
+  return reason.length > 40 ? `${reason.slice(0, 39)}…` : reason;
 }
 
 export interface CloudChoice { value: string; label: string; providerName: string; vision: boolean | 'unknown'; tools: boolean | 'unknown' }
@@ -257,4 +294,16 @@ export const LOAD_FAILURE = 'Could not load this chat: ';
 /** True for that notice only, so a successful load can retire it without touching any other notice. */
 export function isLoadFailure(text: string | null | undefined): boolean {
   return typeof text === 'string' && text.startsWith(LOAD_FAILURE);
+}
+
+/** Build 249: the local options grouped by engine, Ollama first, in menu order. */
+export function localEngineGroups(options: ModelOption[]): Array<[string, ModelOption[]]> {
+  const groups = new Map<string, ModelOption[]>();
+  for (const o of options) {
+    if (o.group !== 'local') continue;
+    const key = o.engineLabel ?? 'Ollama';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(o);
+  }
+  return [...groups.entries()].sort(([a], [b]) => (a === 'Ollama' ? -1 : b === 'Ollama' ? 1 : 0));
 }

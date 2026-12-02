@@ -167,6 +167,7 @@ import type {
   DesktopWorkspaceView,
   DesktopWorkshopContent,
   DesktopWorkshopSummary,
+  DesktopModelChoices,
 } from '../ipc';
 import { isWorkshopViewAction, workshopMetaOf } from '../../../../core/shared/workshop/model';
 import { parseSceneFile } from '../../../../core/shared/workshop/scene3d';
@@ -300,6 +301,8 @@ export class DesktopSession {
   private provider: DesktopProviderConfig | undefined;
   private modelAvailable: boolean | null = null;
   private installedModels: string[] = [];
+  /** Build 249: Core's model choices; the menu and the pick check use them. */
+  private modelChoices: DesktopModelChoices | null = null;
   private operatorSelectedModel: string | null = null;
   /** Build 242: Core's measured-routing mode, read once per connect. Only the Auto label follows it; no stored pick changes. */
   private autoRouting: 'off' | 'shadow' | 'on' = 'off';
@@ -906,6 +909,7 @@ export class DesktopSession {
       modelAvailable: displayProvider === 'openrouter' ? null : this.modelAvailable,
       modelServerReachable: displayProvider === 'openrouter' ? null : this.modelServerReachable,
       installedModels: [...this.installedModels],
+      modelChoices: this.modelChoices,
       cloud: this.getCloudState(),
       selectedInferenceProvider: inference,
       provider: displayProvider,
@@ -1815,7 +1819,35 @@ export class DesktopSession {
       this.coreDetail = this.modelServerReachable ? (err as Error).message : this.modelServerUnreachableMessage(apiBase);
       this.emit({ kind: 'error', at: nowIso(), summary: (err as Error).message });
     }
+    await this.refreshModelChoices();
     return [...this.installedModels];
+  }
+
+  /** Build 249: Core's verdict on every model of every configured local engine (the same rules a turn applies). */
+  private async refreshModelChoices(): Promise<void> {
+    if (!this.client) return;
+    try {
+      const wire = await this.client.getModelChoices();
+      this.modelChoices = {
+        auto: wire.auto,
+        engines: wire.engines.map((e) => ({ id: e.id, label: e.label, reachable: e.reachable, modelCount: e.modelCount })),
+        choices: wire.choices.map((c) => ({ ref: c.ref, engine: c.engine, model: c.model, selectable: c.selectable, ...(c.code ? { code: c.code } : {}), ...(c.reason ? { reason: c.reason } : {}), ...(c.note ? { note: c.note } : {}), ...(c.loaded !== undefined ? { loaded: c.loaded } : {}) })),
+      };
+    } catch {
+      // An older Core without the route, or Core busy: the Ollama list stands, as before.
+      this.modelChoices = null;
+    }
+  }
+
+  /** Build 249: Core refuses this pick with a reason (null = Core accepts it, or Core could not say). */
+  private async coreRefusesModel(ref: string): Promise<string | null> {
+    if (!this.client) return null;
+    try {
+      const verdict = await this.client.checkModelChoice(ref);
+      return verdict.selectable ? null : (verdict.reason ?? `${ref} cannot be used`);
+    } catch {
+      return null;
+    }
   }
 
   async selectModel(model: string): Promise<DesktopSnapshot> {
@@ -1830,9 +1862,16 @@ export class DesktopSession {
       void this.pushPreferredCloudModel(loadCloudSettings(this.dataDir).enabledProviders);
     }
     if (name !== AUTO_MODEL) await this.refreshInstalledModels();
-    if (name !== AUTO_MODEL && this.installedModels.length > 0 && !this.installedModels.includes(name)
+    const onOtherEngine = name.includes('#');
+    if (name !== AUTO_MODEL && !onOtherEngine && this.installedModels.length > 0 && !this.installedModels.includes(name)
       && !this.installedModels.some((installed) => installed === name || installed.startsWith(`${name}:`))) {
       throw new Error(`model '${name}' is not installed in Ollama`);
+    }
+    if (name !== AUTO_MODEL) {
+      const refused = await this.coreRefusesModel(name);
+      if (refused) throw new Error(refused);
+    } else if (this.modelChoices && !this.modelChoices.auto.selectable) {
+      throw new Error(`Auto is not available: ${this.modelChoices.auto.reason ?? 'Core cannot choose a model right now'}`);
     }
     const previousModel = this.operatorSelectedModel;
     this.operatorSelectedModel = name;
