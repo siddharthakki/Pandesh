@@ -6,7 +6,7 @@ import { answerTaskStatusQuestion, isTaskStatusQuestion, listPriorTurns, renderT
 import { listEarlierReads, renderEarlierReadsSection } from '../domain/earlierReads';
 import { listOpenGmailPlans, renderOpenGmailPlansSection } from '../domain/openGmailPlans';
 import { homeLocationFact, readHomeLocation } from '../domain/homeLocation';
-import { cloudBoundaryFact, cloudVisibleHistory, isCloudProvider, isCloudSafeTool, partitionCloudTools, scrubLocalPaths } from './cloudDataBoundary';
+import { CLOUD_LOCAL_OUTPUT_TOOLS, cloudBoundaryFact, cloudOutputReceipt, cloudVisibleHistory, insideChosenFolder, isCloudAllowedTool, isCloudProvider, isCloudSafeTool, partitionCloudTools, scrubLocalPaths } from './cloudDataBoundary';
 import { asksProviderReadiness } from './providerReadiness';
 const safeJson = (v: unknown): string => { try { return JSON.stringify(v ?? '').slice(0, 800); } catch { return ''; } };
 import { buildLedger, cannotVerifyReply, evidenceRetryPrompt, ledgerForLead, ledgerNeedsStatement, ledgerStatement, taskNeedsEvidence, userWordsOf, type EvidenceLedger } from './delegationEvidence';
@@ -5676,7 +5676,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     // neither offered nor addable with request_tools, and Pi cannot execute a tool it does not have.
     let cloudWithheldTools = 0;
     if (cloudTarget) {
-      const { allowed, withheld } = partitionCloudTools(tools);
+      // Build 249: in a folder the person chose, the write/open tools too (receipts only, approvals unchanged).
+      const { allowed, withheld } = partitionCloudTools(tools, { workspace: Boolean(selectedWorkspace) });
       tools.length = 0;
       tools.push(...allowed);
       cloudWithheldTools = withheld.length;
@@ -5687,7 +5688,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     // calculate/request_tools/resolve_time/update_task_outcome offered. A request to DO something on this PC (create or
     // change files, notes, reminders, memory...) needs tools the boundary above withholds, so Core says so at once,
     // before any model call, with the remedy. Questions and public research still go to the cloud model.
-    if (cloudTarget && cloudWithheldTools > 0) {
+    if (cloudTarget && cloudWithheldTools > 0 && !selectedWorkspace) {
       const userWords = String(ctx.currentMessage ?? requestText);
       const needsLocalTools = classifyRequestKind(userWords, { memorySave: isMemorySaveIntent(userWords), isConditional: (clause: string) => conditionalMutationDirective(clause) !== null }) === 'action';
       if (needsLocalTools) {
@@ -6700,7 +6701,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       } catch {}
     }
 
-    if (cloudTarget) addTurnFact(cloudBoundaryFact(cloudTarget.label, { withheldTools: cloudWithheldTools, withheldHistory: cloudWithheldHistory }));
+    if (cloudTarget) addTurnFact(cloudBoundaryFact(cloudTarget.label, { withheldTools: cloudWithheldTools, withheldHistory: cloudWithheldHistory, canWriteChosenFolder: Boolean(selectedWorkspace) }));
 
     let modelInvocationRecord: any = null;
     try {
@@ -6771,9 +6772,25 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // cloud turn keeps only CLOUD_SAFE_TOOLS, and each kept tool re-checks its name when it executes. A tool added
     // after the first partition (recall_execution was) can no longer slip through.
     if (cloudTarget) {
-      const late = tools.filter((t) => !isCloudSafeTool(t.name)).map((t) => t.name);
+      const cloudOpts = { workspace: Boolean(selectedWorkspace) };
+      // Build 249: files this cloud chat itself created in the chosen folder (earlier cloud turns of this conversation and
+      // this turn). Only these may be rewritten or opened; an existing file the person had is never touched from a cloud chat.
+      const cloudCreated = new Set<string>();
+      if (selectedWorkspace && conversationId) {
+        try {
+          const rows = db.all<{ argsSummary: string }>(
+            `SELECT t.argsSummary FROM tool_invocations t JOIN attempts a ON a.id = t.attemptId JOIN requests q ON q.id = a.requestId JOIN attempt_contexts c ON c.attemptId = a.id
+              WHERE q.conversationId = ? AND t.toolName = 'write_file' AND t.status = 'succeeded' AND c.selectedProvider NOT IN ('ollama', 'hermes', 'opencode')`, [conversationId]);
+          for (const r of rows) {
+            const p = (JSON.parse(String(r.argsSummary ?? '{}')) as { filePath?: unknown }).filePath;
+            const rel = typeof p === 'string' ? insideChosenFolder(selectedWorkspace, p) : null;
+            if (rel) cloudCreated.add(rel);
+          }
+        } catch { /* nothing known: only new files can be written */ }
+      }
+      const late = tools.filter((t) => !isCloudAllowedTool(t.name, cloudOpts)).map((t) => t.name);
       if (late.length > 0) {
-        const kept = tools.filter((t) => isCloudSafeTool(t.name));
+        const kept = tools.filter((t) => isCloudAllowedTool(t.name, cloudOpts));
         tools.length = 0;
         tools.push(...kept);
         for (const name of late) activeToolNames.delete(name);
@@ -6785,8 +6802,29 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         tools[i] = {
           ...tool,
           execute: async (id: string, args: any, ...rest: any[]) => {
-            if (!isCloudSafeTool(tool.name)) {
+            if (!isCloudAllowedTool(tool.name, cloudOpts)) {
               return { content: [{ type: 'text', text: `NOT DONE (private-data boundary): ${tool.name} reads data on this PC, and this chat runs on a cloud model. It was not run.` }], isError: true };
+            }
+            if (CLOUD_LOCAL_OUTPUT_TOOLS.has(tool.name)) {
+              // Build 249: only inside the chosen folder, and the cloud model gets a receipt, never the tool's own text.
+              const target = String(args?.filePath ?? args?.path ?? '');
+              const rel = selectedWorkspace ? insideChosenFolder(selectedWorkspace, target) : null;
+              if (!rel) {
+                safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_output_outside_folder', { tool: tool.name }, actor);
+                return { content: [{ type: 'text', text: `NOT DONE (private-data boundary): on a cloud model, ${tool.name} works only inside the folder the user chose for this chat. Use a path relative to that folder.` }], isError: true };
+              }
+              const existing = fs.existsSync(path.resolve(selectedWorkspace!, rel)) && !cloudCreated.has(rel);
+              if ((tool.name === 'write_file' && existing) || (tool.name === 'open_local_file' && !cloudCreated.has(rel))) {
+                // The same answer as any other failure: the cloud model cannot learn which names exist in the folder.
+                safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_output_refused', { tool: tool.name, path: rel, reason: tool.name === 'write_file' ? 'existing_file_not_created_by_this_cloud_chat' : 'not_created_by_this_cloud_chat' }, actor);
+                return { content: [{ type: 'text', text: cloudOutputReceipt(tool.name, rel, { isError: true }) }], isError: true };
+              }
+              const result = await original(id, args, ...rest);
+              const text = String(result?.content?.[0]?.text ?? '');
+              if (tool.name === 'write_file' && !result?.isError) cloudCreated.add(rel);
+              const receipt = cloudOutputReceipt(tool.name, rel, { isError: Boolean(result?.isError), text }, tool.name === 'write_file' ? Buffer.byteLength(String(args?.content ?? ''), 'utf8') : undefined);
+              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_output_receipt', { tool: tool.name, path: rel, ok: !result?.isError }, actor);
+              return { ...result, content: [{ type: 'text', text: receipt }] };
             }
             return original(id, args, ...rest);
           },

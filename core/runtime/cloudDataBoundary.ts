@@ -15,6 +15,7 @@
  *  - the private context sections (earlier reads, Gmail previews, home place, project notes, personal section,
  *    journal) are not added on a cloud turn (enforced at their call sites in piAgentEngine.ts).
  */
+import * as path from 'node:path';
 
 /**
  * Tools whose results contain no local private data.
@@ -36,12 +37,48 @@ export function isCloudSafeTool(name: string): boolean {
   return CLOUD_SAFE_TOOLS.has(name);
 }
 
+/**
+ * Build 249 (cloud intelligence + governed local execution): local tools that only WRITE into, or OPEN from, the folder
+ * the person chose for the chat. They read nothing back: the cloud model gets cloudOutputReceipt() (what happened and
+ * the path relative to that folder), never file contents or the local reason. Their approval cards are unchanged, and
+ * they are offered only when a folder is chosen. Every reading tool stays withheld.
+ */
+export const CLOUD_LOCAL_OUTPUT_TOOLS: ReadonlySet<string> = new Set(['write_file', 'open_local_file']);
+
+/** A tool a cloud turn may use: the safe list always, the output tools only in a chosen folder. */
+export function isCloudAllowedTool(name: string, opts: { workspace: boolean } = { workspace: false }): boolean {
+  return CLOUD_SAFE_TOOLS.has(name) || (opts.workspace && CLOUD_LOCAL_OUTPUT_TOOLS.has(name));
+}
+
+/** The path relative to the chosen folder, or null when it is outside it (a cloud turn never writes or opens there). */
+export function insideChosenFolder(workspace: string, target: string): string | null {
+  if (!workspace || !target) return null;
+  const full = path.resolve(workspace, target);
+  const rel = path.relative(path.resolve(workspace), full);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return rel.split(path.sep).join('/');
+}
+
+/**
+ * What a cloud model is told after a local output tool ran: done or not, and the relative path. Never the tool's own
+ * text (it can quote local files, earlier content or local paths); the full result stays in Core's records on this PC.
+ */
+export function cloudOutputReceipt(tool: string, relPath: string, result: { isError?: boolean; text?: string }, bytes?: number): string {
+  const declined = /declin|reject|not approved|denied|the person said no/i.test(result.text ?? '');
+  if (tool === 'write_file') {
+    if (!result.isError) return `WRITTEN on this PC: ${relPath}${typeof bytes === 'number' ? ` (${bytes} bytes)` : ''}. Its contents stay on this PC.`;
+    return declined ? `NOT WRITTEN: the user declined writing ${relPath}. Tell them it was not written.` : `NOT WRITTEN: ${relPath} could not be written (the reason stays on this PC). Tell the user it was not written.`;
+  }
+  if (!result.isError) return `OPENED on the user's screen: ${relPath}.`;
+  return declined ? `NOT OPENED: the user declined opening ${relPath}.` : `NOT OPENED: ${relPath} could not be opened (the reason stays on this PC).`;
+}
+
 /** Splits a tool list into what a cloud turn may use and what it withholds. */
-export function partitionCloudTools<T extends { name: string }>(tools: readonly T[]): { allowed: T[]; withheld: string[] } {
+export function partitionCloudTools<T extends { name: string }>(tools: readonly T[], opts: { workspace: boolean } = { workspace: false }): { allowed: T[]; withheld: string[] } {
   const allowed: T[] = [];
   const withheld: string[] = [];
   for (const t of tools) {
-    if (isCloudSafeTool(t.name)) allowed.push(t);
+    if (isCloudAllowedTool(t.name, opts)) allowed.push(t);
     else withheld.push(t.name);
   }
   return { allowed, withheld };
@@ -92,9 +129,10 @@ export function scrubLocalPaths(text: string, paths: { workspace?: string | null
 }
 
 /** The turn fact that tells the cloud model what it cannot see, so it says so instead of guessing. */
-export function cloudBoundaryFact(label: string, input: { withheldTools: number; withheldHistory: number }): string {
+export function cloudBoundaryFact(label: string, input: { withheldTools: number; withheldHistory: number; canWriteChosenFolder?: boolean }): string {
   const parts = [
     `PRIVATE DATA BOUNDARY: this chat runs on ${label}, a cloud model, not on this PC. Pandesh does not send the user's files, folders, earlier attachments, email, calendar, memory, tasks or reminders to cloud models, so tools that read them are not available in this chat.`,
+    ...(input.canWriteChosenFolder ? ['You CAN create files in the folder the user chose for this chat with write_file (paths relative to that folder, full content each time; the user approves each write) and open a finished page there with open_local_file. You only get a receipt back, never file contents, so write complete files instead of reading and patching.'] : []),
     'If the request needs any of that, say plainly that it needs a local model and that the user can switch to one; do not guess the content.',
   ];
   if (input.withheldHistory > 0) parts.push(`Earlier parts of this conversation ran on the local model and are not shared with ${label}.`);
