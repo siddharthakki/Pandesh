@@ -88,6 +88,7 @@ import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } fro
 import { isTerminalAttemptStatus } from '../domain/attemptTransitions';
 import { isMemorySaveIntent, steerPiAttempt } from '../runtime/piAgentEngine';
 import { measuredRoutingInputFor } from '../runtime/routing/measuredRoutingInput';
+import { engineRoutingInputFor } from '../runtime/routing/engineRoutingInput';
 import { getTaskOutcome, judgedOutcomeOf, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
 import { classifyRequest } from '../domain/routing';
 import { buildContextPolicy } from '../domain/contextPolicy';
@@ -1248,6 +1249,10 @@ export function buildRouter(
         candidates: autoRoutingCandidateModels(),
       })
       : undefined;
+    // Build 252: other engines' qualified models (asked only when the capability table has engine evidence; 0.8 s bound).
+    const engineRouting = measuredRouting && inferenceCoordinator
+      ? await engineRoutingInputFor({ engine: (id) => inferenceCoordinator.engine(id) }).catch(() => undefined)
+      : undefined;
     return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'submit' }, ctx.body, () =>
       withRuntimeBroadcast(ctx, broadcaster, () => {
         const hasWorkspace = body.hasWorkspace === undefined ? true : Boolean(body.hasWorkspace);
@@ -1273,6 +1278,7 @@ export function buildRouter(
           modelSelection: selection,
           installedModelsCatalog,
           ...(measuredRouting ? { measuredRouting } : {}),
+          ...(engineRouting ? { engineRouting } : {}),
           contextWindowOverrideTokens: typeof body.contextWindowOverrideTokens === 'number' ? body.contextWindowOverrideTokens : undefined,
           repositoryContext: body.repositoryContext as RepositoryContextPackage | undefined,
           effectiveAllowedTools: Array.isArray((body.toolPermissionPolicy as { allowedTools?: unknown } | undefined)?.allowedTools)

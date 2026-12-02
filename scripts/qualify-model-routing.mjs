@@ -45,7 +45,12 @@ const promptSet = JSON.parse(fs.readFileSync(new URL('./routing-qualification/pr
 const sandboxRoot = path.join('D:\\PandeshP0Dev', 'routing-qual', runId);
 const sandbox = path.join(sandboxRoot, 'sandbox');
 
-for (const m of models) if (!APPROVED.includes(m)) { console.error(`refusing: ${m} is not an approved model`); process.exit(2); }
+// Build 252: a model on another local engine (`<engine>#<model>`, e.g. llama-swap#ninfer-qwen38-27b) may be qualified for
+// Auto too; it runs through the same scratch Core turn as an approved Ollama model.
+const ENGINE_REF = /^[a-z0-9][a-z0-9-]{0,31}#.+/;
+const LLAMA_SWAP = process.env.PANDESH_LLAMA_SWAP_URL || 'http://127.0.0.1:18090';
+for (const m of models) if (!APPROVED.includes(m) && !ENGINE_REF.test(m)) { console.error(`refusing: ${m} is not an approved model or an engine#model reference`); process.exit(2); }
+const engineRefs = models.filter((m) => ENGINE_REF.test(m));
 
 // ---------- guards ----------
 function readCoreRecord(profile) {
@@ -244,11 +249,16 @@ async function main() {
   fs.mkdirSync(outDir, { recursive: true });
   fs.mkdirSync(sandbox, { recursive: true });
   const before = await residentNow();
+  // Build 252: an engine model needs the GPU the resident Ollama models hold. The guards proved production idle and the
+  // owner away, so they are released now and reloaded by restore() at the end (exactly as before the run).
+  if (engineRefs.length) for (const m of before) await fetch(`${OLLAMA}/api/generate`, { method: 'POST', body: JSON.stringify({ model: m.name, keep_alive: 0 }) }).catch(() => {});
   const rows = [];
   let stopped = null;
   let stoppedForProduction = false;
   const cleanup = async () => {
     // After a stop because production became active, nothing production may be using is unloaded and nothing is loaded.
+    // Build 252: the engine models this run loaded are released before the Ollama models come back.
+    for (const ref of engineRefs.filter((m) => m.startsWith('llama-swap#'))) await fetch(`${LLAMA_SWAP}/api/models/unload/${encodeURIComponent(ref.slice('llama-swap#'.length))}`, { method: 'POST', signal: AbortSignal.timeout(60_000) }).catch(() => {});
     const r = await restore(before, { productionActive: stoppedForProduction }).catch((e) => `restore failed: ${e.message}`);
     fs.rmSync(sandboxRoot, { recursive: true, force: true });
     if (rows.length) summarize(rows);

@@ -51,7 +51,8 @@ export interface ComplexPrior { fit: 'comfortable' | 'adequate' | 'below'; prove
 
 export interface ModelCapabilityEntry {
   model: string;
-  engine: 'ollama';
+  /** 'ollama', or (Build 252) another configured local engine; then `model` is the `<engine>#<model>` ref. */
+  engine: string;
   paramsB: number;
   vision: boolean;
   tools: boolean;

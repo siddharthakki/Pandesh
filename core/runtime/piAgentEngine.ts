@@ -100,6 +100,7 @@ import {
 } from '../domain/commitments';
 import { finalizeTaskOutcome, ensureTaskOutcome, listTaskOutcomes, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
+import { freePandeshModelsOnOtherEngines } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
@@ -1405,6 +1406,14 @@ export class PiAgentEngine implements EngineAdapter {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: false, outcome: admit.outcome, durationMs: admit.waitedMs }, actor);
         try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
         return { success: false, reply: `${reason}. Nothing was run.` };
+      }
+      // Build 252: one GPU, several engines. Pandesh's own idle models on the other engines make room first (never another
+      // running turn's model, never anything that is not Pandesh's). Fails soft: the load proceeds as before.
+      const coordinator = getActiveInferenceCoordinator();
+      if (coordinator) {
+        const otherAttemptsRunning = (db.get<{ n: number }>("SELECT COUNT(*) AS n FROM attempts WHERE status IN ('created', 'running', 'waiting_for_approval') AND id <> ?", [attemptId])?.n ?? 0) > 0;
+        const freed = await freePandeshModelsOnOtherEngines({ targetEngine: otherEngineId ?? 'ollama', engine: (id) => coordinator.engine(id), otherAttemptsRunning }).catch(() => undefined);
+        if (freed && (freed.unloaded.length || freed.failed.length)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'engine_handover', { model: selectedModel, unloaded: freed.unloaded, failed: freed.failed }, actor);
       }
       if (otherEngine) {
         const loaded = await otherEngine.load(engineModel, { signal, timeoutMs: 300_000 });
