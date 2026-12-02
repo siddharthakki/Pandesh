@@ -489,6 +489,11 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
 const STAND_IN_ADMISSION = /\b(?:stub|placeholder|simulation|simulated|mock(?:ed)?|visual template|not (?:yet |fully )?implemented|simplified (?:stub|version|template))\b/i;
 const WORKSPACE_FILE_STEP = /^(?:write_file|propose_file_change|propose_text_edit|create_design|open_local_file|update_task_outcome|request_tools)$/;
 
+/** True when every acting step was a file in the workspace, so another model may write the same files again. */
+export function onlyWorkspaceFileSteps(tools: readonly string[]): boolean {
+  return tools.every((t) => WORKSPACE_FILE_STEP.test(t));
+}
+
 export function builtStandIn(input: { reply: string; calls: readonly TurnToolCall[]; isLookup: (tool: string) => boolean }): boolean {
   const acted = input.calls.filter((c) => c.status === 'completed' && !input.isLookup(c.tool));
   if (!acted.length || acted.some((c) => !WORKSPACE_FILE_STEP.test(c.tool))) return false;
