@@ -209,6 +209,20 @@ const PI_REASONING_MAX_OUTPUT_TOKENS = 32_768;
 /** Build 247: how long a folder-read card parks the turn (as long as other cards wait), and when the GPU is released. */
 export const SEARCH_PERMISSION_WAIT_MS = 15 * 60_000;
 export const PARKED_RELEASE_AFTER_MS = 30_000;
+/** Build 248: the most model calls / tool calls one turn may make before it stops and reports how far it got. */
+export const PI_MAX_MODEL_CALLS_PER_TURN = 30;
+export const PI_MAX_TOOL_CALLS_PER_TURN = 80;
+/** The honest reply when a turn hit the step ceiling: what it did, that it is not finished, and how to go on. */
+export function stepCeilingReply(partial: string, ceiling: { modelCalls: number; toolCalls: number }, toolsRun: string[]): string {
+  const counts = new Map<string, number>();
+  for (const t of toolsRun) counts.set(t, (counts.get(t) ?? 0) + 1);
+  const did = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([t, n]) => `${t} ×${n}`).join(', ');
+  const head = `I stopped after ${ceiling.modelCalls} model steps and ${ceiling.toolCalls} tool calls without finishing, so this task is NOT done.`;
+  const body = did ? ` What I ran: ${did}.` : '';
+  const next = ' Say "continue" to carry on from here, or narrow the request (one folder, one file, one step) so it fits in one turn.';
+  const kept = partial.trim() ? `${partial.trim()}\n\n` : '';
+  return `${kept}${head}${body}${next}`;
+}
 /** Tools whose time counts as file work in the per-turn timing split. */
 const FILE_OP_TOOLS = new Set(['read_file', 'list_directory', 'search_files', 'search_content', 'find_files', 'file_hash', 'find_duplicate_files', 'get_project_context', 'find_project_roots', 'write_file', 'move_file', 'copy_file']);
 /** Cloud models (provider::model) seen streaming reasoning in this Core process: later turns start with the larger budget. */
@@ -6781,6 +6795,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reprompt_budget_exhausted', { limit: MAX_REPROMPTS_PER_TURN }, actor);
         return;
       }
+      // Build 248: a turn stopped at the step ceiling gets no further model rounds.
+      if (stepCeiling) {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reprompt_skipped_step_ceiling', { used: repromptsUsed }, actor);
+        return;
+      }
       repromptsUsed++;
       await agent.prompt(text);
     };
@@ -7006,6 +7025,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // A model that keeps calling tools this turn does not have can never finish; stop it instead of spending minutes of GPU
     // time on "Tool X not found" (live demo 2026-11-09: 519 such calls in 6.7 minutes before the turn failed).
     let unknownToolStreak = 0;
+    // Build 248: a hard ceiling per turn. Production 2026-12-01: one turn ran 221 model calls and 218 tool calls. At the
+    // ceiling the turn stops and says honestly how far it got, instead of looping on.
+    let toolExecutions = 0;
+    let stepCeiling: { modelCalls: number; toolCalls: number } | null = null;
     // Live-activity signals: counts and phase names only, never model text, reasoning or tool arguments. One event per
     // pass boundary and one per phase change, so a long pass is visible without token-by-token noise.
     let passNo = 0;
@@ -7037,6 +7060,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           unknownToolStreak = event.isError && isUnknownToolResult(resultText) ? unknownToolStreak + 1 : 0;
           if (unknownToolStreak >= UNKNOWN_TOOL_STREAK_LIMIT) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_loop_stopped', { toolName: String(event.toolName ?? ''), streak: unknownToolStreak }, actor);
+            agent.abort();
+          }
+          toolExecutions += 1;
+          if (!stepCeiling && (modelCalls.length >= PI_MAX_MODEL_CALLS_PER_TURN || toolExecutions >= PI_MAX_TOOL_CALLS_PER_TURN)) {
+            stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions };
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_reached', { ...stepCeiling, maxModelCalls: PI_MAX_MODEL_CALLS_PER_TURN, maxToolCalls: PI_MAX_TOOL_CALLS_PER_TURN }, actor);
             agent.abort();
           }
         }
@@ -7255,6 +7284,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
 
     let isUnanswered = false;
+    // Build 248: stopped at the step ceiling - say so with what was done; the task outcome is closed as partial below.
+    // (set inside the event callback, so TypeScript's flow analysis cannot see it)
+    const ceilingHit = stepCeiling as { modelCalls: number; toolCalls: number } | null;
+    if (ceilingHit && !signal?.aborted) {
+      finalReply = stepCeilingReply(finalReply, ceilingHit, toolCallsRecorded.map((t) => t.tool));
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unfinished', { reason: 'step_ceiling', model: selectedModel, toolsRun: toolCallsRecorded.length, modelCalls: ceilingHit.modelCalls, toolCalls: ceilingHit.toolCalls }, actor);
+    }
 
     if (isPublicResearch && !signal?.aborted) {
       let researchCalls = toolCallsRecorded.filter(t => (t.tool === 'web_research' || t.tool === 'governed_research') && t.status === 'completed' && t.result);

@@ -368,6 +368,7 @@ export function finalizeTaskOutcome(
       status: existing.status === 'blocked' ? 'blocked' : 'partial',
       evidence: existing.evidence,
       blocker: getUnfinishedTurn(db, attemptId) === 'no_reply' ? 'the model produced no reply'
+        : getUnfinishedTurn(db, attemptId) === 'step_ceiling' ? 'stopped at the step limit for one turn before the task was finished'
         : getUnfinishedTurn(db, attemptId) === 'reply_cut_off' ? 'the model stopped before finishing its reply; the step it announced was not carried out'
           : 'nothing was built — no file was written or changed',
       nextAction: existing.nextAction ?? 'Ask again, split the request into smaller steps, or resume with a stronger model.',
@@ -422,13 +423,19 @@ export function finalizeTaskOutcome(
       }
     }
     if (existing.status === 'in_progress' && evidence.length === 0) {
-      // Nothing to point at: leave the record as it is rather than claiming
-      // a satisfaction nobody can check.
-      return existing;
+      // Nothing to point at: no satisfaction nobody can check. Build 247/248 (production 2026-12-01: 792 of 940
+      // outcomes stayed in_progress forever) - the record is closed as partial with the reason, never left open.
+      return updateTaskOutcome(db, {
+        attemptId, status: 'partial', evidence: existing.evidence,
+        blocker: 'the turn ended without a recorded answer',
+        nextAction: existing.nextAction ?? 'Ask again.',
+        summary: existing.summary ?? outcome.reason,
+      });
     }
     return updateTaskOutcome(db, {
       attemptId,
-      status: existing.status,
+      // An answered request is done: the answer message is the evidence (it used to stay in_progress forever).
+      status: existing.status === 'in_progress' ? 'satisfied' : existing.status,
       evidence,
       summary: existing.summary ?? outcome.reason,
     });
@@ -470,4 +477,29 @@ function getUnfinishedTurn(db: CoreDatabase, attemptId: string): string | null {
   const row = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'turn_unfinished' ORDER BY sequence DESC LIMIT 1", [attemptId]);
   if (!row) return null;
   try { return (JSON.parse(row.metadata) as { reason?: string }).reason ?? 'nothing_built'; } catch { return 'nothing_built'; }
+}
+
+/**
+ * Build 248: an attempt that reached a final state never leaves its task outcome open. Production 2026-12-01: 792 of
+ * 940 outcomes were still in_progress, so the ledger could not tell finished work from abandoned work. Called inside
+ * the attempt's own terminal transaction; a record a turn already closed is left exactly as it is (idempotent).
+ */
+export function closeOpenTaskOutcome(db: CoreDatabase, attemptId: string, terminal: string, reason?: string | null): TaskOutcomeRecord | undefined {
+  const existing = getTaskOutcome(db, attemptId);
+  if (!existing || existing.status !== 'in_progress') return existing;
+  const why = String(reason ?? '').trim();
+  if (terminal === 'failed') {
+    return updateTaskOutcome(db, {
+      attemptId, status: 'blocked', evidence: existing.evidence,
+      blocker: (why ? `the task failed: ${why}` : 'the task failed').slice(0, TASK_OUTCOME_MAX_BLOCKER),
+      nextAction: existing.nextAction ?? 'Ask again; if it fails the same way, the reason above says what to fix.',
+      summary: existing.summary ?? undefined,
+    });
+  }
+  return updateTaskOutcome(db, {
+    attemptId, status: 'partial', evidence: existing.evidence,
+    blocker: terminal === 'cancelled' ? 'stopped before it finished' : (why || 'the turn ended without a recorded result').slice(0, TASK_OUTCOME_MAX_BLOCKER),
+    nextAction: existing.nextAction ?? 'Ask again to finish it.',
+    summary: existing.summary ?? undefined,
+  });
 }
