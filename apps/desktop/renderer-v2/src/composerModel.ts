@@ -41,7 +41,7 @@ export interface ModelSnapshot {
   modelChoices?: {
     auto: { selectable: boolean; reason?: string };
     engines: Array<{ id: string; label: string; reachable: boolean; modelCount: number }>;
-    choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; reason?: string; note?: string }>;
+    choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; reason?: string; note?: string; advanced?: true }>;
   } | null;
   running?: boolean;
   cloud?: { selectedModel?: string | null; providers?: CloudProvider[]; listings?: Record<string, CloudListing>; [k: string]: unknown } | null;
