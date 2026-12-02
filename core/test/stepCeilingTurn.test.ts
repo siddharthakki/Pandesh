@@ -59,9 +59,9 @@ describe('a looping agent stops at the step ceiling', () => {
     const ceiling = events.filter((e) => e.eventType === 'step_ceiling_reached').map((e) => JSON.parse(e.metadata) as { modelCalls: number; toolCalls: number });
     expect(ceiling).toHaveLength(1);
 
-    // Nothing ran after the ceiling: at most the one model call already in flight when the limit was hit.
-    const modelCallsAfter = model.calls.length;
-    expect(modelCallsAfter).toBeLessThanOrEqual(engine.PI_MAX_MODEL_CALLS_PER_TURN + 1);
+    // Nothing ran after the ceiling: exactly the budget of model calls, on every path (loop, reprompts, recovery).
+    expect(model.calls.length).toBe(engine.PI_MAX_MODEL_CALLS_PER_TURN);
+    expect(ceiling[0].modelCalls).toBe(engine.PI_MAX_MODEL_CALLS_PER_TURN);
     const toolRuns = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tool_invocations WHERE attemptId = ? AND toolName = 'calculate'", [att.id])!.n;
     expect(toolRuns).toBeLessThanOrEqual(Math.max(ceiling[0].toolCalls, ceiling[0].modelCalls) + 1);
     expect(events.some((e) => e.eventType === 'reprompt_skipped_step_ceiling') || !events.some((e) => e.eventType === 'evidence_retry_requested')).toBe(true);

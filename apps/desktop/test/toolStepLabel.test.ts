@@ -20,6 +20,11 @@ describe('live tool step labels', () => {
     expect(toolStepLabel('search_content', { pattern: 'x'.repeat(80) })).toMatch(/^Searching inside files for "x{50}…"$/);
   });
 
+  it('redacts credential shapes in search terms and file names', () => {
+    expect(toolStepLabel('search_content', { pattern: 'sk-abcdefghijklmnop' })).toBe('Searching inside files for "[redacted]"');
+    expect(toolStepLabel('read_file', { filePath: 'D:\\x\\hf_abcdefghijkl.txt' })).not.toMatch(/hf_abcdefghijkl/);
+  });
+
   it('reaches the renderer through the live activity detail', () => {
     expect(liveActivityDetail({ toolName: 'list_directory', argsSummary: { dirPath: 'D:\\Temp' } })?.label).toBe('Listing Temp');
   });

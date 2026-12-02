@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { openCoreDatabase } from '../db/openCore';
-import { closeOpenTaskOutcome, ensureTaskOutcome, finalizeTaskOutcome, getTaskOutcome } from '../domain/taskOutcomes';
+import { closeOpenTaskOutcome, ensureTaskOutcome, finalizeTaskOutcome, getTaskOutcome, updateTaskOutcome } from '../domain/taskOutcomes';
 import { stepCeilingReply, PI_MAX_MODEL_CALLS_PER_TURN, PI_MAX_TOOL_CALLS_PER_TURN } from '../runtime/piAgentEngine';
 
 let dir: string;
@@ -33,6 +33,13 @@ describe('task outcomes close when the turn ends', () => {
     const o = getTaskOutcome(db, 'a1')!;
     expect(o.status).toBe('answered');
     expect(o.evidence).toEqual([{ kind: 'answer', reference: 'msg_1' }]);
+  });
+
+  it('earlier evidence without a recorded answer is not "answered"', () => {
+    open('a6');
+    updateTaskOutcome(db, { attemptId: 'a6', status: 'in_progress', evidence: [{ kind: 'tool', reference: 'read_file' }] });
+    finalizeTaskOutcome(db, 'a6', conversational, {});
+    expect(getTaskOutcome(db, 'a6')!.status).toBe('partial');
   });
 
   it('a turn with no recorded answer is closed as partial, never left open', () => {

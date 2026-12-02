@@ -433,7 +433,8 @@ export function finalizeTaskOutcome(
         if (evidence.length >= TASK_OUTCOME_MAX_ITEMS) break;
       }
     }
-    if (existing.status === 'in_progress' && evidence.length === 0) {
+    // Build 248 review: "answered" needs a recorded answer; earlier evidence (a tool that ran) is not one.
+    if (existing.status === 'in_progress' && answerEvidence.length === 0) {
       // Nothing to point at: no satisfaction nobody can check. Build 247/248 (production 2026-12-01: 792 of 940
       // outcomes stayed in_progress forever) - the record is closed as partial with the reason, never left open.
       return updateTaskOutcome(db, {

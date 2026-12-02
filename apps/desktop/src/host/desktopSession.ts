@@ -69,6 +69,7 @@ import {
 } from './desktopTaskScope';
 import { resolveHostBrowserBin } from '../../../../core/runtime/hostBrowserBin';
 import { reapOrphanedBrowsers } from '../../../../core/runtime/browserSession';
+import { redactSecrets } from '../../../../core/platform/credentialStore';
 import { AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL } from '../../../../core/domain/modelRouting';
 import { isApprovedLocalModel } from '../../../../core/shared/approvedModels';
 import { getOrCreateDesktopClientId, getOrCreateDesktopToken, getOrCreateHostToken } from './desktopToken';
@@ -6177,6 +6178,11 @@ export function liveActivityDetail(metadata: Record<string, unknown> | undefined
  * folder NAME, line range). Never file contents or full paths; anything else keeps the tool's name.
  */
 export function toolStepLabel(toolName: unknown, args: unknown): string | undefined {
+  // Build 248 review: search terms and file names reach the UI, so they go through the credential redaction.
+  const label = rawToolStepLabel(toolName, args);
+  return label === undefined ? undefined : redactSecrets(label);
+}
+function rawToolStepLabel(toolName: unknown, args: unknown): string | undefined {
   if (typeof toolName !== 'string' || !args || typeof args !== 'object') return undefined;
   const a = args as Record<string, unknown>;
   const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim() : undefined);

@@ -6817,6 +6817,19 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       repromptsUsed++;
       await agent.prompt(text);
     };
+    // Build 248 review: after the step ceiling no tool runs, whoever calls it (the model loop, Core's own completeness
+    // reads, the recovery paths after the loop).
+    for (const tool of tools) {
+      const run = tool?.execute;
+      if (typeof run !== 'function') continue;
+      tool.execute = async (...args: unknown[]) => {
+        if (stepCeiling) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_step_ceiling', { tool: tool.name }, actor);
+          return { content: [{ type: 'text', text: 'Not run: this turn reached its step limit.' }], isError: true };
+        }
+        return run.apply(tool, args);
+      };
+    }
     const agent = new Agent({
       initialState: {
         systemPrompt,
@@ -7035,6 +7048,18 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       },
     });
     stopTurnForCeiling = () => agent.abort();
+    // Build 248 review: and no model round starts after it on any path (reprompts, retries after an error, research and
+    // page follow-ups, the reasoning-budget retry): both entry points refuse before the model is called.
+    for (const method of ['prompt', 'continue'] as const) {
+      const original = (agent as any)[method].bind(agent);
+      (agent as any)[method] = async (...args: unknown[]) => {
+        if (stepCeiling) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call_refused_step_ceiling', { via: method }, actor);
+          return;
+        }
+        return original(...args);
+      };
+    }
 
     // Subscribe to token streaming to publish deltas to the UI
     // A model that keeps calling tools this turn does not have can never finish; stop it instead of spending minutes of GPU
@@ -7296,8 +7321,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Build 248: stopped at the step ceiling - say so with what was done; the task outcome is closed as partial below.
     // (set inside the event callback, so TypeScript's flow analysis cannot see it)
     const ceilingHit = stepCeiling as { modelCalls: number; toolCalls: number } | null;
+    let ceilingReply: string | null = null;
     if (ceilingHit && !signal?.aborted) {
       finalReply = stepCeilingReply(finalReply, ceilingHit, toolCallsRecorded.map((t) => t.tool));
+      ceilingReply = finalReply;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unfinished', { reason: 'step_ceiling', model: selectedModel, toolsRun: toolCallsRecorded.length, modelCalls: ceilingHit.modelCalls, toolCalls: ceilingHit.toolCalls }, actor);
     }
 
@@ -8287,6 +8314,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         deliverables = deliverables ?? { expected: [], missing: [], present: [] };
         for (const item of lost) { deliverables.expected.push(item); deliverables.missing.push(item); }
       }
+    }
+    // Build 248 review: a recovery path above may have replaced the reply; a turn stopped at the ceiling still says so.
+    if (ceilingReply && !finalReply.includes('This task is NOT done: it reached the limit for one turn')) {
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_reply_restored', {}, actor);
+      finalReply = ceilingReply;
     }
     // Verification is a deliverable too (audit S16): a reply that says "works" after this turn's own check failed.
     if (!signal?.aborted && finalReply) {
