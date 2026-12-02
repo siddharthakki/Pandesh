@@ -5,7 +5,7 @@ import type { ToolActivity, ToolActivityKind } from '../../../core/shared/toolAc
 export interface DesktopModelChoices {
   auto: { selectable: boolean; code?: string; reason?: string };
   engines: Array<{ id: string; label: string; reachable: boolean; modelCount: number }>;
-  choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; code?: string; reason?: string; note?: string; loaded?: boolean }>;
+  choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; code?: string; reason?: string; note?: string; loaded?: boolean; advanced?: true }>;
 }
 
 export type { DesktopHostTelemetry };

@@ -146,7 +146,7 @@ import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFet
 import { parseLocalModelRef } from './inference/engineRegistry';
 import { checkModelChoice, type ModelChoiceVerdict } from './modelChoices';
 import { isApprovedLocalModel } from '../shared/approvedModels';
-import { createPiCloudFetch, resolvePiCloudTarget } from './piCloudTarget';
+import { createPiCloudFetch, LOCAL_ENGINE_SILENCE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
@@ -233,6 +233,10 @@ const FILE_OP_TOOLS = new Set(['read_file', 'list_directory', 'search_files', 's
 const cloudModelsThatThink = new Set<string>();
 /** The reply when a cloud model spent its whole output budget thinking, even after one retry with a larger budget. */
 export const THOUGHT_OUT_OF_BUDGET_REPLY = 'The model used its whole answer budget thinking and wrote no answer. Try a smaller request, or pick another model (a local model in the model menu) and send it again.';
+/** Build 250: the same failure on a local engine (LocalAI reasoning models think even with thinking off). */
+export function thoughtOutOfBudgetLocalReply(engineId: string): string {
+  return `The model on ${engineId} used its whole answer budget thinking and wrote no answer (it thinks even when thinking is turned off). Pick another model in the model menu and send it again, or ask ${engineId} to give this model a larger answer budget.`;
+}
 
 /** D15: the replies `describeUnansweredTurn` writes when the model produced no answer (with Core's correction line). */
 export function isUnansweredTurnNotice(text: string): boolean {
@@ -1474,6 +1478,7 @@ export class PiAgentEngine implements EngineAdapter {
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
       noRedirects: true,
+      silenceLimitMs: LOCAL_ENGINE_SILENCE_LIMIT_MS,
       onCall: (call) => {
         modelCalls.push({
           provider: call.provider, model: selectedModel, totalMs: call.totalMs, status: call.status === 'error' || (typeof call.status === 'number' && call.status >= 400) ? 'error' : 'ok',
@@ -6289,10 +6294,12 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
 - Report the print outcome exactly as the tool states it: accepted, completed, failed or unknown. Never claim paper came out.
 ` : '';
 
-    const modelPromptSection = `LOCAL MODEL RUNTIME & PROVIDER (STRICT RULES):
-- Active Model: ${selectedModel}
-- Local Model Provider: Ollama (${apiBase})
-- When asked which model is running, what model is active, or what runtime is powering you, report that you are running on '${selectedModel}' via the configured local Ollama provider at ${apiBase}.
+    // Build 250: the provider named here is the one this turn really uses (it said "Ollama" for every engine and cloud).
+    const runtimeProvider = cloudTarget ? `${cloudTarget.label} (a cloud provider, not this PC)` : otherEngine ? `the local engine ${otherEngine.id} on this PC (not Ollama)` : `Ollama on this PC (${apiBase})`;
+    const modelPromptSection = `MODEL RUNTIME & PROVIDER (STRICT RULES):
+- Active Model: ${engineModel}
+- Provider: ${runtimeProvider}
+- When asked which model is running, what model is active, or what runtime is powering you, report that you are running on '${engineModel}' via ${runtimeProvider}. Ollama's model list is Ollama's only: a model on another engine or a cloud provider is not in it, and that is expected.
 ${modelToolName ? `- When asked what models are available, installed, or running in Ollama, call '${modelToolName}' to query the local provider. Never guess or tell the user to run 'ollama list' themselves — query the provider with '${modelToolName}' and report the verified result.` : ''}
 `;
 
@@ -6401,13 +6408,13 @@ ${learningOnLine}- When the user asks you to learn or remember things without as
       console.warn('[piAgentEngine] permission prompt section unavailable:', err);
     }
 
-    const simpleSystemPrompt = `You are Pandesh, the personal AI assistant for KarkeDikha (KKD). Assistant Name: Pandesh. Active model: ${selectedModel} via local Ollama provider (${apiBase}). Running on ${process.platform}. Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone}. Answer only the user's most recent message; never repeat or re-deliver an earlier answer unless asked. Answer simple conversational questions directly and concisely. When asked what model you are running or what model is active, state that you are running on '${selectedModel}' via local Ollama. Pandesh never sends anything to a cloud model on its own; the user can pick a cloud model from the model menu, and is asked before any private data would leave this PC. If asked to use a cloud model (GPT, Claude, Gemini), say that, answer locally meanwhile, and never claim cloud models are impossible. If the user asks you to perform an action, search emails or files, or access tools, offer to do so directly. Never expose secrets or perform destructive actions.`;
+    const simpleSystemPrompt = `You are Pandesh, the personal AI assistant for KarkeDikha (KKD). Assistant Name: Pandesh. Active model: ${engineModel} via ${runtimeProvider}. Running on ${process.platform}. Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone}. Answer only the user's most recent message; never repeat or re-deliver an earlier answer unless asked. Answer simple conversational questions directly and concisely. When asked what model you are running or what model is active, state that you are running on '${engineModel}' via ${runtimeProvider}. Pandesh never sends anything to a cloud model on its own; the user can pick a cloud model from the model menu, and is asked before any private data would leave this PC. If asked to use a cloud model (GPT, Claude, Gemini), say that, answer locally meanwhile, and never claim cloud models are impossible. If the user asks you to perform an action, search emails or files, or access tools, offer to do so directly. Never expose secrets or perform destructive actions.`;
 
     let systemPrompt = simpleInteractive ? simpleSystemPrompt : `You are Pandesh, the personal AI assistant for KarkeDikha (KKD).
 Product: KarkeDikha (KKD).
 Assistant Name: Pandesh. (You are Pandesh; the user is the human operator. The user is NOT Pandesh. When the user addresses you as Pandesh, acknowledge that you are Pandesh).
 Visual Mascot: Cyber Panda (the approved futuristic mascot of KarkeDikha).
-Where you run: on the user's own PC, inside the KarkeDikha desktop app, with a local model. You are not a cloud or remote service; never say you are. To show the user a file from the selected folder on their screen (an HTML page in their browser, a PDF, an image), call 'open_local_file'; to open an app (Notepad, Calculator, an installed program) call 'open_app'; never claim you opened something unless that tool succeeded. To rename or move a file in the selected folder call 'move_file'; to COPY one call 'copy_file' (never move_file for a copy, never write a new file in its place). To merge PDFs, copy pages of a PDF into a new PDF, or highlight a phrase / add a note in a PDF, call 'pdf_merge', 'pdf_extract_pages' or 'pdf_annotate' (never write_file for a PDF: it writes text, not a PDF).
+Where you run: ${cloudTarget ? `Pandesh and its tools run on the user's own PC, inside the KarkeDikha desktop app; the model that writes your answers runs at ${cloudTarget.label}, a cloud provider the user picked for this chat.` : "on the user's own PC, inside the KarkeDikha desktop app, with a local model. You are not a cloud or remote service; never say you are."} To show the user a file from the selected folder on their screen (an HTML page in their browser, a PDF, an image), call 'open_local_file'; to open an app (Notepad, Calculator, an installed program) call 'open_app'; never claim you opened something unless that tool succeeded. To rename or move a file in the selected folder call 'move_file'; to COPY one call 'copy_file' (never move_file for a copy, never write a new file in its place). To merge PDFs, copy pages of a PDF into a new PDF, or highlight a phrase / add a note in a PDF, call 'pdf_merge', 'pdf_extract_pages' or 'pdf_annotate' (never write_file for a PDF: it writes text, not a PDF).
 Running on: ${process.platform}. TIME: the current local time, time zone and reference days are in the Pandesh state block at the start of the user's newest message. Interpret every time the user mentions in that zone. NEVER calculate dates or weekdays yourself: call 'resolve_time' for any relative expression (tomorrow, next Friday, in 8 days, 3pm on Thursday) and use its date/time/iso verbatim.
 
 ${TURN_STATE_PROMPT_RULE}
@@ -6881,6 +6888,17 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (asksForSingleChoice(requestText)) {
       addTurnFact(SINGLE_CHOICE_RULE);
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'single_choice_rule_applied', {}, actor);
+    }
+
+    // Build 250 (production 2026-12-02: "I don't have the exact OpenRouter model name visible"): the model is told, from
+    // Core, which model and engine this turn runs on and what it has, so "which model are you" is answered, not guessed.
+    {
+      const where = cloudTarget ? `${cloudTarget.label} (a cloud provider, not this PC)` : otherEngine ? `the local engine ${otherEngine.id} on this PC` : 'Ollama on this PC';
+      const offered = simpleInteractive || modelWithoutTools ? [] : tools.map((t: any) => String(t.name));
+      const toolLine = offered.length === 0 ? 'no tools in this turn'
+        : offered.length <= 12 ? `tools: ${offered.join(', ')}`
+        : `${offered.length} tools (files, apps, web, memory and more; request_tools lists them)`;
+      addTurnFact(`MODEL IN USE (from Pandesh Core, exact): this turn runs on the model "${engineModel}" via ${where}. Pictures: ${ctx.images?.length ? 'attached to this message' : 'none attached'}. You have ${toolLine}.${cloudTarget ? ' Private data (local files, email, calendar, memory, tasks) stays off cloud models, so those tools are not available in this chat; a local model has them.' : ''} When asked which model you are or what you can do, answer from this line; never guess or say the name is unknown.`);
     }
 
     // Messages that were in the conversation before this turn: the state block goes on the first user message after them.
@@ -8050,14 +8068,16 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // reasoning budget; if that also ends thinking-only, the turn ends at once with the cause.
     const lastCallThoughtOutOfBudget = (): boolean => {
       const last = modelCalls[modelCalls.length - 1];
-      return Boolean(cloudTarget) && last?.finishReason === 'length' && !(last.textChars ?? 0) && (last.reasoningChars ?? 0) > 0 && !(last.toolCalls ?? 0);
+      // Build 250: a local OpenAI-compatible engine (LocalAI reasoning models) fails the same way: every token went to
+      // reasoning even with thinking off, finish_reason length, empty content.
+      return Boolean(cloudTarget || otherEngine) && last?.finishReason === 'length' && !(last.textChars ?? 0) && (last.reasoningChars ?? 0) > 0 && !(last.toolCalls ?? 0);
     };
     let reasoningBudgetHandled = false;
     if (!signal?.aborted && isIncompleteReply(finalReply, false) && lastCallThoughtOutOfBudget()) {
       reasoningBudgetHandled = true;
       const budgetBefore = Number(agent.state.model?.maxTokens ?? PI_MAX_OUTPUT_TOKENS);
       if (budgetBefore < PI_REASONING_MAX_OUTPUT_TOKENS) {
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reasoning_budget_retry', { provider: cloudTarget?.provider, model: selectedModel, fromMaxTokens: budgetBefore, toMaxTokens: PI_REASONING_MAX_OUTPUT_TOKENS }, actor);
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reasoning_budget_retry', { provider: cloudTarget?.provider ?? otherEngine?.id, model: selectedModel, fromMaxTokens: budgetBefore, toMaxTokens: PI_REASONING_MAX_OUTPUT_TOKENS }, actor);
         try {
           agent.state.model = { ...agent.state.model, maxTokens: PI_REASONING_MAX_OUTPUT_TOKENS };
           // The thinking-only message is dropped: the retry starts from the same request with room to finish.
@@ -8074,8 +8094,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
       if (!signal?.aborted && isIncompleteReply(finalReply, false) && lastCallThoughtOutOfBudget()) {
         const last = modelCalls[modelCalls.length - 1];
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reasoning_budget_exhausted', { provider: cloudTarget?.provider, model: selectedModel, finishReason: last?.finishReason, reasoningChars: last?.reasoningChars, maxTokens: Number(agent.state.model?.maxTokens ?? 0), modelCalls: modelCalls.length }, actor);
-        finalReply = THOUGHT_OUT_OF_BUDGET_REPLY;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reasoning_budget_exhausted', { provider: cloudTarget?.provider ?? otherEngine?.id, model: selectedModel, finishReason: last?.finishReason, reasoningChars: last?.reasoningChars, maxTokens: Number(agent.state.model?.maxTokens ?? 0), modelCalls: modelCalls.length }, actor);
+        finalReply = otherEngine ? thoughtOutOfBudgetLocalReply(otherEngine.id) : THOUGHT_OUT_OF_BUDGET_REPLY;
         isUnanswered = true;
       }
     }

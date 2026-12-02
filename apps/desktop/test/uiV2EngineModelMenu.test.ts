@@ -48,6 +48,36 @@ describe('model menu from Core\'s choices', () => {
     expect(menu.options.find((o) => o.value === 'gone:7b')).toMatchObject({ disabled: true, label: 'gone:7b (not installed)' });
   });
 
+  it('Build 250: an engine that is not running is told apart from one running with no models (production 2026-12-02)', () => {
+    // Production showed "No local models found on any engine" while Ollama and llama-swap were restarting.
+    const offline = modelMenu({ model: null, modelIsAuto: true, modelChoices: choices({
+      auto: { selectable: false, reason: 'Ollama is not answering, so Auto has no model to choose' },
+      engines: [{ id: 'ollama', label: 'Ollama', reachable: false, modelCount: 0 }, { id: 'localai', label: 'LocalAI', reachable: true, modelCount: 0 }],
+      choices: [],
+    }) });
+    const groups = new Map(localEngineGroups(offline.options));
+    expect(groups.get('Ollama')).toEqual([expect.objectContaining({ label: 'Not running', disabled: true, hint: expect.stringMatching(/not answering/) })]);
+    expect(groups.get('LocalAI')).toEqual([expect.objectContaining({ label: 'No models installed', disabled: true })]);
+    expect(offline.options.some((o) => /No local models found/.test(o.label))).toBe(false);
+    // A running engine with models gets no status line.
+    const normal = modelMenu({ model: null, modelIsAuto: true, modelChoices: choices() });
+    expect(normal.options.some((o) => o.label === 'Not running' || o.label === 'No models installed')).toBe(false);
+  });
+
+  it('Build 250: uncensored variants sit in their own advanced group, last, picked by hand only', () => {
+    const menu = modelMenu({ model: null, modelIsAuto: true, modelChoices: choices({
+      engines: [{ id: 'ollama', label: 'Ollama', reachable: true, modelCount: 1 }, { id: 'localai', label: 'LocalAI', reachable: true, modelCount: 2 }],
+      choices: [
+        { ref: 'localai#inkling-2-mini-heretic', engine: 'localai', model: 'inkling-2-mini-heretic', selectable: true, advanced: true },
+        { ref: 'qwen3.8:27b-mtp-q4_K_M', engine: 'ollama', model: 'qwen3.8:27b-mtp-q4_K_M', selectable: true },
+        { ref: 'localai#inkling-2-mini', engine: 'localai', model: 'inkling-2-mini', selectable: true },
+      ],
+    }) });
+    const groups = localEngineGroups(menu.options);
+    expect(groups.map(([g]) => g)).toEqual(['Ollama', 'LocalAI', 'LocalAI · advanced (manual pick only, never Auto)']);
+    expect(groups[2][1].map((o) => o.value)).toEqual(['localai#inkling-2-mini-heretic']);
+  });
+
   it('without Core\'s choices an embedding model is still never offered (scratch 2026-12-02: nomic-embed-text was)', () => {
     const menu = modelMenu({ model: null, modelIsAuto: true, installedModels: ['gemma4:12b', 'nomic-embed-text:latest'] });
     expect(menu.options.find((o) => o.value === 'nomic-embed-text:latest')).toMatchObject({ disabled: true, label: 'nomic-embed-text:latest — embedding only, cannot chat' });

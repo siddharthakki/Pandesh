@@ -16,6 +16,9 @@ export interface ScriptedOpenAI {
 /** A server refusal, as llama.cpp sends one (`{ error: { code, message, type } }`). */
 export type ScriptedHttpError = { httpError: { status: number; message: string } };
 
+/** Build 250: a reasoning model that spends every token thinking (LocalAI, thinking off): reasoning only, length, no text. */
+export type ScriptedThoughtOnly = { thoughtOnly: string };
+
 /**
  * Build 249 (review): optional engine metadata. `meta` adds fields to a model's `/v1/models` entry (llama-swap style);
  * `capabilities` answers LocalAI's `/v1/models/capabilities` (404 when absent, like other engines); `redirectTo`
@@ -27,7 +30,7 @@ export interface ScriptedOpenAIOptions {
   redirectTo?: string;
 }
 
-export async function startScriptedOpenAI(models: string[], script: (call: ScriptedModelCall & { model: string }) => ScriptedReply | ScriptedHttpError, options: ScriptedOpenAIOptions = {}): Promise<ScriptedOpenAI> {
+export async function startScriptedOpenAI(models: string[], script: (call: ScriptedModelCall & { model: string }) => ScriptedReply | ScriptedHttpError | ScriptedThoughtOnly, options: ScriptedOpenAIOptions = {}): Promise<ScriptedOpenAI> {
   const calls: Array<ScriptedModelCall & { model: string }> = [];
   const server = http.createServer((req, res) => {
     let body = '';
@@ -62,6 +65,20 @@ export async function startScriptedOpenAI(models: string[], script: (call: Scrip
       if ('httpError' in scripted) {
         res.writeHead(scripted.httpError.status, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: { code: scripted.httpError.status, message: scripted.httpError.message, type: 'exceed_context_size_error' } }));
+        return;
+      }
+      if ('thoughtOnly' in scripted) {
+        if (!payload.stream) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ id: 'c1', object: 'chat.completion', model: payload.model, choices: [{ index: 0, finish_reason: 'length', message: { role: 'assistant', content: '', reasoning_content: scripted.thoughtOnly } }], usage: { prompt_tokens: 1, completion_tokens: payload.max_tokens ?? 40 } }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        const sendT = (obj: unknown) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+        sendT({ id: 'c1', object: 'chat.completion.chunk', model: payload.model, choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: scripted.thoughtOnly }, finish_reason: null }] });
+        sendT({ id: 'c1', object: 'chat.completion.chunk', model: payload.model, choices: [{ index: 0, delta: {}, finish_reason: 'length' }] });
+        res.write('data: [DONE]\n\n');
+        res.end();
         return;
       }
       const reply: ScriptedReply = scripted;

@@ -11,12 +11,12 @@
  * A model estimated too large for the GPU stays selectable (it runs, partly on the CPU), with that note as a hint.
  */
 import { APPROVED_LOCAL_MODELS } from '../shared/approvedModels';
-import { snapshotModels, type ModelFact, type ModelSnapshot } from './modelAwareness';
+import { isManualOnlyModel, snapshotModels, type ModelFact, type ModelSnapshot } from './modelAwareness';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { classifyOpenAIModel, type EngineAdapter, type EngineModelInfo, type EngineModelKind } from './inference/engineAdapters';
 import { getActiveEngineConfig, localModelRef, parseLocalModelRef, DEFAULT_LOCAL_ENGINE } from './inference/engineRegistry';
 
-export type ModelChoiceCode = 'engine_not_configured' | 'engine_unreachable' | 'model_not_installed' | 'embedding_only' | 'auto_unavailable';
+export type ModelChoiceCode = 'engine_not_configured' | 'engine_unreachable' | 'model_not_installed' | 'embedding_only' | 'not_servable' | 'auto_unavailable';
 
 export interface ModelChoiceVerdict {
   selectable: boolean;
@@ -37,6 +37,8 @@ export interface ModelChoiceEntry extends ModelChoiceVerdict {
   canUseTools?: boolean;
   /** Shown beside a selectable model, e.g. that it runs partly on the CPU. */
   note?: string;
+  /** Build 250: a modified (uncensored) variant: listed apart as advanced, picked by hand only, never by Auto. */
+  advanced?: true;
 }
 
 export interface EngineView {
@@ -104,6 +106,7 @@ export function autoVerdict(snapshot: Pick<ModelSnapshot, 'available' | 'models'
  */
 export function engineModelVerdict(engineId: string, info: EngineModelInfo): ModelChoiceVerdict & { note?: string } {
   if (info.kind === 'embedding') return { selectable: false, code: 'embedding_only', reason: `${info.id} is an embedding model: it turns text into vectors and cannot chat` };
+  if (info.kind === 'config_only') return { selectable: false, code: 'not_servable', reason: `${engineId} lists ${info.id} as a configuration entry with no capabilities: it cannot run this model itself` };
   if (info.kind === 'unqualified') return { selectable: true, note: `${engineId} does not say what this model can do: not yet checked for chat or tools` };
   return { selectable: true };
 }
@@ -136,6 +139,7 @@ export async function listModelChoices(deps: ModelChoiceDeps = {}): Promise<Mode
       ref: m.name, engine: DEFAULT_LOCAL_ENGINE, model: m.name, loaded: m.loaded, canSee: m.canSee, canUseTools: m.canUseTools,
       ...ollamaModelVerdict(m),
       ...(m.fitsGpu === false && !m.isEmbedding ? { note: 'estimated larger than the GPU memory Pandesh uses: it may run partly on the CPU, slower' } : {}),
+      ...(isManualOnlyModel(m.name) ? { advanced: true as const } : {}),
     });
   }
   const others = d.engineIds().filter((id) => id !== DEFAULT_LOCAL_ENGINE);
@@ -154,6 +158,7 @@ export async function listModelChoices(deps: ModelChoiceDeps = {}): Promise<Mode
         ...(result.residency === 'known' ? { loaded: result.loaded.includes(m.id) } : {}),
         ...(m.tools ? { canUseTools: true } : {}),
         ...verdict,
+        ...(isManualOnlyModel(m.id) ? { advanced: true as const } : {}),
       });
     }
   }

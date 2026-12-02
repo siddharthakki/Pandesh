@@ -63,11 +63,22 @@ export function decodeCloudModel(value: string | undefined): { providerId: strin
 /** Non-generative model kinds by id. An embedding/reranker is never a chat or coding model, whatever else its name says. */
 const EMBEDDING_HINT = /(embed|^bge-|[-/]bge-|\be5-|\bgte-|minilm|text-embedding)/i;
 const RERANKER_HINT = /rerank/i;
-export type ModelKind = 'generative' | 'embedding' | 'reranker';
+/**
+ * Build 250 (production 2026-12-02): providers list task-specific models next to chat models (NVIDIA: PII extraction,
+ * content safety, synthetic-video detection, calibration; OpenRouter: music). Where the provider says what a model
+ * outputs (OpenRouter `architecture.output_modalities`) that decides; NVIDIA's list says nothing, so the name does.
+ */
+const SPECIALIST_HINT = /(?:^|[-/_.])(?:gliner\d*|pii|content-safety|safety-guard|detector|detection|calibration|reward|classifier|lyria)(?:$|[-/_.:\d])/i;
+export type ModelKind = 'generative' | 'embedding' | 'reranker' | 'specialist';
 export function modelKindOf(modelId: string): ModelKind {
   if (RERANKER_HINT.test(modelId)) return 'reranker';
   if (EMBEDDING_HINT.test(modelId)) return 'embedding';
+  if (SPECIALIST_HINT.test(modelId)) return 'specialist';
   return 'generative';
+}
+/** True when a provider-listed model is a chat model: the shared rule for listings, stored listings and the picker. */
+export function isChatModelId(modelId: string): boolean {
+  return modelKindOf(modelId) === 'generative';
 }
 const CODING_HINT = /(coder|code|codestral|devstral|deepseek|qwen|gpt-oss|gpt-5|claude|gemini|llama-?3|kimi|glm|minimax|sonnet|opus)/i;
 
@@ -210,7 +221,11 @@ export function parseOpenAiCompatibleModels(provider: ProviderDescriptor, body: 
       d.structuredOutput = params.includes('structured_outputs') || params.includes('response_format');
       d.reasoning = params.includes('reasoning') || params.includes('include_reasoning');
     }
-    const arch = typeof raw.architecture === 'object' && raw.architecture !== null ? raw.architecture as { input_modalities?: unknown; modality?: unknown } : undefined;
+    const arch = typeof raw.architecture === 'object' && raw.architecture !== null ? raw.architecture as { input_modalities?: unknown; output_modalities?: unknown; modality?: unknown } : undefined;
+    // Build 250: a model the provider says writes no text (music, images, audio) is not a chat model.
+    const outputs = Array.isArray(arch?.output_modalities) ? arch!.output_modalities as unknown[]
+      : typeof arch?.modality === 'string' && arch.modality.includes('->') ? arch.modality.split('->')[1].split('+') : undefined;
+    if (outputs && outputs.length && !outputs.includes('text') && d.kind === 'generative') d.kind = 'specialist';
     const inputs = Array.isArray(arch?.input_modalities) ? arch!.input_modalities as unknown[]
       : Array.isArray(raw.input_modalities) ? raw.input_modalities as unknown[]
       : Array.isArray(raw.modalities) ? raw.modalities as unknown[] : undefined;

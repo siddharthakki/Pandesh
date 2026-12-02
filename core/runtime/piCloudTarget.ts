@@ -103,24 +103,50 @@ export function providerErrorMessage(body: string): string | undefined {
   return text.replace(/\s+/g, ' ').slice(0, 300);
 }
 
-export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof fetch; onCall?: (call: PiCloudCall) => void; noRedirects?: boolean }): typeof fetch {
+/**
+ * Build 250 (production 2026-12-02: a GLM turn waited 6 minutes with no data and nothing ended it): the longest a call may
+ * go without receiving anything, before the answer starts and between streamed chunks. Thinking models stream their
+ * reasoning as they go, so silence this long is a stalled provider, not a slow answer. Cloud 120 s; a local engine may
+ * first have to load a model (minutes for a big one), so it gets longer. PANDESH_MODEL_SILENCE_LIMIT_MS overrides both.
+ */
+export const CLOUD_SILENCE_LIMIT_MS = 120_000;
+export const LOCAL_ENGINE_SILENCE_LIMIT_MS = 600_000;
+export class ModelSilenceError extends Error {
+  constructor(readonly provider: string, readonly waitedMs: number, readonly phase: 'response' | 'stream') {
+    super(`no data from ${provider} for ${Math.round(waitedMs / 1000)} s ${phase === 'response' ? 'waiting for the answer to start' : 'in the middle of the answer'}: the call was stopped`);
+    this.name = 'ModelSilenceError';
+  }
+}
+
+export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof fetch; onCall?: (call: PiCloudCall) => void; noRedirects?: boolean; silenceLimitMs?: number }): typeof fetch {
   const base = options.fetchFn ?? fetch;
+  const envLimit = Number(process.env.PANDESH_MODEL_SILENCE_LIMIT_MS);
+  const silenceMs = envLimit > 0 ? envLimit : (options.silenceLimitMs ?? CLOUD_SILENCE_LIMIT_MS);
   return (async (input: any, rawInit?: any) => {
     // Build 249 (review): a local engine's calls never follow a redirect (it could lead off this PC).
-    const init = options.noRedirects ? { ...(rawInit ?? {}), redirect: 'error' } : rawInit;
+    // Build 250: the call is also stopped when nothing arrives for silenceMs; the turn's own Stop still works.
+    const silence = new AbortController();
+    const signal = rawInit?.signal ? AbortSignal.any([rawInit.signal, silence.signal]) : silence.signal;
+    const init = { ...(rawInit ?? {}), signal, ...(options.noRedirects ? { redirect: 'error' } : {}) };
     const started = Date.now();
     const maxTokens = requestedMaxTokens(init?.body);
     try {
-      const response = await base(input, init);
+      const waiting = setTimeout(() => silence.abort(new ModelSilenceError(options.provider, silenceMs, 'response')), silenceMs);
+      let response: Response;
+      try { response = await base(input, init); } finally { clearTimeout(waiting); }
       const streamed = Boolean(init?.body && /"stream"\s*:\s*true/.test(String(init.body)));
       if (!streamed || !response.ok || !response.body) {
+        // Build 250 (review): a whole (non-streamed) answer or an error body is read here under the same silence limit,
+        // so a provider that sends headers and then stalls is stopped too. The caller gets the body already read.
+        const bodyTimer = setTimeout(() => silence.abort(new ModelSilenceError(options.provider, silenceMs, 'stream')), silenceMs);
+        let text = '';
+        try { text = await response.text(); } finally { clearTimeout(bodyTimer); }
         const tally = new CompletionTally();
-        if (!streamed && response.ok) { try { tally.add(await response.clone().json()); } catch { /* not JSON */ } }
+        if (!streamed && response.ok) { try { tally.add(JSON.parse(text)); } catch { /* not JSON */ } }
         // Build 249: a refused call keeps the server's own reason ("request (5015 tokens) exceeds the available context size").
-        let error: string | undefined;
-        if (!response.ok) { try { error = providerErrorMessage(await response.clone().text()); } catch { /* unreadable body */ } }
+        const error = !response.ok ? providerErrorMessage(text) : undefined;
         options.onCall?.({ provider: options.provider, status: response.status, totalMs: Date.now() - started, maxTokens, ...tally.counts(), ...(error ? { error } : {}) });
-        return response;
+        return new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers });
       }
       const tally = new CompletionTally();
       const decoder = new TextDecoder();
@@ -139,14 +165,21 @@ export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof
       const reader = response.body.getReader();
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
+          let quiet: ReturnType<typeof setTimeout> | undefined;
           try {
-            const { done, value } = await reader.read();
+            const { done, value } = await Promise.race([
+              reader.read(),
+              new Promise<never>((_, reject) => { quiet = setTimeout(() => reject(new ModelSilenceError(options.provider, silenceMs, 'stream')), silenceMs); }),
+            ]);
+            clearTimeout(quiet);
             if (done) { scan(pending); pending = ''; report(); controller.close(); return; }
             controller.enqueue(value);
             pending += decoder.decode(value, { stream: true });
             let nl: number;
             while ((nl = pending.indexOf('\n')) >= 0) { scan(pending.slice(0, nl)); pending = pending.slice(nl + 1); }
           } catch (error) {
+            clearTimeout(quiet);
+            if (error instanceof ModelSilenceError) { try { silence.abort(error); await reader.cancel(error.message); } catch { /* already closed */ } }
             report({ status: 'error', error: error instanceof Error ? error.message : String(error) });
             controller.error(error);
           }
@@ -158,8 +191,10 @@ export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof
       });
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     } catch (error) {
-      options.onCall?.({ provider: options.provider, status: 'error', totalMs: Date.now() - started, maxTokens, error: error instanceof Error ? error.message : String(error) });
-      throw error;
+      // A silence stop surfaces as the abort reason: report the cause, not "This operation was aborted".
+      const cause = silence.signal.aborted && silence.signal.reason instanceof ModelSilenceError ? silence.signal.reason : error;
+      options.onCall?.({ provider: options.provider, status: 'error', totalMs: Date.now() - started, maxTokens, error: cause instanceof Error ? cause.message : String(cause) });
+      throw cause;
     }
   }) as typeof fetch;
 }
