@@ -103,9 +103,11 @@ export function providerErrorMessage(body: string): string | undefined {
   return text.replace(/\s+/g, ' ').slice(0, 300);
 }
 
-export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof fetch; onCall?: (call: PiCloudCall) => void }): typeof fetch {
+export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof fetch; onCall?: (call: PiCloudCall) => void; noRedirects?: boolean }): typeof fetch {
   const base = options.fetchFn ?? fetch;
-  return (async (input: any, init?: any) => {
+  return (async (input: any, rawInit?: any) => {
+    // Build 249 (review): a local engine's calls never follow a redirect (it could lead off this PC).
+    const init = options.noRedirects ? { ...(rawInit ?? {}), redirect: 'error' } : rawInit;
     const started = Date.now();
     const maxTokens = requestedMaxTokens(init?.body);
     try {

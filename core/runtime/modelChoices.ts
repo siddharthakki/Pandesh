@@ -13,7 +13,7 @@
 import { APPROVED_LOCAL_MODELS } from '../shared/approvedModels';
 import { snapshotModels, type ModelFact, type ModelSnapshot } from './modelAwareness';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
-import type { EngineAdapter } from './inference/engineAdapters';
+import { classifyOpenAIModel, type EngineAdapter, type EngineModelInfo, type EngineModelKind } from './inference/engineAdapters';
 import { getActiveEngineConfig, localModelRef, parseLocalModelRef, DEFAULT_LOCAL_ENGINE } from './inference/engineRegistry';
 
 export type ModelChoiceCode = 'engine_not_configured' | 'engine_unreachable' | 'model_not_installed' | 'embedding_only' | 'auto_unavailable';
@@ -29,7 +29,10 @@ export interface ModelChoiceEntry extends ModelChoiceVerdict {
   ref: string;
   engine: string;
   model: string;
+  /** Absent when the engine cannot say what is loaded. */
   loaded?: boolean;
+  /** Generic engines: chat, embedding or unqualified (the engine says nothing). */
+  kind?: EngineModelKind;
   canSee?: boolean;
   canUseTools?: boolean;
   /** Shown beside a selectable model, e.g. that it runs partly on the CPU. */
@@ -44,6 +47,8 @@ export interface EngineView {
   reachable: boolean;
   modelCount: number;
   loaded: string[];
+  /** 'unknown': the engine has no residency report, so `loaded` being empty means nothing. */
+  residency?: 'known' | 'unknown';
 }
 
 export interface ModelChoices {
@@ -93,13 +98,28 @@ export function autoVerdict(snapshot: Pick<ModelSnapshot, 'available' | 'models'
   return { selectable: true };
 }
 
-async function engineModels(engine: EngineAdapter): Promise<{ reachable: boolean; models: string[]; loaded: string[] }> {
+/**
+ * The rule for one model on a generic engine (Build 249 review), from what the engine says about it: embedding-only is
+ * refused like on Ollama; a model the engine says nothing about stays selectable, marked as not checked.
+ */
+export function engineModelVerdict(engineId: string, info: EngineModelInfo): ModelChoiceVerdict & { note?: string } {
+  if (info.kind === 'embedding') return { selectable: false, code: 'embedding_only', reason: `${info.id} is an embedding model: it turns text into vectors and cannot chat` };
+  if (info.kind === 'unqualified') return { selectable: true, note: `${engineId} does not say what this model can do: not yet checked for chat or tools` };
+  return { selectable: true };
+}
+
+type EngineListing = { reachable: boolean; models: EngineModelInfo[]; loaded: string[]; residency: 'known' | 'unknown' };
+
+async function engineModels(engine: EngineAdapter): Promise<EngineListing> {
   const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), ENGINE_LIST_TIMEOUT_MS).unref?.());
-  const listing = engine.listModelsOrNull ? engine.listModelsOrNull() : engine.listModels();
+  const listing: Promise<EngineModelInfo[] | null> = engine.listModelInfoOrNull
+    ? engine.listModelInfoOrNull()
+    : (engine.listModelsOrNull ? engine.listModelsOrNull() : engine.listModels()).then((ids) => ids?.map((id) => classifyOpenAIModel({ id })) ?? null);
   const listed = await Promise.race([listing.catch(() => null), timeout]);
-  if (!listed) return { reachable: false, models: [], loaded: [] };
+  if (!listed) return { reachable: false, models: [], loaded: [], residency: 'unknown' };
   const resident = await Promise.race([engine.resident().catch(() => undefined), timeout.then(() => undefined)]);
-  return { reachable: true, models: listed, loaded: (resident ?? []).map((r) => r.model) };
+  // An engine that cannot report what is loaded says "unknown", never "nothing loaded".
+  return { reachable: true, models: listed, loaded: (resident ?? []).map((r) => r.model), residency: resident ? 'known' : 'unknown' };
 }
 
 /** Every model a person could pick, on every configured engine, each with Core's verdict. */
@@ -110,7 +130,7 @@ export async function listModelChoices(deps: ModelChoiceDeps = {}): Promise<Mode
   const choices: ModelChoiceEntry[] = [];
   const snapshot = await d.snapshot();
   const ollamaInfo = labels[DEFAULT_LOCAL_ENGINE] ?? { label: 'Ollama', kind: 'ollama', baseUrl: '' };
-  engines.push({ id: DEFAULT_LOCAL_ENGINE, label: ollamaInfo.label, kind: 'ollama', baseUrl: ollamaInfo.baseUrl, reachable: snapshot.available, modelCount: snapshot.models.length, loaded: snapshot.models.filter((m) => m.loaded).map((m) => m.name) });
+  engines.push({ id: DEFAULT_LOCAL_ENGINE, label: ollamaInfo.label, kind: 'ollama', baseUrl: ollamaInfo.baseUrl, reachable: snapshot.available, modelCount: snapshot.models.length, loaded: snapshot.models.filter((m) => m.loaded).map((m) => m.name), residency: snapshot.available ? 'known' : 'unknown' });
   for (const m of snapshot.models) {
     choices.push({
       ref: m.name, engine: DEFAULT_LOCAL_ENGINE, model: m.name, loaded: m.loaded, canSee: m.canSee, canUseTools: m.canUseTools,
@@ -121,13 +141,20 @@ export async function listModelChoices(deps: ModelChoiceDeps = {}): Promise<Mode
   const others = d.engineIds().filter((id) => id !== DEFAULT_LOCAL_ENGINE);
   const listed = await Promise.all(others.map(async (id) => {
     const engine = d.engine(id);
-    return { id, result: engine ? await engineModels(engine) : { reachable: false, models: [] as string[], loaded: [] as string[] } };
+    const none: EngineListing = { reachable: false, models: [], loaded: [], residency: 'unknown' };
+    return { id, result: engine ? await engineModels(engine) : none };
   }));
   for (const { id, result } of listed) {
     const info = labels[id] ?? { label: id, kind: 'openai', baseUrl: '' };
-    engines.push({ id, label: info.label, kind: info.kind, baseUrl: info.baseUrl, reachable: result.reachable, modelCount: result.models.length, loaded: result.loaded });
-    for (const model of result.models) {
-      choices.push({ ref: localModelRef(id, model), engine: id, model, loaded: result.loaded.includes(model), selectable: true });
+    engines.push({ id, label: info.label, kind: info.kind, baseUrl: info.baseUrl, reachable: result.reachable, modelCount: result.models.length, loaded: result.loaded, residency: result.residency });
+    for (const m of result.models) {
+      const verdict = engineModelVerdict(id, m);
+      choices.push({
+        ref: localModelRef(id, m.id), engine: id, model: m.id, kind: m.kind,
+        ...(result.residency === 'known' ? { loaded: result.loaded.includes(m.id) } : {}),
+        ...(m.tools ? { canUseTools: true } : {}),
+        ...verdict,
+      });
     }
   }
   return { at: new Date().toISOString(), auto: autoVerdict(snapshot, d.approved), engines, choices, problems: d.problems() };
@@ -151,6 +178,8 @@ export async function checkModelChoice(ref: string, deps: ModelChoiceDeps = {}):
   if (!engine) return { selectable: false, code: 'engine_not_configured', reason: `the local engine "${engineId}" is not configured on this PC` };
   const listed = await engineModels(engine);
   if (!listed.reachable) return { selectable: false, code: 'engine_unreachable', reason: `the local engine "${engineId}" is not answering` };
-  if (!listed.models.includes(model)) return { selectable: false, code: 'model_not_installed', reason: `${model} is not available on ${engineId}` };
-  return { selectable: true };
+  const info = listed.models.find((m) => m.id === model);
+  if (!info) return { selectable: false, code: 'model_not_installed', reason: `${model} is not available on ${engineId}` };
+  const { selectable, code, reason } = engineModelVerdict(engineId, info);
+  return { selectable, ...(code ? { code } : {}), ...(reason ? { reason } : {}) };
 }

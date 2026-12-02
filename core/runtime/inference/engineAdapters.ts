@@ -26,6 +26,8 @@ export interface EngineAdapter {
   listModels(): Promise<string[]>;
   /** Build 249: the models, or null when the engine did not answer (listModels says [] for both). */
   listModelsOrNull?(): Promise<string[] | null>;
+  /** Build 249 (review): the models with what the engine itself says they are, or null when it did not answer. */
+  listModelInfoOrNull?(): Promise<EngineModelInfo[] | null>;
   /** Resident models with what the engine reports (VRAM when it can say). */
   resident(): Promise<Array<{ model: string; vramBytes?: number; sizeBytes?: number; contextLength?: number }> | undefined>;
   load(model: string, opts: { numCtx?: number; keepAlive?: string; signal?: AbortSignal; timeoutMs?: number }): Promise<EngineOpResult>;
@@ -33,6 +35,38 @@ export interface EngineAdapter {
   unload(model: string, opts?: { signal?: AbortSignal }): Promise<EngineOpResult>;
   /** One short generation, for qualification and health. */
   infer(model: string, prompt: string, opts?: { numCtx?: number; maxTokens?: number; signal?: AbortSignal; timeoutMs?: number }): Promise<EngineOpResult & { text?: string; outputTokens?: number; firstTokenMs?: number }>;
+}
+
+/**
+ * Build 249 (review): what a generic engine's model is, from the engine's own listing only.
+ *  - chat: the engine says it chats (LocalAI `capabilities: ["chat", ...]`) or takes tools (`function_calling`, `tools`);
+ *  - embedding: the engine says embeddings only, or the id is an embedding/reranker model's name;
+ *  - unqualified: the engine says nothing (llama-swap keys without metadata, LocalAI `capabilities: null`). It may well
+ *    chat; Pandesh has not confirmed it, and the menu says so instead of guessing either way.
+ */
+export type EngineModelKind = 'chat' | 'embedding' | 'unqualified';
+
+export interface EngineModelInfo {
+  id: string;
+  kind: EngineModelKind;
+  /** True only when the engine says the model takes tools. */
+  tools?: boolean;
+  contextLength?: number;
+}
+
+const EMBEDDING_NAME = /(?:^|[-_/.:])(?:embed(?:ding|dings)?|bge|e5|gte|minilm|rerank(?:er)?|nomic-embed|mxbai-embed|granite-embedding)(?:$|[-_/.:\d])/i;
+
+export function classifyOpenAIModel(entry: { id: string; capabilities?: unknown; supported_parameters?: unknown; context_length?: unknown; context_size?: unknown }): EngineModelInfo {
+  const ctx = typeof entry.context_length === 'number' ? entry.context_length : typeof entry.context_size === 'number' ? entry.context_size : undefined;
+  const params = Array.isArray(entry.supported_parameters) ? entry.supported_parameters.map(String) : [];
+  const caps = entry.capabilities;
+  const list = Array.isArray(caps) ? caps.map((c) => String(c).toLowerCase()) : [];
+  const obj = caps && typeof caps === 'object' && !Array.isArray(caps) ? caps as Record<string, unknown> : {};
+  const tools = obj.function_calling === true || params.includes('tools') || list.includes('tools') || list.includes('function_calling');
+  const base = { id: entry.id, ...(ctx ? { contextLength: ctx } : {}) };
+  if (list.includes('chat') || list.includes('completion') || tools) return { ...base, kind: 'chat', ...(tools ? { tools: true } : {}) };
+  if (list.some((c) => c.startsWith('embed')) || obj.embeddings === true || obj.embedding === true || EMBEDDING_NAME.test(entry.id)) return { ...base, kind: 'embedding' };
+  return { ...base, kind: 'unqualified' };
 }
 
 /** Engines are local by construction: a URL that is not loopback would be a path off this PC (no cloud inference). */
@@ -70,7 +104,8 @@ async function bounded(url: string, init: RequestInit & { timeoutMs?: number }):
   const timeout = AbortSignal.timeout(init.timeoutMs ?? 10_000);
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
   try {
-    const res = await fetch(url, { ...init, signal });
+    // Build 249 (review): a local engine is never followed off its address; a redirect is a failed request.
+    const res = await fetch(url, { ...init, signal, redirect: 'error' });
     const text = await res.text();
     return { res, text, timedOut: false, ms: Date.now() - started };
   } catch (err) {
@@ -150,9 +185,23 @@ export class OpenAICompatibleAdapter implements EngineAdapter {
   }
 
   async listModelsOrNull(): Promise<string[] | null> {
+    return (await this.listModelInfoOrNull())?.map((m) => m.id) ?? null;
+  }
+
+  async listModelInfoOrNull(): Promise<EngineModelInfo[] | null> {
     const r = await bounded(`${this.baseUrl}/v1/models`, { timeoutMs: 3_000 });
     if (!r.res?.ok) return null;
-    try { return ((JSON.parse(r.text) as { data?: Array<{ id: string }> }).data ?? []).map((m) => m.id); } catch { return null; }
+    let entries: Array<Record<string, unknown> & { id: string }>;
+    try { entries = ((JSON.parse(r.text) as { data?: Array<Record<string, unknown> & { id: string }> }).data ?? []).filter((m) => typeof m?.id === 'string'); } catch { return null; }
+    // LocalAI says what each model can do on a separate read-only route; other engines answer 404 there.
+    const caps = await bounded(`${this.baseUrl}/v1/models/capabilities`, { timeoutMs: 2_000 });
+    if (caps.res?.ok) {
+      try {
+        const byId = new Map(((JSON.parse(caps.text) as { data?: Array<Record<string, unknown> & { id: string }> }).data ?? []).map((m) => [m.id, m]));
+        entries = entries.map((e) => (byId.has(e.id) ? { ...e, ...byId.get(e.id)! } : e));
+      } catch { /* the plain listing stands */ }
+    }
+    return entries.map((e) => classifyOpenAIModel(e));
   }
 
   async resident(): Promise<Array<{ model: string }> | undefined> {

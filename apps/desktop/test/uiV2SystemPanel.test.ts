@@ -35,6 +35,13 @@ describe('System row', () => {
     expect(chips.find((c) => c.key === 'engine:localai')!.tone).toBe('quiet');
   });
 
+  it('an engine that cannot report what is loaded says "loaded: unknown", never nothing loaded (Build 249 review)', () => {
+    const chips = systemChips(data({ engines: [{ id: 'localai', label: 'LocalAI', kind: 'openai', reachable: true, modelCount: 5, loaded: [], residency: 'unknown' }] }));
+    const chip = chips.find((c) => c.key === 'engine:localai')!;
+    expect(chip.text).toBe('LocalAI: 5 models, loaded: unknown');
+    expect(chip.title).toMatch(/does not report/);
+  });
+
   it('never guesses GPU memory, and says when Auto cannot run', () => {
     const chips = systemChips(data({ gpu: { name: null, totalMiB: null, freeMiB: null, leaseMode: null, statusReason: 'no status read yet' }, auto: { selectable: false, reason: 'Ollama is not answering' }, last24h: { turns: 0, byOutcome: {}, failed: 0, stepCeilingHits: 0, topFailures: [] } }));
     expect(chips.find((c) => c.key === 'gpu')).toMatchObject({ text: 'GPU: not read', title: 'no status read yet' });

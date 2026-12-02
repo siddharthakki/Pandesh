@@ -16,15 +16,33 @@ export interface ScriptedOpenAI {
 /** A server refusal, as llama.cpp sends one (`{ error: { code, message, type } }`). */
 export type ScriptedHttpError = { httpError: { status: number; message: string } };
 
-export async function startScriptedOpenAI(models: string[], script: (call: ScriptedModelCall & { model: string }) => ScriptedReply | ScriptedHttpError): Promise<ScriptedOpenAI> {
+/**
+ * Build 249 (review): optional engine metadata. `meta` adds fields to a model's `/v1/models` entry (llama-swap style);
+ * `capabilities` answers LocalAI's `/v1/models/capabilities` (404 when absent, like other engines); `redirectTo`
+ * answers every request with a 302 to that address.
+ */
+export interface ScriptedOpenAIOptions {
+  meta?: Record<string, Record<string, unknown>>;
+  capabilities?: Record<string, string[] | null>;
+  redirectTo?: string;
+}
+
+export async function startScriptedOpenAI(models: string[], script: (call: ScriptedModelCall & { model: string }) => ScriptedReply | ScriptedHttpError, options: ScriptedOpenAIOptions = {}): Promise<ScriptedOpenAI> {
   const calls: Array<ScriptedModelCall & { model: string }> = [];
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
+      if (options.redirectTo) { res.writeHead(302, { location: options.redirectTo }); res.end(); return; }
+      if (req.url?.startsWith('/v1/models/capabilities')) {
+        if (!options.capabilities) { res.writeHead(404); res.end(); return; }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: models.map((id) => ({ id, object: 'model', capabilities: options.capabilities![id] ?? null })) }));
+        return;
+      }
       if (req.url?.startsWith('/v1/models')) {
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ object: 'list', data: models.map((id) => ({ id, object: 'model' })) }));
+        res.end(JSON.stringify({ object: 'list', data: models.map((id) => ({ id, object: 'model', ...(options.meta?.[id] ?? {}) })) }));
         return;
       }
       if (!req.url?.startsWith('/v1/chat/completions')) { res.writeHead(404); res.end(); return; }

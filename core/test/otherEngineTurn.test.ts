@@ -29,8 +29,11 @@ let db: CoreDatabase;
 let dir: string;
 
 beforeAll(async () => {
-  engine = await startScriptedOpenAI(['qwen-3b', 'small-ctx'], (call) => (call.model === 'small-ctx'
+  engine = await startScriptedOpenAI(['qwen-3b', 'small-ctx', 'stale-objective'], (call) => (call.model === 'small-ctx'
     ? { httpError: { status: 400, message: 'request (5015 tokens) exceeds the available context size (4096 tokens), try increasing it' } }
+    // Scratch 2026-12-02: in a reused chat, the model wrote the PREVIOUS turn's objective into the task record.
+    : call.model === 'stale-objective'
+    ? (afterToolResult(call) !== null ? { text: 'Node.js 26 is the current release.' } : { tool: { name: 'update_task_outcome', args: { objective: 'Build a 3D page with walking cats', status: 'in_progress' } } })
     : afterToolResult(call) !== null
     ? { text: 'The answer is 5.' }
     : { tool: { name: 'calculate', args: { expression: '2+3' } } }));
@@ -89,6 +92,16 @@ describe('a turn on a configured OpenAI-compatible engine', () => {
     expect(reply).toMatch(/exceeds the available context size \(4096 tokens\)/);
     expect(reply).toMatch(/larger context/);
     expect(reply).not.toMatch(/cloud/i);
+  }, 60_000);
+
+  it('the task record keeps the request of THIS turn as its objective, whatever objective the model writes', async () => {
+    const { att } = await turn('fakeswap#stale-objective', 'What is the latest Node.js version?');
+    const row = db.get<{ objective: string }>('SELECT objective FROM task_outcomes WHERE attemptId = ?', [att.id]);
+    expect(row?.objective).toBe('What is the latest Node.js version?');
+    expect(row?.objective).not.toMatch(/cats/);
+    // The model's update really ran (so the objective was not just left unwritten).
+    const ran = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tool_invocations WHERE attemptId = ? AND toolName = 'update_task_outcome' AND status = 'succeeded'", [att.id])!.n;
+    expect(ran).toBe(1);
   }, 60_000);
 
   it('refuses a model on an engine that is not configured, before anything runs', async () => {

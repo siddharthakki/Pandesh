@@ -188,7 +188,10 @@ function resolveAttemptModelBackendUntracked(input: ResolveAttemptModelBackendIn
     if (ref.engine !== 'ollama' && !input.injectedBackend) {
       const engine = getActiveInferenceCoordinator()?.engine(ref.engine);
       if (!engine) throw new ModelBackendError(`the local engine "${ref.engine}" is not configured on this PC; nothing was run`, 'unsupported_provider');
-      return new LocalEngineModelBackend(new OpenAICompatibleModelBackend({ baseUrl: `${engine.baseUrl}/v1`, apiKey: 'no-key', provider: engine.id, label: engine.id, fetchFn: input.fetchFn }), ref.model);
+      // Build 249 (review): a local engine's calls never follow a redirect (it could lead off this PC).
+      const base = input.fetchFn ?? fetch;
+      const noRedirect = ((url: any, init?: any) => base(url, { ...(init ?? {}), redirect: 'error' })) as typeof fetch;
+      return new LocalEngineModelBackend(new OpenAICompatibleModelBackend({ baseUrl: `${engine.baseUrl}/v1`, apiKey: 'no-key', provider: engine.id, label: engine.id, fetchFn: noRedirect }), ref.model);
     }
     return input.injectedBackend ?? new OllamaModelBackend();
   }

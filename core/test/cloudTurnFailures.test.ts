@@ -50,8 +50,13 @@ beforeAll(async () => {
       const users = (payload.messages as Array<{ role: string; content: unknown }>).filter((m) => m.role === 'user');
       const call: CloudCall = { model: payload.model, maxTokens: Number(payload.max_completion_tokens ?? payload.max_tokens ?? 0), lastUser: JSON.stringify(users[users.length - 1]?.content ?? '') };
       cloudCalls.push(call);
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
       const asked = JSON.stringify(payload.messages);
+      if (asked.includes('OVERLOADED')) {
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'model is overloaded, try again later' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
       // THINK_ALWAYS: only reasoning, cut by the token limit. THINK_ONCE: the same at the default budget, an answer once
       // the budget is larger. Anything else: a plain answer.
       const thinkOnly = asked.includes('THINK_ALWAYS') || (asked.includes('THINK_ONCE') && call.maxTokens <= 12_288);
@@ -182,5 +187,17 @@ describe('Build 246: cloud turn failures', () => {
     expect(t.meta('turn_unfinished')[0]).toMatchObject({ reason: 'no_reply', lastFinishReason: 'length', cause: 'reasoning_used_output_budget' });
     expect(JSON.stringify(t.meta('final_verification_recorded'))).toMatch(/whole output budget thinking/);
     expect(t.meta('step_finish').at(-1)?.modelCalls).toBe(2);
+  }, 60_000);
+
+  it('Build 249 (review): a chosen cloud model that fails never switches silently to another model, provider or local', async () => {
+    // A second free provider is configured too: it must not be tried.
+    credentials.set('groq', { baseUrl: cloudBase, apiKey: 'gq-test-key' });
+    const t = await turn('Explain OVERLOADED quantum tunnelling in one sentence.', 'moonshot/kimi-x');
+    expect(cloudCalls.length).toBeGreaterThan(0);
+    expect(new Set(cloudCalls.map((c) => c.model))).toEqual(new Set(['moonshot/kimi-x']));
+    expect(ollamaChatCalls).toBe(0);
+    for (const call of t.meta('model_call')) expect(call.provider).toBe('nvidia');
+    expect(t.meta('model_call')[0]).toMatchObject({ status: 503 });
+    expect(t.reply).not.toMatch(/Quantum tunnelling lets a particle/);
   }, 60_000);
 });

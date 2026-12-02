@@ -15,6 +15,7 @@
  *  - the private context sections (earlier reads, Gmail previews, home place, project notes, personal section,
  *    journal) are not added on a cloud turn (enforced at their call sites in piAgentEngine.ts).
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 /**
@@ -56,7 +57,38 @@ export function insideChosenFolder(workspace: string, target: string): string | 
   const full = path.resolve(workspace, target);
   const rel = path.relative(path.resolve(workspace), full);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  // Build 249 (review): canonical containment. A junction or symlink inside the folder must not lead out of it, so
+  // the deepest part of the path that exists is resolved on disk and checked against the folder's own real path.
+  // A folder that does not exist (yet) has nothing on disk that could lead out of it.
+  if (!fs.existsSync(path.resolve(workspace))) return rel.split(path.sep).join('/');
+  try {
+    const realRoot = fs.realpathSync.native(path.resolve(workspace));
+    let probe = full;
+    while (!fs.existsSync(probe)) {
+      const up = path.dirname(probe);
+      if (up === probe) return null;
+      probe = up;
+    }
+    const realRel = path.relative(realRoot, fs.realpathSync.native(probe));
+    if (realRel.startsWith('..') || path.isAbsolute(realRel)) return null;
+  } catch {
+    return null;
+  }
   return rel.split(path.sep).join('/');
+}
+
+/**
+ * Build 249 (review): files a cloud chat may open on the user's screen. Programs and scripts it wrote are never
+ * started for it (opening one runs it with the user's rights); documents, pages, images and text open as usual.
+ */
+const RUNNABLE_EXTENSIONS = new Set([
+  'exe', 'com', 'bat', 'cmd', 'ps1', 'psm1', 'psd1', 'vbs', 'vbe', 'js', 'jse', 'mjs', 'cjs', 'wsf', 'wsh', 'hta', 'msi', 'msp',
+  'msc', 'scr', 'pif', 'cpl', 'lnk', 'url', 'reg', 'inf', 'jar', 'py', 'pyw', 'sh', 'appref-ms', 'application', 'gadget', 'dll', 'sys',
+]);
+
+export function cloudMayOpen(relPath: string): boolean {
+  const ext = /\.([^./\\]+)$/.exec(relPath.toLowerCase())?.[1];
+  return !ext || !RUNNABLE_EXTENSIONS.has(ext);
 }
 
 /**

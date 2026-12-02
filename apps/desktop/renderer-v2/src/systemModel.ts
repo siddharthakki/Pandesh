@@ -4,7 +4,7 @@
  */
 export interface DashboardData {
   at: string;
-  engines: Array<{ id: string; label: string; kind: string; reachable: boolean; modelCount: number; loaded: string[] }>;
+  engines: Array<{ id: string; label: string; kind: string; reachable: boolean; modelCount: number; loaded: string[]; residency?: 'known' | 'unknown' }>;
   engineProblems: string[];
   gpu: { name: string | null; totalMiB: number | null; freeMiB: number | null; leaseMode: string | null; statusReason: string | null };
   auto: { selectable: boolean; reason?: string };
@@ -22,8 +22,12 @@ const gb = (mib: number) => `${(mib / 1024).toFixed(1)} GB`;
 export function systemChips(d: DashboardData): SystemChip[] {
   const chips: SystemChip[] = [];
   for (const e of d.engines) {
-    const detail = e.reachable ? `${e.modelCount} model${e.modelCount === 1 ? '' : 's'}${e.loaded.length ? `, ${e.loaded.length} loaded` : ''}` : 'not running';
-    chips.push({ key: `engine:${e.id}`, text: `${e.label}: ${detail}`, tone: e.reachable ? 'ok' : (e.id === 'ollama' ? 'warn' : 'quiet'), ...(e.loaded.length ? { title: `Loaded now: ${e.loaded.join(', ')}` } : {}) });
+    // Build 249 (review): an engine with no residency report says "loaded: unknown", never "nothing loaded".
+    const unknown = e.residency === 'unknown';
+    const loadedText = unknown ? ', loaded: unknown' : e.loaded.length ? `, ${e.loaded.length} loaded` : '';
+    const detail = e.reachable ? `${e.modelCount} model${e.modelCount === 1 ? '' : 's'}${loadedText}` : 'not running';
+    const title = unknown ? 'This engine does not report which models are in memory' : e.loaded.length ? `Loaded now: ${e.loaded.join(', ')}` : undefined;
+    chips.push({ key: `engine:${e.id}`, text: `${e.label}: ${detail}`, tone: e.reachable ? 'ok' : (e.id === 'ollama' ? 'warn' : 'quiet'), ...(title ? { title } : {}) });
   }
   if (d.gpu.freeMiB !== null && d.gpu.totalMiB !== null) chips.push({ key: 'gpu', text: `GPU: ${gb(d.gpu.freeMiB)} free of ${gb(d.gpu.totalMiB)}`, tone: d.gpu.freeMiB < 2048 ? 'warn' : 'ok', ...(d.gpu.name ? { title: d.gpu.name } : {}) });
   else if (d.gpu.totalMiB !== null) chips.push({ key: 'gpu', text: `GPU: ${gb(d.gpu.totalMiB)} (free memory not read)`, tone: 'quiet', ...(d.gpu.name ? { title: d.gpu.name } : {}) });
