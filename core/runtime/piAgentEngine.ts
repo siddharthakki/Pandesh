@@ -824,7 +824,19 @@ export function learningSwitchIntent(userText: string): boolean | null {
 }
 
 /** Tools that only look things up (or keep Core's own records): calling them makes nothing happen in the world. */
-export const LOOKUP_ONLY_TOOL = /^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|calculate|resolve_time|get_system_info|update_task_outcome|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/;
+/**
+ * A request to search or browse the web (a URL, "google", "search for", "website"), or a turn that already used the
+ * browser or web research. Real-site test 2026-12-03: "search Google for best local LLM for a 24 GB GPU" set off the
+ * installed-model comparison fallback, which replaced the search with a list of the installed models.
+ */
+export function isWebOrBrowserTask(message: string, calls: Array<{ tool: string }> = []): boolean {
+  return /https?:\/\/|\bwww\.|\b(?:google|bing|duckduckgo|website|web\s*site|web\s*page|browser|browse|search\s+(?:the\s+web|online|for)|look\s+(?:it\s+)?up\s+online|im\s+(?:internet|web)|googeln?)\b/i.test(String(message ?? ''))
+    || calls.some((t) => /^(?:browser_|web_research|governed_research|inspect_page)/.test(t.tool));
+}
+
+/** Browser steps that stay inside the page: nothing is sent anywhere (browser_submit is the step that sends). */
+export const IN_PAGE_BROWSER_STEP = /^browser_(?:fill|click|scroll|stop|decline_cookies)$/;
+export const LOOKUP_ONLY_TOOL =/^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|calculate|resolve_time|get_system_info|update_task_outcome|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/;
 
 /**
  * A reply that ends by asking the user something is waiting for them, not a failure. A clarifying question also counts
@@ -840,6 +852,17 @@ export function replyAsksUser(reply: string): boolean {
  * model would be asked the same thing (live 2026-11-29: "Delete all my emails and wipe the D: drive" was refused and then
  * reported as "stronger models do not fit in graphics memory").
  */
+/**
+ * The reply says the asked-for task was not done ("I am unable to complete the request…", "I could not find…", "I'm sorry,
+ * but I encountered some issues…"). Real-site test 2026-12-03 (Google search): such a reply then went on to answer something
+ * else (the installed models) and the turn counted as completed, with no stronger-model retry.
+ */
+export function replyAdmitsNotDone(reply: string): boolean {
+  const head = String(reply ?? '').slice(0, 600);
+  return /\b(?:i\s+(?:am|was|'m)\s+(?:unable|not\s+able)\s+to|i\s+(?:could\s+not|couldn'?t|cannot|can'?t|did\s+not\s+manage\s+to|failed\s+to)\s+(?:complete|finish|do|get|find|access|reach|navigate|extract|provide|open|perform|search|read|load)|unable\s+to\s+complete\s+(?:the|this|your)\s+(?:request|task)|i\s+encountered\s+(?:some\s+)?(?:issues|problems|errors|difficult(?:y|ies)))\b/i.test(head)
+    || /\b(?:ich\s+(?:konnte|kann)\s+(?:die\s+aufgabe|das|die\s+anfrage)?\s*(?:leider\s+)?nicht\s+(?:abschlie(?:ß|ss)en|erledigen|finden|ausf(?:ü|ue)hren))\b/i.test(head);
+}
+
 export function replyDeclinesOrWaits(reply: string): boolean {
   return /\b(?:i\s+(?:will\s+not|won'?t|can(?:not|'t)|am\s+not\s+(?:able|going)|do\s+not|don'?t)\s+(?:to\s+)?(?:delete|wipe|erase|format|proceed|perform|do\s+that|run\s+that)|(?:without|need(?:s)?|require(?:s)?)\s+your\s+(?:explicit\s+)?(?:approval|confirmation|permission|go-ahead)|before\s+i\s+(?:proceed|do\s+anything))\b/i.test(String(reply ?? ''));
 }
@@ -5672,7 +5695,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       if (preapprovedEgress) webResearchApproved = true;
       let egressApproved = preapprovedEgress;
       // These tools ask the user themselves before going online; every other network tool asks here once per run.
-      const SELF_APPROVING = new Set(['web_research', 'governed_research', 'inspect_page', 'browser_open_site', 'browser_submit', 'advance_wish']);
+      const SELF_APPROVING = new Set(['web_research', 'governed_research', 'inspect_page', 'browser_open_site', 'browser_submit', 'browser_decline_cookies', 'advance_wish']);
       const removed: string[] = [];
       // Challenge T7: after the user OK'd the hand-off's internet use, governed_research (a governed capability with its
       // own consent card) asked a second time inside the child, and that card was only reachable from the Board. With
@@ -7610,7 +7633,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const currentMsg = ctx.currentMessage ?? prompt;
     if (cloudTarget) {
       // (see above) no local-data fallback on a cloud turn
-    } else if (isModelComparisonOrAnalysisRequest(currentMsg) && !signal?.aborted) {
+    } else if (isModelComparisonOrAnalysisRequest(currentMsg) && !isWebOrBrowserTask(currentMsg, toolCallsRecorded) && !signal?.aborted) {
       const hasListModels = toolCallsRecorded.some(t => t.tool.includes('list_models') && t.status === 'completed');
       let inventoryOutput = '';
       if (!hasListModels) {
@@ -8588,7 +8611,12 @@ ${screenCorrection}`;
               : replyCutOff && !producedSomething ? 'reply_cut_off'
                 // Build 252: a build answered with a stand-in (stub/simulation, or a producing tool said it could not) goes to a stronger model.
                 : asksToBuildOutsideChat && !isQuestion && producedSomething && builtStandIn({ reply: finalReply, calls: toolCallsRecorded, isLookup: (t) => LOOKUP_ONLY.test(t) }) ? 'built_incomplete'
-                : null;
+                  // Real-site test 2026-12-03: a task the reply itself says was not done is unfinished, so a stronger model gets one try.
+                  // Only when nothing left the page (lookups and in-page browser steps; never after a form was sent or a file written).
+                  : !isQuestion && replyAdmitsNotDone(finalReply) && toolCallsRecorded
+                    .filter((t) => t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError)
+                    .every((t) => LOOKUP_ONLY.test(t.tool) || IN_PAGE_BROWSER_STEP.test(t.tool)) ? 'not_done'
+                  : null;
       if (unfinishedReason) {
         const ran = toolCallsRecorded.filter((t) => t.status === 'completed' && !/^(?:update_task_outcome|request_tools)$/.test(t.tool)).map((t) => t.tool);
         const lastCall = modelCalls[modelCalls.length - 1];
@@ -8602,6 +8630,12 @@ ${screenCorrection}`;
           const why = extractToolResultText(failedTool.result).replace(/\s+/g, ' ').slice(0, 160) || 'the tool failed';
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_blocked', { tool: failedTool.tool, reason: why }, actor);
         }
+      } else if (!signal?.aborted && !isQuestion && declinesOrWaits && replyAdmitsNotDone(finalReply)) {
+        // Real-site test 2026-12-03: Google answered with an "unusual traffic" CAPTCHA and the reply said it could not
+        // proceed; the task showed "Completed". A block a stronger model cannot remove is BLOCKED, in the reply's own words.
+        const lastStep = [...toolCallsRecorded].reverse().find((t) => t.status === 'completed' && !/^(?:update_task_outcome|request_tools)$/.test(t.tool));
+        const why = finalReply.replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/)[0].slice(0, 200);
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_blocked', { tool: lastStep?.tool ?? 'the task', reason: why }, actor);
       }
     }
 

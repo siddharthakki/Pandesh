@@ -85,9 +85,11 @@ describe('host-managed browser capability', () => {
   it('registers inspect_page as a consequential governed tool', () => {
     const registry = new GovernedCapabilityRegistry().register(createBrowserCapabilityAdapter({ browserBin: 'edge' }));
     expect(registry.definitions().map((tool) => tool.name)).toEqual([
-      'inspect_page', 'browser_open_site', 'browser_goto', 'browser_read', 'browser_click', 'browser_scroll', 'browser_back', 'browser_fill', 'browser_submit', 'browser_stop',
+      'inspect_page', 'browser_open_site', 'browser_goto', 'browser_read', 'browser_click', 'browser_scroll', 'browser_back', 'browser_fill', 'browser_submit', 'browser_decline_cookies', 'browser_stop',
     ]);
     expect(registry.classify('inspect_page')).toEqual({ capabilityId: 'browser', risk: 'consequential' });
+    // Answering a site's cookie consent asks the user, like opening a site or sending a form.
+    expect(registry.classify('browser_decline_cookies')).toEqual({ capabilityId: 'browser', risk: 'consequential' });
   });
 
   it('live-inspects the tip-calculator fixture through the host browser', async () => {

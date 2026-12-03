@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { isNonPublicAddress, resolvePublicWebUrl, siteKey } from '../runtime/browserHostPolicy';
 import { createBrowserCapabilityAdapter, formatPageState } from '../runtime/browserCapability';
+import { browserRunsHeadless } from '../runtime/browserSession';
+
+describe('browser window visibility', () => {
+  it('opens a visible window unless KARKEDIKHA_BROWSER_HEADLESS=1', () => {
+    expect(browserRunsHeadless({})).toBe(false);
+    expect(browserRunsHeadless({ KARKEDIKHA_BROWSER_HEADLESS: '0' })).toBe(false);
+    expect(browserRunsHeadless({ KARKEDIKHA_BROWSER_HEADLESS: '1' })).toBe(true);
+  });
+});
 
 describe('open-web browser host policy', () => {
   it('refuses private, loopback, link-local and metadata addresses', () => {

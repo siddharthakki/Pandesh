@@ -4,7 +4,7 @@
  */
 import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { resolveHostBrowserBin } from '../runtime/hostBrowserBin';
-import { BrowserSessionManager, browserLocator } from '../runtime/browserSession';
+import { BrowserSessionManager, browserLocator, browserRunsHeadless } from '../runtime/browserSession';
 
 const live = process.env.PANDESH_LIVE_BROWSER === '1' && resolveHostBrowserBin() !== null;
 
@@ -92,6 +92,44 @@ describe.skipIf(!live)('live open-web browser session', () => {
     });
     expect(done.text).toContain('"custname": "Pandesh Stage B"');
   }, 90_000);
+
+  it('sets radio and checkbox choices named in the submit request, shows them for approval and sends them (task 16)', async () => {
+    const sessions = new BrowserSessionManager({ browserBin: () => resolveHostBrowserBin(), maxActions: 12 });
+    onTestFinished(() => sessions.stopAll());
+    await sessions.openSite('choices', 'https://httpbin.org/forms/post');
+    await sessions.fill('choices', browserLocator({ name: 'custname' })!, 'Test Panda');
+
+    // Recorded 2026-12-03: the model put size and toppings in browser_submit's fields without clicking them; both were dropped.
+    await expect(sessions.applyChoices('choices', { custname: 'Test Panda', size: 'Medium', topping: 'Bacon and Mushroom', nothere: 'x' }))
+      .resolves.toEqual(['nothere']);
+    const card = await sessions.pendingForm('choices');
+    expect(card?.fields).toEqual({ 'Customer name': 'Test Panda', size: 'medium', topping: 'bacon,mushroom' });
+
+    // An approval that leaves a choice out, or changes it, is refused.
+    await expect(sessions.submit('choices', { text: 'Submit order' }, { 'Customer name': 'Test Panda', size: 'medium' }))
+      .rejects.toMatchObject({ category: 'browser_submit_mismatch' });
+    await expect(sessions.submit('choices', { text: 'Submit order' }, { 'Customer name': 'Test Panda', size: 'large', topping: 'bacon,mushroom' }))
+      .rejects.toMatchObject({ category: 'browser_submit_mismatch' });
+
+    const done = await sessions.submit('choices', { text: 'Submit order' }, card!.fields);
+    expect(done.text).toContain('"size": "medium"');
+    expect(done.text).toMatch(/"topping": \[\s*"bacon",\s*"mushroom"\s*\]/);
+  }, 90_000);
+
+  // Search engines show a bot check to a headless browser (DuckDuckGo html: "select all squares containing a duck"), so
+  // this one runs only with the visible window (unset KARKEDIKHA_BROWSER_HEADLESS).
+  it.skipIf(browserRunsHeadless())('reads a real search results page past the sponsored block (G4, 2026-12-03)', async () => {
+    const sessions = new BrowserSessionManager({ browserBin: () => resolveHostBrowserBin(), maxActions: 4 });
+    onTestFinished(() => sessions.stopAll());
+    const page = await sessions.openSite('search', process.env.PANDESH_LIVE_SEARCH_URL ?? 'https://duckduckgo.com/?q=best+budget+mechanical+keyboard+2026&ia=web');
+    // No ad-tracking link is offered as a result, and several sites outside the search engine's own appear among the links.
+    expect(page.links.filter((l) => /y\.js\?ad_|ad_domain=|aclick/.test(l.href))).toEqual([]);
+    const own = /(?:duckduckgo\.com|duck\.ai|apple\.com|google\.com|substack\.com)$/;
+    const hosts = new Set(page.links.map((l) => { try { return new URL(l.href).hostname.replace(/^www\./, ''); } catch { return ''; } }).filter((h) => h && !own.test(h)));
+    console.log('[live] result sites:', [...hosts].slice(0, 10), 'ads skipped:', page.adsSkipped ?? 0, 'text chars:', page.text.length, '\n[live] text:', page.text.slice(0, 600));
+    expect(hosts.size).toBeGreaterThanOrEqual(4);
+    expect(page.text.length).toBeGreaterThan(1500);
+  }, 60_000);
 
   it('enforces the action budget and closes on Stop', async () => {
     // 'conv' used 5 of 6 actions above (the refused goto also counts).

@@ -46,8 +46,46 @@ const MAX_TEXT_CHARS = 3_000;
 const MAX_LINKS = 60;
 const MAX_CONTROLS = 25;
 const CANARY_TIMEOUT_MS = 5_000;
+/** Page text shorter than this is re-read briefly in case it is still rendering. */
+const SETTLED_TEXT_CHARS = 1_500;
 const SUBMIT_ARM_MS = 15_000;
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const VISIBLE_WINDOW = { width: 1280, height: 960 };
+
+/** How a field is matched between the page, the model's request and the approval: case, spacing, "_" and a trailing ":" ignored. */
+const FIELD_KEY_SOURCE = `const fieldKey = (s) => String(s || '').toLowerCase().replace(/[_\\s]+/g, ' ').replace(/^label "|"$/g, '').replace(/[\\s:*]+$/, '').trim();`;
+/**
+ * Finds the decline button of a cookie consent wall: a visible button whose whole label is a reject / only-necessary
+ * wording (English, German and a few other languages), on a page that talks about cookies or consent.
+ */
+const CONSENT_FIND_SOURCE = `
+  const kdkConsentLabel = (e) => String(e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+  const kdkConsentReject = () => {
+    const text = String((document.body && document.body.innerText) || '').slice(0, 30000);
+    if (!/cookie|consent|einwilligung|zustimm|before you continue|bevor sie .* weitergehen|datenschutz/i.test(text)) return null;
+    const re = /^(?:reject all|reject|decline all|decline|refuse all|deny all|alle ablehnen|ablehnen|alles ablehnen|tout refuser|rifiuta tutto|rechazar todo|alles afwijzen|only (?:necessary|essential)(?: cookies)?|use necessary cookies only|necessary cookies only|nur (?:notwendige|erforderliche|essenzielle)(?: cookies)?(?: (?:zulassen|akzeptieren|verwenden))?)$/i;
+    const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    return Array.from(document.querySelectorAll('button, input[type=submit], input[type=button], [role=button]')).find((e) => vis(e) && re.test(kdkConsentLabel(e))) || null;
+  };`;
+
+function fieldKey(s: string): string {
+  return String(s || '').toLowerCase().replace(/[_\s]+/g, ' ').replace(/^label "|"$/g, '').replace(/[\s:*]+$/, '').trim();
+}
+
+/** The browser opens as a visible window so the person can watch it work; KARKEDIKHA_BROWSER_HEADLESS=1 hides it (tests, CI, unattended runs). */
+export function browserRunsHeadless(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.KARKEDIKHA_BROWSER_HEADLESS === '1';
+}
+
+/** A visible browser starts with its own blank tab: close every page except the one Pandesh drives and bring that one to the front. */
+async function closeStartupTabs(cdp: CdpSession, keepTargetId: string): Promise<void> {
+  const listed = await cdp.send('Target.getTargets', {}).catch(() => ({}) as Record<string, unknown>);
+  const infos = Array.isArray(listed.targetInfos) ? listed.targetInfos as Array<{ targetId?: string; type?: string }> : [];
+  for (const t of infos) {
+    if (t.type === 'page' && t.targetId && t.targetId !== keepTargetId) await cdp.send('Target.closeTarget', { targetId: t.targetId }).catch(() => undefined);
+  }
+  await cdp.send('Target.activateTarget', { targetId: keepTargetId }).catch(() => undefined);
+}
 
 export interface PageLink { index: number; text: string; href: string }
 export interface PageControl { kind: string; label: string; name?: string; value?: string }
@@ -62,6 +100,10 @@ export interface BrowserPageState {
   actionsRemaining: number;
   /** Requests the guard refused since the previous action, in plain words. */
   blocked: string[];
+  /** The decline button's label when a cookie consent wall covers the page. */
+  consentWall?: string;
+  /** Sponsored blocks left out of the text and links. */
+  adsSkipped?: number;
 }
 
 export class BrowserSessionError extends Error {
@@ -304,6 +346,7 @@ class BrowserSession {
     readonly maxActions: number,
     private readonly onClosed: () => void,
     private readonly dataDir: string | undefined,
+    private readonly headless: boolean,
   ) {}
 
   static async launch(browserBin: string, maxActions: number, onClosed: () => void, signal?: AbortSignal, dataDir?: string): Promise<BrowserSession> {
@@ -311,9 +354,11 @@ class BrowserSession {
     const proxy = await startEgressProxy();
     const profileDir = createBrowserProfileDir();
     const spawnedAtMs = Date.now();
+    const headless = browserRunsHeadless();
     const child = spawn(browserBin, [
-      '--headless=new',
-      '--disable-gpu',
+      // Visible by default so the person can watch each step live (showdown task 16, 2026-12-03:
+      // "it didnt show what it was doing live"); KARKEDIKHA_BROWSER_HEADLESS=1 hides it.
+      ...(headless ? ['--headless=new', '--disable-gpu'] : [`--window-size=${VISIBLE_WINDOW.width},${VISIBLE_WINDOW.height}`]),
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-extensions',
@@ -330,7 +375,7 @@ class BrowserSession {
       `--user-data-dir=${profileDir}`,
       `--remote-debugging-port=${debugPort}`,
       'about:blank',
-    ], { windowsHide: true, stdio: 'ignore' });
+    ], { windowsHide: headless, stdio: 'ignore' });
     const live: LiveBrowser = { child, profileDir };
     trackLiveBrowser(live);
     recordBrowserLaunch(dataDir, child, spawnedAtMs, profileDir);
@@ -340,9 +385,11 @@ class BrowserSession {
       live.browserPid = await browserProcessId(cdp);
       if (live.browserPid) recordBrowserPid(dataDir, profileDir, live.browserPid);
       const created = await cdp.send('Target.createTarget', { url: 'about:blank' });
-      const attached = await cdp.send('Target.attachToTarget', { targetId: String(created.targetId ?? ''), flatten: true });
+      const targetId = String(created.targetId ?? '');
+      if (!headless) await closeStartupTabs(cdp, targetId);
+      const attached = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
       const sessionId = String(attached.sessionId ?? '');
-      const session = new BrowserSession(live, proxy, cdp, sessionId, maxActions, onClosed, dataDir);
+      const session = new BrowserSession(live, proxy, cdp, sessionId, maxActions, onClosed, dataDir, headless);
       liveSessions.add(session);
       await session.install();
       return session;
@@ -367,7 +414,8 @@ class BrowserSession {
     await this.proveEgressProxy();
     await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, sessionId);
     await cdp.send('Browser.setDownloadBehavior', { behavior: 'deny' }).catch(() => undefined);
-    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
+    // A visible window lays the page out at its real size; a hidden one gets the same fixed viewport as before.
+    if (this.headless) await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
   }
 
   /**
@@ -553,6 +601,66 @@ class BrowserSession {
     return Object.fromEntries([...this.fills].map(([label, fill]) => [label, fill.value]));
   }
 
+  private typedNames(): string[] {
+    return [...this.fills].flatMap(([label, fill]) => [label, fill.name, fill.asked]).map(fieldKey).filter(Boolean);
+  }
+
+  /**
+   * Sets the radio, checkbox and select choices a submit request names that were not typed with
+   * browser_fill (task 16, 2026-12-03: "size: Medium" and "topping: Bacon,Mushroom" were silently dropped
+   * from the card and from what was sent). Like typing, nothing is sent. Returns the names it could not set.
+   */
+  async applyChoices(fields: Record<string, string>): Promise<string[]> {
+    const missing = await evaluate(this.cdp, this.sessionId, `(function () {
+      const fields = ${JSON.stringify(fields)};
+      const typed = ${JSON.stringify(this.typedNames())};
+      ${FIELD_KEY_SOURCE}
+      const labelOf = (el) => fieldKey((el.labels && el.labels[0] && el.labels[0].innerText) || (el.closest('label') && el.closest('label').innerText) || el.value);
+      const fire = (el) => { el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
+      const missing = [];
+      for (const [name, value] of Object.entries(fields)) {
+        if (typed.includes(fieldKey(name))) continue;
+        const choices = [...document.getElementsByName(name)].filter((e) => e.type === 'radio' || e.type === 'checkbox' || e.tagName === 'SELECT');
+        if (!choices.length) { missing.push(name); continue; }
+        const wanted = String(value).split(/\\s*(?:,|\\band\\b|&)\\s*/i).map(fieldKey).filter(Boolean);
+        if (choices[0].tagName === 'SELECT') {
+          const s = choices[0]; const o = [...s.options].find((o) => wanted.includes(fieldKey(o.value)) || wanted.includes(fieldKey(o.text)));
+          if (!o) { missing.push(name); continue; }
+          if (s.value !== o.value) { s.value = o.value; fire(s); }
+          continue;
+        }
+        let hit = 0;
+        for (const el of choices) {
+          const on = wanted.includes(fieldKey(el.value)) || wanted.includes(labelOf(el));
+          if (on) hit++;
+          if (el.type === 'checkbox' ? el.checked !== on : (on && !el.checked)) { el.checked = on; fire(el); }
+        }
+        if (!hit) missing.push(name);
+      }
+      return missing;
+    })()`);
+    return Array.isArray(missing) ? missing.map(String) : [];
+  }
+
+  /** The radio, checkbox and select values the form holding the typed fields would send, by field name (typed fields excluded). */
+  async choiceFields(): Promise<Record<string, string>> {
+    const names = [...this.fills.values()].map((f) => f.name).filter(Boolean);
+    const held = await evaluate(this.cdp, this.sessionId, `(function () {
+      const names = ${JSON.stringify(names)};
+      const field = names.map((n) => document.getElementsByName(n)[0]).find(Boolean);
+      const form = (field && field.form) || document.forms[0];
+      if (!form) return {};
+      const out = {};
+      for (const el of form.elements) {
+        if (!el.name || names.includes(el.name)) continue;
+        if (el.type === 'radio' || el.type === 'checkbox') { if (el.checked) out[el.name] = out[el.name] ? out[el.name] + ',' + el.value : el.value; }
+        else if (el.tagName === 'SELECT' && el.selectedIndex >= 0) out[el.name] = el.options[el.selectedIndex].value;
+      }
+      return out;
+    })()`).catch(() => ({}));
+    return held && typeof held === 'object' ? Object.fromEntries(Object.entries(held as Record<string, unknown>).map(([k, v]) => [k, String(v)])) : {};
+  }
+
   /** Where the form holding the typed fields would be sent. */
   async formDestination(): Promise<string> {
     const names = [...this.fills.values()].map((f) => f.name).filter(Boolean);
@@ -578,9 +686,16 @@ class BrowserSession {
       throw new BrowserSessionError('a form can only be submitted on a page of an approved site', 'browser_site_not_approved');
     }
     const typed = this.typedFields();
-    const key = (s: string) => s.toLowerCase().replace(/[_\s]+/g, ' ').replace(/^label "|"$/g, '').replace(/[\s:*]+$/, '').trim();
-    const approved = new Map(Object.entries(approvedFields).map(([k, v]) => [key(k), String(v)]));
+    const key = fieldKey;
+    const approvedAll = new Map(Object.entries(approvedFields).map(([k, v]) => [key(k), String(v)]));
+    // Choices (radio, checkbox, select) the form holds must be exactly the approved ones; the rest is typed text.
+    const choices = new Map(Object.entries(await this.choiceFields()).map(([k, v]) => [key(k), v]));
+    const typedKeys = new Set(this.typedNames());
+    const approved = new Map([...approvedAll].filter(([k]) => !choices.has(k) || typedKeys.has(k)));
+    const approvedChoices = [...approvedAll].filter(([k]) => choices.has(k) && !typedKeys.has(k));
+    const choicesSame = approvedChoices.length === choices.size && approvedChoices.every(([k, v]) => choices.get(k) === v);
     const same = this.fills.size > 0
+      && choicesSame
       && this.fills.size === approved.size
       && [...this.fills].every(([label, fill]) => {
         const match = [label, fill.name, fill.asked].map(key).find((k) => approved.has(k));
@@ -652,8 +767,18 @@ class BrowserSession {
       const el = kdkFindByLocator(${JSON.stringify(target.locator)});
       if (!el || !el.form) return false;
       const type = String(el.getAttribute('type') || '').toLowerCase();
-      return el.tagName === 'BUTTON' ? (type === '' || type === 'submit') : (el.tagName === 'INPUT' && (type === 'submit' || type === 'image'));
+      const submits = el.tagName === 'BUTTON' ? (type === '' || type === 'submit') : (el.tagName === 'INPUT' && (type === 'submit' || type === 'image'));
+      if (!submits) return false;
+      // A GET form (a search box) only loads a results page on the same approved site: it is navigation, not sending.
+      const method = String(el.getAttribute('formmethod') || el.form.getAttribute('method') || 'get').toLowerCase();
+      return method === 'get' ? 'get' : true;
     })()`).catch(() => false);
+    if (sendsForm === 'get') {
+      await this.clickLocator(target.locator);
+      await sleep(300);
+      await this.waitForLoad();
+      return;
+    }
     if (sendsForm === true) {
       throw new BrowserSessionError(
         `${describeLocatorText(target.locator)} sends the form, so it was not pressed; the fields still hold what was typed. Use browser_submit with the same locator and the typed values to ask the user to approve sending it`,
@@ -677,6 +802,44 @@ class BrowserSession {
     }
   }
 
+  /** The label of the "reject / only necessary" button of a cookie consent wall on this page, or null when there is none. */
+  async consentWall(): Promise<string | null> {
+    const label = await evaluate(this.cdp, this.sessionId, `(function () {
+      ${CONSENT_FIND_SOURCE}
+      const el = kdkConsentReject();
+      return el ? kdkConsentLabel(el) : null;
+    })()`).catch(() => null);
+    return typeof label === 'string' && label ? label : null;
+  }
+
+  /**
+   * Declines non-essential cookies on a consent wall (real-site test 2026-12-03: Google's "Bevor Sie zu Google
+   * weitergehen" blocked the search). Only the reject / only-necessary button is ever pressed, after the user approved it;
+   * its form may be sent once, to the same approved site.
+   */
+  async declineCookies(): Promise<void> {
+    const host = await this.currentHost();
+    if (!host || !hostAllowed(host, this.approvedSites)) {
+      throw new BrowserSessionError('cookies can only be declined on a page of an approved site', 'browser_site_not_approved');
+    }
+    if (!(await this.consentWall())) {
+      throw new BrowserSessionError('this page shows no cookie consent wall with a decline button', 'browser_target_missing');
+    }
+    this.armedSubmit = { site: siteKey(host), until: Date.now() + SUBMIT_ARM_MS };
+    try {
+      await evaluate(this.cdp, this.sessionId, `(function () {
+        ${CONSENT_FIND_SOURCE}
+        const el = kdkConsentReject();
+        if (el) el.click();
+        return !!el;
+      })()`);
+      await sleep(500);
+      await this.waitForLoad();
+    } finally {
+      this.armedSubmit = undefined;
+    }
+  }
+
   async scroll(direction: 'down' | 'up'): Promise<void> {
     await evaluate(this.cdp, this.sessionId, `window.scrollBy(0, ${direction === 'up' ? -1 : 1} * window.innerHeight * 0.9)`);
     await sleep(200);
@@ -689,6 +852,16 @@ class BrowserSession {
 
   async state(): Promise<BrowserPageState> {
     let raw = await this.readPage();
+    // A short page may still be rendering its content (search results arrive after "load"): wait while it grows.
+    for (let i = 0; i < 4; i++) {
+      const before = String((raw as { text?: unknown } | undefined)?.text ?? '').length;
+      if (before >= SETTLED_TEXT_CHARS) break;
+      await sleep(500);
+      const next = await this.readPage();
+      const after = String((next as { text?: unknown } | undefined)?.text ?? '').length;
+      raw = next;
+      if (after <= before) break;
+    }
     let url = String((raw as { url?: unknown } | undefined)?.url ?? '');
     // A guard-blocked navigation lands on Chrome's error page: return to the
     // last good page and report the block instead of failing the session.
@@ -712,7 +885,11 @@ class BrowserSession {
     }
     const blocked = [...this.blocked, ...this.proxy.drainRefusals()];
     this.blocked = [];
+    const consentWall = /^https?:/.test(url) ? await this.consentWall() : null;
+    const adsSkipped = Number((page as { adsSkipped?: unknown }).adsSkipped ?? 0) || 0;
     return {
+      ...(consentWall ? { consentWall } : {}),
+      ...(adsSkipped > 0 ? { adsSkipped } : {}),
       url,
       title: String(page.title ?? ''),
       text: String(page.text ?? ''),
@@ -728,7 +905,18 @@ class BrowserSession {
   private readPage(): Promise<unknown> {
     return evaluate(this.cdp, this.sessionId, `(function () {
       const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
-      const root = document.querySelector('main, [role=main], article, #content') || document.body || document.documentElement;
+      // In priority order, not document order: a results page whose first <article> is an ad must not become "the page"
+      // (real-site test 2026-12-03, DuckDuckGo: only the sponsored welt.de block reached the model).
+      const root = document.querySelector('main') || document.querySelector('[role=main]') || document.querySelector('#content') || document.body || document.documentElement;
+      // Sponsored results are left out: an ad-tracking link or an "Ad / Sponsored / Anzeige" badge marks its block.
+      const AD_HREF = /\\/y\\.js\\?ad_|[?&]ad_domain=|\\/aclick\\?|\\/aclk\\?|googleadservices\\.|doubleclick\\.net|\\/pagead\\//i;
+      const AD_BADGE = /^(?:ad|ads|sponsored|sponsored links?|anzeige|anzeigen|gesponsert|werbung|annonce|publicit\\u00e9)$/i;
+      const BLOCK = 'article, li, .result, [data-testid="result"], [data-testid="ad"]';
+      const ads = new Set();
+      const markAd = (el) => { const b = el.closest(BLOCK); if (b && b !== root && !b.contains(root)) ads.add(b); };
+      for (const a of Array.from(root.querySelectorAll('a[href]'))) if (AD_HREF.test(a.href)) markAd(a);
+      for (const el of Array.from(root.querySelectorAll('span, small, div, p, b, strong'))) if (el.children.length === 0 && AD_BADGE.test(clean(el.textContent))) markAd(el);
+      const inAd = (n) => { for (const b of ads) if (b.contains(n)) return true; return false; };
       document.querySelectorAll('[data-kdk-link]').forEach((el) => el.removeAttribute('data-kdk-link'));
       const seen = new Set();
       const links = [];
@@ -736,6 +924,7 @@ class BrowserSession {
         if (links.length >= ${MAX_LINKS}) break;
         const href = a.href.split('#')[0];
         const text = clean(a.innerText || a.getAttribute('aria-label') || a.title).slice(0, 80);
+        if (AD_HREF.test(href) || inAd(a)) continue;
         if (!href.startsWith('http') || !text || href === location.href.split('#')[0] || seen.has(href)) continue;
         seen.add(href);
         a.setAttribute('data-kdk-link', String(links.length + 1));
@@ -761,8 +950,10 @@ class BrowserSession {
         })
         .filter((c) => c.label)
         .slice(0, ${MAX_CONTROLS});
+      let text = String(root.innerText || '');
+      for (const b of ads) { const t = String(b.innerText || ''); if (t) text = text.replace(t, ' '); }
       return { url: location.href, title: document.title,
-        text: clean(root.innerText).slice(0, ${MAX_TEXT_CHARS}), links, controls };
+        text: clean(text).slice(0, ${MAX_TEXT_CHARS}), links, controls, adsSkipped: ads.size };
     })()`);
   }
 
@@ -927,6 +1118,17 @@ export class BrowserSessionManager {
     return this.act(key, signal, false, true, (s) => s.submit(locator, approvedFields));
   }
 
+  /** The decline button label of a consent wall on the session's current page, without spending an action. */
+  async consentWall(key: string): Promise<string | null> {
+    const session = this.sessions.get(key);
+    if (!session || session.isClosed) return null;
+    return session.consentWall();
+  }
+
+  declineCookies(key: string, signal?: AbortSignal): Promise<BrowserPageState> {
+    return this.act(key, signal, false, true, (s) => s.declineCookies());
+  }
+
   read(key: string, signal?: AbortSignal): Promise<BrowserPageState> {
     return this.act(key, signal, false, false, async () => undefined);
   }
@@ -935,7 +1137,14 @@ export class BrowserSessionManager {
   async pendingForm(key: string): Promise<{ fields: Record<string, string>; destination: string; page: string } | null> {
     const session = this.sessions.get(key);
     if (!session || session.isClosed || session.fills.size === 0) return null;
-    return { fields: session.typedFields(), destination: await session.formDestination(), page: await session.currentUrl() };
+    return { fields: { ...session.typedFields(), ...(await session.choiceFields()) }, destination: await session.formDestination(), page: await session.currentUrl() };
+  }
+
+  /** Sets the radio, checkbox and select choices a submit request names; returns the names it could not set. */
+  async applyChoices(key: string, fields: Record<string, string>): Promise<string[]> {
+    const session = this.sessions.get(key);
+    if (!session || session.isClosed) return [];
+    return session.applyChoices(fields);
   }
 
   /** The address and title the live session shows, without spending an action. */

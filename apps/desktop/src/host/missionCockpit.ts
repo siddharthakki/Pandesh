@@ -369,6 +369,7 @@ export function browserStep(name: string, args: Record<string, unknown>, state: 
     case 'browser_back': return pick('Going back', 'Went back a page', 'Could not go back');
     case 'browser_fill': return pick(`Filling ${field}`, `Filled ${field}`, `Could not fill ${field}`);
     case 'browser_submit': return pick('Sending the form', 'Sent the form', 'Form not sent');
+    case 'browser_decline_cookies': return pick('Declining cookies', 'Declined cookies', 'Could not decline cookies');
     case 'browser_stop': return pick('Closing the browser', 'Closed the browser', 'Could not close the browser');
     case 'web_research': return pick(`Searching the web for ${quoted(args.query)}`, `Searched the web for ${quoted(args.query)}`, 'Web search failed');
     default: return null;
