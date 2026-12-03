@@ -898,7 +898,7 @@
     "sherpa-onnx-node": "^2.0.3",
     "vitest": "^4.1.12",
     "vscode-extension-tester": "^8.23.0",
-    "ws": "^8.21.1",
+    "ws": "^8.23.1",
     "yaml": "^2.9.0"
   },
   "dependencies": {
