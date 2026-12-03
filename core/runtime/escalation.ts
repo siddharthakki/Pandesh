@@ -30,6 +30,7 @@ import { detectGpuAsync } from './hardwareCapacity';
 import { clearModelInfoCache, estimateModelBytes, gpuBudgetBytes, modelMemoryProfile, showModel, type ModelMemoryProfile } from './ollamaModelInfo';
 import { clearOllamaCapabilitiesCache } from './ollamaCatalog';
 import { APPROVED_LOCAL_MODELS, approvedRank, isApprovedLocalModel } from '../shared/approvedModels';
+import { onlyWorkspaceFileSteps } from './turnOutcome';
 import { causeAllowsStrongerModel, classifyTurnFailure, recoveryFor, type TurnFailureCause } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
 import { resolveRoutingMode, type RoutingMode } from './routing/measuredRouting';
@@ -264,7 +265,19 @@ export function unfinishedTurnOf(db: CoreDatabase, attemptId: string, isMutating
       // Recorded only when nothing acted in the turn, so handing it to another model repeats no side effect.
       : meta.reason === 'reply_cut_off'
         ? { reason: 'no_reply', detail: 'the model stopped before finishing its reply; the step it announced was not carried out', toolsRun }
-        : { reason: 'nothing_built', detail: 'nothing was built — no file was written or changed', toolsRun };
+        // Build 252: a stand-in was written (only workspace files, so a stronger model may write them again).
+        : meta.reason === 'built_incomplete'
+          ? { reason: 'nothing_built', detail: 'only a stand-in was built (a stub or simulation, or a step reported it could not do the work), not the working thing that was asked for', toolsRun }
+          : { reason: 'nothing_built', detail: 'nothing was built — no file was written or changed', toolsRun };
+  }
+  // Build 252 (scratch 2026-12-02): a build that ended PARTLY DONE because a requested file is missing (the Rubik's cube
+  // went into the Workshop preview instead of the folder) is a model failure a stronger model may fix, when every step
+  // that acted was a file in the workspace (nothing else is repeated).
+  if (attempt.status === 'failed' && /^Partly done: still missing /.test(attempt.failureReason ?? '')) {
+    const acted = db.all<{ toolName: string; status: string }>('SELECT toolName, status FROM tool_invocations WHERE attemptId = ?', [attemptId])
+      .filter((r) => isMutatingTool(r.toolName) && r.status !== 'failed' && r.status !== 'cancelled').map((r) => r.toolName);
+    if (!onlyWorkspaceFileSteps(acted)) return null;
+    return { reason: 'nothing_built', detail: `the requested file was not created (${attempt.failureReason!.replace(/^Partly done: still /, '').slice(0, 200)})`, toolsRun: toolsRunBy(db, attemptId) };
   }
   // Build 242: a load the GPU could not take (Build 241's outcome words in the reason) is also a failure escalation decides
   // on; the cause gate in maybeEscalate then steps down (Auto) or reports, never up. Only with measured routing 'on':

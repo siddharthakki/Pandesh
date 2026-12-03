@@ -43,7 +43,7 @@ export function turnFailureFacts(db: Db, attemptId: string, opts: { isMutatingTo
 
   const unfinishedReason = meta(lastEvent('turn_unfinished')).reason;
   const unfinished: TurnFailureFacts['unfinished'] = unfinishedReason === 'no_reply' || unfinishedReason === 'reply_cut_off' ? 'no_reply'
-    : unfinishedReason === 'nothing_built' ? 'nothing_built' : undefined;
+    : unfinishedReason === 'nothing_built' || unfinishedReason === 'built_incomplete' || /^Partly done: still missing /.test(failureReason) ? 'nothing_built' : undefined;
   const judged = meta(lastEvent('final_verification_recorded'));
 
   const calls = db.all<{ toolName: string; status: string; evidence: string | null }>(

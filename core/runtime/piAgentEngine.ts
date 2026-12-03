@@ -100,9 +100,10 @@ import {
 } from '../domain/commitments';
 import { finalizeTaskOutcome, ensureTaskOutcome, listTaskOutcomes, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
+import { freePandeshModelsOnOtherEngines } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
-import { evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
+import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
@@ -870,6 +871,20 @@ export function looksLikeSecret(text: unknown): boolean {
 /** The result a model-made memory_remember gets on an explicit "Note: …" request (owner decision 2026-12-01). */
 export const NOTE_NOT_MEMORY = 'NOT DONE: the person wrote "Note:", which asks for a note, not memory, so nothing was stored in memory. Call create_note with their words instead.';
 
+/**
+ * Build 252: what to change when another engine's context is too small for a turn, with the real numbers
+ * (2026-12-02: the old hint said "-c 16384 or more" to an engine already at 16384 for a 20,271-token turn).
+ */
+export function engineContextHint(model: string, engineId: string, error: string): string {
+  const m = /\((\d+) tokens\)[^(]*\((\d+) tokens\)/.exec(error);
+  const needed = m ? Number(m[1]) : undefined;
+  const has = m ? Number(m[2]) : undefined;
+  if (!needed || !has) return `${model} is set up on ${engineId} with a smaller context window than this turn needs; start it with a larger context, or pick another model`;
+  let suggest = 8192;
+  while (suggest < needed * 1.25) suggest *= 2;
+  return `${model} is set up on ${engineId} with a ${has}-token context window, and this turn needed ${needed} tokens; start it with at least ${suggest} (for llama.cpp: -c ${suggest}), or pick another model`;
+}
+
 export function isMemorySaveIntent(userText: string): boolean {
   const text = userText.trim();
   if (!text) return false;
@@ -1405,6 +1420,14 @@ export class PiAgentEngine implements EngineAdapter {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: false, outcome: admit.outcome, durationMs: admit.waitedMs }, actor);
         try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
         return { success: false, reply: `${reason}. Nothing was run.` };
+      }
+      // Build 252: one GPU, several engines. Pandesh's own idle models on the other engines make room first (never another
+      // running turn's model, never anything that is not Pandesh's). Fails soft: the load proceeds as before.
+      const coordinator = getActiveInferenceCoordinator();
+      if (coordinator) {
+        const otherAttemptsRunning = (db.get<{ n: number }>("SELECT COUNT(*) AS n FROM attempts WHERE status IN ('created', 'running', 'waiting_for_approval') AND id <> ?", [attemptId])?.n ?? 0) > 0;
+        const freed = await freePandeshModelsOnOtherEngines({ targetEngine: otherEngineId ?? 'ollama', engine: (id) => coordinator.engine(id), otherAttemptsRunning }).catch(() => undefined);
+        if (freed && (freed.unloaded.length || freed.failed.length)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'engine_handover', { model: selectedModel, unloaded: freed.unloaded, failed: freed.failed }, actor);
       }
       if (otherEngine) {
         const loaded = await otherEngine.load(engineModel, { signal, timeoutMs: 300_000 });
@@ -8563,6 +8586,8 @@ ${screenCorrection}`;
             // request was worded. A cut-off reply with nothing done is unfinished too.
             : stillInProgress && !isQuestion && !producedSomething ? 'nothing_built'
               : replyCutOff && !producedSomething ? 'reply_cut_off'
+                // Build 252: a build answered with a stand-in (stub/simulation, or a producing tool said it could not) goes to a stronger model.
+                : asksToBuildOutsideChat && !isQuestion && producedSomething && builtStandIn({ reply: finalReply, calls: toolCallsRecorded, isLookup: (t) => LOOKUP_ONLY.test(t) }) ? 'built_incomplete'
                 : null;
       if (unfinishedReason) {
         const ran = toolCallsRecorded.filter((t) => t.status === 'completed' && !/^(?:update_task_outcome|request_tools)$/.test(t.tool)).map((t) => t.tool);
@@ -8859,7 +8884,7 @@ ${screenCorrection}`;
       const reason = lastCallThoughtOutOfBudget()
         ? `${selectedModel} used its whole output budget thinking (finish_reason length, ${lastCall?.reasoningChars ?? 0} reasoning characters) and wrote no answer`
         : lastCall?.status === 'error' && otherEngine
-          ? `The local engine ${otherEngine.id} refused the model call before a reply was generated: ${lastCall.error ?? 'no reason given'}${/exceed|context size|context length/i.test(lastCall.error ?? '') ? `. ${engineModel} is set up on ${otherEngine.id} with a smaller context window than this turn needs; start it with a larger context (for llama.cpp: -c 16384 or more), or pick another model` : ''}`
+          ? `The local engine ${otherEngine.id} refused the model call before a reply was generated: ${lastCall.error ?? 'no reason given'}${/exceed|context size|context length/i.test(lastCall.error ?? '') ? `. ${engineContextHint(engineModel, otherEngine.id, lastCall.error ?? '')}` : ''}`
         : lastCall?.status === 'error' && lastCall.provider
           ? `The cloud model call failed before a reply was generated: ${lastCall.error ?? 'unknown error'}`
         : lastCall?.status === 'error'

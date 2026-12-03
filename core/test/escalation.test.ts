@@ -155,6 +155,33 @@ describe('maybeEscalate', () => {
   }
   const chat = () => listMessages(db, conversationId).map((m: { content: string }) => m.content);
 
+  // Build 252 (scratch 2026-12-02, the Rubik's cube): a stand-in written to the folder, or a build that ended PARTLY DONE
+  // because the requested file is missing, is handed to a stronger model when only workspace files were touched.
+  it('a stand-in build (built_incomplete) escalates to the next stronger model', async () => {
+    const first = submit('Build a single-file web page rubik_cube.html in my folder', 'ollama', 'gemma4:26b-a4b-it-qat');
+    tool(first, 'write_file');
+    db.run("UPDATE attempts SET status = 'completed' WHERE id = ?", [first]);
+    recordRuntimeEvent(db, { domain: 'attempt', entityId: first, eventType: 'turn_unfinished', actor: 'test', metadata: { reason: 'built_incomplete' } });
+    const next = await maybeEscalate(deps(), first);
+    expect(getAttemptContext(db, next!.id).selectedModel).toBe('qwen3.8:27b-mtp-q4_K_M');
+    expect(chat().at(-1)).toMatch(/only a stand-in was built/);
+  });
+
+  it('a PARTLY DONE build (requested file missing) escalates; one that changed something outside the folder does not', async () => {
+    const first = submit('Build a single-file web page rubik_cube.html in my folder', 'ollama', 'gemma4:26b-a4b-it-qat');
+    tool(first, 'create_design');
+    db.run("UPDATE attempts SET status = 'failed', failureReason = 'Partly done: still missing rubik_cube.html' WHERE id = ?", [first]);
+    const next = await maybeEscalate(deps(), first);
+    expect(getAttemptContext(db, next!.id).selectedModel).toBe('qwen3.8:27b-mtp-q4_K_M');
+    expect(chat().at(-1)).toMatch(/the requested file was not created \(missing rubik_cube\.html\)/);
+
+    const sent = submit('Write report.md and email it to the team', 'ollama', 'gemma4:26b-a4b-it-qat');
+    tool(sent, 'gmail_send');
+    db.run("UPDATE attempts SET status = 'failed', failureReason = 'Partly done: still missing report.md' WHERE id = ?", [sent]);
+    const outward = { ...deps(), isMutatingTool: (t: string) => t === 'write_file' || t === 'gmail_send' };
+    expect(await maybeEscalate(outward, sent)).toBeUndefined();
+  });
+
   it('replays the widget chat: gemma 12B built nothing → gemma 26B → qwen3.8 (approved order) → honest report', async () => {
     const first = submit('Go ahead and build it. I want a working widget please');
     tool(first, 'update_task_outcome'); tool(first, 'navigate_to'); tool(first, 'web_research'); tool(first, 'web_research');

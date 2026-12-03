@@ -1,3 +1,4 @@
+import { chooseEngineRoute, type EngineRoutingInput } from './engineRouting';
 import type {
   ExecutionCapabilityRequirements,
   MeasuredRoutingEvidence,
@@ -88,6 +89,10 @@ export interface RouteModelOptions {
   measured?: MeasuredRoutingInput;
   /** Test seam: the measured selector (defaults to selectMeasured). */
   select?: typeof selectMeasured;
+  /** Build 252: models on the other local engines (refs listed and resident now). Omitted: Ollama only, as before. */
+  engines?: EngineRoutingInput;
+  /** Test seam: the capability table the engine choice reads. */
+  engineTable?: Parameters<typeof chooseEngineRoute>[0]['table'];
 }
 
 /** Pure, deterministic request-kind routing over a Core-observed catalog. */
@@ -149,7 +154,19 @@ export function routeModel(
       taskProfile = undefined;
     }
   }
-  const selectedModel = measuredRouting?.applied && measuredRouting.measuredModel ? measuredRouting.measuredModel : staticModel;
+  const baselineModel = measuredRouting?.applied && measuredRouting.measuredModel ? measuredRouting.measuredModel : staticModel;
+  // Build 252: a qualified model on another local engine, when it is loaded already or a long task is worth the load.
+  // Fails soft like measured routing: any error keeps the Ollama choice.
+  let engineChoice: ReturnType<typeof chooseEngineRoute> = null;
+  if (options.engines && options.measured && options.engines.available.length) {
+    try {
+      const p = taskProfile ?? estimateTaskProfile({ ...options.measured.task, mode: resolvedMode, ...(profile ? { profile } : {}) });
+      engineChoice = chooseEngineRoute({ taskClass: p.taskClass, needsVision: p.needsVision, baseline: baselineModel, engines: options.engines, ...(options.engineTable ? { table: options.engineTable } : {}) });
+    } catch {
+      engineChoice = null;
+    }
+  }
+  const selectedModel = engineChoice ? engineChoice.model : baselineModel;
 
   const candidates = chain.map((model, index) => {
     const available = catalog.reachable && installed.has(model);
@@ -168,7 +185,8 @@ export function routeModel(
       ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     };
   });
-  const selectedIndex = chain.indexOf(selectedModel);
+  // An engine pick recovers on the Ollama chain from its start; otherwise after the selected model, as before.
+  const selectedIndex = engineChoice ? -1 : chain.indexOf(selectedModel);
   // Measured and applied: the recovery order is the measured ranking after the selected model (still approved-only).
   const escalationCandidates = measuredRouting?.applied
     ? measuredRouting.ranked.filter((r) => r.model !== selectedModel)
@@ -202,10 +220,12 @@ export function routeModel(
     requiredCapabilities: measuredRouting?.applied && taskProfile?.needsVision ? { ...required, vision: true } : required,
     selectedProvider: 'ollama',
     selectedModel,
-    selectionReason: measuredRouting?.applied
+    selectionReason: engineChoice
+      ? `Cross-engine routing: ${engineChoice.why}.`
+      : measuredRouting?.applied
       ? `Measured routing: ${measuredRouting.why}.`
       : `Core selected the first installed model in the preference chain.`,
-    suitabilitySummary: `Using local ${selectedModel} for ${measuredRouting?.applied ? `a ${measuredRouting.complexity} ${measuredRouting.taskClass} request` : kind}.`,
+    suitabilitySummary: engineChoice ? `Using local ${selectedModel} (another engine) for this request.` : `Using local ${selectedModel} for ${measuredRouting?.applied ? `a ${measuredRouting.complexity} ${measuredRouting.taskClass} request` : kind}.`,
     userOverrode: false,
     candidates,
     escalationCandidates,

@@ -24,6 +24,7 @@ import type { InputModality } from './spokenInput';
 import type { UiSurface } from '../shared/uiDestinations';
 import { recordRuntimeEvent } from './runtimeEvents';
 import { routeModel, type MeasuredRoutingInput } from './modelRouting';
+import type { EngineRoutingInput } from './engineRouting';
 import { contextWindowEventMetadata, getAttemptContext, sanitizeModelSelectionWindow } from './attemptContext';
 import type { InstalledModelsCatalog } from '../runtime/ollamaCatalog';
 
@@ -61,6 +62,8 @@ export interface SubmitRequestInput {
   contextWindowOverrideTokens?: number;
   /** Build 242: measured-routing inputs for an Auto attempt (task signals + GPU snapshot). Ignored for an explicit selection. */
   measuredRouting?: MeasuredRoutingInput;
+  /** Build 252: the other local engines' listed and resident models, for an Auto attempt. */
+  engineRouting?: EngineRoutingInput;
   repositoryContext?: RepositoryContextPackage;
   effectiveAllowedTools?: string[];
   toolPermissionPolicy?: ToolPermissionPolicy;
@@ -246,6 +249,7 @@ export function submitRequest(db: CoreDatabase, input: SubmitRequestInput): Subm
         ? routeModel(decision.resolvedMode, input.toolPermissionPolicy?.profile, input.installedModelsCatalog, {
             contextWindowOverrideTokens: input.contextWindowOverrideTokens,
             ...(input.measuredRouting ? { measured: input.measuredRouting } : {}),
+            ...(input.engineRouting ? { engines: input.engineRouting } : {}),
           })
         : legacySelectionEvidence(
             decision.resolvedMode,

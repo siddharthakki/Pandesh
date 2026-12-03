@@ -24,6 +24,8 @@ const FILE_TOKEN = new RegExp(`(?<![\\w/\\\\:.-])((?:[\\w.-]+[\\\\/])*[\\w][\\w.
 const OUTPUT_VERB = /(?<![\\/.\w-])(create|creates|created|write|writes|save|saves|produce|produces|generate|generates|make|makes|export|exports|output|store|put|build|draft|compose)\b(?![\w-]*\.\w)/i;
 const INPUT_CUTOFF = /\b(?:from|using|based on|by reading|reading|reads?|out of|given|taken from|in the file|about|for|that|which|of)\b/i;
 const INPUT_WORDS = /\b(?:of|about|from|using|reading|reads?|based on|given|for|see)\b/gi;
+/** Well-known JavaScript libraries written as "<Name>.js": a name, not a deliverable. */
+const JS_LIBRARY_NAME = /^(?:three|node|vue|react|next|nuxt|chart|p5|anime|express|ember|backbone|angular|alpine|svelte|d3|moment|lodash|underscore|ml5|tone|matter|pixi|babylon|phaser|leaflet|plotly|socket\.io|deno|bun|cannon|ammo|hammer|paper|fabric|konva|gsap|popper|tailwind|bootstrap|jquery)\.js$/i;
 const NEGATED_SENTENCE = /\b(?:not|n't|never|without|no need|unchanged|leave|keep)\b/i;
 
 export interface LedgerInput {
@@ -65,6 +67,8 @@ export function namedOutputFiles(requestText: string): string[] {
       for (const m of part.matchAll(FILE_TOKEN)) {
         const token = m[1].replace(/\\/g, '/');
         if (/[<>*{}]/.test(token) || /^https?:/i.test(token)) continue;
+        // A JavaScript library's name is not a file to create (scratch 2026-12-02: "Three.js from a CDN" was reported missing).
+        if (JS_LIBRARY_NAME.test(token)) continue;
         const before = part.slice(Math.max(0, (m.index ?? 0) - 40), m.index ?? 0);
         const lastOf = (re: RegExp) => { let at = -1; for (const x of before.matchAll(re)) at = x.index ?? -1; return at; };
         if (lastOf(INPUT_WORDS) > lastOf(/\b(?:into|to|as|named|called)\b/gi)) continue;

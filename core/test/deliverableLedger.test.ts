@@ -194,3 +194,14 @@ describe('index that must list the outputs (M2 gate)', () => {
     fs.rmSync(ws, { recursive: true, force: true });
   });
 });
+
+describe('Build 252: a JavaScript library name is not a deliverable', () => {
+  it('"Three.js from a CDN" is not a file to create; rubik_cube.html is', () => {
+    const named = namedOutputFiles("Build a single-file web page rubik_cube.html in my folder: a real 3D Rubik's cube (Three.js from a CDN is fine).");
+    expect(named).toContain('rubik_cube.html');
+    expect(named).not.toContain('Three.js');
+  });
+  it('a real script named like app.js is still a deliverable', () => {
+    expect(namedOutputFiles('Create app.js that prints hello')).toContain('app.js');
+  });
+});
