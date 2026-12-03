@@ -89,6 +89,11 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   // Opens one named everyday app (Notepad, Calculator, a registered app) from a fixed target table, never with
   // arguments, never a shell, script host or installer (deny-list), and probes the result with a fixed `tasklist` argv.
   'core/runtime/appLaunch.ts',
+  // Operates Windows apps through Pandesh's private cua-driver (Build 254, PR #180; missed in the allowlist then): starts
+  // the installed cua-driver.exe directly (path from the host-pinned KARKEDIKHA_CUA_DRIVER_BIN or its fixed install
+  // folder, never model input) with fixed argv (`serve --embedded --socket <own pipe>`, `mcp --embedded --socket`), no
+  // shell, and on stop force-kills only the PIDs it started itself (taskkill /PID, fixed argv).
+  'core/runtime/operatorCapability.ts',
   // Local OCR and PDF text extraction: runs Poppler's `pdftoppm`/`pdftotext`
   // and Tesseract with a fixed argv (no shell, no model-supplied flags), a
   // sanitized child environment, a bounded timeout and a verified

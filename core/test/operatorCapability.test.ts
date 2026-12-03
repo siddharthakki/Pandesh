@@ -2,7 +2,44 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createOperatorCapabilityAdapter, freshDocumentTitle, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
+import { createOperatorCapabilityAdapter, drawingArea, freshDocumentTitle, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
+import { groupsForText } from '../runtime/chatToolSelection';
+
+describe('drawing in Paint (owner run 2026-12-03)', () => {
+  it('finds the canvas inside Paint from its own controls (measured on the real Paint window)', () => {
+    // Windows 11 Paint, 3058 px wide window shown as a 1568 px screenshot; 2304 x 1296 canvas at 100 %.
+    const area = drawingArea([
+      // The ribbon is also a "ScrollViewer" pane, listed first; strokes must not land there.
+      { role: 'Pane', label: 'ScrollViewer', frame: { x: 376, y: 72, w: 3030, h: 108 }, screenshot_frame: { x: 0, y: 37, w: 1586, h: 57 } },
+      { role: 'Pane', label: 'scrollViewer', frame: { x: 376, y: 181, w: 3056, h: 1165 }, screenshot_frame: { x: 0, y: 92, w: 1568, h: 598 } },
+      { role: 'Text', label: '2304 × 1296px', frame: { x: 672, y: 1358, w: 92, h: 16 }, screenshot_frame: { x: 152, y: 696, w: 47, h: 8 } },
+      { role: 'Text', label: '100%', frame: { x: 2760, y: 1358, w: 40, h: 16 }, screenshot_frame: { x: 1416, y: 696, w: 20, h: 8 } },
+    ])!;
+    // The white canvas spans x 193..1375 and starts at the top of the viewer (y 92) in that screenshot.
+    expect(area.x).toBeGreaterThan(193);
+    expect(area.x).toBeLessThan(220);
+    expect(area.x + area.w).toBeLessThan(1375);
+    expect(area.x + area.w).toBeGreaterThan(1340);
+    expect(area.y).toBeGreaterThan(92);
+    expect(area.y + area.h).toBeLessThanOrEqual(690);
+  });
+
+  it('"open paint and draw ..." is operator work, not an Image Studio picture', () => {
+    const g = groupsForText('open paint and draw a nice mountain scene');
+    expect(g.has('images')).toBe(false);
+    expect(g.has('pc')).toBe(true);
+    expect(groupsForText('generate an AI image of a mountain').has('images')).toBe(true);
+  });
+
+  it('rejects strokes that are not point lists', async () => {
+    const a = createOperatorCapabilityAdapter({ driver: fakeDriver(), dataDir: os.tmpdir() });
+    await a.run({ id: 'o', name: 'operate_open_app', arguments: { app: 'notepad' } } as never, { correlationId: 'd' } as never);
+    const r = await a.run({ id: 'd1', name: 'operate_draw', arguments: { app: 'notepad', strokes: [[[10, 10]], 'x'] } } as never, { correlationId: 'd' } as never);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/at least two \[x, y\] points/);
+    expect(a.classify('operate_draw')).toBe('read_only');
+  });
+});
 
 /** A fake cua-driver: Notepad as pid 4242 with one window; records every call. */
 function fakeDriver(opts: { exe?: string; title?: string; usersWindow?: boolean; joinsExisting?: boolean } = {}) {

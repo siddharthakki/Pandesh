@@ -490,7 +490,7 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
  * changed: a message sent, a command run or anything outside the folder is never repeated by another model.
  */
 const STAND_IN_ADMISSION = /\b(?:stub|placeholder|simulation|simulated|mock(?:ed)?|visual template|not (?:yet |fully )?implemented|simplified (?:stub|version|template))\b/i;
-const WORKSPACE_FILE_STEP = /^(?:write_file|propose_file_change|propose_text_edit|create_design|open_local_file|update_task_outcome|request_tools)$/;
+const WORKSPACE_FILE_STEP = /^(?:write_file|propose_file_change|propose_text_edit|create_design|open_local_file|update_task_outcome|request_tools|verify_web_artifact)$/;
 
 /** True when every acting step was a file in the workspace, so another model may write the same files again. */
 export function onlyWorkspaceFileSteps(tools: readonly string[]): boolean {

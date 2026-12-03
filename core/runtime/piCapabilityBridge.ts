@@ -24,6 +24,7 @@ import { dispatchCapability } from '../domain/capabilityDispatch';
 import type { GovernedCapabilityRegistry } from './governedCapability';
 import { buildCapabilityBrief } from './capabilityBrief';
 import { groupsForText } from './chatToolSelection';
+import { BUILD_WEB_REQUEST } from './makeIntent';
 import type { CapabilityInventory } from './capabilityInventory';
 
 export interface PiCapabilityBridge {
@@ -190,8 +191,8 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
     caps.add('plan');
   }
 
-  // Browser inspection
-  if (/\b(?:inspect_page|browse|browser|open\s+site)\b/i.test(text)) {
+  // Browser inspection; a page, site or game to build is checked by running it (verify_web_artifact, Build 255).
+  if (/\b(?:inspect_page|verify_web_artifact|browse|browser|open\s+site)\b/i.test(text) || BUILD_WEB_REQUEST.test(text)) {
     caps.add('browser');
   }
 
