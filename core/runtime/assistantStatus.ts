@@ -273,7 +273,7 @@ export function auditPromises(reply: string, facts: { activeWorker: boolean; can
 const MAKE_REQUEST = /\b(?:build|create|make|write|generate|draft|develop|implement|code|program|set\s*up|install|fix|design)\b/i;
 /** Tools whose success means something was produced or changed (a search, a page switch or a task note is not). */
 const PRODUCING_TOOL = /^(?:write_file|edit_file|apply_patch|run_checks|open_local_file|create_project|delegate_to_\w+)$|^propose_|file_change/;
-const BOOKKEEPING_TOOL = /^(?:update_task_outcome|request_tools)$/;
+const BOOKKEEPING_TOOL = /^(?:update_task_outcome|update_plan|request_tools)$/;
 /** A message that starts by asking for work is a request, never a status question ("build it now", "update the widget…"). */
 const WORK_COMMAND = /^\s*(?:ok(?:ay)?[,.!]?\s+|yes[,.!]?\s+|please\s+)?(?:build|create|make|write|generate|draft|develop|implement|fix|add|change|update|go|do|start|continue|proceed|run|open|install|finish|try)\b/i;
 const OWN_TASK_STATUS_WORDS = /\b(?:status|progress|update|how\s+far|done\s+yet|finished|ready|where\s+are\s+we|any\s+news)\b/i;

@@ -105,6 +105,7 @@ import { freePandeshModelsOnOtherEngines } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
+import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
@@ -837,7 +838,7 @@ export function isWebOrBrowserTask(message: string, calls: Array<{ tool: string 
 
 /** Browser steps that stay inside the page: nothing is sent anywhere (browser_submit is the step that sends). */
 export const IN_PAGE_BROWSER_STEP = /^browser_(?:fill|click|scroll|stop|decline_cookies)$/;
-export const LOOKUP_ONLY_TOOL =/^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|verify_web_artifact|calculate|resolve_time|get_system_info|update_task_outcome|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/;
+export const LOOKUP_ONLY_TOOL =/^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|verify_web_artifact|calculate|resolve_time|get_system_info|update_task_outcome|update_plan|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/;
 
 /**
  * A reply that ends by asking the user something is waiting for them, not a failure. A clarifying question also counts
@@ -2375,6 +2376,8 @@ export class PiAgentEngine implements EngineAdapter {
     };
 
     // Construct native tools
+    // Harness slice (Build 257): the turn's visible step list, kept by update_plan and streamed as plan_updated.
+    let turnPlan: PlanItem[] = [];
     const tools: any[] = [
       {
         name: 'get_system_info',
@@ -2926,6 +2929,37 @@ export class PiAgentEngine implements EngineAdapter {
             }
             return { content: [{ type: 'text', text: saved }], details: { noteId: n.id, verification } };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not save note: ${err.message}` }], isError: true }; }
+        },
+      },
+      {
+        name: 'update_plan',
+        label: 'update_plan',
+        description: UPDATE_PLAN_DESCRIPTION,
+        parameters: {
+          type: 'object',
+          properties: {
+            items: {
+              type: 'array',
+              description: 'The whole plan in order. Replaces the previous list.',
+              items: {
+                type: 'object',
+                properties: {
+                  content: { type: 'string', description: 'The step, as a short imperative phrase.' },
+                  status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] },
+                },
+                required: ['content'],
+              },
+            },
+            advance: { type: 'boolean', description: 'true: mark the step in progress done and start the next one.' },
+          },
+          required: [],
+        },
+        execute: async (_id: string, args: any) => {
+          const result = applyPlanUpdate(turnPlan, args);
+          if (result.error) return { content: [{ type: 'text', text: result.error }], isError: true };
+          turnPlan = result.items;
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'plan_updated', { plan: turnPlan }, actor);
+          return { content: [{ type: 'text', text: `Plan shown to the person:\n${renderTurnPlan(turnPlan)}` }] };
         },
       },
       {
@@ -6446,7 +6480,9 @@ ${learningOnLine}- When the user asks you to learn or remember things without as
 - 'evidence' is proof, not a promise: a tool that reported success, a file that was created, an approval you were given, a draft that exists. A task can only be marked 'satisfied' with real evidence — the record refuses it otherwise.
 - If something outside your reach stops the work, mark it 'blocked' and say what blocks it. If part is done, mark it 'partial' and name the next action.
 - Never mark a task 'satisfied' just because you are about to say it is done.
-` : '';
+${availableToolNames.has('update_plan') ? `- For a request with 3 or more distinct steps, call 'update_plan' FIRST with the whole plan (short imperative steps, the first one in progress), then 'update_plan' with advance:true as each step finishes. The person watches this list live. Skip it for a quick answer.
+- End a multi-step task with a short recap: what is now done (with the proof: the file, the result), then what is NOT done or not verified. At most one question, and only when the next move is the person's decision.
+` : ''}` : '';
 
     // What the user's own permission modes are and which one this turn runs in, from the constants Core enforces.
     let permissionPromptSection = '';
@@ -6581,6 +6617,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (!cloudTarget && /(?:click|press|type|enter|select|read)/i.test(requestText) && /(?:window|dialog|app)s+(?:titled|named|called)|(?:in|into|on)s+thes+[w .-]{1,40}s+(?:window|dialog|app)/i.test(requestText) && !/(?:open|launch|start)/i.test(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Call desktop_act directly with window set to part of its title (request_tools with group pc if it is not offered); do not list windows first unless the user asked which windows are open. Do not use open_app: it only starts apps and answers "not installed" for a window title.');
     if (!cloudTarget && !selectedWorkspace && asksToMakeOutsideChat(requestText) && ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t))) addTurnFact('ACT, DO NOT DRAW A CARD: call the tool for the step (image_generate, comfyui_generate_image, video_generate...). Pandesh itself shows the real approval card and waits for the click. Never write approval text, buttons or HTML yourself, and never say "please approve" instead of calling the tool.');
     if (selectedWorkspace && !cloudTarget && asksToMakeOutsideChat(requestText)) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, ...); Pandesh itself shows the approval card and waits for the click. Do not write "please approve this plan" or "would you like me to" instead of calling the tool, and do not say you cannot do it without approval.');
+    if (tools.some((t) => t.name === 'update_plan') && multiStepRequest(requestText)) addTurnFact(`SEVERAL STEPS: this request has ${multiStepRequest(requestText)} distinct steps. Call update_plan FIRST with one short step per part, then advance it as each part is done. The person watches the list.`);
     if (suppliesItsOwnData(requestText)) addTurnFact("DATA IN THE MESSAGE: the items, figures or text to work on are written in the user's message itself. Use exactly those. Do not look anything up with a tool and do not replace them with the user's stored tasks, files, mail or calendar.");
     if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
     addTurnFact(skillGuidance);
@@ -7053,7 +7090,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
         // Found live: after mission_start the lead also called a production tool itself, so the same work was asked for
         // twice and its own turn sat on an approval card while the mission ran. The hand-over is the turn's last action.
-        if (missionStartedThisTurn && !/^(?:mission_manage|update_task_outcome)$/.test(toolName)) {
+        if (missionStartedThisTurn && !/^(?:mission_manage|update_task_outcome|update_plan)$/.test(toolName)) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_after_mission_start_refused', { toolName }, actor);
           return { block: true, reason: 'NOT DONE (refused by Pandesh Core): you started a mission in this turn and its specialists are doing this work in the background; doing it here too would do it twice. End your turn now: tell the user what you started, who does what, and that they can keep talking to you.' };
         }
@@ -7875,7 +7912,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Real-world challenge: "Set up a project … tasks: buy timber, …" was read as shopping after create_project had
     // already done the work, and a web search with the whole message as its query was proposed. A request another
     // tool already handled is not a product search.
-    const handledByAnotherTool = toolCallsRecorded.some((t) => t.status === 'completed' && !/^(?:update_task_outcome|request_tools|resolve_time|calculate|get_system_info)$/.test(t.tool));
+    const handledByAnotherTool = toolCallsRecorded.some((t) => t.status === 'completed' && !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate|get_system_info)$/.test(t.tool));
     // A turn addressed to a specialist is that specialist's job: when the hand-off fails, the honest answer is that it
     // failed, not a web search with the user's request as the query.
     if (fallbackAllowed && !requestedSpecialist && !handledByAnotherTool && !chatTextOnlyRequest && isProductResearchRequest(fallbackMessage) && !signal?.aborted) {
@@ -8155,7 +8192,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
     }
     if (!reasoningBudgetHandled && !isPublicResearch && !signal?.aborted && isIncompleteReply(finalReply, false)
-      && !toolCallsRecorded.some((t) => t.status === 'completed' && !/^(?:update_task_outcome|request_tools|resolve_time|get_system_info)$/.test(t.tool))) {
+      && !toolCallsRecorded.some((t) => t.status === 'completed' && !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|get_system_info)$/.test(t.tool))) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'empty_reply_retried', { modelCalls: modelCalls.length }, actor);
       try {
         const floor = agent.state.messages.length;
@@ -8698,7 +8735,7 @@ ${screenCorrection}`;
                     .every((t) => LOOKUP_ONLY.test(t.tool) || IN_PAGE_BROWSER_STEP.test(t.tool)) ? 'not_done'
                   : null;
       if (unfinishedReason) {
-        const ran = toolCallsRecorded.filter((t) => t.status === 'completed' && !/^(?:update_task_outcome|request_tools)$/.test(t.tool)).map((t) => t.tool);
+        const ran = toolCallsRecorded.filter((t) => t.status === 'completed' && !/^(?:update_task_outcome|update_plan|request_tools)$/.test(t.tool)).map((t) => t.tool);
         const lastCall = modelCalls[modelCalls.length - 1];
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unfinished', { reason: unfinishedReason, model: selectedModel, toolsRun: ran, ...(lastCall?.finishReason ? { lastFinishReason: lastCall.finishReason } : {}), ...(lastCallThoughtOutOfBudget() ? { cause: 'reasoning_used_output_budget' } : {}) }, actor);
       } else if (!signal?.aborted && asksUser && asksToBuildOutsideChat && !isQuestion && !producedSomething) {
@@ -8713,7 +8750,7 @@ ${screenCorrection}`;
       } else if (!signal?.aborted && !isQuestion && declinesOrWaits && replyAdmitsNotDone(finalReply)) {
         // Real-site test 2026-12-03: Google answered with an "unusual traffic" CAPTCHA and the reply said it could not
         // proceed; the task showed "Completed". A block a stronger model cannot remove is BLOCKED, in the reply's own words.
-        const lastStep = [...toolCallsRecorded].reverse().find((t) => t.status === 'completed' && !/^(?:update_task_outcome|request_tools)$/.test(t.tool));
+        const lastStep = [...toolCallsRecorded].reverse().find((t) => t.status === 'completed' && !/^(?:update_task_outcome|update_plan|request_tools)$/.test(t.tool));
         const why = finalReply.replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/)[0].slice(0, 200);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_blocked', { tool: lastStep?.tool ?? 'the task', reason: why }, actor);
       }
@@ -8723,6 +8760,12 @@ ${screenCorrection}`;
     // (the reply then said "rerun … passed"). Core re-runs that check itself, through the same tool and approval, so
     // the answer carries the real result. Core's notes are appended after the claim guard, which judges model text only.
     const coreNotes: string[] = [...buildCheckNotes];
+    // Harness slice: every step of the visible plan that was not ticked off is named in the reply.
+    const planNote = signal?.aborted ? null : unfinishedPlanNote(turnPlan);
+    if (planNote) {
+      coreNotes.push(`**${planNote}**`);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'plan_unfinished', { open: turnPlan.filter((item) => item.status !== 'completed').length, total: turnPlan.length }, actor);
+    }
     const WRITE_TOOL = /^(?:write_file|edit_file|apply_patch)$|^propose_|file_change/;
     const isRealCheck = (t: { tool: string; result?: unknown }) => t.tool === 'run_checks' && !/^Not run:/.test(extractToolResultText(t.result));
     const finishedCalls = () => toolCallsRecorded.filter((t) => t.status === 'completed' || t.status === 'failed');
@@ -8814,7 +8857,7 @@ ${screenCorrection}`;
         // task record are never that evidence: alpha review, "Create dashboard.html" in the objective let three
         // "dashboard.html was successfully created" replies stand while the file did not exist.
         const base = path.basename(clean).toLowerCase();
-        return toolCallsRecorded.some((t) => t.status === 'completed' && !/^delegate_|^update_task_outcome$|^request_tools$/.test(t.tool)
+        return toolCallsRecorded.some((t) => t.status === 'completed' && !/^delegate_|^update_task_outcome$|^update_plan$|^request_tools$/.test(t.tool)
           && `${JSON.stringify(t.args ?? '')} ${extractToolResultText(t.result)}`.toLowerCase().includes(base));
       };
       // Re-run M9: organisations and links named after web research must be in what was retrieved (the stored full
@@ -8887,7 +8930,7 @@ ${screenCorrection}`;
         return typeof r === 'string' ? r : String(r?.content?.[0]?.text ?? r?.output ?? '');
       });
       const decline = enforceDeclineWording(finalReply, declineResults, {
-        otherActionsDone: toolCallsRecorded.some((t) => t.status === 'completed' && !/^(?:update_task_outcome|request_tools|resolve_time|calculate|get_system_info)$/.test(t.tool)),
+        otherActionsDone: toolCallsRecorded.some((t) => t.status === 'completed' && !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate|get_system_info)$/.test(t.tool)),
       });
       if (decline.corrected) {
         finalReply = decline.text;
@@ -8907,7 +8950,7 @@ ${screenCorrection}`;
       // nothing behind it (tool-selection run: "I've noted that you are vegetarian and will keep that in mind for our
       // future conversations", with nothing saved). Core says so instead of letting the claim stand.
       const refusedSatisfied = toolCallsRecorded.some((t) => t.tool === 'update_task_outcome' && t.status !== 'completed' && /can only be satisfied with evidence/i.test(extractToolResultText(t.result)));
-      const anyWork = toolCallsRecorded.some((t) => t.status === 'completed' && t.tool !== 'update_task_outcome' && t.tool !== 'request_tools');
+      const anyWork = toolCallsRecorded.some((t) => t.status === 'completed' && t.tool !== 'update_task_outcome' && t.tool !== 'update_plan' && t.tool !== 'request_tools');
       if (refusedSatisfied && !anyWork) {
         finalReply = `${finalReply.trimEnd()}\n\nCorrection: nothing was saved or changed in this turn — no tool carried this out, so it is not done.`;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_completion_corrected', {}, actor);

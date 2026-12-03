@@ -6,7 +6,7 @@ import { GovernedCapabilityRegistry } from '../runtime/governedCapability';
 
 const NATIVE = [
   'get_system_info', 'open_local_file', 'list_system_drives', 'request_search_permission', 'find_project_roots', 'search_files', 'search_content', 'find_files', 'resolve_time',
-  'dev_stories_plan', 'dev_stories_status', 'create_reminder', 'list_reminders', 'create_note', 'update_task_outcome',
+  'dev_stories_plan', 'dev_stories_status', 'create_reminder', 'list_reminders', 'create_note', 'update_task_outcome', 'update_plan',
   'create_commitment', 'create_wish_goal', 'wish_order', 'schedule_task', 'get_briefing_data', 'web_research',
   'list_directory', 'read_file', 'write_file', 'run_checks', 'delegate_to_opencode', 'calculate', 'list_printers',
   'print_test_page', 'send_to_phone', 'gmail_search', 'gmail_create_draft', 'calendar_create_event', 'memory_remember',

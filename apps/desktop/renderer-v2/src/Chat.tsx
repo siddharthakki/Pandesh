@@ -10,6 +10,7 @@ import { api, errorText, onDesktopEvent, type ApprovalCard, type BriefAction, ty
 import { Icon, Mark, elapsed, timeOf } from './ui';
 import { ActivityAside } from './Activity';
 import { describePhase, newRun } from './runModel';
+import { PlanChecklist } from './PlanChecklist';
 import { runFor, useRuns } from './runStore';
 import { useWorkshop } from './workshop/useWorkshop';
 import { WorkshopPanel } from './workshop/WorkshopPanel';
@@ -656,6 +657,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                         <button type="button" className="btn small" onClick={() => void stop()}>Stop</button>
                       </div>
                       {step?.capability ? <span className="meta" style={{ fontFamily: 'var(--font-mono)', fontSize: 13, color: 'var(--muted)' }}>Step reported by Core · {String(step.capability)}</span> : liveRun ? <span className="meta" style={{ fontSize: 13, color: 'var(--muted)' }}>{describePhase(liveRun, now).sub}</span> : null}
+                      <PlanChecklist plan={liveRun?.plan} />
                     </div>
                   </div>
                 </div>

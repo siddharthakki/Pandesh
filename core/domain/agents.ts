@@ -56,7 +56,7 @@ export interface AgentDefinition {
 }
 
 /** Harmless helpers every agent keeps: time, arithmetic, its own task record, asking for more tools (still gated). */
-export const ALWAYS_ALLOWED = new Set(['request_tools', 'get_system_info', 'resolve_time', 'calculate', 'update_task_outcome', 'declare_execution_plan', 'execution_plan_status',
+export const ALWAYS_ALLOWED = new Set(['request_tools', 'get_system_info', 'resolve_time', 'calculate', 'update_task_outcome', 'update_plan', 'declare_execution_plan', 'execution_plan_status',
   // Read-only and grant nothing: finding and reading a skill (advice text), and whether a provider is configured (never its key).
   // find_skill/read_skill return the owner's own skills only on a local-model turn (piAgentEngine skillsLocal); on a cloud turn Core removes them.
   'find_skill', 'read_skill', 'assess_skill_candidate', 'provider_readiness']);

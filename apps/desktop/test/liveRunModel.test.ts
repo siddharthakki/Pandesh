@@ -108,6 +108,21 @@ describe('liveActivityDetail privacy', () => {
   });
 });
 
+describe('the plan checklist (Build 257)', () => {
+  it('relays only bounded step phrases and statuses, and the run keeps the latest list', () => {
+    const d = liveActivityDetail({ plan: [{ content: '  Read the   file ', status: 'completed', secret: 'x' }, { content: 'y'.repeat(200), status: 'in_progress' }, { content: 'Check', status: 'weird' }, { content: 42 }] })!;
+    expect(d.plan).toEqual([{ content: 'Read the file', status: 'completed' }, { content: 'y'.repeat(80), status: 'in_progress' }, { content: 'Check', status: 'pending' }]);
+    expect(JSON.stringify(d)).not.toContain('secret');
+    const r = fold([
+      ev(0, { domain: 'attempt', eventType: 'plan_updated', detail: { plan: [{ content: 'A', status: 'in_progress' }, { content: 'B', status: 'pending' }] } }),
+      ev(1, { domain: 'tool_invocation', eventType: 'tool_invocation_started', invocationId: 'inv_p', toolName: 'update_plan' }),
+      ev(2, { domain: 'attempt', eventType: 'plan_updated', detail: { plan: [{ content: 'A', status: 'completed' }, { content: 'B', status: 'in_progress' }] } }),
+    ]);
+    expect(r.plan?.map((p) => p.status)).toEqual(['completed', 'in_progress']);
+    expect(r.steps.some((s) => s.toolName === 'update_plan')).toBe(false);
+  });
+});
+
 describe('model loading', () => {
   it('is its own phase between start and the first model call', () => {
     const r = fold([ev(0, { domain: 'attempt', eventType: 'step_start' }), ev(1, { domain: 'attempt', eventType: 'model_loading_started', detail: { phase: 'loading' } })]);

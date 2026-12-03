@@ -244,7 +244,7 @@ function chainOf(db: CoreDatabase, attempt: AttemptRecord): AttemptRecord[] {
 
 function toolsRunBy(db: CoreDatabase, attemptId: string): string[] {
   return db.all<{ toolName: string }>("SELECT toolName FROM tool_invocations WHERE attemptId = ? AND status IN ('succeeded','completed')", [attemptId])
-    .map((r) => r.toolName).filter((t) => !/^(?:update_task_outcome|request_tools)$/.test(t));
+    .map((r) => r.toolName).filter((t) => !/^(?:update_task_outcome|update_plan|request_tools)$/.test(t));
 }
 
 /** Outcome words Build 241 puts into a failed load's reason ("… (oom)"), same vocabulary as turnFailureFacts. */

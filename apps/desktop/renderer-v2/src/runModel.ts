@@ -44,6 +44,8 @@ export interface RunState {
   /** True when the last finished model pass produced text and no tool call (the model answered without tools). */
   lastPassToolless?: boolean;
   toolCallsTotal: number;
+  /** Harness slice (Build 257): the assistant's step list for this request, as last updated. */
+  plan?: PlanStep[];
 }
 
 export interface LiveEvent {
@@ -57,12 +59,16 @@ export interface LiveEvent {
   invocationId?: string;
   invocationStatus?: string;
   summary?: string;
-  detail?: { label?: string; pass?: number; phase?: string; toolCalls?: number; textChars?: number; reasoned?: boolean; ok?: boolean; durationMs?: number | null; reason?: string; kind?: string; to?: string; decision?: 'approved' | 'denied' | 'standing_rule' };
+  detail?: { label?: string; pass?: number; phase?: string; toolCalls?: number; textChars?: number; reasoned?: boolean; ok?: boolean; durationMs?: number | null; reason?: string; kind?: string; to?: string; decision?: 'approved' | 'denied' | 'standing_rule'; plan?: PlanStep[] };
 }
+
+/** Harness slice (Build 257): one step of the plan the assistant shows for a multi-step request. */
+export interface PlanStep { content: string; status: 'pending' | 'in_progress' | 'completed' }
 
 const MAX_STEPS = 80;
 
-const HIDDEN_TOOLS = new Set(['protocol_correction', 'authorize_mission', 'unknown_tool', 'tool']);
+// update_plan is shown as the checklist itself, not as a tool step.
+const HIDDEN_TOOLS = new Set(['protocol_correction', 'authorize_mission', 'unknown_tool', 'tool', 'update_plan']);
 
 export function newRun(attemptId: string, at: number, requestId?: string): RunState {
   return { attemptId, requestId, startedAt: at, lastSignalAt: at, phase: 'starting', phaseSince: at, pass: 0, passes: 0, textChunks: 0, steps: [], toolCallsTotal: 0 };
@@ -271,6 +277,9 @@ export function applyEvent(current: RunState | null, e: LiveEvent): RunState | n
         break;
       case 'attempt_approval_orphaned':
         r.outcome = 'interrupted'; r.reason = 'Core restarted while waiting; resume it from Tasks'; closeOpen(r, at, 'blocked'); setPhase(r, 'interrupted', at);
+        break;
+      case 'plan_updated':
+        if (d.plan?.length) r.plan = d.plan.map((p) => ({ ...p }));
         break;
       case 'permission_mode_blocked':
         push(r, { id: `blocked-${at}`, kind: 'note', label: 'An action was blocked by Plan Only; nothing was changed', state: 'blocked', startedAt: at, endedAt: at, facts: ['blocked by permission mode'] });

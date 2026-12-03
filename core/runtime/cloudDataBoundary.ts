@@ -31,6 +31,8 @@ export const CLOUD_SAFE_TOOLS: ReadonlySet<string> = new Set([
   'web_research',
   'request_search_permission',
   'update_task_outcome',
+  // The turn's visible step list: echoes the model's own arguments back, reads nothing local.
+  'update_plan',
   'request_tools',
 ]);
 

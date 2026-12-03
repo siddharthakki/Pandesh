@@ -69,7 +69,7 @@ export interface ActivityReport {
   waitingForYou: Array<{ title: string; reason: string }>;
 }
 
-const BOOKKEEPING = /^(?:update_task_outcome|request_tools)$/;
+const BOOKKEEPING = /^(?:update_task_outcome|update_plan|request_tools)$/;
 const MAX_TASKS = 25;
 
 function clip(text: string, max: number): string {

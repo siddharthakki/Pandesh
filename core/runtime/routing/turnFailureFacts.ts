@@ -10,7 +10,7 @@ import type { CoreDatabase } from '../../db/connection';
 import { classifyFailureFingerprint } from '../../platform/autoReroute';
 import type { EngineOutcomeWord, TurnFailureFacts } from './failureCause';
 
-const NON_ACTING = /^(?:update_task_outcome|request_tools)$/;
+const NON_ACTING = /^(?:update_task_outcome|update_plan|request_tools)$/;
 /** A tool failure that another model would hit the same way: connector, file system, network, quota, access. */
 export const EXTERNAL_TOOL_FAILURE = /\b(?:not connected|reconnect|no (?:google|gmail|calendar)\b|connector|ENOENT|no such file|does not exist|not found|network|ECONN\w*|ETIMEDOUT|timed? ?out|rate.?limit|quota|HTTP (?:401|403|429|5\d\d)|access (?:is )?denied|permission denied|offline|unavailable)\b/i;
 /** Core refused a call on policy grounds (production event types, 2026-12-01). */

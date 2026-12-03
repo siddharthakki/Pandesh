@@ -6227,6 +6227,16 @@ export function liveActivityDetail(metadata: Record<string, unknown> | undefined
   if (typeof reason === 'string' && reason.trim()) out.reason = reason.replace(/\s+/g, ' ').trim().slice(0, 240);
   const label = toolStepLabel(metadata['toolName'], metadata['argsSummary']);
   if (label) out.label = label;
+  // Harness slice (Build 257): the plan the assistant wrote for the person — its own short step phrases, bounded.
+  if (Array.isArray(metadata['plan'])) {
+    const plan = (metadata['plan'] as unknown[]).slice(0, 10).flatMap((raw) => {
+      const item = raw as { content?: unknown; status?: unknown };
+      const content = typeof item?.content === 'string' ? item.content.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+      const status = item?.status === 'completed' || item?.status === 'in_progress' ? item.status : 'pending';
+      return content ? [{ content, status: status as 'pending' | 'in_progress' | 'completed' }] : [];
+    });
+    if (plan.length) out.plan = plan;
+  }
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
