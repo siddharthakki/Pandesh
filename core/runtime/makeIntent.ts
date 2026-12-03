@@ -87,6 +87,13 @@ export function asksToMakeSomething(requestText: string): boolean {
 /** A clause that asks how something is done, or for an explanation: the answer is the reply ("How do I set a reminder in Windows 11?"). */
 const HOW_TO_QUESTION = /^\s*(?:(?:so|and|but|ok(?:ay)?|hi|hey|please)[,\s]+)*(?:how|what|why|where|when|which|who|whose|is|are|was|were|does|did|do\s+(?:you|i|we)|can\s+(?:i|we)|could\s+(?:i|we)|should\s+(?:i|we)|would\s+it|will\s+it)\b|\b(?:explain|describe|tell\s+me\s+(?:how|why|what|about|whether|if)|show\s+me\s+how|walk\s+me\s+through|instructions?\s+(?:for|to|on))\b/i;
 
+/**
+ * Build 257: a hypothetical question ("If 3 printers print 3 pages in 3 minutes, how many minutes do 6 printers need to
+ * print 6 pages?"): the verbs belong to the scenario, and the answer is the reply. Routing qualification 2026-12-03:
+ * every model answered it correctly and every turn was judged "advice instead of action" (reason-02, 0/15).
+ */
+const HYPOTHETICAL_QUESTION = /^\s*(?:(?:so|and|but|ok(?:ay)?)[,\s]+)*(?:if|suppose|assuming|imagine|say)\b[^?]*?[,;:]\s*(?:then\s+)?(?:how|what|which|who|when|where|why|is|are|does|do|would|will|can)\b[^?]*\?\s*$/i;
+
 /** A request for a reminder, in any polite form ("Could you remind me at 9?", "set a reminder for 5 pm"). */
 const REMINDER_REQUEST = /\bremind\s+(?:me|us|him|her|them)\b|\b(?:set|create|add|make|schedule|put\s+in)\s+(?:me\s+)?(?:a|an|the|my)?\s*(?:\w+\s+)?reminders?\b/i;
 
@@ -124,6 +131,7 @@ export function classifyRequestKind(text: string, options: RequestKindOptions = 
   if (options.memorySave) return 'action';
   for (const clause of requestClauses(text)) {
     if (HOW_TO_QUESTION.test(clause)) continue;
+    if (HYPOTHETICAL_QUESTION.test(clause)) continue;
     if (options.isConditional?.(clause)) continue;
     if (REMINDER_REQUEST.test(clause) || FORGET_TO_REMINDER.test(clause) || NOTE_REQUEST.test(clause) || FORGET_REQUEST.test(clause)) return 'action';
     if (!NEGATED_REPLY_ACTION.test(clause) && (REPLY_TO_MESSAGE.test(clause) || CONVERT_INTO_FILE.test(clause))) return 'action';

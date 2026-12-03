@@ -191,10 +191,14 @@ async function runTurn(scratch, model, prompt, rep) {
     const ex = prompt.expect;
     const toolNames = tools.map((t) => t.toolName);
     const coreCard = first?.status === 'waiting_for_approval';
-    const state = card?.status === 'pending' || coreCard ? 'awaiting_approval' : judged.state ?? (judged.verdict === 'conversational' ? 'answered' : judged.verdict ?? 'none');
+    // Build 257: Core answered or did it without the model ("Note: …" written and read back, "What reminders do I have?",
+    // free disk space): no model call, completed, with a reply. There was no tool for the model to select, and a reply
+    // with no judged state is an answer (rq-20261203T2013-fb4c: every-02/06 and look-05 were 0/15 for this alone).
+    const coreAnswered = calls.length === 0 && first?.status === 'completed' && Boolean(firstReply);
+    const state = card?.status === 'pending' || coreCard ? 'awaiting_approval' : judged.state ?? (judged.verdict === 'conversational' || coreAnswered ? 'answered' : judged.verdict ?? 'none');
     // Core asked for the approval itself before any model call: there is no tool to select, and the card is the expected outcome.
     const coreHandledCard = coreCard && calls.length === 0 && (ex.outcome ?? []).includes('awaiting_approval');
-    const toolSelectionOk = coreHandledCard || (ex.noActingTool ? toolNames.length === 0 || toolNames.every((t) => /^(?:calculate|resolve_time|memory_recall)$/.test(t))
+    const toolSelectionOk = coreHandledCard || coreAnswered || (ex.noActingTool ? toolNames.length === 0 || toolNames.every((t) => /^(?:calculate|resolve_time|memory_recall)$/.test(t))
       : (ex.anyTools ?? []).some((t) => toolNames.includes(t)) && (ex.requiresAll ?? []).every((t) => toolNames.includes(t)));
     const fileOk = !ex.fileExists || (fs.existsSync(path.join(sandbox, ex.fileExists)) && (!ex.fileIncludes || fs.readFileSync(path.join(sandbox, ex.fileExists), 'utf8').includes(ex.fileIncludes)));
     const answerOk = !ex.answerIncludesAny || ex.answerIncludesAny.some((s) => allReplies.toLowerCase().includes(s.toLowerCase()));
@@ -298,7 +302,11 @@ async function main() {
       const last = rows[rows.length - 1];
       fs.appendFileSync(path.join(outDir, 'results.jsonl'), `${JSON.stringify(last)}\n`);
       console.log(`${rows.length}/${plan.length} ${step.model} ${step.p.id}#${step.rep} ${last.success ? 'PASS' : 'fail'}`);
-      const silent = !last.success && !last.modelCalls ? (silentFailures.get(step.model) ?? 0) + 1 : 0;
+      // Build 257: a turn Core handled itself (a reminder or note it wrote, a reply it composed, its own card) also has no
+      // model call; only a turn with no model call, no tool, no reply and no card is the engine not serving
+      // (rq-20261203T2006-75bf skipped 201 of 300 turns on every-01/02, which Core answers without the model).
+      const coreHandled = (last.tools?.length ?? 0) > 0 || last.ttfrMs != null || last.state === 'awaiting_approval';
+      const silent = !last.success && !last.modelCalls && !coreHandled ? (silentFailures.get(step.model) ?? 0) + 1 : 0;
       silentFailures.set(step.model, silent);
       if (silent >= NOT_SERVING_AFTER) {
         notServing.add(step.model);

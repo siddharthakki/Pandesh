@@ -154,6 +154,14 @@ describe('judgeTurn (B)', () => {
 });
 
 describe('classifyRequestKind (B, Rule J guard)', () => {
+  it('Build 257: a hypothetical question is an answer, its verbs belong to the scenario', () => {
+    expect(classifyRequestKind('If 3 printers print 3 pages in 3 minutes, how many minutes do 6 printers need to print 6 pages?')).toBe('answer');
+    expect(classifyRequestKind('Suppose I export 40 photos a day, how many do I export in a week?')).toBe('answer');
+    // An instruction stays an action, conditional or not.
+    expect(classifyRequestKind('Print the report to D:\\out\\report.pdf.')).toBe('action');
+    expect(classifyRequestKind('If 3 printers are free, print the report to D:\\out\\report.pdf.')).toBe('action');
+  });
+
   const cases: Array<[string, 'action' | 'answer']> = [
     ['Could you remind me tomorrow at 09:00 to call the dentist?', 'action'],
     ['Remind me to call mom at 6pm', 'action'],
