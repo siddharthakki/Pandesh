@@ -33,6 +33,7 @@ import { startEgressProxy, vetHost, type EgressProxy } from './browserEgressProx
 import { EXPORTABLE_SOURCE_EXTENSIONS, PdfExportError, printHtmlToPdf, renderReportHtml } from './documentExport';
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { verifyPdfExport } from './callVerifiers';
+import { formatOfficeReport, officeKindOf, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
 
 const MAX_OCR_CHARS = 120_000;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
@@ -458,8 +459,44 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     }
   }
 
-  async function run(call: ModelToolCall, ctx?: { signal?: AbortSignal }): Promise<ToolExecutionResult> {
+  /** S2 (Build 256): checks a create_office_document call without writing anything; the error or the resolved output. */
+  function validateOffice(args: Record<string, unknown>, cwd?: string): { error: ToolExecutionResult } | { file: string; kind: OfficeKind } {
+    const raw = typeof args.output === 'string' ? args.output.trim() : '';
+    if (!raw) return { error: failure('"output" is required: the .docx, .xlsx or .pptx file to write', 'invalid_arguments') };
+    const file = path.isAbsolute(raw) ? path.resolve(raw) : cwd ? path.resolve(cwd, raw) : '';
+    if (!file) return { error: failure(`"${raw}" is a relative path and no folder is selected; give the full path`, 'invalid_arguments') };
+    const kind = officeKindOf(file);
+    if (!kind) return { error: failure('the output must end in .docx (Word), .xlsx (Excel) or .pptx (PowerPoint); for a PDF use export_document_pdf', 'invalid_arguments') };
+    if (isProtectedDocumentPath(file)) return { error: failure('that location holds credentials or protected application data; nothing is written there', 'office_write_refused') };
+    if (!fs.existsSync(path.dirname(file))) return { error: failure(`the folder "${path.dirname(file)}" does not exist`, 'office_no_folder') };
+    if (fs.existsSync(file) && args.overwrite !== true) return { error: failure(`"${path.basename(file)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'office_exists') };
+    const need = kind === 'docx' ? 'blocks' : kind === 'xlsx' ? 'sheets' : 'slides';
+    if (!Array.isArray(args[need]) || !(args[need] as unknown[]).length) return { error: failure(`a .${kind} needs "${need}" (see the tool description)`, 'invalid_arguments') };
+    return { file, kind };
+  }
+
+  async function runOffice(call: ModelToolCall, cwd?: string): Promise<ToolExecutionResult> {
+    const args = call.arguments ?? {};
+    const checked = validateOffice(args, cwd);
+    if ('error' in checked) return checked.error;
+    const { file, kind } = checked;
+    const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+    try {
+      const report = kind === 'docx' ? await writeDocx(file, title, args.blocks as DocBlock[])
+        : kind === 'xlsx' ? await writeXlsx(file, args.sheets as SheetInput[])
+          : await writePptx(file, title, args.slides as SlideInput[]);
+      const output = formatOfficeReport(report);
+      return report.verified
+        ? { status: 'succeeded', exitCode: 0, output, resultCategory: 'office_document_verified', normalizedArguments: { output: file, kind } }
+        : { status: 'failed', exitCode: 1, output: `NOT VERIFIED: ${output}`, resultCategory: 'office_document_check_failed', normalizedArguments: { output: file, kind } };
+    } catch (error) {
+      return failure(`NOT SAVED: ${error instanceof Error ? error.message : String(error)}`, 'office_document_failed');
+    }
+  }
+
+  async function run(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string }): Promise<ToolExecutionResult> {
     const signal = ctx?.signal;
+    if (call.name === 'create_office_document') return runOffice(call, ctx?.cwd);
     if (call.name === 'document_ocr') return runOcr(call, signal);
     if (call.name === 'document_read') return runRead(call, signal);
     if (call.name === 'media_download') return runDownload(call, signal);
@@ -503,6 +540,22 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         },
       },
       {
+        name: 'create_office_document',
+        description: 'Create a real Word (.docx), Excel (.xlsx) or PowerPoint (.pptx) file, then read it back from disk and verify it (text, headings and tables; every Excel formula result recomputed by Pandesh; slide titles and bullets). Use this whenever the user wants a document, spreadsheet, budget, table or presentation, instead of write_file or clicking through Word/Excel/PowerPoint. Excel: put real formulas as {"formula": "SUM(B2:B5)"} so totals stay live. Never invent figures: use numbers the user gave or that a tool returned. Consequential: the person approves the file first.',
+        parameters: {
+          type: 'object',
+          properties: {
+            output: { type: 'string', description: 'The file to write (.docx, .xlsx or .pptx); relative to the selected folder or a full path.' },
+            title: { type: 'string', description: 'Document or deck title (Word, PowerPoint).' },
+            blocks: { type: 'array', description: 'Word content in order. Each: {type: heading|paragraph|bullets|numbered|table, text?, level? (1-3, headings), items? (bullets/numbered), rows? (table: first row is the header)}.', items: { type: 'object' } },
+            sheets: { type: 'array', description: 'Excel sheets. Each: {name, rows: [[cell, ...], ...], columnWidths?: [number]}; a cell is text, a number, or {"formula": "SUM(B2:B5)"} (SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT, ROUND and + - * / ^ are checked by Pandesh; other functions are computed by Excel on open). Row 1 is the header.', items: { type: 'object' } },
+            slides: { type: 'array', description: 'PowerPoint slides. Each: {title, bullets?: [text], notes?}.', items: { type: 'object' } },
+            overwrite: { type: 'boolean', description: 'Replace an existing file; only when the person asked to.' },
+          },
+          required: ['output'],
+        },
+      },
+      {
         name: 'export_document_pdf',
         description: 'Turn a report into a real PDF file on this PC. Give either "source" (a .md or .txt file, e.g. one you just wrote with write_file) or "markdown" (the report text, with headings, lists and tables) plus "output" (the .pdf path). Markdown formatting is kept; the PDF is printed locally and verified before success is reported. Use this instead of pandoc, LibreOffice or installing a converter. Consequential: the person approves the output file first.',
         parameters: {
@@ -517,7 +570,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         },
       },
     ],
-    classify: (toolName) => (toolName === 'document_read' || toolName === 'document_ocr' || toolName === 'media_download' || toolName === 'export_document_pdf' ? 'consequential' : 'read_only'),
+    classify: (toolName) => (toolName === 'document_read' || toolName === 'document_ocr' || toolName === 'media_download' || toolName === 'export_document_pdf' || toolName === 'create_office_document' ? 'consequential' : 'read_only'),
     // Reading one document inside the folder the user selected needs no card (Core checks real paths); anywhere else it asks.
     readTarget: (toolName, args) => (toolName === 'document_read' || toolName === 'document_ocr') && typeof args.path === 'string' && args.path.trim() ? args.path.trim() : null,
     health: () => {
@@ -541,6 +594,13 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     },
     // An export that cannot happen (no source, bad arguments, an existing PDF without overwrite) gets no approval card.
     precheck: (toolName, args) => {
+      // A relative output is resolved against the selected folder only when it runs; the precheck judges full paths.
+      if (toolName === 'create_office_document') {
+        const out = typeof args?.output === 'string' ? args.output.trim() : '';
+        if (out && !path.isAbsolute(out)) return null;
+        const c = validateOffice(args ?? {});
+        return 'error' in c ? `NOT DONE: ${c.error.output}.` : null;
+      }
       if (toolName !== 'export_document_pdf') return null;
       const checked = validateExport(args ?? {});
       return 'error' in checked ? `NOT DONE: ${checked.error.output}.` : null;

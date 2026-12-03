@@ -5433,6 +5433,11 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         const held = await evidenceGate(typeof args.output === 'string' ? args.output : null, 'export_document_pdf');
         if (held) return connectorText(held, true);
       }
+      // Build 256: a Word/Excel/PowerPoint file is a write too; figures from a named source need that source read first.
+      if (toolName === 'create_office_document') {
+        const held = await evidenceGate(typeof args.output === 'string' ? args.output : null, 'create_office_document');
+        if (held) return connectorText(held, true);
+      }
       const noteDocumentRead = (result: { isError?: boolean }) => {
         if (!result.isError && (toolName === 'document_read' || toolName === 'document_ocr') && typeof args.path === 'string') folderLedger.noteRead(args.path);
         return result;
@@ -6596,6 +6601,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Audit D5: a PDF is made with the built-in exporter, not by installing or shelling out to a converter.
     if (availableToolNames.has('export_document_pdf')) {
       systemPrompt += '\n\nPDF FILES: when the user wants a PDF, write the content (or a .md file) and call export_document_pdf; it prints a real, verified PDF locally. Do not use pandoc, LibreOffice or run_checks for this, and do not install a converter. Report the PDF only after export_document_pdf succeeds, using the path it returns.';
+    }
+    if (availableToolNames.has('create_office_document')) {
+      systemPrompt += '\n\nOFFICE FILES: for a Word document, an Excel spreadsheet (budget, table, tracker) or a PowerPoint deck, call create_office_document; it writes the real file and verifies it by reading it back. In Excel use real formulas for totals. Do not write CSV/HTML instead, do not click through the Office apps, and report the file only after the tool succeeds, with the facts it returned.';
     }
     // Alpha e2e T1/T2: the model reported 1 of 37 listening ports (port_list_services knows only Pandesh's own services)
     // and guessed update status without the stored check.
