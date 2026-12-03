@@ -268,7 +268,10 @@ export function unfinishedTurnOf(db: CoreDatabase, attemptId: string, isMutating
         // Build 252: a stand-in was written (only workspace files, so a stronger model may write them again).
         : meta.reason === 'built_incomplete'
           ? { reason: 'nothing_built', detail: 'only a stand-in was built (a stub or simulation, or a step reported it could not do the work), not the working thing that was asked for', toolsRun }
-          : { reason: 'nothing_built', detail: 'nothing was built — no file was written or changed', toolsRun };
+          // Real-site test 2026-12-03: the reply said the task could not be done (nothing was sent or written).
+          : meta.reason === 'not_done'
+            ? { reason: 'nothing_built', detail: 'the reply says the task could not be done; nothing was sent or written', toolsRun }
+            : { reason: 'nothing_built', detail: 'nothing was built — no file was written or changed', toolsRun };
   }
   // Build 252 (scratch 2026-12-02): a build that ended PARTLY DONE because a requested file is missing (the Rubik's cube
   // went into the Workshop preview instead of the folder) is a model failure a stronger model may fix, when every step

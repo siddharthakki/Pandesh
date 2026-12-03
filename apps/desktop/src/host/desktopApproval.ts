@@ -138,6 +138,11 @@ ${target}
 
 Only files in your workspace or a site running on this computer can be opened this way.`);
   }
+  if (action.toolName === 'browser_decline_cookies') {
+    const page = firstString(args.page) ?? '(this page)';
+    const button = firstString(args.button) ?? 'reject';
+    return bound(`This site asks about cookies before it shows anything:\n${page}\n\nDecline non-essential cookies by pressing its "${button}" button. Pandesh never accepts cookies.`);
+  }
   if (action.toolName === 'browser_open_site') {
     return bound(`Let Pandesh's browser open this site and move around on it for this conversation:\n${firstString(args.url) ?? '(no address)'}\n\nNothing is sent to the site without a separate approval.`);
   }

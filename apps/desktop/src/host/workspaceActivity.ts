@@ -69,6 +69,7 @@ export function activityTitle(toolName: string, args: Record<string, unknown> = 
     case 'browser_back': return 'Going back';
     case 'browser_fill': return 'Filling a form field';
     case 'browser_submit': return 'Submitting a form';
+    case 'browser_decline_cookies': return 'Declining cookies';
     case 'browser_stop': return 'Closing the browser';
     case 'inspect_page': return `Inspecting ${clip(args.url || args.path, 80) || 'a page'}`;
     case 'read_file':

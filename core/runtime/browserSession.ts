@@ -52,6 +52,20 @@ const VISIBLE_WINDOW = { width: 1280, height: 960 };
 
 /** How a field is matched between the page, the model's request and the approval: case, spacing, "_" and a trailing ":" ignored. */
 const FIELD_KEY_SOURCE = `const fieldKey = (s) => String(s || '').toLowerCase().replace(/[_\\s]+/g, ' ').replace(/^label "|"$/g, '').replace(/[\\s:*]+$/, '').trim();`;
+/**
+ * Finds the decline button of a cookie consent wall: a visible button whose whole label is a reject / only-necessary
+ * wording (English, German and a few other languages), on a page that talks about cookies or consent.
+ */
+const CONSENT_FIND_SOURCE = `
+  const kdkConsentLabel = (e) => String(e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+  const kdkConsentReject = () => {
+    const text = String((document.body && document.body.innerText) || '').slice(0, 30000);
+    if (!/cookie|consent|einwilligung|zustimm|before you continue|bevor sie .* weitergehen|datenschutz/i.test(text)) return null;
+    const re = /^(?:reject all|reject|decline all|decline|refuse all|deny all|alle ablehnen|ablehnen|alles ablehnen|tout refuser|rifiuta tutto|rechazar todo|alles afwijzen|only (?:necessary|essential)(?: cookies)?|use necessary cookies only|necessary cookies only|nur (?:notwendige|erforderliche|essenzielle)(?: cookies)?(?: (?:zulassen|akzeptieren|verwenden))?)$/i;
+    const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    return Array.from(document.querySelectorAll('button, input[type=submit], input[type=button], [role=button]')).find((e) => vis(e) && re.test(kdkConsentLabel(e))) || null;
+  };`;
+
 function fieldKey(s: string): string {
   return String(s || '').toLowerCase().replace(/[_\s]+/g, ' ').replace(/^label "|"$/g, '').replace(/[\s:*]+$/, '').trim();
 }
@@ -84,6 +98,8 @@ export interface BrowserPageState {
   actionsRemaining: number;
   /** Requests the guard refused since the previous action, in plain words. */
   blocked: string[];
+  /** The decline button's label when a cookie consent wall covers the page. */
+  consentWall?: string;
 }
 
 export class BrowserSessionError extends Error {
@@ -747,8 +763,18 @@ class BrowserSession {
       const el = kdkFindByLocator(${JSON.stringify(target.locator)});
       if (!el || !el.form) return false;
       const type = String(el.getAttribute('type') || '').toLowerCase();
-      return el.tagName === 'BUTTON' ? (type === '' || type === 'submit') : (el.tagName === 'INPUT' && (type === 'submit' || type === 'image'));
+      const submits = el.tagName === 'BUTTON' ? (type === '' || type === 'submit') : (el.tagName === 'INPUT' && (type === 'submit' || type === 'image'));
+      if (!submits) return false;
+      // A GET form (a search box) only loads a results page on the same approved site: it is navigation, not sending.
+      const method = String(el.getAttribute('formmethod') || el.form.getAttribute('method') || 'get').toLowerCase();
+      return method === 'get' ? 'get' : true;
     })()`).catch(() => false);
+    if (sendsForm === 'get') {
+      await this.clickLocator(target.locator);
+      await sleep(300);
+      await this.waitForLoad();
+      return;
+    }
     if (sendsForm === true) {
       throw new BrowserSessionError(
         `${describeLocatorText(target.locator)} sends the form, so it was not pressed; the fields still hold what was typed. Use browser_submit with the same locator and the typed values to ask the user to approve sending it`,
@@ -769,6 +795,44 @@ class BrowserSession {
         .map((b) => String(b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim()).filter(Boolean).slice(0, 15)`).catch(() => []);
       const list = Array.isArray(buttons) && buttons.length ? ` Buttons here: ${buttons.map((b) => `"${String(b)}"`).join(', ')}; use {"text": "<one of these>"}, or a numbered link with linkIndex.` : '';
       throw new BrowserSessionError(`nothing on this page matches ${describeLocatorText(locator)}.${list}`, 'browser_target_missing');
+    }
+  }
+
+  /** The label of the "reject / only necessary" button of a cookie consent wall on this page, or null when there is none. */
+  async consentWall(): Promise<string | null> {
+    const label = await evaluate(this.cdp, this.sessionId, `(function () {
+      ${CONSENT_FIND_SOURCE}
+      const el = kdkConsentReject();
+      return el ? kdkConsentLabel(el) : null;
+    })()`).catch(() => null);
+    return typeof label === 'string' && label ? label : null;
+  }
+
+  /**
+   * Declines non-essential cookies on a consent wall (real-site test 2026-12-03: Google's "Bevor Sie zu Google
+   * weitergehen" blocked the search). Only the reject / only-necessary button is ever pressed, after the user approved it;
+   * its form may be sent once, to the same approved site.
+   */
+  async declineCookies(): Promise<void> {
+    const host = await this.currentHost();
+    if (!host || !hostAllowed(host, this.approvedSites)) {
+      throw new BrowserSessionError('cookies can only be declined on a page of an approved site', 'browser_site_not_approved');
+    }
+    if (!(await this.consentWall())) {
+      throw new BrowserSessionError('this page shows no cookie consent wall with a decline button', 'browser_target_missing');
+    }
+    this.armedSubmit = { site: siteKey(host), until: Date.now() + SUBMIT_ARM_MS };
+    try {
+      await evaluate(this.cdp, this.sessionId, `(function () {
+        ${CONSENT_FIND_SOURCE}
+        const el = kdkConsentReject();
+        if (el) el.click();
+        return !!el;
+      })()`);
+      await sleep(500);
+      await this.waitForLoad();
+    } finally {
+      this.armedSubmit = undefined;
     }
   }
 
@@ -807,7 +871,9 @@ class BrowserSession {
     }
     const blocked = [...this.blocked, ...this.proxy.drainRefusals()];
     this.blocked = [];
+    const consentWall = /^https?:/.test(url) ? await this.consentWall() : null;
     return {
+      ...(consentWall ? { consentWall } : {}),
       url,
       title: String(page.title ?? ''),
       text: String(page.text ?? ''),
@@ -1020,6 +1086,17 @@ export class BrowserSessionManager {
 
   submit(key: string, locator: PageLocator, approvedFields: Record<string, string>, signal?: AbortSignal): Promise<BrowserPageState> {
     return this.act(key, signal, false, true, (s) => s.submit(locator, approvedFields));
+  }
+
+  /** The decline button label of a consent wall on the session's current page, without spending an action. */
+  async consentWall(key: string): Promise<string | null> {
+    const session = this.sessions.get(key);
+    if (!session || session.isClosed) return null;
+    return session.consentWall();
+  }
+
+  declineCookies(key: string, signal?: AbortSignal): Promise<BrowserPageState> {
+    return this.act(key, signal, false, true, (s) => s.declineCookies());
   }
 
   read(key: string, signal?: AbortSignal): Promise<BrowserPageState> {
