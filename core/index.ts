@@ -30,6 +30,7 @@ import { createPortManagementCapabilityAdapter } from './runtime/portManagementC
 import { createIntelligenceScoutCapabilityAdapter } from './runtime/intelligenceScoutCapability';
 import { createIntelligenceScout, type IntelligenceScout } from './runtime/intelligenceScout';
 import { createComputerUseCapabilityAdapter } from './runtime/computerUseCapability';
+import { createOperatorCapabilityAdapter } from './runtime/operatorCapability';
 import { createLocalVisionInspector } from './runtime/localVisionInspector';
 import { createHermesSkillCapabilityAdapter } from './runtime/hermesSkillCapability';
 import { createBotCapabilityAdapter } from './runtime/bots/botCapability';
@@ -339,6 +340,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
     }))
     .register(createBrowserCapabilityAdapter({ browserBin: resolveHostBrowserBin(), db, previewDir: path.join(dataDir, 'activity-previews', 'browser'), dataDir }))
     .register(createComputerUseCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))
+    .register(createOperatorCapabilityAdapter({ dataDir }))
     .register(createHermesSkillCapabilityAdapter())
     .register(createWeatherCapabilityAdapter())
     .register(createFilesystemCapabilityAdapter())

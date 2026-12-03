@@ -138,6 +138,20 @@ ${target}
 
 Only files in your workspace or a site running on this computer can be opened this way.`);
   }
+  if (action.toolName === 'operate_open_app') {
+    const app = firstString(args.app) ?? '(no app named)';
+    return bound(`Let Pandesh operate ${app} on this PC for this conversation: read its window, click its controls, type, and save new files into Pandesh's operator folder.\n\nAnything that sends, buys, pays, deletes, signs in or installs asks you again. Passwords and card numbers are never typed.`);
+  }
+  if (action.toolName === 'operate_send') {
+    const app = firstString(args.app) ?? 'the app';
+    const steps = Array.isArray(args.steps) ? (args.steps as Array<Record<string, unknown>>).map((s, i) => {
+      const name = firstString(s.name);
+      const text = firstString(s.text);
+      const keys = Array.isArray(s.keys) ? (s.keys as unknown[]).map(String).join('+') : firstString(s.key);
+      return `${i + 1}. ${String(s.action ?? '')}${name ? ` "${name}"` : ''}${text ? ` ${JSON.stringify(text.slice(0, 120))}` : ''}${keys ? ` ${keys}` : ''}`;
+    }) : [];
+    return bound(`${firstString(args.summary) ?? `Pandesh will act in ${app}.`}\n\nIn ${app}, step by step:\n${steps.join('\n')}`);
+  }
   if (action.toolName === 'browser_decline_cookies') {
     const page = firstString(args.page) ?? '(this page)';
     const button = firstString(args.button) ?? 'reject';

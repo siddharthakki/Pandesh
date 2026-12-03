@@ -151,6 +151,11 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
     caps.add('computer-use');
   }
 
+  // Work done IN a Windows app (task 15, 2026-12-03): Notepad, Calculator, Paint, Office apps, or "operate"/"click" in one.
+  if (/\b(?:notepad|calculator|rechner|paint|wordpad|microsoft\s+word|excel|powerpoint|outlook|onenote|snipping\s+tool|operate|click(?:ing)?\s+(?:on|the)|type\s+(?:in|into))\b/i.test(text)) {
+    caps.add('operator');
+  }
+
   // Image creation / editing / studio
   if (/\b(?:image|photo|picture|artwork|illustration|drawing|render|generate (?:an? )?image|edit (?:the |this )?image|add people|snowy park)\b/i.test(text)) {
     caps.add('image-studio');
@@ -233,7 +238,7 @@ export interface BuildPiCapabilityBridgeOptions {
 }
 
 /** Chat capabilities the intent selection can add beyond the bounded set. */
-export const CHAT_EXPANDABLE_CAPABILITY_IDS = [...CHAT_CAPABILITY_IDS, 'system-management', 'port-management', 'computer-use', 'pc-organizer', 'revenue', 'workshop', 'media-production', 'bots'] as const;
+export const CHAT_EXPANDABLE_CAPABILITY_IDS = [...CHAT_CAPABILITY_IDS, 'system-management', 'port-management', 'computer-use', 'operator', 'pc-organizer', 'revenue', 'workshop', 'media-production', 'bots'] as const;
 
 /**
  * Builds the bridge, or returns undefined when this build's registry owns none

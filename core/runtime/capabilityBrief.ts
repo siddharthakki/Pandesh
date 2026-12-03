@@ -59,6 +59,7 @@ const CAPABILITY_LABELS: Record<string, string> = {
   'intelligence-scout': 'watches',
   browser: 'the managed browser',
   'computer-use': 'the desktop (screenshot, windows, click and type in apps)',
+  operator: 'Windows apps operated step by step (Notepad, Calculator, Paint): open once with your OK, then read, click, type and save',
   hermes: 'the Hermes specialist skills',
   bots: 'the owner\'s Bots (Inbox Assistant, PC Manager, AI Scout, Pandesh Engineer): asking one, creating one, and their recurring routines',
   weather: 'weather',
