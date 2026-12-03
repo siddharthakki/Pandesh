@@ -95,6 +95,14 @@ describe('detectFileCreationIntent', () => {
   ])('a slideshow from pictures is a Workshop video, not a file to write: %s', (text) => {
     expect(detectFileCreationIntent(text)).toBe(false);
   });
+
+  it.each([
+    'Open Notepad and write this shopping list, one item per line: eggs, milk, bread, coffee. Save it as a new file named shopping-list.txt in your operator folder',
+    'In Paint, draw a red square and save it as a new image file',
+    'Use Excel to create a new spreadsheet file with my budget',
+  ])('work done in a Windows app needs no repository (task 15, 2026-12-03): %s', (text) => {
+    expect(detectFileCreationIntent(text)).toBe(false);
+  });
 });
 
 describe('detectImageGenerationIntent', () => {

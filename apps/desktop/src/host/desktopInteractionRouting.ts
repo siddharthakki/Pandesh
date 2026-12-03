@@ -54,8 +54,14 @@ export function detectFileCreationIntent(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
   if (WORKSHOP_VIDEO_REQUEST.test(trimmed)) return false;
+  // Task 15 (2026-12-03): "Open Notepad and write ... save it as a new file" was stopped here with "Select a repository":
+  // the app writes that file (into Pandesh's operator folder, under the operator rules), not a coding worker.
+  if (OPERATE_APP_REQUEST.test(trimmed)) return false;
   return FILE_CREATION_VERB.test(trimmed) && FILE_CREATION_NOUN.test(trimmed);
 }
+
+/** A request to do the work in a Windows app ("open Notepad and ...", "in Paint", "with Excel"). */
+const OPERATE_APP_REQUEST = /\b(?:open|use|using|in|with|start|launch|öffne|mit)\s+(?:the\s+|my\s+)?(?:notepad|editor|paint|calculator|rechner|wordpad|microsoft\s+word|word|excel|powerpoint|outlook|onenote|file\s+explorer|explorer|snipping\s+tool)\b/i;
 
 /** A request phrased as "generate/draw/make/paint/render ... an image/photo/
  * picture/artwork/illustration ..." — deliberately narrow, mirroring

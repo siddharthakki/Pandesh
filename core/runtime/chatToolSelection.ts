@@ -238,6 +238,7 @@ export const CAPABILITY_GROUP: Record<string, string> = {
   'system-management': 'pc',
   'port-management': 'pc',
   'computer-use': 'pc',
+  operator: 'pc',
   'ollama-management': 'models',
   weather: 'weather',
   workshop: 'workshop',

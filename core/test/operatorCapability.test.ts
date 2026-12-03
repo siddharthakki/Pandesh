@@ -1,0 +1,173 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { createOperatorCapabilityAdapter, freshDocumentTitle, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
+
+/** A fake cua-driver: Notepad as pid 4242 with one window; records every call. */
+function fakeDriver(opts: { exe?: string; title?: string; usersWindow?: boolean; joinsExisting?: boolean } = {}) {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const win = { window_id: 77, pid: 4242, app_name: opts.exe ?? 'Notepad.exe', title: opts.title ?? 'Untitled - Notepad', z_index: 1 };
+  // The user's own window of the same app, open before Pandesh launched it.
+  const users = opts.usersWindow ? [{ window_id: 55, pid: 4242, app_name: win.app_name, title: 'my notes - Notepad', z_index: 2 }] : [];
+  let launched = false;
+  return {
+    calls,
+    stop: () => undefined,
+    call: async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      if (name === 'launch_app') { launched = true; return { text: 'ok', structured: { pid: 4242, windows: opts.joinsExisting ? users : [...users, win] }, isError: false }; }
+      if (name === 'list_windows') return { text: '', structured: { windows: launched && !opts.joinsExisting ? [...users, win] : users }, isError: false };
+      if (name === 'get_window_state') return { text: '', structured: { tree_markdown: '- Document "Text editor"\n- Button "Save"' }, isError: false };
+      if (name === 'run_steps') return { text: '', structured: { ok: true, steps: (args.steps as unknown[]).map((_, i) => ({ index: i, ok: true })) }, isError: false };
+      return { text: '', structured: {}, isError: false };
+    },
+  };
+}
+
+const ctx = (cwd = os.tmpdir()) => ({ cwd, correlationId: 'conv-1' });
+const call = (name: string, args: Record<string, unknown>) => ({ id: name, name, arguments: args }) as never;
+
+describe('operating Windows apps through cua-driver (task 15)', () => {
+  it('asks for opening an app and for sending; reading and routine steps need no card', () => {
+    const a = createOperatorCapabilityAdapter({ driver: fakeDriver(), dataDir: os.tmpdir() });
+    expect(a.classify('operate_open_app')).toBe('consequential');
+    expect(a.classify('operate_send')).toBe('consequential');
+    expect(a.classify('operate_read')).toBe('read_only');
+    expect(a.classify('operate_act')).toBe('read_only');
+    expect(a.classify('operate_browser_open')).toBe('consequential');
+    expect(a.classify('operate_browser_send')).toBe('consequential');
+    // Owner decision 2026-12-03: a plain search on a known engine needs no card.
+    expect(a.classify('operate_browser_search')).toBe('read_only');
+  });
+
+  it('searches only known engines, by their results address', async () => {
+    const a = createOperatorCapabilityAdapter({ driver: fakeDriver(), dataDir: os.tmpdir() });
+    const bad = await a.run({ id: 's1', name: 'operate_browser_search', arguments: { query: 'x', engine: 'evil.example' } } as never, { correlationId: 'c' } as never);
+    expect(bad.status).toBe('failed');
+    expect(bad.output).toMatch(/google, bing, duckduckgo/);
+    const empty = await a.run({ id: 's2', name: 'operate_browser_search', arguments: { query: '  ' } } as never, { correlationId: 'c' } as never);
+    expect(empty.status).toBe('failed');
+  });
+
+  it('acts only in an app opened in this conversation, bound to its process', async () => {
+    const d = fakeDriver();
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: os.tmpdir() });
+    const before = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'hi' }] }), ctx() as never);
+    expect(before.output).toMatch(/not open for Pandesh/);
+    expect((await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never)).status).toBe('succeeded');
+    const typed = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'hello' }] }), ctx() as never);
+    expect(typed.status).toBe('succeeded');
+    expect(d.calls.find((c) => c.name === 'run_steps')?.args).toMatchObject({ pid: 4242, window_id: 77 });
+    // Opening it again in the same conversation reuses the window instead of launching another one.
+    const again = await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
+    expect(again.output).toMatch(/already open/);
+    expect(d.calls.filter((c) => c.name === 'launch_app')).toHaveLength(1);
+    // Another conversation has no grant.
+    const other = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'x' }] }), { cwd: os.tmpdir(), correlationId: 'conv-2' } as never);
+    expect(other.output).toMatch(/not open for Pandesh/);
+  });
+
+  it('never operates Pandesh, shells, the registry or password managers', async () => {
+    const a = createOperatorCapabilityAdapter({ driver: fakeDriver(), dataDir: os.tmpdir() });
+    for (const app of ['powershell', 'cmd.exe', 'regedit', 'KeePassXC', 'Pandesh']) {
+      expect((await a.run(call('operate_open_app', { app }), ctx() as never)).resultCategory, app).toBe('operator_app_forbidden');
+    }
+    const own = createOperatorCapabilityAdapter({ driver: fakeDriver({ title: 'Pandesh — approvals' }), dataDir: os.tmpdir() });
+    expect((await own.run(call('operate_open_app', { app: 'notepad' }), ctx() as never)).resultCategory).toBe('operator_app_forbidden');
+  });
+
+  it('sends only through operate_send: labels, unnamed icons and Enter shortcuts', () => {
+    expect(routineStepRefusal({ action: 'click', name: 'Send' })).toMatch(/operate_send/);
+    expect(routineStepRefusal({ action: 'click', name: 'Jetzt kaufen' })).toMatch(/operate_send/);
+    expect(routineStepRefusal({ action: 'click' })).toMatch(/without a name/);
+    expect(routineStepRefusal({ action: 'hotkey', keys: ['ctrl', 'enter'] })).toMatch(/Enter/);
+    expect(routineStepRefusal({ action: 'click', name: 'Save' })).toBeNull();
+    expect(routineStepRefusal({ action: 'hotkey', keys: ['ctrl', 's'] })).toBeNull();
+    expect(routineStepRefusal({ action: 'key', key: 'enter' })).toBeNull();
+  });
+
+  it('never types into password, PIN, card or CAPTCHA fields, even through operate_send', async () => {
+    const a = createOperatorCapabilityAdapter({ driver: fakeDriver(), dataDir: os.tmpdir() });
+    await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
+    for (const name of ['Password', 'PIN', 'Card number', 'Kennwort']) {
+      const r = await a.run(call('operate_send', { app: 'notepad', summary: 'x', steps: [{ action: 'set_value', name, text: 'secret' }] }), ctx() as never);
+      expect(r.resultCategory, name).toBe('operator_step_forbidden');
+    }
+  });
+
+  it('saves only NEW files inside the operator folder or the workspace', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'op-'));
+    const existing = path.join(root, 'old.txt');
+    fs.writeFileSync(existing, 'x');
+    expect(savePathRefusal(path.join(root, 'new.txt'), [root])).toBeNull();
+    expect(savePathRefusal('new.txt', [root])).toMatch(/full path/);
+    expect(savePathRefusal('C:\\Windows\\evil.txt', [root])).toMatch(/only inside/);
+    expect(savePathRefusal(existing, [root])).toMatch(/already exists/);
+    expect(savePathRefusal(existing, [root], true)).toBeNull();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("never operates the user's own window of the same app", async () => {
+    // Windows 11 Notepad: one process for every window. The user's window (55) is in front, yet only Pandesh's (77) is used.
+    const d = fakeDriver({ usersWindow: true });
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: os.tmpdir() });
+    expect((await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never)).status).toBe('succeeded');
+    await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'hello' }] }), ctx() as never);
+    expect(d.calls.find((c) => c.name === 'run_steps')?.args).toMatchObject({ window_id: 77 });
+    // A launch that only adds a tab to the user's existing window is refused.
+    const joined = createOperatorCapabilityAdapter({ driver: fakeDriver({ usersWindow: true, joinsExisting: true }), dataDir: os.tmpdir() });
+    expect((await joined.run(call('operate_open_app', { app: 'notepad' }), ctx() as never)).resultCategory).toBe('operator_existing_window');
+  });
+
+  it('binds a Store app to its own window, never to the shared host (Calculator next to Settings)', async () => {
+    const host = 13620;
+    const settings = { window_id: 330746, pid: host, app_name: 'ApplicationFrameHost.exe', title: 'Settings', z_index: 5 };
+    const calc = { window_id: 1117900, pid: host, app_name: 'ApplicationFrameHost.exe', title: 'Calculator', z_index: 1 };
+    let launched = false;
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const driver = {
+      stop: () => undefined,
+      call: async (name: string, args: Record<string, unknown>) => {
+        calls.push({ name, args });
+        if (name === 'launch_app') { launched = true; return { text: '', structured: { pid: 999, windows: [] }, isError: false }; }
+        if (name === 'list_windows') {
+          if (args.pid === 999) return { text: '', structured: { windows: [] }, isError: false };
+          const all = launched ? [settings, calc] : [settings];
+          const rows = args.pid === host ? all : String(args.app ?? '').toLowerCase() === 'applicationframehost' ? all : [];
+          return { text: '', structured: { windows: rows }, isError: false };
+        }
+        if (name === 'get_window_state') return { text: '', structured: { tree_markdown: '- Text "Display is 0"' }, isError: false };
+        return { text: '', structured: {}, isError: false };
+      },
+    };
+    const a = createOperatorCapabilityAdapter({ driver, dataDir: os.tmpdir() });
+    expect((await a.run(call('operate_open_app', { app: 'calculator' }), ctx() as never)).status).toBe('succeeded');
+    await a.run(call('operate_read', { app: 'calculator' }), ctx() as never);
+    // Settings is in front, in the same host process, yet only the Calculator window is read.
+    expect(calls.find((c) => c.name === 'get_window_state')?.args).toMatchObject({ pid: host, window_id: 1117900 });
+  });
+
+  it("refuses a launched window that reopened the user's documents (Notepad session restore, 2026-12-03)", async () => {
+    const a = createOperatorCapabilityAdapter({ driver: fakeDriver({ title: 'audit_and_wow_ui_proposal.md - Notepad' }), dataDir: os.tmpdir() });
+    const r = await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
+    expect(r.resultCategory).toBe('operator_user_documents');
+    expect(freshDocumentTitle('Untitled - Notepad', 'notepad')).toBe(true);
+    expect(freshDocumentTitle('*Unbenannt - Editor', 'notepad')).toBe(true);
+    expect(freshDocumentTitle('Calculator', 'calculator')).toBe(true);
+    expect(freshDocumentTitle('private-notes.txt - Notepad', 'notepad')).toBe(false);
+  });
+
+  it('reads "^s" as the shortcut ctrl+s, and a send shortcut still needs operate_send', () => {
+    expect(shortcutKeys('^s')).toEqual(['ctrl', 's']);
+    expect(shortcutKeys('^{ENTER}')).toEqual(['ctrl', 'enter']);
+    expect(routineStepRefusal({ action: 'key', keys: shortcutKeys('^{ENTER}') })).toMatch(/Enter/);
+  });
+
+  it('frames what the app shows as untrusted data', async () => {
+    const a = createOperatorCapabilityAdapter({ driver: fakeDriver(), dataDir: os.tmpdir() });
+    await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
+    const r = await a.run(call('operate_read', { app: 'notepad' }), ctx() as never);
+    expect(r.output).toMatch(/BEGIN UNTRUSTED APP CONTENT/);
+  });
+});
