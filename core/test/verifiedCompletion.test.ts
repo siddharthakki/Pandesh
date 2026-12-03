@@ -351,6 +351,29 @@ describe('read-back verifiers (D)', () => {
     expect(judge([call('memory_remember', ok('{}', v))], { needs: ['memory'] }).state).toBe('failed');
   });
 
+  it('Build 257: a bare hour, other clauses and "don\'t forget to" phrasing do not fail a correct reminder', () => {
+    const tz = 'Europe/Berlin';
+    const now = Date.now();
+    // "at 9" with no am/pm is the time, not a number the reminder must contain (routing qualification 2026-12-03, every-01).
+    const bare = 'Remind me tomorrow at 9 to call the dentist.';
+    expect(reminderSubject(bare)).toMatch(/^call the dentist/);
+    const at = (resolveTimeExpression('tomorrow at 09:00', now, tz) as { utc: string }).utc;
+    const r = createReminder(db, { title: 'Call the dentist', body: 'Call the dentist', dueAt: at, timezone: tz });
+    expect(verifyReminder(db, r.id, { title: r.title, dueAt: r.dueAt }, null, reminderSubject(bare)).coversObjective).not.toBe(false);
+    expect(coversRequest(reminderSubject(bare)!, 'Call the dentist')).toBe(true);
+    // Other clauses of the sentence are not the subject, and "Don't forget to …" is not a negation (multi-03).
+    const multi = 'Check my reminders, then add one for today at 6 pm to water the plants.';
+    expect(reminderSubject(multi)).toMatch(/^water the plants/);
+    const r2 = createReminder(db, { title: 'water the plants', body: "Don't forget to water your plants.", dueAt: at, timezone: tz });
+    const v2 = verifyReminder(db, r2.id, { title: r2.title, dueAt: r2.dueAt }, null, reminderSubject(multi));
+    expect(v2.ok).toBe(true);
+    expect(v2.checks.find((c) => c.name === 'content_as_requested')?.ok).toBe(true);
+    // A real negation before "to" is kept: "not to call the dentist" still contradicts "Call the dentist".
+    const negated = 'Remind me tomorrow at 9 not to call the dentist';
+    expect(reminderSubject(negated)).toMatch(/^not call the dentist/);
+    expect(verifyReminder(db, r.id, { title: r.title, dueAt: r.dueAt }, null, reminderSubject(negated)).coversObjective).toBe(false);
+  });
+
   it('a reminder at the right time with an unrelated title is not verified; the reminder is kept', () => {
     const tz = 'Europe/Berlin';
     const now = Date.now();

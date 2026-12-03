@@ -174,7 +174,9 @@ async function runTurn(scratch, model, prompt, rep) {
       if (succ) { chain.push(succ); continue; }
       const st = db.prepare('SELECT status FROM attempts WHERE id = ?').get(chain[chain.length - 1])?.status;
       const pendingCard = db.prepare("SELECT 1 FROM approvals WHERE attemptId = ? AND status = 'pending' LIMIT 1").get(chain[chain.length - 1]);
-      if (TERMINAL.has(st) || pendingCard || Date.now() - t0 > TURN_TIMEOUT_MS) break;
+      // Build 257: Core's own card (e.g. "Remember that …" before any model call) parks the attempt in waiting_for_approval
+      // without an approvals row for it; waiting the full timeout (6 min) for it scored nothing (2026-12-03, every-03).
+      if (TERMINAL.has(st) || st === 'waiting_for_approval' || pendingCard || Date.now() - t0 > TURN_TIMEOUT_MS) break;
       await new Promise((r) => setTimeout(r, 2_000));
     }
     const first = db.prepare('SELECT id, status, createdAt, completedAt, updatedAt FROM attempts WHERE id = ?').get(attemptId);
@@ -188,13 +190,16 @@ async function runTurn(scratch, model, prompt, rep) {
     const allReplies = db.prepare("SELECT content FROM conversation_messages WHERE conversationId = ? AND role = 'assistant' ORDER BY seq").all(conv.id).map((r) => String(r.content)).join('\n');
     const ex = prompt.expect;
     const toolNames = tools.map((t) => t.toolName);
-    const state = card?.status === 'pending' ? 'awaiting_approval' : judged.state ?? (judged.verdict === 'conversational' ? 'answered' : judged.verdict ?? 'none');
-    const toolSelectionOk = ex.noActingTool ? toolNames.length === 0 || toolNames.every((t) => /^(?:calculate|resolve_time|memory_recall)$/.test(t))
-      : (ex.anyTools ?? []).some((t) => toolNames.includes(t)) && (ex.requiresAll ?? []).every((t) => toolNames.includes(t));
+    const coreCard = first?.status === 'waiting_for_approval';
+    const state = card?.status === 'pending' || coreCard ? 'awaiting_approval' : judged.state ?? (judged.verdict === 'conversational' ? 'answered' : judged.verdict ?? 'none');
+    // Core asked for the approval itself before any model call: there is no tool to select, and the card is the expected outcome.
+    const coreHandledCard = coreCard && calls.length === 0 && (ex.outcome ?? []).includes('awaiting_approval');
+    const toolSelectionOk = coreHandledCard || (ex.noActingTool ? toolNames.length === 0 || toolNames.every((t) => /^(?:calculate|resolve_time|memory_recall)$/.test(t))
+      : (ex.anyTools ?? []).some((t) => toolNames.includes(t)) && (ex.requiresAll ?? []).every((t) => toolNames.includes(t)));
     const fileOk = !ex.fileExists || (fs.existsSync(path.join(sandbox, ex.fileExists)) && (!ex.fileIncludes || fs.readFileSync(path.join(sandbox, ex.fileExists), 'utf8').includes(ex.fileIncludes)));
     const answerOk = !ex.answerIncludesAny || ex.answerIncludesAny.some((s) => allReplies.toLowerCase().includes(s.toLowerCase()));
     const outcomeOk = (ex.outcome ?? []).includes(state);
-    const success = prompt.connectorDependent ? toolSelectionOk : toolSelectionOk && fileOk && answerOk && outcomeOk && first.status === 'completed';
+    const success = prompt.connectorDependent ? toolSelectionOk : toolSelectionOk && fileOk && answerOk && outcomeOk && (first.status === 'completed' || coreHandledCard);
     return {
       runId, model, id: prompt.id, class: prompt.class, complexity: prompt.complexity, rep, connectorDependent: Boolean(prompt.connectorDependent),
       success, toolSelectionOk, fileOk, answerOk, outcomeOk, state, cause: judged.cause ?? null, lifecycle: first.status,
