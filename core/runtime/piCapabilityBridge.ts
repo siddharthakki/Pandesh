@@ -152,7 +152,7 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
   }
 
   // Work done IN a Windows app (task 15, 2026-12-03): Notepad, Calculator, Paint, Office apps, or "operate"/"click" in one.
-  if (/\b(?:notepad|calculator|rechner|paint|wordpad|microsoft\s+word|excel|powerpoint|outlook|onenote|snipping\s+tool|operate|click(?:ing)?\s+(?:on|the)|type\s+(?:in|into))\b/i.test(text)) {
+  if (/\b(?:notepad|calculator|rechner|paint|wordpad|microsoft\s+word|excel|powerpoint|outlook|onenote|snipping\s+tool|operate|click(?:ing)?\s+(?:on|the)|type\s+(?:in|into)|my\s+(?:chrome|browser)|in\s+chrome|(?:using|with)\s+chrome)\b/i.test(text)) {
     caps.add('operator');
   }
 

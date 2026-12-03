@@ -142,6 +142,14 @@ Only files in your workspace or a site running on this computer can be opened th
     const app = firstString(args.app) ?? '(no app named)';
     return bound(`Let Pandesh operate ${app} on this PC for this conversation: read its window, click its controls, type, and save new files into Pandesh's operator folder.\n\nAnything that sends, buys, pays, deletes, signs in or installs asks you again. Passwords and card numbers are never typed.`);
   }
+  if (action.toolName === 'operate_browser_open') {
+    const url = firstString(args.url) ?? '(no address)';
+    return bound(`Let Pandesh use YOUR Chrome, signed in as you, on this site:\n${url}\n\nIt opens one new tab and works only there and only on this site; your other tabs are never touched. Anything that sends, buys, posts or signs in asks you again. Passwords and card numbers are never typed.`);
+  }
+  if (action.toolName === 'operate_browser_send') {
+    const steps = Array.isArray(args.steps) ? (args.steps as Array<Record<string, unknown>>).map((s, i) => `${i + 1}. ${String(s.action ?? '')} ${firstString(s.name, s.url, s.ref) ?? ''}${firstString(s.text) ? ` ${JSON.stringify(String(s.text).slice(0, 120))}` : ''}`) : [];
+    return bound(`${firstString(args.summary) ?? 'Pandesh will act on this site in your Chrome.'}\n\nIn Pandesh's Chrome tab, step by step:\n${steps.join('\n')}`);
+  }
   if (action.toolName === 'operate_send') {
     const app = firstString(args.app) ?? 'the app';
     const steps = Array.isArray(args.steps) ? (args.steps as Array<Record<string, unknown>>).map((s, i) => {

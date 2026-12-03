@@ -127,6 +127,7 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   'browser_submit',
   // Operating an app: the steps that send, buy, delete or install (operate_act's routine steps are judged by the journal).
   'operate_send',
+  'operate_browser_send',
 ]);
 
 /**
