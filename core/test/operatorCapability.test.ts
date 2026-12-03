@@ -35,6 +35,19 @@ describe('operating Windows apps through cua-driver (task 15)', () => {
     expect(a.classify('operate_send')).toBe('consequential');
     expect(a.classify('operate_read')).toBe('read_only');
     expect(a.classify('operate_act')).toBe('read_only');
+    expect(a.classify('operate_browser_open')).toBe('consequential');
+    expect(a.classify('operate_browser_send')).toBe('consequential');
+    // Owner decision 2026-12-03: a plain search on a known engine needs no card.
+    expect(a.classify('operate_browser_search')).toBe('read_only');
+  });
+
+  it('searches only known engines, by their results address', async () => {
+    const a = createOperatorCapabilityAdapter({ driver: fakeDriver(), dataDir: os.tmpdir() });
+    const bad = await a.run({ id: 's1', name: 'operate_browser_search', arguments: { query: 'x', engine: 'evil.example' } } as never, { correlationId: 'c' } as never);
+    expect(bad.status).toBe('failed');
+    expect(bad.output).toMatch(/google, bing, duckduckgo/);
+    const empty = await a.run({ id: 's2', name: 'operate_browser_search', arguments: { query: '  ' } } as never, { correlationId: 'c' } as never);
+    expect(empty.status).toBe('failed');
   });
 
   it('acts only in an app opened in this conversation, bound to its process', async () => {

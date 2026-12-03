@@ -411,10 +411,52 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   const chromeTabs = new Map<string, ChromeTab>();
   const siteOf = (url: string): string | null => { try { const u = new URL(url); return /^https?:$/.test(u.protocol) ? u.hostname.toLowerCase().replace(/^www\./, '') : null; } catch { return null; } };
   const onSite = (url: string, site: string) => { const h = siteOf(url); return !!h && (h === site || h.endsWith(`.${site}`)); };
+  const SEARCH_ENGINES: Record<string, string> = {
+    google: 'https://www.google.com/search?q=',
+    bing: 'https://www.bing.com/search?q=',
+    duckduckgo: 'https://duckduckgo.com/?q=',
+  };
   const CHROME_EXE = ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'];
+
+  /** One line per element that has a name or value: `[p1:12] link "Title" -> href`. Nameless containers are skipped. */
+  function outlineLines(structured: Record<string, unknown>, labels: Map<string, string>): string[] {
+    const lines: string[] = [];
+    const seen = new Set<string>();
+    const walk = (v: unknown, depth: number): void => {
+      if (depth > 12 || v === null || typeof v !== 'object') return;
+      if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
+      const o = v as Record<string, unknown>;
+      const ref = typeof o.ref === 'string' ? o.ref : '';
+      if (ref && !seen.has(ref)) {
+        seen.add(ref);
+        const name = typeof o.name === 'string' ? o.name.replace(/\s+/g, ' ').trim() : typeof o.label === 'string' ? o.label.trim() : '';
+        const value = typeof o.value === 'string' ? o.value.replace(/\s+/g, ' ').trim() : '';
+        const href = typeof o.href === 'string' ? o.href : typeof o.url === 'string' ? o.url : '';
+        if (name || value) {
+          if (name) labels.set(ref, name.slice(0, 80));
+          lines.push(`[${ref}] ${String(o.role ?? '')} ${name ? JSON.stringify(name.slice(0, 200)) : ''}${value && value !== name ? ` = ${JSON.stringify(value.slice(0, 200))}` : ''}${href ? ` -> ${href.slice(0, 160)}` : ''}`.replace(/\s+/g, ' ').trim());
+        }
+      }
+      for (const [k, x] of Object.entries(o)) if (k !== 'states' && k !== 'actions') walk(x, depth + 1);
+    };
+    walk(structured, 0);
+    return lines;
+  }
 
   type TabRow = { tab_id?: string; id?: string; url?: string; title?: string };
   const tabsOf = (s: Record<string, unknown>): TabRow[] => (Array.isArray(s.tabs) ? s.tabs as TabRow[] : []);
+
+  // Owner decision 2026-12-03: a plain search on a known engine is safe and needs no card. Pandesh opens the engine's
+  // results address in its own tab; that tab stays on the engine (opening a result is another site and needs a card).
+  async function browserSearch(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
+    const a = (call.arguments ?? {}) as Record<string, unknown>;
+    const query = String(a.query ?? '').trim().slice(0, 300);
+    if (!query) return failure('give the words to search for', 'invalid_arguments');
+    const engine = String(a.engine ?? 'google').toLowerCase();
+    const base = SEARCH_ENGINES[engine];
+    if (!base) return failure(`engine must be one of ${Object.keys(SEARCH_ENGINES).join(', ')}`, 'invalid_arguments');
+    return browserOpen({ ...call, arguments: { url: `${base}${encodeURIComponent(query)}` } }, ctx);
+  }
 
   async function browserOpen(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
     const url = String((call.arguments as Record<string, unknown>)?.url ?? '').trim();
@@ -472,11 +514,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // Remember each ref's visible name, so a click is judged by what it really is, not by what the model calls it.
     t.labels.clear();
     // The semantic outline (refs, names, visible text) is in the structured reply; the text part is only a summary line.
-    const outline = { ...r.structured };
-    delete (outline as Record<string, unknown>).status;
-    const body = `${r.text}\n${JSON.stringify(outline)}`.trim();
-    for (const m of body.matchAll(/"ref"\s*:\s*"(p\d+:\d+)"[^{}]*?"(?:name|label|text)"\s*:\s*"([^"]{1,80})"/g)) t.labels.set(m[1], m[2]);
-    for (const m of body.matchAll(/"(?:name|label|text)"\s*:\s*"([^"]{1,80})"[^{}]*?"ref"\s*:\s*"(p\d+:\d+)"/g)) if (!t.labels.has(m[2])) t.labels.set(m[2], m[1]);
+    // Raw JSON spent the whole budget on nameless containers (run 2026-12-03: 2 of 3 results made it), so render one
+    // line per named element instead.
+    const body = `${r.text}\n${outlineLines(r.structured, t.labels).join('\n')}`.trim();
     return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_read', output: `${t.site} (your Chrome, Pandesh's tab):\n${untrusted(body.slice(0, MAX_TREE_CHARS))}`, normalizedArguments: { site: t.site } };
   }
 
@@ -547,8 +587,13 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       },
       {
         name: 'operate_browser_open',
-        description: "Open a web address in a NEW tab of the user's own running Chrome, signed in as them (use when the task needs their logins or a site that blocks automated browsers; otherwise prefer browser_open_site). Asks the user once per site. Pandesh then works only in that tab and only on that site.",
+        description: "Open a web address in a NEW tab of the user's own running Chrome, signed in as them (use when the task needs their logins or a site that blocks automated browsers; otherwise prefer browser_open_site; for a plain web search use operate_browser_search). Asks the user once per site. Pandesh then works only in that tab and only on that site.",
         parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) address.' } }, required: ['url'] },
+      },
+      {
+        name: 'operate_browser_search',
+        description: "Search Google, Bing or DuckDuckGo in a NEW tab of the user's own Chrome and keep that tab for reading the results (operate_browser_read). No card: a plain search is safe. The tab stays on the search engine; opening a result's own site needs operate_browser_open.",
+        parameters: { type: 'object', properties: { query: { type: 'string', description: 'The words to search for.' }, engine: { type: 'string', enum: ['google', 'bing', 'duckduckgo'], description: 'Default google.' } }, required: ['query'] },
       },
       {
         name: 'operate_browser_read',
@@ -582,6 +627,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           case 'operate_act': return await act(call, ctx, false);
           case 'operate_send': return await act(call, ctx, true);
           case 'operate_browser_open': return await browserOpen(call, ctx);
+          case 'operate_browser_search': return await browserSearch(call, ctx);
           case 'operate_browser_read': return await browserRead(call, ctx);
           case 'operate_browser_act': return await browserAct(call, ctx, false);
           case 'operate_browser_send': return await browserAct(call, ctx, true);
