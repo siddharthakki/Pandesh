@@ -73,6 +73,14 @@ export function savePathRefusal(value: string, allowedRoots: string[], allowOver
   return null;
 }
 
+/** A window title that shows a new, untitled document or only the app ("Untitled - Notepad", "Calculator"), not a user's file. */
+export function freshDocumentTitle(title: string, app: string): boolean {
+  const t = title.replace(/^\*/, '').trim();
+  const a = app.trim().toLowerCase().replace(/\.exe$/, '');
+  if (t.toLowerCase() === a || t.toLowerCase().startsWith(`${a} -`) || t.toLowerCase().startsWith(`${a} –`)) return true;
+  return /^(?:untitled|unbenannt|new|neu|document\d*|dokument\d*|book\d*|mappe\d*|presentation\d*|pr(?:ä|ae)sentation\d*)\b/i.test(t);
+}
+
 export function resolveCuaDriverBin(env: NodeJS.ProcessEnv = process.env): string | null {
   const explicit = env.KARKEDIKHA_CUA_DRIVER_BIN;
   if (explicit && fs.existsSync(explicit)) return explicit;
@@ -199,9 +207,21 @@ function stepsOf(raw: unknown): OperatorStep[] {
       ...(o.text !== undefined ? { text: String(o.text) } : {}),
       ...(o.key !== undefined ? { key: String(o.key) } : {}),
       ...(Array.isArray(o.keys) ? { keys: o.keys.map(String) } : {}),
+      // "keys": "^s" (a SendKeys string) or "key": "^s" is the shortcut ctrl+s; checked as such by the sending rules.
+      ...(typeof o.keys === 'string' && o.keys.trim() ? { keys: shortcutKeys(o.keys) } : {}),
+      ...(typeof o.key === 'string' && /^[\^+%]/.test(o.key.trim()) ? { keys: shortcutKeys(o.key) } : {}),
       ...(o.direction !== undefined ? { direction: String(o.direction) } : {}),
     };
   });
+}
+
+/** SendKeys-style "^s" / "+{TAB}" / "%f" to a key list (ctrl, shift, alt + the key). */
+export function shortcutKeys(spec: string): string[] {
+  const keys: string[] = [];
+  let rest = spec.trim();
+  while (/^[\^+%]/.test(rest)) { keys.push(rest[0] === '^' ? 'ctrl' : rest[0] === '+' ? 'shift' : 'alt'); rest = rest.slice(1); }
+  keys.push(rest.replace(/^\{|\}$/g, '').toLowerCase());
+  return keys;
 }
 
 /** A short human line per step, for the approval card and the result. */
@@ -308,9 +328,15 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const main = (await windowsOf(Number(picked.pid), ctx?.signal)).find((w) => Number(w.window_id) === Number(picked.window_id)) ?? picked;
     const pid = Number(main.pid);
     if (!pid) return failure(`${app} started but its window has no process id (launch pid ${launchPid || '?'})`, 'operator_no_window');
+    // A new window that shows the user's own documents is the user's work, not a fresh one (2026-12-03: Windows 11 Notepad
+    // restored the owner's tabs into the launched window and Pandesh typed into audit_and_wow_ui_proposal.md). Only a window
+    // showing a new, untitled document, or just the app itself ("Calculator"), is operated.
     const exe = String(main.app_name ?? app);
     if (ownPids.has(pid) || NEVER_OPERATED_APP.test(appKey(exe)) || /^\s*Pandesh\b/.test(String(main.title ?? ''))) {
       return failure(`${exe} is never operated by Pandesh`, 'operator_app_forbidden');
+    }
+    if (!freshDocumentTitle(String(main.title ?? ''), app)) {
+      return failure(`${app} opened with your own documents ("${String(main.title ?? '')}"), which Pandesh does not operate. Close ${app}'s restored documents (or turn off "reopen previous files" in ${app}), then ask again`, 'operator_user_documents');
     }
     const hosted = /^applicationframehost(?:\.exe)?$/i.test(exe);
     grantsFor(ctx?.correlationId ?? 'default').set(appKey(app), { app, pid, exe, mainWindowId: Number(main.window_id), usersWindows: before, hosted, lastUsed: now() });
@@ -358,7 +384,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         case 'click': return { tool: 'click', args: target(s) };
         case 'type': return { tool: 'type_text', args: { text: String(s.text ?? ''), ...target(s) } };
         case 'set_value': return { tool: 'set_value', args: { value: String(s.text ?? ''), ...target(s) } };
-        case 'key': return { tool: 'press_key', args: { key: String(s.key ?? s.text ?? '') } };
+        // "^s" / ["ctrl","s"] given to a key step is a shortcut (run 2026-12-03: an empty key name failed every save).
+        case 'key': {
+          const combo = s.keys?.length ? s.keys : /^[\^+%]/.test(String(s.key ?? '')) ? shortcutKeys(String(s.key)) : null;
+          return combo ? { tool: 'hotkey', args: { keys: combo } } : { tool: 'press_key', args: { key: String(s.key ?? s.text ?? '') } };
+        }
         case 'hotkey': return { tool: 'hotkey', args: { keys: s.keys ?? [] } };
         default: return { tool: 'scroll', args: { direction: s.direction === 'up' ? 'up' : 'down' } };
       }

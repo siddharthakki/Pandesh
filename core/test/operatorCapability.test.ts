@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createOperatorCapabilityAdapter, routineStepRefusal, savePathRefusal } from '../runtime/operatorCapability';
+import { createOperatorCapabilityAdapter, freshDocumentTitle, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
 
 /** A fake cua-driver: Notepad as pid 4242 with one window; records every call. */
 function fakeDriver(opts: { exe?: string; title?: string; usersWindow?: boolean; joinsExisting?: boolean } = {}) {
@@ -133,6 +133,22 @@ describe('operating Windows apps through cua-driver (task 15)', () => {
     await a.run(call('operate_read', { app: 'calculator' }), ctx() as never);
     // Settings is in front, in the same host process, yet only the Calculator window is read.
     expect(calls.find((c) => c.name === 'get_window_state')?.args).toMatchObject({ pid: host, window_id: 1117900 });
+  });
+
+  it("refuses a launched window that reopened the user's documents (Notepad session restore, 2026-12-03)", async () => {
+    const a = createOperatorCapabilityAdapter({ driver: fakeDriver({ title: 'audit_and_wow_ui_proposal.md - Notepad' }), dataDir: os.tmpdir() });
+    const r = await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
+    expect(r.resultCategory).toBe('operator_user_documents');
+    expect(freshDocumentTitle('Untitled - Notepad', 'notepad')).toBe(true);
+    expect(freshDocumentTitle('*Unbenannt - Editor', 'notepad')).toBe(true);
+    expect(freshDocumentTitle('Calculator', 'calculator')).toBe(true);
+    expect(freshDocumentTitle('private-notes.txt - Notepad', 'notepad')).toBe(false);
+  });
+
+  it('reads "^s" as the shortcut ctrl+s, and a send shortcut still needs operate_send', () => {
+    expect(shortcutKeys('^s')).toEqual(['ctrl', 's']);
+    expect(shortcutKeys('^{ENTER}')).toEqual(['ctrl', 'enter']);
+    expect(routineStepRefusal({ action: 'key', keys: shortcutKeys('^{ENTER}') })).toMatch(/Enter/);
   });
 
   it('frames what the app shows as untrusted data', async () => {
