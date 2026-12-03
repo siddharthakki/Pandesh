@@ -35,6 +35,11 @@ describe('build checks for web pages and games (Build 255)', () => {
     ]);
     expect(checks.map((c) => c.name)).toEqual(['2+3', 'page changes']);
     expect(checks[0].steps).toHaveLength(1);
+    // Live 2026-12-03 (local 26B model): the expectation written inside the locator, the name as "description".
+    const lifted = parseWebChecks([{ description: 'score goes up', steps: [{ action: 'key', key: 'ArrowRight' }], expect: [{ locator: { textIncludes: 'Score: 1' }, visible: true }, { locator: { css: '#score', textExcludes: 'NaN' } }] }]);
+    expect(lifted[0].name).toBe('score goes up');
+    expect(lifted[0].expect[0]).toEqual({ textIncludes: 'Score: 1', visible: true });
+    expect(lifted[0].expect[1]).toEqual({ locator: { css: '#score' }, textExcludes: 'NaN' });
   });
 
   it('a page with no behaviour check is NOT VERIFIED, and warnings do not decide the verdict', () => {

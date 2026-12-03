@@ -128,9 +128,19 @@ export function stubSigns(source: string): string[] {
   return signs;
 }
 
+const EXPECT_KEYS = ['textIncludes', 'textExcludes', 'valueIs', 'visible', 'changes'] as const;
+
 function asExpectation(raw: unknown): WebExpectation | null {
   if (!raw || typeof raw !== 'object') return null;
-  const r = raw as Record<string, unknown>;
+  let r = raw as Record<string, unknown>;
+  // Live 2026-12-03 (gemma 26B): {"locator": {"textIncludes": "Score: 1"}, "visible": true}. Expectation keys written
+  // inside the locator are lifted out; a locator left empty means the whole page.
+  if (r.locator && typeof r.locator === 'object') {
+    const loc = { ...(r.locator as Record<string, unknown>) };
+    const lifted: Record<string, unknown> = {};
+    for (const k of EXPECT_KEYS) if (k in loc) { lifted[k] = loc[k]; delete loc[k]; }
+    if (Object.keys(lifted).length) r = { ...lifted, ...r, locator: Object.keys(loc).length ? loc : undefined };
+  }
   const locator = parsePageLocator(r.locator) ?? (typeof r.selector === 'string' && r.selector.trim() ? { css: r.selector.trim() } : undefined);
   const e: WebExpectation = {
     ...(locator ? { locator } : {}),
@@ -153,7 +163,7 @@ export function parseWebChecks(raw: unknown): WebCheck[] {
     const steps = (Array.isArray(r.steps) ? r.steps : []).slice(0, 40).filter((s): s is BrowserInspectStep => !!s && typeof s === 'object' && ['click', 'fill', 'wait', 'focus', 'key'].includes(String((s as { action?: unknown }).action)));
     const expect = (Array.isArray(r.expect) ? r.expect : []).map(asExpectation).filter((e): e is WebExpectation => !!e).slice(0, 8);
     if (!expect.length) continue;
-    out.push({ name: String(r.name ?? `check ${out.length + 1}`).slice(0, 120), steps, expect });
+    out.push({ name: String(r.name ?? r.description ?? r.title ?? `check ${out.length + 1}`).slice(0, 120), steps, expect });
   }
   return out;
 }

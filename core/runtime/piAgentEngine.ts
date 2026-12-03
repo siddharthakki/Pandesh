@@ -8405,7 +8405,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           await promptWithinBudget(`Build check by Pandesh — Pandesh opened and ran what you built:\n${reports.join('\n\n')}\n\nThe user asked for a working product. Fix what fails now (rewrite the file with write_file), then call verify_web_artifact on it with behaviour checks for EVERY feature the user asked for, using known answers. Only then give the final answer, saying exactly what the checks proved and what still does not work.`);
           await agent.waitForIdle();
           const fixed = lastAssistantTextFrom(floor);
-          if (fixed && !isTruncationArtifact(fixed)) finalReply = fixed;
+          // Live 2026-12-03: after the repair rounds the 26B model's last text was a write_file call as raw JSON; the
+          // earlier answer stays rather than that.
+          if (fixed && !isTruncationArtifact(fixed) && !/^\s*\{\s*"(?:content|filePath|path|name|arguments)"\s*:/.test(fixed)) finalReply = fixed;
         } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'core_build_check_failed', { error: err?.message ?? String(err) }, actor);
           webBuildUnverified = true;
