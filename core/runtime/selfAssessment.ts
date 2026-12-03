@@ -62,7 +62,7 @@ export const CAPABILITY_AREAS: readonly CapabilityArea[] = [
     claim: /\b(?:set|create|schedule)\s+reminders?\b|\b(?:take|save|keep)\s+notes?\b/i },
   { id: 'memory', label: 'Remembering facts about you', tools: /^memory_/,
     claim: /\bremember\s+(?:things|everything|anything|what\s+you\s+tell\s+me|facts|your\s+preferences)\b|\blong[-\s]term\s+memory\b/i },
-  { id: 'files', label: 'Reading and writing your files', tools: /^(?:read_file|write_file|search_files|list_directory|move_file|copy_file|document_read|document_ocr|export_document_pdf|find_duplicate_files)$/,
+  { id: 'files', label: 'Reading and writing your files', tools: /^(?:read_file|write_file|search_files|list_directory|move_file|copy_file|document_read|document_ocr|export_document_pdf|create_office_document|find_duplicate_files)$/,
     claim: /\b(?:read|write|edit|organi[sz]e|manage|search|move|create|sort)\w*\s+(?:all\s+)?(?:your\s+|my\s+)?(?:files|documents|folders|pdfs)\b/i },
   { id: 'web', label: 'Web research and browsing', tools: /^(?:web_research|governed_research|agent_reach|browser_\w+)$/,
     claim: /\b(?:search|browse|research|look\s+(?:things\s+)?up)\s+(?:on\s+)?(?:the\s+)?(?:web|internet|online)\b|\bbrowse\s+(?:any\s+)?websites?\b/i },

@@ -163,7 +163,8 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
   }
 
   // Documents / PDF / OCR / reading files
-  if (/\b(?:pdf|invoice|document|scan|scanned|ocr|receipt|transcribe|read\s+(?:the|this|a)\s+(?:file|doc|pdf|invoice))\b/i.test(text)) {
+  // Build 256: Word, Excel and PowerPoint files are created here too (create_office_document).
+  if (/\b(?:pdf|invoice|document|scan|scanned|ocr|receipt|transcribe|read\s+(?:the|this|a)\s+(?:file|doc|pdf|invoice)|docx|word\s+(?:doc|file)|excel|xlsx|spreadsheets?|budget|powerpoint|pptx|presentation|slide\s*deck|deck)\b/i.test(text)) {
     caps.add('document-tools');
     caps.add('filesystem');
   }
