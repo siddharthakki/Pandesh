@@ -363,6 +363,8 @@ export function createBrowserCapabilityAdapter(options: BrowserCapabilityOptions
     // model's description of them.
     prepare: async (toolName, args, context) => {
       if (toolName !== 'browser_submit' || !context?.correlationId) return args;
+      // Choices the model named but did not click are set first, so the card shows (and binds) them instead of dropping them.
+      await sessions.applyChoices(context.correlationId, asFieldValues(args.fields)).catch(() => []);
       const form = await sessions.pendingForm(context.correlationId).catch(() => null);
       if (!form) return args;
       return { ...args, fields: form.fields, destination: form.destination, page: form.page };

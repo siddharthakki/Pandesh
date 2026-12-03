@@ -93,6 +93,29 @@ describe.skipIf(!live)('live open-web browser session', () => {
     expect(done.text).toContain('"custname": "Pandesh Stage B"');
   }, 90_000);
 
+  it('sets radio and checkbox choices named in the submit request, shows them for approval and sends them (task 16)', async () => {
+    const sessions = new BrowserSessionManager({ browserBin: () => resolveHostBrowserBin(), maxActions: 12 });
+    onTestFinished(() => sessions.stopAll());
+    await sessions.openSite('choices', 'https://httpbin.org/forms/post');
+    await sessions.fill('choices', browserLocator({ name: 'custname' })!, 'Test Panda');
+
+    // Recorded 2026-12-03: the model put size and toppings in browser_submit's fields without clicking them; both were dropped.
+    await expect(sessions.applyChoices('choices', { custname: 'Test Panda', size: 'Medium', topping: 'Bacon and Mushroom', nothere: 'x' }))
+      .resolves.toEqual(['nothere']);
+    const card = await sessions.pendingForm('choices');
+    expect(card?.fields).toEqual({ 'Customer name': 'Test Panda', size: 'medium', topping: 'bacon,mushroom' });
+
+    // An approval that leaves a choice out, or changes it, is refused.
+    await expect(sessions.submit('choices', { text: 'Submit order' }, { 'Customer name': 'Test Panda', size: 'medium' }))
+      .rejects.toMatchObject({ category: 'browser_submit_mismatch' });
+    await expect(sessions.submit('choices', { text: 'Submit order' }, { 'Customer name': 'Test Panda', size: 'large', topping: 'bacon,mushroom' }))
+      .rejects.toMatchObject({ category: 'browser_submit_mismatch' });
+
+    const done = await sessions.submit('choices', { text: 'Submit order' }, card!.fields);
+    expect(done.text).toContain('"size": "medium"');
+    expect(done.text).toMatch(/"topping": \[\s*"bacon",\s*"mushroom"\s*\]/);
+  }, 90_000);
+
   it('enforces the action budget and closes on Stop', async () => {
     // 'conv' used 5 of 6 actions above (the refused goto also counts).
     await sessions.scroll('conv', 'down');
