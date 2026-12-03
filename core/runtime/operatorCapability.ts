@@ -30,6 +30,8 @@ const DRIVER_SESSION = 'pandesh';
 const GRANT_IDLE_MS = 30 * 60_000;
 const MAX_TREE_CHARS = 12_000;
 const MAX_STEPS = 24;
+/** operate_draw: strokes per call (each up to 60 points). */
+const MAX_STROKES = 40;
 
 /** Apps Pandesh never operates: its own windows, shells (they run anything), the registry, password managers. */
 export const NEVER_OPERATED_APP = /pandesh|karkedikha|^(?:cmd|powershell|pwsh|wt|windowsterminal|conhost|openconsole|bash|wsl|regedit|regedt32|mmc|taskmgr|keepass\w*|1password|bitwarden|lastpass|dashlane|keeper\w*|enpass|credentialuibroker)(?:\.exe)?$/i;
@@ -226,6 +228,34 @@ export function shortcutKeys(spec: string): string[] {
   return keys;
 }
 
+export type Frame = { x: number; y: number; w: number; h: number };
+export type DrawElement = { role?: string; label?: string; frame?: Frame; screenshot_frame?: Frame };
+
+/** The drawing area in screenshot pixels: Paint's canvas (from its size and zoom labels), else a canvas-like pane. */
+export function drawingArea(elements: DrawElement[]): Frame | null {
+  const withFrames = elements.filter((e) => e.frame && e.screenshot_frame && e.frame.w > 0 && e.frame.h > 0);
+  const panes = withFrames.filter((e) => /pane|custom|image|group/i.test(String(e.role ?? '')));
+  // Largest first: Paint's ribbon is a "ScrollViewer" too (live 2026-12-03: strokes landed in the toolbar).
+  const bySize = [...panes].sort((a, b) => b.frame!.w * b.frame!.h - a.frame!.w * a.frame!.h);
+  const pane = bySize.find((e) => /scrollviewer|canvas|drawing|ink/i.test(String(e.label ?? ''))) ?? bySize[0];
+  if (!pane) return null;
+  const f = pane.frame!; const sf = pane.screenshot_frame!;
+  let area: Frame = { x: f.x, y: f.y, w: f.w, h: f.h };
+  const size = withFrames.map((e) => /(\d+)\s*[×x]\s*(\d+)\s*px/i.exec(String(e.label ?? ''))).find(Boolean);
+  const zoomEl = elements.map((e) => /^\s*(\d{1,4})\s*%\s*$/.exec(String(e.label ?? ''))).find(Boolean);
+  if (size) {
+    // Paint centres the canvas in its scroll viewer; at 100 % one canvas pixel is one screen pixel.
+    const z = zoomEl ? Number(zoomEl[1]) / 100 : 1;
+    const cw = Number(size[1]) * z; const ch = Number(size[2]) * z;
+    area = { x: f.x + Math.max(0, (f.w - cw) / 2), y: f.y + Math.max(0, (f.h - ch) / 2), w: Math.min(cw, f.w), h: Math.min(ch, f.h) };
+  }
+  // Screen pixels → the latest screenshot's pixels (the drag tool's coordinate space).
+  const kx = sf.w / f.w; const ky = sf.h / f.h;
+  const shot = { x: sf.x + (area.x - f.x) * kx, y: sf.y + (area.y - f.y) * ky, w: area.w * kx, h: area.h * ky };
+  // A small margin keeps strokes off the canvas edge and its resize handles.
+  return { x: shot.x + shot.w * 0.02, y: shot.y + shot.h * 0.02, w: shot.w * 0.96, h: shot.h * 0.96 };
+}
+
 /** A short human line per step, for the approval card and the result. */
 export function describeStep(s: OperatorStep): string {
   const target = s.name ? ` "${s.name}"${s.role ? ` (${s.role})` : ''}` : '';
@@ -404,6 +434,51 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     return ok
       ? { status: 'succeeded', exitCode: 0, resultCategory: sending ? 'operator_sent' : 'operator_acted', output, normalizedArguments: { app: g.app, steps: steps.map(describeStep) } }
       : { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${output}`, normalizedArguments: { app: g.app, steps: steps.map(describeStep) } };
+  }
+
+  // ---- Drawing on a canvas (owner run 2026-12-03: Paint opened, but nothing could be drawn: steps only clicked named
+  // controls). Strokes come as percentages of the drawing area; Core finds that area from the window's own controls and
+  // turns each stroke into mouse drags, so the model never guesses screen pixels. ----
+  async function draw(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
+    const g = grantOf(call, ctx);
+    if (typeof g === 'string') return failure(g, 'operator_not_granted');
+    const raw = (call.arguments as Record<string, unknown>)?.strokes;
+    const strokes = (Array.isArray(raw) ? raw : []).slice(0, MAX_STROKES)
+      .map((s) => (Array.isArray(s) ? s : []).slice(0, 60).map((p) => (Array.isArray(p) ? [Number(p[0]), Number(p[1])] : [NaN, NaN]))
+        .filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y)).map(([x, y]) => [Math.min(100, Math.max(0, x)), Math.min(100, Math.max(0, y))]))
+      .filter((s) => s.length >= 2);
+    if (!strokes.length) return failure('give strokes: lists of at least two [x, y] points, each 0–100 (percent of the drawing area, 0,0 = top left)', 'invalid_arguments');
+    const win = await liveWindow(g, ctx?.signal);
+    if (typeof win === 'string') return failure(win, 'operator_window_gone');
+    const state = await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, tree_format: 'elements', max_elements: 400, timeout_ms: 5000, max_image_dimension: 1600 }, ctx?.signal, 30_000);
+    if (state.isError) return failure(`could not read ${g.app}: ${state.text.slice(0, 300)}`, 'operator_read_failed');
+    const area = drawingArea((state.structured.elements ?? []) as DrawElement[]);
+    if (!area) return failure(`${g.app} shows no drawing area Pandesh can find`, 'operator_no_canvas');
+    const at = ([x, y]: number[]) => ({ x: Math.round(area.x + (x / 100) * area.w), y: Math.round(area.y + (y / 100) * area.h) });
+    const drags: Array<{ tool: string; args: Record<string, unknown> }> = [];
+    for (const s of strokes) for (let i = 1; i < s.length; i += 1) {
+      const a = at(s[i - 1]); const b = at(s[i]);
+      // Live 2026-12-03: a background drag (or one sent too fast) is "ok" for the driver but draws nothing in Paint.
+      drags.push({ tool: 'drag', args: { from_x: a.x, from_y: a.y, to_x: b.x, to_y: b.y, duration_ms: 300, steps: 15, delivery_mode: 'foreground' } });
+    }
+    let done = 0;
+    let failed = '';
+    // Canvases ignore background input: drags go to the foreground (the app's window is raised while it draws).
+    for (let i = 0; i < drags.length && !failed; i += 60) {
+      const r = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, delivery_mode: 'foreground', steps: drags.slice(i, i + 60) }, ctx?.signal, 120_000);
+      const report = (r.structured.steps ?? []) as Array<{ ok?: boolean; message?: string }>;
+      done += report.filter((s) => s.ok).length;
+      const bad = report.find((s) => !s.ok);
+      if (r.isError || bad) failed = String(bad?.message ?? r.text).slice(0, 200);
+    }
+    fs.mkdirSync(sandbox, { recursive: true });
+    const shotPath = path.join(sandbox, `drawing-${Date.now()}.png`);
+    const shot = await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_accessibility_tree: false, screenshot_out_file: shotPath }, ctx?.signal).catch(() => null);
+    const evidence = shot && !shot.isError && fs.existsSync(shotPath) ? ` Screenshot of the result: ${shotPath}` : '';
+    const summary = `${done}/${drags.length} line segments drawn in ${strokes.length} strokes in ${g.app}.${evidence}`;
+    return failed
+      ? { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${summary} Stopped at: ${failed}`, normalizedArguments: { app: g.app, strokes: strokes.length } }
+      : { status: 'succeeded', exitCode: 0, resultCategory: 'operator_acted', output: `${summary} The colour and brush are whatever is selected in ${g.app}: pick them first with operate_act (e.g. click "Pencil", click a colour), and fill areas with the Fill tool.`, normalizedArguments: { app: g.app, strokes: strokes.length, segments: drags.length, ...(evidence ? { screenshot: shotPath } : {}) } };
   }
 
   // ---- The user's own Chrome (opt-in per site): one dedicated tab Pandesh opened, never the user's other tabs. ----
@@ -586,6 +661,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         parameters: { type: 'object', properties: { app: { type: 'string' }, steps: stepSchema, summary: { type: 'string', description: 'What these steps will do, in one sentence for the user.' } }, required: ['app', 'steps', 'summary'] },
       },
       {
+        name: 'operate_draw',
+        description: 'Draw on the canvas of an app opened with operate_open_app (Paint): give strokes as lists of [x, y] points in PERCENT of the drawing area (0,0 = top left, 100,100 = bottom right); each stroke is drawn as connected straight lines with the selected brush and colour. Pick the tool and colour first with operate_act (e.g. click "Pencil" or "Brushes", click a colour), fill shapes with the Fill tool. Plan the picture as shapes (a house = a square body, a triangle roof, a door, windows). Returns a screenshot path of the result. No card.',
+        parameters: { type: 'object', properties: { app: { type: 'string' }, strokes: { type: 'array', description: 'e.g. [[[30,60],[70,60],[70,90],[30,90],[30,60]], [[25,60],[50,35],[75,60]]] = a square and a roof.', items: { type: 'array' } } }, required: ['app', 'strokes'] },
+      },
+      {
         name: 'operate_browser_open',
         description: "Open a web address in a NEW tab of the user's own running Chrome, signed in as them (use when the task needs their logins or a site that blocks automated browsers; otherwise prefer browser_open_site; for a plain web search use operate_browser_search). Asks the user once per site. Pandesh then works only in that tab and only on that site.",
         parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) address.' } }, required: ['url'] },
@@ -627,6 +707,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           case 'operate_act': return await act(call, ctx, false);
           case 'operate_send': return await act(call, ctx, true);
           case 'operate_browser_open': return await browserOpen(call, ctx);
+          case 'operate_draw': return await draw(call, ctx);
           case 'operate_browser_search': return await browserSearch(call, ctx);
           case 'operate_browser_read': return await browserRead(call, ctx);
           case 'operate_browser_act': return await browserAct(call, ctx, false);

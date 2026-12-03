@@ -25,6 +25,9 @@ export interface ToolGroup {
 
 import { BUILD_WEB_REQUEST, suppliesItsOwnData } from './makeIntent';
 
+/** Drawing in a Windows drawing app ("open paint and draw a house", "draw it in Paint"). */
+export const DRAW_IN_APP = /\b(?:(?:open|in|using|with|into)\s+(?:ms\s*|microsoft\s+)?paint\b|paint\s*(?:app|\.exe)\b|mspaint)\b/i;
+
 export const TOOL_GROUPS: Record<string, ToolGroup> = {
   files_more: {
     purpose: 'projects and repositories, other folders and drives, duplicate files, file checksums (SHA-256 of a file), merging PDFs and taking pages out of a PDF, permission to search outside the selected folder',
@@ -301,6 +304,9 @@ export function groupsForText(text: string): Set<string> {
   for (const [group, spec] of Object.entries(TOOL_GROUPS)) if (spec.pattern.test(MENTION_SENSITIVE.has(group) ? asked : text)) groups.add(group);
   // Build 255: a page, site or game to build is checked by running it, which lives in the browser group.
   if (BUILD_WEB_REQUEST.test(asked)) groups.add('browser');
+  // Owner run 2026-12-03: "open paint and draw a nice mountain scene" got an Image Studio picture instead of a drawing in
+  // Paint. Drawing IN an app is operator work; the image tools stay only when a generated image is asked for by name.
+  if (DRAW_IN_APP.test(asked) && !/\b(?:generate|ai|image studio|comfyui|photo-?realistic)\b/i.test(asked)) { groups.delete('images'); groups.add('pc'); }
   return groups;
 }
 

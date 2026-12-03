@@ -32,4 +32,20 @@ describe.skipIf(!live)('live: Calculator through the private cua-driver', () => 
     // Close the window Pandesh opened (routine: "Close Calculator" sends nothing).
     await a.run(call('operate_act', { app: 'calculator', steps: [{ action: 'click', name: 'Close Calculator', role: 'button' }] }), ctx);
   }, 120_000);
+
+  it('opens Paint and draws a house on its canvas (Build 255)', async () => {
+    const a = createOperatorCapabilityAdapter({ driver, dataDir: os.tmpdir() });
+    const opened = await a.run(call('operate_open_app', { app: 'paint' }), ctx);
+    console.log('[live] open paint:', opened.output);
+    expect(opened.status).toBe('succeeded');
+    const drawn = await a.run(call('operate_draw', { app: 'paint', strokes: [
+      [[30, 55], [70, 55], [70, 90], [30, 90], [30, 55]], // body
+      [[25, 55], [50, 25], [75, 55]], // roof
+      [[46, 90], [46, 72], [54, 72], [54, 90]], // door
+      [[35, 62], [42, 62], [42, 69], [35, 69], [35, 62]], // window
+    ] }), ctx);
+    console.log('[live] draw:', drawn.output);
+    expect(drawn.status).toBe('succeeded');
+    expect(drawn.output).toMatch(/13\/13 line segments/);
+  }, 180_000);
 });
