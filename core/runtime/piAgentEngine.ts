@@ -45,6 +45,7 @@ import { collectHandoffFacts, withheldMemoryInBrief } from './handoffFacts';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './outputChecks';
+import { checkWebArtifact, formatWebArtifactReport, parseWebChecks } from './webArtifactCheck';
 import { expectedOutputFiles, inventedDates, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs } from './taskCompletion';
 import { discoverCodingAgents, housekeepingRoot, spawnPlan } from './codingAgents';
 import { createProject, listProjects } from '../domain/projects';
@@ -836,7 +837,7 @@ export function isWebOrBrowserTask(message: string, calls: Array<{ tool: string 
 
 /** Browser steps that stay inside the page: nothing is sent anywhere (browser_submit is the step that sends). */
 export const IN_PAGE_BROWSER_STEP = /^browser_(?:fill|click|scroll|stop|decline_cookies)$/;
-export const LOOKUP_ONLY_TOOL =/^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|calculate|resolve_time|get_system_info|update_task_outcome|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/;
+export const LOOKUP_ONLY_TOOL =/^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|verify_web_artifact|calculate|resolve_time|get_system_info|update_task_outcome|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/;
 
 /**
  * A reply that ends by asking the user something is waiting for them, not a failure. A clarifying question also counts
@@ -8347,6 +8348,73 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
     }
 
+    // "JARVIS can build" S1 (Build 255): a page or game written this turn is run by Pandesh, not just parsed. The model's
+    // own verify_web_artifact counts when it passed after the last write; otherwise Core runs the page (with the model's
+    // last checks for it), and a failure goes back to the model to fix, up to three rounds in all. What is still failing
+    // or unverified is said under the answer and marks the build unfinished (a stronger model gets one try).
+    const buildCheckNotes: string[] = [];
+    let webBuildUnverified = false;
+    if (!cloudTarget && !signal?.aborted && finalReply && selectedWorkspace) {
+      const root = selectedWorkspace;
+      const WRITES = /^(?:write_file|edit_file|apply_patch)$|^propose_|file_change/;
+      const pageOf = (t: { args?: unknown }) => { const p = (t.args as { path?: unknown } | undefined)?.path; return typeof p === 'string' && p.trim() ? path.resolve(root, p.trim()) : null; };
+      const pagesWritten = () => [...outputChecks.keys()].filter((f) => /\.html?$/i.test(f) && fs.existsSync(f) && !path.relative(root, f).startsWith('..'));
+      for (let round = 0; round < 3 && !signal?.aborted; round += 1) {
+        const calls = toolCallsRecorded.filter((t) => t.status === 'completed' || t.status === 'failed');
+        let lastWrite = -1;
+        calls.forEach((t, i) => { if (t.status === 'completed' && WRITES.test(t.tool)) lastWrite = i; });
+        const pending: Array<{ file: string; checks: unknown }> = [];
+        for (const file of pagesWritten()) {
+          let verifiedAfter = false;
+          let checks: unknown;
+          calls.forEach((t, i) => {
+            if (t.tool !== 'verify_web_artifact' || pageOf(t) !== path.resolve(file)) return;
+            checks = (t.args as { checks?: unknown } | undefined)?.checks ?? checks;
+            if (i > lastWrite && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError) verifiedAfter = true;
+          });
+          if (!verifiedAfter) pending.push({ file, checks });
+        }
+        if (!pending.length) break;
+        const reports: string[] = [];
+        let allPassed = true;
+        for (const p of pending) {
+          const rel = path.relative(root, p.file).replace(/\\/g, '/');
+          let text: string;
+          let passed = false;
+          try {
+            const r = await checkWebArtifact({ workspaceRoot: root, relativePath: rel, checks: parseWebChecks(p.checks), signal });
+            passed = r.passed;
+            text = formatWebArtifactReport(r);
+          } catch (err: any) {
+            text = `NOT VERIFIED: ${rel} could not be run (${String(err?.message ?? err).slice(0, 200)})`;
+          }
+          toolCallsRecorded.push({ tool: 'verify_web_artifact', args: { path: rel, checks: p.checks, initiatedBy: 'core_build_check' }, result: { content: [{ type: 'text', text }], isError: !passed }, status: passed ? 'completed' : 'failed' });
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'core_build_check', { file: rel, passed, round }, actor);
+          reports.push(text);
+          if (!passed) allPassed = false;
+        }
+        if (allPassed) { buildCheckNotes.push(...reports.map((t) => `**Checked by Pandesh (ran it):** ${t}`)); break; }
+        if (round === 2 || !tools.some((t) => t.name === 'write_file')) {
+          webBuildUnverified = true;
+          buildCheckNotes.push(...reports.map((t) => `**Checked by Pandesh (ran it) — not working yet:** ${t}`));
+          break;
+        }
+        try {
+          const floor = agent.state.messages.length;
+          for (const name of ['write_file', 'read_file', 'verify_web_artifact']) activeToolNames.add(name);
+          await promptWithinBudget(`Build check by Pandesh — Pandesh opened and ran what you built:\n${reports.join('\n\n')}\n\nThe user asked for a working product. Fix what fails now (rewrite the file with write_file), then call verify_web_artifact on it with behaviour checks for EVERY feature the user asked for, using known answers. Only then give the final answer, saying exactly what the checks proved and what still does not work.`);
+          await agent.waitForIdle();
+          const fixed = lastAssistantTextFrom(floor);
+          if (fixed && !isTruncationArtifact(fixed)) finalReply = fixed;
+        } catch (err: any) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'core_build_check_failed', { error: err?.message ?? String(err) }, actor);
+          webBuildUnverified = true;
+          buildCheckNotes.push(...reports.map((t) => `**Checked by Pandesh (ran it) — not working yet:** ${t}`));
+          break;
+        }
+      }
+    }
+
     // Live evaluation 2026-11-28 (E02): a file the user named to be read does not exist, and the reply talked about an
     // "empty folder" without saying so. Core decides this from the disk and the tool ledger, with no further model call.
     if (!cloudTarget && !signal?.aborted && finalReply && selectedWorkspace) {
@@ -8611,6 +8679,8 @@ ${screenCorrection}`;
               : replyCutOff && !producedSomething ? 'reply_cut_off'
                 // Build 252: a build answered with a stand-in (stub/simulation, or a producing tool said it could not) goes to a stronger model.
                 : asksToBuildOutsideChat && !isQuestion && producedSomething && builtStandIn({ reply: finalReply, calls: toolCallsRecorded, isLookup: (t) => LOOKUP_ONLY.test(t) }) ? 'built_incomplete'
+                  // Build 255: Pandesh ran the page or game it built and it still fails (or no behaviour was checked).
+                  : !isQuestion && producedSomething && webBuildUnverified ? 'built_incomplete'
                   // Real-site test 2026-12-03: a task the reply itself says was not done is unfinished, so a stronger model gets one try.
                   // Only when nothing left the page (lookups and in-page browser steps; never after a form was sent or a file written).
                   : !isQuestion && replyAdmitsNotDone(finalReply) && toolCallsRecorded
@@ -8642,7 +8712,7 @@ ${screenCorrection}`;
     // Alpha e2e T7: a check failed, a file was changed to fix it, and the turn ended without running the check again
     // (the reply then said "rerun … passed"). Core re-runs that check itself, through the same tool and approval, so
     // the answer carries the real result. Core's notes are appended after the claim guard, which judges model text only.
-    const coreNotes: string[] = [];
+    const coreNotes: string[] = [...buildCheckNotes];
     const WRITE_TOOL = /^(?:write_file|edit_file|apply_patch)$|^propose_|file_change/;
     const isRealCheck = (t: { tool: string; result?: unknown }) => t.tool === 'run_checks' && !/^Not run:/.test(extractToolResultText(t.result));
     const finishedCalls = () => toolCallsRecorded.filter((t) => t.status === 'completed' || t.status === 'failed');
@@ -8697,13 +8767,13 @@ ${screenCorrection}`;
     {
       const done = finishedCalls();
       const lastWrite = lastIndexWhere(done, (t) => t.status === 'completed' && WRITE_TOOL.test(t.tool));
-      const lastLook = lastIndexWhere(done, (t) => t.status === 'completed' && /^(?:run_checks|read_file|inspect_page)$/.test(t.tool));
+      const lastLook = lastIndexWhere(done, (t) => t.status === 'completed' && /^(?:run_checks|read_file|inspect_page|verify_web_artifact)$/.test(t.tool));
       // Values flagged at write time are checked again against everything the turn produced (F13d computed them with
       // calculate afterwards); what remains wrong is shown under the answer, whatever the model says.
       const finalCorpus = [requestText, ctx.currentMessage ?? '', HANDOFF_FACTS.get(attemptId) ?? '', ...toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && !readsOwnOutput(t)).map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`)].join('\n');
       for (const [file, c] of outputChecks) if (c.ungrounded.length) outputChecks.set(file, { ...c, ungrounded: ungroundedValues(c.ungrounded.join(' '), finalCorpus) });
       const coreChecksPass = outputChecks.size > 0 && [...outputChecks.entries()].every(([file, c]) => c.syntaxOk !== false && c.ungrounded.length === 0 && !(c.importProblems?.length) && fs.existsSync(file));
-      outputsVerified = lastWrite < 0 ? lastLook >= 0 : (coreChecksPass || lastLook > lastWrite);
+      outputsVerified = !webBuildUnverified && (lastWrite < 0 ? lastLook >= 0 : (coreChecksPass || lastLook > lastWrite));
       for (const [file, c] of outputChecks) {
         if (!fs.existsSync(file) || (c.syntaxOk !== false && c.ungrounded.length === 0 && !(c.importProblems?.length))) continue;
         const name = workspaceRelative(file) ?? path.basename(file);

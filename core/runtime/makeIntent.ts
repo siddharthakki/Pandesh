@@ -13,7 +13,7 @@ const ACTION_VERB = /\b(?:copy|restore|extract(?!\s+(?:(?:the|all|every|these|th
 
 /** Kinds of artifact: output that exists outside the reply. "Website" tolerates one stray space ("web site", and the owner's
  * live 2026-12-01 typo "we bsite", which classified a build request as a question). */
-const ARTIFACT_WORDS = 'files?|folders?|director(?:y|ies)|pdfs?|docx?|xlsx?|pptx?|csv|spreadsheets?|slides?|slide ?deck|deck|presentations?|html|images?|pictures?|photos?|videos?|audio|logos?|w ?e ?b ?s ?i ?t ?es?|web\\s*pages?|apps?|applications?|widgets?|dashboards?|plugins?|backups?|archives?|zip|repos?|repositor(?:y|ies)';
+const ARTIFACT_WORDS = 'files?|folders?|director(?:y|ies)|pdfs?|docx?|xlsx?|pptx?|csv|spreadsheets?|slides?|slide ?deck|deck|presentations?|html|images?|pictures?|photos?|videos?|audio|logos?|w ?e ?b ?s ?i ?t ?es?|web\\s*pages?|apps?|applications?|widgets?|dashboards?|plugins?|backups?|archives?|zip|repos?|repositor(?:y|ies)|games?';
 const ARTIFACT_KIND = new RegExp('\\b(?:' + ARTIFACT_WORDS + ')\\b', 'i');
 
 /** A compound noun whose head is text ("video script", "page title", "ad copy"): the artifact word only describes the text. */
@@ -21,6 +21,12 @@ const MODIFIER_OF_TEXT = new RegExp('\\b(?:' + ARTIFACT_WORDS + '|invit(?:e|atio
 
 /** The artifact is the OBJECT of a producing verb ("write a python app", "create a backup", "make an image"), not what the text is about. */
 const PRODUCED_ARTIFACT = new RegExp('\\b(?:build|create|make|write|generate|draft|prepare|compose|design)\\s+(?:(?:an?|the|my|some|new|short|small|simple|quick|\\S+)\\s+){0,3}?(?:' + ARTIFACT_WORDS + ')\\b', 'i');
+
+/**
+ * A request to build something that runs in a browser: a page, site, game or small web app (Build 255). Such a build
+ * is checked by running it (verify_web_artifact), so the request also selects the browser tools.
+ */
+export const BUILD_WEB_REQUEST = /\b(?:build|create|make|write|code|program|develop|design|generate)\s+(?:(?:me|us|an?|the|my|some|new|small|simple|quick|little|working|playable|interactive|\S+)\s+){0,4}?(?:games?|w ?e ?b ?s ?i ?t ?es?|web\s*pages?|(?:landing|home)\s*pages?|pages?|html|web\s*apps?|apps?|calculators?|quiz(?:zes)?|dashboards?|widgets?|simulators?|visuali[sz]ations?|tools?|timers?|clocks?|to-?do lists?|cubes?|puzzles?)\b|\b(?:snake|tetris|pong|breakout|tic[- ]?tac[- ]?toe|sudoku|minesweeper|2048|flappy|chess|memory)\s+game\b|\.html?\b/i;
 
 /** Verbs that act on an existing thing: any artifact named is their target. */
 const VERB_LEAD = '(?:^|[.!?;,\\n:]\\s*|\\b(?:please|kindly|and|then|also|to|can you|could you|would you|will you|you|let\'s|should|must|need to|want to|that|which|who|or|so|will|would|can|could|may|might|shall)\\s+)(?:(?:now|just|also|quickly|first|then)\\s+)?';

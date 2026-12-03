@@ -16,6 +16,7 @@ import {
   type BrowserInspectionRunner,
 } from './browserInspection';
 import { parsePageLocator } from './pageLocator';
+import { checkWebArtifact, formatWebArtifactReport, parseWebChecks } from './webArtifactCheck';
 import { BrowserSessionError, BrowserSessionManager, browserLocator, type BrowserPageState } from './browserSession';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -58,6 +59,8 @@ export interface BrowserCapabilityOptions {
   previewDir?: string;
   /** Durable directory used to record launched browser PIDs so a restarted Core can reap orphaned browsers. */
   dataDir?: string;
+  /** Test seam for verify_web_artifact. */
+  webCheck?: typeof checkWebArtifact;
 }
 
 /** Open-web session tools. Only opening a new site needs the user's approval. */
@@ -155,6 +158,23 @@ export function createBrowserCapabilityAdapter(options: BrowserCapabilityOptions
                 ms: { type: 'number' },
               },
             },
+          },
+        },
+        required: ['path'],
+      },
+    },
+    {
+      name: 'verify_web_artifact',
+      description:
+        'Run a web page or game you built (a workspace .html file) in an isolated browser and check that it WORKS: it reports errors while loading and using it, controls that do nothing, keyboard handling, stand-in code, and runs your behaviour checks, each on a fresh page. Call it after every write of the page, before telling the user it works. Write checks for EVERY feature the user asked for, with known answers: a calculator — press 12+3= and expect 15; a game — press keys and expect the score/position/state to change, and that losing/winning shows; a solver — make a state by hand (not only via Scramble) and expect Solve to reach the solved state. If it FAILS, fix the file and call this again (up to 3 rounds); never call a failing page done. No internet: the page must work on its own. No card.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Workspace-relative path of the page, e.g. snake.html.' },
+          checks: {
+            type: 'array',
+            description: 'Behaviour checks. Each: {name, steps: [{action: click|fill|key|wait|focus, locator?: {role,name}|{label}|{text}|{css}, selector?, value?, key? (ArrowUp/ArrowDown/ArrowLeft/ArrowRight/Enter/Space/Escape/a letter), ms?}], expect: [{locator?, textIncludes?, textExcludes?, valueIs?, visible?, changes?: true}]}. An expectation without locator looks at the whole page (changes: true = the page or its canvas changed).',
+            items: { type: 'object' },
           },
         },
         required: ['path'],
@@ -398,6 +418,25 @@ export function createBrowserCapabilityAdapter(options: BrowserCapabilityOptions
     },
     run: async (call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult> => {
       if (SESSION_TOOLS.has(call.name)) return runSession(call, ctx);
+      if (call.name === 'verify_web_artifact') {
+        const target = String(call.arguments.path ?? '').trim();
+        const checks = parseWebChecks(call.arguments.checks);
+        const normalized = { path: target, checks: checks.map((c) => c.name) };
+        if (!target) return { status: 'failed', exitCode: null, output: 'verify_web_artifact needs the page path', resultCategory: 'browser_invalid_arguments', normalizedArguments: normalized };
+        try {
+          const report = await (options.webCheck ?? checkWebArtifact)({ workspaceRoot: ctx.cwd, relativePath: target, checks, browserBin: resolveBin(), signal: ctx.signal });
+          // A failing page is a failed step, so the turn cannot read it as done.
+          return {
+            status: report.passed ? 'succeeded' : 'failed',
+            exitCode: report.passed ? 0 : 1,
+            output: bound(formatWebArtifactReport(report)),
+            resultCategory: report.passed ? 'web_artifact_verified' : report.checks.length || report.loadErrors.length ? 'web_artifact_failed' : 'web_artifact_unverified',
+            normalizedArguments: { ...normalized, passed: report.passed, ...(report.screenshotPath ? { screenshotPath: report.screenshotPath } : {}) },
+          };
+        } catch (err) {
+          return { status: 'failed', exitCode: 1, output: bound(`Could not run the page: ${err instanceof Error ? err.message : String(err)}`), resultCategory: 'browser_inspect_failed', normalizedArguments: normalized };
+        }
+      }
       const relativePath = String(call.arguments.path ?? '').trim();
       const liveUrl = String(call.arguments.url ?? '').trim();
       const normalizedArguments = {

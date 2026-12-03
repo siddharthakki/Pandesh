@@ -23,7 +23,7 @@ export interface ToolGroup {
   pattern: RegExp;
 }
 
-import { suppliesItsOwnData } from './makeIntent';
+import { BUILD_WEB_REQUEST, suppliesItsOwnData } from './makeIntent';
 
 export const TOOL_GROUPS: Record<string, ToolGroup> = {
   files_more: {
@@ -62,7 +62,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:search|web|online|internet|google|look (?:it )?up|look for|tutorials?|guides?|latest|current|news|official|sources?|websites?|links?|urls?|jobs?|vacanc\w*|research|reddit|youtube|subtitles?|transcripts?|recommend\w*|compar(?:e|ison|ing)|alternatives?|which (?:one )?(?:should|do) (?:i|we)|what (?:would|do) (?:you|u) (?:go for|pick|choose|buy|use)|worth (?:it|buying|getting))\b|https?:\/\//i,
   },
   browser: {
-    purpose: 'open a web page in the browser and inspect what it says',
+    purpose: 'open a web page in the browser and inspect what it says; run a page or game you built and check that it works (verify_web_artifact)',
     pattern: /\b(?:browser|browse|web ?pages?|websites?|open (?:the |that |this )?(?:site|page|link|url)s?)\b|\bhttps?:\/\/\S+|\b(?:fill(?:\s+in)?|submit)\b[^.?!]{0,40}\b(?:web\s*)?forms?\b|\b(?:sign|log)\s*in\b[^.?!]{0,40}\b(?:page|site|portal|account)\b/i,
   },
   email: {
@@ -299,6 +299,8 @@ export function groupsForText(text: string): Set<string> {
   if (!text) return groups;
   const asked = scrubMentions(text);
   for (const [group, spec] of Object.entries(TOOL_GROUPS)) if (spec.pattern.test(MENTION_SENSITIVE.has(group) ? asked : text)) groups.add(group);
+  // Build 255: a page, site or game to build is checked by running it, which lives in the browser group.
+  if (BUILD_WEB_REQUEST.test(asked)) groups.add('browser');
   return groups;
 }
 

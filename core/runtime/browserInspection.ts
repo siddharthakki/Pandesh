@@ -372,6 +372,9 @@ function keyEventParams(key: string): { key: string; code: string; text: string;
   if (key === ' ' || key === 'Space') return { key: ' ', code: 'Space', text: ' ', windowsVirtualKeyCode: 32 };
   if (key === 'Tab') return { key: 'Tab', code: 'Tab', text: '', windowsVirtualKeyCode: 9 };
   if (key === 'Escape') return { key: 'Escape', code: 'Escape', text: '', windowsVirtualKeyCode: 27 };
+  // Games (Build 255 build checks): arrows and Backspace.
+  const named: Record<string, number> = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Backspace: 8 };
+  if (named[key]) return { key, code: key, text: '', windowsVirtualKeyCode: named[key] };
   const ch = key.slice(0, 1);
   return { key: ch, code: /^[a-zA-Z]$/.test(ch) ? `Key${ch.toUpperCase()}` : ch, text: ch, windowsVirtualKeyCode: ch.toUpperCase().charCodeAt(0) };
 }
@@ -596,10 +599,12 @@ export async function closeManagedBrowser(
   await killProcessTree(child);
 }
 
-async function withInspectedPage<T>(
+export async function withInspectedPage<T>(
   request: BrowserInspectionRequest,
   signal: AbortSignal | undefined,
   fn: (cdp: CdpSession, sessionId: string, pageUrl: string) => Promise<T>,
+  /** Runs after the page target is attached and before it navigates (e.g. to listen for errors from the first script). */
+  beforeNavigate?: (cdp: CdpSession, sessionId: string) => Promise<void>,
 ): Promise<T> {
   fs.mkdirSync(request.outputDir, { recursive: true });
   if (!isInsideWorkspace(request.workspaceRoot, request.outputDir)) {
@@ -644,6 +649,7 @@ async function withInspectedPage<T>(
       deviceScaleFactor: 1,
       mobile: request.viewportWidth <= 500,
     }, sessionId);
+    if (beforeNavigate) await beforeNavigate(cdp, sessionId);
     await cdp.send('Page.navigate', { url: pageUrl }, sessionId);
     await waitForPageReady(cdp, sessionId, { timeoutMs: 10_000 });
     await evaluate(cdp, sessionId, 'window.__kdkVerificationLoadedAt = Date.now()');
