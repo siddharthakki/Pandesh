@@ -101,6 +101,7 @@ export function formatPageState(state: BrowserPageState): string {
     `Actions used: ${state.actionsUsed}/${state.actionsUsed + state.actionsRemaining}`,
   ];
   if (state.blocked.length) lines.push(`Blocked by the browser guard: ${state.blocked.join('; ')}`);
+  if (state.adsSkipped) lines.push(`Sponsored results left out: ${state.adsSkipped} (ads are never listed as results).`);
   if (state.consentWall) {
     lines.push(`A cookie consent wall covers this page; its decline button is "${state.consentWall}". Call browser_decline_cookies now, before anything else on this page: it shows the user an approval card, so do not ask in chat. Never accept cookies.`);
   }
@@ -110,7 +111,7 @@ export function formatPageState(state: BrowserPageState): string {
     '--- END UNTRUSTED PAGE CONTENT ---',
   );
   if (state.links.length) {
-    lines.push('Links (use browser_click with linkIndex):', ...state.links.map((l) => `[${l.index}] ${l.text} -> ${l.href}`));
+    lines.push('Links (use browser_click with linkIndex):', ...state.links.map((l) => `[${l.index}] ${l.text} -> ${l.href.length > 160 ? `${l.href.slice(0, 160)}…` : l.href}`));
   }
   if (state.controls.length) {
     lines.push(

@@ -46,6 +46,8 @@ const MAX_TEXT_CHARS = 3_000;
 const MAX_LINKS = 60;
 const MAX_CONTROLS = 25;
 const CANARY_TIMEOUT_MS = 5_000;
+/** Page text shorter than this is re-read briefly in case it is still rendering. */
+const SETTLED_TEXT_CHARS = 1_500;
 const SUBMIT_ARM_MS = 15_000;
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const VISIBLE_WINDOW = { width: 1280, height: 960 };
@@ -100,6 +102,8 @@ export interface BrowserPageState {
   blocked: string[];
   /** The decline button's label when a cookie consent wall covers the page. */
   consentWall?: string;
+  /** Sponsored blocks left out of the text and links. */
+  adsSkipped?: number;
 }
 
 export class BrowserSessionError extends Error {
@@ -848,6 +852,16 @@ class BrowserSession {
 
   async state(): Promise<BrowserPageState> {
     let raw = await this.readPage();
+    // A short page may still be rendering its content (search results arrive after "load"): wait while it grows.
+    for (let i = 0; i < 4; i++) {
+      const before = String((raw as { text?: unknown } | undefined)?.text ?? '').length;
+      if (before >= SETTLED_TEXT_CHARS) break;
+      await sleep(500);
+      const next = await this.readPage();
+      const after = String((next as { text?: unknown } | undefined)?.text ?? '').length;
+      raw = next;
+      if (after <= before) break;
+    }
     let url = String((raw as { url?: unknown } | undefined)?.url ?? '');
     // A guard-blocked navigation lands on Chrome's error page: return to the
     // last good page and report the block instead of failing the session.
@@ -872,8 +886,10 @@ class BrowserSession {
     const blocked = [...this.blocked, ...this.proxy.drainRefusals()];
     this.blocked = [];
     const consentWall = /^https?:/.test(url) ? await this.consentWall() : null;
+    const adsSkipped = Number((page as { adsSkipped?: unknown }).adsSkipped ?? 0) || 0;
     return {
       ...(consentWall ? { consentWall } : {}),
+      ...(adsSkipped > 0 ? { adsSkipped } : {}),
       url,
       title: String(page.title ?? ''),
       text: String(page.text ?? ''),
@@ -889,7 +905,18 @@ class BrowserSession {
   private readPage(): Promise<unknown> {
     return evaluate(this.cdp, this.sessionId, `(function () {
       const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
-      const root = document.querySelector('main, [role=main], article, #content') || document.body || document.documentElement;
+      // In priority order, not document order: a results page whose first <article> is an ad must not become "the page"
+      // (real-site test 2026-12-03, DuckDuckGo: only the sponsored welt.de block reached the model).
+      const root = document.querySelector('main') || document.querySelector('[role=main]') || document.querySelector('#content') || document.body || document.documentElement;
+      // Sponsored results are left out: an ad-tracking link or an "Ad / Sponsored / Anzeige" badge marks its block.
+      const AD_HREF = /\\/y\\.js\\?ad_|[?&]ad_domain=|\\/aclick\\?|\\/aclk\\?|googleadservices\\.|doubleclick\\.net|\\/pagead\\//i;
+      const AD_BADGE = /^(?:ad|ads|sponsored|sponsored links?|anzeige|anzeigen|gesponsert|werbung|annonce|publicit\\u00e9)$/i;
+      const BLOCK = 'article, li, .result, [data-testid="result"], [data-testid="ad"]';
+      const ads = new Set();
+      const markAd = (el) => { const b = el.closest(BLOCK); if (b && b !== root && !b.contains(root)) ads.add(b); };
+      for (const a of Array.from(root.querySelectorAll('a[href]'))) if (AD_HREF.test(a.href)) markAd(a);
+      for (const el of Array.from(root.querySelectorAll('span, small, div, p, b, strong'))) if (el.children.length === 0 && AD_BADGE.test(clean(el.textContent))) markAd(el);
+      const inAd = (n) => { for (const b of ads) if (b.contains(n)) return true; return false; };
       document.querySelectorAll('[data-kdk-link]').forEach((el) => el.removeAttribute('data-kdk-link'));
       const seen = new Set();
       const links = [];
@@ -897,6 +924,7 @@ class BrowserSession {
         if (links.length >= ${MAX_LINKS}) break;
         const href = a.href.split('#')[0];
         const text = clean(a.innerText || a.getAttribute('aria-label') || a.title).slice(0, 80);
+        if (AD_HREF.test(href) || inAd(a)) continue;
         if (!href.startsWith('http') || !text || href === location.href.split('#')[0] || seen.has(href)) continue;
         seen.add(href);
         a.setAttribute('data-kdk-link', String(links.length + 1));
@@ -922,8 +950,10 @@ class BrowserSession {
         })
         .filter((c) => c.label)
         .slice(0, ${MAX_CONTROLS});
+      let text = String(root.innerText || '');
+      for (const b of ads) { const t = String(b.innerText || ''); if (t) text = text.replace(t, ' '); }
       return { url: location.href, title: document.title,
-        text: clean(root.innerText).slice(0, ${MAX_TEXT_CHARS}), links, controls };
+        text: clean(text).slice(0, ${MAX_TEXT_CHARS}), links, controls, adsSkipped: ads.size };
     })()`);
   }
 
