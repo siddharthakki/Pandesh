@@ -427,7 +427,10 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const activeTaskKey = (runningHere && snapshot?.attemptId) || lastTaskId || convId || 'none';
   // A request that has run a while opens the panel by itself (a quick answer does not), so a long wait shows what it is made of.
   const longRun = runningHere && runStart.current != null && now - runStart.current.at > 8000;
-  const viewable = activities.some((a) => a.preview || a.state === 'running' || (a.state === 'failed' && a.taskId === lastTaskId)) || longRun;
+  // Build 263 "Simple Pandesh": a finished task that worked keeps the chat calm (its steps stay one click away, the
+  // "Activity" button). The panel opens by itself only during a long wait or when the task itself did not finish;
+  // a step that failed and was retried inside a task that succeeded is not news.
+  const viewable = longRun;
   const failedRun = shownRun != null && (shownRun.outcome === 'failed' || shownRun.outcome === 'cancelled' || shownRun.outcome === 'interrupted');
   const asideOpen = (forcedOpen || ((viewable || failedRun) && closedFor !== activeTaskKey)) && (activities.length > 0 || runningHere || shownRun != null);
   const step = [...activities].reverse().find((a) => a.state === 'running');

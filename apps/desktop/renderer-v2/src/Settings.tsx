@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api, errorText, type AppMetadata, type Snapshot, type UpdateStatus } from './bridge';
 import { useComposerControls } from './ComposerControls';
+import { SystemPanel } from './SystemPanel';
 import { AUTO_MODEL, PERMISSION_LABELS, cloudAvailability, cloudChoices, modelLabel } from './composerModel';
 import {
   CLOUD_BOUNDARY_NOTE, SETTINGS_SECTIONS, capabilityWords, cloudSelectionLabel, updateStatusText, usingCloud, voiceSummary, type SettingsSection, type Tone,
@@ -284,6 +285,11 @@ function DiagnosticsSection({ snapshot, refresh, setNotice, onGo }: { snapshot: 
           <dt>Core version</dt><dd>{meta?.coreVersion ?? 'Not reported'}{meta?.coreVersionMismatch ? ' — differs from this window' : ''}</dd>
         </dl>
         {!coreOk && <div><button type="button" className="btn small" onClick={() => void api.retryCoreConnection().then(refresh).catch((err) => setNotice({ text: errorText(err), error: true }))}>Reconnect to Core</button></div>}
+      </section>
+      {/* Build 263: engines, GPU memory and the last 24 hours live here now, not on Home. */}
+      <section className="card" aria-label="Engines and recent turns">
+        <span className="title" style={{ fontSize: 16 }}>Engines and recent turns</span>
+        <SystemPanel snapshot={snapshot} />
       </section>
       <section className="card" aria-label="Diagnostics report">
         <span className="title" style={{ fontSize: 16 }}>Report</span>

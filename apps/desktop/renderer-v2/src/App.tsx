@@ -23,7 +23,6 @@ import type { SettingsSection } from './settingsModel';
 import { useWakeWord } from './wake';
 import { startWorkshopIntake } from './workshop/useWorkshop';
 import { HistoryPanel, HomeStatus, PlaceTabs, UsabilityDialog, useBrief } from './Places';
-import { SystemPanel } from './SystemPanel';
 import { APPS, HISTORY_BESIDE_CHAT_MIN_WIDTH, homeCounts, isInternalConversation, placeOf, settingsTabOf, subLinks, workTabOf, type BoardShow, type SettingsTab, type WorkTab } from './placesModel';
 import { countVisit } from './usability';
 
@@ -236,7 +235,6 @@ export function App() {
             {historyOpen && !tight && <HistoryPanel currentId={snapshot?.selectedConversationId ?? null} reloadKey={`${snapshot?.coreState}:${snapshot?.running}`} onOpen={(id) => openChat(id)} onClose={() => showHistory(false)} />}
             <div className="home-main">
               <HomeStatus counts={counts} loading={!overview.data && !overview.error} error={overview.error ?? null} brief={brief} onOpen={openWork} onNote={() => openPop('feedback')} />
-              <SystemPanel snapshot={snapshot} />
               <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow={narrow} openConversationId={openConversationId} onOpenPalette={() => openPop('palette')} onOpenBoard={() => openWork('active')} onOpenSettings={() => openSettings()} draft={draft} onDraftUsed={() => setDraft(null)}
                 briefInShell onNewChat={() => setOpenConversationId(null)} onToggleHistory={tight ? undefined : () => showHistory(!historyOpen)} historyOpen={historyOpen && !tight}
                 wake={wake} wakeTurn={wakeTurn} onWakeTurnTaken={() => setWakeTurn(null)} onVoiceBusy={setVoiceBusy} />
