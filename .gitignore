@@ -42,6 +42,8 @@ Thumbs.db
 apps/desktop/renderer/v2/app.js
 apps/desktop/renderer/v2/workshop3d.js
 apps/desktop/renderer/v2/sceneRuntime.js
+apps/desktop/renderer/v2/stage3d.js
+apps/desktop/renderer/v2/stageDemo.js
 # Activity Office build output. The Office is deferred (archived as tag archive/activity-office-6f5814f, whose
 # .gitignore listed this path too); package-portable.mjs never ships it. Restoring the Office opts it back in.
 apps/desktop/renderer/office/

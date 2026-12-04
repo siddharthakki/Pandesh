@@ -99,7 +99,7 @@ const TOOL_WORDS: Record<string, { title: string; allow: string; why?: string }>
 function humanize(id: string): string { const s = id.replace(/[_-]+/g, ' ').trim(); return s.charAt(0).toUpperCase() + s.slice(1); }
 
 /** Which pending approval (if any) belongs in the conversation right now. */
-function pendingDecision(s: Snapshot | null): null | { kind: 'tool' | 'image' | 'weather'; approvalId: string; title: string; rows: Array<[string, string]>; detail: string; allowLabel: string; toolName?: string } {
+export function pendingDecision(s: Snapshot | null): null | { kind: 'tool' | 'image' | 'weather'; approvalId: string; title: string; rows: Array<[string, string]>; detail: string; allowLabel: string; toolName?: string } {
   if (!s) return null;
   if (s.pendingApproval) {
     const a: ApprovalCard = s.pendingApproval;

@@ -3,6 +3,7 @@ import { useDialogFocus } from './dialogFocus';
 import { api, errorText, onDesktopEvent, useSnapshot, type ConversationEntry } from './bridge';
 import { parseV2Target } from './navigationTargets';
 import { Icon, useNarrow, type IconName } from './ui';
+import { LiveStage } from './stage/live/LiveStage';
 import { Chat } from './Chat';
 import { Board, useTaskOverview, needsYouCount } from './Board';
 import { columnOf, isOld } from './boardModel';
@@ -50,7 +51,14 @@ export function App() {
   // The wake word listens on every view: a detection opens the chat and starts a voice turn there.
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [wakeTurn, setWakeTurn] = useState<{ id: number } | null>(null);
-  const wake = useWakeWord({ snapshot, refresh, voiceBusy, onWake: () => { setWakeTurn({ id: Date.now() }); setView('chat'); setPop(null); } });
+  // Build 264: while the Stage is open, the wake word goes to the Stage (it owns the voice there), not to the chat.
+  const [stageOpen, setStageOpen] = useState(false);
+  const [stageWake, setStageWake] = useState<{ id: number } | null>(null);
+  const stageOpenRef = useRef(false); stageOpenRef.current = stageOpen;
+  const wake = useWakeWord({ snapshot, refresh, voiceBusy, onWake: () => {
+    if (stageOpenRef.current) { setStageWake({ id: Date.now() }); return; }
+    setWakeTurn({ id: Date.now() }); setView('chat'); setPop(null);
+  } });
 
   const openPop = (name: 'palette' | 'feedback') => {
     if (pop === name) { closePop(); return; }
@@ -68,6 +76,7 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPop('palette'); }
+      else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'j') { e.preventDefault(); setPop(null); setStageOpen((o) => !o); }
       else if (e.key === 'Escape' && pop) { e.preventDefault(); closePop(); }
     };
     window.addEventListener('keydown', onKey);
@@ -119,6 +128,7 @@ export function App() {
     { id: 'home', label: 'Home — ask Pandesh and see what matters', text: 'Home', icon: 'chat', current: place === 'home', onClick: () => go('chat') },
     { id: 'work', label: needs ? `Work — ${needs} need you` : 'Work — everything Pandesh is doing', text: 'Work', icon: 'board', current: place === 'work', badge: needs, onClick: () => openWork(needs ? 'active' : lastWorkTab()) },
     { id: 'settings', label: 'Settings — connections, models, tools, permissions, diagnostics', text: 'Settings', icon: 'gear', current: place === 'settings', onClick: () => openSettings() },
+    { id: 'stage', label: 'Stage — talk to Pandesh, full screen (Ctrl Shift J)', text: 'Stage', icon: 'orb', current: stageOpen, onClick: () => { setPop(null); setStageOpen(true); } },
   ];
   // Daily-use counts for the navigation trial (local to this window; see usability.ts).
   useEffect(() => { countVisit(place === 'app' ? (view === 'workspace' ? `app:${space}` : `app:${view}`) : place); }, [place, view, space]);
@@ -181,6 +191,7 @@ export function App() {
 
   const paletteEntries: PaletteEntry[] = useMemo(() => [
     { group: 'GO TO', label: 'Home (chat)', run: () => go('chat') },
+    { group: 'GO TO', label: 'Stage: talk to Pandesh, full screen', words: 'jarvis voice orb talk', run: () => setStageOpen(true) },
     { group: 'WORK', label: 'Work: Active tasks (board)', run: () => openWork('active') },
     { group: 'WORK', label: 'Work: Completed tasks and results', run: () => openWork('completed') },
     { group: 'WORK', label: 'Work: Scheduled (automations)', run: () => openWork('scheduled') },
@@ -280,6 +291,8 @@ export function App() {
         {pop === 'palette' && <Palette entries={paletteEntries} onClose={closePop} />}
         {pop === 'feedback' && <UsabilityDialog where={place === 'app' ? view : `${place}/${view}`} onClose={closePop} />}
       </div>
+
+      {stageOpen && <LiveStage snapshot={snapshot} refresh={refresh} overview={overview} wakeTurn={stageWake} onVoiceBusy={setVoiceBusy} onClose={() => { setStageOpen(false); setVoiceBusy(false); }} />}
 
       {narrow && (
         <nav className="bottom-bar" aria-label="Main">

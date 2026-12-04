@@ -1,0 +1,250 @@
+/**
+ * Build 264: the Stage driven by the real Pandesh. While it is open it owns the voice: it listens (wake word, Talk
+ * button, Space, and once more after each reply), sends what was heard as a spoken turn, shows the reply as it
+ * streams, speaks it, and shows the run's real steps, approvals and workers.
+ *
+ * Honesty: a star lights up only when a tool of that family really runs; cards are real approvals and real answers.
+ */
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, errorText, onDesktopEvent, type Snapshot } from '../../bridge';
+import { pendingDecision } from '../../Chat';
+import { modelLabel } from '../../composerModel';
+import { runFor, useRuns } from '../../runStore';
+import { useVoice } from '../../voice';
+import type { Overview } from '../../Board';
+import { Stage } from '../Stage';
+import { createStageController } from '../stageModel';
+import type { StageGraph } from '../stageTypes';
+import { buildLiveGraph, familyOf, isFiller, handsFor, skillNodeId, speakable, stepsToTasks, type BrainGraphInput, type MailInput } from './liveModel';
+
+export interface LiveStageProps {
+  snapshot: Snapshot | null;
+  refresh: () => void;
+  overview: Overview;
+  /** Bumped by App when the wake word is heard while the Stage is open. */
+  wakeTurn: { id: number } | null;
+  onClose: () => void;
+  /** Listening or speaking: the wake word pauses meanwhile (as it does for the chat). */
+  onVoiceBusy?: (busy: boolean) => void;
+}
+
+/** Quiet time between the end of a reply and the follow-up listen. */
+const FOLLOW_UP_DELAY_MS = 700;
+
+/** Long answers also go on a card, so they can be read in full. */
+const CARD_AFTER_CHARS = 280;
+
+export function LiveStage({ snapshot, refresh, overview, wakeTurn, onClose, onVoiceBusy }: LiveStageProps) {
+  const controller = useMemo(() => createStageController(), []);
+  const d = controller.dispatch;
+  const [graph, setGraph] = useState<StageGraph>(() => buildLiveGraph({}));
+  const [notice, setNotice] = useState('');
+  const attempt = useRef<string | null>(null);
+  const streamed = useRef('');
+  const spokenFor = useRef<string | null>(null);
+  /** Listen again after each reply. Off by default: an open mic after speaking can catch the room or the speakers. */
+  const followUp = useRef(false);
+  /** The current capture was the automatic follow-up (not the Talk button or the wake word). */
+  const fromFollowUp = useRef(false);
+  const litSteps = useRef(new Set<string>());
+  useRuns(); // re-render on run changes
+  // Follow any turn Pandesh is running (started here, in the chat or from the phone), else the last one started here.
+  const followed = snapshot?.running && snapshot.attemptId ? snapshot.attemptId : attempt.current;
+  if (followed && followed !== attempt.current) { attempt.current = followed; streamed.current = ''; litSteps.current.clear(); }
+  const run = runFor(attempt.current);
+
+  // ---------------------------------------------------------------- the brain (real data, loaded once on open)
+  useEffect(() => {
+    let live = true;
+    const call = async <T,>(action: string, args?: Record<string, unknown>): Promise<T | null> => { try { return (await api.household(action, args)) as T; } catch { return null; } };
+    void (async () => {
+      const [brain, mail] = await Promise.all([
+        call<BrainGraphInput>('brainGraph'),
+        call<{ rows: MailInput[] }>('mailMessages', { limit: 80 }),
+      ]);
+      if (!live) return;
+      const tasks = (overview.data?.tasks ?? []).slice(0, 40).map((t) => ({ attemptId: t.attemptId, title: t.title, status: t.status, activity: t.activity, createdAt: t.createdAt }));
+      setGraph(buildLiveGraph({ brain: brain && Array.isArray(brain.nodes) ? brain : null, mail: mail?.rows ?? [], tasks }));
+    })();
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---------------------------------------------------------------- voice
+  const voice = useVoice({
+    onTranscript: (text, needsReview, reasons, voiceTurnId) => {
+      const followed = fromFollowUp.current; fromFollowUp.current = false;
+      d({ type: 'heard', text });
+      // A lone "yeah" / "ok" / "thanks" in the follow-up window is not a request: never send it.
+      if (followed && isFiller(text)) { d({ type: 'mood', mood: 'idle' }); return; }
+      if (needsReview) {
+        d({ type: 'card', card: { id: 'review', kind: 'decision', meta: 'Check what I heard', title: `“${text}”`, body: reasons.length ? `Not sure about: ${reasons.join(', ')}` : undefined,
+          actions: [{ id: `send:${voiceTurnId}`, label: 'Send', primary: true }, { id: 'drop', label: 'Drop it' }] } });
+        pendingReview.current = { text, voiceTurnId };
+        return;
+      }
+      void submit(text, voiceTurnId);
+    },
+  });
+  const pendingReview = useRef<{ text: string; voiceTurnId: string } | null>(null);
+  /** The current voice state for handlers created on an earlier render (keys, the end of a reply). */
+  const vstate = useRef(voice.state); vstate.current = voice.state;
+
+  const submit = async (text: string, voiceTurnId?: string) => {
+    d({ type: 'say', text: '' }); d({ type: 'mood', mood: 'thinking' });
+    for (const c of controller.getState().cards) if (c.kind !== 'decision') d({ type: 'uncard', id: c.id });
+    streamed.current = ''; litSteps.current.clear();
+    try {
+      const r = await api.submitTask(text, undefined, voiceTurnId);
+      attempt.current = r.attemptId; spokenFor.current = null;
+      refresh();
+    } catch (err) { d({ type: 'mood', mood: 'idle' }); d({ type: 'say', text: `I could not send that: ${errorText(err)}` }); }
+  };
+
+  const listen = (from: 'mic' | 'wake' = 'mic') => {
+    if (vstate.current === 'listening' || vstate.current === 'transcribing') return;
+    if (snapshot?.localSpeech && snapshot.localSpeech.capability !== 'available') { setNotice('Local speech recognition is not available, so I cannot listen right now.'); return; }
+    setNotice('');
+    void voice.listen(from);
+  };
+
+  // Wake word while the Stage is open.
+  useEffect(() => { if (wakeTurn) { d({ type: 'wake' }); listen('wake'); } }, [wakeTurn?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { onVoiceBusy?.(voice.state === 'listening' || voice.state === 'transcribing' || voice.state === 'speaking'); }, [voice.state]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Voice state → mood, and the voice loudness → the orb.
+  useEffect(() => {
+    if (voice.state === 'listening') { d({ type: 'mood', mood: 'listening' }); d({ type: 'heard', text: voice.heard ? '…' : '' }); }
+    else if (voice.state === 'transcribing') d({ type: 'mood', mood: 'thinking' });
+    else if (voice.state === 'speaking') d({ type: 'mood', mood: 'speaking' });
+    else if (voice.state === 'error' && voice.detail) setNotice(voice.detail);
+  }, [voice.state, voice.heard]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    let raf = 0;
+    const tick = () => { if (voice.state === 'listening' || voice.state === 'speaking') d({ type: 'level', value: voice.level() }); raf = requestAnimationFrame(tick); };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [voice.state]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------------------------------------------------------------- the reply, as it streams
+  useEffect(() => onDesktopEvent((e) => {
+    if (!attempt.current || e.attemptId !== attempt.current) return;
+    if (e.kind === 'token' && e.text) { streamed.current += e.text; d({ type: 'say', text: speakable(streamed.current, 4000) }); }
+  }), []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Run steps → tasks, lit skills and hands; the end of the run → speak the answer.
+  useEffect(() => {
+    if (!run) return;
+    for (const t of stepsToTasks(run.steps)) d({ type: 'task', task: t });
+    for (const s of run.steps) {
+      if (s.kind !== 'tool' || litSteps.current.has(s.id)) continue;
+      litSteps.current.add(s.id);
+      const f = familyOf(s.toolName); if (f) d({ type: 'read', nodeIds: [skillNodeId(f.id)] });
+    }
+    const open = [...run.steps].reverse().find((s) => s.kind === 'tool' && s.state === 'running');
+    const hands = open ? handsFor(open.toolName, open.label) : null;
+    if (hands !== controller.getState().hands) d({ type: 'hands', target: hands });
+    if (!run.outcome) { if (voice.state !== 'speaking') d({ type: 'mood', mood: open ? 'working' : 'thinking' }); return; }
+    if (spokenFor.current === run.attemptId) return;
+    spokenFor.current = run.attemptId;
+    d({ type: 'hands', target: null });
+    void finish(run.attemptId, run.outcome);
+  }, [run, run?.steps.length, run?.outcome]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const finish = async (attemptId: string, outcome: string) => {
+    let text = streamed.current;
+    if (!text.trim() && snapshot?.activeConversationId) {
+      try {
+        const conv = await api.openConversation(snapshot.activeConversationId, false);
+        text = [...conv.messages].reverse().find((m) => m.role === 'assistant')?.content ?? '';
+      } catch { /* captions stay empty */ }
+    }
+    if (attempt.current !== attemptId) return;
+    const said = speakable(text) || (outcome === 'completed' ? 'Done.' : outcome === 'cancelled' ? 'Stopped.' : 'That did not work.');
+    d({ type: 'say', text: said });
+    if (text.length > CARD_AFTER_CHARS) d({ type: 'card', card: { id: `answer:${attemptId}`, kind: 'text', meta: 'Answer', title: said.split(/(?<=[.!?])\s/)[0].slice(0, 90), body: speakable(text, 900) } });
+    if (controller.getState().mode === 'away') { d({ type: 'mood', mood: 'idle' }); return; }
+    await voice.speak(said);
+    d({ type: 'mood', mood: 'idle' });
+    // Keep the conversation going: listen once more after a reply (Talk mode only).
+    if (followUp.current && controller.getState().mode === 'talk') {
+      await new Promise((r) => setTimeout(r, FOLLOW_UP_DELAY_MS)); // let the speakers go quiet first
+      if (vstate.current !== 'idle' || attempt.current !== attemptId) return;
+      fromFollowUp.current = true; listen('mic');
+    }
+  };
+
+  // ---------------------------------------------------------------- approvals → decision cards
+  const decision = pendingDecision(snapshot);
+  useEffect(() => {
+    for (const c of controller.getState().cards) if (c.id.startsWith('approval:') && c.id !== `approval:${decision?.approvalId}`) d({ type: 'uncard', id: c.id });
+    if (!decision) return;
+    d({ type: 'card', card: {
+      id: `approval:${decision.approvalId}`, kind: 'decision', meta: 'Needs you', title: decision.title,
+      body: decision.detail || decision.rows.filter(([k]) => k !== 'Action' && k !== 'Tool').map(([k, v]) => `${k}: ${v}`).join(' · '),
+      sourceNodeId: decision.toolName ? (familyOf(decision.toolName) ? skillNodeId(familyOf(decision.toolName)!.id) : undefined) : undefined,
+      actions: [{ id: 'approved', label: decision.allowLabel, primary: true }, { id: 'rejected', label: 'No' }],
+    } });
+    d({ type: 'mood', mood: 'listening' });
+  }, [decision?.approvalId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onAction = async (cardId: string, actionId: string) => {
+    try {
+      if (cardId === 'review') {
+        const held = pendingReview.current; pendingReview.current = null; d({ type: 'uncard', id: 'review' });
+        if (held && actionId.startsWith('send:')) await submit(held.text, held.voiceTurnId);
+        return;
+      }
+      if (cardId.startsWith('approval:') && decision && cardId === `approval:${decision.approvalId}`) {
+        const res = actionId === 'approved' ? 'approved' : 'rejected';
+        d({ type: 'uncard', id: cardId });
+        if (decision.kind === 'tool') await api.resolveApproval(decision.approvalId, res);
+        else if (decision.kind === 'image') await api.resolveImageApproval(decision.approvalId, res);
+        else await api.resolveWeatherApproval(decision.approvalId, res);
+        refresh();
+      }
+    } catch (err) { setNotice(errorText(err)); }
+  };
+
+  // ---------------------------------------------------------------- workers running elsewhere, and the model
+  useEffect(() => {
+    const others = (overview.data?.tasks ?? []).filter((t) => t.status === 'running' && t.attemptId !== attempt.current).slice(0, 3);
+    for (const t of others) d({ type: 'task', task: { id: `worker:${t.attemptId}`, title: t.title || 'Task', state: 'running', progress: t.activity || undefined } });
+    for (const t of controller.getState().tasks) {
+      if (t.id.startsWith('worker:') && t.state === 'running' && !others.some((o) => `worker:${o.attemptId}` === t.id)) d({ type: 'task', task: { ...t, state: 'done' } });
+    }
+  }, [overview.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { d({ type: 'model', label: modelLabel(snapshot) }); }, [snapshot?.model, snapshot?.provider]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Open: awake. Space to talk; Esc closes (Stage). Leaving stops speech and listening.
+  useEffect(() => {
+    d({ type: 'wake' }); d({ type: 'mood', mood: 'idle' }); // awake, resting until spoken to
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.repeat || (e.target as HTMLElement | null)?.closest?.('input,textarea,button,select')) return;
+      e.preventDefault();
+      if (vstate.current === 'speaking') voice.stopSpeaking(); else listen('mic');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('keydown', onKey); voice.stopSpeaking(); void voice.stopListening(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const listening = voice.state === 'listening' || voice.state === 'transcribing';
+  return (
+    <Stage
+      controller={controller}
+      graph={graph}
+      onClose={onClose}
+      onAction={(c, a) => void onAction(c, a)}
+      onOpenNode={(node) => d({ type: 'card', card: { id: `open:${node.id}`, kind: node.kind === 'mail' ? 'mail' : node.kind === 'file' ? 'file' : node.kind === 'task' ? 'task' : 'text', meta: `${node.summary ?? node.kind}${node.when ? ` · ${node.when}` : ''}`, title: node.label, sourceNodeId: node.id } })}
+      toolbar={<>
+        {notice ? <span className="pstage-notice" role="status">{notice}</span> : null}
+        <button type="button" className={listening ? 'on' : ''} onClick={() => (listening ? void voice.stopListening() : voice.state === 'speaking' ? voice.stopSpeaking() : listen('mic'))} title="Talk (Space)">
+          {voice.state === 'listening' ? 'Listening…' : voice.state === 'transcribing' ? 'Hearing…' : voice.state === 'speaking' ? 'Stop talking' : 'Talk'}
+        </button>
+        <button type="button" onClick={() => { followUp.current = !followUp.current; setNotice(followUp.current ? 'I will listen again after each reply.' : 'I will wait for Talk or the wake word.'); }} title="Listen again after each reply">
+          Follow-up {followUp.current ? 'on' : 'off'}
+        </button>
+      </>}
+    />
+  );
+}

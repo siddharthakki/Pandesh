@@ -14,7 +14,7 @@ export type VoiceState = 'idle' | 'listening' | 'transcribing' | 'speaking' | 'i
 export type VoiceSource = 'mic' | 'wake';
 
 interface CaptureSession { done: Promise<Uint8Array | ArrayBuffer | null>; stop: () => Promise<unknown> }
-interface CaptureModule { startVadUtteranceCapture(opts?: { onState?: (s: string) => void }): CaptureSession; bytesToBase64(b: Uint8Array): string }
+interface CaptureModule { startVadUtteranceCapture(opts?: { onState?: (s: string) => void; onLevel?: (rms: number) => void }): CaptureSession; bytesToBase64(b: Uint8Array): string }
 interface VoiceApi {
   transcribeUtterance(wavBase64: string, voiceTurnId?: string): Promise<{ transcript: string; engine: string; review?: { required: boolean; reasons: string[] } }>;
   speakText(text: string): Promise<{ wavBase64: string; engine: string; cancelled?: boolean }>;
@@ -42,6 +42,18 @@ export function useVoice(opts: { onTranscript: (text: string, needsReview: boole
   const generation = useRef(0);
   /** Bumped by Stop listening / Type instead: whatever that capture recorded is discarded, never transcribed or sent. */
   const listenGen = useRef(0);
+  /** Build 264: loudness 0..1 for visuals (the Stage orb): the mic while listening, the reply while speaking. */
+  const micLevel = useRef(0);
+  const playback = useRef<{ ctx: AudioContext; analyser: AnalyserNode; buf: Uint8Array<ArrayBuffer> } | null>(null);
+  const level = (): number => {
+    if (audio.current && playback.current) {
+      const { analyser, buf } = playback.current;
+      analyser.getByteTimeDomainData(buf);
+      let sum = 0; for (let i = 0; i < buf.length; i++) { const x = (buf[i] - 128) / 128; sum += x * x; }
+      return Math.min(1, Math.sqrt(sum / buf.length) * 4);
+    }
+    return session.current ? micLevel.current : 0;
+  };
 
   useEffect(() => () => { void session.current?.stop(); audio.current?.pause(); }, []);
 
@@ -55,7 +67,7 @@ export function useVoice(opts: { onTranscript: (text: string, needsReview: boole
     console.info(`[voice] turn=${turnId} stage=mic_started mode=vad source=${from} ui=v2`);
     setSource(from); setHeard(false); setDetail(''); setState('listening');
     try {
-      session.current = mod.startVadUtteranceCapture({ onState: (s) => { if (s === 'speech_started') setHeard(true); if (s === 'end_of_speech') setState('transcribing'); } });
+      session.current = mod.startVadUtteranceCapture({ onState: (s) => { if (s === 'speech_started') setHeard(true); if (s === 'end_of_speech') setState('transcribing'); }, onLevel: (rms) => { micLevel.current = Math.min(1, rms * 6); } });
       const wav = await session.current.done;
       session.current = null;
       if (mine !== listenGen.current) return; // stopped by the user: discard
@@ -83,6 +95,11 @@ export function useVoice(opts: { onTranscript: (text: string, needsReview: boole
     const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
     const el = new Audio(url);
     audio.current = el;
+    // Route the reply through an analyser (still to the speakers) so the Stage can follow its loudness.
+    try {
+      if (!playback.current) { const ctx = new AudioContext(); const analyser = ctx.createAnalyser(); analyser.fftSize = 512; analyser.connect(ctx.destination); playback.current = { ctx, analyser, buf: new Uint8Array(analyser.fftSize) }; }
+      playback.current.ctx.createMediaElementSource(el).connect(playback.current.analyser);
+    } catch { /* visuals only: playback still works without the analyser */ }
     el.onended = () => { URL.revokeObjectURL(url); if (audio.current === el) audio.current = null; resolve(gen === generation.current); };
     el.onerror = () => { URL.revokeObjectURL(url); if (audio.current === el) audio.current = null; resolve(false); };
     el.play().catch(() => resolve(false));
@@ -128,5 +145,5 @@ export function useVoice(opts: { onTranscript: (text: string, needsReview: boole
     if (markInterrupted && wasSpeaking) setState('interrupted');
   };
 
-  return { state, detail, heard, source, listen, stopListening, speak, stopSpeaking: () => stopPlayback(true), clear: () => { setState('idle'); setDetail(''); }, setVoiceMode: (on: boolean) => vapi.setVoiceMode(on) };
+  return { state, detail, heard, source, level, listen, stopListening, speak, stopSpeaking: () => stopPlayback(true), clear: () => { setState('idle'); setDetail(''); }, setVoiceMode: (on: boolean) => vapi.setVoiceMode(on) };
 }

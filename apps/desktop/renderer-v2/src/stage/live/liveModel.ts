@@ -1,0 +1,137 @@
+/**
+ * Build 264: turning real Pandesh data into Stage data. Pure functions (tested in apps/desktop/test/stageLive.test.ts).
+ *
+ *  - The brain: knowledge graph (Second Brain) + recent mail and who sent it + open tasks + Pandesh's skills.
+ *  - Skills: one star per tool family; a star lights up only when a tool of that family really runs.
+ *  - Hands: browser / desktop tools are Pandesh driving something on screen.
+ */
+import type { StageEdge, StageGraph, StageNode, StageNodeKind, StageTask } from '../stageTypes';
+
+// ------------------------------------------------------------------ skills (tool families)
+
+export interface SkillFamily { id: string; label: string; summary: string; match: RegExp; hands?: boolean }
+
+/** First match wins. `hands`: the tool drives something on screen (shown as the red "driving" frame). */
+export const SKILL_FAMILIES: SkillFamily[] = [
+  { id: 'gmail', label: 'Gmail', summary: 'Read, search, draft and send mail', match: /^gmail_|^mail_/ },
+  { id: 'calendar', label: 'Calendar', summary: 'Your calendars and events', match: /^calendar_/ },
+  { id: 'drive', label: 'Google Drive', summary: 'Read your Drive files', match: /^drive_/ },
+  { id: 'gtasks', label: 'Google Tasks', summary: 'List, add and complete tasks', match: /^google_tasks_|^add_task|^list_tasks/ },
+  { id: 'browser', label: 'Browser', summary: 'Pages in your browser (Panda Bridge)', match: /^browser_|^inspect_page|^operate_browser_/, hands: true },
+  { id: 'desktop', label: 'Windows apps', summary: 'Apps on this PC, through the screen', match: /^desktop_act|^operate_|^open_app/, hands: true },
+  { id: 'screen', label: 'Screen', summary: 'Looks at windows and screenshots', match: /^desktop_|^find_installed_app/ },
+  { id: 'files', label: 'Files', summary: 'Find, read and change files', match: /^(list_directory|find_files|file_|copy_file|move_file|open_local_file|find_duplicate_files|document_|ocr|read_file|write_file|pdf_|export_document|create_office_document|page_count)/ },
+  { id: 'terminal', label: 'Terminal', summary: 'Runs commands and tests', match: /^run_|^shell_|^listening_ports/ },
+  { id: 'coders', label: 'Coding workers', summary: 'OpenCode and other coding agents', match: /^delegate_|^dev_stor/ },
+  { id: 'image', label: 'Image Studio', summary: 'Local image generation (ComfyUI)', match: /^comfyui_|^image_/ },
+  { id: 'workshop', label: 'Workshop', summary: '3D scenes, designs, video', match: /^build_scene|^create_(design|simulation|video)|^media_|^workshop_/ },
+  { id: 'memory', label: 'Memory', summary: 'What Pandesh knows about you', match: /^memory_|^create_note|^create_commitment|^list_commitments/ },
+  { id: 'reminders', label: 'Reminders and bots', summary: 'Reminders, schedules, bots', match: /^create_reminder|^list_reminders|^dismiss_reminder|^bot_|^list_scheduled|^cancel_scheduled/ },
+  { id: 'web', label: 'Web research', summary: 'Searches and reads the web (asks first)', match: /^governed_research|^web_|^agent_reach/ },
+  { id: 'weather', label: 'Weather', summary: 'Forecasts (asks first)', match: /^get_weather|^weather/ },
+  { id: 'missions', label: 'Missions', summary: 'Long jobs with steps', match: /^mission_|^declare_execution_plan|^execution_plan/ },
+  { id: 'pc', label: 'This PC', summary: 'System, drives, models, GPU', match: /^get_system_info|^pc_|^list_system|^ollama_|^gpu_|^list_printers|^list_network/ },
+  { id: 'navigate', label: 'Pandesh screens', summary: 'Opens places in this app', match: /^navigate_to/ },
+];
+
+export function skillNodeId(familyId: string): string { return `skill:${familyId}`; }
+
+export function familyOf(toolName: string | undefined | null): SkillFamily | null {
+  if (!toolName) return null;
+  const t = toolName.toLowerCase();
+  return SKILL_FAMILIES.find((f) => f.match.test(t)) ?? null;
+}
+
+/** What Pandesh is driving for a running tool step, or null when the tool does not touch the screen. */
+export function handsFor(toolName: string | undefined | null, label: string): string | null {
+  const f = familyOf(toolName);
+  if (!f?.hands) return null;
+  const what = label.trim();
+  return what ? `${f.label} · ${what}` : f.label;
+}
+
+// ------------------------------------------------------------------ the brain
+
+export interface BrainGraphInput { nodes: Array<{ id: string; type: string; label: string; count?: number }>; edges: Array<{ from: string; to: string }> }
+export interface MailInput { id: string; subject: string; fromName: string; fromAddress: string; received: string; folder?: string; snippet?: string }
+export interface TaskInput { attemptId: string; title: string; status: string; activity?: string; createdAt?: string }
+
+const BRAIN_KIND: Record<string, StageNodeKind | undefined> = {
+  fact: 'note', note: 'note', commitment: 'task', artifact: 'file', document: 'file', entity: 'note', conversation: 'event',
+};
+const BRAIN_WORD: Record<string, string> = { fact: 'Memory', note: 'Note', commitment: 'Commitment', artifact: 'Made by Pandesh', document: 'Your document', entity: 'Thing', conversation: 'Chat' };
+
+export function shortDate(iso: string | undefined, now = Date.now()): string | undefined {
+  if (!iso) return undefined;
+  const t = Date.parse(iso); if (!Number.isFinite(t)) return undefined;
+  const days = Math.floor((now - t) / 86_400_000);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  if (days < 7) return `${days} days ago`;
+  return new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
+/**
+ * The owner's brain for the Stage. Every node is something Pandesh has (no filler). Ids are stable across reloads
+ * (`skill:gmail`, `mail:<id>`, `person:<address>`, `task:<attemptId>`, `brain:<graph id>`), so stars keep their place.
+ */
+export function buildLiveGraph(input: { brain?: BrainGraphInput | null; mail?: MailInput[]; tasks?: TaskInput[]; now?: number }): StageGraph {
+  const now = input.now ?? Date.now();
+  const nodes = new Map<string, StageNode>();
+  const edges: StageEdge[] = [];
+  const add = (n: StageNode) => { if (!nodes.has(n.id)) nodes.set(n.id, n); };
+  for (const f of SKILL_FAMILIES) add({ id: skillNodeId(f.id), label: f.label, kind: 'skill', weight: 0.9, summary: f.summary, when: 'skill' });
+
+  for (const n of input.brain?.nodes ?? []) {
+    const kind = BRAIN_KIND[n.type]; if (!kind) continue; // clusters and unknown types are not stars
+    add({ id: `brain:${n.id}`, label: n.label || BRAIN_WORD[n.type] || n.type, kind, weight: Math.min(1, 0.3 + (n.count ?? 1) * 0.05), summary: BRAIN_WORD[n.type] });
+  }
+  for (const e of input.brain?.edges ?? []) {
+    const a = `brain:${e.from}`; const b = `brain:${e.to}`;
+    if (nodes.has(a) && nodes.has(b)) edges.push({ from: a, to: b });
+  }
+  if (input.brain?.nodes.length) for (const n of input.brain.nodes) if (nodes.has(`brain:${n.id}`)) { edges.push({ from: skillNodeId('memory'), to: `brain:${n.id}` }); break; }
+
+  const sent = new Map<string, number>();
+  for (const m of input.mail ?? []) sent.set(m.fromAddress.toLowerCase(), (sent.get(m.fromAddress.toLowerCase()) ?? 0) + 1);
+  for (const m of input.mail ?? []) {
+    const mailId = `mail:${m.id}`; const addr = m.fromAddress.toLowerCase(); const personId = `person:${addr}`;
+    add({ id: mailId, label: m.subject || '(no subject)', kind: 'mail', weight: 0.35, summary: `From ${m.fromName || m.fromAddress}${m.folder ? ` · ${m.folder}` : ''}`, when: shortDate(m.received, now) });
+    add({ id: personId, label: m.fromName || m.fromAddress, kind: 'person', weight: Math.min(1, 0.3 + (sent.get(addr) ?? 1) * 0.12), summary: `${sent.get(addr) ?? 1} recent mail${(sent.get(addr) ?? 1) > 1 ? 's' : ''} · ${m.fromAddress}` });
+    edges.push({ from: personId, to: mailId }, { from: skillNodeId('gmail'), to: mailId });
+  }
+  for (const t of input.tasks ?? []) {
+    const id = `task:${t.attemptId}`;
+    add({ id, label: t.title || 'Task', kind: 'task', weight: t.status === 'running' ? 0.8 : 0.4, summary: t.activity || t.status, when: shortDate(t.createdAt, now) });
+  }
+  return { nodes: [...nodes.values()], edges };
+}
+
+// ------------------------------------------------------------------ runs → tasks
+
+export interface RunStepLike { id: string; kind: string; label: string; state: string; toolName?: string }
+
+/** The last few tool steps of the current turn as Stage tasks (newest last). */
+export function stepsToTasks(steps: RunStepLike[], max = 3): StageTask[] {
+  return steps.filter((s) => s.kind === 'tool').slice(-max).map((s) => ({
+    id: `step:${s.id}`,
+    title: s.label || familyOf(s.toolName)?.label || s.toolName || 'Step',
+    state: s.state === 'running' ? 'running' : s.state === 'ok' ? 'done' : 'failed',
+    progress: familyOf(s.toolName)?.label,
+  }));
+}
+
+/** Text for speaking and captions: no code blocks, links or markdown marks. */
+export function speakable(text: string, max = 1200): string {
+  return text
+    .replace(/```[\s\S]*?```/g, ' (code block) ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[*_`#>|]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+const FILLERS = new Set(['yeah', 'yes', 'yep', 'ok', 'okay', 'thanks', 'thank you', 'hmm', 'mm', 'uh', 'um', 'right', 'cool', 'nice', 'great', 'no', 'nope', 'bye']);
+/** Only an acknowledgement ("Yeah.", "Thank you!"): never sent when heard in the automatic follow-up window. */
+export function isFiller(text: string): boolean { return FILLERS.has(text.toLowerCase().replace(/[^a-z ]/g, '').replace(/s+/g, ' ').trim()); }

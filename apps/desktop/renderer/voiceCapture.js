@@ -218,6 +218,8 @@
 
   function startVadUtteranceCapture(opts = {}) {
     const onState = typeof opts.onState === 'function' ? opts.onState : () => undefined;
+    // Optional loudness feed (0..~0.3 RMS per buffer) for visuals like the Stage orb; it does not affect VAD.
+    const onLevel = typeof opts.onLevel === 'function' ? opts.onLevel : () => undefined;
     let stream = null;
     let audioContext = null;
     let processor = null;
@@ -264,6 +266,7 @@
           const input = event.inputBuffer.getChannelData(0);
           const resampled = resampleFloat32(input, audioContext.sampleRate, TARGET_RATE);
           const level = rms(resampled);
+          try { onLevel(level); } catch { /* visual only */ }
           const now = performance.now();
           for (let i = 0; i < resampled.length; i += 1) samples.push(resampled[i]);
           if (level >= VAD_SPEECH_RMS) {

@@ -78,6 +78,34 @@ async function bundle() {
     outfile: path.join(desktopRoot, 'renderer', 'v2', 'sceneRuntime.js'),
     logLevel: 'info',
   });
+  // Build 264 Stage: its three.js engine is its own script, loaded only when the Stage opens (same CSP, no network).
+  await esbuild.build({
+    entryPoints: [path.join(desktopRoot, 'renderer-v2', 'src', 'stage', 'engine', 'index.ts')],
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    target: 'chrome156',
+    minify: process.env.PANDESH_UI_V2_DEV !== '1',
+    nodePaths: [path.join(desktopRoot, '..', '..', 'node_modules')],
+    // three.js is MIT: keep its licence comment in the shipped script.
+    legalComments: 'eof',
+    outfile: path.join(desktopRoot, 'renderer', 'v2', 'stage3d.js'),
+    logLevel: 'info',
+  });
+  // The Stage on its own page with a scripted demo (renderer/v2/stage-demo.html), for design review.
+  await esbuild.build({
+    entryPoints: [path.join(desktopRoot, 'renderer-v2', 'src', 'stage', 'demo', 'main.tsx')],
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    target: 'chrome156',
+    jsx: 'automatic',
+    minify: process.env.PANDESH_UI_V2_DEV !== '1',
+    nodePaths: [path.join(desktopRoot, '..', '..', 'node_modules')],
+    define: { 'process.env.NODE_ENV': '"production"' },
+    outfile: path.join(desktopRoot, 'renderer', 'v2', 'stageDemo.js'),
+    logLevel: 'info',
+  });
 }
 
 bundle().catch((err) => {
