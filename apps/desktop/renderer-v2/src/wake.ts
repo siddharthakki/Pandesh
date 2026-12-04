@@ -104,6 +104,9 @@ export function useWakeWord(opts: {
   voiceBusy: boolean;
   /** The host heard the phrase while this page's monitor was feeding it: start a voice turn. */
   onWake: (event: VoiceEvent) => void;
+  /** Build 269: keep listening for the wake word while a turn runs (the Stage: "Hey Pandesh, stop"). The host still ignores
+   *  it while Pandesh speaks, so it never hears itself. */
+  allowWhileRunning?: boolean;
   rearmDelayMs?: number;
   noFramesMs?: number;
   retryMs?: number;
@@ -131,7 +134,7 @@ export function useWakeWord(opts: {
   refreshRef.current = opts.refresh;
 
   const shouldMonitor = Boolean(wake && wake.capability === 'available' && wake.enabled && !wake.muted)
-    && !snapshot?.speaking && !snapshot?.running && !voiceBusy && !handoff;
+    && !snapshot?.speaking && (!snapshot?.running || opts.allowWhileRunning === true) && !voiceBusy && !handoff;
   const shouldRef = useRef(shouldMonitor);
   shouldRef.current = shouldMonitor;
 

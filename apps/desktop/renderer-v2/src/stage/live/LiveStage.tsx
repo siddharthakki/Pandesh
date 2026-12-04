@@ -15,7 +15,7 @@ import type { Overview } from '../../Board';
 import { Stage } from '../Stage';
 import { createStageController } from '../stageModel';
 import type { StageGraph } from '../stageTypes';
-import { buildLiveGraph, familyOf, isFiller, handsFor, needsCards, skillNodeId, speakable, stepsToTasks, toolCard, type BrainGraphInput, type MailInput } from './liveModel';
+import { buildLiveGraph, familyOf, isFiller, handsFor, needsCards, newSentences, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
 export interface LiveStageProps {
@@ -81,6 +81,9 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     onTranscript: (text, needsReview, reasons, voiceTurnId) => {
       const followed = fromFollowUp.current; fromFollowUp.current = false;
       d({ type: 'heard', text });
+      // Build 269: "yes" / "no" answers the decision on the Stage; "stop" stops speech and the running task. Never sent as a request.
+      const cmd = voiceCommand(text, Boolean(latest.current.decision));
+      if (cmd) { void onVoiceCommand(cmd); return; }
       // A lone "yeah" / "ok" / "thanks" in the follow-up window is not a request: never send it.
       if (followed && isFiller(text)) { d({ type: 'mood', mood: 'idle' }); return; }
       if (needsReview) {
@@ -93,6 +96,26 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     },
   });
   const pendingReview = useRef<{ text: string; voiceTurnId: string } | null>(null);
+  /** Build 269: what the once-created voice handlers must see from the latest render. */
+  const latest = useRef<{ decision: ReturnType<typeof pendingDecision>; running: string | null; onAction: (c: string, a: string) => Promise<void> }>({ decision: null, running: null, onAction: async () => undefined });
+  /** Speaking while writing: the attempt being spoken live and how far its answer has been spoken. */
+  const live = useRef<{ attemptId: string; upTo: number } | null>(null);
+  const streamPass = useRef(0);
+  const sayAndSpeak = (line: string) => { d({ type: 'say', text: line }); if (controller.getState().mode !== 'away') void voice.speak(line).then(() => d({ type: 'mood', mood: 'idle' })); else d({ type: 'mood', mood: 'idle' }); };
+  const onVoiceCommand = async (cmd: 'stop' | 'approve' | 'deny') => {
+    const dec = latest.current.decision;
+    if ((cmd === 'approve' || cmd === 'deny') && dec) {
+      await latest.current.onAction(`approval:${dec.approvalId}`, cmd === 'approve' ? 'approved' : 'rejected');
+      sayAndSpeak(cmd === 'approve' ? `Allowed: ${dec.title}.` : `Declined. ${dec.title} did not run.`);
+      return;
+    }
+    voice.stopSpeaking(); live.current = null;
+    const running = latest.current.running;
+    if (running) {
+      try { const r = await api.cancelTask(running); sayAndSpeak(r.requested ? 'Stopping that task.' : 'That task can no longer be stopped.'); }
+      catch (err) { sayAndSpeak(`I could not stop it: ${errorText(err)}`); }
+    } else { d({ type: 'say', text: 'Okay.' }); d({ type: 'mood', mood: 'idle' }); }
+  };
   /** The current voice state for handlers created on an earlier render (keys, the end of a reply). */
   const vstate = useRef(voice.state); vstate.current = voice.state;
 
@@ -139,7 +162,20 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   // ---------------------------------------------------------------- the reply, as it streams
   useEffect(() => onDesktopEvent((e) => {
     if (!attempt.current || e.attemptId !== attempt.current) return;
-    if (e.kind === 'token' && e.text) { streamed.current += e.text; d({ type: 'say', text: speakable(streamed.current, 4000) }); }
+    if (e.kind === 'token' && e.text) {
+      // Build 269: each model pass is a fresh answer. When Core makes the model redo a reply (it claimed something before doing
+      // it), only the redone text is shown and kept, never both glued together.
+      const pass = runFor(attempt.current)?.pass ?? 0;
+      if (pass !== streamPass.current) { streamPass.current = pass; streamed.current = ''; if (live.current) live.current.upTo = 0; }
+      streamed.current += e.text; d({ type: 'say', text: speakable(streamed.current, 4000) });
+      // Speak while writing: voice turns in Talk mode start speaking at the first finished sentence.
+      const id = attempt.current!;
+      if (controller.getState().mode === 'talk' && !typedTurns.current.has(id) && vstate.current !== 'listening' && vstate.current !== 'transcribing') {
+        if (!live.current || live.current.attemptId !== id) { live.current = { attemptId: id, upTo: 0 }; voice.streamStart(); }
+        const n = newSentences(streamed.current, live.current.upTo);
+        if (n.chunk) { live.current.upTo = n.upTo; voice.streamMore(n.chunk); }
+      }
+    }
   }), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Run steps → tasks, lit skills and hands; the end of the run → speak the answer.
@@ -173,8 +209,14 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     const said = speakable(text) || (outcome === 'completed' ? 'Done.' : outcome === 'cancelled' ? 'Stopped.' : 'That did not work.');
     d({ type: 'say', text: said });
     if (text.length > CARD_AFTER_CHARS) d({ type: 'card', card: { id: `answer:${attemptId}`, kind: 'text', meta: 'Answer', title: said.split(/(?<=[.!?])\s/)[0].slice(0, 90), body: speakable(text, 900) } });
-    if (controller.getState().mode === 'away' || typedTurns.current.has(attemptId)) { d({ type: 'mood', mood: 'idle' }); return; }
-    await voice.speak(said);
+    const spokeLive = live.current?.attemptId === attemptId ? live.current : null;
+    live.current = null;
+    if (controller.getState().mode === 'away' || typedTurns.current.has(attemptId)) { if (spokeLive) voice.stopSpeaking(); d({ type: 'mood', mood: 'idle' }); return; }
+    if (spokeLive) {
+      // The beginning was already spoken while it was written: say the rest, then wait for the voice to finish.
+      voice.streamEnd(speakable(text).slice(spokeLive.upTo));
+      for (let i = 0; i < 1500 && voice.streamActive(); i++) await new Promise((r) => setTimeout(r, 200)); // at most 5 min
+    } else await voice.speak(said);
     d({ type: 'mood', mood: 'idle' });
     // Keep the conversation going: listen once more after a reply (Talk mode only).
     if (followUp.current && controller.getState().mode === 'talk') {
@@ -288,6 +330,8 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       }
     } catch (err) { setNotice(errorText(err)); }
   };
+
+  latest.current = { decision, running: snapshot?.running && snapshot.attemptId ? snapshot.attemptId : null, onAction };
 
   // ---------------------------------------------------------------- workers running elsewhere, and the model
   useEffect(() => {
