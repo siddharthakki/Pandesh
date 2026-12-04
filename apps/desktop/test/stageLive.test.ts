@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildLiveGraph, familyOf, handsFor, isFiller, needsCards, NEEDS_ON_STAGE, SKILL_FAMILIES, skillNodeId, speakable, stepsToTasks } from '../renderer-v2/src/stage/live/liveModel';
+import { buildLiveGraph, familyOf, handsFor, isFiller, needsCards, NEEDS_ON_STAGE, SKILL_FAMILIES, skillNodeId, speakable, stepsToTasks, toolCard } from '../renderer-v2/src/stage/live/liveModel';
 
 describe('Stage live: tool families', () => {
   it('maps real tool names to the right skill star', () => {
@@ -128,5 +128,50 @@ describe('Stage live: "needs you" cards (Build 267)', () => {
     expect(cards[0].id).toBe('needs:task:t5');
     expect(cards.at(-1)).toMatchObject({ id: 'needs:more', title: '+3 more waiting', actions: [{ id: 'work', label: 'Open Work' }] });
     expect(needsCards({ tasks: [], workers: [], now })).toEqual([]);
+  });
+});
+describe('Stage live: real tool results as cards (Build 268)', () => {
+  const act = (preview: Record<string, unknown> | null, extra: Record<string, unknown> = {}) => ({ id: 'inv1', state: 'completed', title: 'Step', preview, ...extra });
+
+  it('a picture becomes an image card from its own star, with Open', () => {
+    const c = toolCard(act({ title: 'Poster', artifactIds: ['art_1'] }), 'comfyui_generate_image', undefined, '09:41');
+    expect(c).toMatchObject({ id: 'tool:inv1', kind: 'image', title: 'Poster', meta: 'Image Studio · 09:41', sourceNodeId: skillNodeId('image'), artifactId: 'art_1', actions: [{ id: 'open', label: 'Open' }] });
+  });
+
+  it('a code change shows the diff and what the tests said', () => {
+    const c = toolCard(act({ title: 'Edit add.js', diff: '-  return a - b\n+  return a + b', tests: { passed: 3, failed: 0, line: '3 passed' } }), 'delegate_to_opencode');
+    expect(c?.kind).toBe('code');
+    expect(c?.body).toBe('-  return a - b\n+  return a + b\n✓ 3 passed');
+  });
+
+  it('a command shows itself, the end of its output and how it ended', () => {
+    const c = toolCard(act({ command: 'npm test', excerpt: 'a\nb\nc\nd\ne\nf\ng\nTests 2 failed', exitCode: 1 }), 'run_command');
+    expect(c).toMatchObject({ kind: 'code', title: '$ npm test' });
+    expect(c?.body?.split('\n')).toEqual(['c', 'd', 'e', 'f', 'g', 'Tests 2 failed', '✗ exit 1']);
+  });
+
+  it('a web page shows where it is, with Open page; mail and apps get their own kinds', () => {
+    expect(toolCard(act({ title: 'Ollama releases', url: 'https://www.github.com/ollama/releases', excerpt: 'v0.40   released' }), 'governed_research')).toMatchObject({ kind: 'web', meta: 'Web research · github.com', body: 'v0.40 released', actions: [{ id: 'open', label: 'Open page' }] });
+    expect(toolCard(act({ title: '3 unread', excerpt: 'Rent receipt from R. Verma' }), 'gmail_search')?.kind).toBe('mail');
+    expect(toolCard(act(null, { detail: 'Excel is open' }), 'desktop_act')).toMatchObject({ kind: 'app', body: 'Excel is open' });
+  });
+
+  it('never invents: no content, a failed step or a bookkeeping tool gets no card; secrets are masked', () => {
+    expect(toolCard(act(null), 'gmail_search')).toBeNull();
+    expect(toolCard(act({ excerpt: 'x' }, { state: 'failed' }), 'gmail_search')).toBeNull();
+    expect(toolCard(act({ excerpt: 'remembered' }), 'memory_recall')).toBeNull();
+    expect(toolCard(act({ excerpt: 'x' }), 'calculate')).toBeNull();
+    const c = toolCard(act({ command: 'curl -H "key: sk-123"', exitCode: 0 }), 'run_command', (s) => s.replace(/sk-\d+/g, '••••'));
+    expect(c?.title).toBe('$ curl -H "key: ••••"');
+  });
+});
+describe('Stage live: Build 268 polish', () => {
+  it('drops the diff header lines (the title names the file)', () => {
+    const c = toolCard({ id: 'i', state: 'completed', preview: { title: 'thursday.txt', path: 'notes/thursday.txt', diff: '--- a/notes/thursday.txt\n+++ b/notes/thursday.txt\n@@ -1,0 +1,1 @@\n+A productive day of work.' } }, 'write_file');
+    expect(c).toMatchObject({ kind: 'code', title: 'thursday.txt', body: '+A productive day of work.', sourceNodeId: skillNodeId('files') });
+  });
+  it('captions never show leaked thinking-channel markers', () => {
+    expect(speakable('I shall check, sir. thought <channelI am afraid I cannot.')).toBe('I shall check, sir. I am afraid I cannot.');
+    expect(speakable('<|channel|>Done.<|end|>')).toBe('Done.');
   });
 });
