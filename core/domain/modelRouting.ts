@@ -93,6 +93,8 @@ export interface RouteModelOptions {
   engines?: EngineRoutingInput;
   /** Test seam: the capability table the engine choice reads. */
   engineTable?: Parameters<typeof chooseEngineRoute>[0]['table'];
+  /** Build 262: Ollama models loaded right now (/api/ps). Omitted: residency unknown, nothing changes. */
+  residentModels?: ReadonlySet<string>;
 }
 
 /** Pure, deterministic request-kind routing over a Core-observed catalog. */
@@ -154,7 +156,25 @@ export function routeModel(
       taskProfile = undefined;
     }
   }
-  const baselineModel = measuredRouting?.applied && measuredRouting.measuredModel ? measuredRouting.measuredModel : staticModel;
+  let baselineModel = measuredRouting?.applied && measuredRouting.measuredModel ? measuredRouting.measuredModel : staticModel;
+  // Build 262: small talk never pays a model swap. Seen 2026-12-04: "Hi" from the phone took 19.3 s, 18.1 s of it
+  // loading Gemma because an earlier task had left Qwen 27B (also approved) on the GPU. For a simple chat message an
+  // approved, installed model that is already loaded answers instead; anything else keeps the normal choice.
+  let warmChatReason: string | null = null;
+  if (options.residentModels && !options.residentModels.has(baselineModel)) {
+    try {
+      const p = taskProfile ?? (options.measured ? estimateTaskProfile({ ...options.measured.task, mode: resolvedMode, ...(profile ? { profile } : {}) }) : undefined);
+      if (p && p.complexity === 'simple' && p.taskClass === 'chat' && !p.needsVision) {
+        const warm = chain.find((m) => installed.has(m) && options.residentModels!.has(m));
+        if (warm) {
+          warmChatReason = `${warm} is already loaded; a simple chat message does not wait ${baselineModel === staticModel ? 'for' : 'to swap to'} ${baselineModel}`;
+          baselineModel = warm;
+        }
+      }
+    } catch {
+      warmChatReason = null;
+    }
+  }
   // Build 252: a qualified model on another local engine, when it is loaded already or a long task is worth the load.
   // Fails soft like measured routing: any error keeps the Ollama choice.
   let engineChoice: ReturnType<typeof chooseEngineRoute> = null;
@@ -191,6 +211,9 @@ export function routeModel(
   const escalationCandidates = measuredRouting?.applied
     ? measuredRouting.ranked.filter((r) => r.model !== selectedModel)
       .map((r) => ({ provider: 'ollama', model: r.model, reason: `Measured recovery model for ${measuredRouting!.taskClass} (rank ${r.rank})` }))
+    : warmChatReason
+      ? chain.filter((model) => model !== selectedModel && installed.has(model))
+        .map((model) => ({ provider: 'ollama', model, reason: `Available recovery model for ${kind}` }))
     : catalog.reachable
       ? chain.slice(selectedIndex + 1)
         .filter((model) => installed.has(model))
@@ -222,6 +245,8 @@ export function routeModel(
     selectedModel,
     selectionReason: engineChoice
       ? `Cross-engine routing: ${engineChoice.why}.`
+      : warmChatReason
+      ? `Warm small talk: ${warmChatReason}.`
       : measuredRouting?.applied
       ? `Measured routing: ${measuredRouting.why}.`
       : `Core selected the first installed model in the preference chain.`,

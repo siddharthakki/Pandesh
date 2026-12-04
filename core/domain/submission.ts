@@ -65,6 +65,8 @@ export interface SubmitRequestInput {
   measuredRouting?: MeasuredRoutingInput;
   /** Build 252: the other local engines' listed and resident models, for an Auto attempt. */
   engineRouting?: EngineRoutingInput;
+  /** Build 262: Ollama models loaded at submit time, so small talk can use one instead of loading another. */
+  residentModels?: ReadonlySet<string>;
   repositoryContext?: RepositoryContextPackage;
   effectiveAllowedTools?: string[];
   toolPermissionPolicy?: ToolPermissionPolicy;
@@ -254,6 +256,7 @@ export function submitRequest(db: CoreDatabase, input: SubmitRequestInput): Subm
             contextWindowOverrideTokens: input.contextWindowOverrideTokens,
             ...(input.measuredRouting ? { measured: input.measuredRouting } : {}),
             ...(input.engineRouting ? { engines: input.engineRouting } : {}),
+            ...(input.residentModels ? { residentModels: input.residentModels } : {}),
           })
         : legacySelectionEvidence(
             decision.resolvedMode,
