@@ -55,14 +55,17 @@ export function App() {
   const [stageOpen, setStageOpen] = useState(true);
   const [stageWake, setStageWake] = useState<{ id: number } | null>(null);
   const stageOpenRef = useRef(false); stageOpenRef.current = stageOpen;
+  // Build 266: on the Stage, Chat, Work and Settings open as a glass panel over it (the Stage stays alive behind).
+  const [panelOpen, setPanelOpen] = useState(false);
+  const onPanel = stageOpen && panelOpen;
+  useEffect(() => { document.body.classList.toggle('stage-panel', onPanel); }, [onPanel]);
   const wake = useWakeWord({ snapshot, refresh, voiceBusy, onWake: () => {
-    setPop(null); setStageOpen(true); setStageWake({ id: Date.now() });
+    setPop(null); setPanelOpen(false); setStageOpen(true); setStageWake({ id: Date.now() });
   } });
 
   const openPop = (name: 'palette' | 'feedback') => {
     if (pop === name) { closePop(); return; }
     if (!pop) opener.current = document.activeElement as HTMLElement | null;
-    setStageOpen(false); // the palette and Feedback open over the pages, not behind the Stage
     setPop(name);
   };
   const closePop = () => {
@@ -76,8 +79,9 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPop('palette'); }
-      else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'j') { e.preventDefault(); setPop(null); setStageOpen((o) => !o); }
+      else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'j') { e.preventDefault(); setPop(null); setPanelOpen(false); setStageOpen((o) => !o); }
       else if (e.key === 'Escape' && pop) { e.preventDefault(); closePop(); }
+      else if (e.key === 'Escape' && stageOpen && panelOpen) { e.preventDefault(); setPanelOpen(false); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -96,7 +100,9 @@ export function App() {
   const showPlaceholder = (title: string, text: string) => { setPlaceholder({ title, text }); setView('space'); setPop(null); };
 
   const [space, setSpace] = useState<SpaceId>('projects');
-  const go = (v: View) => { setView(v); setPop(null); setStageOpen(false); };
+  // On the Stage a page opens in the glass panel; with the Stage off (Ctrl Shift J) it is the whole window, as before.
+  const go = (v: View) => { setView(v); setPop(null); if (stageOpenRef.current) setPanelOpen(true); };
+  const backToStage = () => { setPop(null); setPanelOpen(false); setStageOpen(true); };
   const openSpace = (id: SpaceId) => { setSpace(id); go('workspace'); };
   const [boardShow, setBoardShow] = useState<BoardShow>('active');
   const [historyOpen, setHistoryOpen] = useState<boolean>(() => { try { return localStorage.getItem('pandesh.v2.history') !== '0'; } catch { return true; } });
@@ -125,7 +131,7 @@ export function App() {
   };
   // The three places that are always in the sidebar. Every other page is still here: under a tab, in the palette (Ctrl K), or by asking.
   const rail: Array<{ id: string; label: string; text: string; icon: IconName; current: boolean; badge?: number; onClick: () => void }> = [
-    { id: 'home', label: 'Home — talk to Pandesh (Ctrl Shift J)', text: 'Home', icon: 'orb', current: stageOpen, onClick: () => { setPop(null); setStageOpen(true); } },
+    { id: 'home', label: 'Home — talk to Pandesh (Ctrl Shift J)', text: 'Home', icon: 'orb', current: stageOpen && !panelOpen, onClick: backToStage },
     { id: 'chat', label: 'Chat — type to Pandesh and see your chats', text: 'Chat', icon: 'chat', current: !stageOpen && place === 'home', onClick: () => go('chat') },
     { id: 'work', label: needs ? `Work — ${needs} need you` : 'Work — everything Pandesh is doing', text: 'Work', icon: 'board', current: place === 'work', badge: needs, onClick: () => openWork(needs ? 'active' : lastWorkTab()) },
     { id: 'settings', label: 'Settings — connections, models, tools, permissions, diagnostics', text: 'Settings', icon: 'gear', current: place === 'settings', onClick: () => openSettings() },
@@ -190,7 +196,7 @@ export function App() {
   const [mailScreen, setMailScreen] = useState<{ screen: string; n: number } | null>(null);
 
   const paletteEntries: PaletteEntry[] = useMemo(() => [
-    { group: 'GO TO', label: 'Home: talk to Pandesh', words: 'stage jarvis voice orb talk', run: () => setStageOpen(true) },
+    { group: 'GO TO', label: 'Home: talk to Pandesh', words: 'stage jarvis voice orb talk', run: backToStage },
     { group: 'GO TO', label: 'Chat', words: 'type history conversations', run: () => go('chat') },
     { group: 'WORK', label: 'Work: Active tasks (board)', run: () => openWork('active') },
     { group: 'WORK', label: 'Work: Completed tasks and results', run: () => openWork('completed') },
@@ -241,8 +247,12 @@ export function App() {
   const openChat = (id: string | null) => { setOpenConversationId(id); go('chat'); };
   const brief = useBrief(snapshot, refresh, () => openWork('active'), counts ? `${counts.needsYou}:${counts.inProgress}:${counts.stuck}:${counts.doneToday}:${counts.failedToday}` : '');
 
+  const panelTitle = place === 'home' ? 'Chat' : place === 'work' ? 'Work' : place === 'settings' ? 'Settings' : 'Pandesh';
+  const pops = pop === 'palette' ? <Palette entries={paletteEntries} onClose={closePop} />
+    : pop === 'feedback' ? <UsabilityDialog where={place === 'app' ? view : `${place}/${view}`} onClose={closePop} /> : null;
+
   return (
-    <div className={`app${narrow ? ' narrow' : ''}`}>
+    <div className={`app${narrow ? ' narrow' : ''}${stageOpen ? ' stage-home' : ''}${onPanel ? ' panel-open' : ''}`}>
       {!narrow && (
         <nav className={`rail${labels ? ' labels' : ''}`} aria-label="Main">
           {navButtons}
@@ -251,7 +261,13 @@ export function App() {
         </nav>
       )}
 
-      <div className="main" data-view={view} data-place={place}>
+      <div className="main" data-view={view} data-place={place} {...(stageOpen ? { role: 'dialog', 'aria-label': panelTitle } : {})}>
+        {stageOpen && (
+          <div className="stage-panel-head">
+            <span className="t">{panelTitle}</span>
+            <button type="button" onClick={() => setPanelOpen(false)} title="Back to Pandesh (Esc)">Back to Pandesh</button>
+          </div>
+        )}
         <PlaceTabs place={place} workTab={workTabOf(shown)} settingsTab={settingsTabOf(shown)} subs={subLinks(shown)} needs={needs} onWorkTab={openWork} onSettingsTab={openSettingsTab} onSub={openKey} />
         {view === 'chat' && (
           <div className="home">
@@ -288,12 +304,17 @@ export function App() {
           </div>
         )}
 
-        {pop === 'palette' && <Palette entries={paletteEntries} onClose={closePop} />}
-        {pop === 'feedback' && <UsabilityDialog where={place === 'app' ? view : `${place}/${view}`} onClose={closePop} />}
+        {!stageOpen && pops}
       </div>
 
       {stageOpen && <LiveStage snapshot={snapshot} refresh={refresh} overview={overview} wakeTurn={stageWake} onVoiceBusy={setVoiceBusy} needs={needs}
-        onGo={(where) => { setStageOpen(false); setVoiceBusy(false); if (where === 'chat') go('chat'); else if (where === 'work') openWork(needs ? 'active' : lastWorkTab()); else openSettings(); }} />}
+        current={onPanel ? (place === 'home' ? 'chat' : place === 'work' ? 'work' : place === 'settings' ? 'settings' : null) : null}
+        onGo={(where) => {
+          const now = onPanel ? (place === 'home' ? 'chat' : place) : null;
+          if (now === where) { setPanelOpen(false); return; } // the open panel's button closes it
+          if (where === 'chat') go('chat'); else if (where === 'work') openWork(needs ? 'active' : lastWorkTab()); else openSettings();
+        }} />}
+      {stageOpen && pops ? <div className="stage-pop">{pops}</div> : null}
 
       {narrow && (
         <nav className="bottom-bar" aria-label="Main">

@@ -807,3 +807,53 @@ button.home-chip:hover { background: var(--raised); }
 .needs-detail { font-size: 13.5px; color: var(--muted); }
 .needs-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .needs-note { flex: 0 0 auto; margin: 6px 40px 0; font-size: 14px; }
+
+/* Build 266: the Stage is home. Chat, Work and Settings open as a glass panel over it, in the Stage's colours. */
+.app.stage-home .rail, .app.stage-home .bottom-bar { display: none; }
+.app.stage-home .main { display: none; }
+.app.stage-home.panel-open .main {
+  display: flex; position: fixed; z-index: 1001; left: 20px; top: 72px; bottom: 20px; width: min(720px, 46vw);
+  border-radius: 22px; overflow: hidden;
+  /* Glass: the Stage shows through. Inner surfaces are tints, not boxes. */
+  --canvas: transparent; --surface: rgba(140,200,255,0.045); --raised: rgba(140,200,255,0.09);
+  --ink: #eaf4ff; --muted: #a8bad0; --faint: #6f8199; --faint-ink: #8698ae;
+  --pulse: #5cc8ff; --pulse-ink: #8ad8ff; --on-pulse: #04101c; --attention: #ffb347; --attention-ink: #ffc46e;
+  --verified: #8fb8ff; --verified-ink: #a9c8ff; --danger: #ff7a7a; --danger-ink: #ff9090;
+  --line: rgba(160,210,255,0.10); --attention-wash: rgba(255,179,71,0.09); --scrim: rgba(3,6,12,0.55);
+  --shadow: 0 18px 48px rgba(0,0,0,0.45);
+  color-scheme: dark; color: var(--ink);
+  background:
+    radial-gradient(120% 60% at 0% 0%, rgba(92,200,255,0.10), transparent 60%),
+    radial-gradient(90% 50% at 100% 100%, rgba(255,179,71,0.05), transparent 60%),
+    rgba(10,16,28,0.42);
+  backdrop-filter: blur(26px) saturate(150%);
+  border: 1px solid rgba(160,215,255,0.16);
+  box-shadow: 0 30px 80px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.08), inset 0 0 0 1px rgba(255,255,255,0.02);
+  animation: stage-panel-in 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.app.stage-home.panel-open .main * { scrollbar-width: thin; scrollbar-color: rgba(140,200,255,0.25) transparent; }
+.app.stage-home.panel-open .main ::-webkit-scrollbar { width: 8px; height: 8px; }
+.app.stage-home.panel-open .main ::-webkit-scrollbar-thumb { background: rgba(140,200,255,0.22); border-radius: 8px; }
+.app.stage-home.panel-open .main ::-webkit-scrollbar-track { background: transparent; }
+/* Cards and inputs inside: tinted, hairline-bordered, never a solid block. */
+.app.stage-home.panel-open .main input, .app.stage-home.panel-open .main textarea, .app.stage-home.panel-open .main select { background-color: rgba(140,200,255,0.05); }
+.app.stage-home.panel-open .main .btn, .app.stage-home.panel-open .main button.btn { background: rgba(140,200,255,0.06); border-color: rgba(160,215,255,0.18); }
+.app.stage-home.panel-open.narrow .main { left: 8px; right: 8px; width: auto; bottom: 8px; }
+@media (max-width: 760px) { .app.stage-home.panel-open .main { top: 112px; } }
+@keyframes stage-panel-in { from { opacity: 0; transform: translateX(-16px) scale(0.99); } to { opacity: 1; transform: none; } }
+/* One title: the panel's own tabs row is its header; Back sits in its corner. */
+.stage-panel-head { flex: 0 0 auto; display: flex; justify-content: flex-end; padding: 10px 12px 0; }
+.stage-panel-head .t { display: none; }
+.stage-panel-head button { font-size: 12px; color: var(--ink); background: rgba(140,200,255,0.08); border: 1px solid rgba(160,215,255,0.22); border-radius: 999px; padding: 4px 12px; backdrop-filter: blur(8px); }
+.stage-panel-head button:hover { background: rgba(92,200,255,0.18); border-color: rgba(92,200,255,0.6); }
+.stage-pop .scrim { position: fixed; z-index: 1003; }
+/* While a panel is open, the Stage keeps its orb and stars; its captions, text box and cards step aside. */
+body.stage-panel .pstage-captions, body.stage-panel .pstage-cards, body.stage-panel .pstage-tasks { opacity: 0; pointer-events: none; transition: opacity 0.2s; }
+/* Smaller, lighter type inside the glass (the old screens' sizes are scaled, not rewritten). */
+.app.stage-home.panel-open .main { font-family: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-weight: 350; letter-spacing: 0.01em; }
+.app.stage-home.panel-open .main > * { zoom: 0.9; }
+.app.stage-home.panel-open .main :is(h1, h2, h3, b, strong, [class*="title"]) { font-weight: 450; }
+.app.stage-home.panel-open .main :is(h1, h2, h3, [class*="title"]) { text-shadow: 0 0 18px rgba(92,200,255,0.18); }
+.app.stage-home.panel-open .main .place-tabs [aria-selected="true"] { color: #fff; text-shadow: 0 0 14px rgba(92,200,255,0.45); }
+.app.stage-home.panel-open .main .place-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.app.stage-home.panel-open .main .place-tabs > * { flex: 0 0 auto; }

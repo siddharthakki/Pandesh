@@ -27,6 +27,8 @@ export interface LiveStageProps {
   onGo: (where: 'chat' | 'work' | 'settings') => void;
   /** Things waiting on the owner (shown on the Work button). */
   needs?: number;
+  /** Build 266: the glass panel open over the Stage, if any (its button is marked and closes it). */
+  current?: 'chat' | 'work' | 'settings' | null;
   /** Listening or speaking: the wake word pauses meanwhile (as it does for the chat). */
   onVoiceBusy?: (busy: boolean) => void;
 }
@@ -37,7 +39,7 @@ const FOLLOW_UP_DELAY_MS = 700;
 /** Long answers also go on a card, so they can be read in full. */
 const CARD_AFTER_CHARS = 280;
 
-export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs = 0, onVoiceBusy }: LiveStageProps) {
+export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs = 0, current = null, onVoiceBusy }: LiveStageProps) {
   const controller = useMemo(() => createStageController(), []);
   const d = controller.dispatch;
   const [graph, setGraph] = useState<StageGraph>(() => buildLiveGraph({}));
@@ -228,6 +230,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     d({ type: 'wake' }); d({ type: 'mood', mood: 'idle' }); // awake, resting until spoken to
     const onKey = (e: KeyboardEvent) => {
       if (e.code !== 'Space' || e.repeat || (e.target as HTMLElement | null)?.closest?.('input,textarea,button,select')) return;
+      if (document.body.classList.contains('stage-panel')) return; // a glass panel is open: Space belongs to it
       e.preventDefault();
       if (vstate.current === 'speaking') voice.stopSpeaking(); else listen('mic');
     };
@@ -241,11 +244,11 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       controller={controller}
       graph={graph}
       menu={<nav className="pstage-menu" aria-label="Pandesh">
-        <button type="button" onClick={() => onGo('chat')} title="Type to Pandesh and see your chats">Chat</button>
-        <button type="button" onClick={() => onGo('work')} title={needs ? `Work — ${needs} need you` : 'Work — everything Pandesh is doing'}>
+        <button type="button" aria-current={current === 'chat' ? 'page' : undefined} onClick={() => onGo('chat')} title="Type to Pandesh and see your chats">Chat</button>
+        <button type="button" aria-current={current === 'work' ? 'page' : undefined} onClick={() => onGo('work')} title={needs ? `Work — ${needs} need you` : 'Work — everything Pandesh is doing'}>
           Work{needs ? <span className="pstage-badge" aria-label={`${needs} need you`}>{needs}</span> : null}
         </button>
-        <button type="button" onClick={() => onGo('settings')} title="Settings — connections, models, tools, permissions">Settings</button>
+        <button type="button" aria-current={current === 'settings' ? 'page' : undefined} onClick={() => onGo('settings')} title="Settings — connections, models, tools, permissions">Settings</button>
       </nav>}
       composer={<form className="pstage-type" onSubmit={(e) => {
         e.preventDefault();

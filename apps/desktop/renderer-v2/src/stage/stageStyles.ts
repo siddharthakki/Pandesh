@@ -32,6 +32,7 @@ export const STAGE_CSS = `
 .pstage-notice{font-size:12px;color:rgba(255,220,180,.85);max-width:320px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pstage-menu{display:flex;gap:4px;margin:0 auto 0 22px;align-items:center}
 .pstage-menu button{position:relative;font:inherit;font-size:12.5px;letter-spacing:.04em;color:rgba(232,244,242,.62);background:none;border:1px solid transparent;border-radius:999px;padding:5px 12px;cursor:pointer;transition:color .2s,border-color .2s,background .2s}
+.pstage-menu button[aria-current="page"]{color:#fff;border-color:rgba(92,200,255,.55);background:rgba(92,200,255,.14)}
 .pstage-menu button:hover{color:#fff;border-color:rgba(92,200,255,.35);background:rgba(92,200,255,.06)}
 .pstage-menu button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
 .pstage-badge{display:inline-grid;place-items:center;min-width:17px;height:17px;margin-left:6px;padding:0 4px;border-radius:999px;background:#ffb347;color:#1a1206;font-size:10.5px;font-weight:700;vertical-align:1px}
