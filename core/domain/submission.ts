@@ -331,7 +331,7 @@ export function submitRequest(db: CoreDatabase, input: SubmitRequestInput): Subm
       eventType: frozen.strippedKeys.length ? 'permission_escalation_rejected' : 'permission_frozen',
       actor: input.clientId,
       clientId: input.clientId,
-      metadata: { mode: frozen.permission.mode, authorizationIds: frozen.permission.authorizationIds, ...(frozen.strippedKeys.length ? { ignoredClientKeys: frozen.strippedKeys } : {}) },
+      metadata: { mode: frozen.permission.mode, authorizationIds: frozen.permission.authorizationIds, ...(frozen.permission.folderAutoIds?.length ? { folderAutoIds: frozen.permission.folderAutoIds } : {}), ...(frozen.permission.readPcIds?.length ? { readPcIds: frozen.permission.readPcIds } : {}),...(frozen.strippedKeys.length ? { ignoredClientKeys: frozen.strippedKeys } : {}) },
     });
     if (input.conversationId) {
       recordConversationTurn(db, {
