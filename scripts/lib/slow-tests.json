@@ -1,0 +1,18 @@
+{
+  "note": "Test files that take >10 s each. The PR lane (test-tiers unit, CI 'impacted' step) defers them unless the change edits the file itself or KARKEDIKHA_INCLUDE_SLOW=1; the full tier (nightly, before milestone releases) always runs them. Measured on CI, PR #190 run 47346925640, 2026-12-04. Speed one up and remove it here.",
+  "files": {
+    "apps/desktop/test/coreInstanceIsolation.test.ts": 84,
+    "src/test/suite/agentPanelAutonomousMode.test.ts": 60,
+    "core/test/governedCardsAnyClient.test.ts": 54,
+    "core/test/missionVerification.test.ts": 50,
+    "core/test/runtime.test.ts": 37,
+    "src/test/suite/repositoryContextBudget.test.ts": 30,
+    "core/test/m38CapabilityDispatchExactlyOnce.test.ts": 24,
+    "src/test/suite/baatKarCoreDurability.test.ts": 24,
+    "src/test/suite/conversationControlFlow.test.ts": 24,
+    "core/test/toolJournalExecutorContext.test.ts": 15,
+    "src/test/suite/durableConversationalContinuity.test.ts": 14,
+    "src/test/suite/coreClient.test.ts": 13,
+    "src/test/suite/m38CapabilityApprovalRestoration.test.ts": 11
+  }
+}
