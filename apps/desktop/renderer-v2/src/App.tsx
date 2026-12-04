@@ -5,6 +5,7 @@ import { parseV2Target } from './navigationTargets';
 import { Icon, useNarrow, type IconName } from './ui';
 import { Chat } from './Chat';
 import { Board, useTaskOverview, needsYouCount } from './Board';
+import { isOld } from './boardModel';
 import { Software } from './Software';
 import { Radar } from './Radar';
 import { Revenue } from './Revenue';
@@ -43,7 +44,8 @@ export function App() {
   const [theme, setTheme] = useState<string>(() => document.documentElement.dataset.theme ?? 'system');
   const opener = useRef<HTMLElement | null>(null);
 
-  const needs = needsYouCount(overview.data?.tasks ?? [], snapshot) + (overview.data?.workers?.length ?? 0);
+  // Build 263: a worker task waiting over a week is in Work's collapsed "Older" group, not counted as needing you.
+  const needs = needsYouCount(overview.data?.tasks ?? [], snapshot) + (overview.data?.workers ?? []).filter((w) => !isOld(w.since, Date.now())).length;
 
   // The wake word listens on every view: a detection opens the chat and starts a voice turn there.
   const [voiceBusy, setVoiceBusy] = useState(false);

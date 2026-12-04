@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText, onDesktopEvent, type QueuedCommand, type Snapshot, type TaskRow } from './bridge';
 import { Icon, elapsed, timeOf } from './ui';
-import { columnOf, needsYouCount as countNeeds, type Column } from './boardModel';
+import { ageText, columnOf, isOld, needsYouCount as countNeeds, shortReason, type Column } from './boardModel';
 import { BOARD_COLUMNS, type BoardShow } from './placesModel';
 import { isWorkerTask, normalizeWorker, type BridgeActivityItem } from './Missions';
 import { WorkerPanels } from './MissionControlPane';
@@ -111,60 +111,68 @@ export function Board({ overview, narrow, show, onOpenPalette, onOpenConversatio
     overview.refresh();
   };
 
+  // Build 263 "Simple Pandesh": one stacked list. Empty groups are left out, worker tasks waiting over a week go to a
+  // collapsed "Older" group, and each card says its state in one line with the reason's first sentence ("Why" for more).
+  const now = workerNow;
+  const freshWorkers = workers.filter((w) => !isOld(w.since, now));
+  const oldWorkers = workers.filter((w) => isOld(w.since, now));
+  const reason = (text: string | null | undefined, cls = 'failure') => {
+    const r = shortReason(text);
+    if (!r.short) return null;
+    return r.more
+      ? <details className="why"><summary className={cls}>{r.short} <span className="muted">Why</span></summary><span className="evidence" style={{ display: 'block', whiteSpace: 'pre-wrap' }}>{String(text)}</span></details>
+      : <span className={cls}>{r.short}</span>;
+  };
+  const workerCard = (w: WorkerAttention) => (
+    <article key={w.storyId} className="card needs-you" data-story-id={w.storyId} data-status={w.state}>
+      <span className="title clamp-2">{w.title || 'Worker task'}</span>
+      <span className="meta"><span>{w.state === 'failed' ? 'Stopped' : 'Waiting for your review'} · {ageText(w.since, now)}</span><span>· {w.agent}</span></span>
+      {reason(w.reason)}
+      {retryNote(w) && <span className="meta" role="status">{retryNote(w)}</span>}
+      <div className="actions">
+        {w.canRetry && w.state === 'failed' && <button type="button" className="btn small" onClick={() => void retryWorker(w)}>Retry</button>}
+        {w.conversationId && <button type="button" className="btn small" onClick={() => onOpenConversation(w.conversationId!)}>{w.state === 'failed' ? 'Open chat' : 'Review in chat'}</button>}
+      </div>
+    </article>
+  );
+  const groupSize = (c: Column) => byCol(c).length + (c === 'queued' ? queued.length : 0) + (c === 'needs' ? freshWorkers.length : 0)
+    + (c === 'running' ? workerWork.running.length : c === 'completed' ? workerWork.completed.length : c === 'failed' ? workerWork.failed.length : 0);
+  const shownColumns = columns.filter((c) => groupSize(c.id) > 0);
+
   return (
     <>
       <div className="topbar">
-        <span className="title" style={{ color: 'var(--ink)', fontWeight: 600 }}>{show === 'completed' ? 'Tasks that ended' : show === 'active' ? 'Tasks still open' : 'Board'}</span>
+        <span className="title" style={{ color: 'var(--ink)', fontWeight: 600 }} title={overview.loadedAt ? `From Core task records, updated ${timeOf(new Date(overview.loadedAt).toISOString())}` : undefined}>{show === 'completed' ? 'Tasks that ended' : show === 'active' ? 'Tasks still open' : 'Board'}</span>
         <span className="grow" />
         <button type="button" className="search-btn" title="Search everything (Ctrl K)" onClick={onOpenPalette}><Icon name="search" size={16} /><span>Search</span>{!narrow && <kbd>Ctrl K</kbd>}</button>
       </div>
       <div className="board">
-        <div className="board-head">
-          <span className="muted">From Core task records{overview.loadedAt ? ` · updated ${timeOf(new Date(overview.loadedAt).toISOString())}` : ''}. Running means a worker holds the task right now.</span>
-        </div>
         {overview.error && <div className="notice error" role="alert" style={{ marginBottom: 12 }}>Could not read tasks from Core: {overview.error} Showing the last known state; nothing below is confirmed as running.</div>}
         {!overview.data && !overview.error && <div className="notice" role="status">Reading tasks from Core…</div>}
+        {overview.data && shownColumns.length === 0 && <p className="muted" role="status">{show === 'completed' ? 'Nothing has ended yet.' : 'Nothing open right now.'}</p>}
         {overview.data && (
-          <div className="columns">
-            {columns.map((c) => {
+          <div className="columns stacked">
+            {shownColumns.map((c) => {
               const items = byCol(c.id);
               const extra = c.id === 'queued' ? queued : [];
-              const waiting = c.id === 'needs' ? workers : [];
+              const waiting = c.id === 'needs' ? freshWorkers : [];
               const workerCards = c.id === 'running' ? workerWork.running : c.id === 'completed' ? workerWork.completed : c.id === 'failed' ? workerWork.failed : [];
               return (
                 <section key={c.id} className="column" aria-label={c.label}>
-                  <h2>{c.label} <span className="count">{items.length + extra.length + waiting.length + workerCards.length}</span></h2>
-                  {items.length + extra.length + waiting.length + workerCards.length === 0 && <div className="empty">None</div>}
+                  <h2>{c.label} <span className="count">{groupSize(c.id)}</span></h2>
                   <WorkerPanels items={workerCards} now={workerNow} onChanged={overview.refresh} />
-                  {waiting.map((w) => (
-                    <article key={w.storyId} className="card needs-you" data-story-id={w.storyId} data-status={w.state}>
-                      <span className="title">{w.title || 'Worker task'}</span>
-                      <span className="meta"><span>{w.agent} worker</span><span>· {w.state === 'failed' ? 'stopped and needs you since' : 'waiting for your review since'} {timeOf(w.since)} {new Date(w.since).toLocaleDateString()}</span></span>
-                      <span className="failure">{w.reason}</span>
-                      {w.timeline.length > 0 && (
-                        <details>
-                          <summary className="meta">What happened ({w.timeline.length} recorded events)</summary>
-                          {w.timeline.map((e, i) => <span key={i} className="evidence" style={{ display: 'block' }}>{timeOf(e.at)} · {e.event.replace(/-/g, ' ')}{e.text ? `: ${e.text}` : ''}</span>)}
-                        </details>
-                      )}
-                      {retryNote(w) && <span className="meta" role="status">{retryNote(w)}</span>}
-                      <div className="actions">
-                        {w.canRetry && w.state === 'failed' && <button type="button" className="btn small" onClick={() => void retryWorker(w)}>Retry</button>}
-                        {w.conversationId && <button type="button" className="btn small" onClick={() => onOpenConversation(w.conversationId!)}>{w.state === 'failed' ? 'Open chat' : 'Review in chat'}</button>}
-                      </div>
-                    </article>
-                  ))}
+                  {waiting.map(workerCard)}
                   {items.map((t) => (
                     <article key={t.attemptId} className={`card${c.id === 'needs' ? ' needs-you' : ''}`} data-attempt-id={t.attemptId} data-status={t.status}>
-                      <span className="title">{t.title || 'Untitled task'}</span>
-                      <span className="meta">
-                        <span>{t.worker}</span>
-                        {t.model && <span>· {t.model}</span>}
-                        <span>· {c.id === 'running' ? `running ${elapsed(t.elapsedMs)}` : c.id === 'completed' || c.id === 'failed' ? `${t.status} ${timeOf(t.completedAt)}` : `since ${timeOf(t.createdAt)}`}</span>
+                      <span className="title clamp-2">{t.title || 'Untitled task'}</span>
+                      <span className="meta" title={[t.worker, t.model].filter(Boolean).join(' · ')}>
+                        <span>{c.id === 'running' ? `Running · ${elapsed(t.elapsedMs)}` : c.id === 'completed' ? `Done · ${ageText(t.completedAt, now)}` : c.id === 'failed' ? `${t.status === 'cancelled' ? 'Stopped' : 'Did not finish'} · ${ageText(t.completedAt, now)}` : c.id === 'needs' ? `Waiting for your OK · ${ageText(t.createdAt, now)}` : `${c.id === 'queued' ? 'Queued' : 'Stuck'} · ${ageText(t.lastEventAt ?? t.createdAt, now)}`}</span>
                       </span>
-                      {t.activity && !(t.failureReason && t.failureReason.startsWith(t.activity.slice(0, 40))) && t.activity.toLowerCase() !== t.status && <span className="evidence">{t.activity}{t.lastEventAt ? ` · ${timeOf(t.lastEventAt)}` : ''}</span>}
-                      {c.id === 'blocked' && <span className="failure">{stale && ['running', 'validating', 'cancelling'].includes(t.status) ? `Core is not answering — last seen running at ${timeOf(overview.loadedAt ? new Date(overview.loadedAt).toISOString() : null)}. Status unknown until it reconnects.` : blockedReason(t)}</span>}
-                      {c.id === 'failed' && t.failureReason && <span className="failure">{t.failureReason}</span>}
+                      {c.id === 'running' && t.activity && t.activity.toLowerCase() !== t.status && <span className="evidence">{shortReason(t.activity, 100).short}</span>}
+                      {c.id === 'blocked' && (stale && ['running', 'validating', 'cancelling'].includes(t.status)
+                        ? <span className="failure">Core is not answering; status unknown until it reconnects.</span>
+                        : reason(blockedReason(t)))}
+                      {c.id === 'failed' && t.failureReason && reason(t.failureReason)}
                       {notes[t.attemptId] && <span className="meta" role="status">{notes[t.attemptId]}</span>}
                       <div className="actions">
                         {t.conversationId && <button type="button" className="btn small" onClick={() => onOpenConversation(t.conversationId!)}>{c.id === 'needs' ? 'Review in chat' : c.id === 'failed' || c.id === 'blocked' ? 'View details' : c.id === 'completed' ? 'Open result' : 'Open chat'}</button>}
@@ -183,6 +191,12 @@ export function Board({ overview, narrow, show, onOpenPalette, onOpenConversatio
                 </section>
               );
             })}
+            {oldWorkers.length > 0 && show !== 'completed' && (
+              <details className="column older" aria-label="Older tasks">
+                <summary><h2 style={{ display: 'inline-flex' }}>Older than a week <span className="count">{oldWorkers.length}</span></h2></summary>
+                {oldWorkers.map(workerCard)}
+              </details>
+            )}
           </div>
         )}
       </div>

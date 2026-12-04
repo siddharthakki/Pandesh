@@ -6,6 +6,7 @@ import type { MissionView, StepView } from './missionModel';
 import type { BridgeActivityItem } from './Missions';
 import { changeCounts, changeFlag, changeStatusLabel, changeSummary, eventAge, eventLabel, groupWorkers, plainProgress, workerControls, type ChangeDiffView, type WorkerEvent } from './workerModel';
 import { DiffView } from './Activity';
+import { shortReason } from './boardModel';
 
 const DONE = new Set(['completed', 'failed', 'cancelled']);
 
@@ -17,6 +18,8 @@ const DONE = new Set(['completed', 'failed', 'cancelled']);
 export function WorkerPanels({ items, now, onChanged, compact = false }: { items: BridgeActivityItem[]; now: number; onChanged: () => void; /** In the chat: a short card (what it is doing, what needs you); the full panel with its execution log is in Work. */ compact?: boolean }) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [diffOpen, setDiffOpen] = useState<Record<string, boolean>>({});
+  /** Build 263: finished tasks open their details only on request. */
+  const [details, setDetails] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<{ id: string; text: string; error?: boolean } | null>(null);
   const groups = groupWorkers(items);
@@ -74,6 +77,11 @@ export function WorkerPanels({ items, now, onChanged, compact = false }: { items
                   {compact ? (
                     // In the chat: one plain sentence. The raw events, branch and log are in Work.
                     <p className={`worker-latest${age.quiet && live ? ' attention' : ''}`} data-testid="worker-progress">{plainProgress(b, b.stateLabel)}{age.quiet && live ? ' · no news for a while' : ''}</p>
+                  ) : !live && !details[b.id] ? (
+                    // Build 263: a finished task is one sentence; everything else is one click away.
+                    <p className="mission-summary">{shortReason(workerOutcome(b)).short}{' '}
+                      <button type="button" className="btn link small" aria-expanded={false} onClick={() => setDetails({ ...details, [b.id]: true })}>Details</button>
+                    </p>
                   ) : (
                     <>
                       {b.branch && <p className="worker-age" data-testid="worker-branch">Branch {b.branch} · isolated worktree</p>}
@@ -121,7 +129,7 @@ export function WorkerPanels({ items, now, onChanged, compact = false }: { items
                       ))}
                     </div>
                   )}
-                  {!compact && (
+                  {!compact && (live || details[b.id]) && (
                     <>
                       <button type="button" className="btn link small" aria-expanded={open[b.id] === true} onClick={() => setOpen({ ...open, [b.id]: !open[b.id] })}>
                         {open[b.id] ? 'Hide execution log' : `Show full execution log (${b.eventCount} event${b.eventCount === 1 ? '' : 's'})`}
