@@ -4235,7 +4235,33 @@ export class DesktopSession {
         pending: false,
       };
     }
+    // Build 262: Auto folders and "Search this PC" hold in every chat, with or without a conversation.
+    if (this.client && typeof this.client.getFolderPermissions === 'function') {
+      const scoped = await this.client.getFolderPermissions().catch(() => null);
+      if (scoped) {
+        this.permission = {
+          ...this.permission,
+          autoFolders: scoped.autoFolders.filter((g) => g.folder).map((g) => ({ id: g.id, folder: g.folder as string })),
+          readPc: scoped.readPc,
+        };
+      }
+    }
     this.emit({ kind: 'status', at: nowIso(), summary: `Permission mode: ${this.permission.mode}` });
+  }
+
+  /** Build 262: Auto on the current workspace folder (on: a person's choice in the app; Core refuses anyone else). */
+  async setFolderAuto(on: boolean): Promise<DesktopSnapshot> {
+    if (!this.folder) throw new Error('Choose a folder first.');
+    if (on && this.workspaceAccess === 'read') throw new Error('This folder is read-only. Allow writing first, then turn on Auto.');
+    await this.requireClient().setFolderAuto(this.folder, on);
+    await this.refreshPermission();
+    return this.snapshot();
+  }
+
+  async setReadPc(on: boolean): Promise<DesktopSnapshot> {
+    await this.requireClient().setReadPc(on);
+    await this.refreshPermission();
+    return this.snapshot();
   }
 
   /** Sets the mode for the conversation's next turns, and in Auto records the standing authorization the user granted. */

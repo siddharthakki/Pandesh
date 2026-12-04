@@ -144,6 +144,7 @@ kbd { font-family: var(--font-mono); font-size: 12px; color: var(--muted); borde
 .folder-chip .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder-chip:hover:not(:disabled), .folder-chip[aria-expanded="true"] { color: var(--ink); }
 .folder-chip.read-only { border-color: var(--verified); color: var(--ink); }
+.folder-chip.auto { border-color: var(--accent, var(--ink)); color: var(--ink); font-weight: 600; }
 .folder-chip.none { border-style: dashed; }
 .narrow .folder-chip { max-width: 160px; }
 .folder-menu { width: 380px; max-height: min(70vh, 560px); overflow-y: auto; z-index: 30; }

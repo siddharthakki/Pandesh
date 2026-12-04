@@ -1827,7 +1827,7 @@ export class PiAgentEngine implements EngineAdapter {
       // Desktop are read-only searchable without a card. Core judges the real folders against the grant; a cloud turn never takes this path.
       if (!cloudTarget) {
         const standing = decidePermission(db, { attemptIds: [attemptId], toolName: 'request_search_permission', arguments: { proposedRoots: unauthRoots }, mutating: false, workspaceRoot: selectedWorkspace || null });
-        if (standing.decision === 'auto_authorize' && standing.category === 'read_user_folders') {
+        if (standing.decision === 'auto_authorize' && (standing.category === 'read_user_folders' || standing.category === 'read_pc')) {
           let autoApprovalId: string | undefined;
           try {
             mutateWithBroadcast(db, broadcaster, () => {

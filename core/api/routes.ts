@@ -1703,8 +1703,38 @@ export function buildRouter(
       maxMinutes: permissionModes.MAX_AUTHORIZATION_MINUTES,
       // Build 247: remembered folder reads apply to every conversation, so every conversation lists them.
       folderGrants: permissionModes.activeFolderReadGrants(ctx.db),
+      // Build 262: Auto folders and "search this PC" apply to every conversation until the person turns them off.
+      autoFolders: permissionModes.activeFolderAutoGrants(ctx.db),
+      readPc: permissionModes.activeReadPcGrants(ctx.db).length > 0,
     },
   }));
+
+  router.get('/v1/permission/folders', (ctx) => ({
+    status: 200,
+    body: { autoFolders: permissionModes.activeFolderAutoGrants(ctx.db), readPc: permissionModes.activeReadPcGrants(ctx.db).length > 0 },
+  }));
+
+  router.post('/v1/permission/folder-auto', (ctx) => {
+    const key = requireIdempotencyKey(ctx);
+    const body = asRecord(ctx.body);
+    return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'permission.folder_auto' }, ctx.body, () =>
+      withRuntimeBroadcast(ctx, broadcaster, () => ({
+        status: 200,
+        body: permissionModes.setFolderAuto(ctx.db, { folder: requireString(body, 'folder'), on: body.on === true, actor: ctx.actor, hostVerified: isTrustedHostCaller(ctx) }),
+      })),
+    );
+  });
+
+  router.post('/v1/permission/read-pc', (ctx) => {
+    const key = requireIdempotencyKey(ctx);
+    const body = asRecord(ctx.body);
+    return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'permission.read_pc' }, ctx.body, () =>
+      withRuntimeBroadcast(ctx, broadcaster, () => ({
+        status: 200,
+        body: permissionModes.setReadPc(ctx.db, { on: body.on === true, actor: ctx.actor, hostVerified: isTrustedHostCaller(ctx) }),
+      })),
+    );
+  });
 
   router.post('/v1/conversations/:id/permission-mode', (ctx, match) => {
     const key = requireIdempotencyKey(ctx);
