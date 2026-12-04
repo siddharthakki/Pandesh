@@ -125,6 +125,16 @@ describe('the assistant brief — Home', () => {
     expect(items.some((i) => i.kind === 'task_failed')).toBe(true);
   });
 
+  it('Build 263 "one Inbox": an approval older than a day is still waiting, not hidden', () => {
+    const sub = submit('Write the old report');
+    transitionAttempt(db, sub.attempt.id, { toStatus: 'running', actor: 'test' });
+    const approval = createApproval(db, { attemptId: sub.attempt.id, kind: 'mutation', summary: { toolName: 'write_file' }, actor: 'test' });
+    db.run('UPDATE approvals SET requestedAt = ? WHERE id = ?', [new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(), approval.id]);
+
+    const items = buildAssistantHomeItems(db);
+    expect(items.filter((i) => i.kind === 'approval').map((i) => i.source.reference)).toContain(approval.id);
+  });
+
   it('reports an actionable failure and an interruption with their real state', () => {
     const failed = submit('Build the report');
     failAttempt(db, failed.attempt.id, { failureReason: 'the model refused', actor: 'test' });
