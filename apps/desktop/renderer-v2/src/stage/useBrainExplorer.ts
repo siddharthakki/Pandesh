@@ -106,6 +106,7 @@ export function useBrainExplorer(
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement | null)?.closest?.('input,textarea,[contenteditable="true"]')) return;
+      if (document.body.classList.contains('stage-panel')) return; // Build 266: keys belong to the glass panel while it is open
       const engine = controller.engine; if (!engine) return;
       if (e.key === '+' || e.key === '=') { engine.zoomBy(1.25); syncExplored(); }
       else if (e.key === '-' || e.key === '_') { engine.zoomBy(0.8); syncExplored(); }

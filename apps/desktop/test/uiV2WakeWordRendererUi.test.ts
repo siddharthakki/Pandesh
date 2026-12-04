@@ -329,10 +329,26 @@ describe('UI v2 wake word — end to end in the renderer', () => {
     expect(await screen.findByRole('application', { name: 'Pandesh Stage' })).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'Type to Pandesh' })).toBeTruthy(); // typing works on the Stage too
     expect(screen.queryByRole('button', { name: /^Stage/ })).toBeNull(); // no separate "Stage" place any more
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'Pandesh' })).getByRole('button', { name: 'Chat' }));
+    // Build 266: Chat opens as a glass panel over the Stage; the Stage stays alive behind it.
+    const stageMenu = () => within(screen.getByRole('navigation', { name: 'Pandesh' }));
+    fireEvent.click(stageMenu().getByRole('button', { name: 'Chat' }));
     expect(await screen.findByRole('textbox', { name: 'Message Pandesh' })).toBeTruthy();
-    expect(screen.queryByRole('application', { name: 'Pandesh Stage' })).toBeNull();
-    fireEvent.click(screen.getAllByRole('button', { name: /^Home — talk to Pandesh/ })[0]);
-    expect(await screen.findByRole('application', { name: 'Pandesh Stage' })).toBeTruthy();
+    expect(screen.getByRole('application', { name: 'Pandesh Stage' })).toBeTruthy();
+    expect(document.querySelector('.app')!.classList.contains('panel-open')).toBe(true);
+    expect(stageMenu().getByRole('button', { name: 'Chat' }).getAttribute('aria-current')).toBe('page');
+    // Work replaces Chat in the panel; its own button closes it again.
+    fireEvent.click(stageMenu().getByRole('button', { name: /^Work/ }));
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Work' })).toBeTruthy());
+    fireEvent.click(stageMenu().getByRole('button', { name: /^Work/ }));
+    await waitFor(() => expect(document.querySelector('.app')!.classList.contains('panel-open')).toBe(false));
+    // Esc and "Back to Pandesh" close the panel too.
+    fireEvent.click(stageMenu().getByRole('button', { name: 'Settings' }));
+    await waitFor(() => expect(document.querySelector('.app')!.classList.contains('panel-open')).toBe(true));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(document.querySelector('.app')!.classList.contains('panel-open')).toBe(false));
+    fireEvent.click(stageMenu().getByRole('button', { name: 'Chat' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to Pandesh' }));
+    await waitFor(() => expect(document.querySelector('.app')!.classList.contains('panel-open')).toBe(false));
+    expect(screen.getByRole('application', { name: 'Pandesh Stage' })).toBeTruthy();
   });
 });
