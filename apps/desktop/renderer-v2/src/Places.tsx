@@ -86,7 +86,7 @@ export function HomeStatus({ counts, loading, error, brief, onOpen, onNote }: {
 }) {
   const part = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   const [open, setOpen] = useState(false);
-  // Only what asks something of the person: a running task and a finished result are in the other chips.
+  // Only what asks something of the person: running and finished work stays in Work (Build 263).
   const items = (brief.items ?? []).filter((i) => needsThePerson(i));
   const total = needsYouTotal(items.map((i) => i.kind), counts?.needsYou ?? 0);
   const timeOf = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };

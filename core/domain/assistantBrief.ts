@@ -210,12 +210,11 @@ function conversationActions(conversationId: string | null): AssistantBriefActio
 }
 
 /**
- * The three (at most) things Pandesh puts in front of the operator on launch.
+ * What Pandesh puts in front of the operator on launch.
  *
- * Priority is fixed and observable: a pending approval first, then an
- * actionable failure or interruption, then a recently completed result. A
- * running task fills a free slot because it shows real progress. Each category
- * contributes at most one item, so the list never becomes a wall of cards.
+ * Priority is fixed and observable: every pending approval first (Build 263's one Inbox), then an actionable failure or
+ * interruption, then a recently completed result. A running task fills a free slot because it shows real progress. The
+ * non-approval categories contribute at most one item each, so the list never becomes a wall of cards.
  */
 export function buildAssistantHomeItems(db: CoreDatabase, options: AssistantBriefOptions = {}): AssistantBriefItem[] {
   const nowMs = options.nowMs ?? Date.now();
