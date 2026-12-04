@@ -14,6 +14,8 @@ interface Connector { id: string; label?: string; state?: string; status?: strin
 
 type Tab = 'now' | 'tools' | 'agents' | 'mcp' | 'tests' | 'connectors';
 const TABS: Array<[Tab, string]> = [['now', 'Can do now'], ['tools', 'Tools'], ['agents', 'Agents × Tools'], ['mcp', 'MCP servers'], ['tests', 'Capability tests'], ['connectors', 'Connectors']];
+/** Build 263 "Simple Pandesh": the everyday tabs; the rest appear under Advanced. */
+const EVERYDAY_TABS: ReadonlySet<Tab> = new Set(['now', 'tools']);
 const cell: React.CSSProperties = { padding: '8px 10px', borderBottom: '1px solid var(--line)', textAlign: 'left', verticalAlign: 'top', fontSize: 14 };
 const head: React.CSSProperties = { ...cell, color: 'var(--muted)', fontWeight: 600, fontSize: 12.5, position: 'sticky', top: 0, background: 'var(--canvas)' };
 const mono: React.CSSProperties = { fontFamily: 'var(--font-mono)', fontSize: 13 };
@@ -22,6 +24,7 @@ const STATUS_TONE: Record<string, string> = { working: 'var(--verified-ink)', in
 export function ToolsHub({ narrow, initialTab, onOpenView }: { narrow: boolean; initialTab?: { tab: Tab; n: number } | null; onOpenView?: (view: 'connections') => void }) {
   const [hub, setHub] = useState<Hub | null>(null);
   const [tab, setTab] = useState<Tab>(initialTab?.tab ?? 'now');
+  const [advanced, setAdvanced] = useState(false);
   // Opened on a tab by navigate_to ("show my connected services").
   useEffect(() => { if (initialTab) setTab(initialTab.tab); }, [initialTab?.n]);
   const [q, setQ] = useState('');
@@ -61,9 +64,10 @@ export function ToolsHub({ narrow, initialTab, onOpenView }: { narrow: boolean; 
         <p style={{ margin: 0, color: 'var(--muted)', fontSize: 14 }}>What Pandesh can use, who may use it, and evidence that it works. Read from Core's registries; permissions come from the same rules Core enforces.</p>
         {error && <div className="notice error" role="alert">{error}</div>}
         <div role="tablist" aria-label="Tools & Skills" style={{ display: 'flex', gap: 4, flexWrap: 'wrap', borderBottom: '1px solid var(--line)' }}>
-          {TABS.map(([id, label]) => (
+          {TABS.filter(([id]) => advanced || EVERYDAY_TABS.has(id) || id === tab).map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} style={{ height: 38, padding: '0 12px', border: 0, borderBottom: `2px solid ${tab === id ? 'var(--pulse)' : 'transparent'}`, background: 'transparent', color: tab === id ? 'var(--ink)' : 'var(--muted)', fontWeight: tab === id ? 600 : 400 }}>{label}</button>
           ))}
+          <button type="button" className="btn link small" aria-pressed={advanced} style={{ marginLeft: 'auto' }} onClick={() => setAdvanced(!advanced)}>{advanced ? 'Fewer' : 'Advanced'}</button>
         </div>
         {tab === 'now' && <CapabilityExplorer narrow={narrow} {...(onOpenView ? { onOpenView } : {})} />}
         {tab !== 'now' && !hub && !error && <div className="notice" role="status">Reading Core's registries…</div>}

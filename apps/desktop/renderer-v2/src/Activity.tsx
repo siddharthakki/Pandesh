@@ -4,6 +4,7 @@ import { elapsed, timeOf } from './ui';
 import { describePhase, type RunState } from './runModel';
 import { buildTimeline, entryFromActivity, whoIsWorking, type TimelineEntry } from './timelineModel';
 import { maskSecrets } from '../../../../core/shared/secretMask';
+import { shortReason } from './boardModel';
 
 /**
  * The Activity/Preview aside. One chronological timeline of what Core and the host recorded for the request: model
@@ -78,16 +79,19 @@ function StepDetail({ a, tech, onOpen }: { a: WorkspaceActivity; tech: boolean; 
   );
 }
 
-function Row({ e, now, tech, open, onToggle, onOpen }: { e: TimelineEntry; now: number; tech: boolean; open: boolean; onToggle: () => void; onOpen: (fn: () => Promise<{ opened: boolean }>, what: string) => void }) {
+function Row({ e, now, tech, open, onToggle, onOpen, retried = false }: { e: TimelineEntry; now: number; tech: boolean; open: boolean; onToggle: () => void; onOpen: (fn: () => Promise<{ opened: boolean }>, what: string) => void; /** Build 263: this failed step was tried again and then worked. */ retried?: boolean }) {
   const expandable = hasDetail(e.activity);
   const end = e.endedAt ?? (e.state === 'running' ? now : undefined);
-  const tail = [e.state === 'running' ? 'running' : e.state === 'ok' ? 'done' : e.state, end !== undefined && e.kind !== 'outcome' ? elapsed(Math.max(0, end - e.at)) : ''].filter(Boolean).join(' · ');
+  const tail = [retried ? 'retried, then done' : e.state === 'running' ? 'running' : e.state === 'ok' ? 'done' : e.state, end !== undefined && e.kind !== 'outcome' ? elapsed(Math.max(0, end - e.at)) : ''].filter(Boolean).join(' · ');
+  // Build 263: a reason in plain words is its first sentence; the full text (often Pandesh's guidance to the model) is technical.
+  const reasonText = e.reason ? maskSecrets(e.reason).text : '';
+  const reason = tech ? reasonText : shortReason(reasonText).short;
   const body = (
     <>
       <span className="tl-time">{e.at ? clock(e.at) : ''}</span>
-      <span className={`tl-dot ${e.state}`} aria-hidden="true" />
+      <span className={`tl-dot ${retried ? 'ok' : e.state}`} aria-hidden="true" />
       <span className="tl-label">{e.label}</span>
-      <span className={`tl-state ${e.state}`}>{tail}</span>
+      <span className={`tl-state ${retried ? 'ok' : e.state}`}>{tail}</span>
       {expandable && <span className="tl-chev" aria-hidden="true">{open ? '▾' : '▸'}</span>}
     </>
   );
@@ -96,7 +100,7 @@ function Row({ e, now, tech, open, onToggle, onOpen }: { e: TimelineEntry; now: 
       {expandable
         ? <button type="button" className="tl-row" aria-expanded={open} onClick={onToggle}>{body}</button>
         : <div className="tl-row static">{body}</div>}
-      {e.reason && (e.state === 'failed' || e.state === 'blocked' || e.state === 'cancelled') && <div className="tl-reason">{maskSecrets(e.reason).text}</div>}
+      {reason && (e.state === 'failed' || e.state === 'blocked' || e.state === 'cancelled') && (!retried || tech) && <div className="tl-reason">{reason}</div>}
       {tech && e.facts.length > 0 && <div className="tl-mono tl-dim tl-facts">{e.facts.join(' · ')}</div>}
       {open && expandable && e.activity && <StepDetail a={e.activity} tech={tech} onOpen={onOpen} />}
     </li>
@@ -118,8 +122,10 @@ export function ActivityAside({ activities, conversationId, narrow, onClose, run
   for (const a of earlierByTask) { const t = taskOf(a); const last = earlier[earlier.length - 1]; if (last && last.task === t) last.items.push(a); else earlier.push({ task: t, items: [a] }); }
   const { entries, liveEventsMissing } = buildTimeline(run ?? null, currentSteps, { technical: tech });
   const live = Boolean(run && !run.outcome);
+  // Build 263: a failed step that a later step with the same name redid successfully is "retried", not a failure to read.
+  const retriedIds = new Set(entries.filter((e, i) => e.state === 'failed' && entries.slice(i + 1).some((l) => l.label === e.label && l.state === 'ok')).map((e) => e.id));
   // A failed step opens by itself: what went wrong is the first thing to read. A person's own toggle wins.
-  const isOpen = (e: TimelineEntry) => opened[e.id] ?? (e.state === 'failed' && hasDetail(e.activity));
+  const isOpen = (e: TimelineEntry) => opened[e.id] ?? (e.state === 'failed' && !retriedIds.has(e.id) && hasDetail(e.activity));
 
   useEffect(() => {
     if (!conversationId) { setArtifacts([]); return; }
@@ -143,10 +149,10 @@ export function ActivityAside({ activities, conversationId, narrow, onClose, run
         {note && <p role="status" className="tl-note">{note}</p>}
         <section aria-label={live ? 'Current request' : 'Last request'}>
           {(entries.length > 0 || !run) && <div className="tl-kicker">{live ? 'CURRENT REQUEST' : 'LAST REQUEST'}</div>}
-          {liveEventsMissing && <p className="tl-dim tl-note">These are the tool calls Pandesh saved. The model, approval and timing events are kept only while the window is open, so they are not listed here.</p>}
+          {liveEventsMissing && tech && <p className="tl-dim tl-note">These are the tool calls Pandesh saved. The model, approval and timing events are kept only while the window is open, so they are not listed here.</p>}
           {entries.length === 0 && <p className="tl-dim">{run ? 'Nothing has been recorded for this request yet.' : 'No steps yet.'}</p>}
           <ol className="tl-list">
-            {entries.map((e) => <Row key={e.id} e={e} now={tick} tech={tech} open={isOpen(e)} onToggle={() => setOpened((m) => ({ ...m, [e.id]: !isOpen(e) }))} onOpen={open} />)}
+            {entries.map((e) => <Row key={e.id} e={e} now={tick} tech={tech} open={isOpen(e)} retried={retriedIds.has(e.id)} onToggle={() => setOpened((m) => ({ ...m, [e.id]: !isOpen(e) }))} onOpen={open} />)}
           </ol>
           {!run && <button type="button" className="btn small tl-tech" aria-pressed={tech} onClick={() => setTech((t) => !t)}>{tech ? 'Hide technical details' : 'Technical details'}</button>}
         </section>

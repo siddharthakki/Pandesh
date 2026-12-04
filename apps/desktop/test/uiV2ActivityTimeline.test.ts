@@ -109,6 +109,9 @@ describe('activity panel', () => {
     fireEvent.click(row);
     expect(row.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('fine')).toBeTruthy();
+    // Build 263: the note about which events are kept is technical; it shows under Technical details.
+    expect(screen.queryByText(/kept only while the window is open/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Technical details' }));
     expect(screen.getByText(/kept only while the window is open/)).toBeTruthy();
   });
 
