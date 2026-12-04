@@ -86,6 +86,7 @@ import type { ConnectorId } from './shared/wireTypes';
 import { localRerouteEnvironment } from './runtime/autoRerouteRuntime';
 import { localInstalledModels } from './runtime/escalation';
 import { residentModels } from './runtime/ollamaResidency';
+import { warmChatModelOnce } from './runtime/modelWarmup';
 import { hasConnectorPermission, setConnectorPermission } from './domain/connectors';
 import { createCapabilityInventoryAdapter } from './runtime/capabilityInventory';
 import { createPcOrganizerAdapter } from './runtime/pcOrganizer';
@@ -607,6 +608,16 @@ async function main(): Promise<void> {
   prunePollKeys();
   const pruneTimer = setInterval(prunePollKeys, 3600_000);
   pruneTimer.unref();
+  // Build 262: load the last chat model once, 10 s after start, so the first message after a restart is not an 18 s load.
+  // Skips itself when a turn runs, Ollama holds a model or the GPU lacks room (modelWarmup.ts). Off in tests and with KARKEDIKHA_WARMUP=0.
+  if (!process.env.VITEST && process.env.KARKEDIKHA_WARMUP !== '0') {
+    const warmTimer = setTimeout(() => {
+      void warmChatModelOnce(db)
+        .then(({ decision, result }) => redactedLog(decision.warm ? `warm-up: ${decision.model} ${result?.ok ? `loaded in ${result.durationMs} ms` : `not loaded (${result?.error ?? 'unknown'})`}` : `warm-up skipped: ${decision.reason}`))
+        .catch((err) => redactedLog(`warm-up failed: ${err instanceof Error ? err.message : String(err)}`));
+    }, 10_000);
+    warmTimer.unref();
+  }
   // Build 235: authority no person decided in the app (granted by a token client before the boundary existed) is withdrawn.
   try {
     const sweep = retireUnprovenGrants(db);
