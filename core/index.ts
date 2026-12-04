@@ -69,9 +69,12 @@ import { closeAllBrowserSessions, reapOrphanedBrowsers } from './runtime/browser
 import { buildConnectorAdapters, CONNECTOR_CREDENTIAL_ENV } from './runtime/connectors/connectorDefinitions';
 import type { ConnectorAdapter } from './runtime/connectors/connectorCapability';
 import { createGwsGmailProbe, createGwsGmailExecutor, createGwsGmailPrepare, defaultGwsGmailConfigDir, type GwsGmailAdapterConfig, type GwsGmailDraftBindingStore } from './runtime/connectors/gwsGmailAdapter';
-import { getGmailAccessToken, getGmailAccountEmail, googleScopeGranted } from './runtime/connectors/gmailAccessTokenStore';
+import { getGmailAccessToken, getGmailAccountEmail, googleScopeGranted, listGoogleAccounts, runWithGoogleAccount } from './runtime/connectors/gmailAccessTokenStore';
+import type { ConnectorProbe } from './runtime/connectors/connectorCapability';
 import { scopeGoogleExecutor, scopeGooglePrepare } from './runtime/connectors/googleAccountScope';
 import { CALENDAR_EVENTS_SCOPE, createGwsCalendarExecutor, createGwsCalendarPrepare, createGwsCalendarProbe, defaultGwsCalendarConfigDir } from './runtime/connectors/gwsCalendarAdapter';
+import { DRIVE_READONLY_SCOPE, createGwsDriveExecutor, createGwsDrivePrepare, createGwsDriveProbe, defaultGwsDriveConfigDir } from './runtime/connectors/gwsDriveAdapter';
+import { TASKS_SCOPE, createGwsTasksExecutor, createGwsTasksPrepare, createGwsTasksProbe, defaultGwsTasksConfigDir } from './runtime/connectors/gwsTasksAdapter';
 import { recordGmailDraftBinding, getGmailDraftBinding } from './domain/gmailDrafts';
 import { createGmailOrganizeStore, createGmailTaskStore } from './domain/gmailChangePlans';
 import { terminalNotice } from './runtime/connectors/gmailTask';
@@ -284,6 +287,25 @@ function buildConnectorRegistry(dataDir: string, db: CoreDatabase): Map<Connecto
     hasCalendarScope: () => googleScopeGranted(CALENDAR_EVENTS_SCOPE),
     configDir: defaultGwsCalendarConfigDir(dataDir),
   };
+  const driveAdapterConfig = {
+    getAccessToken: () => getGmailAccessToken(),
+    getAccountEmail: () => getGmailAccountEmail(),
+    hasDriveScope: () => googleScopeGranted(DRIVE_READONLY_SCOPE),
+    configDir: defaultGwsDriveConfigDir(dataDir),
+  };
+  const tasksAdapterConfig = {
+    getAccessToken: () => getGmailAccessToken(),
+    getAccountEmail: () => getGmailAccountEmail(),
+    hasTasksScope: () => googleScopeGranted(TASKS_SCOPE),
+    configDir: defaultGwsTasksConfigDir(dataDir),
+  };
+  /** The connector counts as usable when ANY connected account granted the scope; the per-account check is in the tool. */
+  const anyGoogleAccountHas = (scope: string) => listGoogleAccounts().some((a) => a.scopes.includes(scope));
+  /** Probe on an account that granted the scope (the main account may not have it). */
+  const probeOnAccountWith = (scope: string, probe: ConnectorProbe): ConnectorProbe => (signal) => {
+    const holder = listGoogleAccounts().find((x) => x.scopes.includes(scope));
+    return holder ? runWithGoogleAccount(holder.accountEmail, () => probe(signal)) : probe(signal);
+  };
   const registry = buildConnectorAdapters({
     gmail: {
       isConnected: testGmailOverride?.isConnected ?? (() => getGmailAccountEmail() !== null),
@@ -301,6 +323,26 @@ function buildConnectorRegistry(dataDir: string, db: CoreDatabase): Map<Connecto
       probe: createGwsCalendarProbe(calendarAdapterConfig),
       executor: scopeGoogleExecutor(createGwsCalendarExecutor(calendarAdapterConfig)),
       prepare: scopeGooglePrepare(createGwsCalendarPrepare(calendarAdapterConfig)),
+    },
+    // Build 261: Drive (read-only) and Google Tasks on the same per-account token; each needs its own scope, which the
+    // owner turns on per account (Connections → Google → "Enable Drive & Tasks").
+    google_drive: {
+      isConnected: () => getGmailAccountEmail() !== null && anyGoogleAccountHas(DRIVE_READONLY_SCOPE),
+      notConfiguredReason: () => (getGmailAccountEmail() !== null
+        ? 'Google Drive is not enabled for any connected Google account. Connections → Google → "Enable Drive & Tasks".'
+        : 'Google is not connected. Connect Google to use Drive.'),
+      probe: probeOnAccountWith(DRIVE_READONLY_SCOPE, createGwsDriveProbe(driveAdapterConfig)),
+      executor: scopeGoogleExecutor(createGwsDriveExecutor(driveAdapterConfig)),
+      prepare: scopeGooglePrepare(createGwsDrivePrepare()),
+    },
+    google_tasks: {
+      isConnected: () => getGmailAccountEmail() !== null && anyGoogleAccountHas(TASKS_SCOPE),
+      notConfiguredReason: () => (getGmailAccountEmail() !== null
+        ? 'Google Tasks is not enabled for any connected Google account. Connections → Google → "Enable Drive & Tasks".'
+        : 'Google is not connected. Connect Google to use Google Tasks.'),
+      probe: probeOnAccountWith(TASKS_SCOPE, createGwsTasksProbe(tasksAdapterConfig)),
+      executor: scopeGoogleExecutor(createGwsTasksExecutor(tasksAdapterConfig)),
+      prepare: scopeGooglePrepare(createGwsTasksPrepare(tasksAdapterConfig)),
     },
   });
   if (testGmailOverride) {

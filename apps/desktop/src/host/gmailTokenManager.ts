@@ -24,6 +24,9 @@ import {
   type OpenExternal,
   GMAIL_MODIFY_SCOPE,
   inboxOrganizationScopes,
+  judgeReconsent,
+  reconsentScopes,
+  type GoogleService,
 } from './gmailOAuth';
 import {
   clearConnectorCredential,
@@ -273,6 +276,47 @@ export class GmailTokenManager {
     this.emit();
     this.scheduleRefresh(result.expiresAt);
     return this.getStatus();
+  }
+
+  /**
+   * Build 261: turns Google services (Drive, Tasks) on for the main account. Asks Google for the COMPLETE scope set the
+   * account should have (current + new; desktop apps get no incremental authorization), insists on the same account,
+   * and stores exactly what Google granted. When Google grants none of the new services, nothing is changed and the
+   * existing sign-in keeps working.
+   */
+  async enableServices(add: readonly GoogleService[]): Promise<{ enabled: GoogleService[]; declined: GoogleService[]; lost: string[] }> {
+    const box = this.getSecretBox();
+    if (!box?.isEncryptionAvailable()) throw new Error('host encrypted storage is not available; refusing to change Google permissions');
+    const stored = this.readStoredCredential();
+    if (!stored || !this.status.connected || !this.status.accountEmail) throw new Error('Connect Google first.');
+    if (!add.length) throw new Error('Pick a Google service to turn on.');
+    const before = stored.scopes ?? [];
+    const abort = new AbortController();
+    this.connectAbort = abort;
+    let result: Awaited<ReturnType<typeof runGmailOAuthConnectFlow>>;
+    try {
+      result = await runGmailOAuthConnectFlow({
+        client: this.resolveClientConfig(),
+        openExternal: this.openExternal,
+        fetchFn: this.fetchFn,
+        signal: abort.signal,
+        scopes: reconsentScopes(before, add),
+        loginHint: this.status.accountEmail,
+        expectedAccountEmail: this.status.accountEmail,
+      });
+    } finally {
+      if (this.connectAbort === abort) this.connectAbort = null;
+    }
+    const verdict = judgeReconsent(before, result.scopes, add);
+    if (!verdict.enabled.length) {
+      throw new Error('Google did not grant the new permission. Nothing was changed; try again and keep the boxes ticked on Google\'s screen.');
+    }
+    storeConnectorCredential(this.dataDir, 'gmail', JSON.stringify({ refreshToken: result.refreshToken, accountEmail: result.accountEmail, scopes: result.scopes } satisfies StoredGmailCredential), box);
+    const blockers = await this.pushToken(result.accessToken, result.expiresAt, result.accountEmail, result.scopes);
+    this.status = { connected: true, accountEmail: result.accountEmail, lastError: null, lastRefreshedAt: new Date(this.now()).toISOString(), capabilityBlocker: blockers.gmail, calendarBlocker: blockers.calendar, scopes: result.scopes };
+    this.emit();
+    this.scheduleRefresh(result.expiresAt);
+    return verdict;
   }
 
   /** Abandons a sign-in that is waiting on the browser. No-op when none is in flight. */

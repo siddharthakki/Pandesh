@@ -18,6 +18,8 @@ export interface GmailStatus {
   helperStaged?: boolean;
   inboxOrganization?: 'granted' | 'not_granted';
   calendarAccess?: 'granted' | 'not_granted';
+  /** Build 261: Google services turned on for the main account. */
+  services?: { drive: boolean; tasks: boolean };
   calendarBlocker?: string | null;
   /** Core's own read grant (a signed-in account can have none, e.g. after Build 235 withdrew unproven grants). */
   coreAccess?: { gmail: boolean; calendar: boolean } | null;
@@ -36,6 +38,7 @@ export interface GoogleExtraAccount {
   lastError: string | null;
   lastRefreshedAt: string | null;
   calendarAccess: 'granted' | 'not_granted';
+  services?: { drive: boolean; tasks: boolean };
 }
 
 export type GoogleState = 'connecting' | 'connected' | 'problem' | 'checking' | 'setup' | 'problem-disconnected' | 'ready';

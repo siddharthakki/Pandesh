@@ -120,6 +120,6 @@ export function listConnectorStatuses(
   db: CoreDatabase,
   adapters: Map<ConnectorId, ConnectorAdapter>,
 ): ConnectorStatus[] {
-  const ids: ConnectorId[] = ['gmail', 'google_calendar', 'whatsapp', 'printer'];
+  const ids: ConnectorId[] = ['gmail', 'google_calendar', 'google_drive', 'google_tasks', 'whatsapp', 'printer'];
   return ids.map((id) => getConnectorStatus(db, adapters, id));
 }

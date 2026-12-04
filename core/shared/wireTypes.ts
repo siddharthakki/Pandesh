@@ -887,7 +887,7 @@ export interface RecentWorkspaceCapabilityActionsSnapshot {
  * see core/domain/connectors.ts. Kept deliberately separate from
  * `CapabilityHealthState`: a connector's truthful state for the Everyday
  * Tools catalog, not the fabric's generic per-call health. */
-export type ConnectorId = 'gmail' | 'google_calendar' | 'whatsapp' | 'printer';
+export type ConnectorId = 'gmail' | 'google_calendar' | 'google_drive' | 'google_tasks' | 'whatsapp' | 'printer';
 export type ConnectorActionTier = 'read' | 'draft' | 'execute';
 export type ConnectorState = 'not_configured' | 'connecting' | 'connected' | 'degraded' | 'unavailable';
 

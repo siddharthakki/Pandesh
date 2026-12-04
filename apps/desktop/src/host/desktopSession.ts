@@ -49,7 +49,7 @@ import {
   type GoogleOAuthClientSource,
 } from './googleOAuthClientStore';
 import { classifyGoogleError } from './googleErrorGuide';
-import { GOOGLE_CALENDAR_SCOPE, GMAIL_MODIFY_SCOPE } from './gmailOAuth';
+import { GOOGLE_CALENDAR_SCOPE, GMAIL_MODIFY_SCOPE, googleServicesOf, type GoogleService } from './gmailOAuth';
 import { routeSendWhileRunning } from './composerRouting';
 import { AttachmentStaging, type StagedAttachmentView } from './desktopAttachments';
 import { chooseVisionModel, fetchOllamaVisionModels, visionSelectionEvidence } from './desktopVision';
@@ -1157,6 +1157,7 @@ export class DesktopSession {
       verified,
       calendarAccess: cache.scopes.includes(GOOGLE_CALENDAR_SCOPE) ? 'granted' : 'not_granted',
       inboxOrganization: cache.scopes.includes(GMAIL_MODIFY_SCOPE) ? 'granted' : 'not_granted',
+      services: googleServicesOf(cache.scopes),
       calendarBlocker: cache.calendarBlocker,
       coreAccess: this.googleCoreAccess,
       helperStaged: this.googleHelperPath() !== null,
@@ -1165,6 +1166,7 @@ export class DesktopSession {
       extraAccounts: this.googleExtraAccounts.list().map((a) => ({
         accountEmail: a.accountEmail, label: a.label, connected: a.connected, lastError: a.lastError, lastRefreshedAt: a.lastRefreshedAt,
         calendarAccess: a.scopes.includes(GOOGLE_CALENDAR_SCOPE) ? 'granted' as const : 'not_granted' as const,
+        services: googleServicesOf(a.scopes),
       })),
       addingAccount: this.googleAddingAccount,
       extraAccountsError: this.googleExtraError,
@@ -1336,6 +1338,29 @@ export class DesktopSession {
       this.googleConnecting = false;
     }
     return this.gmailStatus();
+  }
+
+  /** Build 261: turns Drive/Tasks on for one account (main or extra) through a full Google re-consent. A refusal leaves
+   * the existing sign-in as it was; the result says what Google granted. */
+  async enableGoogleServices(accountEmail: string, services: GoogleService[]): Promise<{ status: DesktopSnapshot['gmail']; enabled: GoogleService[]; declined: GoogleService[]; lost: string[] }> {
+    const wanted = [...new Set(services.filter((s): s is GoogleService => s === 'drive' || s === 'tasks'))];
+    this.googleConnectError = null;
+    this.googleExtraError = null;
+    this.googleConnecting = true;
+    this.emit({ kind: 'status', at: nowIso(), summary: 'Waiting for Google to confirm the new permissions…' });
+    let verdict = { enabled: [] as GoogleService[], declined: wanted, lost: [] as string[] };
+    try {
+      const main = this.gmailStatusCache.accountEmail;
+      verdict = main && main.toLowerCase() === accountEmail.trim().toLowerCase()
+        ? await this.gmailTokenManager.enableServices(wanted)
+        : await this.googleExtraAccounts.enableServices(accountEmail, wanted);
+    } catch (err) {
+      this.googleExtraError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.googleConnecting = false;
+    }
+    await this.refreshGoogleCoreAccess();
+    return { status: this.gmailStatus(), ...verdict };
   }
 
   /** Gmail diagnostics "Retry" — re-checks Core's live capability health

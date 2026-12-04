@@ -83,7 +83,7 @@ export function Connections({ snapshot, refresh }: { snapshot: Snapshot | null; 
             <span className="title" style={{ fontSize: 16 }}>Google</span>
             <span className="meta" role="status" data-state={state}>{STATE_LABEL[state]}</span>
           </div>
-          <span style={{ fontSize: 14, color: 'var(--muted)' }}>Let Pandesh read and draft email in your own Gmail and read your calendar. Nothing is connected until Google confirms it, and every send or change still asks you.</span>
+          <span style={{ fontSize: 14, color: 'var(--muted)' }}>Let Pandesh read and draft email in your own Gmail, read your calendar and, once you turn them on per account, search your Drive and manage your Google Tasks. Nothing is connected until Google confirms it, and every send or change still asks you.</span>
           <dl style={{ display: 'grid', gridTemplateColumns: 'minmax(90px, max-content) 1fr', gap: '8px 12px', margin: '6px 0 0' }}>
             {rows.map((r) => (
               <React.Fragment key={r.id}>

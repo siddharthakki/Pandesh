@@ -67,6 +67,8 @@ export interface InventoryItem {
 const CONNECTOR_DRIVERS: Record<string, InventoryItem['driver']> = {
   gmail: 'tool:gmail_search',
   google_calendar: 'tool:calendar_list_events',
+  google_drive: 'tool:drive_search',
+  google_tasks: 'tool:google_tasks_list',
   whatsapp: 'detected_only',
   printer: 'detected_only',
 };
