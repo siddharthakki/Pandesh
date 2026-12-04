@@ -168,6 +168,7 @@ import {
 } from './adapters/EngineAdapter';
 import { agentScopeForAttempt, allowedMemoryScopes, BUILTIN_AGENTS, SPECIALIST_COMMON_RULES, checkEgress, checkPathArguments, egressOf, egressPreapproved, getAgentDefinition, isToolAllowed, recordScopeRefusal, chiefDelegationScope, deriveScope } from '../domain/agents';
 import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, startDelegation } from '../domain/delegation';
+import { findPriorSuccess, priorSuccessFact } from './priorSuccess';
 import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork } from './missionTools';
 import { asksForIndependentCheck, independentCheckBrief, reviewerReport, reviewerTookPart } from './independentCheck';
 import { drivesAsked, formatDiskSpace, isDiskSpaceRequest } from './directSystemAnswers';
@@ -6724,6 +6725,17 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) addTurnFact(homeLocationFact(readHomeLocation(db), String(ctx.currentMessage ?? prompt ?? '')));
     // Background missions: what is running or just finished, so the lead never guesses and knows a plan that worked before.
     if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief') && ctx.delegation?.missions) addTurnFact(missionTurnFact(db, conversationId || null, String(ctx.currentMessage ?? prompt ?? '')));
+    // Step 3 (learn): a similar request Core completed AND verified before; the lead is told which tools did it.
+    if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) {
+      try {
+        const prior = findPriorSuccess(db, String(ctx.currentMessage ?? prompt ?? ''), { excludeRequestId: requestId });
+        const fact = priorSuccessFact(prior);
+        if (prior && fact) {
+          addTurnFact(fact);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'prior_success_carried', { fromAttemptId: prior.attemptId, tools: prior.tools, score: Number(prior.score.toFixed(2)) }, actor);
+        }
+      } catch { /* a hint only; the turn runs without it */ }
+    }
     if (backgroundAsked) addTurnFact('BACKGROUND WORK REQUESTED: the user wants this done while they keep talking to you. Plan it now with mission_start (it is the only way to work in the background; your other tools are withheld for this turn so the conversation is not held up), then tell them what you started.');
     // Personal Context mission: what Core knows about the user (facts with their source, goals, ranked deadlines, failed
     // actions), chosen by relevance to this message, so the user never has to explain it again. Main assistant only;
