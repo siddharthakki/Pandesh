@@ -68,7 +68,8 @@ export function workspaceFingerprint() {
 
 function changedSourceFiles(base) {
   const raw = git(['diff', '--name-only', `${base}...HEAD`]);
-  const unstaged = git(['diff', '--name-only']);
+  // Staged-but-uncommitted edits count too (Build 262: a staged engine change was invisible to the lane).
+  const unstaged = `${git(['diff', '--name-only'])}\n${git(['diff', '--name-only', '--cached'])}`;
   const untracked = git(['ls-files', '--others', '--exclude-standard']);
   const all = new Set(
     [...raw.split(/\r?\n/), ...unstaged.split(/\r?\n/), ...untracked.split(/\r?\n/)]

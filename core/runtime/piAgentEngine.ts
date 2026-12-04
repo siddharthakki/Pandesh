@@ -144,6 +144,7 @@ import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../sh
 import { approveDevStoryReview, assertClientPlanInput, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
 import { KandevClient } from './kandev/kandevClient';
 import { ensureModelResident } from './ollamaResidency';
+import { collapseRepeatedSentences, endsInRepetition } from './replyRepetition';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
 import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, TOOL_RESULT_MODEL_CAP_CHARS } from './contextBudget';
 import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFetch';
@@ -7323,6 +7324,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       passPhase = phase;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_pass_phase', { pass: passNo, phase }, actor);
     };
+    let streamedSoFar = '';
+    let streamLooping = false;
     agent.subscribe((event: any) => {
       try {
         if (event.type === 'turn_start') {
@@ -7352,7 +7355,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           const deltaText = assistantEvent?.type === 'text_delta' && typeof assistantEvent.delta === 'string'
             ? assistantEvent.delta
             : undefined;
-          if (deltaText && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') {
+          // Build 262: a sentence looping back to back stops being shown (the stored reply keeps one copy, below).
+          if (deltaText && !streamLooping) {
+            streamedSoFar = (streamedSoFar + deltaText).slice(-4000);
+            if (endsInRepetition(streamedSoFar)) {
+              streamLooping = true;
+              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_repetition_cut', { tail: streamedSoFar.slice(-120) }, actor);
+            }
+          }
+          if (deltaText && !streamLooping && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') {
             broadcaster.publishRuntimeToken({
               attemptId,
               invocationId: 'pi',
@@ -9132,6 +9143,8 @@ ${screenCorrection}`;
       otherFailed: [...new Set(otherCalls.filter((t) => t.status !== 'completed' || (t.result as { isError?: boolean } | undefined)?.isError).map((t) => t.tool))],
       workInProgress: hasActiveWorker(db, conversationId, attemptId),
     });
+    // Build 262: a looping sentence is kept once in the stored reply.
+    if (finalReply) finalReply = collapseRepeatedSentences(finalReply);
     // P0: the first line may not claim success the ledger does not support (T12: "successfully built… all tests passed"
     // on a failed turn).
     if (finalReply && !signal?.aborted) {
