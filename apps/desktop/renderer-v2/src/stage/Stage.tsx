@@ -23,6 +23,10 @@ export interface StageProps {
   onOpenNode?: (node: StageNode) => void;
   /** Extra controls (the demo puts Replay / Mic here). */
   toolbar?: ReactNode;
+  /** Build 265: the way to the rest of Pandesh (Chat, Work, Settings), beside the name. */
+  menu?: ReactNode;
+  /** Build 265: a text box under the captions, for typing to Pandesh without leaving the Stage. */
+  composer?: ReactNode;
 }
 
 const MOOD_WORD: Record<StageState['mood'], string> = { idle: 'Resting', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', working: 'Working' };
@@ -44,7 +48,7 @@ function lastWords(text: string, max: number): string {
   return '… ' + (sp > 0 ? cut.slice(sp + 1) : cut);
 }
 
-export function Stage({ controller, graph, engineSrc, onAction, onClose, onOpenNode, toolbar }: StageProps) {
+export function Stage({ controller, graph, engineSrc, onAction, onClose, onOpenNode, toolbar, menu, composer }: StageProps) {
   const state = useStageState(controller);
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -181,6 +185,7 @@ export function Stage({ controller, graph, engineSrc, onAction, onClose, onOpenN
           <span className="pstage-mood" aria-live="polite">{MOOD_WORD[state.mood]}</span>
           {state.model ? <span className="pstage-model">{state.model}</span> : null}
         </div>
+        {menu}
         <div className="pstage-controls">
           {toolbar}
           <div className="pstage-modes" role="radiogroup" aria-label="Stage mode">
@@ -239,11 +244,14 @@ export function Stage({ controller, graph, engineSrc, onAction, onClose, onOpenN
         </ul>
       ) : null}
 
-      <footer className="pstage-captions" aria-live="polite">
-        {state.heard ? <p className="heard"><span>You</span>{lastWords(state.heard, 140)}</p> : null}
-        {state.said ? <p className={`said${state.mood === 'speaking' ? ' live' : ''}`}>{lastWords(state.said, 260)}</p> : null}
-        {!state.awake && !state.heard ? <p className="sleep-hint">Say <b>“Hey Pandesh”</b></p> : null}
-        {running.length && state.mode === 'away' ? <p className="away-line">{running.length} task{running.length > 1 ? 's' : ''} running</p> : null}
+      <footer className="pstage-captions">
+        <div aria-live="polite">
+          {state.heard ? <p className="heard"><span>You</span>{lastWords(state.heard, 140)}</p> : null}
+          {state.said ? <p className={`said${state.mood === 'speaking' ? ' live' : ''}`}>{lastWords(state.said, 260)}</p> : null}
+          {!state.awake && !state.heard ? <p className="sleep-hint">Say <b>“Hey Pandesh”</b></p> : null}
+          {running.length && state.mode === 'away' ? <p className="away-line">{running.length} task{running.length > 1 ? 's' : ''} running</p> : null}
+        </div>
+        {composer}
       </footer>
 
       {engineError ? <div className="pstage-error" role="alert">The 3D view could not start: {engineError}</div> : null}

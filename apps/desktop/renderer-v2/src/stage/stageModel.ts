@@ -96,6 +96,9 @@ export function layoutGraph(g: StageGraph): LaidOutNode[] {
 /** Wide windows put the orb in a right-hand column; narrower ones in a band at the top. */
 export const WIDE_ASPECT = 1.15;
 const TOP_BAR = 64;
+/** Under 760 px the top bar wraps onto two rows (name + menu, then controls); see stageStyles.ts. */
+const TWO_ROW_BELOW = 760;
+const topBar = (width: number) => (width < TWO_ROW_BELOW ? 104 : TOP_BAR);
 
 /**
  * Where the orb sits and how big it is, in CSS pixels. The radius includes its rings, and is bounded by its zone, so
@@ -105,14 +108,14 @@ export function stageLayout(width: number, height: number): { x: number; y: numb
   const wide = width / Math.max(1, height) >= WIDE_ASPECT;
   if (wide) {
     // Column from 40 % to 100 % of the width, between the top bar and the captions (bottom 130 px).
-    const zoneW = width * 0.6; const zoneTop = TOP_BAR; const zoneBottom = height - 130;
+    const zoneW = width * 0.6; const zoneTop = topBar(width); const zoneBottom = height - 130;
     const r = Math.max(40, Math.min(zoneW * 0.42, (zoneBottom - zoneTop) / 2 - 8, 300));
     return { x: width * 0.4 + zoneW * 0.55, y: zoneTop + (zoneBottom - zoneTop) * 0.45, r, wide };
   }
   // Band at the top: at most 30 % of the height, never wider than the window.
   const r = Math.max(40, Math.min(width / 2 - 16, height * 0.15, 260));
   // 40 px under the bar is kept for the "Pandesh is driving …" pill.
-  return { x: width / 2, y: TOP_BAR + 40 + r, r, wide };
+  return { x: width / 2, y: topBar(width) + 40 + r, r, wide };
 }
 
 // ---------------------------------------------------------------- controller

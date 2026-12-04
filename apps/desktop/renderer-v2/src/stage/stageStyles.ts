@@ -30,6 +30,11 @@ export const STAGE_CSS = `
 .pstage-controls select{font:inherit;font-size:12px;color:#e6f4ff;background:rgba(10,18,30,.8);border:1px solid rgba(255,255,255,.14);border-radius:999px;padding:5px 10px;cursor:pointer}
 .pstage-controls button.on{background:rgba(92,200,255,.18);border-color:rgba(92,200,255,.6);color:#fff}
 .pstage-notice{font-size:12px;color:rgba(255,220,180,.85);max-width:320px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pstage-menu{display:flex;gap:4px;margin:0 auto 0 22px;align-items:center}
+.pstage-menu button{position:relative;font:inherit;font-size:12.5px;letter-spacing:.04em;color:rgba(232,244,242,.62);background:none;border:1px solid transparent;border-radius:999px;padding:5px 12px;cursor:pointer;transition:color .2s,border-color .2s,background .2s}
+.pstage-menu button:hover{color:#fff;border-color:rgba(92,200,255,.35);background:rgba(92,200,255,.06)}
+.pstage-menu button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.pstage-badge{display:inline-grid;place-items:center;min-width:17px;height:17px;margin-left:6px;padding:0 4px;border-radius:999px;background:#ffb347;color:#1a1206;font-size:10.5px;font-weight:700;vertical-align:1px}
 .pstage-modes{display:flex;gap:2px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.08);border-radius:999px;padding:2px}
 .pstage-modes button{border:none;background:none}
 .pstage-modes button.on{background:rgba(92,200,255,.16);color:#e6f4ff}
@@ -78,6 +83,14 @@ export const STAGE_CSS = `
 .pstage-captions{position:absolute;left:28px;right:28px;bottom:28px;z-index:2;max-width:min(900px,62vw)}
 .pstage.mode-focus .pstage-captions{max-width:none;text-align:center}
 .pstage-captions p{margin:0}
+.pstage-type{display:flex;gap:8px;align-items:center;margin-top:14px;max-width:560px}
+.pstage.mode-focus .pstage-type{margin-left:auto;margin-right:auto}
+.pstage-type input{flex:1;min-width:0;font:inherit;font-size:14px;color:#eaf6ff;background:rgba(8,14,24,.72);border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:9px 16px;outline:none;transition:border-color .2s,background .2s}
+.pstage-type input::placeholder{color:rgba(232,244,242,.38)}
+.pstage-type input:focus{border-color:rgba(92,200,255,.55);background:rgba(8,14,24,.9)}
+.pstage-type button{font:inherit;font-size:12.5px;color:#eaf6ff;background:rgba(92,200,255,.14);border:1px solid rgba(92,200,255,.45);border-radius:999px;padding:8px 14px;cursor:pointer}
+.pstage-type button:disabled{opacity:.35;cursor:default}
+.pstage-type input:focus-visible,.pstage-type button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
 .pstage-captions .heard{font-size:15px;color:rgba(232,244,242,.55);margin-bottom:10px}
 .pstage-captions .heard span{font-size:10px;letter-spacing:.2em;text-transform:uppercase;color:rgba(92,200,255,.7);margin-right:10px;vertical-align:2px}
 .pstage-captions .said{font-size:clamp(20px,2.3vw,30px);line-height:1.35;font-weight:300;color:#f2fffb;text-shadow:0 2px 24px rgba(0,0,0,.6)}
@@ -110,9 +123,9 @@ export const STAGE_CSS = `
 .pstage.narrow .pstage-hands{top:58px;max-width:calc(100vw - 32px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pstage.narrow .pstage-hands .hint{display:none}
 .pstage.narrow .pstage-cards{left:50%;transform:translateX(-50%);top:calc(var(--orb-y) + var(--orb-r) + 12px);width:min(440px,calc(100vw - 32px));
-  max-height:calc(100% - var(--orb-y) - var(--orb-r) - 12px - 190px)}
+  max-height:calc(100% - var(--orb-y) - var(--orb-r) - 12px - 240px)}
 .pstage.narrow .pstage-card:not(:nth-last-child(-n+2)):not(.k-decision){display:none}
-.pstage.narrow .pstage-tasks{top:auto;bottom:118px;left:50%;width:min(440px,calc(100vw - 32px));min-width:0}
+.pstage.narrow .pstage-tasks{top:auto;bottom:170px;left:50%;width:min(440px,calc(100vw - 32px));min-width:0}
 .pstage.narrow .pstage-captions{left:16px;right:16px;bottom:18px;max-width:none}
 .pstage.narrow .pstage-captions .said{font-size:clamp(17px,4.6vw,24px)}
 .pstage.narrow .pstage-top{padding:14px 16px}
@@ -122,6 +135,14 @@ export const STAGE_CSS = `
   .pstage-word{letter-spacing:.35em}
   .pstage-controls{gap:6px}
   .pstage-controls button{padding:4px 9px}
+  .pstage-menu{margin-left:10px}
+  .pstage-menu button{padding:4px 8px}
+}
+/* Build 265: name + menu on the first row, controls on the second, instead of squeezing (no wrapped or cut-off buttons). */
+.pstage-controls button,.pstage-menu button{white-space:nowrap}
+@media (max-width:760px){
+  .pstage-top{flex-wrap:wrap;row-gap:10px}
+  .pstage-controls{flex-basis:100%;justify-content:flex-end}
 }
 @media (max-width:420px){ .pstage-word{display:none} }
 @media (prefers-reduced-motion:reduce){

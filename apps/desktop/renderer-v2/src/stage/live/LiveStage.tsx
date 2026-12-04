@@ -23,7 +23,10 @@ export interface LiveStageProps {
   overview: Overview;
   /** Bumped by App when the wake word is heard while the Stage is open. */
   wakeTurn: { id: number } | null;
-  onClose: () => void;
+  /** Build 265: the Stage is Pandesh's home. Its menu leaves for the typed chat, Work or Settings. */
+  onGo: (where: 'chat' | 'work' | 'settings') => void;
+  /** Things waiting on the owner (shown on the Work button). */
+  needs?: number;
   /** Listening or speaking: the wake word pauses meanwhile (as it does for the chat). */
   onVoiceBusy?: (busy: boolean) => void;
 }
@@ -34,7 +37,7 @@ const FOLLOW_UP_DELAY_MS = 700;
 /** Long answers also go on a card, so they can be read in full. */
 const CARD_AFTER_CHARS = 280;
 
-export function LiveStage({ snapshot, refresh, overview, wakeTurn, onClose, onVoiceBusy }: LiveStageProps) {
+export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs = 0, onVoiceBusy }: LiveStageProps) {
   const controller = useMemo(() => createStageController(), []);
   const d = controller.dispatch;
   const [graph, setGraph] = useState<StageGraph>(() => buildLiveGraph({}));
@@ -90,12 +93,16 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onClose, onVo
   /** The current voice state for handlers created on an earlier render (keys, the end of a reply). */
   const vstate = useRef(voice.state); vstate.current = voice.state;
 
+  /** Turns that were typed on the Stage: their answer is shown, not read aloud. */
+  const typedTurns = useRef(new Set<string>());
+  const [typed, setTyped] = useState('');
   const submit = async (text: string, voiceTurnId?: string) => {
     d({ type: 'say', text: '' }); d({ type: 'mood', mood: 'thinking' });
     for (const c of controller.getState().cards) if (c.kind !== 'decision') d({ type: 'uncard', id: c.id });
     streamed.current = ''; litSteps.current.clear();
     try {
       const r = await api.submitTask(text, undefined, voiceTurnId);
+      if (!voiceTurnId) typedTurns.current.add(r.attemptId);
       attempt.current = r.attemptId; spokenFor.current = null;
       refresh();
     } catch (err) { d({ type: 'mood', mood: 'idle' }); d({ type: 'say', text: `I could not send that: ${errorText(err)}` }); }
@@ -163,7 +170,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onClose, onVo
     const said = speakable(text) || (outcome === 'completed' ? 'Done.' : outcome === 'cancelled' ? 'Stopped.' : 'That did not work.');
     d({ type: 'say', text: said });
     if (text.length > CARD_AFTER_CHARS) d({ type: 'card', card: { id: `answer:${attemptId}`, kind: 'text', meta: 'Answer', title: said.split(/(?<=[.!?])\s/)[0].slice(0, 90), body: speakable(text, 900) } });
-    if (controller.getState().mode === 'away') { d({ type: 'mood', mood: 'idle' }); return; }
+    if (controller.getState().mode === 'away' || typedTurns.current.has(attemptId)) { d({ type: 'mood', mood: 'idle' }); return; }
     await voice.speak(said);
     d({ type: 'mood', mood: 'idle' });
     // Keep the conversation going: listen once more after a reply (Talk mode only).
@@ -233,7 +240,21 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onClose, onVo
     <Stage
       controller={controller}
       graph={graph}
-      onClose={onClose}
+      menu={<nav className="pstage-menu" aria-label="Pandesh">
+        <button type="button" onClick={() => onGo('chat')} title="Type to Pandesh and see your chats">Chat</button>
+        <button type="button" onClick={() => onGo('work')} title={needs ? `Work — ${needs} need you` : 'Work — everything Pandesh is doing'}>
+          Work{needs ? <span className="pstage-badge" aria-label={`${needs} need you`}>{needs}</span> : null}
+        </button>
+        <button type="button" onClick={() => onGo('settings')} title="Settings — connections, models, tools, permissions">Settings</button>
+      </nav>}
+      composer={<form className="pstage-type" onSubmit={(e) => {
+        e.preventDefault();
+        const text = typed.trim(); if (!text) return;
+        setTyped(''); d({ type: 'wake' }); d({ type: 'heard', text }); void submit(text);
+      }}>
+        <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Type to Pandesh… (or press Space to talk)" aria-label="Type to Pandesh" />
+        <button type="submit" disabled={!typed.trim()}>Send</button>
+      </form>}
       onAction={(c, a) => void onAction(c, a)}
       onOpenNode={(node) => d({ type: 'card', card: { id: `open:${node.id}`, kind: node.kind === 'mail' ? 'mail' : node.kind === 'file' ? 'file' : node.kind === 'task' ? 'task' : 'text', meta: `${node.summary ?? node.kind}${node.when ? ` · ${node.when}` : ''}`, title: node.label, sourceNodeId: node.id } })}
       toolbar={<>
