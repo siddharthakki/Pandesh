@@ -13,11 +13,22 @@ export interface DesktopHostPreferences {
   /** Last known wake enabled preference for tray restore. */
   wakeEnabled: boolean;
   wakeMuted: boolean;
-  /** Spoken-reply engine. Piper stays the default until Pocket TTS is promoted. */
-  ttsEngine: 'piper' | 'pocket';
+  /** Spoken-reply engine. Piper stays the default; Voice Studio (Build 260) falls back to Piper when it is not answering. */
+  ttsEngine: TtsEngine;
+  /** Build 260: the Voice Studio voice profile spoken replies use (null = Voice Studio's default voice). */
+  voiceStudioVoice: string | null;
+  /** Build 260: how Pandesh words its replies. 'butler' = the Jarvis butler (dry humour, "sir"); off by default. */
+  replyPersona: ReplyPersona;
   /** Who can reach Pandesh Mobile: nobody ('off'), the home network and Tailscale ('lan', the default), or only the
    * local `tailscale serve` proxy ('tailscale': the server listens on 127.0.0.1). */
   mobileAccess: 'off' | 'lan' | 'tailscale';
+}
+
+export type TtsEngine = 'piper' | 'pocket' | 'voicestudio';
+export type ReplyPersona = 'standard' | 'butler';
+
+export function parseTtsEngine(value: unknown): TtsEngine {
+  return value === 'pocket' || value === 'voicestudio' ? value : 'piper';
 }
 
 const DEFAULTS: DesktopHostPreferences = {
@@ -26,6 +37,8 @@ const DEFAULTS: DesktopHostPreferences = {
   wakeEnabled: false,
   wakeMuted: false,
   ttsEngine: 'piper',
+  voiceStudioVoice: null,
+  replyPersona: 'standard',
   mobileAccess: 'lan',
 };
 
@@ -90,7 +103,9 @@ export function readHostPreferences(dataDir: string): DesktopHostPreferences {
       openAtLogin: Boolean(raw.openAtLogin),
       wakeEnabled: Boolean(raw.wakeEnabled),
       wakeMuted: Boolean(raw.wakeMuted),
-      ttsEngine: raw.ttsEngine === 'pocket' ? 'pocket' : 'piper',
+      ttsEngine: parseTtsEngine(raw.ttsEngine),
+      voiceStudioVoice: typeof raw.voiceStudioVoice === 'string' && raw.voiceStudioVoice.trim() ? raw.voiceStudioVoice.trim().slice(0, 80) : null,
+      replyPersona: raw.replyPersona === 'butler' ? 'butler' : 'standard',
       mobileAccess: raw.mobileAccess === 'off' || raw.mobileAccess === 'tailscale' ? raw.mobileAccess : 'lan',
     };
   } catch {

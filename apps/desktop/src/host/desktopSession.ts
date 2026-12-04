@@ -116,8 +116,10 @@ import { everydayToolCatalog } from './everydayToolCatalog';
 import { listWorkerOptions, findWorkerOption, resolveWorkerProfile } from '../../../../core/runtime/localCoreQuestion';
 import { probeDesktopLocalSpeech, transcribeDesktopUtterance, VOICE_VOCABULARY_FILE_NAME } from './desktopLocalSpeech';
 import { ensureVoiceVocabularyFile } from '../../../../core/attachments/parakeetEngine';
-import { readHostPreferences } from './desktopHostPreferences';
+import { parseTtsEngine, readHostPreferences, writeHostPreferences, type ReplyPersona, type TtsEngine } from './desktopHostPreferences';
 import { PocketTtsCancelled, PocketTtsEngine, probePocketTts } from './pocketTts';
+import { listVoiceStudioVoices, probeVoiceStudio, synthesizeVoiceStudio, voiceStudioConfigFromEnv } from './voiceStudioTts';
+import { jarvisReply, parseJarvisCommand, resolveModelQuery, resolveVoiceName, type JarvisCommand } from './jarvisCommands';
 import {
   probeDesktopLocalSpeechResponse,
   synthesizeDesktopSpeech,
@@ -128,6 +130,7 @@ import type {
   DesktopApprovalCard,
   DesktopApprovalResolution,
   DesktopLocalSpeechResponseStatus,
+  DesktopVoiceSettings,
   DesktopLocalSpeechStatus,
   DesktopOpenRouterKeyResult,
   DesktopOpenRouterStatus,
@@ -364,6 +367,12 @@ export class DesktopSession {
   private speakGeneration = 0;
   private pocketTts: PocketTtsEngine | null = null;
   private pocketFailedAt = 0;
+  /** Build 260: Voice Studio's last health answer (null = not asked yet), and when a synthesis last failed. */
+  private voiceStudioReachable: boolean | null = null;
+  private voiceStudioFailedAt = 0;
+  private voiceStudioProbeInFlight = false;
+  /** The engine that actually spoke the last reply (a fallback shows here). */
+  private lastSpokenEngine: string | null = null;
   private voiceConversationId: string | null = null;
   /** Jarvis Conversations rail (Checkpoint 1) — the conversation explicitly
    * opened/selected via the rail, persisted across restart. Distinct from
@@ -511,7 +520,15 @@ export class DesktopSession {
 
   /** Piper TTS probe — available when staged via fetch-piper.mjs. */
   getLocalSpeechResponseStatus(): DesktopLocalSpeechResponseStatus {
-    this.localSpeechResponse = probeDesktopLocalSpeechResponse(this.options.productRoot, process.env, this.ttsPreference());
+    const preferred = this.ttsPreference();
+    this.localSpeechResponse = probeDesktopLocalSpeechResponse(this.options.productRoot, process.env, preferred);
+    if (preferred === 'voicestudio') {
+      this.refreshVoiceStudioReachability();
+      if (this.voiceStudioReachable) {
+        const voice = this.voiceStudioVoice();
+        this.localSpeechResponse = { capability: 'available', engine: `Voice Studio (${voiceStudioConfigFromEnv(process.env, voice).model})`, blocker: '', voices: [voice ?? 'default'] };
+      }
+    }
     return {
       ...this.localSpeechResponse,
       voices: [...this.localSpeechResponse.voices],
@@ -753,14 +770,18 @@ export class DesktopSession {
         'Spoken interruption is unavailable while microphone capture is suppressed during playback.',
     });
     try {
-      const pocket = await this.trySynthesizePocket(text);
+      const studio = await this.trySynthesizeVoiceStudio(text);
+      const pocket = studio ? null : await this.trySynthesizePocket(text);
       if (generation !== this.speakGeneration) {
         // Superseded or stopped while synthesizing: hand back nothing to play.
         return { wavBase64: '', engine: 'cancelled', synthesizeMs: Date.now() - started, cancelled: true };
       }
       let wavBase64: string;
       let engine: string;
-      if (pocket) {
+      if (studio) {
+        wavBase64 = studio.toString('base64');
+        engine = `voicestudio (${this.voiceStudioVoice() ?? 'default'})`;
+      } else if (pocket) {
         wavBase64 = pocket.toString('base64');
         engine = 'pocket-tts (CPU)';
       } else {
@@ -769,6 +790,7 @@ export class DesktopSession {
         engine = piper.engine;
       }
       const synthesizeMs = Date.now() - started;
+      this.lastSpokenEngine = engine;
       this.options.log?.(
         `speakText: ${synthesizeMs}ms synth (engine=${engine}, chars=${text.length}, wavKB=${Math.round(wavBase64.length * 0.75 / 1024)})`,
       );
@@ -790,10 +812,74 @@ export class DesktopSession {
     }
   }
 
-  private ttsPreference(): 'piper' | 'pocket' {
+  private ttsPreference(): TtsEngine {
     const env = process.env.PANDESH_TTS_ENGINE?.trim().toLowerCase();
-    if (env === 'pocket' || env === 'piper') return env;
+    if (env === 'pocket' || env === 'piper' || env === 'voicestudio') return env;
     return readHostPreferences(this.dataDir).ttsEngine;
+  }
+
+  private voiceStudioVoice(): string | null {
+    return readHostPreferences(this.dataDir).voiceStudioVoice;
+  }
+
+  private replyPersona(): ReplyPersona {
+    return readHostPreferences(this.dataDir).replyPersona;
+  }
+
+  /** Asks Voice Studio's health check in the background; the snapshot shows the answer on the next refresh. */
+  private refreshVoiceStudioReachability(): void {
+    if (this.voiceStudioProbeInFlight) return;
+    this.voiceStudioProbeInFlight = true;
+    void probeVoiceStudio(voiceStudioConfigFromEnv(process.env, this.voiceStudioVoice()))
+      .then((ok) => { this.voiceStudioReachable = ok; })
+      .finally(() => { this.voiceStudioProbeInFlight = false; });
+  }
+
+  /** Build 260: what Settings shows: the chosen engine, the voice, whether Voice Studio answers, and the persona. */
+  getVoiceSettings(): DesktopVoiceSettings {
+    const prefs = readHostPreferences(this.dataDir);
+    const engine = this.ttsPreference();
+    if (engine === 'voicestudio') this.refreshVoiceStudioReachability();
+    return {
+      engine,
+      voiceStudioVoice: prefs.voiceStudioVoice,
+      voiceStudioReachable: this.voiceStudioReachable,
+      voiceStudioUrl: voiceStudioConfigFromEnv(process.env, null).baseUrl,
+      persona: prefs.replyPersona,
+      lastSpokenEngine: this.lastSpokenEngine,
+    };
+  }
+
+  /** Build 260: Settings and the spoken commands change the engine, voice and persona here (durable host preferences). */
+  setVoiceSettings(patch: { engine?: string; voiceStudioVoice?: string | null; persona?: string }): DesktopVoiceSettings {
+    const next: Partial<{ ttsEngine: TtsEngine; voiceStudioVoice: string | null; replyPersona: ReplyPersona }> = {};
+    if (patch.engine !== undefined) next.ttsEngine = parseTtsEngine(patch.engine);
+    if (patch.voiceStudioVoice !== undefined) next.voiceStudioVoice = patch.voiceStudioVoice?.trim().slice(0, 80) || null;
+    if (patch.persona !== undefined) next.replyPersona = patch.persona === 'butler' ? 'butler' : 'standard';
+    writeHostPreferences(this.dataDir, next);
+    if (next.ttsEngine === 'voicestudio') { this.voiceStudioFailedAt = 0; this.refreshVoiceStudioReachability(); }
+    this.emit({ kind: 'status', at: nowIso(), summary: 'Voice settings updated' });
+    return this.getVoiceSettings();
+  }
+
+  /** Voice Studio WAV, or null to fall back to Piper (not selected, not answering, or failing). */
+  private async trySynthesizeVoiceStudio(text: string): Promise<Buffer | null> {
+    if (this.ttsPreference() !== 'voicestudio') return null;
+    // After a failure, go straight to Piper for a short cooldown instead of waiting on a dead service each reply.
+    if (Date.now() - this.voiceStudioFailedAt < 30_000) return null;
+    const config = voiceStudioConfigFromEnv(process.env, this.voiceStudioVoice());
+    const started = Date.now();
+    try {
+      const wav = await synthesizeVoiceStudio(config, text);
+      this.voiceStudioReachable = true;
+      this.options.log?.(`speakText: voicestudio ${Date.now() - started}ms (model=${config.model}, voice=${config.voice})`);
+      return wav;
+    } catch (err) {
+      this.voiceStudioFailedAt = Date.now();
+      this.voiceStudioReachable = false;
+      this.options.log?.(`speakText: voicestudio failed, falling back to piper: ${String(err)}`);
+      return null;
+    }
   }
 
   /** Pocket TTS WAV, or null to fall back to the existing engine (not selected, not provisioned, or failing). */
@@ -963,6 +1049,7 @@ export class DesktopSession {
       openRouter: this.openRouterStatus(),
       localSpeech: this.getLocalSpeechStatus(),
       localSpeechResponse: this.getLocalSpeechResponseStatus(),
+      voiceSettings: this.getVoiceSettings(),
       wakeWord: this.getWakeWordStatus(),
       wakeDiagnostics: this.getWakeDiagnostics(),
       voiceMode: this.voiceMode,
@@ -2502,6 +2589,10 @@ export class DesktopSession {
     staged: StagedForSend[],
   ): Promise<{ requestId: string; attemptId: string; model: string }> {
     this.modelNote = null;
+    // Build 260: "switch to Qwen", "switch your voice to Butler", "turn on Jarvis mode": fixed patterns, decided here, never
+    // by the model. They change a setting the person could change in the menus, so Plan only does not hold them back.
+    const jarvis = staged.length === 0 ? parseJarvisCommand(text) : null;
+    if (jarvis) return this.handleJarvisCommand(text, jarvis, clientOrigin);
     // Attachments change what the message means: skip the keyword shortcuts (reminders, weather) that would drop them.
     const shortcut = staged.length === 0 ? parseEverydayIntent(text) : null;
     // Plan only: a shortcut that would create, change or run something is skipped and the message goes to Core.
@@ -2709,6 +2800,8 @@ export class DesktopSession {
       ...(this.selectedAgentId ? { agentId: this.selectedAgentId } : {}),
       // A voice turn's text is a speech transcript: Core tells the model so it asks about a misheard word.
       ...(voiceTurnId ? { inputModality: 'voice' as const } : {}),
+      // Build 260: the Jarvis butler persona, when the owner switched it on (tone only; Core freezes it).
+      ...(this.replyPersona() === 'butler' ? { replyPersona: 'butler' as const } : {}),
       ...this.uiSurfaceField(clientOrigin),
       requestedMode,
       conversationId,
@@ -3071,6 +3164,7 @@ export class DesktopSession {
       ...(this.selectedAgentId ? { agentId: this.selectedAgentId } : {}),
       // A side question typed while a task works can still open a place; the task keeps running.
       ...this.uiSurfaceField(active.clientOrigin ?? 'desktop'),
+      ...(this.replyPersona() === 'butler' ? { replyPersona: 'butler' as const } : {}),
       requestedMode: 'baat_kar',
       conversationId: active.conversationId,
       requestedProvider: 'ollama',
@@ -5282,6 +5376,88 @@ export class DesktopSession {
    * chat has no tool access at all — see detectWeatherIntent. Approval shows
    * inline in the main chat/approval panel (get_weather has no gallery/tab
    * of its own to redirect to the way images do). */
+  /** Build 260: carry out a model, voice or persona command and confirm it in the reply (the change is read back). */
+  private async handleJarvisCommand(text: string, command: JarvisCommand, clientOrigin: 'desktop' | 'mobile'): Promise<{ requestId: string; attemptId: string; model: string }> {
+    if (this.active && !this.active.terminal) throw new Error('a task is already running');
+    this.interactionMode = 'chat';
+    this.lastTurnOutcome = null;
+    this.turnOutcomeKind = null;
+    this.blockedReason = null;
+    this.taskScope = null;
+    const requestId = `jarvis_req_${Date.now()}`;
+    const attemptId = `jarvis_att_${Date.now()}`;
+    const conversationId = await this.ensureCapabilityConversation('Settings');
+    await this.recordConversationMessage(conversationId, 'user', text);
+    this.active = { attemptId, requestId, conversationId, goal: text, tokenBuffer: '', terminal: false, clientOrigin, startedAt: nowIso() };
+    this.cockpitEvents = [];
+    let reply: string;
+    let failed = false;
+    try {
+      reply = await this.runJarvisCommand(command);
+    } catch (err) {
+      failed = true;
+      const why = err instanceof Error ? err.message : String(err);
+      reply = jarvisReply(this.replyPersona(), `Not changed: ${why}`, `I'm afraid that didn't take, sir: ${why}`);
+    }
+    await this.recordConversationMessage(conversationId, 'assistant', reply);
+    this.active.terminal = true;
+    this.lastTurnOutcome = failed ? 'failed' : 'completed';
+    this.turnOutcomeKind = failed ? 'failed' : 'answered';
+    this.emit({ kind: 'result', at: nowIso(), requestId, attemptId, summary: 'Settings', text: reply, clientOrigin });
+    this.drainSubmissionQueue();
+    return { requestId, attemptId, model: 'settings' };
+  }
+
+  private async runJarvisCommand(command: JarvisCommand): Promise<string> {
+    if (command.kind === 'persona') {
+      this.setVoiceSettings({ persona: command.on ? 'butler' : 'standard' });
+      const now = this.replyPersona();
+      if ((now === 'butler') !== command.on) throw new Error('the persona setting did not save');
+      return command.on
+        ? 'Jarvis mode is on, sir. Same facts, considerably better manners.'
+        : 'Jarvis mode is off. Back to my normal way of talking.';
+    }
+    if (command.kind === 'normal_voice') {
+      const settings = this.setVoiceSettings({ engine: 'piper' });
+      if (settings.engine !== 'piper') throw new Error('the voice setting did not save');
+      return jarvisReply(this.replyPersona(), 'Back to my normal voice (Piper).', 'Back to my usual voice, sir (Piper). Reliable, if a touch understated.');
+    }
+    if (command.kind === 'switch_voice') {
+      const config = voiceStudioConfigFromEnv(process.env, null);
+      const voices = await listVoiceStudioVoices(config);
+      if (voices === null) {
+        throw new Error(`Voice Studio is not answering at ${config.baseUrl}, so I kept the current voice. Start Voice Studio and ask again.`);
+      }
+      const wantsDefault = /^(?:voice studio|default studio|studio)$/.test(command.voice);
+      const match = wantsDefault ? null : resolveVoiceName(command.voice, voices);
+      if (!wantsDefault && !match) {
+        const known = voices.length > 0 ? `Voices I have: ${voices.slice(0, 12).join(', ')}.` : 'Voice Studio has no saved voices yet.';
+        throw new Error(`there is no Voice Studio voice called "${command.voice}". ${known}`);
+      }
+      const settings = this.setVoiceSettings({ engine: 'voicestudio', voiceStudioVoice: match });
+      if (settings.engine !== 'voicestudio' || settings.voiceStudioVoice !== match) throw new Error('the voice setting did not save');
+      const name = match ?? "Voice Studio's default voice";
+      return jarvisReply(this.replyPersona(), `Voice switched to ${name} (Voice Studio).`, `Voice switched to ${name}, sir. I trust it suits.`);
+    }
+    // Model.
+    let target: string;
+    if (command.target === 'local') {
+      target = AUTO_MODEL;
+    } else {
+      await this.refreshInstalledModels();
+      const found = resolveModelQuery(command.query, this.installedModels);
+      if (!found) {
+        const known = this.installedModels.length > 0 ? ` Installed: ${this.installedModels.slice(0, 12).join(', ')}.` : '';
+        throw new Error(`no installed model matches "${command.query}".${known}`);
+      }
+      target = found;
+    }
+    await this.selectModel(target);
+    if (this.operatorSelectedModel !== target) throw new Error('the model choice did not save');
+    const label = target === AUTO_MODEL ? 'my local brain (Auto: a model on this PC for each message)' : target;
+    return jarvisReply(this.replyPersona(), `Switched to ${label}.`, `Switched to ${label}, sir. Your next question goes there.`);
+  }
+
   private async handleWeatherIntent(text: string, clientOrigin: 'desktop' | 'mobile' = 'desktop'): Promise<{ requestId: string; attemptId: string; model: string }> {
     if (this.active && !this.active.terminal) throw new Error('a task is already running');
     this.interactionMode = 'chat';

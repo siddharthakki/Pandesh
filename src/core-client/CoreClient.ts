@@ -833,6 +833,8 @@ export class CoreClient {
     agentId?: string;
     /** 'voice' when the message is a speech transcript; Core freezes it so the model can ask about misheard words. */
     inputModality?: 'text' | 'voice';
+    /** Build 260: 'butler' when the owner switched on the Jarvis butler persona (tone only; Core freezes it). */
+    replyPersona?: 'standard' | 'butler';
     /** The Pandesh window (interface) the message came from; only then may the assistant open places in it. */
     uiSurface?: 'v2' | 'classic';
   }): Promise<{ request: RequestEnvelopeRecord; attempt: AttemptRecord; planningOnly: boolean; messageId: string | null; modelSelection: ModelSelectionEvidence }> {

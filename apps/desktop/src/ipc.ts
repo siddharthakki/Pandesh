@@ -69,6 +69,7 @@ export const DESKTOP_CHANNELS = {
   pushWakeAudio: 'desktop:pushWakeAudio',
   setVoiceMode: 'desktop:setVoiceMode',
   speakText: 'desktop:speakText',
+  setVoiceSettings: 'desktop:setVoiceSettings',
   stopSpeaking: 'desktop:stopSpeaking',
   markPlaybackFinished: 'desktop:markPlaybackFinished',
   /** Everyday Tools — Notes / Reminders refresh and mutations. */
@@ -408,6 +409,19 @@ export interface DesktopLocalSpeechResponseStatus {
   voices: string[];
 }
 
+/** Build 260: spoken-reply engine, Voice Studio voice and reply persona (Settings → Voice). */
+export interface DesktopVoiceSettings {
+  engine: 'piper' | 'pocket' | 'voicestudio';
+  /** The Voice Studio voice profile (null = Voice Studio's default voice). */
+  voiceStudioVoice: string | null;
+  /** Voice Studio's last health answer (null = not asked yet). */
+  voiceStudioReachable: boolean | null;
+  voiceStudioUrl: string;
+  persona: 'standard' | 'butler';
+  /** The engine that actually spoke the last reply (shows a Piper fallback). */
+  lastSpokenEngine: string | null;
+}
+
 /** openWakeWord readiness (host probe + enable/mute). */
 export interface DesktopWakeWordStatus {
   capability: 'available' | 'unavailable_no_local_engine' | 'failed' | 'not_applicable' | 'unavailable_unsupported_format';
@@ -729,6 +743,8 @@ export interface DesktopSnapshot {
   localSpeech: DesktopLocalSpeechStatus;
   /** Local TTS readiness for Speak response (host probe). */
   localSpeechResponse: DesktopLocalSpeechResponseStatus;
+  /** Build 260: spoken-reply engine, voice and persona. */
+  voiceSettings: DesktopVoiceSettings;
   /** openWakeWord readiness and enable/mute flags. */
   wakeWord: DesktopWakeWordStatus;
   /** Live mic/detector diagnostics for wake acceptance. */
@@ -1340,6 +1356,7 @@ export const RENDERER_VISIBLE_KEYS: readonly (keyof DesktopSnapshot)[] = [
   'openRouter',
   'localSpeech',
   'localSpeechResponse',
+  'voiceSettings',
   'wakeWord',
   'wakeDiagnostics',
   'voiceMode',

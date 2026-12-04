@@ -1421,6 +1421,17 @@ function registerIpc(): void {
     sendSnapshot();
     return result;
   });
+  ipcMain.handle(DESKTOP_CHANNELS.setVoiceSettings, (_event, patch: { engine?: string; voiceStudioVoice?: string | null; persona?: string }) => {
+    if (!session) throw new Error('desktop session is not started');
+    const p = patch && typeof patch === 'object' ? patch : {};
+    const result = session.setVoiceSettings({
+      ...(typeof p.engine === 'string' ? { engine: p.engine } : {}),
+      ...(p.voiceStudioVoice === null || typeof p.voiceStudioVoice === 'string' ? { voiceStudioVoice: p.voiceStudioVoice } : {}),
+      ...(typeof p.persona === 'string' ? { persona: p.persona } : {}),
+    });
+    sendSnapshot();
+    return result;
+  });
   ipcMain.handle(DESKTOP_CHANNELS.stopSpeaking, () => {
     if (!session) throw new Error('desktop session is not started');
     const snapshot = session.stopSpeaking('button');

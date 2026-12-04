@@ -7,7 +7,7 @@ import { columnOf, type BoardTask } from './boardModel';
 
 export type Place = 'home' | 'work' | 'settings' | 'app';
 export type WorkTab = 'active' | 'completed' | 'scheduled' | 'projects';
-export type SettingsTab = 'connections' | 'models' | 'tools' | 'permissions' | 'appearance' | 'diagnostics';
+export type SettingsTab = 'connections' | 'models' | 'voice' | 'tools' | 'permissions' | 'appearance' | 'diagnostics';
 export type BoardShow = 'active' | 'completed';
 
 /** What the shell knows about what is on screen (App's own state, not a second store). */
@@ -34,6 +34,7 @@ export const WORK_TABS: ReadonlyArray<{ id: WorkTab; label: string; hint: string
 export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; hint: string }> = [
   { id: 'connections', label: 'Connections', hint: 'Providers, Google, phone' },
   { id: 'models', label: 'Models', hint: 'Which model answers' },
+  { id: 'voice', label: 'Voice', hint: 'Which voice speaks, Jarvis butler' },
   { id: 'tools', label: 'Tools', hint: 'What Pandesh can do, and what each tool may do' },
   { id: 'permissions', label: 'Permissions', hint: 'Ask, Auto or Plan only' },
   { id: 'appearance', label: 'Appearance', hint: 'Theme and labels' },
@@ -51,7 +52,7 @@ export function settingsTabOf(s: Shown): SettingsTab {
   if (s.view === 'tools') return 'tools';
   if (s.view === 'processes' || s.view === 'software' || s.view === 'projectPorts') return 'diagnostics';
   const sec = s.settingsSection ?? 'models';
-  if (sec === 'permissions' || sec === 'appearance') return sec;
+  if (sec === 'permissions' || sec === 'appearance' || sec === 'voice') return sec;
   return sec === 'diagnostics' || sec === 'updates' ? 'diagnostics' : 'models';
 }
 

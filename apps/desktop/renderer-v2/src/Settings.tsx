@@ -3,7 +3,7 @@ import { api, errorText, type AppMetadata, type Snapshot, type UpdateStatus } fr
 import { useComposerControls } from './ComposerControls';
 import { AUTO_MODEL, PERMISSION_LABELS, cloudAvailability, cloudChoices, modelLabel } from './composerModel';
 import {
-  CLOUD_BOUNDARY_NOTE, SETTINGS_SECTIONS, capabilityWords, cloudSelectionLabel, updateStatusText, usingCloud, type SettingsSection, type Tone,
+  CLOUD_BOUNDARY_NOTE, SETTINGS_SECTIONS, capabilityWords, cloudSelectionLabel, updateStatusText, usingCloud, voiceSummary, type SettingsSection, type Tone,
 } from './settingsModel';
 
 const TONE: Record<Tone, string> = { ok: 'var(--verified-ink)', warn: 'var(--attention-ink)', danger: 'var(--danger-ink)', plain: 'var(--muted)' };
@@ -68,6 +68,7 @@ export function Settings({ snapshot, refresh, narrow, initialSection, theme, set
               <FolderGrants grants={snapshot?.permission?.folderGrants ?? []} refresh={refresh} setNotice={setNotice} />
             </section>
           )}
+          {section === 'voice' && <VoiceSection snapshot={snapshot} refresh={refresh} setNotice={setNotice} />}
           {section === 'diagnostics' && <DiagnosticsSection snapshot={snapshot} refresh={refresh} setNotice={setNotice} onGo={onGo} />}
           {section === 'updates' && <UpdatesSection />}
           {section === 'appearance' && (
@@ -84,6 +85,46 @@ export function Settings({ snapshot, refresh, narrow, initialSection, theme, set
           )}
         </div>
       </div>
+    </>
+  );
+}
+
+/**
+ * Build 260: which engine speaks replies (Piper, Pocket TTS, or Voice Studio with a chosen voice, falling back to Piper
+ * when it is not answering) and the Jarvis butler persona. The same settings change by voice: "switch your voice to …",
+ * "use your normal voice", "turn on Jarvis mode".
+ */
+function VoiceSection({ snapshot, refresh, setNotice }: { snapshot: Snapshot | null; refresh: () => void; setNotice: (n: Notice) => void }) {
+  const v = snapshot?.voiceSettings ?? null;
+  const summary = voiceSummary(v);
+  const [saving, setSaving] = useState(false);
+  const change = async (patch: Parameters<typeof api.setVoiceSettings>[0], done: string) => {
+    setSaving(true); setNotice(null);
+    try { await api.setVoiceSettings(patch); setNotice({ text: done }); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { setSaving(false); refresh(); }
+  };
+  return (
+    <>
+      <section className="card" aria-label="Spoken replies">
+        <span className="title" style={{ fontSize: 16 }}>Spoken replies</span>
+        <dl className="settings-kv">
+          <dt>Engine</dt><dd>{summary.engine}</dd>
+          <dt>Voice</dt><dd>{summary.voice}</dd>
+          <dt>Last reply spoken by</dt><dd>{v?.lastSpokenEngine ?? 'Nothing spoken yet'}</dd>
+        </dl>
+        <p className="settings-note" role="status" style={{ color: TONE[summary.tone] }}>{summary.status}</p>
+        <fieldset className="settings-fieldset" disabled={saving || !v}>
+          <legend>Engine</legend>
+          {([['piper', 'Piper (on this PC, always available)'], ['voicestudio', 'Voice Studio (natural voices; Piper if it is not running)'], ['pocket', 'Pocket TTS (CPU)']] as const).map(([id, label]) => (
+            <label key={id}><input type="radio" name="v2-tts-engine" checked={v?.engine === id} onChange={() => void change({ engine: id }, `Spoken replies now use ${label.split(' (')[0]}.`)} /> {label}</label>
+          ))}
+        </fieldset>
+        <p className="settings-note">Say or type “switch your voice to &lt;name&gt;” to pick a Voice Studio voice, or “use your normal voice” to go back to Piper. Voice Studio’s default OmniVoice weights are licensed for non-commercial use only.</p>
+      </section>
+      <section className="card" aria-label="Persona">
+        <span className="title" style={{ fontSize: 16 }}>Jarvis butler</span>
+        <p className="settings-note">A dry, polite butler who calls you “sir”. It changes tone only: facts, numbers and results stay exact. Also “turn on Jarvis mode” / “turn off Jarvis mode”.</p>
+        <label className="settings-check"><input type="checkbox" disabled={saving || !v} checked={v?.persona === 'butler'} onChange={(e) => void change({ persona: e.target.checked ? 'butler' : 'standard' }, e.target.checked ? 'Jarvis mode is on.' : 'Jarvis mode is off.')} /> Reply as the Jarvis butler</label>
+      </section>
     </>
   );
 }
