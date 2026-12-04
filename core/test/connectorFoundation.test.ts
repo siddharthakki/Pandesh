@@ -281,10 +281,10 @@ describe('Jarvis Connector Foundation: cancellation is honestly represented (req
 });
 
 describe('Jarvis Connector Foundation: disconnected tools stay visibly unavailable (requirements #1, #7, #8)', () => {
-  it('all four connectors report not_configured with zero credentials configured, and grant no permission by default', () => {
+  it('all six connectors (Build 261 added Google Drive and Google Tasks) report not_configured with zero credentials configured, and grant no permission by default', () => {
     const connectors = buildConnectorAdapters(); // production wiring: no probe/executor
     const statuses = listConnectorStatuses(db, connectors);
-    expect(statuses).toHaveLength(4);
+    expect(statuses).toHaveLength(6);
     for (const status of statuses) {
       expect(status.state).toBe('not_configured');
       expect(status.permissions).toEqual({ read: false, draft: false, execute: false });
