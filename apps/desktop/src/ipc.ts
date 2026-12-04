@@ -1196,7 +1196,7 @@ export interface DesktopActivityEvent {
    * Bounded, content-free facts of a live-activity event (pass number, phase name, counts, a clipped Core failure
    * reason, the verification kind). Never model text, reasoning, tool arguments or file contents.
    */
-  detail?: { label?: string; pass?: number; phase?: string; toolCalls?: number; textChars?: number; reasoned?: boolean; ok?: boolean; durationMs?: number | null; reason?: string; kind?: string; to?: string; decision?: 'approved' | 'denied' | 'standing_rule' };
+  detail?: { label?: string; pass?: number; phase?: string; toolCalls?: number; textChars?: number; reasoned?: boolean; ok?: boolean; durationMs?: number | null; reason?: string; kind?: string; to?: string; decision?: 'approved' | 'denied' | 'standing_rule'; plan?: Array<{ content: string; status: 'pending' | 'in_progress' | 'completed' }> };
   summary: string;
   text?: string;
   promptTokens?: number | null;

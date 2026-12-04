@@ -301,7 +301,7 @@ const CATEGORIES: ActionClaimCategory[] = [
     kind: 'status',
     object: /\bstatus(?:es)?\b/i,
     verbs: 'updated|changed|set|marked|recorded|saved',
-    tools: /^(?!update_task_outcome$)(?:revenue_record_|radar_|update_|set_|cancel_|dismiss|complete|memory_(?:remember|correct)|create_commitment|schedule_task|routine_control|write_file)/i,
+    tools: /^(?!update_task_outcome$|update_plan$)(?:revenue_record_|radar_|update_|set_|cancel_|dismiss|complete|memory_(?:remember|correct)|create_commitment|schedule_task|routine_control|write_file)/i,
     label: 'status change',
   },
   {
@@ -433,7 +433,7 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
   if (withheld.length === 0) return { text: message, withheld };
   const performed = succeededTools.length > 0 ? `Tools that actually succeeded this turn: ${[...new Set(succeededTools)].join(', ')}.` : 'No tool ran this turn.';
   // Re-run T6c: "so nothing changed" was false when other tools had really changed things.
-  const consequence = succeededTools.some((t) => !/^(?:update_task_outcome|request_tools|resolve_time|calculate)$|^memory_recall$|^(?:read|list|get|search)_/.test(t))
+  const consequence = succeededTools.some((t) => !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate)$|^memory_recall$|^(?:read|list|get|search)_/.test(t))
     ? 'that action did not happen (the tools listed below did run)'
     : 'so nothing changed';
   out.push('', `**Not performed:** the reply above claimed an action that no tool carried out, ${consequence}. ${performed}`);

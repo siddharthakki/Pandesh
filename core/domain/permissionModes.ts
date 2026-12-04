@@ -841,7 +841,7 @@ const CHAT_READ_TOOLS: ReadonlySet<string> = new Set([
   'activity_report',
 ]);
 /** Pandesh's own record of what this turn did; it changes nothing outside the turn. */
-const CHAT_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set(['update_task_outcome']);
+const CHAT_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set(['update_task_outcome', 'update_plan']);
 
 /**
  * Plan Only's view of one chat tool call. `bridgeReadOnly` lists bridge tools (connectors, memory, capabilities) whose

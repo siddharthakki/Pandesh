@@ -30,7 +30,7 @@ export interface EvidenceLedger {
 }
 
 /** Calls that do not count as evidence about the work: bookkeeping the model makes about itself. */
-const NOT_EVIDENCE = new Set(['update_task_outcome', 'request_tools', 'declare_execution_plan', 'execution_plan_status', 'resolve_time']);
+const NOT_EVIDENCE = new Set(['update_task_outcome', 'update_plan', 'request_tools', 'declare_execution_plan', 'execution_plan_status', 'resolve_time']);
 
 /** The request asks the agent to check, verify or evaluate something and report what it found out. */
 export function taskNeedsEvidence(userRequest: string | null | undefined): boolean {

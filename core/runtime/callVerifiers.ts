@@ -35,6 +35,9 @@ function withoutTimes(text: string): string {
     .replace(/\b\d{1,2}(?::[0-5]\d)?\s*(?:am|pm|a\.m\.|p\.m\.)(?![a-z])/gi, ' ')
     .replace(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g, ' ')
     .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
+    // Build 257: a bare hour after a time preposition ("tomorrow at 9", "by 10.30", "at 7 o'clock") is a time, not a
+    // number the person asked to be stored (2026-12-03: "Remind me tomorrow at 9 to call the dentist" failed its own check).
+    .replace(/\b(?:at|by|around|before|until|till)\s+(?:[01]?\d|2[0-3])(?:[:.][0-5]\d)?(?:\s*o['’]?clock)?(?![\d%.:,]?\d)\b/gi, ' ')
     .replace(/\bin\s+(?:\d+|an?|one|two|three|four|five|ten|fifteen|twenty|thirty)\s+(?:minutes?|mins?|hours?|hrs?|days?)\b/gi, ' ');
 }
 
@@ -85,11 +88,31 @@ export function coversRequest(objective: string, stored: string, extraStop: Read
   return true;
 }
 
-/** What a reminder request asks to be reminded of: its sentence, without the time words. Null when the request names no reminder. */
+/**
+ * What a reminder request asks to be reminded of: its sentence, without the time words. Null when the request names no reminder.
+ * Build 257: when the sentence says what to be reminded of with "to <task>" after the reminder words ("Remind me tomorrow at 9
+ * to call the dentist", "Check my reminders, then add one for today at 6 pm to water the plants"), the subject is that task,
+ * so the other clauses of the sentence ("Check my reminders, then") are not read as things the reminder should say.
+ */
 export function reminderSubject(requestText: string): string | null {
   const sentence = withoutPastedData(String(requestText ?? '')).split(/(?<=[.!?])\s+|\n+/).find((s) => /\bremind|\breminder/i.test(s));
   if (!sentence) return null;
-  return withoutTimes(sentence);
+  // A negation right before "to" ("remind me … not to call") stays part of the task, so the polarity check still sees it.
+  const m = /\b(?:remind(?:er)?s?|one)\b.*?\b((?:not|never)\s+)?to\s+(.+)$/i.exec(sentence);
+  const task = m ? `${m[1] ?? ''}${m[2]}` : '';
+  return withoutTimes(task.trim().length > 2 ? task : sentence);
+}
+
+/**
+ * Reminder phrasing that is not content: "don't forget to …", "remember to …", "reminder: …". A body written as "Don't forget
+ * to water your plants." is the same task as "water the plants", not a negated one (2026-12-03: the polarity check read it
+ * as a contradiction).
+ */
+function withoutReminderPhrasing(text: string): string {
+  return String(text ?? '')
+    .replace(/\b(?:don['’]?t|do\s+not|never)\s+forget\s+(?:to\s+|about\s+)?/gi, ' ')
+    .replace(/\bremember\s+to\s+/gi, ' ')
+    .replace(/^\s*reminder\s*[:\-–]\s*/i, ' ');
 }
 
 /** The memory id a memory_remember / memory_correct result names, or null. */
@@ -320,7 +343,8 @@ export function verifyReminder(db: CoreDatabase, reminderId: string, stored: { t
   if (!checks.every((c) => c.ok)) return { ok: false, checks, detail: `reminder ${reminderId} as stored does not match what the call wrote` };
   const tz = row.timezone || 'UTC';
   // Coverage of WHAT to be reminded of: the person's words against the stored title and text.
-  const about = subject ? coversRequest(subject, withoutTimes(`${row.title} ${row.body ?? ''}`), REMINDER_WORDS) : undefined;
+  const storedAbout = withoutReminderPhrasing(withoutTimes(`${row.title} ${row.body ?? ''}`));
+  const about = subject ? coversRequest(withoutReminderPhrasing(subject), storedAbout, REMINDER_WORDS) : undefined;
   if (subject) checks.push({ name: 'content_as_requested', ok: about !== false, ...(about === undefined ? { detail: 'could not be judged' } : {}) });
   // Coverage of WHEN: only when the request named the time unambiguously.
   let timeOk: boolean | undefined;
