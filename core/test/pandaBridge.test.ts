@@ -21,11 +21,17 @@ import { spawnSync } from 'node:child_process';
 
 let dir: string;
 let db: CoreDatabase;
+let prevKandev: string | undefined;
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'panda-bridge-'));
   db = openCoreDatabase(path.join(dir, 'core.db')).db;
+  // An empty Kandev home, as on CI. Without it a dispatch reads ~/.kkd-kandev/endpoint.json and, when the owner's Pandesh has
+  // Kandev running, lists and re-probes the real agents (about 9 s per dispatch, over the test timeout, and traffic to production).
+  prevKandev = process.env.KARKEDIKHA_KANDEV_HOME;
+  process.env.KARKEDIKHA_KANDEV_HOME = path.join(dir, 'no-kandev');
 });
 afterEach(() => {
+  if (prevKandev === undefined) delete process.env.KARKEDIKHA_KANDEV_HOME; else process.env.KARKEDIKHA_KANDEV_HOME = prevKandev;
   db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });

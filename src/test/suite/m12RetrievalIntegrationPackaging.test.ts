@@ -215,8 +215,9 @@ describe('M12 retrieval, integration, git isolation, and packaged runtime', () =
     expect((await fs.stat(bundlePath)).isFile()).toBe(true);
     const bundleSource = await fs.readFile(bundlePath, 'utf8');
     expect(bundleSource).toContain('proposalConsumption');
-    expect(bundleSource).toContain('forge.invocation.runFixedMultiAgentGraph');
-    expect(bundleSource).toContain('FixedMultiAgentGraph');
+    // PR #141 retired the in-extension chat engine (turns run in Core), so the extension no longer imports
+    // ForgeCallableSurface and esbuild drops the FixedMultiAgentGraph callable from the bundle.
+    expect(bundleSource).not.toContain('forge.invocation.runFixedMultiAgentGraph');
 
     // Approval-card DOM ownership (inline placement, resolved-history) lives
     // solely in chat-autonomous.js — chat-sidebar-ui.js must ship without it.
