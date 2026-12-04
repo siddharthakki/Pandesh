@@ -9,7 +9,8 @@ import { type MissionView } from './missionModel';
 import { api, errorText, onDesktopEvent, type ApprovalCard, type BriefAction, type BriefItem, type Snapshot, type TranscriptMessage } from './bridge';
 import { Icon, Mark, elapsed, timeOf } from './ui';
 import { ActivityAside } from './Activity';
-import { describePhase, newRun } from './runModel';
+import { newRun } from './runModel';
+import { liveLine } from './liveStatus';
 import { PlanChecklist } from './PlanChecklist';
 import { runFor, useRuns } from './runStore';
 import { useWorkshop } from './workshop/useWorkshop';
@@ -168,6 +169,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     } catch { /* ignore */ }
   };
   const [forcedOpen, setForcedOpen] = useState(false);
+  /** Build 263: the plan checklist of a running task is shown only when asked for. */
+  const [stepsOpen, setStepsOpen] = useState(false);
   const [declined, setDeclined] = useState(false);
   const [routeOpen, setRouteOpen] = useState(false);
   const [brief, setBrief] = useState<BriefItem[] | null>(null);
@@ -652,16 +655,23 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                   <Mark />
                   <div className="content">
                     {live.text ? <p className="text">{live.text}</p> : null}
-                    <div className="thinking">
-                      <div className="row">
-                        <span className="dot" aria-hidden="true" />
-                        <span style={{ fontWeight: 500 }}>{snapshot?.awaitingApproval ? 'Waiting for your decision' : step ? step.title : liveRun ? describePhase(liveRun, now).label : live.text ? 'Writing' : 'Starting'}</span>
-                        <span className="elapsed">{runStart.current ? elapsed(now - runStart.current.at) : ''}</span>
-                        <button type="button" className="btn small" onClick={() => void stop()}>Stop</button>
-                      </div>
-                      {step?.capability ? <span className="meta" style={{ fontFamily: 'var(--font-mono)', fontSize: 13, color: 'var(--muted)' }}>Step reported by Core · {String(step.capability)}</span> : liveRun ? <span className="meta" style={{ fontSize: 13, color: 'var(--muted)' }}>{describePhase(liveRun, now).sub}</span> : null}
-                      <PlanChecklist plan={liveRun?.plan} />
-                    </div>
+                    {/* Build 263: one live line in plain words; the plan is one click away and the technical detail is in Activity. */}
+                    {(() => {
+                      const line = liveLine({ run: liveRun, plan: liveRun?.plan, stepTitle: step?.title ?? null, awaitingApproval: Boolean(snapshot?.awaitingApproval), hasText: Boolean(live.text), now });
+                      const hasPlan = (liveRun?.plan?.length ?? 0) > 1;
+                      return (
+                        <div className="thinking">
+                          <div className="row">
+                            <span className={`dot${line.quietTooLong ? ' attention' : ''}`} aria-hidden="true" />
+                            <span style={{ fontWeight: 500, flex: '1 1 auto', minWidth: 0 }}>{line.text}</span>
+                            <span className="elapsed">{[line.progress, runStart.current ? elapsed(now - runStart.current.at) : ''].filter(Boolean).join(' · ')}</span>
+                            {hasPlan && <button type="button" className="btn small" aria-expanded={stepsOpen} onClick={() => setStepsOpen(!stepsOpen)}>{stepsOpen ? 'Hide steps' : 'Steps'}</button>}
+                            <button type="button" className="btn small" onClick={() => void stop()}>Stop</button>
+                          </div>
+                          {hasPlan && stepsOpen && <PlanChecklist plan={liveRun?.plan} />}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               )}
