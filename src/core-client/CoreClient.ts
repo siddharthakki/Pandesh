@@ -1304,15 +1304,16 @@ export class CoreClient {
    * otherwise-healthy connector makes it immediately dispatchable — no
    * separate round trip, no Core restart.
    */
-  async pushGmailAccessToken(input: { accessToken: string; expiresAt: string; accountEmail: string; scopes?: string[] }): Promise<{ ok: true; connector: ConnectorStatus; connectors?: Partial<Record<ConnectorId, ConnectorStatus>> }> {
+  async pushGmailAccessToken(input: { accessToken: string; expiresAt: string; accountEmail: string; scopes?: string[]; primary?: boolean; label?: string | null }): Promise<{ ok: true; connector: ConnectorStatus; connectors?: Partial<Record<ConnectorId, ConnectorStatus>> }> {
     return this.request('/v1/connectors/gmail/access-token', { method: 'PATCH', body: input });
   }
 
   /** Clears Core's in-memory Gmail access token (disconnect/revocation) and
    * re-probes, so a previously cached "available" health can never outlive
    * the token that made it true. */
-  async clearGmailAccessToken(): Promise<{ ok: true; connector: ConnectorStatus }> {
-    return this.request('/v1/connectors/gmail/access-token', { method: 'DELETE' });
+  async clearGmailAccessToken(accountEmail?: string): Promise<{ ok: true; connector: ConnectorStatus }> {
+    // Build 258: one account of several; without an email every account is cleared (older behaviour).
+    return this.request('/v1/connectors/gmail/access-token', { method: 'DELETE', ...(accountEmail ? { body: { accountEmail } } : {}) });
   }
 
   /** Explicit operator-triggered re-probe (Gmail diagnostics "Retry"),

@@ -111,6 +111,10 @@ export const DESKTOP_CHANNELS = {
   saveGoogleOAuthClient: 'desktop:saveGoogleOAuthClient',
   clearGoogleOAuthClient: 'desktop:clearGoogleOAuthClient',
   cancelGoogleConnect: 'desktop:cancelGoogleConnect',
+  /** Build 258: several Google accounts. */
+  addGoogleAccount: 'desktop:addGoogleAccount',
+  renameGoogleAccount: 'desktop:renameGoogleAccount',
+  removeGoogleAccount: 'desktop:removeGoogleAccount',
   importGoogleOAuthClientFile: 'desktop:importGoogleOAuthClientFile',
   /** Composer attachments: pick (native dialog), stage dropped/pasted bytes, remove. */
   pickAttachments: 'desktop:pickAttachments',
@@ -974,6 +978,24 @@ export interface DesktopGmailStatus {
   coreAccess?: { gmail: boolean; calendar: boolean } | null;
   /** The last connect/refresh failure, with what to do about it. */
   recovery?: { code: string; title: string; steps: string[]; link?: { label: string; url: string } } | null;
+  /** Build 258: the owner's name for the main account ("Personal"), if any. */
+  label?: string | null;
+  /** Build 258: the owner's other Google accounts (never a token). */
+  extraAccounts?: DesktopGoogleExtraAccount[];
+  /** Build 258: an "Add Google account" sign-in is waiting on the browser. */
+  addingAccount?: boolean;
+  /** Build 258: the last add/rename/disconnect failure for an extra account. */
+  extraAccountsError?: string | null;
+}
+
+/** Build 258: one extra Google account (the main one is the fields above). */
+export interface DesktopGoogleExtraAccount {
+  accountEmail: string;
+  label: string | null;
+  connected: boolean;
+  lastError: string | null;
+  lastRefreshedAt: string | null;
+  calendarAccess: 'granted' | 'not_granted';
 }
 
 /** The renderer-facing shape of one Gmail tool-action dispatch — a narrowed

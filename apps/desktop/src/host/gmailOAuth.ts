@@ -106,6 +106,8 @@ export function buildAuthorizationUrl(input: {
   scopes?: readonly string[];
   /** Keep what the user already granted and add only the new scope. */
   includeGrantedScopes?: boolean;
+  /** Build 258: always show Google's account chooser (adding a second account). */
+  selectAccount?: boolean;
 }): string {
   const url = new URL(GOOGLE_AUTH_ENDPOINT);
   url.searchParams.set('client_id', input.clientId);
@@ -119,7 +121,7 @@ export function buildAuthorizationUrl(input: {
   // offline + consent: a refresh token is required every connect (Desktop
   // owns refresh entirely; without this Google omits it on a repeat consent).
   url.searchParams.set('access_type', 'offline');
-  url.searchParams.set('prompt', 'consent');
+  url.searchParams.set('prompt', input.selectAccount ? 'consent select_account' : 'consent');
   if (input.loginHint) url.searchParams.set('login_hint', input.loginHint);
   return url.toString();
 }
@@ -364,6 +366,8 @@ export async function runGmailOAuthConnectFlow(input: {
   loginHint?: string;
   /** Refuse the result when the browser signed into a different Google account. */
   expectedAccountEmail?: string;
+  /** Show Google's account chooser even when a browser session exists. */
+  selectAccount?: boolean;
 }): Promise<GmailOAuthConnectResult> {
   const verifier = generateCodeVerifier();
   const challenge = computeCodeChallenge(verifier);
@@ -381,6 +385,7 @@ export async function runGmailOAuthConnectFlow(input: {
       ...(input.scopes ? { scopes: input.scopes } : {}),
       ...(input.includeGrantedScopes ? { includeGrantedScopes: true } : {}),
       ...(input.loginHint ? { loginHint: input.loginHint } : {}),
+      ...(input.selectAccount ? { selectAccount: true } : {}),
     });
     await (input.openExternal ?? defaultOpenExternal())(authorizationUrl);
     const outcome = await server.result;

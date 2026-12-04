@@ -38,6 +38,7 @@ import {
 import { cloudListingIsStale, loadCloudListings, saveCloudListings } from './cloudListingCache';
 import { CredentialVault, defaultCredentialBackend, listBackupProviders, type CredentialStatus } from './credentialVault';
 import { GmailTokenManager, type GmailConnectionStatus } from './gmailTokenManager';
+import { GoogleExtraAccounts } from './googleExtraAccounts';
 import {
   clearStoredGoogleOAuthClient,
   maskGoogleClientId,
@@ -393,6 +394,9 @@ export class DesktopSession {
   private executingQueuedCommandId: string | null = null;
   private lastQueueConfirmNotifyKey: string | null = null;
   private readonly gmailTokenManager: GmailTokenManager;
+  private readonly googleExtraAccounts: GoogleExtraAccounts;
+  private googleAddingAccount = false;
+  private googleExtraError: string | null = null;
   private gmailStatusCache: GmailConnectionStatus;
   /** Last failed browser sign-in (never a token). Cleared on the next attempt. */
   private googleConnectError: string | null = null;
@@ -457,10 +461,19 @@ export class DesktopSession {
     this.localSpeech = probeDesktopLocalSpeech(this.options.productRoot, this.dataDir);
     this.localSpeechResponse = probeDesktopLocalSpeechResponse(this.options.productRoot, process.env, this.ttsPreference());
     this.wakeWord = probeDesktopWakeWord(this.options.productRoot, { enabled: false, muted: false });
+    // Build 258: the owner's other Google accounts; same OAuth client and encrypted storage as the main one.
+    this.googleExtraAccounts = new GoogleExtraAccounts({
+      dataDir: this.dataDir,
+      getClient: () => this.client ?? null,
+      getPrimaryEmail: () => this.gmailStatusCache?.accountEmail ?? null,
+      resolveClientConfig: () => resolveGoogleOAuthClient(this.dataDir, tryElectronSecretBox()).config,
+      onChange: () => this.emit({ kind: 'status', at: nowIso(), summary: 'Google accounts updated' }),
+    });
     this.gmailTokenManager = new GmailTokenManager({
       dataDir: this.dataDir,
       getClient: () => this.client ?? null,
       resolveClientConfig: () => resolveGoogleOAuthClient(this.dataDir, tryElectronSecretBox()).config,
+      getLabel: (email) => this.googleExtraAccounts.labelOf(email),
       onStatusChange: (status) => {
         this.gmailStatusCache = status;
         this.emit({ kind: 'status', at: nowIso(), summary: status.connected ? `Gmail connected (${status.accountEmail})` : 'Gmail disconnected' });
@@ -1061,7 +1074,59 @@ export class DesktopSession {
       coreAccess: this.googleCoreAccess,
       helperStaged: this.googleHelperPath() !== null,
       recovery: classifyGoogleError(failure),
+      label: cache.accountEmail ? this.googleExtraAccounts.labelOf(cache.accountEmail) : null,
+      extraAccounts: this.googleExtraAccounts.list().map((a) => ({
+        accountEmail: a.accountEmail, label: a.label, connected: a.connected, lastError: a.lastError, lastRefreshedAt: a.lastRefreshedAt,
+        calendarAccess: a.scopes.includes(GOOGLE_CALENDAR_SCOPE) ? 'granted' as const : 'not_granted' as const,
+      })),
+      addingAccount: this.googleAddingAccount,
+      extraAccountsError: this.googleExtraError,
     };
+  }
+
+  /** Build 258: Google's account chooser in the browser; the chosen account becomes one more Google account. */
+  async addGoogleAccount(): Promise<DesktopSnapshot['gmail']> {
+    this.googleExtraError = null;
+    if (!this.gmailStatusCache.connected) {
+      this.googleExtraError = 'Connect your main Google account first; then add the others.';
+      return this.gmailStatus();
+    }
+    this.googleAddingAccount = true;
+    this.emit({ kind: 'status', at: nowIso(), summary: 'Waiting for Google sign-in (another account) in your browser…' });
+    try {
+      const added = await this.googleExtraAccounts.add();
+      this.emit({ kind: 'status', at: nowIso(), summary: `Google account added (${added.accountEmail})` });
+    } catch (err) {
+      this.googleExtraError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.googleAddingAccount = false;
+    }
+    return this.gmailStatus();
+  }
+
+  /** Build 258: the owner's name for any Google account (main or extra); empty removes it. */
+  async renameGoogleAccount(accountEmail: string, label: string): Promise<DesktopSnapshot['gmail']> {
+    this.googleExtraError = null;
+    try {
+      await this.googleExtraAccounts.rename(accountEmail, label);
+      // The main account learns its new name on its next push; push now.
+      if (this.gmailStatusCache.accountEmail?.toLowerCase() === accountEmail.trim().toLowerCase()) await this.gmailTokenManager.ensureFreshAccessToken();
+    } catch (err) {
+      this.googleExtraError = err instanceof Error ? err.message : String(err);
+    }
+    return this.gmailStatus();
+  }
+
+  /** Build 258: disconnects one extra Google account (the main one uses disconnectGmail). */
+  async removeGoogleAccount(accountEmail: string): Promise<DesktopSnapshot['gmail']> {
+    this.googleExtraError = null;
+    try {
+      await this.googleExtraAccounts.remove(accountEmail);
+      this.emit({ kind: 'status', at: nowIso(), summary: `Google account disconnected (${accountEmail})` });
+    } catch (err) {
+      this.googleExtraError = err instanceof Error ? err.message : String(err);
+    }
+    return this.gmailStatus();
   }
 
   /** The pinned `gws` helper Core needs for live Gmail calls: an explicit
@@ -1090,6 +1155,7 @@ export class DesktopSession {
   /** Cancels a sign-in that is waiting on the browser (recovery for a closed tab). */
   cancelGoogleConnect(): DesktopSnapshot['gmail'] {
     this.gmailTokenManager.cancelConnect();
+    this.googleExtraAccounts.cancelAdd(); // Build 258: "Add Google account" waits on the browser too.
     return this.gmailStatus();
   }
 
@@ -1444,7 +1510,7 @@ export class DesktopSession {
     // Gmail's access token lives only in this Core process's memory
     // (gmailAccessTokenStore.ts) — a fresh/restarted Core has none until
     // pushed, regardless of whether Gmail was already connected.
-    void this.gmailTokenManager.onCoreReady();
+    void this.gmailTokenManager.onCoreReady().then(() => this.googleExtraAccounts.onCoreReady());
     this.reminderScheduler = new EverydayReminderScheduler({
       notify: async (input) => {
         // Mark notified first so sleep/resume cannot double-deliver the same due item.
@@ -1601,7 +1667,7 @@ export class DesktopSession {
     // A fresh Core has an empty in-memory access-token slot, so the stored
     // Google token has to be pushed again — otherwise mail and calendar would
     // silently stop working after a Core restart.
-    void this.gmailTokenManager.onCoreReady();
+    void this.gmailTokenManager.onCoreReady().then(() => this.googleExtraAccounts.onCoreReady());
     this.emit({ kind: 'status', at: nowIso(), summary: 'Core reconnected.' });
     return this.snapshot();
   }

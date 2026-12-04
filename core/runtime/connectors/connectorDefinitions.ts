@@ -9,6 +9,7 @@
  */
 import { createConnectorCapabilityAdapter, type ConnectorAdapterConfig, type ConnectorAdapter } from './connectorCapability';
 import type { ConnectorId } from './connectorTypes';
+import { GOOGLE_ACCOUNT_PARAM } from './googleAccountScope';
 
 export const CONNECTOR_CREDENTIAL_ENV: Record<ConnectorId, string> = {
   gmail: 'KARKEDIKHA_CONNECTOR_GMAIL_CREDENTIAL',
@@ -293,6 +294,18 @@ function connectorConfigs(overrides: ConnectorAdapterOverrides = {}): ConnectorA
   ];
 }
 
+/** Build 258: every Gmail and Calendar tool takes an optional `account` (googleAccountScope.ts resolves it). */
+function withGoogleAccountParam(config: ConnectorAdapterConfig): ConnectorAdapterConfig {
+  if (config.connectorId !== 'gmail' && config.connectorId !== 'google_calendar') return config;
+  return {
+    ...config,
+    tools: config.tools.map((tool) => {
+      const params = tool.parameters as { properties?: Record<string, unknown> };
+      return { ...tool, parameters: { ...tool.parameters, properties: { ...(params.properties ?? {}), account: GOOGLE_ACCOUNT_PARAM } } as typeof tool.parameters };
+    }),
+  };
+}
+
 /** Always builds all four connectors so the registry/catalog can truthfully
  * report `not_configured` for an unconfigured connector (requirement #1) —
  * unlike the optional GitHub capability, these are the fixed Everyday Tools
@@ -300,7 +313,7 @@ function connectorConfigs(overrides: ConnectorAdapterOverrides = {}): ConnectorA
 export function buildConnectorAdapters(overrides: ConnectorAdapterOverrides = {}): Map<ConnectorId, ConnectorAdapter> {
   const adapters = new Map<ConnectorId, ConnectorAdapter>();
   for (const config of connectorConfigs(overrides)) {
-    adapters.set(config.connectorId, createConnectorCapabilityAdapter(config));
+    adapters.set(config.connectorId, createConnectorCapabilityAdapter(withGoogleAccountParam(config)));
   }
   return adapters;
 }

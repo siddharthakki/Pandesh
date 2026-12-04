@@ -22,6 +22,20 @@ export interface GmailStatus {
   /** Core's own read grant (a signed-in account can have none, e.g. after Build 235 withdrew unproven grants). */
   coreAccess?: { gmail: boolean; calendar: boolean } | null;
   recovery?: { code: string; title: string; steps: string[]; link?: { label: string; url: string } } | null;
+  /** Build 258: the owner's name for the main account, and the other connected Google accounts. */
+  label?: string | null;
+  extraAccounts?: GoogleExtraAccount[];
+  addingAccount?: boolean;
+  extraAccountsError?: string | null;
+}
+
+export interface GoogleExtraAccount {
+  accountEmail: string;
+  label: string | null;
+  connected: boolean;
+  lastError: string | null;
+  lastRefreshedAt: string | null;
+  calendarAccess: 'granted' | 'not_granted';
 }
 
 export type GoogleState = 'connecting' | 'connected' | 'problem' | 'checking' | 'setup' | 'problem-disconnected' | 'ready';

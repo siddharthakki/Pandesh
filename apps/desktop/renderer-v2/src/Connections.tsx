@@ -5,6 +5,7 @@ import { PhoneCard } from './Phone';
 import { ChatgptConnectorCard } from './ChatgptConnector';
 import { FreeModelsCard } from './FreeModels';
 import { ProviderCards } from './ProviderCards';
+import { GoogleAccounts } from './GoogleAccounts';
 
 const TONE: Record<Tone, string> = { ok: 'var(--verified-ink)', busy: 'var(--pulse-ink)', warn: 'var(--attention-ink)', neutral: 'var(--muted)' };
 
@@ -98,8 +99,9 @@ export function Connections({ snapshot, refresh }: { snapshot: Snapshot | null; 
               {g.recovery.link && <button type="button" className="btn link" onClick={() => open(g.recovery!.link!.url)}>{g.recovery.link.label}</button>}
             </div>
           )}
+          <GoogleAccounts g={g} disabled={blocked} refresh={refresh} />
           <div className="actions">
-            {can.connect && <button type="button" className="btn primary small" disabled={blocked} onClick={connect}>{can.connectLabel}</button>}
+            {can.connect &&<button type="button" className="btn primary small" disabled={blocked} onClick={connect}>{can.connectLabel}</button>}
             {can.allowAccess && <button type="button" className="btn primary small" disabled={blocked} onClick={() => { setNote(''); void run('checking', () => api.allowGoogleAccess()); }}>Allow Pandesh to use Gmail</button>}
             {can.cancel && <button type="button" className="btn small" onClick={() => void api.cancelGoogleConnect().catch((err) => setNote(errorText(err)))}>Cancel sign-in</button>}
             {can.allowOrganize && <button type="button" className="btn small" disabled={blocked} onClick={() => { setNote('Approve the inbox organization permission in your browser.'); void run('connecting', () => api.allowInboxOrganization()); }}>Allow inbox organization</button>}
