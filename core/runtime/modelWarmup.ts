@@ -35,14 +35,26 @@ export function lastChatModel(db: CoreDatabase, now = Date.now()): string | null
 
 export type WarmupDecision = { warm: true; model: string } | { warm: false; reason: string };
 
+/**
+ * Room for the 32K window's KV cache next to the weights. Live 2026-12-04 after the Build 262 deploy: the flat 20 GB rule
+ * skipped the warm-up with 19.3 GB free, while Gemma (14.6 GB of weights) loads and answers in that room every day.
+ */
+export const WARMUP_KV_HEADROOM_MB = 3 * 1024;
+
+/** VRAM the warm-up needs for this model: its weights plus the KV headroom, or the flat workload budget when the size is unknown. */
+export function warmupNeedMb(modelSizeMb: number | null | undefined): number {
+  return typeof modelSizeMb === 'number' && modelSizeMb > 0 ? Math.ceil(modelSizeMb + WARMUP_KV_HEADROOM_MB) : VRAM_PER_GPU_WORKLOAD_MB;
+}
+
 /** Pure decision: whether to warm, and which model. */
-export function decideWarmup(input: { model: string | null; runningAttempts: number; resident: Map<string, unknown> | undefined; gpu: GpuInfo | null }): WarmupDecision {
+export function decideWarmup(input: { model: string | null; runningAttempts: number; resident: Map<string, unknown> | undefined; gpu: GpuInfo | null; modelSizeMb?: number | null }): WarmupDecision {
   if (!input.model) return { warm: false, reason: 'no recent chat model' };
   if (input.runningAttempts > 0) return { warm: false, reason: 'a turn is running' };
   if (!input.resident) return { warm: false, reason: 'Ollama did not answer' };
   if (input.resident.size > 0) return { warm: false, reason: `Ollama already holds ${[...input.resident.keys()].join(', ')}` };
   if (!input.gpu) return { warm: false, reason: 'GPU state unknown' };
-  if (input.gpu.freeVramMb < VRAM_PER_GPU_WORKLOAD_MB) return { warm: false, reason: `GPU has ${input.gpu.freeVramMb} MB free, less than one workload` };
+  const need = warmupNeedMb(input.modelSizeMb);
+  if (input.gpu.freeVramMb < need) return { warm: false, reason: `GPU has ${input.gpu.freeVramMb} MB free; ${input.model} needs about ${need} MB` };
   return { warm: true, model: input.model };
 }
 
@@ -50,13 +62,30 @@ export interface WarmupDeps {
   resident?: () => Promise<Map<string, unknown> | undefined>;
   gpu?: () => Promise<GpuInfo | null>;
   load?: (model: string) => Promise<ResidencyResult>;
+  /** The model's size in MB as Ollama lists it (/api/tags); null when unknown. */
+  modelSizeMb?: (model: string) => Promise<number | null>;
+}
+
+/** The installed size of `model` from Ollama's list, in MB; null when Ollama does not answer or does not list it. */
+export async function ollamaModelSizeMb(model: string, baseUrl = process.env.KARKEDIKHA_OLLAMA_URL ?? 'http://127.0.0.1:11434'): Promise<number | null> {
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '')}/api/tags`, { signal: AbortSignal.timeout(2_000) });
+    if (!res.ok) return null;
+    const body = await res.json() as { models?: Array<{ name?: string; model?: string; size?: number }> };
+    const hit = (body.models ?? []).find((m) => (m.name ?? m.model) === model);
+    return typeof hit?.size === 'number' && hit.size > 0 ? hit.size / (1024 * 1024) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** One warm-up attempt. Returns what happened, for the log. */
 export async function warmChatModelOnce(db: CoreDatabase, deps: WarmupDeps = {}): Promise<{ decision: WarmupDecision; result?: ResidencyResult }> {
   const runningAttempts = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM attempts WHERE status IN ('created', 'running', 'waiting_for_approval')")?.n ?? 0;
+  const model = lastChatModel(db);
   const decision = decideWarmup({
-    model: lastChatModel(db),
+    model,
+    modelSizeMb: model ? await (deps.modelSizeMb ?? ((m: string) => ollamaModelSizeMb(m)))(model).catch(() => null) : null,
     runningAttempts,
     resident: await (deps.resident ?? (() => residentModels()))().catch(() => undefined),
     gpu: await (deps.gpu ?? (() => detectGpuAsync()))().catch(() => null),

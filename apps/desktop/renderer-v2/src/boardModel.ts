@@ -27,6 +27,38 @@ export function needsYouCount(tasks: BoardTask[], pendingInSnapshot: boolean): n
   return n || (pendingInSnapshot ? 1 : 0);
 }
 
+// ---- Build 263 "Simple Pandesh": short cards ----
+
+/** A worker task waiting this long is history, not "needs you": it moves to the collapsed Older group. */
+export const OLD_AFTER_MS = 7 * 86_400_000;
+
+export function isOld(sinceIso: string | null | undefined, now: number): boolean {
+  const t = Date.parse(String(sinceIso ?? ''));
+  return Number.isFinite(t) && now - t > OLD_AFTER_MS;
+}
+
+/** "just now", "12 min ago", "3 h ago", "10 days ago". */
+export function ageText(sinceIso: string | null | undefined, now: number): string {
+  const t = Date.parse(String(sinceIso ?? ''));
+  if (!Number.isFinite(t)) return '';
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86_400) return `${Math.round(s / 3600)} h ago`;
+  const d = Math.round(s / 86_400);
+  return `${d} day${d === 1 ? '' : 's'} ago`;
+}
+
+/** The first sentence of a reason, at most `max` characters; `more` is true when there was more to read. */
+export function shortReason(text: string | null | undefined, max = 140): { short: string; more: boolean } {
+  const full = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!full) return { short: '', more: false };
+  const m = full.match(/^.+?[.!?](?=\s|$)/);
+  let short = m ? m[0] : full;
+  if (short.length > max) short = `${short.slice(0, max - 1).replace(/\s+\S*$/, '')}…`;
+  return { short, more: short.length < full.length };
+}
+
 // ---- Activity grouping (Activity aside) ----
 interface GroupableStep { capability?: string; kind?: string; [k: string]: unknown }
 /** Consecutive steps of the same kind (e.g. eight file reads) fold into one row; a failure is never hidden. */

@@ -9,7 +9,8 @@ import { type MissionView } from './missionModel';
 import { api, errorText, onDesktopEvent, type ApprovalCard, type BriefAction, type BriefItem, type Snapshot, type TranscriptMessage } from './bridge';
 import { Icon, Mark, elapsed, timeOf } from './ui';
 import { ActivityAside } from './Activity';
-import { describePhase, newRun } from './runModel';
+import { newRun } from './runModel';
+import { liveLine } from './liveStatus';
 import { PlanChecklist } from './PlanChecklist';
 import { runFor, useRuns } from './runStore';
 import { useWorkshop } from './workshop/useWorkshop';
@@ -34,6 +35,8 @@ interface Props {
   openConversationId: string | null;
   onOpenPalette: () => void;
   onOpenBoard: () => void;
+  /** Build 263: tasks started from each chat that are still open (needs you, running, queued, stuck), by conversation id. */
+  openTasksByChat?: Record<string, number>;
   /** Shows or hides the conversation list beside the chat. Absent (narrow window): the button opens the palette's chat list. */
   onToggleHistory?: () => void;
   historyOpen?: boolean;
@@ -118,7 +121,7 @@ function pendingDecision(s: Snapshot | null): null | { kind: 'tool' | 'image' | 
   return null;
 }
 
-export function Chat({ snapshot, snapshotError, refresh, narrow, openConversationId, onOpenPalette, onOpenBoard, onToggleHistory, historyOpen, briefInShell, onNewChat, onOpenSettings, draft, onDraftUsed, wake, wakeTurn, onWakeTurnTaken, onVoiceBusy }: Props) {
+export function Chat({ snapshot, snapshotError, refresh, narrow, openConversationId, onOpenPalette, onOpenBoard, openTasksByChat, onToggleHistory, historyOpen, briefInShell, onNewChat, onOpenSettings, draft, onDraftUsed, wake, wakeTurn, onWakeTurnTaken, onVoiceBusy }: Props) {
   const [messages, setMessages] = useState<TranscriptMessage[]>([]);
   const [loadedFor, setLoadedFor] = useState<string | null | undefined>(undefined);
   const [live, setLive] = useState<{ attemptId: string | null; text: string }>({ attemptId: null, text: '' });
@@ -168,6 +171,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     } catch { /* ignore */ }
   };
   const [forcedOpen, setForcedOpen] = useState(false);
+  /** Build 263: the plan checklist of a running task is shown only when asked for. */
+  const [stepsOpen, setStepsOpen] = useState(false);
   const [declined, setDeclined] = useState(false);
   const [routeOpen, setRouteOpen] = useState(false);
   const [brief, setBrief] = useState<BriefItem[] | null>(null);
@@ -427,7 +432,10 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const activeTaskKey = (runningHere && snapshot?.attemptId) || lastTaskId || convId || 'none';
   // A request that has run a while opens the panel by itself (a quick answer does not), so a long wait shows what it is made of.
   const longRun = runningHere && runStart.current != null && now - runStart.current.at > 8000;
-  const viewable = activities.some((a) => a.preview || a.state === 'running' || (a.state === 'failed' && a.taskId === lastTaskId)) || longRun;
+  // Build 263 "Simple Pandesh": a finished task that worked keeps the chat calm (its steps stay one click away, the
+  // "Activity" button). The panel opens by itself only during a long wait or when the task itself did not finish;
+  // a step that failed and was retried inside a task that succeeded is not news.
+  const viewable = longRun;
   const failedRun = shownRun != null && (shownRun.outcome === 'failed' || shownRun.outcome === 'cancelled' || shownRun.outcome === 'interrupted');
   const asideOpen = (forcedOpen || ((viewable || failedRun) && closedFor !== activeTaskKey)) && (activities.length > 0 || runningHere || shownRun != null);
   const step = [...activities].reverse().find((a) => a.state === 'running');
@@ -561,6 +569,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
             Workshop{workshop.list.length ? ` · ${workshop.list.length}` : ''}
           </button>
         )}
+        {convId && (openTasksByChat?.[convId] ?? 0) > 0 && <button type="button" className="btn small" title="Tasks started from this chat that are still open, in Work" onClick={onOpenBoard}>Tasks · {openTasksByChat![convId]}</button>}
         {(activities.length > 0 || shownRun != null) && !asideOpen && <button type="button" className="btn small" title="Show what Pandesh did in this chat" onClick={() => { setClosedFor(null); setForcedOpen(true); }}>Activity{activities.length ? ` · ${activities.length}` : ''}</button>}
         <button type="button" className="ghost-icon" title="New chat" aria-label="New chat" onClick={() => { void api.newConversation().then(() => { onNewChat?.(); setMessages([]); setLoadedFor(null); refresh(); }); }}><Icon name="plus" size={18} /></button>
         <button type="button" className="search-btn" title="Search everything (Ctrl K)" onClick={onOpenPalette}><Icon name="search" size={16} /><span>Search</span>{!narrow && <kbd>Ctrl K</kbd>}</button>
@@ -649,16 +658,23 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                   <Mark />
                   <div className="content">
                     {live.text ? <p className="text">{live.text}</p> : null}
-                    <div className="thinking">
-                      <div className="row">
-                        <span className="dot" aria-hidden="true" />
-                        <span style={{ fontWeight: 500 }}>{snapshot?.awaitingApproval ? 'Waiting for your decision' : step ? step.title : liveRun ? describePhase(liveRun, now).label : live.text ? 'Writing' : 'Starting'}</span>
-                        <span className="elapsed">{runStart.current ? elapsed(now - runStart.current.at) : ''}</span>
-                        <button type="button" className="btn small" onClick={() => void stop()}>Stop</button>
-                      </div>
-                      {step?.capability ? <span className="meta" style={{ fontFamily: 'var(--font-mono)', fontSize: 13, color: 'var(--muted)' }}>Step reported by Core · {String(step.capability)}</span> : liveRun ? <span className="meta" style={{ fontSize: 13, color: 'var(--muted)' }}>{describePhase(liveRun, now).sub}</span> : null}
-                      <PlanChecklist plan={liveRun?.plan} />
-                    </div>
+                    {/* Build 263: one live line in plain words; the plan is one click away and the technical detail is in Activity. */}
+                    {(() => {
+                      const line = liveLine({ run: liveRun, plan: liveRun?.plan, stepTitle: step?.title ?? null, awaitingApproval: Boolean(snapshot?.awaitingApproval), hasText: Boolean(live.text), now });
+                      const hasPlan = (liveRun?.plan?.length ?? 0) > 1;
+                      return (
+                        <div className="thinking">
+                          <div className="row">
+                            <span className={`dot${line.quietTooLong ? ' attention' : ''}`} aria-hidden="true" />
+                            <span style={{ fontWeight: 500, flex: '1 1 auto', minWidth: 0 }}>{line.text}</span>
+                            <span className="elapsed">{[line.progress, runStart.current ? elapsed(now - runStart.current.at) : ''].filter(Boolean).join(' · ')}</span>
+                            {hasPlan && <button type="button" className="btn small" aria-expanded={stepsOpen} onClick={() => setStepsOpen(!stepsOpen)}>{stepsOpen ? 'Hide steps' : 'Steps'}</button>}
+                            <button type="button" className="btn small" onClick={() => void stop()}>Stop</button>
+                          </div>
+                          {hasPlan && stepsOpen && <PlanChecklist plan={liveRun?.plan} />}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               )}

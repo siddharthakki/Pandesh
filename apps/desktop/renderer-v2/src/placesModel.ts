@@ -154,8 +154,9 @@ export function asksThePerson(kind: string): boolean {
   return kind === 'approval' || kind === 'task_failed' || kind === 'task_interrupted';
 }
 /**
- * The number on Home's "needs you" chip. Core's brief shows at most one approval, so when the board knows of more tasks waiting
- * for a decision, the larger number counts. A running or finished task never adds to it.
+ * The number on Home's "needs you" chip. Core's brief lists every pending approval; the board also knows about tasks waiting
+ * for a decision, so the larger of the two counts wins (a task can be waiting without a pending approval row). A running or
+ * finished task never adds to it.
  */
 export function needsYouTotal(briefKinds: string[], boardNeeds: number): number {
   const asking = briefKinds.filter(asksThePerson);

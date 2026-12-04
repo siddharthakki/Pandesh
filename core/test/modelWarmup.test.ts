@@ -39,13 +39,20 @@ describe('chat model warm-up at Core start (Build 262)', () => {
     expect(decideWarmup({ ...ok, gpu: gpu(4_000) }).warm).toBe(false);
   });
 
+  it('sizes the room it needs from the model (production after deploy: 19.3 GB free, Gemma 14.6 GB)', () => {
+    const prod = { model: 'gemma4:26b', runningAttempts: 0, resident: new Map(), gpu: gpu(19_331) };
+    expect(decideWarmup(prod).warm).toBe(false); // size unknown: the flat 20 GB budget
+    expect(decideWarmup({ ...prod, modelSizeMb: 14.6 * 1024 })).toEqual({ warm: true, model: 'gemma4:26b' });
+    expect(decideWarmup({ ...prod, modelSizeMb: 17 * 1024 }).warm).toBe(false); // 17 GB + 3 GB KV does not fit in 19.3 GB
+  });
+
   it('loads once with the chosen model and never when the decision says no', async () => {
     const loads: string[] = [];
     const load = async (m: string) => { loads.push(m); return { ok: true, model: m, durationMs: 1 }; };
     turn('a1', 'gemma4:26b', 'answer');
-    const r = await warmChatModelOnce(db, { resident: async () => new Map(), gpu: async () => gpu(22_000), load });
+    const r = await warmChatModelOnce(db, { resident: async () => new Map(), gpu: async () => gpu(22_000), load, modelSizeMb: async () => null });
     expect(r.result?.ok).toBe(true);
-    await warmChatModelOnce(db, { resident: async () => new Map([['gemma4:26b', {}]]), gpu: async () => gpu(2_000), load });
+    await warmChatModelOnce(db, { resident: async () => new Map([['gemma4:26b', {}]]), gpu: async () => gpu(2_000), load, modelSizeMb: async () => null });
     expect(loads).toEqual(['gemma4:26b']);
   });
 });

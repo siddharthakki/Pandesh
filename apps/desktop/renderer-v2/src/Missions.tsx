@@ -37,6 +37,9 @@ export interface BridgeApproval {
  * person's OK, the files it left, and Stop / Continue. Everything shown is Core's record (GET /v1/missions); the card
  * never shows an agent's own words as a status.
  */
+/** Build 263: how long without a heartbeat before a running card says so (shorter gaps are normal and are not shown). */
+const STALE_MS = 5 * 60_000;
+
 export function MissionDock({ conversationId, narrow, onReport }: { conversationId: string | null; narrow: boolean; onReport: (missionId?: string) => void }) {
   const [missions, setMissions] = useState<MissionView[]>([]);
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -159,7 +162,7 @@ export function MissionDock({ conversationId, narrow, onReport }: { conversation
               <span className={`dot ${b.state === 'failed' || b.state === 'stalled' ? 'danger' : b.state === 'completed' ? 'done' : ['running'].includes(b.state) ? 'live' : 'attention'}`} aria-hidden="true" />
               <span className="mission-title"><strong>{b.origin.kind === 'workflow' ? 'Workflow step' : 'From ChatGPT'} · {b.stateLabel}</strong><span className="mission-objective">{b.instruction}</span></span>
             </span>
-            <span className="mission-meta">{b.executor ?? 'no executor yet'}{b.elapsedMs !== null && !BRIDGE_DONE.has(b.state) ? ` · active ${elapsed(b.elapsedMs)}` : ''}{b.heartbeatAgeMs !== null && !BRIDGE_DONE.has(b.state) ? ` · heartbeat ${elapsed(b.heartbeatAgeMs)} ago` : ''}</span>
+            <span className="mission-meta">{b.executor ?? 'no executor yet'}{b.elapsedMs !== null && !BRIDGE_DONE.has(b.state) ? ` · ${elapsed(b.elapsedMs)}` : ''}{b.heartbeatAgeMs !== null && b.heartbeatAgeMs > STALE_MS && !BRIDGE_DONE.has(b.state) ? ` · no news for ${elapsed(b.heartbeatAgeMs)}` : ''}</span>
             {b.conversationId && <button type="button" className="btn small" onClick={() => void openTask(b)}>Open</button>}
             {BRIDGE_DONE.has(b.state) && <button type="button" className="ghost-icon" title="Hide this card" aria-label="Hide task card" onClick={() => setHidden({ ...hidden, [b.id]: true })}>×</button>}
           </header>
@@ -168,7 +171,9 @@ export function MissionDock({ conversationId, narrow, onReport }: { conversation
       ))}
       {shown.map((m) => {
         const progress = missionProgress(m);
-        const expanded = open[m.id] ?? (m.status === 'running' || m.pendingApprovals.length > 0);
+        // Build 263: a running mission is one line (title, progress bar, Stop); its steps open on click. Open by itself only when it needs you.
+        const expanded = open[m.id] ?? m.pendingApprovals.length > 0;
+        const quietMs = missionHeartbeatMs(m, now);
         const elsewhere = m.conversationId !== conversationId;
         const files = m.steps.flatMap((s) => s.artifacts.filter((a) => a.exists));
         const unique = [...new Map(files.map((f) => [f.path.toLowerCase(), f])).values()];
@@ -180,7 +185,7 @@ export function MissionDock({ conversationId, narrow, onReport }: { conversation
                 <span className={`dot ${m.pendingApprovals.length ? 'attention' : m.status === 'failed' ? 'danger' : m.status === 'running' ? 'live' : m.status === 'completed' ? 'done' : 'attention'}`} aria-hidden="true" />
                 <span className="mission-title"><strong>{missionHeadline(m)}</strong><span className="mission-objective">{m.objective}</span></span>
               </button>
-              <span className="mission-meta">{progress.done}/{progress.total}{m.status === 'running' ? ` · ${missionActiveMs(m, now) === null ? 'between steps' : `active ${elapsed(missionActiveMs(m, now) as number)}`} · last activity ${elapsed(missionHeartbeatMs(m, now))} ago` : ''}{elsewhere ? ' · other chat' : ''}</span>
+              <span className="mission-meta">{progress.done}/{progress.total}{m.status === 'running' && missionActiveMs(m, now) !== null ? ` · ${elapsed(missionActiveMs(m, now) as number)}` : ''}{m.status === 'running' && quietMs > STALE_MS ? ` · no news for ${elapsed(quietMs)}` : ''}{elsewhere ? ' · other chat' : ''}</span>
               {m.status === 'running' && <button type="button" className="btn small" disabled={busy === m.id || Boolean(m.cancelRequestedAt)} onClick={() => void act(m, 'missionCancel')}>{m.cancelRequestedAt ? 'Stopping…' : 'Stop'}</button>}
               {(m.status === 'failed' || m.status === 'cancelled' || m.status === 'interrupted') && <button type="button" className="btn small" disabled={busy === m.id} onClick={() => void act(m, 'missionContinue')}>Continue</button>}
               {m.status !== 'running' && <button type="button" className="ghost-icon" title="Hide this card (the report stays in the chat)" aria-label="Hide mission card" onClick={() => setHidden({ ...hidden, [m.id]: true })}>×</button>}

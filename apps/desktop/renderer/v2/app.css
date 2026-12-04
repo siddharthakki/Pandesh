@@ -231,6 +231,15 @@ kbd { font-family: var(--font-mono); font-size: 12px; color: var(--muted); borde
 .column h2 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--muted); text-transform: uppercase; }
 .column .count { font-family: var(--font-mono); font-weight: 400; }
 .column .empty { font-size: 14px; color: var(--faint-ink); padding: 8px 0; }
+/* Build 263: Work is one stacked list; each group lays its short cards out side by side. */
+.columns.stacked { display: flex; flex-direction: column; gap: 22px; }
+.columns.stacked > .column { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; align-items: start; }
+.columns.stacked > .column > h2, .columns.stacked > .column > summary, .columns.stacked > .column > .worker-panels { grid-column: 1 / -1; }
+.columns.stacked > details.column:not([open]) { display: block; }
+.columns.stacked > details.column > summary { cursor: pointer; list-style: none; }
+.card .clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card details.why > summary { cursor: pointer; list-style: none; }
+.card details.why > summary .muted { font-size: 13px; text-decoration: underline; }
 .card { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .card.needs-you { border-color: var(--attention); }
 .card .title { font-weight: 500; overflow-wrap: anywhere; }

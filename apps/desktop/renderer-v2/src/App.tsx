@@ -5,6 +5,7 @@ import { parseV2Target } from './navigationTargets';
 import { Icon, useNarrow, type IconName } from './ui';
 import { Chat } from './Chat';
 import { Board, useTaskOverview, needsYouCount } from './Board';
+import { columnOf, isOld } from './boardModel';
 import { Software } from './Software';
 import { Radar } from './Radar';
 import { Revenue } from './Revenue';
@@ -23,7 +24,6 @@ import type { SettingsSection } from './settingsModel';
 import { useWakeWord } from './wake';
 import { startWorkshopIntake } from './workshop/useWorkshop';
 import { HistoryPanel, HomeStatus, PlaceTabs, UsabilityDialog, useBrief } from './Places';
-import { SystemPanel } from './SystemPanel';
 import { APPS, HISTORY_BESIDE_CHAT_MIN_WIDTH, homeCounts, isInternalConversation, placeOf, settingsTabOf, subLinks, workTabOf, type BoardShow, type SettingsTab, type WorkTab } from './placesModel';
 import { countVisit } from './usability';
 
@@ -44,7 +44,8 @@ export function App() {
   const [theme, setTheme] = useState<string>(() => document.documentElement.dataset.theme ?? 'system');
   const opener = useRef<HTMLElement | null>(null);
 
-  const needs = needsYouCount(overview.data?.tasks ?? [], snapshot) + (overview.data?.workers?.length ?? 0);
+  // Build 263: a worker task waiting over a week is in Work's collapsed "Older" group, not counted as needing you.
+  const needs = needsYouCount(overview.data?.tasks ?? [], snapshot) + (overview.data?.workers ?? []).filter((w) => !isOld(w.since, Date.now())).length;
 
   // The wake word listens on every view: a detection opens the chat and starts a voice turn there.
   const [voiceBusy, setVoiceBusy] = useState(false);
@@ -215,6 +216,16 @@ export function App() {
       <Icon name="search" />{(labels || narrow) && <span className="label">Search</span>}
     </button>
   );
+  // Build 263: which chats have open tasks (Core attempts and agent workers), so a chat links to its tasks in Work.
+  const openTasksByChat: Record<string, number> = {};
+  for (const t of overview.data?.tasks ?? []) {
+    if (t.conversationId && ['needs', 'running', 'queued', 'blocked'].includes(columnOf(t))) openTasksByChat[t.conversationId] = (openTasksByChat[t.conversationId] ?? 0) + 1;
+  }
+  for (const w of overview.data?.workerTasks ?? []) {
+    const cid = (w as { conversationId?: string | null }).conversationId;
+    const state = String((w as { state?: string }).state ?? '');
+    if (cid && !['completed', 'failed', 'cancelled'].includes(state)) openTasksByChat[cid] = (openTasksByChat[cid] ?? 0) + 1;
+  }
   const counts = overview.data ? homeCounts(overview.data.tasks ?? [], (overview.data.queued ?? []).length, needs) : null;
   const openChat = (id: string | null) => { setOpenConversationId(id); go('chat'); };
   const brief = useBrief(snapshot, refresh, () => openWork('active'), counts ? `${counts.needsYou}:${counts.inProgress}:${counts.stuck}:${counts.doneToday}:${counts.failedToday}` : '');
@@ -236,8 +247,7 @@ export function App() {
             {historyOpen && !tight && <HistoryPanel currentId={snapshot?.selectedConversationId ?? null} reloadKey={`${snapshot?.coreState}:${snapshot?.running}`} onOpen={(id) => openChat(id)} onClose={() => showHistory(false)} />}
             <div className="home-main">
               <HomeStatus counts={counts} loading={!overview.data && !overview.error} error={overview.error ?? null} brief={brief} onOpen={openWork} onNote={() => openPop('feedback')} />
-              <SystemPanel snapshot={snapshot} />
-              <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow={narrow} openConversationId={openConversationId} onOpenPalette={() => openPop('palette')} onOpenBoard={() => openWork('active')} onOpenSettings={() => openSettings()} draft={draft} onDraftUsed={() => setDraft(null)}
+              <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow={narrow} openConversationId={openConversationId} onOpenPalette={() => openPop('palette')} onOpenBoard={() => openWork('active')} openTasksByChat={openTasksByChat} onOpenSettings={() => openSettings()} draft={draft} onDraftUsed={() => setDraft(null)}
                 briefInShell onNewChat={() => setOpenConversationId(null)} onToggleHistory={tight ? undefined : () => showHistory(!historyOpen)} historyOpen={historyOpen && !tight}
                 wake={wake} wakeTurn={wakeTurn} onWakeTurnTaken={() => setWakeTurn(null)} onVoiceBusy={setVoiceBusy} />
             </div>

@@ -86,7 +86,7 @@ export function HomeStatus({ counts, loading, error, brief, onOpen, onNote }: {
 }) {
   const part = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   const [open, setOpen] = useState(false);
-  // Only what asks something of the person: a running task and a finished result are in the other chips.
+  // Only what asks something of the person: running and finished work stays in Work (Build 263).
   const items = (brief.items ?? []).filter((i) => needsThePerson(i));
   const total = needsYouTotal(items.map((i) => i.kind), counts?.needsYou ?? 0);
   const timeOf = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
@@ -94,18 +94,14 @@ export function HomeStatus({ counts, loading, error, brief, onOpen, onNote }: {
     <>
     <div className="home-status" role="region" aria-label="What Pandesh is doing">
       {total > 0
-        ? <button type="button" className="home-chip attention" aria-expanded={open} aria-controls="v2-needs-you" onClick={() => (items.length ? setOpen(!open) : onOpen('active'))}>{part(total, 'thing needs you', 'things need you')}{items.length ? ` · ${open ? 'Hide' : 'Show'}` : ''}</button>
-        : brief.items && <span className="home-chip quiet">Nothing needs you</span>}
+        ? <button type="button" className="home-chip attention" aria-expanded={open} aria-controls="v2-needs-you" onClick={() => (items.length ? setOpen(!open) : onOpen('active'))}>{part(total, 'needs you', 'need you')}{items.length ? ` · ${open ? 'Hide' : 'Show'}` : ''}</button>
+        : brief.items && <span className="home-chip quiet">All clear</span>}
       {error && <span className="home-chip warn" role="status">Task status is not available: Core is not answering.</span>}
       {!error && loading && <span className="home-chip" role="status">Reading tasks…</span>}
-      {!error && counts && (
-        <>
-          <button type="button" className="home-chip" onClick={() => onOpen('active')}>{counts.inProgress ? part(counts.inProgress, 'task in progress', 'tasks in progress') : 'Nothing running'}</button>
-          {counts.stuck > 0 && <button type="button" className="home-chip warn" onClick={() => onOpen('active')}>{part(counts.stuck, 'task is stuck', 'tasks are stuck')}</button>}
-          <button type="button" className="home-chip" onClick={() => onOpen('completed')}>{part(counts.doneToday, 'task done today', 'tasks done today')}</button>
-          {counts.failedToday > 0 && <button type="button" className="home-chip warn" onClick={() => onOpen('completed')}>{part(counts.failedToday, 'did not finish today', 'did not finish today')}</button>}
-        </>
-      )}
+      {/* Build 263 "Simple Pandesh": Home says only what is happening now. Finished and failed work is in Work → Completed;
+          engines, GPU and the last 24 hours are in Settings → Diagnostics. */}
+      {!error && counts && counts.inProgress > 0 && <button type="button" className="home-chip" onClick={() => onOpen('active')}>{part(counts.inProgress, 'running', 'running')}</button>}
+      {!error && counts && counts.stuck > 0 && <button type="button" className="home-chip warn" onClick={() => onOpen('active')}>{part(counts.stuck, 'stuck', 'stuck')}</button>}
       <span className="grow" />
       <button type="button" className="home-chip quiet" title="Write down something that was hard to find or use (kept on this PC only)" onClick={onNote}>Feedback</button>
     </div>
