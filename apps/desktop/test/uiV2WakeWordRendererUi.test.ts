@@ -13,7 +13,7 @@
  */
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 type Snap = Record<string, any>;
 type VoiceListener = (event: Record<string, unknown>) => void;
@@ -301,7 +301,8 @@ describe('UI v2 wake word — what the interface says', () => {
 });
 
 describe('UI v2 wake word — end to end in the renderer', () => {
-  it('on any view, the host hearing the wake word opens the chat and sends the spoken question as spoken', async () => {
+  // Build 265: the Stage is Pandesh's home, so the wake word opens the Stage (not the chat) and the Stage sends the question.
+  it('on any view, the host hearing the wake word opens the Stage and sends the spoken question as spoken', async () => {
     currentSnapshot = snap();
     render(h(App));
     // Away from the chat, the wake word still listens.
@@ -318,6 +319,20 @@ describe('UI v2 wake word — end to end in the renderer', () => {
     const turnId = bridge.transcribeUtterance.mock.calls[0][1];
     expect(turnId).toBeTruthy();
     expect(bridge.submitTask).toHaveBeenCalledWith('what time is it', undefined, turnId);
-    expect(screen.getByRole('textbox', { name: 'Message Pandesh' })).toBeTruthy(); // the chat is shown
+    expect(screen.getByRole('application', { name: 'Pandesh Stage' })).toBeTruthy(); // the Stage is shown
+    expect(screen.queryByRole('textbox', { name: 'Message Pandesh' })).toBeNull(); // not the chat
+  });
+
+  it('Build 265: Pandesh opens on the Stage; its menu reaches the chat, and Home comes back', async () => {
+    currentSnapshot = snap();
+    render(h(App));
+    expect(await screen.findByRole('application', { name: 'Pandesh Stage' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Type to Pandesh' })).toBeTruthy(); // typing works on the Stage too
+    expect(screen.queryByRole('button', { name: /^Stage/ })).toBeNull(); // no separate "Stage" place any more
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Pandesh' })).getByRole('button', { name: 'Chat' }));
+    expect(await screen.findByRole('textbox', { name: 'Message Pandesh' })).toBeTruthy();
+    expect(screen.queryByRole('application', { name: 'Pandesh Stage' })).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: /^Home — talk to Pandesh/ })[0]);
+    expect(await screen.findByRole('application', { name: 'Pandesh Stage' })).toBeTruthy();
   });
 });

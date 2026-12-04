@@ -48,21 +48,21 @@ export function App() {
   // Build 263: a worker task waiting over a week is in Work's collapsed "Older" group, not counted as needing you.
   const needs = needsYouCount(overview.data?.tasks ?? [], snapshot) + (overview.data?.workers ?? []).filter((w) => !isOld(w.since, Date.now())).length;
 
-  // The wake word listens on every view: a detection opens the chat and starts a voice turn there.
+  // The wake word listens on every view. Build 265: the Stage is Pandesh's home, so a detection opens the Stage and starts a voice turn there.
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [wakeTurn, setWakeTurn] = useState<{ id: number } | null>(null);
-  // Build 264: while the Stage is open, the wake word goes to the Stage (it owns the voice there), not to the chat.
-  const [stageOpen, setStageOpen] = useState(false);
+  // Build 265: Pandesh opens on the Stage (its home). Chat, Work and Settings are one click away from its menu.
+  const [stageOpen, setStageOpen] = useState(true);
   const [stageWake, setStageWake] = useState<{ id: number } | null>(null);
   const stageOpenRef = useRef(false); stageOpenRef.current = stageOpen;
   const wake = useWakeWord({ snapshot, refresh, voiceBusy, onWake: () => {
-    if (stageOpenRef.current) { setStageWake({ id: Date.now() }); return; }
-    setWakeTurn({ id: Date.now() }); setView('chat'); setPop(null);
+    setPop(null); setStageOpen(true); setStageWake({ id: Date.now() });
   } });
 
   const openPop = (name: 'palette' | 'feedback') => {
     if (pop === name) { closePop(); return; }
     if (!pop) opener.current = document.activeElement as HTMLElement | null;
+    setStageOpen(false); // the palette and Feedback open over the pages, not behind the Stage
     setPop(name);
   };
   const closePop = () => {
@@ -96,7 +96,7 @@ export function App() {
   const showPlaceholder = (title: string, text: string) => { setPlaceholder({ title, text }); setView('space'); setPop(null); };
 
   const [space, setSpace] = useState<SpaceId>('projects');
-  const go = (v: View) => { setView(v); setPop(null); };
+  const go = (v: View) => { setView(v); setPop(null); setStageOpen(false); };
   const openSpace = (id: SpaceId) => { setSpace(id); go('workspace'); };
   const [boardShow, setBoardShow] = useState<BoardShow>('active');
   const [historyOpen, setHistoryOpen] = useState<boolean>(() => { try { return localStorage.getItem('pandesh.v2.history') !== '0'; } catch { return true; } });
@@ -125,10 +125,10 @@ export function App() {
   };
   // The three places that are always in the sidebar. Every other page is still here: under a tab, in the palette (Ctrl K), or by asking.
   const rail: Array<{ id: string; label: string; text: string; icon: IconName; current: boolean; badge?: number; onClick: () => void }> = [
-    { id: 'home', label: 'Home — ask Pandesh and see what matters', text: 'Home', icon: 'chat', current: place === 'home', onClick: () => go('chat') },
+    { id: 'home', label: 'Home — talk to Pandesh (Ctrl Shift J)', text: 'Home', icon: 'orb', current: stageOpen, onClick: () => { setPop(null); setStageOpen(true); } },
+    { id: 'chat', label: 'Chat — type to Pandesh and see your chats', text: 'Chat', icon: 'chat', current: !stageOpen && place === 'home', onClick: () => go('chat') },
     { id: 'work', label: needs ? `Work — ${needs} need you` : 'Work — everything Pandesh is doing', text: 'Work', icon: 'board', current: place === 'work', badge: needs, onClick: () => openWork(needs ? 'active' : lastWorkTab()) },
     { id: 'settings', label: 'Settings — connections, models, tools, permissions, diagnostics', text: 'Settings', icon: 'gear', current: place === 'settings', onClick: () => openSettings() },
-    { id: 'stage', label: 'Stage — talk to Pandesh, full screen (Ctrl Shift J)', text: 'Stage', icon: 'orb', current: stageOpen, onClick: () => { setPop(null); setStageOpen(true); } },
   ];
   // Daily-use counts for the navigation trial (local to this window; see usability.ts).
   useEffect(() => { countVisit(place === 'app' ? (view === 'workspace' ? `app:${space}` : `app:${view}`) : place); }, [place, view, space]);
@@ -190,8 +190,8 @@ export function App() {
   const [mailScreen, setMailScreen] = useState<{ screen: string; n: number } | null>(null);
 
   const paletteEntries: PaletteEntry[] = useMemo(() => [
-    { group: 'GO TO', label: 'Home (chat)', run: () => go('chat') },
-    { group: 'GO TO', label: 'Stage: talk to Pandesh, full screen', words: 'jarvis voice orb talk', run: () => setStageOpen(true) },
+    { group: 'GO TO', label: 'Home: talk to Pandesh', words: 'stage jarvis voice orb talk', run: () => setStageOpen(true) },
+    { group: 'GO TO', label: 'Chat', words: 'type history conversations', run: () => go('chat') },
     { group: 'WORK', label: 'Work: Active tasks (board)', run: () => openWork('active') },
     { group: 'WORK', label: 'Work: Completed tasks and results', run: () => openWork('completed') },
     { group: 'WORK', label: 'Work: Scheduled (automations)', run: () => openWork('scheduled') },
@@ -292,7 +292,8 @@ export function App() {
         {pop === 'feedback' && <UsabilityDialog where={place === 'app' ? view : `${place}/${view}`} onClose={closePop} />}
       </div>
 
-      {stageOpen && <LiveStage snapshot={snapshot} refresh={refresh} overview={overview} wakeTurn={stageWake} onVoiceBusy={setVoiceBusy} onClose={() => { setStageOpen(false); setVoiceBusy(false); }} />}
+      {stageOpen && <LiveStage snapshot={snapshot} refresh={refresh} overview={overview} wakeTurn={stageWake} onVoiceBusy={setVoiceBusy} needs={needs}
+        onGo={(where) => { setStageOpen(false); setVoiceBusy(false); if (where === 'chat') go('chat'); else if (where === 'work') openWork(needs ? 'active' : lastWorkTab()); else openSettings(); }} />}
 
       {narrow && (
         <nav className="bottom-bar" aria-label="Main">
