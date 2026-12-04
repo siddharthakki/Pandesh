@@ -227,10 +227,10 @@ export function buildAssistantHomeItems(db: CoreDatabase, options: AssistantBrie
   const items: AssistantBriefItem[] = [];
 
   // 1 — Build 263 "one Inbox": EVERY pending approval, oldest first (it was only the oldest one, so the owner saw
-  // "approvals missing"). One that has sat for more than a day is housekeeping (see Today), not what the operator is
-  // here for now. Approvals are not counted against the Home cap: each one needs the person.
-  const fresh = approvals.filter((a) => nowMs - Date.parse(a.requestedAt) < STALE_AFTER_MS).sort((a, b) => Date.parse(a.requestedAt) - Date.parse(b.requestedAt));
-  for (const approval of fresh) {
+  // "approvals missing"). Age does not decide for the person: an approval stays here until they answer it or Core expires
+  // it. Approvals are not counted against the Home cap: each one needs the person.
+  const waiting = [...approvals].sort((a, b) => Date.parse(a.requestedAt) - Date.parse(b.requestedAt));
+  for (const approval of waiting) {
     const ctx = approvalContext(db, approval);
     const cardText = describeApprovalCardText(approval);
     const scope = describeApprovalScope(approval);
