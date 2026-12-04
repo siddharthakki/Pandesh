@@ -169,6 +169,7 @@ import {
 import { agentScopeForAttempt, allowedMemoryScopes, BUILTIN_AGENTS, SPECIALIST_COMMON_RULES, checkEgress, checkPathArguments, egressOf, egressPreapproved, getAgentDefinition, isToolAllowed, recordScopeRefusal, chiefDelegationScope, deriveScope } from '../domain/agents';
 import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, startDelegation } from '../domain/delegation';
 import { findPriorSuccess, priorSuccessFact } from './priorSuccess';
+import { modelSpeedReport } from './modelSpeed';
 import { accountKeyForCall, GOOGLE_FAN_OUT_TOOLS, googleAccountsTurnFact } from './connectors/googleAccountScope';
 import { listGoogleAccounts, resolveGoogleAccount } from './connectors/gmailAccessTokenStore';
 import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork } from './missionTools';
@@ -2385,10 +2386,12 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'get_system_info',
         label: 'get_system_info',
-        description: 'Get current system status, platform, application startup directory, user-selected workspace, and authorized search roots.',
+        description: 'Get current system status, platform, application startup directory, user-selected workspace, authorized search roots, and the MEASURED speed of the AI models on this PC (tokens per second, seconds to the first word, load time; from Pandesh\'s own records). Use it for "how fast is my model / what is my tokens per second / which model is fastest".',
         parameters: { type: 'object', properties: {} },
         execute: async () => {
           const info = {
+            // Build 259: measured, not estimated; the model must quote these instead of sending the user to logs.
+            modelSpeed: (() => { try { return modelSpeedReport(db, selectedModel ?? null); } catch { return 'not available'; } })(),
             platform: process.platform,
             time: new Date().toISOString(),
             appInstallDir,
