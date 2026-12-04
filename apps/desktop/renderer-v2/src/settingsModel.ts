@@ -5,9 +5,10 @@
 import type { ModelSnapshot } from './composerModel';
 import type { UpdateStatus } from './bridge';
 
-export type SettingsSection = 'models' | 'permissions' | 'diagnostics' | 'updates' | 'appearance';
+export type SettingsSection = 'models' | 'voice' | 'permissions' | 'diagnostics' | 'updates' | 'appearance';
 export const SETTINGS_SECTIONS: ReadonlyArray<{ id: SettingsSection; label: string; hint: string }> = [
   { id: 'models', label: 'Models', hint: 'Which model answers: this PC or a free cloud model' },
+  { id: 'voice', label: 'Voice', hint: 'Which voice speaks replies, and the Jarvis butler persona' },
   { id: 'permissions', label: 'Permissions', hint: 'Ask, Auto or Plan only for this conversation' },
   { id: 'diagnostics', label: 'Diagnostics', hint: 'Core, model server and build, with a report you can copy' },
   { id: 'updates', label: 'Updates', hint: 'Install a Pandesh update package' },
@@ -51,3 +52,20 @@ export function capabilityWords(label: string, v: boolean | 'unknown'): string {
 
 /** What a cloud model can and cannot reach (from the host's cloud routing and Core's data boundary). */
 export const CLOUD_BOUNDARY_NOTE = "A cloud model runs Pandesh's own assistant only. It never reads your images, files, email, calendar or memory, and earlier local turns stay on this PC. Core refuses the send unless the provider key is set and the model is on the verified free list.";
+
+/** Build 260: the voice section's facts (which engine speaks, which voice, whether Voice Studio answers). */
+export interface VoiceSummary { engine: string; voice: string; status: string; tone: Tone }
+export function voiceSummary(
+  v: { engine: 'piper' | 'pocket' | 'voicestudio'; voiceStudioVoice: string | null; voiceStudioReachable: boolean | null; voiceStudioUrl: string; lastSpokenEngine: string | null } | null | undefined,
+): VoiceSummary {
+  if (!v) return { engine: 'Not reported', voice: 'Not reported', status: 'Voice settings are not available yet.', tone: 'plain' };
+  if (v.engine === 'voicestudio') {
+    const voice = v.voiceStudioVoice ?? 'Default voice';
+    if (v.voiceStudioReachable === false) {
+      return { engine: 'Voice Studio (chosen) · Piper speaks for now', voice, status: `Voice Studio is not answering at ${v.voiceStudioUrl}, so Piper speaks replies until it is back.`, tone: 'warn' };
+    }
+    return { engine: 'Voice Studio', voice, status: v.voiceStudioReachable ? `Voice Studio answers at ${v.voiceStudioUrl}.` : 'Checking Voice Studio…', tone: v.voiceStudioReachable ? 'ok' : 'plain' };
+  }
+  if (v.engine === 'pocket') return { engine: 'Pocket TTS (CPU)', voice: 'Pocket default', status: 'Falls back to Piper when Pocket TTS is not set up.', tone: 'plain' };
+  return { engine: 'Piper', voice: 'Piper default', status: 'Piper runs on this PC with no extra service.', tone: 'plain' };
+}

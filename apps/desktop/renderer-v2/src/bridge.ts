@@ -30,6 +30,15 @@ export interface ArtifactView { id: string; conversationId: string | null; kind:
 export interface ToolPreview { kind: string; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; timedOut?: boolean; durationMs?: number; tests?: { passed?: number; failed?: number; skipped?: number; total?: number; line: string } }
 export interface WorkspaceActivity { id: string; conversationId: string | null; taskId: string | null; capability?: string; kind?: string; title?: string; state: 'running' | 'completed' | 'failed' | 'cancelled'; startedAt?: string; endedAt?: string | null; detail?: string | null; preview?: ToolPreview | null; [k: string]: unknown }
 
+export interface VoiceSettings {
+  engine: 'piper' | 'pocket' | 'voicestudio';
+  voiceStudioVoice: string | null;
+  voiceStudioReachable: boolean | null;
+  voiceStudioUrl: string;
+  persona: 'standard' | 'butler';
+  lastSpokenEngine: string | null;
+}
+
 export interface Snapshot {
   coreState: string;
   coreDetail?: string;
@@ -57,6 +66,10 @@ export interface Snapshot {
   speaking: boolean;
   voiceMode: boolean;
   localSpeech?: { state?: string; ready?: boolean; detail?: string; [k: string]: unknown };
+  /** Spoken-reply engine readiness (host probe). */
+  localSpeechResponse?: { capability: string; engine: string | null; blocker: string; voices: string[] };
+  /** Build 260: spoken-reply engine, Voice Studio voice and reply persona. */
+  voiceSettings?: VoiceSettings;
   /** Installed Ollama model names for the model menu. */
   installedModels?: string[];
   /** Free cloud providers (off by default); `selectedModel` is `<provider>::<model>`. */
@@ -180,6 +193,8 @@ export interface DesktopApi {
   rotateMobilePairingCode(): Promise<MobilePairing>;
   forgetMobileDevice(id: string): Promise<MobilePairing>;
   setMobileAccess(mode: MobileAccess): Promise<MobilePairing>;
+  /** Build 260: spoken-reply engine, Voice Studio voice and reply persona. */
+  setVoiceSettings(patch: { engine?: VoiceSettings['engine']; voiceStudioVoice?: string | null; persona?: VoiceSettings['persona'] }): Promise<VoiceSettings>;
   resumeMobilePairing(): Promise<MobilePairing>;
   getChatgptConnector(): Promise<ChatgptConnectorView>;
   setChatgptConnectorKey(key: string): Promise<ChatgptConnectorView>;

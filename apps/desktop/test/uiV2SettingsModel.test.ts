@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { cloudChoices, modelMenu } from '../renderer-v2/src/composerModel';
-import { SETTINGS_SECTIONS, cloudSelectionLabel, updateStatusText, usingCloud } from '../renderer-v2/src/settingsModel';
+import { SETTINGS_SECTIONS, cloudSelectionLabel, updateStatusText, usingCloud, voiceSummary } from '../renderer-v2/src/settingsModel';
 
 const cloud = {
   selectedModel: 'groq::llama-3.3',
@@ -41,8 +41,8 @@ describe('UI v2 Settings: cloud model choices', () => {
 });
 
 describe('UI v2 Settings: structure and update words', () => {
-  it('has the five sections, each reachable by id', () => {
-    expect(SETTINGS_SECTIONS.map((s) => s.id)).toEqual(['models', 'permissions', 'diagnostics', 'updates', 'appearance']);
+  it('has the six sections, each reachable by id', () => {
+    expect(SETTINGS_SECTIONS.map((s) => s.id)).toEqual(['models', 'voice', 'permissions', 'diagnostics', 'updates', 'appearance']);
   });
   it('says plainly when the install cannot update', () => {
     expect(updateStatusText({ available: false, installedRevision: 171, lastResult: null }).tone).toBe('warn');
@@ -55,5 +55,17 @@ describe('UI v2 Settings: structure and update words', () => {
     expect(rolled.tone).toBe('warn');
     expect(updateStatusText({ available: true, installedRevision: 172, lastResult: { status: 'success', at: '', acknowledged: true, revision: 172 } }).text).toBe('Installed build b172.');
     expect(updateStatusText({ available: true, installedRevision: 171, lastResult: { status: 'rollback_failed', at: '', acknowledged: false } }).tone).toBe('danger');
+  });
+});
+
+describe('Build 260 Settings → Voice', () => {
+  const base = { voiceStudioUrl: 'http://127.0.0.1:3900', lastSpokenEngine: null };
+  it('shows the active engine and voice, and the Piper fallback when Voice Studio is not answering', () => {
+    expect(voiceSummary(null).engine).toBe('Not reported');
+    expect(voiceSummary({ ...base, engine: 'piper', voiceStudioVoice: null, voiceStudioReachable: null })).toMatchObject({ engine: 'Piper', voice: 'Piper default' });
+    expect(voiceSummary({ ...base, engine: 'voicestudio', voiceStudioVoice: 'Butler', voiceStudioReachable: true })).toMatchObject({ engine: 'Voice Studio', voice: 'Butler', tone: 'ok' });
+    const down = voiceSummary({ ...base, engine: 'voicestudio', voiceStudioVoice: null, voiceStudioReachable: false });
+    expect(down).toMatchObject({ engine: 'Voice Studio (chosen) · Piper speaks for now', voice: 'Default voice', tone: 'warn' });
+    expect(down.status).toMatch(/not answering at http:\/\/127\.0\.0\.1:3900, so Piper speaks/);
   });
 });

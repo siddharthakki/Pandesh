@@ -93,6 +93,7 @@ import { getTaskOutcome, judgedOutcomeOf, objectiveFromRequest, updateTaskOutcom
 import { classifyRequest } from '../domain/routing';
 import { buildContextPolicy } from '../domain/contextPolicy';
 import { parseInputModality } from '../domain/spokenInput';
+import { parseReplyPersona } from '../domain/replyPersona';
 import { parseUiSurface } from '../shared/uiDestinations';
 import { confirmNavigation } from '../domain/uiNavigation';
 import { classifyAttemptRecovery } from '../domain/recovery';
@@ -1290,6 +1291,7 @@ export function buildRouter(
           idempotencyKey: key,
           attachmentIds: Array.isArray(body.attachmentIds) ? (body.attachmentIds as string[]) : undefined,
           inputModality: parseInputModality(body.inputModality),
+          replyPersona: parseReplyPersona(body.replyPersona),
           uiSurface: parseUiSurface(body.uiSurface),
           personOrigin: isTrustedHostCaller(ctx),
         });

@@ -133,6 +133,8 @@ const desktopApi = {
     ipcRenderer.invoke(DESKTOP_CHANNELS.speakText, text),
   stopSpeaking: (): Promise<DesktopSnapshot | null> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.stopSpeaking),
+  setVoiceSettings: (patch: { engine?: string; voiceStudioVoice?: string | null; persona?: string }): Promise<unknown> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.setVoiceSettings, patch),
   markPlaybackFinished: (): Promise<DesktopSnapshot | null> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.markPlaybackFinished),
   refreshEverydayTools: (): Promise<DesktopSnapshot | null> =>

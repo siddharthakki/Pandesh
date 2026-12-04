@@ -26,6 +26,8 @@ describe('desktop host preferences', () => {
       wakeEnabled: false,
       wakeMuted: false,
       ttsEngine: 'piper',
+      voiceStudioVoice: null,
+      replyPersona: 'standard',
       mobileAccess: 'lan',
     });
     const next = writeHostPreferences(dir, {

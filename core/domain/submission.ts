@@ -21,6 +21,7 @@ import { recordConversationTurn } from './conversationLedger';
 import { linkAttachmentsToMessage } from './attachments';
 import { freezeRequestPermission } from './permissionModes';
 import type { InputModality } from './spokenInput';
+import type { ReplyPersona } from './replyPersona';
 import type { UiSurface } from '../shared/uiDestinations';
 import { recordRuntimeEvent } from './runtimeEvents';
 import { routeModel, type MeasuredRoutingInput } from './modelRouting';
@@ -84,6 +85,8 @@ export interface SubmitRequestInput {
   /** How the user entered this message. Core freezes it with the request, so the runtime can tell a spoken
    * transcript (which may contain misheard words) from typed text. Absent means typed. */
   inputModality?: InputModality;
+  /** Build 260: the reply persona the person chose in the app (tone only). Absent means standard. */
+  replyPersona?: ReplyPersona;
   /** The Pandesh window (interface) the message was sent from, if any; only then may the assistant open places in it. */
   uiSurface?: UiSurface;
 }
@@ -211,13 +214,14 @@ export function submitRequest(db: CoreDatabase, input: SubmitRequestInput): Subm
     const frozen = freezeRequestPermission(db, { conversationId: input.conversationId, clientPolicy: input.toolPermissionPolicy, actor: input.clientId });
     // How the message was entered and which window sent it come only from explicit fields; client copies inside the
     // policy are dropped.
-    const { inputModality: _clientModality, uiSurface: _clientSurface, ...policy } = frozen.policy;
+    const { inputModality: _clientModality, uiSurface: _clientSurface, replyPersona: _clientPersona, ...policy } = frozen.policy;
     const toolPermissionPolicy = {
       ...policy,
       // Typed or spoken by a person in the Pandesh app (the API's verified host transport): only such a message can answer a
       // question that asks the person to consent (for example Pandesh's offer to use a cloud model).
       ...(input.personOrigin === true ? { personOrigin: true } : {}),
       ...(input.inputModality === 'voice' ? { inputModality: 'voice' } : {}),
+      ...(input.replyPersona === 'butler' ? { replyPersona: 'butler' } : {}),
       ...(input.uiSurface ? { uiSurface: input.uiSurface } : {}),
     } as ToolPermissionPolicy;
 

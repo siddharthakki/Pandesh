@@ -116,6 +116,7 @@ import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } 
 import { activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
 import { getAttemptContext } from '../domain/attemptContext';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
+import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
 import { GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
 import { navigateTo } from '../domain/uiNavigation';
 import { destinationsFor, parseUiSurface, type UiSurface } from '../shared/uiDestinations';
@@ -6767,12 +6768,17 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
     // A spoken message may contain misheard words (Core froze how it was entered): ask about an odd word, never refuse on it.
     let spokenSection = '';
+    let personaSection = '';
     try {
-      spokenSection = spokenInputPromptSection(inputModalityOf(getAttemptContext(db, attemptId).approvalPolicy as Record<string, unknown> | undefined));
+      const frozenPolicy = getAttemptContext(db, attemptId).approvalPolicy as Record<string, unknown> | undefined;
+      spokenSection = spokenInputPromptSection(inputModalityOf(frozenPolicy));
+      // Build 260: the Jarvis butler persona the owner switched on (tone only; facts and outcomes stay exact).
+      personaSection = replyPersonaPromptSection(replyPersonaOf(frozenPolicy));
     } catch {
-      // No frozen context for this attempt: treated as typed text.
+      // No frozen context for this attempt: treated as typed text in the standard voice.
     }
     addTurnFact(spokenSection);
+    addTurnFact(personaSection);
 
     let cloudWithheldHistory = 0;
     if (conversationId) {
