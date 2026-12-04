@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  accessSentence, folderChip, folderName, grantNote, proposalActions, proposalFor, proposalProblem, recentChoices,
+  accessSentence, folderChip, folderName, grantNote, isAutoFolder, proposalActions, proposalFor, proposalProblem, recentChoices,
   type FolderCheck, type WorkspaceView,
 } from '../renderer-v2/src/folderModel';
 
@@ -15,6 +15,15 @@ describe('v2 folder chip and menu', () => {
     expect(folderChip(null)).toMatchObject({ label: 'No folder', readOnly: false });
     expect(folderChip(ws('C:\\Projects\\site-builder', 'read'))).toMatchObject({ label: 'site-builder · read only', readOnly: true });
     expect(folderChip(ws('C:\\Projects\\site-builder', 'read_write')).title).toBe('Workspace: C:\\Projects\\site-builder (read and write). Click to change.');
+  });
+
+  it('Build 262: shows "Auto · folder" for an Auto folder, never for a read-only one', () => {
+    const autoFolders = [{ folder: 'c:\\projects\\site-builder\\' }];
+    expect(isAutoFolder(ws('C:\\Projects\\site-builder', 'read_write'), autoFolders)).toBe(true);
+    expect(isAutoFolder(ws('C:\\Projects\\site-builder', 'read'), autoFolders)).toBe(false);
+    expect(isAutoFolder(ws('C:\\Projects\\other', 'read_write'), autoFolders)).toBe(false);
+    expect(folderChip(ws('C:\\Projects\\site-builder', 'read_write'), true)).toMatchObject({ label: 'Auto · site-builder', auto: true });
+    expect(folderChip(ws('C:\\Projects\\site-builder', 'read'), true)).toMatchObject({ label: 'site-builder · read only', auto: false });
   });
 
   it('describes each access level in plain words, and where an inherited one came from', () => {

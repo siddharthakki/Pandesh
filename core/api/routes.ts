@@ -88,6 +88,7 @@ import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } fro
 import { isTerminalAttemptStatus } from '../domain/attemptTransitions';
 import { isMemorySaveIntent, steerPiAttempt } from '../runtime/piAgentEngine';
 import { measuredRoutingInputFor } from '../runtime/routing/measuredRoutingInput';
+import { residentModels } from '../runtime/ollamaResidency';
 import { engineRoutingInputFor } from '../runtime/routing/engineRoutingInput';
 import { getTaskOutcome, judgedOutcomeOf, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
 import { classifyRequest } from '../domain/routing';
@@ -1254,6 +1255,12 @@ export function buildRouter(
     const engineRouting = measuredRouting && inferenceCoordinator
       ? await engineRoutingInputFor({ engine: (id) => inferenceCoordinator.engine(id) }).catch(() => undefined)
       : undefined;
+    // Build 262: what Ollama holds now (bounded at 400 ms), so small talk answers on a loaded model instead of a swap.
+    // Not under tests: the real Ollama's loaded models would make routing depend on this PC's state.
+    const loadedNow = installedModelsCatalog && !process.env.VITEST
+      ? await residentModels({ signal: AbortSignal.timeout(400) }).catch(() => undefined)
+      : undefined;
+    const residentNow = loadedNow ? new Set(loadedNow.keys()) : undefined;
     return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'submit' }, ctx.body, () =>
       withRuntimeBroadcast(ctx, broadcaster, () => {
         const hasWorkspace = body.hasWorkspace === undefined ? true : Boolean(body.hasWorkspace);
@@ -1280,6 +1287,7 @@ export function buildRouter(
           installedModelsCatalog,
           ...(measuredRouting ? { measuredRouting } : {}),
           ...(engineRouting ? { engineRouting } : {}),
+          ...(residentNow ? { residentModels: residentNow } : {}),
           contextWindowOverrideTokens: typeof body.contextWindowOverrideTokens === 'number' ? body.contextWindowOverrideTokens : undefined,
           repositoryContext: body.repositoryContext as RepositoryContextPackage | undefined,
           effectiveAllowedTools: Array.isArray((body.toolPermissionPolicy as { allowedTools?: unknown } | undefined)?.allowedTools)
@@ -1703,8 +1711,38 @@ export function buildRouter(
       maxMinutes: permissionModes.MAX_AUTHORIZATION_MINUTES,
       // Build 247: remembered folder reads apply to every conversation, so every conversation lists them.
       folderGrants: permissionModes.activeFolderReadGrants(ctx.db),
+      // Build 262: Auto folders and "search this PC" apply to every conversation until the person turns them off.
+      autoFolders: permissionModes.activeFolderAutoGrants(ctx.db),
+      readPc: permissionModes.activeReadPcGrants(ctx.db).length > 0,
     },
   }));
+
+  router.get('/v1/permission/folders', (ctx) => ({
+    status: 200,
+    body: { autoFolders: permissionModes.activeFolderAutoGrants(ctx.db), readPc: permissionModes.activeReadPcGrants(ctx.db).length > 0 },
+  }));
+
+  router.post('/v1/permission/folder-auto', (ctx) => {
+    const key = requireIdempotencyKey(ctx);
+    const body = asRecord(ctx.body);
+    return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'permission.folder_auto' }, ctx.body, () =>
+      withRuntimeBroadcast(ctx, broadcaster, () => ({
+        status: 200,
+        body: permissionModes.setFolderAuto(ctx.db, { folder: requireString(body, 'folder'), on: body.on === true, actor: ctx.actor, hostVerified: isTrustedHostCaller(ctx) }),
+      })),
+    );
+  });
+
+  router.post('/v1/permission/read-pc', (ctx) => {
+    const key = requireIdempotencyKey(ctx);
+    const body = asRecord(ctx.body);
+    return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'permission.read_pc' }, ctx.body, () =>
+      withRuntimeBroadcast(ctx, broadcaster, () => ({
+        status: 200,
+        body: permissionModes.setReadPc(ctx.db, { on: body.on === true, actor: ctx.actor, hostVerified: isTrustedHostCaller(ctx) }),
+      })),
+    );
+  });
 
   router.post('/v1/conversations/:id/permission-mode', (ctx, match) => {
     const key = requireIdempotencyKey(ctx);

@@ -60,8 +60,12 @@ const DOING: Record<string, string> = {
   permission_request: 'Waiting for your permission', message: 'Working it out',
 };
 /** One short human sentence for a card in the chat: what the worker is doing now. The raw event text stays in Work's execution log. */
-export function plainProgress(b: Pick<WorkerItem, 'latest' | 'state'>, stateLabel: string): string {
+export function plainProgress(b: Pick<WorkerItem, 'latest' | 'state'> & { pendingWorkerActions?: unknown[] }, stateLabel: string): string {
   if (DONE.has(b.state)) return stateLabel;
+  // "Waiting for your permission" only when the owner really has something to answer. A worker's own permission_request is
+  // answered by Pandesh's policy without a card; saying it waited on the owner was a phantom (owner, 2026-12-04).
+  const ownerWaits = b.state === 'waiting_for_approval' || (b.pendingWorkerActions?.length ?? 0) > 0;
+  if (b.latest?.kind === 'permission_request' && !ownerWaits) return 'Working';
   return b.latest ? (DOING[b.latest.kind] ?? stateLabel) : stateLabel;
 }
 

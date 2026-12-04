@@ -52,14 +52,25 @@ export function accessSentence(access: WorkspaceAccess): string {
     : 'Pandesh can read the files here and ask to change them. Each change is shown to you for approval first.';
 }
 
-/** The chip under the message box: the folder's name, and whether it is read-only. */
-export function folderChip(workspace: WorkspaceView | null | undefined): { label: string; title: string; readOnly: boolean } {
-  if (!workspace) return { label: 'No folder', title: 'No workspace folder: Pandesh can chat, but cannot open your files. Choose a folder.', readOnly: false };
+/** Build 262: whether the workspace folder is set to Auto (Core holds the grant; compared on the folder path). */
+export function isAutoFolder(workspace: WorkspaceView | null | undefined, autoFolders: Array<{ folder: string }> | null | undefined): boolean {
+  if (!workspace || workspace.access === 'read') return false;
+  const key = (p: string) => p.replace(/[\\/]+$/, '').toLowerCase();
+  return (autoFolders ?? []).some((g) => key(g.folder) === key(workspace.folder));
+}
+
+export const AUTO_FOLDER_SENTENCE = 'Pandesh creates, changes, moves and copies files and runs commands here without asking. Installs, network commands, permanent deletes, sending, and anything outside this folder still ask. Everything is logged.';
+
+/** The chip under the message box: the folder's name, and whether it is read-only or Auto. */
+export function folderChip(workspace: WorkspaceView | null | undefined, auto = false): { label: string; title: string; readOnly: boolean; auto: boolean } {
+  if (!workspace) return { label: 'No folder', title: 'No workspace folder: Pandesh can chat, but cannot open your files. Choose a folder.', readOnly: false, auto: false };
   const readOnly = workspace.access === 'read';
+  const isAuto = auto && !readOnly;
   return {
-    label: readOnly ? `${folderName(workspace.folder)} · read only` : folderName(workspace.folder),
-    title: `Workspace: ${workspace.folder} (${ACCESS_LABEL[workspace.access].toLowerCase()}). Click to change.`,
+    label: readOnly ? `${folderName(workspace.folder)} · read only` : isAuto ? `Auto · ${folderName(workspace.folder)}` : folderName(workspace.folder),
+    title: `Workspace: ${workspace.folder} (${isAuto ? 'Auto: no approval cards inside this folder' : ACCESS_LABEL[workspace.access].toLowerCase()}). Click to change.`,
     readOnly,
+    auto: isAuto,
   };
 }
 

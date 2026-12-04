@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText, type Snapshot } from './bridge';
 import { Icon } from './ui';
 import {
-  ACCESS_LABEL, accessSentence, folderChip, folderName, grantNote, proposalActions, proposalFor, proposalProblem, recentChoices,
+  ACCESS_LABEL, AUTO_FOLDER_SENTENCE, accessSentence, folderChip, folderName, grantNote, isAutoFolder, proposalActions, proposalFor, proposalProblem, recentChoices,
   type FolderProposal, type WorkspaceAccess,
 } from './folderModel';
 
@@ -33,7 +33,8 @@ export function useFolderControl(opts: {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const workspace = snapshot?.workspace ?? (snapshot?.folder ? { folder: snapshot.folder, access: 'read_write' as const, grantedAt: null, source: 'picker' as const } : null);
   const running = Boolean(snapshot?.running);
-  const chip = folderChip(workspace);
+  const auto = isAutoFolder(workspace, snapshot?.permission?.autoFolders);
+  const chip = folderChip(workspace, auto);
   const recent = recentChoices(snapshot?.recentWorkspaces, workspace);
 
   useEffect(() => {
@@ -149,7 +150,7 @@ export function useFolderControl(opts: {
 
   const chipEl = (
     <div className="folder-wrap" ref={wrapRef}>
-      <button ref={chipRef} type="button" className={`folder-chip${chip.readOnly ? ' read-only' : ''}${workspace ? '' : ' none'}`} title={chip.title}
+      <button ref={chipRef} type="button" className={`folder-chip${chip.readOnly ? ' read-only' : ''}${chip.auto ? ' auto' : ''}${workspace ? '' : ' none'}`} title={chip.title}
         aria-haspopup="dialog" aria-expanded={menuOpen} disabled={disabled} onClick={toggleMenu}>
         <Icon name="folder" size={16} />
         <span className="label">{chip.label}</span>
@@ -160,7 +161,9 @@ export function useFolderControl(opts: {
           {workspace ? (
             <div className="folder-current">
               <span className="path">{workspace.folder}</span>
-              <span><strong>{ACCESS_LABEL[workspace.access]}.</strong> {accessSentence(workspace.access)}</span>
+              {auto
+                ? <span><strong>Auto.</strong> {AUTO_FOLDER_SENTENCE}</span>
+                : <span><strong>{ACCESS_LABEL[workspace.access]}.</strong> {accessSentence(workspace.access)}</span>}
               {grantNote(workspace) && <span className="note">{grantNote(workspace)}</span>}
             </div>
           ) : (
@@ -176,6 +179,13 @@ export function useFolderControl(opts: {
               </button>
             : <button type="button" className="menu-item" disabled={running || saving} onClick={() => void act(async () => { await api.setWorkspaceAccess('read'); setMenuOpen(false); }, `${folderName(workspace.folder)} is read-only for Pandesh from your next message.`)}>
                 <span>Make read-only</span><span className="sub">Pandesh keeps reading here but changes nothing</span>
+              </button>)}
+          {workspace && workspace.access === 'read_write' && (auto
+            ? <button type="button" className="menu-item" disabled={saving} onClick={() => void act(async () => { await api.setFolderAuto(false); setMenuOpen(false); }, `Auto is off for ${folderName(workspace.folder)}: changes ask you first again, from your next message.`)}>
+                <span>Turn off Auto</span><span className="sub">Each change asks you first again</span>
+              </button>
+            : <button type="button" className="menu-item" disabled={saving} onClick={() => void act(async () => { await api.setFolderAuto(true); setMenuOpen(false); }, `Auto is on for ${folderName(workspace.folder)} from your next message, until you turn it off.`)}>
+                <span>Auto: do anything here without asking</span><span className="sub">Files and commands in this folder. Installs, network, permanent deletes, sending and anything outside still ask</span>
               </button>)}
           {workspace && (
             <button type="button" className="menu-item" onClick={() => void act(async () => { await api.openWorkspaceFolder(); setMenuOpen(false); })}>

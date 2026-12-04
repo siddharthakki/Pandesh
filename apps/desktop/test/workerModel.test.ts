@@ -94,5 +94,10 @@ describe('worker cards are scoped to where they belong', () => {
     expect(plainProgress({ state: 'running', latest: { at: 'x', kind: 'tool_execute', text: 'npm test' } }, 'Running')).toBe('Running a command');
     expect(plainProgress({ state: 'running', latest: null }, 'Starting')).toBe('Starting');
     expect(plainProgress({ state: 'completed', latest: { at: 'x', kind: 'tool_edit', text: 'x' } }, 'Finished')).toBe('Finished');
+    // A worker's own permission request that Pandesh answers by policy is not a wait on the owner (phantom, 2026-12-04).
+    const asked = { at: 'x', kind: 'permission_request', text: 'edit file' };
+    expect(plainProgress({ state: 'running', latest: asked }, 'Running')).toBe('Working');
+    expect(plainProgress({ state: 'waiting_for_approval', latest: asked }, 'Needs you')).toBe('Waiting for your permission');
+    expect(plainProgress({ state: 'running', latest: asked, pendingWorkerActions: [{}] }, 'Running')).toBe('Waiting for your permission');
   });
 });

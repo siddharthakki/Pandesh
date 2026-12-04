@@ -68,7 +68,8 @@ export function workspaceFingerprint() {
 
 function changedSourceFiles(base) {
   const raw = git(['diff', '--name-only', `${base}...HEAD`]);
-  const unstaged = git(['diff', '--name-only']);
+  // Staged-but-uncommitted edits count too (Build 262: a staged engine change was invisible to the lane).
+  const unstaged = `${git(['diff', '--name-only'])}\n${git(['diff', '--name-only', '--cached'])}`;
   const untracked = git(['ls-files', '--others', '--exclude-standard']);
   const all = new Set(
     [...raw.split(/\r?\n/), ...unstaged.split(/\r?\n/), ...untracked.split(/\r?\n/)]
@@ -118,6 +119,17 @@ function typecheck() {
 // Tier 1 — unit
 // ---------------------------------------------------------------------------
 
+/**
+ * The slow test files (scripts/lib/slow-tests.json) the PR lane leaves to the full tier: impacted ones whose own file the
+ * change did not edit. KARKEDIKHA_INCLUDE_SLOW=1 keeps them all.
+ */
+export function deferredSlowTests(impactedRel, changedRel, env = process.env) {
+  if (env.KARKEDIKHA_INCLUDE_SLOW === '1') return [];
+  const list = JSON.parse(fs.readFileSync(path.join(repoRoot, 'scripts', 'lib', 'slow-tests.json'), 'utf8')).files;
+  const edited = new Set(changedRel.map((f) => f.replace(/\\/g, '/')));
+  return impactedRel.map((f) => f.replace(/\\/g, '/')).filter((f) => f in list && !edited.has(f));
+}
+
 async function tierUnit() {
   const started = Date.now();
   const explicit = arg('files');
@@ -137,9 +149,11 @@ async function tierUnit() {
     // directly. The one-hop widening belongs to the regression tier; adding
     // it here turned a two-file edit into a seven-minute sweep.
     const impact = impactedTestFiles(changed, testFiles, importers, repoRoot, { oneHop: false });
-    selected = impact.files.map((rel) => path.join(repoRoot, rel));
+    const slow = deferredSlowTests(impact.files, changed);
+    selected = impact.files.filter((rel) => !slow.includes(rel)).map((rel) => path.join(repoRoot, rel));
     console.log(`Changed source files: ${changed.length}`);
     console.log(`Directly impacted test files: ${selected.length} (governance surface touched: ${impact.governanceTouched ? 'yes' : 'no'})`);
+    if (slow.length > 0) console.log(`Deferred to the full tier (slow, >10 s each; KARKEDIKHA_INCLUDE_SLOW=1 runs them): ${slow.join(', ')}`);
   }
   const typecheckResult = typecheck();
   if (!typecheckResult.ok) {

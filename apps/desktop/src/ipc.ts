@@ -102,6 +102,8 @@ export const DESKTOP_CHANNELS = {
   retryGmailProbe: 'desktop:retryGmailProbe',
   setPermissionMode: 'desktop:setPermissionMode',
   revokeAuthorization: 'desktop:revokeAuthorization',
+  setFolderAuto: 'desktop:setFolderAuto',
+  setReadPc: 'desktop:setReadPc',
   /** The window's answer to a navigate_to request (it opened the place, or why not). */
   confirmNavigation: 'desktop:confirmNavigation',
   /** Incremental consent: the separate gmail.modify permission that lets Pandesh organize mail. */
@@ -639,6 +641,9 @@ export interface DesktopPermissionState {
   categories: Record<string, string>;
   /** Build 247: folders Pandesh may read without asking ("Always allow reading this folder (90 days)"), in every chat. */
   folderGrants?: Array<{ id: string; folder: string; expiresAt: string }>;
+  /** Build 262: folders set to Auto (until turned off) and "Search this PC", in every chat. */
+  autoFolders?: Array<{ id: string; folder: string }>;
+  readPc?: boolean;
   /** True while the mode waits for the next message to create its conversation. */
   pending: boolean;
   /** The workspace a pending Auto grant is bound to (the folder selected when it was chosen). */

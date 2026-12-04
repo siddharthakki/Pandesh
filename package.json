@@ -783,6 +783,7 @@
     "desktop:package": "node apps/desktop/scripts/package-portable.mjs",
     "desktop:package-smoke": "node apps/desktop/scripts/package-smoke.mjs",
     "desktop:installer": "node apps/desktop/scripts/package-installer.mjs",
+    "desktop:stage": "node apps/desktop/scripts/package-installer.mjs --stage-only",
     "desktop:installer-smoke": "node apps/desktop/scripts/installer-smoke.mjs",
     "desktop:smoke:sandbox": "node apps/desktop/scripts/sandbox-smoke/sandbox-smoke.mjs",
     "desktop:smoke:sandbox:check": "node apps/desktop/scripts/sandbox-smoke/sandbox-smoke.mjs --check",

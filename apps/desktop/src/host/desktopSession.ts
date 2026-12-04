@@ -373,6 +373,8 @@ export class DesktopSession {
   private voiceStudioProbeInFlight = false;
   /** The engine that actually spoke the last reply (a fallback shows here). */
   private lastSpokenEngine: string | null = null;
+  /** Build 262: a background Voice Studio warm-up is running. */
+  private voiceStudioWarming = false;
   private voiceConversationId: string | null = null;
   /** Jarvis Conversations rail (Checkpoint 1) — the conversation explicitly
    * opened/selected via the rail, persisted across restart. Distinct from
@@ -857,9 +859,34 @@ export class DesktopSession {
     if (patch.voiceStudioVoice !== undefined) next.voiceStudioVoice = patch.voiceStudioVoice?.trim().slice(0, 80) || null;
     if (patch.persona !== undefined) next.replyPersona = patch.persona === 'butler' ? 'butler' : 'standard';
     writeHostPreferences(this.dataDir, next);
-    if (next.ttsEngine === 'voicestudio') { this.voiceStudioFailedAt = 0; this.refreshVoiceStudioReachability(); }
+    if (next.ttsEngine === 'voicestudio') { this.voiceStudioFailedAt = 0; this.refreshVoiceStudioReachability(); this.warmVoiceStudio('selected'); }
+    else if (patch.voiceStudioVoice !== undefined && this.ttsPreference() === 'voicestudio') this.warmVoiceStudio('voice changed');
     this.emit({ kind: 'status', at: nowIso(), summary: 'Voice settings updated' });
     return this.getVoiceSettings();
+  }
+
+  /**
+   * Build 262: loads the Voice Studio voice once in the background, so the first spoken reply is warm. Measured
+   * 2026-12-04: OmniVoice takes ~65 s to load cold (longer than the 60 s reply timeout, so Piper spoke the first reply)
+   * and 1.3-2.2 s per sentence once loaded. Runs only when Voice Studio is the chosen engine and answers its health
+   * check; one at a time; nothing is played. Off with PANDESH_VOICE_WARMUP=0.
+   */
+  private warmVoiceStudio(reason: string): void {
+    if (process.env.PANDESH_VOICE_WARMUP === '0' || process.env.VITEST || this.voiceStudioWarming) return;
+    if (this.ttsPreference() !== 'voicestudio') return;
+    const config = voiceStudioConfigFromEnv(process.env, this.voiceStudioVoice());
+    this.voiceStudioWarming = true;
+    const started = Date.now();
+    void probeVoiceStudio(config)
+      .then(async (up) => {
+        if (!up) { this.options.log?.(`voice warm-up (${reason}): Voice Studio is not answering; skipped`); return; }
+        await synthesizeVoiceStudio(config, 'Hello.', undefined, 180_000);
+        this.voiceStudioReachable = true;
+        this.voiceStudioFailedAt = 0;
+        this.options.log?.(`voice warm-up (${reason}): Voice Studio ready in ${Date.now() - started}ms (voice=${config.voice})`);
+      })
+      .catch((err) => this.options.log?.(`voice warm-up (${reason}) failed after ${Date.now() - started}ms: ${String(err)}`))
+      .finally(() => { this.voiceStudioWarming = false; });
   }
 
   /** Voice Studio WAV, or null to fall back to Piper (not selected, not answering, or failing). */
@@ -867,6 +894,8 @@ export class DesktopSession {
     if (this.ttsPreference() !== 'voicestudio') return null;
     // After a failure, go straight to Piper for a short cooldown instead of waiting on a dead service each reply.
     if (Date.now() - this.voiceStudioFailedAt < 30_000) return null;
+    // Still loading the voice: Piper speaks now rather than making the person wait up to a minute.
+    if (this.voiceStudioWarming) { this.options.log?.('speakText: Voice Studio is still warming up; Piper speaks this one'); return null; }
     const config = voiceStudioConfigFromEnv(process.env, this.voiceStudioVoice());
     const started = Date.now();
     try {
@@ -1590,6 +1619,7 @@ export class DesktopSession {
   async start(): Promise<void> {
     await this.runLegacyModelMigrationIfNeeded();
     this.refreshProviderSoft();
+    this.warmVoiceStudio('start');
 
     const launcher = new CoreLauncher({
       corePath: this.options.corePath ?? defaultCorePath(this.options.productRoot),
@@ -4235,7 +4265,33 @@ export class DesktopSession {
         pending: false,
       };
     }
+    // Build 262: Auto folders and "Search this PC" hold in every chat, with or without a conversation.
+    if (this.client && typeof this.client.getFolderPermissions === 'function') {
+      const scoped = await this.client.getFolderPermissions().catch(() => null);
+      if (scoped) {
+        this.permission = {
+          ...this.permission,
+          autoFolders: scoped.autoFolders.filter((g) => g.folder).map((g) => ({ id: g.id, folder: g.folder as string })),
+          readPc: scoped.readPc,
+        };
+      }
+    }
     this.emit({ kind: 'status', at: nowIso(), summary: `Permission mode: ${this.permission.mode}` });
+  }
+
+  /** Build 262: Auto on the current workspace folder (on: a person's choice in the app; Core refuses anyone else). */
+  async setFolderAuto(on: boolean): Promise<DesktopSnapshot> {
+    if (!this.folder) throw new Error('Choose a folder first.');
+    if (on && this.workspaceAccess === 'read') throw new Error('This folder is read-only. Allow writing first, then turn on Auto.');
+    await this.requireClient().setFolderAuto(this.folder, on);
+    await this.refreshPermission();
+    return this.snapshot();
+  }
+
+  async setReadPc(on: boolean): Promise<DesktopSnapshot> {
+    await this.requireClient().setReadPc(on);
+    await this.refreshPermission();
+    return this.snapshot();
   }
 
   /** Sets the mode for the conversation's next turns, and in Auto records the standing authorization the user granted. */

@@ -7,6 +7,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { api, errorText } from './bridge';
+import { speechChunks } from './speechChunks';
 
 export type VoiceState = 'idle' | 'listening' | 'transcribing' | 'speaking' | 'interrupted' | 'error';
 /** What started the turn: the mic button, or the host hearing the wake word (wake.ts). */
@@ -76,22 +77,46 @@ export function useVoice(opts: { onTranscript: (text: string, needsReview: boole
 
   const stopListening = async () => { listenGen.current++; const s = session.current; session.current = null; setState('idle'); setDetail('Stopped listening. Nothing was sent.'); if (s) await s.stop().catch(() => undefined); };
 
+  /** Plays one WAV; resolves when it ends (true) or fails (false). */
+  const play = (wavBase64: string, gen: number) => new Promise<boolean>((resolve) => {
+    const bytes = Uint8Array.from(atob(wavBase64), (c) => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+    const el = new Audio(url);
+    audio.current = el;
+    el.onended = () => { URL.revokeObjectURL(url); if (audio.current === el) audio.current = null; resolve(gen === generation.current); };
+    el.onerror = () => { URL.revokeObjectURL(url); if (audio.current === el) audio.current = null; resolve(false); };
+    el.play().catch(() => resolve(false));
+  });
+
+  /**
+   * Build 262: the reply is spoken piece by piece (speechChunks): the first short piece plays as soon as it is made, and
+   * the next piece is made while the current one plays, so a long answer no longer waits for one big synthesis.
+   */
   const speak = async (text: string) => {
     const gen = ++generation.current;
+    const pieces = speechChunks(text);
+    if (pieces.length === 0) return;
+    const finish = (ok: boolean) => {
+      if (gen !== generation.current) return;
+      audio.current = null;
+      if (ok) setState('idle'); else { setState('error'); setDetail('Could not play the spoken reply.'); }
+      // A finished or failed reply must not leave the turn "speaking": that would also keep the wake word paused.
+      void vapi.markPlaybackFinished().catch(() => undefined);
+    };
     try {
       setState('speaking'); setDetail('');
-      const r = await vapi.speakText(text);
-      if (gen !== generation.current || r.cancelled) return;
-      const bytes = Uint8Array.from(atob(r.wavBase64), (c) => c.charCodeAt(0));
-      const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
-      const el = new Audio(url);
-      audio.current = el;
-      el.onended = () => { if (gen === generation.current) { setState('idle'); audio.current = null; void vapi.markPlaybackFinished().catch(() => undefined); } URL.revokeObjectURL(url); };
-      // A playback error must not leave the turn "speaking": that would also keep the wake word paused.
-      el.onerror = () => { if (gen === generation.current) { setState('error'); setDetail('Could not play the spoken reply.'); audio.current = null; void vapi.markPlaybackFinished().catch(() => undefined); } URL.revokeObjectURL(url); };
-      await el.play();
+      let next = vapi.speakText(pieces[0]);
+      for (let i = 0; i < pieces.length; i++) {
+        const r = await next;
+        if (gen !== generation.current || r.cancelled) return;
+        if (i + 1 < pieces.length) next = vapi.speakText(pieces[i + 1]);
+        const ok = await play(r.wavBase64, gen);
+        if (gen !== generation.current) return;
+        if (!ok) { finish(false); return; }
+      }
+      finish(true);
     } catch (err) {
-      if (gen === generation.current) { setState('error'); setDetail(`Could not speak: ${errorText(err)}`); }
+      if (gen === generation.current) { setState('error'); setDetail(`Could not speak: ${errorText(err)}`); void vapi.markPlaybackFinished().catch(() => undefined); }
     }
   };
 

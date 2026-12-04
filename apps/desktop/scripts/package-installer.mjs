@@ -234,6 +234,12 @@ async function main() {
   const appVersion = authoritativeAppVersion();
   const releaseManifest = ensurePortable();
   stageInstallerPayload(pin, releaseManifest);
+  // Deploy builds (`npm run desktop:stage`): the local deploy copies the verified staging tree, so the two Inno Setup
+  // compiles (Setup.exe + Smoke-Setup.exe, most of a ~13 min build) are skipped. Milestone releases run desktop:installer.
+  if (process.argv.includes('--stage-only')) {
+    console.log(`Staged (no installer compiled): ${stagingRoot}`);
+    return;
+  }
   const iscc = await ensureInnoSetup(pin);
 
   fs.mkdirSync(outputDir, { recursive: true });

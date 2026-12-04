@@ -66,6 +66,7 @@ export function Settings({ snapshot, refresh, narrow, initialSection, theme, set
               </ul>
               {controls.panel}
               <FolderGrants grants={snapshot?.permission?.folderGrants ?? []} refresh={refresh} setNotice={setNotice} />
+              <ScopedGrants autoFolders={snapshot?.permission?.autoFolders ?? []} readPc={Boolean(snapshot?.permission?.readPc)} refresh={refresh} setNotice={setNotice} />
             </section>
           )}
           {section === 'voice' && <VoiceSection snapshot={snapshot} refresh={refresh} setNotice={setNotice} />}
@@ -125,6 +126,34 @@ function VoiceSection({ snapshot, refresh, setNotice }: { snapshot: Snapshot | n
         <p className="settings-note">A dry, polite butler who calls you “sir”. It changes tone only: facts, numbers and results stay exact. Also “turn on Jarvis mode” / “turn off Jarvis mode”.</p>
         <label className="settings-check"><input type="checkbox" disabled={saving || !v} checked={v?.persona === 'butler'} onChange={(e) => void change({ persona: e.target.checked ? 'butler' : 'standard' }, e.target.checked ? 'Jarvis mode is on.' : 'Jarvis mode is off.')} /> Reply as the Jarvis butler</label>
       </section>
+    </>
+  );
+}
+
+/** Build 262: "Search this PC" (read-only, everywhere except system folders) and the folders set to Auto, each with its switch. */
+function ScopedGrants({ autoFolders, readPc, refresh, setNotice }: { autoFolders: Array<{ id: string; folder: string }>; readPc: boolean; refresh: () => void; setNotice: (n: Notice) => void }) {
+  const [busy, setBusy] = useState(false);
+  const run = async (work: () => Promise<unknown>, done: string) => {
+    setBusy(true); setNotice(null);
+    try { await work(); setNotice({ text: done }); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { setBusy(false); refresh(); }
+  };
+  return (
+    <>
+      <div className="settings-row" aria-label="Search this PC">
+        <label className="settings-check">
+          <input type="checkbox" disabled={busy} checked={readPc} onChange={(e) => void run(() => api.setReadPc(e.target.checked), e.target.checked ? 'Pandesh may now search and read files anywhere on this PC (not Windows, programs, app data or other people\'s folders) without asking.' : 'Pandesh asks again before searching a folder.')} />
+          {' '}Search this PC without asking (read only: Windows, program, app-data and other people&apos;s folders are never included, and nothing is changed)
+        </label>
+      </div>
+      <div className="settings-row" aria-label="Auto folders">
+        <span className="title" style={{ fontSize: 14 }}>Auto folders</span>
+        {autoFolders.length === 0
+          ? <p className="settings-note">None. Open the folder button under the message box and choose “Auto: do anything here without asking”.</p>
+          : <ul className="settings-modes">{autoFolders.map((g) => (
+              <li key={g.id}><span>{g.folder}</span>{' '}
+                <button type="button" className="btn small" disabled={busy} onClick={() => void run(() => api.revokeAuthorization(g.id), `Auto is off for ${g.folder}.`)}>Turn off</button></li>
+            ))}</ul>}
+      </div>
     </>
   );
 }

@@ -1247,6 +1247,18 @@ function registerIpc(): void {
     sendSnapshot();
     return snapshot;
   });
+  ipcMain.handle(DESKTOP_CHANNELS.setFolderAuto, async (_event, on: unknown) => {
+    if (!session) throw new Error('desktop session is not started');
+    const snapshot = await session.setFolderAuto(on === true);
+    sendSnapshot();
+    return snapshot;
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.setReadPc, async (_event, on: unknown) => {
+    if (!session) throw new Error('desktop session is not started');
+    const snapshot = await session.setReadPc(on === true);
+    sendSnapshot();
+    return snapshot;
+  });
   ipcMain.handle(DESKTOP_CHANNELS.retryGmailProbe, async () => {
     if (!session) throw new Error('desktop session is not started');
     const result = await session.retryGmailProbe();

@@ -695,6 +695,19 @@ export class CoreClient {
     return this.requestAsHost(`/v1/conversations/${encodeURIComponent(conversationId)}/authorizations`, { method: 'POST', body: input });
   }
 
+  /** Build 262: Auto folders and "Search this PC" (every conversation, until the person turns them off). */
+  async getFolderPermissions(): Promise<{ autoFolders: Array<{ id: string; folder: string | null; createdAt: string }>; readPc: boolean }> {
+    return this.request('/v1/permission/folders');
+  }
+
+  async setFolderAuto(folder: string, on: boolean): Promise<Record<string, unknown>> {
+    return this.requestAsHost('/v1/permission/folder-auto', { method: 'POST', body: { folder, on } });
+  }
+
+  async setReadPc(on: boolean): Promise<Record<string, unknown>> {
+    return this.requestAsHost('/v1/permission/read-pc', { method: 'POST', body: { on } });
+  }
+
   async revokeStandingAuthorization(id: string, reason?: string): Promise<Record<string, unknown>> {
     return this.requestAsHost(`/v1/authorizations/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: { reason: reason ?? 'revoked by the user' } });
   }

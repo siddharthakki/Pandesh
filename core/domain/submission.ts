@@ -65,6 +65,8 @@ export interface SubmitRequestInput {
   measuredRouting?: MeasuredRoutingInput;
   /** Build 252: the other local engines' listed and resident models, for an Auto attempt. */
   engineRouting?: EngineRoutingInput;
+  /** Build 262: Ollama models loaded at submit time, so small talk can use one instead of loading another. */
+  residentModels?: ReadonlySet<string>;
   repositoryContext?: RepositoryContextPackage;
   effectiveAllowedTools?: string[];
   toolPermissionPolicy?: ToolPermissionPolicy;
@@ -254,6 +256,7 @@ export function submitRequest(db: CoreDatabase, input: SubmitRequestInput): Subm
             contextWindowOverrideTokens: input.contextWindowOverrideTokens,
             ...(input.measuredRouting ? { measured: input.measuredRouting } : {}),
             ...(input.engineRouting ? { engines: input.engineRouting } : {}),
+            ...(input.residentModels ? { residentModels: input.residentModels } : {}),
           })
         : legacySelectionEvidence(
             decision.resolvedMode,
@@ -331,7 +334,7 @@ export function submitRequest(db: CoreDatabase, input: SubmitRequestInput): Subm
       eventType: frozen.strippedKeys.length ? 'permission_escalation_rejected' : 'permission_frozen',
       actor: input.clientId,
       clientId: input.clientId,
-      metadata: { mode: frozen.permission.mode, authorizationIds: frozen.permission.authorizationIds, ...(frozen.strippedKeys.length ? { ignoredClientKeys: frozen.strippedKeys } : {}) },
+      metadata: { mode: frozen.permission.mode, authorizationIds: frozen.permission.authorizationIds, ...(frozen.permission.folderAutoIds?.length ? { folderAutoIds: frozen.permission.folderAutoIds } : {}), ...(frozen.permission.readPcIds?.length ? { readPcIds: frozen.permission.readPcIds } : {}),...(frozen.strippedKeys.length ? { ignoredClientKeys: frozen.strippedKeys } : {}) },
     });
     if (input.conversationId) {
       recordConversationTurn(db, {

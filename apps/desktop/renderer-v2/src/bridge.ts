@@ -214,6 +214,9 @@ export interface DesktopApi {
   listModels(): Promise<string[]>;
   setPermissionMode(mode: PermissionMode, grant?: { categories: string[]; expiresInMinutes: number }): Promise<Snapshot>;
   revokeAuthorization(id: string): Promise<Snapshot>;
+  /** Build 262: Auto on the current workspace folder, and read-only "Search this PC". */
+  setFolderAuto(on: boolean): Promise<Snapshot>;
+  setReadPc(on: boolean): Promise<Snapshot>;
   /** Google: the same calls the Classic Google card makes. */
   connectGmail(): Promise<GmailStatus>;
   cancelGoogleConnect(): Promise<GmailStatus>;

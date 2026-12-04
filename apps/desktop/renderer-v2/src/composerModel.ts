@@ -21,6 +21,9 @@ export interface PermissionState {
   categories: Record<string, string>;
   /** Build 247: remembered folder reads (every chat). */
   folderGrants?: Array<{ id: string; folder: string; expiresAt: string }>;
+  /** Build 262: folders set to Auto, and read-only "Search this PC" (every chat, until turned off). */
+  autoFolders?: Array<{ id: string; folder: string }>;
+  readPc?: boolean;
   pending: boolean;
   pendingWorkspaceRoot?: string | null;
   activeTurnMode?: PermissionMode | null;

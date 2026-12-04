@@ -49,7 +49,9 @@ export const AUTHORIZATION_CATEGORIES = {
   desktop_test_window: 'Click, set text, type or read the controls of ONE dedicated test window whose title starts with PandeshTest (named when you grant this); nothing else on your screen, no key presses, no screenshots, no window list',
   read_user_folders: 'Read-only search and reading of file names and files inside your own Documents, Downloads and Desktop folders (nothing is written, moved or sent anywhere)',
 } as const;
-export type AuthorizationCategory = keyof typeof AUTHORIZATION_CATEGORIES;
+/** Build 262 grants that are not ticked per conversation: Auto on one folder, and read-only search of this PC. */
+export type FolderScopedCategory = 'folder_auto' | 'read_pc';
+export type AuthorizationCategory = keyof typeof AUTHORIZATION_CATEGORIES | FolderScopedCategory;
 
 /** The only windows desktop control can be granted for: dedicated test windows, named exactly. */
 export const DESKTOP_TEST_WINDOW_TITLE = /^PandeshTest[A-Za-z0-9 .-]{0,29}$/;
@@ -80,6 +82,9 @@ export interface FrozenPermission {
   authorizationIds: string[];
   conversationId: string | null;
   frozenAt: string;
+  /** Build 262: folder Auto and "search this PC" grants active when the turn started (any mode but Plan Only uses them). */
+  folderAutoIds?: string[];
+  readPcIds?: string[];
 }
 
 const ASK: FrozenPermission = { mode: 'ask', authorizationIds: [], conversationId: null, frozenAt: '' };
@@ -402,6 +407,200 @@ export function revokeStandingAuthorization(db: CoreDatabase, id: string, actor:
   return getStandingAuthorization(db, id);
 }
 
+// ------------------------------------------------------------------ Auto folders and "search this PC" (Build 262)
+
+/**
+ * Owner decision 2026-12-04: "auto mode and done. Pandesh can do anything in that folder", like Claude Code, Codex and Cline.
+ * A folder set to Auto lets the file and command tools go without a card as long as every path they name, and the folder
+ * they run in, is inside the folder's REAL location (a junction that leads elsewhere is not the folder). It lasts until the
+ * person turns it off, applies to every conversation, and is frozen into each turn like the mode, so turning it on never
+ * widens a running turn. Plan Only and a read-only folder still win. Still asks: anything outside the folder, sending,
+ * purchases, calendar, cloud workers and delegation, installs, network and system commands, and permanent deletes.
+ *
+ * "Search this PC" is the read-only twin for requests that name no folder: searching and reading anywhere except Windows,
+ * installed programs, app data, other people's profiles and system folders. It never covers a change.
+ * Both are a person's decision on a device (assertPersonDecision) and every use is recorded as Core's approval.
+ */
+export const FOLDER_AUTO_CATEGORY = 'folder_auto';
+export const READ_PC_CATEGORY = 'read_pc';
+/** Stored outside any conversation, so switching a chat's mode never revokes them. */
+const GLOBAL_GRANT_CONVERSATION = '*';
+const UNTIL_TURNED_OFF = '9999-12-31T00:00:00.000Z';
+
+export interface FolderScopedGrant { id: string; folder: string | null; createdAt: string; createdBy: string }
+
+function scopedGrants(db: CoreDatabase, category: FolderScopedCategory, nowMs: number): FolderScopedGrant[] {
+  const rows = db.all<Record<string, unknown>>(
+    'SELECT * FROM standing_authorizations WHERE revokedAt IS NULL AND categoriesJson LIKE ? ORDER BY createdAt DESC',
+    [`%"${category}"%`],
+  );
+  const out: FolderScopedGrant[] = [];
+  for (const row of rows) {
+    const a = rowToAuthorization(row);
+    if (!isActive(a, nowMs) || !(a.categories as string[]).includes(category)) continue;
+    if (category === FOLDER_AUTO_CATEGORY) {
+      const real = a.pins.folder ? canonicalDir(a.pins.folder) : null;
+      if (!real || real.toLowerCase() !== a.pins.folder!.toLowerCase()) continue; // moved or re-pointed: covers nothing
+    }
+    out.push({ id: a.id, folder: a.pins.folder ?? null, createdAt: a.createdAt, createdBy: a.createdBy });
+  }
+  return out;
+}
+
+export function activeFolderAutoGrants(db: CoreDatabase, nowMs = Date.now()): FolderScopedGrant[] {
+  return scopedGrants(db, FOLDER_AUTO_CATEGORY, nowMs);
+}
+export function activeReadPcGrants(db: CoreDatabase, nowMs = Date.now()): FolderScopedGrant[] {
+  return scopedGrants(db, READ_PC_CATEGORY, nowMs);
+}
+
+function underPath(p: string, base: string): boolean {
+  const rel = path.relative(base.toLowerCase(), p.toLowerCase());
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * Null when every root may be searched under "search this PC"; otherwise why the first one may not. Judged on real paths.
+ * Never: Windows, Program Files, ProgramData, the user's AppData, another person's profile, the recycle bin, system folders.
+ */
+export function outsideReadablePc(roots: string[], home: string = os.homedir()): string | null {
+  if (roots.length === 0) return 'no folder was named';
+  const env = process.env;
+  const blocked = [env.SystemRoot || 'C:\\Windows', env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramData, path.join(home, 'AppData')]
+    .filter((p): p is string => Boolean(p))
+    .map((p) => realOrNull(p) ?? path.resolve(p));
+  const homeReal = realOrNull(home) ?? path.resolve(home);
+  const usersDir = path.dirname(homeReal);
+  for (const root of roots) {
+    if (!path.isAbsolute(root)) return 'a folder was not given as a full path';
+    const real = realOrNull(root);
+    if (!real) return 'a folder does not exist or cannot be resolved';
+    if (blocked.some((b) => underPath(real, b))) return `${real} is a Windows, program or app-data folder`;
+    if (/[\\/](?:\$recycle\.bin|system volume information)(?:[\\/]|$)/i.test(real)) return `${real} is a system folder`;
+    if (underPath(real, usersDir) && !underPath(real, homeReal) && path.relative(usersDir.toLowerCase(), real.toLowerCase()) !== '') return `${real} belongs to another person on this PC`;
+  }
+  return null;
+}
+
+/** Why a folder cannot be set to Auto, or null. */
+export function folderAutoRefusal(folder: string, home: string = os.homedir()): string | null {
+  const real = canonicalDir(folder);
+  if (!real) return 'the folder does not exist';
+  if (path.parse(real).root === real) return 'a whole drive cannot be an Auto folder';
+  const homeReal = canonicalDir(home);
+  if (homeReal && path.relative(real, homeReal) === '') return 'your whole user folder cannot be an Auto folder';
+  if (homeReal && underPath(homeReal, real)) return 'a folder that contains your user folder cannot be an Auto folder';
+  const outside = outsideReadablePc([real], home);
+  if (outside) return `Windows, program and app-data folders cannot be Auto folders (${outside})`;
+  return null;
+}
+
+/** Turns Auto on or off for one folder. On is a person's decision on a device; anyone may turn it off. */
+export function setFolderAuto(db: CoreDatabase, input: { folder: string; on: boolean; actor: string; hostVerified?: boolean; home?: string }): { on: boolean; folder: string; grant: FolderScopedGrant | null; revoked: string[] } {
+  const real = canonicalDir(input.folder) ?? path.resolve(input.folder);
+  const same = (g: FolderScopedGrant) => Boolean(g.folder && g.folder.toLowerCase() === real.toLowerCase());
+  if (!input.on) {
+    const revoked = activeFolderAutoGrants(db).filter(same).map((g) => revokeStandingAuthorization(db, g.id, input.actor, 'Auto turned off for this folder').id);
+    return { on: false, folder: real, grant: null, revoked };
+  }
+  assertPersonDecision(input.hostVerified, 'Setting a folder to Auto');
+  const refusal = folderAutoRefusal(input.folder, input.home);
+  if (refusal) throw new CoreError('invalid_request', refusal);
+  return db.transaction(() => {
+    const existing = activeFolderAutoGrants(db).find(same);
+    if (existing) return { on: true, folder: real, grant: existing, revoked: [] };
+    const id = newId('sauth');
+    const createdAt = nowIso();
+    db.run(
+      `INSERT INTO standing_authorizations (id, conversationId, workspaceRoot, categoriesJson, pinsJson, createdAt, createdBy, expiresAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, GLOBAL_GRANT_CONVERSATION, real, JSON.stringify([FOLDER_AUTO_CATEGORY]), JSON.stringify({ folder: real }), createdAt, input.actor, UNTIL_TURNED_OFF],
+    );
+    recordRuntimeEvent(db, { domain: 'authorization', entityId: id, eventType: 'standing_authorization_granted', actor: input.actor, metadata: { categories: [FOLDER_AUTO_CATEGORY], folder: real, expiresAt: UNTIL_TURNED_OFF } });
+    return { on: true, folder: real, grant: { id, folder: real, createdAt, createdBy: input.actor }, revoked: [] };
+  });
+}
+
+/** Turns "search this PC" on or off. On is a person's decision on a device; anyone may turn it off. */
+export function setReadPc(db: CoreDatabase, input: { on: boolean; actor: string; hostVerified?: boolean }): { on: boolean; grant: FolderScopedGrant | null; revoked: string[] } {
+  if (!input.on) {
+    const revoked = activeReadPcGrants(db).map((g) => revokeStandingAuthorization(db, g.id, input.actor, '"Search this PC" turned off').id);
+    return { on: false, grant: null, revoked };
+  }
+  assertPersonDecision(input.hostVerified, 'Letting Pandesh search this PC');
+  return db.transaction(() => {
+    const existing = activeReadPcGrants(db)[0];
+    if (existing) return { on: true, grant: existing, revoked: [] };
+    const id = newId('sauth');
+    const createdAt = nowIso();
+    db.run(
+      `INSERT INTO standing_authorizations (id, conversationId, workspaceRoot, categoriesJson, pinsJson, createdAt, createdBy, expiresAt)
+       VALUES (?, ?, NULL, ?, '{}', ?, ?, ?)`,
+      [id, GLOBAL_GRANT_CONVERSATION, JSON.stringify([READ_PC_CATEGORY]), createdAt, input.actor, UNTIL_TURNED_OFF],
+    );
+    recordRuntimeEvent(db, { domain: 'authorization', entityId: id, eventType: 'standing_authorization_granted', actor: input.actor, metadata: { categories: [READ_PC_CATEGORY], expiresAt: UNTIL_TURNED_OFF } });
+    return { on: true, grant: { id, folder: null, createdAt, createdBy: input.actor }, revoked: [] };
+  });
+}
+
+/** The tools an Auto folder covers: they work on files in a folder or run a command there. */
+export const FOLDER_AUTO_TOOLS: ReadonlySet<string> = new Set([
+  'authorize_mission', 'write_file', 'move_file', 'copy_file', 'pdf_merge', 'pdf_extract_pages', 'pdf_annotate',
+  'run_command', 'run_checks', 'workspace_validation', 'inspect_page', 'propose_file_change', 'propose_text_edit', 'file_modification',
+]);
+
+/** What an Auto folder still asks about (owner rule: installs, network, sending, money, cloud always ask; deletes are permanent here). */
+export function folderAutoEscalation(args: Record<string, unknown>): string | null {
+  if (args.alwaysAsk === true) return 'this action always asks';
+  const command = typeof args.command === 'string' ? args.command : Array.isArray(args.command) ? args.command.map(String).join(' ') : '';
+  if (!command) return null;
+  if (/\b(?:git\s+(?:push|remote|fetch|pull|clone)|npm\s+(?:publish|install|i|ci|uninstall|add)|pnpm\s+(?:add|install|i)|yarn\s+(?:add|install)|pip3?\s+install|uv\s+(?:add|pip)|winget|choco|curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer|ssh|scp|shutdown|restart-computer|stop-computer|format|reg\s+(?:add|delete|import)|set-itemproperty|new-itemproperty|schtasks|sc\s+(?:create|delete|config))\b/i.test(command)) {
+    return 'installs, network and system commands always ask, even in an Auto folder';
+  }
+  if (/\b(?:del|erase|rm|rmdir|rd|remove-item|ri|git\s+(?:reset|clean))\b/i.test(command)) {
+    return 'permanent deletes always ask, even in an Auto folder';
+  }
+  return null;
+}
+
+/** Every folder and file the call names, resolved against where it runs. */
+function namedPaths(args: Record<string, unknown>, where: string): string[] {
+  const out = [where];
+  const add = (v: unknown) => { if (typeof v === 'string' && v.trim() && !/^[a-z]+:\/\//i.test(v)) out.push(path.resolve(where, v.trim())); };
+  for (const k of ['filePath', 'path', 'from', 'to', 'output', 'outputPath', 'destination', 'cwd', 'firstFile']) add(args[k]);
+  for (const k of ['files', 'targetFiles', 'inputs', 'paths']) if (Array.isArray(args[k])) for (const v of args[k] as unknown[]) add(v);
+  const nested = args.arguments;
+  if (nested && typeof nested === 'object' && !Array.isArray(nested)) for (const p of namedPaths(nested as Record<string, unknown>, where).slice(1)) out.push(p);
+  return out;
+}
+
+function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, input: { toolName: string; arguments: Record<string, unknown>; workspaceRoot?: string | null }, nowMs: number): PermissionDecision | null {
+  const mode = permission.mode;
+  const args = input.arguments ?? {};
+  if (input.toolName === 'request_search_permission' && (permission.readPcIds ?? []).length > 0) {
+    const roots = Array.isArray(args.proposedRoots) ? args.proposedRoots.map(String) : [];
+    const grant = activeReadPcGrants(db, nowMs).find((g) => permission.readPcIds!.includes(g.id));
+    if (grant && !outsideReadablePc(roots)) {
+      return { decision: 'auto_authorize', mode, authorizationId: grant.id, category: 'read_pc', reason: `covered by "Search this PC" (${grant.id}): read-only, nothing is changed` };
+    }
+    return null;
+  }
+  if ((permission.folderAutoIds ?? []).length === 0 || !FOLDER_AUTO_TOOLS.has(input.toolName)) return null;
+  if (folderAutoEscalation(args)) return null; // the ordinary path asks, with its own reason
+  const root = input.workspaceRoot || (typeof args.workspaceRoot === 'string' ? args.workspaceRoot : null);
+  const where = [args.workingDirectory, args.workspacePath].find((d): d is string => typeof d === 'string' && Boolean(d)) ?? root;
+  if (!where || !path.isAbsolute(where)) return null;
+  const paths = namedPaths(args, where).map(canonicalPathSpelling);
+  for (const grant of activeFolderAutoGrants(db, nowMs)) {
+    if (!permission.folderAutoIds!.includes(grant.id) || !grant.folder) continue;
+    const folder = grant.folder.toLowerCase();
+    if (paths.every((p) => underPath(p, folder))) {
+      return { decision: 'auto_authorize', mode, authorizationId: grant.id, category: 'folder_auto', reason: `inside the Auto folder ${grant.folder} (${grant.id}), which the person set until they turn it off` };
+    }
+  }
+  return null;
+}
+
 // ------------------------------------------------------------------ freezing at submission
 
 /** Keys a client may never set on a request's tool permission policy: Core derives them. */
@@ -428,7 +627,11 @@ export function freezeRequestPermission(db: CoreDatabase, input: {
   const authorizationIds = conversationId && mode === 'auto'
     ? listStandingAuthorizations(db, conversationId).filter((a) => isActive(a)).map((a) => a.id)
     : [];
-  const permission: FrozenPermission = { mode, authorizationIds, conversationId, frozenAt: nowIso() };
+  const permission: FrozenPermission = {
+    mode, authorizationIds, conversationId, frozenAt: nowIso(),
+    folderAutoIds: mode === 'plan' ? [] : activeFolderAutoGrants(db).map((g) => g.id),
+    readPcIds: activeReadPcGrants(db).map((g) => g.id),
+  };
   return { policy: { ...clientPolicy, permission }, permission, strippedKeys };
 }
 
@@ -438,7 +641,10 @@ export function frozenPermissionFor(db: CoreDatabase, attemptIds: Array<string |
     if (!id) continue;
     try {
       const p = (getAttemptContext(db, id).approvalPolicy as Record<string, unknown> | undefined)?.permission as FrozenPermission | undefined;
-      if (p && PERMISSION_MODES.includes(p.mode)) return { ...ASK, ...p, authorizationIds: Array.isArray(p.authorizationIds) ? p.authorizationIds : [] };
+      if (p && PERMISSION_MODES.includes(p.mode)) {
+        const ids = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+        return { ...ASK, ...p, authorizationIds: ids(p.authorizationIds), folderAutoIds: ids(p.folderAutoIds), readPcIds: ids(p.readPcIds) };
+      }
     } catch {
       // No frozen context for this identity (e.g. a capability anchor): keep looking.
     }
@@ -599,6 +805,8 @@ export const ALWAYS_ASKS_PHRASES: readonly string[] = [
 
 /** Short names for the categories, for one line of the prompt. Typed so a new category cannot be left out. */
 const CATEGORY_SHORT_NAMES: Record<AuthorizationCategory, string> = {
+  folder_auto: 'everything inside an Auto folder',
+  read_pc: 'read-only search of this PC',
   workspace_read_commands: 'read-only workspace commands',
   workspace_validation: 'the pinned validation scripts',
   workspace_git_commit: 'git add/commit in the workspace',
@@ -612,12 +820,19 @@ export interface PermissionPromptState {
   mode: PermissionMode;
   /** Active standing authorizations frozen on this turn (empty unless Auto). */
   authorizations: Array<{ categories: string[]; expiresAt: string; workspaceRoot?: string | null }>;
+  /** Build 262: Auto folders and "search this PC" frozen on this turn. */
+  autoFolders?: string[];
+  readPc?: boolean;
 }
 
 /** The mode this turn was frozen with and the authorizations it carries that are still active. */
 export function permissionPromptState(db: CoreDatabase, attemptIds: Array<string | null | undefined>, nowMs = Date.now()): PermissionPromptState {
   const frozen = frozenPermissionFor(db, attemptIds);
-  if (frozen.mode !== 'auto') return { mode: frozen.mode, authorizations: [] };
+  // Only present when in force, so a turn without them looks exactly as before.
+  const autoFolders = activeFolderAutoGrants(db, nowMs).filter((g) => frozen.folderAutoIds?.includes(g.id) && g.folder).map((g) => g.folder!);
+  const readPc = activeReadPcGrants(db, nowMs).some((g) => frozen.readPcIds?.includes(g.id));
+  const scoped = { ...(autoFolders.length ? { autoFolders } : {}), ...(readPc ? { readPc: true } : {}) };
+  if (frozen.mode !== 'auto') return { mode: frozen.mode, authorizations: [], ...scoped };
   const authorizations: PermissionPromptState['authorizations'] = [];
   for (const id of frozen.authorizationIds) {
     try {
@@ -627,7 +842,15 @@ export function permissionPromptState(db: CoreDatabase, attemptIds: Array<string
       // A grant that no longer exists covers nothing.
     }
   }
-  return { mode: 'auto', authorizations };
+  return { mode: 'auto', authorizations, ...scoped };
+}
+
+/** One prompt line for Auto folders and "search this PC", or ''. */
+function folderScopedPromptLine(current: PermissionPromptState): string {
+  const parts: string[] = [];
+  if (current.autoFolders?.length) parts.push(`Auto folders (the user set these; inside them you may create, change, move, copy files and run commands without a card; installs, network commands, permanent deletes, sending and anything outside the folder still ask): ${current.autoFolders.join('; ')}.`);
+  if (current.readPc) parts.push('"Search this PC" is on: read-only search and reading anywhere on this PC except Windows, program, app-data and other people\'s folders needs no card.');
+  return parts.length ? `\n${parts.join('\n')}` : '';
 }
 
 /** A message about approvals or modes ("we need an auto mode where I don't approve every time"). */
@@ -643,7 +866,7 @@ export function asksAboutPermissions(text: string): boolean {
  */
 export function permissionModesPromptSection(current: PermissionPromptState, formatTime: (iso: string) => string = (iso) => iso, options: { brief?: boolean } = {}): string {
   if (options.brief && current.mode === 'ask') {
-    return 'PERMISSION MODE: this conversation is in Ask permission (every protected action waits for the user\'s approval card). The other modes are Auto (governed: the user lets a few low-risk kinds of work run without a card for up to 24 hours, revocable) and Plan only (nothing is changed). Only the user switches them, with the permission menu next to the model menu at the message box; never invent other modes or rules.';
+    return 'PERMISSION MODE: this conversation is in Ask permission (every protected action waits for the user\'s approval card). The other modes are Auto (governed: the user lets a few low-risk kinds of work run without a card for up to 24 hours, revocable) and Plan only (nothing is changed). Only the user switches them, with the permission menu next to the model menu at the message box; never invent other modes or rules.' + folderScopedPromptLine(current);
   }
   const categories = Object.values(AUTHORIZATION_CATEGORIES).map((text) => `"${text}"`).join('; ');
   const short = (c: string) => CATEGORY_SHORT_NAMES[c as AuthorizationCategory] ?? c;
@@ -662,7 +885,8 @@ export function permissionModesPromptSection(current: PermissionPromptState, for
 - Plan only: Pandesh researches and plans; nothing is created, changed, sent or run.
 - A read-only folder is a separate setting, not a mode: the user allowed reading there and nothing else. Only the folder menu next to the message box changes it ("Allow writing"). Auto does not; never suggest Auto, or any mode, for a read-only folder.
 - This conversation, for this message: ${now}
-- When the user wants fewer approvals ("auto mode", "stop asking me every time"), explain Auto with these facts and say where the switch is. There are no other modes or settings for this.`;
+- A folder can also be set to Auto by the user (folder menu next to the message box, until they turn it off): inside it, files and commands need no card; installs, network commands, permanent deletes, sending and anything outside it still ask. "Search this PC" (Settings) lets read-only searches run anywhere except Windows, program, app-data and other people's folders.
+- When the user wants fewer approvals ("auto mode", "stop asking me every time"), explain Auto and Auto folders with these facts and say where the switches are. There are no other modes or settings for this.${folderScopedPromptLine(current)}`;
 }
 
 /** Actions that always need the human, whatever the mode or authorization says (requirement: explicit approval). */
@@ -715,6 +939,9 @@ export function decidePermission(db: CoreDatabase, input: {
       ? { decision: 'deny', mode, reason: `Plan Only: ${input.toolName} would change something, so it was not done. Nothing was changed.` }
       : { decision: 'review', mode, reason: 'Plan Only allows read-only work under its usual consent' };
   }
+  // Build 262: an Auto folder or "search this PC" (person's choice, frozen at turn start) covers its own scope in Ask or Auto.
+  const scoped = decideFolderScoped(db, permission, input, input.nowMs ?? Date.now());
+  if (scoped) return scoped;
   if (mode !== 'auto') return { decision: 'review', mode, reason: 'Ask mode: this needs your approval' };
   const escalate = alwaysEscalateReason(input.toolName, input.arguments);
   if (escalate) return { decision: 'review', mode, reason: escalate };
