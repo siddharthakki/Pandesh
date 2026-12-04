@@ -132,6 +132,11 @@ runtime/**
 # (see core/attachments/audioProcessing.ts and scripts/fetch-whisper-model.mjs).
 models/openwakeword/
 models/openwakeword/**
+# Parakeet model (622 MB encoder) from scripts/fetch-parakeet-model.mjs, fetched only for the desktop build.
+# CI never has it, so the extension package never shipped it; locally it crashed vsce's secret scan
+# ("Cannot create a string longer than 0x1fffffe8 characters") and failed the M12 packaging test.
+models/parakeet-tdt-v3-int8/
+models/parakeet-tdt-v3-int8/**
 
 # Internal demo/scratch output from ad-hoc "brag" video generation runs and
 # the graphify cache directory, never shipped product content.
