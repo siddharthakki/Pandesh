@@ -25,6 +25,7 @@ import type {
 } from '../shared/wireTypes';
 import { listTaskOverview, type TaskOverviewRow } from './taskOverview';
 import { listPendingApprovals } from './approvals';
+import { listPendingApprovals as listBridgeApprovalRequests } from './bridgeApprovals';
 import { attemptRetryEligibility } from './retryPolicy';
 import { listArtifacts } from './artifacts';
 import { listReminders, type EverydayReminderView } from './everydayTools';
@@ -225,10 +226,11 @@ export function buildAssistantHomeItems(db: CoreDatabase, options: AssistantBrie
   const approvals = listPendingApprovals(db);
   const items: AssistantBriefItem[] = [];
 
-  // 1 — a pending approval: the one that has been waiting longest. One that has sat for
-  // more than a day is housekeeping (see Today), not what the operator is here for now.
-  const approval = approvals.filter((a) => nowMs - Date.parse(a.requestedAt) < STALE_AFTER_MS).sort((a, b) => Date.parse(a.requestedAt) - Date.parse(b.requestedAt))[0];
-  if (approval) {
+  // 1 — Build 263 "one Inbox": EVERY pending approval, oldest first (it was only the oldest one, so the owner saw
+  // "approvals missing"). One that has sat for more than a day is housekeeping (see Today), not what the operator is
+  // here for now. Approvals are not counted against the Home cap: each one needs the person.
+  const fresh = approvals.filter((a) => nowMs - Date.parse(a.requestedAt) < STALE_AFTER_MS).sort((a, b) => Date.parse(a.requestedAt) - Date.parse(b.requestedAt));
+  for (const approval of fresh) {
     const ctx = approvalContext(db, approval);
     const cardText = describeApprovalCardText(approval);
     const scope = describeApprovalScope(approval);
@@ -250,6 +252,23 @@ export function buildAssistantHomeItems(db: CoreDatabase, options: AssistantBrie
       ],
     });
   }
+  // ...and a request to start an outside agent (asked from ChatGPT), which waits in its own store. It is decided on its
+  // card in the task's chat, which shows what leaves this PC; the Inbox lists it and opens that chat.
+  for (const request of listBridgeApprovalRequests(db, nowMs)) {
+    const conversationId = db.get<{ conversationId: string | null }>('SELECT conversationId FROM bridge_tasks WHERE id = ?', [request.taskId])?.conversationId ?? null;
+    items.push({
+      id: `agent-approval:${request.requestId}`,
+      kind: 'approval',
+      stance: 'fact',
+      title: `Allow ${request.agentLabel} to work on a task?`,
+      detail: [briefTitle(request.instruction, 120), `data goes to ${request.provider}`, `asked ${describeAge(request.requestedAt, nowMs)}`].join(' · '),
+      state: 'pending',
+      at: request.requestedAt,
+      source: source('core_approval', 'Agent approval', request.requestId, checkedAt),
+      actions: conversationId ? [{ kind: 'open_conversation', label: 'Review', conversationId }] : [],
+    });
+  }
+  const approvalCount = items.length;
 
   // 2 — an actionable failure or an interruption: the most recent one.
   const broken = tasks
@@ -273,7 +292,7 @@ export function buildAssistantHomeItems(db: CoreDatabase, options: AssistantBrie
   }
 
   // A running task shows real progress, so it fills a free slot.
-  if (items.length < limit) {
+  if (items.length - approvalCount < limit) {
     const running = tasks
       .filter((task) => task.live)
       .sort((a, b) => Date.parse(b.startedAt ?? b.createdAt) - Date.parse(a.startedAt ?? a.createdAt))[0];
@@ -282,7 +301,8 @@ export function buildAssistantHomeItems(db: CoreDatabase, options: AssistantBrie
     }
   }
 
-  return items.slice(0, limit);
+  // Every approval, then at most `limit` other items.
+  return items.slice(0, approvalCount + limit);
 }
 
 function brokenTaskItem(

@@ -111,6 +111,20 @@ describe('the assistant brief — Home', () => {
     expect(approve?.approvalId).toBe(approval.id);
   });
 
+  it('Build 263 "one Inbox": lists every pending approval, oldest first, beyond the cap for other items', () => {
+    const ids: string[] = [];
+    for (const text of ['Write a', 'Write b', 'Write c', 'Write d']) {
+      const sub = submit(text);
+      transitionAttempt(db, sub.attempt.id, { toStatus: 'running', actor: 'test' });
+      ids.push(createApproval(db, { attemptId: sub.attempt.id, kind: 'mutation', summary: { toolName: 'write_file' }, actor: 'test' }).id);
+    }
+    const failed = submit('Build the report');
+    failAttempt(db, failed.attempt.id, { failureReason: 'the model refused', actor: 'test' });
+    const items = buildAssistantHomeItems(db);
+    expect(items.filter((i) => i.kind === 'approval').map((i) => i.source.reference)).toEqual(ids);
+    expect(items.some((i) => i.kind === 'task_failed')).toBe(true);
+  });
+
   it('reports an actionable failure and an interruption with their real state', () => {
     const failed = submit('Build the report');
     failAttempt(db, failed.attempt.id, { failureReason: 'the model refused', actor: 'test' });
