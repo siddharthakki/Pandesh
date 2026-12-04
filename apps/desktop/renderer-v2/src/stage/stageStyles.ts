@@ -1,0 +1,130 @@
+/** The Stage's own styles, injected with the component so it works in the main window and on its own page. */
+export const STAGE_CSS = `
+.pstage{position:fixed;inset:0;z-index:1000;overflow:hidden;background:#03050a;color:#e8f4f2;font-family:'Segoe UI Variable Display','Segoe UI',system-ui,sans-serif;
+  --teal:#5cc8ff;--gold:#ffb347;--glass:rgba(10,18,26,.55);--edge:rgba(140,200,255,.18);--orb-x:75vw;--orb-y:40vh}
+.pstage::before{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;background:radial-gradient(ellipse at 55% 45%,transparent 35%,rgba(1,2,5,.55) 75%,rgba(0,0,0,.85) 100%)}
+.pstage-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;transition:opacity 1.2s ease,filter 1.2s ease}
+.pstage:not(.awake) .pstage-canvas{filter:saturate(.6) brightness(.7)}
+.pstage.mode-away .pstage-canvas{opacity:.45;filter:saturate(.5)}
+.pstage.mode-focus .pstage-canvas{filter:brightness(.55) blur(2px)}
+.pstage-trails{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.pstage-trail{fill:none;stroke-width:2;stroke:var(--teal);filter:drop-shadow(0 0 6px var(--teal));stroke-linecap:round}
+.pstage-trail.k-mail{stroke:#4ea8ff;filter:drop-shadow(0 0 6px #4ea8ff)}
+.pstage-trail.k-file{stroke:#ffb347;filter:drop-shadow(0 0 6px #ffb347)}
+.pstage-trail.k-calendar{stroke:#ffd86b;filter:drop-shadow(0 0 6px #ffd86b)}
+.pstage-trail.k-decision{stroke:#ff6fa8;filter:drop-shadow(0 0 6px #ff6fa8)}
+.pstage-beam{fill:none;stroke:#ff5a4e;stroke-width:1.5;stroke-dasharray:4 7;opacity:0;filter:drop-shadow(0 0 5px #ff5a4e);animation:pstage-dash 0.8s linear infinite}
+.pstage.hands-on .pstage-beam{opacity:.85}
+@keyframes pstage-dash{to{stroke-dashoffset:-22}}
+
+.pstage-top{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:18px 26px;z-index:3}
+.pstage-brand{display:flex;align-items:baseline;gap:14px}
+.pstage-word{font-weight:300;letter-spacing:.55em;font-size:13px;color:rgba(232,244,242,.85)}
+.pstage-mood{font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:var(--teal);text-shadow:0 0 12px rgba(92,200,255,.6)}
+.pstage.mood-thinking .pstage-mood{color:var(--gold);text-shadow:0 0 12px rgba(255,179,71,.6)}
+.pstage-model{font-size:11px;color:rgba(232,244,242,.45);border:1px solid rgba(232,244,242,.15);border-radius:999px;padding:2px 9px}
+.pstage-controls{display:flex;gap:10px;align-items:center}
+.pstage-controls button{font:inherit;font-size:12px;color:rgba(232,244,242,.75);background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:5px 12px;cursor:pointer;transition:all .2s}
+.pstage-controls button:hover{color:#fff;border-color:rgba(92,200,255,.5)}
+.pstage-controls button:focus-visible,.pstage-card button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.pstage-controls select{font:inherit;font-size:12px;color:#e6f4ff;background:rgba(10,18,30,.8);border:1px solid rgba(255,255,255,.14);border-radius:999px;padding:5px 10px;cursor:pointer}
+.pstage-controls button.on{background:rgba(92,200,255,.18);border-color:rgba(92,200,255,.6);color:#fff}
+.pstage-notice{font-size:12px;color:rgba(255,220,180,.85);max-width:320px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pstage-modes{display:flex;gap:2px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.08);border-radius:999px;padding:2px}
+.pstage-modes button{border:none;background:none}
+.pstage-modes button.on{background:rgba(92,200,255,.16);color:#e6f4ff}
+
+.pstage-hands{position:absolute;top:64px;left:50%;transform:translateX(-50%);z-index:3;font-size:13px;padding:8px 16px;border-radius:999px;
+  background:rgba(40,8,8,.6);border:1px solid rgba(255,90,78,.55);box-shadow:0 0 24px rgba(255,90,78,.25);backdrop-filter:blur(10px);display:flex;gap:8px;align-items:center}
+.pstage-hands .dot{width:8px;height:8px;border-radius:50%;background:#ff5a4e;box-shadow:0 0 10px #ff5a4e;animation:pstage-pulse 1.2s ease-in-out infinite}
+.pstage-hands .hint{color:rgba(255,220,215,.55);font-size:11px;margin-left:6px}
+.pstage.hands-on::after{content:'';position:absolute;inset:0;pointer-events:none;z-index:4;border:2px solid rgba(255,90,78,.55);box-shadow:inset 0 0 40px rgba(255,90,78,.18);animation:pstage-frame 2.4s ease-in-out infinite}
+@keyframes pstage-pulse{50%{opacity:.35}}
+@keyframes pstage-frame{50%{border-color:rgba(255,90,78,.25)}}
+
+.pstage-cards{position:absolute;left:28px;top:96px;width:min(380px,36vw);display:flex;flex-direction:column;justify-content:flex-end;gap:12px;z-index:2;max-height:calc(100vh - 290px);overflow:hidden}
+.pstage.mode-focus .pstage-cards{left:50%;transform:translateX(-50%);width:min(560px,80vw)}
+.pstage.mode-away .pstage-cards{opacity:0;pointer-events:none}
+.pstage-card{position:relative;background:var(--glass);border:1px solid var(--edge);border-radius:16px;padding:14px 16px;backdrop-filter:blur(14px) saturate(1.2);
+  box-shadow:0 10px 40px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06);transform-origin:center}
+.pstage-card::before{content:'';position:absolute;left:0;top:14px;bottom:14px;width:3px;border-radius:3px;background:var(--teal);box-shadow:0 0 10px var(--teal)}
+.pstage-card.k-mail::before{background:#4ea8ff;box-shadow:0 0 10px #4ea8ff}
+.pstage-card.k-file::before{background:#ffb347;box-shadow:0 0 10px #ffb347}
+.pstage-card.k-calendar::before{background:#ffd86b;box-shadow:0 0 10px #ffd86b}
+.pstage-card.k-decision{border-color:rgba(255,111,168,.45);box-shadow:0 0 0 1px rgba(255,111,168,.15),0 10px 40px rgba(0,0,0,.45),0 0 32px rgba(255,111,168,.18)}
+.pstage-card.k-decision::before{background:#ff6fa8;box-shadow:0 0 10px #ff6fa8}
+.pstage-card-meta{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:rgba(232,244,242,.5);display:flex;gap:8px;align-items:center}
+.pstage-card-meta .ic{font-size:13px;color:rgba(232,244,242,.8)}
+.pstage-card h3{margin:6px 0 4px;font-size:16px;font-weight:600;line-height:1.3}
+.pstage-card p{margin:0;font-size:13.5px;line-height:1.5;color:rgba(232,244,242,.78);display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.pstage-card img{width:100%;border-radius:10px;margin:6px 0;display:block;max-height:130px;object-fit:cover}
+.pstage-code{margin:6px 0 0;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.45);font:12px/1.5 "Cascadia Code",Consolas,monospace;color:rgba(232,244,242,.8);white-space:pre-wrap;overflow:hidden;max-height:210px}
+.pstage-code .add{color:#7ee2a8;background:rgba(60,200,120,.08)}.pstage-code .del{color:#ff8f8f;background:rgba(255,90,90,.08)}
+.pstage-code .fail{color:#ff8f8f}.pstage-code .pass{color:#7ee2a8}
+.pstage-card.k-code::before{background:#b58cff;box-shadow:0 0 10px #b58cff}.pstage-card.k-app::before{background:#e8f0ff;box-shadow:0 0 10px #e8f0ff}
+.pstage-card.k-image::before{background:#ff9ad5;box-shadow:0 0 10px #ff9ad5}
+.pstage-card-actions{display:flex;gap:8px;margin-top:12px}
+.pstage-card-actions button{font:inherit;font-size:13px;padding:7px 16px;border-radius:999px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.05);color:#e8f4f2;cursor:pointer}
+.pstage-card-actions button.primary{background:linear-gradient(135deg,#7fd8ff,#6a8cff);color:#020a18;border-color:transparent;font-weight:600;box-shadow:0 0 18px rgba(92,200,255,.35)}
+
+.pstage-tasks{position:absolute;left:var(--orb-x);top:calc(var(--orb-y) + min(22vh,190px));transform:translateX(-50%);list-style:none;margin:0;padding:0;z-index:2;display:flex;flex-direction:column;gap:6px;min-width:260px}
+.pstage-tasks li{display:flex;gap:10px;align-items:center;font-size:13px;padding:7px 12px;border-radius:10px;background:rgba(10,18,26,.5);border:1px solid rgba(255,179,71,.2);backdrop-filter:blur(10px)}
+.pstage-tasks .pip{width:7px;height:7px;border-radius:50%;background:var(--gold);box-shadow:0 0 8px var(--gold);animation:pstage-pulse 1s ease-in-out infinite}
+.pstage-tasks .t-done .pip{background:var(--teal);box-shadow:0 0 8px var(--teal);animation:none}
+.pstage-tasks .t-failed .pip{background:#ff5a4e;animation:none}
+.pstage-tasks .t-done{opacity:.6}
+.pstage-tasks .prog{margin-left:auto;color:rgba(232,244,242,.5);font-variant-numeric:tabular-nums}
+
+.pstage-captions{position:absolute;left:28px;right:28px;bottom:28px;z-index:2;max-width:min(900px,62vw)}
+.pstage.mode-focus .pstage-captions{max-width:none;text-align:center}
+.pstage-captions p{margin:0}
+.pstage-captions .heard{font-size:15px;color:rgba(232,244,242,.55);margin-bottom:10px}
+.pstage-captions .heard span{font-size:10px;letter-spacing:.2em;text-transform:uppercase;color:rgba(92,200,255,.7);margin-right:10px;vertical-align:2px}
+.pstage-captions .said{font-size:clamp(20px,2.3vw,30px);line-height:1.35;font-weight:300;color:#f2fffb;text-shadow:0 2px 24px rgba(0,0,0,.6)}
+.pstage-captions .said.live::after{content:'';display:inline-block;width:.5em;height:.5em;margin-left:.25em;border-radius:50%;background:var(--teal);box-shadow:0 0 12px var(--teal);animation:pstage-pulse .7s infinite}
+.pstage-captions .sleep-hint,.pstage-captions .away-line{font-size:15px;color:rgba(232,244,242,.45);letter-spacing:.06em}
+.pstage-captions .sleep-hint b{color:rgba(232,244,242,.8);font-weight:500}
+.pstage.mode-away .pstage-captions .said,.pstage.mode-away .pstage-captions .heard{opacity:.35}
+.pstage-error{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:14px 18px;border-radius:12px;background:rgba(40,8,8,.8);border:1px solid #ff5a4e}
+
+.pstage-labels{position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
+.pstage-label{position:absolute;left:0;top:0;font-size:11.5px;letter-spacing:.02em;color:#e8f2ff;white-space:nowrap;opacity:0;transition:opacity .25s;
+  text-shadow:0 0 6px #000,0 0 12px #000;will-change:transform}
+.pstage-label[data-kind=person]{color:#ffc2da}.pstage-label[data-kind=mail]{color:#bfe0ff}.pstage-label[data-kind=file]{color:#ffd9a8}
+.pstage-label[data-kind=event]{color:#ffeaa8}.pstage-label[data-kind=note]{color:#d4ccff}.pstage-label[data-kind=skill]{color:#bff8ff}
+.pstage-tip{position:absolute;left:0;top:0;z-index:5;pointer-events:none;display:flex;flex-direction:column;gap:2px;max-width:280px;padding:8px 12px;border-radius:10px;
+  background:rgba(8,14,24,.82);border:1px solid rgba(140,200,255,.25);backdrop-filter:blur(10px);box-shadow:0 8px 28px rgba(0,0,0,.5)}
+.pstage-tip .kind{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:rgba(232,244,242,.5)}
+.pstage-tip b{font-size:14px;font-weight:600}
+.pstage-tip .sum{font-size:12.5px;color:rgba(232,244,242,.72);line-height:1.4}
+.pstage-overview{position:absolute;z-index:3;left:50%;transform:translateX(-50%);top:62px;font:inherit;font-size:12px;color:#e6f4ff;cursor:pointer;
+  padding:6px 14px;border-radius:999px;background:rgba(10,18,30,.7);border:1px solid rgba(140,200,255,.3);backdrop-filter:blur(10px)}
+.pstage-overview:hover{border-color:rgba(140,200,255,.6)}
+.pstage.hands-on:not(.narrow) .pstage-overview{top:62px}
+.pstage.narrow .pstage-overview{top:auto;bottom:160px}
+/* Wide: tasks sit bottom-right, the captions keep clear of them. */
+.pstage:not(.narrow) .pstage-tasks{left:auto;right:28px;top:auto;bottom:28px;transform:none;width:280px;min-width:0}
+.pstage:not(.narrow) .pstage-captions{max-width:min(900px,calc(100vw - 380px))}
+.pstage:not(.narrow) .pstage-hands{top:12px}
+/* Narrow: the orb is a band at the top (stageLayout); cards go under it, tasks and captions at the bottom. */
+.pstage.narrow .pstage-hands{top:58px;max-width:calc(100vw - 32px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pstage.narrow .pstage-hands .hint{display:none}
+.pstage.narrow .pstage-cards{left:50%;transform:translateX(-50%);top:calc(var(--orb-y) + var(--orb-r) + 12px);width:min(440px,calc(100vw - 32px));
+  max-height:calc(100% - var(--orb-y) - var(--orb-r) - 12px - 190px)}
+.pstage.narrow .pstage-card:not(:nth-last-child(-n+2)):not(.k-decision){display:none}
+.pstage.narrow .pstage-tasks{top:auto;bottom:118px;left:50%;width:min(440px,calc(100vw - 32px));min-width:0}
+.pstage.narrow .pstage-captions{left:16px;right:16px;bottom:18px;max-width:none}
+.pstage.narrow .pstage-captions .said{font-size:clamp(17px,4.6vw,24px)}
+.pstage.narrow .pstage-top{padding:14px 16px}
+.pstage.narrow.mode-focus .pstage-cards{width:calc(100vw - 32px)}
+@media (max-width:640px){
+  .pstage-model{display:none}
+  .pstage-word{letter-spacing:.35em}
+  .pstage-controls{gap:6px}
+  .pstage-controls button{padding:4px 9px}
+}
+@media (max-width:420px){ .pstage-word{display:none} }
+@media (prefers-reduced-motion:reduce){
+  .pstage-beam,.pstage-hands .dot,.pstage.hands-on::after,.pstage-tasks .pip,.pstage-captions .said.live::after{animation:none}
+}
+`;

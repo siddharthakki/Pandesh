@@ -1,0 +1,252 @@
+/**
+ * Build 264 "Pandesh Stage": the voice-first screen. A full-window 3D scene (orb + the owner's brain) with a thin
+ * overlay: what was heard and said, cards that fly out of the star they came from, running tasks next to the orb,
+ * and a clear "hands on" frame whenever Pandesh is driving an app.
+ *
+ * Drive it only through a StageController (stageModel.ts). The component never talks to Core.
+ */
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { loadStage3d } from './loadStage3d';
+import type { StageController } from './stageModel';
+import type { StageCard, StageGraph, StageMode, StageNode, StageState } from './stageTypes';
+import { useBrainExplorer } from './useBrainExplorer';
+import { STAGE_CSS } from './stageStyles';
+
+export interface StageProps {
+  controller: StageController;
+  graph: StageGraph;
+  /** Where stage3d.js lives (default: next to the page). */
+  engineSrc?: string;
+  onAction?: (cardId: string, actionId: string) => void;
+  onClose?: () => void;
+  /** A star was clicked: show what it is (the host turns it into a card, opens the mail, the file, …). */
+  onOpenNode?: (node: StageNode) => void;
+  /** Extra controls (the demo puts Replay / Mic here). */
+  toolbar?: ReactNode;
+}
+
+const MOOD_WORD: Record<StageState['mood'], string> = { idle: 'Resting', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', working: 'Working' };
+const CARD_ICON: Record<StageCard['kind'], string> = { mail: '✉', calendar: '◷', file: '▤', image: '▣', web: '◍', decision: '?', task: '✓', text: '❝', code: '⌘', app: '▢' };
+const TRAIL_MS = 1600;
+const NL = String.fromCharCode(10);
+const KIND_WORD: Record<StageNode['kind'], string> = { person: 'Person', mail: 'Mail', file: 'File', task: 'Task', note: 'Note', skill: 'Skill', event: 'Event' };
+
+function useStageState(c: StageController): StageState {
+  const [s, setS] = useState(c.getState());
+  useEffect(() => c.subscribe(setS), [c]);
+  return s;
+}
+
+function lastWords(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(text.length - max);
+  const sp = cut.indexOf(' ');
+  return '… ' + (sp > 0 ? cut.slice(sp + 1) : cut);
+}
+
+export function Stage({ controller, graph, engineSrc, onAction, onClose, onOpenNode, toolbar }: StageProps) {
+  const state = useStageState(controller);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const trailRef = useRef<SVGSVGElement>(null);
+  const handsBeamRef = useRef<SVGPathElement>(null);
+  const cardEls = useRef(new Map<string, HTMLElement>());
+  const seenCards = useRef(new Set<string>());
+  const trails = useRef<Array<{ cardId: string; nodeId?: string; until: number; path: SVGPathElement }>>([]);
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+  const brain = useBrainExplorer(controller, canvasRef, graph, onOpenNode);
+
+  // Engine: load once, attach to the controller, follow the window size.
+  useEffect(() => {
+    let disposed = false;
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    loadStage3d(engineSrc).then((mod) => {
+      if (disposed || !canvasRef.current) return;
+      const debug = new URLSearchParams(location.search).has('debug');
+      const engine = mod.createStageEngine(canvasRef.current, { graph, reducedMotion, debug });
+      controller.attach(engine);
+      setReady(true);
+    }).catch((err: unknown) => setEngineError(err instanceof Error ? err.message : String(err)));
+    const onResize = () => controller.engine?.resize();
+    window.addEventListener('resize', onResize);
+    return () => {
+      disposed = true;
+      window.removeEventListener('resize', onResize);
+      const e = controller.engine; controller.attach(null); e?.dispose();
+    };
+    // The graph is set once here; later graphs go through engine.setGraph.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controller, engineSrc]);
+
+  useEffect(() => { if (ready) controller.engine?.setGraph(graph); }, [graph, ready, controller]);
+
+  // Per frame: orb position as CSS variables, trails from stars to cards, the hands beam.
+  useEffect(() => {
+    let raf = 0;
+    const tick = () => {
+      const engine = controller.engine; const root = rootRef.current;
+      if (engine && root) {
+        const o = engine.orbScreen();
+        root.style.setProperty('--orb-x', `${o.x}px`); root.style.setProperty('--orb-y', `${o.y}px`); root.style.setProperty('--orb-r', `${o.r}px`);
+        root.classList.toggle('narrow', !o.wide);
+        const now = performance.now();
+        trails.current = trails.current.filter((t) => {
+          const card = cardEls.current.get(t.cardId);
+          const from = (t.nodeId && engine.nodeScreen(t.nodeId)) || o;
+          if (!card || now > t.until) { t.path.remove(); return false; }
+          const r = card.getBoundingClientRect(); const rr = root.getBoundingClientRect();
+          const tx = r.right - rr.left; const ty = r.top - rr.top + Math.min(40, r.height / 2);
+          const mx = (from.x + tx) / 2; const my = Math.min(from.y, ty) - 60;
+          t.path.setAttribute('d', `M${from.x},${from.y} Q${mx},${my} ${tx},${ty}`);
+          t.path.style.opacity = String(Math.max(0, (t.until - now) / TRAIL_MS));
+          return true;
+        });
+        const beam = handsBeamRef.current; const hands = root.querySelector<HTMLElement>('.pstage-hands');
+        if (beam && hands) {
+          const h = hands.getBoundingClientRect(); const rr = root.getBoundingClientRect();
+          const hx = h.left - rr.left + h.width / 2; const hy = h.bottom - rr.top;
+          beam.setAttribute('d', `M${o.x},${o.y} C${o.x},${(o.y + hy) / 2} ${hx},${(o.y + hy) / 2} ${hx},${hy}`);
+        }
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [controller]);
+
+  // New cards fly out of their star (or the orb) into their slot, leaving a trail of light.
+  useLayoutEffect(() => {
+    const engine = controller.engine; const root = rootRef.current;
+    for (const card of state.cards) {
+      if (seenCards.current.has(card.id)) continue;
+      seenCards.current.add(card.id);
+      const el = cardEls.current.get(card.id);
+      if (!el || !root) continue;
+      const from = (card.sourceNodeId && engine?.nodeScreen(card.sourceNodeId)) || engine?.orbScreen();
+      if (from) {
+        const r = el.getBoundingClientRect(); const rr = root.getBoundingClientRect();
+        const dx = from.x - (r.left - rr.left + r.width / 2); const dy = from.y - (r.top - rr.top + r.height / 2);
+        el.animate([
+          { transform: `translate(${dx}px, ${dy}px) scale(0.08)`, opacity: 0, filter: 'blur(6px)' },
+          { transform: `translate(${dx * 0.25}px, ${dy * 0.25}px) scale(0.7)`, opacity: 0.9, filter: 'blur(1px)', offset: 0.6 },
+          { transform: 'none', opacity: 1, filter: 'none' },
+        ], { duration: 900, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      }
+      if (trailRef.current) {
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('class', `pstage-trail k-${card.kind}`);
+        trailRef.current.appendChild(path);
+        trails.current.push({ cardId: card.id, nodeId: card.sourceNodeId, until: performance.now() + TRAIL_MS, path });
+      }
+    }
+    for (const id of [...seenCards.current]) if (!state.cards.some((c) => c.id === id)) seenCards.current.delete(id);
+  }, [state.cards, controller]);
+
+  // Esc: close (when the host gives a way out).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose?.(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const setMode = (mode: StageMode) => controller.dispatch({ type: 'mode', mode });
+  const running = state.tasks.filter((t) => t.state === 'running');
+
+  return (
+    <div ref={rootRef} className={`pstage mood-${state.mood} mode-${state.mode}${state.awake ? ' awake' : ''}${state.hands ? ' hands-on' : ''}`} role="application" aria-label="Pandesh Stage">
+      <style>{STAGE_CSS}</style>
+      <canvas ref={canvasRef} className="pstage-canvas" aria-hidden="true" />
+      <svg ref={trailRef} className="pstage-trails" aria-hidden="true">
+        <path ref={handsBeamRef} className="pstage-beam" />
+      </svg>
+
+      <div ref={brain.labelsRef} className="pstage-labels" aria-hidden="true" />
+      {brain.hover ? (
+        <div ref={brain.tooltipRef} className={`pstage-tip k-${brain.hover.node.kind}`} role="tooltip">
+          <span className="kind">{KIND_WORD[brain.hover.node.kind]}{brain.hover.node.when ? ` · ${brain.hover.node.when}` : ''}</span>
+          <b>{brain.hover.node.label}</b>
+          {brain.hover.node.summary ? <span className="sum">{brain.hover.node.summary}</span> : null}
+        </div>
+      ) : null}
+      {brain.explored ? (
+        <button type="button" className="pstage-overview" onClick={brain.overview} title="Back to the whole brain (0)">
+          {brain.picked ? <>◉ {brain.picked.label} · </> : null}Overview
+        </button>
+      ) : null}
+
+      <header className="pstage-top">
+        <div className="pstage-brand">
+          <span className="pstage-word">PANDESH</span>
+          <span className="pstage-mood" aria-live="polite">{MOOD_WORD[state.mood]}</span>
+          {state.model ? <span className="pstage-model">{state.model}</span> : null}
+        </div>
+        <div className="pstage-controls">
+          {toolbar}
+          <div className="pstage-modes" role="radiogroup" aria-label="Stage mode">
+            {(['talk', 'focus', 'away'] as const).map((m) => (
+              <button key={m} type="button" role="radio" aria-checked={state.mode === m} className={state.mode === m ? 'on' : ''} onClick={() => setMode(m)}>
+                {m === 'talk' ? 'Talk' : m === 'focus' ? 'Focus' : 'Away'}
+              </button>
+            ))}
+          </div>
+          {onClose ? <button type="button" className="pstage-close" onClick={onClose} aria-label="Close the Stage">✕</button> : null}
+        </div>
+      </header>
+
+      {state.hands ? (
+        <div className="pstage-hands" role="status">
+          <span className="dot" aria-hidden="true" /> Pandesh is driving <b>{state.hands}</b>
+          <span className="hint">say “stop” to take over</span>
+        </div>
+      ) : null}
+
+      <section className="pstage-cards" aria-label="What Pandesh is showing you">
+        {state.cards.map((card) => (
+          <article
+            key={card.id}
+            ref={(el) => { if (el) cardEls.current.set(card.id, el); else cardEls.current.delete(card.id); }}
+            className={`pstage-card k-${card.kind}`}
+          >
+            <div className="pstage-card-meta"><span className="ic" aria-hidden="true">{CARD_ICON[card.kind]}</span>{card.meta ?? card.kind}</div>
+            <h3>{card.title}</h3>
+            {card.imageUrl ? <img src={card.imageUrl} alt="" /> : null}
+            {card.body && card.kind === 'code' ? (
+              <pre className="pstage-code">{card.body.split(NL).slice(0, 14).map((line, i) => (
+                <span key={i} className={line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : line.startsWith('✗') ? 'fail' : line.startsWith('✓') ? 'pass' : ''}>{line}{NL}</span>
+              ))}</pre>
+            ) : card.body ? <p>{card.body}</p> : null}
+            {card.actions?.length ? (
+              <div className="pstage-card-actions">
+                {card.actions.map((a) => (
+                  <button key={a.id} type="button" className={a.primary ? 'primary' : ''} onClick={() => onAction?.(card.id, a.id)}>{a.label}</button>
+                ))}
+              </div>
+            ) : null}
+          </article>
+        ))}
+      </section>
+
+      {state.tasks.length ? (
+        <ul className="pstage-tasks" aria-label="Tasks">
+          {state.tasks.map((t) => (
+            <li key={t.id} className={`t-${t.state}`}>
+              <span className="pip" aria-hidden="true" />
+              <span className="title">{t.title}</span>
+              {t.progress ? <span className="prog">{t.progress}</span> : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      <footer className="pstage-captions" aria-live="polite">
+        {state.heard ? <p className="heard"><span>You</span>{lastWords(state.heard, 140)}</p> : null}
+        {state.said ? <p className={`said${state.mood === 'speaking' ? ' live' : ''}`}>{lastWords(state.said, 260)}</p> : null}
+        {!state.awake && !state.heard ? <p className="sleep-hint">Say <b>“Hey Pandesh”</b></p> : null}
+        {running.length && state.mode === 'away' ? <p className="away-line">{running.length} task{running.length > 1 ? 's' : ''} running</p> : null}
+      </footer>
+
+      {engineError ? <div className="pstage-error" role="alert">The 3D view could not start: {engineError}</div> : null}
+    </div>
+  );
+}
