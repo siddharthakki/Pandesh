@@ -5,7 +5,8 @@
  *  - Skills: one star per tool family; a star lights up only when a tool of that family really runs.
  *  - Hands: browser / desktop tools are Pandesh driving something on screen.
  */
-import type { StageEdge, StageGraph, StageNode, StageNodeKind, StageTask } from '../stageTypes';
+import type { StageCard, StageEdge, StageGraph, StageNode, StageNodeKind, StageTask } from '../stageTypes';
+import { ageText, columnOf, isOld } from '../../boardModel';
 
 // ------------------------------------------------------------------ skills (tool families)
 
@@ -134,4 +135,51 @@ export function speakable(text: string, max = 1200): string {
 
 const FILLERS = new Set(['yeah', 'yes', 'yep', 'ok', 'okay', 'thanks', 'thank you', 'hmm', 'mm', 'uh', 'um', 'right', 'cool', 'nice', 'great', 'no', 'nope', 'bye']);
 /** Only an acknowledgement ("Yeah.", "Thank you!"): never sent when heard in the automatic follow-up window. */
-export function isFiller(text: string): boolean { return FILLERS.has(text.toLowerCase().replace(/[^a-z ]/g, '').replace(/s+/g, ' ').trim()); }
+export function isFiller(text: string): boolean { return FILLERS.has(text.toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim()); }
+
+// ------------------------------------------------------------------ Build 267: "needs you" as Stage cards
+
+export interface NeedsTaskInput { attemptId: string; title?: string | null; status: string; live: boolean; interrupted: boolean; conversationId?: string | null; createdAt?: string | null }
+export interface NeedsWorkerInput { storyId: string; title: string; agent: string; state: 'failed' | 'awaiting_review'; reason: string; since: string; conversationId: string | null; canRetry: boolean }
+
+/** How many "needs you" cards the Stage shows at once; the rest are one "+N more" card that opens Work. */
+export const NEEDS_ON_STAGE = 3;
+
+/**
+ * Everything waiting on the owner, as Stage decision cards (newest first), the same items Work counts as "needs you".
+ * Honest buttons only: an approval can be decided where its real details are, so a waiting task gets "Review" (opens its
+ * conversation on the Stage, where Core's own approval card appears with Allow / No); a worker gets "Review in chat" or,
+ * when Core allows it, "Retry". The approval already shown for the open conversation is not repeated.
+ */
+export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorkerInput[]; now: number; decisionShown?: boolean; shownAttemptId?: string | null }): StageCard[] {
+  const { now } = input;
+  const items: Array<{ at: number; card: StageCard }> = [];
+  const waiting = input.tasks.filter((t) => columnOf(t) === 'needs');
+  for (const t of waiting) {
+    // Core holds one pending approval at a time (not per chat) and the Stage already shows it with Allow / No: that task is not repeated.
+    if (input.decisionShown && (t.attemptId === input.shownAttemptId || waiting.length === 1)) continue;
+    items.push({ at: Date.parse(String(t.createdAt ?? '')) || 0, card: {
+      id: `needs:task:${t.attemptId}`, kind: 'decision', meta: `Needs you · waiting for your OK${t.createdAt ? ` · ${ageText(t.createdAt, now)}` : ''}`,
+      title: t.title || 'A task is waiting for you',
+      actions: t.conversationId ? [{ id: 'review', label: 'Review', primary: true }] : [{ id: 'work', label: 'Open in Work' }],
+    } });
+  }
+  for (const w of input.workers) {
+    if (isOld(w.since, now)) continue; // over a week: Work's collapsed "Older" group, not "needs you"
+    const actions = [
+      ...(w.state === 'failed' && w.canRetry ? [{ id: 'retry', label: 'Retry', primary: true }] : []),
+      ...(w.conversationId ? [{ id: 'chat', label: w.state === 'failed' ? 'Open chat' : 'Review in chat', primary: w.state !== 'failed' }] : []),
+    ];
+    items.push({ at: Date.parse(w.since) || 0, card: {
+      id: `needs:worker:${w.storyId}`, kind: 'decision',
+      meta: `Needs you · ${w.state === 'failed' ? 'stopped' : 'waiting for your review'} · ${w.agent}${w.since ? ` · ${ageText(w.since, now)}` : ''}`,
+      title: w.title || 'Worker task', body: w.reason ? w.reason.split(/(?<=[.!?])\s/)[0].slice(0, 160) : undefined,
+      actions: actions.length ? actions : [{ id: 'work', label: 'Open in Work' }],
+    } });
+  }
+  items.sort((a, b) => b.at - a.at);
+  const shown = items.slice(0, NEEDS_ON_STAGE).map((i) => i.card);
+  const more = items.length - shown.length;
+  if (more > 0) shown.push({ id: 'needs:more', kind: 'decision', meta: 'Needs you', title: `+${more} more waiting`, actions: [{ id: 'work', label: 'Open Work' }] });
+  return shown;
+}

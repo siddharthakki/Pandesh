@@ -15,7 +15,7 @@ import type { Overview } from '../../Board';
 import { Stage } from '../Stage';
 import { createStageController } from '../stageModel';
 import type { StageGraph } from '../stageTypes';
-import { buildLiveGraph, familyOf, isFiller, handsFor, skillNodeId, speakable, stepsToTasks, type BrainGraphInput, type MailInput } from './liveModel';
+import { buildLiveGraph, familyOf, isFiller, handsFor, needsCards, skillNodeId, speakable, stepsToTasks, type BrainGraphInput, type MailInput } from './liveModel';
 
 export interface LiveStageProps {
   snapshot: Snapshot | null;
@@ -197,8 +197,50 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     d({ type: 'mood', mood: 'listening' });
   }, [decision?.approvalId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ---------------------------------------------------------------- Build 267: everything waiting on the owner, as cards
+  const [needsNotes, setNeedsNotes] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const want = needsCards({
+      tasks: overview.data?.tasks ?? [], workers: overview.data?.workers ?? [], now: Date.now(),
+      decisionShown: Boolean(decision), shownAttemptId: snapshot?.attemptId ?? null,
+    }).map((c) => (needsNotes[c.id] ? { ...c, body: needsNotes[c.id] } : c));
+    const have = controller.getState().cards.filter((c) => c.id.startsWith('needs:'));
+    for (const c of have) if (!want.some((w) => w.id === c.id)) d({ type: 'uncard', id: c.id });
+    for (const c of want) {
+      const old = have.find((h) => h.id === c.id);
+      if (!old || JSON.stringify(old) !== JSON.stringify(c)) d({ type: 'card', card: c }); // only when something changed
+    }
+  }, [overview.data, decision?.approvalId, snapshot?.attemptId, needsNotes]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onNeeds = async (cardId: string, actionId: string) => {
+    const note = (text: string) => setNeedsNotes((n) => ({ ...n, [cardId]: text }));
+    if (actionId === 'work') { onGo('work'); return; }
+    const [, kind, id] = cardId.split(':');
+    if (kind === 'task') {
+      const t = (overview.data?.tasks ?? []).find((x) => x.attemptId === id);
+      if (!t?.conversationId) { onGo('work'); return; }
+      // Open its conversation here: Core's own approval card (Allow / No) then comes up on the Stage.
+      await api.openConversation(t.conversationId, true); refresh(); overview.refresh();
+      if (actionId === 'chat') onGo('chat'); else note('Opened. Its approval is on the Stage now.');
+      return;
+    }
+    if (kind === 'worker') {
+      const w = (overview.data?.workers ?? []).find((x) => x.storyId === id);
+      if (!w) { overview.refresh(); return; }
+      if (actionId === 'chat' && w.conversationId) { await api.openConversation(w.conversationId, true); refresh(); onGo('chat'); return; }
+      if (actionId === 'retry') {
+        note('Retry requested…');
+        // Core says what really happened: started, recorded but not started yet, or nothing changed.
+        try { const r = await api.household('devStoryRetry', { storyId: w.storyId }) as { detail?: string } | null; note(r?.detail ?? 'Retry requested.'); }
+        catch (err) { note(`Retry was refused: ${errorText(err)}`); }
+        overview.refresh();
+      }
+    }
+  };
+
   const onAction = async (cardId: string, actionId: string) => {
     try {
+      if (cardId.startsWith('needs:')) { await onNeeds(cardId, actionId); return; }
       if (cardId === 'review') {
         const held = pendingReview.current; pendingReview.current = null; d({ type: 'uncard', id: 'review' });
         if (held && actionId.startsWith('send:')) await submit(held.text, held.voiceTurnId);
