@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildLiveGraph, familyOf, handsFor, isFiller, needsCards, NEEDS_ON_STAGE, SKILL_FAMILIES, skillNodeId, speakable, stepsToTasks, toolCard, newSentences, voiceCommand } from '../renderer-v2/src/stage/live/liveModel';
+import { buildLiveGraph, familyOf, handsFor, isFiller, needsCards, NEEDS_ON_STAGE, SKILL_FAMILIES, skillNodeId, speakable, stepsToTasks, toolCard, newSentences, voiceCommand, historyItems, satellitesOf } from '../renderer-v2/src/stage/live/liveModel';
 
 describe('Stage live: tool families', () => {
   it('maps real tool names to the right skill star', () => {
@@ -197,5 +197,25 @@ describe('Stage live: Build 269 voice', () => {
     expect(voiceCommand('yes send the invoice to Ravi now', true)).toBeNull();
     expect(voiceCommand('cancel', true)).toBe('deny');
     expect(voiceCommand('cancel', false)).toBe('stop');
+  });
+});
+describe('Stage live: Build 270 history and orbit', () => {
+  const msgs = [
+    { id: '1', role: 'user', content: 'Hi' }, { id: '2', role: 'assistant', content: '**Hello**, sir.' },
+    { id: '3', role: 'system', content: 'internal' }, { id: '4', role: 'user', content: 'What is 2+2?' }, { id: '5', role: 'assistant', content: 'Four.' },
+  ];
+  it('shows earlier messages, not the exchange already in the captions, as plain text', () => {
+    expect(historyItems(msgs, true)).toEqual([{ id: '1', who: 'you', text: 'Hi' }, { id: '2', who: 'pandesh', text: 'Hello, sir.' }]);
+    expect(historyItems(msgs, false).map((m) => m.id)).toEqual(['1', '2', '4', '5']);
+    expect(historyItems(msgs, false, 2).map((m) => m.id)).toEqual(['4', '5']);
+  });
+  it('only live running tasks orbit, with how long they have run', () => {
+    const sats = satellitesOf([
+      { attemptId: 'a', title: 'Build site', status: 'running', live: true, interrupted: false, elapsedMs: 125_000 },
+      { attemptId: 'b', title: 'Dead worker', status: 'running', live: false, interrupted: false, elapsedMs: 1 },
+      { attemptId: 'c', title: 'Done', status: 'completed', live: false, interrupted: false },
+      { attemptId: 'd', title: '', status: 'validating', live: true, interrupted: false, elapsedMs: 3_900_000 },
+    ]);
+    expect(sats).toEqual([{ id: 'a', label: 'Build site', sub: '2 min' }, { id: 'd', label: 'Task', sub: '1 h 5 min' }]);
   });
 });

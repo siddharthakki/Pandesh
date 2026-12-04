@@ -84,6 +84,30 @@ export const STAGE_CSS = `
 .pstage-captions{position:absolute;left:28px;right:28px;bottom:28px;z-index:2;max-width:min(900px,62vw)}
 .pstage.mode-focus .pstage-captions{max-width:none;text-align:center}
 .pstage-captions p{margin:0}
+/* Build 270: the conversation so far, fading upward above the captions; hover to read and scroll. */
+.pstage-history{list-style:none;margin:0 0 14px;padding:0;max-height:min(20vh,150px);overflow-y:auto;display:flex;flex-direction:column;gap:6px;
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 55%);mask-image:linear-gradient(to bottom,transparent 0,#000 55%);opacity:.5;transition:opacity .25s;scrollbar-width:none}
+.pstage-history:hover{opacity:.95;-webkit-mask-image:none;mask-image:none}
+.pstage-history li{font-size:13.5px;line-height:1.45;color:rgba(232,244,242,.8);font-weight:300}
+.pstage-history li span{display:inline-block;min-width:62px;font-size:9.5px;letter-spacing:.2em;text-transform:uppercase;color:rgba(92,200,255,.6);vertical-align:1px}
+.pstage-history li.you{color:rgba(232,244,242,.6)}
+/* Build 270: running tasks circle the orb. The ring turns; each chip turns back so its text stays upright. */
+.pstage-orbit{position:absolute;left:var(--orb-x);top:var(--orb-y);width:0;height:0;z-index:3;animation:pstage-spin 120s linear infinite}
+.pstage-sat{position:absolute;left:0;top:0;transform:rotate(var(--a)) translateX(calc(var(--orb-r) * 0.8)) rotate(calc(-1 * var(--a)))}
+.pstage-sat .spin{animation:pstage-spin 120s linear infinite reverse;width:0;height:0;position:relative}
+.pstage-sat .chip{position:absolute;left:0;top:0;transform:translate(-50%,-50%);display:flex;align-items:center;gap:7px;max-width:190px;white-space:nowrap;
+  font:inherit;font-size:11.5px;color:#eaf6ff;background:rgba(8,14,24,.72);border:1px solid rgba(255,179,71,.35);border-radius:999px;padding:4px 10px 4px 8px;cursor:pointer;
+  box-shadow:0 0 18px rgba(255,179,71,.12);backdrop-filter:blur(6px)}
+.pstage-sat .chip:hover,.pstage-sat .chip.picked{border-color:rgba(255,179,71,.8);box-shadow:0 0 24px rgba(255,179,71,.3)}
+.pstage-sat .chip .pip{width:7px;height:7px;border-radius:50%;background:var(--gold);box-shadow:0 0 8px var(--gold);animation:pstage-pulse 1s ease-in-out infinite;flex:0 0 auto}
+.pstage-sat .chip .l{overflow:hidden;text-overflow:ellipsis}
+.pstage-sat .chip .s{color:rgba(232,244,242,.5);font-variant-numeric:tabular-nums}
+.pstage-sat .sat-menu{position:absolute;left:0;top:18px;transform:translateX(-50%);display:flex;gap:6px;z-index:4}
+.pstage-sat .sat-menu button{font:inherit;font-size:11.5px;color:#eaf6ff;background:rgba(8,14,24,.9);border:1px solid rgba(92,200,255,.4);border-radius:999px;padding:4px 12px;cursor:pointer}
+.pstage-sat .sat-menu button.stop{border-color:rgba(255,90,78,.6);color:#ffd2cc}
+.pstage-sat .chip:focus-visible,.pstage-sat .sat-menu button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+@keyframes pstage-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+body.stage-panel .pstage-orbit{opacity:0;pointer-events:none}
 .pstage-type{display:flex;gap:8px;align-items:center;margin-top:14px;max-width:560px}
 .pstage.mode-focus .pstage-type{margin-left:auto;margin-right:auto}
 .pstage-type input{flex:1;min-width:0;font:inherit;font-size:14px;color:#eaf6ff;background:rgba(8,14,24,.72);border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:9px 16px;outline:none;transition:border-color .2s,background .2s}
@@ -118,7 +142,7 @@ export const STAGE_CSS = `
 .pstage.narrow .pstage-overview{top:auto;bottom:160px}
 /* Wide: tasks sit bottom-right, the captions keep clear of them. */
 .pstage:not(.narrow) .pstage-tasks{left:auto;right:28px;top:auto;bottom:28px;transform:none;width:280px;min-width:0}
-.pstage:not(.narrow) .pstage-captions{max-width:min(900px,calc(100vw - 380px))}
+.pstage:not(.narrow) .pstage-captions{max-width:min(900px,calc(100vw - 380px),44vw)}
 .pstage:not(.narrow) .pstage-hands{top:12px}
 /* Narrow: the orb is a band at the top (stageLayout); cards go under it, tasks and captions at the bottom. */
 .pstage.narrow .pstage-hands{top:58px;max-width:calc(100vw - 32px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -147,6 +171,6 @@ export const STAGE_CSS = `
 }
 @media (max-width:420px){ .pstage-word{display:none} }
 @media (prefers-reduced-motion:reduce){
-  .pstage-beam,.pstage-hands .dot,.pstage.hands-on::after,.pstage-tasks .pip,.pstage-captions .said.live::after{animation:none}
+  .pstage-orbit,.pstage-sat .spin,.pstage-beam,.pstage-hands .dot,.pstage.hands-on::after,.pstage-tasks .pip,.pstage-captions .said.live::after{animation:none}
 }
 `;
