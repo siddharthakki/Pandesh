@@ -106,6 +106,7 @@ export const DESKTOP_CHANNELS = {
   confirmNavigation: 'desktop:confirmNavigation',
   /** Incremental consent: the separate gmail.modify permission that lets Pandesh organize mail. */
   allowInboxOrganization: 'desktop:allowInboxOrganization',
+  enableGoogleServices: 'desktop:enableGoogleServices',
   /** A signed-in Google account whose Pandesh access is not granted: the person's Allow, through the host. */
   allowGoogleAccess: 'desktop:allowGoogleAccess',
   /** Google onboarding: the operator's own OAuth Desktop client, stored encrypted by the host. */
@@ -988,6 +989,8 @@ export interface DesktopGmailStatus {
   inboxOrganization?: 'granted' | 'not_granted';
   /** Whether Google granted Calendar in the last sign-in ('not_granted' also covers sign-ins that predate Calendar). */
   calendarAccess?: 'granted' | 'not_granted';
+  /** Build 261: Google services turned on for the main account (each its own scope). */
+  services?: { drive: boolean; tasks: boolean };
   /** Core's live Calendar health behind the same grant; `null` when verified. */
   calendarBlocker?: string | null;
   /** Core's own read grant for Gmail and Calendar (a signed-in account can have none); null until Core answered. */
@@ -1012,6 +1015,8 @@ export interface DesktopGoogleExtraAccount {
   lastError: string | null;
   lastRefreshedAt: string | null;
   calendarAccess: 'granted' | 'not_granted';
+  /** Build 261: Google services turned on for this account. */
+  services?: { drive: boolean; tasks: boolean };
 }
 
 /** The renderer-facing shape of one Gmail tool-action dispatch — a narrowed

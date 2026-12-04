@@ -2309,7 +2309,7 @@ export function buildRouter(
     );
     // One Google grant backs both connectors: probe both so each reports its own truth
     // (Calendar stays unavailable, with a reason, when its scope was not granted).
-    await Promise.all([connectors.get('gmail')?.probeHealth(), connectors.get('google_calendar')?.probeHealth()]);
+    await Promise.all((['gmail', 'google_calendar', 'google_drive', 'google_tasks'] as const).map((id) => connectors.get(id)?.probeHealth()));
     return {
       status: 200,
       body: {
@@ -2331,7 +2331,7 @@ export function buildRouter(
     // truthfully fails closed (gwsGmailAdapter's probe reports "no Gmail
     // access token available"), so a previously cached `available` can never
     // survive a disconnect and leave dispatch falsely open.
-    await Promise.all([connectors.get('gmail')?.probeHealth(), connectors.get('google_calendar')?.probeHealth()]);
+    await Promise.all((['gmail', 'google_calendar', 'google_drive', 'google_tasks'] as const).map((id) => connectors.get(id)?.probeHealth()));
     return { status: 200, body: { ok: true, connector: getConnectorStatus(ctx.db, connectors, 'gmail') } };
   });
 

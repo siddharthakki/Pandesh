@@ -79,7 +79,7 @@ export function redactConnectorCredentialEnv(env: NodeJS.ProcessEnv): Record<str
   return out;
 }
 
-const ALL_CONNECTOR_IDS: readonly ConnectorId[] = ['gmail', 'google_calendar', 'whatsapp', 'printer'];
+const ALL_CONNECTOR_IDS: readonly ConnectorId[] = ['gmail', 'google_calendar', 'google_drive', 'google_tasks', 'whatsapp', 'printer'];
 
 /** Host-only Core spawn-env additions: one env var per connector whose
  * credential is stored and decryptable, otherwise omitted entirely (so an

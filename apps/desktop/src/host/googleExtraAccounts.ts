@@ -9,8 +9,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-  refreshAccessToken, resolveGmailOAuthClientConfig, revokeGoogleToken, runGmailOAuthConnectFlow,
-  type FetchLike, type GmailOAuthClientConfig, type OpenExternal,
+  judgeReconsent, reconsentScopes, refreshAccessToken, resolveGmailOAuthClientConfig, revokeGoogleToken, runGmailOAuthConnectFlow,
+  type FetchLike, type GmailOAuthClientConfig, type GoogleService, type OpenExternal,
 } from './gmailOAuth';
 import { computeRefreshDelayMs, type GmailCoreTokenSink } from './gmailTokenManager';
 import { tryElectronSecretBox, type SecretBox } from './connectorCredentials';
@@ -135,6 +135,42 @@ export class GoogleExtraAccounts {
     this.schedule(result.accountEmail, result.expiresAt);
     this.emit();
     return s;
+  }
+
+  /**
+   * Build 261: turns Google services (Drive, Tasks) on for one extra account: the complete scope set again (no
+   * incremental authorization for desktop apps), same account enforced, exactly the granted scopes stored. When Google
+   * grants none of the new services nothing changes and the old sign-in keeps working.
+   */
+  async enableServices(email: string, add: readonly GoogleService[]): Promise<{ enabled: GoogleService[]; declined: GoogleService[]; lost: string[] }> {
+    const box = this.o.getSecretBox();
+    if (!box?.isEncryptionAvailable()) throw new Error('host encrypted storage is not available; refusing to change Google permissions');
+    if (!add.length) throw new Error('Pick a Google service to turn on.');
+    const k = keyOf(email);
+    const found = this.read().accounts.find((a) => keyOf(a.accountEmail) === k);
+    if (!found) throw new Error(`${email} is not one of your connected Google accounts.`);
+    const abort = new AbortController();
+    this.connectAbort = abort;
+    let result: Awaited<ReturnType<typeof runGmailOAuthConnectFlow>>;
+    try {
+      result = await runGmailOAuthConnectFlow({
+        client: this.o.resolveClientConfig(), openExternal: this.o.openExternal, fetchFn: this.o.fetchFn, signal: abort.signal,
+        scopes: reconsentScopes(found.scopes, add), loginHint: found.accountEmail, expectedAccountEmail: found.accountEmail,
+      });
+    } finally {
+      if (this.connectAbort === abort) this.connectAbort = null;
+    }
+    const verdict = judgeReconsent(found.scopes, result.scopes, add);
+    if (!verdict.enabled.length) throw new Error('Google did not grant the new permission. Nothing was changed; try again and keep the boxes ticked on Google\'s screen.');
+    // Re-read: the blob may have changed while the browser was open.
+    const blob = this.read();
+    const accounts = blob.accounts.map((a) => (keyOf(a.accountEmail) === k ? { refreshToken: result.refreshToken, accountEmail: a.accountEmail, scopes: result.scopes } : a));
+    this.write({ ...blob, accounts });
+    await this.push(found.accountEmail, result.accessToken, result.expiresAt, result.scopes);
+    this.status.set(k, { accountEmail: found.accountEmail, label: this.labelOf(found.accountEmail), connected: true, lastError: null, lastRefreshedAt: new Date(this.o.now()).toISOString(), scopes: result.scopes });
+    this.schedule(found.accountEmail, result.expiresAt);
+    this.emit();
+    return verdict;
   }
 
   cancelAdd(): boolean {

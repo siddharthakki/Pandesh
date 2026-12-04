@@ -5116,7 +5116,7 @@ export class RuntimeExecutor {
   private buildPiConnectorBridge(correlationId: string, clientId: string, workspaceRoot: string | undefined, signal: AbortSignal, requestText?: string, permissionScope?: string): PiConnectorBridge | undefined {
     const registry = this.governedCapabilities;
     if (!registry) return undefined;
-    const adapters = [...this.connectorRegistry.values()].filter((a) => a.connectorId === 'gmail' || a.connectorId === 'google_calendar');
+    const adapters = [...this.connectorRegistry.values()].filter((a) => a.connectorId === 'gmail' || a.connectorId === 'google_calendar' || a.connectorId === 'google_drive' || a.connectorId === 'google_tasks');
     if (adapters.length === 0) return undefined;
     return {
       definitions: adapters.flatMap((adapter) => adapter.definitions().map((def) => ({

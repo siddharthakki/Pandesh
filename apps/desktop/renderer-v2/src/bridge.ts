@@ -219,6 +219,8 @@ export interface DesktopApi {
   cancelGoogleConnect(): Promise<GmailStatus>;
   /** Build 258: several Google accounts. */
   addGoogleAccount(): Promise<GmailStatus>;
+  /** Build 261: turn Drive/Tasks on for one account (a Google consent in the browser). */
+  enableGoogleServices(accountEmail: string, services: Array<'drive' | 'tasks'>): Promise<{ status: GmailStatus; enabled: Array<'drive' | 'tasks'>; declined: Array<'drive' | 'tasks'>; lost: string[] }>;
   renameGoogleAccount(accountEmail: string, label: string): Promise<GmailStatus>;
   removeGoogleAccount(accountEmail: string): Promise<GmailStatus>;
   retryGmailProbe(): Promise<GmailStatus>;

@@ -12,7 +12,34 @@ import type { ConnectorExecutor, ConnectorPrepare } from './connectorCapability'
 import { listGoogleAccounts, resolveGoogleAccount, runWithGoogleAccount } from './gmailAccessTokenStore';
 
 /** Read-only tools that may run across every connected account at once. */
-export const GOOGLE_FAN_OUT_TOOLS = new Set(['gmail_search', 'gmail_collect_documents', 'calendar_list_events', 'calendar_check_availability']);
+export const GOOGLE_FAN_OUT_TOOLS = new Set(['gmail_search', 'gmail_collect_documents', 'calendar_list_events', 'calendar_check_availability', 'drive_search', 'google_tasks_list']);
+
+/** Build 261: tools of a Google service the owner turns on per account; an account without the scope is skipped. */
+export const GOOGLE_TOOL_SCOPE: Record<string, string> = {
+  drive_search: 'https://www.googleapis.com/auth/drive.readonly',
+  drive_read_file: 'https://www.googleapis.com/auth/drive.readonly',
+  google_tasks_list: 'https://www.googleapis.com/auth/tasks',
+  google_tasks_create: 'https://www.googleapis.com/auth/tasks',
+  google_tasks_complete: 'https://www.googleapis.com/auth/tasks',
+};
+
+function accountHas(email: string, scopeName: string): boolean {
+  return listGoogleAccounts().some((a) => a.accountEmail.toLowerCase() === email.toLowerCase() && a.scopes.includes(scopeName));
+}
+
+/**
+ * No account named, and the main account has not turned this service on: use the account(s) that have. One such
+ * account → that one; several → "all" for a fan-out tool. Otherwise the normal choice stands (and the tool says the
+ * service is not enabled).
+ */
+function serviceDefault(toolName: string, account: unknown, choice: ReturnType<typeof resolveGoogleAccount>): ReturnType<typeof resolveGoogleAccount> {
+  const needed = GOOGLE_TOOL_SCOPE[toolName];
+  if (!needed || account !== undefined || choice.kind !== 'one' || accountHas(choice.accountEmail, needed)) return choice;
+  const holders = listGoogleAccounts().filter((a) => a.scopes.includes(needed)).map((a) => a.accountEmail);
+  if (holders.length === 1) return { kind: 'one', accountEmail: holders[0] };
+  if (holders.length > 1 && GOOGLE_FAN_OUT_TOOLS.has(toolName)) return { kind: 'all', accountEmails: holders };
+  return choice;
+}
 
 export const GOOGLE_ACCOUNT_PARAM = {
   type: 'string',
@@ -39,7 +66,7 @@ export function scopeGoogleExecutor(executor: ConnectorExecutor): ConnectorExecu
     const { account, rest } = takeAccount(args);
     // Nothing connected (or a test fixture): the adapter answers for itself, exactly as before Build 258.
     if (!listGoogleAccounts().length) return executor(toolName, rest, ctx);
-    const choice = resolveGoogleAccount(account);
+    const choice = serviceDefault(toolName, account, resolveGoogleAccount(account));
     if (choice.kind === 'unknown') return refused(choice.reason);
     const several = listGoogleAccounts().length > 1;
     if (choice.kind === 'one') {
@@ -51,7 +78,13 @@ export function scopeGoogleExecutor(executor: ConnectorExecutor): ConnectorExecu
     }
     const parts: string[] = [];
     let anyOk = false;
+    const needed = GOOGLE_TOOL_SCOPE[toolName];
     for (const email of choice.accountEmails) {
+      if (needed && !accountHas(email, needed)) {
+        parts.push(`=== Google account: ${accountLine(email)} (not enabled) ===
+This service is not turned on for this account (Connections → Google).`);
+        continue;
+      }
       const r = await runWithGoogleAccount(email, () => executor(toolName, rest, ctx));
       anyOk = anyOk || r.status === 'succeeded';
       parts.push(`=== Google account: ${accountLine(email)}${r.status === 'succeeded' ? '' : ' (FAILED)'} ===\n${r.output}`);
@@ -64,7 +97,7 @@ export function scopeGooglePrepare(prepare: ConnectorPrepare): ConnectorPrepare 
   return async (toolName, args, signal) => {
     const { account, rest } = takeAccount(args);
     if (!listGoogleAccounts().length) return prepare(toolName, rest, signal);
-    const choice = resolveGoogleAccount(account);
+    const choice = serviceDefault(toolName, account, resolveGoogleAccount(account));
     if (choice.kind === 'unknown') return { ok: false, reason: choice.reason };
     if (choice.kind === 'all') return { ok: false, reason: `${toolName} changes one Google account at a time. Name one: ${choice.accountEmails.map(accountLine).join(', ')}.` };
     const prepared = await runWithGoogleAccount(choice.accountEmail, () => prepare(toolName, rest, signal));
@@ -89,7 +122,7 @@ export function googleAccountsTurnFact(): string | null {
   if (list.length < 2) return null;
   const lines = list.map((a) => `- ${a.label ? `${a.label}: ` : ''}${a.accountEmail}${a.primary ? ' (main account, used when none is named)' : ''}`);
   return [
-    'GOOGLE ACCOUNTS connected (pass `account` to Gmail and Calendar tools):',
+    'GOOGLE ACCOUNTS connected (pass `account` to Gmail, Calendar, Drive and Google Tasks tools):',
     ...lines,
     'When the user names an account ("my work calendar"), use it. When they do not and the answer could be in any account (a search, "what\'s on my calendar"), use account "all" and say which account each result came from. Changes (drafts, events) need one account: use the one the user meant, or ask.',
   ].join('\n');

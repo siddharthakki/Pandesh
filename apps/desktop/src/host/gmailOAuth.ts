@@ -29,6 +29,40 @@ export const GOOGLE_CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.e
 export const GMAIL_MODIFY_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 const INCREMENTAL_ORGANIZE_SCOPES = ['openid', 'https://www.googleapis.com/auth/userinfo.email', GMAIL_MODIFY_SCOPE] as const;
 
+/** Build 261: Google services the owner turns on per account, each with its own scope. Read-only Drive; Tasks read/write. */
+export const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+export const GOOGLE_TASKS_SCOPE = 'https://www.googleapis.com/auth/tasks';
+export type GoogleService = 'drive' | 'tasks';
+export const GOOGLE_SERVICE_SCOPES: Record<GoogleService, readonly string[]> = {
+  drive: [GOOGLE_DRIVE_SCOPE],
+  tasks: [GOOGLE_TASKS_SCOPE],
+};
+const IDENTITY_SCOPES = ['openid', 'https://www.googleapis.com/auth/userinfo.email'];
+/** Every scope Pandesh knows; anything else an old grant reports is not re-requested. */
+const KNOWN_SCOPES = new Set<string>([...GMAIL_OAUTH_SCOPES, GMAIL_MODIFY_SCOPE, GOOGLE_DRIVE_SCOPE, GOOGLE_TASKS_SCOPE]);
+
+export function googleServicesOf(scopes: readonly string[]): Record<GoogleService, boolean> {
+  return { drive: scopes.includes(GOOGLE_DRIVE_SCOPE), tasks: scopes.includes(GOOGLE_TASKS_SCOPE) };
+}
+
+/**
+ * The COMPLETE scope set to ask for when turning services on for an account. Google does not support incremental
+ * authorization for installed apps, so a re-consent asks again for everything the account should keep (what it has
+ * now, among the scopes Pandesh knows) plus the new services; the result is judged on what Google actually returns.
+ */
+export function reconsentScopes(currentScopes: readonly string[], add: readonly GoogleService[]): string[] {
+  const keep = currentScopes.filter((s) => KNOWN_SCOPES.has(s));
+  return [...new Set([...IDENTITY_SCOPES, ...keep, ...add.flatMap((s) => GOOGLE_SERVICE_SCOPES[s])])];
+}
+
+/** After a re-consent: which asked-for services Google granted, and which earlier scopes it dropped. */
+export function judgeReconsent(before: readonly string[], granted: readonly string[], add: readonly GoogleService[]): { enabled: GoogleService[]; declined: GoogleService[]; lost: string[] } {
+  const enabled = add.filter((s) => GOOGLE_SERVICE_SCOPES[s].every((x) => granted.includes(x)));
+  const declined = add.filter((s) => !enabled.includes(s));
+  const lost = before.filter((s) => KNOWN_SCOPES.has(s) && !IDENTITY_SCOPES.includes(s) && !granted.includes(s));
+  return { enabled, declined, lost };
+}
+
 /** Splits Google's space-separated `scope` token-response field. */
 export function parseGrantedScopes(raw: unknown): string[] {
   return typeof raw === 'string' ? raw.split(/\s+/).map((s) => s.trim()).filter(Boolean) : [];

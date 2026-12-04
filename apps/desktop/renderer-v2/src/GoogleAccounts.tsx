@@ -16,8 +16,8 @@ export function GoogleAccounts({ g, disabled, refresh }: { g: GmailStatus; disab
   if (!g.connected || !g.accountEmail) return null;
 
   const rows = [
-    { accountEmail: g.accountEmail, label: g.label ?? null, main: true, ok: Boolean(g.verified), problem: null as string | null },
-    ...(g.extraAccounts ?? []).map((a) => ({ accountEmail: a.accountEmail, label: a.label, main: false, ok: a.connected && !a.lastError, problem: a.lastError })),
+    { accountEmail: g.accountEmail, label: g.label ?? null, main: true, ok: Boolean(g.verified), problem: null as string | null, services: g.services ?? { drive: false, tasks: false } },
+    ...(g.extraAccounts ?? []).map((a) => ({ accountEmail: a.accountEmail, label: a.label, main: false, ok: a.connected && !a.lastError, problem: a.lastError, services: a.services ?? { drive: false, tasks: false } })),
   ];
   const off = disabled || Boolean(busy) || Boolean(g.addingAccount);
 
@@ -28,6 +28,16 @@ export function GoogleAccounts({ g, disabled, refresh }: { g: GmailStatus; disab
       setNote(r.extraAccountsError ? { text: r.extraAccountsError, error: true } : { text: done });
     } catch (err) { setNote({ text: errorText(err), error: true }); }
     finally { setBusy(null); refresh(); }
+  };
+
+  /** Build 261: one Google consent turns on every missing service (Drive, Tasks) for this account. */
+  const enable = (email: string, missing: Array<'drive' | 'tasks'>) => {
+    setBusy(`enable:${email}`); setNote({ text: 'Approve the new permissions in your browser (same account). Keep the boxes ticked.' });
+    void api.enableGoogleServices(email, missing).then((r) => {
+      const names = (xs: string[]) => xs.map((x) => (x === 'drive' ? 'Drive' : 'Tasks')).join(' and ');
+      if (r.status.extraAccountsError) setNote({ text: r.status.extraAccountsError, error: true });
+      else setNote({ text: `${names(r.enabled)} turned on.${r.declined.length ? ` Google did not grant ${names(r.declined)}.` : ''}${r.lost.length ? ' Some earlier permissions were unticked on the Google screen; Pandesh now has only what you granted.' : ''}` });
+    }).catch((err) => setNote({ text: errorText(err), error: true })).finally(() => { setBusy(null); refresh(); });
   };
 
   return (
@@ -49,6 +59,12 @@ export function GoogleAccounts({ g, disabled, refresh }: { g: GmailStatus; disab
                 {r.main && <span style={{ color: 'var(--muted)' }}> · main account</span>}
                 <span style={{ color: r.ok ? 'var(--verified-ink)' : 'var(--attention-ink)' }}> · {r.ok ? 'working' : r.problem ?? 'checking'}</span>
               </span>
+            )}
+            {editing !== r.accountEmail && <span style={{ color: 'var(--muted)' }}>Drive {r.services.drive ? 'on' : 'off'} · Tasks {r.services.tasks ? 'on' : 'off'}</span>}
+            {editing !== r.accountEmail && (!r.services.drive || !r.services.tasks) && (
+              <button type="button" className="btn link" disabled={off} onClick={() => enable(r.accountEmail, [...(r.services.drive ? [] : ['drive' as const]), ...(r.services.tasks ? [] : ['tasks' as const])])}>
+                {busy === `enable:${r.accountEmail}` ? 'Waiting for Google…' : `Enable ${!r.services.drive && !r.services.tasks ? 'Drive & Tasks' : !r.services.drive ? 'Drive' : 'Tasks'}`}
+              </button>
             )}
             {editing !== r.accountEmail && <button type="button" className="btn link" disabled={off} onClick={() => { setEditing(r.accountEmail); setName(r.label ?? ''); }}>{r.label ? 'Rename' : 'Name it'}</button>}
             {!r.main && editing !== r.accountEmail && <button type="button" className="btn link" disabled={off} onClick={() => void act(`remove:${r.accountEmail}`, () => api.removeGoogleAccount(r.accountEmail), `${r.accountEmail} disconnected.`)}>Disconnect</button>}

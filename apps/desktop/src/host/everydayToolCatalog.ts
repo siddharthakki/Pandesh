@@ -4,6 +4,8 @@ import type { ConnectorStatus } from '../../../../core/shared/wireTypes';
 const CONNECTOR_CATALOG_ID: Record<ConnectorStatus['id'], string> = {
   gmail: 'gmail',
   google_calendar: 'calendar',
+  google_drive: 'google-drive',
+  google_tasks: 'google-tasks',
   whatsapp: 'whatsapp',
   printer: 'printer',
 };
@@ -72,6 +74,8 @@ export function everydayToolCatalog(connectorStatuses?: ConnectorStatus[]): Ever
     },
     live.get('google_calendar') ?? { id: 'calendar', label: 'Calendar / Appointments', availability: 'not_connected', detail: 'Integration follows this tools slice.' },
     live.get('gmail') ?? { id: 'gmail', label: 'Gmail', availability: 'not_connected', detail: 'Integration follows this tools slice.' },
+    live.get('google_drive') ?? { id: 'google-drive', label: 'Google Drive', availability: 'not_connected', detail: 'Turn it on per account in Connections → Google.' },
+    live.get('google_tasks') ?? { id: 'google-tasks', label: 'Google Tasks', availability: 'not_connected', detail: 'Turn it on per account in Connections → Google.' },
     live.get('whatsapp') ?? { id: 'whatsapp', label: 'WhatsApp', availability: 'not_connected', detail: 'Integration follows this tools slice.' },
     live.get('printer') ?? { id: 'printer', label: 'Printer', availability: 'not_connected', detail: 'Integration follows this tools slice.' },
     { id: 'weather', label: 'Weather', availability: 'available', detail: 'Governed weather forecast and current conditions via Open-Meteo.' },

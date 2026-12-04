@@ -1355,6 +1355,21 @@ function registerIpc(): void {
     sendSnapshot();
     return result;
   });
+  ipcMain.handle(DESKTOP_CHANNELS.enableGoogleServices, async (_event, accountEmail: string, services: unknown) => {
+    if (!session) throw new Error('desktop session is not started');
+    // A new Google consent: the same test-copy rule and log line as Connect (tracker item 23).
+    const refusal = googleConnectRefusal(dataDir, realDesktopDataDirFromOs());
+    if (refusal) {
+      hostLog(`Google services consent refused: ${refusal}`);
+      throw new Error(refusal);
+    }
+    const wanted = (Array.isArray(services) ? services : []).filter((s): s is 'drive' | 'tasks' => s === 'drive' || s === 'tasks');
+    hostLog(`Google services consent started from the Pandesh window (${wanted.join(', ') || 'none'})`);
+    const result = await session.enableGoogleServices(String(accountEmail ?? ''), wanted);
+    hostLog(`Google services consent finished: enabled [${result.enabled.join(', ')}], declined [${result.declined.join(', ')}]${result.lost.length ? `, ${result.lost.length} earlier permission(s) no longer granted` : ''}`);
+    sendSnapshot();
+    return result;
+  });
   ipcMain.handle(DESKTOP_CHANNELS.renameGoogleAccount, async (_event, accountEmail: string, label: string) => {
     if (!session) throw new Error('desktop session is not started');
     const result = await session.renameGoogleAccount(String(accountEmail ?? ''), String(label ?? ''));

@@ -22,7 +22,7 @@ export type { ConnectorId, ConnectorActionTier, ConnectorState, ConnectorPermiss
 /** The four connectors this foundation slice governs. Fixed and closed — adding a
  * fifth connector means adding to this union and its permission/catalog wiring,
  * not inventing a second mechanism. */
-export const CONNECTOR_IDS: readonly ConnectorId[] = ['gmail', 'google_calendar', 'whatsapp', 'printer'];
+export const CONNECTOR_IDS: readonly ConnectorId[] = ['gmail', 'google_calendar', 'google_drive', 'google_tasks', 'whatsapp', 'printer'];
 
 export const CONNECTOR_ACTION_TIERS: readonly ConnectorActionTier[] = ['read', 'draft', 'execute'];
 

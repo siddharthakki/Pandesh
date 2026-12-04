@@ -192,6 +192,7 @@ const desktopApi = {
   clearGoogleOAuthClient: (): Promise<DesktopGmailStatus> => ipcRenderer.invoke(DESKTOP_CHANNELS.clearGoogleOAuthClient),
   cancelGoogleConnect: (): Promise<DesktopGmailStatus> => ipcRenderer.invoke(DESKTOP_CHANNELS.cancelGoogleConnect),
   addGoogleAccount: (): Promise<DesktopGmailStatus> => ipcRenderer.invoke(DESKTOP_CHANNELS.addGoogleAccount),
+  enableGoogleServices: (accountEmail: string, services: Array<'drive' | 'tasks'>): Promise<{ status: DesktopGmailStatus; enabled: Array<'drive' | 'tasks'>; declined: Array<'drive' | 'tasks'>; lost: string[] }> => ipcRenderer.invoke(DESKTOP_CHANNELS.enableGoogleServices, accountEmail, services),
   renameGoogleAccount: (accountEmail: string, label: string): Promise<DesktopGmailStatus> => ipcRenderer.invoke(DESKTOP_CHANNELS.renameGoogleAccount, accountEmail, label),
   removeGoogleAccount: (accountEmail: string): Promise<DesktopGmailStatus> => ipcRenderer.invoke(DESKTOP_CHANNELS.removeGoogleAccount, accountEmail),
   importGoogleOAuthClientFile: (): Promise<{ cancelled: boolean; status?: DesktopGmailStatus }> => ipcRenderer.invoke(DESKTOP_CHANNELS.importGoogleOAuthClientFile),
