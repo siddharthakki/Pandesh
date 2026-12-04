@@ -75,8 +75,8 @@ function parseStoredCredential(raw: string): StoredGmailCredential | null {
 }
 
 export interface GmailCoreTokenSink {
-  pushGmailAccessToken(input: { accessToken: string; expiresAt: string; accountEmail: string; scopes?: string[] }): Promise<{ connector: ConnectorStatus; connectors?: Partial<Record<ConnectorId, ConnectorStatus>> }>;
-  clearGmailAccessToken(): Promise<{ connector: ConnectorStatus }>;
+  pushGmailAccessToken(input: { accessToken: string; expiresAt: string; accountEmail: string; scopes?: string[]; primary?: boolean; label?: string | null }): Promise<{ connector: ConnectorStatus; connectors?: Partial<Record<ConnectorId, ConnectorStatus>> }>;
+  clearGmailAccessToken(accountEmail?: string): Promise<{ connector: ConnectorStatus }>;
   retryConnectorProbe(connectorId: ConnectorId): Promise<{ connector: ConnectorStatus }>;
 }
 
@@ -106,6 +106,8 @@ export interface GmailTokenManagerOptions {
    * storm on schedule computation edge cases. */
   minRefreshDelayMs?: number;
   now?: () => number;
+  /** Build 258: the owner's name for an account ("Personal"), sent with every push; undefined keeps Core's. */
+  getLabel?: (accountEmail: string) => string | null | undefined;
 }
 
 const DEFAULT_REFRESH_MARGIN_MS = 5 * 60_000;
@@ -130,6 +132,7 @@ export class GmailTokenManager {
   private readonly minRefreshDelayMs: number;
   private readonly now: () => number;
   private readonly retryBaseMs: number;
+  private readonly getLabel?: (accountEmail: string) => string | null | undefined;
   private retryAttempt = 0;
 
   private status: GmailConnectionStatus;
@@ -148,6 +151,7 @@ export class GmailTokenManager {
     this.minRefreshDelayMs = options.minRefreshDelayMs ?? DEFAULT_MIN_REFRESH_DELAY_MS;
     this.now = options.now ?? Date.now;
     this.retryBaseMs = options.retryBaseMs ?? 30_000;
+    this.getLabel = options.getLabel;
     const storedPresent = connectorCredentialPresent(this.dataDir, 'gmail');
     this.status = { connected: storedPresent, accountEmail: null, lastError: null, lastRefreshedAt: null, capabilityBlocker: null, calendarBlocker: null, scopes: [] };
   }
@@ -291,7 +295,8 @@ export class GmailTokenManager {
       // previously cached "available" health can never outlive this call —
       // best-effort push aside, Core may already be gone; local state still
       // clears regardless.
-      try { await client.clearGmailAccessToken(); } catch { /* ignore */ }
+      // Only this (main) account: extra Google accounts stay connected.
+      try { await client.clearGmailAccessToken(stored?.accountEmail ?? this.status.accountEmail ?? undefined); } catch { /* ignore */ }
     }
     this.status = { connected: false, accountEmail: null, lastError: null, lastRefreshedAt: null, capabilityBlocker: null, calendarBlocker: null, scopes: [] };
     this.emit();
@@ -305,7 +310,9 @@ export class GmailTokenManager {
     const client = this.getClient();
     const down = 'Core is not reachable right now; this will be re-checked once it reconnects';
     if (!client) return { gmail: down, calendar: down };
-    const { connector, connectors } = await client.pushGmailAccessToken({ accessToken, expiresAt, accountEmail, scopes });
+    // Build 258: this manager holds the main Google account; extra accounts live in googleExtraAccounts.ts.
+    const label = this.getLabel?.(accountEmail);
+    const { connector, connectors } = await client.pushGmailAccessToken({ accessToken, expiresAt, accountEmail, scopes, primary: true, ...(label !== undefined ? { label } : {}) });
     const calendar = connectors?.google_calendar;
     return {
       gmail: capabilityBlockerFrom(connector),

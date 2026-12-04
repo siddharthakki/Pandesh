@@ -70,6 +70,7 @@ import { buildConnectorAdapters, CONNECTOR_CREDENTIAL_ENV } from './runtime/conn
 import type { ConnectorAdapter } from './runtime/connectors/connectorCapability';
 import { createGwsGmailProbe, createGwsGmailExecutor, createGwsGmailPrepare, defaultGwsGmailConfigDir, type GwsGmailAdapterConfig, type GwsGmailDraftBindingStore } from './runtime/connectors/gwsGmailAdapter';
 import { getGmailAccessToken, getGmailAccountEmail, googleScopeGranted } from './runtime/connectors/gmailAccessTokenStore';
+import { scopeGoogleExecutor, scopeGooglePrepare } from './runtime/connectors/googleAccountScope';
 import { CALENDAR_EVENTS_SCOPE, createGwsCalendarExecutor, createGwsCalendarPrepare, createGwsCalendarProbe, defaultGwsCalendarConfigDir } from './runtime/connectors/gwsCalendarAdapter';
 import { recordGmailDraftBinding, getGmailDraftBinding } from './domain/gmailDrafts';
 import { createGmailOrganizeStore, createGmailTaskStore } from './domain/gmailChangePlans';
@@ -287,8 +288,9 @@ function buildConnectorRegistry(dataDir: string, db: CoreDatabase): Map<Connecto
     gmail: {
       isConnected: testGmailOverride?.isConnected ?? (() => getGmailAccountEmail() !== null),
       probe: testGmailOverride?.probe ?? createGwsGmailProbe(gmailAdapterConfig),
-      executor: (testGmailOverride?.executor as any) ?? createGwsGmailExecutor(gmailAdapterConfig),
-      prepare: createGwsGmailPrepare(gmailAdapterConfig),
+      // Build 258: every Google tool call names its account (or "all" for searches); see googleAccountScope.ts.
+      executor: scopeGoogleExecutor((testGmailOverride?.executor as any) ?? createGwsGmailExecutor(gmailAdapterConfig)),
+      prepare: scopeGooglePrepare(createGwsGmailPrepare(gmailAdapterConfig)),
       accountKey: testGmailOverride ? () => 'fixture' : () => getGmailAccountEmail(),
     },
     google_calendar: {
@@ -297,8 +299,8 @@ function buildConnectorRegistry(dataDir: string, db: CoreDatabase): Map<Connecto
         ? 'Google did not grant Calendar access for this sign-in. Disconnect and connect Google again to add it.'
         : 'Google is not connected. Connect Google to use Calendar.'),
       probe: createGwsCalendarProbe(calendarAdapterConfig),
-      executor: createGwsCalendarExecutor(calendarAdapterConfig),
-      prepare: createGwsCalendarPrepare(calendarAdapterConfig),
+      executor: scopeGoogleExecutor(createGwsCalendarExecutor(calendarAdapterConfig)),
+      prepare: scopeGooglePrepare(createGwsCalendarPrepare(calendarAdapterConfig)),
     },
   });
   if (testGmailOverride) {

@@ -202,6 +202,10 @@ export interface DesktopApi {
   /** Google: the same calls the Classic Google card makes. */
   connectGmail(): Promise<GmailStatus>;
   cancelGoogleConnect(): Promise<GmailStatus>;
+  /** Build 258: several Google accounts. */
+  addGoogleAccount(): Promise<GmailStatus>;
+  renameGoogleAccount(accountEmail: string, label: string): Promise<GmailStatus>;
+  removeGoogleAccount(accountEmail: string): Promise<GmailStatus>;
   retryGmailProbe(): Promise<GmailStatus>;
   disconnectGmail(): Promise<GmailStatus>;
   allowInboxOrganization(): Promise<GmailStatus>;

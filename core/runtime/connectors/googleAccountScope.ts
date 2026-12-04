@@ -1,0 +1,96 @@
+/**
+ * Build 258: one Google tool call, one (or every) Google account.
+ *
+ * Every Gmail and Calendar tool takes an optional `account` argument: an email, the owner's name for the account
+ * ("work"), or "all" for the read-only search/list tools. Core resolves it here, strips it, and runs the unchanged
+ * adapter with that account in scope (gmailAccessTokenStore.runWithGoogleAccount), so the adapters never learn there
+ * is more than one account. Changes (drafts, sends, events) always run on exactly one account; the resolved email is
+ * kept in the approved arguments so the approval card and the later execution name the same account.
+ */
+import type { ToolExecutionResult } from '../toolRunner';
+import type { ConnectorExecutor, ConnectorPrepare } from './connectorCapability';
+import { listGoogleAccounts, resolveGoogleAccount, runWithGoogleAccount } from './gmailAccessTokenStore';
+
+/** Read-only tools that may run across every connected account at once. */
+export const GOOGLE_FAN_OUT_TOOLS = new Set(['gmail_search', 'gmail_collect_documents', 'calendar_list_events', 'calendar_check_availability']);
+
+export const GOOGLE_ACCOUNT_PARAM = {
+  type: 'string',
+  description: 'Which Google account: an email or the name the user gave it (e.g. "work"). Leave it out for the main account. For searches and calendar lookups, "all" checks every connected account. Use the same account for follow-up calls on a result (read a thread, an attachment, change an event).',
+} as const;
+
+function accountLine(email: string): string {
+  const a = listGoogleAccounts().find((x) => x.accountEmail.toLowerCase() === email.toLowerCase());
+  return a?.label ? `${a.label} (${a.accountEmail})` : email;
+}
+
+function refused(message: string): ToolExecutionResult {
+  return { status: 'failed', exitCode: null, output: message, resultCategory: 'google_account_unknown' };
+}
+
+/** Splits `account` off the arguments. */
+export function takeAccount(args: Record<string, unknown>): { account: unknown; rest: Record<string, unknown> } {
+  const { account, ...rest } = args ?? {};
+  return { account, rest };
+}
+
+export function scopeGoogleExecutor(executor: ConnectorExecutor): ConnectorExecutor {
+  return async (toolName, args, ctx) => {
+    const { account, rest } = takeAccount(args);
+    // Nothing connected (or a test fixture): the adapter answers for itself, exactly as before Build 258.
+    if (!listGoogleAccounts().length) return executor(toolName, rest, ctx);
+    const choice = resolveGoogleAccount(account);
+    if (choice.kind === 'unknown') return refused(choice.reason);
+    const several = listGoogleAccounts().length > 1;
+    if (choice.kind === 'one') {
+      const result = await runWithGoogleAccount(choice.accountEmail, () => executor(toolName, rest, ctx));
+      return several ? { ...result, output: `Google account: ${accountLine(choice.accountEmail)}\n${result.output}` } : result;
+    }
+    if (!GOOGLE_FAN_OUT_TOOLS.has(toolName)) {
+      return refused(`${toolName} works on one Google account at a time. Name one: ${choice.accountEmails.map(accountLine).join(', ')}.`);
+    }
+    const parts: string[] = [];
+    let anyOk = false;
+    for (const email of choice.accountEmails) {
+      const r = await runWithGoogleAccount(email, () => executor(toolName, rest, ctx));
+      anyOk = anyOk || r.status === 'succeeded';
+      parts.push(`=== Google account: ${accountLine(email)}${r.status === 'succeeded' ? '' : ' (FAILED)'} ===\n${r.output}`);
+    }
+    return { status: anyOk ? 'succeeded' : 'failed', exitCode: anyOk ? 0 : null, output: parts.join('\n\n'), resultCategory: `${toolName}_all_accounts` };
+  };
+}
+
+export function scopeGooglePrepare(prepare: ConnectorPrepare): ConnectorPrepare {
+  return async (toolName, args, signal) => {
+    const { account, rest } = takeAccount(args);
+    if (!listGoogleAccounts().length) return prepare(toolName, rest, signal);
+    const choice = resolveGoogleAccount(account);
+    if (choice.kind === 'unknown') return { ok: false, reason: choice.reason };
+    if (choice.kind === 'all') return { ok: false, reason: `${toolName} changes one Google account at a time. Name one: ${choice.accountEmails.map(accountLine).join(', ')}.` };
+    const prepared = await runWithGoogleAccount(choice.accountEmail, () => prepare(toolName, rest, signal));
+    if (!prepared.ok) return prepared;
+    // Keep the resolved account in what the user approves, so execution runs on the same account.
+    const withAccount = listGoogleAccounts().length > 1 || account !== undefined ? { ...prepared.arguments, account: choice.accountEmail } : prepared.arguments;
+    const presentation = prepared.presentation && listGoogleAccounts().length > 1 ? { ...prepared.presentation, googleAccount: accountLine(choice.accountEmail) } : prepared.presentation;
+    return { ok: true, arguments: withAccount, ...(presentation ? { presentation } : {}) };
+  };
+}
+
+/** The account key a call works on (for per-account handles), or null for "all". */
+export function accountKeyForCall(args: Record<string, unknown>): string | null {
+  if (!listGoogleAccounts().length) return null;
+  const choice = resolveGoogleAccount(args?.account);
+  return choice.kind === 'one' ? choice.accountEmail : null;
+}
+
+/** A short turn fact when more than one Google account is connected; null otherwise. */
+export function googleAccountsTurnFact(): string | null {
+  const list = listGoogleAccounts();
+  if (list.length < 2) return null;
+  const lines = list.map((a) => `- ${a.label ? `${a.label}: ` : ''}${a.accountEmail}${a.primary ? ' (main account, used when none is named)' : ''}`);
+  return [
+    'GOOGLE ACCOUNTS connected (pass `account` to Gmail and Calendar tools):',
+    ...lines,
+    'When the user names an account ("my work calendar"), use it. When they do not and the answer could be in any account (a search, "what\'s on my calendar"), use account "all" and say which account each result came from. Changes (drafts, events) need one account: use the one the user meant, or ask.',
+  ].join('\n');
+}

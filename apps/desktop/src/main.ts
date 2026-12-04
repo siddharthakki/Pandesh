@@ -1346,6 +1346,28 @@ function registerIpc(): void {
     if (!session) throw new Error('desktop session is not started');
     return session.cancelGoogleConnect();
   });
+  // Build 258: several Google accounts (add through Google's chooser, name, disconnect one).
+  ipcMain.handle(DESKTOP_CHANNELS.addGoogleAccount, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    hostLog('Google: add another account started from the Pandesh window');
+    const result = await session.addGoogleAccount();
+    hostLog(`Google: add another account finished: ${result.extraAccountsError ? 'failed' : 'ok'} (${result.extraAccounts?.length ?? 0} extra account(s))`);
+    sendSnapshot();
+    return result;
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.renameGoogleAccount, async (_event, accountEmail: string, label: string) => {
+    if (!session) throw new Error('desktop session is not started');
+    const result = await session.renameGoogleAccount(String(accountEmail ?? ''), String(label ?? ''));
+    sendSnapshot();
+    return result;
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.removeGoogleAccount, async (_event, accountEmail: string) => {
+    if (!session) throw new Error('desktop session is not started');
+    hostLog('Google: one extra account disconnected from the Pandesh window');
+    const result = await session.removeGoogleAccount(String(accountEmail ?? ''));
+    sendSnapshot();
+    return result;
+  });
   ipcMain.handle(DESKTOP_CHANNELS.clearGoogleOAuthClient, async () => {
     if (!session) throw new Error('desktop session is not started');
     const result = await session.clearGoogleOAuthClient();

@@ -122,7 +122,7 @@ import { describeCommandReview, updateCommandReviewSettings } from '../runtime/c
 import { readQueryPrivacySettings, updateQueryPrivacySettings } from '../runtime/queryPrivacySecondOpinion';
 import { setScheduledTaskEnabled } from '../domain/scheduledTasks';
 import { buildConnectorAdapters } from '../runtime/connectors/connectorDefinitions';
-import { setGmailAccessToken, clearGmailAccessToken } from '../runtime/connectors/gmailAccessTokenStore';
+import { setGmailAccessToken, clearGmailAccessToken, listGoogleAccounts } from '../runtime/connectors/gmailAccessTokenStore';
 import { summarizeGmailThreadLocally, type GmailSummaryMessageInput } from '../runtime/gmailSummary';
 import { OllamaModelBackend, type ModelBackend } from '../runtime/modelBackend';
 import type { ConnectorAdapter } from '../runtime/connectors/connectorCapability';
@@ -2299,6 +2299,11 @@ export function buildRouter(
       requireString(body, 'expiresAt'),
       requireString(body, 'accountEmail'),
       scopes,
+      // Build 258: several Google accounts; an older Desktop sends neither field (one account = the main one).
+      {
+        ...(typeof body.primary === 'boolean' ? { primary: body.primary } : {}),
+        ...(typeof body.label === 'string' || body.label === null ? { label: body.label as string | null } : {}),
+      },
     );
     // One Google grant backs both connectors: probe both so each reports its own truth
     // (Calendar stays unavailable, with a reason, when its scope was not granted).
@@ -2313,8 +2318,13 @@ export function buildRouter(
     };
   });
 
+  // Build 258: the connected Google accounts (emails, names, main account, granted scopes); never a token.
+  router.get('/v1/connectors/google/accounts', async () => ({ status: 200, body: { accounts: listGoogleAccounts() } }));
+
   router.delete('/v1/connectors/gmail/access-token', async (ctx) => {
-    clearGmailAccessToken();
+    // One account (Build 258: disconnecting one of several), or every account when none is named.
+    const which = ctx.body && typeof ctx.body === 'object' ? (ctx.body as Record<string, unknown>).accountEmail : undefined;
+    clearGmailAccessToken(typeof which === 'string' && which.trim() ? which : undefined);
     // Re-probe rather than assuming: with no access token the real probe
     // truthfully fails closed (gwsGmailAdapter's probe reports "no Gmail
     // access token available"), so a previously cached `available` can never

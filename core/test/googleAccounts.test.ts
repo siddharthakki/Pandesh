@@ -1,0 +1,96 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import {
+  clearGmailAccessToken, getGmailAccessToken, getGmailAccountEmail, googleScopeGranted, listGoogleAccounts,
+  resolveGoogleAccount, runWithGoogleAccount, setGmailAccessToken,
+} from '../runtime/connectors/gmailAccessTokenStore';
+import { googleAccountsTurnFact, scopeGoogleExecutor, scopeGooglePrepare } from '../runtime/connectors/googleAccountScope';
+import type { ToolExecutionContext } from '../runtime/toolRunner';
+
+const later = () => new Date(Date.now() + 3600_000).toISOString();
+const CAL = 'https://www.googleapis.com/auth/calendar.events';
+const ctx = {} as ToolExecutionContext;
+
+describe('Google accounts (Build 258)', () => {
+  beforeEach(() => clearGmailAccessToken());
+
+  it('one account pushed the old way is the main account, exactly as before', () => {
+    setGmailAccessToken('tok-a', later(), 'a@example.com', [CAL]);
+    expect(getGmailAccountEmail()).toBe('a@example.com');
+    expect(getGmailAccessToken()).toBe('tok-a');
+    expect(googleScopeGranted(CAL)).toBe(true);
+    expect(listGoogleAccounts()).toEqual([expect.objectContaining({ accountEmail: 'a@example.com', primary: true, tokenFresh: true })]);
+  });
+
+  it('several accounts: readers answer for the account in scope, the main one otherwise', () => {
+    setGmailAccessToken('tok-a', later(), 'a@example.com', [CAL], { label: 'Personal' });
+    setGmailAccessToken('tok-w', later(), 'w@work.example', [], { label: 'Work' });
+    expect(getGmailAccessToken()).toBe('tok-a');
+    runWithGoogleAccount('W@work.example', () => {
+      expect(getGmailAccessToken()).toBe('tok-w');
+      expect(googleScopeGranted(CAL)).toBe(false);
+    });
+    setGmailAccessToken('tok-w2', later(), 'w@work.example', [], { primary: true });
+    expect(getGmailAccountEmail()).toBe('w@work.example');
+    expect(listGoogleAccounts()[0]).toEqual(expect.objectContaining({ accountEmail: 'w@work.example', label: 'Work', primary: true }));
+  });
+
+  it('resolves email, name, part of a name, "all", and refuses unknown or ambiguous names', () => {
+    setGmailAccessToken('t1', later(), 'me@gmail.com', [], { label: 'Personal' });
+    setGmailAccessToken('t2', later(), 'me@company.com', [], { label: 'Work' });
+    expect(resolveGoogleAccount(undefined)).toEqual({ kind: 'one', accountEmail: 'me@gmail.com' });
+    expect(resolveGoogleAccount('work')).toEqual({ kind: 'one', accountEmail: 'me@company.com' });
+    expect(resolveGoogleAccount('company')).toEqual({ kind: 'one', accountEmail: 'me@company.com' });
+    expect(resolveGoogleAccount('all')).toEqual({ kind: 'all', accountEmails: ['me@gmail.com', 'me@company.com'] });
+    expect(resolveGoogleAccount('school').kind).toBe('unknown');
+    expect(resolveGoogleAccount('me@').kind).toBe('unknown');
+  });
+
+  it('disconnecting the main account makes another one main; clearing all leaves nothing', () => {
+    setGmailAccessToken('t1', later(), 'a@x.com');
+    setGmailAccessToken('t2', later(), 'b@x.com');
+    clearGmailAccessToken('a@x.com');
+    expect(getGmailAccountEmail()).toBe('b@x.com');
+    clearGmailAccessToken();
+    expect(listGoogleAccounts()).toEqual([]);
+    expect(getGmailAccessToken()).toBeNull();
+  });
+
+  it('a tool call runs on the named account; "all" runs every account for searches only', async () => {
+    setGmailAccessToken('t1', later(), 'me@gmail.com', [], { label: 'Personal' });
+    setGmailAccessToken('t2', later(), 'me@company.com', [], { label: 'Work' });
+    const seen: Array<[string, string | null, Record<string, unknown>]> = [];
+    const run = scopeGoogleExecutor(async (name, args) => {
+      seen.push([name, getGmailAccountEmail(), args]);
+      return { status: 'succeeded', exitCode: 0, output: `hits for ${getGmailAccountEmail()}` };
+    });
+    const one = await run('gmail_search', { query: 'invoice', account: 'work' }, ctx);
+    expect(seen[0]).toEqual(['gmail_search', 'me@company.com', { query: 'invoice' }]);
+    expect(one.output).toContain('Google account: Work (me@company.com)');
+    const all = await run('gmail_search', { query: 'invoice', account: 'all' }, ctx);
+    expect(all.output).toContain('=== Google account: Personal (me@gmail.com) ===');
+    expect(all.output).toContain('hits for me@company.com');
+    const refused = await run('gmail_send_draft', { draftId: 'd1', account: 'all' }, ctx);
+    expect(refused.status).toBe('failed');
+    expect(seen).toHaveLength(3);
+  });
+
+  it('an approved change keeps its account, so the card and the execution match', async () => {
+    setGmailAccessToken('t1', later(), 'me@gmail.com');
+    setGmailAccessToken('t2', later(), 'me@company.com', [], { label: 'Work' });
+    const prepare = scopeGooglePrepare(async (_n, args) => ({ ok: true, arguments: { ...args, etag: `e-${getGmailAccountEmail()}` } }));
+    const r = await prepare('calendar_create_event', { title: 'Standup', account: 'work' });
+    expect(r).toEqual({ ok: true, arguments: { title: 'Standup', etag: 'e-me@company.com', account: 'me@company.com' } });
+  });
+
+  it('with nothing connected the adapter answers for itself (no new refusal)', async () => {
+    const run = scopeGoogleExecutor(async () => ({ status: 'failed', exitCode: null, output: 'no Gmail access token available' }));
+    expect((await run('gmail_search', { query: 'x' }, ctx)).output).toBe('no Gmail access token available');
+  });
+
+  it('the turn fact appears only with two or more accounts', () => {
+    setGmailAccessToken('t1', later(), 'me@gmail.com');
+    expect(googleAccountsTurnFact()).toBeNull();
+    setGmailAccessToken('t2', later(), 'me@company.com', [], { label: 'Work' });
+    expect(googleAccountsTurnFact()).toContain('Work: me@company.com');
+  });
+});
