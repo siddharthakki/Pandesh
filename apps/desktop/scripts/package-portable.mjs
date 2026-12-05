@@ -175,6 +175,10 @@ copyRecursive(path.join(desktopRoot, 'out'), path.join(appDir, 'out'));
 copyRecursive(path.join(desktopRoot, 'renderer'), path.join(appDir, 'renderer'), RENDERER_EXCLUDES.map((name) => path.join(desktopRoot, 'renderer', name)));
 // ChatGPT connector gateway: a managed, hash-verified component (node built-ins only, no dependencies). Never run from a workspace path.
 copyRecursive(path.join(repoRoot, 'apps', 'panda-bridge', 'mcp-gateway'), path.join(outDir, 'components', 'mcp-gateway'));
+// Build 277: the Kandev launcher and the worker configuration ship with Pandesh. Core (runtime/core.js) looks for them in
+// <install>/scripts/kandev; before this they existed only in the repo, so after a reboot production could not start any worker
+// ("Kandev is not running and its launcher (scripts/kandev/start-kandev.ps1) was not found").
+copyRecursive(path.join(repoRoot, 'scripts', 'kandev'), path.join(outDir, 'scripts', 'kandev'));
 copyRecursive(path.join(repoRoot, 'models', 'whisper-base-en'), path.join(outDir, 'models', 'whisper-base-en'));
 copyRecursive(path.join(repoRoot, 'models', 'parakeet-tdt-v3-int8'), path.join(outDir, 'models', 'parakeet-tdt-v3-int8'));
 if (fs.existsSync(path.join(repoRoot, 'models', 'openwakeword'))) {

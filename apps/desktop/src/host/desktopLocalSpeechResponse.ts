@@ -6,6 +6,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
+
+/**
+ * Build 277: this runs in the desktop main process, so a speech engine that never returns froze the whole window (the main process
+ * stops answering Windows). A one-reply clip takes a few seconds; anything over this is stopped and reported.
+ */
+const SPEECH_TIMEOUT_MS = 30_000;
 import type { LocalProcessingCapability } from '../../../../core/shared/wireTypes';
 import { probePocketTts } from './pocketTts';
 
@@ -99,6 +105,7 @@ export function synthesizeDesktopSpeech(
   if (override) {
     const result = spawnSync(override, [textPath, wavPath], {
       stdio: 'pipe',
+      timeout: SPEECH_TIMEOUT_MS, killSignal: 'SIGKILL',
       windowsHide: true,
       env,
       shell: process.platform === 'win32',
@@ -118,6 +125,7 @@ export function synthesizeDesktopSpeech(
   ], {
     input: trimmed,
     stdio: ['pipe', 'pipe', 'pipe'],
+    timeout: SPEECH_TIMEOUT_MS, killSignal: 'SIGKILL',
     windowsHide: true,
     cwd: path.dirname(bundled.exe),
     env: {
@@ -125,6 +133,7 @@ export function synthesizeDesktopSpeech(
       ESPEAK_DATA_PATH: path.join(path.dirname(bundled.exe), 'espeak-ng-data'),
     },
   });
+  if (result.error && /ETIMEDOUT/.test(String((result.error as NodeJS.ErrnoException).code ?? result.error.message))) throw new Error(`Piper did not finish in ${SPEECH_TIMEOUT_MS / 1000} s and was stopped`);
   if (result.status !== 0 || !fs.existsSync(wavPath)) {
     throw new Error(`Piper failed: ${result.stderr?.toString() || result.stdout?.toString() || `exit ${result.status}`}`);
   }
