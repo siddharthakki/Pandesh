@@ -131,12 +131,16 @@
       throw new Error('Microphone API unavailable in this host (navigator.mediaDevices.getUserMedia missing).');
     }
     const wake = Boolean(opts.forWake);
+    // Build 272 barge-in: echo cancellation and noise suppression on, auto-gain OFF. Measured on this PC (5 runs, an 18 s
+    // reply out loud): with auto-gain the leftover echo was 5-10x louder and once passed for speech; without it the 95th
+    // percentile stayed at 0.001-0.003 RMS.
+    const barge = Boolean(opts.forBarge);
     return navigator.mediaDevices.getUserMedia({
       audio: {
         // Wake: prefer raw-ish input; AEC/NS/AGC can wipe or pump the phrase.
         echoCancellation: wake ? false : true,
         noiseSuppression: wake ? false : true,
-        autoGainControl: wake ? false : true,
+        autoGainControl: wake || barge ? false : true,
         channelCount: 1,
       },
       video: false,
@@ -220,6 +224,14 @@
     const onState = typeof opts.onState === 'function' ? opts.onState : () => undefined;
     // Optional loudness feed (0..~0.3 RMS per buffer) for visuals like the Stage orb; it does not affect VAD.
     const onLevel = typeof opts.onLevel === 'function' ? opts.onLevel : () => undefined;
+    // Build 272 barge-in: while Pandesh speaks, nothing is kept or ended until opts.bargeGate(level, nowMs) says the owner
+    // is talking; then opts.onBargeIn() fires and the capture goes on as a normal utterance, starting with ~0.6 s of
+    // audio from just before the trigger so the first word is not cut. Echo cancellation stays on (getMicStream).
+    const bargeGate = typeof opts.bargeGate === 'function' ? opts.bargeGate : null;
+    const onBargeIn = typeof opts.onBargeIn === 'function' ? opts.onBargeIn : () => undefined;
+    let barged = !bargeGate;
+    const preRoll = [];
+    const PRE_ROLL_SAMPLES = Math.round(TARGET_RATE * 0.6);
     let stream = null;
     let audioContext = null;
     let processor = null;
@@ -255,19 +267,33 @@
 
     void (async () => {
       try {
-        stream = await getMicStream({ forWake: false });
+        stream = await getMicStream({ forWake: false, forBarge: Boolean(bargeGate) });
         audioContext = new AudioContext({ sampleRate: TARGET_RATE });
         if (audioContext.state === 'suspended') await audioContext.resume();
         source = audioContext.createMediaStreamSource(stream);
-        processor = audioContext.createScriptProcessor(4096, 1, 1);
+        // Barge-in reacts within ~64 ms buffers; normal listening keeps the larger buffer.
+        processor = audioContext.createScriptProcessor(bargeGate ? 1024 : 4096, 1, 1);
         onState('capturing');
         processor.onaudioprocess = (event) => {
           if (stopped) return;
           const input = event.inputBuffer.getChannelData(0);
           const resampled = resampleFloat32(input, audioContext.sampleRate, TARGET_RATE);
           const level = rms(resampled);
-          try { onLevel(level); } catch { /* visual only */ }
           const now = performance.now();
+          if (!barged) {
+            for (let i = 0; i < resampled.length; i += 1) preRoll.push(resampled[i]);
+            if (preRoll.length > PRE_ROLL_SAMPLES) preRoll.splice(0, preRoll.length - PRE_ROLL_SAMPLES);
+            let go = false;
+            try { go = Boolean(bargeGate(level, now)); } catch { go = false; }
+            if (!go) return;
+            barged = true;
+            for (let i = 0; i < preRoll.length; i += 1) samples.push(preRoll[i]);
+            speechStartedAt = now - 300; lastSpeechAt = now;
+            onState('speech_started');
+            try { onBargeIn(); } catch { /* the capture goes on */ }
+            return;
+          }
+          try { onLevel(level); } catch { /* visual only */ }
           for (let i = 0; i < resampled.length; i += 1) samples.push(resampled[i]);
           if (level >= VAD_SPEECH_RMS) {
             if (!speechStartedAt) {
@@ -294,6 +320,7 @@
         mute.connect(audioContext.destination);
         timeoutId = setTimeout(() => {
           if (stopped) return;
+          if (!barged) { finish(null); return; }
           if (samples.length < TARGET_RATE * 0.2) {
             finish(null);
             return;
@@ -312,7 +339,7 @@
       done,
       stop: async () => {
         if (stopped) return done;
-        if (samples.length < TARGET_RATE * 0.15) {
+        if (!barged || samples.length < TARGET_RATE * 0.15) {
           finish(null);
           return done;
         }
