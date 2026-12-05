@@ -15,7 +15,9 @@ import type { Overview } from '../../Board';
 import { Stage } from '../Stage';
 import { createStageController } from '../stageModel';
 import type { StageGraph } from '../stageTypes';
-import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, needsCards, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
+import { approvalLine, decideAgentApproval } from '../../agentApprovals';
+import { Markdown } from '../../markdown';
+import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, latestReply, needsAnswerPanel, needsCards, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
 export interface LiveStageProps {
@@ -37,14 +39,14 @@ export interface LiveStageProps {
 /** Quiet time between the end of a reply and the follow-up listen. */
 const FOLLOW_UP_DELAY_MS = 700;
 
-/** Long answers also go on a card, so they can be read in full. */
-const CARD_AFTER_CHARS = 280;
 
 export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs = 0, current = null, onVoiceBusy }: LiveStageProps) {
   const controller = useMemo(() => createStageController(), []);
   const d = controller.dispatch;
   const [graph, setGraph] = useState<StageGraph>(() => buildLiveGraph({}));
   const [notice, setNotice] = useState('');
+  /** Build 279: the answer shown in full on the Stage (the latest reply, or an earlier one opened from the history). */
+  const [answer, setAnswer] = useState<{ id: string; text: string; earlier?: boolean } | null>(null);
   const attempt = useRef<string | null>(null);
   const streamed = useRef('');
   const spokenFor = useRef<string | null>(null);
@@ -148,6 +150,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const [typed, setTyped] = useState('');
   const submit = async (text: string, voiceTurnId?: string) => {
     d({ type: 'say', text: '' }); d({ type: 'mood', mood: 'thinking' });
+    setAnswer(null); // the new reply replaces the old answer (it stays in the history)
     for (const c of controller.getState().cards) if (c.kind !== 'decision') d({ type: 'uncard', id: c.id });
     streamed.current = ''; litSteps.current.clear();
     try {
@@ -232,7 +235,8 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     if (attempt.current !== attemptId) return;
     const said = speakable(text) || (outcome === 'completed' ? 'Done.' : outcome === 'cancelled' ? 'Stopped.' : 'That did not work.');
     d({ type: 'say', text: said });
-    if (text.length > CARD_AFTER_CHARS) d({ type: 'card', card: { id: `answer:${attemptId}`, kind: 'text', meta: 'Answer', title: said.split(/(?<=[.!?])\s/)[0].slice(0, 90), body: speakable(text, 900) } });
+    // Build 279: an answer longer than the caption shows opens in full in the answer panel (one canonical answer, no clipped card).
+    if (needsAnswerPanel(text)) setAnswer({ id: attemptId, text: maskSecrets(text).text });
     const spokeLive = live.current?.attemptId === attemptId ? live.current : null;
     live.current = null;
     if (controller.getState().mode === 'away' || typedTurns.current.has(attemptId)) { if (spokeLive) voice.stopSpeaking(); d({ type: 'mood', mood: 'idle' }); return; }
@@ -299,6 +303,10 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     const want = needsCards({
       tasks: overview.data?.tasks ?? [], workers: overview.data?.workers ?? [], now: Date.now(),
       decisionShown: Boolean(decision), shownAttemptId: snapshot?.attemptId ?? null, dismissed,
+      approvals: (overview.data?.approvals ?? []).map((a) => ({
+        requestId: a.requestId, agentLabel: a.agentLabel, line: approvalLine(a), expiresAt: a.expiresAt, confidential: a.sensitivity === 'confidential',
+        task: (a.instruction.match(/^Room task: (.+)$/m)?.[1] ?? a.instruction.split('\n')[0]).slice(0, 90),
+      })),
     }).map((c) => (needsNotes[c.id] ? { ...c, body: needsNotes[c.id] } : c));
     const have = controller.getState().cards.filter((c) => c.id.startsWith('needs:'));
     for (const c of have) if (!want.some((w) => w.id === c.id)) d({ type: 'uncard', id: c.id });
@@ -312,6 +320,14 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     const note = (text: string) => setNeedsNotes((n) => ({ ...n, [cardId]: text }));
     if (actionId === 'work') { onGo('work'); return; }
     const [, kind, id] = cardId.split(':');
+    if (kind === 'approval') {
+      const a = (overview.data?.approvals ?? []).find((x) => x.requestId === id);
+      if (!a) { note('This card is no longer waiting.'); overview.refresh(); return; }
+      note(actionId === 'allow' ? 'Allowing…' : 'Declining…');
+      const r = await decideAgentApproval(a, actionId === 'allow' ? 'approve' : 'refuse');
+      note(r.text);
+      return;
+    }
     if (kind === 'task' && actionId === 'cancel') {
       // Core decides: it either records the stop request or says the task can no longer be stopped.
       try { const r = await api.cancelTask(id); note(r.requested ? 'Cancel requested. Waiting for Core to confirm.' : 'Core says this task can no longer be cancelled.'); }
@@ -331,6 +347,12 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       const w = (overview.data?.workers ?? []).find((x) => x.storyId === id);
       if (!w) { overview.refresh(); return; }
       if (actionId === 'chat' && w.conversationId) { await api.openConversation(w.conversationId, true); refresh(); onGo('chat'); return; }
+      if (actionId === 'close') {
+        try { const r = await api.household('devStoryClose', { storyId: w.storyId }) as { detail?: string } | null; note(r?.detail ?? 'Closed.'); }
+        catch (err) { note(`Not closed: ${errorText(err)}`); }
+        overview.refresh();
+        return;
+      }
       if (actionId === 'retry') {
         note('Retry requested…');
         // Core says what really happened: started, recorded but not started yet, or nothing changed.
@@ -397,12 +419,24 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   };
   const [showHistory, setShowHistory] = useState<boolean>(() => { try { return localStorage.getItem('pandesh.stage.history') !== '0'; } catch { return true; } });
   const [history, setHistory] = useState<Array<{ id: string; who: 'you' | 'pandesh'; text: string }>>([]);
+  /** The full text of each earlier Pandesh reply, so a history line opens the whole answer. */
+  const historyFull = useRef(new Map<string, string>());
   const historyFor = snapshot?.selectedConversationId ?? null;
   const loadHistory = () => {
     if (!historyFor) { setHistory([]); return; }
-    void api.openConversation(historyFor, false).then((c) => setHistory(historyItems(c.messages, Boolean(controller.getState().said)))).catch(() => setHistory([]));
+    void api.openConversation(historyFor, false).then((c) => {
+      historyFull.current = new Map(c.messages.filter((m) => m.role === 'assistant').map((m) => [m.id, m.content]));
+      setHistory(historyItems(c.messages, Boolean(controller.getState().said)));
+      // Build 280: a reply retried on a stronger model lands after the first one (production 21:15Z: the panel kept the 12B reply
+      // that the 26B retry replaced). The panel follows the conversation's latest real reply for the current turn.
+      setAnswer((a) => {
+        if (!a || a.earlier) return a;
+        const latest = latestReply(c.messages);
+        return latest && latest.text !== a.text && needsAnswerPanel(latest.text) ? { id: `${a.id}:${latest.id}`, text: maskSecrets(latest.text).text } : a;
+      });
+    }).catch(() => setHistory([]));
   };
-  useEffect(loadHistory, [historyFor, run?.outcome]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(loadHistory, [historyFor, run?.outcome, snapshot?.running]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { d({ type: 'model', label: modelLabel(snapshot) }); }, [snapshot?.model, snapshot?.provider]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Open: awake. Space to talk; Esc closes (Stage). Leaving stops speech and listening.
@@ -441,6 +475,9 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       onAction={(c, a) => void onAction(c, a)}
       onOpenNode={(node) => d({ type: 'card', card: { id: `open:${node.id}`, kind: node.kind === 'mail' ? 'mail' : node.kind === 'file' ? 'file' : node.kind === 'task' ? 'task' : 'text', meta: `${node.summary ?? node.kind}${node.when ? ` · ${node.when}` : ''}`, title: node.label, sourceNodeId: node.id } })}
       history={showHistory ? history : undefined}
+      answer={answer ? { id: answer.id, meta: answer.earlier ? 'Earlier answer' : 'Answer', body: <Markdown text={answer.text} /> } : null}
+      onCloseAnswer={() => setAnswer(null)}
+      onOpenHistory={(id) => { const full = historyFull.current.get(id); if (full) setAnswer({ id: `history:${id}`, text: maskSecrets(full).text, earlier: true }); }}
       onDismiss={onDismiss}
       onStopRun={snapshot?.running ? () => void stopRun() : undefined}
       satellites={satellites}

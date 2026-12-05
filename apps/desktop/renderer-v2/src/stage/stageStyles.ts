@@ -96,7 +96,7 @@ export const STAGE_CSS = `
 .pstage-captions p{margin:0}
 /* Build 270: the conversation so far, fading upward above the captions; hover to read and scroll. */
 .pstage-history{list-style:none;margin:0 0 14px;padding:0;max-height:min(20vh,150px);overflow-y:auto;display:flex;flex-direction:column;gap:6px;
-  -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 55%);mask-image:linear-gradient(to bottom,transparent 0,#000 55%);opacity:.5;transition:opacity .25s;scrollbar-width:none}
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 30%);mask-image:linear-gradient(to bottom,transparent 0,#000 30%);opacity:.85;transition:opacity .25s;scrollbar-width:thin}
 .pstage-history:hover{opacity:.95;-webkit-mask-image:none;mask-image:none}
 .pstage-history li{font-size:13.5px;line-height:1.45;color:rgba(232,244,242,.8);font-weight:300}
 .pstage-history li span{display:inline-block;min-width:62px;font-size:9.5px;letter-spacing:.2em;text-transform:uppercase;color:rgba(92,200,255,.6);vertical-align:1px}
@@ -128,11 +128,34 @@ body.stage-panel .pstage-orbit{opacity:0;pointer-events:none}
 .pstage-type input:focus-visible,.pstage-type button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
 .pstage-captions .heard{font-size:15px;color:rgba(232,244,242,.55);margin-bottom:10px}
 .pstage-captions .heard span{font-size:10px;letter-spacing:.2em;text-transform:uppercase;color:rgba(92,200,255,.7);margin-right:10px;vertical-align:2px}
-.pstage-captions .said{font-size:clamp(20px,2.3vw,30px);line-height:1.35;font-weight:300;color:#f2fffb;text-shadow:0 2px 24px rgba(0,0,0,.6)}
+.pstage-captions .said{font-size:clamp(17px,1.6vw,22px);line-height:1.4;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-weight:300;color:#f2fffb;text-shadow:0 2px 24px rgba(0,0,0,.6)}
 .pstage-captions .said.live::after{content:'';display:inline-block;width:.5em;height:.5em;margin-left:.25em;border-radius:50%;background:var(--teal);box-shadow:0 0 12px var(--teal);animation:pstage-pulse .7s infinite}
 .pstage-captions .sleep-hint,.pstage-captions .away-line{font-size:15px;color:rgba(232,244,242,.45);letter-spacing:.06em}
 .pstage-captions .sleep-hint b{color:rgba(232,244,242,.8);font-weight:500}
 .pstage.mode-away .pstage-captions .said,.pstage.mode-away .pstage-captions .heard{opacity:.35}
+/* Build 279: the one full answer, readable in place: normal contrast, real Markdown (paragraphs, lists, tables), scroll, select. */
+.pstage-answer{position:absolute;right:28px;top:84px;width:min(680px,46vw);max-height:calc(100% - 84px - 190px);z-index:3;display:flex;flex-direction:column;
+  background:rgba(8,14,24,.9);border:1px solid rgba(140,200,255,.22);border-radius:16px;box-shadow:0 18px 60px rgba(0,0,0,.55);backdrop-filter:blur(16px);
+  --line:rgba(255,255,255,.14);--raised:rgba(255,255,255,.08);--canvas:rgba(0,0,0,.35);animation:pstage-answer-in .28s cubic-bezier(.2,.8,.2,1) both}
+@keyframes pstage-answer-in{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}
+.pstage-answer header{display:flex;align-items:center;gap:8px;padding:10px 12px 8px 18px;border-bottom:1px solid rgba(255,255,255,.08)}
+.pstage-answer header .meta{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:rgba(232,244,242,.6)}
+.pstage-answer header .grow{flex:1}
+.pstage-answer header button{font:inherit;font-size:12px;color:#e6f4ff;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:999px;padding:4px 12px;cursor:pointer}
+.pstage-answer header button.x{width:28px;height:28px;padding:0;display:grid;place-items:center}
+.pstage-answer header button:hover{border-color:rgba(140,200,255,.55)}
+.pstage-answer header button:focus-visible,.pstage-answer-show:focus-visible,.pstage-history .open:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.pstage-answer-body{overflow-y:auto;padding:14px 20px 18px;color:#eef6f8;user-select:text;-webkit-user-select:text;overscroll-behavior:contain}
+.pstage-answer-body .md-body{font-size:15px !important;line-height:1.6 !important}
+.pstage-answer-body .md-body strong{color:#fff}
+.pstage-answer-body .md-body table{font-size:14px !important;width:100%}
+.pstage-answer-body .md-body ul,.pstage-answer-body .md-body ol{display:flex;flex-direction:column;gap:4px}
+.pstage-answer-body .md-body .btn.link{color:#8fd3ff;text-decoration:underline;background:none;border:0;cursor:pointer}
+.pstage-answer-show{margin-top:8px;font:inherit;font-size:12.5px;color:#e6f4ff;background:rgba(92,200,255,.14);border:1px solid rgba(92,200,255,.45);border-radius:999px;padding:6px 14px;cursor:pointer}
+.pstage.answer-open .pstage-cards .pstage-card:not(.k-decision){display:none}
+.pstage-history .open{all:unset;cursor:pointer;color:inherit}
+.pstage-history .open:hover{color:#fff;text-decoration:underline;text-decoration-color:rgba(140,200,255,.5)}
+.pstage.mode-away .pstage-answer{opacity:.25}
 .pstage-error{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:14px 18px;border-radius:12px;background:rgba(40,8,8,.8);border:1px solid #ff5a4e}
 
 .pstage-labels{position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
@@ -164,6 +187,9 @@ body.stage-panel .pstage-orbit{opacity:0;pointer-events:none}
 .pstage.narrow .pstage-captions{left:16px;right:16px;bottom:18px;max-width:none}
 .pstage.narrow .pstage-captions .said{font-size:clamp(17px,4.6vw,24px)}
 .pstage.narrow .pstage-top{padding:14px 16px}
+/* Build 279, narrow: the answer takes the space under the orb band, above the captions and the composer. */
+.pstage.narrow .pstage-answer{left:16px;right:16px;width:auto;top:calc(var(--orb-y) + var(--orb-r) * .55);max-height:calc(100% - var(--orb-y) - var(--orb-r) * .55 - 150px)}
+.pstage.narrow.answer-open .pstage-tasks,.pstage.narrow.answer-open .pstage-history{display:none}
 .pstage.narrow.mode-focus .pstage-cards{width:calc(100vw - 32px)}
 @media (max-width:640px){
   .pstage-model{display:none}
