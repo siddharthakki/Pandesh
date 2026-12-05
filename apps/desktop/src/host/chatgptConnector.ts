@@ -215,7 +215,11 @@ export function locateGateway(productRoot: string | undefined, configuredPath: s
       try {
         const manifest = JSON.parse(fs.readFileSync(path.join(productRoot, 'build-fingerprint.json'), 'utf8'));
         const expected = String(manifest?.files?.mcpGateway?.sha256 ?? '').toLowerCase();
-        if (expected && sha256OfFile(packaged) === expected) return { path: packaged, source: 'packaged-verified' };
+        // Build 282: the module the gateway imports must match too (a manifest from before it existed has no entry and no file).
+        const events = path.join(productRoot, 'components', 'mcp-gateway', 'roomEvents.mjs');
+        const expectedEvents = String(manifest?.files?.mcpGatewayEvents?.sha256 ?? '').toLowerCase();
+        const eventsOk = expectedEvents ? fs.existsSync(events) && sha256OfFile(events) === expectedEvents : !fs.existsSync(events);
+        if (expected && sha256OfFile(packaged) === expected && eventsOk) return { path: packaged, source: 'packaged-verified' };
       } catch { /* fall through: unverifiable is tampered */ }
       return { path: packaged, source: 'tampered' };
     }

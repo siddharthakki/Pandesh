@@ -637,7 +637,7 @@ export function createGwsCalendarProbe(config: GwsCalendarAdapterConfig): Connec
       accessToken: token,
       configDir: config.configDir,
       signal,
-      timeoutMs: config.timeoutMs ?? 8_000,
+      timeoutMs: config.timeoutMs ?? 20_000, // Build 282: probes are not cut off while the tokens of several accounts are pushed
     });
     if (result.aborted) return { ok: false, reason: 'probe cancelled' };
     if (result.timedOut) return { ok: false, reason: 'probe timed out' };

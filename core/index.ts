@@ -87,6 +87,8 @@ import { localRerouteEnvironment } from './runtime/autoRerouteRuntime';
 import { localInstalledModels } from './runtime/escalation';
 import { residentModels } from './runtime/ollamaResidency';
 import { warmChatModelOnce } from './runtime/modelWarmup';
+import { KandevClient } from './runtime/kandev/kandevClient';
+import { startWorkerHost } from './runtime/kandev/workerHost';
 import { hasConnectorPermission, setConnectorPermission } from './domain/connectors';
 import { createCapabilityInventoryAdapter } from './runtime/capabilityInventory';
 import { createPcOrganizerAdapter } from './runtime/pcOrganizer';
@@ -611,12 +613,29 @@ async function main(): Promise<void> {
   // Build 262: load the last chat model once, 10 s after start, so the first message after a restart is not an 18 s load.
   // Skips itself when a turn runs, Ollama holds a model or the GPU lacks room (modelWarmup.ts). Off in tests and with KARKEDIKHA_WARMUP=0.
   if (!process.env.VITEST && process.env.KARKEDIKHA_WARMUP !== '0') {
-    const warmTimer = setTimeout(() => {
+    // Build 277: at Windows login Ollama often starts after Core ("warm-up skipped: Ollama did not answer" at 10 s), and the first Room
+    // reply then waited minutes for the model to load. Try again every 15 s while Ollama is not up yet, at most 20 times (5 min).
+    const warm = (attempt: number) => {
       void warmChatModelOnce(db)
-        .then(({ decision, result }) => redactedLog(decision.warm ? `warm-up: ${decision.model} ${result?.ok ? `loaded in ${result.durationMs} ms` : `not loaded (${result?.error ?? 'unknown'})`}` : `warm-up skipped: ${decision.reason}`))
+        .then(({ decision, result }) => {
+          if (!decision.warm && /did not answer/i.test(decision.reason) && attempt < 20) { const t = setTimeout(() => warm(attempt + 1), 15_000); t.unref(); return; }
+          redactedLog(decision.warm ? `warm-up: ${decision.model} ${result?.ok ? `loaded in ${result.durationMs} ms` : `not loaded (${result?.error ?? 'unknown'})`}${attempt ? ` (after ${attempt} retr${attempt === 1 ? 'y' : 'ies'} waiting for Ollama)` : ''}` : `warm-up skipped: ${decision.reason}`);
+        })
         .catch((err) => redactedLog(`warm-up failed: ${err instanceof Error ? err.message : String(err)}`));
-    }, 10_000);
+    };
+    const warmTimer = setTimeout(() => warm(0), 10_000);
     warmTimer.unref();
+    // Build 277: start the worker coordinator (Kandev) once after start, so the first Room request does not wait for it and its agent
+    // probe ("claude is not usable in Kandev: probing"). Nothing runs in it; a PC without the launcher just logs why.
+    if (process.env.KARKEDIKHA_KANDEV_AUTOSTART !== '0') {
+      const kandevTimer = setTimeout(() => {
+        // Build 278: through workerHost, so the Room can show whether workers are ready and who started Kandev.
+        void startWorkerHost(new KandevClient()).then((s) => redactedLog(s.state === 'ready'
+          ? `kandev: ready for worker agents (${s.startedBy === 'pandesh' ? 'started by Pandesh' : 'already running when Pandesh started'})`
+          : `kandev: not started (${s.detail ?? s.state})`));
+      }, 20_000);
+      kandevTimer.unref();
+    }
   }
   // Build 235: authority no person decided in the app (granted by a token client before the boundary existed) is withdrawn.
   try {
