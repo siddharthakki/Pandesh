@@ -47,7 +47,8 @@ describe('Build 273: Room screen model', () => {
   it('the ChatGPT connector offers the Room tools', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', '..', 'panda-bridge', 'mcp-gateway', 'server.mjs'), 'utf8');
     for (const t of ['pandesh_room_read', 'pandesh_room_post', 'pandesh_room_propose_task', 'pandesh_room_assign', 'pandesh_room_interest']) expect(src).toContain(`name: '${t}'`);
-    expect(src).toMatch(/version: '0\.1\.9'/);
+    // Build 282: 0.1.10 announced the room.mention event (MCP Events) to ChatGPT.
+    expect(src).toMatch(/version: '0\.1\.10'/);
   });
 });
 

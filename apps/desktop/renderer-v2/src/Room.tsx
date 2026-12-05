@@ -34,7 +34,11 @@ function Text({ body }: { body: string }) {
  * The Room: one conversation and one board shared by the owner, ChatGPT (through its connector), Claude Code, OpenCode and Pandesh.
  * Everything is Core's: this screen reads /v1/room every few seconds and only ever speaks as the owner.
  */
-export function Room(_props: { narrow: boolean }) {
+/**
+ * Build 284 (owner 2026-12-05: "make the Room a continuously running window on the right side, like a live chat"): `docked` shows
+ * only the conversation, with a compact header, beside the Stage. It keeps polling while the owner talks to Pandesh.
+ */
+export function Room({ docked = false, onHide, onOpenFull }: { narrow: boolean; docked?: boolean; onHide?: () => void; onOpenFull?: () => void }) {
   const [data, setData] = useState<RoomData | null>(null);
   const [messages, setMessages] = useState<RoomMessage[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -117,7 +121,16 @@ export function Room(_props: { narrow: boolean }) {
   /** Cards for a board task (its assignment) or not linked to a message: shown above the composer. */
   const looseCards = cards.filter((c) => !c.messageId || !messages.some((m) => m.id === c.messageId));
   return (
-    <div className="room-wrap">
+    <div className={`room-wrap${docked ? ' docked' : ''}`}>
+      {docked ? (
+        <div className="room-dock-head">
+          <span className="t">Room</span>
+          {data && (() => { const c = workerChip(data.workers); return <span className={`room-chip ${c.tone}`} title={c.title} role="status">{c.tone === 'ok' ? 'Workers' : c.label}</span>; })()}
+          <span className="grow" />
+          {onOpenFull && <button type="button" className="btn small" onClick={onOpenFull} title="Open the whole Room: task board and members">Board{openTasks ? ` · ${openTasks}` : ''}</button>}
+          {onHide && <button type="button" className="btn small" onClick={onHide} aria-label="Hide the Room" title="Hide the Room (it keeps running; the Room button brings it back)">✕</button>}
+        </div>
+      ) : (
       <div className="topbar">
         <span className="title" style={{ color: 'var(--ink)', fontWeight: 600 }}>Engineering Room</span>
         <span className="grow" />
@@ -133,6 +146,8 @@ export function Room(_props: { narrow: boolean }) {
           title={paused ? 'Agents answer @mentions again' : 'Stop agents answering @mentions until you resume'}
           onClick={() => void act('pause', () => call('roomPause', { paused: !paused }))}>{paused ? 'Resume room' : 'Pause room'}</button>
       </div>
+      )}
+      {!docked && (
       <div className="room-tabs" role="tablist" aria-label="Room">
         {([['chat', 'Chat'], ['board', 'Task board'], ['members', 'Members']] as const).map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>
@@ -142,12 +157,13 @@ export function Room(_props: { narrow: boolean }) {
           </button>
         ))}
       </div>
+      )}
       {paused && <div className="room-paused" role="status">The room is paused. @mentions start nothing and ChatGPT cannot assign work until you resume it.</div>}
       {error && <div className="notice error" role="alert" style={{ margin: '0 20px 8px', maxWidth: 'none' }}>{error}</div>}
-      <div className={`room tab-${tab}`}>
-        {tab === 'chat' && (
+      <div className={`room tab-${docked ? 'chat' : tab}`}>
+        {(docked || tab === 'chat') && (
         <section className="room-pane" aria-label="Conversation">
-          <header>Conversation<span style={{ flex: 1 }} />{data ? `${messages.length} messages` : 'Loading…'}</header>
+          {!docked && <header>Conversation<span style={{ flex: 1 }} />{data ? `${messages.length} messages` : 'Loading…'}</header>}
           <div className="room-feed" ref={feed} aria-live="polite"
             onScroll={(e) => { const el = e.currentTarget; atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
             {data && messages.length === 0 && (
@@ -205,7 +221,7 @@ export function Room(_props: { narrow: boolean }) {
           </div>
         </section>
         )}
-        {tab === 'board' && (
+        {!docked && tab === 'board' && (
         <section className="room-pane" aria-label="Task board">
           <header>Task board<span style={{ flex: 1 }} />
             <button type="button" className="btn small" onClick={() => setNewTask((v) => (v ? null : { title: '', detail: '' }))}>{newTask ? 'Close' : 'New task'}</button>
@@ -234,7 +250,7 @@ export function Room(_props: { narrow: boolean }) {
           </div>
         </section>
         )}
-        {tab === 'members' && (
+        {!docked && tab === 'members' && (
         <section className="room-pane room-members-tab" aria-label="Members">
           <header>Members<span style={{ flex: 1 }} />{members.length} in the room</header>
           <div className="room-member-list">

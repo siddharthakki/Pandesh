@@ -235,7 +235,7 @@ export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorke
 
 export interface ToolActivityInput {
   id: string; state: string; title?: string | null; capability?: string | null; detail?: string | null;
-  preview?: { kind?: string; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; tests?: { passed?: number; failed?: number; total?: number; line?: string }; items?: Array<{ title: string; meta?: string }> } | null;
+  preview?: { kind?: string; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; tests?: { passed?: number; failed?: number; total?: number; line?: string }; items?: Array<{ title: string; meta?: string; ref?: { kind: 'drive' | 'mail' | 'event'; id: string; link?: string } }> } | null;
 }
 
 /** Families whose results are worth a card. Bookkeeping tools (memory, navigation, reminders, plans) light their star only. */
@@ -284,6 +284,52 @@ export function toolCard(a: ToolActivityInput, toolName: string | undefined, mas
   if (fam.hands) return { ...base, kind: 'app', body: excerpt || undefined };
   if (p?.path) return { ...base, kind: 'file', body: [mask(p.path), excerpt].filter(Boolean).join('\n') };
   return excerpt ? { ...base, kind: 'text', body: excerpt } : null;
+}
+
+/**
+ * Build 284, the live relationship graph (slice 1): what a request really touched, as linked stars. The request is a node, linked to
+ * the skill of each tool it ran, and each skill to the real things that tool returned (Drive files, mail threads, events) by the
+ * ids in the tool's own output. Nothing without a `ref` becomes a node, and no link is guessed.
+ */
+export interface ResultRef { nodeId: string; kind: 'drive' | 'mail' | 'event'; title: string; meta?: string; link?: string }
+export interface ResultGraph { nodes: StageNode[]; edges: StageEdge[]; lit: string[]; refs: ResultRef[] }
+const REF_NODE_KIND: Record<ResultRef['kind'], StageNodeKind> = { drive: 'file', mail: 'mail', event: 'event' };
+const REF_PREFIX: Record<ResultRef['kind'], string> = { drive: 'drive', mail: 'thread', event: 'gevent' };
+export function askNodeId(attemptId: string): string { return `ask:${attemptId}`; }
+export function resultGraph(attemptId: string, request: string, steps: Array<{ toolName?: string; activity: ToolActivityInput }>, mask: (s: string) => string = (s) => s): ResultGraph {
+  const ask = askNodeId(attemptId);
+  const nodes = new Map<string, StageNode>(); const edges: StageEdge[] = []; const refs: ResultRef[] = []; const lit: string[] = [];
+  const edge = (from: string, to: string) => { if (!edges.some((e) => e.from === from && e.to === to)) edges.push({ from, to }); };
+  for (const { toolName, activity } of steps) {
+    if (activity.state !== 'completed') continue;
+    const fam = familyOf(toolName ?? activity.capability ?? undefined);
+    const items = (activity.preview?.items ?? []).filter((it) => it.ref);
+    if (!fam || !items.length) continue;
+    if (!nodes.has(ask)) nodes.set(ask, { id: ask, label: clip(mask(request.trim() || 'Your request'), 60), kind: 'task', weight: 0.85, summary: 'You asked', when: 'now' });
+    const skill = skillNodeId(fam.id);
+    edge(ask, skill);
+    for (const it of items) {
+      const r = it.ref!;
+      const id = `${REF_PREFIX[r.kind]}:${r.id}`;
+      if (!nodes.has(id)) {
+        nodes.set(id, { id, label: clip(mask(it.title), 60), kind: REF_NODE_KIND[r.kind], weight: 0.5, summary: it.meta ? clip(mask(it.meta), 90) : fam.label });
+        refs.push({ nodeId: id, kind: r.kind, title: mask(it.title), ...(it.meta ? { meta: mask(it.meta) } : {}), ...(r.link ? { link: r.link } : {}) });
+      }
+      edge(skill, id);
+      if (!lit.includes(id)) lit.push(id);
+    }
+  }
+  if (nodes.has(ask)) lit.unshift(ask);
+  return { nodes: [...nodes.values()], edges, lit, refs };
+}
+/** The brain plus what requests touched: new stars are added, existing ones (same id) keep their place. */
+export function mergeGraph(base: StageGraph, extra: { nodes: StageNode[]; edges: StageEdge[] }): StageGraph {
+  if (!extra.nodes.length && !extra.edges.length) return base;
+  const ids = new Set(base.nodes.map((n) => n.id));
+  const nodes = [...base.nodes, ...extra.nodes.filter((n) => !ids.has(n.id))];
+  const have = new Set(nodes.map((n) => n.id)); const seen = new Set(base.edges.map((e) => `${e.from}>${e.to}`));
+  const edges = [...base.edges, ...extra.edges.filter((e) => have.has(e.from) && have.has(e.to) && !seen.has(`${e.from}>${e.to}`))];
+  return { nodes, edges };
 }
 
 /** Build 271: how many listed things (mails, events) of one step get a card of their own, next to its summary card. */

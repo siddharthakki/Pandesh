@@ -23,12 +23,12 @@ describe('Build 271: Google results as Stage activity', () => {
     expect(googleActivity('gmail_search', 'not json')).toBeUndefined();
   });
 
-  it('several accounts merge into one activity; the sanitizer keeps at most six bounded items', () => {
+  it('several accounts merge into one activity; the sanitizer keeps at most eight bounded items (Build 284: more stars for the graph)', () => {
     const one = { kind: 'tool' as const, title: 'A', items: [{ title: 'a1' }] };
     const two = { kind: 'tool' as const, title: 'B', items: [{ title: 'b1' }] };
     expect(mergeActivities([one, undefined, two])).toMatchObject({ title: 'A · B', items: [{ title: 'a1' }, { title: 'b1' }] });
     const clean = sanitizeToolActivity({ kind: 'tool', items: [...Array.from({ length: 9 }, (_, i) => ({ title: `m${i}`, meta: 'x'.repeat(500) })), { nope: 1 }] })!;
-    expect(clean.items).toHaveLength(6);
+    expect(clean.items).toHaveLength(8);
     expect(clean.items![0].meta!.length).toBeLessThanOrEqual(101);
     expect(senderName('"Ravi V" <r@x.com>')).toBe('Ravi V');
   });

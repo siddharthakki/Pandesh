@@ -60,6 +60,10 @@ export function App() {
   const [panelOpen, setPanelOpen] = useState(false);
   const onPanel = stageOpen && panelOpen;
   useEffect(() => { document.body.classList.toggle('stage-panel', onPanel); }, [onPanel]);
+  // Build 284: the Room as a live chat docked on the right of the Stage, always running (owner 2026-12-05). Hidden on narrow
+  // windows and while the full Room page is open; the choice to hide it is remembered.
+  const [roomDock, setRoomDock] = useState<boolean>(() => { try { return localStorage.getItem('pandesh.v2.roomDock') !== '0'; } catch { return true; } });
+  const showRoomDock = (on: boolean) => { setRoomDock(on); try { localStorage.setItem('pandesh.v2.roomDock', on ? '1' : '0'); } catch { /* ignore */ } };
   const wake = useWakeWord({ snapshot, refresh, voiceBusy, allowWhileRunning: stageOpen, onWake: () => {
     setPop(null); setPanelOpen(false); setStageOpen(true); setStageWake({ id: Date.now() });
   } });
@@ -249,6 +253,9 @@ export function App() {
   const openChat = (id: string | null) => { setOpenConversationId(id); go('chat'); };
   const brief = useBrief(snapshot, refresh, () => openWork('active'), counts ? `${counts.needsYou}:${counts.inProgress}:${counts.stuck}:${counts.doneToday}:${counts.failedToday}` : '');
 
+  const dockOn = stageOpen && !narrow && roomDock && !(onPanel && view === 'room');
+  // The Stage gives the dock its width (the orb and the answer panel move left); the 3D view re-measures itself.
+  useEffect(() => { document.body.classList.toggle('room-docked', dockOn); window.dispatchEvent(new Event('resize')); }, [dockOn]);
   const panelTitle = place === 'home' ? 'Chat' : place === 'work' ? 'Work' : place === 'settings' ? 'Settings' : 'Pandesh';
   const pops = pop === 'palette' ? <Palette entries={paletteEntries} onClose={closePop} />
     : pop === 'feedback' ? <UsabilityDialog where={place === 'app' ? view : `${place}/${view}`} onClose={closePop} /> : null;
@@ -318,6 +325,14 @@ export function App() {
           if (where === 'chat') go('chat'); else if (where === 'work') openWork(needs ? 'active' : lastWorkTab()); else openSettings();
         }} />}
       {stageOpen && pops ? <div className="stage-pop">{pops}</div> : null}
+      {dockOn && (
+        <aside className="room-dock" aria-label="Room, live">
+          <Room narrow docked onHide={() => showRoomDock(false)} onOpenFull={() => openWork('room')} />
+        </aside>
+      )}
+      {stageOpen && !narrow && !roomDock && (
+        <button type="button" className="room-dock-tab" onClick={() => showRoomDock(true)} title="Show the Room: the live chat with ChatGPT, Claude Code and OpenCode">Room</button>
+      )}
 
       {narrow && (
         <nav className="bottom-bar" aria-label="Main">

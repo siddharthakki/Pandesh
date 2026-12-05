@@ -17,7 +17,7 @@ import { createStageController } from '../stageModel';
 import type { StageGraph } from '../stageTypes';
 import { approvalLine, decideAgentApproval } from '../../agentApprovals';
 import { Markdown } from '../../markdown';
-import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, latestReply, needsAnswerPanel, needsCards, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
+import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, latestReply, mergeGraph, needsAnswerPanel, needsCards, resultGraph, type ResultRef, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
 export interface LiveStageProps {
@@ -147,16 +147,19 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
 
   /** Turns that were typed on the Stage: their answer is shown, not read aloud. */
   const typedTurns = useRef(new Set<string>());
+  /** Build 284: what was asked, by attempt id: the request's star is labelled with it. */
+  const askText = useRef(new Map<string, string>());
   const [typed, setTyped] = useState('');
   const submit = async (text: string, voiceTurnId?: string) => {
     d({ type: 'say', text: '' }); d({ type: 'mood', mood: 'thinking' });
     setAnswer(null); // the new reply replaces the old answer (it stays in the history)
+    const asked = text;
     for (const c of controller.getState().cards) if (c.kind !== 'decision') d({ type: 'uncard', id: c.id });
     streamed.current = ''; litSteps.current.clear();
     try {
       const r = await api.submitTask(text, undefined, voiceTurnId);
       if (!voiceTurnId) typedTurns.current.add(r.attemptId);
-      attempt.current = r.attemptId; spokenFor.current = null;
+      attempt.current = r.attemptId; spokenFor.current = null; askText.current.set(r.attemptId, asked);
       refresh();
     } catch (err) { d({ type: 'mood', mood: 'idle' }); d({ type: 'say', text: `I could not send that: ${errorText(err)}` }); }
   };
@@ -272,6 +275,21 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   /** Tool steps already turned into a card (by invocation id), and what their Open button opens. */
   const carded = useRef(new Set<string>());
   const opens = useRef(new Map<string, { url?: string; artifactId?: string }>());
+  /** Build 284: stars the requests added (kept for this session), and what each such star really is. */
+  const [extra, setExtra] = useState<{ nodes: StageGraph['nodes']; edges: StageGraph['edges'] }>({ nodes: [], edges: [] });
+  const nodeRefs = useRef(new Map<string, ResultRef>());
+  const shownGraph = useMemo(() => mergeGraph(graph, extra), [graph, extra]);
+  const openNode = (node: StageGraph['nodes'][number]) => {
+    const r = nodeRefs.current.get(node.id);
+    if (!r) { d({ type: 'card', card: { id: `open:${node.id}`, kind: node.kind === 'mail' ? 'mail' : node.kind === 'file' ? 'file' : node.kind === 'task' ? 'task' : 'text', meta: `${node.summary ?? node.kind}${node.when ? ` · ${node.when}` : ''}`, title: node.label, sourceNodeId: node.id } }); return; }
+    const id = `open:${node.id}`;
+    if (r.link) opens.current.set(id, { url: r.link });
+    const where = r.kind === 'drive' ? 'Google Drive' : r.kind === 'mail' ? 'Gmail' : 'Calendar';
+    d({ type: 'card', card: {
+      id, kind: r.kind === 'drive' ? 'file' : r.kind === 'mail' ? 'mail' : 'calendar', sourceNodeId: node.id, title: r.title, meta: [where, r.meta].filter(Boolean).join(' · '),
+      actions: [...(r.kind === 'drive' && r.link ? [{ id: 'read', label: 'Read it', primary: true }] : []), ...(r.link ? [{ id: 'open', label: `Open in ${where}` }] : [])],
+    } });
+  };
   useEffect(() => {
     if (!run) return;
     const acts = new Map((snapshot?.workspaceActivities ?? []).map((a) => [a.id, a]));
@@ -288,6 +306,13 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       d({ type: 'card', card: shown });
       // Build 271: the important mails / next events it listed fly out as cards of their own.
       for (const item of toolItemCards(a, s.toolName, (x) => maskSecrets(x).text)) d({ type: 'card', card: item });
+      // Build 284: the request and the real things this tool returned join the graph as linked stars, and light up.
+      const rg = resultGraph(run.attemptId, askText.current.get(run.attemptId) ?? '', [{ toolName: s.toolName, activity: a }], (x) => maskSecrets(x).text);
+      if (rg.nodes.length) {
+        for (const r of rg.refs) nodeRefs.current.set(r.nodeId, r);
+        setExtra((x) => ({ nodes: [...x.nodes, ...rg.nodes.filter((n) => !x.nodes.some((m) => m.id === n.id))], edges: [...x.edges, ...rg.edges] }));
+        setTimeout(() => d({ type: 'read', nodeIds: rg.lit }), 400); // after the engine has the new stars
+      }
       // The picture itself, through the host's verified preview (it checks the file before returning the bytes).
       if (artifactId) void api.loadArtifactPreview(artifactId).then((p) => {
         if (p.artifact.kind === 'image' && controller.getState().cards.some((c) => c.id === shown.id)) d({ type: 'card', card: { ...shown, imageUrl: p.dataUrl } });
@@ -366,7 +391,13 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const onAction = async (cardId: string, actionId: string) => {
     try {
       if (cardId.startsWith('needs:')) { await onNeeds(cardId, actionId); return; }
-      if (cardId.startsWith('tool:') && actionId === 'open') {
+      // Build 284: a star's card. "Read it" asks Pandesh to read that file (by its link: the same path as a pasted link).
+      if (cardId.startsWith('open:') && actionId === 'read') {
+        const r = nodeRefs.current.get(cardId.slice(5));
+        if (r?.link) { d({ type: 'uncard', id: cardId }); await submit(`Read this file and summarise it: ${r.link}`); }
+        return;
+      }
+      if ((cardId.startsWith('tool:') || cardId.startsWith('open:')) && actionId === 'open') {
         const o = opens.current.get(cardId);
         const r = o?.artifactId ? await api.openArtifactFile(o.artifactId) : o?.url ? await api.openExternalUrl(o.url) : { opened: false };
         if (!r.opened) setNotice('That could not be opened.');
@@ -456,7 +487,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   return (
     <Stage
       controller={controller}
-      graph={graph}
+      graph={shownGraph}
       menu={<nav className="pstage-menu" aria-label="Pandesh">
         <button type="button" aria-current={current === 'chat' ? 'page' : undefined} onClick={() => onGo('chat')} title="Type to Pandesh and see your chats">Chat</button>
         <button type="button" aria-current={current === 'work' ? 'page' : undefined} onClick={() => onGo('work')} title={needs ? `Work — ${needs} need you` : 'Work — everything Pandesh is doing'}>
@@ -473,7 +504,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
         <button type="submit" disabled={!typed.trim()}>Send</button>
       </form>}
       onAction={(c, a) => void onAction(c, a)}
-      onOpenNode={(node) => d({ type: 'card', card: { id: `open:${node.id}`, kind: node.kind === 'mail' ? 'mail' : node.kind === 'file' ? 'file' : node.kind === 'task' ? 'task' : 'text', meta: `${node.summary ?? node.kind}${node.when ? ` · ${node.when}` : ''}`, title: node.label, sourceNodeId: node.id } })}
+      onOpenNode={openNode}
       history={showHistory ? history : undefined}
       answer={answer ? { id: answer.id, meta: answer.earlier ? 'Earlier answer' : 'Answer', body: <Markdown text={answer.text} /> } : null}
       onCloseAnswer={() => setAnswer(null)}

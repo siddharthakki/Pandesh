@@ -840,6 +840,42 @@ button.home-chip:hover { background: var(--raised); }
 .app.stage-home.panel-open .main .btn, .app.stage-home.panel-open .main button.btn { background: rgba(140,200,255,0.06); border-color: rgba(160,215,255,0.18); }
 .app.stage-home.panel-open.narrow .main { left: 8px; right: 8px; width: auto; bottom: 8px; }
 @media (max-width: 760px) { .app.stage-home.panel-open .main { top: 112px; } }
+/* Build 284: the Room as a live chat docked on the right of the Stage, always running. Same glass as the Stage's panels. */
+body { --room-dock-w: 0px; }
+body.room-docked { --room-dock-w: min(400px, 32vw); }
+.room-dock {
+  position: fixed; z-index: 1001; right: 12px; top: 64px; bottom: 12px; width: calc(var(--room-dock-w) - 24px); min-width: 300px;
+  display: flex; flex-direction: column; border-radius: 18px; overflow: hidden;
+  --canvas: transparent; --surface: rgba(140,200,255,0.045); --raised: rgba(140,200,255,0.09);
+  --ink: #eaf4ff; --muted: #a8bad0; --faint: #6f8199; --faint-ink: #8698ae;
+  --pulse: #5cc8ff; --pulse-ink: #8ad8ff; --on-pulse: #04101c; --attention: #ffb347; --attention-ink: #ffc46e;
+  --verified: #8fb8ff; --verified-ink: #a9c8ff; --danger: #ff7a7a; --danger-ink: #ff9090;
+  --line: rgba(160,210,255,0.10); --attention-wash: rgba(255,179,71,0.09); --scrim: rgba(3,6,12,0.55);
+  color-scheme: dark; color: var(--ink);
+  background: radial-gradient(120% 50% at 100% 0%, rgba(92,200,255,0.09), transparent 60%), rgba(8,13,22,0.72);
+  backdrop-filter: blur(22px) saturate(140%); border: 1px solid rgba(160,215,255,0.16);
+  box-shadow: 0 24px 64px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.06);
+  animation: room-dock-in 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes room-dock-in { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
+.room-dock .room-wrap.docked { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.room-dock .room { flex: 1; min-height: 0; padding: 0; }
+.room-dock .room-pane { border: 0; border-radius: 0; background: transparent; height: 100%; }
+.room-dock .room-msg .text { font-size: 13.5px; }
+.room-dock * { scrollbar-width: thin; scrollbar-color: rgba(140,200,255,0.25) transparent; }
+.room-dock textarea { background-color: rgba(140,200,255,0.05); }
+.room-dock-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.room-dock-head .t { font-weight: 600; font-size: 14px; }
+.room-dock-head .grow { flex: 1; }
+.room-dock-tab { position: fixed; z-index: 1001; right: 0; top: 50%; transform: translateY(-50%); writing-mode: vertical-rl; padding: 14px 8px; border-radius: 12px 0 0 12px;
+  border: 1px solid rgba(160,215,255,0.25); border-right: 0; background: rgba(8,13,22,0.8); color: #eaf4ff; font: inherit; font-size: 12.5px; letter-spacing: .08em; cursor: pointer; }
+.room-dock-tab:hover { border-color: rgba(160,215,255,0.5); }
+.room-dock-tab:focus-visible { outline: 2px solid #5cc8ff; outline-offset: 2px; }
+/* The Stage makes room: its 3D view, answer panel and task list stay left of the dock. */
+body.room-docked .pstage-canvas, body.room-docked .pstage-labels { width: calc(100% - var(--room-dock-w)); }
+body.room-docked .pstage-answer { right: calc(28px + var(--room-dock-w)); width: min(680px, calc(100vw - var(--room-dock-w) - 460px)); }
+body.room-docked .pstage:not(.narrow) .pstage-tasks { right: calc(28px + var(--room-dock-w)); }
+body.room-docked .pstage-top { right: var(--room-dock-w); }
 @keyframes stage-panel-in { from { opacity: 0; transform: translateX(-16px) scale(0.99); } to { opacity: 1; transform: none; } }
 /* One title: the panel's own tabs row is its header; Back sits in its corner. */
 .stage-panel-head { flex: 0 0 auto; display: flex; justify-content: flex-end; padding: 10px 12px 0; }

@@ -40,15 +40,26 @@ export function googleActivity(toolName: string, output: string): ToolActivity |
   if (toolName === 'gmail_search') {
     const results = Array.isArray(o.results) ? o.results as Array<Record<string, unknown>> : [];
     const counts = (o.counts ?? {}) as Record<string, unknown>;
-    const items = results.map((r) => ({ title: str(r.subject) || '(no subject)', meta: [senderName(str(r.from)), str(r.receivedLocal) || str(r.date)].filter(Boolean).join(' · ') }));
+    // Build 284: the thread id the tool returned, so the Stage graph can show the mail as its own node.
+    const items = results.map((r) => ({ title: str(r.subject) || '(no subject)', meta: [senderName(str(r.from)), str(r.receivedLocal) || str(r.date)].filter(Boolean).join(' · '), ...(str(r.threadId) || str(r.id) ? { ref: { kind: 'mail' as const, id: str(r.threadId) || str(r.id) } } : {}) }));
     const matched = typeof counts.matched === 'number' ? counts.matched : results.length;
     const first = results[0] ? str(results[0].snippet) : '';
     return { kind: 'tool', title: `Mail: ${results.length} of ${counts.matchedIsExact === false ? 'about ' : ''}${matched} shown`, ...(first ? { excerpt: first } : {}), ...(items.length ? { items } : {}) };
   }
   if (toolName === 'calendar_list_events') {
     const events = Array.isArray(o.events) ? o.events as Array<Record<string, unknown>> : [];
-    const items = events.map((e) => ({ title: str(e.summary) || '(no title)', meta: str(e.when) }));
+    const items = events.map((e) => ({ title: str(e.summary) || '(no title)', meta: str(e.when), ...(str(e.id) ? { ref: { kind: 'event' as const, id: str(e.id), ...(str(e.htmlLink) ? { link: str(e.htmlLink) } : {}) } } : {}) }));
     return { kind: 'tool', title: events.length === 1 ? '1 event' : `${events.length} events`, excerpt: items.slice(0, 3).map((i) => `${i.title}${i.meta ? ` (${i.meta})` : ''}`).join(' · ') || 'Nothing on the calendar in that range.', ...(items.length ? { items } : {}) };
+  }
+  // Build 284: Drive search results reach the Stage (before: no activity at all). Each file keeps its id and Google link.
+  if (toolName === 'drive_search') {
+    const files = Array.isArray(o.files) ? o.files as Array<Record<string, unknown>> : [];
+    const items = files.map((f) => ({
+      title: str(f.name) || '(no name)',
+      meta: [str(f.kind), str(f.modified).slice(0, 10)].filter(Boolean).join(' · '),
+      ...(str(f.id) ? { ref: { kind: 'drive' as const, id: str(f.id), ...(str(f.link) ? { link: str(f.link) } : {}) } } : {}),
+    }));
+    return { kind: 'tool', title: files.length === 1 ? 'Drive: 1 file' : `Drive: ${files.length} files`, excerpt: items.slice(0, 3).map((i) => i.title).join(' · ') || 'No matching files.', ...(items.length ? { items } : {}) };
   }
   return undefined;
 }
