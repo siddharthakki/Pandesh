@@ -241,9 +241,36 @@ async function textOf(file: string, mimeType: string): Promise<{ text: string; h
   return null;
 }
 
+/**
+ * Build 279: the file id from what the user pasted. A bare id stays as it is; a Google Docs / Sheets / Slides / Drive link
+ * gives its id (…/d/<id>/…, …/folders/<id>, ?id=<id>). Only docs.google.com and drive.google.com links count: an id is
+ * never taken from another site's address. Null when there is no id.
+ */
+export function driveFileIdOf(input: unknown): string | null {
+  const raw = trimmedNonEmptyString(input);
+  if (!raw) return null;
+  if (/^[A-Za-z0-9_-]{1,200}$/.test(raw)) return raw;
+  let url: URL;
+  try { url = new URL(raw); } catch { return null; }
+  if (url.protocol !== 'https:' || !/^(docs|drive)\.google\.com$/i.test(url.hostname)) return null;
+  const fromPath = /\/(?:d|folders)\/([A-Za-z0-9_-]{10,200})(?:[/?#]|$)/.exec(url.pathname + '/');
+  const id = fromPath?.[1] ?? url.searchParams.get('id');
+  return id && /^[A-Za-z0-9_-]{10,200}$/.test(id) ? id : null;
+}
+
+/** Build 279: the Drive file ids of every Google Docs / Sheets / Slides / Drive link in a message, in order, once each. */
+export function googleDriveLinkIds(text: string | null | undefined): string[] {
+  const out: string[] = [];
+  for (const m of String(text ?? '').matchAll(/https:\/\/(?:docs|drive)\.google\.com\/[^\s<>"')\]]+/gi)) {
+    const id = driveFileIdOf(m[0]);
+    if (id && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
 async function runRead(args: Record<string, unknown>, deps: CallDeps): Promise<ToolExecutionResult> {
-  const fileId = trimmedNonEmptyString(args.fileId);
-  if (!fileId || !/^[A-Za-z0-9_-]{1,200}$/.test(fileId)) return invalidArgs('drive_read_file: "fileId" is required (the id from drive_search)');
+  const fileId = driveFileIdOf(args.fileId ?? args.url);
+  if (!fileId) return invalidArgs('drive_read_file: "fileId" is required (the id from drive_search, or the Google Docs/Sheets/Drive link the user gave, as is)');
   const maxChars = Math.min(MAX_READ_CHARS, Math.max(1_000, typeof args.maxChars === 'number' && Number.isFinite(args.maxChars) ? Math.floor(args.maxChars) : DEFAULT_READ_CHARS));
   const startAt = Math.max(0, typeof args.startAt === 'number' && Number.isFinite(args.startAt) ? Math.floor(args.startAt) : 0);
 

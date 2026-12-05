@@ -6,7 +6,7 @@
  *  - Hands: browser / desktop tools are Pandesh driving something on screen.
  */
 import type { StageCard, StageEdge, StageGraph, StageNode, StageNodeKind, StageTask } from '../stageTypes';
-import { ageText, columnOf, isOld } from '../../boardModel';
+import { ageText, columnOf, isStaleWorker } from '../../boardModel';
 
 // ------------------------------------------------------------------ skills (tool families)
 
@@ -122,14 +122,38 @@ export function stepsToTasks(steps: RunStepLike[], max = 3): StageTask[] {
   }));
 }
 
+/**
+ * Build 276: a markdown table as plain lines ("Downloads: 12 GB."), its header and the |:---| rule dropped. The owner saw
+ * "Folder Name Size :--- :---" in an answer card; voice read the same.
+ */
+export function tablesAsLines(text: string): string {
+  const cells = (line: string) => line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+  const isRule = (line: string) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line) || /^\s*\|\s*:?-{3,}:?\s*\|\s*$/.test(line);
+  const lines = text.split(/\r?\n/);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const isRow = /^\s*\|.*\|\s*$/.test(lines[i]);
+    if (isRow && i + 1 < lines.length && isRule(lines[i + 1])) { i++; continue; } // header + rule: the rows say it
+    if (isRule(lines[i])) continue;
+    if (isRow) {
+      const c = cells(lines[i]).filter(Boolean);
+      out.push(c.length > 1 ? `${c[0]}: ${c.slice(1).join(', ')}.` : `${c[0] ?? ''}`);
+      continue;
+    }
+    out.push(lines[i]);
+  }
+  return out.join('\n');
+}
+
 /** Text for speaking and captions: no code blocks, links or markdown marks. */
 export function speakable(text: string, max = 1200): string {
-  return text
+  return tablesAsLines(text)
     // Thinking-channel markers some local models leak into their text ("thought <channel|>", "<|channel|>").
     .replace(/\bthought\s*<\|?channel\|?>?/gi, ' ')
     .replace(/<\|?\/?(channel|message|start|end|think|thought)\|?>?/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' (code block) ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[─-╿]+/g, ' ') // tree and box lines (├──, └──)
     .replace(/[*_`#>|]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -145,6 +169,9 @@ export function isFiller(text: string): boolean { return FILLERS.has(text.toLowe
 export interface NeedsTaskInput { attemptId: string; title?: string | null; status: string; live: boolean; interrupted: boolean; conversationId?: string | null; createdAt?: string | null; cancellable?: boolean; cancelRequestedAt?: string | null }
 export interface NeedsWorkerInput { storyId: string; title: string; agent: string; state: 'failed' | 'awaiting_review'; reason: string; since: string; conversationId: string | null; canRetry: boolean }
 
+/** Build 276: a worker agent (OpenCode, Claude Code…) waiting for the owner's Allow, as Core lists it. */
+export interface NeedsApprovalInput { requestId: string; agentLabel: string; line: string; task: string; expiresAt: string; confidential: boolean }
+
 /** How many "needs you" cards the Stage shows at once; the rest are one "+N more" card that opens Work. */
 export const NEEDS_ON_STAGE = 3;
 
@@ -154,9 +181,19 @@ export const NEEDS_ON_STAGE = 3;
  * conversation on the Stage, where Core's own approval card appears with Allow / No); a worker gets "Review in chat" or,
  * when Core allows it, "Retry". The approval already shown for the open conversation is not repeated.
  */
-export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorkerInput[]; now: number; decisionShown?: boolean; shownAttemptId?: string | null; /** Build 271: cards the owner closed (they stay waiting in Work). */ dismissed?: ReadonlySet<string> }): StageCard[] {
+export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorkerInput[]; now: number; decisionShown?: boolean; shownAttemptId?: string | null; /** Build 271: cards the owner closed (they stay waiting in Work). */ dismissed?: ReadonlySet<string>; /** Build 276 */ approvals?: NeedsApprovalInput[] }): StageCard[] {
   const { now } = input;
   const items: Array<{ at: number; card: StageCard }> = [];
+  // Build 276: agent approvals first (they expire). Allow / Don't allow right here; a confidential one only opens Work, where the full card
+  // asks for the extra confirmation.
+  for (const a of input.approvals ?? []) {
+    items.push({ at: Number.MAX_SAFE_INTEGER, card: {
+      id: `needs:approval:${a.requestId}`, kind: 'decision',
+      meta: `Needs you · ${a.agentLabel} waits for your OK · expires ${new Date(a.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+      title: `Allow ${a.agentLabel}: ${a.task}`, body: a.line,
+      actions: a.confidential ? [{ id: 'work', label: 'Review in Work', primary: true }] : [{ id: 'allow', label: `Allow ${a.agentLabel}`, primary: true }, { id: 'refuse', label: "Don't allow" }, { id: 'work', label: 'Details' }],
+    } });
+  }
   const waiting = input.tasks.filter((t) => columnOf(t) === 'needs');
   for (const t of waiting) {
     // Core holds one pending approval at a time (not per chat) and the Stage already shows it with Allow / No: that task is not repeated.
@@ -172,10 +209,12 @@ export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorke
     } });
   }
   for (const w of input.workers) {
-    if (isOld(w.since, now)) continue; // over a week: Work's collapsed "Older" group, not "needs you"
+    if (isStaleWorker(w, now)) continue; // stopped over a day / waiting over a week: Work's collapsed "Older" group, not "needs you"
     const actions = [
       ...(w.state === 'failed' && w.canRetry ? [{ id: 'retry', label: 'Retry', primary: true }] : []),
       ...(w.conversationId ? [{ id: 'chat', label: w.state === 'failed' ? 'Open chat' : 'Review in chat', primary: w.state !== 'failed' }] : []),
+      // Build 276: the owner is done with a stopped task: it leaves Needs you everywhere (the card's × only hides it here).
+      ...(w.state === 'failed' ? [{ id: 'close', label: 'Close task' }] : []),
     ];
     items.push({ at: Date.parse(w.since) || 0, card: {
       id: `needs:worker:${w.storyId}`, kind: 'decision',
@@ -299,6 +338,16 @@ export function voiceCommand(text: string, decisionShown: boolean): 'stop' | 'ap
   return null;
 }
 // ------------------------------------------------------------------ Build 270: the conversation so far, and tasks in orbit
+
+/**
+ * Build 279: does this reply need the answer panel? Yes when the caption could not show it whole: longer than a caption
+ * (captionOf's 180 characters), or with structure (a list, a table, several lines). A short plain reply stays a caption.
+ */
+export function needsAnswerPanel(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  return t.length > 180 || /(^|\n)\s*(?:[-*]|\d+[.)])\s+\S/.test(t) || /(^|\n)\s*\|.*\|\s*(\n|$)/.test(t) || t.split('\n').filter((l) => l.trim()).length > 2;
+}
 
 /**
  * Earlier messages for the faint history above the captions: the last `max` user/assistant messages, oldest first, as plain

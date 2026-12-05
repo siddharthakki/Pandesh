@@ -230,8 +230,31 @@ export function getPairing(db: CoreDatabase, id: string): BridgePairing {
   return rowToPairing(row);
 }
 
+/**
+ * Build 277: the seat of the lead Claude Code session (the one that builds Pandesh with the owner) in the Room. The owner's click in
+ * the Pandesh app creates it (no code to type, nothing to copy); the token is handed to the desktop host only, which keeps it in
+ * Pandesh's own data folder. Connecting again replaces the token (the old one stops working at once); Disconnect revokes it.
+ * It authenticates like any pairing, and the Room maps it to "Claude Code (lead)", never to ChatGPT or the owner.
+ */
+export const ROOM_LEAD_PAIRING_ID = 'pair_room_lead';
+export function issueRoomLeadToken(db: CoreDatabase, now = Date.now()): { pairing: BridgePairing; token: string } {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const at = new Date(now).toISOString();
+  db.run(
+    `INSERT INTO bridge_pairings (id, label, extensionId, tokenHash, createdAt) VALUES (?, 'Claude Code (lead)', NULL, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET tokenHash = excluded.tokenHash, createdAt = excluded.createdAt, lastSeenAt = NULL, revokedAt = NULL, revokedReason = NULL`,
+    [ROOM_LEAD_PAIRING_ID, sha256(token), at],
+  );
+  return { pairing: getPairing(db, ROOM_LEAD_PAIRING_ID), token };
+}
+export function roomLeadStatus(db: CoreDatabase): { connected: boolean; lastSeenAt: string | null } {
+  const row = db.get<{ revokedAt: string | null; lastSeenAt: string | null }>('SELECT revokedAt, lastSeenAt FROM bridge_pairings WHERE id = ?', [ROOM_LEAD_PAIRING_ID]);
+  return { connected: Boolean(row && !row.revokedAt), lastSeenAt: row?.lastSeenAt ?? null };
+}
+
 export function listPairings(db: CoreDatabase): BridgePairing[] {
-  return db.all<Record<string, unknown>>('SELECT * FROM bridge_pairings ORDER BY createdAt DESC').map(rowToPairing);
+  // The Room's internal pairing (Build 273) has no token anyone holds; it is not a device the owner paired, so it is not listed.
+  return db.all<Record<string, unknown>>("SELECT * FROM bridge_pairings WHERE id != 'pair_room_internal' ORDER BY createdAt DESC").map(rowToPairing);
 }
 
 /** Resolves a pairing token. A revoked or unknown token never authenticates, so revocation is immediate. */

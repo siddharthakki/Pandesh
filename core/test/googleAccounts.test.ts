@@ -87,6 +87,31 @@ describe('Google accounts (Build 258)', () => {
     expect((await run('gmail_search', { query: 'x' }, ctx)).output).toBe('no Gmail access token available');
   });
 
+  it('Build 279: a pasted Drive link with no account named is tried on each account with Drive (main first) until one opens it', async () => {
+    const DRIVE = 'https://www.googleapis.com/auth/drive.readonly';
+    setGmailAccessToken('t1', later(), 'me@gmail.com', [DRIVE], { label: 'Personal' });
+    setGmailAccessToken('t2', later(), 'nodrive@gmail.com', [], { label: 'Old' });
+    setGmailAccessToken('t3', later(), 'me@company.com', [DRIVE], { label: 'Work' });
+    const tried: string[] = [];
+    const run = scopeGoogleExecutor(async (_name, args) => {
+      tried.push(getGmailAccountEmail()!);
+      return getGmailAccountEmail() === 'me@company.com'
+        ? { status: 'succeeded', exitCode: 0, output: `read ${String(args.fileId)}` }
+        : { status: 'failed', exitCode: null, output: 'File not found', resultCategory: 'drive_read_failed' };
+    });
+    const r = await run('drive_read_file', { fileId: 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOp/edit?gid=1#gid=1' }, ctx);
+    expect(tried).toEqual(['me@gmail.com', 'me@company.com']); // the account without Drive is skipped
+    expect(r).toMatchObject({ status: 'succeeded', output: expect.stringMatching(/^Google account: Work \(me@company\.com\)\n/) });
+    // Named account: exactly that one, no fallback.
+    tried.length = 0;
+    expect((await run('drive_read_file', { fileId: 'x1234567890', account: 'personal' }, ctx)).status).toBe('failed');
+    expect(tried).toEqual(['me@gmail.com']);
+    // Nobody can open it: one plain failure naming each account.
+    const none = scopeGoogleExecutor(async () => ({ status: 'failed', exitCode: null, output: 'File not found', resultCategory: 'drive_read_failed' }));
+    const n = await none('drive_read_file', { fileId: 'x1234567890' }, ctx);
+    expect(n.output).toMatch(/None of the connected Google accounts with Drive could open this file:\nPersonal \(me@gmail\.com\): File not found\nWork/);
+  });
+
   it('the turn fact appears only with two or more accounts', () => {
     setGmailAccessToken('t1', later(), 'me@gmail.com');
     expect(googleAccountsTurnFact()).toBeNull();
