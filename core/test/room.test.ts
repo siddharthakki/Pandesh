@@ -9,7 +9,7 @@ import { pendingApproval, listPendingApprovals } from '../domain/bridgeApprovals
 import type { BridgeRuntime } from '../runtime/kandev/pandaBridge';
 import { KandevClient } from '../runtime/kandev/kandevClient';
 import {
-  CHATGPT, OWNER, ROOM_MAX_DEPTH, ROOM_REPLIES_PER_HOUR, beginAssignment, claimReply, getRoomTask, listMessages, parseMentions, postMessage, proposeTask,
+  CHATGPT, OWNER, ROOM_MAX_DEPTH, ROOM_MAX_DEPTH_OWNER_PRESENT, ROOM_OWNER_PRESENT_MS, ROOM_REPLIES_PER_HOUR, ROOM_REPLIES_PER_HOUR_OWNER_PRESENT, roomLimits, beginAssignment, claimReply, getRoomTask, listMessages, parseMentions, postMessage, proposeTask,
   roomState, setPaused, acceptTask, openReplies,
 } from '../domain/room';
 import { assignRoomTask, roomPairing, resetRoomSyncThrottle, syncRoom, triggerMentions, ROOM_PAIRING_ID } from '../runtime/room/roomRuntime';
@@ -82,19 +82,35 @@ describe('Pause and the loop guard', () => {
     again.close();
   });
 
-  it(`a mention at depth ${ROOM_MAX_DEPTH} starts nothing and the owner is asked`, async () => {
-    const { message } = postMessage(db, OWNER, { body: '@opencode again', clientRequestId: 'req-000011', depth: ROOM_MAX_DEPTH });
+  it(`with the owner away, a mention at depth ${ROOM_MAX_DEPTH} starts nothing and the owner is asked`, async () => {
+    // The owner last posted 11 minutes ago: away.
+    postMessage(db, OWNER, { body: 'earlier', clientRequestId: 'req-old-01' }, new Date(Date.now() - (ROOM_OWNER_PRESENT_MS + 60_000)));
+    const { message } = postMessage(db, CHATGPT, { body: '@opencode again', clientRequestId: 'req-000011', depth: ROOM_MAX_DEPTH });
     await triggerMentions(rt, message);
     expect(listBridgeTasks(db)).toHaveLength(0);
-    expect(listMessages(db).messages.at(-1)!.body).toMatch(/stopped the chain here/);
+    expect(listMessages(db).messages.at(-1)!.body).toMatch(/stopped the chain\. Reply to continue \(while you are here they may go up to 8\)/);
+  });
+
+  it(`Build 278: while the owner is here the chain goes on past ${ROOM_MAX_DEPTH}, and still stops at ${ROOM_MAX_DEPTH_OWNER_PRESENT}`, async () => {
+    postMessage(db, OWNER, { body: 'I am here, please do not stop the chain', clientRequestId: 'req-here-01' });
+    expect(roomLimits(db)).toEqual({ ownerPresent: true, maxDepth: ROOM_MAX_DEPTH_OWNER_PRESENT, perHour: ROOM_REPLIES_PER_HOUR_OWNER_PRESENT });
+    const deeper = postMessage(db, CHATGPT, { body: '@opencode keep going', clientRequestId: 'req-here-02', depth: ROOM_MAX_DEPTH }).message;
+    await triggerMentions(rt, deeper);
+    expect(listBridgeTasks(db)).toHaveLength(1); // started: the owner is present
+    const limit = postMessage(db, CHATGPT, { body: '@opencode and again', clientRequestId: 'req-here-03', depth: ROOM_MAX_DEPTH_OWNER_PRESENT }).message;
+    await triggerMentions(rt, limit);
+    expect(listBridgeTasks(db)).toHaveLength(1);
+    expect(listMessages(db).messages.at(-1)!.body).toMatch(/8 times \(the limit while you are here\)/);
+    // Ten minutes later the owner counts as away again (stored rows; a restart changes nothing).
+    expect(roomLimits(db, new Date(Date.now() + ROOM_OWNER_PRESENT_MS + 1_000))).toMatchObject({ ownerPresent: false, maxDepth: ROOM_MAX_DEPTH });
   });
 
   it(`at most ${ROOM_REPLIES_PER_HOUR} replies an hour, counted from stored rows`, async () => {
     for (let i = 0; i < ROOM_REPLIES_PER_HOUR; i++) {
-      const m = postMessage(db, OWNER, { body: `filler ${i}`, clientRequestId: `req-fill-${i}` }).message;
+      const m = postMessage(db, CHATGPT, { body: `filler ${i}`, clientRequestId: `req-fill-${i}` }).message;
       claimReply(db, m.id, 'opencode', 1, 'answered', null);
     }
-    const { message } = postMessage(db, OWNER, { body: '@opencode one more', clientRequestId: 'req-000012' });
+    const { message } = postMessage(db, CHATGPT, { body: '@opencode one more', clientRequestId: 'req-000012' });
     await triggerMentions(rt, message);
     expect(listBridgeTasks(db)).toHaveLength(0);
     expect(listMessages(db).messages.at(-1)!.body).toMatch(/replies were started in the last hour/);
@@ -295,6 +311,80 @@ describe('HTTP: who is speaking is proven, not claimed', () => {
     expect(room.cards).toHaveLength(1);
     expect(room.cards[0]).toMatchObject({ messageId: msg.json.message.id, taskId: null, approval: { executor: 'claude', requestId: expect.stringMatching(/^apr_/) } });
     expect((await call('GET', '/v1/room?after=0', { pairing: gptToken })).json.cards).toBeUndefined();
+  });
+
+  it('Build 278: every reader sees who is answering, the phase, where the owner\'s card is, the limits and the reply timings; ChatGPT never the card', async () => {
+    const { token: gptToken } = redeemPairingCode(db, { code: createPairingCode(db).code, label: 'ChatGPT connector (test)' });
+    const msg = (await call('POST', '/v1/room/messages', { pairing: gptToken, body: { body: '@claude please confirm', clientRequestId: 'gpt-b278-1' } })).json.message;
+    resetRoomSyncThrottle();
+    const gpt = (await call('GET', '/v1/room?after=0', { pairing: gptToken })).json;
+    expect(gpt.working).toHaveLength(1);
+    expect(gpt.working[0]).toMatchObject({ agent: 'claude', replyTo: msg.id, replyToSeq: msg.seq, phase: 'waiting_for_you', waitingFor: expect.stringMatching(new RegExp(`Room › Chat, under message #${msg.seq}`)) });
+    expect(gpt.working[0].timing.line).toMatch(/waiting for you .* so far/);
+    expect(gpt.cards).toBeUndefined();
+    expect(gpt.workers).toMatchObject({ state: expect.any(String) });
+    expect(gpt.limits).toMatchObject({ ownerPresent: false, maxDepth: ROOM_MAX_DEPTH, ownerPresentMinutes: 10 });
+
+    // An answered reply carries its timing, keyed by the reply message id.
+    const { message } = postMessage(db, OWNER, { body: '@opencode hi', clientRequestId: 'req-b278-2' });
+    const { reply } = claimReply(db, message.id, 'opencode', 1, 'running', null);
+    const bridge = submitBridgeTask(db, roomPairing(db), { clientRequestId: `room-reply-${reply.id}`, instruction: 'q', intent: 'answer', sourceRef: { kind: 'chatgpt' } }).task;
+    db.run('UPDATE room_replies SET bridgeTaskId = ? WHERE id = ?', [bridge.id, reply.id]);
+    recordBridgeStatus(db, bridge.id, 'dispatching', 'Starting opencode.');
+    recordBridgeStatus(db, bridge.id, 'running', 'Working.');
+    recordBridgeStatus(db, bridge.id, 'verifying', 'Verifying the result.');
+    recordBridgeStatus(db, bridge.id, 'completed', 'Answered.', result('--- worker answer (its own words) ---\nHi!'));
+    resetRoomSyncThrottle();
+    const owner = (await call('GET', '/v1/room?after=0', { host: true })).json;
+    const answer = owner.messages.find((m: { author: { id: string } }) => m.author.id === 'opencode');
+    expect(answer.body).toBe('Hi!');
+    expect(owner.timings[answer.id]).toMatchObject({ finished: true, current: null, line: expect.stringMatching(/queue .* start .* answer \(model load \+ thinking\) .* check/) });
+    expect(owner.limits.ownerPresent).toBe(true); // the owner just posted
+  });
+});
+
+describe('Build 278: where a worker task\'s time went', () => {
+  it('splits the real 2026-12-05 Claude Code reply into waiting for you / queue / start / answer / check', async () => {
+    const { bridgeTiming, timingLine } = await import('../domain/bridgeTiming');
+    const cp = (createdAt: string, status: string, detail: string) => ({ createdAt: `2026-12-05T${createdAt}Z`, status, detail });
+    const t = bridgeTiming([
+      cp('20:09:36.779', 'received', 'Received from ChatGPT.'),
+      cp('20:09:36.779', 'awaiting_executor', 'Received. Choose an executor to start the work.'),
+      cp('20:09:45.289', 'awaiting_approval', 'Waiting for your approval in Pandesh to send this task to Claude Code.'),
+      cp('20:09:45.290', 'awaiting_executor', 'Waiting for your approval in Pandesh to send this task to Claude Code.'),
+      cp('20:10:09.467', 'awaiting_executor', 'Approved by host:jarvis for Claude Code only.'),
+      cp('20:10:17.706', 'dispatching', 'Starting claude.'),
+      cp('20:10:18.301', 'running', 'Claude Code is answering. No project is shared and it may not change any file.'),
+      cp('20:10:22.636', 'running', 'Working.'),
+      cp('20:10:32.767', 'verifying', 'Verifying the result.'),
+      cp('20:10:39.786', 'completed', 'Answered.'),
+    ])!;
+    expect(t.finished).toBe(true);
+    expect(t.current).toBeNull();
+    expect(t.phases).toEqual({ waiting_for_you: 24_178, queue: 40_927 - 24_178, start: 4_930, answer: 10_131, check: 7_019 });
+    expect(t.totalMs).toBe(63_007);
+    expect(timingLine(t)).toBe('63 s: waiting for you 24 s · queue 17 s · start 5 s · answer (model load + thinking) 10 s · check 7 s');
+    // In progress: the phase under way is timed up to now.
+    const live = bridgeTiming([cp('20:00:00.000', 'received', 'r'), cp('20:00:02.000', 'dispatching', 'Starting opencode.'), cp('20:00:03.000', 'running', 'Working.')], Date.parse('2026-12-05T20:00:13.000Z'))!;
+    expect(live).toMatchObject({ current: 'answer', finished: false, phases: { queue: 2_000, start: 1_000, answer: 10_000 } });
+    expect(timingLine(live)).toMatch(/answer \(model load \+ thinking\) 10 s so far/);
+  });
+
+  it('the worker coordinator says who started it: Pandesh, or already running', async () => {
+    const { startWorkerHost, recheckWorkerHost, resetWorkerHost, workerHostStatus } = await import('../runtime/kandev/workerHost');
+    resetWorkerHost();
+    let up = false;
+    const client = { healthy: async () => up, ensureRunning: async () => { up = true; } };
+    expect(await startWorkerHost(client)).toMatchObject({ state: 'ready', startedBy: 'pandesh' });
+    resetWorkerHost();
+    expect(await startWorkerHost({ healthy: async () => true, ensureRunning: async () => { throw new Error('not called'); } })).toMatchObject({ state: 'ready', startedBy: 'already_running' });
+    up = false;
+    await recheckWorkerHost({ healthy: async () => up }, Date.now() + 20_000);
+    expect(workerHostStatus()).toMatchObject({ state: 'unavailable', detail: expect.stringMatching(/stopped answering/) });
+    resetWorkerHost();
+    expect(await startWorkerHost({ healthy: async () => false, ensureRunning: async () => { throw new Error('launcher (scripts/kandev/start-kandev.ps1) was not found'); } }))
+      .toMatchObject({ state: 'unavailable', detail: expect.stringMatching(/launcher/) });
+    resetWorkerHost();
   });
 });
 

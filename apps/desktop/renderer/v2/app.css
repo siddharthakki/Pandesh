@@ -953,6 +953,19 @@ body.stage-panel .pstage-captions, body.stage-panel .pstage-cards, body.stage-pa
 }
 .room-cards { display: flex; flex-direction: column; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--line); max-height: 45%; overflow: auto; }
 .room-msg .approval-card.compact { margin-top: 6px; max-width: 520px; }
+/* Build 278: worker readiness and presence chips, reply timings, who is answering now. */
+.room-chip { font-size: 11.5px; padding: 3px 10px; border-radius: 999px; margin-right: 8px; background: var(--raised); color: var(--muted); white-space: nowrap; cursor: default; }
+.room-chip::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--faint); }
+.room-chip.ok::before { background: var(--verified); }
+.room-chip.busy::before { background: var(--attention); animation: roomPulse 1.2s ease-in-out infinite; }
+.room-chip.bad { color: var(--danger-ink); }
+.room-chip.bad::before { background: var(--danger); }
+.room-msg .who .seq { font-weight: 400; color: var(--faint-ink); margin-left: 6px; font-size: 11px; }
+.room-timing { font-size: 11px; color: var(--faint-ink); margin-top: 3px; }
+.room-working { display: flex; flex-direction: column; gap: 4px; padding: 6px 16px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.room-working .pulse { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; vertical-align: 0; animation: roomPulse 1.2s ease-in-out infinite; }
+@keyframes roomPulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .room-chip.busy::before, .room-working .pulse { animation: none; } }
 .room-member-list { padding: 8px 14px; display: flex; flex-direction: column; gap: 4px; overflow: auto; }
 .room-member-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .room-member-row:last-child { border-bottom: 0; }

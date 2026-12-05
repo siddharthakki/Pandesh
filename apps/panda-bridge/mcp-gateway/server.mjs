@@ -158,12 +158,20 @@ const errText = (r) => r.body?.error?.message ?? (typeof r.body === 'string' ? r
 const REQ = /^[\w.:-]{6,100}$/;
 const reqId = (args, prefix) => (typeof args.requestId === 'string' && REQ.test(args.requestId) ? `mcp-${args.requestId}` : `${prefix}-${Date.now()}-${rand(4)}`);
 const brief = (m) => ({ id: m.id, cursor: m.seq, from: m.author.label, kind: m.kind, text: m.body, ...(m.replyTo ? { replyTo: m.replyTo } : {}), ...(m.taskId ? { taskId: m.taskId } : {}), at: m.createdAt });
-const card = (t) => ({ taskId: t.id, title: t.title, status: t.status, ...(t.statusDetail ? { detail: t.statusDetail } : {}), assignee: t.assignee, interested: t.interested, proposedBy: t.proposedBy.label });
+const card = (t) => ({ taskId: t.id, title: t.title, status: t.status, ...(t.statusDetail ? { detail: t.statusDetail } : {}), assignee: t.assignee, interested: t.interested, proposedBy: t.proposedBy.label, ...(t.approvalPending ? { waitsForOwnerCard: 'the owner\'s Allow / Don\'t allow card is on this task in Pandesh › Work › Room (Board tab); only the owner can decide it' } : {}), ...(t.timing ? { timing: t.timing.line } : {}) });
+// Build 278: readiness of the worker coordinator, the chain limits now in force, and who is answering (with the phase and timing).
+const workers = (w) => (w ? { state: w.state, ...(w.detail ? { detail: w.detail } : {}), ...(w.startedBy ? { startedBy: w.startedBy } : {}), since: w.since } : undefined);
+const answering = (x) => ({ agent: x.label, replyToCursor: x.replyToSeq, phase: x.phase, ...(x.timing ? { timing: x.timing.line } : {}), ...(x.waitingFor ? { waitingFor: x.waitingFor } : {}) });
 async function roomTool(name, args, tok) {
   if (name === 'pandesh_room_read') {
     const after = Number.isFinite(Number(args.after)) ? Number(args.after) : 0;
     const r = await core('GET', `/v1/room?after=${after}`, null, tok); if (r.status !== 200) return fail(errText(r));
-    return ok({ paused: r.body.state.paused, members: r.body.members, tasks: r.body.tasks.map(card), messages: r.body.messages.map(brief), cursor: r.body.cursor });
+    const timings = r.body.timings ?? {};
+    return ok({
+      paused: r.body.state.paused, members: r.body.members, workers: workers(r.body.workers), limits: r.body.limits,
+      answering: (r.body.working ?? []).map(answering), tasks: r.body.tasks.map(card),
+      messages: r.body.messages.map((m) => ({ ...brief(m), ...(timings[m.id] ? { timing: timings[m.id].line } : {}) })), cursor: r.body.cursor,
+    });
   }
   if (name === 'pandesh_room_post') {
     const text = String(args.text ?? '').trim(); if (!text) return fail('text is required');

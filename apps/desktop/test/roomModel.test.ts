@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { applyMention, boardColumns, mentionMatches, mentionQuery, mergeMessages, taskActions, type RoomMessage, type RoomTask } from '../renderer-v2/src/roomModel';
+import { applyMention, boardColumns, mentionMatches, mentionQuery, mergeMessages, taskActions, workerChip, workingLine, type RoomMessage, type RoomTask } from '../renderer-v2/src/roomModel';
 import { WORK_TABS, placeOf, workTabOf } from '../renderer-v2/src/placesModel';
 
 const msg = (seq: number): RoomMessage => ({ seq, id: `m${seq}`, author: { kind: 'owner', id: 'owner', label: 'You' }, body: `b${seq}`, replyTo: null, mentions: [], taskId: null, depth: 0, kind: 'message', createdAt: '' });
@@ -48,5 +48,20 @@ describe('Build 273: Room screen model', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', '..', 'panda-bridge', 'mcp-gateway', 'server.mjs'), 'utf8');
     for (const t of ['pandesh_room_read', 'pandesh_room_post', 'pandesh_room_propose_task', 'pandesh_room_assign', 'pandesh_room_interest']) expect(src).toContain(`name: '${t}'`);
     expect(src).toMatch(/version: '0\.1\.9'/);
+  });
+});
+
+describe('Build 278: worker readiness and who is answering', () => {
+  it('says plainly whether workers are ready, and who started Kandev', () => {
+    expect(workerChip(undefined).label).toBe('Workers: not started yet');
+    expect(workerChip({ state: 'starting', detail: null, startedBy: null, since: '', checkedAt: null })).toMatchObject({ tone: 'busy' });
+    expect(workerChip({ state: 'ready', detail: null, startedBy: 'pandesh', since: '', checkedAt: null })).toMatchObject({ label: 'Workers ready', tone: 'ok', title: expect.stringMatching(/Pandesh started it/) });
+    expect(workerChip({ state: 'ready', detail: null, startedBy: 'already_running', since: '', checkedAt: null }).title).toMatch(/already running when Pandesh started/);
+    expect(workerChip({ state: 'unavailable', detail: 'launcher not found', startedBy: null, since: '', checkedAt: null })).toMatchObject({ tone: 'bad', title: 'launcher not found' });
+  });
+  it('a live line per answering agent, pointing at the card when it waits for the owner', () => {
+    const timing = { phases: {}, current: 'start' as const, totalMs: 12_400, finished: false, line: '' };
+    expect(workingLine({ agent: 'opencode', label: 'OpenCode', replyTo: 'm1', replyToSeq: 41, startedAt: '', phase: 'start', timing })).toBe('OpenCode is starting · 12 s');
+    expect(workingLine({ agent: 'claude', label: 'Claude Code', replyTo: 'm1', replyToSeq: 41, startedAt: '', phase: 'waiting_for_you' })).toBe('Claude Code is waiting for your Allow (the card is under message #41)');
   });
 });

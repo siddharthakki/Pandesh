@@ -16,6 +16,14 @@ export const ROOM_MAX_BODY = 8_000;
 export const ROOM_MAX_DEPTH = 3;
 /** At most this many mention replies are started per hour (counted from stored rows, so a restart does not reset it). */
 export const ROOM_REPLIES_PER_HOUR = 10;
+/**
+ * Build 278 (owner, 2026-12-05: "I am here, so please don't stop the chain"): while the owner has posted in the Room within
+ * ROOM_OWNER_PRESENT_MS, agents may answer each other deeper and more often. Still bounded: the owner watching is not a reason
+ * to let two agents talk forever.
+ */
+export const ROOM_OWNER_PRESENT_MS = 10 * 60_000;
+export const ROOM_MAX_DEPTH_OWNER_PRESENT = 8;
+export const ROOM_REPLIES_PER_HOUR_OWNER_PRESENT = 30;
 
 export type RoomAuthorKind = 'owner' | 'pandesh' | 'agent' | 'advisor';
 export interface RoomAuthor { kind: RoomAuthorKind; id: string; label: string }
@@ -268,6 +276,16 @@ export function openReplies(db: CoreDatabase): RoomReply[] {
 export function repliesInLastHour(db: CoreDatabase, now = new Date()): number {
   const r = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM room_replies WHERE room = ? AND state != 'skipped' AND createdAt > ?", [ROOM, new Date(now.getTime() - 3_600_000).toISOString()]);
   return Number(r?.n ?? 0);
+}
+/** Did the owner post a message in the Room within ROOM_OWNER_PRESENT_MS (stored rows, so a restart changes nothing)? */
+export function ownerPresent(db: CoreDatabase, now = new Date()): boolean {
+  return Boolean(db.get("SELECT 1 AS x FROM room_messages WHERE room = ? AND authorKind = 'owner' AND kind = 'message' AND createdAt > ? LIMIT 1",
+    [ROOM, new Date(now.getTime() - ROOM_OWNER_PRESENT_MS).toISOString()]));
+}
+/** How far agents may answer each other right now. */
+export function roomLimits(db: CoreDatabase, now = new Date()): { ownerPresent: boolean; maxDepth: number; perHour: number } {
+  const present = ownerPresent(db, now);
+  return { ownerPresent: present, maxDepth: present ? ROOM_MAX_DEPTH_OWNER_PRESENT : ROOM_MAX_DEPTH, perHour: present ? ROOM_REPLIES_PER_HOUR_OWNER_PRESENT : ROOM_REPLIES_PER_HOUR };
 }
 /** Creates the reply row once; a second call for the same (message, agent) returns the existing row. */
 export function claimReply(db: CoreDatabase, messageId: string, agent: string, depth: number, state: RoomReply['state'], detail: string | null, now = new Date()): { reply: RoomReply; created: boolean } {

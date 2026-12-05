@@ -88,6 +88,7 @@ import { localInstalledModels } from './runtime/escalation';
 import { residentModels } from './runtime/ollamaResidency';
 import { warmChatModelOnce } from './runtime/modelWarmup';
 import { KandevClient } from './runtime/kandev/kandevClient';
+import { startWorkerHost } from './runtime/kandev/workerHost';
 import { hasConnectorPermission, setConnectorPermission } from './domain/connectors';
 import { createCapabilityInventoryAdapter } from './runtime/capabilityInventory';
 import { createPcOrganizerAdapter } from './runtime/pcOrganizer';
@@ -628,9 +629,10 @@ async function main(): Promise<void> {
     // probe ("claude is not usable in Kandev: probing"). Nothing runs in it; a PC without the launcher just logs why.
     if (process.env.KARKEDIKHA_KANDEV_AUTOSTART !== '0') {
       const kandevTimer = setTimeout(() => {
-        void new KandevClient().ensureRunning()
-          .then(() => redactedLog('kandev: ready for worker agents'))
-          .catch((err) => redactedLog(`kandev: not started (${err instanceof Error ? err.message : String(err)})`));
+        // Build 278: through workerHost, so the Room can show whether workers are ready and who started Kandev.
+        void startWorkerHost(new KandevClient()).then((s) => redactedLog(s.state === 'ready'
+          ? `kandev: ready for worker agents (${s.startedBy === 'pandesh' ? 'started by Pandesh' : 'already running when Pandesh started'})`
+          : `kandev: not started (${s.detail ?? s.state})`));
       }, 20_000);
       kandevTimer.unref();
     }

@@ -42,7 +42,10 @@ const id = () => `lead-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
 if (cmd === 'read') {
   const r = await call('GET', `/v1/room?after=${Number(arg('--after') ?? 0)}&limit=200`);
   for (const t of r.tasks.filter((x) => x.status !== 'done').slice(-12)) console.log(`[task ${t.id}] ${t.status.toUpperCase()} "${t.title}"${t.assignee ? ` · ${t.assignee}` : ''}${t.approvalPending ? ' · waits for the owner\'s card' : ''}${t.statusDetail ? ` · ${t.statusDetail.slice(0, 160)}` : ''}`);
-  for (const m of r.messages) console.log(`\n#${m.seq} ${m.createdAt.slice(11, 16)}Z ${m.author.label}${m.kind !== 'message' ? ` (${m.kind})` : ''} [${m.id}]\n${m.body}`);
+  if (r.workers) console.log(`[workers] ${r.workers.state}${r.workers.startedBy ? ` (${r.workers.startedBy})` : ''}${r.workers.detail ? ` · ${r.workers.detail}` : ''}`);
+  if (r.limits) console.log(`[limits] owner ${r.limits.ownerPresent ? 'present' : 'away'} · depth ${r.limits.maxDepth} · ${r.limits.perHour}/h`);
+  for (const x of r.working ?? []) console.log(`[answering] ${x.label} · ${x.phase}${x.timing ? ` · ${x.timing.line}` : ''}`);
+  for (const m of r.messages) console.log(`\n#${m.seq} ${m.createdAt.slice(11, 16)}Z ${m.author.label}${m.kind !== 'message' ? ` (${m.kind})` : ''} [${m.id}]\n${m.body}${r.timings?.[m.id] ? `\n  (${r.timings[m.id].line})` : ''}`);
   console.log(`\ncursor=${r.cursor}`);
 } else if (cmd === 'post') {
   if (!a1) fail('post needs the text');

@@ -11,14 +11,16 @@ import type { ApiContext, ApiResult } from './context';
 import { CoreError } from '../domain/errors';
 import { ROOM_LEAD_PAIRING_ID, authenticatePairing, issueRoomLeadToken, revokePairing, roomLeadStatus } from '../domain/pandaBridge';
 import { listPendingApprovals, pendingApproval } from '../domain/bridgeApprovals';
-import { getBridgeTask } from '../domain/pandaBridge';
+import { getBridgeTask, listCheckpoints } from '../domain/pandaBridge';
+import { bridgeTiming, timingLine } from '../domain/bridgeTiming';
 import { KandevClient } from '../runtime/kandev/kandevClient';
+import { recheckWorkerHost, workerHostStatus } from '../runtime/kandev/workerHost';
 import { bridgeServices } from '../runtime/kandev/bridgeServices';
 import type { BridgeRuntime } from '../runtime/kandev/pandaBridge';
 import type { RuntimeExecutor } from '../runtime/executor';
 import {
-  CHATGPT, LEAD, OWNER, ROOM_COLUMNS, ROOM_MEMBERS, STATUS_LABEL, acceptTask, expressInterest, getRoomTask, listMessages, listRoomTasks, postMessage, proposeTask,
-  roomState, setPaused, type RoomAuthor,
+  CHATGPT, LEAD, OWNER, ROOM_COLUMNS, ROOM_MEMBERS, ROOM_OWNER_PRESENT_MS, STATUS_LABEL, acceptTask, expressInterest, getMessage, getRoomTask, listMessages, listRoomTasks,
+  memberAuthor, openReplies, postMessage, proposeTask, roomLimits, roomState, setPaused, type RoomAuthor,
 } from '../domain/room';
 import { ROOM_INTENTS, ROOM_PAIRING_ID, assignRoomTask, syncRoom, triggerMentions, type RoomIntent } from '../runtime/room/roomRuntime';
 
@@ -68,12 +70,49 @@ function roomCards(ctx: ApiContext) {
   return out;
 }
 
+const timingOf = (ctx: ApiContext, bridgeTaskId: string | null) => {
+  if (!bridgeTaskId) return null;
+  const t = bridgeTiming(listCheckpoints(ctx.db, bridgeTaskId, 1000));
+  return t ? { ...t, line: timingLine(t) } : null;
+};
+
 function boardTasks(ctx: ApiContext) {
   const host = isHost(ctx);
   return listRoomTasks(ctx.db).map((t) => {
     const card = t.bridgeTaskId && (t.status === 'assigned' || t.status === 'review') ? pendingApproval(ctx.db, t.bridgeTaskId) : null;
-    return card ? { ...t, approvalPending: true, ...(host ? { approval: card } : {}) } : t;
+    const timing = t.status !== 'open' && t.status !== 'done' ? timingOf(ctx, t.bridgeTaskId) : null;
+    return { ...t, ...(timing ? { timing } : {}), ...(card ? { approvalPending: true, ...(host ? { approval: card } : {}) } : {}) };
   });
+}
+
+/**
+ * Build 278: who is answering right now and which phase it is in (waiting for the owner's card, queue, start, answer, check), for every
+ * reader. A reply that waits for the owner says exactly where the card is, so ChatGPT can point the owner at it: approving stays the
+ * owner's click in Pandesh (ChatGPT can never decide a card).
+ */
+function workingReplies(ctx: ApiContext) {
+  return openReplies(ctx.db).map((r) => {
+    let seq: number | null = null;
+    try { seq = getMessage(ctx.db, r.messageId).seq; } catch { /* message gone */ }
+    const timing = timingOf(ctx, r.bridgeTaskId);
+    const card = r.bridgeTaskId ? pendingApproval(ctx.db, r.bridgeTaskId) : null;
+    return {
+      agent: r.agent, label: memberAuthor(r.agent).label, replyTo: r.messageId, replyToSeq: seq, startedAt: r.createdAt,
+      phase: card ? 'waiting_for_you' : timing?.current ?? 'queue', ...(timing ? { timing } : {}),
+      ...(card ? { waitingFor: `the owner's Allow / Don't allow card in Pandesh › Work › Room › Chat, under message #${seq ?? '?'}` } : {}),
+    };
+  });
+}
+
+/** Mention replies already given, with where their time went, keyed by the reply message id. */
+function replyTimings(ctx: ApiContext, messageIds: string[]) {
+  const out: Record<string, NonNullable<ReturnType<typeof timingOf>>> = {};
+  for (const id of messageIds) {
+    const r = ctx.db.get<{ bridgeTaskId: string | null }>('SELECT bridgeTaskId FROM room_replies WHERE replyMessageId = ?', [id]);
+    const t = r ? timingOf(ctx, r.bridgeTaskId) : null;
+    if (t) out[id] = t;
+  }
+  return out;
 }
 
 export function registerRoomRoutes(router: Router<ApiContext, ApiResult>, options: RoomRouteOptions): void {
@@ -86,12 +125,19 @@ export function registerRoomRoutes(router: Router<ApiContext, ApiResult>, option
   router.get('/v1/room', async (ctx) => {
     author(ctx);
     await sync(ctx);
+    await recheckWorkerHost(kandev);
     const { messages, cursor } = listMessages(ctx.db, { after: after(ctx), limit: Number(ctx.query.get('limit') ?? 100) });
+    const limits = roomLimits(ctx.db);
     return ok(200, {
       room: 'engineering', state: roomState(ctx.db),
       members: ROOM_MEMBERS.map(({ id, label, role, note }) => ({ id, label, role, mention: `@${id}`, ...(note ? { note } : {}) })),
       columns: ROOM_COLUMNS.map(id => ({ id, label: STATUS_LABEL[id] })),
       tasks: boardTasks(ctx), messages, cursor,
+      // Build 278: worker readiness, the chain limits in force, who is answering now, and the timing of replies in this page.
+      workers: workerHostStatus(),
+      limits: { ...limits, ownerPresentMinutes: ROOM_OWNER_PRESENT_MS / 60_000 },
+      working: workingReplies(ctx),
+      timings: replyTimings(ctx, messages.filter(m => m.author.kind === 'agent').map(m => m.id)),
       ...(isHost(ctx) ? { lead: roomLeadStatus(ctx.db), cards: roomCards(ctx) } : {}),
     });
   });

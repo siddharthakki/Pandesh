@@ -5,7 +5,7 @@ import { AgentApprovalCard } from './AgentApprovalCard';
 import { Markdown } from './markdown';
 import { onAgentApprovalsChanged } from './agentApprovals';
 import {
-  applyMention, boardColumns, initialsOf, mentionMatches, mentionQuery, mergeMessages, newRequestId, taskActions, toneOf,
+  applyMention, boardColumns, initialsOf, mentionMatches, mentionQuery, mergeMessages, newRequestId, taskActions, toneOf, workerChip, workingLine,
   type RoomData, type RoomMember, type RoomMessage, type RoomTask,
 } from './roomModel';
 
@@ -121,6 +121,14 @@ export function Room(_props: { narrow: boolean }) {
       <div className="topbar">
         <span className="title" style={{ color: 'var(--ink)', fontWeight: 600 }}>Engineering Room</span>
         <span className="grow" />
+        {data && (() => { const c = workerChip(data.workers); return <span className={`room-chip ${c.tone}`} title={c.title} role="status">{c.label}</span>; })()}
+        {data?.limits && (
+          <span className="room-chip quiet" title={data.limits.ownerPresent
+            ? `You posted in the last ${data.limits.ownerPresentMinutes} minutes, so agents may answer each other up to ${data.limits.maxDepth} times (${data.limits.perHour} replies an hour).`
+            : `Nobody has posted for ${data.limits.ownerPresentMinutes} minutes, so agents answer each other at most ${data.limits.maxDepth} times. Post anything to give them more room.`}>
+            {data.limits.ownerPresent ? 'You are here' : 'You are away'}
+          </span>
+        )}
         <button type="button" className={`btn small${paused ? ' primary' : ''}`} disabled={!data || busy === 'pause'} aria-pressed={paused}
           title={paused ? 'Agents answer @mentions again' : 'Stop agents answering @mentions until you resume'}
           onClick={() => void act('pause', () => call('roomPause', { paused: !paused }))}>{paused ? 'Resume room' : 'Pause room'}</button>
@@ -155,8 +163,9 @@ export function Room(_props: { narrow: boolean }) {
                   <Avatar id={m.author.id} label={m.author.label} />
                   <div style={{ minWidth: 0 }}>
                     {parent && <div className="reply-to">↳ {parent.author.label}: {parent.body}</div>}
-                    <div className="who" style={{ color: toneOf(m.author.id) }}>{m.author.label}<span className="role">{memberOf(m.author.id)?.role}</span><time dateTime={m.createdAt}>{timeOf(m.createdAt)}</time></div>
+                    <div className="who" style={{ color: toneOf(m.author.id) }}>{m.author.label}<span className="role">{memberOf(m.author.id)?.role}</span><time dateTime={m.createdAt}>{timeOf(m.createdAt)}</time><span className="seq">#{m.seq}</span></div>
                     <Text body={m.body} />
+                    {data?.timings?.[m.id] && <div className="room-timing" title="Where this reply's time went (measured by Pandesh)">{data.timings[m.id]!.line}</div>}
                     <div className="acts"><button type="button" onClick={() => { setReplyTo(m); box.current?.focus(); }}>Reply</button></div>
                     {cardsFor(m.id).map((c) => <AgentApprovalCard key={c.approval.requestId} approval={c.approval} compact />)}
                   </div>
@@ -164,6 +173,11 @@ export function Room(_props: { narrow: boolean }) {
               );
             })}
           </div>
+          {(data?.working ?? []).length > 0 && (
+            <div className="room-working" role="status" aria-live="polite">
+              {data!.working!.map((x) => <div key={`${x.replyTo}:${x.agent}`} title={x.timing?.line}><span className="pulse" style={{ background: toneOf(x.agent) }} aria-hidden="true" />{workingLine(x)}</div>)}
+            </div>
+          )}
           {looseCards.length > 0 && (
             <div className="room-cards" aria-label="Waiting for your Allow">
               {looseCards.map((c) => <AgentApprovalCard key={c.approval.requestId} approval={c.approval} compact />)}
@@ -265,6 +279,7 @@ function TaskCard({ task, members, busy, act }: { task: RoomTask; members: RoomM
         {task.interested.length > 0 && <span>· wants it: {task.interested.map(label).join(', ')}</span>}
       </div>
       {(task.statusDetail || task.detail) && <div className="detail">{task.statusDetail ?? task.detail}</div>}
+      {task.timing && <div className="room-timing">{task.timing.line}</div>}
       {task.approval && <AgentApprovalCard approval={task.approval} compact />}
       {actions.length > 0 && (
         <div className="acts">

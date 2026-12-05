@@ -15,7 +15,7 @@ import { getBridgeTask, getPairing, listCheckpoints, submitBridgeTask, type Brid
 import { pendingApproval } from '../../domain/bridgeApprovals';
 import { cancelBridgeTask, dispatchBridgeTask, redactPaths, refreshBridgeTask, type BridgeRuntime } from '../kandev/pandaBridge';
 import {
-  PANDESH, ROOM_MAX_DEPTH, ROOM_MEMBERS, ROOM_REPLIES_PER_HOUR, STATUS_LABEL, beginAssignment, claimReply, expressInterest, getMessage, getRoomTask,
+  PANDESH, ROOM_MAX_DEPTH_OWNER_PRESENT, ROOM_MEMBERS, ROOM_OWNER_PRESENT_MS, STATUS_LABEL, roomLimits, beginAssignment, claimReply, expressInterest, getMessage, getRoomTask,
   linkBridgeTask, listRoomTasks, memberAuthor, openReplies, postMessage, recentMessages, recordTransition, repliesInLastHour, roomState, updateReply,
   type RoomAuthor, type RoomMessage, type RoomReply, type RoomTask, type RoomTaskStatus,
 } from '../../domain/room';
@@ -152,10 +152,15 @@ export async function triggerMentions(rt: BridgeRuntime, msg: RoomMessage): Prom
   for (const agent of msg.mentions) {
     const member = ROOM_MEMBERS.find(m => m.id === agent);
     if (!member?.executor || agent === msg.author.id) continue;
+    // Build 278: deeper and more often while the owner is active in the Room; the short limits when nobody is watching.
+    const limits = roomLimits(db);
     let skip: string | null = null;
     if (roomState(db).paused) skip = `The room is paused, so @${agent} was not started.`;
-    else if (msg.depth >= ROOM_MAX_DEPTH) skip = `The agents have answered each other ${ROOM_MAX_DEPTH} times, so I stopped the chain here. Reply to continue.`;
-    else if (repliesInLastHour(db) >= ROOM_REPLIES_PER_HOUR) skip = `${ROOM_REPLIES_PER_HOUR} agent replies were started in the last hour, so @${agent} waits. Mention again later.`;
+    else if (msg.depth >= limits.maxDepth) {
+      skip = limits.ownerPresent
+        ? `The agents have answered each other ${limits.maxDepth} times (the limit while you are here), so I stopped the chain. Reply to continue.`
+        : `The agents have answered each other ${limits.maxDepth} times and you have not posted in the last ${ROOM_OWNER_PRESENT_MS / 60_000} minutes, so I stopped the chain. Reply to continue (while you are here they may go up to ${ROOM_MAX_DEPTH_OWNER_PRESENT}).`;
+    } else if (repliesInLastHour(db) >= limits.perHour) skip = `${limits.perHour} agent replies were started in the last hour, so @${agent} waits. Mention again later.`;
     const { reply, created } = claimReply(db, msg.id, agent, msg.depth + 1, skip ? 'skipped' : 'pending', skip);
     if (skip) {
       if (created) postMessage(db, PANDESH, { body: skip, clientRequestId: `skip:${reply.id}`, replyTo: msg.id, depth: msg.depth, kind: 'system' });

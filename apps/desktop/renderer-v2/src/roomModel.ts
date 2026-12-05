@@ -15,7 +15,13 @@ export interface RoomTask {
   interested: string[]; proposedBy: { id: string; label: string }; assignment: number; bridgeTaskId: string | null; createdAt: string; updatedAt: string;
   /** Build 276: a worker's approval card waits on this task (the owner gets the card itself; ChatGPT only this flag). */
   approvalPending?: boolean; approval?: BridgeApproval;
+  /** Build 278: where the worker's time went (from Core's checkpoints). */
+  timing?: RoomTiming;
 }
+export type TimingPhase = 'waiting_for_you' | 'queue' | 'start' | 'answer' | 'check';
+export interface RoomTiming { phases: Partial<Record<TimingPhase, number>>; current: TimingPhase | null; totalMs: number; finished: boolean; line: string }
+export interface WorkerHost { state: 'not_checked' | 'starting' | 'ready' | 'unavailable'; detail: string | null; startedBy: 'pandesh' | 'already_running' | null; since: string; checkedAt: string | null }
+export interface RoomWorking { agent: string; label: string; replyTo: string; replyToSeq: number | null; startedAt: string; phase: TimingPhase; timing?: RoomTiming; waitingFor?: string }
 export interface RoomMember { id: string; label: string; role: string; mention: string; note?: string }
 export interface RoomData {
   room: string; state: { paused: boolean; pausedAt: string | null }; members: RoomMember[];
@@ -23,6 +29,31 @@ export interface RoomData {
   /** Build 277 (owner only): the lead Claude Code's seat, and the approval cards the Room caused, linked to their message or task. */
   lead?: { connected: boolean; lastSeenAt: string | null };
   cards?: Array<{ approval: BridgeApproval; messageId: string | null; taskId: string | null }>;
+  /** Build 278: the worker coordinator's readiness, the chain limits now in force, who is answering, and reply timings by message id. */
+  workers?: WorkerHost;
+  limits?: { ownerPresent: boolean; maxDepth: number; perHour: number; ownerPresentMinutes: number };
+  working?: RoomWorking[];
+  timings?: Record<string, RoomTiming>;
+}
+
+/** The Room's worker chip: one short word, a tone, and the whole story on hover. */
+export function workerChip(w: WorkerHost | undefined): { label: string; tone: 'ok' | 'busy' | 'bad' | 'quiet'; title: string } {
+  if (!w || w.state === 'not_checked') return { label: 'Workers: not started yet', tone: 'quiet', title: 'The worker coordinator (Kandev) starts with the first request to Claude Code or OpenCode.' };
+  if (w.state === 'starting') return { label: 'Workers starting…', tone: 'busy', title: 'Starting the worker coordinator (Kandev). Requests wait for it.' };
+  if (w.state === 'ready') {
+    const who = w.startedBy === 'pandesh' ? 'Pandesh started it' : w.startedBy === 'already_running' ? 'it was already running when Pandesh started' : 'running';
+    return { label: 'Workers ready', tone: 'ok', title: `Claude Code and OpenCode can be asked (Kandev: ${who}).` };
+  }
+  return { label: 'Workers not available', tone: 'bad', title: w.detail ?? 'The worker coordinator (Kandev) is not answering.' };
+}
+
+const PHASE_WORD: Record<TimingPhase, string> = { waiting_for_you: 'waiting for your Allow', queue: 'in the queue', start: 'starting', answer: 'thinking', check: 'checking the answer' };
+const secs = (ms: number) => (ms < 90_000 ? `${Math.max(1, Math.round(ms / 1000))} s` : `${Math.floor(ms / 60_000)} min`);
+/** "OpenCode is starting · 12 s" (live, from the phase Core reports). */
+export function workingLine(x: RoomWorking): string {
+  const t = x.timing ? ` · ${secs(x.timing.totalMs)}` : '';
+  if (x.phase === 'waiting_for_you') return `${x.label} is waiting for your Allow${x.replyToSeq ? ` (the card is under message #${x.replyToSeq})` : ''}${t}`;
+  return `${x.label} is ${PHASE_WORD[x.phase]}${t}`;
 }
 
 /** Adds a newer page to what is shown: by seq, each message once, oldest first, at most `keep`. */
