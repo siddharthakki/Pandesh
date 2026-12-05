@@ -290,7 +290,13 @@ set "KARKEDIKHA_MODEL_ROUTING_POLICY=local-only"
 ${gwsStaged ? 'set "KARKEDIKHA_GWS_BIN=%ROOT%\\runtime\\gws\\gws.exe"\n' : ''}if not defined KARKEDIKHA_DESKTOP_DATA_DIR set "KARKEDIKHA_DESKTOP_DATA_DIR=%LOCALAPPDATA%\\KarkeDikha\\desktop"
 if not defined KARKEDIKHA_DESKTOP_HOST_LOG set "KARKEDIKHA_DESKTOP_HOST_LOG=%ROOT%\\.tmp\\desktop-host.log"
 if not exist "%ROOT%\\.tmp" mkdir "%ROOT%\\.tmp"
-start "" "%ROOT%\\electron\\electron.exe" "%ROOT%\\app"
+rem Build 271: start Pandesh.exe (the installed copy the shortcuts and autostart use) when it exists. On 2026-12-05 the
+rem freshly written electron.exe hung inside Windows process creation while the byte-identical Pandesh.exe started at once.
+if exist "%ROOT%\\electron\\Pandesh.exe" (
+  start "" "%ROOT%\\electron\\Pandesh.exe" "%ROOT%\\app"
+) else (
+  start "" "%ROOT%\\electron\\electron.exe" "%ROOT%\\app"
+)
 endlocal
 `;
 fs.writeFileSync(path.join(outDir, 'Launch-Pandesh.cmd'), launchCmd.replace(/\n/g, '\r\n'));
