@@ -22,6 +22,15 @@ describe('Launcher and desktop profile consistency', () => {
     expect(portableScript).not.toContain('jarvis-desktop');
   });
 
+  it('Build 271: starts Pandesh.exe (what the shortcuts use) when installed, electron.exe only as the portable fallback', () => {
+    const portableScript = fs.readFileSync(packagePortablePath, 'utf8');
+    const preferred = portableScript.indexOf('if exist "%ROOT%\\\\electron\\\\Pandesh.exe"');
+    const fallback = portableScript.indexOf('start "" "%ROOT%\\\\electron\\\\electron.exe"');
+    expect(preferred).toBeGreaterThan(0);
+    expect(fallback).toBeGreaterThan(preferred);
+    expect(portableScript).toContain('start "" "%ROOT%\\\\electron\\\\Pandesh.exe" "%ROOT%\\\\app"');
+  });
+
   it('preserves explicit KARKEDIKHA_DESKTOP_DATA_DIR override for isolated tests', () => {
     const portableScript = fs.readFileSync(packagePortablePath, 'utf8');
     // Must be conditional ("if not defined"), allowing smoke and acceptance harnesses to isolate their data

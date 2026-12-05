@@ -15,7 +15,7 @@ import type { Overview } from '../../Board';
 import { Stage } from '../Stage';
 import { createStageController } from '../stageModel';
 import type { StageGraph } from '../stageTypes';
-import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, needsCards, newSentences, satellitesOf, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
+import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, needsCards, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
 export interface LiveStageProps {
@@ -230,7 +230,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const decision = pendingDecision(snapshot);
   useEffect(() => {
     for (const c of controller.getState().cards) if (c.id.startsWith('approval:') && c.id !== `approval:${decision?.approvalId}`) d({ type: 'uncard', id: c.id });
-    if (!decision) return;
+    if (!decision || dismissed.has(`approval:${decision.approvalId}`)) return;
     d({ type: 'card', card: {
       id: `approval:${decision.approvalId}`, kind: 'decision', meta: 'Needs you', title: decision.title,
       body: decision.detail || decision.rows.filter(([k]) => k !== 'Action' && k !== 'Tool').map(([k, v]) => `${k}: ${v}`).join(' · '),
@@ -258,6 +258,8 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       const { artifactId, ...shown } = card;
       opens.current.set(shown.id, { url: a.preview?.url, artifactId });
       d({ type: 'card', card: shown });
+      // Build 271: the important mails / next events it listed fly out as cards of their own.
+      for (const item of toolItemCards(a, s.toolName, (x) => maskSecrets(x).text)) d({ type: 'card', card: item });
       // The picture itself, through the host's verified preview (it checks the file before returning the bytes).
       if (artifactId) void api.loadArtifactPreview(artifactId).then((p) => {
         if (p.artifact.kind === 'image' && controller.getState().cards.some((c) => c.id === shown.id)) d({ type: 'card', card: { ...shown, imageUrl: p.dataUrl } });
@@ -267,10 +269,12 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
 
   // ---------------------------------------------------------------- Build 267: everything waiting on the owner, as cards
   const [needsNotes, setNeedsNotes] = useState<Record<string, string>>({});
+  /** Build 271: cards the owner closed. Closing never decides anything: an approval still waits in Work. */
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     const want = needsCards({
       tasks: overview.data?.tasks ?? [], workers: overview.data?.workers ?? [], now: Date.now(),
-      decisionShown: Boolean(decision), shownAttemptId: snapshot?.attemptId ?? null,
+      decisionShown: Boolean(decision), shownAttemptId: snapshot?.attemptId ?? null, dismissed,
     }).map((c) => (needsNotes[c.id] ? { ...c, body: needsNotes[c.id] } : c));
     const have = controller.getState().cards.filter((c) => c.id.startsWith('needs:'));
     for (const c of have) if (!want.some((w) => w.id === c.id)) d({ type: 'uncard', id: c.id });
@@ -278,12 +282,19 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       const old = have.find((h) => h.id === c.id);
       if (!old || JSON.stringify(old) !== JSON.stringify(c)) d({ type: 'card', card: c }); // only when something changed
     }
-  }, [overview.data, decision?.approvalId, snapshot?.attemptId, needsNotes]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [overview.data, decision?.approvalId, snapshot?.attemptId, needsNotes, dismissed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onNeeds = async (cardId: string, actionId: string) => {
     const note = (text: string) => setNeedsNotes((n) => ({ ...n, [cardId]: text }));
     if (actionId === 'work') { onGo('work'); return; }
     const [, kind, id] = cardId.split(':');
+    if (kind === 'task' && actionId === 'cancel') {
+      // Core decides: it either records the stop request or says the task can no longer be stopped.
+      try { const r = await api.cancelTask(id); note(r.requested ? 'Cancel requested. Waiting for Core to confirm.' : 'Core says this task can no longer be cancelled.'); }
+      catch (err) { note(`Cancel was refused: ${errorText(err)}`); }
+      overview.refresh();
+      return;
+    }
     if (kind === 'task') {
       const t = (overview.data?.tasks ?? []).find((x) => x.attemptId === id);
       if (!t?.conversationId) { onGo('work'); return; }
@@ -329,6 +340,22 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
         refresh();
       }
     } catch (err) { setNotice(errorText(err)); }
+  };
+
+  const onDismiss = (cardId: string) => {
+    d({ type: 'uncard', id: cardId });
+    if (cardId === 'review') { pendingReview.current = null; return; } // what was heard is dropped, never sent
+    if (cardId.startsWith('approval:') || cardId.startsWith('needs:')) {
+      setDismissed((s) => new Set(s).add(cardId));
+      if (cardId.startsWith('approval:')) setNotice('Hidden. It still waits for your OK: Work shows it.');
+    }
+  };
+  const stopRun = async () => {
+    const running = latest.current.running;
+    if (!running) return;
+    voice.stopSpeaking();
+    try { const r = await api.cancelTask(running); setNotice(r.requested ? 'Stop requested. Waiting for Core to confirm.' : 'Core says that task can no longer be stopped.'); }
+    catch (err) { setNotice(errorText(err)); }
   };
 
   latest.current = { decision, running: snapshot?.running && snapshot.attemptId ? snapshot.attemptId : null, onAction };
@@ -390,6 +417,8 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       onAction={(c, a) => void onAction(c, a)}
       onOpenNode={(node) => d({ type: 'card', card: { id: `open:${node.id}`, kind: node.kind === 'mail' ? 'mail' : node.kind === 'file' ? 'file' : node.kind === 'task' ? 'task' : 'text', meta: `${node.summary ?? node.kind}${node.when ? ` · ${node.when}` : ''}`, title: node.label, sourceNodeId: node.id } })}
       history={showHistory ? history : undefined}
+      onDismiss={onDismiss}
+      onStopRun={snapshot?.running ? () => void stopRun() : undefined}
       satellites={satellites}
       onStopSatellite={(id) => void stopSatellite(id)}
       onOpenSatellite={(id) => void openSatellite(id)}

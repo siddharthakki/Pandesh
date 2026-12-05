@@ -72,9 +72,20 @@ export function sliceMelWindow(melFrames, ndx) {
 }
 
 const ort = resolveOrt();
-const mel = await ort.InferenceSession.create(path.join(modelDir, 'melspectrogram.onnx'));
-const emb = await ort.InferenceSession.create(path.join(modelDir, 'embedding_model.onnx'));
-const wake = await ort.InferenceSession.create(path.join(modelDir, 'hey_jarvis_v0.1.onnx'));
+/**
+ * Build 271: the three models are tiny (about 4 ms of work per 80 ms of audio). With ONNX Runtime's defaults each
+ * session starts a thread pool the size of the CPU whose idle threads spin, which kept about 5.5 cores busy all day just
+ * listening. One thread per session, no spinning.
+ */
+const SESSION_OPTIONS = {
+  intraOpNumThreads: 1,
+  interOpNumThreads: 1,
+  executionMode: 'sequential',
+  extra: { session: { intra_op: { allow_spinning: '0' }, inter_op: { allow_spinning: '0' } } },
+};
+const mel = await ort.InferenceSession.create(path.join(modelDir, 'melspectrogram.onnx'), SESSION_OPTIONS);
+const emb = await ort.InferenceSession.create(path.join(modelDir, 'embedding_model.onnx'), SESSION_OPTIONS);
+const wake = await ort.InferenceSession.create(path.join(modelDir, 'hey_jarvis_v0.1.onnx'), SESSION_OPTIONS);
 
 let raw = [];
 let remainder = [];
