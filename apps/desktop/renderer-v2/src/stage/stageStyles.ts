@@ -208,6 +208,27 @@ body.stage-panel .pstage-orbit{opacity:0;pointer-events:none}
 .pstage-legend .lg-src .bad{color:#ffb4b4}
 .pstage.narrow .pstage-legend{left:16px;right:16px;transform:none;max-width:none;justify-content:flex-start;font-size:11px;top:68px}
 .pstage.mode-focus .pstage-legend,.pstage.mode-away .pstage-legend{display:none}
+.pstage-matrix{position:absolute;left:28px;top:100px;width:250px;max-height:calc(100% - 300px);overflow:hidden auto;z-index:2;font:11.5px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace;color:rgba(200,255,225,.85);background:linear-gradient(180deg,rgba(4,18,12,.55),rgba(4,12,18,.35));border:1px solid rgba(95,240,170,.18);border-radius:12px;padding:8px 10px;backdrop-filter:blur(6px)}
+.pstage-matrix h3{margin:0 0 6px;font-size:10.5px;letter-spacing:.18em;text-transform:uppercase;color:#7dffb0;display:flex;justify-content:space-between;gap:12px}
+.pstage-matrix ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.pstage-matrix li{display:grid;grid-template-columns:10px 1fr;gap:6px;align-items:start;cursor:default}
+.pstage-matrix .m-dot{width:7px;height:7px;border-radius:50%;margin-top:4px;background:#5a6b7a}
+.pstage-matrix [data-state=running] .m-dot{background:#7dffb0;box-shadow:0 0 8px #7dffb0;animation:pstage-mpulse 1.4s ease-in-out infinite}
+.pstage-matrix [data-state=waiting] .m-dot{background:#ffd86b;box-shadow:0 0 6px #ffd86b}
+.pstage-matrix [data-state=failed] .m-dot{background:#ff7a7a}
+.pstage-matrix [data-state=scheduled] .m-dot{background:#5ff0ff}
+.pstage-matrix [data-state=done] .m-dot{background:#9fb4c8}
+.pstage-matrix .m-label{color:#eafff4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.pstage-matrix .m-detail{color:rgba(190,230,210,.7);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pstage-matrix .m-empty{color:rgba(190,230,210,.6)}
+@keyframes pstage-mpulse{50%{opacity:.35}}
+.pstage.has-matrix .pstage-cards{left:300px}
+.pstage-matrix h3 button{all:unset;cursor:pointer;color:inherit}
+.pstage.narrow .pstage-matrix{left:16px;top:96px;width:auto;max-width:240px;padding:6px 9px}
+.pstage.narrow .pstage-matrix .mx:not(.open) ol{display:none}
+.pstage.narrow .pstage-matrix .mx:not(.open) h3{margin:0}
+.pstage.mode-focus .pstage-matrix,.pstage.mode-away .pstage-matrix{display:none}
+.pstage.narrow.has-matrix .pstage-cards{left:50%}
 @media (max-width:640px){
   .pstage-model{display:none}
   .pstage-word{letter-spacing:.35em}

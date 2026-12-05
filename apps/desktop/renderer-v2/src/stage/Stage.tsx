@@ -29,6 +29,8 @@ export interface StageProps {
   toolbar?: ReactNode;
   /** Build 285: what the stars are, with real counts (bottom-left). */
   legend?: ReactNode;
+  /** Build 286: the running matrix (routines, missions, workers), a column on the left. */
+  matrix?: ReactNode;
   /** Build 265: the way to the rest of Pandesh (Chat, Work, Settings), beside the name. */
   menu?: ReactNode;
   /** Build 265: a text box under the captions, for typing to Pandesh without leaving the Stage. */
@@ -69,7 +71,7 @@ function lastWords(text: string, max: number): string {
   return '… ' + (sp > 0 ? cut.slice(sp + 1) : cut);
 }
 
-export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onStopRun, onClose, onOpenNode, toolbar, legend, menu, composer, history, satellites, onStopSatellite, onOpenSatellite, answer, onCloseAnswer, onOpenHistory }: StageProps) {
+export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onStopRun, onClose, onOpenNode, toolbar, legend, matrix, menu, composer, history, satellites, onStopSatellite, onOpenSatellite, answer, onCloseAnswer, onOpenHistory }: StageProps) {
   const [satPicked, setSatPicked] = useState<string | null>(null);
   const [answerOpen, setAnswerOpen] = useState(true);
   const answerBodyRef = useRef<HTMLDivElement>(null);
@@ -185,7 +187,7 @@ export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onSto
   const running = state.tasks.filter((t) => t.state === 'running');
 
   return (
-    <div ref={rootRef} className={`pstage mood-${state.mood} mode-${state.mode}${state.awake ? ' awake' : ''}${state.hands ? ' hands-on' : ''}${showAnswer ? ' answer-open' : ''}`} role="application" aria-label="Pandesh Stage">
+    <div ref={rootRef} className={`pstage mood-${state.mood} mode-${state.mode}${state.awake ? ' awake' : ''}${state.hands ? ' hands-on' : ''}${showAnswer ? ' answer-open' : ''}${matrix ? ' has-matrix' : ''}`} role="application" aria-label="Pandesh Stage">
       <style>{STAGE_CSS}</style>
       <canvas ref={canvasRef} className="pstage-canvas" aria-hidden="true" />
       <svg ref={trailRef} className="pstage-trails" aria-hidden="true">
@@ -207,6 +209,7 @@ export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onSto
       ) : null}
 
       {legend ? <div className="pstage-legend">{legend}</div> : null}
+      {matrix ? <aside className="pstage-matrix" aria-label="Running on its own">{matrix}</aside> : null}
       <header className="pstage-top">
         <div className="pstage-brand">
           <span className="pstage-word">PANDESH</span>

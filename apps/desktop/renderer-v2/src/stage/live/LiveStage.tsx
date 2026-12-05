@@ -17,6 +17,7 @@ import { createStageController, KIND_COLORS } from '../stageModel';
 import type { StageGraph } from '../stageTypes';
 import { approvalLine, decideAgentApproval } from '../../agentApprovals';
 import { Markdown } from '../../markdown';
+import { finishedSince, matrixNodes, runningMatrix, trackerCards, type AutomationInput, type MatrixRow, type MissionInput, type RevenueTrackInput, type WorkerItemInput } from './liveModel';
 import { buildLiveGraph, galaxyCounts, type GalaxyInput, familyOf, historyItems, isFiller, handsFor, latestReply, mergeGraph, needsAnswerPanel, needsCards, resultGraph, type ResultRef, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
@@ -291,8 +292,10 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const opens = useRef(new Map<string, { url?: string; artifactId?: string }>());
   /** Build 284: stars the requests added (kept for this session), and what each such star really is. */
   const [extra, setExtra] = useState<{ nodes: StageGraph['nodes']; edges: StageGraph['edges'] }>({ nodes: [], edges: [] });
+  /** Build 286: routines, missions and workers running on their own (see the matrix section below). */
+  const [matrix, setMatrix] = useState<MatrixRow[]>([]);
   const nodeRefs = useRef(new Map<string, ResultRef>());
-  const shownGraph = useMemo(() => mergeGraph(graph, extra), [graph, extra]);
+  const shownGraph = useMemo(() => mergeGraph(graph, { nodes: [...extra.nodes, ...matrixNodes(matrix)], edges: extra.edges }), [graph, extra, matrix]);
   const openNode = (node: StageGraph['nodes'][number]) => {
     // Build 285: a galaxy star (not found by a request yet) carries its own Google link.
     const prefix = node.id.split(':')[0];
@@ -340,10 +343,56 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     }
   }, [run?.steps.length, snapshot?.workspaceActivities]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ---------------------------------------------------------------- Build 267: everything waiting on the owner, as cards
+  // ---------------------------------------------------------------- Build 286: the running matrix and the trackers
+  // Read-only looks at what Core already lists (routines, missions, deals, the Room), every 30 s while the Stage is open.
   const [needsNotes, setNeedsNotes] = useState<Record<string, string>>({});
   /** Build 271: cards the owner closed. Closing never decides anything: an approval still waits in Work. */
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const lastMatrix = useRef<MatrixRow[] | null>(null);
+  const [revenue, setRevenue] = useState<RevenueTrackInput[]>([]);
+  const [roomToday, setRoomToday] = useState<{ today: number; forYou: number; newest?: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    const call = async <T,>(action: string, args?: Record<string, unknown>): Promise<T | null> => { try { return (await api.household(action, args)) as T; } catch { return null; } };
+    const look = async () => {
+      const [autos, missions, rev, room] = await Promise.all([
+        call<{ automations: AutomationInput[] }>('automations'),
+        call<{ missions: MissionInput[] }>('missions'),
+        call<{ tracks: RevenueTrackInput[] }>('revenue'),
+        call<{ messages?: Array<{ author: { kind: string }; mentions?: string[]; body: string; createdAt: string }> }>('room', { after: 0 }),
+      ]);
+      if (!live) return;
+      setMatrix(runningMatrix({ automations: autos?.automations ?? [], missions: missions?.missions ?? [], workers: (overviewRef.current?.workerTasks ?? []) as WorkerItemInput[] }));
+      if (rev?.tracks) setRevenue(rev.tracks);
+      if (room?.messages) {
+        const since = new Date(); since.setHours(0, 0, 0, 0);
+        const today = room.messages.filter((m) => Date.parse(m.createdAt) >= since.getTime());
+        const newest = today[today.length - 1];
+        setRoomToday({ today: today.length, forYou: today.filter((m) => m.author.kind !== 'owner' && (m.mentions ?? []).includes('owner')).length, ...(newest ? { newest: newest.body.replace(/\s+/g, ' ').slice(0, 90) } : {}) });
+      }
+    };
+    void look();
+    const t = setInterval(() => void look(), 30_000);
+    return () => { live = false; clearInterval(t); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const overviewRef = useRef(overview.data);
+  overviewRef.current = overview.data;
+  // A routine that ran again, or a mission/worker that just finished: a card out of its star (never on the first look).
+  useEffect(() => {
+    for (const c of finishedSince(lastMatrix.current, matrix)) d({ type: 'card', card: c });
+    lastMatrix.current = matrix;
+  }, [matrix]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Standing tracker cards: updated only when their content changes; one the owner closed stays closed this session.
+  useEffect(() => {
+    const want = trackerCards({ graph: shownGraph, revenue, room: roomToday }).filter((c) => !dismissed.has(c.id));
+    const have = controller.getState().cards.filter((c) => c.id.startsWith('tracker:'));
+    for (const c of want) {
+      const old = have.find((h) => h.id === c.id);
+      if (!old || JSON.stringify(old) !== JSON.stringify(c)) d({ type: 'card', card: c });
+    }
+  }, [shownGraph, revenue, roomToday, dismissed]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------------------------------------------------------------- Build 267: everything waiting on the owner, as cards
   useEffect(() => {
     const want = needsCards({
       tasks: overview.data?.tasks ?? [], workers: overview.data?.workers ?? [], now: Date.now(),
@@ -442,6 +491,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const onDismiss = (cardId: string) => {
     d({ type: 'uncard', id: cardId });
     if (cardId === 'review') { pendingReview.current = null; return; } // what was heard is dropped, never sent
+    if (cardId.startsWith('tracker:')) { setDismissed((s) => new Set(s).add(cardId)); return; } // Build 286: stays closed this session
     if (cardId.startsWith('approval:') || cardId.startsWith('needs:')) {
       setDismissed((s) => new Set(s).add(cardId));
       if (cardId.startsWith('approval:')) setNotice('Hidden. It still waits for your OK: Work shows it.');
@@ -526,6 +576,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       onAction={(c, a) => void onAction(c, a)}
       onOpenNode={openNode}
       legend={<GalaxyLegend graph={shownGraph} lit={litAll} sources={galaxySources} />}
+      matrix={<MatrixPanel rows={matrix} onOpen={(r) => d({ type: 'read', nodeIds: [r.nodeId] })} />}
       history={showHistory ? history : undefined}
       answer={answer ? { id: answer.id, meta: answer.earlier ? 'Earlier answer' : 'Answer', body: <Markdown text={answer.text} /> } : null}
       onCloseAnswer={() => setAnswer(null)}
@@ -569,5 +620,27 @@ function GalaxyLegend({ graph, lit, sources }: { graph: StageGraph; lit: Readonl
         </details>
       ) : null}
     </>
+  );
+}
+const STATE_WORD: Record<MatrixRow['state'], string> = { running: 'running', waiting: 'waits for you', scheduled: 'scheduled', paused: 'paused', failed: 'failed', done: 'done' };
+
+/** Build 286: everything running on its own (routines, missions, workers). Click a row to light its star. */
+function MatrixPanel({ rows, onOpen }: { rows: MatrixRow[]; onOpen: (r: MatrixRow) => void }) {
+  const [open, setOpen] = useState(false);
+  const running = rows.filter((r) => r.state === 'running').length;
+  return (
+    <div className={`mx${open ? ' open' : ''}`}>
+      <h3><button type="button" onClick={() => setOpen(!open)} aria-expanded={open}>Running · {running}</button><span>{rows.length} total</span></h3>
+      {rows.length ? (
+        <ol>
+          {rows.map((r) => (
+            <li key={r.id} data-state={r.state} title={`${r.label} · ${STATE_WORD[r.state]}${r.detail ? ` · ${r.detail}` : ''}`} onClick={() => onOpen(r)}>
+              <span className="m-dot" aria-hidden="true" />
+              <span><span className="m-label">{r.label}</span><span className="m-detail">{STATE_WORD[r.state]}{r.detail ? ` · ${r.detail}` : ''}</span></span>
+            </li>
+          ))}
+        </ol>
+      ) : <ol><li className="m-empty">Nothing scheduled or running.</li></ol>}
+    </div>
   );
 }

@@ -457,3 +457,94 @@ export function satellitesOf(tasks: Array<{ attemptId: string; title?: string | 
       return { id: t.attemptId, label: t.title || 'Task', sub: m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : m >= 1 ? `${m} min` : 'now' };
     });
 }
+// ------------------------------------------------------------------ Build 286: the running matrix and the trackers
+
+export interface AutomationInput { id: string; title: string; purpose?: string | null; enabled: boolean; nextRunAt: string | null; lastRunAt: string | null; lastResult?: { status: string; reason?: string | null; at?: string | null } | null }
+export interface MissionInput { id: string; objective: string; status: string; steps?: Array<{ status: string }>; liveActivity?: { tool: string } | null; createdAt?: string; updatedAt?: string }
+export interface WorkerItemInput { id: string; executor: string | null; state: string; stateLabel?: string; instruction: string; progress?: string | null; createdAt: string; origin?: { title: string | null } }
+export type MatrixState = 'running' | 'waiting' | 'scheduled' | 'paused' | 'failed' | 'done';
+export interface MatrixRow { id: string; source: 'routine' | 'mission' | 'worker'; label: string; state: MatrixState; detail: string; at?: string; nodeId: string }
+
+const WORKER_NAME: Record<string, string> = { claude: 'Claude Code', opencode: 'OpenCode', antigravity: 'Antigravity', hermes: 'Hermes' };
+const ORDER: Record<MatrixState, number> = { running: 0, waiting: 1, failed: 2, scheduled: 3, paused: 4, done: 5 };
+const hhmm = (iso: string | null | undefined) => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) ? new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''; };
+
+/**
+ * Everything Pandesh does on its own, in one list: scheduled routines (next run, last result), background missions (step
+ * n of m, what it is using) and worker agents (Claude Code, OpenCode…). Only what Core reports; finished things stay for a
+ * day so the owner sees what completed. Running first, then waiting for the owner, failed, next due.
+ */
+export function runningMatrix(input: { automations?: AutomationInput[]; missions?: MissionInput[]; workers?: WorkerItemInput[]; now?: number; max?: number }): MatrixRow[] {
+  const now = input.now ?? Date.now();
+  const recent = (iso?: string | null) => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) && now - t < 86_400_000; };
+  const rows: MatrixRow[] = [];
+  for (const a of input.automations ?? []) {
+    const failed = a.lastResult && /fail|error/i.test(a.lastResult.status);
+    const state: MatrixState = !a.enabled ? 'paused' : failed ? 'failed' : 'scheduled';
+    const detail = [a.enabled && a.nextRunAt ? `next ${shortDate(a.nextRunAt, now) === 'today' ? hhmm(a.nextRunAt) : `${shortDate(a.nextRunAt, now)} ${hhmm(a.nextRunAt)}`}` : 'paused',
+      a.lastRunAt ? `last ${hhmm(a.lastRunAt)}${a.lastResult ? ` ${failed ? 'failed' : a.lastResult.status}` : ''}` : ''].filter(Boolean).join(' · ');
+    rows.push({ id: `routine:${a.id}`, source: 'routine', label: a.title, state, detail, at: a.lastRunAt ?? undefined, nodeId: `routine:${a.id}` });
+  }
+  for (const m of input.missions ?? []) {
+    const done = m.status !== 'running' && m.status !== 'interrupted';
+    if (done && !recent(m.updatedAt ?? m.createdAt)) continue;
+    const steps = m.steps ?? [];
+    const finished = steps.filter((s) => s.status !== 'pending' && s.status !== 'running').length;
+    const state: MatrixState = m.status === 'running' ? 'running' : m.status === 'failed' || m.status === 'interrupted' ? 'failed' : 'done';
+    const detail = [steps.length ? `step ${Math.min(steps.length, finished + (state === 'running' ? 1 : 0))} of ${steps.length}` : '', m.liveActivity ? `using ${m.liveActivity.tool}` : '', state === 'done' ? m.status.replace(/_/g, ' ') : ''].filter(Boolean).join(' · ');
+    rows.push({ id: `mission:${m.id}`, source: 'mission', label: clip(m.objective, 70), state, detail, at: m.updatedAt ?? m.createdAt, nodeId: `mission:${m.id}` });
+  }
+  for (const w of input.workers ?? []) {
+    const done = ['completed', 'failed', 'cancelled'].includes(w.state);
+    if (done && !recent(w.createdAt)) continue;
+    const state: MatrixState = w.state === 'completed' ? 'done' : w.state === 'failed' || w.state === 'cancelled' ? 'failed' : w.state === 'awaiting_approval' || w.state === 'needs_attention' ? 'waiting' : 'running';
+    rows.push({ id: `worker:${w.id}`, source: 'worker', label: clip(w.origin?.title || w.instruction, 70), state, detail: [WORKER_NAME[w.executor ?? ''] ?? w.executor ?? 'Worker', w.progress || w.stateLabel || w.state].filter(Boolean).join(' · '), at: w.createdAt, nodeId: `worker:${w.id}` });
+  }
+  return rows.sort((a, b) => ORDER[a.state] - ORDER[b.state] || (b.at ?? '').localeCompare(a.at ?? '')).slice(0, input.max ?? 12);
+}
+
+/** The matrix rows as stars (kind task), so a card can fly out of the routine or mission that produced it. */
+export function matrixNodes(rows: MatrixRow[]): StageNode[] {
+  return rows.map((r) => ({ id: r.nodeId, label: r.label, kind: 'task' as const, weight: r.state === 'running' ? 0.85 : 0.45, summary: r.detail, when: r.source === 'routine' ? 'routine' : r.source }));
+}
+
+/** A row that just finished (or failed) since the last look: one card each, out of its star. Nothing on the first look. */
+export function finishedSince(before: MatrixRow[] | null, now: MatrixRow[]): StageCard[] {
+  if (!before) return [];
+  const prev = new Map(before.map((r) => [r.id, r]));
+  const out: StageCard[] = [];
+  for (const r of now) {
+    const p = prev.get(r.id);
+    if (!p) continue;
+    const ranAgain = r.source === 'routine' && r.at && r.at !== p.at;
+    const ended = (r.state === 'done' || r.state === 'failed') && p.state !== r.state;
+    if (!ranAgain && !ended) continue;
+    out.push({ id: `done:${r.id}:${r.at ?? r.state}`, kind: 'task', sourceNodeId: r.nodeId, meta: `${r.source === 'routine' ? 'Routine' : r.source === 'mission' ? 'Mission' : 'Worker'} · ${r.state === 'failed' ? 'failed' : 'finished'}`, title: r.label, body: r.detail });
+  }
+  return out;
+}
+
+export interface RevenueTrackInput { id: string; name: string; summary: { qualifiedLeads: number; offersPrepared: number; draftsAwaitingApproval: number; approvedOutreach: number; [k: string]: number } }
+
+/**
+ * Standing tracker cards, always from real data: important mail per account (the galaxy's mail stars), the deals
+ * pipeline (Core's revenue tracks), and the Room (messages today, how many name you). A tracker with no data is left out.
+ */
+export function trackerCards(input: { graph: StageGraph; revenue?: RevenueTrackInput[]; room?: { today: number; forYou: number; newest?: string } | null }): StageCard[] {
+  const cards: StageCard[] = [];
+  const mail = input.graph.nodes.filter((n) => n.kind === 'mail' && n.id.startsWith('thread:'));
+  if (mail.length) {
+    const per = new Map<string, number>();
+    for (const m of mail) { const acct = (m.summary ?? '').split(' · ').pop() || 'Mail'; per.set(acct, (per.get(acct) ?? 0) + 1); }
+    cards.push({ id: 'tracker:mail', kind: 'mail', meta: 'Email tracker · important, 30 days', title: `${mail.length} important mail${mail.length > 1 ? 's' : ''}`, body: [...per.entries()].map(([a, n]) => `${a}: ${n}`).join(' · ') + `\nNewest: ${mail[0]!.label}`, sourceNodeId: 'skill:gmail' });
+  }
+  const tracks = (input.revenue ?? []).filter((t) => t.summary && t.summary.qualifiedLeads + t.summary.offersPrepared + t.summary.draftsAwaitingApproval + t.summary.approvedOutreach > 0);
+  if (tracks.length) {
+    cards.push({ id: 'tracker:deals', kind: 'decision', meta: 'Deals tracker', title: ((leads: number, drafts: number) => `${leads} qualified lead${leads === 1 ? '' : 's'} · ${drafts} draft${drafts === 1 ? ' waits' : 's wait'} for you`)(tracks.reduce((a, t) => a + t.summary.qualifiedLeads, 0), tracks.reduce((a, t) => a + t.summary.draftsAwaitingApproval, 0)),
+      body: tracks.map((t) => `${t.name}: ${t.summary.qualifiedLeads} leads, ${t.summary.offersPrepared} offers, ${t.summary.approvedOutreach} sent`).join('\n') });
+  }
+  if (input.room && input.room.today) {
+    cards.push({ id: 'tracker:room', kind: 'text', meta: 'Messages tracker · Room today', title: `${input.room.today} message${input.room.today > 1 ? 's' : ''}${input.room.forYou ? ` · ${input.room.forYou} for you` : ''}`, ...(input.room.newest ? { body: `Newest: ${input.room.newest}` } : {}) });
+  }
+  return cards;
+}
