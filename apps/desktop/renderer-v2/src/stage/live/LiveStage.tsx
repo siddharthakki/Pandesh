@@ -13,11 +13,11 @@ import { runFor, useRuns } from '../../runStore';
 import { useVoice } from '../../voice';
 import type { Overview } from '../../Board';
 import { Stage } from '../Stage';
-import { createStageController } from '../stageModel';
+import { createStageController, KIND_COLORS } from '../stageModel';
 import type { StageGraph } from '../stageTypes';
 import { approvalLine, decideAgentApproval } from '../../agentApprovals';
 import { Markdown } from '../../markdown';
-import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, latestReply, mergeGraph, needsAnswerPanel, needsCards, resultGraph, type ResultRef, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
+import { buildLiveGraph, galaxyCounts, type GalaxyInput, familyOf, historyItems, isFiller, handsFor, latestReply, mergeGraph, needsAnswerPanel, needsCards, resultGraph, type ResultRef, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
 export interface LiveStageProps {
@@ -44,6 +44,8 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const controller = useMemo(() => createStageController(), []);
   const d = controller.dispatch;
   const [graph, setGraph] = useState<StageGraph>(() => buildLiveGraph({}));
+  const [galaxySources, setGalaxySources] = useState<NonNullable<GalaxyInput['sources']>>([]);
+  const [litAll, setLitAll] = useState<ReadonlySet<string>>(() => new Set());
   const [notice, setNotice] = useState('');
   /** Build 279: the answer shown in full on the Stage (the latest reply, or an earlier one opened from the history). */
   const [answer, setAnswer] = useState<{ id: string; text: string; earlier?: boolean } | null>(null);
@@ -72,7 +74,19 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       ]);
       if (!live) return;
       const tasks = (overview.data?.tasks ?? []).slice(0, 40).map((t) => ({ attemptId: t.attemptId, title: t.title, status: t.status, activity: t.activity, createdAt: t.createdAt }));
-      setGraph(buildLiveGraph({ brain: brain && Array.isArray(brain.nodes) ? brain : null, mail: mail?.rows ?? [], tasks }));
+      const base = { brain: brain && Array.isArray(brain.nodes) ? brain : null, mail: mail?.rows ?? [], tasks };
+      setGraph(buildLiveGraph(base));
+      // Build 285: the galaxy of real things takes a few seconds (Google lists per account); the stars join when it lands.
+      // Core may still be starting when the Stage opens with the app: try again a few times (bounded).
+      let g: GalaxyInput | null = null;
+      for (let i = 0; i < 4 && live; i++) {
+        g = await call<GalaxyInput>('stageGalaxy');
+        if (g && Array.isArray(g.items)) break;
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+      if (!live || !g || !Array.isArray(g.items)) return;
+      setGalaxySources(g.sources ?? []);
+      setGraph(buildLiveGraph({ ...base, galaxy: g }));
     })();
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -280,7 +294,12 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const nodeRefs = useRef(new Map<string, ResultRef>());
   const shownGraph = useMemo(() => mergeGraph(graph, extra), [graph, extra]);
   const openNode = (node: StageGraph['nodes'][number]) => {
-    const r = nodeRefs.current.get(node.id);
+    // Build 285: a galaxy star (not found by a request yet) carries its own Google link.
+    const prefix = node.id.split(':')[0];
+    const fromGalaxy: ResultRef | undefined = node.link && (prefix === 'drive' || prefix === 'thread' || prefix === 'gevent')
+      ? { nodeId: node.id, kind: prefix === 'drive' ? 'drive' : prefix === 'thread' ? 'mail' : 'event', title: node.label, meta: [node.summary, node.when].filter(Boolean).join(' · '), link: node.link } as ResultRef
+      : undefined;
+    const r = nodeRefs.current.get(node.id) ?? fromGalaxy;
     if (!r) { d({ type: 'card', card: { id: `open:${node.id}`, kind: node.kind === 'mail' ? 'mail' : node.kind === 'file' ? 'file' : node.kind === 'task' ? 'task' : 'text', meta: `${node.summary ?? node.kind}${node.when ? ` · ${node.when}` : ''}`, title: node.label, sourceNodeId: node.id } }); return; }
     const id = `open:${node.id}`;
     if (r.link) opens.current.set(id, { url: r.link });
@@ -312,6 +331,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
         for (const r of rg.refs) nodeRefs.current.set(r.nodeId, r);
         setExtra((x) => ({ nodes: [...x.nodes, ...rg.nodes.filter((n) => !x.nodes.some((m) => m.id === n.id))], edges: [...x.edges, ...rg.edges] }));
         setTimeout(() => d({ type: 'read', nodeIds: rg.lit }), 400); // after the engine has the new stars
+        setLitAll((x) => new Set([...x, ...rg.lit]));
       }
       // The picture itself, through the host's verified preview (it checks the file before returning the bytes).
       if (artifactId) void api.loadArtifactPreview(artifactId).then((p) => {
@@ -505,6 +525,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       </form>}
       onAction={(c, a) => void onAction(c, a)}
       onOpenNode={openNode}
+      legend={<GalaxyLegend graph={shownGraph} lit={litAll} sources={galaxySources} />}
       history={showHistory ? history : undefined}
       answer={answer ? { id: answer.id, meta: answer.earlier ? 'Earlier answer' : 'Answer', body: <Markdown text={answer.text} /> } : null}
       onCloseAnswer={() => setAnswer(null)}
@@ -526,5 +547,27 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
         </button>
       </>}
     />
+  );
+}
+
+const KIND_PLURAL: Record<StageGraph['nodes'][number]['kind'], string> = { person: 'people', mail: 'mails', file: 'files', task: 'tasks', note: 'notes', skill: 'skills', event: 'events', folder: 'folders', app: 'apps' };
+
+/** Build 285: what the stars are. Every count is a real thing Pandesh knows; "found" = lit by a request this session. */
+function GalaxyLegend({ graph, lit, sources }: { graph: StageGraph; lit: ReadonlySet<string>; sources: NonNullable<GalaxyInput['sources']> }) {
+  const c = galaxyCounts(graph, lit);
+  if (!c.known) return null;
+  const failed = sources.filter((s) => !s.ok);
+  return (
+    <>
+      <span className="lg-total">Knows {c.known}</span>
+      {c.byKind.map((k) => <span key={k.kind} className="lg-k"><span className="lg-dot" style={{ background: KIND_COLORS[k.kind], color: KIND_COLORS[k.kind] }} />{k.n} {KIND_PLURAL[k.kind]}</span>)}
+      {c.found ? <span className="lg-found">· found {c.found} for you</span> : null}
+      {sources.length ? (
+        <details>
+          <summary>{failed.length ? `${failed.length} source${failed.length > 1 ? 's' : ''} not read` : 'sources'}</summary>
+          <ul className="lg-src">{sources.map((s) => <li key={s.source} className={s.ok ? '' : 'bad'} title={s.detail}>{s.ok ? `${s.source}: ${s.count}` : `${s.source}: not read`}</li>)}</ul>
+        </details>
+      ) : null}
+    </>
   );
 }

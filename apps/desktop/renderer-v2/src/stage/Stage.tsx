@@ -27,6 +27,8 @@ export interface StageProps {
   onOpenNode?: (node: StageNode) => void;
   /** Extra controls (the demo puts Replay / Mic here). */
   toolbar?: ReactNode;
+  /** Build 285: what the stars are, with real counts (bottom-left). */
+  legend?: ReactNode;
   /** Build 265: the way to the rest of Pandesh (Chat, Work, Settings), beside the name. */
   menu?: ReactNode;
   /** Build 265: a text box under the captions, for typing to Pandesh without leaving the Stage. */
@@ -52,7 +54,7 @@ const MOOD_WORD: Record<StageState['mood'], string> = { idle: 'Resting', listeni
 const CARD_ICON: Record<StageCard['kind'], string> = { mail: '✉', calendar: '◷', file: '▤', image: '▣', web: '◍', decision: '?', task: '✓', text: '❝', code: '⌘', app: '▢' };
 const TRAIL_MS = 1600;
 const NL = String.fromCharCode(10);
-const KIND_WORD: Record<StageNode['kind'], string> = { person: 'Person', mail: 'Mail', file: 'File', task: 'Task', note: 'Note', skill: 'Skill', event: 'Event' };
+const KIND_WORD: Record<StageNode['kind'], string> = { person: 'Person', mail: 'Mail', file: 'File', task: 'Task', note: 'Note', skill: 'Skill', event: 'Event', folder: 'Folder', app: 'App' };
 
 function useStageState(c: StageController): StageState {
   const [s, setS] = useState(c.getState());
@@ -67,7 +69,7 @@ function lastWords(text: string, max: number): string {
   return '… ' + (sp > 0 ? cut.slice(sp + 1) : cut);
 }
 
-export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onStopRun, onClose, onOpenNode, toolbar, menu, composer, history, satellites, onStopSatellite, onOpenSatellite, answer, onCloseAnswer, onOpenHistory }: StageProps) {
+export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onStopRun, onClose, onOpenNode, toolbar, legend, menu, composer, history, satellites, onStopSatellite, onOpenSatellite, answer, onCloseAnswer, onOpenHistory }: StageProps) {
   const [satPicked, setSatPicked] = useState<string | null>(null);
   const [answerOpen, setAnswerOpen] = useState(true);
   const answerBodyRef = useRef<HTMLDivElement>(null);
@@ -204,6 +206,7 @@ export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onSto
         </button>
       ) : null}
 
+      {legend ? <div className="pstage-legend">{legend}</div> : null}
       <header className="pstage-top">
         <div className="pstage-brand">
           <span className="pstage-word">PANDESH</span>

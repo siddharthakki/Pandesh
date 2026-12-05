@@ -76,12 +76,38 @@ export function shortDate(iso: string | undefined, now = Date.now()): string | u
  * The owner's brain for the Stage. Every node is something Pandesh has (no filler). Ids are stable across reloads
  * (`skill:gmail`, `mail:<id>`, `person:<address>`, `task:<attemptId>`, `brain:<graph id>`), so stars keep their place.
  */
-export function buildLiveGraph(input: { brain?: BrainGraphInput | null; mail?: MailInput[]; tasks?: TaskInput[]; now?: number }): StageGraph {
+/** Build 285: GET /v1/stage/galaxy (core/runtime/stageGalaxy.ts). */
+export interface GalaxyInput {
+  items: Array<{ id: string; kind: StageNode['kind']; label: string; summary?: string; at?: string; link?: string; weight?: number; group?: string }>;
+  edges: StageEdge[];
+  sources?: Array<{ source: string; ok: boolean; count: number; detail?: string }>;
+}
+const GALAXY_KINDS = new Set<StageNode['kind']>(['person', 'mail', 'file', 'event', 'folder', 'app']);
+
+/** Build 285: the legend's counters. Known = every star that is a real thing; found = lit by a request this session. */
+export function galaxyCounts(graph: StageGraph, lit: ReadonlySet<string>): { known: number; byKind: Array<{ kind: StageNode['kind']; n: number }>; found: number } {
+  const by = new Map<StageNode['kind'], number>();
+  for (const n of graph.nodes) if (n.kind !== 'skill' && !n.id.startsWith('ask:')) by.set(n.kind, (by.get(n.kind) ?? 0) + 1);
+  const known = [...by.values()].reduce((a, b) => a + b, 0);
+  return { known, byKind: [...by.entries()].map(([kind, n]) => ({ kind, n })).sort((a, b) => b.n - a.n), found: [...lit].filter((id) => !id.startsWith('ask:') && !id.startsWith('skill:')).length };
+}
+
+export function buildLiveGraph(input: { brain?: BrainGraphInput | null; mail?: MailInput[]; tasks?: TaskInput[]; galaxy?: GalaxyInput | null; now?: number }): StageGraph {
   const now = input.now ?? Date.now();
   const nodes = new Map<string, StageNode>();
   const edges: StageEdge[] = [];
   const add = (n: StageNode) => { if (!nodes.has(n.id)) nodes.set(n.id, n); };
   for (const f of SKILL_FAMILIES) add({ id: skillNodeId(f.id), label: f.label, kind: 'skill', weight: 0.9, summary: f.summary, when: 'skill' });
+
+  // Build 285: the real galaxy (Calendar per account, important mail, Drive, folders, projects, apps). The ids match
+  // resultGraph's (drive:<id>, thread:<id>, gevent:<id>), so a star a request finds is the same star that lights up.
+  for (const it of input.galaxy?.items ?? []) {
+    if (!GALAXY_KINDS.has(it.kind) || typeof it.id !== 'string' || typeof it.label !== 'string') continue;
+    add({ id: it.id, label: it.label.slice(0, 120), kind: it.kind, weight: typeof it.weight === 'number' ? it.weight : 0.35, summary: it.summary, when: shortDate(it.at, now), ...(it.link ? { link: it.link } : {}) });
+    const skill = it.id.startsWith('thread:') ? 'gmail' : it.id.startsWith('gevent:') ? 'calendar' : it.id.startsWith('drive:') ? 'drive' : it.id.startsWith('app:') ? 'desktop' : it.id.startsWith('dir:') && !(input.galaxy?.edges ?? []).some((e) => e.to === it.id) ? 'files' : null; // a root folder hangs off Files
+    if (skill) edges.push({ from: skillNodeId(skill), to: it.id });
+  }
+  for (const e of input.galaxy?.edges ?? []) if (nodes.has(e.from) && nodes.has(e.to)) edges.push({ from: e.from, to: e.to });
 
   for (const n of input.brain?.nodes ?? []) {
     const kind = BRAIN_KIND[n.type]; if (!kind) continue; // clusters and unknown types are not stars
@@ -342,9 +368,11 @@ export const ITEM_CARDS = 2;
 export function toolItemCards(a: ToolActivityInput, toolName: string | undefined, mask: (s: string) => string = (s) => s): StageCard[] {
   if (a.state !== 'completed') return [];
   const fam = familyOf(toolName ?? a.capability ?? undefined);
-  if (!fam || (fam.id !== 'gmail' && fam.id !== 'calendar')) return [];
+  if (!fam || (fam.id !== 'gmail' && fam.id !== 'calendar' && fam.id !== 'drive')) return [];
+  // Build 285: a card flies out of its own item's star (the same id the galaxy and resultGraph use), else the skill's.
   return (a.preview?.items ?? []).slice(0, ITEM_CARDS).map((it, i) => ({
-    id: `tool:${a.id}:${i}`, kind: fam.id === 'gmail' ? 'mail' as const : 'calendar' as const, sourceNodeId: skillNodeId(fam.id),
+    id: `tool:${a.id}:${i}`, kind: fam.id === 'gmail' ? 'mail' as const : fam.id === 'drive' ? 'file' as const : 'calendar' as const,
+    sourceNodeId: it.ref && REF_PREFIX[it.ref.kind] ? `${REF_PREFIX[it.ref.kind]}:${it.ref.id}` : skillNodeId(fam.id),
     meta: clip(mask([fam.label, it.meta].filter(Boolean).join(' · ')), 90), title: clip(mask(it.title), 90),
   }));
 }

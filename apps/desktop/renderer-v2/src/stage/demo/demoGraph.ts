@@ -84,10 +84,12 @@ function demoNode(kind: StageNodeKind, i: number, r: () => number): Pick<StageNo
     case 'note': return { label: p(NOTES), summary: p(['From a chat with Pandesh', 'Saved from a mail', 'You wrote this']), when };
     case 'skill': return { label: SKILLS[i % SKILLS.length], summary: p(['Ready', 'Connected', 'Asks before acting']), when: 'tool' };
     case 'event': return { label: p(EVENTS), summary: p(['At home', 'Online', 'City centre', 'School']), when };
+    case 'folder': return { label: p(['Taxes', 'Photos', 'House', 'School', 'Projects', 'Invoices']), summary: 'Folder', when };
+    case 'app': return { label: p(['Chrome', 'Excel', 'Word', 'VS Code', 'Spotify', 'Teams']), summary: 'Application', when: 'app' };
   }
 }
 
-const COUNTS: Record<StageNodeKind, number> = { person: 70, mail: 200, file: 190, task: 70, note: 90, skill: 18, event: 60 };
+const COUNTS: Record<StageNodeKind, number> = { person: 70, mail: 200, file: 190, task: 70, note: 90, skill: 18, event: 60, folder: 0, app: 0 };
 
 export function demoGraph(seed = 264): StageGraph {
   const r = rng(seed);

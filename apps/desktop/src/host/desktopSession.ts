@@ -3394,6 +3394,8 @@ export class DesktopSession {
       brainItem: { path: `/v1/knowledge/items/${encodeURIComponent(String(args.type ?? ''))}/${id}` },
       brainTimeline: { path: `/v1/knowledge/timeline${args.types ? `?types=${encodeURIComponent(String(args.types))}` : ''}` },
       brainGraph: { path: `/v1/knowledge/graph${args.focusType ? `?focusType=${encodeURIComponent(String(args.focusType))}&focusId=${id}&hops=${Number(args.hops) || 1}` : ''}` },
+      // Build 285: the Stage galaxy of real things (core/runtime/stageGalaxy.ts).
+      stageGalaxy: { path: `/v1/stage/galaxy${args.refresh ? '?refresh=1' : ''}` },
       brainImpact: { path: `/v1/knowledge/facts/${id}/impact` },
       brainForget: { path: `/v1/knowledge/facts/${id}/forget`, method: 'POST', body: {} },
       brainCorrect: { path: `/v1/knowledge/facts/${id}/correct`, method: 'POST', body: { value: args.value } },

@@ -62,7 +62,7 @@ function unit(h: number, salt: number): number {
 }
 
 export const KIND_COLORS: Record<StageNodeKind, string> = {
-  person: '#ff6fa8', mail: '#4ea8ff', file: '#ffb347', task: '#dfe8ff', note: '#9d8cff', skill: '#5ff0ff', event: '#ffd86b',
+  person: '#ff6fa8', mail: '#4ea8ff', file: '#ffb347', task: '#dfe8ff', note: '#9d8cff', skill: '#5ff0ff', event: '#ffd86b', folder: '#7dffb0', app: '#c7a6ff',
 };
 
 export interface LaidOutNode { id: string; kind: StageNodeKind; x: number; y: number; z: number; size: number; color: string }

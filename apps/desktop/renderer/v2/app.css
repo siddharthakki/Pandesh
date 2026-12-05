@@ -876,6 +876,9 @@ body.room-docked .pstage-canvas, body.room-docked .pstage-labels { width: calc(1
 body.room-docked .pstage-answer { right: calc(28px + var(--room-dock-w)); width: min(680px, calc(100vw - var(--room-dock-w) - 460px)); }
 body.room-docked .pstage:not(.narrow) .pstage-tasks { right: calc(28px + var(--room-dock-w)); }
 body.room-docked .pstage-top { right: var(--room-dock-w); }
+/* Build 285: the galaxy legend stays in the Stage's half, clear of the docked Room. */
+body.room-docked .pstage-legend { left: calc((100vw - var(--room-dock-w)) / 2); max-width: calc(100vw - var(--room-dock-w) - 32px); }
+body.room-docked .pstage.narrow .pstage-legend { left: 16px; right: calc(var(--room-dock-w) + 16px); max-width: none; }
 @keyframes stage-panel-in { from { opacity: 0; transform: translateX(-16px) scale(0.99); } to { opacity: 1; transform: none; } }
 /* One title: the panel's own tabs row is its header; Back sits in its corner. */
 .stage-panel-head { flex: 0 0 auto; display: flex; justify-content: flex-end; padding: 10px 12px 0; }
