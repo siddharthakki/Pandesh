@@ -49,6 +49,12 @@ describe('external-agent approval', () => {
     expect(fs.existsSync(path.join(data, 'panda-workspaces'))).toBe(false);
   });
 
+  it('Build 275: a declared inspection that names a project without any code word still inspects that project', async () => {
+    const t = submitBridgeTask(db, pairing, { clientRequestId: 'req-appr-insp01', intent: 'inspect', sourceRef: { kind: 'chatgpt' },
+      instruction: 'In the Pandesh project, read core/domain/room.ts and report ROOM_MAX_DEPTH. Do not change any files.' }).task;
+    expect((await ask(t.id)).approval).toMatchObject({ project: { name: 'Pandesh' } });
+  });
+
   it('Build 274: a declared answer that only NAMES a project stays a reply (no private copy, no inspection); a path still inspects', async () => {
     const chat = submitBridgeTask(db, pairing, { clientRequestId: 'req-appr-ans001', intent: 'answer', sourceRef: { kind: 'chatgpt' },
       instruction: 'You are OpenCode in the Pandesh Room, an engineering chat. Reply briefly: what should a code reviewer check first in Pandesh?' }).task;

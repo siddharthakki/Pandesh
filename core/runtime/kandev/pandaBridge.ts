@@ -323,8 +323,11 @@ function gateProject(rt: BridgeRuntime, task: BridgeTaskRecord, chosen: BridgeEx
     if (chosen.kind === 'acp' || intent.kind === 'code' || refersToCode(task.instruction)) projectNotRegistered(rt.db, task.id, r.question);
     return null;
   }
-  // A project NAME refers to its code when the task is a code change or uses code words; a path always does.
-  if (r.status !== 'resolved' || !(r.via === 'path' || intent.kind === 'code' || refersToCode(task.instruction))) return null;
+  // A project NAME refers to its code when the task is a code change, a DECLARED inspection (Build 275: "read core/domain/room.ts in the
+  // Pandesh project" has no code word, ran in an empty folder and the worker had to ask to read the repo), or uses code words; a path
+  // always does.
+  const declaredInspect = intent.source === 'declared' && intent.kind === 'inspect';
+  if (r.status !== 'resolved' || !(r.via === 'path' || intent.kind === 'code' || declaredInspect || refersToCode(task.instruction))) return null;
   if (chosen.kind !== 'acp') needsClarification(rt.db, task.id, `This task is about the project '${r.project.name}'. ${chosen.label} cannot be confined to that project yet; choose Claude Code or OpenCode.`);
   // A question about the code is an inspection; a change (or an action on the project's files) is a change.
   const readOnly = isReadOnlyIntent(intent.kind);

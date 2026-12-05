@@ -88,7 +88,9 @@ export function roomStatusOf(db: CoreDatabase, t: BridgeTaskRecord): { status: R
     // Only the approval wait is worth telling; the bridge's own wording while it picks an executor is not.
     case 'awaiting_executor': return { status: 'assigned', detail: pendingApproval(db, t.id) ? 'waiting for your approval' : null };
     case 'running': case 'verifying': return { status: 'in_progress', detail: null };
-    case 'awaiting_approval': return { status: 'review', detail: summary ?? 'waiting for your review' };
+    // The bridge's own line says what is waited for ("a worker action needs your decision", a change to review); the outcome summary
+    // can be from before the wait ("Working.").
+    case 'awaiting_approval': return { status: 'review', detail: t.statusDetail ?? summary ?? 'waiting for your review' };
     case 'paused': return { status: 'blocked', detail: 'paused' };
     case 'needs_attention': case 'failed': return { status: 'blocked', detail: summary ?? t.statusDetail ?? t.status };
     // A stopped task's last outcome summary is from before it stopped ("Working."): say it was stopped, and why when known.

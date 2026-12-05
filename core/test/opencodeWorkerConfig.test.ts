@@ -23,3 +23,38 @@ describe('OpenCode worker configuration', () => {
     expect(config.provider.ollama.options.baseURL).toMatch(/^http:\/\/127\.0\.0\.1:/);
   });
 });
+
+describe('Build 275: OpenCode workers share the model Pandesh keeps loaded', () => {
+  const dir = path.join(__dirname, '..', '..', 'scripts', 'kandev');
+  const config = JSON.parse(fs.readFileSync(path.join(dir, 'opencode-worker.json'), 'utf8'));
+  const recipes = JSON.parse(fs.readFileSync(path.join(dir, 'worker-models.json'), 'utf8')).ollama;
+
+  it('the default worker model is a tag of the approved primary model at Pandesh\'s own 32k context; Qwen stays available', async () => {
+    const { AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL } = await import('../shared/approvedModels');
+    const tag = String(config.model).replace(/^ollama\//, '');
+    expect(config.small_model).toBe(config.model);
+    expect(recipes[tag]).toEqual({ from: AUTO_PRIMARY_MODEL, num_ctx: 32768 });
+    expect(config.provider.ollama.models[tag].limit.context).toBe(32768);
+    expect(Object.keys(config.provider.ollama.models)).toContain(AUTO_RETAINED_MODEL);
+  });
+
+  it('creates the tag only when Ollama lacks it, from the local model, and never for other agents', async () => {
+    process.env.KARKEDIKHA_KANDEV_SCRIPTS = dir;
+    const { ensureLocalWorkerModel } = await import('../runtime/kandev/devStories');
+    const tag = String(config.model).replace(/^ollama\//, '');
+    const calls: Array<{ url: string; body?: unknown }> = [];
+    const fake = (present: boolean) => (async (url: string, init?: { body?: string }) => {
+      calls.push({ url, ...(init?.body ? { body: JSON.parse(init.body) } : {}) });
+      return { ok: true, status: 200, json: async () => ({ models: present ? [{ name: tag }] : [{ name: 'other:1b' }] }) };
+    }) as unknown as typeof fetch;
+    expect((await ensureLocalWorkerModel({ agent: 'opencode' }, fake(true))).action).toBe('present');
+    expect(calls.map(c => c.url)).toEqual(['http://127.0.0.1:11434/api/tags']);
+    calls.length = 0;
+    expect((await ensureLocalWorkerModel({ agent: 'opencode' }, fake(false))).action).toBe('created');
+    expect(calls[1]).toEqual({ url: 'http://127.0.0.1:11434/api/create', body: { model: tag, from: recipes[tag].from, parameters: { num_ctx: 32768 }, stream: false } });
+    calls.length = 0;
+    expect((await ensureLocalWorkerModel({ agent: 'claude' }, fake(false))).action).toBe('not_local');
+    expect((await ensureLocalWorkerModel({ agent: 'opencode', model: 'ollama/unknown:7b' }, fake(false))).action).toBe('no_recipe');
+    expect(calls.filter(c => c.url.endsWith('/api/create'))).toHaveLength(0);
+  });
+});
