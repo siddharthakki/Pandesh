@@ -10,7 +10,8 @@
  *   reads of the user's private directories.
  * - OpenCode v2: its own managed-service port. Without it `opencode acp` attaches to the user's personal OpenCode
  *   background service (127.0.0.1:49374) and runs inside the user's config, plugins (engram memory) and session DB.
- *   The worker config itself is scripts/kandev/opencode-worker.json (no plugins, no MCP, external dirs denied).
+ *   The worker config itself is scripts/kandev/opencode-worker.json (no plugins, no MCP, no skill library: Build 274 measured
+ *   110 skill descriptions as 74% of every worker prompt; external dirs denied).
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
