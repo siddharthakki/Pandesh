@@ -22,7 +22,7 @@ export interface GmailStatus {
   services?: { drive: boolean; tasks: boolean };
   calendarBlocker?: string | null;
   /** Core's own read grant (a signed-in account can have none, e.g. after Build 235 withdrew unproven grants). */
-  coreAccess?: { gmail: boolean; calendar: boolean } | null;
+  coreAccess?: { gmail: boolean; calendar: boolean; drive?: boolean; tasks?: boolean } | null;
   recovery?: { code: string; title: string; steps: string[]; link?: { label: string; url: string } } | null;
   /** Build 258: the owner's name for the main account, and the other connected Google accounts. */
   label?: string | null;
@@ -101,6 +101,13 @@ export function serviceRows(g: GmailStatus, state: GoogleState, calendarVerified
   ];
 }
 
+/** Build 276: Google granted Drive or Tasks to some account, but Pandesh's own permission for it is closed (the "no read permission" answer). */
+export function missingServiceGrant(g: GmailStatus): boolean {
+  if (!g.coreAccess) return false;
+  const all = [g.services, ...(g.extraAccounts ?? []).map((a) => a.services)].filter(Boolean) as Array<{ drive: boolean; tasks: boolean }>;
+  return (all.some((s) => s.drive) && g.coreAccess.drive === false) || (all.some((s) => s.tasks) && g.coreAccess.tasks === false);
+}
+
 /** Which buttons the view offers in each state (the same rules as the Classic card). */
 export function googleActions(g: GmailStatus, state: GoogleState) {
   return {
@@ -108,8 +115,8 @@ export function googleActions(g: GmailStatus, state: GoogleState) {
     connectLabel: state === 'connecting' ? 'Opening Google…' : state === 'problem-disconnected' ? 'Try again' : 'Connect Google',
     cancel: state === 'connecting',
     allowOrganize: g.connected && state === 'connected' && g.inboxOrganization !== 'granted',
-    /** Signed in, but Core holds no grant for Gmail (or Calendar, when Google granted it). */
-    allowAccess: g.connected && g.coreAccess != null && (!g.coreAccess.gmail || (g.calendarAccess === 'granted' && !g.coreAccess.calendar)),
+    /** Signed in, but Core holds no grant for Gmail (or Calendar, Drive or Tasks, when Google granted them). */
+    allowAccess: g.connected && g.coreAccess != null && (!g.coreAccess.gmail || (g.calendarAccess === 'granted' && !g.coreAccess.calendar) || missingServiceGrant(g)),
     check: g.connected,
     disconnect: g.connected,
     disconnectLabel: state === 'problem' ? 'Disconnect and start over' : 'Disconnect',

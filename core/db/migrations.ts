@@ -1,5 +1,6 @@
 import { MIGRATION_54_MAIL_HUB, MIGRATION_55_MAIL_COVERAGE } from './mailHubMigration';
 import { MIGRATION_56_GPU_LEASES } from './gpuLeaseMigration';
+import { MIGRATION_57_ROOM } from './roomMigration';
 import * as crypto from 'node:crypto';
 import type { CoreDatabase } from './connection';
 
@@ -2038,6 +2039,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 54, description: 'Mail Hub: local read-only index of Outlook mail (accounts, bounded messages with FTS5, settings, activity audit)', sql: MIGRATION_54_MAIL_HUB },
   { version: 55, description: 'Mail Hub coverage: per-account verified-back-to date and cap flag, so a limited sync continues with older mail', sql: MIGRATION_55_MAIL_COVERAGE },
   { version: 56, description: 'GPU leases: Core is the lease authority for InferenceLab GPU Lease Protocol v1.1 (external holders only; Core residency is derived from the engines)', sql: MIGRATION_56_GPU_LEASES },
+  { version: 57, description: 'Room: shared conversation, task board and mention replies for the owner, ChatGPT and the worker agents (Core stays the source of truth)', sql: MIGRATION_57_ROOM },
 ];
 
 

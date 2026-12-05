@@ -13,6 +13,7 @@ import * as stories from '../domain/stories';
 import * as devStories from '../runtime/kandev/devStories';
 import { KandevClient } from '../runtime/kandev/kandevClient';
 import { registerBridgeRoutes } from './bridgeRoutes';
+import { registerRoomRoutes } from './roomRoutes';
 import { registerOperatorRoutes } from './operatorRoutes';
 import { registerHouseholdRoutes } from './householdRoutes';
 import { registerJugaadRoutes } from './jugaadRoutes';
@@ -531,6 +532,12 @@ export function buildRouter(
     const story = await devStories.reassignDevStory(ctx.db, kandevClient, match.params.id, requireString(body, 'agent') as devStories.DevAgent, typeof body.model === 'string' ? body.model : undefined);
     return { status: 200, body: story };
   });
+  // Build 276: "Close task" on a stopped worker card. The person's click only (the app), never a model or a worker.
+  router.post('/v1/dev-stories/:id/close', (ctx, match) => {
+    const p = ctx.principal;
+    if (!(p?.isTrustedHost && p.source === 'host_transport' && !p.isModelOrTool)) return { status: 403, body: { error: 'forbidden', reason: 'Only the Pandesh app can close a task.' } };
+    return { status: 200, body: devStories.closeDevStory(ctx.db, match.params.id) };
+  });
   router.post('/v1/dev-stories/:id/retry', async (ctx, match) => {
     const body = asRecord(ctx.body);
     // What really happened, never a bare "internal error": started, recorded but not started yet, or nothing changed.
@@ -576,6 +583,8 @@ export function buildRouter(
 
   // --- Panda bridge: instructions relayed from a paired browser (core/api/bridgeRoutes.ts) ---
   if (bridge) registerBridgeRoutes(router, { dataDir: bridge.dataDir, executor, kandev: kandevClient });
+  // --- The Room: shared conversation and task board for the owner, ChatGPT and the workers (core/api/roomRoutes.ts) ---
+  if (bridge) registerRoomRoutes(router, { dataDir: bridge.dataDir, executor, kandev: kandevClient });
   // --- Master operator: one instruction, many tools (core/api/operatorRoutes.ts) ---
   if (bridge) registerOperatorRoutes(router, { dataDir: bridge.dataDir, executor, kandev: kandevClient });
   // --- Household OS: PC organization, routines, obligations, JUGAAD phone (core/api/householdRoutes.ts) ---

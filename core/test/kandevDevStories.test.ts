@@ -240,6 +240,20 @@ describe('chat reporting', () => {
   });
 
   // Live 2026-11-24: Retry answered "an internal error occurred" although the retry was on record and the task was moving.
+  it('Build 276: "Close task" takes a stopped worker task off Needs you once, writes nothing more when repeated, and Retry still works', async () => {
+    const { addComment, listComments } = await import('../domain/stories');
+    const { closeDevStory, devStoriesNeedingAttention } = await import('../runtime/kandev/devStories');
+    const { a } = await blockedStory('close');
+    addComment(db, a, { author: 'kkd', body: LAUNCH_FAILED });
+    expect(devStoriesNeedingAttention(db).map(i => i.storyId)).toEqual([a]);
+    expect(closeDevStory(db, a)).toMatchObject({ closed: true });
+    expect(devStoriesNeedingAttention(db)).toHaveLength(0);
+    const after = listComments(db, a).length;
+    for (let i = 0; i < 50; i++) expect(closeDevStory(db, a)).toEqual({ closed: false, detail: 'Already closed.' });
+    expect(listComments(db, a).length).toBe(after);
+    expect(getStory(db, a).status).toBe('blocked'); // nothing deleted or rewritten: Retry still finds it
+  });
+
   it('a retry reports what really happened: started, recorded but not started yet, or nothing changed', async () => {
     const { addComment, listComments } = await import('../domain/stories');
     const { retryDevStoryReported } = await import('../runtime/kandev/devStories');

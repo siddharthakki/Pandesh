@@ -857,3 +857,103 @@ body.stage-panel .pstage-captions, body.stage-panel .pstage-cards, body.stage-pa
 .app.stage-home.panel-open .main .place-tabs [aria-selected="true"] { color: #fff; text-shadow: 0 0 14px rgba(92,200,255,0.45); }
 .app.stage-home.panel-open .main .place-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .app.stage-home.panel-open .main .place-tabs > * { flex: 0 0 auto; }
+
+/* ---- Build 273: the Room (shared chat + task board) ---- */
+/* The Room sizes itself by the space it is given (the Work glass panel or a full window), not by the window. */
+.room-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; container-name: room; }
+.room-wrap .topbar { padding: 0 20px; flex-wrap: wrap; }
+.room { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(340px, 1fr) minmax(320px, 1.05fr); gap: 16px; padding: 4px 20px 20px; }
+.room-members { flex-basis: 100%; order: 3; padding-bottom: 6px; }
+@container room (max-width: 860px) {
+  .room { grid-template-columns: 1fr; grid-template-rows: minmax(420px, 1fr) auto; overflow-y: auto; }
+  .room-board { grid-template-columns: 1fr 1fr; }
+}
+@container room (max-width: 520px) { .room-board { grid-template-columns: 1fr; } .room { padding: 4px 12px 12px; } }
+.room-pane { min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); overflow: hidden; }
+.room-pane > header { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint-ink); }
+.room-members { display: flex; gap: 6px; flex-wrap: wrap; }
+.room-member { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 3px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; color: var(--muted); }
+.room-avatar { flex: 0 0 auto; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 11px; font-weight: 700; letter-spacing: .02em; }
+.room-member .room-avatar { width: 20px; height: 20px; font-size: 9px; }
+.room-feed { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.room-msg { display: flex; gap: 10px; align-items: flex-start; animation: roomIn .22s ease-out both; }
+.room-msg .who { font-size: 13px; font-weight: 600; }
+.room-msg .who .role { font-weight: 400; color: var(--faint-ink); margin-left: 6px; font-size: 12px; }
+.room-msg .who time { font-weight: 400; color: var(--faint-ink); margin-left: 8px; font-size: 11px; }
+.room-msg .text { font-size: 14px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+.room-msg .text .at { color: var(--pulse-ink); font-weight: 600; }
+.room-msg .reply-to { font-size: 12px; color: var(--faint-ink); border-left: 2px solid var(--line); padding-left: 8px; margin-bottom: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 520px; }
+.room-msg .acts { margin-top: 2px; }
+.room-msg .acts button { background: none; border: 0; padding: 0; font-size: 12px; color: var(--faint-ink); cursor: pointer; }
+.room-msg .acts button:hover { color: var(--ink); }
+.room-note { align-self: center; max-width: 92%; font-size: 12px; color: var(--muted); padding: 4px 12px; border-radius: 999px; background: var(--raised); text-align: center; animation: roomIn .22s ease-out both; }
+.room-note.system { background: var(--attention-wash); color: var(--attention-ink); }
+@keyframes roomIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .room-msg, .room-note { animation: none; } }
+.room-compose { position: relative; border-top: 1px solid var(--line); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.room-compose textarea { width: 100%; min-height: 44px; max-height: 160px; resize: vertical; border: 1px solid var(--line); border-radius: 12px; background: var(--canvas); color: var(--ink); padding: 10px 12px; font: inherit; font-size: 14px; }
+.room-compose .row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--faint-ink); }
+.room-suggest { position: absolute; bottom: calc(100% - 4px); left: 14px; min-width: 220px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 4px; z-index: 5; }
+.room-suggest button { display: flex; width: 100%; align-items: center; gap: 8px; padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: var(--ink); font-size: 13px; text-align: left; cursor: pointer; }
+.room-suggest button[aria-selected="true"], .room-suggest button:hover { background: var(--raised); }
+.room-board { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; align-content: start; }
+.room-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.room-col h3 { margin: 0; display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.room-col h3 .n { color: var(--faint-ink); font-weight: 400; }
+.room-col h3 .dot { width: 8px; height: 8px; border-radius: 50%; }
+.room-card { border: 1px solid var(--line); border-radius: 12px; background: var(--canvas); padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; transition: border-color .15s, transform .15s; }
+.room-card:hover { border-color: color-mix(in srgb, var(--pulse) 45%, var(--line)); }
+.room-card .t { font-weight: 600; line-height: 1.3; }
+.room-card .meta { display: flex; align-items: center; gap: 6px; color: var(--faint-ink); font-size: 12px; flex-wrap: wrap; }
+.room-card .detail { color: var(--muted); font-size: 12px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.room-card .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.room-card .acts select, .room-card .acts button { height: 28px; font-size: 12px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--ink); padding: 0 8px; }
+.room-card .acts button.go { border-color: var(--pulse); color: var(--pulse-ink); }
+.room-empty { color: var(--faint-ink); font-size: 12px; padding: 6px 2px; }
+.room-new { display: grid; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.room-new input, .room-new textarea { border: 1px solid var(--line); border-radius: 10px; background: var(--canvas); color: var(--ink); padding: 8px 10px; font: inherit; font-size: 13px; }
+.room-paused { margin: 0 20px 8px; padding: 8px 12px; border-radius: 10px; background: var(--attention-wash); color: var(--attention-ink); font-size: 13px; }
+
+/* Build 276: a worker's approval card on a Room task / in Work › Needs you (the same card, made to fit a narrow column). */
+.approval-card.compact { margin: 2px 0 0; padding: 8px 10px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--attention) 55%, var(--line)); background: color-mix(in srgb, var(--attention) 7%, var(--canvas)); font-size: 12.5px; }
+.approval-card.compact .mission-head { padding: 0; }
+.approval-card.compact .mission-title strong { font-size: 13px; }
+.approval-card.compact .mission-objective { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.approval-card.compact .mission-body { padding: 6px 0 0; display: flex; flex-direction: column; gap: 6px; }
+.approval-card.compact .mission-summary { margin: 0; font-size: 11.5px; color: var(--faint-ink); }
+.approval-card.compact .approval-facts { grid-template-columns: 1fr; gap: 2px; }
+.approval-card.compact .approval-facts dt { margin-top: 4px; }
+.approval-card.compact .approval-instruction { max-height: 120px; overflow: auto; white-space: pre-wrap; font-size: 11.5px; }
+.approval-card.compact .btn.link { min-height: 0; font-size: 12px; align-self: flex-start; }
+.approval-card.compact .mission-approval-actions { flex-wrap: wrap; }
+/* Build 276: in a narrow Work panel the board pane sat in an `auto` row with a flex:1/min-height:0 board inside, so it collapsed to
+   ~20 px and the Room's tasks (and their approval cards) could not be seen. Narrow: the board takes its natural height and the
+   whole Room scrolls instead. */
+@container room (max-width: 860px) {
+  .room { display: flex; flex-direction: column; }
+  .room > .room-pane:first-child { flex: none; height: 420px; }
+  .room > .room-pane:last-child { flex: none; overflow: visible; }
+  .room > .room-pane:last-child .room-board { flex: none; overflow: visible; }
+}
+/* Build 276: the approval card's primary button inside the glass panels kept dark text on a near-transparent fill (barely visible). */
+.approval-card .btn.primary, .app.stage-home.panel-open .main .btn.primary, .app.stage-home.panel-open .main button.btn.primary { background: linear-gradient(180deg, #9fd3ff, #6fb2ff); color: #04101c; border-color: transparent; }
+.approval-card .btn.primary:disabled { opacity: .45; }
+.room-msg .text.md { white-space: normal; display: flex; flex-direction: column; gap: 6px; }
+
+/* Build 277: the Room as tabs. The conversation gets the whole width; the board and the members are their own tabs. */
+.room-tabs { display: flex; gap: 4px; padding: 0 20px 8px; }
+.room-tabs button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.room-tabs button.on { background: color-mix(in srgb, var(--pulse) 16%, transparent); color: var(--ink); font-weight: 600; }
+.room-tabs .count { font-size: 11px; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--line); color: var(--ink); text-align: center; }
+.room-tabs .count.attention { background: var(--attention); color: #1b1300; }
+.room.tab-chat, .room.tab-board, .room.tab-members { grid-template-columns: 1fr; }
+@container room (max-width: 860px) {
+  .room.tab-chat > .room-pane:first-child { height: auto; flex: 1; min-height: 0; }
+  .room.tab-board > .room-pane:first-child { height: auto; overflow: visible; }
+}
+.room-cards { display: flex; flex-direction: column; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--line); max-height: 45%; overflow: auto; }
+.room-msg .approval-card.compact { margin-top: 6px; max-width: 520px; }
+.room-member-list { padding: 8px 14px; display: flex; flex-direction: column; gap: 4px; overflow: auto; }
+.room-member-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.room-member-row:last-child { border-bottom: 0; }
+.room-member-row .note { color: var(--muted); font-size: 12px; margin-top: 2px; line-height: 1.4; }
