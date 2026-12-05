@@ -350,6 +350,17 @@ export function needsAnswerPanel(text: string): boolean {
 }
 
 /**
+ * Build 280: the conversation's latest real reply after the last user message: Core's own notes ("gemma4:12b did not finish this
+ * … Continuing with …") are not a reply.
+ */
+export function latestReply(messages: Array<{ id: string; role: string; content: string }>): { id: string; text: string } | null {
+  const lastUser = messages.map((m) => m.role).lastIndexOf('user');
+  const after = messages.slice(lastUser + 1).filter((m) => m.role === 'assistant' && m.content.trim() && !/^\*\*[^*]+ did not finish this:\*\*/.test(m.content.trim()));
+  const last = after[after.length - 1];
+  return last ? { id: last.id, text: last.content } : null;
+}
+
+/**
  * Earlier messages for the faint history above the captions: the last `max` user/assistant messages, oldest first, as plain
  * speakable text. When the captions already show the latest exchange (`latestShown`), that exchange is not repeated.
  */

@@ -17,7 +17,7 @@ import { createStageController } from '../stageModel';
 import type { StageGraph } from '../stageTypes';
 import { approvalLine, decideAgentApproval } from '../../agentApprovals';
 import { Markdown } from '../../markdown';
-import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, needsAnswerPanel, needsCards, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
+import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, latestReply, needsAnswerPanel, needsCards, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
 export interface LiveStageProps {
@@ -427,9 +427,16 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     void api.openConversation(historyFor, false).then((c) => {
       historyFull.current = new Map(c.messages.filter((m) => m.role === 'assistant').map((m) => [m.id, m.content]));
       setHistory(historyItems(c.messages, Boolean(controller.getState().said)));
+      // Build 280: a reply retried on a stronger model lands after the first one (production 21:15Z: the panel kept the 12B reply
+      // that the 26B retry replaced). The panel follows the conversation's latest real reply for the current turn.
+      setAnswer((a) => {
+        if (!a || a.earlier) return a;
+        const latest = latestReply(c.messages);
+        return latest && latest.text !== a.text && needsAnswerPanel(latest.text) ? { id: `${a.id}:${latest.id}`, text: maskSecrets(latest.text).text } : a;
+      });
     }).catch(() => setHistory([]));
   };
-  useEffect(loadHistory, [historyFor, run?.outcome]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(loadHistory, [historyFor, run?.outcome, snapshot?.running]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { d({ type: 'model', label: modelLabel(snapshot) }); }, [snapshot?.model, snapshot?.provider]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Open: awake. Space to talk; Esc closes (Stage). Leaving stops speech and listening.

@@ -1,7 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { needsAnswerPanel } from '../renderer-v2/src/stage/live/liveModel';
+import { latestReply, needsAnswerPanel } from '../renderer-v2/src/stage/live/liveModel';
+
+describe('Build 280: the panel follows the reply that replaced the first one', () => {
+  it('skips Core\'s retry note and returns the stronger model\'s reply for the current turn', () => {
+    const msgs = [
+      { id: 'u1', role: 'user', content: 'check my expenses sheet bro' },
+      { id: 'a1', role: 'assistant', content: 'I found several files…' },
+      { id: 'u2', role: 'user', content: 'yes open it' },
+      { id: 'a2', role: 'assistant', content: 'I cannot open the Google Sheets link directly…' },
+      { id: 'n1', role: 'assistant', content: '**gemma4:12b did not finish this:** the reply says the task could not be done. Continuing with **gemma4:26b-a4b-it-qat**.' },
+      { id: 'a3', role: 'assistant', content: 'Here is your November spending…' },
+    ];
+    expect(latestReply(msgs)).toEqual({ id: 'a3', text: 'Here is your November spending…' });
+    expect(latestReply(msgs.slice(0, 3))).toBeNull(); // nothing answered the last message yet
+  });
+});
 
 describe('Build 279: one full, readable answer on the Stage', () => {
   it('opens the answer panel when the caption could not show the reply whole', () => {
