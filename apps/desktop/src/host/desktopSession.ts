@@ -3405,6 +3405,13 @@ export class DesktopSession {
       bridgeRejectChange: { path: `/v1/bridge/tasks/${id}/reject-change`, method: 'POST', body: {} },
       bridgeDeliver: { path: `/v1/bridge/tasks/${id}/deliver`, method: 'POST', body: {} },
       bridgeDiff: { path: `/v1/bridge/tasks/${id}/diff` },
+      // Build 273 Room: the app always speaks as the owner (Core decides identity from the host transport, never from this body).
+      room: { path: `/v1/room?after=${Number.isFinite(Number(args.after)) ? Number(args.after) : 0}` },
+      roomPost: { path: '/v1/room/messages', method: 'POST', body: { body: args.body, clientRequestId: args.clientRequestId, ...(args.replyTo ? { replyTo: args.replyTo } : {}) } },
+      roomPropose: { path: '/v1/room/tasks', method: 'POST', body: { title: args.title, detail: args.detail, clientRequestId: args.clientRequestId } },
+      roomAssign: { path: `/v1/room/tasks/${id}/assign`, method: 'POST', body: { agent: args.agent, intent: args.intent } },
+      roomAccept: { path: `/v1/room/tasks/${id}/accept`, method: 'POST', body: {} },
+      roomPause: { path: '/v1/room/pause', method: 'POST', body: { paused: args.paused === true } },
       // A worker action held for a person (Kandev permission). Core accepts this only over the host transport.
       // Worker tasks that failed or wait for review, for the task screen's "Needs you" column, and the retry Core already offers.
       workerAttention: { path: '/v1/dev-stories/needs-attention' },

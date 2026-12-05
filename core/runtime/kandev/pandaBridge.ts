@@ -311,6 +311,11 @@ function gateProject(rt: BridgeRuntime, task: BridgeTaskRecord, chosen: BridgeEx
   if (intent.conflict) needsClarification(rt.db, task.id, intent.conflict);
   const projects = loadProjects(rt.dataDir);
   const r = resolveProject(projects, task.instruction);
+  // Build 274: a requester that DECLARED "answer" wants a reply only. A project NAME in its text (a Room transcript says "Pandesh" in
+  // every other line) never turns it into an inspection of that project's code, with a private copy and an inspection report instead
+  // of the reply (seen live: an @opencode question came back as "no file changed in the agent's private copy of Pandesh"). A path
+  // still does, read-only, as before.
+  if (intent.source === 'declared' && intent.kind === 'answer' && !(r.status === 'resolved' && r.via === 'path')) return null;
   if (r.status === 'ambiguous' || r.status === 'unauthorized') needsClarification(rt.db, task.id, r.question);
   // A project named outright that is not registered: the task fails here, before any card, copy or agent. It is never run in another
   // registered project or in an empty folder. (A personal "project named X" sent to Pandesh itself is not about code and passes.)
@@ -318,8 +323,11 @@ function gateProject(rt: BridgeRuntime, task: BridgeTaskRecord, chosen: BridgeEx
     if (chosen.kind === 'acp' || intent.kind === 'code' || refersToCode(task.instruction)) projectNotRegistered(rt.db, task.id, r.question);
     return null;
   }
-  // A project NAME refers to its code when the task is a code change or uses code words; a path always does.
-  if (r.status !== 'resolved' || !(r.via === 'path' || intent.kind === 'code' || refersToCode(task.instruction))) return null;
+  // A project NAME refers to its code when the task is a code change, a DECLARED inspection (Build 275: "read core/domain/room.ts in the
+  // Pandesh project" has no code word, ran in an empty folder and the worker had to ask to read the repo), or uses code words; a path
+  // always does.
+  const declaredInspect = intent.source === 'declared' && intent.kind === 'inspect';
+  if (r.status !== 'resolved' || !(r.via === 'path' || intent.kind === 'code' || declaredInspect || refersToCode(task.instruction))) return null;
   if (chosen.kind !== 'acp') needsClarification(rt.db, task.id, `This task is about the project '${r.project.name}'. ${chosen.label} cannot be confined to that project yet; choose Claude Code or OpenCode.`);
   // A question about the code is an inspection; a change (or an action on the project's files) is a change.
   const readOnly = isReadOnlyIntent(intent.kind);
@@ -765,7 +773,7 @@ async function startNative(rt: BridgeRuntime, task: BridgeTaskRecord): Promise<v
 
 // ------------------------------------------------------------------ mirror work state into the relayed task
 
-const redactPaths = (text: string) => text.replace(/(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/])[^\s"'`<>|,;]*[^\s"'`<>|,;.]/g, '<path>');
+export const redactPaths = (text: string) => text.replace(/(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/])[^\s"'`<>|,;]*[^\s"'`<>|,;.]/g, '<path>');
 
 function mapPhase(phase: string, storyStatus: string, control: BridgeTaskRecord['control']): { status: BridgeTaskStatus; detail: string } {
   // What "done" means depends on the kind of task; the outcome summary says it (never a blanket "verified").

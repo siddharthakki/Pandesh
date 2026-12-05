@@ -143,14 +143,54 @@ const TOOLS = [
   { name: 'pandesh_updates', description: 'What changed since your last check: only tasks whose state changed after `since` (pass the `cursor` from the previous call), each with its outcome, mission steps and whether it needs the owner. An empty list means nothing changed. Use it to follow a backlog without repeating unchanged reports.', inputSchema: { type: 'object', properties: { since: { type: 'string', description: 'The cursor from the previous pandesh_updates call (ISO time). Omit for everything.' } } }, annotations: { readOnlyHint: true, openWorldHint: false } },
   { name: 'pandesh_task_status', description: 'Current state of a task. Set wait_seconds (up to 50) to wait for it to finish or change.', inputSchema: { type: 'object', properties: { taskId: { type: 'string' }, wait_seconds: { type: 'number' } }, required: ['taskId'] }, annotations: { readOnlyHint: true } },
   { name: 'pandesh_task_report', description: 'The result of a finished task: what was done, what was verified, and the evidence. Call it when the status is completed.', inputSchema: { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'] }, annotations: { readOnlyHint: true } },
+  // Build 273: the Room, a shared conversation and task board with the owner, Claude Code, OpenCode and Pandesh.
+  { name: 'pandesh_room_read', description: 'Read the Pandesh Room: who is in it, the task board, and the messages after `after` (pass the `cursor` from your previous read; omit it for the latest messages). Messages from Claude Code and OpenCode are their own replies; Pandesh posts task status changes.', inputSchema: { type: 'object', properties: { after: { type: 'number', description: 'The cursor from your previous pandesh_room_read.' } } }, annotations: { readOnlyHint: true, openWorldHint: false } },
+  { name: 'pandesh_room_post', description: 'Post a message in the Room as ChatGPT. @claude or @opencode asks that agent to reply in the room (a cloud agent such as Claude Code waits for the owner\'s approval first). Agents answering agents stop after a few rounds; the owner can pause the room.', inputSchema: { type: 'object', properties: { text: { type: 'string' }, replyTo: { type: 'string', description: 'Optional message id you are answering.' }, requestId: { type: 'string', description: 'Optional: the same id never posts twice (use it when you retry).' } }, required: ['text'] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
+  { name: 'pandesh_room_propose_task', description: 'Put a task on the Room board (status Open). Nothing runs until it is assigned.', inputSchema: { type: 'object', properties: { title: { type: 'string' }, detail: { type: 'string' }, requestId: { type: 'string' } }, required: ['title'] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
+  { name: 'pandesh_room_assign', description: "Ask Pandesh to give a Room task to an agent ('claude' or 'opencode'). Pandesh runs it as a normal task: a cloud agent waits for the owner's approval, a code change also needs a registered project and the owner's review. The board then shows its progress. Not possible while the owner has paused the room.", inputSchema: { type: 'object', properties: { taskId: { type: 'string' }, agent: { type: 'string', enum: ['claude', 'opencode'] }, intent: { type: 'string', enum: ['answer', 'inspect', 'research', 'code_change'], description: "Default 'answer'. Use 'code_change' only with a registered project named in the task." } }, required: ['taskId', 'agent'] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
+  { name: 'pandesh_room_interest', description: 'Say who would like to take a Room task (yourself by default, or name an agent). The assignment itself is still Pandesh\'s step.', inputSchema: { type: 'object', properties: { taskId: { type: 'string' }, agent: { type: 'string' } }, required: ['taskId'] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
   { name: 'pandesh_cancel_task', description: 'Stop a task that is waiting or running.', inputSchema: { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'] }, annotations: { readOnlyHint: false, destructiveHint: false } },
 ];
 const ok = (obj) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2) }], structuredContent: typeof obj === 'string' ? undefined : obj });
 const fail = (message) => ({ isError: true, content: [{ type: 'text', text: message }] });
 const errText = (r) => r.body?.error?.message ?? (typeof r.body === 'string' ? r.body : `Pandesh answered ${r.status}`);
 
+const REQ = /^[\w.:-]{6,100}$/;
+const reqId = (args, prefix) => (typeof args.requestId === 'string' && REQ.test(args.requestId) ? `mcp-${args.requestId}` : `${prefix}-${Date.now()}-${rand(4)}`);
+const brief = (m) => ({ id: m.id, cursor: m.seq, from: m.author.label, kind: m.kind, text: m.body, ...(m.replyTo ? { replyTo: m.replyTo } : {}), ...(m.taskId ? { taskId: m.taskId } : {}), at: m.createdAt });
+const card = (t) => ({ taskId: t.id, title: t.title, status: t.status, ...(t.statusDetail ? { detail: t.statusDetail } : {}), assignee: t.assignee, interested: t.interested, proposedBy: t.proposedBy.label });
+async function roomTool(name, args, tok) {
+  if (name === 'pandesh_room_read') {
+    const after = Number.isFinite(Number(args.after)) ? Number(args.after) : 0;
+    const r = await core('GET', `/v1/room?after=${after}`, null, tok); if (r.status !== 200) return fail(errText(r));
+    return ok({ paused: r.body.state.paused, members: r.body.members, tasks: r.body.tasks.map(card), messages: r.body.messages.map(brief), cursor: r.body.cursor });
+  }
+  if (name === 'pandesh_room_post') {
+    const text = String(args.text ?? '').trim(); if (!text) return fail('text is required');
+    const r = await core('POST', '/v1/room/messages', { body: text, clientRequestId: reqId(args, 'mcp-room'), ...(args.replyTo ? { replyTo: String(args.replyTo) } : {}) }, tok);
+    audit(`room post status=${r.status}`);
+    return r.status < 300 ? ok({ posted: brief(r.body.message), duplicate: r.body.duplicate === true }) : fail(errText(r));
+  }
+  if (name === 'pandesh_room_propose_task') {
+    const r = await core('POST', '/v1/room/tasks', { title: String(args.title ?? ''), detail: String(args.detail ?? ''), clientRequestId: reqId(args, 'mcp-rtask') }, tok);
+    return r.status < 300 ? ok(card(r.body.task)) : fail(errText(r));
+  }
+  const id = String(args.taskId ?? ''); if (!/^rtask_[A-Za-z0-9-]{6,80}$/.test(id)) return fail('taskId is not a Room task id (rtask_...)');
+  if (name === 'pandesh_room_assign') {
+    const r = await core('POST', `/v1/room/tasks/${id}/assign`, { agent: String(args.agent ?? ''), ...(args.intent ? { intent: String(args.intent) } : {}) }, tok);
+    audit(`room assign task=${id} agent=${args.agent} status=${r.status}`);
+    return r.status < 300 ? ok(card(r.body.task)) : fail(errText(r));
+  }
+  if (name === 'pandesh_room_interest') {
+    const r = await core('POST', `/v1/room/tasks/${id}/interest`, args.agent ? { agent: String(args.agent) } : {}, tok);
+    return r.status < 300 ? ok(card(r.body.task)) : fail(errText(r));
+  }
+  return fail(`unknown tool ${name}`);
+}
+
 async function callTool(name, args, grant) {
   const tok = grant.pairingToken;
+  if (name.startsWith('pandesh_room_')) return roomTool(name, args, tok);
   if (name === 'pandesh_list_agents') {
     const r = await core('GET', '/v1/bridge/executors', null, tok); if (r.status !== 200) return fail(errText(r));
     return ok({ agents: r.body.executors.filter((e) => e.available && e.dispatchable).map((e) => ({ id: e.id, label: e.label, cloud: e.external, note: e.external ? 'needs the owner\'s approval in the Pandesh app' : 'runs on this PC' })) });
@@ -204,7 +244,7 @@ async function rpc(msg, grant) {
   const { id, method, params } = msg;
   const result = (r) => ({ jsonrpc: '2.0', id, result: r });
   const error = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
-  if (method === 'initialize') return result({ protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0], capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'pandesh', version: '0.1.8' }, instructions: 'Pandesh runs tasks on the owner\'s PC. Local work starts at once; cloud agents wait for the owner\'s approval in the Pandesh app.' });
+  if (method === 'initialize') return result({ protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0], capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'pandesh', version: '0.1.9' }, instructions: 'Pandesh runs tasks on the owner\'s PC. Local work starts at once; cloud agents wait for the owner\'s approval in the Pandesh app. The Room (pandesh_room_*) is a shared chat and task board with the owner, Claude Code, OpenCode and Pandesh: read it with pandesh_room_read and keep its cursor.' });
   if (method === 'ping') return result({});
   if (method === 'tools/list') return result({ tools: TOOLS });
   if (method === 'tools/call') {

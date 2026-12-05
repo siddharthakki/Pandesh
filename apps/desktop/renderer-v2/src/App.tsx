@@ -19,6 +19,7 @@ import { Workspace, type SpaceId } from './Workspaces';
 import { Connections } from './Connections';
 import { Settings } from './Settings';
 import { Bots } from './Bots';
+import { Room } from './Room';
 import { Automations } from './Automations';
 import { MailHub } from './MailHub';
 import type { SettingsSection } from './settingsModel';
@@ -28,7 +29,7 @@ import { HistoryPanel, HomeStatus, PlaceTabs, UsabilityDialog, useBrief } from '
 import { APPS, HISTORY_BESIDE_CHAT_MIN_WIDTH, homeCounts, isInternalConversation, placeOf, settingsTabOf, subLinks, workTabOf, type BoardShow, type SettingsTab, type WorkTab } from './placesModel';
 import { countVisit } from './usability';
 
-export type View = 'chat' | 'bots' | 'automations' | 'board' | 'team' | 'space' | 'system' | 'software' | 'tools' | 'brain' | 'processes' | 'projectPorts' | 'workspace' | 'radar' | 'revenue' | 'mailhub' | 'connections' | 'settings';
+export type View = 'chat' | 'room' | 'bots' | 'automations' | 'board' | 'team' | 'space' | 'system' | 'software' | 'tools' | 'brain' | 'processes' | 'projectPorts' | 'workspace' | 'radar' | 'revenue' | 'mailhub' | 'connections' | 'settings';
 
 interface PaletteEntry { group: string; label: string; /** Extra words the search also matches. */ words?: string; run: () => void }
 
@@ -112,6 +113,7 @@ export function App() {
   const openWork = (tab: WorkTab) => {
     try { localStorage.setItem('pandesh.v2.workTab', tab); } catch { /* ignore */ }
     if (tab === 'active' || tab === 'completed') { setBoardShow(tab); go('board'); }
+    else if (tab === 'room') go('room');
     else if (tab === 'scheduled') go('automations');
     else openSpace('projects');
   };
@@ -121,7 +123,7 @@ export function App() {
     else openSettings(tab);
   };
   // Work opens where it was left, so a person who lives in Scheduled or Projects gets there in one click; a waiting decision wins.
-  const lastWorkTab = (): WorkTab => { try { const t = localStorage.getItem('pandesh.v2.workTab'); return t === 'completed' || t === 'scheduled' || t === 'projects' ? t : 'active'; } catch { return 'active'; } };
+  const lastWorkTab = (): WorkTab => { try { const t = localStorage.getItem('pandesh.v2.workTab'); return t === 'completed' || t === 'scheduled' || t === 'projects' || t === 'room' ? t : 'active'; } catch { return 'active'; } };
   /** Opens a page by the key the tab rows and the palette use: a view, `space:<id>` or `settings:<section>`. */
   const openKey = (key: string) => {
     const [kind, rest] = key.split(':');
@@ -280,6 +282,7 @@ export function App() {
             </div>
           </div>
         )}
+        {view === 'room' && <Room narrow={narrow} />}
         {view === 'bots' && <Bots onOpenConversation={(id) => { setOpenConversationId(id); go('chat'); }} onAskPandesh={(t) => { setDraft(t); go('chat'); }} />}
         {view === 'automations' && <Automations onOpenConversation={(id) => { setOpenConversationId(id); go('chat'); }} onOpenBot={() => go('bots')} />}
         {view === 'board' && <Board overview={overview} narrow={narrow} show={boardShow} onOpenPalette={() => openPop('palette')} onOpenConversation={(id) => { setOpenConversationId(id); go('chat'); }} />}

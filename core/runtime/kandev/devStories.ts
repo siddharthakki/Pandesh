@@ -70,6 +70,38 @@ export function opencodeWorkerConfig(): OpencodeWorkerConfig | null {
   }
 }
 
+/**
+ * Build 275: the local model an OpenCode worker runs on must exist in Ollama before the worker starts. The default worker model is a
+ * tag over the owner-approved primary model at Pandesh's own context (scripts/kandev/worker-models.json), so a worker shares the
+ * model Pandesh keeps loaded instead of reloading it with another context or swapping in a second large model. When that tag is
+ * missing (a fresh PC, a reinstalled Ollama), it is created from the local model: no download, nothing changes if it exists.
+ * Returns what it did, for the task's record. Never throws: a worker that still cannot find its model reports that itself.
+ */
+export async function ensureLocalWorkerModel(spec: Pick<DevStorySpec, 'agent' | 'model'>, fetchImpl: typeof fetch = fetch): Promise<{ model: string | null; action: 'present' | 'created' | 'not_local' | 'no_recipe' | 'failed'; detail?: string }> {
+  const config = opencodeWorkerConfig();
+  const effective = spec.model?.trim() || (typeof config?.model === 'string' ? config.model : '');
+  if (spec.agent !== 'opencode' || !effective.startsWith('ollama/')) return { model: effective || null, action: 'not_local' };
+  const tag = effective.slice('ollama/'.length);
+  const base = String(config?.provider?.ollama?.options?.baseURL ?? '').replace(/\/v1\/?$/, '');
+  if (!isLoopbackUrl(base)) return { model: effective, action: 'not_local' };
+  try {
+    const tags = await (await fetchImpl(`${base}/api/tags`, { signal: AbortSignal.timeout(5_000) })).json() as { models?: Array<{ name?: string; model?: string }> };
+    if ((tags.models ?? []).some(m => m.name === tag || m.model === tag)) return { model: effective, action: 'present' };
+    const dir = kandevScriptsDir();
+    const recipes = dir ? (JSON.parse(fs.readFileSync(path.join(dir, 'worker-models.json'), 'utf8')) as { ollama?: Record<string, { from?: string; num_ctx?: number }> }).ollama ?? {} : {};
+    const recipe = recipes[tag];
+    if (!recipe?.from) return { model: effective, action: 'no_recipe', detail: `${tag} is not in Ollama and has no recipe in worker-models.json` };
+    const r = await fetchImpl(`${base}/api/create`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(60_000),
+      body: JSON.stringify({ model: tag, from: recipe.from, ...(recipe.num_ctx ? { parameters: { num_ctx: recipe.num_ctx } } : {}), stream: false }),
+    });
+    if (!r.ok) return { model: effective, action: 'failed', detail: `Ollama refused to create ${tag}: HTTP ${r.status}` };
+    return { model: effective, action: 'created', detail: `created ${tag} from ${recipe.from}` };
+  } catch (err) {
+    return { model: effective, action: 'failed', detail: (err instanceof Error ? err.message : String(err)).slice(0, 200) };
+  }
+}
+
 function isLoopbackUrl(url: unknown): boolean {
   if (typeof url !== 'string') return false;
   try {
@@ -624,6 +656,13 @@ export async function dispatchDevStories(db: CoreDatabase, kandev: KandevClient,
       : 'Claude Code is not signed in on this PC, so Claude workers cannot run');
   }
   await kandev.ensureRunning();
+  // Build 275: local OpenCode workers run on a model that exists (created from the local primary model when missing).
+  for (const s of wanted) {
+    const spec = devSpec(s)!;
+    if (spec.agent !== 'opencode') continue;
+    const r = await ensureLocalWorkerModel(spec);
+    if (r.action === 'created' || r.action === 'failed' || r.action === 'no_recipe') addComment(db, s.id, { author: DEV_ACTOR, body: `[kkd-dev:worker-model] ${r.action}: ${r.detail ?? r.model}` });
+  }
   const ctx = await kandevContext(kandev);
   // Workers branch from the integration branch, so a dependent sees its predecessors' integrated work.
   for (const spec of new Map(wanted.map(s => [devSpec(s)!.repoPath, devSpec(s)!])).values()) {
