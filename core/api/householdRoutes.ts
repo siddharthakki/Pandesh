@@ -21,7 +21,7 @@ import { createCompanionPairingCode, latestCompanionRevision, listCompanionDevic
 import { companionController, readCompanionSettings, writeCompanionSettings } from './companionServer';
 import { probeCapabilityInventory } from '../runtime/capabilityInventory';
 import { publishBriefing, renderHouseholdBriefing } from '../runtime/householdService';
-import { buildGalaxy, createGalaxyCache, defaultAppDirs, defaultGalaxyRoots } from '../runtime/stageGalaxy';
+import { buildGalaxy, createGalaxyCache, defaultAppDirs, defaultGalaxyRoots, galaxyForWindow, galaxyOpenTarget } from '../runtime/stageGalaxy';
 import { listGoogleAccounts } from '../runtime/connectors/gmailAccessTokenStore';
 
 const ok = (payload: unknown): ApiResult => ({ status: 200, body: payload });
@@ -63,7 +63,14 @@ export function registerHouseholdRoutes(router: Router<ApiContext, ApiResult>, o
   }));
   router.get('/v1/stage/galaxy', async (ctx) => {
     requireHost(ctx);
-    return ok(await galaxy(ctx.query.get('refresh') === '1'));
+    return ok(galaxyForWindow(await galaxy(ctx.query.get('refresh') === '1')));
+  });
+  // Build 287: the local folder or app a star stands for. Only an item of the galaxy Core built, by id; the host opens it.
+  router.get('/v1/stage/galaxy/open-target', (ctx) => {
+    requireHost(ctx);
+    const target = galaxyOpenTarget(galaxy.peek(), ctx.query.get('id') ?? '');
+    if (!target) throw new CoreError('not_found', 'That item is not on the Stage any more, or it no longer exists.');
+    return ok(target);
   });
 
   router.get('/v1/household/overview', (ctx) => {

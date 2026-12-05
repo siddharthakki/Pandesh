@@ -261,6 +261,8 @@ export interface DesktopApi {
   openArtifactFile(artifactId: string): Promise<{ opened: boolean }>;
   openArtifactFolder(artifactId: string): Promise<{ opened: boolean }>;
   openWorkspaceFolder(): Promise<{ opened: boolean }>;
+  /** Build 287: a local folder or app star (by galaxy id). */
+  openGalaxyItem(id: string): Promise<{ opened: boolean }>;
   /** The native folder dialog only: the chosen folder, or null. Changes nothing. */
   chooseFolder(options?: { title?: string; purpose?: 'workspace' | 'second_brain' }): Promise<{ folder: string } | null>;
   /** Whether a folder can be the workspace, and what the person should know first. */

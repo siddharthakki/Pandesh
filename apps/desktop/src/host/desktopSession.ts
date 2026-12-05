@@ -3489,6 +3489,17 @@ export class DesktopSession {
    * Pandesh's own data folder (the same per-user folder as the host's own tokens) and never reaches the window; the lead's helper
    * (scripts/room/lead.mjs) reads it there. Disconnect revokes the pairing in Core and deletes the file.
    */
+  /**
+   * Build 287: the local path a Stage star opens. Core answers only for an item of the galaxy it built (a folder under the
+   * roots, a Start-menu shortcut) that still exists; the window sends an id, never a path.
+   */
+  async galaxyOpenPath(id: string): Promise<string> {
+    if (!/^(dir|app):[^\0]{1,600}$/.test(id)) throw new Error('Only a folder or app on the Stage can be opened here.');
+    const r = await this.requireClient().requestAsHost(`/v1/stage/galaxy/open-target?id=${encodeURIComponent(id)}`) as { path?: string; kind?: string };
+    if (!r?.path || !fs.existsSync(r.path)) throw new Error('That folder or app no longer exists.');
+    return r.path;
+  }
+
   private async setRoomLead(connected: boolean): Promise<{ lead: { connected: boolean; lastSeenAt: string | null } }> {
     const file = path.join(this.dataDir, 'room-lead.json');
     const r = await this.requireClient().requestAsHost('/v1/room/lead', { method: 'POST', body: { connected } }) as { lead: { connected: boolean; lastSeenAt: string | null }; token?: string };

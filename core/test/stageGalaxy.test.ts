@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildGalaxy, createGalaxyCache, type GalaxyDeps } from '../runtime/stageGalaxy';
+import { buildGalaxy, createGalaxyCache, galaxyForWindow, galaxyOpenTarget, type GalaxyDeps } from '../runtime/stageGalaxy';
 
 const NOW = Date.parse('2026-12-05T12:00:00Z');
 
@@ -57,6 +57,26 @@ describe('Build 285: the Stage galaxy is made of real things only', () => {
       expect(labels).not.toContain('.hidden');
       expect(g.items.some((i) => i.label === 'secret.txt')).toBe(false);
       expect(g.sources.find((s) => s.source.endsWith('nope'))).toMatchObject({ ok: false });
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('Build 287: a local folder or app opens by id only; its path stays in Core; gone or unknown ids open nothing', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'galaxy-open-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'Alpha'));
+      const menu = path.join(dir, 'menu'); fs.mkdirSync(menu);
+      fs.writeFileSync(path.join(menu, 'Chrome.lnk'), 'x');
+      fs.writeFileSync(path.join(menu, 'Uninstall Chrome.lnk'), 'x');
+      const g = await buildGalaxy(deps({ accounts: () => [], roots: () => [{ dir, group: 'folder' }], appDirs: () => [menu] }));
+      const alpha = g.items.find((i) => i.label === 'Alpha')!;
+      expect(galaxyOpenTarget(g, alpha.id)).toEqual({ id: alpha.id, kind: 'folder', path: path.join(dir, 'Alpha') });
+      expect(galaxyOpenTarget(g, 'app:chrome')).toMatchObject({ kind: 'app', path: path.join(menu, 'Chrome.lnk') });
+      expect(g.items.some((i) => /uninstall/i.test(i.label))).toBe(false);
+      expect(galaxyForWindow(g).items.some((i) => 'openPath' in i)).toBe(false);
+      expect(galaxyOpenTarget(g, 'dir:c:\\windows')).toBeNull(); // not a star Core built
+      expect(galaxyOpenTarget(null, alpha.id)).toBeNull();
+      fs.rmSync(path.join(dir, 'Alpha'), { recursive: true });
+      expect(galaxyOpenTarget(g, alpha.id)).toBeNull(); // gone since
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 

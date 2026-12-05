@@ -11,7 +11,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 export type GalaxyKind = 'person' | 'mail' | 'file' | 'event' | 'folder' | 'app';
-export interface GalaxyItem { id: string; kind: GalaxyKind; label: string; summary?: string; at?: string; link?: string; weight?: number; group?: string }
+export interface GalaxyItem { id: string; kind: GalaxyKind; label: string; summary?: string; at?: string; link?: string; weight?: number; group?: string; /** Build 287: the local folder or app shortcut it opens. Kept in Core; never sent to the window. */ openPath?: string }
 export interface GalaxyEdge { from: string; to: string }
 export interface GalaxySource { source: string; ok: boolean; count: number; detail?: string }
 export interface Galaxy { items: GalaxyItem[]; edges: GalaxyEdge[]; sources: GalaxySource[]; builtAt: string }
@@ -121,19 +121,19 @@ export async function buildGalaxy(deps: GalaxyDeps): Promise<Galaxy> {
     let entries: fs.Dirent[] = [];
     try { entries = fs.readdirSync(root.dir, { withFileTypes: true }); } catch (e) { sources.push({ source: root.dir, ok: false, count: 0, detail: (e as Error).message.slice(0, 120) }); continue; }
     const hub = `dir:${root.dir.toLowerCase()}`;
-    add({ id: hub, kind: 'folder', label: path.basename(root.dir) || root.dir, summary: root.dir, weight: 0.9, group: root.group });
+    add({ id: hub, kind: 'folder', label: path.basename(root.dir) || root.dir, summary: root.dir, weight: 0.9, group: root.group, openPath: root.dir });
     let n = 0;
     const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('$'))
       .map((e) => { const full = path.join(root.dir, e.name); let m = 0; try { m = fs.statSync(full).mtimeMs; } catch {} return { full, name: e.name, m }; })
       .sort((x, y) => y.m - x.m).slice(0, PER_DIR);
     for (const d of dirs) {
       const id = `dir:${d.full.toLowerCase()}`;
-      if (add({ id, kind: 'folder', label: d.name, summary: d.full, at: d.m ? new Date(d.m).toISOString() : undefined, weight: root.group === 'project' ? 0.5 : 0.35, group: root.group })) { link(hub, id); n++; }
+      if (add({ id, kind: 'folder', label: d.name, summary: d.full, at: d.m ? new Date(d.m).toISOString() : undefined, weight: root.group === 'project' ? 0.5 : 0.35, group: root.group, openPath: d.full })) { link(hub, id); n++; }
     }
     sources.push({ source: root.dir, ok: true, count: n });
   }
 
-  const apps = new Map<string, string>();
+  const apps = new Map<string, { name: string; lnk: string }>();
   for (const dir of deps.appDirs()) {
     const walk = (d: string, depth: number) => {
       let es: fs.Dirent[] = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
@@ -143,13 +143,13 @@ export async function buildGalaxy(deps: GalaxyDeps): Promise<Galaxy> {
         else if (e.isFile() && e.name.toLowerCase().endsWith('.lnk')) {
           const name = e.name.slice(0, -4);
           if (/uninstall|readme|help|website|documentation/i.test(name)) continue;
-          if (!apps.has(name.toLowerCase())) apps.set(name.toLowerCase(), name);
+          if (!apps.has(name.toLowerCase())) apps.set(name.toLowerCase(), { name, lnk: path.join(d, e.name) });
         }
       }
     };
     walk(dir, 0);
   }
-  for (const [key, name] of apps) add({ id: `app:${key}`, kind: 'app', label: name, summary: 'Application', weight: 0.35 });
+  for (const [key, a] of apps) add({ id: `app:${key}`, kind: 'app', label: a.name, summary: 'Application', weight: 0.35, openPath: a.lnk });
   sources.push({ source: 'Applications', ok: true, count: apps.size });
 
   return { items: [...items.values()], edges, sources, builtAt: new Date(now).toISOString() };
@@ -178,10 +178,31 @@ export function defaultAppDirs(): string[] {
 export function createGalaxyCache(build: () => Promise<Galaxy>, ttlMs = 5 * 60_000, now = () => Date.now()) {
   let last: { at: number; g: Galaxy } | null = null;
   let inflight: Promise<Galaxy> | null = null;
-  return async (refresh = false): Promise<Galaxy> => {
+  const get = async (refresh = false): Promise<Galaxy> => {
     if (!refresh && last && now() - last.at < ttlMs) return last.g;
     if (inflight) return inflight;
     inflight = build().then((g) => { last = { at: now(), g }; return g; }).finally(() => { inflight = null; });
     return inflight;
   };
+  /** The galaxy the window was last shown (no rebuild): what an "Open" on a star may open. */
+  return Object.assign(get, { peek: (): Galaxy | null => last?.g ?? null });
+}
+
+/** What the window receives: everything except the local paths (those stay in Core). */
+export function galaxyForWindow(g: Galaxy): Galaxy {
+  return { ...g, items: g.items.map(({ openPath: _p, ...rest }) => rest) };
+}
+
+/**
+ * Build 287: what a local star opens. Only an item of the galaxy Core itself built (a folder under the roots, a Start-menu
+ * shortcut) can be opened, and only if it still exists; the window names an id, never a path.
+ */
+export function galaxyOpenTarget(g: Galaxy | null, id: string): { id: string; kind: GalaxyKind; path: string } | null {
+  const it = g?.items.find((i) => i.id === id);
+  if (!it?.openPath || (it.kind !== 'folder' && it.kind !== 'app')) return null;
+  try {
+    const st = fs.statSync(it.openPath);
+    if (it.kind === 'folder' ? !st.isDirectory() : !(st.isFile() && it.openPath.toLowerCase().endsWith('.lnk'))) return null;
+  } catch { return null; }
+  return { id: it.id, kind: it.kind, path: it.openPath };
 }

@@ -289,7 +289,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   // ---------------------------------------------------------------- Build 268: what each tool really returned, as cards
   /** Tool steps already turned into a card (by invocation id), and what their Open button opens. */
   const carded = useRef(new Set<string>());
-  const opens = useRef(new Map<string, { url?: string; artifactId?: string }>());
+  const opens = useRef(new Map<string, { url?: string; artifactId?: string; galaxyId?: string }>());
   /** Build 284: stars the requests added (kept for this session), and what each such star really is. */
   const [extra, setExtra] = useState<{ nodes: StageGraph['nodes']; edges: StageGraph['edges'] }>({ nodes: [], edges: [] });
   /** Build 286: routines, missions and workers running on their own (see the matrix section below). */
@@ -303,6 +303,14 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       ? { nodeId: node.id, kind: prefix === 'drive' ? 'drive' : prefix === 'thread' ? 'mail' : 'event', title: node.label, meta: [node.summary, node.when].filter(Boolean).join(' · '), link: node.link } as ResultRef
       : undefined;
     const r = nodeRefs.current.get(node.id) ?? fromGalaxy;
+    // Build 287: a folder or app on this PC opens through the host (by id; Core knows the path).
+    if (!r && (prefix === 'dir' || prefix === 'app')) {
+      const id = `open:${node.id}`;
+      opens.current.set(id, { galaxyId: node.id });
+      d({ type: 'card', card: { id, kind: prefix === 'app' ? 'app' : 'file', sourceNodeId: node.id, title: node.label, meta: [prefix === 'app' ? 'Application' : 'Folder on this PC', node.when].filter(Boolean).join(' · '),
+        ...(prefix === 'dir' && node.summary ? { body: node.summary } : {}), actions: [{ id: 'open', label: prefix === 'app' ? 'Open app' : 'Open folder', primary: true }] } });
+      return;
+    }
     if (!r) { d({ type: 'card', card: { id: `open:${node.id}`, kind: node.kind === 'mail' ? 'mail' : node.kind === 'file' ? 'file' : node.kind === 'task' ? 'task' : 'text', meta: `${node.summary ?? node.kind}${node.when ? ` · ${node.when}` : ''}`, title: node.label, sourceNodeId: node.id } }); return; }
     const id = `open:${node.id}`;
     if (r.link) opens.current.set(id, { url: r.link });
@@ -468,7 +476,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       }
       if ((cardId.startsWith('tool:') || cardId.startsWith('open:')) && actionId === 'open') {
         const o = opens.current.get(cardId);
-        const r = o?.artifactId ? await api.openArtifactFile(o.artifactId) : o?.url ? await api.openExternalUrl(o.url) : { opened: false };
+        const r = o?.galaxyId ? await api.openGalaxyItem(o.galaxyId) : o?.artifactId ? await api.openArtifactFile(o.artifactId) : o?.url ? await api.openExternalUrl(o.url) : { opened: false };
         if (!r.opened) setNotice('That could not be opened.');
         return;
       }

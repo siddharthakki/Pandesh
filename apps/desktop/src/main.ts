@@ -1628,6 +1628,13 @@ function registerIpc(): void {
     if (result) throw new Error(result);
     return { opened: true };
   });
+  ipcMain.handle(DESKTOP_CHANNELS.openGalaxyItem, async (_event, id: string) => {
+    if (!session) throw new Error('desktop session is not started');
+    const target = await session.galaxyOpenPath(String(id ?? ''));
+    const result = await shell.openPath(target);
+    if (result) throw new Error(result);
+    return { opened: true };
+  });
   ipcMain.handle(DESKTOP_CHANNELS.openWorkspaceFile, async (_event, relativePath: string) => {
     if (!session) throw new Error('desktop session is not started');
     const folder = session.snapshot().folder;

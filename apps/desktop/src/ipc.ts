@@ -156,6 +156,8 @@ export const DESKTOP_CHANNELS = {
   /** Narrow host actions: HTTPS links and the already-selected workspace only. */
   openExternalUrl: 'desktop:openExternalUrl',
   openWorkspaceFolder: 'desktop:openWorkspaceFolder',
+  /** Build 287: open a local folder or app that is a star on the Stage (by its galaxy id; Core knows the path). */
+  openGalaxyItem: 'desktop:openGalaxyItem',
   openWorkspaceFile: 'desktop:openWorkspaceFile',
   /** Core-owned artifacts: safe gallery projection and verified local actions. */
   listArtifacts: 'desktop:listArtifacts',
