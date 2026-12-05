@@ -22,6 +22,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { createRoomEvents, EventsError } from './roomEvents.mjs';
 
 const DATA_DIR = process.env.PANDESH_DATA_DIR || path.join(process.env.LOCALAPPDATA || '', 'KarkeDikha', 'desktop');
 const PORT = Number(process.env.PANDESH_MCP_PORT || 3973);
@@ -247,12 +248,30 @@ async function callTool(name, args, grant) {
   return fail(`unknown tool ${name}`);
 }
 
+// ------------------------------------------------------------------ MCP Events (Build 282): @chatgpt mentions in the Room → ChatGPT
+const events = createRoomEvents({ dataDir: DATA_DIR, core, protect: protectToken, unprotect: unprotectTokens, audit });
+const eventsTimer = setInterval(() => { void events.tick().catch(() => undefined); }, 5_000); eventsTimer.unref?.();
+
 const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+const CAPABILITIES = { tools: { listChanged: false }, events: events.capability };
+const INSTRUCTIONS = 'Pandesh runs tasks on the owner\'s PC. Local work starts at once; cloud agents wait for the owner\'s approval in the Pandesh app. The Room (pandesh_room_*) is a shared chat and task board with the owner, Claude Code, OpenCode and Pandesh: read it with pandesh_room_read and keep its cursor. Subscribe to the room.mention event to be told when someone writes @chatgpt in the Room, and answer there with pandesh_room_post.';
 async function rpc(msg, grant) {
   const { id, method, params } = msg;
   const result = (r) => ({ jsonrpc: '2.0', id, result: r });
-  const error = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
-  if (method === 'initialize') return result({ protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0], capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'pandesh', version: '0.1.9' }, instructions: 'Pandesh runs tasks on the owner\'s PC. Local work starts at once; cloud agents wait for the owner\'s approval in the Pandesh app. The Room (pandesh_room_*) is a shared chat and task board with the owner, Claude Code, OpenCode and Pandesh: read it with pandesh_room_read and keep its cursor.' });
+  const error = (code, message, data) => ({ jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } });
+  if (method === 'initialize') return result({ protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0], capabilities: CAPABILITIES, serverInfo: { name: 'pandesh', version: '0.1.10' }, instructions: INSTRUCTIONS });
+  if (method === 'server/discover') return result({ resultType: 'complete', supportedVersions: VERSIONS, capabilities: CAPABILITIES, serverInfo: { name: 'pandesh', version: '0.1.10' }, instructions: INSTRUCTIONS });
+  if (method === 'events/list') return result(events.list());
+  if (method === 'events/subscribe' || method === 'events/unsubscribe') {
+    try {
+      const r = method === 'events/subscribe' ? await events.subscribe(params ?? {}, grant.pairingToken) : await events.unsubscribe(params ?? {});
+      audit(`${method} status=ok`);
+      return result(r);
+    } catch (e) {
+      audit(`${method} refused: ${e instanceof Error ? e.message : e}`);
+      return e instanceof EventsError ? error(e.code, e.message, e.data) : error(-32603, 'the subscription could not be stored');
+    }
+  }
   if (method === 'ping') return result({});
   if (method === 'tools/list') return result({ tools: TOOLS });
   if (method === 'tools/call') {
