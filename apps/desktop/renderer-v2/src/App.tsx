@@ -59,7 +59,7 @@ export function App() {
   const [panelOpen, setPanelOpen] = useState(false);
   const onPanel = stageOpen && panelOpen;
   useEffect(() => { document.body.classList.toggle('stage-panel', onPanel); }, [onPanel]);
-  const wake = useWakeWord({ snapshot, refresh, voiceBusy, onWake: () => {
+  const wake = useWakeWord({ snapshot, refresh, voiceBusy, allowWhileRunning: stageOpen, onWake: () => {
     setPop(null); setPanelOpen(false); setStageOpen(true); setStageWake({ id: Date.now() });
   } });
 

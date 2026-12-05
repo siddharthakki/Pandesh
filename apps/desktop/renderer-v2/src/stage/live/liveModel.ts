@@ -240,3 +240,38 @@ export function toolCard(a: ToolActivityInput, toolName: string | undefined, mas
   if (p?.path) return { ...base, kind: 'file', body: [mask(p.path), excerpt].filter(Boolean).join('\n') };
   return excerpt ? { ...base, kind: 'text', body: excerpt } : null;
 }
+
+// ------------------------------------------------------------------ Build 269: speaking while writing, and voice commands
+
+/**
+ * The finished sentences of a streaming answer not spoken yet: from `spokenUpTo` (a position in `speakable(text)`) to the end
+ * of the last complete sentence. Text after an unclosed code fence waits, so code is never read out half-written.
+ */
+export function newSentences(text: string, spokenUpTo: number): { chunk: string; upTo: number } {
+  const fences = text.split('```').length - 1;
+  const safe = fences % 2 === 1 ? text.slice(0, text.lastIndexOf('```')) : text;
+  const s = speakable(safe, 4000);
+  let end = -1;
+  // Only a stop followed by more text ends a sentence: at the very end it may still be "3." of "3.14" (the rest comes at the end of the answer).
+  // Before an unclosed code fence the text is final, so its last sentence counts too.
+  for (const m of s.matchAll(fences % 2 === 1 ? /[.!?…](?=\s|$)/g : /[.!?…](?=\s)/g)) end = m.index! + 1;
+  if (end <= spokenUpTo) return { chunk: '', upTo: spokenUpTo };
+  return { chunk: s.slice(spokenUpTo, end).trim(), upTo: end };
+}
+
+const STOP_WORDS = /^(stop|stop it|stop that|stop talking|stop the task|cancel( it| that| the task)?|be quiet|quiet|enough|never ?mind|abort)$/;
+const YES_WORDS = /^(yes|yeah|yep|yes please|yes allow( it)?|allow( it)?|approve( it)?|go ahead|do it|ok(ay)? do it|confirm(ed)?|sure)$/;
+const NO_WORDS = /^(no|nope|no thanks|deny( it)?|don'?t|do not|reject( it)?|don'?t do it|not now|cancel( it| that)?)$/;
+
+/**
+ * A short spoken command instead of a request. "stop" stops speech and the running task. With a decision on the Stage, "yes"
+ * / "allow it" approves it and "no" / "deny" declines it; anything longer than six words is never a command.
+ */
+export function voiceCommand(text: string, decisionShown: boolean): 'stop' | 'approve' | 'deny' | null {
+  const t = text.toLowerCase().replace(/^(hey |ok )?(pandesh|jarvis)[,!. ]*/, '').replace(/[^a-z' ]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t || t.split(' ').length > 6) return null;
+  if (decisionShown && YES_WORDS.test(t)) return 'approve';
+  if (decisionShown && NO_WORDS.test(t)) return 'deny';
+  if (STOP_WORDS.test(t)) return 'stop';
+  return null;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildLiveGraph, familyOf, handsFor, isFiller, needsCards, NEEDS_ON_STAGE, SKILL_FAMILIES, skillNodeId, speakable, stepsToTasks, toolCard } from '../renderer-v2/src/stage/live/liveModel';
+import { buildLiveGraph, familyOf, handsFor, isFiller, needsCards, NEEDS_ON_STAGE, SKILL_FAMILIES, skillNodeId, speakable, stepsToTasks, toolCard, newSentences, voiceCommand } from '../renderer-v2/src/stage/live/liveModel';
 
 describe('Stage live: tool families', () => {
   it('maps real tool names to the right skill star', () => {
@@ -173,5 +173,29 @@ describe('Stage live: Build 268 polish', () => {
   it('captions never show leaked thinking-channel markers', () => {
     expect(speakable('I shall check, sir. thought <channelI am afraid I cannot.')).toBe('I shall check, sir. I am afraid I cannot.');
     expect(speakable('<|channel|>Done.<|end|>')).toBe('Done.');
+  });
+});
+describe('Stage live: Build 269 voice', () => {
+  it('speaks finished sentences as they are written, never a half sentence or half-written code', () => {
+    expect(newSentences('Hello there', 0)).toEqual({ chunk: '', upTo: 0 });
+    const a = newSentences('Hello there. I am check', 0);
+    expect(a).toEqual({ chunk: 'Hello there.', upTo: 12 });
+    expect(newSentences('Hello there. I am checking now. Pi is 3', a.upTo)).toEqual({ chunk: 'I am checking now.', upTo: 31 });
+    expect(newSentences('Pi is 3.14 today. More', 0).chunk).toBe('Pi is 3.14 today.');
+    expect(newSentences('Here it is. ```js\nconst a = 1; const b = 2;', 0).chunk).toBe('Here it is.');
+  });
+
+  it('knows a spoken command from a request', () => {
+    expect(voiceCommand('Stop.', false)).toBe('stop');
+    expect(voiceCommand('Hey Pandesh, stop talking', false)).toBe('stop');
+    expect(voiceCommand('Yes, allow it.', true)).toBe('approve');
+    expect(voiceCommand('No.', true)).toBe('deny');
+    expect(voiceCommand('Go ahead', true)).toBe('approve');
+    // Without a decision on the Stage, yes/no are not commands; and real requests never are.
+    expect(voiceCommand('Yes', false)).toBeNull();
+    expect(voiceCommand('Stop the music in Spotify and open my mail please', false)).toBeNull();
+    expect(voiceCommand('yes send the invoice to Ravi now', true)).toBeNull();
+    expect(voiceCommand('cancel', true)).toBe('deny');
+    expect(voiceCommand('cancel', false)).toBe('stop');
   });
 });

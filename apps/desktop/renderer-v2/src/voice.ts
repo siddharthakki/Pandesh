@@ -137,6 +137,46 @@ export function useVoice(opts: { onTranscript: (text: string, needsReview: boole
     }
   };
 
+  /**
+   * Build 269: speak while the answer is still being written. `streamStart` opens a spoken reply, `streamMore` adds the
+   * sentences finished so far (made into speech one piece ahead of playback), and `streamEnd` closes it once the answer is
+   * complete. Interrupting (stopSpeaking, a new speak) ends the stream like any reply.
+   */
+  const stream = useRef<{ gen: number; queue: string[]; ended: boolean; running: boolean; prefetch: { text: string; p: Promise<{ wavBase64: string; cancelled?: boolean }> } | null } | null>(null);
+  const finishStream = (gen: number, ok: boolean) => {
+    if (gen !== generation.current) return;
+    stream.current = null; audio.current = null;
+    if (ok) setState('idle'); else { setState('error'); setDetail('Could not play the spoken reply.'); }
+    void vapi.markPlaybackFinished().catch(() => undefined);
+  };
+  const pump = async () => {
+    const s = stream.current;
+    if (!s || s.running) return;
+    s.running = true;
+    try {
+      while (s.gen === generation.current && s.queue.length) {
+        const piece = s.queue.shift()!;
+        const p = s.prefetch && s.prefetch.text === piece ? s.prefetch.p : vapi.speakText(piece);
+        s.prefetch = null;
+        const r = await p;
+        if (s.gen !== generation.current || r.cancelled) return;
+        if (s.queue.length) s.prefetch = { text: s.queue[0], p: vapi.speakText(s.queue[0]) };
+        const ok = await play(r.wavBase64, s.gen);
+        if (s.gen !== generation.current) return;
+        if (!ok) { finishStream(s.gen, false); return; }
+      }
+    } catch (err) {
+      if (s.gen === generation.current) { setState('error'); setDetail(`Could not speak: ${errorText(err)}`); stream.current = null; void vapi.markPlaybackFinished().catch(() => undefined); }
+      return;
+    } finally { s.running = false; }
+    if (s.gen === generation.current && s.ended && !s.queue.length) finishStream(s.gen, true);
+  };
+  const streamStart = () => { const gen = ++generation.current; stream.current = { gen, queue: [], ended: false, running: false, prefetch: null }; setState('speaking'); setDetail(''); };
+  const streamMore = (text: string) => { const s = stream.current; if (!s || s.gen !== generation.current || !text.trim()) return; s.queue.push(...speechChunks(text)); void pump(); };
+  /** True while a live (speak-while-writing) reply is still queued or playing. */
+  const streamActive = () => Boolean(stream.current && stream.current.gen === generation.current);
+  const streamEnd = (rest = '') => { const s = stream.current; if (!s || s.gen !== generation.current) return; if (rest.trim()) s.queue.push(...speechChunks(rest)); s.ended = true; void pump(); };
+
   const stopPlayback = (markInterrupted = true) => {
     const wasSpeaking = state === 'speaking' || Boolean(audio.current);
     generation.current++;
@@ -145,5 +185,5 @@ export function useVoice(opts: { onTranscript: (text: string, needsReview: boole
     if (markInterrupted && wasSpeaking) setState('interrupted');
   };
 
-  return { state, detail, heard, source, level, listen, stopListening, speak, stopSpeaking: () => stopPlayback(true), clear: () => { setState('idle'); setDetail(''); }, setVoiceMode: (on: boolean) => vapi.setVoiceMode(on) };
+  return { state, detail, heard, source, level, listen, stopListening, speak, streamStart, streamMore, streamEnd, streamActive, stopSpeaking: () => stopPlayback(true), clear: () => { setState('idle'); setDetail(''); }, setVoiceMode: (on: boolean) => vapi.setVoiceMode(on) };
 }
