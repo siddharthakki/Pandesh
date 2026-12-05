@@ -118,30 +118,45 @@ export function createConnectorCapabilityAdapter(config: ConnectorAdapterConfig)
     return cachedProbeHealth ?? { state: 'unavailable', reason: `${config.label} has not been probed yet`, checkedAt: new Date().toISOString() };
   }
 
-  async function probeHealth(signal?: AbortSignal): Promise<CapabilityHealth> {
+  // Build 282 (root cause of the 21:23Z refusals): every Google token push re-probed all four Google connectors at once, for each
+  // of three accounts, each probe a gws process with an 8 s limit. Run together they overran the limit and were cut off. One probe
+  // per connector at a time (a second request joins the running one), with a 20 s limit.
+  let inflight: Promise<CapabilityHealth> | null = null;
+  function probeHealth(signal?: AbortSignal): Promise<CapabilityHealth> {
+    if (inflight) return inflight;
+    inflight = probeOnce(signal).finally(() => { inflight = null; });
+    return inflight;
+  }
+  async function probeOnce(signal?: AbortSignal): Promise<CapabilityHealth> {
     if (!isConfigured()) {
       cachedProbeHealth = null;
       return currentHealth();
     }
     if (!config.probe) return currentHealth();
-    const timeoutMs = config.probeTimeoutMs ?? 8_000;
+    const timeoutMs = config.probeTimeoutMs ?? 20_000;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     if (signal) {
       if (signal.aborted) controller.abort();
       else signal.addEventListener('abort', () => controller.abort(), { once: true });
     }
+    // Build 281 (production, 2026-12-05 21:23Z): a probe cut off by its 8 s limit right after a restart ("probe cancelled") turned
+    // a working Google Drive "unavailable", so drive_read_file was refused 25 s after drive_search had succeeded, and the owner was
+    // told to fix Settings. A probe that only did not finish says nothing about the connection: it keeps a known-good state, else
+    // it is "degraded" (calls are still tried and fail or succeed on their own).
+    const interrupted = (reason?: string) => controller.signal.aborted || /^probe (?:cancelled|timed out)$/.test(reason ?? '');
+    const transient = (reason: string): CapabilityHealth => (cachedProbeHealth?.state === 'available'
+      ? { ...cachedProbeHealth, reason: `last check did not finish (${reason}); still using the last good result` }
+      : { state: 'degraded', reason: `${config.label} check did not finish (${reason}); calls are still tried`, checkedAt: new Date().toISOString() });
     try {
       const result = await config.probe(controller.signal);
       cachedProbeHealth = result.ok
         ? { state: 'available', checkedAt: new Date().toISOString() }
+        : interrupted(result.reason) ? transient(result.reason ?? 'probe cancelled')
         : { state: 'unavailable', reason: result.reason ?? `${config.label} probe failed`, checkedAt: new Date().toISOString() };
     } catch (err) {
-      cachedProbeHealth = {
-        state: controller.signal.aborted ? 'unavailable' : 'unavailable',
-        reason: err instanceof Error ? err.message : String(err),
-        checkedAt: new Date().toISOString(),
-      };
+      const reason = err instanceof Error ? err.message : String(err);
+      cachedProbeHealth = controller.signal.aborted ? transient(reason) : { state: 'unavailable', reason, checkedAt: new Date().toISOString() };
     } finally {
       clearTimeout(timer);
     }

@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { api, errorText, type Snapshot } from './bridge';
-import { NOT_CONNECTED, SETUP_STEPS, STATE_LABEL, googleActions, googleState, serviceRows, type Busy, type Tone } from './googleModel';
+import { NOT_CONNECTED, SETUP_STEPS, STATE_LABEL, googleActions, googleState, missingServiceGrant, serviceRows, type Busy, type Tone } from './googleModel';
 import { PhoneCard } from './Phone';
 import { ChatgptConnectorCard } from './ChatgptConnector';
 import { FreeModelsCard } from './FreeModels';
@@ -102,7 +102,7 @@ export function Connections({ snapshot, refresh }: { snapshot: Snapshot | null; 
           <GoogleAccounts g={g} disabled={blocked} refresh={refresh} />
           <div className="actions">
             {can.connect &&<button type="button" className="btn primary small" disabled={blocked} onClick={connect}>{can.connectLabel}</button>}
-            {can.allowAccess && <button type="button" className="btn primary small" disabled={blocked} onClick={() => { setNote(''); void run('checking', () => api.allowGoogleAccess()); }}>Allow Pandesh to use Gmail</button>}
+            {can.allowAccess && <button type="button" className="btn primary small" disabled={blocked} onClick={() => { setNote(''); void run('checking', () => api.allowGoogleAccess()); }}>{g.coreAccess?.gmail && missingServiceGrant(g) ? 'Allow Pandesh to use Drive & Tasks' : 'Allow Pandesh to use Gmail'}</button>}
             {can.cancel && <button type="button" className="btn small" onClick={() => void api.cancelGoogleConnect().catch((err) => setNote(errorText(err)))}>Cancel sign-in</button>}
             {can.allowOrganize && <button type="button" className="btn small" disabled={blocked} onClick={() => { setNote('Approve the inbox organization permission in your browser.'); void run('connecting', () => api.allowInboxOrganization()); }}>Allow inbox organization</button>}
             {can.disconnect && <button type="button" className="btn small" disabled={blocked} onClick={() => { setNote(''); void run('checking', () => api.disconnectGmail()); }}>{can.disconnectLabel}</button>}
