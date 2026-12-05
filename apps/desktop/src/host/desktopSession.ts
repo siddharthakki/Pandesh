@@ -413,7 +413,7 @@ export class DesktopSession {
   private googleConnectError: string | null = null;
   private googleConnecting = false;
   /** Core's read grant for Gmail / Calendar (a signed-in account can still have none). Null until Core has answered. */
-  private googleCoreAccess: { gmail: boolean; calendar: boolean } | null = null;
+  private googleCoreAccess: { gmail: boolean; calendar: boolean; drive?: boolean; tasks?: boolean } | null = null;
   /** A single in-flight Gmail UI action approval, entirely independent of
    * the chat/task `this.pending` slot — Gmail's Search/Thread/Draft surface
    * is driven directly by the renderer, never by a Saath Kar attempt. */
@@ -1341,7 +1341,7 @@ export class DesktopSession {
   private setGoogleCoreAccess(connectors: ConnectorStatus[]): void {
     const read = (id: string) => Boolean(connectors.find((c) => c.id === id)?.permissions?.read);
     if (!connectors.some((c) => c.id === 'gmail')) return;
-    this.googleCoreAccess = { gmail: read('gmail'), calendar: read('google_calendar') };
+    this.googleCoreAccess = { gmail: read('gmail'), calendar: read('google_calendar'), drive: read('google_drive'), tasks: read('google_tasks') };
   }
 
   async disconnectGmail(): Promise<DesktopSnapshot['gmail']> {
@@ -1388,6 +1388,8 @@ export class DesktopSession {
     } finally {
       this.googleConnecting = false;
     }
+    // The person just said yes to these services at Google: open Pandesh's own gate for them too (same click, same person).
+    if (verdict.enabled.length) { try { await this.grantGmailPermissions(); } catch (err) { this.googleExtraError = err instanceof Error ? err.message : String(err); } }
     await this.refreshGoogleCoreAccess();
     return { status: this.gmailStatus(), ...verdict };
   }
@@ -1418,6 +1420,14 @@ export class DesktopSession {
         await client.setConnectorPermission('google_calendar', { tier, granted: true });
       }
     }
+    // Build 276: Drive and Tasks the same way, when Google granted them for any connected account. Before, "Enable Drive & Tasks"
+    // got Google's consent but Pandesh never opened its own gate, so every Drive search ended "does not have the 'read' permission".
+    const scopes = [this.gmailStatusCache.scopes, ...this.googleExtraAccounts.list().map((a) => a.scopes)];
+    const anyHas = (service: GoogleService) => scopes.some((s) => googleServicesOf(s)[service]);
+    if (anyHas('drive')) await client.setConnectorPermission('google_drive', { tier: 'read', granted: true }); // read-only by design
+    if (anyHas('tasks')) {
+      for (const tier of ['read', 'draft', 'execute'] as const) await client.setConnectorPermission('google_tasks', { tier, granted: true });
+    }
   }
 
   private async revokeGmailPermissions(): Promise<void> {
@@ -1426,6 +1436,8 @@ export class DesktopSession {
       for (const tier of ['read', 'draft', 'execute'] as const) {
         await client.setConnectorPermission('gmail', { tier, granted: false });
         await client.setConnectorPermission('google_calendar', { tier, granted: false });
+        await client.setConnectorPermission('google_drive', { tier, granted: false });
+        await client.setConnectorPermission('google_tasks', { tier, granted: false });
       }
     } catch {
       /* Core may not be reachable; local disconnect already happened */
@@ -3405,10 +3417,18 @@ export class DesktopSession {
       bridgeRejectChange: { path: `/v1/bridge/tasks/${id}/reject-change`, method: 'POST', body: {} },
       bridgeDeliver: { path: `/v1/bridge/tasks/${id}/deliver`, method: 'POST', body: {} },
       bridgeDiff: { path: `/v1/bridge/tasks/${id}/diff` },
+      // Build 273 Room: the app always speaks as the owner (Core decides identity from the host transport, never from this body).
+      room: { path: `/v1/room?after=${Number.isFinite(Number(args.after)) ? Number(args.after) : 0}` },
+      roomPost: { path: '/v1/room/messages', method: 'POST', body: { body: args.body, clientRequestId: args.clientRequestId, ...(args.replyTo ? { replyTo: args.replyTo } : {}) } },
+      roomPropose: { path: '/v1/room/tasks', method: 'POST', body: { title: args.title, detail: args.detail, clientRequestId: args.clientRequestId } },
+      roomAssign: { path: `/v1/room/tasks/${id}/assign`, method: 'POST', body: { agent: args.agent, intent: args.intent } },
+      roomAccept: { path: `/v1/room/tasks/${id}/accept`, method: 'POST', body: {} },
+      roomPause: { path: '/v1/room/pause', method: 'POST', body: { paused: args.paused === true } },
       // A worker action held for a person (Kandev permission). Core accepts this only over the host transport.
       // Worker tasks that failed or wait for review, for the task screen's "Needs you" column, and the retry Core already offers.
       workerAttention: { path: '/v1/dev-stories/needs-attention' },
       devStoryRetry: { path: `/v1/dev-stories/${encodeURIComponent(String(args.storyId ?? ''))}/retry`, method: 'POST', body: {} },
+      devStoryClose: { path: `/v1/dev-stories/${encodeURIComponent(String(args.storyId ?? ''))}/close`, method: 'POST', body: {} },
       devStoryPermission: { path: `/v1/dev-stories/${encodeURIComponent(String(args.storyId ?? ''))}/permissions/${encodeURIComponent(String(args.pendingId ?? ''))}`, method: 'POST', body: { allow: args.allow === true, via: 'window' } },
       mission: { path: `/v1/missions/${id}` },
       missionReceipt: { path: `/v1/missions/${id}/receipt` },

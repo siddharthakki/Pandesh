@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText, onDesktopEvent, type QueuedCommand, type Snapshot, type TaskRow } from './bridge';
 import { Icon, elapsed, timeOf } from './ui';
-import { ageText, columnOf, isOld, needsYouCount as countNeeds, shortReason, type Column } from './boardModel';
+import { ageText, columnOf, isStaleWorker, needsYouCount as countNeeds, shortReason, type Column } from './boardModel';
+import { AgentApprovalCard } from './AgentApprovalCard';
+import { loadAgentApprovals, onAgentApprovalsChanged, type BridgeApproval } from './agentApprovals';
 import { BOARD_COLUMNS, type BoardShow } from './placesModel';
 import { isWorkerTask, normalizeWorker, type BridgeActivityItem } from './Missions';
 import { WorkerPanels } from './MissionControlPane';
@@ -13,7 +15,7 @@ export interface WorkerAttention {
   conversationId: string | null; timeline: Array<{ at: string; event: string; text: string }>; canRetry: boolean;
 }
 
-export interface Overview { data: { tasks: TaskRow[]; queued: QueuedCommand[]; workers?: WorkerAttention[]; workerTasks?: BridgeActivityItem[] } | null; error: string | null; loadedAt: number | null; refresh: () => void }
+export interface Overview { data: { tasks: TaskRow[]; queued: QueuedCommand[]; workers?: WorkerAttention[]; workerTasks?: BridgeActivityItem[]; approvals?: BridgeApproval[] } | null; error: string | null; loadedAt: number | null; refresh: () => void }
 
 /** Core's task overview, refreshed on Core events (coalesced) and every 5 s. */
 export function useTaskOverview(): Overview {
@@ -28,13 +30,15 @@ export function useTaskOverview(): Overview {
       pending.current = false;
       try {
         // A failed worker task is told to its chat once; this is where it stays visible until someone acts on it.
-        const [tasks, workers, workerTasks] = await Promise.all([
+        const [tasks, workers, workerTasks, approvals] = await Promise.all([
           api.getTaskOverview(),
           api.household('workerAttention').then((r) => ((r as { items?: WorkerAttention[] } | null)?.items ?? [])).catch(() => [] as WorkerAttention[]),
           // The worker tasks themselves (Claude Code, OpenCode…): their execution details are shown here, not in the chat.
           api.household('bridgeActivity').then((r) => ((r as { items?: BridgeActivityItem[] } | null)?.items ?? []).filter(isWorkerTask).map(normalizeWorker)).catch(() => [] as BridgeActivityItem[]),
+          // Build 276: worker agents waiting for the owner's Allow (asked from the Room or ChatGPT).
+          loadAgentApprovals(),
         ]);
-        setData({ ...tasks, workers, workerTasks }); setError(null); setLoadedAt(Date.now());
+        setData({ ...tasks, workers, workerTasks, approvals }); setError(null); setLoadedAt(Date.now());
       } catch (err) { setError(errorText(err)); }
     }, 120);
   };
@@ -42,7 +46,8 @@ export function useTaskOverview(): Overview {
     refresh();
     const off = onDesktopEvent((e) => { if (e.kind !== 'token') refresh(); });
     const t = setInterval(refresh, 5000);
-    return () => { off(); clearInterval(t); };
+    const offApprovals = onAgentApprovalsChanged(refresh);
+    return () => { off(); offApprovals(); clearInterval(t); };
   }, []);
   return { data, error, loadedAt, refresh };
 }
@@ -106,6 +111,12 @@ export function Board({ overview, narrow, show, onOpenPalette, onOpenConversatio
     } catch (err) { note(`Retry was refused: ${errorText(err)}`); }
     overview.refresh();
   };
+  /** Build 276: done with a stopped worker task; Core records it like a person's stop, so it leaves Needs you everywhere. */
+  const closeWorker = async (w: WorkerAttention) => {
+    try { const r = await api.household('devStoryClose', { storyId: w.storyId }) as { detail?: string } | null; setRetried((n) => ({ ...n, [w.storyId]: { since: w.since, text: r?.detail ?? 'Closed.' } })); }
+    catch (err) { setRetried((n) => ({ ...n, [w.storyId]: { since: w.since, text: `Not closed: ${errorText(err)}` } })); }
+    overview.refresh();
+  };
   const resume = async (t: TaskRow) => {
     try { await api.resumeTask(t.attemptId); setNotes((n) => ({ ...n, [t.attemptId]: 'Resume requested.' })); } catch (err) { setNotes((n) => ({ ...n, [t.attemptId]: errorText(err) })); }
     overview.refresh();
@@ -114,8 +125,9 @@ export function Board({ overview, narrow, show, onOpenPalette, onOpenConversatio
   // Build 263 "Simple Pandesh": one stacked list. Empty groups are left out, worker tasks waiting over a week go to a
   // collapsed "Older" group, and each card says its state in one line with the reason's first sentence ("Why" for more).
   const now = workerNow;
-  const freshWorkers = workers.filter((w) => !isOld(w.since, now));
-  const oldWorkers = workers.filter((w) => isOld(w.since, now));
+  const freshWorkers = workers.filter((w) => !isStaleWorker(w, now));
+  const oldWorkers = workers.filter((w) => isStaleWorker(w, now));
+  const approvals = overview.data?.approvals ?? [];
   const reason = (text: string | null | undefined, cls = 'failure') => {
     const r = shortReason(text);
     if (!r.short) return null;
@@ -131,11 +143,12 @@ export function Board({ overview, narrow, show, onOpenPalette, onOpenConversatio
       {retryNote(w) && <span className="meta" role="status">{retryNote(w)}</span>}
       <div className="actions">
         {w.canRetry && w.state === 'failed' && <button type="button" className="btn small" onClick={() => void retryWorker(w)}>Retry</button>}
+        {w.state === 'failed' && <button type="button" className="btn small" title="You're done with it: it leaves Needs you. Retry still works later." onClick={() => void closeWorker(w)}>Close task</button>}
         {w.conversationId && <button type="button" className="btn small" onClick={() => onOpenConversation(w.conversationId!)}>{w.state === 'failed' ? 'Open chat' : 'Review in chat'}</button>}
       </div>
     </article>
   );
-  const groupSize = (c: Column) => byCol(c).length + (c === 'queued' ? queued.length : 0) + (c === 'needs' ? freshWorkers.length : 0)
+  const groupSize = (c: Column) => byCol(c).length + (c === 'queued' ? queued.length : 0) + (c === 'needs' ? freshWorkers.length + approvals.length : 0)
     + (c === 'running' ? workerWork.running.length : c === 'completed' ? workerWork.completed.length : c === 'failed' ? workerWork.failed.length : 0);
   const shownColumns = columns.filter((c) => groupSize(c.id) > 0);
 
@@ -161,6 +174,7 @@ export function Board({ overview, narrow, show, onOpenPalette, onOpenConversatio
                 <section key={c.id} className="column" aria-label={c.label}>
                   <h2>{c.label} <span className="count">{groupSize(c.id)}</span></h2>
                   <WorkerPanels items={workerCards} now={workerNow} onChanged={overview.refresh} />
+                  {c.id === 'needs' && approvals.map((a) => <AgentApprovalCard key={a.requestId} approval={a} compact />)}
                   {waiting.map(workerCard)}
                   {items.map((t) => (
                     <article key={t.attemptId} className={`card${c.id === 'needs' ? ' needs-you' : ''}`} data-attempt-id={t.attemptId} data-status={t.status}>
@@ -193,7 +207,7 @@ export function Board({ overview, narrow, show, onOpenPalette, onOpenConversatio
             })}
             {oldWorkers.length > 0 && show !== 'completed' && (
               <details className="column older" aria-label="Older tasks">
-                <summary><h2 style={{ display: 'inline-flex' }}>Older than a week <span className="count">{oldWorkers.length}</span></h2></summary>
+                <summary><h2 style={{ display: 'inline-flex' }}>Older <span className="count">{oldWorkers.length}</span></h2></summary>
                 {oldWorkers.map(workerCard)}
               </details>
             )}

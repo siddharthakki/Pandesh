@@ -7,7 +7,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { loadStage3d } from './loadStage3d';
-import type { StageController } from './stageModel';
+import { captionOf, type StageController } from './stageModel';
 import type { StageCard, StageGraph, StageMode, StageNode, StageState } from './stageTypes';
 import { useBrainExplorer } from './useBrainExplorer';
 import { STAGE_CSS } from './stageStyles';
@@ -289,7 +289,7 @@ export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onSto
         ) : null}
         <div aria-live="polite">
           {state.heard ? <p className="heard"><span>You</span>{lastWords(state.heard, 140)}</p> : null}
-          {state.said ? <p className={`said${state.mood === 'speaking' ? ' live' : ''}`}>{lastWords(state.said, 260)}</p> : null}
+          {state.said ? <p className={`said${state.mood === 'speaking' ? ' live' : ''}`}>{state.mood === 'speaking' || state.mood === 'thinking' ? lastWords(state.said, 160) : captionOf(state.said)}</p> : null}
           {!state.awake && !state.heard ? <p className="sleep-hint">Say <b>“Hey Pandesh”</b></p> : null}
           {running.length && state.mode === 'away' ? <p className="away-line">{running.length} task{running.length > 1 ? 's' : ''} running</p> : null}
         </div>
