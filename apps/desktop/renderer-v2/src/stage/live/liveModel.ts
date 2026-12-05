@@ -125,6 +125,9 @@ export function stepsToTasks(steps: RunStepLike[], max = 3): StageTask[] {
 /** Text for speaking and captions: no code blocks, links or markdown marks. */
 export function speakable(text: string, max = 1200): string {
   return text
+    // Thinking-channel markers some local models leak into their text ("thought <channel|>", "<|channel|>").
+    .replace(/\bthought\s*<\|?channel\|?>?/gi, ' ')
+    .replace(/<\|?\/?(channel|message|start|end|think|thought)\|?>?/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' (code block) ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/[*_`#>|]/g, '')
@@ -182,4 +185,58 @@ export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorke
   const more = items.length - shown.length;
   if (more > 0) shown.push({ id: 'needs:more', kind: 'decision', meta: 'Needs you', title: `+${more} more waiting`, actions: [{ id: 'work', label: 'Open Work' }] });
   return shown;
+}
+
+// ------------------------------------------------------------------ Build 268: real tool results as Stage cards
+
+export interface ToolActivityInput {
+  id: string; state: string; title?: string | null; capability?: string | null; detail?: string | null;
+  preview?: { kind?: string; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; tests?: { passed?: number; failed?: number; total?: number; line?: string } } | null;
+}
+
+/** Families whose results are worth a card. Bookkeeping tools (memory, navigation, reminders, plans) light their star only. */
+const CARD_FAMILIES = new Set(['gmail', 'calendar', 'drive', 'gtasks', 'browser', 'desktop', 'screen', 'files', 'terminal', 'coders', 'image', 'workshop', 'web', 'weather']);
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const hostOf = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
+
+/**
+ * One finished tool step → the card it earns on the Stage, from the preview the host saved for it (masked by `mask`). Nothing is
+ * invented: no preview content, no card. Failed steps get no card (the task list already says so). The card flies out of
+ * the tool's own skill star. `artifactIds` (pictures, screenshots) are loaded by the caller into `imageUrl`.
+ */
+export function toolCard(a: ToolActivityInput, toolName: string | undefined, mask: (s: string) => string = (s) => s, at?: string): (StageCard & { artifactId?: string }) | null {
+  if (a.state !== 'completed') return null;
+  const fam = familyOf(toolName ?? a.capability ?? undefined);
+  const p = a.preview ?? null;
+  const ids = p?.artifactIds ?? [];
+  if (!fam || (!CARD_FAMILIES.has(fam.id) && !ids.length)) return null;
+  const title = clip(mask(p?.title || a.title || fam.label), 90);
+  const meta = `${fam.label}${at ? ` · ${at}` : ''}`;
+  const base = { id: `tool:${a.id}`, sourceNodeId: skillNodeId(fam.id), meta, title };
+  // A picture (made or seen): the picture itself.
+  if (ids.length) return { ...base, kind: 'image', body: a.detail ? clip(mask(a.detail), 140) : undefined, artifactId: ids[0], actions: [{ id: 'open', label: 'Open' }] };
+  // Code: the change as a diff, and what the tests said.
+  if (p?.diff) {
+    const tests = p.tests ? `${(p.tests.failed ?? 0) > 0 ? '✗' : '✓'} ${p.tests.line ?? `${p.tests.passed ?? 0} passed, ${p.tests.failed ?? 0} failed`}` : '';
+    // The title names the file, so the diff's own header lines (---, +++, @@) are left out.
+    const lines = mask(p.diff).split(/\r?\n/).filter((l) => l.trim() && !/^(---|\+\+\+|@@|diff |index )/.test(l));
+    return { ...base, kind: 'code', body: [lines.slice(0, tests ? 12 : 14).join('\n'), tests].filter(Boolean).join('\n') };
+  }
+  // A command: what ran, the end of its output, and how it ended.
+  if (p?.command) {
+    const ok = p.exitCode === 0 && !((p.tests?.failed ?? 0) > 0);
+    const end = p.tests?.line ? `${ok ? '✓' : '✗'} ${p.tests.line}` : p.exitCode === null || p.exitCode === undefined ? '' : `${ok ? '✓' : '✗'} exit ${p.exitCode}`;
+    const out = p.excerpt ? mask(p.excerpt).split(/\r?\n/).filter((l) => l.trim()).slice(-6).join('\n') : '';
+    return { ...base, kind: 'code', title: clip(`$ ${mask(p.command)}`, 90), body: [out, end].filter(Boolean).join('\n') || undefined };
+  }
+  // A web page: where it is, and what it said (untrusted text, shortened).
+  if (p?.url && (fam.id === 'web' || fam.id === 'browser')) {
+    return { ...base, kind: 'web', meta: `${fam.label} · ${hostOf(p.url) || 'page'}`, body: p.excerpt ? clip(mask(p.excerpt).replace(/\s+/g, ' '), 220) : undefined, actions: [{ id: 'open', label: 'Open page' }] };
+  }
+  const excerpt = p?.excerpt ? clip(mask(p.excerpt).replace(/\s+/g, ' '), 220) : a.detail ? clip(mask(a.detail), 200) : '';
+  if (fam.id === 'gmail') return excerpt ? { ...base, kind: 'mail', body: excerpt } : null;
+  if (fam.id === 'calendar') return excerpt ? { ...base, kind: 'calendar', body: excerpt } : null;
+  if (fam.hands) return { ...base, kind: 'app', body: excerpt || undefined };
+  if (p?.path) return { ...base, kind: 'file', body: [mask(p.path), excerpt].filter(Boolean).join('\n') };
+  return excerpt ? { ...base, kind: 'text', body: excerpt } : null;
 }

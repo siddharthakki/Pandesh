@@ -15,7 +15,8 @@ import type { Overview } from '../../Board';
 import { Stage } from '../Stage';
 import { createStageController } from '../stageModel';
 import type { StageGraph } from '../stageTypes';
-import { buildLiveGraph, familyOf, isFiller, handsFor, needsCards, skillNodeId, speakable, stepsToTasks, type BrainGraphInput, type MailInput } from './liveModel';
+import { buildLiveGraph, familyOf, isFiller, handsFor, needsCards, skillNodeId, speakable, stepsToTasks, toolCard, type BrainGraphInput, type MailInput } from './liveModel';
+import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
 export interface LiveStageProps {
   snapshot: Snapshot | null;
@@ -197,6 +198,31 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     d({ type: 'mood', mood: 'listening' });
   }, [decision?.approvalId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ---------------------------------------------------------------- Build 268: what each tool really returned, as cards
+  /** Tool steps already turned into a card (by invocation id), and what their Open button opens. */
+  const carded = useRef(new Set<string>());
+  const opens = useRef(new Map<string, { url?: string; artifactId?: string }>());
+  useEffect(() => {
+    if (!run) return;
+    const acts = new Map((snapshot?.workspaceActivities ?? []).map((a) => [a.id, a]));
+    for (const s of run.steps) {
+      if (s.kind !== 'tool' || !s.invocationId || carded.current.has(s.invocationId)) continue;
+      const a = acts.get(s.invocationId);
+      if (!a || a.state === 'running') continue; // not finished yet: the next snapshot brings it
+      carded.current.add(s.invocationId);
+      const at = new Date(s.endedAt ?? Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const card = toolCard(a, s.toolName, (x) => maskSecrets(x).text, at);
+      if (!card) continue;
+      const { artifactId, ...shown } = card;
+      opens.current.set(shown.id, { url: a.preview?.url, artifactId });
+      d({ type: 'card', card: shown });
+      // The picture itself, through the host's verified preview (it checks the file before returning the bytes).
+      if (artifactId) void api.loadArtifactPreview(artifactId).then((p) => {
+        if (p.artifact.kind === 'image' && controller.getState().cards.some((c) => c.id === shown.id)) d({ type: 'card', card: { ...shown, imageUrl: p.dataUrl } });
+      }).catch(() => undefined);
+    }
+  }, [run?.steps.length, snapshot?.workspaceActivities]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // ---------------------------------------------------------------- Build 267: everything waiting on the owner, as cards
   const [needsNotes, setNeedsNotes] = useState<Record<string, string>>({});
   useEffect(() => {
@@ -241,6 +267,12 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const onAction = async (cardId: string, actionId: string) => {
     try {
       if (cardId.startsWith('needs:')) { await onNeeds(cardId, actionId); return; }
+      if (cardId.startsWith('tool:') && actionId === 'open') {
+        const o = opens.current.get(cardId);
+        const r = o?.artifactId ? await api.openArtifactFile(o.artifactId) : o?.url ? await api.openExternalUrl(o.url) : { opened: false };
+        if (!r.opened) setNotice('That could not be opened.');
+        return;
+      }
       if (cardId === 'review') {
         const held = pendingReview.current; pendingReview.current = null; d({ type: 'uncard', id: 'review' });
         if (held && actionId.startsWith('send:')) await submit(held.text, held.voiceTurnId);
