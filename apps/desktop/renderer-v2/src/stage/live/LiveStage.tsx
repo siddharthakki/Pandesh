@@ -15,7 +15,7 @@ import type { Overview } from '../../Board';
 import { Stage } from '../Stage';
 import { createStageController } from '../stageModel';
 import type { StageGraph } from '../stageTypes';
-import { buildLiveGraph, familyOf, isFiller, handsFor, needsCards, newSentences, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
+import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, needsCards, newSentences, satellitesOf, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
 export interface LiveStageProps {
@@ -333,14 +333,25 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
 
   latest.current = { decision, running: snapshot?.running && snapshot.attemptId ? snapshot.attemptId : null, onAction };
 
-  // ---------------------------------------------------------------- workers running elsewhere, and the model
-  useEffect(() => {
-    const others = (overview.data?.tasks ?? []).filter((t) => t.status === 'running' && t.attemptId !== attempt.current).slice(0, 3);
-    for (const t of others) d({ type: 'task', task: { id: `worker:${t.attemptId}`, title: t.title || 'Task', state: 'running', progress: t.activity || undefined } });
-    for (const t of controller.getState().tasks) {
-      if (t.id.startsWith('worker:') && t.state === 'running' && !others.some((o) => `worker:${o.attemptId}` === t.id)) d({ type: 'task', task: { ...t, state: 'done' } });
-    }
-  }, [overview.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  // ---------------------------------------------------------------- Build 270: tasks in orbit, the conversation so far, and the model
+  const satellites = satellitesOf(overview.data?.tasks ?? []);
+  const stopSatellite = async (attemptId: string) => {
+    try { const r = await api.cancelTask(attemptId); setNotice(r.requested ? 'Stop requested. Waiting for Core to confirm.' : 'Core says that task can no longer be stopped.'); }
+    catch (err) { setNotice(errorText(err)); }
+    overview.refresh();
+  };
+  const openSatellite = async (attemptId: string) => {
+    const cid = (overview.data?.tasks ?? []).find((x) => x.attemptId === attemptId)?.conversationId;
+    if (cid) { await api.openConversation(cid, true).catch(() => undefined); refresh(); onGo('chat'); } else onGo('work');
+  };
+  const [showHistory, setShowHistory] = useState<boolean>(() => { try { return localStorage.getItem('pandesh.stage.history') !== '0'; } catch { return true; } });
+  const [history, setHistory] = useState<Array<{ id: string; who: 'you' | 'pandesh'; text: string }>>([]);
+  const historyFor = snapshot?.selectedConversationId ?? null;
+  const loadHistory = () => {
+    if (!historyFor) { setHistory([]); return; }
+    void api.openConversation(historyFor, false).then((c) => setHistory(historyItems(c.messages, Boolean(controller.getState().said)))).catch(() => setHistory([]));
+  };
+  useEffect(loadHistory, [historyFor, run?.outcome]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { d({ type: 'model', label: modelLabel(snapshot) }); }, [snapshot?.model, snapshot?.provider]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Open: awake. Space to talk; Esc closes (Stage). Leaving stops speech and listening.
@@ -378,11 +389,16 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       </form>}
       onAction={(c, a) => void onAction(c, a)}
       onOpenNode={(node) => d({ type: 'card', card: { id: `open:${node.id}`, kind: node.kind === 'mail' ? 'mail' : node.kind === 'file' ? 'file' : node.kind === 'task' ? 'task' : 'text', meta: `${node.summary ?? node.kind}${node.when ? ` · ${node.when}` : ''}`, title: node.label, sourceNodeId: node.id } })}
+      history={showHistory ? history : undefined}
+      satellites={satellites}
+      onStopSatellite={(id) => void stopSatellite(id)}
+      onOpenSatellite={(id) => void openSatellite(id)}
       toolbar={<>
         {notice ? <span className="pstage-notice" role="status">{notice}</span> : null}
         <button type="button" className={listening ? 'on' : ''} onClick={() => (listening ? void voice.stopListening() : voice.state === 'speaking' ? voice.stopSpeaking() : listen('mic'))} title="Talk (Space)">
           {voice.state === 'listening' ? 'Listening…' : voice.state === 'transcribing' ? 'Hearing…' : voice.state === 'speaking' ? 'Stop talking' : 'Talk'}
         </button>
+        <button type="button" className={showHistory ? 'on' : ''} onClick={() => { const next = !showHistory; setShowHistory(next); try { localStorage.setItem('pandesh.stage.history', next ? '1' : '0'); } catch { /* ignore */ } }} title="Show earlier messages of this conversation above the captions">History</button>
         <button type="button" onClick={() => { followUp.current = !followUp.current; setNotice(followUp.current ? 'I will listen again after each reply.' : 'I will wait for Talk or the wake word.'); }} title="Listen again after each reply">
           Follow-up {followUp.current ? 'on' : 'off'}
         </button>

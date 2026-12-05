@@ -275,3 +275,28 @@ export function voiceCommand(text: string, decisionShown: boolean): 'stop' | 'ap
   if (STOP_WORDS.test(t)) return 'stop';
   return null;
 }
+// ------------------------------------------------------------------ Build 270: the conversation so far, and tasks in orbit
+
+/**
+ * Earlier messages for the faint history above the captions: the last `max` user/assistant messages, oldest first, as plain
+ * speakable text. When the captions already show the latest exchange (`latestShown`), that exchange is not repeated.
+ */
+export function historyItems(messages: Array<{ id: string; role: string; content: string }>, latestShown: boolean, max = 8): Array<{ id: string; who: 'you' | 'pandesh'; text: string }> {
+  let list = messages.filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim());
+  if (latestShown) {
+    const lastUser = list.map((m) => m.role).lastIndexOf('user');
+    if (lastUser >= 0) list = list.slice(0, lastUser);
+  }
+  return list.slice(-max).map((m) => ({ id: m.id, who: (m.role === 'user' ? 'you' : 'pandesh') as 'you' | 'pandesh', text: speakable(m.content, 240) })).filter((m) => m.text);
+}
+
+/** Running tasks as satellites: only what Core says is live (a dead worker's attempt never orbits), with how long it has run. */
+export function satellitesOf(tasks: Array<{ attemptId: string; title?: string | null; status: string; live: boolean; interrupted: boolean; elapsedMs?: number }>): Array<{ id: string; label: string; sub?: string }> {
+  return tasks
+    .filter((t) => (t.status === 'running' || t.status === 'validating') && t.live && !t.interrupted)
+    .slice(0, 6)
+    .map((t) => {
+      const m = Math.floor((t.elapsedMs ?? 0) / 60000);
+      return { id: t.attemptId, label: t.title || 'Task', sub: m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : m >= 1 ? `${m} min` : 'now' };
+    });
+}

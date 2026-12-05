@@ -27,6 +27,12 @@ export interface StageProps {
   menu?: ReactNode;
   /** Build 265: a text box under the captions, for typing to Pandesh without leaving the Stage. */
   composer?: ReactNode;
+  /** Build 270: earlier messages of the conversation, oldest first; shown faintly above the captions. */
+  history?: Array<{ id: string; who: 'you' | 'pandesh'; text: string }>;
+  /** Build 270: tasks running right now, circling the orb. Tapping one offers Stop (when `onStopSatellite` is given). */
+  satellites?: Array<{ id: string; label: string; sub?: string }>;
+  onStopSatellite?: (id: string) => void;
+  onOpenSatellite?: (id: string) => void;
 }
 
 const MOOD_WORD: Record<StageState['mood'], string> = { idle: 'Resting', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', working: 'Working' };
@@ -48,7 +54,8 @@ function lastWords(text: string, max: number): string {
   return '… ' + (sp > 0 ? cut.slice(sp + 1) : cut);
 }
 
-export function Stage({ controller, graph, engineSrc, onAction, onClose, onOpenNode, toolbar, menu, composer }: StageProps) {
+export function Stage({ controller, graph, engineSrc, onAction, onClose, onOpenNode, toolbar, menu, composer, history, satellites, onStopSatellite, onOpenSatellite }: StageProps) {
+  const [satPicked, setSatPicked] = useState<string | null>(null);
   const state = useStageState(controller);
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -244,7 +251,32 @@ export function Stage({ controller, graph, engineSrc, onAction, onClose, onOpenN
         </ul>
       ) : null}
 
+      {satellites?.length ? (
+        <div className="pstage-orbit" aria-label="Tasks running now">
+          {satellites.slice(0, 6).map((s, i, all) => (
+            <div key={s.id} className="pstage-sat" style={{ ['--a' as string]: `${(360 / all.length) * i - 90}deg` }}>
+              <div className="spin">
+                <button type="button" className={`chip${satPicked === s.id ? ' picked' : ''}`} onClick={() => setSatPicked(satPicked === s.id ? null : s.id)} title={s.label}>
+                  <span className="pip" aria-hidden="true" /><span className="l">{s.label}</span>{s.sub ? <span className="s">{s.sub}</span> : null}
+                </button>
+                {satPicked === s.id ? (
+                  <span className="sat-menu">
+                    {onOpenSatellite ? <button type="button" onClick={() => { setSatPicked(null); onOpenSatellite(s.id); }}>Open</button> : null}
+                    {onStopSatellite ? <button type="button" className="stop" onClick={() => { setSatPicked(null); onStopSatellite(s.id); }}>Stop</button> : null}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
       <footer className="pstage-captions">
+        {history?.length ? (
+          <ol className="pstage-history" aria-label="Earlier in this conversation">
+            {history.map((m) => <li key={m.id} className={m.who}><span>{m.who === 'you' ? 'You' : 'Pandesh'}</span>{m.text}</li>)}
+          </ol>
+        ) : null}
         <div aria-live="polite">
           {state.heard ? <p className="heard"><span>You</span>{lastWords(state.heard, 140)}</p> : null}
           {state.said ? <p className={`said${state.mood === 'speaking' ? ' live' : ''}`}>{lastWords(state.said, 260)}</p> : null}
