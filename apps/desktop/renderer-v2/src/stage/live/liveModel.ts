@@ -340,6 +340,16 @@ export function voiceCommand(text: string, decisionShown: boolean): 'stop' | 'ap
 // ------------------------------------------------------------------ Build 270: the conversation so far, and tasks in orbit
 
 /**
+ * Build 279: does this reply need the answer panel? Yes when the caption could not show it whole: longer than a caption
+ * (captionOf's 180 characters), or with structure (a list, a table, several lines). A short plain reply stays a caption.
+ */
+export function needsAnswerPanel(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  return t.length > 180 || /(^|\n)\s*(?:[-*]|\d+[.)])\s+\S/.test(t) || /(^|\n)\s*\|.*\|\s*(\n|$)/.test(t) || t.split('\n').filter((l) => l.trim()).length > 2;
+}
+
+/**
  * Earlier messages for the faint history above the captions: the last `max` user/assistant messages, oldest first, as plain
  * speakable text. When the captions already show the latest exchange (`latestShown`), that exchange is not repeated.
  */

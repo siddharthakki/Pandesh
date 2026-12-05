@@ -37,6 +37,15 @@ export interface StageProps {
   satellites?: Array<{ id: string; label: string; sub?: string }>;
   onStopSatellite?: (id: string) => void;
   onOpenSatellite?: (id: string) => void;
+  /**
+   * Build 279: the one full answer, readable in place (owner 2026-12-05: "I cannot comprehend it" — a cut-off heading, a clamped
+   * card and a two-line caption were the only ways to read a reply). It opens by itself when a new answer arrives, scrolls, and
+   * collapses back to the ambient Stage; while it is open the captions do not repeat it.
+   */
+  answer?: { id: string; body: ReactNode; meta?: string } | null;
+  onCloseAnswer?: () => void;
+  /** Build 279: open an earlier Pandesh reply (from the history) in the answer panel. */
+  onOpenHistory?: (id: string) => void;
 }
 
 const MOOD_WORD: Record<StageState['mood'], string> = { idle: 'Resting', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', working: 'Working' };
@@ -58,8 +67,13 @@ function lastWords(text: string, max: number): string {
   return '… ' + (sp > 0 ? cut.slice(sp + 1) : cut);
 }
 
-export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onStopRun, onClose, onOpenNode, toolbar, menu, composer, history, satellites, onStopSatellite, onOpenSatellite }: StageProps) {
+export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onStopRun, onClose, onOpenNode, toolbar, menu, composer, history, satellites, onStopSatellite, onOpenSatellite, answer, onCloseAnswer, onOpenHistory }: StageProps) {
   const [satPicked, setSatPicked] = useState<string | null>(null);
+  const [answerOpen, setAnswerOpen] = useState(true);
+  const answerBodyRef = useRef<HTMLDivElement>(null);
+  // A new answer opens the panel, scrolled to its top.
+  useEffect(() => { if (answer) { setAnswerOpen(true); answerBodyRef.current?.scrollTo?.({ top: 0 }); } }, [answer?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const showAnswer = Boolean(answer && answerOpen);
   const state = useStageState(controller);
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -169,7 +183,7 @@ export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onSto
   const running = state.tasks.filter((t) => t.state === 'running');
 
   return (
-    <div ref={rootRef} className={`pstage mood-${state.mood} mode-${state.mode}${state.awake ? ' awake' : ''}${state.hands ? ' hands-on' : ''}`} role="application" aria-label="Pandesh Stage">
+    <div ref={rootRef} className={`pstage mood-${state.mood} mode-${state.mode}${state.awake ? ' awake' : ''}${state.hands ? ' hands-on' : ''}${showAnswer ? ' answer-open' : ''}`} role="application" aria-label="Pandesh Stage">
       <style>{STAGE_CSS}</style>
       <canvas ref={canvasRef} className="pstage-canvas" aria-hidden="true" />
       <svg ref={trailRef} className="pstage-trails" aria-hidden="true">
@@ -245,6 +259,18 @@ export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onSto
         ))}
       </section>
 
+      {answer && showAnswer ? (
+        <section className="pstage-answer" aria-label="Pandesh's answer">
+          <header>
+            <span className="meta">{answer.meta ?? 'Answer'}</span>
+            <span className="grow" />
+            <button type="button" onClick={() => setAnswerOpen(false)} title="Back to the Stage; the answer stays one click away">Collapse</button>
+            {onCloseAnswer ? <button type="button" className="x" aria-label="Close the answer" title="Close" onClick={onCloseAnswer}>✕</button> : null}
+          </header>
+          <div ref={answerBodyRef} className="pstage-answer-body" tabIndex={0}>{answer.body}</div>
+        </section>
+      ) : null}
+
       {state.tasks.length ? (
         <ul className="pstage-tasks" aria-label="Tasks">
           {state.tasks.map((t) => (
@@ -284,12 +310,21 @@ export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onSto
       <footer className="pstage-captions">
         {history?.length ? (
           <ol className="pstage-history" aria-label="Earlier in this conversation">
-            {history.map((m) => <li key={m.id} className={m.who}><span>{m.who === 'you' ? 'You' : 'Pandesh'}</span>{m.text}</li>)}
+            {history.map((m) => (
+              <li key={m.id} className={m.who}>
+                <span>{m.who === 'you' ? 'You' : 'Pandesh'}</span>
+                {m.who === 'pandesh' && onOpenHistory
+                  ? <button type="button" className="open" title="Read this answer in full" onClick={() => onOpenHistory(m.id)}>{m.text}</button>
+                  : m.text}
+              </li>
+            ))}
           </ol>
         ) : null}
         <div aria-live="polite">
           {state.heard ? <p className="heard"><span>You</span>{lastWords(state.heard, 140)}</p> : null}
-          {state.said ? <p className={`said${state.mood === 'speaking' ? ' live' : ''}`}>{state.mood === 'speaking' || state.mood === 'thinking' ? lastWords(state.said, 160) : captionOf(state.said)}</p> : null}
+          {/* Build 279: one canonical answer. While the panel shows it, the caption does not repeat it; collapsed, a short gist and the way back. */}
+          {state.said && !showAnswer ? <p className={`said${state.mood === 'speaking' ? ' live' : ''}`}>{state.mood === 'speaking' || state.mood === 'thinking' ? lastWords(state.said, 160) : captionOf(state.said)}</p> : null}
+          {answer && !answerOpen ? <button type="button" className="pstage-answer-show" onClick={() => setAnswerOpen(true)}>Show the full answer</button> : null}
           {!state.awake && !state.heard ? <p className="sleep-hint">Say <b>“Hey Pandesh”</b></p> : null}
           {running.length && state.mode === 'away' ? <p className="away-line">{running.length} task{running.length > 1 ? 's' : ''} running</p> : null}
         </div>

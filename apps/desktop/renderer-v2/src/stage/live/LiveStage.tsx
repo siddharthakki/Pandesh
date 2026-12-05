@@ -16,7 +16,8 @@ import { Stage } from '../Stage';
 import { createStageController } from '../stageModel';
 import type { StageGraph } from '../stageTypes';
 import { approvalLine, decideAgentApproval } from '../../agentApprovals';
-import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, needsCards, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
+import { Markdown } from '../../markdown';
+import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, needsAnswerPanel, needsCards, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
 export interface LiveStageProps {
@@ -38,14 +39,14 @@ export interface LiveStageProps {
 /** Quiet time between the end of a reply and the follow-up listen. */
 const FOLLOW_UP_DELAY_MS = 700;
 
-/** Long answers also go on a card, so they can be read in full. */
-const CARD_AFTER_CHARS = 280;
 
 export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs = 0, current = null, onVoiceBusy }: LiveStageProps) {
   const controller = useMemo(() => createStageController(), []);
   const d = controller.dispatch;
   const [graph, setGraph] = useState<StageGraph>(() => buildLiveGraph({}));
   const [notice, setNotice] = useState('');
+  /** Build 279: the answer shown in full on the Stage (the latest reply, or an earlier one opened from the history). */
+  const [answer, setAnswer] = useState<{ id: string; text: string; earlier?: boolean } | null>(null);
   const attempt = useRef<string | null>(null);
   const streamed = useRef('');
   const spokenFor = useRef<string | null>(null);
@@ -149,6 +150,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const [typed, setTyped] = useState('');
   const submit = async (text: string, voiceTurnId?: string) => {
     d({ type: 'say', text: '' }); d({ type: 'mood', mood: 'thinking' });
+    setAnswer(null); // the new reply replaces the old answer (it stays in the history)
     for (const c of controller.getState().cards) if (c.kind !== 'decision') d({ type: 'uncard', id: c.id });
     streamed.current = ''; litSteps.current.clear();
     try {
@@ -233,7 +235,8 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     if (attempt.current !== attemptId) return;
     const said = speakable(text) || (outcome === 'completed' ? 'Done.' : outcome === 'cancelled' ? 'Stopped.' : 'That did not work.');
     d({ type: 'say', text: said });
-    if (text.length > CARD_AFTER_CHARS) d({ type: 'card', card: { id: `answer:${attemptId}`, kind: 'text', meta: 'Answer', title: said.split(/(?<=[.!?])\s/)[0].slice(0, 90), body: speakable(text, 900) } });
+    // Build 279: an answer longer than the caption shows opens in full in the answer panel (one canonical answer, no clipped card).
+    if (needsAnswerPanel(text)) setAnswer({ id: attemptId, text: maskSecrets(text).text });
     const spokeLive = live.current?.attemptId === attemptId ? live.current : null;
     live.current = null;
     if (controller.getState().mode === 'away' || typedTurns.current.has(attemptId)) { if (spokeLive) voice.stopSpeaking(); d({ type: 'mood', mood: 'idle' }); return; }
@@ -416,10 +419,15 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   };
   const [showHistory, setShowHistory] = useState<boolean>(() => { try { return localStorage.getItem('pandesh.stage.history') !== '0'; } catch { return true; } });
   const [history, setHistory] = useState<Array<{ id: string; who: 'you' | 'pandesh'; text: string }>>([]);
+  /** The full text of each earlier Pandesh reply, so a history line opens the whole answer. */
+  const historyFull = useRef(new Map<string, string>());
   const historyFor = snapshot?.selectedConversationId ?? null;
   const loadHistory = () => {
     if (!historyFor) { setHistory([]); return; }
-    void api.openConversation(historyFor, false).then((c) => setHistory(historyItems(c.messages, Boolean(controller.getState().said)))).catch(() => setHistory([]));
+    void api.openConversation(historyFor, false).then((c) => {
+      historyFull.current = new Map(c.messages.filter((m) => m.role === 'assistant').map((m) => [m.id, m.content]));
+      setHistory(historyItems(c.messages, Boolean(controller.getState().said)));
+    }).catch(() => setHistory([]));
   };
   useEffect(loadHistory, [historyFor, run?.outcome]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { d({ type: 'model', label: modelLabel(snapshot) }); }, [snapshot?.model, snapshot?.provider]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -460,6 +468,9 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       onAction={(c, a) => void onAction(c, a)}
       onOpenNode={(node) => d({ type: 'card', card: { id: `open:${node.id}`, kind: node.kind === 'mail' ? 'mail' : node.kind === 'file' ? 'file' : node.kind === 'task' ? 'task' : 'text', meta: `${node.summary ?? node.kind}${node.when ? ` · ${node.when}` : ''}`, title: node.label, sourceNodeId: node.id } })}
       history={showHistory ? history : undefined}
+      answer={answer ? { id: answer.id, meta: answer.earlier ? 'Earlier answer' : 'Answer', body: <Markdown text={answer.text} /> } : null}
+      onCloseAnswer={() => setAnswer(null)}
+      onOpenHistory={(id) => { const full = historyFull.current.get(id); if (full) setAnswer({ id: `history:${id}`, text: maskSecrets(full).text, earlier: true }); }}
       onDismiss={onDismiss}
       onStopRun={snapshot?.running ? () => void stopRun() : undefined}
       satellites={satellites}
