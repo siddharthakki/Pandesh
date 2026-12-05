@@ -231,7 +231,8 @@ export function getPairing(db: CoreDatabase, id: string): BridgePairing {
 }
 
 export function listPairings(db: CoreDatabase): BridgePairing[] {
-  return db.all<Record<string, unknown>>('SELECT * FROM bridge_pairings ORDER BY createdAt DESC').map(rowToPairing);
+  // The Room's internal pairing (Build 273) has no token anyone holds; it is not a device the owner paired, so it is not listed.
+  return db.all<Record<string, unknown>>("SELECT * FROM bridge_pairings WHERE id != 'pair_room_internal' ORDER BY createdAt DESC").map(rowToPairing);
 }
 
 /** Resolves a pairing token. A revoked or unknown token never authenticates, so revocation is immediate. */

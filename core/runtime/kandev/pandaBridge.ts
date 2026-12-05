@@ -765,7 +765,7 @@ async function startNative(rt: BridgeRuntime, task: BridgeTaskRecord): Promise<v
 
 // ------------------------------------------------------------------ mirror work state into the relayed task
 
-const redactPaths = (text: string) => text.replace(/(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/])[^\s"'`<>|,;]*[^\s"'`<>|,;.]/g, '<path>');
+export const redactPaths = (text: string) => text.replace(/(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/])[^\s"'`<>|,;]*[^\s"'`<>|,;.]/g, '<path>');
 
 function mapPhase(phase: string, storyStatus: string, control: BridgeTaskRecord['control']): { status: BridgeTaskStatus; detail: string } {
   // What "done" means depends on the kind of task; the outcome summary says it (never a blanket "verified").

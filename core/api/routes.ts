@@ -13,6 +13,7 @@ import * as stories from '../domain/stories';
 import * as devStories from '../runtime/kandev/devStories';
 import { KandevClient } from '../runtime/kandev/kandevClient';
 import { registerBridgeRoutes } from './bridgeRoutes';
+import { registerRoomRoutes } from './roomRoutes';
 import { registerOperatorRoutes } from './operatorRoutes';
 import { registerHouseholdRoutes } from './householdRoutes';
 import { registerJugaadRoutes } from './jugaadRoutes';
@@ -576,6 +577,8 @@ export function buildRouter(
 
   // --- Panda bridge: instructions relayed from a paired browser (core/api/bridgeRoutes.ts) ---
   if (bridge) registerBridgeRoutes(router, { dataDir: bridge.dataDir, executor, kandev: kandevClient });
+  // --- The Room: shared conversation and task board for the owner, ChatGPT and the workers (core/api/roomRoutes.ts) ---
+  if (bridge) registerRoomRoutes(router, { dataDir: bridge.dataDir, executor, kandev: kandevClient });
   // --- Master operator: one instruction, many tools (core/api/operatorRoutes.ts) ---
   if (bridge) registerOperatorRoutes(router, { dataDir: bridge.dataDir, executor, kandev: kandevClient });
   // --- Household OS: PC organization, routines, obligations, JUGAAD phone (core/api/householdRoutes.ts) ---
