@@ -456,3 +456,18 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
 
   return { list, configure, remove, start, stop, previewChangePort, applyChangePort };
 }
+
+/** Build 288: one controller per data folder, shared by the Software & Services routes and tools that start a service. */
+const sharedControllers = new Map<string, ProjectPortsController>();
+export function sharedProjectPortsController(dataDir: string): ProjectPortsController {
+  let c = sharedControllers.get(dataDir);
+  if (!c) { c = createProjectPortsController({ dataDir }); sharedControllers.set(dataDir, c); }
+  return c;
+}
+
+/** Build 288: the registered service (with a start command) whose name or folder matches. */
+export async function findRegisteredService(controller: ProjectPortsController, match: RegExp): Promise<{ id: string; label: string } | null> {
+  const list = await controller.list();
+  const w = list.find((x) => x.launchCommand && (match.test(x.label) || match.test(x.folder.split(/[\\/]/).filter(Boolean).pop() ?? '')));
+  return w ? { id: w.id, label: w.label } : null;
+}

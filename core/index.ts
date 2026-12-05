@@ -11,6 +11,7 @@
  *   KARKEDIKHA_CORE_PORT      - optional fixed port (default: OS-assigned ephemeral)
  *   KARKEDIKHA_OPENROUTER_API_KEY - host-injected OpenRouter key (never logged)
  */
+import { findRegisteredService, sharedProjectPortsController } from './runtime/projectPorts';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import * as crypto from 'node:crypto';
@@ -379,6 +380,11 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
     .register(createImageStudioCapabilityAdapter({
       db,
       studioRoot: imageStudioRoot,
+    // Build 288: ComfyUI / Image Studio down → start the service the owner registered (Software & Services), then continue.
+    services: {
+      find: (match: RegExp) => findRegisteredService(sharedProjectPortsController(dataDir), match),
+      start: (id: string) => sharedProjectPortsController(dataDir).start(id),
+    },
       ...(imageStudioUrl ? { baseUrl: imageStudioUrl } : {}),
       // Pandesh keeps the images it generated through ComfyUI in its OWN data
       // directory: they are Core artifacts with durable ids, and they must
