@@ -221,3 +221,12 @@ describe('HTTP: who is speaking is proven, not claimed', () => {
     expect((await call('POST', `/v1/room/tasks/${t.json.task.id}/accept`, { pairing: token })).status).toBe(403);
   });
 });
+
+describe('Build 274: what a worker reply posts', () => {
+  it('posts the worker\'s own words, not KKD\'s check or its command list', async () => {
+    const { answerText } = await import('../runtime/room/roomRuntime');
+    const evidence = "[kkd-dev:inspected] level=worker-only; answer-only task: no project was shared.\n--- worker answer (its own words; test results are as the worker reported them) ---\nCheck that the code does what the PR claims.\n--- commands the worker ran (0) ---\nnone recorded";
+    expect(answerText({ result: result(evidence) } as never)).toBe('Check that the code does what the PR claims.');
+    expect(answerText({ result: result('Plain native answer.') } as never)).toBe('Plain native answer.');
+  });
+});

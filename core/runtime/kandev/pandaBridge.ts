@@ -311,6 +311,11 @@ function gateProject(rt: BridgeRuntime, task: BridgeTaskRecord, chosen: BridgeEx
   if (intent.conflict) needsClarification(rt.db, task.id, intent.conflict);
   const projects = loadProjects(rt.dataDir);
   const r = resolveProject(projects, task.instruction);
+  // Build 274: a requester that DECLARED "answer" wants a reply only. A project NAME in its text (a Room transcript says "Pandesh" in
+  // every other line) never turns it into an inspection of that project's code, with a private copy and an inspection report instead
+  // of the reply (seen live: an @opencode question came back as "no file changed in the agent's private copy of Pandesh"). A path
+  // still does, read-only, as before.
+  if (intent.source === 'declared' && intent.kind === 'answer' && !(r.status === 'resolved' && r.via === 'path')) return null;
   if (r.status === 'ambiguous' || r.status === 'unauthorized') needsClarification(rt.db, task.id, r.question);
   // A project named outright that is not registered: the task fails here, before any card, copy or agent. It is never run in another
   // registered project or in an empty folder. (A personal "project named X" sent to Pandesh itself is not about code and passes.)

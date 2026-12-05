@@ -168,7 +168,11 @@ async function startReply(rt: BridgeRuntime, reply: RoomReply, msg: RoomMessage)
 
 /** The worker's words from a finished answer task: its own evidence text, else the outcome summary. */
 export function answerText(t: BridgeTaskRecord): string | null {
-  const raw = (t.result?.evidence && !t.result.evidence.startsWith('{') ? t.result.evidence : null) ?? t.result?.outcome?.summary ?? null;
+  const evidence = t.result?.evidence && !t.result.evidence.startsWith('{') ? t.result.evidence : null;
+  // A Kandev worker's evidence is KKD's check, then "--- worker answer (its own words…) ---", then other sections: the room gets
+  // the worker's own words only (Build 274: the check line was posted as OpenCode's reply).
+  const own = evidence?.match(/^--- worker answer[^\n]*---\n([\s\S]*?)(?=\n--- [^\n]+ ---|$)/m)?.[1]?.trim();
+  const raw = own || evidence || t.result?.outcome?.summary || null;
   return raw ? raw.replace(/^\[kkd-dev:[\w-]+\]\s*/, '').trim().slice(0, 4_000) || null : null;
 }
 

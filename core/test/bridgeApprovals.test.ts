@@ -49,6 +49,16 @@ describe('external-agent approval', () => {
     expect(fs.existsSync(path.join(data, 'panda-workspaces'))).toBe(false);
   });
 
+  it('Build 274: a declared answer that only NAMES a project stays a reply (no private copy, no inspection); a path still inspects', async () => {
+    const chat = submitBridgeTask(db, pairing, { clientRequestId: 'req-appr-ans001', intent: 'answer', sourceRef: { kind: 'chatgpt' },
+      instruction: 'You are OpenCode in the Pandesh Room, an engineering chat. Reply briefly: what should a code reviewer check first in Pandesh?' }).task;
+    const r = await ask(chat.id);
+    expect(r.approval).toMatchObject({ project: null });
+    expect(r.approval!.exposure.join(' ')).toMatch(/answer-only task/);
+    const byPath = submitBridgeTask(db, pairing, { clientRequestId: 'req-appr-ans002', intent: 'answer', sourceRef: { kind: 'chatgpt' }, instruction: TASK() }).task;
+    expect((await ask(byPath.id)).approval).toMatchObject({ project: { name: 'Pandesh' } });
+  });
+
   it('a browser can ASK for Claude Code: nothing starts, the owner gets the full picture, the browser learns only that approval is pending', async () => {
     const t = submit(TASK(), 'req-appr-000001');
     const r = await ask(t.id);
