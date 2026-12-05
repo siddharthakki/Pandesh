@@ -260,7 +260,9 @@ async function rpc(msg, grant) {
   const result = (r) => ({ jsonrpc: '2.0', id, result: r });
   const error = (code, message, data) => ({ jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } });
   if (method === 'initialize') return result({ protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0], capabilities: CAPABILITIES, serverInfo: { name: 'pandesh', version: '0.1.10' }, instructions: INSTRUCTIONS });
-  if (method === 'server/discover') return result({ resultType: 'complete', supportedVersions: VERSIONS, capabilities: CAPABILITIES, serverInfo: { name: 'pandesh', version: '0.1.10' }, instructions: INSTRUCTIONS });
+  // Build 283: no server/discover. Answering it with only the versions above made ChatGPT's newer client report "MCP discovery
+  // error" and stop (production 2026-12-05 21:45Z); "method not found" lets it fall back to initialize, which declares events.
+  if (method !== 'ping' && method !== 'tools/call') audit(`rpc ${String(method).slice(0, 60)}`); // which methods ChatGPT uses (names only)
   if (method === 'events/list') return result(events.list());
   if (method === 'events/subscribe' || method === 'events/unsubscribe') {
     try {
