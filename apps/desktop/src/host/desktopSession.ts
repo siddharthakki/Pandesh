@@ -3347,6 +3347,7 @@ export class DesktopSession {
    * can name an action and its ids, never a path, so the panel cannot reach any other Core API.
    */
   async household(action: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    if (action === 'roomLead') return this.setRoomLead(args.connected !== false);
     const client = this.requireClient();
     const id = encodeURIComponent(String(args.id ?? ''));
     const routes: Record<string, { path: string; method?: 'POST'; body?: Record<string, unknown> }> = {
@@ -3479,6 +3480,19 @@ export class DesktopSession {
     const route = routes[action];
     if (!route) throw new Error(`unknown household action ${action}`);
     return client.requestAsHost(route.path, route.method ? { method: route.method, body: route.body } : {});
+  }
+
+  /**
+   * Build 277: the owner connects (or disconnects) the lead Claude Code to the Room. Core's token is written to `room-lead.json` in
+   * Pandesh's own data folder (the same per-user folder as the host's own tokens) and never reaches the window; the lead's helper
+   * (scripts/room/lead.mjs) reads it there. Disconnect revokes the pairing in Core and deletes the file.
+   */
+  private async setRoomLead(connected: boolean): Promise<{ lead: { connected: boolean; lastSeenAt: string | null } }> {
+    const file = path.join(this.dataDir, 'room-lead.json');
+    const r = await this.requireClient().requestAsHost('/v1/room/lead', { method: 'POST', body: { connected } }) as { lead: { connected: boolean; lastSeenAt: string | null }; token?: string };
+    if (connected && r.token) fs.writeFileSync(file, JSON.stringify({ pairingToken: r.token, createdAt: new Date().toISOString() }), { mode: 0o600 });
+    if (!connected) fs.rmSync(file, { force: true });
+    return { lead: r.lead };
   }
 
   /** Standing write permission: folder routines and their grant state (host-only Core routes). */

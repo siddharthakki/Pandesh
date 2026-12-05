@@ -26,17 +26,21 @@ export const ROOM_MEMBERS: RoomMember[] = [
   { id: 'owner', label: 'You', role: 'Owner', kind: 'owner', executor: null },
   { id: 'pandesh', label: 'Pandesh', role: 'Coordinator', kind: 'pandesh', executor: null },
   { id: 'chatgpt', label: 'ChatGPT', role: 'Advisor', kind: 'advisor', executor: null },
-  { id: 'claude', label: 'Claude Code', role: 'Lead engineer', kind: 'agent', executor: 'claude', note: 'Runs in the cloud: each request waits for your approval card.' },
+  // Build 277: the Claude Code session that builds Pandesh with the owner. It reads and posts through its own pairing (connected by the
+  // owner in the Room); a mention notifies it, it never starts a worker.
+  { id: 'lead', label: 'Claude Code (lead)', role: 'Lead engineer', kind: 'advisor', executor: null, note: 'The Claude Code session that builds Pandesh with you; it answers here when it is working.' },
+  { id: 'claude', label: 'Claude Code', role: 'Engineer (worker)', kind: 'agent', executor: 'claude', note: 'Runs in the cloud: each request waits for your approval card.' },
   // Measured 2026-12-05: a one-line reply took 287 s on the local Qwen3.8 27B and Kandev's no-output watchdog stops it first.
   { id: 'opencode', label: 'OpenCode', role: 'Developer', kind: 'agent', executor: 'opencode', note: "Runs on this PC's local model: a reply takes about half a minute, reading a project a minute or two." },
 ];
 const ALIASES: Record<string, string> = {
   owner: 'owner', you: 'owner', pandesh: 'pandesh', chatgpt: 'chatgpt', gpt: 'chatgpt',
-  claude: 'claude', claudecode: 'claude', 'claude-code': 'claude', opencode: 'opencode', oc: 'opencode',
+  claude: 'claude', claudecode: 'claude', 'claude-code': 'claude', opencode: 'opencode', oc: 'opencode', lead: 'lead', 'claude-lead': 'lead',
 };
 export const OWNER: RoomAuthor = { kind: 'owner', id: 'owner', label: 'You' };
 export const PANDESH: RoomAuthor = { kind: 'pandesh', id: 'pandesh', label: 'Pandesh' };
 export const CHATGPT: RoomAuthor = { kind: 'advisor', id: 'chatgpt', label: 'ChatGPT' };
+export const LEAD: RoomAuthor = { kind: 'advisor', id: 'lead', label: 'Claude Code (lead)' };
 export function memberAuthor(id: string): RoomAuthor {
   const m = ROOM_MEMBERS.find(x => x.id === id);
   if (!m) throw new CoreError('invalid_request', `'${id}' is not in the room`);

@@ -20,6 +20,9 @@ export interface RoomMember { id: string; label: string; role: string; mention: 
 export interface RoomData {
   room: string; state: { paused: boolean; pausedAt: string | null }; members: RoomMember[];
   columns: Array<{ id: RoomTaskStatus; label: string }>; tasks: RoomTask[]; messages: RoomMessage[]; cursor: number;
+  /** Build 277 (owner only): the lead Claude Code's seat, and the approval cards the Room caused, linked to their message or task. */
+  lead?: { connected: boolean; lastSeenAt: string | null };
+  cards?: Array<{ approval: BridgeApproval; messageId: string | null; taskId: string | null }>;
 }
 
 /** Adds a newer page to what is shown: by seq, each message once, oldest first, at most `keep`. */
@@ -41,7 +44,7 @@ export function boardColumns(data: Pick<RoomData, 'columns' | 'tasks'>, doneShow
 
 /** One steady colour per member (the same person always looks the same). */
 export const MEMBER_TONE: Record<string, string> = {
-  owner: '#64748b', pandesh: '#0ea5a4', chatgpt: '#10a37f', claude: '#d97757', opencode: '#6366f1',
+  owner: '#64748b', pandesh: '#0ea5a4', chatgpt: '#10a37f', claude: '#d97757', opencode: '#6366f1', lead: '#e0a43a',
 };
 export const toneOf = (id: string) => MEMBER_TONE[id] ?? '#94a3b8';
 export const initialsOf = (label: string) => (label === 'You' ? 'U' : label.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase());

@@ -42,6 +42,8 @@ export function Room(_props: { narrow: boolean }) {
   const [replyTo, setReplyTo] = useState<RoomMessage | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [newTask, setNewTask] = useState<{ title: string; detail: string } | null>(null);
+  /** Build 277: the conversation gets the whole width; the board and the members are their own tabs. */
+  const [tab, setTab] = useState<'chat' | 'board' | 'members'>('chat');
   const [pick, setPick] = useState(0);
   const [caret, setCaret] = useState(0);
   const cursor = useRef(0);
@@ -109,6 +111,11 @@ export function Room(_props: { narrow: boolean }) {
   };
 
   const paused = data?.state.paused === true;
+  const cards = data?.cards ?? [];
+  const openTasks = (data?.tasks ?? []).filter((t) => t.status !== 'done').length;
+  const cardsFor = (messageId: string) => cards.filter((c) => c.messageId === messageId);
+  /** Cards for a board task (its assignment) or not linked to a message: shown above the composer. */
+  const looseCards = cards.filter((c) => !c.messageId || !messages.some((m) => m.id === c.messageId));
   return (
     <div className="room-wrap">
       <div className="topbar">
@@ -117,18 +124,20 @@ export function Room(_props: { narrow: boolean }) {
         <button type="button" className={`btn small${paused ? ' primary' : ''}`} disabled={!data || busy === 'pause'} aria-pressed={paused}
           title={paused ? 'Agents answer @mentions again' : 'Stop agents answering @mentions until you resume'}
           onClick={() => void act('pause', () => call('roomPause', { paused: !paused }))}>{paused ? 'Resume room' : 'Pause room'}</button>
-        <div className="room-members" aria-label="In the room">
-          {members.map((m) => <span key={m.id} className="room-member" title={[`${m.label}, ${m.role}`, m.note].filter(Boolean).join('. ')}><Avatar id={m.id} label={m.label} />{m.label}<span style={{ color: 'var(--faint-ink)' }}>· {m.role}</span>{m.note && <span aria-hidden="true" style={{ color: 'var(--attention-ink)' }}>·</span>}</span>)}
-        </div>
-        {members.some((m) => m.note) && (
-          <div className="room-notes" style={{ flexBasis: '100%', order: 4, fontSize: 12, color: 'var(--muted)', paddingBottom: 6 }}>
-            {members.filter((m) => m.note).map((m) => <div key={m.id}><b style={{ color: toneOf(m.id) }}>{m.label}:</b> {m.note}</div>)}
-          </div>
-        )}
+      </div>
+      <div className="room-tabs" role="tablist" aria-label="Room">
+        {([['chat', 'Chat'], ['board', 'Task board'], ['members', 'Members']] as const).map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>
+            {label}
+            {id === 'chat' && cards.length > 0 && <span className="count attention" title="Waiting for your Allow">{cards.length}</span>}
+            {id === 'board' && openTasks > 0 && <span className="count">{openTasks}</span>}
+          </button>
+        ))}
       </div>
       {paused && <div className="room-paused" role="status">The room is paused. @mentions start nothing and ChatGPT cannot assign work until you resume it.</div>}
       {error && <div className="notice error" role="alert" style={{ margin: '0 20px 8px', maxWidth: 'none' }}>{error}</div>}
-      <div className="room">
+      <div className={`room tab-${tab}`}>
+        {tab === 'chat' && (
         <section className="room-pane" aria-label="Conversation">
           <header>Conversation<span style={{ flex: 1 }} />{data ? `${messages.length} messages` : 'Loading…'}</header>
           <div className="room-feed" ref={feed} aria-live="polite"
@@ -149,11 +158,17 @@ export function Room(_props: { narrow: boolean }) {
                     <div className="who" style={{ color: toneOf(m.author.id) }}>{m.author.label}<span className="role">{memberOf(m.author.id)?.role}</span><time dateTime={m.createdAt}>{timeOf(m.createdAt)}</time></div>
                     <Text body={m.body} />
                     <div className="acts"><button type="button" onClick={() => { setReplyTo(m); box.current?.focus(); }}>Reply</button></div>
+                    {cardsFor(m.id).map((c) => <AgentApprovalCard key={c.approval.requestId} approval={c.approval} compact />)}
                   </div>
                 </div>
               );
             })}
           </div>
+          {looseCards.length > 0 && (
+            <div className="room-cards" aria-label="Waiting for your Allow">
+              {looseCards.map((c) => <AgentApprovalCard key={c.approval.requestId} approval={c.approval} compact />)}
+            </div>
+          )}
           <div className="room-compose">
             {suggestions.length > 0 && (
               <div className="room-suggest" role="listbox" aria-label="Mention">
@@ -175,6 +190,8 @@ export function Room(_props: { narrow: boolean }) {
             </div>
           </div>
         </section>
+        )}
+        {tab === 'board' && (
         <section className="room-pane" aria-label="Task board">
           <header>Task board<span style={{ flex: 1 }} />
             <button type="button" className="btn small" onClick={() => setNewTask((v) => (v ? null : { title: '', detail: '' }))}>{newTask ? 'Close' : 'New task'}</button>
@@ -202,6 +219,32 @@ export function Room(_props: { narrow: boolean }) {
             ))}
           </div>
         </section>
+        )}
+        {tab === 'members' && (
+        <section className="room-pane room-members-tab" aria-label="Members">
+          <header>Members<span style={{ flex: 1 }} />{members.length} in the room</header>
+          <div className="room-member-list">
+            {members.map((m) => (
+              <div key={m.id} className="room-member-row">
+                <Avatar id={m.id} label={m.label} />
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div><b style={{ color: toneOf(m.id) }}>{m.label}</b> <span style={{ color: 'var(--faint-ink)' }}>· {m.role}</span></div>
+                  {m.note && <div className="note">{m.note}</div>}
+                  {m.id === 'lead' && (
+                    <div className="note">{data?.lead?.connected
+                      ? `Connected${data.lead.lastSeenAt ? ` · last here ${timeOf(data.lead.lastSeenAt)}` : ' · has not posted yet'}. It can read, post and propose like ChatGPT; it cannot accept tasks, pause the room or decide approval cards.`
+                      : 'Not connected. Connect it to let the Claude Code session that builds Pandesh talk here in its own name.'}</div>
+                  )}
+                </div>
+                {m.id === 'lead' && (
+                  <button type="button" className={`btn small${data?.lead?.connected ? '' : ' primary'}`} disabled={busy === 'lead'}
+                    onClick={() => void act('lead', () => call('roomLead', { connected: !data?.lead?.connected }))}>{data?.lead?.connected ? 'Disconnect' : 'Connect Claude Code (lead)'}</button>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+        )}
       </div>
     </div>
   );

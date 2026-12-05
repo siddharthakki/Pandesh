@@ -61,7 +61,13 @@
       "git log*": "allow",
       "git show*": "allow",
       "git ls-files*": "allow",
-      "node *": "allow"
+      "node *": "allow",
+      "ls": "allow",
+      "ls *": "allow",
+      "dir": "allow",
+      "dir *": "allow",
+      "Get-ChildItem*": "allow",
+      "pwd": "allow"
     },
     "webfetch": "ask"
   }

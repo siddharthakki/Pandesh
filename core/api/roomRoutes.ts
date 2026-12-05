@@ -9,14 +9,15 @@
 import type { Router } from './router';
 import type { ApiContext, ApiResult } from './context';
 import { CoreError } from '../domain/errors';
-import { authenticatePairing } from '../domain/pandaBridge';
-import { pendingApproval } from '../domain/bridgeApprovals';
+import { ROOM_LEAD_PAIRING_ID, authenticatePairing, issueRoomLeadToken, revokePairing, roomLeadStatus } from '../domain/pandaBridge';
+import { listPendingApprovals, pendingApproval } from '../domain/bridgeApprovals';
+import { getBridgeTask } from '../domain/pandaBridge';
 import { KandevClient } from '../runtime/kandev/kandevClient';
 import { bridgeServices } from '../runtime/kandev/bridgeServices';
 import type { BridgeRuntime } from '../runtime/kandev/pandaBridge';
 import type { RuntimeExecutor } from '../runtime/executor';
 import {
-  CHATGPT, OWNER, ROOM_COLUMNS, ROOM_MEMBERS, STATUS_LABEL, acceptTask, expressInterest, getRoomTask, listMessages, listRoomTasks, postMessage, proposeTask,
+  CHATGPT, LEAD, OWNER, ROOM_COLUMNS, ROOM_MEMBERS, STATUS_LABEL, acceptTask, expressInterest, getRoomTask, listMessages, listRoomTasks, postMessage, proposeTask,
   roomState, setPaused, type RoomAuthor,
 } from '../domain/room';
 import { ROOM_INTENTS, ROOM_PAIRING_ID, assignRoomTask, syncRoom, triggerMentions, type RoomIntent } from '../runtime/room/roomRuntime';
@@ -30,12 +31,15 @@ function body(ctx: ApiContext): Record<string, unknown> {
 }
 const isHost = (ctx: ApiContext) => Boolean(ctx.principal?.isTrustedHost && ctx.principal.source === 'host_transport' && !ctx.principal.isModelOrTool);
 
-/** The owner (Pandesh app) or ChatGPT (a valid pairing). Anything else is refused before any room data is read. */
+/**
+ * The owner (Pandesh app), the lead Claude Code (its own pairing, Build 277) or ChatGPT (any other valid pairing). Anything else is
+ * refused before any room data is read.
+ */
 function author(ctx: ApiContext): RoomAuthor {
   if (isHost(ctx)) return OWNER;
   const pairing = authenticatePairing(ctx.db, ctx.pairingToken);
   if (pairing.id === ROOM_PAIRING_ID) throw new CoreError('forbidden', 'not allowed');
-  return CHATGPT;
+  return pairing.id === ROOM_LEAD_PAIRING_ID ? LEAD : CHATGPT;
 }
 function ownerOnly(ctx: ApiContext, what: string): void {
   if (!isHost(ctx)) throw new CoreError('forbidden', `only the owner can ${what}, in the Pandesh app`);
@@ -46,6 +50,24 @@ const ok = (status: number, payload: unknown): ApiResult => ({ status, body: pay
  * Build 276: the board with each task's waiting approval card. The owner gets the whole card (Allow / Don't allow are on the task in the
  * Room); ChatGPT only learns that a card is waiting, never its contents, and it can never decide it.
  */
+/**
+ * Build 277: every approval card the Room caused (an @mention reply or a task assignment), linked to the message or task it is for, so
+ * the Room shows Allow / Don't allow inline where the conversation is. Owner only; the same Core record as Work and the Stage.
+ */
+function roomCards(ctx: ApiContext) {
+  if (!isHost(ctx)) return [];
+  const out: Array<{ approval: ReturnType<typeof listPendingApprovals>[number]; messageId: string | null; taskId: string | null }> = [];
+  for (const a of listPendingApprovals(ctx.db)) {
+    let pairingId: string | null = null;
+    try { pairingId = getBridgeTask(ctx.db, a.taskId).pairingId; } catch { continue; }
+    if (pairingId !== ROOM_PAIRING_ID) continue;
+    const reply = ctx.db.get<{ messageId: string }>('SELECT messageId FROM room_replies WHERE bridgeTaskId = ?', [a.taskId]);
+    const task = ctx.db.get<{ id: string }>('SELECT id FROM room_tasks WHERE bridgeTaskId = ?', [a.taskId]);
+    out.push({ approval: a, messageId: reply?.messageId ?? null, taskId: task?.id ?? null });
+  }
+  return out;
+}
+
 function boardTasks(ctx: ApiContext) {
   const host = isHost(ctx);
   return listRoomTasks(ctx.db).map((t) => {
@@ -70,6 +92,7 @@ export function registerRoomRoutes(router: Router<ApiContext, ApiResult>, option
       members: ROOM_MEMBERS.map(({ id, label, role, note }) => ({ id, label, role, mention: `@${id}`, ...(note ? { note } : {}) })),
       columns: ROOM_COLUMNS.map(id => ({ id, label: STATUS_LABEL[id] })),
       tasks: boardTasks(ctx), messages, cursor,
+      ...(isHost(ctx) ? { lead: roomLeadStatus(ctx.db), cards: roomCards(ctx) } : {}),
     });
   });
   router.get('/v1/room/messages', async (ctx) => {
@@ -114,6 +137,19 @@ export function registerRoomRoutes(router: Router<ApiContext, ApiResult>, option
     ownerOnly(ctx, 'accept a task as done');
     getRoomTask(ctx.db, match.params.id);
     return ok(200, { task: acceptTask(ctx.db, match.params.id) });
+  });
+  /**
+   * Build 277: the owner connects (or disconnects) the lead Claude Code. The token goes to the desktop host only, which keeps it in
+   * Pandesh's data folder; connecting again replaces it.
+   */
+  router.post('/v1/room/lead', (ctx) => {
+    ownerOnly(ctx, 'connect Claude Code (lead)');
+    if (body(ctx).connected === false) {
+      if (roomLeadStatus(ctx.db).connected) revokePairing(ctx.db, ROOM_LEAD_PAIRING_ID, 'disconnected by the owner in the Room');
+      return ok(200, { lead: roomLeadStatus(ctx.db) });
+    }
+    const { token } = issueRoomLeadToken(ctx.db);
+    return ok(200, { lead: roomLeadStatus(ctx.db), token });
   });
   router.post('/v1/room/pause', (ctx) => {
     ownerOnly(ctx, 'pause or resume the room');

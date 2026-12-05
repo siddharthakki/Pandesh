@@ -227,7 +227,7 @@ describe('HTTP: who is speaking is proven, not claimed', () => {
     expect((await call('POST', '/v1/room/pause', { host: true, body: { paused: true } })).json).toEqual({ paused: true, changed: true });
     const room = await call('GET', '/v1/room?after=0', { pairing: token });
     expect(room.json.state.paused).toBe(true);
-    expect(room.json.members.map((m: { id: string }) => m.id)).toEqual(['owner', 'pandesh', 'chatgpt', 'claude', 'opencode']);
+    expect(room.json.members.map((m: { id: string }) => m.id)).toEqual(['owner', 'pandesh', 'chatgpt', 'lead', 'claude', 'opencode']);
     expect(room.json.members.find((m: { id: string }) => m.id === 'opencode').note).toMatch(/this PC.*minute/); // its limit is shown, not hidden
     const t = await call('POST', '/v1/room/tasks', { pairing: token, body: { title: 'Try it', clientRequestId: 'http-task-1' } });
     expect((await call('POST', `/v1/room/tasks/${t.json.task.id}/accept`, { pairing: token })).status).toBe(403);
@@ -258,6 +258,43 @@ describe('HTTP: who is speaking is proven, not claimed', () => {
       expect(again).toMatchObject({ status: 'assigned', assignment: 2 });
       expect(pendingApproval(db, again.bridgeTaskId!)).toMatchObject({ executor: 'claude' });
     } finally { vi.useRealTimers(); }
+  });
+
+  it('Build 277: the owner connects the lead Claude Code; it speaks in its own name with ChatGPT\'s rights, and a reconnect or disconnect ends the old token', async () => {
+    // Nobody but the owner can connect it.
+    const { token: gptToken } = redeemPairingCode(db, { code: createPairingCode(db).code, label: 'ChatGPT connector (test)' });
+    expect((await call('POST', '/v1/room/lead', { pairing: gptToken, body: {} })).status).toBe(403);
+    const first = (await call('POST', '/v1/room/lead', { host: true, body: {} })).json;
+    expect(first.lead).toMatchObject({ connected: true });
+    const lead = first.token as string;
+    const posted = await call('POST', '/v1/room/messages', { pairing: lead, body: { body: 'Lead here.', clientRequestId: 'lead-000001', author: { id: 'owner' } } });
+    expect(posted.json.message.author).toEqual({ kind: 'advisor', id: 'lead', label: 'Claude Code (lead)' });
+    // ChatGPT is still ChatGPT; the lead has no owner rights.
+    expect((await call('POST', '/v1/room/messages', { pairing: gptToken, body: { body: 'Hi', clientRequestId: 'gpt-000001' } })).json.message.author.id).toBe('chatgpt');
+    expect((await call('POST', '/v1/room/pause', { pairing: lead, body: { paused: true } })).status).toBe(403);
+    expect((await call('POST', '/v1/room/lead', { pairing: lead, body: { connected: false } })).status).toBe(403);
+    const t = await call('POST', '/v1/room/tasks', { pairing: lead, body: { title: 'Lead task', clientRequestId: 'lead-task-1' } });
+    expect(t.json.task.proposedBy).toMatchObject({ id: 'lead' });
+    expect((await call('POST', `/v1/room/tasks/${t.json.task.id}/accept`, { pairing: lead })).status).toBe(403);
+    // The owner sees the seat's state; ChatGPT and the lead do not get the owner-only fields.
+    expect((await call('GET', '/v1/room?after=0', { host: true })).json.lead).toMatchObject({ connected: true, lastSeenAt: expect.any(String) });
+    expect((await call('GET', '/v1/room?after=0', { pairing: lead })).json.lead).toBeUndefined();
+    // Connecting again replaces the token at once; disconnecting ends it.
+    const second = (await call('POST', '/v1/room/lead', { host: true, body: {} })).json.token as string;
+    expect((await call('GET', '/v1/room?after=0', { pairing: lead })).status).toBe(401);
+    expect((await call('GET', '/v1/room?after=0', { pairing: second })).status).toBe(200);
+    expect((await call('POST', '/v1/room/lead', { host: true, body: { connected: false } })).json.lead).toMatchObject({ connected: false });
+    expect((await call('GET', '/v1/room?after=0', { pairing: second })).status).toBe(401);
+  });
+
+  it('Build 277: an @mention that needs the owner\'s card shows it inline under that message (owner only)', async () => {
+    const { token: gptToken } = redeemPairingCode(db, { code: createPairingCode(db).code, label: 'ChatGPT connector (test)' });
+    const msg = await call('POST', '/v1/room/messages', { pairing: gptToken, body: { body: '@claude please confirm', clientRequestId: 'gpt-mention-1' } });
+    resetRoomSyncThrottle();
+    const room = (await call('GET', '/v1/room?after=0', { host: true })).json;
+    expect(room.cards).toHaveLength(1);
+    expect(room.cards[0]).toMatchObject({ messageId: msg.json.message.id, taskId: null, approval: { executor: 'claude', requestId: expect.stringMatching(/^apr_/) } });
+    expect((await call('GET', '/v1/room?after=0', { pairing: gptToken })).json.cards).toBeUndefined();
   });
 });
 

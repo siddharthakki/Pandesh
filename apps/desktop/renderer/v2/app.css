@@ -939,3 +939,21 @@ body.stage-panel .pstage-captions, body.stage-panel .pstage-cards, body.stage-pa
 .approval-card .btn.primary, .app.stage-home.panel-open .main .btn.primary, .app.stage-home.panel-open .main button.btn.primary { background: linear-gradient(180deg, #9fd3ff, #6fb2ff); color: #04101c; border-color: transparent; }
 .approval-card .btn.primary:disabled { opacity: .45; }
 .room-msg .text.md { white-space: normal; display: flex; flex-direction: column; gap: 6px; }
+
+/* Build 277: the Room as tabs. The conversation gets the whole width; the board and the members are their own tabs. */
+.room-tabs { display: flex; gap: 4px; padding: 0 20px 8px; }
+.room-tabs button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.room-tabs button.on { background: color-mix(in srgb, var(--pulse) 16%, transparent); color: var(--ink); font-weight: 600; }
+.room-tabs .count { font-size: 11px; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--line); color: var(--ink); text-align: center; }
+.room-tabs .count.attention { background: var(--attention); color: #1b1300; }
+.room.tab-chat, .room.tab-board, .room.tab-members { grid-template-columns: 1fr; }
+@container room (max-width: 860px) {
+  .room.tab-chat > .room-pane:first-child { height: auto; flex: 1; min-height: 0; }
+  .room.tab-board > .room-pane:first-child { height: auto; overflow: visible; }
+}
+.room-cards { display: flex; flex-direction: column; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--line); max-height: 45%; overflow: auto; }
+.room-msg .approval-card.compact { margin-top: 6px; max-width: 520px; }
+.room-member-list { padding: 8px 14px; display: flex; flex-direction: column; gap: 4px; overflow: auto; }
+.room-member-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.room-member-row:last-child { border-bottom: 0; }
+.room-member-row .note { color: var(--muted); font-size: 12px; margin-top: 2px; line-height: 1.4; }

@@ -71,3 +71,12 @@ describe('Build 276: the approval card says where the work really runs', () => {
     expect(providerOf('claude', null)).toEqual({ label: expect.stringMatching(/^Anthropic/), local: false });
   });
 });
+
+describe('Build 277: an inspection never stops to ask for a folder listing', () => {
+  it('allows read-only listing commands, and anything else still asks', () => {
+    const config = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'kandev', 'opencode-worker.json'), 'utf8'));
+    for (const cmd of ['ls', 'ls *', 'dir', 'dir *', 'Get-ChildItem*', 'pwd']) expect(config.permission.bash[cmd]).toBe('allow');
+    expect(config.permission.bash['*']).toBe('ask');
+    expect(config.permission.webfetch).toBe('ask');
+  });
+});
