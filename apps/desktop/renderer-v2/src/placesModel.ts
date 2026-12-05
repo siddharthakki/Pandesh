@@ -6,14 +6,14 @@
 import { columnOf, type BoardTask } from './boardModel';
 
 export type Place = 'home' | 'work' | 'settings' | 'app';
-export type WorkTab = 'active' | 'completed' | 'scheduled' | 'projects';
+export type WorkTab = 'active' | 'room' | 'completed' | 'scheduled' | 'projects';
 export type SettingsTab = 'connections' | 'models' | 'voice' | 'tools' | 'permissions' | 'appearance' | 'diagnostics';
 export type BoardShow = 'active' | 'completed';
 
 /** What the shell knows about what is on screen (App's own state, not a second store). */
 export interface Shown { view: string; space?: string; boardShow?: BoardShow; settingsSection?: string }
 
-const WORK_VIEWS: ReadonlySet<string> = new Set(['board', 'automations', 'bots']);
+const WORK_VIEWS: ReadonlySet<string> = new Set(['board', 'room', 'automations', 'bots']);
 const WORK_SPACES: ReadonlySet<string> = new Set(['projects', 'wish']);
 const SETTINGS_VIEWS: ReadonlySet<string> = new Set(['settings', 'connections', 'tools', 'processes', 'software', 'projectPorts']);
 
@@ -26,6 +26,7 @@ export function placeOf(s: Shown): Place {
 
 export const WORK_TABS: ReadonlyArray<{ id: WorkTab; label: string; hint: string }> = [
   { id: 'active', label: 'Active', hint: 'Needs you, running, queued or stuck' },
+  { id: 'room', label: 'Room', hint: 'Talk with ChatGPT, Claude Code and OpenCode, and their task board' },
   { id: 'completed', label: 'Completed', hint: 'Finished, failed or stopped, with the result' },
   { id: 'scheduled', label: 'Scheduled', hint: 'Recurring work and the assistants that run it' },
   { id: 'projects', label: 'Projects', hint: 'Projects, repositories and goals' },
@@ -43,6 +44,7 @@ export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; hint
 
 export function workTabOf(s: Shown): WorkTab {
   if (s.view === 'board') return s.boardShow === 'completed' ? 'completed' : 'active';
+  if (s.view === 'room') return 'room';
   if (s.view === 'workspace') return 'projects';
   return 'scheduled';
 }
