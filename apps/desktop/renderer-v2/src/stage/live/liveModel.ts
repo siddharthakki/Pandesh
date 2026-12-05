@@ -142,7 +142,7 @@ export function isFiller(text: string): boolean { return FILLERS.has(text.toLowe
 
 // ------------------------------------------------------------------ Build 267: "needs you" as Stage cards
 
-export interface NeedsTaskInput { attemptId: string; title?: string | null; status: string; live: boolean; interrupted: boolean; conversationId?: string | null; createdAt?: string | null }
+export interface NeedsTaskInput { attemptId: string; title?: string | null; status: string; live: boolean; interrupted: boolean; conversationId?: string | null; createdAt?: string | null; cancellable?: boolean; cancelRequestedAt?: string | null }
 export interface NeedsWorkerInput { storyId: string; title: string; agent: string; state: 'failed' | 'awaiting_review'; reason: string; since: string; conversationId: string | null; canRetry: boolean }
 
 /** How many "needs you" cards the Stage shows at once; the rest are one "+N more" card that opens Work. */
@@ -154,7 +154,7 @@ export const NEEDS_ON_STAGE = 3;
  * conversation on the Stage, where Core's own approval card appears with Allow / No); a worker gets "Review in chat" or,
  * when Core allows it, "Retry". The approval already shown for the open conversation is not repeated.
  */
-export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorkerInput[]; now: number; decisionShown?: boolean; shownAttemptId?: string | null }): StageCard[] {
+export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorkerInput[]; now: number; decisionShown?: boolean; shownAttemptId?: string | null; /** Build 271: cards the owner closed (they stay waiting in Work). */ dismissed?: ReadonlySet<string> }): StageCard[] {
   const { now } = input;
   const items: Array<{ at: number; card: StageCard }> = [];
   const waiting = input.tasks.filter((t) => columnOf(t) === 'needs');
@@ -164,7 +164,11 @@ export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorke
     items.push({ at: Date.parse(String(t.createdAt ?? '')) || 0, card: {
       id: `needs:task:${t.attemptId}`, kind: 'decision', meta: `Needs you · waiting for your OK${t.createdAt ? ` · ${ageText(t.createdAt, now)}` : ''}`,
       title: t.title || 'A task is waiting for you',
-      actions: t.conversationId ? [{ id: 'review', label: 'Review', primary: true }] : [{ id: 'work', label: 'Open in Work' }],
+      actions: [
+        ...(t.conversationId ? [{ id: 'review', label: 'Review', primary: true }] : [{ id: 'work', label: 'Open in Work' }]),
+        // Build 271: only when Core says the task can still be stopped, and not twice.
+        ...(t.cancellable && !t.cancelRequestedAt ? [{ id: 'cancel', label: 'Cancel task' }] : []),
+      ],
     } });
   }
   for (const w of input.workers) {
@@ -181,6 +185,7 @@ export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorke
     } });
   }
   items.sort((a, b) => b.at - a.at);
+  if (input.dismissed?.size) for (let i = items.length - 1; i >= 0; i--) if (input.dismissed.has(items[i].card.id)) items.splice(i, 1);
   const shown = items.slice(0, NEEDS_ON_STAGE).map((i) => i.card);
   const more = items.length - shown.length;
   if (more > 0) shown.push({ id: 'needs:more', kind: 'decision', meta: 'Needs you', title: `+${more} more waiting`, actions: [{ id: 'work', label: 'Open Work' }] });
@@ -191,7 +196,7 @@ export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorke
 
 export interface ToolActivityInput {
   id: string; state: string; title?: string | null; capability?: string | null; detail?: string | null;
-  preview?: { kind?: string; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; tests?: { passed?: number; failed?: number; total?: number; line?: string } } | null;
+  preview?: { kind?: string; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; tests?: { passed?: number; failed?: number; total?: number; line?: string }; items?: Array<{ title: string; meta?: string }> } | null;
 }
 
 /** Families whose results are worth a card. Bookkeeping tools (memory, navigation, reminders, plans) light their star only. */
@@ -234,11 +239,29 @@ export function toolCard(a: ToolActivityInput, toolName: string | undefined, mas
     return { ...base, kind: 'web', meta: `${fam.label} · ${hostOf(p.url) || 'page'}`, body: p.excerpt ? clip(mask(p.excerpt).replace(/\s+/g, ' '), 220) : undefined, actions: [{ id: 'open', label: 'Open page' }] };
   }
   const excerpt = p?.excerpt ? clip(mask(p.excerpt).replace(/\s+/g, ' '), 220) : a.detail ? clip(mask(a.detail), 200) : '';
-  if (fam.id === 'gmail') return excerpt ? { ...base, kind: 'mail', body: excerpt } : null;
-  if (fam.id === 'calendar') return excerpt ? { ...base, kind: 'calendar', body: excerpt } : null;
+  const listed = Boolean(p?.items?.length);
+  if (fam.id === 'gmail') return excerpt || listed ? { ...base, kind: 'mail', body: excerpt || undefined } : null;
+  if (fam.id === 'calendar') return excerpt || listed ? { ...base, kind: 'calendar', body: excerpt || undefined } : null;
   if (fam.hands) return { ...base, kind: 'app', body: excerpt || undefined };
   if (p?.path) return { ...base, kind: 'file', body: [mask(p.path), excerpt].filter(Boolean).join('\n') };
   return excerpt ? { ...base, kind: 'text', body: excerpt } : null;
+}
+
+/** Build 271: how many listed things (mails, events) of one step get a card of their own, next to its summary card. */
+export const ITEM_CARDS = 2;
+
+/**
+ * Build 271: the first few things a Gmail or Calendar step listed (the important mails of an inbox check, the next events),
+ * each as its own card flying out of the same star. Only what the tool returned (subject and sender, event and time).
+ */
+export function toolItemCards(a: ToolActivityInput, toolName: string | undefined, mask: (s: string) => string = (s) => s): StageCard[] {
+  if (a.state !== 'completed') return [];
+  const fam = familyOf(toolName ?? a.capability ?? undefined);
+  if (!fam || (fam.id !== 'gmail' && fam.id !== 'calendar')) return [];
+  return (a.preview?.items ?? []).slice(0, ITEM_CARDS).map((it, i) => ({
+    id: `tool:${a.id}:${i}`, kind: fam.id === 'gmail' ? 'mail' as const : 'calendar' as const, sourceNodeId: skillNodeId(fam.id),
+    meta: clip(mask([fam.label, it.meta].filter(Boolean).join(' · ')), 90), title: clip(mask(it.title), 90),
+  }));
 }
 
 // ------------------------------------------------------------------ Build 269: speaking while writing, and voice commands

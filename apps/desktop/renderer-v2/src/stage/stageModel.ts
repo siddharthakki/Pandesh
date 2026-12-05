@@ -42,6 +42,7 @@ export function reduceStage(s: StageState, e: StageEvent): StageState {
       const ended = tasks.filter((t) => t.state !== 'running').slice(-MAX_DONE_TASKS);
       return { ...s, tasks: [...running, ...ended], mood: running.length && s.mood === 'idle' ? 'working' : s.mood };
     }
+    case 'untask': return { ...s, tasks: s.tasks.filter((t) => t.id !== e.id) };
     case 'hands': return { ...s, hands: e.target };
     case 'model': return { ...s, model: e.label };
   }
@@ -175,7 +176,7 @@ export function createStageController(initial: StageState = initialStageState())
       case 'mood': engine.setMood(e.mood); break;
       case 'level': engine.setLevel(e.value); break;
       case 'read': engine.read(e.nodeIds); break;
-      case 'task': engine.setTaskCount(state.tasks.filter((t) => t.state === 'running').length); break;
+      case 'task': case 'untask': engine.setTaskCount(state.tasks.filter((t) => t.state === 'running').length); break;
       case 'hands': engine.setHands(e.target !== null); break;
       default: break;
     }

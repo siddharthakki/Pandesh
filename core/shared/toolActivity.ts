@@ -40,7 +40,13 @@ export interface ToolActivity {
   tests?: TestSummary;
   /** A Workshop version or view command (core/shared/workshop/model.ts): which workshop, and what happened to it. */
   workshop?: { workshopId: string; type: string; action: string; version?: number };
+  /** Build 271: a few listed things (mails, events): each can be its own card on the Stage. */
+  items?: ToolActivityItem[];
 }
+
+/** One listed thing: an email (subject; sender and date) or an event (title; time). Untrusted text. */
+export interface ToolActivityItem { title: string; meta?: string }
+const MAX_ITEMS = 6;
 
 export interface TestSummary { passed?: number; failed?: number; skipped?: number; total?: number; line: string }
 
@@ -157,6 +163,18 @@ export function sanitizeToolActivity(raw: unknown): ToolActivity | undefined {
       action: text(w.action, 40) ?? 'update',
       ...(typeof w.version === 'number' && Number.isInteger(w.version) && w.version > 0 ? { version: w.version } : {}),
     };
+  }
+  if (Array.isArray(record.items)) {
+    const items: ToolActivityItem[] = [];
+    for (const raw of record.items.slice(0, MAX_ITEMS * 2)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const title = text((raw as Record<string, unknown>).title, 140);
+      if (!title) continue;
+      const meta = text((raw as Record<string, unknown>).meta, 100);
+      items.push(meta ? { title, meta } : { title });
+      if (items.length >= MAX_ITEMS) break;
+    }
+    if (items.length) activity.items = items;
   }
   const t = record.tests as Record<string, unknown> | undefined;
   if (t && typeof t === 'object' && typeof t.line === 'string') {

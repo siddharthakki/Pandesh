@@ -66,6 +66,8 @@ export type StageEvent =
   | { type: 'card'; card: StageCard }
   | { type: 'uncard'; id: string }
   | { type: 'task'; task: StageTask }
+  /** Build 271: the owner closed a finished task row. */
+  | { type: 'untask'; id: string }
   /** What Pandesh is driving right now ("Chrome · gmail.com"), or null when its hands are off. */
   | { type: 'hands'; target: string | null }
   | { type: 'model'; label: string };

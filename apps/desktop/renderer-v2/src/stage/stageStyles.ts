@@ -69,7 +69,17 @@ export const STAGE_CSS = `
 .pstage-code .fail{color:#ff8f8f}.pstage-code .pass{color:#7ee2a8}
 .pstage-card.k-code::before{background:#b58cff;box-shadow:0 0 10px #b58cff}.pstage-card.k-app::before{background:#e8f0ff;box-shadow:0 0 10px #e8f0ff}
 .pstage-card.k-image::before{background:#ff9ad5;box-shadow:0 0 10px #ff9ad5}
-.pstage-card-actions{display:flex;gap:8px;margin-top:12px}
+.pstage-card-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+/* Build 271: every card can be closed; finished task rows can be cleared; the running task can be stopped. */
+.pstage-card-x{position:absolute;top:8px;right:8px;width:26px;height:26px;border-radius:50%;border:1px solid transparent;background:transparent;color:rgba(232,244,242,.45);font:inherit;font-size:12px;line-height:1;cursor:pointer;display:grid;place-items:center}
+.pstage-card-x:hover{color:#fff;background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.16)}
+.pstage-card-x:focus-visible,.pstage-tasks button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.pstage-card-meta{padding-right:26px}
+.pstage-tasks li .x{margin-left:auto;background:none;border:0;color:rgba(232,244,242,.4);cursor:pointer;font:inherit;font-size:11px;padding:0 2px}
+.pstage-tasks li .x:hover{color:#fff}
+.pstage-tasks li.t-stop{background:none;border:0;padding:0;backdrop-filter:none;justify-content:center}
+.pstage-tasks li.t-stop button{font:inherit;font-size:12.5px;padding:6px 16px;border-radius:999px;border:1px solid rgba(255,90,78,.55);background:rgba(40,10,10,.55);color:#ffd2cc;cursor:pointer}
+.pstage-tasks li.t-stop button:hover{border-color:rgba(255,90,78,.9)}
 .pstage-card-actions button{font:inherit;font-size:13px;padding:7px 16px;border-radius:999px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.05);color:#e8f4f2;cursor:pointer}
 .pstage-card-actions button.primary{background:linear-gradient(135deg,#7fd8ff,#6a8cff);color:#020a18;border-color:transparent;font-weight:600;box-shadow:0 0 18px rgba(92,200,255,.35)}
 

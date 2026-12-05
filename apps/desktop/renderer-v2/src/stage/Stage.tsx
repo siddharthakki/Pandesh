@@ -18,6 +18,10 @@ export interface StageProps {
   /** Where stage3d.js lives (default: next to the page). */
   engineSrc?: string;
   onAction?: (cardId: string, actionId: string) => void;
+  /** Build 271: the owner closed a card (✕). Without it the card is simply taken off the Stage. */
+  onDismiss?: (cardId: string) => void;
+  /** Build 271: stop the task that is running now (the Stop button in the task list). */
+  onStopRun?: () => void;
   onClose?: () => void;
   /** A star was clicked: show what it is (the host turns it into a card, opens the mail, the file, …). */
   onOpenNode?: (node: StageNode) => void;
@@ -54,7 +58,7 @@ function lastWords(text: string, max: number): string {
   return '… ' + (sp > 0 ? cut.slice(sp + 1) : cut);
 }
 
-export function Stage({ controller, graph, engineSrc, onAction, onClose, onOpenNode, toolbar, menu, composer, history, satellites, onStopSatellite, onOpenSatellite }: StageProps) {
+export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onStopRun, onClose, onOpenNode, toolbar, menu, composer, history, satellites, onStopSatellite, onOpenSatellite }: StageProps) {
   const [satPicked, setSatPicked] = useState<string | null>(null);
   const state = useStageState(controller);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -220,6 +224,8 @@ export function Stage({ controller, graph, engineSrc, onAction, onClose, onOpenN
             ref={(el) => { if (el) cardEls.current.set(card.id, el); else cardEls.current.delete(card.id); }}
             className={`pstage-card k-${card.kind}`}
           >
+            <button type="button" className="pstage-card-x" aria-label={`Close: ${card.title}`} title={card.kind === 'decision' ? 'Hide this card (it still waits in Work)' : 'Close'}
+              onClick={() => (onDismiss ? onDismiss(card.id) : controller.dispatch({ type: 'uncard', id: card.id }))}>✕</button>
             <div className="pstage-card-meta"><span className="ic" aria-hidden="true">{CARD_ICON[card.kind]}</span>{card.meta ?? card.kind}</div>
             <h3>{card.title}</h3>
             {card.imageUrl ? <img src={card.imageUrl} alt="" /> : null}
@@ -246,8 +252,12 @@ export function Stage({ controller, graph, engineSrc, onAction, onClose, onOpenN
               <span className="pip" aria-hidden="true" />
               <span className="title">{t.title}</span>
               {t.progress ? <span className="prog">{t.progress}</span> : null}
+              {t.state !== 'running' ? <button type="button" className="x" aria-label={`Clear: ${t.title}`} title="Clear" onClick={() => controller.dispatch({ type: 'untask', id: t.id })}>✕</button> : null}
             </li>
           ))}
+          {onStopRun && state.tasks.some((t) => t.state === 'running') ? (
+            <li className="t-stop"><button type="button" onClick={onStopRun}>Stop this task</button></li>
+          ) : null}
         </ul>
       ) : null}
 
