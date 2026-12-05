@@ -102,9 +102,14 @@ export const STAGE_CSS = `
 .pstage-history li span{display:inline-block;min-width:62px;font-size:9.5px;letter-spacing:.2em;text-transform:uppercase;color:rgba(92,200,255,.6);vertical-align:1px}
 .pstage-history li.you{color:rgba(232,244,242,.6)}
 /* Build 270: running tasks circle the orb. The ring turns; each chip turns back so its text stays upright. */
-.pstage-orbit{position:absolute;left:var(--orb-x);top:var(--orb-y);width:0;height:0;z-index:3;animation:pstage-spin 120s linear infinite}
-.pstage-sat{position:absolute;left:0;top:0;transform:rotate(var(--a)) translateX(calc(var(--orb-r) * 0.8)) rotate(calc(-1 * var(--a)))}
-.pstage-sat .spin{animation:pstage-spin 120s linear infinite reverse;width:0;height:0;position:relative}
+/* Build 281: one shared angle (--pstage-turn, animated once on the ring) moves every chip and turns it back by the same amount, so
+   text is always upright. Before, the ring and each chip ran their own animations; a chip added later started its counter-turn
+   late and showed upside down (owner screenshot 2026-12-05). */
+@property --pstage-turn{syntax:'<angle>';inherits:true;initial-value:0deg}
+.pstage-orbit{position:absolute;left:var(--orb-x);top:var(--orb-y);width:0;height:0;z-index:3;animation:pstage-turn 120s linear infinite}
+.pstage-sat{position:absolute;left:0;top:0;transform:rotate(calc(var(--a) + var(--pstage-turn))) translateX(calc(var(--orb-r) * 0.8)) rotate(calc(-1 * (var(--a) + var(--pstage-turn))))}
+.pstage-sat .spin{width:0;height:0;position:relative}
+@keyframes pstage-turn{from{--pstage-turn:0deg}to{--pstage-turn:360deg}}
 .pstage-sat .chip{position:absolute;left:0;top:0;transform:translate(-50%,-50%);display:flex;align-items:center;gap:7px;max-width:190px;white-space:nowrap;
   font:inherit;font-size:11.5px;color:#eaf6ff;background:rgba(8,14,24,.72);border:1px solid rgba(255,179,71,.35);border-radius:999px;padding:4px 10px 4px 8px;cursor:pointer;
   box-shadow:0 0 18px rgba(255,179,71,.12);backdrop-filter:blur(6px)}
