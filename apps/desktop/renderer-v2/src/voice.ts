@@ -8,13 +8,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, errorText } from './bridge';
 import { speechChunks } from './speechChunks';
+import { createBargeDetector } from './bargeIn';
 
 export type VoiceState = 'idle' | 'listening' | 'transcribing' | 'speaking' | 'interrupted' | 'error';
 /** What started the turn: the mic button, or the host hearing the wake word (wake.ts). */
 export type VoiceSource = 'mic' | 'wake';
 
 interface CaptureSession { done: Promise<Uint8Array | ArrayBuffer | null>; stop: () => Promise<unknown> }
-interface CaptureModule { startVadUtteranceCapture(opts?: { onState?: (s: string) => void; onLevel?: (rms: number) => void }): CaptureSession; bytesToBase64(b: Uint8Array): string }
+interface CaptureModule { startVadUtteranceCapture(opts?: { onState?: (s: string) => void; onLevel?: (rms: number) => void; bargeGate?: (level: number, now: number) => boolean; onBargeIn?: () => void }): CaptureSession & { cancel?: () => void }; bytesToBase64(b: Uint8Array): string }
 interface VoiceApi {
   transcribeUtterance(wavBase64: string, voiceTurnId?: string): Promise<{ transcript: string; engine: string; review?: { required: boolean; reasons: string[] } }>;
   speakText(text: string): Promise<{ wavBase64: string; engine: string; cancelled?: boolean }>;
@@ -32,7 +33,13 @@ export function newVoiceTurnId(): string {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export function useVoice(opts: { onTranscript: (text: string, needsReview: boolean, reasons: string[], voiceTurnId: string) => void }) {
+export function useVoice(opts: {
+  onTranscript: (text: string, needsReview: boolean, reasons: string[], voiceTurnId: string) => void;
+  /** Build 272: listen while speaking and stop when the owner talks over the reply. Asked each time a reply starts. */
+  bargeIn?: () => boolean;
+  /** Build 272: the owner just talked over the reply (speech already stopped; what they say becomes the next transcript). */
+  onBargeIn?: () => void;
+}) {
   const [state, setState] = useState<VoiceState>('idle');
   const [detail, setDetail] = useState('');
   const [heard, setHeard] = useState(false);
@@ -60,6 +67,7 @@ export function useVoice(opts: { onTranscript: (text: string, needsReview: boole
   const listen = async (from: VoiceSource = 'mic') => {
     const mod = capture();
     if (!mod) { setState('error'); setDetail('The microphone helper did not load.'); return; }
+    stopBargeWatch();
     stopPlayback(false);
     const mine = ++listenGen.current;
     // One id for the whole turn, minted when it starts (as the Classic UI does), so its log lines correlate.
@@ -176,6 +184,59 @@ export function useVoice(opts: { onTranscript: (text: string, needsReview: boole
   /** True while a live (speak-while-writing) reply is still queued or playing. */
   const streamActive = () => Boolean(stream.current && stream.current.gen === generation.current);
   const streamEnd = (rest = '') => { const s = stream.current; if (!s || s.gen !== generation.current) return; if (rest.trim()) s.queue.push(...speechChunks(rest)); s.ended = true; void pump(); };
+
+  // ---------------------------------------------------------------- Build 272: barge-in
+  const barge = useRef<{ gen: number; session: (CaptureSession & { cancel?: () => void }) | null; barged: boolean } | null>(null);
+  const bargeGen = useRef(0);
+  const stopBargeWatch = () => { const b = barge.current; barge.current = null; bargeGen.current++; if (b && !b.barged) { try { b.session?.cancel?.(); } catch { /* already over */ } } };
+  const startBargeWatch = async () => {
+    const mod = capture();
+    if (!mod || barge.current || !opts.bargeIn?.()) return;
+    const gen = ++bargeGen.current;
+    const me: { gen: number; session: (CaptureSession & { cancel?: () => void }) | null; barged: boolean } = { gen, session: null, barged: false };
+    barge.current = me;
+    const turnId = newVoiceTurnId();
+    try {
+      me.session = mod.startVadUtteranceCapture({
+        bargeGate: createBargeDetector(),
+        onBargeIn: () => {
+          if (gen !== bargeGen.current) return;
+          me.barged = true;
+          console.info(`[voice] turn=${turnId} stage=barge_in ui=v2`);
+          stopPlayback(false);
+          listenGen.current++; // nothing else listening now; a later Stop listening discards this capture
+          session.current = me.session;
+          setSource('mic'); setHeard(true); setDetail(''); setState('listening');
+          try { opts.onBargeIn?.(); } catch { /* the capture goes on */ }
+        },
+        onState: (s) => { if (me.barged && s === 'end_of_speech') setState('transcribing'); },
+        onLevel: (rms) => { micLevel.current = Math.min(1, rms * 6); },
+      });
+      const mine = listenGen.current;
+      const wav = await me.session.done;
+      if (barge.current === me) barge.current = null;
+      if (!me.barged) return; // Pandesh finished (or was stopped) without being interrupted
+      if (session.current === me.session) session.current = null;
+      if (mine + 1 < listenGen.current) return; // Stop listening was pressed: discard
+      const bytes = wav instanceof Uint8Array ? wav : wav ? new Uint8Array(wav) : null;
+      if (!bytes || bytes.length < 44) { setState('idle'); setDetail('No speech was captured.'); return; }
+      setState('transcribing');
+      const r = await vapi.transcribeUtterance(mod.bytesToBase64(bytes), turnId);
+      setState('idle');
+      const text = r.transcript.trim();
+      if (!text) { setDetail('Nothing was recognised. Try again or type.'); return; }
+      opts.onTranscript(text, Boolean(r.review?.required), r.review?.reasons ?? [], turnId);
+    } catch (err) {
+      if (barge.current === me) barge.current = null;
+      if (me.barged) { setState('error'); setDetail(errorText(err)); }
+    }
+  };
+  // Watch while a reply plays; stop watching when it ends without an interruption.
+  useEffect(() => {
+    if (state === 'speaking') void startBargeWatch();
+    else if (barge.current && !barge.current.barged) stopBargeWatch();
+  }, [state]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => stopBargeWatch(), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const stopPlayback = (markInterrupted = true) => {
     const wasSpeaking = state === 'speaking' || Boolean(audio.current);

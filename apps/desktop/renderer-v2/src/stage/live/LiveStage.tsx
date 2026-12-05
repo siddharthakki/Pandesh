@@ -78,14 +78,20 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
 
   // ---------------------------------------------------------------- voice
   const voice = useVoice({
+    // Build 272: in Talk mode, talking over Pandesh stops its voice and what you say becomes your next turn.
+    bargeIn: () => bargeOn.current && controller.getState().mode === 'talk',
+    onBargeIn: () => { barged.current = true; d({ type: 'mood', mood: 'listening' }); },
     onTranscript: (text, needsReview, reasons, voiceTurnId) => {
       const followed = fromFollowUp.current; fromFollowUp.current = false;
+      const wasBarge = barged.current; barged.current = false;
       d({ type: 'heard', text });
       // Build 269: "yes" / "no" answers the decision on the Stage; "stop" stops speech and the running task. Never sent as a request.
       const cmd = voiceCommand(text, Boolean(latest.current.decision));
       if (cmd) { void onVoiceCommand(cmd); return; }
       // A lone "yeah" / "ok" / "thanks" in the follow-up window is not a request: never send it.
-      if (followed && isFiller(text)) { d({ type: 'mood', mood: 'idle' }); return; }
+      if ((followed || wasBarge) && isFiller(text)) { d({ type: 'mood', mood: 'idle' }); return; }
+      // Talked over an answer that is still being written: that answer stops first, then the new request goes.
+      if (wasBarge && latest.current.running) { void replaceRunning(latest.current.running, text, voiceTurnId, needsReview, reasons); return; }
       if (needsReview) {
         d({ type: 'card', card: { id: 'review', kind: 'decision', meta: 'Check what I heard', title: `“${text}”`, body: reasons.length ? `Not sure about: ${reasons.join(', ')}` : undefined,
           actions: [{ id: `send:${voiceTurnId}`, label: 'Send', primary: true }, { id: 'drop', label: 'Drop it' }] } });
@@ -96,6 +102,24 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     },
   });
   const pendingReview = useRef<{ text: string; voiceTurnId: string } | null>(null);
+  /** Build 272: barge-in on/off (top bar), and whether the transcript coming next came from talking over Pandesh. */
+  const [bargeOnState, setBargeOn] = useState<boolean>(() => { try { return localStorage.getItem('pandesh.stage.bargeIn') !== '0'; } catch { return true; } });
+  const bargeOn = useRef(bargeOnState); bargeOn.current = bargeOnState;
+  const barged = useRef(false);
+  const replaceRunning = async (running: string, text: string, voiceTurnId: string, needsReview: boolean, reasons: string[]) => {
+    live.current = null;
+    try { await api.cancelTask(running); } catch { /* Core says no: the new request below is then refused with a reason */ }
+    // Wait (at most 15 s) until Core has really stopped it, so the new request is not refused as "busy".
+    for (let i = 0; i < 60; i++) { const s = await api.getSnapshot().catch(() => null); if (!s?.running) break; await new Promise((r) => setTimeout(r, 250)); }
+    refresh();
+    if (needsReview) {
+      d({ type: 'card', card: { id: 'review', kind: 'decision', meta: 'Check what I heard', title: `“${text}”`, body: reasons.length ? `Not sure about: ${reasons.join(', ')}` : undefined,
+        actions: [{ id: `send:${voiceTurnId}`, label: 'Send', primary: true }, { id: 'drop', label: 'Drop it' }] } });
+      pendingReview.current = { text, voiceTurnId };
+      return;
+    }
+    await submit(text, voiceTurnId);
+  };
   /** Build 269: what the once-created voice handlers must see from the latest render. */
   const latest = useRef<{ decision: ReturnType<typeof pendingDecision>; running: string | null; onAction: (c: string, a: string) => Promise<void> }>({ decision: null, running: null, onAction: async () => undefined });
   /** Speaking while writing: the attempt being spoken live and how far its answer has been spoken. */
@@ -427,6 +451,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
         <button type="button" className={listening ? 'on' : ''} onClick={() => (listening ? void voice.stopListening() : voice.state === 'speaking' ? voice.stopSpeaking() : listen('mic'))} title="Talk (Space)">
           {voice.state === 'listening' ? 'Listening…' : voice.state === 'transcribing' ? 'Hearing…' : voice.state === 'speaking' ? 'Stop talking' : 'Talk'}
         </button>
+        <button type="button" className={bargeOnState ? 'on' : ''} onClick={() => { const next = !bargeOnState; setBargeOn(next); try { localStorage.setItem('pandesh.stage.bargeIn', next ? '1' : '0'); } catch { /* ignore */ } }} title="Talk over Pandesh to interrupt it (Talk mode). Turn off if your speakers make it stop by itself.">Interrupt</button>
         <button type="button" className={showHistory ? 'on' : ''} onClick={() => { const next = !showHistory; setShowHistory(next); try { localStorage.setItem('pandesh.stage.history', next ? '1' : '0'); } catch { /* ignore */ } }} title="Show earlier messages of this conversation above the captions">History</button>
         <button type="button" onClick={() => { followUp.current = !followUp.current; setNotice(followUp.current ? 'I will listen again after each reply.' : 'I will wait for Talk or the wake word.'); }} title="Listen again after each reply">
           Follow-up {followUp.current ? 'on' : 'off'}
