@@ -118,13 +118,22 @@ export function createConnectorCapabilityAdapter(config: ConnectorAdapterConfig)
     return cachedProbeHealth ?? { state: 'unavailable', reason: `${config.label} has not been probed yet`, checkedAt: new Date().toISOString() };
   }
 
-  async function probeHealth(signal?: AbortSignal): Promise<CapabilityHealth> {
+  // Build 282 (root cause of the 21:23Z refusals): every Google token push re-probed all four Google connectors at once, for each
+  // of three accounts, each probe a gws process with an 8 s limit. Run together they overran the limit and were cut off. One probe
+  // per connector at a time (a second request joins the running one), with a 20 s limit.
+  let inflight: Promise<CapabilityHealth> | null = null;
+  function probeHealth(signal?: AbortSignal): Promise<CapabilityHealth> {
+    if (inflight) return inflight;
+    inflight = probeOnce(signal).finally(() => { inflight = null; });
+    return inflight;
+  }
+  async function probeOnce(signal?: AbortSignal): Promise<CapabilityHealth> {
     if (!isConfigured()) {
       cachedProbeHealth = null;
       return currentHealth();
     }
     if (!config.probe) return currentHealth();
-    const timeoutMs = config.probeTimeoutMs ?? 8_000;
+    const timeoutMs = config.probeTimeoutMs ?? 20_000;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     if (signal) {

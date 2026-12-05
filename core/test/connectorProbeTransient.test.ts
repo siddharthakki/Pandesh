@@ -21,6 +21,20 @@ describe('Build 281: a probe that did not finish never makes a working connector
     expect((await a.probeHealth()).state).toBe('available');
   });
 
+  it('Build 282: probes asked for at the same time (several accounts\' tokens pushed) share one run', async () => {
+    let runs = 0;
+    const a = createConnectorCapabilityAdapter({
+      connectorId: 'gmail', label: 'Gmail', credentialEnvVar: 'PANDESH_TEST_NEVER_SET', isConnected: () => true,
+      tools: [{ name: 'gmail_search', tier: 'read', description: 'x', parameters: { type: 'object', properties: {} } }],
+      probe: async () => { runs++; await new Promise((r) => setTimeout(r, 30)); return { ok: true }; },
+    } as any);
+    const all = await Promise.all([a.probeHealth(), a.probeHealth(), a.probeHealth(), a.probeHealth()]);
+    expect(runs).toBe(1);
+    expect(all.every((h) => h.state === 'available')).toBe(true);
+    await a.probeHealth();
+    expect(runs).toBe(2); // a later request probes again
+  });
+
   it('with no good result yet, an interrupted probe is "degraded" (calls are tried), and a real error is still "unavailable"', async () => {
     expect((await adapterWith([{ ok: false, reason: 'probe cancelled' }]).probeHealth())).toMatchObject({ state: 'degraded', reason: expect.stringMatching(/calls are still tried/) });
     expect((await adapterWith([{ ok: false, reason: 'invalid_grant: token revoked' }]).probeHealth())).toMatchObject({ state: 'unavailable', reason: 'invalid_grant: token revoked' });
