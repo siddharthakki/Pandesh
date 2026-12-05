@@ -111,8 +111,13 @@ export function Room(_props: { narrow: boolean }) {
           title={paused ? 'Agents answer @mentions again' : 'Stop agents answering @mentions until you resume'}
           onClick={() => void act('pause', () => call('roomPause', { paused: !paused }))}>{paused ? 'Resume room' : 'Pause room'}</button>
         <div className="room-members" aria-label="In the room">
-          {members.map((m) => <span key={m.id} className="room-member" title={`${m.label}, ${m.role}`}><Avatar id={m.id} label={m.label} />{m.label}<span style={{ color: 'var(--faint-ink)' }}>· {m.role}</span></span>)}
+          {members.map((m) => <span key={m.id} className="room-member" title={[`${m.label}, ${m.role}`, m.note].filter(Boolean).join('. ')}><Avatar id={m.id} label={m.label} />{m.label}<span style={{ color: 'var(--faint-ink)' }}>· {m.role}</span>{m.note && <span aria-hidden="true" style={{ color: 'var(--attention-ink)' }}>·</span>}</span>)}
         </div>
+        {members.some((m) => m.note) && (
+          <div className="room-notes" style={{ flexBasis: '100%', order: 4, fontSize: 12, color: 'var(--muted)', paddingBottom: 6 }}>
+            {members.filter((m) => m.note).map((m) => <div key={m.id}><b style={{ color: toneOf(m.id) }}>{m.label}:</b> {m.note}</div>)}
+          </div>
+        )}
       </div>
       {paused && <div className="room-paused" role="status">The room is paused. @mentions start nothing and ChatGPT cannot assign work until you resume it.</div>}
       {error && <div className="notice error" role="alert" style={{ margin: '0 20px 8px', maxWidth: 'none' }}>{error}</div>}

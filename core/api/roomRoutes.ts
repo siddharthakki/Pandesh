@@ -54,7 +54,7 @@ export function registerRoomRoutes(router: Router<ApiContext, ApiResult>, option
     const { messages, cursor } = listMessages(ctx.db, { after: after(ctx), limit: Number(ctx.query.get('limit') ?? 100) });
     return ok(200, {
       room: 'engineering', state: roomState(ctx.db),
-      members: ROOM_MEMBERS.map(({ id, label, role }) => ({ id, label, role, mention: `@${id}` })),
+      members: ROOM_MEMBERS.map(({ id, label, role, note }) => ({ id, label, role, mention: `@${id}`, ...(note ? { note } : {}) })),
       columns: ROOM_COLUMNS.map(id => ({ id, label: STATUS_LABEL[id] })),
       tasks: listRoomTasks(ctx.db), messages, cursor,
     });

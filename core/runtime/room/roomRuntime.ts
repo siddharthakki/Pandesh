@@ -90,7 +90,9 @@ export function roomStatusOf(db: CoreDatabase, t: BridgeTaskRecord): { status: R
     case 'running': case 'verifying': return { status: 'in_progress', detail: null };
     case 'awaiting_approval': return { status: 'review', detail: summary ?? 'waiting for your review' };
     case 'paused': return { status: 'blocked', detail: 'paused' };
-    case 'needs_attention': case 'failed': case 'cancelled': return { status: 'blocked', detail: summary ?? t.statusDetail ?? t.status };
+    case 'needs_attention': case 'failed': return { status: 'blocked', detail: summary ?? t.statusDetail ?? t.status };
+    // A stopped task's last outcome summary is from before it stopped ("Working."): say it was stopped, and why when known.
+    case 'cancelled': return { status: 'blocked', detail: t.statusDetail && t.statusDetail !== 'Cancelled.' ? `stopped: ${t.statusDetail}` : 'stopped' };
     case 'completed': {
       const outcome = t.result?.outcome?.state;
       const verified = outcome === 'outcome_completed' || outcome === 'delivered' || t.result?.verification === 'independent' || t.result?.verification === 'human-reviewed';

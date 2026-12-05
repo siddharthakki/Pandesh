@@ -12,7 +12,7 @@ export interface RoomTask {
   id: string; title: string; detail: string; status: RoomTaskStatus; statusDetail: string | null; assignee: string | null;
   interested: string[]; proposedBy: { id: string; label: string }; assignment: number; bridgeTaskId: string | null; createdAt: string; updatedAt: string;
 }
-export interface RoomMember { id: string; label: string; role: string; mention: string }
+export interface RoomMember { id: string; label: string; role: string; mention: string; note?: string }
 export interface RoomData {
   room: string; state: { paused: boolean; pausedAt: string | null }; members: RoomMember[];
   columns: Array<{ id: RoomTaskStatus; label: string }>; tasks: RoomTask[]; messages: RoomMessage[]; cursor: number;

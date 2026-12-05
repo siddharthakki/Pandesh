@@ -216,6 +216,7 @@ describe('HTTP: who is speaking is proven, not claimed', () => {
     const room = await call('GET', '/v1/room?after=0', { pairing: token });
     expect(room.json.state.paused).toBe(true);
     expect(room.json.members.map((m: { id: string }) => m.id)).toEqual(['owner', 'pandesh', 'chatgpt', 'claude', 'opencode']);
+    expect(room.json.members.find((m: { id: string }) => m.id === 'opencode').note).toMatch(/slow/); // its limit is shown, not hidden
     const t = await call('POST', '/v1/room/tasks', { pairing: token, body: { title: 'Try it', clientRequestId: 'http-task-1' } });
     expect((await call('POST', `/v1/room/tasks/${t.json.task.id}/accept`, { pairing: token })).status).toBe(403);
   });
