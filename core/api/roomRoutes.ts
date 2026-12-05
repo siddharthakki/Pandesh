@@ -10,6 +10,7 @@ import type { Router } from './router';
 import type { ApiContext, ApiResult } from './context';
 import { CoreError } from '../domain/errors';
 import { authenticatePairing } from '../domain/pandaBridge';
+import { pendingApproval } from '../domain/bridgeApprovals';
 import { KandevClient } from '../runtime/kandev/kandevClient';
 import { bridgeServices } from '../runtime/kandev/bridgeServices';
 import type { BridgeRuntime } from '../runtime/kandev/pandaBridge';
@@ -41,6 +42,18 @@ function ownerOnly(ctx: ApiContext, what: string): void {
 }
 const ok = (status: number, payload: unknown): ApiResult => ({ status, body: payload });
 
+/**
+ * Build 276: the board with each task's waiting approval card. The owner gets the whole card (Allow / Don't allow are on the task in the
+ * Room); ChatGPT only learns that a card is waiting, never its contents, and it can never decide it.
+ */
+function boardTasks(ctx: ApiContext) {
+  const host = isHost(ctx);
+  return listRoomTasks(ctx.db).map((t) => {
+    const card = t.bridgeTaskId && (t.status === 'assigned' || t.status === 'review') ? pendingApproval(ctx.db, t.bridgeTaskId) : null;
+    return card ? { ...t, approvalPending: true, ...(host ? { approval: card } : {}) } : t;
+  });
+}
+
 export function registerRoomRoutes(router: Router<ApiContext, ApiResult>, options: RoomRouteOptions): void {
   const kandev = options.kandev ?? new KandevClient();
   const runtime = (ctx: ApiContext): BridgeRuntime => ({ db: ctx.db, kandev, dataDir: options.dataDir, executor: options.executor, services: bridgeServices(options.dataDir) });
@@ -56,7 +69,7 @@ export function registerRoomRoutes(router: Router<ApiContext, ApiResult>, option
       room: 'engineering', state: roomState(ctx.db),
       members: ROOM_MEMBERS.map(({ id, label, role, note }) => ({ id, label, role, mention: `@${id}`, ...(note ? { note } : {}) })),
       columns: ROOM_COLUMNS.map(id => ({ id, label: STATUS_LABEL[id] })),
-      tasks: listRoomTasks(ctx.db), messages, cursor,
+      tasks: boardTasks(ctx), messages, cursor,
     });
   });
   router.get('/v1/room/messages', async (ctx) => {
@@ -74,7 +87,7 @@ export function registerRoomRoutes(router: Router<ApiContext, ApiResult>, option
   router.get('/v1/room/tasks', async (ctx) => {
     author(ctx);
     await sync(ctx);
-    return ok(200, { tasks: listRoomTasks(ctx.db), columns: ROOM_COLUMNS.map(id => ({ id, label: STATUS_LABEL[id] })) });
+    return ok(200, { tasks: boardTasks(ctx), columns: ROOM_COLUMNS.map(id => ({ id, label: STATUS_LABEL[id] })) });
   });
   router.post('/v1/room/tasks', (ctx) => {
     const who = author(ctx);

@@ -380,12 +380,23 @@ export function accessLevelOf(intent: ProjectIntent | null, missionSteps = 0): s
   return 'Read-only inspection of a private copy: it may read files and run existing tests, it cannot change anything';
 }
 
-/** Who receives the data, in the owner's words. */
-function providerOf(executor: string, model: string | null): string {
-  if (executor === 'claude') return 'Anthropic (Claude, your Claude account; may cost money)';
-  if (executor === 'antigravity') return 'Google (Antigravity)';
-  return model ? `the cloud provider behind model "${model}"` : 'an external cloud provider';
+/**
+ * Who receives the data, in the owner's words. Build 276: the worker's real configuration decides (a local OpenCode on Ollama was
+ * described as "an external cloud provider", which was false), never a guess from the model's name.
+ */
+export function providerOf(executor: string, model: string | null): { label: string; local: boolean } {
+  if (executor === 'opencode') {
+    const w = resolveWorker({ agent: 'opencode', model: model ?? undefined });
+    if (w.local) return { label: `this PC (OpenCode runs on your local model${w.model ? ` "${w.model.replace(/^[^/]+\//, '')}"` : ''})`, local: true };
+    return { label: w.provider, local: false };
+  }
+  if (executor === 'claude') return { label: 'Anthropic (Claude, your Claude account; may cost money)', local: false };
+  if (executor === 'antigravity') return { label: 'Google (Antigravity)', local: false };
+  return { label: model ? `the cloud provider behind model "${model}"` : 'an external cloud provider', local: false };
 }
+
+/** What a local worker may still reach beyond this PC: only what it asks the owner for first (its config says `ask`). */
+const LOCAL_WORKER_EGRESS = 'It runs here: it must ask you before it fetches a web page or runs a command outside its allowed list (tests, git status/diff/log).';
 
 /**
  * A paired browser asked for an external agent. It cannot authorise that, so nothing starts: Pandesh records an approval request with the
@@ -402,12 +413,12 @@ async function requestExternalApproval(rt: BridgeRuntime, task: BridgeTaskRecord
   if (!intent) requireAnswerOnly(rt, task, chosen);
   if (!chosen.available) throw new CoreError('conflict', `${chosen.label} is not available: ${chosen.reason ?? 'unavailable'}`);
   const preview = intent ? previewInspection(intent) : null;
-  const provider = providerOf(chosen.id, req.model ?? null);
+  const { label: provider, local } = providerOf(chosen.id, req.model ?? null);
   const includeContext = task.contextConfirmed;
   const exposure = [
-    `The task text goes to ${provider}.`,
+    local ? `The task text stays on ${provider}. ${LOCAL_WORKER_EGRESS}` : `The task text goes to ${provider}.`,
     preview
-      ? `Everything ${chosen.label} reads ${intent!.mode === 'code' ? 'or writes ' : ''}in a private copy of ${intent!.project.name} (branch ${preview.branch} at ${preview.commit}) goes there too. Your own checkout is not shared${preview.uncommittedFiles ? `, and ${preview.uncommittedFiles} uncommitted or untracked file(s) in it are not part of the copy` : ''}.`
+      ? `Everything ${chosen.label} reads ${intent!.mode === 'code' ? 'or writes ' : ''}in a private copy of ${intent!.project.name} (branch ${preview.branch} at ${preview.commit}) ${local ? 'is read by that local model' : 'goes there too'}. Your own checkout is not shared${preview.uncommittedFiles ? `, and ${preview.uncommittedFiles} uncommitted or untracked file(s) in it are not part of the copy` : ''}.`
       : `No project is shared: this is an answer-only task. ${chosen.label} gets an empty folder, may not change any file, and only the task text goes to ${provider}.`,
     ...(intent?.mode === 'code' && missionOf(task).length > 1 ? [
       `This is a mission of ${missionOf(task).length} steps (listed in the task). Allowing it grants, for ${MISSION_GRANT_MS / 3_600_000} hours: each step whose change passes Pandesh's own before/after test run is committed to one branch in that copy without asking you again, and the steps that depend on it start. A step that fails Pandesh's checks, or whose diff looks like it weakens tests, waits for your review. Stop ends the grant at once.`,

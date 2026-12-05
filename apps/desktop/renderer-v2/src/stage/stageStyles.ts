@@ -128,7 +128,7 @@ body.stage-panel .pstage-orbit{opacity:0;pointer-events:none}
 .pstage-type input:focus-visible,.pstage-type button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
 .pstage-captions .heard{font-size:15px;color:rgba(232,244,242,.55);margin-bottom:10px}
 .pstage-captions .heard span{font-size:10px;letter-spacing:.2em;text-transform:uppercase;color:rgba(92,200,255,.7);margin-right:10px;vertical-align:2px}
-.pstage-captions .said{font-size:clamp(20px,2.3vw,30px);line-height:1.35;font-weight:300;color:#f2fffb;text-shadow:0 2px 24px rgba(0,0,0,.6)}
+.pstage-captions .said{font-size:clamp(17px,1.6vw,22px);line-height:1.4;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-weight:300;color:#f2fffb;text-shadow:0 2px 24px rgba(0,0,0,.6)}
 .pstage-captions .said.live::after{content:'';display:inline-block;width:.5em;height:.5em;margin-left:.25em;border-radius:50%;background:var(--teal);box-shadow:0 0 12px var(--teal);animation:pstage-pulse .7s infinite}
 .pstage-captions .sleep-hint,.pstage-captions .away-line{font-size:15px;color:rgba(232,244,242,.45);letter-spacing:.06em}
 .pstage-captions .sleep-hint b{color:rgba(232,244,242,.8);font-weight:500}

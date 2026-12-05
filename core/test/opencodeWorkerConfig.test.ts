@@ -58,3 +58,16 @@ describe('Build 275: OpenCode workers share the model Pandesh keeps loaded', () 
     expect(calls.filter(c => c.url.endsWith('/api/create'))).toHaveLength(0);
   });
 });
+
+describe('Build 276: the approval card says where the work really runs', () => {
+  it('a local OpenCode is "this PC" with its model, never "an external cloud provider"; cloud agents still name their provider', async () => {
+    process.env.KARKEDIKHA_KANDEV_SCRIPTS = path.join(__dirname, '..', '..', 'scripts', 'kandev');
+    const { providerOf } = await import('../runtime/kandev/pandaBridge');
+    const local = providerOf('opencode', null);
+    expect(local.local).toBe(true);
+    expect(local.label).toMatch(/^this PC \(OpenCode runs on your local model "gemma4:26b-a4b-it-qat-ctx32k"\)$/);
+    expect(local.label).not.toMatch(/cloud/i);
+    expect(providerOf('opencode', 'openrouter/some-model')).toMatchObject({ local: false });
+    expect(providerOf('claude', null)).toEqual({ label: expect.stringMatching(/^Anthropic/), local: false });
+  });
+});

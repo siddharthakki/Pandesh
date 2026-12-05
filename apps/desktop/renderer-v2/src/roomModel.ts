@@ -8,9 +8,13 @@ export interface RoomMessage {
   taskId: string | null; depth: number; kind: 'message' | 'status' | 'system'; createdAt: string;
 }
 export type RoomTaskStatus = 'open' | 'assigned' | 'in_progress' | 'review' | 'verified' | 'done' | 'blocked';
+import type { BridgeApproval } from './agentApprovalModel';
+
 export interface RoomTask {
   id: string; title: string; detail: string; status: RoomTaskStatus; statusDetail: string | null; assignee: string | null;
   interested: string[]; proposedBy: { id: string; label: string }; assignment: number; bridgeTaskId: string | null; createdAt: string; updatedAt: string;
+  /** Build 276: a worker's approval card waits on this task (the owner gets the card itself; ChatGPT only this flag). */
+  approvalPending?: boolean; approval?: BridgeApproval;
 }
 export interface RoomMember { id: string; label: string; role: string; mention: string; note?: string }
 export interface RoomData {

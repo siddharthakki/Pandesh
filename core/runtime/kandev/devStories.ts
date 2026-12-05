@@ -2018,6 +2018,19 @@ export async function stopAllDevStories(db: CoreDatabase, kandev: KandevClient, 
 const STOPPABLE: StoryStatus[] = ['implementing', 'review', 'validation', 'delivery_approval', 'merge_queue'];
 
 /** Stops one story's worker and parks the story exactly as Stop All does, leaving every other story alone. */
+/**
+ * Build 276: the owner is done with a worker task that already stopped (blocked): it leaves "Needs you" everywhere. Nothing runs or is
+ * deleted; it is recorded the same way as a person's stop, so Retry still works later. Closing twice changes nothing.
+ */
+export function closeDevStory(db: CoreDatabase, storyId: string): { closed: boolean; detail: string } {
+  const story = getStory(db, storyId);
+  if (!devSpec(story)) throw new CoreError('invalid_request', 'not a development story');
+  if (story.status !== 'blocked') throw new CoreError('conflict', `this task is ${story.status}; only a stopped task can be closed (Stop a running one first)`);
+  if (!devStoriesNeedingAttention(db).some(i => i.storyId === storyId)) return { closed: false, detail: 'Already closed.' };
+  addComment(db, story.id, { author: 'user', body: '[kkd-dev:stopped] Closed by the owner: nothing more to do.' });
+  return { closed: true, detail: 'Closed. It is no longer waiting for you; Retry still works from Work if you change your mind.' };
+}
+
 export async function stopDevStory(db: CoreDatabase, kandev: KandevClient, storyId: string, reason = 'Stopped by the user'): Promise<{ stopped: string[]; stillRunning: string[]; kandevAvailable: boolean }> {
   const story = getStory(db, storyId);
   if (!devSpec(story)) throw new CoreError('invalid_request', 'not a development story');

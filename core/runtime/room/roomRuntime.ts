@@ -86,7 +86,12 @@ export function roomStatusOf(db: CoreDatabase, t: BridgeTaskRecord): { status: R
   switch (t.status) {
     case 'received': case 'dispatching': return { status: 'assigned', detail: null };
     // Only the approval wait is worth telling; the bridge's own wording while it picks an executor is not.
-    case 'awaiting_executor': return { status: 'assigned', detail: pendingApproval(db, t.id) ? 'waiting for your approval' : null };
+    // Build 276: a card that expired or was declined is not "Assigned": nothing runs until someone assigns again, so the board says why.
+    case 'awaiting_executor': {
+      if (pendingApproval(db, t.id)) return { status: 'assigned', detail: 'waiting for your approval (Allow / Don\'t allow is on this task)' };
+      if (t.statusDetail && /expired|declined|not allowed|refused/i.test(t.statusDetail)) return { status: 'blocked', detail: `${t.statusDetail.replace(/ Submit the task again to show a new card\.?$/, '')} Assign it again to show a new card.` };
+      return { status: 'assigned', detail: null };
+    }
     case 'running': case 'verifying': return { status: 'in_progress', detail: null };
     // The bridge's own line says what is waited for ("a worker action needs your decision", a change to review); the outcome summary
     // can be from before the wait ("Working.").
@@ -110,13 +115,20 @@ async function syncTask(rt: BridgeRuntime, task: RoomTask): Promise<void> {
   try { bridge = await refreshBridgeTask(rt, task.bridgeTaskId); } catch { bridge = getBridgeTask(rt.db, task.bridgeTaskId); }
   const latest = listCheckpoints(rt.db, bridge.id, 1000).reduce<{ id: number } | null>((a, c) => (!a || c.id > a.id ? c : a), null);
   const { status, detail } = roomStatusOf(rt.db, bridge);
-  if (status === task.status && (detail ?? null) === (task.statusDetail ?? null)) return;
+  const postResult = () => {
+    // Build 276: the result itself, in the worker's own words, posted once as that worker. Before, the board said only "Inspection
+    // finished… the findings are the worker's own report" and the owner never saw the findings.
+    const words = (status === 'review' || status === 'verified') && task.assignee ? workerOwnWords(bridge) : null;
+    if (words) postMessage(rt.db, memberAuthor(task.assignee!), { body: `Result for "${task.title}":\n${redactPaths(words).slice(0, 4_000)}`, clientRequestId: `result:${bridge.id}`, taskId: task.id });
+  };
+  if (status === task.status && (detail ?? null) === (task.statusDetail ?? null)) { postResult(); return; }
   const who = task.assignee ? memberAuthor(task.assignee).label : 'the worker';
   const body = `"${task.title}" (${who}): ${STATUS_LABEL[status]}${detail ? ` - ${detail.slice(0, 400)}` : ''}`;
   // Keyed by the bridge checkpoint behind this state plus what the board shows (a result can turn Review into Verified, or an approval
   // card appear, without a new checkpoint), so the same state is told once, and a task that comes back after Blocked is told again.
   const shown = crypto.createHash('sha256').update(`${status}|${detail ?? ''}`).digest('hex').slice(0, 12);
   recordTransition(rt.db, task.id, `cp:${bridge.id}:${latest?.id ?? 0}:${shown}`, status, detail, body);
+  postResult();
 }
 
 // ------------------------------------------------------------------ mentions
@@ -168,12 +180,21 @@ async function startReply(rt: BridgeRuntime, reply: RoomReply, msg: RoomMessage)
   }
 }
 
+/** The worker's own words from its evidence ("--- worker answer|report (its own words…) ---"), or null when it left none. */
+export function workerOwnWords(t: BridgeTaskRecord): string | null {
+  const evidence = t.result?.evidence && !t.result.evidence.startsWith('{') ? t.result.evidence : null;
+  // Build 276: an inspection's section is "worker report", an answer's "worker answer".
+  // The section runs to the next "--- … ---" header or the end of the text. (Not `$` with /m: that is the end of a LINE, and it cut every
+  // multi-line answer to its first line.)
+  return evidence?.match(/^--- worker (?:answer|report)[^\n]*---\n([\s\S]*?)(?=\n--- [^\n]+ ---(?:\n|(?![\s\S]))|(?![\s\S]))/m)?.[1]?.trim() || null;
+}
+
 /** The worker's words from a finished answer task: its own evidence text, else the outcome summary. */
 export function answerText(t: BridgeTaskRecord): string | null {
   const evidence = t.result?.evidence && !t.result.evidence.startsWith('{') ? t.result.evidence : null;
   // A Kandev worker's evidence is KKD's check, then "--- worker answer (its own words…) ---", then other sections: the room gets
   // the worker's own words only (Build 274: the check line was posted as OpenCode's reply).
-  const own = evidence?.match(/^--- worker answer[^\n]*---\n([\s\S]*?)(?=\n--- [^\n]+ ---|$)/m)?.[1]?.trim();
+  const own = workerOwnWords(t);
   const raw = own || evidence || t.result?.outcome?.summary || null;
   return raw ? raw.replace(/^\[kkd-dev:[\w-]+\]\s*/, '').trim().slice(0, 4_000) || null : null;
 }
@@ -230,4 +251,4 @@ export function syncRoom(rt: BridgeRuntime, opts: { force?: boolean } = {}): Pro
 }
 
 /** For tests: forget the throttle. */
-export function resetRoomSyncThrottle(): void { lastSyncAt = 0; }
+export function resetRoomSyncThrottle(): void { lastSyncAt = 0; running = null; }

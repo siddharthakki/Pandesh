@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorText } from './bridge';
 import { timeOf } from './ui';
+import { AgentApprovalCard } from './AgentApprovalCard';
+import { Markdown } from './markdown';
+import { onAgentApprovalsChanged } from './agentApprovals';
 import {
   applyMention, boardColumns, initialsOf, mentionMatches, mentionQuery, mergeMessages, newRequestId, taskActions, toneOf,
   type RoomData, type RoomMember, type RoomMessage, type RoomTask,
@@ -18,8 +21,11 @@ function Avatar({ id, label }: { id: string; label: string }) {
   return <span className="room-avatar" style={{ background: toneOf(id) }} aria-hidden="true">{initialsOf(label)}</span>;
 }
 
-/** Message text with @mentions highlighted. */
+/** Build 276: a worker's result is markdown (headings, bold, lists): render it, so the owner never reads "### **ROOM_MAX_DEPTH**". */
+const LOOKS_MARKDOWN = /(^|\n)\s*(#{1,4} |[-*] |\d+[.)] )|\*\*[^*\n]+\*\*|```/;
+/** Message text with @mentions highlighted (markdown-looking text is rendered instead). */
 function Text({ body }: { body: string }) {
+  if (LOOKS_MARKDOWN.test(body)) return <div className="text md"><Markdown text={body} /></div>;
   const parts = body.split(/(@[a-z][\w-]{1,20})/gi);
   return <div className="text">{parts.map((p, i) => (p.startsWith('@') ? <span key={i} className="at">{p}</span> : <React.Fragment key={i}>{p}</React.Fragment>))}</div>;
 }
@@ -59,7 +65,8 @@ export function Room(_props: { narrow: boolean }) {
     alive.current = true;
     void load();
     const t = setInterval(() => void load(), 3000);
-    return () => { alive.current = false; clearInterval(t); };
+    const off = onAgentApprovalsChanged(() => void load());
+    return () => { alive.current = false; clearInterval(t); off(); };
   }, []);
   // Follow new messages only when the reader is already at the bottom.
   useEffect(() => { const el = feed.current; if (el && atBottom.current) el.scrollTop = el.scrollHeight; }, [messages.length]);
@@ -215,6 +222,7 @@ function TaskCard({ task, members, busy, act }: { task: RoomTask; members: RoomM
         {task.interested.length > 0 && <span>· wants it: {task.interested.map(label).join(', ')}</span>}
       </div>
       {(task.statusDetail || task.detail) && <div className="detail">{task.statusDetail ?? task.detail}</div>}
+      {task.approval && <AgentApprovalCard approval={task.approval} compact />}
       {actions.length > 0 && (
         <div className="acts">
           {actions.includes('assign') && (

@@ -32,6 +32,13 @@ export function needsYouCount(tasks: BoardTask[], pendingInSnapshot: boolean): n
 /** A worker task waiting this long is history, not "needs you": it moves to the collapsed Older group. */
 export const OLD_AFTER_MS = 7 * 86_400_000;
 
+/** Build 276: a stopped worker task stays under "Needs you" for a day (the owner saw a day-old one on top); one waiting for review, a week. */
+export const STOPPED_STALE_MS = 24 * 60 * 60_000;
+export function isStaleWorker(w: { since: string | null | undefined; state: string }, now: number): boolean {
+  if (w.state !== 'failed') return isOld(w.since, now);
+  const t = Date.parse(String(w.since ?? ''));
+  return Number.isFinite(t) && now - t > STOPPED_STALE_MS;
+}
 export function isOld(sinceIso: string | null | undefined, now: number): boolean {
   const t = Date.parse(String(sinceIso ?? ''));
   return Number.isFinite(t) && now - t > OLD_AFTER_MS;

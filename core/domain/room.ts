@@ -28,7 +28,7 @@ export const ROOM_MEMBERS: RoomMember[] = [
   { id: 'chatgpt', label: 'ChatGPT', role: 'Advisor', kind: 'advisor', executor: null },
   { id: 'claude', label: 'Claude Code', role: 'Lead engineer', kind: 'agent', executor: 'claude', note: 'Runs in the cloud: each request waits for your approval card.' },
   // Measured 2026-12-05: a one-line reply took 287 s on the local Qwen3.8 27B and Kandev's no-output watchdog stops it first.
-  { id: 'opencode', label: 'OpenCode', role: 'Developer', kind: 'agent', executor: 'opencode', note: "Runs on this PC's local model, which is very slow for it today: replies can take minutes or time out." },
+  { id: 'opencode', label: 'OpenCode', role: 'Developer', kind: 'agent', executor: 'opencode', note: "Runs on this PC's local model: a reply takes about half a minute, reading a project a minute or two." },
 ];
 const ALIASES: Record<string, string> = {
   owner: 'owner', you: 'owner', pandesh: 'pandesh', chatgpt: 'chatgpt', gpt: 'chatgpt',

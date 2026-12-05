@@ -15,6 +15,7 @@ import type { Overview } from '../../Board';
 import { Stage } from '../Stage';
 import { createStageController } from '../stageModel';
 import type { StageGraph } from '../stageTypes';
+import { approvalLine, decideAgentApproval } from '../../agentApprovals';
 import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, needsCards, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
@@ -299,6 +300,10 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     const want = needsCards({
       tasks: overview.data?.tasks ?? [], workers: overview.data?.workers ?? [], now: Date.now(),
       decisionShown: Boolean(decision), shownAttemptId: snapshot?.attemptId ?? null, dismissed,
+      approvals: (overview.data?.approvals ?? []).map((a) => ({
+        requestId: a.requestId, agentLabel: a.agentLabel, line: approvalLine(a), expiresAt: a.expiresAt, confidential: a.sensitivity === 'confidential',
+        task: (a.instruction.match(/^Room task: (.+)$/m)?.[1] ?? a.instruction.split('\n')[0]).slice(0, 90),
+      })),
     }).map((c) => (needsNotes[c.id] ? { ...c, body: needsNotes[c.id] } : c));
     const have = controller.getState().cards.filter((c) => c.id.startsWith('needs:'));
     for (const c of have) if (!want.some((w) => w.id === c.id)) d({ type: 'uncard', id: c.id });
@@ -312,6 +317,14 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     const note = (text: string) => setNeedsNotes((n) => ({ ...n, [cardId]: text }));
     if (actionId === 'work') { onGo('work'); return; }
     const [, kind, id] = cardId.split(':');
+    if (kind === 'approval') {
+      const a = (overview.data?.approvals ?? []).find((x) => x.requestId === id);
+      if (!a) { note('This card is no longer waiting.'); overview.refresh(); return; }
+      note(actionId === 'allow' ? 'Allowing…' : 'Declining…');
+      const r = await decideAgentApproval(a, actionId === 'allow' ? 'approve' : 'refuse');
+      note(r.text);
+      return;
+    }
     if (kind === 'task' && actionId === 'cancel') {
       // Core decides: it either records the stop request or says the task can no longer be stopped.
       try { const r = await api.cancelTask(id); note(r.requested ? 'Cancel requested. Waiting for Core to confirm.' : 'Core says this task can no longer be cancelled.'); }
@@ -331,6 +344,12 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       const w = (overview.data?.workers ?? []).find((x) => x.storyId === id);
       if (!w) { overview.refresh(); return; }
       if (actionId === 'chat' && w.conversationId) { await api.openConversation(w.conversationId, true); refresh(); onGo('chat'); return; }
+      if (actionId === 'close') {
+        try { const r = await api.household('devStoryClose', { storyId: w.storyId }) as { detail?: string } | null; note(r?.detail ?? 'Closed.'); }
+        catch (err) { note(`Not closed: ${errorText(err)}`); }
+        overview.refresh();
+        return;
+      }
       if (actionId === 'retry') {
         note('Retry requested…');
         // Core says what really happened: started, recorded but not started yet, or nothing changed.

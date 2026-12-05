@@ -106,7 +106,7 @@ describe('Tasks', () => {
     const { task } = proposeTask(db, CHATGPT, { title: 'Explain the wake worker thread settings', clientRequestId: 'req-task-01' });
     expect(proposeTask(db, CHATGPT, { title: 'other', clientRequestId: 'req-task-01' }).duplicate).toBe(true);
     const assigned = await assignRoomTask(rt, task.id, 'claude', CHATGPT);
-    expect(assigned).toMatchObject({ status: 'assigned', assignee: 'claude', statusDetail: 'waiting for your approval' });
+    expect(assigned).toMatchObject({ status: 'assigned', assignee: 'claude', statusDetail: expect.stringMatching(/^waiting for your approval/) });
     const bridge = getBridgeTask(db, assigned.bridgeTaskId!);
     expect(bridge.pairingId).toBe(ROOM_PAIRING_ID);
     expect(pendingApproval(db, bridge.id)).toMatchObject({ executor: 'claude', requestedBy: 'room:chatgpt' });
@@ -157,6 +157,18 @@ describe('Tasks', () => {
     expect(acceptTask(db, task.id).status).toBe('done');
     expect(acceptTask(db, task.id).status).toBe('done');
     expect(listMessages(db).messages.filter(m => /accepted/.test(m.body))).toHaveLength(1);
+  });
+
+  it('Build 276: a finished task posts the worker\'s own findings once, as that worker, never KKD\'s check line', async () => {
+    const { task } = proposeTask(db, OWNER, { title: 'Inspect the Room loop guard', clientRequestId: 'req-task-276' });
+    const t = await assignRoomTask(rt, task.id, 'claude', OWNER);
+    const evidence = '[kkd-dev:inspected] level=worker-only; read-only checked by KKD: no file changed.\n--- worker report (its own words; test results are as the worker reported them) ---\nI read core/domain/room.ts.\n\n* ROOM_MAX_DEPTH: 3\n* ROOM_REPLIES_PER_HOUR: 10\n--- commands the worker ran (1) ---\ngit status';
+    recordBridgeStatus(db, t.bridgeTaskId!, 'completed', 'done', result(evidence));
+    for (let i = 0; i < 100; i++) { resetRoomSyncThrottle(); await syncRoom(rt); }
+    const posted = listMessages(db, { after: 0, limit: 500 }).messages.filter(m => m.taskId === task.id && m.author.id === 'claude');
+    expect(posted).toHaveLength(1);
+    expect(posted[0].body).toBe('Result for "Inspect the Room loop guard":\nI read core/domain/room.ts.\n\n* ROOM_MAX_DEPTH: 3\n* ROOM_REPLIES_PER_HOUR: 10'); // every line, not only the first
+    expect(posted[0].body).not.toMatch(/kkd-dev|git status/);
   });
 });
 
@@ -216,9 +228,36 @@ describe('HTTP: who is speaking is proven, not claimed', () => {
     const room = await call('GET', '/v1/room?after=0', { pairing: token });
     expect(room.json.state.paused).toBe(true);
     expect(room.json.members.map((m: { id: string }) => m.id)).toEqual(['owner', 'pandesh', 'chatgpt', 'claude', 'opencode']);
-    expect(room.json.members.find((m: { id: string }) => m.id === 'opencode').note).toMatch(/slow/); // its limit is shown, not hidden
+    expect(room.json.members.find((m: { id: string }) => m.id === 'opencode').note).toMatch(/this PC.*minute/); // its limit is shown, not hidden
     const t = await call('POST', '/v1/room/tasks', { pairing: token, body: { title: 'Try it', clientRequestId: 'http-task-1' } });
     expect((await call('POST', `/v1/room/tasks/${t.json.task.id}/accept`, { pairing: token })).status).toBe(403);
+  });
+
+  it('Build 276: the owner sees the approval card on the Room task, ChatGPT only that one waits; an expired card blocks the task and Assign again shows a new one', async () => {
+    const { token } = redeemPairingCode(db, { code: createPairingCode(db).code, label: 'ChatGPT connector (test)' });
+    const { task } = proposeTask(db, CHATGPT, { title: 'Explain the loop guard', clientRequestId: 'b276-task-1' });
+    await assignRoomTask(rt, task.id, 'claude', CHATGPT);
+    const owner = (await call('GET', '/v1/room?after=0', { host: true })).json.tasks.find((x: { id: string }) => x.id === task.id);
+    expect(owner).toMatchObject({ status: 'assigned', approvalPending: true, approval: { executor: 'claude', agentLabel: expect.any(String), requestId: expect.stringMatching(/^apr_/) } });
+    const gpt = (await call('GET', '/v1/room?after=0', { pairing: token })).json.tasks.find((x: { id: string }) => x.id === task.id);
+    expect(gpt.approvalPending).toBe(true);
+    expect(gpt.approval).toBeUndefined(); // ChatGPT never gets the card, so it can never decide it
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 31 * 60_000);
+      resetRoomSyncThrottle();
+      const expired = (await call('GET', '/v1/room?after=0', { host: true })).json.tasks.find((x: { id: string }) => x.id === task.id);
+      expect(expired.status).toBe('blocked');
+      expect(expired.statusDetail).toMatch(/expired.*nothing was sent.*Assign it again/i);
+      expect(expired.approval).toBeUndefined();
+      // Repeated reads with nothing new say it once.
+      for (let i = 0; i < 20; i++) { resetRoomSyncThrottle(); await call('GET', '/v1/room?after=0', { host: true }); }
+      expect(listMessages(db, { after: 0, limit: 500 }).messages.filter((m) => m.taskId === task.id && /expired/.test(m.body))).toHaveLength(1);
+      const again = await assignRoomTask(rt, task.id, 'claude', OWNER);
+      expect(again).toMatchObject({ status: 'assigned', assignment: 2 });
+      expect(pendingApproval(db, again.bridgeTaskId!)).toMatchObject({ executor: 'claude' });
+    } finally { vi.useRealTimers(); }
   });
 });
 
