@@ -59,10 +59,26 @@ The installer above is still Build 188; these builds run in development and on t
 - **Answers you can read:** long replies open in a panel with full Markdown and the earlier answers.
 - **Honest by default:** a reply that claims an approval or a tool run that didn't happen gets a visible correction.
 
+**Today's screens** (Build 288, isolated demo profile):
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/screenshots/27-chat.png" alt="Chat: the conversation list, a question about the fastest local model and Pandesh's answer from its performance records, next to the Stage"><br><sub><b>Chat</b> opens as a glass panel over the Stage: your conversations on the left, the reply with the model that wrote it, and the folder and permission mode under the composer.</sub></td>
+<td width="50%" valign="top"><img src="docs/media/screenshots/28-work-room.png" alt="Work, Room tab: the engineering Room chat with Claude Code, OpenCode and the owner, the task board and members"><br><sub><b>Work → Room</b>: the team chat, its task board and members. Agents answer when you <code>@mention</code> them and ask for your Allow before they start.</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/screenshots/29-settings-tools.png" alt="Settings, Tools: 6 of 7 models usable, 210 of 240 tools usable, 0 of 10 skills blocked, and the models on this PC with their GPU fit"><br><sub><b>Settings → Tools</b>: what Pandesh can do right now, from Core's registries: usable models and tools, blocked skills, and how each model fits the GPU.</sub></td>
+<td width="50%" valign="top"><img src="docs/media/screenshots/30-settings-connections.png" alt="Settings, Connections: Ollama connected, Hermes connected, Groq and Gemini free cloud models switched off"><br><sub><b>Settings → Connections</b>: local models first. Free cloud models stay off until you switch them on, and your files, mail and memory are never sent.</sub></td>
+</tr>
+</table>
+
 ## 🆕 What was new in Build 188
 
 Build 188 is a stabilization release: fewer surprises, more honesty about what was and wasn't done, and an interface organised around what you actually do.
 
+<details>
+<summary><b>📸 Build 188 screens (older interface)</b></summary>
+<br>
 <table>
 <tr>
 <td width="50%" valign="top"><img src="docs/media/screenshots/16-home.png" alt="Home: the chat, the strip showing what needs you, and the activity panel"><br><sub><b>Three places, not twelve screens.</b> <b>Home</b> to ask and see what needs you, <b>Work</b> for everything Pandesh is doing, <b>Settings</b> for what it may access. ▶️ <a href="docs/media/videos/demo-three-places.mp4">20 s tour</a></sub></td>
@@ -77,6 +93,7 @@ Build 188 is a stabilization release: fewer surprises, more honesty about what w
 <td width="50%" valign="top"><img src="docs/media/screenshots/24-3d-scene.png" alt="A 3D bakery scene built from one sentence, shown in the Workshop viewer"><br><sub><b>Describe a 3D scene, get one.</b> A bakery at dawn from one sentence, built and checked on your PC and opened in the Workshop viewer.</sub></td>
 </tr>
 </table>
+</details>
 
 Also in this build: a storage lifecycle (private task copies are swept automatically; `npm run storage:preflight` and `storage:postflight` keep the disk honest), workers that survive a crash mid-task, expiring approval cards, and a connector for ChatGPT through the Panda Bridge. The full list is in [docs/release](docs/release/B188_DESKTOP_RELEASE_REVIEW.md).
 
@@ -141,6 +158,11 @@ record doesn't show, and a failure is reported as a failure.
 
 <sub><b>Added 2026-11-17 (missions).</b> The background-mission video is a real screen recording of the v2 app on an isolated profile with local <code>gemma4:12b</code>, sped up 2.5×. The bedtime video is the real output of a mission run on 2026-11-16 with a local 9B lead model; the repo copy is re-encoded to 720p. Honest notes: the pictures are generated per scene and do not always show the story's rabbit, and Pandesh sampled the video rather than watching every frame. Also recorded and left out: a Gmail workflow (it needs a real mailbox and the recording profile has none, so it is not shown) and a Wish-to-Reality run (the 12B model only listed options; the 9B model started a three-step mission that returned generic gig-work advice with a cut-off reviewer note). A third recording, a background coding mission with an independent Reviewer, was tried once and left out: the Coding step wrote working code and tests, but Core marked the Reviewer's reply <i>partly done</i> (it had not read the test file) and the mission stopped as <i>failed</i>.</sub>
 
+<sub>Except the Stage video, these demos were recorded on Build 188 (older interface). New recordings of everyday tasks on the current build are in progress.</sub>
+
+<details>
+<summary><b>📸 Screens from these recordings (Build 188, older interface)</b></summary>
+<br>
 <table>
 <tr>
 <td width="50%"><img src="docs/media/screenshots/01-coding-delegation-result.png" alt="Coding specialist built a tip calculator; activity panel shows the real command and exit code"><br><sub><b>Coding delegation:</b> files written, tests run, program executed. The exit code comes from Core's record.</sub></td>
@@ -184,6 +206,7 @@ record doesn't show, and a failure is reported as a failure.
 <td width="50%"></td>
 </tr>
 </table>
+</details>
 </details>
 
 ## 🧠 How it works
