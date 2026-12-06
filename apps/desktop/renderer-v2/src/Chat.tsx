@@ -472,7 +472,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     const lastAnswer = [...messages].reverse().find((m) => m.role === 'assistant');
     if (lastUser?.content.trim() === asked.trim() && lastAnswer && messages.indexOf(lastAnswer) > messages.indexOf(lastUser)) {
       awaitingSpokenAnswer.current = null;
-      void voice.speak(lastAnswer.content.replace(/```[\s\S]*?```/g, ' code block ').replace(/[*_`#>]/g, '').slice(0, 1200));
+      // Build 291: speechChunks cleans the text for speech (links, code, Markdown, numbers, money, dates).
+      void voice.speak(lastAnswer.content.slice(0, 1600));
     }
   }, [messages.length, runningHere, snapshot?.voiceMode]);
   const speechReady = snapshot?.localSpeech?.capability === 'available';

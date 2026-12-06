@@ -70,6 +70,9 @@ export const DESKTOP_CHANNELS = {
   setVoiceMode: 'desktop:setVoiceMode',
   speakText: 'desktop:speakText',
   setVoiceSettings: 'desktop:setVoiceSettings',
+  voiceStudioSetup: 'desktop:voiceStudioSetup',
+  voiceStudioRestart: 'desktop:voiceStudioRestart',
+  previewVoice: 'desktop:previewVoice',
   stopSpeaking: 'desktop:stopSpeaking',
   markPlaybackFinished: 'desktop:markPlaybackFinished',
   /** Everyday Tools — Notes / Reminders refresh and mutations. */
@@ -416,7 +419,15 @@ export interface DesktopLocalSpeechResponseStatus {
 
 /** Build 260: spoken-reply engine, Voice Studio voice and reply persona (Settings → Voice). */
 export interface DesktopVoiceSettings {
-  engine: 'piper' | 'pocket' | 'voicestudio';
+  engine: 'piper' | 'pocket' | 'voicestudio' | 'kokoro';
+  /** Build 291: Kokoro (CPU, British voices): the chosen voice, the voices offered, and why it cannot run (empty = ready). */
+  kokoroVoice: string;
+  kokoroVoices: string[];
+  kokoroBlocker: string;
+  /** Build 291: 0.8-1.2, 1 = normal. */
+  speechRate: number;
+  /** Build 291: Voice Studio's service state (Pandesh starts it when registered) and what to do about it. */
+  voiceStudioService: { state: 'unknown' | 'ready' | 'starting' | 'not_registered' | 'failed'; detail: string; registered: boolean; home: string | null };
   /** The Voice Studio voice profile (null = Voice Studio's default voice). */
   voiceStudioVoice: string | null;
   /** Voice Studio's last health answer (null = not asked yet). */
@@ -499,6 +510,11 @@ export interface DesktopSpeakResult {
   synthesizeMs: number;
   /** True when a newer speak or Stop superseded this request; nothing to play. */
   cancelled?: boolean;
+  /**
+   * Build 291: set when the chosen voice could not speak this piece and another engine did, with the reason in one
+   * sentence ("Voice Studio is starting; the backup voice speaks until it is ready."). Never switched silently.
+   */
+  notice?: string;
 }
 
 export interface DesktopOpenRouterStatus {

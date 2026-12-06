@@ -4,6 +4,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { parseKokoroVoice } from './kokoroTts';
 
 export interface DesktopHostPreferences {
   /** Explained that closing the window keeps reminders running in the tray. */
@@ -19,16 +20,25 @@ export interface DesktopHostPreferences {
   voiceStudioVoice: string | null;
   /** Build 260: how Pandesh words its replies. 'butler' = the Jarvis butler (dry humour, "sir"); off by default. */
   replyPersona: ReplyPersona;
+  /** Build 291: the Kokoro voice ("bm_lewis", or a blend "bm_lewis:0.6,bm_george:0.4"). */
+  kokoroVoice: string;
+  /** Build 291: speaking rate for every engine that supports it (0.8-1.2; 1 = normal). */
+  speechRate: number;
   /** Who can reach Pandesh Mobile: nobody ('off'), the home network and Tailscale ('lan', the default), or only the
    * local `tailscale serve` proxy ('tailscale': the server listens on 127.0.0.1). */
   mobileAccess: 'off' | 'lan' | 'tailscale';
 }
 
-export type TtsEngine = 'piper' | 'pocket' | 'voicestudio';
+export type TtsEngine = 'piper' | 'pocket' | 'voicestudio' | 'kokoro';
 export type ReplyPersona = 'standard' | 'butler';
 
 export function parseTtsEngine(value: unknown): TtsEngine {
-  return value === 'pocket' || value === 'voicestudio' ? value : 'piper';
+  return value === 'pocket' || value === 'voicestudio' || value === 'kokoro' ? value : 'piper';
+}
+
+export function parseSpeechRate(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? Math.round(Math.min(1.2, Math.max(0.8, n)) * 100) / 100 : 1;
 }
 
 const DEFAULTS: DesktopHostPreferences = {
@@ -39,6 +49,8 @@ const DEFAULTS: DesktopHostPreferences = {
   ttsEngine: 'piper',
   voiceStudioVoice: null,
   replyPersona: 'standard',
+  kokoroVoice: 'bm_lewis',
+  speechRate: 1,
   mobileAccess: 'lan',
 };
 
@@ -106,6 +118,8 @@ export function readHostPreferences(dataDir: string): DesktopHostPreferences {
       ttsEngine: parseTtsEngine(raw.ttsEngine),
       voiceStudioVoice: typeof raw.voiceStudioVoice === 'string' && raw.voiceStudioVoice.trim() ? raw.voiceStudioVoice.trim().slice(0, 80) : null,
       replyPersona: raw.replyPersona === 'butler' ? 'butler' : 'standard',
+      kokoroVoice: parseKokoroVoice(raw.kokoroVoice),
+      speechRate: raw.speechRate === undefined ? 1 : parseSpeechRate(raw.speechRate),
       mobileAccess: raw.mobileAccess === 'off' || raw.mobileAccess === 'tailscale' ? raw.mobileAccess : 'lan',
     };
   } catch {

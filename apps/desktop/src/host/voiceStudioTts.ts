@@ -2,8 +2,8 @@
  * Build 260 "Jarvis voice": Voice Studio (https://github.com/debpalash/VoiceStudio) as a third local speech engine.
  *
  * Voice Studio runs as its own local service (default http://127.0.0.1:3900, loopback only) with an OpenAI-compatible
- * `POST /v1/audio/speech`. Pandesh never starts, installs or configures it; it only asks the running service for a WAV.
- * When the service is not answering, the caller falls back to Piper, so a reply is still spoken.
+ * `POST /v1/audio/speech`. Pandesh never installs or configures it. Since Build 291 Pandesh starts and restarts it when
+ * the owner registered it (voiceStudioService.ts); until it answers, a backup voice speaks and the reply says so.
  *
  * The default engine, OmniVoice, has CC-BY-NC weights: fine for the owner's personal use, not for commercial use.
  */
@@ -31,6 +31,8 @@ export interface VoiceStudioConfig {
   seed: number;
   /** Voice-design tags used only with the default voice (a profile brings its own reference audio). */
   instruct: string;
+  /** Build 291: speaking rate (1 = normal); sent only when it is not 1. */
+  speed?: number;
 }
 
 export function voiceStudioConfigFromEnv(env: NodeJS.ProcessEnv, voice: string | null): VoiceStudioConfig {
@@ -122,6 +124,7 @@ export function voiceStudioSpeechBody(config: VoiceStudioConfig, input: string):
     voice: config.voice,
     response_format: 'wav',
     seed: config.seed ?? VOICE_STUDIO_DEFAULT_SEED,
+    ...(config.speed !== undefined && config.speed !== 1 ? { speed: config.speed } : {}),
     ...(isDefault ? { instruct: config.instruct || VOICE_STUDIO_DEFAULT_INSTRUCT } : {}),
   };
 }

@@ -55,16 +55,41 @@ export const CLOUD_BOUNDARY_NOTE = "A cloud model runs Pandesh's own assistant o
 
 /** Build 260: the voice section's facts (which engine speaks, which voice, whether Voice Studio answers). */
 export interface VoiceSummary { engine: string; voice: string; status: string; tone: Tone }
+/** Build 291: "bm_lewis" → "Lewis (British male)"; a blend → "Lewis + George". */
+export function kokoroVoiceLabel(id: string): string {
+  const one = (v: string) => {
+    const [kind, name = v] = v.split(':')[0].split('_');
+    const who = name.replace(/^./, (c) => c.toUpperCase());
+    const what = { bm: 'British male', bf: 'British female', am: 'American male', af: 'American female' }[kind] ?? '';
+    return { who, what };
+  };
+  const parts = id.split(',').filter(Boolean).map(one);
+  if (parts.length > 1) return `${parts.map((p) => p.who).join(' + ')} (blend)`;
+  return parts[0] ? `${parts[0].who}${parts[0].what ? ` (${parts[0].what})` : ''}` : id;
+}
+
 export function voiceSummary(
-  v: { engine: 'piper' | 'pocket' | 'voicestudio'; voiceStudioVoice: string | null; voiceStudioReachable: boolean | null; voiceStudioUrl: string; lastSpokenEngine: string | null } | null | undefined,
+  v: {
+    engine: 'piper' | 'pocket' | 'voicestudio' | 'kokoro'; voiceStudioVoice: string | null; voiceStudioReachable: boolean | null; voiceStudioUrl: string; lastSpokenEngine: string | null;
+    kokoroVoice?: string; kokoroBlocker?: string; voiceStudioService?: { state: string; detail: string; registered: boolean; home: string | null };
+  } | null | undefined,
 ): VoiceSummary {
   if (!v) return { engine: 'Not reported', voice: 'Not reported', status: 'Voice settings are not available yet.', tone: 'plain' };
+  if (v.engine === 'kokoro') {
+    const voice = kokoroVoiceLabel(v.kokoroVoice ?? 'bm_lewis');
+    if (v.kokoroBlocker) return { engine: 'Kokoro (chosen) · Piper speaks for now', voice, status: `Kokoro cannot run: ${v.kokoroBlocker}.`, tone: 'warn' };
+    return { engine: 'Kokoro (on the processor)', voice, status: 'Kokoro runs on this PC’s processor, so the graphics card stays free for the language model.', tone: 'ok' };
+  }
   if (v.engine === 'voicestudio') {
-    const voice = v.voiceStudioVoice ?? 'Default voice';
+    const voice = v.voiceStudioVoice ?? 'Default voice (British male)';
+    const svc = v.voiceStudioService;
+    if (svc?.state === 'starting') return { engine: 'Voice Studio · starting', voice, status: `${svc.detail || 'Starting Voice Studio…'} Kokoro or Piper speaks until it is ready.`, tone: 'plain' };
+    if (svc?.state === 'not_registered') return { engine: 'Voice Studio (chosen) · a backup speaks for now', voice, status: svc.detail, tone: 'warn' };
+    if (svc?.state === 'failed') return { engine: 'Voice Studio (chosen) · a backup speaks for now', voice, status: svc.detail, tone: 'warn' };
     if (v.voiceStudioReachable === false) {
-      return { engine: 'Voice Studio (chosen) · Piper speaks for now', voice, status: `Voice Studio is not answering at ${v.voiceStudioUrl}, so Piper speaks replies until it is back.`, tone: 'warn' };
+      return { engine: 'Voice Studio (chosen) · a backup speaks for now', voice, status: `Voice Studio is not answering at ${v.voiceStudioUrl}.${svc?.registered ? ' Pandesh starts it when the next reply needs it.' : ''}`, tone: 'warn' };
     }
-    return { engine: 'Voice Studio', voice, status: v.voiceStudioReachable ? `Voice Studio answers at ${v.voiceStudioUrl}.` : 'Checking Voice Studio…', tone: v.voiceStudioReachable ? 'ok' : 'plain' };
+    return { engine: 'Voice Studio', voice, status: v.voiceStudioReachable ? `Voice Studio answers at ${v.voiceStudioUrl}.${svc?.registered ? ' Pandesh starts it again if it stops.' : ''}` : 'Checking Voice Studio…', tone: v.voiceStudioReachable ? 'ok' : 'plain' };
   }
   if (v.engine === 'pocket') return { engine: 'Pocket TTS (CPU)', voice: 'Pocket default', status: 'Falls back to Piper when Pocket TTS is not set up.', tone: 'plain' };
   return { engine: 'Piper', voice: 'Piper default', status: 'Piper runs on this PC with no extra service.', tone: 'plain' };

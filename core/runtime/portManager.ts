@@ -13,6 +13,7 @@
  * one Pandesh started (provenance + creation time + executable path) before
  * anything is killed. Missing identity information is a refusal.
  */
+import { spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
@@ -144,7 +145,16 @@ function defaultGetProcessInfo(pid: number): ProcessInfo {
   return { pid, alive: defaultIsAlive(pid), startMs: null, commandLine: null };
 }
 
+/**
+ * Build 291: on Windows the whole process tree goes. A registered service is often a launcher (powershell, uv, npm)
+ * whose child holds the port; killing only the launcher left the child listening, so Stop "worked" and a restart then
+ * found the port taken. Called only after the ownership boundary verified the pid is the one Pandesh started.
+ */
 function defaultKill(pid: number): boolean {
+  if (process.platform === 'win32') {
+    const r = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+    if (r.status === 0) return true;
+  }
   try { process.kill(pid); return true; } catch { return false; }
 }
 

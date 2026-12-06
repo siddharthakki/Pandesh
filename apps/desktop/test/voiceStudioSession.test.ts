@@ -11,6 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { DesktopSession } from '../src/host/desktopSession';
 import { findBundledPiper } from '../src/host/desktopLocalSpeechResponse';
 import { readHostPreferences } from '../src/host/desktopHostPreferences';
+import { kokoroPaths, probeKokoro } from '../src/host/kokoroTts';
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const havePiper = Boolean(findBundledPiper(repoRoot));
@@ -80,10 +81,24 @@ describe('Voice Studio as the spoken-reply engine', () => {
 
   it.runIf(havePiper)('falls back to Piper when Voice Studio is not answering, and Settings says so', async () => {
     vi.stubEnv('PANDESH_VOICESTUDIO_URL', 'http://127.0.0.1:9');
+    // Build 291: Kokoro is the first backup; make it unavailable so this stays a Piper test on every PC.
+    vi.stubEnv('PANDESH_KOKORO_MODEL', path.join(os.tmpdir(), 'no-kokoro-here.onnx'));
     host.setVoiceSettings({ engine: 'voicestudio', voiceStudioVoice: 'Butler' });
     const result = await host.speakText('Fallback please.');
     expect(result.engine).toMatch(/piper/);
+    // Build 291: never silently: the result says which voice could not speak and which one did.
+    expect(result.notice).toMatch(/^Voice Studio .*, so Piper spoke instead\.$/);
     expect(host.getVoiceSettings()).toMatchObject({ engine: 'voicestudio', voiceStudioReachable: false });
     expect(host.getVoiceSettings().lastSpokenEngine).toMatch(/piper/);
+  }, 60_000);
+
+  it.runIf(probeKokoro(kokoroPaths(process.cwd())).ready)('Build 291: with Voice Studio down, Kokoro (British, CPU) speaks and the reply says so', async () => {
+    vi.stubEnv('PANDESH_VOICESTUDIO_URL', 'http://127.0.0.1:9');
+    host.setVoiceSettings({ engine: 'voicestudio', voiceStudioVoice: null, kokoroVoice: 'bm_george' });
+    const result = await host.speakText('Good evening. The report is ready.');
+    expect(result.engine).toBe('kokoro (bm_george, CPU)');
+    expect(result.notice).toMatch(/^Voice Studio .*, so Kokoro spoke instead\.$/);
+    expect(Buffer.from(result.wavBase64, 'base64').toString('ascii', 0, 4)).toBe('RIFF');
+    expect(host.getVoiceSettings().lastSpokenEngine).toBe('kokoro (bm_george, CPU)');
   }, 60_000);
 });

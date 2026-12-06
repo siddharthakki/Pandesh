@@ -65,7 +65,8 @@ describe('Build 260 Settings → Voice', () => {
     expect(voiceSummary({ ...base, engine: 'piper', voiceStudioVoice: null, voiceStudioReachable: null })).toMatchObject({ engine: 'Piper', voice: 'Piper default' });
     expect(voiceSummary({ ...base, engine: 'voicestudio', voiceStudioVoice: 'Butler', voiceStudioReachable: true })).toMatchObject({ engine: 'Voice Studio', voice: 'Butler', tone: 'ok' });
     const down = voiceSummary({ ...base, engine: 'voicestudio', voiceStudioVoice: null, voiceStudioReachable: false });
-    expect(down).toMatchObject({ engine: 'Voice Studio (chosen) · Piper speaks for now', voice: 'Default voice', tone: 'warn' });
-    expect(down.status).toMatch(/not answering at http:\/\/127\.0\.0\.1:3900, so Piper speaks/);
+    // Build 291: the backup is Kokoro (British) when it can run, else Piper; the default voice is the British male design.
+    expect(down).toMatchObject({ engine: 'Voice Studio (chosen) · a backup speaks for now', voice: 'Default voice (British male)', tone: 'warn' });
+    expect(down.status).toMatch(/not answering at http:\/\/127\.0\.0\.1:3900\./);
   });
 });

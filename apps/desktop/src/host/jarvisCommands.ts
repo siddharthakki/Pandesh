@@ -16,7 +16,9 @@ export type JarvisCommand =
   | { kind: 'switch_model'; target: 'named'; query: string }
   | { kind: 'switch_voice'; voice: string }
   | { kind: 'normal_voice' }
-  | { kind: 'persona'; on: boolean };
+  | { kind: 'persona'; on: boolean }
+  /** Build 291: "restart Voice Studio" (also "start Voice Studio", "voice studio isn't working, restart it"). */
+  | { kind: 'restart_voice_studio'; restart: boolean };
 
 /** Model families a bare "switch to X" may name; anything else needs "model" or "brain" in the sentence. */
 const MODEL_FAMILIES = ['qwen', 'gemma', 'llama', 'mistral', 'phi', 'deepseek', 'gpt-oss', 'glm', 'granite', 'nemotron', 'olmo', 'smollm', 'hermes'];
@@ -70,6 +72,10 @@ export function parseJarvisCommand(text: string): JarvisCommand | null {
     || /^(?:use|go back to|back to) (?:your )?normal (?:personality|persona|manner)$/.test(s)) {
     return { kind: 'persona', on: false };
   }
+
+  // Voice Studio service.
+  if (/^(?:restart|reboot|reload|relaunch) (?:the )?voice ?studio(?: again| now)?$/.test(s)) return { kind: 'restart_voice_studio', restart: true };
+  if (/^(?:start|launch|open|run|turn on) (?:up )?(?:the )?voice ?studio(?: again| now)?$/.test(s)) return { kind: 'restart_voice_studio', restart: false };
 
   // Voice.
   if (/^(?:(?:use|go back to|switch back to|change back to|back to) (?:your |the )?(?:normal|default|usual|regular|old|own|standard|original) voice|normal voice)(?: again)?$/.test(s)) {

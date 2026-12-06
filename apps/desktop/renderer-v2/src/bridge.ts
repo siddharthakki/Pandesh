@@ -31,7 +31,13 @@ export interface ToolPreview { kind: string; title?: string; url?: string; path?
 export interface WorkspaceActivity { id: string; conversationId: string | null; taskId: string | null; capability?: string; kind?: string; title?: string; state: 'running' | 'completed' | 'failed' | 'cancelled'; startedAt?: string; endedAt?: string | null; detail?: string | null; preview?: ToolPreview | null; [k: string]: unknown }
 
 export interface VoiceSettings {
-  engine: 'piper' | 'pocket' | 'voicestudio';
+  engine: 'piper' | 'pocket' | 'voicestudio' | 'kokoro';
+  /** Build 291: Kokoro (CPU, British voices). */
+  kokoroVoice: string;
+  kokoroVoices: string[];
+  kokoroBlocker: string;
+  speechRate: number;
+  voiceStudioService: { state: 'unknown' | 'ready' | 'starting' | 'not_registered' | 'failed'; detail: string; registered: boolean; home: string | null };
   voiceStudioVoice: string | null;
   voiceStudioReachable: boolean | null;
   voiceStudioUrl: string;
@@ -194,7 +200,11 @@ export interface DesktopApi {
   forgetMobileDevice(id: string): Promise<MobilePairing>;
   setMobileAccess(mode: MobileAccess): Promise<MobilePairing>;
   /** Build 260: spoken-reply engine, Voice Studio voice and reply persona. */
-  setVoiceSettings(patch: { engine?: VoiceSettings['engine']; voiceStudioVoice?: string | null; persona?: VoiceSettings['persona'] }): Promise<VoiceSettings>;
+  setVoiceSettings(patch: { engine?: VoiceSettings['engine']; voiceStudioVoice?: string | null; persona?: VoiceSettings['persona']; kokoroVoice?: string; speechRate?: number }): Promise<VoiceSettings>;
+  /** Build 291: one click lets Pandesh start Voice Studio; restart it; hear a voice before choosing it. */
+  setUpVoiceStudio(): Promise<VoiceSettings>;
+  restartVoiceStudio(): Promise<VoiceSettings>;
+  previewVoice(input: { engine?: VoiceSettings['engine']; voice?: string; text?: string }): Promise<{ wavBase64: string; engine: string; synthesizeMs: number }>;
   resumeMobilePairing(): Promise<MobilePairing>;
   getChatgptConnector(): Promise<ChatgptConnectorView>;
   setChatgptConnectorKey(key: string): Promise<ChatgptConnectorView>;

@@ -283,4 +283,43 @@ describe('Project Ports controller', () => {
     expect(result.stopped).toBe(false);
     expect(result.reason).toContain('not registered');
   });
+
+  it('restart(): a service that is not running is simply started (nothing to stop)', async () => {
+    const dataDir = tmpDir();
+    const { folder } = devFixture();
+    let spawned = 0;
+    const controller = createProjectPortsController({ dataDir, listListeners: async () => [], spawnFn: () => { spawned += 1; return { pid: 4242 } as unknown as import('node:child_process').ChildProcess; } });
+    const workload = await controller.configure({ label: 'Voice Studio', folder, kind: 'inference', preferredPort: 4100, launchCommand: { command: 'node', args: ['server.js'] } });
+    const result = await controller.restart(workload.id, { sleep: async () => undefined });
+    expect(result.restarted).toBe(true);
+    expect(spawned).toBe(1);
+  });
+
+  it('restart(): never starts over a port someone else still holds, and says who holds it', async () => {
+    const dataDir = tmpDir();
+    const { folder } = devFixture();
+    let spawned = 0;
+    let t = 0;
+    const controller = createProjectPortsController({
+      dataDir,
+      now: () => t,
+      listListeners: async () => [listener(4100, 777, 'python.exe')],
+      spawnFn: () => { spawned += 1; return { pid: 4242 } as unknown as import('node:child_process').ChildProcess; },
+    });
+    // configure() refuses a port that is in use, so register while it is free, then let python take it.
+    const free = createProjectPortsController({ dataDir, listListeners: async () => [] });
+    const workload = await free.configure({ label: 'Voice Studio', folder, kind: 'inference', preferredPort: 4100, launchCommand: { command: 'node', args: ['server.js'] } });
+    const result = await controller.restart(workload.id, { waitMs: 2_000, pollMs: 500, sleep: async (ms) => { t += ms; } });
+    expect(result.restarted).toBe(false);
+    expect(result.reason).toContain('python.exe (pid 777)');
+    expect(spawned).toBe(0);
+  });
+
+  it('restart(): a workload without a launch command is refused', async () => {
+    const dataDir = tmpDir();
+    const { folder } = devFixture();
+    const controller = createProjectPortsController({ dataDir, listListeners: async () => [] });
+    const workload = await controller.configure({ label: 'Voice Studio', folder, kind: 'inference', preferredPort: 4100 });
+    expect((await controller.restart(workload.id)).reason).toContain('no configured launch command');
+  });
 });

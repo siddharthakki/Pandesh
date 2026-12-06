@@ -90,7 +90,21 @@ export function synthesizeDesktopSpeech(
   productRoot: string,
   text: string,
   env: NodeJS.ProcessEnv = process.env,
+  /** Build 291: speaking rate (1 = normal); Piper takes it as --length_scale (1/rate). */
+  rate = 1,
 ): { wavPath: string; engine: string } {
+  try {
+    return synthesizeDesktopSpeechInner(productRoot, text, env, rate);
+  } finally {
+    // Build 291: the text file was never removed (748 files / 75 MB found in %TEMP%\karkedikha-tts on 2026-12-06).
+    // The WAV is the caller's to delete once read.
+    for (const f of lastTextPaths.splice(0)) fs.rmSync(f, { force: true });
+  }
+}
+
+const lastTextPaths: string[] = [];
+
+function synthesizeDesktopSpeechInner(productRoot: string, text: string, env: NodeJS.ProcessEnv, rate: number): { wavPath: string; engine: string } {
   const trimmed = text.trim();
   if (!trimmed) throw new Error('speech text is required');
 
@@ -100,6 +114,7 @@ export function synthesizeDesktopSpeech(
   const textPath = path.join(outDir, `${id}.txt`);
   const wavPath = path.join(outDir, `${id}.wav`);
   fs.writeFileSync(textPath, trimmed, 'utf8');
+  lastTextPaths.push(textPath);
 
   const override = env.KARKEDIKHA_LOCAL_TTS_COMMAND?.trim();
   if (override) {
@@ -122,6 +137,7 @@ export function synthesizeDesktopSpeech(
   const result = spawnSync(bundled.exe, [
     '--model', bundled.model,
     '--output_file', wavPath,
+    ...(rate !== 1 ? ['--length_scale', (1 / rate).toFixed(2)] : []),
   ], {
     input: trimmed,
     stdio: ['pipe', 'pipe', 'pipe'],

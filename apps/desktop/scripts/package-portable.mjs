@@ -231,6 +231,14 @@ if (fs.existsSync(wakeWorkerSrc)) {
     fs.copyFileSync(wakeThresholdSrc, path.join(outDir, 'runtime', 'wakeThreshold.mjs'));
   }
 }
+// Build 291: Kokoro speech worker (runs with the system Python's kokoro_onnx; the model files stay where they are).
+{
+  const kokoroWorker = path.join(desktopRoot, 'scripts', 'kokoro-worker.py');
+  if (fs.existsSync(kokoroWorker)) {
+    fs.mkdirSync(path.join(outDir, 'runtime'), { recursive: true });
+    fs.copyFileSync(kokoroWorker, path.join(outDir, 'runtime', 'kokoro-worker.py'));
+  }
+}
 // Real native ORT for wake (never the ASR WASM shim named onnxruntime-node).
 {
   const wakeMods = path.join(outDir, 'runtime', 'wake-node_modules');

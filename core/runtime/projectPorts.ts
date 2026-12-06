@@ -241,6 +241,7 @@ export interface ProjectPortsController {
   remove(id: string): void;
   start(id: string): Promise<{ started: boolean; reason?: string; port?: number }>;
   stop(id: string): Promise<{ stopped: boolean; reason?: string }>;
+  restart(id: string, opts?: { waitMs?: number; pollMs?: number; sleep?: (ms: number) => Promise<void> }): Promise<{ restarted: boolean; reason?: string; port?: number }>;
   previewChangePort(id: string, targetPort?: number): Promise<ChangePortPreviewResult>;
   applyChangePort(id: string, targetPort?: number): Promise<ChangePortApplyResult>;
 }
@@ -454,7 +455,31 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
     return { ok: true, port: preview.port };
   }
 
-  return { list, configure, remove, start, stop, previewChangePort, applyChangePort };
+  /**
+   * Build 291: "restart Voice Studio" / any registered service. Stops what Pandesh started (its whole process tree),
+   * waits until the port is free, then starts it again. A service Pandesh did not start is never stopped: when the port
+   * is still held by someone else the restart says so and starts nothing.
+   */
+  async function restart(id: string, opts: { waitMs?: number; pollMs?: number; sleep?: (ms: number) => Promise<void> } = {}): Promise<{ restarted: boolean; reason?: string; port?: number }> {
+    const cfg = load();
+    const workload = findOrThrow(cfg, id);
+    if (!workload.launchCommand) return { restarted: false, reason: 'this workload has no configured launch command' };
+    const stopped = await stop(id);
+    const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const until = now() + (opts.waitMs ?? 15_000);
+    let holder = (await listenersByPort()).get(workload.assignedPort) ?? null;
+    while (holder && now() < until) {
+      await sleep(opts.pollMs ?? 500);
+      holder = (await listenersByPort()).get(workload.assignedPort) ?? null;
+    }
+    if (holder) {
+      return { restarted: false, reason: `port ${workload.assignedPort} is still in use by ${holder.processName ?? 'another process'} (pid ${holder.pid})${stopped.stopped ? '' : `; it was not stopped: ${stopped.reason ?? 'not started by Pandesh'}`}` };
+    }
+    const started = await start(id);
+    return started.started ? { restarted: true, port: started.port, ...(started.reason ? { reason: started.reason } : {}) } : { restarted: false, reason: started.reason };
+  }
+
+  return { list, configure, remove, start, stop, restart, previewChangePort, applyChangePort };
 }
 
 /** Build 288: one controller per data folder, shared by the Software & Services routes and tools that start a service. */

@@ -116,9 +116,11 @@ import { everydayToolCatalog } from './everydayToolCatalog';
 import { listWorkerOptions, findWorkerOption, resolveWorkerProfile } from '../../../../core/runtime/localCoreQuestion';
 import { probeDesktopLocalSpeech, transcribeDesktopUtterance, VOICE_VOCABULARY_FILE_NAME } from './desktopLocalSpeech';
 import { ensureVoiceVocabularyFile } from '../../../../core/attachments/parakeetEngine';
-import { parseTtsEngine, readHostPreferences, writeHostPreferences, type ReplyPersona, type TtsEngine } from './desktopHostPreferences';
+import { parseSpeechRate, parseTtsEngine, readHostPreferences, writeHostPreferences, type ReplyPersona, type TtsEngine } from './desktopHostPreferences';
 import { PocketTtsCancelled, PocketTtsEngine, probePocketTts } from './pocketTts';
-import { listVoiceStudioVoices, probeVoiceStudio, synthesizeVoiceStudio, voiceStudioConfigFromEnv } from './voiceStudioTts';
+import { listVoiceStudioVoices, probeVoiceStudio, synthesizeVoiceStudio, voiceStudioConfigFromEnv, type VoiceStudioConfig } from './voiceStudioTts';
+import { VoiceStudioService } from './voiceStudioService';
+import { KOKORO_BRITISH_VOICES, KokoroTtsEngine, kokoroPaths, parseKokoroVoice, probeKokoro, type KokoroPaths } from './kokoroTts';
 import { jarvisReply, parseJarvisCommand, resolveModelQuery, resolveVoiceName, type JarvisCommand } from './jarvisCommands';
 import {
   probeDesktopLocalSpeechResponse,
@@ -375,6 +377,11 @@ export class DesktopSession {
   private lastSpokenEngine: string | null = null;
   /** Build 262: a background Voice Studio warm-up is running. */
   private voiceStudioWarming = false;
+  /** Build 291: Kokoro CPU engine (started on first use), its last failure, and the last "another voice spoke" notice. */
+  private kokoroTts: KokoroTtsEngine | null = null;
+  private kokoroFailedAt = 0;
+  private kokoroLastError = '';
+  private lastVoiceNotice: string | null = null;
   private voiceConversationId: string | null = null;
   /** Jarvis Conversations rail (Checkpoint 1) — the conversation explicitly
    * opened/selected via the rail, persisted across restart. Distinct from
@@ -530,6 +537,9 @@ export class DesktopSession {
         const voice = this.voiceStudioVoice();
         this.localSpeechResponse = { capability: 'available', engine: `Voice Studio (${voiceStudioConfigFromEnv(process.env, voice).model})`, blocker: '', voices: [voice ?? 'default'] };
       }
+    } else if (preferred === 'kokoro' && probeKokoro(this.kokoroPaths()).ready) {
+      const voice = readHostPreferences(this.dataDir).kokoroVoice;
+      this.localSpeechResponse = { capability: 'available', engine: `Kokoro (${voice}, CPU)`, blocker: '', voices: [voice] };
     }
     return {
       ...this.localSpeechResponse,
@@ -772,34 +782,23 @@ export class DesktopSession {
         'Spoken interruption is unavailable while microphone capture is suppressed during playback.',
     });
     try {
-      const studio = await this.trySynthesizeVoiceStudio(text);
-      const pocket = studio ? null : await this.trySynthesizePocket(text);
+      const spoken = await this.synthesizeWithFallback(this.ttsPreference(), text);
       if (generation !== this.speakGeneration) {
         // Superseded or stopped while synthesizing: hand back nothing to play.
         return { wavBase64: '', engine: 'cancelled', synthesizeMs: Date.now() - started, cancelled: true };
       }
-      let wavBase64: string;
-      let engine: string;
-      if (studio) {
-        wavBase64 = studio.toString('base64');
-        engine = `voicestudio (${this.voiceStudioVoice() ?? 'default'})`;
-      } else if (pocket) {
-        wavBase64 = pocket.toString('base64');
-        engine = 'pocket-tts (CPU)';
-      } else {
-        const piper = synthesizeDesktopSpeech(this.options.productRoot, text);
-        wavBase64 = fs.readFileSync(piper.wavPath).toString('base64');
-        engine = piper.engine;
-      }
+      const wavBase64 = spoken.wav.toString('base64');
       const synthesizeMs = Date.now() - started;
-      this.lastSpokenEngine = engine;
+      this.lastSpokenEngine = spoken.engine;
+      this.lastVoiceNotice = spoken.notice ?? null;
       this.options.log?.(
-        `speakText: ${synthesizeMs}ms synth (engine=${engine}, chars=${text.length}, wavKB=${Math.round(wavBase64.length * 0.75 / 1024)})`,
+        `speakText: ${synthesizeMs}ms synth (engine=${spoken.engine}, chars=${text.length}, wavKB=${Math.round(wavBase64.length * 0.75 / 1024)})${spoken.notice ? ` notice="${spoken.notice}"` : ''}`,
       );
       return {
         wavBase64,
-        engine,
+        engine: spoken.engine,
         synthesizeMs,
+        ...(spoken.notice ? { notice: spoken.notice } : {}),
       };
     } catch (err) {
       if (generation !== this.speakGeneration) {
@@ -816,8 +815,82 @@ export class DesktopSession {
 
   private ttsPreference(): TtsEngine {
     const env = process.env.PANDESH_TTS_ENGINE?.trim().toLowerCase();
-    if (env === 'pocket' || env === 'piper' || env === 'voicestudio') return env;
+    if (env === 'pocket' || env === 'piper' || env === 'voicestudio' || env === 'kokoro') return env;
     return readHostPreferences(this.dataDir).ttsEngine;
+  }
+
+  private speechRate(): number {
+    return readHostPreferences(this.dataDir).speechRate;
+  }
+
+  private voiceStudioConfig(voice = this.voiceStudioVoice()): VoiceStudioConfig {
+    return { ...voiceStudioConfigFromEnv(process.env, voice), speed: this.speechRate() };
+  }
+
+  /** Build 291: Pandesh starts Voice Studio itself (when the owner registered it) and can restart it. */
+  private readonly voiceStudioService = new VoiceStudioService({
+    config: () => this.voiceStudioConfig(),
+    probe: (c) => probeVoiceStudio(c),
+    core: () => this.client ?? null,
+    log: (line) => this.options.log?.(line),
+  });
+
+  private kokoroPaths(): KokoroPaths { return kokoroPaths(this.options.productRoot); }
+
+  private kokoroEngine(): KokoroTtsEngine {
+    this.kokoroTts ??= new KokoroTtsEngine({ paths: this.kokoroPaths(), outDir: path.join(os.tmpdir(), 'karkedikha-tts'), log: this.options.log });
+    return this.kokoroTts;
+  }
+
+  private static engineLabel(engine: TtsEngine): string {
+    return engine === 'voicestudio' ? 'Voice Studio' : engine === 'kokoro' ? 'Kokoro' : engine === 'pocket' ? 'Pocket TTS' : 'Piper';
+  }
+
+  /**
+   * Build 291: the chosen engine speaks; when it cannot, the next one does and the result carries a one-sentence notice
+   * (owner's rule: never switch voices silently). Order: chosen → Kokoro (British, CPU) → Piper (always bundled).
+   */
+  private async synthesizeWithFallback(preferred: TtsEngine, text: string): Promise<{ wav: Buffer; engine: string; notice?: string }> {
+    const first = await this.trySynthesize(preferred, text);
+    if ('wav' in first) return first;
+    const chain: TtsEngine[] = preferred === 'kokoro' || preferred === 'piper' ? ['piper'] : ['kokoro', 'piper'];
+    for (const next of chain.filter((e) => e !== preferred)) {
+      const r = await this.trySynthesize(next, text);
+      if ('wav' in r) return { ...r, notice: `${DesktopSession.engineLabel(preferred)} ${first.why}, so ${DesktopSession.engineLabel(next)} spoke instead.` };
+    }
+    throw new Error(`${DesktopSession.engineLabel(preferred)} ${first.why}, and no backup voice could speak`);
+  }
+
+  private async trySynthesize(engine: TtsEngine, text: string): Promise<{ wav: Buffer; engine: string } | { why: string }> {
+    if (engine === 'voicestudio') return this.trySynthesizeVoiceStudio(text);
+    if (engine === 'kokoro') return this.trySynthesizeKokoro(text);
+    if (engine === 'pocket') {
+      const wav = await this.trySynthesizePocket(text);
+      return wav ? { wav, engine: 'pocket-tts (CPU)' } : { why: 'could not speak' };
+    }
+    try {
+      const piper = synthesizeDesktopSpeech(this.options.productRoot, text, process.env, this.speechRate());
+      try { return { wav: fs.readFileSync(piper.wavPath), engine: piper.engine }; } finally { fs.rmSync(piper.wavPath, { force: true }); }
+    } catch (err) {
+      return { why: `failed (${err instanceof Error ? err.message : String(err)})` };
+    }
+  }
+
+  private async trySynthesizeKokoro(text: string): Promise<{ wav: Buffer; engine: string } | { why: string }> {
+    const probe = probeKokoro(this.kokoroPaths());
+    if (!probe.ready) return { why: `is not available (${probe.blocker})` };
+    if (Date.now() - this.kokoroFailedAt < 30_000) return { why: `failed a moment ago (${this.kokoroLastError})` };
+    const voice = readHostPreferences(this.dataDir).kokoroVoice;
+    try {
+      const r = await this.kokoroEngine().synthesize(text, voice, this.speechRate());
+      this.options.log?.(`speakText: kokoro start=${r.startMs}ms synth=${r.ms}ms audio=${r.seconds}s (voice=${voice})`);
+      return { wav: r.wav, engine: `kokoro (${voice}, CPU)` };
+    } catch (err) {
+      this.kokoroFailedAt = Date.now();
+      this.kokoroLastError = err instanceof Error ? err.message : String(err);
+      this.options.log?.(`speakText: kokoro failed: ${this.kokoroLastError}`);
+      return { why: `failed (${this.kokoroLastError})` };
+    }
   }
 
   private voiceStudioVoice(): string | null {
@@ -842,6 +915,7 @@ export class DesktopSession {
     const prefs = readHostPreferences(this.dataDir);
     const engine = this.ttsPreference();
     if (engine === 'voicestudio') this.refreshVoiceStudioReachability();
+    const vs = this.voiceStudioService.getStatus();
     return {
       engine,
       voiceStudioVoice: prefs.voiceStudioVoice,
@@ -849,20 +923,85 @@ export class DesktopSession {
       voiceStudioUrl: voiceStudioConfigFromEnv(process.env, null).baseUrl,
       persona: prefs.replyPersona,
       lastSpokenEngine: this.lastSpokenEngine,
+      kokoroVoice: prefs.kokoroVoice,
+      kokoroVoices: [...KOKORO_BRITISH_VOICES],
+      kokoroBlocker: probeKokoro(this.kokoroPaths()).blocker,
+      speechRate: prefs.speechRate,
+      voiceStudioService: { state: vs.state, detail: vs.detail || this.lastVoiceNotice || '', registered: Boolean(vs.registeredId), home: vs.home },
     };
   }
 
   /** Build 260: Settings and the spoken commands change the engine, voice and persona here (durable host preferences). */
-  setVoiceSettings(patch: { engine?: string; voiceStudioVoice?: string | null; persona?: string }): DesktopVoiceSettings {
-    const next: Partial<{ ttsEngine: TtsEngine; voiceStudioVoice: string | null; replyPersona: ReplyPersona }> = {};
+  setVoiceSettings(patch: { engine?: string; voiceStudioVoice?: string | null; persona?: string; kokoroVoice?: string; speechRate?: number }): DesktopVoiceSettings {
+    const next: Partial<{ ttsEngine: TtsEngine; voiceStudioVoice: string | null; replyPersona: ReplyPersona; kokoroVoice: string; speechRate: number }> = {};
     if (patch.engine !== undefined) next.ttsEngine = parseTtsEngine(patch.engine);
     if (patch.voiceStudioVoice !== undefined) next.voiceStudioVoice = patch.voiceStudioVoice?.trim().slice(0, 80) || null;
     if (patch.persona !== undefined) next.replyPersona = patch.persona === 'butler' ? 'butler' : 'standard';
+    if (patch.kokoroVoice !== undefined) next.kokoroVoice = parseKokoroVoice(patch.kokoroVoice);
+    if (patch.speechRate !== undefined) next.speechRate = parseSpeechRate(patch.speechRate);
     writeHostPreferences(this.dataDir, next);
     if (next.ttsEngine === 'voicestudio') { this.voiceStudioFailedAt = 0; this.refreshVoiceStudioReachability(); this.warmVoiceStudio('selected'); }
     else if (patch.voiceStudioVoice !== undefined && this.ttsPreference() === 'voicestudio') this.warmVoiceStudio('voice changed');
+    if (next.ttsEngine === 'kokoro') { this.kokoroFailedAt = 0; this.warmKokoro('selected'); }
     this.emit({ kind: 'status', at: nowIso(), summary: 'Voice settings updated' });
     return this.getVoiceSettings();
+  }
+
+  /** Build 291: Settings → Voice "Let Pandesh start Voice Studio": registers it once, then starts it if it is down. */
+  async setUpVoiceStudio(): Promise<DesktopVoiceSettings> {
+    await this.voiceStudioService.register();
+    if (this.ttsPreference() === 'voicestudio') this.warmVoiceStudio('set up');
+    return this.getVoiceSettings();
+  }
+
+  /** Build 291: Settings → Voice "Restart Voice Studio" (and the spoken "restart Voice Studio"). */
+  async restartVoiceStudio(): Promise<DesktopVoiceSettings> {
+    this.voiceStudioFailedAt = 0;
+    const status = await this.voiceStudioService.restart();
+    if (status.state === 'ready') { this.voiceStudioReachable = true; this.warmVoiceStudio('restarted'); }
+    return this.getVoiceSettings();
+  }
+
+  /**
+   * Build 291: hear a voice before choosing it (Settings → Voice → Preview). Uses exactly that engine and voice, with no
+   * fallback: a preview that cannot be made says why instead of playing another voice.
+   */
+  async previewVoice(input: { engine?: string; voice?: string; text?: string }): Promise<{ wavBase64: string; engine: string; synthesizeMs: number }> {
+    const engine = parseTtsEngine(input.engine ?? this.ttsPreference());
+    const text = (input.text?.trim() || 'Good evening. Your ten o\'clock moved to eleven, and the report is ready when you are.').slice(0, 400);
+    const started = Date.now();
+    let r: { wav: Buffer; engine: string } | { why: string };
+    if (engine === 'kokoro' && input.voice) {
+      const voice = parseKokoroVoice(input.voice);
+      try { const k = await this.kokoroEngine().synthesize(text, voice, this.speechRate()); r = { wav: k.wav, engine: `kokoro (${voice}, CPU)` }; } catch (err) { r = { why: `failed (${err instanceof Error ? err.message : String(err)})` }; }
+    } else if (engine === 'voicestudio') {
+      const ok = await this.voiceStudioService.ensure('preview');
+      if (!ok.ok) r = { why: `is not available: ${this.voiceStudioService.getStatus().detail}` };
+      else {
+        try { r = { wav: await synthesizeVoiceStudio(this.voiceStudioConfig(input.voice ?? this.voiceStudioVoice()), text, undefined, 180_000), engine: 'voicestudio' }; } catch (err) { r = { why: `failed (${err instanceof Error ? err.message : String(err)})` }; }
+      }
+    } else {
+      r = await this.trySynthesize(engine, text);
+    }
+    if (!('wav' in r)) throw new Error(`${DesktopSession.engineLabel(engine)} ${r.why}`);
+    return { wavBase64: r.wav.toString('base64'), engine: r.engine, synthesizeMs: Date.now() - started };
+  }
+
+  /** Build 291: loads Kokoro once in the background so the first reply is warm (~1-2 s cold start). */
+  private warmKokoro(reason: string): void {
+    if (process.env.PANDESH_VOICE_WARMUP === '0' || process.env.VITEST) return;
+    if (!probeKokoro(this.kokoroPaths()).ready) return;
+    const started = Date.now();
+    void this.kokoroEngine().warm()
+      .then(() => this.options.log?.(`voice warm-up (${reason}): Kokoro ready in ${Date.now() - started}ms`))
+      .catch((err) => { this.kokoroFailedAt = Date.now(); this.kokoroLastError = String(err); this.options.log?.(`voice warm-up (${reason}): Kokoro failed: ${String(err)}`); });
+  }
+
+  /** Build 291: at app start, the chosen voice is made ready (Voice Studio started if registered, Kokoro loaded). */
+  private warmChosenVoice(reason: string): void {
+    const engine = this.ttsPreference();
+    if (engine === 'voicestudio') this.warmVoiceStudio(reason);
+    else if (engine === 'kokoro') this.warmKokoro(reason);
   }
 
   /**
@@ -874,12 +1013,13 @@ export class DesktopSession {
   private warmVoiceStudio(reason: string): void {
     if (process.env.PANDESH_VOICE_WARMUP === '0' || process.env.VITEST || this.voiceStudioWarming) return;
     if (this.ttsPreference() !== 'voicestudio') return;
-    const config = voiceStudioConfigFromEnv(process.env, this.voiceStudioVoice());
+    const config = this.voiceStudioConfig();
     this.voiceStudioWarming = true;
     const started = Date.now();
-    void probeVoiceStudio(config)
-      .then(async (up) => {
-        if (!up) { this.options.log?.(`voice warm-up (${reason}): Voice Studio is not answering; skipped`); return; }
+    // Build 291: not answering → Pandesh starts it (when registered), then loads the voice.
+    void this.voiceStudioService.ensure(`warm-up: ${reason}`)
+      .then(async (r) => {
+        if (!r.ok) { this.voiceStudioReachable = false; this.options.log?.(`voice warm-up (${reason}): Voice Studio not ready (${r.step}); skipped`); return; }
         await synthesizeVoiceStudio(config, 'Hello.', undefined, 180_000);
         this.voiceStudioReachable = true;
         this.voiceStudioFailedAt = 0;
@@ -889,25 +1029,32 @@ export class DesktopSession {
       .finally(() => { this.voiceStudioWarming = false; });
   }
 
-  /** Voice Studio WAV, or null to fall back to Piper (not selected, not answering, or failing). */
-  private async trySynthesizeVoiceStudio(text: string): Promise<Buffer | null> {
-    if (this.ttsPreference() !== 'voicestudio') return null;
-    // After a failure, go straight to Piper for a short cooldown instead of waiting on a dead service each reply.
-    if (Date.now() - this.voiceStudioFailedAt < 30_000) return null;
-    // Still loading the voice: Piper speaks now rather than making the person wait up to a minute.
-    if (this.voiceStudioWarming) { this.options.log?.('speakText: Voice Studio is still warming up; Piper speaks this one'); return null; }
-    const config = voiceStudioConfigFromEnv(process.env, this.voiceStudioVoice());
+  /**
+   * Voice Studio WAV, or the reason it cannot speak this piece (the caller says so and a backup voice speaks).
+   * Build 291: when it is down, Pandesh starts it in the background (registered service), so the next reply is in the
+   * chosen voice again; the current piece is never held for the ~30-90 s a cold start takes.
+   */
+  private async trySynthesizeVoiceStudio(text: string): Promise<{ wav: Buffer; engine: string } | { why: string }> {
+    const status = this.voiceStudioService.getStatus();
+    if (status.state === 'starting') return { why: 'is starting' };
+    // Still loading the voice: a backup speaks now rather than making the person wait up to a minute.
+    if (this.voiceStudioWarming) { this.options.log?.('speakText: Voice Studio is still loading its voice; a backup speaks this one'); return { why: 'is still loading its voice' }; }
+    // After a failure, go straight to the backup for a short cooldown instead of waiting on a dead service each reply.
+    if (Date.now() - this.voiceStudioFailedAt < 30_000) return { why: status.state === 'not_registered' ? 'is not running (Settings → Voice → Let Pandesh start Voice Studio)' : 'is not answering' };
+    const config = this.voiceStudioConfig();
     const started = Date.now();
     try {
       const wav = await synthesizeVoiceStudio(config, text);
       this.voiceStudioReachable = true;
       this.options.log?.(`speakText: voicestudio ${Date.now() - started}ms (model=${config.model}, voice=${config.voice})`);
-      return wav;
+      return { wav, engine: `voicestudio (${this.voiceStudioVoice() ?? 'default'})` };
     } catch (err) {
       this.voiceStudioFailedAt = Date.now();
       this.voiceStudioReachable = false;
-      this.options.log?.(`speakText: voicestudio failed, falling back to piper: ${String(err)}`);
-      return null;
+      const unreachable = /fetch failed|ECONNREFUSED|aborted|timed? ?out/i.test(String(err));
+      this.options.log?.(`speakText: voicestudio failed${unreachable ? ' (not answering); starting it' : ''}: ${String(err)}`);
+      if (unreachable) this.warmVoiceStudio('speech found it down');
+      return { why: unreachable ? 'is not running; Pandesh is starting it' : `failed (${err instanceof Error ? err.message : String(err)})` };
     }
   }
 
@@ -1773,6 +1920,8 @@ export class DesktopSession {
     this.coreBaseUrl = baseUrl;
     await client.start();
     void this.refreshGoogleCoreAccess();
+    // Build 291: the chosen voice is made ready at start (after a reboot Voice Studio was down until someone noticed).
+    this.warmChosenVoice('app start');
   }
 
   /**
@@ -3783,6 +3932,8 @@ export class DesktopSession {
     this.reminderScheduler = null;
     this.timerManager?.dispose();
     void this.pocketTts?.dispose();
+    void this.kokoroTts?.stop();
+    this.kokoroTts = null;
     this.pocketTts = null;
     this.client?.dispose();
     this.client = undefined;
@@ -5550,7 +5701,32 @@ export class DesktopSession {
       if (settings.engine !== 'piper') throw new Error('the voice setting did not save');
       return jarvisReply(this.replyPersona(), 'Back to my normal voice (Piper).', 'Back to my usual voice, sir (Piper). Reliable, if a touch understated.');
     }
+    if (command.kind === 'restart_voice_studio') {
+      if (!command.restart) {
+        const r = await this.voiceStudioService.ensure('asked to start');
+        if (!r.ok) throw new Error(this.voiceStudioService.getStatus().detail || 'Voice Studio did not start');
+        this.voiceStudioFailedAt = 0; this.voiceStudioReachable = true;
+        if (this.ttsPreference() === 'voicestudio') this.warmVoiceStudio('asked to start');
+        return r.started
+          ? jarvisReply(this.replyPersona(), 'Voice Studio was not running; I started it and it is answering.', 'Voice Studio is up and running, sir.')
+          : jarvisReply(this.replyPersona(), 'Voice Studio is already running.', 'Voice Studio was already up, sir. Eager as ever.');
+      }
+      const settings = await this.restartVoiceStudio();
+      const s = settings.voiceStudioService;
+      if (s.state !== 'ready') throw new Error(s.detail || 'Voice Studio did not come back');
+      return jarvisReply(this.replyPersona(), 'Voice Studio restarted and is answering.', 'Voice Studio is back on its feet, sir.');
+    }
     if (command.kind === 'switch_voice') {
+      // Build 291: Kokoro's British voices by name ("switch your voice to Lewis", "use the Kokoro voice").
+      const kokoro = /^kokoro$/.test(command.voice) ? 'bm_lewis' : KOKORO_BRITISH_VOICES.find((v) => v.slice(3) === command.voice.replace(/^kokoro\s+/, '').trim());
+      if (kokoro) {
+        const blocker = probeKokoro(this.kokoroPaths()).blocker;
+        if (blocker) throw new Error(`Kokoro cannot run on this PC: ${blocker}`);
+        const settings = this.setVoiceSettings({ engine: 'kokoro', kokoroVoice: kokoro });
+        if (settings.engine !== 'kokoro' || settings.kokoroVoice !== kokoro) throw new Error('the voice setting did not save');
+        const name = kokoro.slice(3).replace(/^./, (c) => c.toUpperCase());
+        return jarvisReply(this.replyPersona(), `Voice switched to ${name} (Kokoro, on the processor).`, `Voice switched to ${name}, sir. Rather more British, I think you'll find.`);
+      }
       const config = voiceStudioConfigFromEnv(process.env, null);
       const voices = await listVoiceStudioVoices(config);
       if (voices === null) {

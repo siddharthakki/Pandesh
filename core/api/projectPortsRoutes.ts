@@ -82,6 +82,15 @@ export function registerProjectPortsRoutes(router: Router<ApiContext, ApiResult>
     }
   });
 
+  router.post('/v1/project-ports/:id/restart', async (ctx, match) => {
+    requireHost(ctx);
+    try {
+      return ok(await controller.restart(match.params.id));
+    } catch (err) {
+      notFound(err);
+    }
+  });
+
   router.post('/v1/project-ports/:id/change-port/preview', async (ctx, match) => {
     requireHost(ctx);
     const b = asRecord(ctx.body);

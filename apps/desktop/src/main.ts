@@ -1478,16 +1478,40 @@ function registerIpc(): void {
     sendSnapshot();
     return result;
   });
-  ipcMain.handle(DESKTOP_CHANNELS.setVoiceSettings, (_event, patch: { engine?: string; voiceStudioVoice?: string | null; persona?: string }) => {
+  ipcMain.handle(DESKTOP_CHANNELS.setVoiceSettings, (_event, patch: { engine?: string; voiceStudioVoice?: string | null; persona?: string; kokoroVoice?: string; speechRate?: number }) => {
     if (!session) throw new Error('desktop session is not started');
     const p = patch && typeof patch === 'object' ? patch : {};
     const result = session.setVoiceSettings({
       ...(typeof p.engine === 'string' ? { engine: p.engine } : {}),
       ...(p.voiceStudioVoice === null || typeof p.voiceStudioVoice === 'string' ? { voiceStudioVoice: p.voiceStudioVoice } : {}),
       ...(typeof p.persona === 'string' ? { persona: p.persona } : {}),
+      ...(typeof p.kokoroVoice === 'string' ? { kokoroVoice: p.kokoroVoice } : {}),
+      ...(typeof p.speechRate === 'number' ? { speechRate: p.speechRate } : {}),
     });
     sendSnapshot();
     return result;
+  });
+  // Build 291: Settings → Voice: let Pandesh start Voice Studio (one click), restart it, and hear a voice before choosing.
+  ipcMain.handle(DESKTOP_CHANNELS.voiceStudioSetup, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    const result = await session.setUpVoiceStudio();
+    sendSnapshot();
+    return result;
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.voiceStudioRestart, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    const result = await session.restartVoiceStudio();
+    sendSnapshot();
+    return result;
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.previewVoice, async (_event, input: unknown) => {
+    if (!session) throw new Error('desktop session is not started');
+    const i = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+    return session.previewVoice({
+      engine: typeof i.engine === 'string' ? i.engine : undefined,
+      voice: typeof i.voice === 'string' ? i.voice : undefined,
+      text: typeof i.text === 'string' ? i.text : undefined,
+    });
   });
   ipcMain.handle(DESKTOP_CHANNELS.stopSpeaking, () => {
     if (!session) throw new Error('desktop session is not started');

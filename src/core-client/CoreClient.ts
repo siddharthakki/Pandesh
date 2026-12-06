@@ -695,6 +695,26 @@ export class CoreClient {
     return this.requestAsHost(`/v1/conversations/${encodeURIComponent(conversationId)}/authorizations`, { method: 'POST', body: input });
   }
 
+  /**
+   * Build 291: registered local services (Settings → Software & Services). The desktop host uses these to start or
+   * restart a service a feature needs (Voice Studio for speech); Core owns the process, so Stop works from either place.
+   */
+  async listProjectPorts(): Promise<{ workloads: Array<{ id: string; label: string; folder: string; assignedPort: number; status: string; supportsLifecycle: boolean }> }> {
+    return this.requestAsHost('/v1/project-ports');
+  }
+
+  async configureProjectPort(input: { id?: string; label: string; folder: string; kind: 'dev' | 'compose' | 'inference'; preferredPort?: number; launchCommand: { command: string; args: string[] } | null }): Promise<{ id: string; label: string; assignedPort: number }> {
+    return this.requestAsHost('/v1/project-ports', { method: 'POST', body: input });
+  }
+
+  async startProjectPort(id: string): Promise<{ started: boolean; reason?: string; port?: number }> {
+    return this.requestAsHost(`/v1/project-ports/${encodeURIComponent(id)}/start`, { method: 'POST', body: {} });
+  }
+
+  async restartProjectPort(id: string): Promise<{ restarted: boolean; reason?: string; port?: number }> {
+    return this.requestAsHost(`/v1/project-ports/${encodeURIComponent(id)}/restart`, { method: 'POST', body: {} });
+  }
+
   /** Build 262: Auto folders and "Search this PC" (every conversation, until the person turns them off). */
   async getFolderPermissions(): Promise<{ autoFolders: Array<{ id: string; folder: string | null; createdAt: string }>; readPc: boolean }> {
     return this.request('/v1/permission/folders');
