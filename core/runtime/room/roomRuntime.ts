@@ -12,7 +12,7 @@ import * as crypto from 'node:crypto';
 import type { CoreDatabase } from '../../db/connection';
 import { CoreError } from '../../domain/errors';
 import { getBridgeTask, getPairing, listCheckpoints, submitBridgeTask, type BridgePairing, type BridgeTaskRecord } from '../../domain/pandaBridge';
-import { pendingApproval } from '../../domain/bridgeApprovals';
+import { listApprovalEvents, pendingApproval } from '../../domain/bridgeApprovals';
 import { cancelBridgeTask, dispatchBridgeTask, redactPaths, refreshBridgeTask, type BridgeRuntime } from '../kandev/pandaBridge';
 import {
   PANDESH, ROOM_MAX_DEPTH_OWNER_PRESENT, ROOM_MEMBERS, ROOM_OWNER_PRESENT_MS, STATUS_LABEL, roomLimits, beginAssignment, claimReply, expressInterest, getMessage, getRoomTask,
@@ -229,6 +229,16 @@ async function syncReply(rt: BridgeRuntime, reply: RoomReply): Promise<void> {
     // A reply nobody will retry is not something for the owner's "Needs you": close it (and with it any hold on a worker slot).
     if (t.status === 'needs_attention') await cancelBridgeTask(rt, t.id, 'room').catch(() => undefined);
     postMessage(db, PANDESH, { body: `${label} could not answer: ${(t.result?.outcome?.summary ?? t.statusDetail ?? t.status).slice(0, 300)}`, clientRequestId: `reply-failed:${reply.id}`, replyTo: msg.id, depth: msg.depth, kind: 'system' });
+  } else if (t.status === 'awaiting_executor' && !pendingApproval(db, t.id)) {
+    // 2026-12-06: a card that expired (or was declined) leaves the bridge task waiting for an executor, which is not an end state,
+    // so the reply read "in the queue" for 12 hours. Nobody resubmits a mention reply: close it once and say why.
+    const events = listApprovalEvents(db, t.id);
+    const last = events[events.length - 1];
+    if (last?.event !== 'expired' && last?.event !== 'refused') return;
+    const why = last.event === 'expired' ? 'the approval card expired without an answer' : 'the approval card was declined';
+    updateReply(db, reply.id, { state: 'failed', detail: t.statusDetail ?? why });
+    await cancelBridgeTask(rt, t.id, 'room').catch(() => undefined);
+    postMessage(db, PANDESH, { body: `${label} did not answer: ${why}, so nothing was sent. Mention ${label} again to ask once more.`, clientRequestId: `reply-failed:${reply.id}`, replyTo: msg.id, depth: msg.depth, kind: 'system' });
   }
 }
 

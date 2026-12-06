@@ -341,6 +341,31 @@ describe('HTTP: who is speaking is proven, not claimed', () => {
     expect(owner.timings[answer.id]).toMatchObject({ finished: true, current: null, line: expect.stringMatching(/queue .* start .* answer \(model load \+ thinking\) .* check/) });
     expect(owner.limits.ownerPresent).toBe(true); // the owner just posted
   });
+
+  it('2026-12-06: a mention whose card expired leaves the queue once, says nothing was sent, and repeated reads write nothing', async () => {
+    // Live: two "Claude Code is in the queue · 715 min" lines; their cards had expired, the bridge task sat in awaiting_executor.
+    const { token: gptToken } = redeemPairingCode(db, { code: createPairingCode(db).code, label: 'ChatGPT connector (test)' });
+    const msg = (await call('POST', '/v1/room/messages', { pairing: gptToken, body: { body: '@claude please confirm', clientRequestId: 'gpt-expire-1' } })).json.message;
+    resetRoomSyncThrottle();
+    expect((await call('GET', '/v1/room?after=0', { host: true })).json.working).toHaveLength(1);
+    const bridgeTaskId = openReplies(db)[0]!.bridgeTaskId!;
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 31 * 60_000);
+      resetRoomSyncThrottle();
+      const room = (await call('GET', '/v1/room?after=0', { host: true })).json;
+      expect(room.working).toEqual([]);
+      expect(openReplies(db)).toEqual([]);
+      expect(getBridgeTask(db, bridgeTaskId).status).toBe('cancelled');
+      const said = () => listMessages(db, { after: 0, limit: 500 }).messages.filter(m => m.replyTo === msg.id && m.kind === 'system');
+      expect(said()).toHaveLength(1);
+      expect(said()[0]!.body).toBe('Claude Code did not answer: the approval card expired without an answer, so nothing was sent. Mention Claude Code again to ask once more.');
+      const before = snapshot();
+      for (let i = 0; i < 100; i++) { resetRoomSyncThrottle(); await call('GET', '/v1/room?after=0', { host: true }); }
+      expect(snapshot()).toBe(before);
+    } finally { vi.useRealTimers(); }
+  });
 });
 
 describe('Build 278: where a worker task\'s time went', () => {
