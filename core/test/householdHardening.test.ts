@@ -210,6 +210,29 @@ describe('companion listener over TLS', () => {
     }
   });
 
+  it('a port taken at startup is retried (bounded) and the companion listens once it is free', async () => {
+    const port = await freePort();
+    writeCompanionSettings(dir, { enabled: true, bind: 'loopback', port });
+    const blocker = net.createServer();
+    await new Promise<void>((r) => blocker.listen(port, '127.0.0.1', () => r()));
+    const logs: string[] = [];
+    const saved = CompanionServerController.retryMs;
+    CompanionServerController.retryMs = 50;
+    const controller = new CompanionServerController(db, dir, (l) => logs.push(l), fakeProtector());
+    try {
+      await controller.apply();
+      expect(controller.status().listening).toBe(false);
+      expect(logs.some((l) => /retry 1\/24/.test(l))).toBe(true);
+      await new Promise<void>((r) => blocker.close(() => r()));
+      for (let i = 0; i < 60 && !controller.status().listening; i++) await new Promise((r) => setTimeout(r, 50));
+      expect(controller.status()).toMatchObject({ listening: true, error: null });
+    } finally {
+      CompanionServerController.retryMs = saved;
+      await controller.close();
+      if (blocker.listening) blocker.close();
+    }
+  });
+
   it('does not listen when the vault cannot be opened', async () => {
     writeCompanionSettings(dir, { enabled: true, bind: 'loopback', port: await freePort() });
     const controller = new CompanionServerController(db, dir, () => undefined, null);

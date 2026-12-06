@@ -71,7 +71,9 @@ function Stop-Prod {
 }
 function Start-Prod {
   foreach ($v in 'ELECTRON_RUN_AS_NODE','GCM_INTERACTIVE','PSExecutionPolicyPreference') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
-  Start-Process -FilePath $env:ComSpec -ArgumentList '/c', "`"$prod\Launch-Pandesh.cmd`"" -WindowStyle Hidden
+  # 2026-12-06: started through explorer.exe so production is the signed-in user's own process, not a child of the agent
+  # session that ran the deploy (production died minutes after such a session ended).
+  Start-Process -FilePath "$env:WINDIR\explorer.exe" -ArgumentList "`"$prod\Launch-Pandesh.cmd`""
 }
 
 # 4. stop, copy, rewrite identity; ANY error from here restores the previous files and starts production again
