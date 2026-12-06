@@ -56,6 +56,27 @@ const DEFAULT_RANGE: ProjectPortsRange = { start: 4100, end: 4999 };
 
 function serviceNameFor(id: string): string { return `project-port:${id}`; }
 
+/**
+ * Build 291: the full path of a launch command ("powershell.exe", "uv", "node" → the file PATH resolves it to). The
+ * ownership check compares the running process's real executable path with the one recorded at start; a bare name never
+ * matched, so Stop and Restart refused the very process Pandesh had started (found live on Voice Studio, 2026-12-06).
+ */
+export function resolveExecutable(command: string, env: NodeJS.ProcessEnv, exists: (p: string) => boolean = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } }): string {
+  if (path.isAbsolute(command)) return command;
+  if (/[\\/]/.test(command)) return command;
+  const pathVar = env.PATH ?? env.Path ?? '';
+  const exts = process.platform === 'win32'
+    ? (path.extname(command) ? [''] : (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean))
+    : [''];
+  for (const dir of pathVar.split(path.delimiter).filter(Boolean)) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, command + ext);
+      if (exists(candidate)) return candidate;
+    }
+  }
+  return command;
+}
+
 /** The configurable range sequential allocation draws from: `KARKEDIKHA_PROJECT_PORTS_RANGE="start-end"`, else a fixed default distinct from the production port and the scratch dev ports. */
 export function defaultProjectPortsRange(env: NodeJS.ProcessEnv = process.env): ProjectPortsRange {
   const raw = env.KARKEDIKHA_PROJECT_PORTS_RANGE;
@@ -241,6 +262,7 @@ export interface ProjectPortsController {
   remove(id: string): void;
   start(id: string): Promise<{ started: boolean; reason?: string; port?: number }>;
   stop(id: string): Promise<{ stopped: boolean; reason?: string }>;
+  restart(id: string, opts?: { waitMs?: number; pollMs?: number; sleep?: (ms: number) => Promise<void> }): Promise<{ restarted: boolean; reason?: string; port?: number }>;
   previewChangePort(id: string, targetPort?: number): Promise<ChangePortPreviewResult>;
   applyChangePort(id: string, targetPort?: number): Promise<ChangePortApplyResult>;
 }
@@ -369,8 +391,9 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
       };
     }
     let child: ChildProcess;
+    const executable = resolveExecutable(launchCommand.command, env);
     try {
-      child = spawnFn(launchCommand.command, launchCommand.args, {
+      child = spawnFn(executable, launchCommand.args, {
         cwd: workload.folder,
         env: { ...env, PORT: String(workload.assignedPort) },
       });
@@ -379,7 +402,7 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
     }
     const pid = child.pid;
     if (!pid) return { started: false, reason: 'the launched process has no process id' };
-    manager.register({ name: serviceNameFor(id), port: workload.assignedPort, pid, ownedByPandesh: true, executable: launchCommand.command });
+    manager.register({ name: serviceNameFor(id), port: workload.assignedPort, pid, ownedByPandesh: true, executable });
     manager.recordOwnership({ pid, spawnedAtMs: now(), source: `project-ports:${id}` });
     // Verify ownership after bind: the port must now be listening as the
     // process Pandesh just started, not something else that raced it there.
@@ -454,7 +477,31 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
     return { ok: true, port: preview.port };
   }
 
-  return { list, configure, remove, start, stop, previewChangePort, applyChangePort };
+  /**
+   * Build 291: "restart Voice Studio" / any registered service. Stops what Pandesh started (its whole process tree),
+   * waits until the port is free, then starts it again. A service Pandesh did not start is never stopped: when the port
+   * is still held by someone else the restart says so and starts nothing.
+   */
+  async function restart(id: string, opts: { waitMs?: number; pollMs?: number; sleep?: (ms: number) => Promise<void> } = {}): Promise<{ restarted: boolean; reason?: string; port?: number }> {
+    const cfg = load();
+    const workload = findOrThrow(cfg, id);
+    if (!workload.launchCommand) return { restarted: false, reason: 'this workload has no configured launch command' };
+    const stopped = await stop(id);
+    const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const until = now() + (opts.waitMs ?? 15_000);
+    let holder = (await listenersByPort()).get(workload.assignedPort) ?? null;
+    while (holder && now() < until) {
+      await sleep(opts.pollMs ?? 500);
+      holder = (await listenersByPort()).get(workload.assignedPort) ?? null;
+    }
+    if (holder) {
+      return { restarted: false, reason: `port ${workload.assignedPort} is still in use by ${holder.processName ?? 'another process'} (pid ${holder.pid})${stopped.stopped ? '' : `; it was not stopped: ${stopped.reason ?? 'not started by Pandesh'}`}` };
+    }
+    const started = await start(id);
+    return started.started ? { restarted: true, port: started.port, ...(started.reason ? { reason: started.reason } : {}) } : { restarted: false, reason: started.reason };
+  }
+
+  return { list, configure, remove, start, stop, restart, previewChangePort, applyChangePort };
 }
 
 /** Build 288: one controller per data folder, shared by the Software & Services routes and tools that start a service. */

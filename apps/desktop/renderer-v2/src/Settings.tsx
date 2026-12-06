@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText, type AppMetadata, type Snapshot, type UpdateStatus } from './bridge';
 import { useComposerControls } from './ComposerControls';
 import { SystemPanel } from './SystemPanel';
 import { AUTO_MODEL, PERMISSION_LABELS, cloudAvailability, cloudChoices, modelLabel } from './composerModel';
 import {
-  CLOUD_BOUNDARY_NOTE, SETTINGS_SECTIONS, capabilityWords, cloudSelectionLabel, updateStatusText, usingCloud, voiceSummary, type SettingsSection, type Tone,
+  CLOUD_BOUNDARY_NOTE, SETTINGS_SECTIONS, capabilityWords, cloudSelectionLabel, updateStatusText, usingCloud, voiceSummary, kokoroVoiceLabel, type SettingsSection, type Tone,
 } from './settingsModel';
 
 const TONE: Record<Tone, string> = { ok: 'var(--verified-ink)', warn: 'var(--attention-ink)', danger: 'var(--danger-ink)', plain: 'var(--muted)' };
@@ -104,6 +104,31 @@ function VoiceSection({ snapshot, refresh, setNotice }: { snapshot: Snapshot | n
     setSaving(true); setNotice(null);
     try { await api.setVoiceSettings(patch); setNotice({ text: done }); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { setSaving(false); refresh(); }
   };
+  const act = async (work: () => Promise<unknown>, done: string) => {
+    setSaving(true); setNotice(null);
+    try { await work(); setNotice({ text: done }); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { setSaving(false); refresh(); }
+  };
+  // Build 291: hear a voice before choosing it. Exactly that engine and voice; if it cannot speak, the reason shows.
+  const previewEl = useRef<HTMLAudioElement | null>(null);
+  const [previewing, setPreviewing] = useState('');
+  const preview = async (engine: NonNullable<typeof v>['engine'], voice?: string) => {
+    const key = `${engine}:${voice ?? ''}`;
+    previewEl.current?.pause();
+    if (previewing === key) { setPreviewing(''); return; }
+    setPreviewing(key); setNotice(null);
+    try {
+      const r = await api.previewVoice({ engine, voice });
+      const bytes = Uint8Array.from(atob(r.wavBase64), (c) => c.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+      const el = new Audio(url); previewEl.current = el;
+      el.onended = () => { URL.revokeObjectURL(url); setPreviewing((p) => (p === key ? '' : p)); };
+      await el.play();
+      setNotice({ text: `Preview: ${r.engine}, made in ${(r.synthesizeMs / 1000).toFixed(1)} s.` });
+    } catch (err) { setPreviewing(''); setNotice({ text: errorText(err), error: true }); }
+  };
+  useEffect(() => () => previewEl.current?.pause(), []);
+  const svc = v?.voiceStudioService;
+  const rate = v?.speechRate ?? 1;
   return (
     <>
       <section className="card" aria-label="Spoken replies">
@@ -116,11 +141,46 @@ function VoiceSection({ snapshot, refresh, setNotice }: { snapshot: Snapshot | n
         <p className="settings-note" role="status" style={{ color: TONE[summary.tone] }}>{summary.status}</p>
         <fieldset className="settings-fieldset" disabled={saving || !v}>
           <legend>Engine</legend>
-          {([['piper', 'Piper (on this PC, always available)'], ['voicestudio', 'Voice Studio (natural voices; Piper if it is not running)'], ['pocket', 'Pocket TTS (CPU)']] as const).map(([id, label]) => (
+          {([
+            ['kokoro', 'Kokoro (British voices, runs on the processor; recommended)'],
+            ['voicestudio', 'Voice Studio (OmniVoice on the graphics card; Kokoro speaks while it starts)'],
+            ['piper', 'Piper (American, always available)'],
+            ['pocket', 'Pocket TTS (CPU)'],
+          ] as const).map(([id, label]) => (
             <label key={id}><input type="radio" name="v2-tts-engine" checked={v?.engine === id} onChange={() => void change({ engine: id }, `Spoken replies now use ${label.split(' (')[0]}.`)} /> {label}</label>
           ))}
         </fieldset>
-        <p className="settings-note">Say or type “switch your voice to &lt;name&gt;” to pick a Voice Studio voice, or “use your normal voice” to go back to Piper. Voice Studio’s default OmniVoice weights are licensed for non-commercial use only.</p>
+        {v?.engine === 'kokoro' || v?.kokoroVoices?.length ? (
+          <div className="settings-row" aria-label="Kokoro voice">
+            <span className="title" style={{ fontSize: 14 }}>Kokoro voice</span>
+            {v?.kokoroBlocker ? <p className="settings-note" style={{ color: TONE.warn }}>Kokoro cannot run: {v.kokoroBlocker}</p> : null}
+            <ul className="settings-modes">
+              {(v?.kokoroVoices ?? []).map((id) => (
+                <li key={id}>
+                  <label><input type="radio" name="v2-kokoro-voice" disabled={saving || Boolean(v?.kokoroBlocker)} checked={v?.kokoroVoice === id} onChange={() => void change({ kokoroVoice: id, engine: 'kokoro' }, `Kokoro now speaks as ${kokoroVoiceLabel(id)}.`)} /> {kokoroVoiceLabel(id)}</label>{' '}
+                  <button type="button" className="btn small" disabled={Boolean(v?.kokoroBlocker)} aria-pressed={previewing === `kokoro:${id}`} onClick={() => void preview('kokoro', id)}>{previewing === `kokoro:${id}` ? 'Stop' : 'Preview'}</button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        <div className="settings-row" aria-label="Speaking rate">
+          <label className="perm-expiry">Speaking rate{' '}
+            <select value={rate} disabled={saving || !v} onChange={(e) => void change({ speechRate: Number(e.target.value) }, `Speaking rate set to ${Math.round(Number(e.target.value) * 100)}%.`)}>
+              {[0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15].map((r) => <option key={r} value={r}>{r === 1 ? 'Normal' : `${Math.round(r * 100)}%`}</option>)}
+            </select>
+          </label>{' '}
+          <button type="button" className="btn small" disabled={!v} onClick={() => void preview(v!.engine)}>{previewing === `${v?.engine}:` ? 'Stop' : 'Preview the chosen voice'}</button>
+        </div>
+        <div className="settings-row" aria-label="Voice Studio service">
+          <span className="title" style={{ fontSize: 14 }}>Voice Studio service</span>
+          <p className="settings-note">{svc?.registered
+            ? `Pandesh may start Voice Studio when speech needs it, and restart it. ${svc.detail}`
+            : svc?.home ? `Found at ${svc.home}. Pandesh can start it when speech needs it, after one click.` : 'Voice Studio was not found on this PC. Register it in Software & Services to let Pandesh start it.'}</p>
+          {!svc?.registered && svc?.home ? <button type="button" className="btn small" disabled={saving} onClick={() => void act(() => api.setUpVoiceStudio(), 'Pandesh may now start Voice Studio when speech needs it.')}>Let Pandesh start Voice Studio</button> : null}
+          {svc?.registered ? <button type="button" className="btn small" disabled={saving} onClick={() => void act(() => api.restartVoiceStudio(), 'Voice Studio restarted.')}>Restart Voice Studio</button> : null}
+        </div>
+        <p className="settings-note">You can also say “switch your voice to Lewis” (or George, Daniel, Fable), “switch your voice to &lt;Voice Studio voice&gt;”, “restart Voice Studio”, or “use your normal voice”. When the chosen voice cannot speak, another one does and Pandesh says so. Voice Studio’s default OmniVoice weights are licensed for non-commercial use only.</p>
       </section>
       <section className="card" aria-label="Persona">
         <span className="title" style={{ fontSize: 16 }}>Jarvis butler</span>

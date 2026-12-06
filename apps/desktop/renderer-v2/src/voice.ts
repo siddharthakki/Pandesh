@@ -18,7 +18,7 @@ interface CaptureSession { done: Promise<Uint8Array | ArrayBuffer | null>; stop:
 interface CaptureModule { startVadUtteranceCapture(opts?: { onState?: (s: string) => void; onLevel?: (rms: number) => void; bargeGate?: (level: number, now: number) => boolean; onBargeIn?: () => void }): CaptureSession & { cancel?: () => void }; bytesToBase64(b: Uint8Array): string }
 interface VoiceApi {
   transcribeUtterance(wavBase64: string, voiceTurnId?: string): Promise<{ transcript: string; engine: string; review?: { required: boolean; reasons: string[] } }>;
-  speakText(text: string): Promise<{ wavBase64: string; engine: string; cancelled?: boolean }>;
+  speakText(text: string): Promise<{ wavBase64: string; engine: string; cancelled?: boolean; notice?: string }>;
   stopSpeaking(): Promise<unknown>;
   markPlaybackFinished(): Promise<unknown>;
   setVoiceMode(enabled: boolean): Promise<unknown>;
@@ -97,6 +97,18 @@ export function useVoice(opts: {
 
   const stopListening = async () => { listenGen.current++; const s = session.current; session.current = null; setState('idle'); setDetail('Stopped listening. Nothing was sent.'); if (s) await s.stop().catch(() => undefined); };
 
+  /**
+   * Build 291: when the chosen voice could not speak and a backup did, say so once per reply (owner's rule: never switch
+   * voices silently). The host words it ("Voice Studio is starting, so Kokoro spoke instead.").
+   */
+  const noticed = useRef(-1);
+  const showNotice = (gen: number, notice: string | undefined) => {
+    if (!notice || noticed.current === gen || gen !== generation.current) return;
+    noticed.current = gen;
+    setDetail(notice);
+    console.info(`[voice] stage=engine_fallback notice="${notice}"`);
+  };
+
   /** Plays one WAV; resolves when it ends (true) or fails (false). */
   const play = (wavBase64: string, gen: number) => new Promise<boolean>((resolve) => {
     const bytes = Uint8Array.from(atob(wavBase64), (c) => c.charCodeAt(0));
@@ -134,6 +146,7 @@ export function useVoice(opts: {
       for (let i = 0; i < pieces.length; i++) {
         const r = await next;
         if (gen !== generation.current || r.cancelled) return;
+        showNotice(gen, r.notice);
         if (i + 1 < pieces.length) next = vapi.speakText(pieces[i + 1]);
         const ok = await play(r.wavBase64, gen);
         if (gen !== generation.current) return;
@@ -150,7 +163,7 @@ export function useVoice(opts: {
    * sentences finished so far (made into speech one piece ahead of playback), and `streamEnd` closes it once the answer is
    * complete. Interrupting (stopSpeaking, a new speak) ends the stream like any reply.
    */
-  const stream = useRef<{ gen: number; queue: string[]; ended: boolean; running: boolean; prefetch: { text: string; p: Promise<{ wavBase64: string; cancelled?: boolean }> } | null } | null>(null);
+  const stream = useRef<{ gen: number; queue: string[]; ended: boolean; running: boolean; prefetch: { text: string; p: Promise<{ wavBase64: string; cancelled?: boolean; notice?: string }> } | null } | null>(null);
   const finishStream = (gen: number, ok: boolean) => {
     if (gen !== generation.current) return;
     stream.current = null; audio.current = null;
@@ -168,6 +181,7 @@ export function useVoice(opts: {
         s.prefetch = null;
         const r = await p;
         if (s.gen !== generation.current || r.cancelled) return;
+        showNotice(s.gen, r.notice);
         if (s.queue.length) s.prefetch = { text: s.queue[0], p: vapi.speakText(s.queue[0]) };
         const ok = await play(r.wavBase64, s.gen);
         if (s.gen !== generation.current) return;
