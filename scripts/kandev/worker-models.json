@@ -1,6 +1,6 @@
 {
   "_note": "Build 275. Local worker models Pandesh creates in Ollama when missing (no download: a tag over a model already on this PC). The OpenCode worker default (opencode-worker.json 'model') is the owner-approved primary model at Pandesh's own 32k context, so a worker shares the model Pandesh keeps loaded instead of reloading it or swapping in a second 27B model. Change models here and in opencode-worker.json only.",
   "ollama": {
-    "gemma4:26b-a4b-it-qat-ctx32k": { "from": "gemma4:26b-a4b-it-qat", "num_ctx": 32768 }
+    "gemma4:26b-a4b-ud-q4kxl-ctx32k": { "from": "hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL", "num_ctx": 32768 }
   }
 }

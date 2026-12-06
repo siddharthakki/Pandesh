@@ -8,7 +8,10 @@
  * attempt (a different family); the 12B is the light fallback for when a GPU-heavy job needs the memory. All three have
  * vision, so image and screenshot turns stay on the list.
  */
-export const AUTO_PRIMARY_MODEL = 'gemma4:26b-a4b-it-qat';
+// Build 293 (owner, 2026-12-06): unsloth's UD-Q4_K_XL build of the same Gemma 4 26B-A4B QAT replaces the official Ollama tag
+// (removed from the PC). Live eval on an isolated Core, 11 everyday scenarios each: unsloth 11/11, official QAT 10/11 pinned
+// and 9/11 under Auto; same warm speed; unsloth needs ~1.9 GB less VRAM at 32K context.
+export const AUTO_PRIMARY_MODEL = 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL';
 export const AUTO_RETAINED_MODEL = 'qwen3.8:27b-mtp-q4_K_M';
 export const AUTO_FALLBACK_MODEL = 'gemma4:12b';
 

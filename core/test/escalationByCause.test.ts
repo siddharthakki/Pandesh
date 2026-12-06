@@ -18,7 +18,7 @@ import { maybeAutoReroute } from '../runtime/autoRerouteRuntime';
 import { FailureCooldowns } from '../platform/autoReroute';
 
 const G12 = 'gemma4:12b';
-const G26 = 'gemma4:26b-a4b-it-qat';
+const G26 = 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL';
 const Q27 = 'qwen3.8:27b-mtp-q4_K_M';
 const INSTALLED: InstalledModel[] = [
   { name: G12, paramsB: 11.9, capabilities: ['completion', 'vision', 'tools', 'thinking'] },

@@ -22,7 +22,7 @@ const INSTALLED: InstalledModel[] = [
   { name: 'gemma4:12b', paramsB: 11.9, capabilities: ['completion', 'vision', 'tools', 'thinking'] },
   { name: 'qwen3.8:27b-mtp-q4_K_M', paramsB: 27.3, capabilities: ['completion', 'vision', 'tools', 'thinking'] },
   { name: 'qwen3-coder:swift-27b', paramsB: 27.3, capabilities: ['tools', 'thinking', 'completion', 'vision'] },
-  { name: 'gemma4:26b-a4b-it-qat', paramsB: 25.2, capabilities: ['completion', 'vision', 'tools', 'thinking'] },
+  { name: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL', paramsB: 25.2, capabilities: ['completion', 'vision', 'tools', 'thinking'] },
   { name: 'gpt-oss:20b', paramsB: 20.9, capabilities: ['completion', 'tools', 'thinking'] },
   { name: 'qwen9b-fixed:latest', paramsB: 8.95, capabilities: ['tools', 'thinking', 'completion', 'vision'] },
   { name: 'hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M', paramsB: 27.3, capabilities: ['completion', 'tools'] },
@@ -35,21 +35,21 @@ describe('planEscalation', () => {
   // C1 (Build 236): only the approved models, in the approved order; never a larger or coder-named unapproved model.
   it('goes from gemma4:12b to the next approved model, whatever the request, never to an unapproved coder', () => {
     expect(planEscalation({ ...base, usedModels: ['gemma4:12b'], requestText: 'Go ahead and build it. I want a working widget please' }))
-      .toMatchObject({ kind: 'escalate', model: 'gemma4:26b-a4b-it-qat' });
+      .toMatchObject({ kind: 'escalate', model: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL' });
     expect(planEscalation({ ...base, usedModels: ['gemma4:12b'], requestText: 'Summarise these meeting notes for me' }))
-      .toMatchObject({ kind: 'escalate', model: 'gemma4:26b-a4b-it-qat' });
+      .toMatchObject({ kind: 'escalate', model: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL' });
   });
 
   it('never picks an unapproved model of the same size by its name (the Qwen3.8 adapter on the owner\'s PC)', () => {
     const withAdapter = [...INSTALLED, { name: 'hf.co/prithivMLmods/Qwen3.8-27B-pi-adapted-GGUF:Q4_K_M', paramsB: 27.3, capabilities: ['completion', 'vision', 'tools', 'thinking'] }];
-    expect(planEscalation({ ...base, installed: withAdapter, usedModels: ['gemma4:26b-a4b-it-qat'], requestText: 'Summarise my week' }))
+    expect(planEscalation({ ...base, installed: withAdapter, usedModels: ['hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL'], requestText: 'Summarise my week' }))
       .toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
   });
 
   it('never steps down; with no approved model left it reports the limitation', () => {
-    const plan = planEscalation({ ...base, usedModels: ['gemma4:12b', 'gemma4:26b-a4b-it-qat'], escalationsSoFar: 1, requestText: 'build it' });
+    const plan = planEscalation({ ...base, usedModels: ['gemma4:12b', 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL'], escalationsSoFar: 1, requestText: 'build it' });
     expect(plan).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
-    expect(planEscalation({ ...base, usedModels: ['gemma4:12b', 'gemma4:26b-a4b-it-qat', 'qwen3.8:27b-mtp-q4_K_M'], escalationsSoFar: 1, requestText: 'build it' }))
+    expect(planEscalation({ ...base, usedModels: ['gemma4:12b', 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL', 'qwen3.8:27b-mtp-q4_K_M'], escalationsSoFar: 1, requestText: 'build it' }))
       .toEqual({ kind: 'exhausted', reason: 'qwen3.8:27b-mtp-q4_K_M was already the strongest approved model on this PC that can do this task' });
     const onlyUnapproved = INSTALLED.filter((m) => m.name === 'gemma4:12b' || m.name === 'qwen3-coder:swift-27b');
     expect(planEscalation({ ...base, installed: onlyUnapproved, usedModels: ['gemma4:12b'], requestText: 'build it' }))
@@ -60,23 +60,23 @@ describe('planEscalation', () => {
   it('says the failing model was already the strongest, not that others do not fit', () => {
     const GiB = 1024 ** 3;
     const sized = INSTALLED.map((m) => ({ ...m, estimatedBytes: m.paramsB > 25 ? 40 * GiB : 10 * GiB }));
-    const plan = planEscalation({ ...base, installed: sized, gpuBudgetBytes: 16 * GiB, usedModels: ['gemma4:26b-a4b-it-qat', 'qwen3.8:27b-mtp-q4_K_M'], escalationsSoFar: 1, requestText: 'Jot down: buy toner' });
+    const plan = planEscalation({ ...base, installed: sized, gpuBudgetBytes: 16 * GiB, usedModels: ['hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL', 'qwen3.8:27b-mtp-q4_K_M'], escalationsSoFar: 1, requestText: 'Jot down: buy toner' });
     expect(plan).toEqual({ kind: 'exhausted', reason: 'qwen3.8:27b-mtp-q4_K_M was already the strongest approved model on this PC that can do this task' });
   });
 
   it('a larger model that cannot do the task (no vision) is not reported as "does not fit"', () => {
     const GiB = 1024 ** 3;
     const installed: InstalledModel[] = [
-      { name: 'gemma4:26b-a4b-it-qat', paramsB: 25.2, capabilities: ['completion', 'vision', 'tools'], estimatedBytes: 16 * GiB },
+      { name: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL', paramsB: 25.2, capabilities: ['completion', 'vision', 'tools'], estimatedBytes: 16 * GiB },
       { name: 'qwen3.8:27b-mtp-q4_K_M', paramsB: 27.3, capabilities: ['completion', 'tools'], estimatedBytes: 60 * GiB },
     ];
-    const plan = planEscalation({ ...base, installed, needsVision: true, gpuBudgetBytes: 20 * GiB, usedModels: ['gemma4:26b-a4b-it-qat'], requestText: 'describe the photo' });
-    expect(plan).toEqual({ kind: 'exhausted', reason: 'gemma4:26b-a4b-it-qat was already the strongest approved model on this PC that can do this task' });
+    const plan = planEscalation({ ...base, installed, needsVision: true, gpuBudgetBytes: 20 * GiB, usedModels: ['hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL'], requestText: 'describe the photo' });
+    expect(plan).toEqual({ kind: 'exhausted', reason: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL was already the strongest approved model on this PC that can do this task' });
   });
 
   it('stops at the limit and respects tools and vision needs', () => {
     expect(planEscalation({ ...base, usedModels: ['gemma4:12b'], escalationsSoFar: 2, requestText: 'x' }).kind).toBe('exhausted');
-    expect(planEscalation({ ...base, needsVision: true, usedModels: ['gpt-oss:20b'], requestText: 'describe' })).toMatchObject({ model: 'gemma4:26b-a4b-it-qat' });
+    expect(planEscalation({ ...base, needsVision: true, usedModels: ['gpt-oss:20b'], requestText: 'describe' })).toMatchObject({ model: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL' });
     expect(planEscalation({ ...base, installed: INSTALLED.filter((m) => m.name === 'gemma4:12b'), usedModels: ['gemma4:12b'], requestText: 'x' }).kind).toBe('exhausted');
   });
 
@@ -96,7 +96,7 @@ describe('C4: the inventory survives a brief Ollama outage, boundedly, and never
     showFails = 0;
     server = http.createServer((req, res) => {
       const send = (status: number, obj: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
-      if (req.url?.startsWith('/api/tags')) return send(200, { models: [{ name: 'gemma4:26b-a4b-it-qat', size: 15e9, details: { parameter_size: '25.2B' } }] });
+      if (req.url?.startsWith('/api/tags')) return send(200, { models: [{ name: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL', size: 15e9, details: { parameter_size: '25.2B' } }] });
       if (req.url?.startsWith('/api/show')) { if (showFails > 0) { showFails -= 1; return send(500, {}); } return send(200, { capabilities: ['completion', 'tools', 'vision'], model_info: {} }); }
       res.writeHead(404); res.end();
     });
@@ -107,9 +107,9 @@ describe('C4: the inventory survives a brief Ollama outage, boundedly, and never
 
   it('reuses the last list while Ollama does not answer, until the bound or an invalidation', async () => {
     const t0 = Date.now();
-    expect((await localInstalledModels(url, t0))?.map((m) => m.name)).toEqual(['gemma4:26b-a4b-it-qat']);
+    expect((await localInstalledModels(url, t0))?.map((m) => m.name)).toEqual(['hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL']);
     await new Promise<void>((r) => server.close(() => r()));
-    expect((await localInstalledModels(url, t0 + 60_000))?.map((m) => m.name)).toEqual(['gemma4:26b-a4b-it-qat']);
+    expect((await localInstalledModels(url, t0 + 60_000))?.map((m) => m.name)).toEqual(['hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL']);
     expect(await localInstalledModels(url, t0 + INVENTORY_MAX_STALE_MS + 1)).toBeUndefined();
     invalidateLocalModelInventory();
     expect(await localInstalledModels(url, t0 + 60_000)).toBeUndefined();
@@ -158,7 +158,7 @@ describe('maybeEscalate', () => {
   // Build 252 (scratch 2026-12-02, the Rubik's cube): a stand-in written to the folder, or a build that ended PARTLY DONE
   // because the requested file is missing, is handed to a stronger model when only workspace files were touched.
   it('a stand-in build (built_incomplete) escalates to the next stronger model', async () => {
-    const first = submit('Build a single-file web page rubik_cube.html in my folder', 'ollama', 'gemma4:26b-a4b-it-qat');
+    const first = submit('Build a single-file web page rubik_cube.html in my folder', 'ollama', 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
     tool(first, 'write_file');
     db.run("UPDATE attempts SET status = 'completed' WHERE id = ?", [first]);
     recordRuntimeEvent(db, { domain: 'attempt', entityId: first, eventType: 'turn_unfinished', actor: 'test', metadata: { reason: 'built_incomplete' } });
@@ -168,14 +168,14 @@ describe('maybeEscalate', () => {
   });
 
   it('a PARTLY DONE build (requested file missing) escalates; one that changed something outside the folder does not', async () => {
-    const first = submit('Build a single-file web page rubik_cube.html in my folder', 'ollama', 'gemma4:26b-a4b-it-qat');
+    const first = submit('Build a single-file web page rubik_cube.html in my folder', 'ollama', 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
     tool(first, 'create_design');
     db.run("UPDATE attempts SET status = 'failed', failureReason = 'Partly done: still missing rubik_cube.html' WHERE id = ?", [first]);
     const next = await maybeEscalate(deps(), first);
     expect(getAttemptContext(db, next!.id).selectedModel).toBe('qwen3.8:27b-mtp-q4_K_M');
     expect(chat().at(-1)).toMatch(/the requested file was not created \(missing rubik_cube\.html\)/);
 
-    const sent = submit('Write report.md and email it to the team', 'ollama', 'gemma4:26b-a4b-it-qat');
+    const sent = submit('Write report.md and email it to the team', 'ollama', 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
     tool(sent, 'gmail_send');
     db.run("UPDATE attempts SET status = 'failed', failureReason = 'Partly done: still missing report.md' WHERE id = ?", [sent]);
     const outward = { ...deps(), isMutatingTool: (t: string) => t === 'write_file' || t === 'gmail_send' };
@@ -190,9 +190,9 @@ describe('maybeEscalate', () => {
     const second = await maybeEscalate(deps(), first);
     expect(second).toBeDefined();
     const ctx2 = getAttemptContext(db, second!.id);
-    expect(ctx2.selectedModel).toBe('gemma4:26b-a4b-it-qat');
+    expect(ctx2.selectedModel).toBe('hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
     expect(ctx2.retryGuidance).toMatch(/gemma4:12b did not finish it: nothing was built.*It ran: navigate_to, web_research ×2/);
-    expect(chat().at(-1)).toMatch(/\*\*gemma4:12b did not finish this:\*\* nothing was built.*Continuing with \*\*gemma4:26b-a4b-it-qat\*\*/);
+    expect(chat().at(-1)).toMatch(/\*\*gemma4:12b did not finish this:\*\* nothing was built.*Continuing with \*\*hf\.co\/unsloth\/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL\*\*/);
     // Asking again for the same attempt does not start a second successor.
     expect(await maybeEscalate(deps(), first)).toBeUndefined();
 
@@ -204,7 +204,7 @@ describe('maybeEscalate', () => {
     expect(await maybeEscalate(deps(), third!.id)).toBeUndefined();
     const report = chat().at(-1)!;
     expect(report).toMatch(/^\*\*This request is not done\.\*\*/);
-    expect(report).toMatch(/\*\*gemma4:12b\*\*: nothing was built.*\n- \*\*gemma4:26b-a4b-it-qat\*\*.*\n- \*\*qwen3.8:27b-mtp-q4_K_M\*\*/);
+    expect(report).toMatch(/\*\*gemma4:12b\*\*: nothing was built.*\n- \*\*hf\.co\/unsloth\/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL\*\*.*\n- \*\*qwen3.8:27b-mtp-q4_K_M\*\*/);
     expect(report).toMatch(/A cloud model is never used without your OK/);
   });
 
@@ -297,7 +297,7 @@ describe('maybeEscalate', () => {
     const failed = submit('Write me a python script that lists my files');
     db.run("UPDATE attempts SET status = 'failed', failureReason = 'timeout waiting for the model' WHERE id = ?", [failed]);
     const next = await maybeEscalate(deps(), failed);
-    expect(getAttemptContext(db, next!.id).selectedModel).toBe('gemma4:26b-a4b-it-qat');
+    expect(getAttemptContext(db, next!.id).selectedModel).toBe('hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
   });
 
   it('asks before any cloud use, and hands the task over only after "yes"', async () => {
@@ -332,7 +332,7 @@ describe('maybeEscalate', () => {
     expect(ctx.selectedProvider).toBe('orcarouter');
     expect(ctx.selectedModel).toBe('z-ai/glm-5.3-flash-free');
     expect(ctx.modelSelection).toMatchObject({ cloudChatApproved: true, cloudChatSource: 'approved_offer', cloudSpend: { mode: 'FREE_ONLY', modelFreeness: 'free' } });
-    expect(ctx.retryGuidance).toMatch(/local models gemma4:12b, gemma4:26b-a4b-it-qat, qwen3\.8:27b-mtp-q4_K_M did not finish it/);
+    expect(ctx.retryGuidance).toMatch(/local models gemma4:12b, hf\.co\/unsloth\/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL, qwen3\.8:27b-mtp-q4_K_M did not finish it/);
     // Answered once: the offer is no longer pending.
     expect(pendingCloudOffer(db, conversationId, getAttempt(db, submit('yes')).requestId)).toBeNull();
 

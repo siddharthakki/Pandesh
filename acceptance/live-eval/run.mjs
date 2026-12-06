@@ -36,7 +36,8 @@ for (const s0 of picked.flatMap((x) => Array.from({ length: reps }, (_, k) => ({
   const ws = path.join(ROOT, 'ws', s.id.replace('#', '_')).replace(/\\/g, '/');
   fs.rmSync(ws, { recursive: true, force: true }); fs.mkdirSync(ws, { recursive: true });
   if (s.setup) await s.setup(ws);
-  const ctx = { ws, shared, turn: (conv, msg, o = {}) => coreTurn(conv, msg, { policy: standardPolicy(ws), workspace: ws, ...o, ...(o.workspace === null ? { workspace: undefined } : {}) }) };
+  // EVAL_MODEL pins every turn to one Ollama model (model comparisons); unset keeps Core's own auto selection.
+  const ctx = { ws, shared, turn: (conv, msg, o = {}) => coreTurn(conv, msg, { policy: standardPolicy(ws), workspace: ws, ...(process.env.EVAL_MODEL ? { model: process.env.EVAL_MODEL } : {}), ...o, ...(o.workspace === null ? { workspace: undefined } : {}) }) };
   const t0 = Date.now(); let res;
   try { res = await s.run(ctx); } catch (e) { res = { turns: [], ok: false, notes: `HARNESS ERROR: ${String(e.stack ?? e).slice(0, 400)}`, error: true }; }
   const primary = res.primary ?? res.turns[res.turns.length - 1] ?? {};

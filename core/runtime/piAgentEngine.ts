@@ -1,3 +1,4 @@
+import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
 import { claimedOutputFiles, leadStatusLine, withholdUnsupportedActionClaims } from './actionClaims';
 import { conversationHandleRegistry, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
 import { collectCapabilityEvidence, isSelfAssessmentQuestion, parseConnectorLines, renderCapabilityEvidence, withholdUnbackedCapabilityClaims, type CapabilityEvidence } from './selfAssessment';
@@ -6370,14 +6371,12 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       return false;
     }
 
+    // Build 293: the shared extractor (core/shared/weatherLocation.ts), also used by the desktop host. A two-place comparison
+    // stays "A and B", which get_weather splits itself; anything else is one place or nothing (never the rest of the sentence).
     function extractWeatherLocation(text: string): string | null {
-      const match = text.match(/\b(?:weather|forecast|temperature)(?:\s+(?:in|for|at))?\s+([A-Za-z\s,.-]+?)(?:\?|$|\.|\!)/i)
-        ?? text.match(/\b(?:in|for|at)\s+([A-Za-z\s,.-]+?)(?:\s+(?:weather|forecast))/i);
-      if (match && match[1]) {
-        const loc = match[1].trim().replace(/\b(?:today|tomorrow|now|currently|this week|right now|evening|morning|tonight)\b/gi, '').trim();
-        if (loc.length >= 2 && loc.length <= 100) return loc;
-      }
-      return null;
+      const comparison = extractWeatherComparison(text);
+      if (comparison) return `${comparison.locationA} and ${comparison.locationB}`;
+      return extractSharedWeatherLocation(text);
     }
 
     function resolveWeatherLocation(text: string): string | null {

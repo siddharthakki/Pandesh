@@ -4,6 +4,7 @@
  */
 
 import { hasSoftwareBuildIntent } from '../../../../core/domain/softwareIntent';
+import { extractWeatherComparison, extractWeatherLocation } from '../../../../core/shared/weatherLocation';
 
 /** Host-side stand-in id used before Core has created a conversation (image/video turns). It is never a Core conversation. */
 export const PLACEHOLDER_CONVERSATION_PREFIX = 'image_';
@@ -222,8 +223,6 @@ function stripImageInstructions(subject: string): string {
 const WEATHER_NOUN = /\b(weather|temperature|forecast|rain(?:ing|y)?|snow(?:ing|y)?|humidity)\b/i;
 const MAKES_SOMETHING = /\b(?:create|set up|add|make|build|write|draft|organi[sz]e|plan)\b[^.?!]{0,80}\b(?:projects?|tasks?|checklist|list|dashboard|report|file|document|app|script|page|notes?)\b|\b(?:projects?|tasks?|checklist)\s*:/i;
 const ASKS_ABOUT_WEATHER = /\b(?:what(?:'s| is| will)|how(?:'s| is)|will it|is it (?:going to )?|tell me|check|show me)\b[^.?!]{0,25}\b(?:the )?(?:weather|temperature|forecast|rain|snow)\b[^.?!]{0,40}\b(?:in|for|at|today|tomorrow|tonight|now)\b/i;
-const WEATHER_LOCATION_PHRASE =
-  /\b(?:weather|temperature|forecast|rain(?:ing|y)?|snow(?:ing|y)?)\b(?:\s+\w+)*?\s+(?:in|for|at)\s+([a-z\u00C0-\u024F][a-z\u00C0-\u024F\s.',-]*?)(?=\s+(?:right now|today|tonight|tomorrow|currently|now|this (?:week|morning|afternoon|evening|weekend)|for (?:today|tonight|tomorrow|now|this)|please)\b|[?.!]|$)/i;
 
 /** A temperature that is not the weather: a room sensor, a device, food, a body (micro-test DEV-018). */
 const NOT_WEATHER_TEMPERATURE = /\b(?:room|indoor|inside|sensor|thermostat|cpu|gpu|processor|graphics card|drive|disk|ssd|battery|laptop|pc|computer|device|oven|fridge|freezer|water|body|fever|engine|coffee|tea|milk|oil)\b[^.?!]{0,30}\btemperature\b|\btemperature\b[^.?!]{0,30}\b(?:sensor|reading|room|cpu|gpu|pc|computer|device|oven|fridge|freezer|body|water|engine|coffee|tea|milk|oil|bake|baking|cook|cooking)\b/i;
@@ -259,35 +258,12 @@ export function detectWeatherIntent(text: string, lastLocation?: string | null):
   return false;
 }
 
-/** Extracts the place name from a weather question ("what's the weather in
- * Ulm?" -> "Ulm"). Returns null when no location phrase is found — the
- * caller must ask the user rather than guess a location. */
-export function extractWeatherLocation(text: string): string | null {
-  const match = WEATHER_LOCATION_PHRASE.exec(text.trim());
-  let location = match?.[1]?.trim();
-  if (location) {
-    location = location.replace(/,\s*$/, '').trim();
-    return location.length <= 200 ? location : null;
-  }
-  return null;
-}
-
-export function extractWeatherComparison(text: string): { locationA: string; locationB: string } | null {
-  const match = text.match(/\bcompare\s+(?:the\s+)?(?:today'?s\s+)?weather\s+(?:between|in|for)?\s+([A-Za-z\u00C0-\u024F\s.,-]+?)\s+(?:and|vs\.?|versus)\s+([A-Za-z\u00C0-\u024F\s.,-]+?)(?=[.?!\n]|$)/i)
-    || text.match(/\bweather\s+in\s+([A-Za-z\u00C0-\u024F\s.,-]+?)\s+(?:and|vs\.?|versus)\s+(?:in\s+)?([A-Za-z\u00C0-\u024F\s.,-]+?)(?=[.?!\n]|$)/i);
-  if (match) {
-    const a = match[1].trim().replace(/,\s*$/, '');
-    const b = match[2].trim().replace(/,\s*$/, '');
-    if (a && b && a.toLowerCase() !== b.toLowerCase()) {
-      return { locationA: a, locationB: b };
-    }
-  }
-  return null;
-}
+/** Build 293: one extractor shared with Core's weather fallback (core/shared/weatherLocation.ts). */
+export { extractWeatherLocation, extractWeatherComparison };
 
 /**
  * A direct answer to "Which location?" — "Ulm", "in Ulm", "it's Ulm" — has
- * no weather noun of its own, so it never matches `WEATHER_LOCATION_PHRASE`
+ * no weather noun of its own, so it never matches `extractWeatherLocation`
  * or even routes through weather-intent detection. Callers use this only
  * when a clarification is specifically pending, so a short reply is treated
  * as the place name rather than guessed at from arbitrary chat text.

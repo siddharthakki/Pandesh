@@ -58,7 +58,7 @@ describe('planEscalation with the GPU budget', () => {
     { name: 'gemma4:12b', paramsB: 11.9, capabilities: ['completion', 'vision', 'tools'], estimatedBytes: 9.2 * GiB },
     { name: 'qwen2.5vl:7b', paramsB: 8.3, capabilities: ['completion', 'vision'], estimatedBytes: 8.3 * GiB },
     { name: 'gpt-oss:20b', paramsB: 20.9, capabilities: ['completion', 'tools', 'thinking'], estimatedBytes: 14.6 * GiB },
-    { name: 'gemma4:26b-a4b-it-qat', paramsB: 25.2, capabilities: ['completion', 'vision', 'tools'], estimatedBytes: 16.6 * GiB },
+    { name: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL', paramsB: 25.2, capabilities: ['completion', 'vision', 'tools'], estimatedBytes: 16.6 * GiB },
     { name: 'qwen3.8:27b-mtp-q4_K_M', paramsB: 27.3, capabilities: ['completion', 'vision', 'tools'], estimatedBytes: 25.6 * GiB },
     { name: 'qwen3-coder:swift-27b', paramsB: 27.3, capabilities: ['completion', 'vision', 'tools'], estimatedBytes: 26.8 * GiB },
   ];
@@ -66,37 +66,37 @@ describe('planEscalation with the GPU budget', () => {
   const base = { installed, needsTools: true, needsVision: false, escalationsSoFar: 0, requestText: 'Build a widget', gpuBudgetBytes: budget };
 
   it('skips the 27B models that do not fit and takes the strongest one that does', () => {
-    expect(planEscalation({ ...base, usedModels: ['gemma4:12b'] })).toMatchObject({ kind: 'escalate', model: 'gemma4:26b-a4b-it-qat' });
+    expect(planEscalation({ ...base, usedModels: ['gemma4:12b'] })).toMatchObject({ kind: 'escalate', model: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL' });
   });
   it('after the strongest fitting model, it uses the strongest one that runs partly on the CPU (measured 6-32 s per answer for the 27B)', () => {
-    const plan = planEscalation({ ...base, requestText: 'Summarise my week', usedModels: ['gemma4:26b-a4b-it-qat'] });
+    const plan = planEscalation({ ...base, requestText: 'Summarise my week', usedModels: ['hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL'] });
     expect(plan).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
     expect(plan.kind === 'escalate' && plan.reason).toMatch(/part of it runs on the CPU/);
   });
   it('an approved model far beyond GPU plus RAM reach is still reported as not fitting', () => {
-    const huge: InstalledModel[] = [{ name: 'gemma4:26b-a4b-it-qat', paramsB: 25.2, capabilities: ['completion', 'tools'], estimatedBytes: 16.6 * GiB }, { name: 'qwen3.8:27b-mtp-q4_K_M', paramsB: 27.3, capabilities: ['completion', 'tools'], estimatedBytes: 60 * GiB }];
-    const plan = planEscalation({ ...base, installed: huge, usedModels: ['gemma4:26b-a4b-it-qat'] });
+    const huge: InstalledModel[] = [{ name: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL', paramsB: 25.2, capabilities: ['completion', 'tools'], estimatedBytes: 16.6 * GiB }, { name: 'qwen3.8:27b-mtp-q4_K_M', paramsB: 27.3, capabilities: ['completion', 'tools'], estimatedBytes: 60 * GiB }];
+    const plan = planEscalation({ ...base, installed: huge, usedModels: ['hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL'] });
     expect(plan).toMatchObject({ kind: 'exhausted' });
     expect(plan.kind === 'exhausted' && plan.reason).toMatch(/do not fit in its graphics memory/);
   });
   it('without a known GPU it takes the next approved model', () => {
-    expect(planEscalation({ ...base, gpuBudgetBytes: undefined, usedModels: ['gemma4:12b'] })).toMatchObject({ kind: 'escalate', model: 'gemma4:26b-a4b-it-qat' });
+    expect(planEscalation({ ...base, gpuBudgetBytes: undefined, usedModels: ['gemma4:12b'] })).toMatchObject({ kind: 'escalate', model: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL' });
   });
 
   // G (Build 236): a model Ollama has loaded is measured, not estimated; it is never "does not fit".
   it('a resident model fully on the GPU at 32K fits, though the estimate says it would not', () => {
     const resident = new Map([['qwen3.8:27b-mtp-q4_K_M', { sizeBytes: 21.7e9, vramBytes: 21.7e9, contextLength: 32_768 }]]);
-    const plan = planEscalation({ ...base, requestText: 'Summarise my week', usedModels: ['gemma4:26b-a4b-it-qat'], resident });
+    const plan = planEscalation({ ...base, requestText: 'Summarise my week', usedModels: ['hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL'], resident });
     expect(plan).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
     expect(plan.kind === 'escalate' && plan.reason).not.toMatch(/CPU/);
     // Even an estimate far past GPU plus RAM: loaded and running, it is used.
     const bloated = installed.map((m) => (m.name === 'qwen3.8:27b-mtp-q4_K_M' ? { ...m, estimatedBytes: 40 * GiB } : m));
-    expect(planEscalation({ ...base, installed: bloated, requestText: 'x', usedModels: ['gemma4:26b-a4b-it-qat'], resident })).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
+    expect(planEscalation({ ...base, installed: bloated, requestText: 'x', usedModels: ['hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL'], resident })).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
   });
   it('a resident model already partly on the CPU is a partial offload, never "does not fit"', () => {
     const bloated = installed.map((m) => (m.name === 'qwen3.8:27b-mtp-q4_K_M' ? { ...m, estimatedBytes: 40 * GiB } : m));
     const resident = new Map([['qwen3.8:27b-mtp-q4_K_M', { sizeBytes: 26e9, vramBytes: 20e9, contextLength: 32_768 }]]);
-    const plan = planEscalation({ ...base, installed: bloated, requestText: 'x', usedModels: ['gemma4:26b-a4b-it-qat'], resident });
+    const plan = planEscalation({ ...base, installed: bloated, requestText: 'x', usedModels: ['hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL'], resident });
     expect(plan).toMatchObject({ kind: 'escalate', model: 'qwen3.8:27b-mtp-q4_K_M' });
     expect(plan.kind === 'escalate' && plan.reason).toMatch(/part of it runs on the CPU/);
   });
@@ -107,7 +107,7 @@ describe('planEscalation with the GPU budget', () => {
     expect(needsSight('make an image of chicken biryani')).toBe(false);
     expect(needsSight('Write a haiku about autumn in Ulm.')).toBe(false);
     const plan = planEscalation({ ...base, needsTools: false, needsVision: needsSight("whats on my screen"), usedModels: ['qwen2.5vl:7b'] });
-    expect(plan).toMatchObject({ kind: 'escalate', model: 'gemma4:26b-a4b-it-qat' });
+    expect(plan).toMatchObject({ kind: 'escalate', model: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL' });
     expect(installed.find((m) => m.name === (plan as { model: string }).model)!.capabilities).toContain('vision');
   });
 });

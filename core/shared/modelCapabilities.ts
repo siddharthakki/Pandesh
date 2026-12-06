@@ -94,7 +94,13 @@ const BENCH_1123: Provenance = {
   conditions: 'num_ctx 8192, code+reason tasks, rerun with higher output cap; not production conditions',
 };
 
-export const MODEL_CAPABILITY_TABLE_VERSION = 'caps-2026-12-01-seed';
+const BENCH_1206: Provenance = {
+  source: 'acceptance/live-eval gemma-bench-m2 (isolated Core, scratch port 3992)',
+  date: '2026-12-06',
+  conditions: 'Ollama /api/ps size_vram at num_ctx 32768; 11 live-eval scenarios pinned to this model, Pandesh tool schema, think:false',
+};
+
+export const MODEL_CAPABILITY_TABLE_VERSION = 'caps-2026-12-06-b293';
 
 export const MODEL_CAPABILITIES: readonly ModelCapabilityEntry[] = Object.freeze([
   {
@@ -104,15 +110,18 @@ export const MODEL_CAPABILITIES: readonly ModelCapabilityEntry[] = Object.freeze
     vision: true,
     tools: true,
     maxContextTokens: 32_768,
-    footprints: [{ ctx: 32_768, mib: 16_186, provenance: FOOTPRINTS_1130 }],
+    footprints: [{ ctx: 32_768, mib: 14_298, provenance: BENCH_1206 }],
     latency: { ttftMs: 433, tokPerS: 76.49, loadMs: 15_720, provenance: FOOTPRINTS_1130 },
     complexPrior: { fit: 'comfortable', provenance: EVAL_1128 },
     classes: {
       // memory_store, reminder_set, calendar_list, memory_store+recall: 4/4 correct. Below the M50 sample bound (5).
       everyday_action: { passCount: 4, sampleCount: 4, scenarioCount: 4, toolSelectionCorrect: 4, toolSelectionTotal: 4, provenance: RUNBOOK_TOOLS_1130 },
     },
-    general: { passCount: 23, sampleCount: 24, scenarioCount: 24, provenance: ROUTING_VALIDATION_1130 },
-    notes: ['64K context does not fit beside the ~7 GB external baseline (InferenceLab, fits_64k=false).'],
+    general: { passCount: 11, sampleCount: 11, scenarioCount: 11, provenance: BENCH_1206 },
+    notes: [
+      '64K context does not fit beside the ~7 GB external baseline (InferenceLab, fits_64k=false).',
+      'Build 293: footprint and general measured on this unsloth UD-Q4_K_XL build; latency, complexPrior and everyday_action are from the official gemma4:26b-a4b-it-qat (same base model) and not yet re-measured.',
+    ],
   },
   {
     model: AUTO_RETAINED_MODEL,

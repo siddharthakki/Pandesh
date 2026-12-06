@@ -65,7 +65,7 @@ describe('Build 276: the approval card says where the work really runs', () => {
     const { providerOf } = await import('../runtime/kandev/pandaBridge');
     const local = providerOf('opencode', null);
     expect(local.local).toBe(true);
-    expect(local.label).toMatch(/^this PC \(OpenCode runs on your local model "gemma4:26b-a4b-it-qat-ctx32k"\)$/);
+    expect(local.label).toMatch(/^this PC \(OpenCode runs on your local model "gemma4:26b-a4b-ud-q4kxl-ctx32k"\)$/);
     expect(local.label).not.toMatch(/cloud/i);
     expect(providerOf('opencode', 'openrouter/some-model')).toMatchObject({ local: false });
     expect(providerOf('claude', null)).toEqual({ label: expect.stringMatching(/^Anthropic/), local: false });
