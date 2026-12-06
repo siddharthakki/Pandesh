@@ -212,7 +212,7 @@ export interface DesktopApi {
   /** A local model name, `__auto__`, or `<provider>::<model>` for a free cloud model. */
   selectModel(model: string): Promise<Snapshot | null>;
   listModels(): Promise<string[]>;
-  setPermissionMode(mode: PermissionMode, grant?: { categories: string[]; expiresInMinutes: number }): Promise<Snapshot>;
+  setPermissionMode(mode: PermissionMode, grant?: { categories: string[]; expiresInMinutes: number; windowTitle?: string }): Promise<Snapshot>;
   revokeAuthorization(id: string): Promise<Snapshot>;
   /** Build 262: Auto on the current workspace folder, and read-only "Search this PC". */
   setFolderAuto(on: boolean): Promise<Snapshot>;

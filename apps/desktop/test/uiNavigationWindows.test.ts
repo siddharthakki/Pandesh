@@ -44,7 +44,8 @@ describe('the v2 window', () => {
       getUiVariant: async () => ({ variant: 'v2', forcedByEnv: false }),
       getAssistantBrief: async () => ({ generatedAt: '', home: [] }),
       listConversations: async () => [],
-      household: async () => ({}),
+      // The Room (on the Stage) asks for its data; an empty Room keeps it quiet.
+      household: async (action: string) => (action === 'room' ? { room: 'main', state: { paused: false, pausedAt: null }, members: [], columns: [], tasks: [], messages: [], cursor: 0 } : {}),
       onEvent: (fn: Listener) => { listener = fn; return () => undefined; },
       confirmNavigation,
     };

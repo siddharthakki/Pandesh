@@ -4371,7 +4371,7 @@ export class DesktopSession {
     const previous = (await client.getConversationPermission(conversationId).catch(() => null))?.mode ?? 'ask';
     await client.setConversationPermissionMode(conversationId, 'auto');
     try {
-      await client.grantStandingAuthorization(conversationId, { categories: grant.categories, workspaceRoot, expiresInMinutes: grant.expiresInMinutes });
+      await client.grantStandingAuthorization(conversationId, { categories: grant.categories, workspaceRoot, expiresInMinutes: grant.expiresInMinutes, ...(grant.windowTitle ? { windowTitle: grant.windowTitle } : {}) });
     } catch (err) {
       if (previous !== 'auto') await client.setConversationPermissionMode(conversationId, previous).catch(() => undefined);
       throw err;

@@ -1009,3 +1009,25 @@ body.stage-panel .pstage-captions, body.stage-panel .pstage-cards, body.stage-pa
 .room-member-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .room-member-row:last-child { border-bottom: 0; }
 .room-member-row .note { color: var(--muted); font-size: 12px; margin-top: 2px; line-height: 1.4; }
+
+/* Build 290: inside the glass panels --surface is a 4.5% tint, so anything that floats over content (menus, the
+   folder popover, the command palette, drawers, @-suggestions) and native dropdown lists need a solid background,
+   or the text underneath shows through / the OS draws a white list with light text. */
+:root { --menu-bg: var(--surface); }
+.app.stage-home.panel-open .main, .room-dock { --menu-bg: rgba(12,18,30,0.97); }
+.app.stage-home.panel-open .main :is(.popover, .palette, .ws-drawer, .room-suggest),
+.room-dock :is(.popover, .palette, .ws-drawer, .room-suggest) { background: var(--menu-bg); backdrop-filter: blur(18px); }
+select option, select optgroup { background-color: var(--menu-bg); color: var(--ink); }
+.app.stage-home.panel-open .main select option, .app.stage-home.panel-open .main select optgroup,
+.room-dock select option, .room-dock select optgroup { background-color: #0c121e; color: #eaf4ff; }
+
+/* Build 290: on the Stage, Chat is a panel of at most 720px, but the conversation list (264px) and the Activity
+   side panel (420px) collapse by WINDOW width, so both stayed open and left the chat ~40px wide (one word per line).
+   Decide by the panel's own width instead: Activity covers the chat (Close brings it back), the list narrows. */
+.app.stage-home.panel-open .main { container: stagepanel / inline-size; }
+@container stagepanel (max-width: 1100px) {
+  .tl { position: absolute; inset: 0; z-index: 25; width: auto; flex: none; border-left: 0; background: var(--menu-bg); backdrop-filter: blur(18px); }
+}
+@container stagepanel (max-width: 820px) {
+  .history { flex-basis: 200px; width: 200px; }
+}
