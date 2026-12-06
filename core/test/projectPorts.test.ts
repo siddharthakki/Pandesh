@@ -7,6 +7,7 @@ import {
   createProjectPortsController,
   previewLaunchConfigEdit,
   readProjectPortsConfig,
+  resolveExecutable,
   writeProjectPortsConfig,
 } from '../runtime/projectPorts';
 import type { ListeningPort } from '../runtime/software/inventory';
@@ -313,6 +314,16 @@ describe('Project Ports controller', () => {
     expect(result.restarted).toBe(false);
     expect(result.reason).toContain('python.exe (pid 777)');
     expect(spawned).toBe(0);
+  });
+
+  it('resolveExecutable(): a bare launch command is recorded as the full path PATH gives it', () => {
+    const dir = path.join('C:', 'Windows', 'System32', 'WindowsPowerShell', 'v1.0');
+    const env = { PATH: ['C:\\nope', dir].join(path.delimiter), PATHEXT: '.COM;.EXE' };
+    const found = path.join(dir, process.platform === 'win32' ? 'powershell.EXE' : 'powershell');
+    expect(resolveExecutable('powershell', env, (p) => p === found)).toBe(found);
+    expect(resolveExecutable('powershell.exe', env, (p) => p === path.join(dir, 'powershell.exe'))).toBe(path.join(dir, 'powershell.exe'));
+    expect(resolveExecutable('D:\\tools\\x.exe', env, () => false)).toBe('D:\\tools\\x.exe');
+    expect(resolveExecutable('missing-tool', env, () => false)).toBe('missing-tool');
   });
 
   it('restart(): a workload without a launch command is refused', async () => {

@@ -1054,7 +1054,8 @@ export class DesktopSession {
       const unreachable = /fetch failed|ECONNREFUSED|aborted|timed? ?out/i.test(String(err));
       this.options.log?.(`speakText: voicestudio failed${unreachable ? ' (not answering); starting it' : ''}: ${String(err)}`);
       if (unreachable) this.warmVoiceStudio('speech found it down');
-      return { why: unreachable ? 'is not running; Pandesh is starting it' : `failed (${err instanceof Error ? err.message : String(err)})` };
+      // Whether Pandesh can start it is known only once Core has been asked; the next piece says "is starting" or why not.
+      return { why: unreachable ? 'is not running' : `failed (${err instanceof Error ? err.message : String(err)})` };
     }
   }
 

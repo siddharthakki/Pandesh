@@ -28,6 +28,8 @@ describe('desktop host preferences', () => {
       ttsEngine: 'piper',
       voiceStudioVoice: null,
       replyPersona: 'standard',
+      kokoroVoice: 'bm_lewis',
+      speechRate: 1,
       mobileAccess: 'lan',
     });
     const next = writeHostPreferences(dir, {
