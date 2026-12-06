@@ -209,15 +209,41 @@ export class CompanionServerController {
       await this.handle.close();
       this.handle = null;
     }
+    this.cancelRetry();
     if (!settings.enabled) { this.lastError = null; return; }
     if (!this.handle) {
       try {
         await this.openVault();
         this.handle = await startCompanionServer(this.db, this.vault, settings, this.log, this.dataDir);
         this.lastError = null;
-      } catch (err) { this.lastError = err instanceof Error ? err.message : String(err); this.log(`companion: could not listen: ${this.lastError}`); }
+        this.retries = 0;
+      } catch (err) {
+        this.lastError = err instanceof Error ? err.message : String(err);
+        this.log(`companion: could not listen: ${this.lastError}`);
+        // 2026-12-06: twice in a row the port was briefly taken just as production started, and the companion stayed off
+        // until the next restart. A taken port is retried every 5 s for up to 2 minutes (bounded), then it gives up.
+        if ((err as NodeJS.ErrnoException)?.code === 'EADDRINUSE' && this.retries < CompanionServerController.MAX_RETRIES) {
+          this.retries += 1;
+          this.retryTimer = setTimeout(() => { this.retryTimer = null; void this.apply(); }, CompanionServerController.retryMs);
+          this.retryTimer.unref?.();
+          this.log(`companion: port ${settings.port} is taken; retry ${this.retries}/${CompanionServerController.MAX_RETRIES} in ${CompanionServerController.retryMs / 1000} s`);
+          // Evidence for next time: who holds it (once per startup).
+          if (this.retries === 1 && !process.env.VITEST) {
+            void import('../runtime/software/inventory').then(({ collectListeningPorts }) => collectListeningPorts({ dataDir: this.dataDir }))
+              .then((ports) => { const p = ports.find((x) => x.port === settings.port); this.log(`companion: port ${settings.port} holder: ${p ? `${p.processName ?? 'unknown'} pid ${p.pid}` : 'no listener (TIME_WAIT or already released)'}`); })
+              .catch(() => undefined);
+          }
+        }
+      }
     }
   }
+
+  static MAX_RETRIES = 24;
+  /** Exposed for tests. */
+  static retryMs = 5_000;
+  private retries = 0;
+  private retryTimer: NodeJS.Timeout | null = null;
+  private cancelRetry(): void { if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; } }
 
   status(): { listening: boolean; starting: boolean; host: string | null; port: number | null; error: string | null; settings: CompanionSettings; lanAddresses: string[]; transport: 'https'; keyProtection: string; vaultOpen: boolean; certificateFingerprint: string | null; migratedKeys: number | null } {
     const fp = this.vault.currentFingerprint();
@@ -227,7 +253,7 @@ export class CompanionServerController {
     };
   }
 
-  async close(): Promise<void> { if (this.handle) { await this.handle.close(); this.handle = null; } }
+  async close(): Promise<void> { this.cancelRetry(); if (this.handle) { await this.handle.close(); this.handle = null; } }
 }
 
 const controllers = new WeakMap<CoreDatabase, CompanionServerController>();
