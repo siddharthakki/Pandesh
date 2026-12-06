@@ -14,8 +14,8 @@ export type StageMood = 'idle' | 'listening' | 'thinking' | 'speaking' | 'workin
 export type StageMode = 'talk' | 'focus' | 'away';
 
 /** What a node in the owner's "brain" is. Colours and clusters follow the kind. */
-export type StageNodeKind = 'person' | 'mail' | 'file' | 'task' | 'note' | 'skill' | 'event';
-export const STAGE_NODE_KINDS: readonly StageNodeKind[] = ['person', 'mail', 'file', 'task', 'note', 'skill', 'event'];
+export type StageNodeKind = 'person' | 'mail' | 'file' | 'task' | 'note' | 'skill' | 'event' | 'folder' | 'app';
+export const STAGE_NODE_KINDS: readonly StageNodeKind[] = ['person', 'mail', 'file', 'task', 'note', 'skill', 'event', 'folder', 'app'];
 
 export interface StageNode {
   id: string;
@@ -27,6 +27,8 @@ export interface StageNode {
   summary?: string;
   /** When it last changed, for the hover line ("2 days ago"). */
   when?: string;
+  /** Build 285: a Google link (Drive, Calendar) the star can open. */
+  link?: string;
 }
 export interface StageEdge { from: string; to: string }
 export interface StageGraph { nodes: StageNode[]; edges: StageEdge[] }

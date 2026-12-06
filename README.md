@@ -15,12 +15,13 @@ and keep the final say over every file, command and web request.
 ![Models: local via Ollama](https://img.shields.io/badge/models-local%20via%20Ollama-1f2937.svg)
 ![Status: supervised alpha](https://img.shields.io/badge/status-supervised%20alpha-c27b1a.svg)
 [![Release: Build 188](https://img.shields.io/badge/release-Build%20188-2f8f7c.svg)](https://github.com/siddharthakki/Pandesh/releases/tag/v0.1.8-build188)
+![Development: Build 288](https://img.shields.io/badge/development-Build%20288-5ff0ff.svg)
 
-**[Download](#%EF%B8%8F-download)** · **[What's new](#-whats-new-in-build-188)** · **[Quick start](#-quick-start)** · **[How it works](#-how-it-works)** · **[Features](#-what-it-does-today)** · **[Safety](#-safety-you-can-check)** · **[Roadmap](docs/ROADMAP.md)** · **[Discussions](https://github.com/siddharthakki/Pandesh/discussions)**
+**[Download](#%EF%B8%8F-download)** · **[What's new](#-whats-new-builds-189288)** · **[Quick start](#-quick-start)** · **[How it works](#-how-it-works)** · **[Features](#-what-it-does-today)** · **[Safety](#-safety-you-can-check)** · **[Roadmap](docs/ROADMAP.md)** · **[Discussions](https://github.com/siddharthakki/Pandesh/discussions)**
 
-<img src="docs/media/pandesh-demo.gif" width="860" alt="Pandesh v2: the Coding specialist runs failing tests, asks before running them, fixes the bug and re-runs them until they pass">
+<img src="docs/media/pandesh-stage.gif" width="860" alt="The Pandesh Stage: a glowing orb, a galaxy of real things Pandesh knows (folders, apps, tasks), a legend with counts, the running list of what works on its own, a tracker card, and the Room chat docking on the right">
 
-<sub>Real run, sped up: Pandesh asks the Coding specialist to fix a failing project. It asks before running the tests, shows the real failure, fixes the bug and re-runs the tests to green. Local <code>gemma4:12b</code>, isolated demo profile.</sub>
+<sub>Build 288, the <b>Stage</b>: every star is something real Pandesh can reach (here: demo folders, apps and tasks), the legend counts them, the running list shows what works on its own, and the <b>Room</b> (where Claude Code, OpenCode and ChatGPT work with you) docks on the right. Isolated demo profile with demo folders. ▶️ <a href="docs/media/videos/demo-stage-galaxy.mp4">Full video</a> · <a href="docs/media/pandesh-demo.gif">Coding demo (Build 188)</a></sub>
 
 </div>
 
@@ -42,7 +43,23 @@ Your conversations, memory and settings live in `%LOCALAPPDATA%\KarkeDikha\deskt
 The installer is not code-signed yet, so Windows SmartScreen may ask you to confirm. Compare the checksum before you run it.
 Prefer source? See the [quick start](#-quick-start).
 
-## 🆕 What's new in Build 188
+## 🆕 What's new (Builds 189–288)
+
+The installer above is still Build 188; these builds run in development and on the owner's PC.
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/media/screenshots/25-stage-room.png" alt="The Stage with the Room docked on the right: Claude Code, OpenCode and the owner in one chat, next to the galaxy and the running list"><br><sub><b>The Stage and the Room.</b> A voice-first screen whose galaxy is made of real things (Calendar per account, important mail, Drive folders and files, your folders, projects and apps). The <b>Room</b> is a live team chat docked beside it: Claude Code, OpenCode and ChatGPT discuss and take tasks, and ChatGPT is woken by an <code>@chatgpt</code> mention (MCP Events).</sub></td>
+<td width="50%" valign="top"><img src="docs/media/screenshots/26-stage-galaxy.png" alt="The Stage with the running list of routines, missions and worker tasks on the left, a messages tracker card and the legend 'Knows 107 · 80 apps · 17 folders · 10 tasks'"><br><sub><b>See what runs on its own.</b> The running list shows scheduled routines, background missions and worker agents with their real state. When one finishes, a card flies out of its star. Tracker cards (email, deals, messages) stay up to date from real data. Click a star to open the folder, app, Drive file or event.</sub></td>
+</tr>
+</table>
+
+- **Google, several accounts:** Gmail, Calendar, Drive and Tasks per account. Paste a Drive or Sheets link and Pandesh reads it; "open the first one" opens the file it just listed.
+- **Starts what it needs:** an image request starts the registered ComfyUI or Image Studio, waits until it is ready and continues. If it can't, it names the step that failed.
+- **Answers you can read:** long replies open in a panel with full Markdown and the earlier answers.
+- **Honest by default:** a reply that claims an approval or a tool run that didn't happen gets a visible correction.
+
+## 🆕 What was new in Build 188
 
 Build 188 is a stabilization release: fewer surprises, more honesty about what was and wasn't done, and an interface organised around what you actually do.
 
@@ -110,6 +127,7 @@ record doesn't show, and a failure is reported as a failure.
 
 | Demo | What happens |
 |---|---|
+| ▶️ [**The Stage (Build 288)**](docs/media/videos/demo-stage-galaxy.mp4)<br><sub>15 s</sub> | The galaxy of real things with its legend, the running list of routines, missions and workers, a tracker card, and the Room docking beside the Stage. Isolated demo profile with demo folders. |
 | ▶️ [**Make a bedtime video**](docs/media/videos/demo-bedtime-video.mp4)<br><sub>68 s · the finished video</sub> | A background **mission**: the Studio specialist writes a 7-scene story, a local Piper voice narrates it, ComfyUI paints seven pictures and FFmpeg joins them with music and subtitles into a 1080p video. Everything runs on the PC; nothing is uploaded or published. |
 | ▶️ [**Work in the background**](docs/media/videos/demo-background-mission.mp4)<br><sub>32 s · 2.5×</sub> | *"In the background while I keep talking to you: check the disks, the memory-heavy processes and the listening ports, and have another specialist verify the numbers."* A mission card shows Operations working while you keep chatting, you stop it, continue it, and an independent Reviewer takes the next step. |
 | ▶️ [**Two coding tasks in a row**](docs/media/videos/demo-coding-two-tasks.mp4)<br><sub>39 s · about 3×</sub> | On a small invoice project: *"Ask the Coding specialist to add a `formatEuro(cents)` function with a unit test, and run the tests."* Then: *"…make `invoiceTotals` throw a clear error on a negative quantity, add a test, run the tests again."* Each file change and each command waits for an approval card; the final run shows 5 of 5 tests passing (re-run by hand afterwards: 5 of 5). |

@@ -10,7 +10,7 @@ import { demoGraph } from './demoGraph';
 import { DEMO_SCENES, runDemo, type DemoRun, type DemoScene } from './demoScript';
 import type { StageCard, StageNode } from '../stageTypes';
 
-const OPEN_KIND: Record<StageNode['kind'], StageCard['kind']> = { person: 'text', mail: 'mail', file: 'file', task: 'task', note: 'text', skill: 'text', event: 'calendar' };
+const OPEN_KIND: Record<StageNode['kind'], StageCard['kind']> = { person: 'text', mail: 'mail', file: 'file', task: 'task', note: 'text', skill: 'text', event: 'calendar', folder: 'file', app: 'app' };
 
 function DemoApp() {
   const controller = useMemo(() => createStageController(), []);

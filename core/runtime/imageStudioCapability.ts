@@ -27,6 +27,8 @@ const MAX_PROMPT_CHARS = 4_000;
 const MAX_PROVIDER_MESSAGE_CHARS = 500;
 const GENERATION_TIMEOUT_MS = 12 * 60_000;
 
+import { ensureFailureText, ensureLocalService } from './ensureLocalService';
+
 export interface ImageStudioCapabilityOptions {
   db: CoreDatabase;
   studioRoot: string;
@@ -36,6 +38,8 @@ export interface ImageStudioCapabilityOptions {
   outputDir?: string;
   /** The ComfyUI endpoint, when it is not the default loopback one. */
   comfyUrl?: string;
+  /** Build 288: start a registered service (project-ports) whose label/folder matches, when it is down. */
+  services?: { find: (match: RegExp) => Promise<{ id: string; label: string } | null>; start: (id: string) => Promise<{ started: boolean; reason?: string }> };
 }
 
 interface StudioGenerateResponse {
@@ -212,6 +216,12 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     const args = call.arguments ?? {};
     const prompt = typeof args.prompt === 'string' ? args.prompt.replace(/\s+/g, ' ').trim() : '';
     if (!prompt || prompt.length > MAX_PROMPT_CHARS) return failure('prompt must be 1-4000 characters', 'invalid_arguments');
+    // Build 288: ComfyUI down → start the registered service, wait until it answers, then continue this same request.
+    if (options.services) {
+      const svc = options.services;
+      const r = await ensureLocalService('comfyui', { healthy: async () => { try { await comfyCheckpoints(); return true; } catch { return false; } }, find: () => svc.find(/comfy|image ?studio/i), start: (id) => svc.start(id) });
+      if (!r.ok) return failure(ensureFailureText('ComfyUI', r), 'comfyui_unavailable');
+    }
     let checkpoints: string[];
     try {
       checkpoints = await comfyCheckpoints();
@@ -576,6 +586,11 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     };
     ctx.signal?.addEventListener('abort', onAbort, { once: true });
     try {
+      if (options.services) {
+        const svc = options.services;
+        const r = await ensureLocalService('image-studio', { healthy: async () => { try { return Boolean((await json('/api/status') as { comfyui?: boolean }).comfyui); } catch { return false; } }, find: () => svc.find(/image ?studio|comfy/i), start: (id) => svc.start(id) });
+        if (!r.ok) return failure(ensureFailureText('Image Studio', r), 'image_studio_comfyui_unavailable');
+      }
       const health = await json('/api/status') as { comfyui?: boolean; ollama?: boolean };
       if (!health.comfyui) return failure('ComfyUI is not ready; image generation was not started', 'image_studio_comfyui_unavailable');
       const response = await json('/api/generate', {

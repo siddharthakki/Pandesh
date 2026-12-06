@@ -6,7 +6,7 @@ import { Icon, useNarrow, type IconName } from './ui';
 import { LiveStage } from './stage/live/LiveStage';
 import { Chat } from './Chat';
 import { Board, useTaskOverview, needsYouCount } from './Board';
-import { columnOf, isOld } from './boardModel';
+import { columnOf, isStaleWorker } from './boardModel';
 import { Software } from './Software';
 import { Radar } from './Radar';
 import { Revenue } from './Revenue';
@@ -19,6 +19,7 @@ import { Workspace, type SpaceId } from './Workspaces';
 import { Connections } from './Connections';
 import { Settings } from './Settings';
 import { Bots } from './Bots';
+import { Room } from './Room';
 import { Automations } from './Automations';
 import { MailHub } from './MailHub';
 import type { SettingsSection } from './settingsModel';
@@ -28,7 +29,7 @@ import { HistoryPanel, HomeStatus, PlaceTabs, UsabilityDialog, useBrief } from '
 import { APPS, HISTORY_BESIDE_CHAT_MIN_WIDTH, homeCounts, isInternalConversation, placeOf, settingsTabOf, subLinks, workTabOf, type BoardShow, type SettingsTab, type WorkTab } from './placesModel';
 import { countVisit } from './usability';
 
-export type View = 'chat' | 'bots' | 'automations' | 'board' | 'team' | 'space' | 'system' | 'software' | 'tools' | 'brain' | 'processes' | 'projectPorts' | 'workspace' | 'radar' | 'revenue' | 'mailhub' | 'connections' | 'settings';
+export type View = 'chat' | 'room' | 'bots' | 'automations' | 'board' | 'team' | 'space' | 'system' | 'software' | 'tools' | 'brain' | 'processes' | 'projectPorts' | 'workspace' | 'radar' | 'revenue' | 'mailhub' | 'connections' | 'settings';
 
 interface PaletteEntry { group: string; label: string; /** Extra words the search also matches. */ words?: string; run: () => void }
 
@@ -46,7 +47,7 @@ export function App() {
   const opener = useRef<HTMLElement | null>(null);
 
   // Build 263: a worker task waiting over a week is in Work's collapsed "Older" group, not counted as needing you.
-  const needs = needsYouCount(overview.data?.tasks ?? [], snapshot) + (overview.data?.workers ?? []).filter((w) => !isOld(w.since, Date.now())).length;
+  const needs = needsYouCount(overview.data?.tasks ?? [], snapshot) + (overview.data?.workers ?? []).filter((w) => !isStaleWorker(w, Date.now())).length + (overview.data?.approvals?.length ?? 0);
 
   // The wake word listens on every view. Build 265: the Stage is Pandesh's home, so a detection opens the Stage and starts a voice turn there.
   const [voiceBusy, setVoiceBusy] = useState(false);
@@ -59,6 +60,10 @@ export function App() {
   const [panelOpen, setPanelOpen] = useState(false);
   const onPanel = stageOpen && panelOpen;
   useEffect(() => { document.body.classList.toggle('stage-panel', onPanel); }, [onPanel]);
+  // Build 284: the Room as a live chat docked on the right of the Stage, always running (owner 2026-12-05). Hidden on narrow
+  // windows and while the full Room page is open; the choice to hide it is remembered.
+  const [roomDock, setRoomDock] = useState<boolean>(() => { try { return localStorage.getItem('pandesh.v2.roomDock') !== '0'; } catch { return true; } });
+  const showRoomDock = (on: boolean) => { setRoomDock(on); try { localStorage.setItem('pandesh.v2.roomDock', on ? '1' : '0'); } catch { /* ignore */ } };
   const wake = useWakeWord({ snapshot, refresh, voiceBusy, allowWhileRunning: stageOpen, onWake: () => {
     setPop(null); setPanelOpen(false); setStageOpen(true); setStageWake({ id: Date.now() });
   } });
@@ -112,6 +117,7 @@ export function App() {
   const openWork = (tab: WorkTab) => {
     try { localStorage.setItem('pandesh.v2.workTab', tab); } catch { /* ignore */ }
     if (tab === 'active' || tab === 'completed') { setBoardShow(tab); go('board'); }
+    else if (tab === 'room') go('room');
     else if (tab === 'scheduled') go('automations');
     else openSpace('projects');
   };
@@ -121,7 +127,7 @@ export function App() {
     else openSettings(tab);
   };
   // Work opens where it was left, so a person who lives in Scheduled or Projects gets there in one click; a waiting decision wins.
-  const lastWorkTab = (): WorkTab => { try { const t = localStorage.getItem('pandesh.v2.workTab'); return t === 'completed' || t === 'scheduled' || t === 'projects' ? t : 'active'; } catch { return 'active'; } };
+  const lastWorkTab = (): WorkTab => { try { const t = localStorage.getItem('pandesh.v2.workTab'); return t === 'completed' || t === 'scheduled' || t === 'projects' || t === 'room' ? t : 'active'; } catch { return 'active'; } };
   /** Opens a page by the key the tab rows and the palette use: a view, `space:<id>` or `settings:<section>`. */
   const openKey = (key: string) => {
     const [kind, rest] = key.split(':');
@@ -247,6 +253,9 @@ export function App() {
   const openChat = (id: string | null) => { setOpenConversationId(id); go('chat'); };
   const brief = useBrief(snapshot, refresh, () => openWork('active'), counts ? `${counts.needsYou}:${counts.inProgress}:${counts.stuck}:${counts.doneToday}:${counts.failedToday}` : '');
 
+  const dockOn = stageOpen && !narrow && roomDock && !(onPanel && view === 'room');
+  // The Stage gives the dock its width (the orb and the answer panel move left); the 3D view re-measures itself.
+  useEffect(() => { document.body.classList.toggle('room-docked', dockOn); window.dispatchEvent(new Event('resize')); }, [dockOn]);
   const panelTitle = place === 'home' ? 'Chat' : place === 'work' ? 'Work' : place === 'settings' ? 'Settings' : 'Pandesh';
   const pops = pop === 'palette' ? <Palette entries={paletteEntries} onClose={closePop} />
     : pop === 'feedback' ? <UsabilityDialog where={place === 'app' ? view : `${place}/${view}`} onClose={closePop} /> : null;
@@ -280,6 +289,7 @@ export function App() {
             </div>
           </div>
         )}
+        {view === 'room' && <Room narrow={narrow} />}
         {view === 'bots' && <Bots onOpenConversation={(id) => { setOpenConversationId(id); go('chat'); }} onAskPandesh={(t) => { setDraft(t); go('chat'); }} />}
         {view === 'automations' && <Automations onOpenConversation={(id) => { setOpenConversationId(id); go('chat'); }} onOpenBot={() => go('bots')} />}
         {view === 'board' && <Board overview={overview} narrow={narrow} show={boardShow} onOpenPalette={() => openPop('palette')} onOpenConversation={(id) => { setOpenConversationId(id); go('chat'); }} />}
@@ -315,6 +325,14 @@ export function App() {
           if (where === 'chat') go('chat'); else if (where === 'work') openWork(needs ? 'active' : lastWorkTab()); else openSettings();
         }} />}
       {stageOpen && pops ? <div className="stage-pop">{pops}</div> : null}
+      {dockOn && (
+        <aside className="room-dock" aria-label="Room, live">
+          <Room narrow docked onHide={() => showRoomDock(false)} onOpenFull={() => openWork('room')} />
+        </aside>
+      )}
+      {stageOpen && !narrow && !roomDock && (
+        <button type="button" className="room-dock-tab" onClick={() => showRoomDock(true)} title="Show the Room: the live chat with ChatGPT, Claude Code and OpenCode">Room</button>
+      )}
 
       {narrow && (
         <nav className="bottom-bar" aria-label="Main">

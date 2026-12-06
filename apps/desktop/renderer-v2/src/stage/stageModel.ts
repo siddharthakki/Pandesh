@@ -62,7 +62,7 @@ function unit(h: number, salt: number): number {
 }
 
 export const KIND_COLORS: Record<StageNodeKind, string> = {
-  person: '#ff6fa8', mail: '#4ea8ff', file: '#ffb347', task: '#dfe8ff', note: '#9d8cff', skill: '#5ff0ff', event: '#ffd86b',
+  person: '#ff6fa8', mail: '#4ea8ff', file: '#ffb347', task: '#dfe8ff', note: '#9d8cff', skill: '#5ff0ff', event: '#ffd86b', folder: '#7dffb0', app: '#c7a6ff',
 };
 
 export interface LaidOutNode { id: string; kind: StageNodeKind; x: number; y: number; z: number; size: number; color: string }
@@ -201,4 +201,20 @@ export function createStageController(initial: StageState = initialStageState())
     },
     get engine() { return engine; },
   };
+}
+
+/**
+ * Build 276: what the captions show of a long answer: its first sentence or two, never its tail. The owner saw the end of a folder
+ * listing ("… AISignalCheck (72.05 GB) ├── …") filling the bottom of the screen in large type; the whole answer is on its card.
+ */
+export function captionOf(text: string, max = 180): string {
+  const t = text.replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  let out = '';
+  for (const s of t.split(/(?<=[.!?])\s+/)) {
+    if ((out + ' ' + s).trim().length > max) break;
+    out = (out + ' ' + s).trim();
+  }
+  if (!out) { const cut = t.slice(0, max); out = cut.slice(0, Math.max(cut.lastIndexOf(' '), 40)); }
+  return `${out} …`;
 }

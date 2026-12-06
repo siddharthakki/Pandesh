@@ -39,6 +39,8 @@ export const MANDATORY_BUNDLE_FILES = {
   buildIdentity: 'build-identity.json',
   // The ChatGPT connector's MCP gateway ships inside the package; the host runs it only when its SHA-256 matches this entry.
   mcpGateway: 'components/mcp-gateway/server.mjs',
+  // Build 282: the gateway imports its MCP Events module; it is verified the same way before the gateway runs.
+  mcpGatewayEvents: 'components/mcp-gateway/roomEvents.mjs',
 };
 
 export function sha256File(filePath) {

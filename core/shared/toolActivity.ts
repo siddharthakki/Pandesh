@@ -44,9 +44,24 @@ export interface ToolActivity {
   items?: ToolActivityItem[];
 }
 
-/** One listed thing: an email (subject; sender and date) or an event (title; time). Untrusted text. */
-export interface ToolActivityItem { title: string; meta?: string }
-const MAX_ITEMS = 6;
+/**
+ * One listed thing: an email (subject; sender and date), an event (title; time) or a Drive file (name; kind and date). Untrusted text.
+ * Build 284: `ref` is the thing's real identity from the tool's own output (a Drive file id and its Google link, a Gmail thread id, a
+ * Calendar event id and link), so the Stage graph can show it as a node and open the real thing. Never invented; checked here.
+ */
+export interface ToolActivityItem { title: string; meta?: string; ref?: ToolItemRef }
+export interface ToolItemRef { kind: 'drive' | 'mail' | 'event'; id: string; link?: string }
+const MAX_ITEMS = 8;
+const REF_KINDS = new Set(['drive', 'mail', 'event']);
+const REF_HOSTS = /^(?:docs|drive|mail|calendar)\.google\.com$|^www\.google\.com$/;
+export function sanitizeItemRef(raw: unknown): ToolItemRef | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.kind !== 'string' || !REF_KINDS.has(r.kind) || typeof r.id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(r.id)) return undefined;
+  let link: string | undefined;
+  if (typeof r.link === 'string') { try { const u = new URL(r.link); if (u.protocol === 'https:' && REF_HOSTS.test(u.hostname) && r.link.length <= 400) link = u.toString(); } catch { /* dropped */ } }
+  return { kind: r.kind as ToolItemRef['kind'], id: r.id, ...(link ? { link } : {}) };
+}
 
 export interface TestSummary { passed?: number; failed?: number; skipped?: number; total?: number; line: string }
 
@@ -171,7 +186,8 @@ export function sanitizeToolActivity(raw: unknown): ToolActivity | undefined {
       const title = text((raw as Record<string, unknown>).title, 140);
       if (!title) continue;
       const meta = text((raw as Record<string, unknown>).meta, 100);
-      items.push(meta ? { title, meta } : { title });
+      const ref = sanitizeItemRef((raw as Record<string, unknown>).ref);
+      items.push({ title, ...(meta ? { meta } : {}), ...(ref ? { ref } : {}) });
       if (items.length >= MAX_ITEMS) break;
     }
     if (items.length) activity.items = items;

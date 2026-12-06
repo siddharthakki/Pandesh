@@ -21,6 +21,8 @@ import { createCompanionPairingCode, latestCompanionRevision, listCompanionDevic
 import { companionController, readCompanionSettings, writeCompanionSettings } from './companionServer';
 import { probeCapabilityInventory } from '../runtime/capabilityInventory';
 import { publishBriefing, renderHouseholdBriefing } from '../runtime/householdService';
+import { buildGalaxy, createGalaxyCache, defaultAppDirs, defaultGalaxyRoots, galaxyForWindow, galaxyOpenTarget } from '../runtime/stageGalaxy';
+import { listGoogleAccounts } from '../runtime/connectors/gmailAccessTokenStore';
 
 const ok = (payload: unknown): ApiResult => ({ status: 200, body: payload });
 
@@ -43,6 +45,34 @@ export interface HouseholdRouteOptions {
 }
 
 export function registerHouseholdRoutes(router: Router<ApiContext, ApiResult>, options: HouseholdRouteOptions): void {
+  // Build 285: the Stage galaxy of real things (metadata only), built when the Stage asks, cached 5 min, single-flight.
+  const GOOGLE_TOOL_CONNECTOR = { calendar_list_events: 'google_calendar', gmail_search: 'gmail', drive_search: 'google_drive' } as const;
+  const galaxy = createGalaxyCache(() => buildGalaxy({
+    accounts: () => listGoogleAccounts(),
+    runGoogle: async (toolName, args) => {
+      const adapter = options.connectors.get(GOOGLE_TOOL_CONNECTOR[toolName] as ConnectorId);
+      if (!adapter) return { ok: false, output: `${toolName}: connector not registered` };
+      try {
+        const r = await adapter.run({ name: toolName, arguments: args }, { cwd: options.dataDir, signal: AbortSignal.timeout(25_000) });
+        return { ok: r.status === 'succeeded', output: r.output };
+      } catch (e) { return { ok: false, output: (e as Error).message }; }
+    },
+    roots: defaultGalaxyRoots,
+    appDirs: defaultAppDirs,
+    now: () => Date.now(),
+  }));
+  router.get('/v1/stage/galaxy', async (ctx) => {
+    requireHost(ctx);
+    return ok(galaxyForWindow(await galaxy(ctx.query.get('refresh') === '1')));
+  });
+  // Build 287: the local folder or app a star stands for. Only an item of the galaxy Core built, by id; the host opens it.
+  router.get('/v1/stage/galaxy/open-target', (ctx) => {
+    requireHost(ctx);
+    const target = galaxyOpenTarget(galaxy.peek(), ctx.query.get('id') ?? '');
+    if (!target) throw new CoreError('not_found', 'That item is not on the Stage any more, or it no longer exists.');
+    return ok(target);
+  });
+
   router.get('/v1/household/overview', (ctx) => {
     requireHost(ctx);
     // A routine run that found nothing to move leaves an empty plan behind; it is history, not something to review.

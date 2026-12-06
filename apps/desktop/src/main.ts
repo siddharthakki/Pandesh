@@ -804,6 +804,36 @@ async function ensureMainWindow(): Promise<BrowserWindow> {
   window.on('focus', () => writeWindowState({ visible: true, minimized: false, focused: true }));
   window.on('blur', () => writeWindowState({ visible: window?.isVisible() ?? true, minimized: window?.isMinimized() ?? false, focused: false }));
 
+  // Build 277 watchdog (2026-12-05: the window froze with its renderer gone and only a PC restart helped). A renderer that dies is
+  // logged with its reason and reloaded; one that stays unresponsive for 30 s is restarted. At most 3 recoveries in 10 minutes, so a
+  // renderer that keeps crashing is reported in the log instead of looping.
+  const recoveries: number[] = [];
+  const recover = (why: string) => {
+    const now = Date.now();
+    while (recoveries.length && now - recoveries[0]! > 10 * 60_000) recoveries.shift();
+    if (recoveries.length >= 3) { hostLog(`window watchdog: ${why}; not reloading again (3 recoveries in 10 minutes)`); return; }
+    recoveries.push(now);
+    hostLog(`window watchdog: ${why}; reloading the window`);
+    setTimeout(() => { if (window && !window.isDestroyed()) window.webContents.reload(); }, 1_000);
+  };
+  window.webContents.on('render-process-gone', (_event, details) => {
+    hostLog(`window watchdog: renderer gone (reason=${details.reason}, exitCode=${details.exitCode})`);
+    if (details.reason !== 'clean-exit') recover(`renderer ${details.reason}`);
+  });
+  let hungTimer: NodeJS.Timeout | null = null;
+  window.on('unresponsive', () => {
+    hostLog('window watchdog: window not responding');
+    if (hungTimer) return;
+    hungTimer = setTimeout(() => {
+      hungTimer = null;
+      if (!window || window.isDestroyed()) return;
+      hostLog('window watchdog: still not responding after 30 s; restarting the renderer');
+      window.webContents.forcefullyCrashRenderer();
+      recover('renderer unresponsive for 30 s');
+    }, 30_000);
+  });
+  window.on('responsive', () => { if (hungTimer) { clearTimeout(hungTimer); hungTimer = null; hostLog('window watchdog: responding again'); } });
+
   // Explicit push-to-talk / wake: allow media when the renderer requests it.
   // Only the window itself, never a frame inside it (a Workshop preview), may use the microphone.
   window.webContents.session.setPermissionRequestHandler((_wc, permission, callback, details) => {
@@ -1598,6 +1628,13 @@ function registerIpc(): void {
     if (result) throw new Error(result);
     return { opened: true };
   });
+  ipcMain.handle(DESKTOP_CHANNELS.openGalaxyItem, async (_event, id: string) => {
+    if (!session) throw new Error('desktop session is not started');
+    const target = await session.galaxyOpenPath(String(id ?? ''));
+    const result = await shell.openPath(target);
+    if (result) throw new Error(result);
+    return { opened: true };
+  });
   ipcMain.handle(DESKTOP_CHANNELS.openWorkspaceFile, async (_event, relativePath: string) => {
     if (!session) throw new Error('desktop session is not started');
     const folder = session.snapshot().folder;
@@ -2140,6 +2177,8 @@ if (gotSingleInstanceLock) {
   app.whenReady().then(async () => {
     hostLog('Electron ready');
     watchEventLoopStalls(hostLog, { label: 'host' });
+    // Build 277: a GPU or utility process that dies is logged with its reason (the 2026-12-05 freeze left no trace of why).
+    app.on('child-process-gone', (_event, details) => hostLog(`child process gone: type=${details.type} reason=${details.reason} exitCode=${details.exitCode}${details.name ? ` name=${details.name}` : ''}`));
     // Workshop previews come from memory by token, never from a path (host/designPreview.ts).
     protocol.handle(DESIGN_PREVIEW_SCHEME, (request) => {
       const answer = designPreviews.respond(request.url, request.method);

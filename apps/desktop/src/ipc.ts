@@ -156,6 +156,8 @@ export const DESKTOP_CHANNELS = {
   /** Narrow host actions: HTTPS links and the already-selected workspace only. */
   openExternalUrl: 'desktop:openExternalUrl',
   openWorkspaceFolder: 'desktop:openWorkspaceFolder',
+  /** Build 287: open a local folder or app that is a star on the Stage (by its galaxy id; Core knows the path). */
+  openGalaxyItem: 'desktop:openGalaxyItem',
   openWorkspaceFile: 'desktop:openWorkspaceFile',
   /** Core-owned artifacts: safe gallery projection and verified local actions. */
   listArtifacts: 'desktop:listArtifacts',
@@ -999,7 +1001,7 @@ export interface DesktopGmailStatus {
   /** Core's live Calendar health behind the same grant; `null` when verified. */
   calendarBlocker?: string | null;
   /** Core's own read grant for Gmail and Calendar (a signed-in account can have none); null until Core answered. */
-  coreAccess?: { gmail: boolean; calendar: boolean } | null;
+  coreAccess?: { gmail: boolean; calendar: boolean; drive?: boolean; tasks?: boolean } | null;
   /** The last connect/refresh failure, with what to do about it. */
   recovery?: { code: string; title: string; steps: string[]; link?: { label: string; url: string } } | null;
   /** Build 258: the owner's name for the main account ("Personal"), if any. */

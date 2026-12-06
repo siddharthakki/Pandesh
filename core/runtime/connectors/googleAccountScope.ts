@@ -69,6 +69,21 @@ export function scopeGoogleExecutor(executor: ConnectorExecutor): ConnectorExecu
     const choice = serviceDefault(toolName, account, resolveGoogleAccount(account));
     if (choice.kind === 'unknown') return refused(choice.reason);
     const several = listGoogleAccounts().length > 1;
+    // Build 279: a pasted Drive link does not say whose file it is. With no account named, try each account that has Drive
+    // turned on (the main one first) until one can open it, and say which one did. Read-only, so trying is safe.
+    if (toolName === 'drive_read_file' && account === undefined && several) {
+      const needed = GOOGLE_TOOL_SCOPE[toolName]!;
+      const first = choice.kind === 'one' ? [choice.accountEmail] : [];
+      const order = [...first, ...listGoogleAccounts().map((a) => a.accountEmail).filter((e) => !first.includes(e))].filter((e) => accountHas(e, needed));
+      const failures: string[] = [];
+      for (const email of order) {
+        const r = await runWithGoogleAccount(email, () => executor(toolName, rest, ctx));
+        if (r.status === 'succeeded') return { ...r, output: `Google account: ${accountLine(email)}\n${r.output}` };
+        if (r.resultCategory === 'gws_invalid_arguments' || r.resultCategory === 'drive_file_too_large') return r; // the same answer on every account
+        failures.push(`${accountLine(email)}: ${r.output.slice(0, 200)}`);
+      }
+      if (order.length) return { status: 'failed', exitCode: null, output: `None of the connected Google accounts with Drive could open this file:\n${failures.join('\n')}`, resultCategory: 'drive_read_failed' };
+    }
     if (choice.kind === 'one') {
       const result = await runWithGoogleAccount(choice.accountEmail, () => executor(toolName, rest, ctx));
       return several ? { ...result, output: `Google account: ${accountLine(choice.accountEmail)}\n${result.output}` } : result;

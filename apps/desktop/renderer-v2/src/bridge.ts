@@ -27,7 +27,7 @@ export type ApprovalResolution = 'approved' | 'rejected';
 export interface ApprovalCard { approvalId: string; gate: string; toolName: string; scope: string; paths: string[]; detail: string }
 
 export interface ArtifactView { id: string; conversationId: string | null; kind: 'image' | 'video' | 'document' | 'file'; title: string; mimeType: string; fileName: string; byteSize: number; source: string; createdAt: string; availability: 'ready' | 'missing' | 'changed' | 'unreadable' }
-export interface ToolPreview { kind: string; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; timedOut?: boolean; durationMs?: number; tests?: { passed?: number; failed?: number; skipped?: number; total?: number; line: string }; items?: Array<{ title: string; meta?: string }> }
+export interface ToolPreview { kind: string; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; timedOut?: boolean; durationMs?: number; tests?: { passed?: number; failed?: number; skipped?: number; total?: number; line: string }; items?: Array<{ title: string; meta?: string; ref?: { kind: 'drive' | 'mail' | 'event'; id: string; link?: string } }> }
 export interface WorkspaceActivity { id: string; conversationId: string | null; taskId: string | null; capability?: string; kind?: string; title?: string; state: 'running' | 'completed' | 'failed' | 'cancelled'; startedAt?: string; endedAt?: string | null; detail?: string | null; preview?: ToolPreview | null; [k: string]: unknown }
 
 export interface VoiceSettings {
@@ -261,6 +261,8 @@ export interface DesktopApi {
   openArtifactFile(artifactId: string): Promise<{ opened: boolean }>;
   openArtifactFolder(artifactId: string): Promise<{ opened: boolean }>;
   openWorkspaceFolder(): Promise<{ opened: boolean }>;
+  /** Build 287: a local folder or app star (by galaxy id). */
+  openGalaxyItem(id: string): Promise<{ opened: boolean }>;
   /** The native folder dialog only: the chosen folder, or null. Changes nothing. */
   chooseFolder(options?: { title?: string; purpose?: 'workspace' | 'second_brain' }): Promise<{ folder: string } | null>;
   /** Whether a folder can be the workspace, and what the person should know first. */

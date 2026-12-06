@@ -107,7 +107,7 @@ describe('Stage live: "needs you" cards (Build 267)', () => {
     const cards = needsCards({ tasks: [task('a', 'waiting_for_approval'), task('b', 'running'), task('c', 'completed')], workers: [worker('w1', 'failed'), worker('w2', 'awaiting_review')], now });
     expect(cards.map((c) => c.id)).toEqual(['needs:task:a', 'needs:worker:w1', 'needs:worker:w2']);
     expect(cards[0].actions).toEqual([{ id: 'review', label: 'Review', primary: true }]);
-    expect(cards[1].actions?.map((a) => a.id)).toEqual(['retry', 'chat']);
+    expect(cards[1].actions?.map((a) => a.id)).toEqual(['retry', 'chat', 'close']); // Build 276: Close task
     expect(cards[1].body).toBe('Tests failed.');
     expect(cards[2].actions).toEqual([{ id: 'chat', label: 'Review in chat', primary: true }]);
     expect(cards.every((c) => c.kind === 'decision')).toBe(true);
@@ -118,7 +118,7 @@ describe('Stage live: "needs you" cards (Build 267)', () => {
     // Two waiting tasks and one approval up: only the one Core is asking about (the snapshot's attempt) is hidden.
     expect(needsCards({ tasks: [task('a', 'waiting_for_approval'), task('b', 'waiting_for_approval')], workers: [], now, decisionShown: true, shownAttemptId: 'b' }).map((c) => c.id)).toEqual(['needs:task:a']);
     expect(cards.map((c) => c.id)).toEqual(['needs:worker:nr']);
-    expect(cards[0].actions).toEqual([{ id: 'work', label: 'Open in Work' }]);
+    expect(cards[0].actions).toEqual([{ id: 'close', label: 'Close task' }]); // Build 276: no retry, no chat, but the owner can still be done with it
   });
 
   it(`shows at most ${NEEDS_ON_STAGE}, then one "+N more" card that opens Work`, () => {

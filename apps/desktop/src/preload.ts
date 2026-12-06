@@ -230,6 +230,8 @@ const desktopApi = {
     ipcRenderer.invoke(DESKTOP_CHANNELS.openExternalUrl, url),
   openWorkspaceFolder: (): Promise<{ opened: boolean }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.openWorkspaceFolder),
+  openGalaxyItem: (id: string): Promise<{ opened: boolean }> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.openGalaxyItem, id),
   openWorkspaceFile: (relativePath: string): Promise<{ opened: boolean }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.openWorkspaceFile, relativePath),
   listArtifacts: (conversationId?: string): Promise<DesktopArtifactView[]> =>

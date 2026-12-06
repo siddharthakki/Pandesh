@@ -6,7 +6,7 @@
  *  - Hands: browser / desktop tools are Pandesh driving something on screen.
  */
 import type { StageCard, StageEdge, StageGraph, StageNode, StageNodeKind, StageTask } from '../stageTypes';
-import { ageText, columnOf, isOld } from '../../boardModel';
+import { ageText, columnOf, isStaleWorker } from '../../boardModel';
 
 // ------------------------------------------------------------------ skills (tool families)
 
@@ -76,12 +76,38 @@ export function shortDate(iso: string | undefined, now = Date.now()): string | u
  * The owner's brain for the Stage. Every node is something Pandesh has (no filler). Ids are stable across reloads
  * (`skill:gmail`, `mail:<id>`, `person:<address>`, `task:<attemptId>`, `brain:<graph id>`), so stars keep their place.
  */
-export function buildLiveGraph(input: { brain?: BrainGraphInput | null; mail?: MailInput[]; tasks?: TaskInput[]; now?: number }): StageGraph {
+/** Build 285: GET /v1/stage/galaxy (core/runtime/stageGalaxy.ts). */
+export interface GalaxyInput {
+  items: Array<{ id: string; kind: StageNode['kind']; label: string; summary?: string; at?: string; link?: string; weight?: number; group?: string }>;
+  edges: StageEdge[];
+  sources?: Array<{ source: string; ok: boolean; count: number; detail?: string }>;
+}
+const GALAXY_KINDS = new Set<StageNode['kind']>(['person', 'mail', 'file', 'event', 'folder', 'app']);
+
+/** Build 285: the legend's counters. Known = every star that is a real thing; found = lit by a request this session. */
+export function galaxyCounts(graph: StageGraph, lit: ReadonlySet<string>): { known: number; byKind: Array<{ kind: StageNode['kind']; n: number }>; found: number } {
+  const by = new Map<StageNode['kind'], number>();
+  for (const n of graph.nodes) if (n.kind !== 'skill' && !n.id.startsWith('ask:')) by.set(n.kind, (by.get(n.kind) ?? 0) + 1);
+  const known = [...by.values()].reduce((a, b) => a + b, 0);
+  return { known, byKind: [...by.entries()].map(([kind, n]) => ({ kind, n })).sort((a, b) => b.n - a.n), found: [...lit].filter((id) => !id.startsWith('ask:') && !id.startsWith('skill:')).length };
+}
+
+export function buildLiveGraph(input: { brain?: BrainGraphInput | null; mail?: MailInput[]; tasks?: TaskInput[]; galaxy?: GalaxyInput | null; now?: number }): StageGraph {
   const now = input.now ?? Date.now();
   const nodes = new Map<string, StageNode>();
   const edges: StageEdge[] = [];
   const add = (n: StageNode) => { if (!nodes.has(n.id)) nodes.set(n.id, n); };
   for (const f of SKILL_FAMILIES) add({ id: skillNodeId(f.id), label: f.label, kind: 'skill', weight: 0.9, summary: f.summary, when: 'skill' });
+
+  // Build 285: the real galaxy (Calendar per account, important mail, Drive, folders, projects, apps). The ids match
+  // resultGraph's (drive:<id>, thread:<id>, gevent:<id>), so a star a request finds is the same star that lights up.
+  for (const it of input.galaxy?.items ?? []) {
+    if (!GALAXY_KINDS.has(it.kind) || typeof it.id !== 'string' || typeof it.label !== 'string') continue;
+    add({ id: it.id, label: it.label.slice(0, 120), kind: it.kind, weight: typeof it.weight === 'number' ? it.weight : 0.35, summary: it.summary, when: shortDate(it.at, now), ...(it.link ? { link: it.link } : {}) });
+    const skill = it.id.startsWith('thread:') ? 'gmail' : it.id.startsWith('gevent:') ? 'calendar' : it.id.startsWith('drive:') ? 'drive' : it.id.startsWith('app:') ? 'desktop' : it.id.startsWith('dir:') && !(input.galaxy?.edges ?? []).some((e) => e.to === it.id) ? 'files' : null; // a root folder hangs off Files
+    if (skill) edges.push({ from: skillNodeId(skill), to: it.id });
+  }
+  for (const e of input.galaxy?.edges ?? []) if (nodes.has(e.from) && nodes.has(e.to)) edges.push({ from: e.from, to: e.to });
 
   for (const n of input.brain?.nodes ?? []) {
     const kind = BRAIN_KIND[n.type]; if (!kind) continue; // clusters and unknown types are not stars
@@ -122,14 +148,38 @@ export function stepsToTasks(steps: RunStepLike[], max = 3): StageTask[] {
   }));
 }
 
+/**
+ * Build 276: a markdown table as plain lines ("Downloads: 12 GB."), its header and the |:---| rule dropped. The owner saw
+ * "Folder Name Size :--- :---" in an answer card; voice read the same.
+ */
+export function tablesAsLines(text: string): string {
+  const cells = (line: string) => line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+  const isRule = (line: string) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line) || /^\s*\|\s*:?-{3,}:?\s*\|\s*$/.test(line);
+  const lines = text.split(/\r?\n/);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const isRow = /^\s*\|.*\|\s*$/.test(lines[i]);
+    if (isRow && i + 1 < lines.length && isRule(lines[i + 1])) { i++; continue; } // header + rule: the rows say it
+    if (isRule(lines[i])) continue;
+    if (isRow) {
+      const c = cells(lines[i]).filter(Boolean);
+      out.push(c.length > 1 ? `${c[0]}: ${c.slice(1).join(', ')}.` : `${c[0] ?? ''}`);
+      continue;
+    }
+    out.push(lines[i]);
+  }
+  return out.join('\n');
+}
+
 /** Text for speaking and captions: no code blocks, links or markdown marks. */
 export function speakable(text: string, max = 1200): string {
-  return text
+  return tablesAsLines(text)
     // Thinking-channel markers some local models leak into their text ("thought <channel|>", "<|channel|>").
     .replace(/\bthought\s*<\|?channel\|?>?/gi, ' ')
     .replace(/<\|?\/?(channel|message|start|end|think|thought)\|?>?/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' (code block) ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[─-╿]+/g, ' ') // tree and box lines (├──, └──)
     .replace(/[*_`#>|]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -145,6 +195,9 @@ export function isFiller(text: string): boolean { return FILLERS.has(text.toLowe
 export interface NeedsTaskInput { attemptId: string; title?: string | null; status: string; live: boolean; interrupted: boolean; conversationId?: string | null; createdAt?: string | null; cancellable?: boolean; cancelRequestedAt?: string | null }
 export interface NeedsWorkerInput { storyId: string; title: string; agent: string; state: 'failed' | 'awaiting_review'; reason: string; since: string; conversationId: string | null; canRetry: boolean }
 
+/** Build 276: a worker agent (OpenCode, Claude Code…) waiting for the owner's Allow, as Core lists it. */
+export interface NeedsApprovalInput { requestId: string; agentLabel: string; line: string; task: string; expiresAt: string; confidential: boolean }
+
 /** How many "needs you" cards the Stage shows at once; the rest are one "+N more" card that opens Work. */
 export const NEEDS_ON_STAGE = 3;
 
@@ -154,9 +207,19 @@ export const NEEDS_ON_STAGE = 3;
  * conversation on the Stage, where Core's own approval card appears with Allow / No); a worker gets "Review in chat" or,
  * when Core allows it, "Retry". The approval already shown for the open conversation is not repeated.
  */
-export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorkerInput[]; now: number; decisionShown?: boolean; shownAttemptId?: string | null; /** Build 271: cards the owner closed (they stay waiting in Work). */ dismissed?: ReadonlySet<string> }): StageCard[] {
+export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorkerInput[]; now: number; decisionShown?: boolean; shownAttemptId?: string | null; /** Build 271: cards the owner closed (they stay waiting in Work). */ dismissed?: ReadonlySet<string>; /** Build 276 */ approvals?: NeedsApprovalInput[] }): StageCard[] {
   const { now } = input;
   const items: Array<{ at: number; card: StageCard }> = [];
+  // Build 276: agent approvals first (they expire). Allow / Don't allow right here; a confidential one only opens Work, where the full card
+  // asks for the extra confirmation.
+  for (const a of input.approvals ?? []) {
+    items.push({ at: Number.MAX_SAFE_INTEGER, card: {
+      id: `needs:approval:${a.requestId}`, kind: 'decision',
+      meta: `Needs you · ${a.agentLabel} waits for your OK · expires ${new Date(a.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+      title: `Allow ${a.agentLabel}: ${a.task}`, body: a.line,
+      actions: a.confidential ? [{ id: 'work', label: 'Review in Work', primary: true }] : [{ id: 'allow', label: `Allow ${a.agentLabel}`, primary: true }, { id: 'refuse', label: "Don't allow" }, { id: 'work', label: 'Details' }],
+    } });
+  }
   const waiting = input.tasks.filter((t) => columnOf(t) === 'needs');
   for (const t of waiting) {
     // Core holds one pending approval at a time (not per chat) and the Stage already shows it with Allow / No: that task is not repeated.
@@ -172,10 +235,12 @@ export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorke
     } });
   }
   for (const w of input.workers) {
-    if (isOld(w.since, now)) continue; // over a week: Work's collapsed "Older" group, not "needs you"
+    if (isStaleWorker(w, now)) continue; // stopped over a day / waiting over a week: Work's collapsed "Older" group, not "needs you"
     const actions = [
       ...(w.state === 'failed' && w.canRetry ? [{ id: 'retry', label: 'Retry', primary: true }] : []),
       ...(w.conversationId ? [{ id: 'chat', label: w.state === 'failed' ? 'Open chat' : 'Review in chat', primary: w.state !== 'failed' }] : []),
+      // Build 276: the owner is done with a stopped task: it leaves Needs you everywhere (the card's × only hides it here).
+      ...(w.state === 'failed' ? [{ id: 'close', label: 'Close task' }] : []),
     ];
     items.push({ at: Date.parse(w.since) || 0, card: {
       id: `needs:worker:${w.storyId}`, kind: 'decision',
@@ -196,7 +261,7 @@ export function needsCards(input: { tasks: NeedsTaskInput[]; workers: NeedsWorke
 
 export interface ToolActivityInput {
   id: string; state: string; title?: string | null; capability?: string | null; detail?: string | null;
-  preview?: { kind?: string; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; tests?: { passed?: number; failed?: number; total?: number; line?: string }; items?: Array<{ title: string; meta?: string }> } | null;
+  preview?: { kind?: string; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; tests?: { passed?: number; failed?: number; total?: number; line?: string }; items?: Array<{ title: string; meta?: string; ref?: { kind: 'drive' | 'mail' | 'event'; id: string; link?: string } }> } | null;
 }
 
 /** Families whose results are worth a card. Bookkeeping tools (memory, navigation, reminders, plans) light their star only. */
@@ -247,6 +312,52 @@ export function toolCard(a: ToolActivityInput, toolName: string | undefined, mas
   return excerpt ? { ...base, kind: 'text', body: excerpt } : null;
 }
 
+/**
+ * Build 284, the live relationship graph (slice 1): what a request really touched, as linked stars. The request is a node, linked to
+ * the skill of each tool it ran, and each skill to the real things that tool returned (Drive files, mail threads, events) by the
+ * ids in the tool's own output. Nothing without a `ref` becomes a node, and no link is guessed.
+ */
+export interface ResultRef { nodeId: string; kind: 'drive' | 'mail' | 'event'; title: string; meta?: string; link?: string }
+export interface ResultGraph { nodes: StageNode[]; edges: StageEdge[]; lit: string[]; refs: ResultRef[] }
+const REF_NODE_KIND: Record<ResultRef['kind'], StageNodeKind> = { drive: 'file', mail: 'mail', event: 'event' };
+const REF_PREFIX: Record<ResultRef['kind'], string> = { drive: 'drive', mail: 'thread', event: 'gevent' };
+export function askNodeId(attemptId: string): string { return `ask:${attemptId}`; }
+export function resultGraph(attemptId: string, request: string, steps: Array<{ toolName?: string; activity: ToolActivityInput }>, mask: (s: string) => string = (s) => s): ResultGraph {
+  const ask = askNodeId(attemptId);
+  const nodes = new Map<string, StageNode>(); const edges: StageEdge[] = []; const refs: ResultRef[] = []; const lit: string[] = [];
+  const edge = (from: string, to: string) => { if (!edges.some((e) => e.from === from && e.to === to)) edges.push({ from, to }); };
+  for (const { toolName, activity } of steps) {
+    if (activity.state !== 'completed') continue;
+    const fam = familyOf(toolName ?? activity.capability ?? undefined);
+    const items = (activity.preview?.items ?? []).filter((it) => it.ref);
+    if (!fam || !items.length) continue;
+    if (!nodes.has(ask)) nodes.set(ask, { id: ask, label: clip(mask(request.trim() || 'Your request'), 60), kind: 'task', weight: 0.85, summary: 'You asked', when: 'now' });
+    const skill = skillNodeId(fam.id);
+    edge(ask, skill);
+    for (const it of items) {
+      const r = it.ref!;
+      const id = `${REF_PREFIX[r.kind]}:${r.id}`;
+      if (!nodes.has(id)) {
+        nodes.set(id, { id, label: clip(mask(it.title), 60), kind: REF_NODE_KIND[r.kind], weight: 0.5, summary: it.meta ? clip(mask(it.meta), 90) : fam.label });
+        refs.push({ nodeId: id, kind: r.kind, title: mask(it.title), ...(it.meta ? { meta: mask(it.meta) } : {}), ...(r.link ? { link: r.link } : {}) });
+      }
+      edge(skill, id);
+      if (!lit.includes(id)) lit.push(id);
+    }
+  }
+  if (nodes.has(ask)) lit.unshift(ask);
+  return { nodes: [...nodes.values()], edges, lit, refs };
+}
+/** The brain plus what requests touched: new stars are added, existing ones (same id) keep their place. */
+export function mergeGraph(base: StageGraph, extra: { nodes: StageNode[]; edges: StageEdge[] }): StageGraph {
+  if (!extra.nodes.length && !extra.edges.length) return base;
+  const ids = new Set(base.nodes.map((n) => n.id));
+  const nodes = [...base.nodes, ...extra.nodes.filter((n) => !ids.has(n.id))];
+  const have = new Set(nodes.map((n) => n.id)); const seen = new Set(base.edges.map((e) => `${e.from}>${e.to}`));
+  const edges = [...base.edges, ...extra.edges.filter((e) => have.has(e.from) && have.has(e.to) && !seen.has(`${e.from}>${e.to}`))];
+  return { nodes, edges };
+}
+
 /** Build 271: how many listed things (mails, events) of one step get a card of their own, next to its summary card. */
 export const ITEM_CARDS = 2;
 
@@ -257,9 +368,11 @@ export const ITEM_CARDS = 2;
 export function toolItemCards(a: ToolActivityInput, toolName: string | undefined, mask: (s: string) => string = (s) => s): StageCard[] {
   if (a.state !== 'completed') return [];
   const fam = familyOf(toolName ?? a.capability ?? undefined);
-  if (!fam || (fam.id !== 'gmail' && fam.id !== 'calendar')) return [];
+  if (!fam || (fam.id !== 'gmail' && fam.id !== 'calendar' && fam.id !== 'drive')) return [];
+  // Build 285: a card flies out of its own item's star (the same id the galaxy and resultGraph use), else the skill's.
   return (a.preview?.items ?? []).slice(0, ITEM_CARDS).map((it, i) => ({
-    id: `tool:${a.id}:${i}`, kind: fam.id === 'gmail' ? 'mail' as const : 'calendar' as const, sourceNodeId: skillNodeId(fam.id),
+    id: `tool:${a.id}:${i}`, kind: fam.id === 'gmail' ? 'mail' as const : fam.id === 'drive' ? 'file' as const : 'calendar' as const,
+    sourceNodeId: it.ref && REF_PREFIX[it.ref.kind] ? `${REF_PREFIX[it.ref.kind]}:${it.ref.id}` : skillNodeId(fam.id),
     meta: clip(mask([fam.label, it.meta].filter(Boolean).join(' · ')), 90), title: clip(mask(it.title), 90),
   }));
 }
@@ -301,6 +414,27 @@ export function voiceCommand(text: string, decisionShown: boolean): 'stop' | 'ap
 // ------------------------------------------------------------------ Build 270: the conversation so far, and tasks in orbit
 
 /**
+ * Build 279: does this reply need the answer panel? Yes when the caption could not show it whole: longer than a caption
+ * (captionOf's 180 characters), or with structure (a list, a table, several lines). A short plain reply stays a caption.
+ */
+export function needsAnswerPanel(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  return t.length > 180 || /(^|\n)\s*(?:[-*]|\d+[.)])\s+\S/.test(t) || /(^|\n)\s*\|.*\|\s*(\n|$)/.test(t) || t.split('\n').filter((l) => l.trim()).length > 2;
+}
+
+/**
+ * Build 280: the conversation's latest real reply after the last user message: Core's own notes ("gemma4:12b did not finish this
+ * … Continuing with …") are not a reply.
+ */
+export function latestReply(messages: Array<{ id: string; role: string; content: string }>): { id: string; text: string } | null {
+  const lastUser = messages.map((m) => m.role).lastIndexOf('user');
+  const after = messages.slice(lastUser + 1).filter((m) => m.role === 'assistant' && m.content.trim() && !/^\*\*[^*]+ did not finish this:\*\*/.test(m.content.trim()));
+  const last = after[after.length - 1];
+  return last ? { id: last.id, text: last.content } : null;
+}
+
+/**
  * Earlier messages for the faint history above the captions: the last `max` user/assistant messages, oldest first, as plain
  * speakable text. When the captions already show the latest exchange (`latestShown`), that exchange is not repeated.
  */
@@ -322,4 +456,95 @@ export function satellitesOf(tasks: Array<{ attemptId: string; title?: string | 
       const m = Math.floor((t.elapsedMs ?? 0) / 60000);
       return { id: t.attemptId, label: t.title || 'Task', sub: m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : m >= 1 ? `${m} min` : 'now' };
     });
+}
+// ------------------------------------------------------------------ Build 286: the running matrix and the trackers
+
+export interface AutomationInput { id: string; title: string; purpose?: string | null; enabled: boolean; nextRunAt: string | null; lastRunAt: string | null; lastResult?: { status: string; reason?: string | null; at?: string | null } | null }
+export interface MissionInput { id: string; objective: string; status: string; steps?: Array<{ status: string }>; liveActivity?: { tool: string } | null; createdAt?: string; updatedAt?: string }
+export interface WorkerItemInput { id: string; executor: string | null; state: string; stateLabel?: string; instruction: string; progress?: string | null; createdAt: string; origin?: { title: string | null } }
+export type MatrixState = 'running' | 'waiting' | 'scheduled' | 'paused' | 'failed' | 'done';
+export interface MatrixRow { id: string; source: 'routine' | 'mission' | 'worker'; label: string; state: MatrixState; detail: string; at?: string; nodeId: string }
+
+const WORKER_NAME: Record<string, string> = { claude: 'Claude Code', opencode: 'OpenCode', antigravity: 'Antigravity', hermes: 'Hermes' };
+const ORDER: Record<MatrixState, number> = { running: 0, waiting: 1, failed: 2, scheduled: 3, paused: 4, done: 5 };
+const hhmm = (iso: string | null | undefined) => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) ? new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''; };
+
+/**
+ * Everything Pandesh does on its own, in one list: scheduled routines (next run, last result), background missions (step
+ * n of m, what it is using) and worker agents (Claude Code, OpenCode…). Only what Core reports; finished things stay for a
+ * day so the owner sees what completed. Running first, then waiting for the owner, failed, next due.
+ */
+export function runningMatrix(input: { automations?: AutomationInput[]; missions?: MissionInput[]; workers?: WorkerItemInput[]; now?: number; max?: number }): MatrixRow[] {
+  const now = input.now ?? Date.now();
+  const recent = (iso?: string | null) => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) && now - t < 86_400_000; };
+  const rows: MatrixRow[] = [];
+  for (const a of input.automations ?? []) {
+    const failed = a.lastResult && /fail|error/i.test(a.lastResult.status);
+    const state: MatrixState = !a.enabled ? 'paused' : failed ? 'failed' : 'scheduled';
+    const detail = [a.enabled && a.nextRunAt ? `next ${shortDate(a.nextRunAt, now) === 'today' ? hhmm(a.nextRunAt) : `${shortDate(a.nextRunAt, now)} ${hhmm(a.nextRunAt)}`}` : 'paused',
+      a.lastRunAt ? `last ${hhmm(a.lastRunAt)}${a.lastResult ? ` ${failed ? 'failed' : a.lastResult.status}` : ''}` : ''].filter(Boolean).join(' · ');
+    rows.push({ id: `routine:${a.id}`, source: 'routine', label: a.title, state, detail, at: a.lastRunAt ?? undefined, nodeId: `routine:${a.id}` });
+  }
+  for (const m of input.missions ?? []) {
+    const done = m.status !== 'running' && m.status !== 'interrupted';
+    if (done && !recent(m.updatedAt ?? m.createdAt)) continue;
+    const steps = m.steps ?? [];
+    const finished = steps.filter((s) => s.status !== 'pending' && s.status !== 'running').length;
+    const state: MatrixState = m.status === 'running' ? 'running' : m.status === 'failed' || m.status === 'interrupted' ? 'failed' : 'done';
+    const detail = [steps.length ? `step ${Math.min(steps.length, finished + (state === 'running' ? 1 : 0))} of ${steps.length}` : '', m.liveActivity ? `using ${m.liveActivity.tool}` : '', state === 'done' ? m.status.replace(/_/g, ' ') : ''].filter(Boolean).join(' · ');
+    rows.push({ id: `mission:${m.id}`, source: 'mission', label: clip(m.objective, 70), state, detail, at: m.updatedAt ?? m.createdAt, nodeId: `mission:${m.id}` });
+  }
+  for (const w of input.workers ?? []) {
+    const done = ['completed', 'failed', 'cancelled'].includes(w.state);
+    if (done && !recent(w.createdAt)) continue;
+    const state: MatrixState = w.state === 'completed' ? 'done' : w.state === 'failed' || w.state === 'cancelled' ? 'failed' : w.state === 'awaiting_approval' || w.state === 'needs_attention' ? 'waiting' : 'running';
+    rows.push({ id: `worker:${w.id}`, source: 'worker', label: clip(w.origin?.title || w.instruction, 70), state, detail: [WORKER_NAME[w.executor ?? ''] ?? w.executor ?? 'Worker', w.progress || w.stateLabel || w.state].filter(Boolean).join(' · '), at: w.createdAt, nodeId: `worker:${w.id}` });
+  }
+  return rows.sort((a, b) => ORDER[a.state] - ORDER[b.state] || (b.at ?? '').localeCompare(a.at ?? '')).slice(0, input.max ?? 12);
+}
+
+/** The matrix rows as stars (kind task), so a card can fly out of the routine or mission that produced it. */
+export function matrixNodes(rows: MatrixRow[]): StageNode[] {
+  return rows.map((r) => ({ id: r.nodeId, label: r.label, kind: 'task' as const, weight: r.state === 'running' ? 0.85 : 0.45, summary: r.detail, when: r.source === 'routine' ? 'routine' : r.source }));
+}
+
+/** A row that just finished (or failed) since the last look: one card each, out of its star. Nothing on the first look. */
+export function finishedSince(before: MatrixRow[] | null, now: MatrixRow[]): StageCard[] {
+  if (!before) return [];
+  const prev = new Map(before.map((r) => [r.id, r]));
+  const out: StageCard[] = [];
+  for (const r of now) {
+    const p = prev.get(r.id);
+    if (!p) continue;
+    const ranAgain = r.source === 'routine' && r.at && r.at !== p.at;
+    const ended = (r.state === 'done' || r.state === 'failed') && p.state !== r.state;
+    if (!ranAgain && !ended) continue;
+    out.push({ id: `done:${r.id}:${r.at ?? r.state}`, kind: 'task', sourceNodeId: r.nodeId, meta: `${r.source === 'routine' ? 'Routine' : r.source === 'mission' ? 'Mission' : 'Worker'} · ${r.state === 'failed' ? 'failed' : 'finished'}`, title: r.label, body: r.detail });
+  }
+  return out;
+}
+
+export interface RevenueTrackInput { id: string; name: string; summary: { qualifiedLeads: number; offersPrepared: number; draftsAwaitingApproval: number; approvedOutreach: number; [k: string]: number } }
+
+/**
+ * Standing tracker cards, always from real data: important mail per account (the galaxy's mail stars), the deals
+ * pipeline (Core's revenue tracks), and the Room (messages today, how many name you). A tracker with no data is left out.
+ */
+export function trackerCards(input: { graph: StageGraph; revenue?: RevenueTrackInput[]; room?: { today: number; forYou: number; newest?: string } | null }): StageCard[] {
+  const cards: StageCard[] = [];
+  const mail = input.graph.nodes.filter((n) => n.kind === 'mail' && n.id.startsWith('thread:'));
+  if (mail.length) {
+    const per = new Map<string, number>();
+    for (const m of mail) { const acct = (m.summary ?? '').split(' · ').pop() || 'Mail'; per.set(acct, (per.get(acct) ?? 0) + 1); }
+    cards.push({ id: 'tracker:mail', kind: 'mail', meta: 'Email tracker · important, 30 days', title: `${mail.length} important mail${mail.length > 1 ? 's' : ''}`, body: [...per.entries()].map(([a, n]) => `${a}: ${n}`).join(' · ') + `\nNewest: ${mail[0]!.label}`, sourceNodeId: 'skill:gmail' });
+  }
+  const tracks = (input.revenue ?? []).filter((t) => t.summary && t.summary.qualifiedLeads + t.summary.offersPrepared + t.summary.draftsAwaitingApproval + t.summary.approvedOutreach > 0);
+  if (tracks.length) {
+    cards.push({ id: 'tracker:deals', kind: 'decision', meta: 'Deals tracker', title: ((leads: number, drafts: number) => `${leads} qualified lead${leads === 1 ? '' : 's'} · ${drafts} draft${drafts === 1 ? ' waits' : 's wait'} for you`)(tracks.reduce((a, t) => a + t.summary.qualifiedLeads, 0), tracks.reduce((a, t) => a + t.summary.draftsAwaitingApproval, 0)),
+      body: tracks.map((t) => `${t.name}: ${t.summary.qualifiedLeads} leads, ${t.summary.offersPrepared} offers, ${t.summary.approvedOutreach} sent`).join('\n') });
+  }
+  if (input.room && input.room.today) {
+    cards.push({ id: 'tracker:room', kind: 'text', meta: 'Messages tracker · Room today', title: `${input.room.today} message${input.room.today > 1 ? 's' : ''}${input.room.forYou ? ` · ${input.room.forYou} for you` : ''}`, ...(input.room.newest ? { body: `Newest: ${input.room.newest}` } : {}) });
+  }
+  return cards;
 }

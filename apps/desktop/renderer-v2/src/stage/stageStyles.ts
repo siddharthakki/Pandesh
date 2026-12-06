@@ -96,15 +96,20 @@ export const STAGE_CSS = `
 .pstage-captions p{margin:0}
 /* Build 270: the conversation so far, fading upward above the captions; hover to read and scroll. */
 .pstage-history{list-style:none;margin:0 0 14px;padding:0;max-height:min(20vh,150px);overflow-y:auto;display:flex;flex-direction:column;gap:6px;
-  -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 55%);mask-image:linear-gradient(to bottom,transparent 0,#000 55%);opacity:.5;transition:opacity .25s;scrollbar-width:none}
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 30%);mask-image:linear-gradient(to bottom,transparent 0,#000 30%);opacity:.85;transition:opacity .25s;scrollbar-width:thin}
 .pstage-history:hover{opacity:.95;-webkit-mask-image:none;mask-image:none}
 .pstage-history li{font-size:13.5px;line-height:1.45;color:rgba(232,244,242,.8);font-weight:300}
 .pstage-history li span{display:inline-block;min-width:62px;font-size:9.5px;letter-spacing:.2em;text-transform:uppercase;color:rgba(92,200,255,.6);vertical-align:1px}
 .pstage-history li.you{color:rgba(232,244,242,.6)}
 /* Build 270: running tasks circle the orb. The ring turns; each chip turns back so its text stays upright. */
-.pstage-orbit{position:absolute;left:var(--orb-x);top:var(--orb-y);width:0;height:0;z-index:3;animation:pstage-spin 120s linear infinite}
-.pstage-sat{position:absolute;left:0;top:0;transform:rotate(var(--a)) translateX(calc(var(--orb-r) * 0.8)) rotate(calc(-1 * var(--a)))}
-.pstage-sat .spin{animation:pstage-spin 120s linear infinite reverse;width:0;height:0;position:relative}
+/* Build 281: one shared angle (--pstage-turn, animated once on the ring) moves every chip and turns it back by the same amount, so
+   text is always upright. Before, the ring and each chip ran their own animations; a chip added later started its counter-turn
+   late and showed upside down (owner screenshot 2026-12-05). */
+@property --pstage-turn{syntax:'<angle>';inherits:true;initial-value:0deg}
+.pstage-orbit{position:absolute;left:var(--orb-x);top:var(--orb-y);width:0;height:0;z-index:3;animation:pstage-turn 120s linear infinite}
+.pstage-sat{position:absolute;left:0;top:0;transform:rotate(calc(var(--a) + var(--pstage-turn))) translateX(calc(var(--orb-r) * 0.8)) rotate(calc(-1 * (var(--a) + var(--pstage-turn))))}
+.pstage-sat .spin{width:0;height:0;position:relative}
+@keyframes pstage-turn{from{--pstage-turn:0deg}to{--pstage-turn:360deg}}
 .pstage-sat .chip{position:absolute;left:0;top:0;transform:translate(-50%,-50%);display:flex;align-items:center;gap:7px;max-width:190px;white-space:nowrap;
   font:inherit;font-size:11.5px;color:#eaf6ff;background:rgba(8,14,24,.72);border:1px solid rgba(255,179,71,.35);border-radius:999px;padding:4px 10px 4px 8px;cursor:pointer;
   box-shadow:0 0 18px rgba(255,179,71,.12);backdrop-filter:blur(6px)}
@@ -128,18 +133,41 @@ body.stage-panel .pstage-orbit{opacity:0;pointer-events:none}
 .pstage-type input:focus-visible,.pstage-type button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
 .pstage-captions .heard{font-size:15px;color:rgba(232,244,242,.55);margin-bottom:10px}
 .pstage-captions .heard span{font-size:10px;letter-spacing:.2em;text-transform:uppercase;color:rgba(92,200,255,.7);margin-right:10px;vertical-align:2px}
-.pstage-captions .said{font-size:clamp(20px,2.3vw,30px);line-height:1.35;font-weight:300;color:#f2fffb;text-shadow:0 2px 24px rgba(0,0,0,.6)}
+.pstage-captions .said{font-size:clamp(17px,1.6vw,22px);line-height:1.4;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-weight:300;color:#f2fffb;text-shadow:0 2px 24px rgba(0,0,0,.6)}
 .pstage-captions .said.live::after{content:'';display:inline-block;width:.5em;height:.5em;margin-left:.25em;border-radius:50%;background:var(--teal);box-shadow:0 0 12px var(--teal);animation:pstage-pulse .7s infinite}
 .pstage-captions .sleep-hint,.pstage-captions .away-line{font-size:15px;color:rgba(232,244,242,.45);letter-spacing:.06em}
 .pstage-captions .sleep-hint b{color:rgba(232,244,242,.8);font-weight:500}
 .pstage.mode-away .pstage-captions .said,.pstage.mode-away .pstage-captions .heard{opacity:.35}
+/* Build 279: the one full answer, readable in place: normal contrast, real Markdown (paragraphs, lists, tables), scroll, select. */
+.pstage-answer{position:absolute;right:28px;top:84px;width:min(680px,46vw);max-height:calc(100% - 84px - 190px);z-index:3;display:flex;flex-direction:column;
+  background:rgba(8,14,24,.9);border:1px solid rgba(140,200,255,.22);border-radius:16px;box-shadow:0 18px 60px rgba(0,0,0,.55);backdrop-filter:blur(16px);
+  --line:rgba(255,255,255,.14);--raised:rgba(255,255,255,.08);--canvas:rgba(0,0,0,.35);animation:pstage-answer-in .28s cubic-bezier(.2,.8,.2,1) both}
+@keyframes pstage-answer-in{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}
+.pstage-answer header{display:flex;align-items:center;gap:8px;padding:10px 12px 8px 18px;border-bottom:1px solid rgba(255,255,255,.08)}
+.pstage-answer header .meta{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:rgba(232,244,242,.6)}
+.pstage-answer header .grow{flex:1}
+.pstage-answer header button{font:inherit;font-size:12px;color:#e6f4ff;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:999px;padding:4px 12px;cursor:pointer}
+.pstage-answer header button.x{width:28px;height:28px;padding:0;display:grid;place-items:center}
+.pstage-answer header button:hover{border-color:rgba(140,200,255,.55)}
+.pstage-answer header button:focus-visible,.pstage-answer-show:focus-visible,.pstage-history .open:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.pstage-answer-body{overflow-y:auto;padding:14px 20px 18px;color:#eef6f8;user-select:text;-webkit-user-select:text;overscroll-behavior:contain}
+.pstage-answer-body .md-body{font-size:15px !important;line-height:1.6 !important}
+.pstage-answer-body .md-body strong{color:#fff}
+.pstage-answer-body .md-body table{font-size:14px !important;width:100%}
+.pstage-answer-body .md-body ul,.pstage-answer-body .md-body ol{display:flex;flex-direction:column;gap:4px}
+.pstage-answer-body .md-body .btn.link{color:#8fd3ff;text-decoration:underline;background:none;border:0;cursor:pointer}
+.pstage-answer-show{margin-top:8px;font:inherit;font-size:12.5px;color:#e6f4ff;background:rgba(92,200,255,.14);border:1px solid rgba(92,200,255,.45);border-radius:999px;padding:6px 14px;cursor:pointer}
+.pstage.answer-open .pstage-cards .pstage-card:not(.k-decision){display:none}
+.pstage-history .open{all:unset;cursor:pointer;color:inherit}
+.pstage-history .open:hover{color:#fff;text-decoration:underline;text-decoration-color:rgba(140,200,255,.5)}
+.pstage.mode-away .pstage-answer{opacity:.25}
 .pstage-error{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:14px 18px;border-radius:12px;background:rgba(40,8,8,.8);border:1px solid #ff5a4e}
 
 .pstage-labels{position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
 .pstage-label{position:absolute;left:0;top:0;font-size:11.5px;letter-spacing:.02em;color:#e8f2ff;white-space:nowrap;opacity:0;transition:opacity .25s;
   text-shadow:0 0 6px #000,0 0 12px #000;will-change:transform}
 .pstage-label[data-kind=person]{color:#ffc2da}.pstage-label[data-kind=mail]{color:#bfe0ff}.pstage-label[data-kind=file]{color:#ffd9a8}
-.pstage-label[data-kind=event]{color:#ffeaa8}.pstage-label[data-kind=note]{color:#d4ccff}.pstage-label[data-kind=skill]{color:#bff8ff}
+.pstage-label[data-kind=event]{color:#ffeaa8}.pstage-label[data-kind=folder]{color:#c4ffdc}.pstage-label[data-kind=app]{color:#e3d4ff}.pstage-label[data-kind=note]{color:#d4ccff}.pstage-label[data-kind=skill]{color:#bff8ff}
 .pstage-tip{position:absolute;left:0;top:0;z-index:5;pointer-events:none;display:flex;flex-direction:column;gap:2px;max-width:280px;padding:8px 12px;border-radius:10px;
   background:rgba(8,14,24,.82);border:1px solid rgba(140,200,255,.25);backdrop-filter:blur(10px);box-shadow:0 8px 28px rgba(0,0,0,.5)}
 .pstage-tip .kind{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:rgba(232,244,242,.5)}
@@ -164,7 +192,43 @@ body.stage-panel .pstage-orbit{opacity:0;pointer-events:none}
 .pstage.narrow .pstage-captions{left:16px;right:16px;bottom:18px;max-width:none}
 .pstage.narrow .pstage-captions .said{font-size:clamp(17px,4.6vw,24px)}
 .pstage.narrow .pstage-top{padding:14px 16px}
+/* Build 279, narrow: the answer takes the space under the orb band, above the captions and the composer. */
+.pstage.narrow .pstage-answer{left:16px;right:16px;width:auto;top:calc(var(--orb-y) + var(--orb-r) * .55);max-height:calc(100% - var(--orb-y) - var(--orb-r) * .55 - 150px)}
+.pstage.narrow.answer-open .pstage-tasks,.pstage.narrow.answer-open .pstage-history{display:none}
 .pstage.narrow.mode-focus .pstage-cards{width:calc(100vw - 32px)}
+.pstage-legend{position:absolute;left:50%;top:70px;transform:translateX(-50%);z-index:2;display:flex;flex-wrap:wrap;justify-content:center;gap:6px 12px;max-width:min(760px,60vw);font-size:11.5px;color:rgba(220,232,255,.78);pointer-events:auto}
+.pstage-legend .lg-total{font-weight:600;color:#eaf2ff}
+.pstage-legend .lg-k{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.pstage-legend .lg-dot{width:7px;height:7px;border-radius:50%;box-shadow:0 0 6px currentColor}
+.pstage-legend .lg-found{color:#9ff6ff}
+.pstage-legend details{position:relative}
+.pstage-legend summary{cursor:pointer;list-style:none;color:rgba(220,232,255,.6)}
+.pstage-legend summary::-webkit-details-marker{display:none}
+.pstage-legend .lg-src{position:absolute;top:20px;left:50%;transform:translateX(-50%);min-width:300px;background:rgba(8,14,28,.92);border:1px solid rgba(120,170,255,.25);border-radius:10px;padding:8px 10px;margin:0;list-style:none;display:flex;flex-direction:column;gap:3px}
+.pstage-legend .lg-src .bad{color:#ffb4b4}
+.pstage.narrow .pstage-legend{left:16px;right:16px;transform:none;max-width:none;justify-content:flex-start;font-size:11px;top:68px}
+.pstage.mode-focus .pstage-legend,.pstage.mode-away .pstage-legend{display:none}
+.pstage-matrix{position:absolute;left:28px;top:100px;width:250px;max-height:calc(100% - 300px);overflow:hidden auto;z-index:2;font:11.5px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace;color:rgba(200,255,225,.85);background:linear-gradient(180deg,rgba(4,18,12,.55),rgba(4,12,18,.35));border:1px solid rgba(95,240,170,.18);border-radius:12px;padding:8px 10px;backdrop-filter:blur(6px)}
+.pstage-matrix h3{margin:0 0 6px;font-size:10.5px;letter-spacing:.18em;text-transform:uppercase;color:#7dffb0;display:flex;justify-content:space-between;gap:12px}
+.pstage-matrix ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.pstage-matrix li{display:grid;grid-template-columns:10px 1fr;gap:6px;align-items:start;cursor:default}
+.pstage-matrix .m-dot{width:7px;height:7px;border-radius:50%;margin-top:4px;background:#5a6b7a}
+.pstage-matrix [data-state=running] .m-dot{background:#7dffb0;box-shadow:0 0 8px #7dffb0;animation:pstage-mpulse 1.4s ease-in-out infinite}
+.pstage-matrix [data-state=waiting] .m-dot{background:#ffd86b;box-shadow:0 0 6px #ffd86b}
+.pstage-matrix [data-state=failed] .m-dot{background:#ff7a7a}
+.pstage-matrix [data-state=scheduled] .m-dot{background:#5ff0ff}
+.pstage-matrix [data-state=done] .m-dot{background:#9fb4c8}
+.pstage-matrix .m-label{color:#eafff4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.pstage-matrix .m-detail{color:rgba(190,230,210,.7);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pstage-matrix .m-empty{color:rgba(190,230,210,.6)}
+@keyframes pstage-mpulse{50%{opacity:.35}}
+.pstage.has-matrix .pstage-cards{left:300px}
+.pstage-matrix h3 button{all:unset;cursor:pointer;color:inherit}
+.pstage.narrow .pstage-matrix{left:16px;top:96px;width:auto;max-width:240px;padding:6px 9px}
+.pstage.narrow .pstage-matrix .mx:not(.open) ol{display:none}
+.pstage.narrow .pstage-matrix .mx:not(.open) h3{margin:0}
+.pstage.mode-focus .pstage-matrix,.pstage.mode-away .pstage-matrix{display:none}
+.pstage.narrow.has-matrix .pstage-cards{left:50%}
 @media (max-width:640px){
   .pstage-model{display:none}
   .pstage-word{letter-spacing:.35em}

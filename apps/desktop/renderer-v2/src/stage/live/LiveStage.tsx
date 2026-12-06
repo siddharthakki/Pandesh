@@ -13,9 +13,12 @@ import { runFor, useRuns } from '../../runStore';
 import { useVoice } from '../../voice';
 import type { Overview } from '../../Board';
 import { Stage } from '../Stage';
-import { createStageController } from '../stageModel';
+import { createStageController, KIND_COLORS } from '../stageModel';
 import type { StageGraph } from '../stageTypes';
-import { buildLiveGraph, familyOf, historyItems, isFiller, handsFor, needsCards, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
+import { approvalLine, decideAgentApproval } from '../../agentApprovals';
+import { Markdown } from '../../markdown';
+import { finishedSince, matrixNodes, runningMatrix, trackerCards, type AutomationInput, type MatrixRow, type MissionInput, type RevenueTrackInput, type WorkerItemInput } from './liveModel';
+import { buildLiveGraph, galaxyCounts, type GalaxyInput, familyOf, historyItems, isFiller, handsFor, latestReply, mergeGraph, needsAnswerPanel, needsCards, resultGraph, type ResultRef, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
 export interface LiveStageProps {
@@ -37,14 +40,16 @@ export interface LiveStageProps {
 /** Quiet time between the end of a reply and the follow-up listen. */
 const FOLLOW_UP_DELAY_MS = 700;
 
-/** Long answers also go on a card, so they can be read in full. */
-const CARD_AFTER_CHARS = 280;
 
 export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs = 0, current = null, onVoiceBusy }: LiveStageProps) {
   const controller = useMemo(() => createStageController(), []);
   const d = controller.dispatch;
   const [graph, setGraph] = useState<StageGraph>(() => buildLiveGraph({}));
+  const [galaxySources, setGalaxySources] = useState<NonNullable<GalaxyInput['sources']>>([]);
+  const [litAll, setLitAll] = useState<ReadonlySet<string>>(() => new Set());
   const [notice, setNotice] = useState('');
+  /** Build 279: the answer shown in full on the Stage (the latest reply, or an earlier one opened from the history). */
+  const [answer, setAnswer] = useState<{ id: string; text: string; earlier?: boolean } | null>(null);
   const attempt = useRef<string | null>(null);
   const streamed = useRef('');
   const spokenFor = useRef<string | null>(null);
@@ -70,7 +75,19 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       ]);
       if (!live) return;
       const tasks = (overview.data?.tasks ?? []).slice(0, 40).map((t) => ({ attemptId: t.attemptId, title: t.title, status: t.status, activity: t.activity, createdAt: t.createdAt }));
-      setGraph(buildLiveGraph({ brain: brain && Array.isArray(brain.nodes) ? brain : null, mail: mail?.rows ?? [], tasks }));
+      const base = { brain: brain && Array.isArray(brain.nodes) ? brain : null, mail: mail?.rows ?? [], tasks };
+      setGraph(buildLiveGraph(base));
+      // Build 285: the galaxy of real things takes a few seconds (Google lists per account); the stars join when it lands.
+      // Core may still be starting when the Stage opens with the app: try again a few times (bounded).
+      let g: GalaxyInput | null = null;
+      for (let i = 0; i < 4 && live; i++) {
+        g = await call<GalaxyInput>('stageGalaxy');
+        if (g && Array.isArray(g.items)) break;
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+      if (!live || !g || !Array.isArray(g.items)) return;
+      setGalaxySources(g.sources ?? []);
+      setGraph(buildLiveGraph({ ...base, galaxy: g }));
     })();
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -145,15 +162,19 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
 
   /** Turns that were typed on the Stage: their answer is shown, not read aloud. */
   const typedTurns = useRef(new Set<string>());
+  /** Build 284: what was asked, by attempt id: the request's star is labelled with it. */
+  const askText = useRef(new Map<string, string>());
   const [typed, setTyped] = useState('');
   const submit = async (text: string, voiceTurnId?: string) => {
     d({ type: 'say', text: '' }); d({ type: 'mood', mood: 'thinking' });
+    setAnswer(null); // the new reply replaces the old answer (it stays in the history)
+    const asked = text;
     for (const c of controller.getState().cards) if (c.kind !== 'decision') d({ type: 'uncard', id: c.id });
     streamed.current = ''; litSteps.current.clear();
     try {
       const r = await api.submitTask(text, undefined, voiceTurnId);
       if (!voiceTurnId) typedTurns.current.add(r.attemptId);
-      attempt.current = r.attemptId; spokenFor.current = null;
+      attempt.current = r.attemptId; spokenFor.current = null; askText.current.set(r.attemptId, asked);
       refresh();
     } catch (err) { d({ type: 'mood', mood: 'idle' }); d({ type: 'say', text: `I could not send that: ${errorText(err)}` }); }
   };
@@ -232,7 +253,8 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     if (attempt.current !== attemptId) return;
     const said = speakable(text) || (outcome === 'completed' ? 'Done.' : outcome === 'cancelled' ? 'Stopped.' : 'That did not work.');
     d({ type: 'say', text: said });
-    if (text.length > CARD_AFTER_CHARS) d({ type: 'card', card: { id: `answer:${attemptId}`, kind: 'text', meta: 'Answer', title: said.split(/(?<=[.!?])\s/)[0].slice(0, 90), body: speakable(text, 900) } });
+    // Build 279: an answer longer than the caption shows opens in full in the answer panel (one canonical answer, no clipped card).
+    if (needsAnswerPanel(text)) setAnswer({ id: attemptId, text: maskSecrets(text).text });
     const spokeLive = live.current?.attemptId === attemptId ? live.current : null;
     live.current = null;
     if (controller.getState().mode === 'away' || typedTurns.current.has(attemptId)) { if (spokeLive) voice.stopSpeaking(); d({ type: 'mood', mood: 'idle' }); return; }
@@ -267,7 +289,37 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   // ---------------------------------------------------------------- Build 268: what each tool really returned, as cards
   /** Tool steps already turned into a card (by invocation id), and what their Open button opens. */
   const carded = useRef(new Set<string>());
-  const opens = useRef(new Map<string, { url?: string; artifactId?: string }>());
+  const opens = useRef(new Map<string, { url?: string; artifactId?: string; galaxyId?: string }>());
+  /** Build 284: stars the requests added (kept for this session), and what each such star really is. */
+  const [extra, setExtra] = useState<{ nodes: StageGraph['nodes']; edges: StageGraph['edges'] }>({ nodes: [], edges: [] });
+  /** Build 286: routines, missions and workers running on their own (see the matrix section below). */
+  const [matrix, setMatrix] = useState<MatrixRow[]>([]);
+  const nodeRefs = useRef(new Map<string, ResultRef>());
+  const shownGraph = useMemo(() => mergeGraph(graph, { nodes: [...extra.nodes, ...matrixNodes(matrix)], edges: extra.edges }), [graph, extra, matrix]);
+  const openNode = (node: StageGraph['nodes'][number]) => {
+    // Build 285: a galaxy star (not found by a request yet) carries its own Google link.
+    const prefix = node.id.split(':')[0];
+    const fromGalaxy: ResultRef | undefined = node.link && (prefix === 'drive' || prefix === 'thread' || prefix === 'gevent')
+      ? { nodeId: node.id, kind: prefix === 'drive' ? 'drive' : prefix === 'thread' ? 'mail' : 'event', title: node.label, meta: [node.summary, node.when].filter(Boolean).join(' · '), link: node.link } as ResultRef
+      : undefined;
+    const r = nodeRefs.current.get(node.id) ?? fromGalaxy;
+    // Build 287: a folder or app on this PC opens through the host (by id; Core knows the path).
+    if (!r && (prefix === 'dir' || prefix === 'app')) {
+      const id = `open:${node.id}`;
+      opens.current.set(id, { galaxyId: node.id });
+      d({ type: 'card', card: { id, kind: prefix === 'app' ? 'app' : 'file', sourceNodeId: node.id, title: node.label, meta: [prefix === 'app' ? 'Application' : 'Folder on this PC', node.when].filter(Boolean).join(' · '),
+        ...(prefix === 'dir' && node.summary ? { body: node.summary } : {}), actions: [{ id: 'open', label: prefix === 'app' ? 'Open app' : 'Open folder', primary: true }] } });
+      return;
+    }
+    if (!r) { d({ type: 'card', card: { id: `open:${node.id}`, kind: node.kind === 'mail' ? 'mail' : node.kind === 'file' ? 'file' : node.kind === 'task' ? 'task' : 'text', meta: `${node.summary ?? node.kind}${node.when ? ` · ${node.when}` : ''}`, title: node.label, sourceNodeId: node.id } }); return; }
+    const id = `open:${node.id}`;
+    if (r.link) opens.current.set(id, { url: r.link });
+    const where = r.kind === 'drive' ? 'Google Drive' : r.kind === 'mail' ? 'Gmail' : 'Calendar';
+    d({ type: 'card', card: {
+      id, kind: r.kind === 'drive' ? 'file' : r.kind === 'mail' ? 'mail' : 'calendar', sourceNodeId: node.id, title: r.title, meta: [where, r.meta].filter(Boolean).join(' · '),
+      actions: [...(r.kind === 'drive' && r.link ? [{ id: 'read', label: 'Read it', primary: true }] : []), ...(r.link ? [{ id: 'open', label: `Open in ${where}` }] : [])],
+    } });
+  };
   useEffect(() => {
     if (!run) return;
     const acts = new Map((snapshot?.workspaceActivities ?? []).map((a) => [a.id, a]));
@@ -284,6 +336,14 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       d({ type: 'card', card: shown });
       // Build 271: the important mails / next events it listed fly out as cards of their own.
       for (const item of toolItemCards(a, s.toolName, (x) => maskSecrets(x).text)) d({ type: 'card', card: item });
+      // Build 284: the request and the real things this tool returned join the graph as linked stars, and light up.
+      const rg = resultGraph(run.attemptId, askText.current.get(run.attemptId) ?? '', [{ toolName: s.toolName, activity: a }], (x) => maskSecrets(x).text);
+      if (rg.nodes.length) {
+        for (const r of rg.refs) nodeRefs.current.set(r.nodeId, r);
+        setExtra((x) => ({ nodes: [...x.nodes, ...rg.nodes.filter((n) => !x.nodes.some((m) => m.id === n.id))], edges: [...x.edges, ...rg.edges] }));
+        setTimeout(() => d({ type: 'read', nodeIds: rg.lit }), 400); // after the engine has the new stars
+        setLitAll((x) => new Set([...x, ...rg.lit]));
+      }
       // The picture itself, through the host's verified preview (it checks the file before returning the bytes).
       if (artifactId) void api.loadArtifactPreview(artifactId).then((p) => {
         if (p.artifact.kind === 'image' && controller.getState().cards.some((c) => c.id === shown.id)) d({ type: 'card', card: { ...shown, imageUrl: p.dataUrl } });
@@ -291,14 +351,64 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     }
   }, [run?.steps.length, snapshot?.workspaceActivities]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ---------------------------------------------------------------- Build 267: everything waiting on the owner, as cards
+  // ---------------------------------------------------------------- Build 286: the running matrix and the trackers
+  // Read-only looks at what Core already lists (routines, missions, deals, the Room), every 30 s while the Stage is open.
   const [needsNotes, setNeedsNotes] = useState<Record<string, string>>({});
   /** Build 271: cards the owner closed. Closing never decides anything: an approval still waits in Work. */
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const lastMatrix = useRef<MatrixRow[] | null>(null);
+  const [revenue, setRevenue] = useState<RevenueTrackInput[]>([]);
+  const [roomToday, setRoomToday] = useState<{ today: number; forYou: number; newest?: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    const call = async <T,>(action: string, args?: Record<string, unknown>): Promise<T | null> => { try { return (await api.household(action, args)) as T; } catch { return null; } };
+    const look = async () => {
+      const [autos, missions, rev, room] = await Promise.all([
+        call<{ automations: AutomationInput[] }>('automations'),
+        call<{ missions: MissionInput[] }>('missions'),
+        call<{ tracks: RevenueTrackInput[] }>('revenue'),
+        call<{ messages?: Array<{ author: { kind: string }; mentions?: string[]; body: string; createdAt: string }> }>('room', { after: 0 }),
+      ]);
+      if (!live) return;
+      setMatrix(runningMatrix({ automations: autos?.automations ?? [], missions: missions?.missions ?? [], workers: (overviewRef.current?.workerTasks ?? []) as WorkerItemInput[] }));
+      if (rev?.tracks) setRevenue(rev.tracks);
+      if (room?.messages) {
+        const since = new Date(); since.setHours(0, 0, 0, 0);
+        const today = room.messages.filter((m) => Date.parse(m.createdAt) >= since.getTime());
+        const newest = today[today.length - 1];
+        setRoomToday({ today: today.length, forYou: today.filter((m) => m.author.kind !== 'owner' && (m.mentions ?? []).includes('owner')).length, ...(newest ? { newest: newest.body.replace(/\s+/g, ' ').slice(0, 90) } : {}) });
+      }
+    };
+    void look();
+    const t = setInterval(() => void look(), 30_000);
+    return () => { live = false; clearInterval(t); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const overviewRef = useRef(overview.data);
+  overviewRef.current = overview.data;
+  // A routine that ran again, or a mission/worker that just finished: a card out of its star (never on the first look).
+  useEffect(() => {
+    for (const c of finishedSince(lastMatrix.current, matrix)) d({ type: 'card', card: c });
+    lastMatrix.current = matrix;
+  }, [matrix]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Standing tracker cards: updated only when their content changes; one the owner closed stays closed this session.
+  useEffect(() => {
+    const want = trackerCards({ graph: shownGraph, revenue, room: roomToday }).filter((c) => !dismissed.has(c.id));
+    const have = controller.getState().cards.filter((c) => c.id.startsWith('tracker:'));
+    for (const c of want) {
+      const old = have.find((h) => h.id === c.id);
+      if (!old || JSON.stringify(old) !== JSON.stringify(c)) d({ type: 'card', card: c });
+    }
+  }, [shownGraph, revenue, roomToday, dismissed]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------------------------------------------------------------- Build 267: everything waiting on the owner, as cards
   useEffect(() => {
     const want = needsCards({
       tasks: overview.data?.tasks ?? [], workers: overview.data?.workers ?? [], now: Date.now(),
       decisionShown: Boolean(decision), shownAttemptId: snapshot?.attemptId ?? null, dismissed,
+      approvals: (overview.data?.approvals ?? []).map((a) => ({
+        requestId: a.requestId, agentLabel: a.agentLabel, line: approvalLine(a), expiresAt: a.expiresAt, confidential: a.sensitivity === 'confidential',
+        task: (a.instruction.match(/^Room task: (.+)$/m)?.[1] ?? a.instruction.split('\n')[0]).slice(0, 90),
+      })),
     }).map((c) => (needsNotes[c.id] ? { ...c, body: needsNotes[c.id] } : c));
     const have = controller.getState().cards.filter((c) => c.id.startsWith('needs:'));
     for (const c of have) if (!want.some((w) => w.id === c.id)) d({ type: 'uncard', id: c.id });
@@ -312,6 +422,14 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     const note = (text: string) => setNeedsNotes((n) => ({ ...n, [cardId]: text }));
     if (actionId === 'work') { onGo('work'); return; }
     const [, kind, id] = cardId.split(':');
+    if (kind === 'approval') {
+      const a = (overview.data?.approvals ?? []).find((x) => x.requestId === id);
+      if (!a) { note('This card is no longer waiting.'); overview.refresh(); return; }
+      note(actionId === 'allow' ? 'Allowing…' : 'Declining…');
+      const r = await decideAgentApproval(a, actionId === 'allow' ? 'approve' : 'refuse');
+      note(r.text);
+      return;
+    }
     if (kind === 'task' && actionId === 'cancel') {
       // Core decides: it either records the stop request or says the task can no longer be stopped.
       try { const r = await api.cancelTask(id); note(r.requested ? 'Cancel requested. Waiting for Core to confirm.' : 'Core says this task can no longer be cancelled.'); }
@@ -331,6 +449,12 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       const w = (overview.data?.workers ?? []).find((x) => x.storyId === id);
       if (!w) { overview.refresh(); return; }
       if (actionId === 'chat' && w.conversationId) { await api.openConversation(w.conversationId, true); refresh(); onGo('chat'); return; }
+      if (actionId === 'close') {
+        try { const r = await api.household('devStoryClose', { storyId: w.storyId }) as { detail?: string } | null; note(r?.detail ?? 'Closed.'); }
+        catch (err) { note(`Not closed: ${errorText(err)}`); }
+        overview.refresh();
+        return;
+      }
       if (actionId === 'retry') {
         note('Retry requested…');
         // Core says what really happened: started, recorded but not started yet, or nothing changed.
@@ -344,9 +468,15 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const onAction = async (cardId: string, actionId: string) => {
     try {
       if (cardId.startsWith('needs:')) { await onNeeds(cardId, actionId); return; }
-      if (cardId.startsWith('tool:') && actionId === 'open') {
+      // Build 284: a star's card. "Read it" asks Pandesh to read that file (by its link: the same path as a pasted link).
+      if (cardId.startsWith('open:') && actionId === 'read') {
+        const r = nodeRefs.current.get(cardId.slice(5));
+        if (r?.link) { d({ type: 'uncard', id: cardId }); await submit(`Read this file and summarise it: ${r.link}`); }
+        return;
+      }
+      if ((cardId.startsWith('tool:') || cardId.startsWith('open:')) && actionId === 'open') {
         const o = opens.current.get(cardId);
-        const r = o?.artifactId ? await api.openArtifactFile(o.artifactId) : o?.url ? await api.openExternalUrl(o.url) : { opened: false };
+        const r = o?.galaxyId ? await api.openGalaxyItem(o.galaxyId) : o?.artifactId ? await api.openArtifactFile(o.artifactId) : o?.url ? await api.openExternalUrl(o.url) : { opened: false };
         if (!r.opened) setNotice('That could not be opened.');
         return;
       }
@@ -369,6 +499,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const onDismiss = (cardId: string) => {
     d({ type: 'uncard', id: cardId });
     if (cardId === 'review') { pendingReview.current = null; return; } // what was heard is dropped, never sent
+    if (cardId.startsWith('tracker:')) { setDismissed((s) => new Set(s).add(cardId)); return; } // Build 286: stays closed this session
     if (cardId.startsWith('approval:') || cardId.startsWith('needs:')) {
       setDismissed((s) => new Set(s).add(cardId));
       if (cardId.startsWith('approval:')) setNotice('Hidden. It still waits for your OK: Work shows it.');
@@ -397,12 +528,24 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   };
   const [showHistory, setShowHistory] = useState<boolean>(() => { try { return localStorage.getItem('pandesh.stage.history') !== '0'; } catch { return true; } });
   const [history, setHistory] = useState<Array<{ id: string; who: 'you' | 'pandesh'; text: string }>>([]);
+  /** The full text of each earlier Pandesh reply, so a history line opens the whole answer. */
+  const historyFull = useRef(new Map<string, string>());
   const historyFor = snapshot?.selectedConversationId ?? null;
   const loadHistory = () => {
     if (!historyFor) { setHistory([]); return; }
-    void api.openConversation(historyFor, false).then((c) => setHistory(historyItems(c.messages, Boolean(controller.getState().said)))).catch(() => setHistory([]));
+    void api.openConversation(historyFor, false).then((c) => {
+      historyFull.current = new Map(c.messages.filter((m) => m.role === 'assistant').map((m) => [m.id, m.content]));
+      setHistory(historyItems(c.messages, Boolean(controller.getState().said)));
+      // Build 280: a reply retried on a stronger model lands after the first one (production 21:15Z: the panel kept the 12B reply
+      // that the 26B retry replaced). The panel follows the conversation's latest real reply for the current turn.
+      setAnswer((a) => {
+        if (!a || a.earlier) return a;
+        const latest = latestReply(c.messages);
+        return latest && latest.text !== a.text && needsAnswerPanel(latest.text) ? { id: `${a.id}:${latest.id}`, text: maskSecrets(latest.text).text } : a;
+      });
+    }).catch(() => setHistory([]));
   };
-  useEffect(loadHistory, [historyFor, run?.outcome]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(loadHistory, [historyFor, run?.outcome, snapshot?.running]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { d({ type: 'model', label: modelLabel(snapshot) }); }, [snapshot?.model, snapshot?.provider]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Open: awake. Space to talk; Esc closes (Stage). Leaving stops speech and listening.
@@ -422,7 +565,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   return (
     <Stage
       controller={controller}
-      graph={graph}
+      graph={shownGraph}
       menu={<nav className="pstage-menu" aria-label="Pandesh">
         <button type="button" aria-current={current === 'chat' ? 'page' : undefined} onClick={() => onGo('chat')} title="Type to Pandesh and see your chats">Chat</button>
         <button type="button" aria-current={current === 'work' ? 'page' : undefined} onClick={() => onGo('work')} title={needs ? `Work — ${needs} need you` : 'Work — everything Pandesh is doing'}>
@@ -439,8 +582,13 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
         <button type="submit" disabled={!typed.trim()}>Send</button>
       </form>}
       onAction={(c, a) => void onAction(c, a)}
-      onOpenNode={(node) => d({ type: 'card', card: { id: `open:${node.id}`, kind: node.kind === 'mail' ? 'mail' : node.kind === 'file' ? 'file' : node.kind === 'task' ? 'task' : 'text', meta: `${node.summary ?? node.kind}${node.when ? ` · ${node.when}` : ''}`, title: node.label, sourceNodeId: node.id } })}
+      onOpenNode={openNode}
+      legend={<GalaxyLegend graph={shownGraph} lit={litAll} sources={galaxySources} />}
+      matrix={<MatrixPanel rows={matrix} onOpen={(r) => d({ type: 'read', nodeIds: [r.nodeId] })} />}
       history={showHistory ? history : undefined}
+      answer={answer ? { id: answer.id, meta: answer.earlier ? 'Earlier answer' : 'Answer', body: <Markdown text={answer.text} /> } : null}
+      onCloseAnswer={() => setAnswer(null)}
+      onOpenHistory={(id) => { const full = historyFull.current.get(id); if (full) setAnswer({ id: `history:${id}`, text: maskSecrets(full).text, earlier: true }); }}
       onDismiss={onDismiss}
       onStopRun={snapshot?.running ? () => void stopRun() : undefined}
       satellites={satellites}
@@ -458,5 +606,49 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
         </button>
       </>}
     />
+  );
+}
+
+const KIND_PLURAL: Record<StageGraph['nodes'][number]['kind'], string> = { person: 'people', mail: 'mails', file: 'files', task: 'tasks', note: 'notes', skill: 'skills', event: 'events', folder: 'folders', app: 'apps' };
+
+/** Build 285: what the stars are. Every count is a real thing Pandesh knows; "found" = lit by a request this session. */
+function GalaxyLegend({ graph, lit, sources }: { graph: StageGraph; lit: ReadonlySet<string>; sources: NonNullable<GalaxyInput['sources']> }) {
+  const c = galaxyCounts(graph, lit);
+  if (!c.known) return null;
+  const failed = sources.filter((s) => !s.ok);
+  return (
+    <>
+      <span className="lg-total">Knows {c.known}</span>
+      {c.byKind.map((k) => <span key={k.kind} className="lg-k"><span className="lg-dot" style={{ background: KIND_COLORS[k.kind], color: KIND_COLORS[k.kind] }} />{k.n} {KIND_PLURAL[k.kind]}</span>)}
+      {c.found ? <span className="lg-found">· found {c.found} for you</span> : null}
+      {sources.length ? (
+        <details>
+          <summary>{failed.length ? `${failed.length} source${failed.length > 1 ? 's' : ''} not read` : 'sources'}</summary>
+          <ul className="lg-src">{sources.map((s) => <li key={s.source} className={s.ok ? '' : 'bad'} title={s.detail}>{s.ok ? `${s.source}: ${s.count}` : `${s.source}: not read`}</li>)}</ul>
+        </details>
+      ) : null}
+    </>
+  );
+}
+const STATE_WORD: Record<MatrixRow['state'], string> = { running: 'running', waiting: 'waits for you', scheduled: 'scheduled', paused: 'paused', failed: 'failed', done: 'done' };
+
+/** Build 286: everything running on its own (routines, missions, workers). Click a row to light its star. */
+function MatrixPanel({ rows, onOpen }: { rows: MatrixRow[]; onOpen: (r: MatrixRow) => void }) {
+  const [open, setOpen] = useState(false);
+  const running = rows.filter((r) => r.state === 'running').length;
+  return (
+    <div className={`mx${open ? ' open' : ''}`}>
+      <h3><button type="button" onClick={() => setOpen(!open)} aria-expanded={open}>Running · {running}</button><span>{rows.length} total</span></h3>
+      {rows.length ? (
+        <ol>
+          {rows.map((r) => (
+            <li key={r.id} data-state={r.state} title={`${r.label} · ${STATE_WORD[r.state]}${r.detail ? ` · ${r.detail}` : ''}`} onClick={() => onOpen(r)}>
+              <span className="m-dot" aria-hidden="true" />
+              <span><span className="m-label">{r.label}</span><span className="m-detail">{STATE_WORD[r.state]}{r.detail ? ` · ${r.detail}` : ''}</span></span>
+            </li>
+          ))}
+        </ol>
+      ) : <ol><li className="m-empty">Nothing scheduled or running.</li></ol>}
+    </div>
   );
 }

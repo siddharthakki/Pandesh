@@ -7,7 +7,7 @@
  * live-listener evidence that already exist.
  */
 import { CoreError } from '../domain/errors';
-import { createProjectPortsController, type ProjectPortsController, type ConfigureWorkloadInput, type WorkloadKind } from '../runtime/projectPorts';
+import { createProjectPortsController, sharedProjectPortsController, type ProjectPortsController, type ConfigureWorkloadInput, type WorkloadKind } from '../runtime/projectPorts';
 import type { ApiContext, ApiResult } from './context';
 import type { Router } from './router';
 
@@ -28,7 +28,7 @@ function notFound(err: unknown): never {
 export interface ProjectPortsRouteOptions { dataDir: string; controller?: ProjectPortsController }
 
 export function registerProjectPortsRoutes(router: Router<ApiContext, ApiResult>, options: ProjectPortsRouteOptions): void {
-  const controller = options.controller ?? createProjectPortsController({ dataDir: options.dataDir });
+  const controller = options.controller ?? sharedProjectPortsController(options.dataDir);
 
   router.get('/v1/project-ports', async (ctx) => {
     requireHost(ctx);
