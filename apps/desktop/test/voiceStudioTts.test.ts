@@ -28,7 +28,7 @@ describe('Build 260 Voice Studio client', () => {
   const config = voiceStudioConfigFromEnv({}, 'Butler');
 
   it('defaults to the loopback service and the omnivoice engine', () => {
-    expect(config).toEqual({ baseUrl: 'http://127.0.0.1:3900', apiKey: undefined, voice: 'Butler', model: 'omnivoice' });
+    expect(config).toEqual({ baseUrl: 'http://127.0.0.1:3900', apiKey: undefined, voice: 'Butler', model: 'omnivoice', seed: 4242, instruct: 'male, middle-aged, low pitch, british accent' });
     expect(voiceStudioConfigFromEnv({}, null).voice).toBe('default');
     expect(voiceStudioConfigFromEnv({ PANDESH_VOICESTUDIO_URL: 'http://localhost:3999/' }, null).baseUrl).toBe('http://localhost:3999');
   });
@@ -38,7 +38,7 @@ describe('Build 260 Voice Studio client', () => {
     const out = await synthesizeVoiceStudio(config, '  Good evening, sir.  ', impl);
     expect(isWav(out)).toBe(true);
     expect(calls[0].url).toBe('http://127.0.0.1:3900/v1/audio/speech');
-    expect(JSON.parse(calls[0].init!.body!)).toEqual({ model: 'omnivoice', input: 'Good evening, sir.', voice: 'Butler', response_format: 'wav' });
+    expect(JSON.parse(calls[0].init!.body!)).toEqual({ model: 'omnivoice', input: 'Good evening, sir.', voice: 'Butler', response_format: 'wav', seed: 4242 });
     expect(calls[0].init!.headers!.authorization).toBeUndefined();
   });
 
@@ -73,5 +73,19 @@ describe('Build 260 Voice Studio client', () => {
     const voices = await listVoiceStudioVoices(config, fakeFetch(() => ({ status: 200, body: JSON.stringify([{ id: '1', name: 'Butler' }, { id: '2', name: '' }]) })).impl);
     expect(voices).toEqual(['Butler']);
     expect(await listVoiceStudioVoices(config, async () => { throw new Error('down'); })).toBeNull();
+  });
+});
+
+describe('one voice for a whole reply (Build 290)', () => {
+  it('sends the same seed and voice description for every sentence when no profile is chosen', async () => {
+    const config = voiceStudioConfigFromEnv({}, null);
+    const { impl, calls } = fakeFetch(() => ({ status: 200, body: wav() }));
+    await synthesizeVoiceStudio(config, 'First sentence.', impl);
+    await synthesizeVoiceStudio(config, 'Second sentence.', impl);
+    const [a, b] = calls.map((c) => JSON.parse(c.init!.body!));
+    expect(a.voice).toBe('default');
+    expect(a.seed).toBe(4242);
+    expect(a.instruct).toBe('male, middle-aged, low pitch, british accent');
+    expect({ ...b, input: a.input }).toEqual(a);
   });
 });

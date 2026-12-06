@@ -3,7 +3,7 @@ import { useDialogFocus } from './dialogFocus';
 import { api, errorText, type Snapshot } from './bridge';
 import {
   AUTO_MODEL, EXPIRY_CHOICES, PERMISSION_LABELS, STILL_ASKS_NOTE,
-  cloudConfirmation, grantProblem, grantRows, isCloudValue, modelMenu, permissionChip, permissionStatus, localEngineGroups, type PermissionMode } from './composerModel';
+  cloudConfirmation, grantProblem, TEST_WINDOW_CATEGORY, grantRows, isCloudValue, modelMenu, permissionChip, permissionStatus, localEngineGroups, type PermissionMode } from './composerModel';
 
 type Notice = { text: string; error?: boolean } | null;
 
@@ -17,6 +17,7 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
   const [granting, setGranting] = useState(false);
   const [ticked, setTicked] = useState<string[]>([]);
   const [expiry, setExpiry] = useState(60);
+  const [windowTitle, setWindowTitle] = useState('PandeshTest');
   const [grantError, setGrantError] = useState('');
   const [saving, setSaving] = useState(false);
   /** A cloud model the person picked but has not confirmed yet. Nothing changes until they do. */
@@ -43,10 +44,11 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
 
   const grant = (e: React.FormEvent) => {
     e.preventDefault();
-    const problem = grantProblem(ticked, expiry);
+    const problem = grantProblem(ticked, expiry, windowTitle);
     if (problem) { setGrantError(problem); return; }
     setGrantError('');
-    void run(async () => { await api.setPermissionMode('auto', { categories: ticked, expiresInMinutes: expiry }); setGranting(false); });
+    void run(async () => { const title = ticked.includes(TEST_WINDOW_CATEGORY) ? windowTitle.trim() : '';
+      await api.setPermissionMode('auto', { categories: ticked, expiresInMinutes: expiry, ...(title ? { windowTitle: title } : {}) }); setGranting(false); });
   };
 
   const chooseModel = (value: string) => {
@@ -106,6 +108,13 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
               </label>
             ))}
           </fieldset>
+          {ticked.includes(TEST_WINDOW_CATEGORY) && (
+            <label className="perm-expiry">Test window title{' '}
+              <input type="text" value={windowTitle} maxLength={40} spellCheck={false} placeholder="PandeshTest Notepad"
+                onChange={(e) => setWindowTitle(e.target.value)} aria-describedby="perm-window-hint" />
+              <span id="perm-window-hint" className="perm-note"> Must start with PandeshTest. Only a window with exactly this title can be controlled.</span>
+            </label>
+          )}
           <label className="perm-expiry">For{' '}
             <select value={expiry} onChange={(e) => setExpiry(Number(e.target.value))}>
               {EXPIRY_CHOICES.map((c) => <option key={c.minutes} value={c.minutes}>{c.label}</option>)}

@@ -1009,3 +1009,14 @@ body.stage-panel .pstage-captions, body.stage-panel .pstage-cards, body.stage-pa
 .room-member-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .room-member-row:last-child { border-bottom: 0; }
 .room-member-row .note { color: var(--muted); font-size: 12px; margin-top: 2px; line-height: 1.4; }
+
+/* Build 290: inside the glass panels --surface is a 4.5% tint, so anything that floats over content (menus, the
+   folder popover, the command palette, drawers, @-suggestions) and native dropdown lists need a solid background,
+   or the text underneath shows through / the OS draws a white list with light text. */
+:root { --menu-bg: var(--surface); }
+.app.stage-home.panel-open .main, .room-dock { --menu-bg: rgba(12,18,30,0.97); }
+.app.stage-home.panel-open .main :is(.popover, .palette, .ws-drawer, .room-suggest),
+.room-dock :is(.popover, .palette, .ws-drawer, .room-suggest) { background: var(--menu-bg); backdrop-filter: blur(18px); }
+select option, select optgroup { background-color: var(--menu-bg); color: var(--ink); }
+.app.stage-home.panel-open .main select option, .app.stage-home.panel-open .main select optgroup,
+.room-dock select option, .room-dock select optgroup { background-color: #0c121e; color: #eaf4ff; }

@@ -691,7 +691,7 @@ export class CoreClient {
     return this.requestAsHost(`/v1/conversations/${encodeURIComponent(conversationId)}/permission-mode`, { method: 'POST', body: { mode } });
   }
 
-  async grantStandingAuthorization(conversationId: string, input: { categories: string[]; workspaceRoot?: string | null; expiresInMinutes: number }): Promise<Record<string, unknown>> {
+  async grantStandingAuthorization(conversationId: string, input: { categories: string[]; workspaceRoot?: string | null; expiresInMinutes: number; windowTitle?: string | null }): Promise<Record<string, unknown>> {
     return this.requestAsHost(`/v1/conversations/${encodeURIComponent(conversationId)}/authorizations`, { method: 'POST', body: input });
   }
 

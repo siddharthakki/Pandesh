@@ -633,6 +633,8 @@ export interface DesktopPermissionGrant {
   /** Core category ids (see core/domain/permissionModes.ts AUTHORIZATION_CATEGORIES). */
   categories: string[];
   expiresInMinutes: number;
+  /** Only with desktop_test_window: the exact title of the dedicated test window (starts with PandeshTest). */
+  windowTitle?: string;
 }
 export interface DesktopPermissionState {
   conversationId: string | null;

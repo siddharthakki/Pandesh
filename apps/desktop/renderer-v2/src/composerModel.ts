@@ -256,9 +256,16 @@ export function grantRows(p: PermissionState | null | undefined, hasFolder: bool
 }
 
 /** Returns the reason a grant cannot be sent, or null when it may be. */
-export function grantProblem(categories: string[], expiresInMinutes: number): string | null {
+/** Same rule as Core's DESKTOP_TEST_WINDOW_TITLE (core/domain/permissionModes.ts). */
+export const TEST_WINDOW_TITLE = /^PandeshTest[A-Za-z0-9 .-]{0,29}$/;
+export const TEST_WINDOW_CATEGORY = 'desktop_test_window';
+
+export function grantProblem(categories: string[], expiresInMinutes: number, windowTitle = ''): string | null {
   if (categories.length === 0) return 'Tick at least one thing Auto may do, or choose Ask.';
   if (!EXPIRY_CHOICES.some((c) => c.minutes === expiresInMinutes)) return 'Choose how long Auto lasts: 1, 8 or 24 hours.';
+  if (categories.includes(TEST_WINDOW_CATEGORY) && !TEST_WINDOW_TITLE.test(windowTitle.trim())) {
+    return 'Name the test window: its title must start with PandeshTest (letters, digits, space, dot, dash; at most 40 characters), for example "PandeshTest Notepad". Or untick window control.';
+  }
   return null;
 }
 

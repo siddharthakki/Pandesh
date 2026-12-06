@@ -157,3 +157,13 @@ describe('UI v2 composer — permission mode', () => {
     expect(permissionStatus(permission({ mode: 'plan', activeTurnMode: 'plan' }))[0].text).toBe('This task runs in Plan only mode.');
   });
 });
+
+describe('Auto window control needs the test window title (Build 290)', () => {
+  it('asks for a PandeshTest title only when window control is ticked', async () => {
+    const { grantProblem } = await import('../renderer-v2/src/composerModel');
+    expect(grantProblem(['desktop_test_window'], 60, '')).toMatch(/Name the test window/);
+    expect(grantProblem(['desktop_test_window'], 60, 'Notepad')).toMatch(/PandeshTest/);
+    expect(grantProblem(['desktop_test_window'], 60, 'PandeshTest Notepad')).toBeNull();
+    expect(grantProblem(['web_search'], 60)).toBeNull();
+  });
+});

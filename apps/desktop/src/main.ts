@@ -1262,7 +1262,7 @@ function registerIpc(): void {
     if (!session) throw new Error('desktop session is not started');
     if (mode !== 'ask' && mode !== 'auto' && mode !== 'plan') throw new Error('unknown permission mode');
     const g = grant && typeof grant === 'object' ? grant as Record<string, unknown> : null;
-    const parsed = g ? { categories: Array.isArray(g.categories) ? g.categories.map(String) : [], expiresInMinutes: Number(g.expiresInMinutes) } : undefined;
+    const parsed = g ? { categories: Array.isArray(g.categories) ? g.categories.map(String) : [], expiresInMinutes: Number(g.expiresInMinutes), ...(typeof g.windowTitle === 'string' && g.windowTitle.trim() ? { windowTitle: g.windowTitle.trim().slice(0, 60) } : {}) } : undefined;
     const snapshot = await session.setPermissionMode(mode, parsed);
     sendSnapshot();
     return snapshot;
