@@ -63,7 +63,7 @@ export function Room({ docked = false, onHide, onOpenFull }: { narrow: boolean; 
       if (!alive.current) return;
       cursor.current = d.cursor;
       setData(d);
-      setMessages((m) => mergeMessages(m, d.messages));
+      setMessages((m) => mergeMessages(m, d.messages ?? []));
       setError(null);
     } catch (err) { if (alive.current) setError(errorText(err)); }
   };
