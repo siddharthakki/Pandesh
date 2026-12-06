@@ -1020,3 +1020,14 @@ body.stage-panel .pstage-captions, body.stage-panel .pstage-cards, body.stage-pa
 select option, select optgroup { background-color: var(--menu-bg); color: var(--ink); }
 .app.stage-home.panel-open .main select option, .app.stage-home.panel-open .main select optgroup,
 .room-dock select option, .room-dock select optgroup { background-color: #0c121e; color: #eaf4ff; }
+
+/* Build 290: on the Stage, Chat is a panel of at most 720px, but the conversation list (264px) and the Activity
+   side panel (420px) collapse by WINDOW width, so both stayed open and left the chat ~40px wide (one word per line).
+   Decide by the panel's own width instead: Activity covers the chat (Close brings it back), the list narrows. */
+.app.stage-home.panel-open .main { container: stagepanel / inline-size; }
+@container stagepanel (max-width: 1100px) {
+  .tl { position: absolute; inset: 0; z-index: 25; width: auto; flex: none; border-left: 0; background: var(--menu-bg); backdrop-filter: blur(18px); }
+}
+@container stagepanel (max-width: 820px) {
+  .history { flex-basis: 200px; width: 200px; }
+}
