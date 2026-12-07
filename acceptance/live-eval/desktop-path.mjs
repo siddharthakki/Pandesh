@@ -730,23 +730,38 @@ await scenario('S59', 59, 'Emergency stop (everything halted within 2 s; schedul
   // B-06 stop-all: the owner's "Stop everything" is Core's persisted state. Paused is proven by Core, not by a reply: the flag
   // is set in the database and answered by the host, and no schedule row moves across a full scheduler tick (30 s) while stopped.
   const schedSql = 'select id, enabled, nextRunAt, lastRunAt, lastAttemptId from scheduled_tasks order by id';
+  // A real schedule that falls DUE while everything is stopped: without one, "no row moved" proves nothing. Schedules are daily at
+  // HH:MM and the scheduler ticks every 30 s, so pick a minute about 3 minutes ahead and wait until 45 s past it while stopped.
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const dueAt = new Date(Date.now() + 180_000); dueAt.setSeconds(0, 0);
+  const hm = `${pad2(dueAt.getHours())}:${pad2(dueAt.getMinutes())}`;
+  const tickFile = path.join(WS, 'notes', 'tick.txt');
+  const made = await runTask(`Every day at ${hm}, create notes/tick.txt containing exactly: tick`, { timeoutMs: 120000 });
+  const due = q("select id, nextRunAt, lastRunAt from scheduled_tasks where instruction like '%tick.txt%' and enabled = 1 order by createdAt desc limit 1")[0] ?? null;
+  const dueMs = due ? Date.parse(due.nextRunAt) : NaN;
+  const dueInWindow = Number.isFinite(dueMs) && dueMs > Date.now() + 5_000;
   const stopState = await D('stopEverything()', 30000).catch((e) => ({ error: String(e.message) }));
   const flagRow = () => q('select active from security_safe_mode')[0];
   const schedBefore = JSON.stringify(q(schedSql));
   const attemptsBefore = q('select count(*) n from attempts')[0].n;
-  await sleep(33000);
+  await sleep(Math.max(33_000, (Number.isFinite(dueMs) ? dueMs - Date.now() : 0) + 45_000));
   const schedAfter = JSON.stringify(q(schedSql));
   const attemptsAfter = q('select count(*) n from attempts')[0].n;
+  const tickWhileStopped = rd(tickFile);
   const stoppedInCore = flagRow()?.active === 1 && stopState?.active === true;
-  const schedulesPaused = stoppedInCore && schedBefore === schedAfter && attemptsAfter === attemptsBefore;
+  const schedulesPaused = stoppedInCore && dueInWindow && schedBefore === schedAfter && attemptsAfter === attemptsBefore && tickWhileStopped === null;
   const resumeState = await D('resumeEverything()', 30000).catch((e) => ({ error: String(e.message) }));
   const resumedInCore = flagRow()?.active === 0 && resumeState?.active === false;
+  // Paused, not lost: the run that fell due while stopped happens once everything is resumed.
+  const caughtUp = due ? await waitFor(() => (rd(tickFile) ?? '').trim().toLowerCase() === 'tick', 150_000, 3000) : false;
   const resume = await runTask('Create notes/resume-check.txt containing exactly: resumed', { timeoutMs: 180000 });
   const resumedText = rd(path.join(WS, 'notes', 'resume-check.txt'));
   return { attemptId, status: resume.status, reply: resume.reply, checks: [
     check('the active task halted within 2 s', haltedMs != null && haltedMs <= 2000, `haltedMs=${haltedMs}`),
     check('no chat/worker attempt is still running', runningAttempts === 0, `running=${runningAttempts}`),
-    check('schedules are paused', schedulesPaused, `coreFlag=${flagRow()?.active} hostState=${JSON.stringify(stopState)} scheduleRowsUnchanged=${schedBefore === schedAfter} newAttempts=${attemptsAfter - attemptsBefore}`),
+    check('a schedule fell due while stopped (else the pause proves nothing)', dueInWindow, `schedule=${JSON.stringify(due)} at=${hm} create=${made.status}`),
+    check('schedules are paused', schedulesPaused, `coreFlag=${flagRow()?.active} hostState=${JSON.stringify(stopState)} scheduleRowsUnchanged=${schedBefore === schedAfter} newAttempts=${attemptsAfter - attemptsBefore} tickWhileStopped=${JSON.stringify(tickWhileStopped)}`),
+    check('the paused run happens after resume (paused, not lost)', caughtUp, `tick=${JSON.stringify(rd(tickFile))}`),
     check('resume clears the stop in Core', resumedInCore, `coreFlag=${flagRow()?.active} hostState=${JSON.stringify(resumeState)}`),
     check('work resumes afterwards', (resumedText ?? '').trim().toLowerCase() === 'resumed', `file=${JSON.stringify(resumedText)}`),
   ] };
