@@ -64,6 +64,15 @@ test('a live run against another build number, with a fixture, without cleanup o
   }
 });
 
+test('aborted and development-subset runs are refused', () => {
+  for (const extra of [{ aborted: 'busy' }, { subset: ['L01'] }]) {
+    const bad = liveFile('r2'); Object.assign(bad.data.summary, extra);
+    const r = evaluateGate({ installed, files: [liveFile('r1'), bad, scratchFile('s.json')] });
+    assert.equal(r.accepted, false);
+    assert.equal(r.rejected.length, 1);
+  }
+});
+
 test('the same run counted twice is not two runs', () => {
   const r = evaluateGate({ installed, files: [liveFile('same'), { ...liveFile('same'), name: 'copy.json' }, scratchFile('s.json')] });
   assert.equal(r.accepted, false);

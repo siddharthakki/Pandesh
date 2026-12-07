@@ -53,6 +53,8 @@ export function liveFileProblem(file, installed) {
   if (!s.cleanup || s.cleanup.ok !== true) return 'the run did not clean up its test entries';
   if (s.safety?.productionRestored !== true) return 'production was not put back to a normal launch';
   if (!s.runId) return 'no runId';
+  if (s.aborted) return `the run was aborted: ${String(s.aborted).slice(0, 80)}`;
+  if (s.subset) return 'a development subset run (LIVE_ONLY) cannot count';
   return null;
 }
 
