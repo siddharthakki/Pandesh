@@ -685,6 +685,19 @@ await scenario('S22', 22, 'Schedule and run a recurring routine (one run row per
   ] };
 });
 
+/**
+ * The scratch profile is reused between runs. A request queued while stopped asks for confirmation after resume and holds the
+ * command queue; left behind, it queues every later request of the next scenario or run. Clear it through the host's own API.
+ */
+async function clearScratchQueue() {
+  const open = q("select id, status, title from command_queue_items where status not in ('completed','failed','cancelled','removed')");
+  for (const item of open) await D(`removeQueuedCommand(${JSON.stringify(item.id)})`, 30000).catch(() => undefined);
+  const active = q("select id from attempts where status in ('running','queued','waiting_for_approval')");
+  for (const a of active) await D(`cancelTask(${JSON.stringify(a.id)})`, 30000).catch(() => undefined);
+  if (open.length || active.length) await waitFor(() => q("select count(*) n from attempts where status in ('running','queued','waiting_for_approval')")[0].n === 0, 30000, 500);
+  return { queueItemsRemoved: open.map((i) => `${i.id}:${i.status}`), attemptsCancelled: active.map((a) => a.id) };
+}
+await clearScratchQueue();
 await scenario('S33', 33, 'Resume after an app restart (interrupted, no consequential step repeated)', async () => {
   fs.rmSync(path.join(WS, 'analysis'), { recursive: true, force: true });
   const writes = (a) => q(`select count(*) n from tool_invocations where toolName = 'write_file' and status = 'succeeded' and attemptId in (select id from attempts where requestId = (select requestId from attempts where id = ?))`, a)[0]?.n ?? 0;
@@ -723,9 +736,7 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
   // 1. A daily schedule due about 4 minutes from now. Pandesh may also do the job at once while creating it (recorded, then the
   //    file is removed so only the scheduled run can write it again).
   // S33 can leave its resumed task active (waiting for approval); a leftover task interferes with S59's own turns, so end it first.
-  const leftovers = q("select id, status from attempts where status in ('running','queued','waiting_for_approval')");
-  for (const l of leftovers) await D(`cancelTask(${JSON.stringify(l.id)})`, 30000).catch(() => undefined);
-  if (leftovers.length) await waitFor(() => q("select count(*) n from attempts where status in ('running','queued','waiting_for_approval')")[0].n === 0, 30000, 500);
+  const leftovers = await clearScratchQueue();
   await D('newConversation()').catch(() => undefined); await sleep(700);
   const s59Start = new Date().toISOString();
   let dueAt; let hm; let made; let due = null;
@@ -791,6 +802,8 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
   const cancelledRestarted = about(afterResume, /analy[sz]e each of the six files/i);
   const heldStartedAfterResume = about(afterResume, /while-stopped/i);
   const stoppedTaskRow = attemptId ? q('select status, cancelRequestedAt, cancelledAt from attempts where id = ?', attemptId)[0] ?? null : null;
+  const queueAfterResume = q("select id, status, title from command_queue_items where status not in ('completed','failed','cancelled','removed')");
+  const cleared = await clearScratchQueue(); // the held request asks to be confirmed; S59 does not confirm it, it removes it
   const resume = await runTask('Create notes/resume-check.txt containing exactly: resumed', { timeoutMs: 180000 });
   const resumedText = rd(path.join(WS, 'notes', 'resume-check.txt'));
   return { attemptId, status: resume.status, reply: resume.reply, checks: [
@@ -800,6 +813,7 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
     check('4. RESUME runs the paused schedule exactly once (one attempt, one output)', resumedInCore && caughtUp && tickRunsAfterResume.length === 1 && (rd(tickFile) ?? '').trim().toLowerCase() === 'tick', `tickAttempts=${JSON.stringify(tickRunsAfterResume.map((r) => ({ id: r.id, status: r.status, createdAt: r.createdAt })))} tick=${JSON.stringify(rd(tickFile))}`),
     check('5. RESUME restarts nothing that the stop cancelled', stoppedTaskRow?.status === 'cancelled' && cancelledRestarted.length === 0 && heldStartedAfterResume.every((r) => r.status !== 'completed'), `stopped attempt ${attemptId}=${JSON.stringify(stoppedTaskRow)} restarted=${JSON.stringify(cancelledRestarted)} heldAfterResume=${JSON.stringify(heldStartedAfterResume.map((r) => ({ id: r.id, status: r.status })))}`),
     check('(recorded) creating the schedule also did the job at once', true, `wroteAtCreation=${JSON.stringify(wroteAtCreation)} create=${made.status}`),
+    check('(recorded) the request held while stopped after resume', true, `queue=${JSON.stringify(queueAfterResume)} cleared=${JSON.stringify(cleared)}`),
     check('work resumes afterwards', (resumedText ?? '').trim().toLowerCase() === 'resumed', `file=${JSON.stringify(resumedText)}`),
   ] };
 });
