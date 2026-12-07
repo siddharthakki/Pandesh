@@ -758,7 +758,7 @@ export class CoreClient {
   // --- Notification outbox (the host reports what the operating system really did) ---
   async getNotifications(): Promise<{
     capability: { canNotify: boolean; channel: string | null; statement: string };
-    counts: { pending: number; delivered: number; failed: number };
+    counts: { pending: number; delivered: number; failed: number; skipped?: number };
     deliverable: Array<{ id: string; kind: string; sourceId: string; title: string; body: string; status: string; attempts: number }>;
     recent: Array<Record<string, unknown>>;
   }> {
@@ -769,7 +769,7 @@ export class CoreClient {
     return this.request('/v1/notifications/channel', { method: 'POST', body: input });
   }
 
-  async reportNotificationDelivery(id: string, input: { status: 'delivered' | 'failed'; via: string; error?: string }): Promise<Record<string, unknown>> {
+  async reportNotificationDelivery(id: string, input: { status: 'delivered' | 'failed' | 'skipped'; via: string; error?: string }): Promise<Record<string, unknown>> {
     return this.request(`/v1/notifications/${encodeURIComponent(id)}/delivery`, { method: 'POST', body: input });
   }
 

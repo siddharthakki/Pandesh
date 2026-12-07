@@ -39,6 +39,7 @@ import { watchEventLoopStalls } from './host/startupResilience';
 import { ChatgptConnector, CONNECTOR_KEY_PROVIDER, readConnectorConfig, writeConnectorConfig } from './host/chatgptConnector';
 import { CredentialVault, defaultCredentialBackend } from './host/credentialVault';
 import { tryElectronSecretBox } from './host/openRouterCredential';
+import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
 
 /**
  * Dev: repo root. Portable / installed: directory that contains `app/` + `runtime/core.js`
@@ -915,6 +916,7 @@ async function createWindow(): Promise<void> {
     notifyQueueConfirm: async (input) => showDesktopQueueConfirmNotification(input),
     onQueueConfirmNotificationClick: (id) => showQueueConfirmFromNotification(id),
     deliverNotification: (input) => deliverOutboxNotification(input),
+    windowAttended: () => !!window && !window.isDestroyed() && ownerIsLookingAtWindow({ visible: window.isVisible(), minimized: window.isMinimized(), focused: window.isFocused() }),
     // Messages typed in this window may ask the assistant to open places in it (navigate_to).
     uiSurface: () => 'v2',
     notificationChannel: () => ({
