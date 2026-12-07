@@ -23,7 +23,7 @@ import {
   createGwsCalendarPrepare,
   createGwsCalendarProbe,
   parseWhen,
-  suggestMeetingSlots,
+  suggestMeetingSlots, busyFromEvents,
   type GwsCalendarAdapterConfig,
 } from '../runtime/connectors/gwsCalendarAdapter';
 import { setGmailAccessToken, clearGmailAccessToken, googleScopeGranted, getGmailAccountEmail, getGmailAccessToken } from '../runtime/connectors/gmailAccessTokenStore';
@@ -499,19 +499,48 @@ describe('calendar suggestions are read-only and computed, not guessed', () => {
     expect(slots.map((s) => new Date(s.startMs).toISOString())).toEqual(['2026-11-09T08:00:00.000Z', '2026-11-10T08:00:00.000Z']);
   });
 
-  it('calendar_check_availability returns suggestedSlots in the user zone and creates nothing', async () => {
+  /** A Google that answers like the real one for Pandesh's grant: events.list works, freebusy is 403 (it needs calendar / calendar.readonly / calendar.freebusy, not calendar.events). */
+  const eventsOnlyGoogle = (items: unknown[], calls: string[][]) => (async (input: { args: string[] }) => {
+    calls.push(input.args);
+    if (input.args[1] === 'freebusy') return { exitCode: 1, stdout: JSON.stringify({ error: { code: 403, message: 'insufficientPermissions', reason: 'insufficientPermissions' } }), stderr: '', timedOut: false, aborted: false };
+    return { exitCode: 0, stdout: JSON.stringify({ items }), stderr: '', timedOut: false, aborted: false };
+  }) as unknown as GwsCalendarAdapterConfig['runGwsFn'];
+
+  it('calendar_check_availability returns suggestedSlots in the user zone and creates nothing; busy time comes from events.list, never freebusy (403 with calendar.events)', async () => {
     const calls: string[][] = [];
-    const runGwsFn = (async (input: { args: string[] }) => {
-      calls.push(input.args);
-      return { exitCode: 0, stdout: JSON.stringify({ calendars: { primary: { busy: [{ start: '2026-11-02T08:00:00Z', end: '2026-11-02T11:00:00Z' }] } } }), stderr: '', timedOut: false, aborted: false };
-    }) as unknown as GwsCalendarAdapterConfig['runGwsFn'];
-    const result = await createGwsCalendarExecutor(config(fakeCalendar(), { runGwsFn }))('calendar_check_availability', { from: '2026-11-02', to: '2026-11-07' }, ctx);
+    const items = [{ id: 'm1', status: 'confirmed', summary: 'Standup', start: { dateTime: '2026-11-02T09:00:00+01:00' }, end: { dateTime: '2026-11-02T12:00:00+01:00' } }];
+    const result = await createGwsCalendarExecutor(config(fakeCalendar(), { runGwsFn: eventsOnlyGoogle(items, calls) }))('calendar_check_availability', { from: '2026-11-02', to: '2026-11-07' }, ctx);
     expect(result.status).toBe('succeeded');
     const body = parse(result);
+    expect(body.busy).toHaveLength(1);
     expect(body.suggestedSlots).toHaveLength(3);
     expect(body.suggestedSlots[0].label).toBe('Mon 2 Nov 2026 12:00–12:30 (Europe/Berlin)');
     expect(body.suggestionRules).toContain('nothing was created');
-    expect(calls.every((args) => args[1] === 'freebusy')).toBe(true);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((args) => args[1] === 'events' && args[2] === 'list')).toBe(true);
+  });
+
+  it('busyFromEvents: free-marked, declined and cancelled events do not block; all-day events block their local day; the rest are sorted', () => {
+    const busy = busyFromEvents([
+      { id: '1', status: 'confirmed', start: { dateTime: '2026-11-02T14:00:00+01:00' }, end: { dateTime: '2026-11-02T15:00:00+01:00' } },
+      { id: '2', status: 'confirmed', transparency: 'transparent', start: { dateTime: '2026-11-02T10:00:00+01:00' }, end: { dateTime: '2026-11-02T11:00:00+01:00' } },
+      { id: '3', status: 'confirmed', attendees: [{ email: 'me@example.com', self: true, responseStatus: 'declined' }], start: { dateTime: '2026-11-02T11:00:00+01:00' }, end: { dateTime: '2026-11-02T12:00:00+01:00' } },
+      { id: '4', status: 'cancelled', start: { dateTime: '2026-11-02T12:00:00+01:00' }, end: { dateTime: '2026-11-02T13:00:00+01:00' } },
+      { id: '5', status: 'confirmed', start: { date: '2026-11-03' }, end: { date: '2026-11-04' } },
+      { id: '6', status: 'confirmed', start: { dateTime: '2026-11-02T08:00:00+01:00' }, end: { dateTime: '2026-11-02T09:00:00+01:00' } },
+    ], TZ);
+    expect(busy).toEqual([
+      { start: '2026-11-02T07:00:00.000Z', end: '2026-11-02T08:00:00.000Z' },
+      { start: '2026-11-02T13:00:00.000Z', end: '2026-11-02T14:00:00.000Z' },
+      { start: '2026-11-02T23:00:00.000Z', end: '2026-11-03T23:00:00.000Z' },
+    ]);
+  });
+
+  it('availability with nothing on the calendar: the whole range is free and nothing is reported busy', async () => {
+    const calls: string[][] = [];
+    const body = parse(await createGwsCalendarExecutor(config(fakeCalendar(), { runGwsFn: eventsOnlyGoogle([], calls) }))('calendar_check_availability', { from: '2026-11-02T09:00', to: '2026-11-02T12:00' }, ctx));
+    expect(body.busy).toEqual([]);
+    expect(body.free).toHaveLength(1);
   });
 
   it('Core refuses calendar_draft_event for a suggestion-only request, before any approval exists', async () => {

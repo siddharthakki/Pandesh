@@ -139,7 +139,7 @@ export interface NormalizedEvent {
   etag: string;
 }
 
-interface ApiEvent {
+export interface ApiEvent {
   id?: string;
   etag?: string;
   status?: string;
@@ -149,7 +149,9 @@ interface ApiEvent {
   htmlLink?: string;
   start?: { dateTime?: string; date?: string };
   end?: { dateTime?: string; date?: string };
-  attendees?: Array<{ email?: string; self?: boolean }>;
+  attendees?: Array<{ email?: string; self?: boolean; responseStatus?: string }>;
+  /** `transparent` = shown as "free" on the calendar. */
+  transparency?: string;
 }
 
 function clip(text: string | undefined, max = 300): string {
@@ -242,7 +244,7 @@ async function listRange(deps: CallDeps, fromIso: string, toIso: string, maxResu
   const outcome = await callGws(deps, ['calendar', 'events', 'list', '--params', JSON.stringify(params)], category);
   if (!outcome.ok) return outcome;
   const items = ((outcome.data as { items?: ApiEvent[] } | null)?.items ?? []).filter((e) => e.status !== 'cancelled');
-  return { ok: true as const, events: items.map(normalizeEvent) };
+  return { ok: true as const, events: items.map(normalizeEvent), raw: items };
 }
 
 async function getEvent(deps: CallDeps, eventId: string, category: string) {
@@ -427,25 +429,47 @@ async function runAvailability(args: Record<string, unknown>, deps: CallDeps, tz
   const timeMin = toIsoBoundary(from.when, tz);
   const timeMax = toIsoBoundary(to.when, tz);
 
-  const params = {
-    timeMin,
-    timeMax,
-    timeZone: tz,
-    items: [{ id: 'primary' }],
-  };
+  // Live acceptance 2026-12-07: Google's freebusy.query needs calendar, calendar.readonly or calendar.freebusy; Pandesh is only
+  // ever granted calendar.events, so every freebusy call answered 403 insufficientPermissions. Busy time is read from the
+  // events themselves (events.list is covered by calendar.events), the way Google defines it: events not marked "free" and not declined.
+  const listed = await listRange(deps, timeMin, timeMax, AVAILABILITY_MAX_EVENTS, 'calendar_availability_failed');
+  if (!listed.ok) return listed.result;
+  const busy = busyFromEvents(listed.raw, tz);
+  const data = buildAvailabilityData(busy, timeMin, timeMax, args, tz, nowMs);
+  return succeeded('calendar_availability_succeeded', {
+    ...data,
+    ...(listed.raw.length >= AVAILABILITY_MAX_EVENTS ? { truncated: true, note: `Only the first ${AVAILABILITY_MAX_EVENTS} events in the range were read, so later busy time may be missing.` } : {}),
+  });
+}
 
-  const result = await callGws(deps, ['calendar', 'freebusy', 'query', '--params', JSON.stringify(params)], 'calendar_freebusy_failed');
-  if (!result.ok) return result.result;
+const AVAILABILITY_MAX_EVENTS = 250;
 
-  const data = result.data as { calendars: { primary: { busy: Array<{ start: string; end: string }> } } };
-  const busy = data?.calendars?.primary?.busy ?? [];
+/** Busy periods (ISO instants) of the events that really block time: not cancelled, not "free", not declined by this account. */
+export function busyFromEvents(raw: ApiEvent[], tz: string): Array<{ start: string; end: string }> {
+  const busy: Array<{ start: string; end: string }> = [];
+  for (const e of raw) {
+    if (e.status === 'cancelled' || e.transparency === 'transparent') continue;
+    if ((e.attendees ?? []).some((a) => a.self && a.responseStatus === 'declined')) continue;
+    const allDay = Boolean(e.start?.date && !e.start?.dateTime);
+    const startRaw = e.start?.dateTime ?? e.start?.date;
+    const endRaw = e.end?.dateTime ?? e.end?.date;
+    if (!startRaw || !endRaw) continue;
+    const startMs = whenMs(allDay ? { date: startRaw } : { dateTime: startRaw }, tz);
+    const endMs = whenMs(allDay ? { date: endRaw } : { dateTime: endRaw }, tz);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) busy.push({ start: new Date(startMs).toISOString(), end: new Date(endMs).toISOString() });
+  }
+  return busy.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+}
 
-  // Convert busy periods to a more readable format
-  const busyPeriods = busy.map((b) => ({
+/** Busy list, free gaps and meeting suggestions for one range. Shared by one account and by the all-accounts merge. */
+function buildAvailabilityData(busy: Array<{ start: string; end: string; account?: string }>, timeMin: string, timeMax: string, args: Record<string, unknown>, tz: string, nowMs: number): Record<string, unknown> {
+  const sorted = [...busy].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  const busyPeriods = sorted.map((b) => ({
     start: b.start,
     end: b.end,
     startLocal: formatLocal(new Date(b.start).getTime(), tz),
     endLocal: formatLocal(new Date(b.end).getTime(), tz),
+    ...(b.account ? { account: b.account } : {}),
   }));
 
   // Also compute free slots (gaps between busy periods within the range)
@@ -453,7 +477,7 @@ async function runAvailability(args: Record<string, unknown>, deps: CallDeps, tz
   const rangeEndMs = new Date(timeMax).getTime();
   const freeSlots: Array<{ start: string; end: string; startLocal: string; endLocal: string }> = [];
   let currentMs = rangeStartMs;
-  for (const b of busy) {
+  for (const b of sorted) {
     const busyStartMs = new Date(b.start).getTime();
     const busyEndMs = new Date(b.end).getTime();
     if (busyStartMs > currentMs) {
@@ -483,7 +507,7 @@ async function runAvailability(args: Record<string, unknown>, deps: CallDeps, tz
   const workdayStart = parseHm(args.workdayStart, '09:00');
   const workdayEnd = parseHm(args.workdayEnd, '18:00');
   const suggested = suggestMeetingSlots({
-    busy: busy.map((b) => ({ startMs: new Date(b.start).getTime(), endMs: new Date(b.end).getTime() })),
+    busy: sorted.map((b) => ({ startMs: new Date(b.start).getTime(), endMs: new Date(b.end).getTime() })),
     rangeStartMs, rangeEndMs, timeZone: tz, durationMinutes, count, workdayStart, workdayEnd, nowMs,
   }).map((slot) => ({
     start: new Date(slot.startMs).toISOString(),
@@ -492,15 +516,77 @@ async function runAvailability(args: Record<string, unknown>, deps: CallDeps, tz
     label: `${formatLocal(slot.startMs, tz)}–${wallClock(slot.endMs, tz).slice(11)} (${tz})`,
   }));
 
-  return succeeded('calendar_availability_succeeded', {
+  return {
     timeZone: tz,
+    asOf: new Date(nowMs).toISOString(),
     range: { from: timeMin, to: timeMax },
     busy: busyPeriods,
     free: freeSlots,
     suggestedSlots: suggested,
     suggestionRules: `${durationMinutes}-minute slots, weekdays ${workdayStart}-${workdayEnd} ${tz}, 30-minute grid, none in the past, spread across days. Read-only: nothing was created.`,
     summary: `${freeSlots.length} free slot${freeSlots.length === 1 ? '' : 's'} found in range; ${busyPeriods.length} busy period${busyPeriods.length === 1 ? '' : 's'}`,
-  });
+  };
+}
+
+// ───────────────── several Google accounts: one merged read ─────────────────
+
+/** One account's outcome in a merged read. `data` is that account's own parsed result when it succeeded. */
+export interface AccountReadPart { accountEmail: string; accountLabel: string; ok: boolean; data?: unknown; reason?: string }
+
+const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+function accountsSummary(parts: AccountReadPart[], counts: Map<string, number>): Array<Record<string, unknown>> {
+  return parts.map((p) => ({ account: p.accountLabel, email: p.accountEmail, ok: p.ok, ...(p.ok ? { count: counts.get(p.accountEmail) ?? 0 } : { reason: p.reason ?? 'the call failed' }) }));
+}
+
+function partialNote(parts: AccountReadPart[]): { partial: true; failedAccounts: string[]; note: string } | Record<string, never> {
+  const failed = parts.filter((p) => !p.ok);
+  if (!failed.length) return {};
+  return {
+    partial: true,
+    failedAccounts: failed.map((p) => p.accountLabel),
+    note: `INCOMPLETE: ${failed.map((p) => `${p.accountLabel} could not be read (${p.reason ?? 'the call failed'})`).join('; ')}. Say so; do not present this as every calendar.`,
+  };
+}
+
+/** `calendar_list_events` over several accounts: one events array (each event tagged with its account), count === events.length. */
+export function mergeCalendarListParts(parts: AccountReadPart[]): Record<string, unknown> {
+  const events: Array<Record<string, unknown>> = [];
+  const counts = new Map<string, number>();
+  let timeZone = '';
+  for (const p of parts) {
+    if (!p.ok || !isRecord(p.data)) continue;
+    if (!timeZone && typeof p.data.timeZone === 'string') timeZone = p.data.timeZone;
+    const rows = Array.isArray(p.data.events) ? p.data.events : [];
+    counts.set(p.accountEmail, rows.length);
+    for (const row of rows) if (isRecord(row)) events.push({ ...row, account: p.accountLabel });
+  }
+  const at = (e: Record<string, unknown>) => { const t = Date.parse(String(e.start ?? '')); return Number.isFinite(t) ? t : 0; };
+  events.sort((a, b) => at(a) - at(b));
+  return { timeZone, events, count: events.length, accounts: accountsSummary(parts, counts), ...partialNote(parts) };
+}
+
+/**
+ * `calendar_check_availability` over several accounts: busy time is the union of every account's busy periods (each tagged),
+ * so free time and suggested slots are free on ALL the calendars that could be read.
+ */
+export function mergeAvailabilityParts(parts: AccountReadPart[], args: Record<string, unknown>): Record<string, unknown> {
+  const busy: Array<{ start: string; end: string; account: string }> = [];
+  const counts = new Map<string, number>();
+  let timeZone = ''; let range: { from?: string; to?: string } = {}; let asOf = '';
+  for (const p of parts) {
+    if (!p.ok || !isRecord(p.data)) continue;
+    if (!timeZone && typeof p.data.timeZone === 'string') timeZone = p.data.timeZone;
+    if (isRecord(p.data.range)) range = p.data.range as { from?: string; to?: string };
+    if (!asOf && typeof p.data.asOf === 'string') asOf = p.data.asOf;
+    const rows = Array.isArray(p.data.busy) ? p.data.busy : [];
+    counts.set(p.accountEmail, rows.length);
+    for (const row of rows) if (isRecord(row) && typeof row.start === 'string' && typeof row.end === 'string') busy.push({ start: row.start, end: row.end, account: p.accountLabel });
+  }
+  if (!timeZone || !range.from || !range.to) return { accounts: accountsSummary(parts, counts), ...partialNote(parts) };
+  const nowMs = Date.parse(asOf);
+  const data = buildAvailabilityData(busy, range.from, range.to, args, timeZone, Number.isFinite(nowMs) ? nowMs : Date.now());
+  return { ...data, accounts: accountsSummary(parts, counts), ...partialNote(parts) };
 }
 
 async function runDraft(args: Record<string, unknown>, deps: CallDeps, tz: string): Promise<ToolExecutionResult> {

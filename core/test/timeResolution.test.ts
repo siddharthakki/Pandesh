@@ -22,6 +22,18 @@ describe('resolveTimeExpression', () => {
     expect(r.iso).toBe('2026-10-20T15:00:00-07:00');
     expect(r.utc).toBe('2026-10-20T22:00:00.000Z');
   });
+  it('named dates with a year, in either order, with or without "at" and a comma (live acceptance 2026-12-07)', () => {
+    const BER = 'Europe/Berlin';
+    for (const e of ['28 December 2026 at 12:00', '28 December 2026, 12:00', 'December 28, 2026 at 12:00', 'December 28, 2026, 12:00', '28th Dec 2026 at 12:00', 'on 28 december 2026 12:00']) {
+      const r = ok(e, MON, BER);
+      expect(r.iso, e).toBe('2026-12-28T12:00:00+01:00');
+      expect(r.weekday, e).toBe('monday');
+    }
+    expect(ok('28 December 2026', MON, BER)).toMatchObject({ date: '2026-12-28', time: null, iso: null });
+    expect(ok('4 July 2026 at 3pm', MON, LA).iso).toBe('2026-07-04T15:00:00-07:00');
+    expect(resolveTimeExpression('31 February 2026 at 12:00', MON, BER)).toHaveProperty('error');
+    expect(resolveTimeExpression('28 Smarch 2026 at 12:00', MON, BER)).toHaveProperty('error');
+  });
   it('a day plus a part of the day gets a default time; an explicit time wins', () => {
     expect(ok('tomorrow morning').iso).toBe('2026-10-20T09:00:00-07:00');
     expect(ok('friday evening').iso).toBe('2026-10-23T18:00:00-07:00');
