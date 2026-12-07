@@ -2791,7 +2791,7 @@ export function buildRouter(
   router.post('/v1/security/safe-mode/exit', (ctx) => {
     const kernel = LocalAutonomySecurityKernel.getInstance(ctx.db);
     const principal = ctx.principal;
-    if (!principal || !principal.isTrustedOperator || principal.isModelOrTool) {
+    if (!principal || (!principal.isTrustedOperator && !principal.isTrustedHost) || principal.isModelOrTool) {
       return {
         status: 403,
         body: {

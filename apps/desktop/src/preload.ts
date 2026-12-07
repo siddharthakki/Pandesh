@@ -270,6 +270,12 @@ const desktopApi = {
     ipcRenderer.invoke(DESKTOP_CHANNELS.getDevStories),
   decideDevStoryPermission: (storyId: string, pendingId: string, allow: boolean): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.decideDevStoryPermission, storyId, pendingId, allow),
+  getStopState: (): Promise<{ active: boolean; reason: string | null; activatedAt: string | null; activatedBy: string | null }> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.getStopState),
+  stopEverything: (): Promise<{ active: boolean; reason: string | null; activatedAt: string | null; activatedBy: string | null }> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.stopEverything),
+  resumeEverything: (): Promise<{ active: boolean; reason: string | null; activatedAt: string | null; activatedBy: string | null }> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.resumeEverything),
   stopAllDevStories: (): Promise<{ stopped: string[]; stillRunning: string[]; kandevAvailable: boolean }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.stopAllDevStories),
   verifyExistingDevStory: (storyId: string): Promise<{ outcome: string; status: string; commit: string | null; reason: string | null }> => ipcRenderer.invoke(DESKTOP_CHANNELS.verifyExistingDevStory, storyId),

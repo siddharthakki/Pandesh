@@ -395,6 +395,8 @@ export function newSentences(text: string, spokenUpTo: number): { chunk: string;
   return { chunk: s.slice(spokenUpTo, end).trim(), upTo: end };
 }
 
+/** B-06: "stop everything" halts all work and every timed loop until the owner resumes. Plain "stop" keeps its meaning. */
+const STOP_ALL_WORDS = /^(stop everything( now)?|stop all|stop all of it|stop all tasks|emergency stop|halt everything|stop everything please|please stop everything)$/;
 const STOP_WORDS = /^(stop|stop it|stop that|stop talking|stop the task|cancel( it| that| the task)?|be quiet|quiet|enough|never ?mind|abort)$/;
 const YES_WORDS = /^(yes|yeah|yep|yes please|yes allow( it)?|allow( it)?|approve( it)?|go ahead|do it|ok(ay)? do it|confirm(ed)?|sure)$/;
 const NO_WORDS = /^(no|nope|no thanks|deny( it)?|don'?t|do not|reject( it)?|don'?t do it|not now|cancel( it| that)?)$/;
@@ -403,9 +405,10 @@ const NO_WORDS = /^(no|nope|no thanks|deny( it)?|don'?t|do not|reject( it)?|don'
  * A short spoken command instead of a request. "stop" stops speech and the running task. With a decision on the Stage, "yes"
  * / "allow it" approves it and "no" / "deny" declines it; anything longer than six words is never a command.
  */
-export function voiceCommand(text: string, decisionShown: boolean): 'stop' | 'approve' | 'deny' | null {
+export function voiceCommand(text: string, decisionShown: boolean): 'stop' | 'stop_all' | 'approve' | 'deny' | null {
   const t = text.toLowerCase().replace(/^(hey |ok )?(pandesh|jarvis)[,!. ]*/, '').replace(/[^a-z' ]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!t || t.split(' ').length > 6) return null;
+  if (STOP_ALL_WORDS.test(t)) return 'stop_all';
   if (decisionShown && YES_WORDS.test(t)) return 'approve';
   if (decisionShown && NO_WORDS.test(t)) return 'deny';
   if (STOP_WORDS.test(t)) return 'stop';

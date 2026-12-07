@@ -624,3 +624,12 @@ export class LocalAutonomySecurityKernel {
     return request;
   }
 }
+
+/**
+ * Stop-all (audit B-06). True while the owner has stopped everything: the persisted SAFE_MODE flag. Every timed loop asks
+ * this at the top of its tick and returns before it reads or writes anything, so a stopped Core leaves the database
+ * untouched and the schedules, claims and ledgers stay exactly where they were until the owner resumes.
+ */
+export function isEverythingStopped(db: CoreDatabase): boolean {
+  return LocalAutonomySecurityKernel.getInstance(db).isSafeModeActive();
+}

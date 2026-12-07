@@ -273,6 +273,8 @@ async function chatgptConnectorView(): Promise<import('./ipc').ChatgptConnectorV
 let window: BrowserWindow | undefined;
 let popoutWindow: BrowserWindow | undefined;
 let tray: JarvisTrayController | undefined;
+/** Stop-all (B-06): last state Core reported, mirrored in the tray. Core owns the truth; this only draws it. */
+let stopAllActive = false;
 let isQuitting = false;
 let isShuttingDown = false;
 let windowHidden = false;
@@ -333,6 +335,7 @@ function syncTrayFromSession(): void {
     openAtLogin: prefs.openAtLogin,
     windowHidden,
     mobileServerStatus: mobileStatus,
+    stopped: stopAllActive,
   });
 }
 
@@ -870,6 +873,18 @@ async function createWindow(): Promise<void> {
     stopSpeaking: () => {
       if (!session) return;
       session.stopSpeaking('button');
+      sendSnapshot();
+      syncTrayFromSession();
+    },
+    stopEverything: async () => {
+      if (!session) return;
+      try { stopAllActive = (await session.stopEverything()).active; } catch (err) { hostLog(`stop everything failed: ${(err as Error).message}`); }
+      sendSnapshot();
+      syncTrayFromSession();
+    },
+    resumeEverything: async () => {
+      if (!session) return;
+      try { stopAllActive = (await session.resumeEverything()).active; } catch (err) { hostLog(`resume failed: ${(err as Error).message}`); }
       sendSnapshot();
       syncTrayFromSession();
     },
@@ -1759,6 +1774,24 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.decideDevStoryPermission, async (_event, storyId: string, pendingId: string, allow: boolean) => {
     if (!session) throw new Error('desktop session is not started');
     return session.decideDevStoryPermission(String(storyId ?? ''), String(pendingId ?? ''), allow === true);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.getStopState, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    const state = await session.getStopState();
+    if (state.active !== stopAllActive) { stopAllActive = state.active; syncTrayFromSession(); }
+    return state;
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.stopEverything, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    const state = await session.stopEverything();
+    stopAllActive = state.active; syncTrayFromSession();
+    return state;
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.resumeEverything, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    const state = await session.resumeEverything();
+    stopAllActive = state.active; syncTrayFromSession();
+    return state;
   });
   ipcMain.handle(DESKTOP_CHANNELS.stopAllDevStories, async () => {
     if (!session) throw new Error('desktop session is not started');

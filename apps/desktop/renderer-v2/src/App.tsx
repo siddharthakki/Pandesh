@@ -20,6 +20,7 @@ import { Connections } from './Connections';
 import { Settings } from './Settings';
 import { Bots } from './Bots';
 import { Room } from './Room';
+import { StopAll } from './StopAll';
 import { Automations } from './Automations';
 import { MailHub } from './MailHub';
 import type { SettingsSection } from './settingsModel';
@@ -264,6 +265,7 @@ export function App() {
 
   return (
     <div className={`app${narrow ? ' narrow' : ''}${stageOpen ? ' stage-home' : ''}${onPanel ? ' panel-open' : ''}`}>
+      <StopAll />
       {!narrow && (
         <nav className={`rail${labels ? ' labels' : ''}`} aria-label="Main">
           {navButtons}

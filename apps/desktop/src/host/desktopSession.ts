@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CoreLauncher, defaultCorePath } from '../../../../src/core-client/CoreLauncher';
-import { CoreClient } from '../../../../src/core-client/CoreClient';
+import { CoreClient, type StopState } from '../../../../src/core-client/CoreClient';
 import { discardForeignDiscoveryRecord, lifecycleAddress, probeOwnedCore } from '../../../../src/core-client/coreOwnership';
 import type { RuntimeEventRecord, RuntimeTokenFrame, ConnectorId, ConnectorStatus, ApprovalRecord, CapabilityDispatchResult } from '../../../../core/shared/wireTypes';
 import {
@@ -4590,6 +4590,30 @@ export class DesktopSession {
 
   async stopAllDevStories(): Promise<Awaited<ReturnType<CoreClient['stopAllDevStories']>>> {
     return this.requireClient().stopAllDevStories();
+  }
+
+  /** Stop-all (B-06): Core's persisted state, read as is. */
+  async getStopState(): Promise<StopState> {
+    return this.requireClient().getStopState();
+  }
+
+  /**
+   * Stop everything: Core's SAFE_MODE (halts consequential dispatch, cancels running attempts, kills tracked children, pauses
+   * every timed loop until resumed), then the turn this window is showing and the development workers. The Core call comes
+   * first and is the only step that must succeed; the rest are best effort, each already covered by Core's cancellation.
+   */
+  async stopEverything(): Promise<StopState> {
+    const client = this.requireClient();
+    await client.stopEverything();
+    try { if (this.active && !this.active.terminal) await this.cancel(); } catch { /* Core already cancelled it */ }
+    try { await client.stopAllDevStories(); } catch { /* the development workers are optional */ }
+    return client.getStopState();
+  }
+
+  async resumeEverything(): Promise<StopState> {
+    const client = this.requireClient();
+    await client.resumeEverything();
+    return client.getStopState();
   }
 
   async approveDevStoryReview(storyId: string): Promise<{ ok: boolean }> {

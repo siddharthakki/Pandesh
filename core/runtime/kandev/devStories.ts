@@ -13,6 +13,7 @@
  * what releases dependents.
  */
 import * as fs from 'node:fs';
+import { isEverythingStopped } from '../../security/kernel';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -2525,6 +2526,7 @@ export function startDevStoryLoop(db: CoreDatabase, broadcaster?: { publishRunti
   let busy = false;
   const tick = async () => {
     if (busy) return;
+    if (isEverythingStopped(db)) return;
     busy = true;
     // Taken before anything is posted so the worker narrative (posted during reconcile) is broadcast to the open chat too.
     const before = latestRuntimeSequence(db);

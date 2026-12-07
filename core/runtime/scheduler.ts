@@ -1,4 +1,5 @@
 import type { CoreDatabase } from '../db/connection';
+import { isEverythingStopped } from '../security/kernel';
 import { createConversation } from '../domain/conversations';
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
 import { verifyGrantRun, verifyRoutineSemantics } from '../domain/routineWriteGrants';
@@ -63,6 +64,8 @@ export function startScheduledTaskLoop(
     if (interrupted) console.log(`[karkedikha-core ${new Date().toISOString()}] ${interrupted} Bot run(s) interrupted by the last shutdown recorded as interrupted`);
   } catch { /* no Bots yet */ }
   const tick = () => {
+    // Stop-all: paused, not lost. Nothing is claimed, advanced, recorded or sent while the owner has stopped everything.
+    if (isEverythingStopped(db)) return;
     let claimed: ReturnType<typeof claimDueScheduledTasks>;
     try {
       claimed = claimDueScheduledTasks(db, new Date(), (task, dueAt) => {

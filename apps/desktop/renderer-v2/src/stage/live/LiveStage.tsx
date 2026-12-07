@@ -143,8 +143,14 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const live = useRef<{ attemptId: string; upTo: number } | null>(null);
   const streamPass = useRef(0);
   const sayAndSpeak = (line: string) => { d({ type: 'say', text: line }); if (controller.getState().mode !== 'away') void voice.speak(line).then(() => d({ type: 'mood', mood: 'idle' })); else d({ type: 'mood', mood: 'idle' }); };
-  const onVoiceCommand = async (cmd: 'stop' | 'approve' | 'deny') => {
+  const onVoiceCommand = async (cmd: 'stop' | 'stop_all' | 'approve' | 'deny') => {
     const dec = latest.current.decision;
+    if (cmd === 'stop_all') {
+      voice.stopSpeaking(); live.current = null;
+      try { await api.stopEverything(); sayAndSpeak('Everything is stopped. Nothing runs until you press Resume.'); }
+      catch (err) { sayAndSpeak(`I could not stop everything: ${errorText(err)}`); }
+      return;
+    }
     if ((cmd === 'approve' || cmd === 'deny') && dec) {
       await latest.current.onAction(`approval:${dec.approvalId}`, cmd === 'approve' ? 'approved' : 'rejected');
       sayAndSpeak(cmd === 'approve' ? `Allowed: ${dec.title}.` : `Declined. ${dec.title} did not run.`);

@@ -14,6 +14,9 @@ export interface JarvisTrayHandlers {
   setOpenAtLogin: (enabled: boolean) => void;
   quitJarvis: () => void;
   openMobileUrl?: () => void;
+  /** Stop-all (B-06): the owner's stop and resume, both through the one Core route. */
+  stopEverything: () => void | Promise<void>;
+  resumeEverything: () => void | Promise<void>;
 }
 
 export interface JarvisTrayState {
@@ -23,6 +26,8 @@ export interface JarvisTrayState {
   openAtLogin: boolean;
   windowHidden: boolean;
   mobileServerStatus?: string;
+  /** True while the owner has stopped everything (Core's persisted state). */
+  stopped?: boolean;
 }
 
 function trayIcon(): NativeImage {
@@ -94,6 +99,10 @@ export class JarvisTrayController {
     if (!this.tray || this.tray.isDestroyed()) return;
     const s = this.state;
     const menu = Menu.buildFromTemplate([
+      s.stopped
+        ? { label: 'Stopped: nothing runs until you resume. Resume', click: () => { void this.handlers.resumeEverything(); } }
+        : { label: 'Stop everything', click: () => { void this.handlers.stopEverything(); } },
+      { type: 'separator' },
       {
         label: 'Open JARVIS',
         click: () => this.handlers.openJarvis(),
@@ -136,6 +145,7 @@ export class JarvisTrayController {
     ]);
     this.tray.setContextMenu(menu);
     const parts = ['JARVIS'];
+    if (s.stopped) parts.push('STOPPED');
     if (s.windowHidden) parts.push('running in background');
     if (s.mobileServerStatus) parts.push(s.mobileServerStatus);
     this.tray.setToolTip(parts.join(' · '));

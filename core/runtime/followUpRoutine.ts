@@ -24,6 +24,7 @@
  * refuses a second delivery, not a convention.
  */
 import type { CoreDatabase } from '../db/connection';
+import { isEverythingStopped } from '../security/kernel';
 import type { EventBroadcaster } from '../ws/broadcaster';
 import { appendMessage, createConversation } from '../domain/conversations';
 import { claimRoutineDelivery, completeRoutineDelivery, releaseRoutineDelivery } from '../domain/assistantRoutine';
@@ -304,6 +305,7 @@ export function startFollowUpCheckLoop(
   let running = false;
   const tick = () => {
     if (running) return;
+    if (isEverythingStopped(db)) return;
     running = true;
     void runFollowUpCheck(db, broadcaster, {
       connectorRegistry: options.connectorRegistry,

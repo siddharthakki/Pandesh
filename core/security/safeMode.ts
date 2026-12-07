@@ -410,7 +410,8 @@ export class SafeModeManager {
     if (options.isModelAction) {
       authorized = false;
     } else if (options.principal) {
-      authorized = options.principal.isTrustedOperator && !options.principal.isModelOrTool;
+      // The owner's desktop (verified host token) may resume what it stopped; a model, tool or plain client never can.
+      authorized = (options.principal.isTrustedOperator || options.principal.isTrustedHost) && !options.principal.isModelOrTool;
     } else {
       authorized = isTrustedOperator(options.actor);
     }

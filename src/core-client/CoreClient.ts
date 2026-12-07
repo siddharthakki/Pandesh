@@ -87,6 +87,14 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 const HEARTBEAT_STALE_MS = 45_000; // no server ping/pong/message for this long => assume dead, reconnect
 
 /** Build 249: GET /v1/models/choices (core/runtime/modelChoices.ts). */
+/** Stop-all state as Core reports it (the SAFE_MODE status). `active` is the only field the screens depend on. */
+export interface StopState {
+  active: boolean;
+  reason: string | null;
+  activatedAt: string | null;
+  activatedBy: string | null;
+}
+
 export interface DesktopModelChoicesWire {
   at: string;
   auto: { selectable: boolean; code?: string; reason?: string };
@@ -507,6 +515,21 @@ export class CoreClient {
 
   async stopAllDevStories(): Promise<{ stopped: string[]; stillRunning: string[]; kandevAvailable: boolean }> {
     return this.request('/v1/dev-stories/stop-all', { method: 'POST', body: {} });
+  }
+
+  /** Stop-all (B-06): the persisted state of the owner's "stop everything" (Core's SAFE_MODE flag). */
+  async getStopState(): Promise<StopState> {
+    return this.request('/v1/security/safe-mode/status');
+  }
+
+  /** Stops everything and keeps it stopped until the owner resumes. Host token: a model or tool cannot call this. */
+  async stopEverything(reason?: string): Promise<{ active: boolean; cancelledAttemptIds: string[] }> {
+    return this.requestAsHost('/v1/security/safe-mode/enter', { method: 'POST', body: { reason: reason ?? 'The owner pressed Stop everything' } });
+  }
+
+  /** Resumes what stop-all paused; timed work continues from its normal schedule. */
+  async resumeEverything(): Promise<{ active: boolean }> {
+    return this.requestAsHost('/v1/security/safe-mode/exit', { method: 'POST', body: { reason: 'The owner pressed Resume' } });
   }
 
   async approveDevStoryReview(storyId: string): Promise<{ ok: boolean }> {
