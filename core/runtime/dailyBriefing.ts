@@ -38,7 +38,8 @@ import {
   type TriagedEmail,
 } from '../domain/briefingTriage';
 
-export type BriefingReadResult = { ok: true; data: any } | { ok: false; reason: string };
+/** `partialReason`: a read that covered some Google accounts but not all names the ones it could not read. */
+export type BriefingReadResult = { ok: true; data: any; partialReason?: string } | { ok: false; reason: string };
 /** A read-only connector call. Implementations decide how permission and health are checked. */
 export type BriefingReader = (toolName: 'gmail_search' | 'calendar_list_events', args: Record<string, unknown>) => Promise<BriefingReadResult>;
 
@@ -155,6 +156,8 @@ export function triageMailReads(
   const notes: string[] = [];
   for (const { query, result } of reads) {
     if (!result.ok) { notes.push(`the "${query.id}" search failed (${result.reason})`); continue; }
+    // The same account fails every search; say so once.
+    if (result.partialReason && !notes.includes(result.partialReason)) notes.push(result.partialReason);
     const rows: any[] = Array.isArray(result.data?.results) ? result.data.results : [];
     const counts = result.data?.counts ?? {};
     read += rows.length;
@@ -333,6 +336,10 @@ export async function buildDailyBriefing(db: CoreDatabase, opts: DailyBriefingOp
   ]);
 
   const calendar = summarizeCalendar(calendarRead as CalendarReadResult, nowMs, timeZone, { maxResults: CALENDAR_MAX_RESULTS });
+  if (calendarRead.ok && calendarRead.partialReason && calendar.status !== 'unavailable') {
+    calendar.status = 'partial';
+    calendar.reason = calendar.reason ? `${calendar.reason}; ${calendarRead.partialReason}` : calendarRead.partialReason;
+  }
   const email = triageMailReads(mailReads, nowMs, timeZone);
   const core = collectCoreState(db, opts);
   const duplicateSchedules = findDuplicateBriefingSchedules(listScheduledTasks(db));
@@ -411,7 +418,7 @@ export function renderDailyBriefing(b: DailyBriefing, options: { detail?: boolea
     lines.push(`- Not checked: ${b.calendar.reason}. I cannot say whether you have events.`);
   } else {
     lines.push(`- ${b.calendar.headline}`);
-    for (const e of b.calendar.today.slice(0, cap(6))) lines.push(`  - ${e.label} ${e.title}${e.location ? ` @ ${e.location}` : ''}${e.id ? ` [Calendar ${e.id}]` : ''}`);
+    for (const e of b.calendar.today.slice(0, cap(6))) lines.push(`  - ${e.label} ${e.title}${e.location ? ` @ ${e.location}` : ''}${e.account ? ` · via ${e.account}` : ''}${e.id ? ` [Calendar ${e.id}]` : ''}`);
     for (const [x, y] of b.calendar.conflicts) lines.push(`  - Conflict: "${x.title}" overlaps "${y.title}"`);
     if (b.calendar.status === 'partial') lines.push(`- Coverage is partial: ${b.calendar.reason}.`);
     if (detail && b.calendar.tomorrow.length) {

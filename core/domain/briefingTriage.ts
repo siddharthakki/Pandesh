@@ -234,6 +234,8 @@ export interface CalendarEvent {
   end: string;
   allDay: boolean;
   location?: string;
+  /** Which Google account the event came from, when several are connected. */
+  account?: string;
 }
 
 export type CalendarReadResult =

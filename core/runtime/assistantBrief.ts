@@ -71,7 +71,7 @@ function recordData(value: unknown): Record<string, unknown> | undefined {
 }
 
 /** Turn the wrapper's side channel into the honest per-account view Core's readers use. */
-function accountReads(raw: NonNullable<ToolExecutionResult['connectorAccounts']>): ConnectorReadAccount[] {
+export function accountReads(raw: NonNullable<ToolExecutionResult['connectorAccounts']>): ConnectorReadAccount[] {
   return raw.map((entry) => {
     if (!entry.ok) {
       return { accountEmail: entry.accountEmail, accountLabel: entry.accountLabel, ok: false, reason: entry.reason ?? 'the call failed' };
@@ -94,7 +94,7 @@ function accountReads(raw: NonNullable<ToolExecutionResult['connectorAccounts']>
  * Arrays are concatenated and each row keeps the account it came from; counts
  * are summed and lose their exactness when any account was not exact.
  */
-function mergeAccountReads(accounts: ConnectorReadAccount[]): Record<string, unknown> {
+export function mergeAccountReads(accounts: ConnectorReadAccount[]): Record<string, unknown> {
   const good = accounts.filter((account) => account.ok && account.data);
   if (good.length === 1) return good[0].data!;
   const merged: Record<string, unknown> = {};
