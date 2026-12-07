@@ -174,7 +174,9 @@ import { agentScopeForAttempt, allowedMemoryScopes, BUILTIN_AGENTS, SPECIALIST_C
 import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, startDelegation } from '../domain/delegation';
 import { findPriorSuccess, priorSuccessFact } from './priorSuccess';
 import { modelSpeedReport } from './modelSpeed';
-import { accountKeyForCall, GOOGLE_FAN_OUT_TOOLS, googleAccountsTurnFact } from './connectors/googleAccountScope';
+import { accountKeyForCall, accountLine as googleAccountLine, GOOGLE_FAN_OUT_TOOLS, googleAccountsTurnFact, googleFailureReason, unwrapGoogleAccountText } from './connectors/googleAccountScope';
+import { accountReads, mergeAccountReads } from './assistantBrief';
+import type { ToolExecutionResult } from './toolRunner';
 import { listGoogleAccounts, resolveGoogleAccount } from './connectors/gmailAccessTokenStore';
 import { driveFileIdOf, googleDriveLinkIds } from './connectors/gwsDriveAdapter';
 import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork } from './missionTools';
@@ -1968,9 +1970,30 @@ export class PiAgentEngine implements EngineAdapter {
     const formatLocal = (iso: string) => new Date(iso).toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 
     /** Read-only connector call for the briefing; returns parsed JSON or a plain reason. Never prompts. */
-    async function briefingConnectorJson(toolName: string, args: Record<string, unknown>): Promise<{ ok: true; data: any } | { ok: false; reason: string }> {
+    async function briefingConnectorJson(toolName: string, args: Record<string, unknown>): Promise<{ ok: true; data: any; partialReason?: string } | { ok: false; reason: string }> {
       const defined = ctx.connectors?.definitions.some((d) => d.name === toolName && d.tier === 'read');
       if (!defined) return { ok: false, reason: 'not connected in this run' };
+      // Several Google accounts: the model-facing text is one "Google account: <label>" block per account, not JSON.
+      // Ask each account on its own (one block each, its own success or failure), then merge like the scheduled brief does.
+      const googleAccounts = listGoogleAccounts();
+      if (GOOGLE_FAN_OUT_TOOLS.has(toolName) && googleAccounts.length > 1) {
+        const raw: NonNullable<ToolExecutionResult['connectorAccounts']> = [];
+        for (const { accountEmail } of googleAccounts) {
+          const part: any = await runConnectorTool(toolName, { ...args, account: accountEmail });
+          const partText = String(part?.content?.[0]?.text ?? '');
+          const base = { accountEmail, accountLabel: googleAccountLine(accountEmail) };
+          if (part?.isError) { raw.push({ ...base, ok: false, reason: googleFailureReason(partText) }); continue; }
+          try { raw.push({ ...base, ok: true, data: unwrapGoogleAccountText(partText) }); } catch { raw.push({ ...base, ok: false, reason: 'unreadable result' }); }
+        }
+        const read = accountReads(raw);
+        const failed = read.filter((account) => !account.ok);
+        if (failed.length === read.length) return { ok: false, reason: failed.map((account) => `${account.accountLabel}: ${account.reason ?? 'the call failed'}`).join('; ').slice(0, 400) };
+        return {
+          ok: true,
+          data: mergeAccountReads(read),
+          ...(failed.length ? { partialReason: `could not read ${failed.map((account) => `${account.accountLabel} (${account.reason ?? 'the call failed'})`).join('; ')}` } : {}),
+        };
+      }
       const out: any = await runConnectorTool(toolName, args);
       const text = String(out?.content?.[0]?.text ?? '');
       if (out?.isError) return { ok: false, reason: text.split('\n')[0].slice(0, 200) };

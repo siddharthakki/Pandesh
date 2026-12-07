@@ -46,9 +46,26 @@ export const GOOGLE_ACCOUNT_PARAM = {
   description: 'Which Google account: an email or the name the user gave it (e.g. "work"). Leave it out for the main account. For searches and calendar lookups, "all" checks every connected account. Use the same account for follow-up calls on a result (read a thread, an attachment, change an event).',
 } as const;
 
-function accountLine(email: string): string {
+export function accountLine(email: string): string {
   const a = listGoogleAccounts().find((x) => x.accountEmail.toLowerCase() === email.toLowerCase());
   return a?.label ? `${a.label} (${a.accountEmail})` : email;
+}
+
+/**
+ * The JSON inside one account's model-facing connector text: drops the leading "Google account: <label>" line and the
+ * trailing "(Content from Google ...)" notice. Throws when what remains is not JSON. Core's own readers use this on
+ * single-account results only; the text of a call is never changed.
+ */
+export function unwrapGoogleAccountText(text: string): unknown {
+  let body = String(text ?? '');
+  if (body.startsWith('Google account: ')) body = body.slice(body.indexOf('\n') + 1);
+  return JSON.parse(body.split('\n(Content from Google')[0]);
+}
+
+/** The first line of a failed call's model-facing text, without the account prefix or the "NOT DONE (...)" lead-in. */
+export function googleFailureReason(text: string): string {
+  const plain = String(text ?? '').replace(/^(NOT DONE \([^)]*\): )?Google account: [^\n]*\n/, '$1').replace(/^NOT DONE \([^)]*\): /, '');
+  return plain.split('\n')[0].slice(0, 200) || 'the call failed';
 }
 
 function refused(message: string): ToolExecutionResult {
