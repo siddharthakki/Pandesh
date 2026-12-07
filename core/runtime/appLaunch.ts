@@ -10,7 +10,7 @@
  * person, it does not run anything on Pandesh's behalf.
  */
 import * as cp from 'child_process';
-import { createSanitizedChildEnvironment } from '../security/childEnvironment';
+import { createPandeshSecretFreeEnvironment } from '../security/childEnvironment';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { InstalledAppLookup } from './installedAppLookup';
@@ -110,7 +110,7 @@ export const startApp: AppStarter = (target) => {
     ? [path.join(systemRoot, 'System32', 'cmd.exe'), ['/d', '/c', 'start', '""', target.start]]
     : [path.join(systemRoot, 'explorer.exe'), [target.file]];
   // Verbatim for cmd: Node would otherwise escape the empty window title ("") that "start" needs as its first argument.
-  const child = cp.spawn(bin, argv, { detached: true, stdio: 'ignore', windowsHide: target.builtin, windowsVerbatimArguments: target.builtin, env: createSanitizedChildEnvironment() });
+  const child = cp.spawn(bin, argv, { detached: true, stdio: 'ignore', windowsHide: target.builtin, windowsVerbatimArguments: target.builtin, env: createPandeshSecretFreeEnvironment() });
   child.on('error', () => { /* a failed start shows up as "no process appeared" below */ });
   child.unref();
 };

@@ -17,7 +17,7 @@ import {
 } from '../security/childEnvironment';
 import { hardenedGitEnv } from '../security/hardenedGit';
 import { openCodeEnv } from '../runtime/opencodeEngine';
-import { CODING_AGENTS, CLAUDE_CODE_CREDENTIAL_VARIABLES } from '../runtime/codingAgents';
+import { CODING_AGENTS } from '../runtime/codingAgents';
 import { botProcessEnv } from '../runtime/bots/hermesBotRuntime';
 
 /** Names of the variables Pandesh's own processes and providers hold. Values below are obviously fake. */
@@ -114,23 +114,19 @@ describe('B-05: sites whose environment is built from process.env at call time',
     expect(out.OPENCODE_SERVER_PASSWORD).toBe('session-pw');
   });
 
-  it('coding agents: Aider and Codex add no secrets, Claude Code gets only its documented credential names', () => {
+  it('coding agents: Aider and Codex add no secrets', () => {
     Object.assign(process.env, fakeSecretEnv(false));
     process.env.ANTHROPIC_API_KEY = 'fake-anthropic-not-a-real-secret';
     process.env.CLAUDE_CODE_OAUTH_TOKEN = 'fake-oauth-not-a-real-secret';
     const spec = (id: string) => CODING_AGENTS.find((a) => a.id === id)!;
     expect(Object.keys(spec('aider').env!('m')).sort()).toEqual(['OLLAMA_API_BASE', 'PYTHONIOENCODING', 'PYTHONUTF8']);
     expect(spec('codex').env).toBeUndefined();
-    const claude = spec('claude-code').env!('m');
-    expect(Object.keys(claude).sort()).toEqual(['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']);
-    for (const name of Object.keys(claude)) expect(CLAUDE_CODE_CREDENTIAL_VARIABLES as readonly string[]).toContain(name);
-    for (const name of SECRET_NAMES) expect(Object.keys(claude)).not.toContain(name);
   });
 
-  it('coding agents with undocumented needs (Cline, Hermes): the person\'s own variables stay, Pandesh\'s tokens and keys go', () => {
+  it('the person\'s own agents (Claude Code, Cline, Hermes): their variables stay, Pandesh\'s tokens and keys go', () => {
     Object.assign(process.env, fakeSecretEnv(false));
     process.env.SOME_PROVIDER_SETTING = 'kept';
-    for (const id of ['cline', 'hermes']) {
+    for (const id of ['claude-code', 'cline', 'hermes']) {
       const out = CODING_AGENTS.find((a) => a.id === id)!.env!('m');
       expect(Object.keys(out)).not.toContain('KARKEDIKHA_CORE_TOKEN');
       expect(Object.keys(out)).not.toContain('KARKEDIKHA_HOST_TOKEN');
@@ -158,14 +154,14 @@ describe('B-05: the spawn sites keep their sanitizing (guards against a later re
   /** file, then a fragment that must stay in it. */
   const SITES: Array<[string, string]> = [
     ['core/runtime/piAgentEngine.ts', 'env: createSanitizedChildEnvironment(process.env, env)'],
-    ['core/runtime/piAgentEngine.ts', "shell: true, windowsHide: true, env: createSanitizedChildEnvironment()"],
+    ['core/runtime/piAgentEngine.ts', "shell: true, windowsHide: true, env: createPandeshSecretFreeEnvironment()"],
     ['core/runtime/piAgentEngine.ts', 'env: { ...createSanitizedChildEnvironment(), ...env }'],
     ['core/runtime/opencodeEngine.ts', '...createSanitizedChildEnvironment(),'],
     ['core/runtime/hermesEngine.ts', 'env: createPandeshSecretFreeEnvironment()'],
     ['core/runtime/kandev/kandevClient.ts', 'env: createPandeshSecretFreeEnvironment()'],
-    ['core/runtime/kandev/devStories.ts', 'env: createSanitizedChildEnvironment()'],
+    ['core/runtime/kandev/devStories.ts', 'env: createPandeshSecretFreeEnvironment()'],
     ['core/runtime/missionLoop.ts', '...createSanitizedChildEnvironment(),'],
-    ['core/runtime/missionLoop.ts', 'env: createSanitizedChildEnvironment(),'],
+    ['core/runtime/missionLoop.ts', 'env: createPandeshSecretFreeEnvironment(),'],
     ['core/runtime/missionDiffReview.ts', 'env: createSanitizedChildEnvironment(),'],
     ['core/runtime/missionSearch.ts', 'env: createSanitizedChildEnvironment(),'],
     ['core/runtime/browserSession.ts', "stdio: 'ignore', env: createSanitizedChildEnvironment()"],
@@ -176,9 +172,9 @@ describe('B-05: the spawn sites keep their sanitizing (guards against a later re
     ['core/runtime/fastFiles.ts', 'env: createSanitizedChildEnvironment()'],
     ['core/runtime/mail/outlookConnector.ts', 'env: createSanitizedChildEnvironment()'],
     ['core/runtime/bots/botSources.ts', 'env: createSanitizedChildEnvironment()'],
-    ['core/runtime/projectPorts.ts', 'env: createSanitizedChildEnvironment(env, { PORT:'],
+    ['core/runtime/projectPorts.ts', 'env: createPandeshSecretFreeEnvironment(env, { PORT:'],
     ['core/runtime/operatorCapability.ts', 'createSanitizedChildEnvironment(process.env, { CUA_DRIVER_EMBEDDED'],
-    ['core/runtime/appLaunch.ts', 'env: createSanitizedChildEnvironment()'],
+    ['core/runtime/appLaunch.ts', 'env: createPandeshSecretFreeEnvironment()'],
     ['core/platform/repo/workspaceHost.ts', 'env: createSanitizedChildEnvironment()'],
   ];
   it.each(SITES)('%s still contains: %s', (file, fragment) => {

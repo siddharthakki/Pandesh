@@ -43,17 +43,9 @@ const OLLAMA = process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434';
 
 /**
  * Every agent starts from the sanitized child environment (paths and locale only, no Pandesh token or key). `env` adds to it.
- * Claude Code gets exactly the credential variables its own documentation names, when the person set them; Cline and Hermes
- * use whatever provider the person configured and their needs are not documented here, so they keep the person's other
- * variables and lose only Pandesh's own token / key / secret variables.
+ * Claude Code, Cline and Hermes are the person's own installed agents with their own accounts, proxies and settings: they
+ * keep the person's variables and lose only Pandesh's own token / key / secret variables.
  */
-export const CLAUDE_CODE_CREDENTIAL_VARIABLES = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'] as const;
-
-function passThrough(names: readonly string[], source: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const name of names) { const v = source[name]; if (v !== undefined && v !== '') out[name] = v; }
-  return out;
-}
 
 export const CODING_AGENTS: CodingAgentSpec[] = [
   {
@@ -94,7 +86,7 @@ export const CODING_AGENTS: CodingAgentSpec[] = [
     dataFlow: "sends the task and the files it reads to Anthropic's cloud (uses your Claude account and may cost money)",
     // acceptEdits: file edits in the folder are allowed; shell commands still need its own permission, which -p cannot grant.
     args: (objective) => ['-p', objective, '--output-format', 'json', '--permission-mode', 'acceptEdits'],
-    env: () => passThrough(CLAUDE_CODE_CREDENTIAL_VARIABLES),
+    env: () => ({ ...createPandeshSecretFreeEnvironment() } as Record<string, string>),
     strengths: 'hard, multi-file coding and debugging tasks',
   },
   {

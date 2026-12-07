@@ -122,8 +122,10 @@ const PANDESH_SECRET_WORD = /(?:token|secret|password|passwd|key|auth|credential
  * For a program Pandesh did not write whose own environment needs are not documented (a "configured" coding agent such as
  * Cline or Hermes, the Kandev launcher): everything the person's environment already holds is kept, so a provider key the
  * person set for THAT program still works, but every Pandesh-owned token, key, secret or credential variable
- * (KARKEDIKHA_* / PANDESH_* with a secret-like name) is removed. Prefer createSanitizedChildEnvironment wherever the
- * program's needs are known.
+ * (KARKEDIKHA_* / PANDESH_* with a secret-like name) is removed. Also used wherever Pandesh runs the person's own work
+ * (shell commands in their folder, their project's tests and dev server, their apps): those need the person's toolchain
+ * variables to complete the task, and the risk addressed is Pandesh's own secrets reaching a child, which this removes.
+ * Use createSanitizedChildEnvironment for fixed helper programs.
  */
 export function createPandeshSecretFreeEnvironment(
   source: NodeJS.ProcessEnv = process.env,
