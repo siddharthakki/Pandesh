@@ -530,11 +530,29 @@ export function buildExtras(h) {
     await calSetup();
     const r = await runCal(`What's on my calendar on ${cal.dateText}?`);
     const reply = r.reply ?? ''; const checks = [];
+    // Which account the reply puts an event under: an account named on the event's own line wins (inline "(a@x)"); otherwise the
+    // last account named before it (a heading such as "On b@x:"). Full addresses and labels only: A's local part is a prefix of C's.
+    const mentions = (txt) => cal.accounts.flatMap((acc) => [acc.email, acc.label].filter(Boolean).flatMap((needle) => {
+      const out = []; const lower = txt.toLowerCase(); const n = String(needle).toLowerCase(); let i = lower.indexOf(n);
+      while (i >= 0) { out.push({ key: acc.key, at: i, len: n.length }); i = lower.indexOf(n, i + 1); }
+      return out;
+    })).filter((m, _, all) => !all.some((o) => o !== m && o.at <= m.at && o.at + o.len >= m.at + m.len && o.len > m.len));
+    const accountOf = (txt, re) => {
+      const m = re.exec(txt); if (!m) return null;
+      const end = m.index + m[0].length;
+      const stop = [txt.indexOf('\n', end), txt.indexOf(MARK, end)].filter((x) => x >= 0);
+      const lineEnd = stop.length ? Math.min(...stop) : txt.length;
+      const all = mentions(txt);
+      const inline = all.filter((x) => x.at >= end && x.at < lineEnd).sort((x, y) => x.at - y.at)[0];
+      if (inline) return inline.key;
+      const before = all.filter((x) => x.at < m.index).sort((x, y) => y.at - x.at)[0];
+      return before?.key ?? null;
+    };
     for (const k of ['A', 'B', 'C']) {
       const a = labelOf(k); const re = new RegExp(`planning\\s*${k}\\b`, 'i');
-      const near = lineNear(reply, re);
+      const near = lineNear(reply, re); const got = accountOf(reply, re);
       checks.push(check(`lists planning ${k}`, re.test(reply), near.slice(0, 200)));
-      checks.push(check(`names the right account for planning ${k} (${a.say})`, !!near && namesAccount(near, a), near.slice(0, 240)));
+      checks.push(check(`names the right account for planning ${k} (${a.say})`, got === k, `attributed to ${got ? labelOf(got).say : 'no account'}: ${near.slice(0, 200)}`));
     }
     return withMeta({ ...r, checks }, { route: route(r) });
   }];
