@@ -51,6 +51,10 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   // Protects a secret with the Windows DPAPI through one encoded PowerShell
   // command: no shell string, a fixed argv, a bounded timeout.
   'core/platform/osSecretProtector.ts',
+  // Build 300: reads (never writes) one Windows Credential Manager generic credential (the n8n MCP token) through one
+  // encoded PowerShell command calling CredReadW: fixed argv, no shell, 30 s timeout; the target goes in on stdin and the
+  // secret comes back on stdout only, never on a command line or in a log.
+  'core/platform/windowsCredentialRead.ts',
   // Probes what this PC can really do: each executable is run with its own
   // fixed version argv (no shell) and a bounded timeout. The probe never
   // runs anything the model supplied.

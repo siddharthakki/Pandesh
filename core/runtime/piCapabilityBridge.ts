@@ -201,6 +201,8 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
   const groups = groupsForText(text);
   if (groups.has('web')) caps.add('research');
   if (groups.has('weather')) caps.add('weather');
+  // Build 300: the owner's local n8n workflows (core/runtime/n8nCapability.ts), only when n8n or a workflow run is named.
+  if (groups.has('n8n')) caps.add('n8n');
 
   return Array.from(caps);
 }
