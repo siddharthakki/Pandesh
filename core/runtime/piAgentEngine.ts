@@ -174,8 +174,9 @@ import { agentScopeForAttempt, allowedMemoryScopes, BUILTIN_AGENTS, SPECIALIST_C
 import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, startDelegation } from '../domain/delegation';
 import { findPriorSuccess, priorSuccessFact } from './priorSuccess';
 import { modelSpeedReport } from './modelSpeed';
-import { accountKeyForCall, accountLine as googleAccountLine, GOOGLE_FAN_OUT_TOOLS, googleAccountsTurnFact, googleFailureReason, unwrapGoogleAccountText } from './connectors/googleAccountScope';
+import { accountKeyForCall, accountLine as googleAccountLine, CALENDAR_MERGED_TOOLS, GOOGLE_FAN_OUT_TOOLS, googleAccountsTurnFact, googleFailureReason, unwrapGoogleAccountText } from './connectors/googleAccountScope';
 import { accountReads, mergeAccountReads } from './assistantBrief';
+import { MODEL_HIDDEN_CONNECTOR_TOOLS } from './connectors/connectorCapability';
 import type { ToolExecutionResult } from './toolRunner';
 import { listGoogleAccounts, resolveGoogleAccount } from './connectors/gmailAccessTokenStore';
 import { driveFileIdOf, googleDriveLinkIds } from './connectors/gwsDriveAdapter';
@@ -5343,7 +5344,8 @@ ${String(args.objective ?? '').slice(0, 600)}`,
       const bridge = ctx.connectors;
       if (!bridge) return connectorText('Google services are not available in this run.', true);
       // "all" accounts: one call per account, so every result carries handles of its own account.
-      const choice = GOOGLE_FAN_OUT_TOOLS.has(toolName) && listGoogleAccounts().length > 1 ? resolveGoogleAccount(args.account) : null;
+      // Calendar reads are merged by the Google account scope itself (one result, events tagged by account), not joined here.
+      const choice = GOOGLE_FAN_OUT_TOOLS.has(toolName) && !CALENDAR_MERGED_TOOLS.has(toolName) && listGoogleAccounts().length > 1 ? resolveGoogleAccount(args.account) : null;
       if (choice?.kind === 'all') {
         const parts = [];
         for (const email of choice.accountEmails) parts.push(await runConnectorTool(toolName, { ...args, account: email }));
@@ -5393,6 +5395,10 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     }
 
     for (const def of ctx.connectors?.definitions ?? []) {
+      // Live acceptance 2026-12-07: given calendar_draft_event (a card-less check) the model ended turns with "approve the card" and never
+      // called calendar_create_event, so no card ever appeared. The dry run stays in Core's dispatch but the model is not offered it:
+      // calendar_create_event shows the one card and already reports overlaps.
+      if (MODEL_HIDDEN_CONNECTOR_TOOLS.has(def.name)) continue;
       tools.push({
         name: def.name,
         label: def.name,
@@ -6503,9 +6509,9 @@ ${availableToolNames.has('capability_explain') ? `- "What can you do / can you s
     const hasBriefing = availableToolNames.has('get_briefing_data');
 
     const emailCalendarPromptSection = (hasGmail || hasCalendar || hasReminders || hasBriefing) ? `8. BRIEFINGS, REMINDERS, SCHEDULES, EMAIL & CALENDAR:
-${hasBriefing ? `- For a daily briefing call 'get_briefing_data' once and present what it returns as written (Top 3 priorities, Calendar, Important email, Pending decisions, Can wait, Housekeeping, Suggested next action). It already ranks by importance and separates facts from suggestions: do not re-rank by recency, do not pad it, and keep it compact unless the user asks for details (then call it again with detail=true). Do not approve, reject, dismiss, cancel or reschedule anything the housekeeping lines mention unless the user asks: 'dismiss_reminder' marks a reminder done, 'cancel_scheduled_task' switches off the redundant duplicate briefing schedule the user chooses, and other items are reviewed in their own screens.\n` : ''}${hasCalendar ? `- Calendar: Reading (calendar_list_events, calendar_check_availability) is immediate. calendar_draft_event is a dry-run check that writes nothing and asks nothing. Creating, changing or deleting a calendar event (calendar_create_event, calendar_update_event, calendar_delete_event) asks the user to approve an exact card; when a tool result says NOT DONE / declined / NOT AVAILABLE, say so plainly and never claim success. Only say an event was created, changed or deleted when the result says verified. To change or delete an event, find its id with calendar_list_events first.
-- For availability or suggestions ("when am I free", "suggest three meeting slots", "find a time"), call calendar_check_availability once: it returns suggestedSlots already computed in the user's time zone. Present those. NEVER call calendar_draft_event or any create/update/delete tool unless the user explicitly asked you to create, change or delete an event; "suggest", "find" and "without creating" mean read-only, and Core refuses such a call.
-- Only when the user asked you to create an event: check the slot with calendar_list_events or calendar_check_availability, then calendar_draft_event (a check only, no card), and in the same turn call calendar_create_event: its card is the one the user approves. Never end the turn after the draft check.\n` : ''}${hasGmail ? `- Email: use the gmail_* tools. Resolve "tomorrow", "next Friday" etc. ONLY with 'resolve_time' and pass its 'iso' value (the current time is in the Pandesh state block, not here: a clock in this prompt would change it every minute and defeat Ollama's prompt cache). Email timestamps: quote 'receivedLocal' (already in the user's zone), never re-derive from raw header text; report counts exactly as the tool gives them (matched vs shown).
+${hasBriefing ? `- For a daily briefing call 'get_briefing_data' once and present what it returns as written (Top 3 priorities, Calendar, Important email, Pending decisions, Can wait, Housekeeping, Suggested next action). It already ranks by importance and separates facts from suggestions: do not re-rank by recency, do not pad it, and keep it compact unless the user asks for details (then call it again with detail=true). Do not approve, reject, dismiss, cancel or reschedule anything the housekeeping lines mention unless the user asks: 'dismiss_reminder' marks a reminder done, 'cancel_scheduled_task' switches off the redundant duplicate briefing schedule the user chooses, and other items are reviewed in their own screens.\n` : ''}${hasCalendar ? `- Calendar: Reading (calendar_list_events, calendar_check_availability) is immediate. Creating, changing or deleting a calendar event (calendar_create_event, calendar_update_event, calendar_delete_event) asks the user to approve an exact card; when a tool result says NOT DONE / declined / NOT AVAILABLE, say so plainly and never claim success. Only say an event was created, changed or deleted when the result says verified. To change or delete an event, find its id with calendar_list_events first.
+- For availability or suggestions ("when am I free", "suggest three meeting slots", "find a time"), call calendar_check_availability once: it returns suggestedSlots already computed in the user's time zone. Present those. NEVER call any create/update/delete tool unless the user explicitly asked you to create, change or delete an event; "suggest", "find" and "without creating" mean read-only, and Core refuses such a call.
+- Only when the user asked you to create an event (including inviting people to it): check the slot with calendar_list_events if useful, then call calendar_create_event (one approval card; it reports overlaps) in the same turn. Name the calendar with the account argument when the user did. Never end the turn by asking the user to approve something you have not requested: the card exists only after you call calendar_create_event.
 - Finding mail: search for the thing the user named (a company, person, subject or product), as the sender (from:name) and as a keyword, never by date alone. A date limit narrows a search that already names its subject (add newer_than:7d). If the first results are not about it, change the query (another spelling, the likely sender domain, a related word) and search again before answering. Results come in pages: for "all" or "every", follow nextPageToken until it is absent, and say if you stopped early. Read a thread only when its subject or snippet fits.
 - For every invoice or document in a set of mails (a count, a list, a total), use gmail_collect_documents with a query that includes has:attachment: it reads them all and adds the totals. There is no delete or trash tool: never delete, trash or mark spam, and say it is not supported if asked.
 ${needsContractRules ? `- Gmail contract extraction & inventory:

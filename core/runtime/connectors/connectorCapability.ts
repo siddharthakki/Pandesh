@@ -46,6 +46,9 @@ function deniedResult(resultCategory: string, message: string): ToolExecutionRes
   return { status: 'failed', exitCode: null, output: message, resultCategory };
 }
 
+/** Connector tools Core still dispatches and governs but never offers to the model. */
+export const MODEL_HIDDEN_CONNECTOR_TOOLS: ReadonlySet<string> = new Set(['calendar_draft_event']);
+
 export interface ConnectorToolSpec {
   name: string;
   tier: ConnectorActionTier;

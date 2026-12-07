@@ -10,6 +10,7 @@
 import type { ToolExecutionResult } from '../toolRunner';
 import type { ConnectorExecutor, ConnectorPrepare } from './connectorCapability';
 import { listGoogleAccounts, resolveGoogleAccount, runWithGoogleAccount } from './gmailAccessTokenStore';
+import { mergeAvailabilityParts, mergeCalendarListParts } from './gwsCalendarAdapter';
 
 /** Read-only tools that may run across every connected account at once. */
 export const GOOGLE_FAN_OUT_TOOLS = new Set(['gmail_search', 'gmail_collect_documents', 'calendar_list_events', 'calendar_check_availability', 'drive_search', 'google_tasks_list']);
@@ -39,6 +40,24 @@ function serviceDefault(toolName: string, account: unknown, choice: ReturnType<t
   if (holders.length === 1) return { kind: 'one', accountEmail: holders[0] };
   if (holders.length > 1 && GOOGLE_FAN_OUT_TOOLS.has(toolName)) return { kind: 'all', accountEmails: holders };
   return choice;
+}
+
+/** Calendar reads whose answer is one merged result when more than one account is read. */
+export const CALENDAR_MERGED_TOOLS = new Set(['calendar_list_events', 'calendar_check_availability']);
+
+function accountHasCalendar(email: string): boolean {
+  return listGoogleAccounts().some((a) => a.accountEmail.toLowerCase() === email.toLowerCase() && a.scopes.some((s) => s.includes('/auth/calendar')));
+}
+
+/**
+ * Live acceptance 2026-12-07: "what's on my calendar on 28 December?" named no account, so only the main account was read and
+ * the events of the other two were never mentioned. A calendar question that names no account now reads every connected account
+ * that has Calendar turned on (one merged result). An explicit account keeps the single-account behaviour.
+ */
+function calendarDefault(toolName: string, account: unknown, choice: ReturnType<typeof resolveGoogleAccount>): ReturnType<typeof resolveGoogleAccount> {
+  if (!CALENDAR_MERGED_TOOLS.has(toolName) || account !== undefined || choice.kind !== 'one') return choice;
+  const holders = listGoogleAccounts().filter((a) => accountHasCalendar(a.accountEmail)).map((a) => a.accountEmail);
+  return holders.length > 1 ? { kind: 'all', accountEmails: holders } : choice;
 }
 
 export const GOOGLE_ACCOUNT_PARAM = {
@@ -110,7 +129,7 @@ export function scopeGoogleExecutor(executor: ConnectorExecutor): ConnectorExecu
     const { account, rest } = takeAccount(args);
     // Nothing connected (or a test fixture): the adapter answers for itself, exactly as before Build 258.
     if (!listGoogleAccounts().length) return executor(toolName, rest, ctx);
-    const choice = serviceDefault(toolName, account, resolveGoogleAccount(account));
+    const choice = calendarDefault(toolName, account, serviceDefault(toolName, account, resolveGoogleAccount(account)));
     if (choice.kind === 'unknown') return refused(choice.reason);
     const several = listGoogleAccounts().length > 1;
     // Build 279: a pasted Drive link does not say whose file it is. With no account named, try each account that has Drive
@@ -141,7 +160,12 @@ export function scopeGoogleExecutor(executor: ConnectorExecutor): ConnectorExecu
     const entries: NonNullable<ToolExecutionResult['connectorAccounts']> = [];
     let anyOk = false;
     const needed = GOOGLE_TOOL_SCOPE[toolName];
+    const merged = CALENDAR_MERGED_TOOLS.has(toolName);
     for (const email of choice.accountEmails) {
+      if (merged && !accountHasCalendar(email)) {
+        entries.push({ accountEmail: email, accountLabel: accountLine(email), ok: false, reason: 'Calendar is not turned on for this account' });
+        continue;
+      }
       if (needed && !accountHas(email, needed)) {
         parts.push(`=== Google account: ${accountLine(email)} (not enabled) ===
 This service is not turned on for this account (Connections → Google).`);
@@ -153,6 +177,16 @@ This service is not turned on for this account (Connections → Google).`);
       parts.push(`=== Google account: ${accountLine(email)}${r.status === 'succeeded' ? '' : ' (FAILED)'} ===\n${r.output}`);
       entries.push(accountEntry(email, r));
     }
+    if (merged) {
+      // One merged JSON result, in the shape the model already knows (events + count + timeZone), every event tagged with its account,
+      // and a per-account summary that names any account that could not be read (never a silent "0 events").
+      const read = entries.map((e) => ({ accountEmail: e.accountEmail, accountLabel: e.accountLabel, ok: e.ok, data: e.data, reason: e.reason }));
+      if (!read.some((p) => p.ok)) {
+        return { status: 'failed', exitCode: null, output: `Could not read any Google calendar:\n${read.map((p) => `${p.accountLabel}: ${p.reason ?? 'the call failed'}`).join('\n')}`, resultCategory: `${toolName}_all_accounts`, connectorAccounts: entries };
+      }
+      const body = toolName === 'calendar_list_events' ? mergeCalendarListParts(read) : mergeAvailabilityParts(read, rest);
+      return { status: 'succeeded', exitCode: 0, output: JSON.stringify(body), resultCategory: `${toolName}_all_accounts`, connectorAccounts: entries };
+    }
     return { status: anyOk ? 'succeeded' : 'failed', exitCode: anyOk ? 0 : null, output: parts.join('\n\n'), resultCategory: `${toolName}_all_accounts`, connectorAccounts: entries };
   };
 }
@@ -161,6 +195,14 @@ export function scopeGooglePrepare(prepare: ConnectorPrepare): ConnectorPrepare 
   return async (toolName, args, signal) => {
     const { account, rest } = takeAccount(args);
     if (!listGoogleAccounts().length) return prepare(toolName, rest, signal);
+    // A merged calendar read is not a change to one account: the executor reads every account (no account named, or "all").
+    if (CALENDAR_MERGED_TOOLS.has(toolName)) {
+      const asked = resolveGoogleAccount(account);
+      if (asked.kind === 'all' || calendarDefault(toolName, account, asked).kind === 'all') {
+        const prepared = await prepare(toolName, rest, signal);
+        return prepared.ok ? { ...prepared, arguments: { ...prepared.arguments, ...(account !== undefined ? { account } : {}) } } : prepared;
+      }
+    }
     const choice = serviceDefault(toolName, account, resolveGoogleAccount(account));
     if (choice.kind === 'unknown') return { ok: false, reason: choice.reason };
     if (choice.kind === 'all') return { ok: false, reason: `${toolName} changes one Google account at a time. Name one: ${choice.accountEmails.map(accountLine).join(', ')}.` };

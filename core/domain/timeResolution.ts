@@ -9,6 +9,10 @@ const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'frida
 const DAY_PART_TIMES = { morning: '09:00', afternoon: '14:00', evening: '18:00', night: '20:00' } as const;
 const WEEKDAY_SHORT: Record<string, number> = { sun: 0, mon: 1, tue: 2, tues: 2, wed: 3, thu: 4, thur: 4, thurs: 4, fri: 5, sat: 6 };
 
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** A full or standard abbreviated English month name (not an arbitrary word that merely starts with one). */
+const MONTH_NAME = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/;
+
 export interface ZonedParts { year: number; month: number; day: number; hour: number; minute: number; second: number; weekday: number }
 
 export function isValidTimeZone(tz: string): boolean {
@@ -158,6 +162,20 @@ export function resolveTimeExpression(expression: string, nowMs: number, timeZon
     if (new Date(`${ymd}T00:00:00Z`).toISOString().slice(0, 10) !== ymd) return { error: `${ymd} is not a real calendar date` };
     date = ymd; basis = `explicit date ${ymd}`;
     return finish();
+  }
+
+  // Named date with a year: "28 December 2026", "28th Dec 2026", "December 28, 2026" (the clock part was already taken out).
+  const named = /^(?:(?:on|the)\s+)?(?:(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3,9})\.?|([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?)\s+(\d{4})$/.exec(text);
+  if (named) {
+    const dayNum = Number(named[1] ?? named[4]);
+    const monthKey = (named[2] ?? named[3]).slice(0, 3);
+    const monthIdx = MONTHS.indexOf(monthKey);
+    if (monthIdx >= 0 && MONTH_NAME.test(named[2] ?? named[3])) {
+      const ymd = `${named[5]}-${pad(monthIdx + 1)}-${pad(dayNum)}`;
+      if (new Date(`${ymd}T00:00:00Z`).toISOString().slice(0, 10) !== ymd) return { error: `${ymd} is not a real calendar date` };
+      date = ymd; basis = `explicit date ${ymd}`;
+      return finish();
+    }
   }
 
   if (text === '' || text === 'now' || text === 'right now' || text === 'today' || text === 'tonight' || text === 'this evening') {
