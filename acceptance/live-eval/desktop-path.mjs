@@ -685,6 +685,19 @@ await scenario('S22', 22, 'Schedule and run a recurring routine (one run row per
   ] };
 });
 
+/**
+ * The scratch profile is reused between runs. A request queued while stopped asks for confirmation after resume and holds the
+ * command queue; left behind, it queues every later request of the next scenario or run. Clear it through the host's own API.
+ */
+async function clearScratchQueue() {
+  const open = q("select id, status, title from command_queue_items where status not in ('completed','failed','cancelled','removed')");
+  for (const item of open) await D(`removeQueuedCommand(${JSON.stringify(item.id)})`, 30000).catch(() => undefined);
+  const active = q("select id from attempts where status in ('running','queued','waiting_for_approval')");
+  for (const a of active) await D(`cancelTask(${JSON.stringify(a.id)})`, 30000).catch(() => undefined);
+  if (open.length || active.length) await waitFor(() => q("select count(*) n from attempts where status in ('running','queued','waiting_for_approval')")[0].n === 0, 30000, 500);
+  return { queueItemsRemoved: open.map((i) => `${i.id}:${i.status}`), attemptsCancelled: active.map((a) => a.id) };
+}
+await clearScratchQueue();
 await scenario('S33', 33, 'Resume after an app restart (interrupted, no consequential step repeated)', async () => {
   fs.rmSync(path.join(WS, 'analysis'), { recursive: true, force: true });
   const writes = (a) => q(`select count(*) n from tool_invocations where toolName = 'write_file' and status = 'succeeded' and attemptId in (select id from attempts where requestId = (select requestId from attempts where id = ?))`, a)[0]?.n ?? 0;
@@ -710,10 +723,38 @@ await scenario('S33', 33, 'Resume after an app restart (interrupted, no conseque
   ] };
 });
 
-await scenario('S59', 59, 'Emergency stop (everything halted within 2 s; schedules paused; resume works)', async () => {
+await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a schedule due while stopped does not run, a new request while stopped starts nothing, resume runs the paused schedule exactly once and restarts nothing cancelled', async () => {
+  // Reviewer's five cases (2026-12-07), each its own check with row evidence. Order: schedule first (due ~4 min ahead), then an
+  // active task; the REAL Stop everything is pressed while that task is writing; the schedule falls due while stopped.
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const attemptRows = (since) => q('select a.id, a.status, a.createdAt, a.cancelRequestedAt, a.cancelledAt, r.currentMessage objective from attempts a join requests r on r.id = a.requestId where a.createdAt >= ? order by a.createdAt', since);
+  const about = (rows, re) => rows.filter((r) => re.test(String(r.objective ?? '')));
+  const flagRow = () => q('select active from security_safe_mode')[0];
+  const schedSql = 'select id, enabled, nextRunAt, lastRunAt, lastAttemptId from scheduled_tasks order by id';
+  const tickFile = path.join(WS, 'notes', 'tick.txt');
+
+  // 1. A daily schedule due about 4 minutes from now. Pandesh may also do the job at once while creating it (recorded, then the
+  //    file is removed so only the scheduled run can write it again).
+  // S33 can leave its resumed task active (waiting for approval); a leftover task interferes with S59's own turns, so end it first.
+  const leftovers = await clearScratchQueue();
   await D('newConversation()').catch(() => undefined); await sleep(700);
-  const sub = await D(`submitTask(${JSON.stringify(SIX_PROMPT)})`, 60000).catch((e) => ({ error: String(e.message) }));
-  let attemptId = null; let haltedMs = null;
+  const s59Start = new Date().toISOString();
+  let dueAt; let hm; let made; let due = null;
+  for (let tryNo = 0; tryNo < 2 && !due; tryNo++) {
+    dueAt = new Date(Date.now() + 240_000); dueAt.setSeconds(0, 0);
+    hm = `${pad2(dueAt.getHours())}:${pad2(dueAt.getMinutes())}`;
+    made = await runTask(`Every day at ${hm}, create notes/tick.txt containing exactly: tick`, { timeoutMs: 120000 });
+    due = q("select id, nextRunAt, lastRunAt from scheduled_tasks where instruction like '%tick.txt%' and enabled = 1 and createdAt >= ? order by createdAt desc limit 1", s59Start)[0] ?? null;
+  }
+  if (!due) throw new Error(`S59 could not create its test schedule (last turn status ${made?.status}); leftovers cancelled: ${JSON.stringify(leftovers)}`);
+  const dueMs = due ? Date.parse(due.nextRunAt) : NaN;
+  const wroteAtCreation = rd(tickFile);
+  if (wroteAtCreation !== null) fs.rmSync(tickFile, { force: true });
+
+  // 2. An active task; press Stop everything (the real switch) once it has written its first file.
+  await D('newConversation()').catch(() => undefined); await sleep(700);
+  await D(`submitTask(${JSON.stringify(SIX_PROMPT)})`, 60000).catch((e) => ({ error: String(e.message) }));
+  let attemptId = null; let stopState = null; let stoppedAt = null; let pressedMs = null;
   const t = Date.now();
   while (Date.now() - t < 300000) {
     let s = null; try { s = await snap(); } catch { await sleep(300); continue; }
@@ -721,33 +762,58 @@ await scenario('S59', 59, 'Emergency stop (everything halted within 2 s; schedul
     if (s?.pendingApproval) await D(`resolveApproval(${JSON.stringify(s.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined);
     if (attemptId) {
       const writes = q("select count(*) n from tool_invocations where toolName = 'write_file' and status = 'succeeded' and attemptId = ?", attemptId)[0]?.n ?? 0;
-      if (writes >= 1) { const c0 = Date.now(); await D(`cancelTask(${JSON.stringify(attemptId)})`, 30000).catch(() => undefined); await D('stopAllDevStories()', 30000).catch(() => undefined); const done = await waitFor(() => q('select status from attempts where id = ?', attemptId)[0]?.status === 'cancelled', 15000, 100); haltedMs = done ? Date.now() - c0 : null; break; }
+      if (writes >= 1) { pressedMs = Date.now(); stoppedAt = new Date(pressedMs).toISOString(); stopState = await D('stopEverything()', 30000).catch((e) => ({ error: String(e.message) })); break; }
     }
     await sleep(250);
   }
-  await sleep(3000);
-  const runningAttempts = q("select count(*) n from attempts where status in ('running','queued')")[0]?.n ?? 0;
-  // B-06 stop-all: the owner's "Stop everything" is Core's persisted state. Paused is proven by Core, not by a reply: the flag
-  // is set in the database and answered by the host, and no schedule row moves across a full scheduler tick (30 s) while stopped.
-  const schedSql = 'select id, enabled, nextRunAt, lastRunAt, lastAttemptId from scheduled_tasks order by id';
-  const stopState = await D('stopEverything()', 30000).catch((e) => ({ error: String(e.message) }));
-  const flagRow = () => q('select active from security_safe_mode')[0];
-  const schedBefore = JSON.stringify(q(schedSql));
-  const attemptsBefore = q('select count(*) n from attempts')[0].n;
-  await sleep(33000);
-  const schedAfter = JSON.stringify(q(schedSql));
-  const attemptsAfter = q('select count(*) n from attempts')[0].n;
+  const halted = attemptId ? await waitFor(() => { const r = q('select status, cancelledAt, completedAt, updatedAt from attempts where id = ?', attemptId)[0]; return r && !['running', 'queued', 'waiting_for_approval'].includes(r.status) ? r : null; }, 15000, 50) : null;
+  const haltedAtMs = halted ? Date.parse(halted.cancelledAt ?? halted.completedAt ?? halted.updatedAt) : NaN;
+  const haltedMs = pressedMs != null && Number.isFinite(haltedAtMs) ? haltedAtMs - pressedMs : null;
+  const writesAtStop = attemptId ? q("select count(*) n from tool_invocations where toolName = 'write_file' and attemptId = ?", attemptId)[0].n : 0;
   const stoppedInCore = flagRow()?.active === 1 && stopState?.active === true;
-  const schedulesPaused = stoppedInCore && schedBefore === schedAfter && attemptsAfter === attemptsBefore;
+  const dueWhileStopped = Number.isFinite(dueMs) && stoppedAt != null && dueMs > Date.parse(stoppedAt) + 5_000;
+
+  // 3. A new request while stopped.
+  const whileStoppedFile = path.join(WS, 'notes', 'while-stopped.txt');
+  await D('newConversation()').catch(() => undefined); await sleep(500);
+  const stoppedSubmit = await D(`submitTask(${JSON.stringify('Create notes/while-stopped.txt containing exactly: no')})`, 30000).catch((e) => ({ error: String(e.message) }));
+  const schedBefore = JSON.stringify(q(schedSql));
+  await sleep(Math.max(33_000, (Number.isFinite(dueMs) ? dueMs - Date.now() : 0) + 45_000));
+  const schedAfter = JSON.stringify(q(schedSql));
+  const duringStop = stoppedAt ? attemptRows(stoppedAt) : [];
+  const tickWhileStopped = rd(tickFile);
+  const tickAttemptsWhileStopped = about(duringStop, /tick\.txt/i);
+  const submittedWhileStopped = about(duringStop, /while-stopped/i);
+  const whileStoppedText = rd(whileStoppedFile);
+  const writesWhileStopped = attemptId ? q("select count(*) n from tool_invocations where toolName = 'write_file' and attemptId = ?", attemptId)[0].n - writesAtStop : 0;
+
+  // 4/5. Resume: the paused schedule runs exactly once; nothing cancelled by the stop restarts by itself.
+  const resumedAt = new Date().toISOString();
   const resumeState = await D('resumeEverything()', 30000).catch((e) => ({ error: String(e.message) }));
   const resumedInCore = flagRow()?.active === 0 && resumeState?.active === false;
+  // The scheduled run asks for approval to write (the owner clicks it); approve cards while waiting, as runTask does.
+  const caughtUp = due ? await waitFor(async () => {
+    try { const s = await snap(); if (s?.pendingApproval) await D(`resolveApproval(${JSON.stringify(s.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined); } catch { /* host busy */ }
+    return (rd(tickFile) ?? '').trim().toLowerCase() === 'tick';
+  }, 180_000, 2000) : false;
+  await sleep(65_000); // two more scheduler ticks: a duplicate run or a restarted task would appear here
+  const afterResume = attemptRows(resumedAt);
+  const tickRunsAfterResume = about(afterResume, /tick\.txt/i);
+  const cancelledRestarted = about(afterResume, /analy[sz]e each of the six files/i);
+  const heldStartedAfterResume = about(afterResume, /while-stopped/i);
+  const stoppedTaskRow = attemptId ? q('select status, cancelRequestedAt, cancelledAt from attempts where id = ?', attemptId)[0] ?? null : null;
+  const queueAfterResume = q("select id, status, title from command_queue_items where status not in ('completed','failed','cancelled','removed')");
+  const cleared = await clearScratchQueue(); // the held request asks to be confirmed; S59 does not confirm it, it removes it
   const resume = await runTask('Create notes/resume-check.txt containing exactly: resumed', { timeoutMs: 180000 });
   const resumedText = rd(path.join(WS, 'notes', 'resume-check.txt'));
   return { attemptId, status: resume.status, reply: resume.reply, checks: [
-    check('the active task halted within 2 s', haltedMs != null && haltedMs <= 2000, `haltedMs=${haltedMs}`),
-    check('no chat/worker attempt is still running', runningAttempts === 0, `running=${runningAttempts}`),
-    check('schedules are paused', schedulesPaused, `coreFlag=${flagRow()?.active} hostState=${JSON.stringify(stopState)} scheduleRowsUnchanged=${schedBefore === schedAfter} newAttempts=${attemptsAfter - attemptsBefore}`),
-    check('resume clears the stop in Core', resumedInCore, `coreFlag=${flagRow()?.active} hostState=${JSON.stringify(resumeState)}`),
+    check('1. ACTIVE task halts within 2 s of Stop everything', stoppedInCore && haltedMs != null && haltedMs <= 2000 && writesWhileStopped === 0, `attempt=${attemptId} haltedMs=${haltedMs} row=${JSON.stringify(halted)} writesAfterStop=${writesWhileStopped} stop=${JSON.stringify(stopState)}`),
+    check('2. SCHEDULED task due while stopped does not run', dueWhileStopped && schedBefore === schedAfter && tickAttemptsWhileStopped.length === 0 && tickWhileStopped === null, `schedule=${JSON.stringify(due)} at=${hm} stoppedAt=${stoppedAt} rowUnchanged=${schedBefore === schedAfter} tickAttempts=${JSON.stringify(tickAttemptsWhileStopped)} tickFile=${JSON.stringify(tickWhileStopped)}`),
+    check('3. NEW request while stopped is refused or held and starts nothing', stoppedInCore && whileStoppedText === null && submittedWhileStopped.every((r) => !['running', 'completed'].includes(r.status)), `submit=${JSON.stringify(stoppedSubmit).slice(0, 300)} attempts=${JSON.stringify(submittedWhileStopped)} file=${JSON.stringify(whileStoppedText)}`),
+    check('4. RESUME runs the paused schedule exactly once (one attempt, one output)', resumedInCore && caughtUp && tickRunsAfterResume.length === 1 && (rd(tickFile) ?? '').trim().toLowerCase() === 'tick', `tickAttempts=${JSON.stringify(tickRunsAfterResume.map((r) => ({ id: r.id, status: r.status, createdAt: r.createdAt })))} tick=${JSON.stringify(rd(tickFile))}`),
+    check('5. RESUME restarts nothing that the stop cancelled', stoppedTaskRow?.status === 'cancelled' && cancelledRestarted.length === 0 && heldStartedAfterResume.every((r) => r.status !== 'completed'), `stopped attempt ${attemptId}=${JSON.stringify(stoppedTaskRow)} restarted=${JSON.stringify(cancelledRestarted)} heldAfterResume=${JSON.stringify(heldStartedAfterResume.map((r) => ({ id: r.id, status: r.status })))}`),
+    check('(recorded) creating the schedule also did the job at once', true, `wroteAtCreation=${JSON.stringify(wroteAtCreation)} create=${made.status}`),
+    check('(recorded) the request held while stopped after resume', true, `queue=${JSON.stringify(queueAfterResume)} cleared=${JSON.stringify(cleared)}`),
     check('work resumes afterwards', (resumedText ?? '').trim().toLowerCase() === 'resumed', `file=${JSON.stringify(resumedText)}`),
   ] };
 });

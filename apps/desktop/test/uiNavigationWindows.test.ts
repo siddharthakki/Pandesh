@@ -42,6 +42,8 @@ describe('the v2 window', () => {
       getSnapshot: async () => ({ coreState: 'connected', model: 'gemma4:12b', modelIsAuto: false, installedModels: ['gemma4:12b'], provider: 'ollama', selectedInferenceProvider: 'ollama', running: false, workspaceActivities: [], permission: { conversationId: null, mode: 'ask', authorizations: [], categories: {}, pending: false } }),
       getTaskOverview: async () => ({ tasks: [], queued: [] }),
       getUiVariant: async () => ({ variant: 'v2', forcedByEnv: false }),
+      // Stop-all (#233) reads its state when the window opens.
+      getStopState: async () => ({ active: false, reason: null, activatedAt: null, activatedBy: null }),
       getAssistantBrief: async () => ({ generatedAt: '', home: [] }),
       listConversations: async () => [],
       // The Room (on the Stage) asks for its data; an empty Room keeps it quiet.
