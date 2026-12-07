@@ -180,7 +180,7 @@ activate.
 
 | Field | Value |
 |---|---|
-| Installed path | `C:\Users\siddh\.vscode\extensions\ollama-agent.ollama-agent-0.1.0\` |
+| Installed path | `C:\Users\owner\.vscode\extensions\ollama-agent.ollama-agent-0.1.0\` |
 | Size | 19,309,700 bytes |
 | SHA-256 | `c6c23e1d45614af112ed79d21bcc4a7e300ca56f3fa657ba51fd6eb1fc2a7d19` |
 | Classification | **FAILED / SUPERSEDED** |

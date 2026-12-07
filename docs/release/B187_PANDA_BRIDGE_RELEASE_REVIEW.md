@@ -71,7 +71,7 @@ Pattern: the Build 186 procedure (`D:\PandeshAssistantDev\rel186`). Prepared so 
 6. Start Pandesh from its shortcut; run the smoke tests.
 7. Chrome: reload the extension on `chrome://extensions`; from a Win+R `cmd`, re-run the native-host install for the production data dir (idempotent; refreshes the host script):
    `node D:\Projects\Pandesh\scripts\panda-bridge\install-native-host.mjs --check`, then
-   `... --data-dir "C:\Users\siddh\AppData\Local\KarkeDikha\desktop" --browser chrome`.
+   `... --data-dir "C:\Users\owner\AppData\Local\KarkeDikha\desktop" --browser chrome`.
    Pairing survives (token is in extension storage and in the Core database).
 
 **Expected downtime:** about 5-10 minutes (dominated by the 1.3 GB profile copy and verification; Build 186 took the same path).

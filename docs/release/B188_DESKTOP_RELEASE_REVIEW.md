@@ -104,7 +104,7 @@ Real-Chrome acceptance plan, to run after install approval, on the production pr
 Before: Core idle and no user message in the last 5 minutes (`idle-check.mjs`); `mission-state.mjs` before/after.
 
 1. Build the package in a new `D:\PandeshAssistantDev\rel188` (adapted `rc-build-b187.ps1`; smoke on ports 3961/3962, never 3030). The Inno installer step is known broken; the staged payload is what gets installed.
-2. Back up the profile: copy `C:\Users\siddh\AppData\Local\KarkeDikha\desktop` to a timestamped `b188-upgrade-<UTC>` folder.
+2. Back up the profile: copy `C:\Users\owner\AppData\Local\KarkeDikha\desktop` to a timestamped `b188-upgrade-<UTC>` folder.
 3. Move the current `E:\Pandesh` to `E:\Pandesh-b187-rollback` (rename, not delete).
 4. Place the staged payload at `E:\Pandesh`; run `verify-b188.mjs` (copy of verify-b187).
 5. Owner starts production from the shortcut. Check the build label and the paired Chrome and phone.

@@ -1,0 +1,5 @@
+{
+  "nasHost": "my-nas",
+  "nasDrives": ["Y:", "Z:"],
+  "printerMatch": "My-Printer-Name-Prefix"
+}

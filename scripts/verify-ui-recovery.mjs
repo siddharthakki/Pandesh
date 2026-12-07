@@ -8,7 +8,7 @@ import { WebSocket } from 'ws';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const desktopRoot = path.join(repoRoot, 'apps', 'desktop');
 const cdpPort = '9457';
-const artifactDir = 'C:\\Users\\siddh\\.gemini\\antigravity-ide\\brain\\38efdd2b-45a1-4ac0-a845-6c43bd7a3589';
+const artifactDir = path.join(os.homedir(), '.gemini', 'antigravity-ide', 'brain', '38efdd2b-45a1-4ac0-a845-6c43bd7a3589');
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
