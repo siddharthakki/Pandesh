@@ -49,6 +49,9 @@ function deniedResult(resultCategory: string, message: string): ToolExecutionRes
 export interface ConnectorToolSpec {
   name: string;
   tier: ConnectorActionTier;
+  /** The tool changes nothing anywhere (a dry-run check), so it runs like a read: no approval card. Its `tier` still decides
+   * which permission grant it needs. Calendar's calendar_draft_event is the only one: Gmail's draft tool really creates a draft. */
+  readOnly?: boolean;
   description: string;
   parameters: ModelToolDefinition['parameters'];
 }
@@ -102,6 +105,7 @@ export type ConnectorAdapter = ConnectorCapabilityAdapter & {
 
 export function createConnectorCapabilityAdapter(config: ConnectorAdapterConfig): ConnectorAdapter {
   const toolTier = new Map<string, ConnectorActionTier>(config.tools.map((tool) => [tool.name, tool.tier]));
+  const dryRunTools = new Set(config.tools.filter((tool) => tool.readOnly).map((tool) => tool.name));
   let cachedProbeHealth: CapabilityHealth | null = null;
 
   function isConfigured(): boolean {
@@ -178,7 +182,7 @@ export function createConnectorCapabilityAdapter(config: ConnectorAdapterConfig)
       parameters: tool.parameters,
     })),
     tier: tierOf,
-    classify: (toolName: string): CapabilityRisk => (tierOf(toolName) === 'read' ? 'read_only' : 'consequential'),
+    classify: (toolName: string): CapabilityRisk => (tierOf(toolName) === 'read' || dryRunTools.has(toolName) ? 'read_only' : 'consequential'),
     health: currentHealth,
     isConfigured,
     redactArguments: (_toolName: string, args: Record<string, unknown>) => redactArgs(args),

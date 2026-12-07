@@ -28,6 +28,7 @@ import { startWorkshopIntake } from './workshop/useWorkshop';
 import { HistoryPanel, HomeStatus, PlaceTabs, UsabilityDialog, useBrief } from './Places';
 import { APPS, HISTORY_BESIDE_CHAT_MIN_WIDTH, homeCounts, isInternalConversation, placeOf, settingsTabOf, subLinks, workTabOf, type BoardShow, type SettingsTab, type WorkTab } from './placesModel';
 import { countVisit } from './usability';
+import { PanelEdge } from './SplitHandle';
 
 export type View = 'chat' | 'room' | 'bots' | 'automations' | 'board' | 'team' | 'space' | 'system' | 'software' | 'tools' | 'brain' | 'processes' | 'projectPorts' | 'workspace' | 'radar' | 'revenue' | 'mailhub' | 'connections' | 'settings';
 
@@ -59,6 +60,7 @@ export function App() {
   // Build 266: on the Stage, Chat, Work and Settings open as a glass panel over it (the Stage stays alive behind).
   const [panelOpen, setPanelOpen] = useState(false);
   const onPanel = stageOpen && panelOpen;
+  const mainRef = useRef<HTMLDivElement>(null);
   useEffect(() => { document.body.classList.toggle('stage-panel', onPanel); }, [onPanel]);
   // Build 284: the Room as a live chat docked on the right of the Stage, always running (owner 2026-12-05). Hidden on narrow
   // windows and while the full Room page is open; the choice to hide it is remembered.
@@ -270,13 +272,14 @@ export function App() {
         </nav>
       )}
 
-      <div className="main" data-view={view} data-place={place} {...(stageOpen ? { role: 'dialog', 'aria-label': panelTitle } : {})}>
+      <div ref={mainRef} className="main" data-view={view} data-place={place} {...(stageOpen ? { role: 'dialog', 'aria-label': panelTitle } : {})}>
         {stageOpen && (
           <div className="stage-panel-head">
             <span className="t">{panelTitle}</span>
             <button type="button" onClick={() => setPanelOpen(false)} title="Back to Pandesh (Esc)">Back to Pandesh</button>
           </div>
         )}
+        {onPanel && !narrow && <PanelEdge target={mainRef} />}
         <PlaceTabs place={place} workTab={workTabOf(shown)} settingsTab={settingsTabOf(shown)} subs={subLinks(shown)} needs={needs} onWorkTab={openWork} onSettingsTab={openSettingsTab} onSub={openKey} />
         {view === 'chat' && (
           <div className="home">

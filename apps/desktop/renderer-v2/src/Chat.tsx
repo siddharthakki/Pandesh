@@ -15,6 +15,7 @@ import { PlanChecklist } from './PlanChecklist';
 import { runFor, useRuns } from './runStore';
 import { useWorkshop } from './workshop/useWorkshop';
 import { WorkshopPanel } from './workshop/WorkshopPanel';
+import { SplitHandle, useSidePaneSplit } from './SplitHandle';
 import { Markdown } from './markdown';
 import { CopyButton, richHtmlOf } from './copyButton';
 import { useVoice } from './voice';
@@ -438,6 +439,10 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const viewable = longRun;
   const failedRun = shownRun != null && (shownRun.outcome === 'failed' || shownRun.outcome === 'cancelled' || shownRun.outcome === 'interrupted');
   const asideOpen = (forcedOpen || ((viewable || failedRun) && closedFor !== activeTaskKey)) && (activities.length > 0 || runningHere || shownRun != null);
+  // Resizable split between the chat and the side pane. When the area is too narrow for both minimums the pane overlays the chat, as on a narrow window.
+  const wsSide = Boolean(workshop.ui) && !workshopFull;
+  const split = useSidePaneSplit(!narrow && (wsSide || asideOpen), wsSide && asideOpen ? 420 : 0);
+  const paneNarrow = narrow || split.cramped;
   const step = [...activities].reverse().find((a) => a.state === 'running');
   const modelLabel = describeModel(snapshot);
   const isLocal = (snapshot?.provider ?? snapshot?.selectedInferenceProvider ?? 'ollama') === 'ollama';
@@ -550,7 +555,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   );
 
   return (
-    <div style={{ flex: '1 1 auto', minHeight: 0, display: 'flex', position: 'relative' }}>
+    <div ref={split.wrapRef} className={`split-wrap${split.split ? ' is-split' : ''}${split.split && !wsSide ? ' only-aside' : ''}`} style={{ flex: '1 1 auto', minHeight: 0, display: 'flex', position: 'relative' }}>
     <div style={{ flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
       <div className="topbar">
         {onToggleHistory
@@ -762,8 +767,9 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
       </div>
     </div>
     {attach.overlay}
-    {workshop.ui && !workshopFull && <WorkshopPanel conversationId={convId} workshop={workshop} narrow={narrow} />}
-    {asideOpen && <ActivityAside activities={activities} conversationId={convId} narrow={narrow} run={shownRun} running={runningHere} now={now} currentTaskId={runningHere ? snapshot?.attemptId ?? null : lastTaskId} onClose={() => { setClosedFor(activeTaskKey); setForcedOpen(false); }} />}
+    {split.split && <SplitHandle s={split} />}
+    {workshop.ui && !workshopFull && <WorkshopPanel conversationId={convId} workshop={workshop} narrow={paneNarrow} />}
+    {asideOpen && <ActivityAside activities={activities} conversationId={convId} narrow={paneNarrow} run={shownRun} running={runningHere} now={now} currentTaskId={runningHere ? snapshot?.attemptId ?? null : lastTaskId} onClose={() => { setClosedFor(activeTaskKey); setForcedOpen(false); }} />}
     </div>
   );
 }

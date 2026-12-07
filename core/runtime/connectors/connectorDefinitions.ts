@@ -194,7 +194,8 @@ function connectorConfigs(overrides: ConnectorAdapterOverrides = {}): ConnectorA
         {
           name: 'calendar_draft_event',
           tier: 'draft',
-          description: 'Check a proposed event WITHOUT creating it: validates the times and reports any events it would overlap. Use before calendar_create_event when the slot might be busy.',
+          readOnly: true,
+          description: 'Dry-run check of a proposed event; it writes nothing and needs no approval. Validates the times and reports any events it would overlap. When the user asked to add an event, call calendar_create_event right after it in the same turn: that call shows the one approval card. Never stop after this check or tell the user to approve it.',
           parameters: objectParams({
             title: { type: 'string' },
             start: { type: 'string', description: 'ISO 8601 local time (2026-11-03T14:00) or with offset, or YYYY-MM-DD for all-day.' },
