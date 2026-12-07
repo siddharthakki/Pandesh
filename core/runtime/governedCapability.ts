@@ -80,7 +80,7 @@ export interface GovernedCapabilityAdapter {
    * approval binds "this exact process", and execution can re-verify it
    * instead of trusting a bare PID that may have been recycled.
    */
-  prepare?(toolName: string, args: Record<string, unknown>, context?: { correlationId?: string }): Promise<Record<string, unknown>>;
+  prepare?(toolName: string, args: Record<string, unknown>, context?: { correlationId?: string; signal?: AbortSignal }): Promise<Record<string, unknown>>;
   /**
    * Optional: a reason this call cannot do anything at all (the file it would read does not exist), checked BEFORE any
    * approval card. A card for an action that cannot happen is friction, not safety. Never used to allow anything.
@@ -167,7 +167,7 @@ export class GovernedCapabilityRegistry implements ToolRunner {
   }
 
   /** The owning adapter's request-time enrichment, when it declares one. */
-  async prepare(toolName: string, args: Record<string, unknown>, context?: { correlationId?: string }): Promise<Record<string, unknown>> {
+  async prepare(toolName: string, args: Record<string, unknown>, context?: { correlationId?: string; signal?: AbortSignal }): Promise<Record<string, unknown>> {
     const adapter = this.adaptersByTool.get(toolName);
     if (!adapter?.prepare) return args;
     const res = await adapter.prepare(toolName, args, context);

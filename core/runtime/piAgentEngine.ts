@@ -229,6 +229,14 @@ export const PARKED_RELEASE_AFTER_MS = 30_000;
 /** Build 248: the most model calls / tool calls one turn may make before it stops and reports how far it got. */
 export const PI_MAX_MODEL_CALLS_PER_TURN = 30;
 export const PI_MAX_TOOL_CALLS_PER_TURN = 80;
+/**
+ * Whether a finished tool call failed. pi-agent-core reports a tool that THREW as a plain error-text result with the failure flag
+ * on the hook context (`afterCtx.isError`), not on `result`: reading only `result.isError` recorded a thrown tool as succeeded.
+ */
+export function toolCallFailed(afterCtx: { isError?: unknown; result?: { isError?: unknown } | null }): boolean {
+  return afterCtx.isError === true || afterCtx.result?.isError === true;
+}
+
 /** The honest reply when a turn hit the step ceiling: what it did, that it is not finished, and how to go on. */
 export function stepCeilingReply(partial: string, ceiling: { modelCalls: number; toolCalls: number }, toolsRun: string[]): string {
   const counts = new Map<string, number>();
@@ -7267,6 +7275,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           }
         }
         const output = afterCtx.result;
+        const toolFailed = toolCallFailed(afterCtx);
 
         const invId = (afterCtx.toolCall.id && invocationMap.get(afterCtx.toolCall.id)) || invocationMap.get(callId) || pendingInvocations.shift();
         if (invId) {
@@ -7275,8 +7284,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
               completeToolInvocation(db, invId, {
                 actor,
                 // A call cut short by Stop was cancelled, not a failure of the tool.
-                status: signal?.aborted ? 'cancelled' : afterCtx.result?.isError ? 'failed' : 'succeeded',
-                exitCode: afterCtx.result?.isError ? 1 : 0,
+                status: signal?.aborted ? 'cancelled' : toolFailed ? 'failed' : 'succeeded',
+                exitCode: toolFailed ? 1 : 0,
                 // The complete result feeds the tool execution journal that later turns read (P0).
                 result: { text: extractToolResultText(output), details: output?.details },
                 evidence: {
@@ -7295,11 +7304,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result', {
           toolName,
-          success: !afterCtx.result?.isError,
+          success: !toolFailed,
           output: output?.content?.[0]?.text?.slice(0, 300),
         }, actor);
 
-        const toolStatus = afterCtx.result?.isError || output?.isError || output?.status === 'failed' ? 'failed' : 'completed';
+        const toolStatus = toolFailed || output?.isError || output?.status === 'failed' ? 'failed' : 'completed';
         const toolArgs = afterCtx.toolCall?.arguments ?? afterCtx.toolCall?.args;
         // A write held back for missing evidence (C1) may be repeated unchanged once that evidence has been read.
         if (toolStatus === 'failed' && !signal?.aborted && !String(output?.content?.[0]?.text ?? '').startsWith('NOT WRITTEN YET:')) {

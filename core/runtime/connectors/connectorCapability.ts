@@ -192,7 +192,8 @@ export function createConnectorCapabilityAdapter(config: ConnectorAdapterConfig)
       return config.executor(call.name, call.arguments, ctx);
     },
     probeHealth,
-    ...(config.prepare ? { prepare: config.prepare } : {}),
+    // The governed registry hands every adapter a context object ({ correlationId, signal }); connector prepare hooks take the bare signal.
+    ...(config.prepare ? { prepare: ((toolName, args, third) => config.prepare!(toolName, args, third instanceof AbortSignal ? third : (third as { signal?: AbortSignal } | undefined)?.signal)) as ConnectorPrepare } : {}),
     ...(config.accountKey ? { accountKey: config.accountKey } : {}),
   };
 }
