@@ -6,6 +6,7 @@
  * for the task and no new table. An approval is scoped: it names the executor, model, project, branch, access level and the SHA-256 of
  * the instruction it was granted for, and it expires. A refusal ends the task; nothing else is ever started in its place.
  */
+import { notifyBridgeApprovalNeeded } from './approvalNotifications';
 import * as crypto from 'node:crypto';
 import type { CoreDatabase } from '../db/connection';
 import { CoreError } from './errors';
@@ -79,6 +80,7 @@ export function requestApproval(db: CoreDatabase, req: Omit<ExternalApprovalRequ
     if (prior) write(db, req.taskId, 'awaiting_executor', 'A newer approval request replaced this one.', { event: 'superseded', requestId: prior.requestId, at: full.requestedAt, by: req.requestedBy });
     write(db, req.taskId, 'awaiting_approval', `Waiting for your approval in Pandesh to send this task to ${req.agentLabel}.`, { event: 'requested', requestId: full.requestId, at: full.requestedAt, by: req.requestedBy, request: full });
   });
+  notifyBridgeApprovalNeeded(db, full);
   return full;
 }
 

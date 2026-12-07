@@ -13,8 +13,9 @@ import { newId, nowIso } from './ids';
 import { CoreError } from './errors';
 import { recordRuntimeEvent } from './runtimeEvents';
 
-export type NotificationStatus = 'pending' | 'delivered' | 'failed';
-export type NotificationKind = 'task_completed' | 'task_blocked' | 'task_failed' | 'test' | 'routine_report';
+/** `skipped`: the notification was no longer needed (the approval was already decided) or the owner was looking at the window. Not a failure. */
+export type NotificationStatus = 'pending' | 'delivered' | 'failed' | 'skipped';
+export type NotificationKind = 'task_completed' | 'task_blocked' | 'task_failed' | 'test' | 'routine_report' | 'approval_needed';
 
 export interface NotificationRecord {
   id: string;
@@ -89,13 +90,15 @@ export function listNotifications(db: CoreDatabase, limit = 20): NotificationRec
 export function recordDelivery(
   db: CoreDatabase,
   id: string,
-  report: { status: 'delivered' | 'failed'; via: string; error?: string },
+  report: { status: 'delivered' | 'failed' | 'skipped'; via: string; error?: string },
 ): NotificationRecord {
   const row = db.get<NotificationRecord>(`SELECT ${COLUMNS} FROM notification_outbox WHERE id = ?`, [id]);
   if (!row) throw new CoreError('not_found', `notification '${id}' not found`);
-  if (row.status === 'delivered') return row;
+  if (row.status === 'delivered' || row.status === 'skipped') return row;
   const now = nowIso();
-  if (report.status === 'delivered') {
+  if (report.status === 'skipped') {
+    db.run(`UPDATE notification_outbox SET status = 'skipped', lastError = ? WHERE id = ?`, [clip(report.error ?? report.via, 300), id]);
+  } else if (report.status === 'delivered') {
     db.run(`UPDATE notification_outbox SET status = 'delivered', attempts = attempts + 1, lastError = NULL, deliveredVia = ?, deliveredAt = ? WHERE id = ?`, [report.via, now, id]);
   } else {
     db.run(`UPDATE notification_outbox SET status = 'failed', attempts = attempts + 1, lastError = ? WHERE id = ?`, [clip(report.error ?? 'delivery failed', 300), id]);
@@ -103,7 +106,7 @@ export function recordDelivery(
   recordRuntimeEvent(db, {
     domain: 'notification',
     entityId: id,
-    eventType: report.status === 'delivered' ? 'notification_delivered' : 'notification_failed',
+    eventType: report.status === 'delivered' ? 'notification_delivered' : report.status === 'skipped' ? 'notification_skipped' : 'notification_failed',
     actor: ACTOR,
     metadata: { notificationId: id, via: report.via, ...(report.error ? { error: clip(report.error, 300) } : {}) },
   });
@@ -148,14 +151,14 @@ export function notificationCapability(db: CoreDatabase, nowMs: number = Date.no
 export interface NotificationReport {
   capability: NotificationCapability;
   channels: NotificationChannel[];
-  counts: { pending: number; delivered: number; failed: number };
+  counts: { pending: number; delivered: number; failed: number; skipped?: number };
   recent: NotificationRecord[];
 }
 
 export function notificationReport(db: CoreDatabase, nowMs: number = Date.now()): NotificationReport {
-  const counts = { pending: 0, delivered: 0, failed: 0 };
+  const counts: NotificationReport['counts'] = { pending: 0, delivered: 0, failed: 0 };
   for (const row of db.all<{ status: NotificationStatus; n: number }>('SELECT status, COUNT(*) AS n FROM notification_outbox GROUP BY status')) {
-    counts[row.status] = Number(row.n);
+    counts[row.status] = Number(row.n); // `skipped` appears only once something was skipped, so the shape is unchanged until then
   }
   return { capability: notificationCapability(db, nowMs), channels: listChannels(db), counts, recent: listNotifications(db, 5) };
 }
