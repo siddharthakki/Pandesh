@@ -122,6 +122,7 @@ function toMailInput(raw: any): MailInput {
     snippet: String(raw?.snippet ?? ''),
     receivedAt: typeof raw?.receivedAt === 'string' ? raw.receivedAt : null,
     labels: Array.isArray(raw?.labels) ? raw.labels.map(String) : [],
+    account: typeof raw?.account === 'string' && raw.account ? raw.account : null,
   };
 }
 
@@ -315,7 +316,7 @@ function emailItem(email: TriagedEmail, timeZone: string): BriefingItem {
   return {
     score: email.score,
     title: email.subject.slice(0, 100),
-    fact: `${email.why} From ${from}, received ${when}${email.carriedOver ? ' (carried over from an earlier day, still in your inbox with no reply from you)' : ''}.`,
+    fact: `${email.why} From ${from}, received ${when}${email.account ? ` · via ${email.account}` : ''}${email.carriedOver ? ' (carried over from an earlier day, still in your inbox with no reply from you)' : ''}.`,
     suggestion: email.action,
     source: `Gmail ${email.id}`,
   };
@@ -354,7 +355,7 @@ export async function buildDailyBriefing(db: CoreDatabase, opts: DailyBriefingOp
     .filter((i) => !shown.has(i.source)).sort((a, b) => b.score - a.score);
 
   const canWait = [
-    ...email.canWait.slice(0, 4).map((m) => `${m.subject.slice(0, 70)} — ${m.why} [Gmail ${m.id}]`),
+    ...email.canWait.slice(0, 4).map((m) => `${m.subject.slice(0, 70)} — ${m.why}${m.account ? ` · via ${m.account}` : ''} [Gmail ${m.id}]`),
     ...core.canWait,
   ];
   if (email.suppressed.promotion) canWait.push(`${email.suppressed.promotion} promotional email${email.suppressed.promotion === 1 ? '' : 's'} hidden — none states a deadline close enough to matter.`);
@@ -391,6 +392,14 @@ export function renderDailyBriefing(b: DailyBriefing, options: { detail?: boolea
   lines.push(`**Daily briefing — ${formatStamp(b.generatedAtMs, tz)} (${tz})**`);
   lines.push('_Facts carry a [source]. Lines starting "Suggested:" are my advice, not facts._', '');
 
+  // An unreadable source must be visible before the first priority: an empty
+  // section is not the same statement as "nothing is waiting".
+  const coverageWarnings: string[] = [];
+  if (b.email.status === 'unavailable') coverageWarnings.push(`email could not be read (${b.email.reason}) — that does not mean nothing is waiting`);
+  else if (b.email.status === 'partial') coverageWarnings.push(`email coverage is partial (${b.email.reason})`);
+  if (b.calendar.status === 'unavailable') coverageWarnings.push(`calendar could not be read (${b.calendar.reason})`);
+  if (coverageWarnings.length) lines.push(`> **Coverage warning:** ${coverageWarnings.join('; ')}.`, '');
+
   lines.push('**Top 3 priorities**');
   if (!b.priorities.length) lines.push('- Nothing urgent found in the sources I could read.');
   b.priorities.forEach((item, i) => {
@@ -422,7 +431,7 @@ export function renderDailyBriefing(b: DailyBriefing, options: { detail?: boolea
       if (!items.length) continue;
       any = true;
       lines.push(`- ${group.heading}:`);
-      for (const m of items.slice(0, cap(3))) lines.push(`  - ${m.subject.slice(0, 80)} — ${m.why} (${formatStamp(m.receivedAt ?? b.generatedAtMs, tz)}) [Gmail ${m.id}]`);
+      for (const m of items.slice(0, cap(3))) lines.push(`  - ${m.subject.slice(0, 80)} — ${m.why} (${formatStamp(m.receivedAt ?? b.generatedAtMs, tz)})${m.account ? ` · via ${m.account}` : ''} [Gmail ${m.id}]`);
       if (items.length > cap(3)) lines.push(`  - …and ${items.length - cap(3)} more (ask for details)`);
     }
     if (!any) lines.push(b.email.surfaced.length ? '- Everything important is in the top priorities above.' : '- Nothing in your inbox needs you today.');

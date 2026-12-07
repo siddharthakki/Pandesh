@@ -23,8 +23,9 @@ import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { nowIso } from '../domain/ids';
 import type { ScheduledTaskRecord } from '../domain/scheduledTasks';
 import { buildAssistantBrief, readConnector } from './assistantBrief';
-import { buildDailyBriefing, renderDailyBriefing, type BriefingReader } from './dailyBriefing';
+import { buildDailyBriefing, renderDailyBriefing, type BriefingReader, type DailyBriefing } from './dailyBriefing';
 import { renderOperationsSection } from './operationsBriefing';
+import { enqueueNotification } from '../domain/notificationOutbox';
 import type { ConnectorAdapter } from './connectors/connectorCapability';
 import type { ConnectorId } from '../shared/wireTypes';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
@@ -94,12 +95,14 @@ export async function runDailyBriefRoutine(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), BRIEFING_READ_TIMEOUT_MS);
     let markdown: string;
+    let briefing: DailyBriefing | null = null;
     try {
       const read: BriefingReader = async (toolName, args) => {
         const result = await readConnector(db, adapters, toolName === 'gmail_search' ? 'gmail' : 'google_calendar', toolName, args, cwd, controller.signal);
         return result.ok ? { ok: true, data: result.data } : { ok: false, reason: result.reason ?? 'the service could not be read' };
       };
-      markdown = renderDailyBriefing(await buildDailyBriefing(db, { nowMs, timeZone: brief.timezone, read }));
+      briefing = await buildDailyBriefing(db, { nowMs, timeZone: brief.timezone, read });
+      markdown = renderDailyBriefing(briefing);
       // Pandesh's own background work (watchdog, AI Radar, revenue team): only what changed since the last brief.
       if (input.cwd) markdown += renderOperationsSection(db, input.cwd, task.lastRunAt ?? new Date(nowMs - 86_400_000).toISOString());
     } finally {
@@ -119,6 +122,29 @@ export async function runDailyBriefRoutine(
       messageId: message.id,
     });
     linkRoutineConversation(db, task.id, conversationId);
+
+    // An unreadable source is stated in the brief itself; this notification is
+    // the one signal outside the app, once per occurrence. A notification
+    // failure must never make the delivered brief look failed.
+    const coverage = briefing && (briefing.email.status !== 'ok' || briefing.calendar.status === 'unavailable')
+      ? [
+          ...(briefing.email.status === 'unavailable' ? [`email could not be read (${briefing.email.reason})`]
+            : briefing.email.status === 'partial' ? [`email coverage is partial (${briefing.email.reason})`] : []),
+          ...(briefing.calendar.status === 'unavailable' ? [`calendar could not be read (${briefing.calendar.reason})`] : []),
+        ]
+      : [];
+    if (coverage.length) {
+      try {
+        enqueueNotification(db, {
+          kind: 'routine_report',
+          sourceId: `daily-brief-coverage:${occurrenceKey}`,
+          title: 'Your daily brief is missing a source',
+          body: `${coverage.join('; ')}. Open the brief for what was read.`,
+        });
+      } catch {
+        /* advisory: the brief itself already states the missing source */
+      }
+    }
 
     // The routine's own clock: the moment the brief was actually delivered,
     // which is what the operator reads as "last brief". The scheduler's claim
@@ -141,6 +167,10 @@ export async function runDailyBriefRoutine(
         messageId: message.id,
         deliveredAt,
         generatedAt: brief.generatedAt,
+        coverage: {
+          email: briefing?.email.status ?? 'not read',
+          calendar: briefing?.calendar.status ?? 'not read',
+        },
         title: 'Your daily brief is ready',
         body: brief.home.length
           ? `${brief.home.length} item${brief.home.length === 1 ? '' : 's'} need attention.`

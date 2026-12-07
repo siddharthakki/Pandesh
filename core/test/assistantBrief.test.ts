@@ -29,9 +29,21 @@ import {
   releaseRoutineDelivery,
 } from '../domain/assistantRoutine';
 import { runDailyBriefRoutine } from '../runtime/assistantRoutine';
+import { buildAssistantBrief, readConnector } from '../runtime/assistantBrief';
 import { EventBroadcaster } from '../ws/broadcaster';
 import { listMessages } from '../domain/conversations';
 import { createReminder } from '../domain/everydayTools';
+import { getScheduledTask } from '../domain/scheduledTasks';
+import { setConnectorPermission } from '../domain/connectors';
+import { listNotifications } from '../domain/notificationOutbox';
+import {
+  clearGmailAccessToken,
+  getGmailAccountEmail,
+  setGmailAccessToken,
+} from '../runtime/connectors/gmailAccessTokenStore';
+import { scopeGoogleExecutor } from '../runtime/connectors/googleAccountScope';
+import type { ConnectorAdapter, ConnectorExecutor } from '../runtime/connectors/connectorCapability';
+import type { ConnectorId } from '../shared/wireTypes';
 
 let dir: string;
 let db: CoreDatabase;
@@ -305,5 +317,230 @@ describe('the assistant brief — a live task is not an interrupted one', () => 
     ]);
     const items = buildAssistantHomeItems(db);
     expect(items[0]?.kind).toBe('task_interrupted');
+  });
+});
+
+/* ── several Google accounts, read by Core itself ─────────────────────── */
+
+const GMAIL_READ = 'https://www.googleapis.com/auth/gmail.readonly';
+const later = () => new Date(Date.now() + 3_600_000).toISOString();
+
+const MAIL_BY_ACCOUNT: Record<string, { id: string; subject: string }> = {
+  'me@gmail.com': { id: 'g1', subject: 'Personal invoice' },
+  'me@company.com': { id: 'w1', subject: 'Work contract' },
+  'family@example.com': { id: 'f1', subject: 'School trip' },
+};
+
+function grantConnectorRead(connectorId: ConnectorId): void {
+  setConnectorPermission(db, { hostVerified: true, connectorId, tier: 'read', granted: true, actor: 'test' });
+}
+
+/** A connector adapter whose executor is the real multi-account wrapper. */
+function fakeConnector(connectorId: ConnectorId, executor: ConnectorExecutor): ConnectorAdapter {
+  return {
+    id: connectorId,
+    connectorId,
+    definitions: () => [],
+    tier: () => 'read',
+    classify: () => 'read_only',
+    health: () => ({ state: 'available', checkedAt: new Date().toISOString() }),
+    isConfigured: () => true,
+    redactArguments: (_tool, args) => args,
+    run: (call, ctx) => executor(call.name, call.arguments, ctx),
+    probeHealth: async () => ({ state: 'available', checkedAt: new Date().toISOString() }),
+  } as unknown as ConnectorAdapter;
+}
+
+function searchResult(account: string) {
+  const message = MAIL_BY_ACCOUNT[account];
+  return {
+    query: 'is:unread in:inbox',
+    results: [{
+      id: message.id,
+      threadId: `t-${message.id}`,
+      subject: message.subject,
+      from: 'Sender <sender@example.com>',
+      receivedLocal: '09:00',
+      receivedAt: '2026-12-07T04:00:00.000Z',
+    }],
+    counts: { matched: 1, matchedIsExact: true, listed: 1, shown: 1, failedLookups: 0 },
+  };
+}
+
+const gmailByAccount: ConnectorExecutor = async (toolName) => {
+  const account = getGmailAccountEmail() ?? '';
+  if (toolName === 'gmail_search') {
+    return { status: 'succeeded', exitCode: 0, output: JSON.stringify(searchResult(account)) };
+  }
+  if (toolName === 'gmail_read_thread') {
+    return {
+      status: 'succeeded',
+      exitCode: 0,
+      output: JSON.stringify({
+        threadId: 'thread-1',
+        messages: [{ id: 'm1', threadId: 'thread-1', from: 'Priya <priya@example.com>', receivedAt: '2026-12-07T05:00:00.000Z' }],
+      }),
+    };
+  }
+  return { status: 'failed', exitCode: null, output: `unexpected tool ${toolName}` };
+};
+
+const calendarOk: ConnectorExecutor = async () => ({
+  status: 'succeeded',
+  exitCode: 0,
+  output: JSON.stringify({ timeZone: 'UTC', events: [] }),
+});
+
+describe('the assistant brief — several Google accounts', () => {
+  afterEach(() => clearGmailAccessToken());
+
+  function connectThreeAccounts(): void {
+    setGmailAccessToken('t1', later(), 'me@gmail.com', [GMAIL_READ], { label: 'Personal' });
+    setGmailAccessToken('t2', later(), 'me@company.com', [GMAIL_READ], { label: 'Work' });
+    setGmailAccessToken('t3', later(), 'family@example.com', [GMAIL_READ], { label: 'Family' });
+  }
+
+  function registry(gmail: ConnectorExecutor) {
+    return new Map<ConnectorId, ConnectorAdapter>([
+      ['gmail', fakeConnector('gmail', scopeGoogleExecutor(gmail))],
+      ['google_calendar', fakeConnector('google_calendar', calendarOk)],
+    ]);
+  }
+
+  it('lists mail from every connected account, and says which account each came from', async () => {
+    connectThreeAccounts();
+    grantConnectorRead('gmail');
+    grantConnectorRead('google_calendar');
+
+    const brief = await buildAssistantBrief(db, { includeExternal: true, cwd: dir, connectorRegistry: registry(gmailByAccount) });
+    const email = brief.today.find((section) => section.id === 'email')!;
+    expect(email.available).toBe(true);
+    expect(email.label).toContain('Personal (me@gmail.com)');
+    expect(email.label).toContain('Work (me@company.com)');
+    expect(email.label).toContain('Family (family@example.com)');
+
+    const titles = email.items.map((item) => item.title);
+    expect(titles).toContain('Personal invoice');
+    expect(titles).toContain('Work contract');
+    expect(titles).toContain('School trip');
+    const work = email.items.find((item) => item.title === 'Work contract')!;
+    expect(work.detail).toContain('Work (me@company.com)');
+    expect(work.id).toBe('email:me@company.com:w1');
+  });
+
+  it('names the account that failed and still shows the accounts that were read', async () => {
+    connectThreeAccounts();
+    grantConnectorRead('gmail');
+    grantConnectorRead('google_calendar');
+
+    const oneFails: ConnectorExecutor = async (toolName) => {
+      const account = getGmailAccountEmail() ?? '';
+      if (toolName === 'gmail_search' && account === 'me@company.com') {
+        return { status: 'failed', exitCode: null, output: 'Gmail permission was revoked' };
+      }
+      return { status: 'succeeded', exitCode: 0, output: JSON.stringify(searchResult(account)) };
+    };
+    const brief = await buildAssistantBrief(db, { includeExternal: true, cwd: dir, connectorRegistry: registry(oneFails) });
+    const email = brief.today.find((section) => section.id === 'email')!;
+    expect(email.available).toBe(true);
+    const titles = email.items.map((item) => item.title);
+    expect(titles).toContain('Personal invoice');
+    expect(titles).toContain('School trip');
+    expect(titles).not.toContain('Work contract');
+    const failed = email.items.find((item) => item.title.includes('could not be read'));
+    expect(failed?.title).toBe('Work (me@company.com) could not be read');
+    expect(failed?.detail).toContain('Gmail permission was revoked');
+    expect(failed?.state).toBe('unknown');
+  });
+
+  it('returns a thread as structured data even though the model-facing text carries an account prefix', async () => {
+    connectThreeAccounts();
+    grantConnectorRead('gmail');
+    const read = await readConnector(
+      db,
+      registry(gmailByAccount),
+      'gmail',
+      'gmail_read_thread',
+      { threadId: 'thread-1' },
+      dir,
+      new AbortController().signal,
+    );
+    expect(read.ok).toBe(true);
+    expect((read.data as { messages: unknown[] }).messages).toHaveLength(1);
+    expect(read.accounts).toEqual([
+      expect.objectContaining({ accountEmail: 'me@gmail.com', ok: true }),
+    ]);
+  });
+});
+
+describe('the daily brief routine — a source it could not read', () => {
+  afterEach(() => clearGmailAccessToken());
+
+  function routineTask() {
+    const routine = configureDailyBriefRoutine(db, { dailyTime: '07:30', timezone: 'UTC' });
+    return getScheduledTask(db, routine.id);
+  }
+
+  function registry(gmail: ConnectorExecutor) {
+    return new Map<ConnectorId, ConnectorAdapter>([
+      ['gmail', fakeConnector('gmail', gmail)],
+      ['google_calendar', fakeConnector('google_calendar', calendarOk)],
+    ]);
+  }
+
+  it('states the missing source near the top, raises one notification, and never redelivers', async () => {
+    grantConnectorRead('gmail');
+    grantConnectorRead('google_calendar');
+    const gmailFails: ConnectorExecutor = async () => ({
+      status: 'failed',
+      exitCode: null,
+      output: 'Gmail is temporarily unavailable',
+    });
+    const task = routineTask();
+    const broadcaster = new EventBroadcaster();
+    const nowMs = Date.parse(task.nextRunAt);
+
+    const first = await runDailyBriefRoutine(db, broadcaster, {
+      task, connectorRegistry: registry(gmailFails), cwd: dir, nowMs,
+    });
+    expect(first.delivered).toBe(true);
+    const messages = listMessages(db, first.conversationId!);
+    expect(messages).toHaveLength(1);
+    expect(messages[0].content).toContain('Coverage warning:');
+    expect(messages[0].content).toContain('email could not be read (Gmail is temporarily unavailable)');
+    expect(messages[0].content.indexOf('Coverage warning:')).toBeLessThan(messages[0].content.indexOf('Top 3 priorities'));
+
+    const coverage = () => listNotifications(db).filter((n) => n.sourceId === `daily-brief-coverage:${first.occurrenceKey}`);
+    expect(coverage()).toHaveLength(1);
+    expect(coverage()[0].title).toBe('Your daily brief is missing a source');
+    expect(coverage()[0].body).toContain('email could not be read');
+
+    const second = await runDailyBriefRoutine(db, broadcaster, {
+      task, connectorRegistry: registry(gmailFails), cwd: dir, nowMs,
+    });
+    expect(second.delivered).toBe(false);
+    expect(listMessages(db, first.conversationId!)).toHaveLength(1);
+    expect(coverage()).toHaveLength(1);
+  });
+
+  it('raises no coverage notification when every source was read', async () => {
+    grantConnectorRead('gmail');
+    grantConnectorRead('google_calendar');
+    const gmailEmpty: ConnectorExecutor = async () => ({
+      status: 'succeeded',
+      exitCode: 0,
+      output: JSON.stringify({
+        query: 'is:unread in:inbox',
+        results: [],
+        counts: { matched: 0, matchedIsExact: true, listed: 0, shown: 0, failedLookups: 0 },
+      }),
+    });
+    const task = routineTask();
+    const result = await runDailyBriefRoutine(db, new EventBroadcaster(), {
+      task, connectorRegistry: registry(gmailEmpty), cwd: dir, nowMs: Date.parse(task.nextRunAt),
+    });
+    expect(result.delivered).toBe(true);
+    expect(listMessages(db, result.conversationId!)[0].content).not.toContain('Coverage warning');
+    expect(listNotifications(db).filter((n) => n.title === 'Your daily brief is missing a source')).toEqual([]);
   });
 });

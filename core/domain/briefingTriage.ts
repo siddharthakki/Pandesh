@@ -68,6 +68,8 @@ export interface MailInput {
   receivedAt: string | null;
   /** Gmail label ids (INBOX, UNREAD, STARRED, IMPORTANT, CATEGORY_PROMOTIONS…). Empty when unknown. */
   labels: string[];
+  /** Which connected Google account the message came from, when Core read more than one. */
+  account?: string | null;
 }
 
 export interface TriagedEmail extends MailInput {

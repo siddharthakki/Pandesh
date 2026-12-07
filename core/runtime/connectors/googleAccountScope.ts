@@ -55,6 +55,33 @@ function refused(message: string): ToolExecutionResult {
   return { status: 'failed', exitCode: null, output: message, resultCategory: 'google_account_unknown' };
 }
 
+/** The executor's JSON reply is for the model; Core's own readers get the parsed value, never the prefix. */
+function jsonIfJson(output: string): unknown | undefined {
+  const text = String(output ?? '').trim();
+  if (!text.startsWith('{') && !text.startsWith('[')) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function firstLine(text: string): string {
+  return String(text ?? '').split('\n')[0].slice(0, 200) || 'the call failed';
+}
+
+/** One account's structured outcome, alongside the unchanged model-facing text. */
+function accountEntry(email: string, result: ToolExecutionResult): NonNullable<ToolExecutionResult['connectorAccounts']>[number] {
+  const data = jsonIfJson(result.output);
+  return {
+    accountEmail: email,
+    accountLabel: accountLine(email),
+    ok: result.status === 'succeeded',
+    ...(data !== undefined ? { data } : {}),
+    ...(result.status === 'succeeded' ? {} : { reason: firstLine(result.output) }),
+  };
+}
+
 /** Splits `account` off the arguments. */
 export function takeAccount(args: Record<string, unknown>): { account: unknown; rest: Record<string, unknown> } {
   const { account, ...rest } = args ?? {};
@@ -78,33 +105,38 @@ export function scopeGoogleExecutor(executor: ConnectorExecutor): ConnectorExecu
       const failures: string[] = [];
       for (const email of order) {
         const r = await runWithGoogleAccount(email, () => executor(toolName, rest, ctx));
-        if (r.status === 'succeeded') return { ...r, output: `Google account: ${accountLine(email)}\n${r.output}` };
-        if (r.resultCategory === 'gws_invalid_arguments' || r.resultCategory === 'drive_file_too_large') return r; // the same answer on every account
+        if (r.status === 'succeeded') return { ...r, output: `Google account: ${accountLine(email)}\n${r.output}`, connectorAccounts: [accountEntry(email, r)] };
+        if (r.resultCategory === 'gws_invalid_arguments' || r.resultCategory === 'drive_file_too_large') return { ...r, connectorAccounts: [accountEntry(email, r)] }; // the same answer on every account
         failures.push(`${accountLine(email)}: ${r.output.slice(0, 200)}`);
       }
       if (order.length) return { status: 'failed', exitCode: null, output: `None of the connected Google accounts with Drive could open this file:\n${failures.join('\n')}`, resultCategory: 'drive_read_failed' };
     }
     if (choice.kind === 'one') {
       const result = await runWithGoogleAccount(choice.accountEmail, () => executor(toolName, rest, ctx));
-      return several ? { ...result, output: `Google account: ${accountLine(choice.accountEmail)}\n${result.output}` } : result;
+      return several
+        ? { ...result, output: `Google account: ${accountLine(choice.accountEmail)}\n${result.output}`, connectorAccounts: [accountEntry(choice.accountEmail, result)] }
+        : { ...result, connectorAccounts: [accountEntry(choice.accountEmail, result)] };
     }
     if (!GOOGLE_FAN_OUT_TOOLS.has(toolName)) {
       return refused(`${toolName} works on one Google account at a time. Name one: ${choice.accountEmails.map(accountLine).join(', ')}.`);
     }
     const parts: string[] = [];
+    const entries: NonNullable<ToolExecutionResult['connectorAccounts']> = [];
     let anyOk = false;
     const needed = GOOGLE_TOOL_SCOPE[toolName];
     for (const email of choice.accountEmails) {
       if (needed && !accountHas(email, needed)) {
         parts.push(`=== Google account: ${accountLine(email)} (not enabled) ===
 This service is not turned on for this account (Connections → Google).`);
+        entries.push({ accountEmail: email, accountLabel: accountLine(email), ok: false, reason: 'this service is not turned on for this account' });
         continue;
       }
       const r = await runWithGoogleAccount(email, () => executor(toolName, rest, ctx));
       anyOk = anyOk || r.status === 'succeeded';
       parts.push(`=== Google account: ${accountLine(email)}${r.status === 'succeeded' ? '' : ' (FAILED)'} ===\n${r.output}`);
+      entries.push(accountEntry(email, r));
     }
-    return { status: anyOk ? 'succeeded' : 'failed', exitCode: anyOk ? 0 : null, output: parts.join('\n\n'), resultCategory: `${toolName}_all_accounts` };
+    return { status: anyOk ? 'succeeded' : 'failed', exitCode: anyOk ? 0 : null, output: parts.join('\n\n'), resultCategory: `${toolName}_all_accounts`, connectorAccounts: entries };
   };
 }
 

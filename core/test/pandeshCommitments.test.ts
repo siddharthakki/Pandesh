@@ -230,7 +230,7 @@ describe('the follow-up check', () => {
     expect(getCommitment(db, commitment.id)?.status).toBe('open');
   });
 
-  it('says plainly that it could not check, and does not claim a delivery', async () => {
+  it('says plainly that it could not check, and claims the day rather than saying "no reply"', async () => {
     // No Gmail permission granted: the check must fail closed with a reason.
     const { adapter } = fakeGmail([]);
     const commitment = createCommitment(db, {
@@ -244,6 +244,69 @@ describe('the follow-up check', () => {
     expect(result.delivered).toBe(true);
     expect(result.outstanding).toContain(commitment.id);
     expect(getCommitment(db, commitment.id)?.status).toBe('open');
+
+    const conversation = db.get<{ id: string }>("SELECT id FROM conversations WHERE title = 'Follow-ups'");
+    const messages = listMessages(db, conversation!.id);
+    expect(messages).toHaveLength(1);
+    expect(messages[0].content).toContain('could not check (Gmail read access has not been granted)');
+    expect(messages[0].content).not.toMatch(/no reply yet/i);
+  });
+
+  it('posts once a day for an unreadable thread, even after 500 ticks and a restart', async () => {
+    // The hazard this proves closed: an unreadable check used to skip the
+    // delivery ledger, so the 60-second loop reposted it forever.
+    const { adapter } = fakeGmail([]);
+    const nowMs = Date.parse('2026-12-07T06:00:00.000Z');
+    const commitment = createCommitment(db, {
+      title: 'Follow up with Priya',
+      relatedId: 'thread-1',
+      condition: 'no_reply',
+      dueAt: new Date(nowMs - 1_000).toISOString(),
+    });
+    const adapters = new Map<ConnectorId, ConnectorAdapter>([['gmail', adapter]]);
+    const broadcaster = new EventBroadcaster();
+    const options = { connectorRegistry: adapters, cwd: dir, nowMs, timezone: 'UTC' };
+
+    for (let tick = 0; tick < 500; tick += 1) {
+      await runFollowUpCheck(db, broadcaster, options);
+    }
+
+    const conversationId = () => db.get<{ id: string }>("SELECT id FROM conversations WHERE title = 'Follow-ups'")!.id;
+    const deliveredEvents = () => db.all<{ idempotencyKey: string | null }>(
+      "SELECT idempotencyKey FROM runtime_events WHERE eventType = 'follow_up_delivered'",
+    );
+    expect(listMessages(db, conversationId())).toHaveLength(1);
+    expect(deliveredEvents()).toHaveLength(1);
+    expect(deliveredEvents()[0].idempotencyKey).toMatch(/^follow_up:msg/);
+
+    db.close();
+    db = openCoreDatabase(path.join(dir, 'core.db')).db;
+    await runFollowUpCheck(db, broadcaster, options);
+    expect(listMessages(db, conversationId())).toHaveLength(1);
+    expect(deliveredEvents()).toHaveLength(1);
+    expect(getCommitment(db, commitment.id)?.status).toBe('open');
+  });
+
+  it('treats a message from another connected Google account as the user\'s own', async () => {
+    grantGmailRead();
+    setGmailAccessToken('tok-w', new Date(Date.now() + 3_600_000).toISOString(), 'work@example.com', [
+      'https://www.googleapis.com/auth/gmail.readonly',
+    ], { label: 'Work' });
+    const commitment = createCommitment(db, {
+      title: 'Follow up with Priya',
+      relatedId: 'thread-1',
+      condition: 'no_reply',
+      dueAt: new Date(Date.now() - 1_000).toISOString(),
+    });
+    const repliedAt = new Date(Date.parse(commitment.createdAt) + 60_000).toISOString();
+    const { adapter } = fakeGmail([{ id: 'm1', from: 'Me at work <work@example.com>', receivedAt: repliedAt }]);
+
+    const check = await checkForReply(db, new Map([['gmail', adapter]]), commitment, {
+      cwd: dir,
+      signal: new AbortController().signal,
+    });
+    expect(check.replied).toBe(false);
+    expect(check.reason).toBeUndefined();
   });
 
   it('does nothing at all when no promise is due', async () => {
