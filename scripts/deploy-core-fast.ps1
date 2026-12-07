@@ -23,6 +23,13 @@ $outside = @($changed | Where-Object { $_ -and $_ -notmatch '^(core/|docs/|accep
 if ($outside.Count -gt 0) { Say "ABORT: changes outside core/ since the installed build (need a full deploy): $($outside -join ', ')"; exit 2 }
 if (@($changed | Where-Object { $_ -match '^(package\.json|package-lock\.json)$' }).Count -gt 0) { Say 'ABORT: dependencies changed'; exit 2 }
 
+# 0b. predeploy gate (scripts/predeploy-gate.mjs): clean tree, build number above the installed one, the bundle builds, the idle guard
+# (waits -WaitIdleMinutes), rollback path and space. Everything here runs BEFORE production is stopped.
+$gateOut = node (Join-Path $repo ('scripts' + [char]92 + 'predeploy-gate.mjs')) --build $ExpectedBuild --mode core-only --wait-idle-minutes $WaitIdleMinutes
+$gateCode = $LASTEXITCODE
+$gateOut | ForEach-Object { Say "predeploy-gate: $_" }
+if ($gateCode -ne 0) { Say 'ABORT: predeploy gate said NO-GO, nothing was stopped'; exit 2 }
+
 # 1. bundle Core (esbuild, seconds)
 Say 'bundling Core...'
 node esbuild.core.js --production
@@ -124,6 +131,10 @@ try {
   }
   Say "smoke: $smoke"
   if ($smoke -notmatch '"status":"completed"' -or $smoke -notmatch '391') { throw 'smoke test failed' }
+  # Stage (b): the build is NOT accepted yet. Record it as "pending live acceptance"; it becomes "accepted" only after
+  # acceptance/live-acceptance/installed-path.mjs ran twice for this exact commit and scripts/live-acceptance-gate.mjs passes.
+  $pend = node (Join-Path $repo ('scripts' + [char]92 + 'live-acceptance-gate.mjs')) --record-pending --json
+  Say "live-acceptance-gate: $pend"
   Say "OK: build $ExpectedBuild live, $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s from stop to verified. Rollback files: $rb (delete once satisfied)."
 } catch {
   Say "VERIFY/DEPLOY FAILED ($($_.Exception.Message)): rolling back the three replaced files"
