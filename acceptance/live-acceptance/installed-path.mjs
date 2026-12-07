@@ -837,6 +837,7 @@ fs.writeFileSync(path.join(RESULTS, `${BASE}.md`), [
   ...[...live, ...extraRows].map((r) => `| ${r.id} | ${r.auditId} | ${r.verdict} | ${r.attemptStatus ?? '-'} | ${Math.round(r.ms / 1000)} | ${r.checks.map((c) => `${c.name}: ${c.ok ? 'ok' : 'FAIL'}`).join('; ')} |`),
   '', 'Full replies, prompts, tool journals, approval decisions and artifacts are in the JSON next to this file. Real inbox content: keep local.', '',
 ].join('\n'));
-console.log(JSON.stringify({ runId: RUN_ID, pass: summary.pass, fail: summary.fail, error: summary.error, cleanupOk: cleanup.ok, productionRestored: summary.safety.productionRestored, aborted }, null, 1));
+// The top-level pass/fail/error count only the gated L-scenarios; an extras-only run printed 0/0/0 although its rows had verdicts.
+console.log(JSON.stringify({ runId: RUN_ID, gated: { scenarios: summary.scenarios, pass: summary.pass, fail: summary.fail, error: summary.error }, extras: { pass: summary.extras.pass, fail: summary.extras.fail, error: summary.extras.error, unverifiable: summary.extras.unverifiable }, cleanupOk: cleanup.ok, productionRestored: summary.safety.productionRestored, aborted }, null, 1));
 console.log(`result: ${path.join(RESULTS, `${BASE}.json`)}`);
 process.exit(aborted && !live.length && !extraRows.length ? 2 : 0);
