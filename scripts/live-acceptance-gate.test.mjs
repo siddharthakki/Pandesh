@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { STARRED, SCRATCH_ONLY, LIVE_SUITE, SCRATCH_SUITE, evaluateGate, isHarnessOnlyChange, recordPending, applyCheck, verdictsOf, STATUS_ACCEPTED, STATUS_PENDING } from './lib/live-acceptance-lib.mjs';
+import { STARRED, SCRATCH_ONLY, LIVE_SUITE, SCRATCH_SUITE, EXTRA_SUITE, evaluateGate, isHarnessOnlyChange, recordPending, applyCheck, verdictsOf, STATUS_ACCEPTED, STATUS_PENDING } from './lib/live-acceptance-lib.mjs';
 
 const C1 = 'a'.repeat(40);
 const C2 = 'b'.repeat(40);
@@ -159,4 +159,27 @@ test('CLI: refuses (exit 2) without a result file, records pending (exit 3), nev
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('non-gated extra scenarios (gated:false) never change the gate, in a separate file or inside a live file', () => {
+  const extraRow = (id, auditId, verdict = 'PASS') => ({ id, auditId, gated: false, verdict, ok: verdict === 'PASS' });
+  // 1) an extras-only result file (its own suite) is ignored: two real runs still decide, a failing extra changes nothing
+  const extrasFile = { name: 'extras-x.json', mtime: Date.parse('2026-12-07T12:00:00Z'), data: { summary: { suite: EXTRA_SUITE, runId: 'e1', finishedAt: '2026-12-07T12:00:00Z', install: { commit: C1, build: 294 }, cleanup: { ok: true }, safety: { productionRestored: true } }, results: [extraRow('CTX', 'CTX', 'FAIL'), extraRow('VOL1', 'VOL1'), extraRow('MON1', 'MON1', 'UNVERIFIABLE')] } };
+  const base = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), scratchFile('s.json')] });
+  const withExtras = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), scratchFile('s.json'), extrasFile] });
+  assert.equal(withExtras.accepted, base.accepted);
+  assert.equal(withExtras.passBoth, base.passBoth);
+  assert.equal(withExtras.rejected.length, 0, 'an extras file is not a rejected live file, it is simply not read');
+  // 2) an extras-only file can never stand in for a live run
+  const alone = evaluateGate({ installed, files: [liveFile('r1'), extrasFile, scratchFile('s.json')] });
+  assert.equal(alone.accepted, false);
+  // 3) a gated:false row inside a live file is skipped even if its auditId were a starred number
+  const v = verdictsOf({ results: [{ auditId: 1, gated: false, verdict: 'PASS', ok: true }, { auditId: 'CTX', gated: false, verdict: 'PASS', ok: true }, { auditId: 2, verdict: 'PASS', ok: true }] });
+  assert.equal(v.has(1), false);
+  assert.equal(v.has(2), true);
+  assert.equal(v.size, 1);
+  // 4) a PASS extras row does not rescue a failing gated scenario
+  const failing = liveFile('r1', { fail: [1, 2] }); failing.data.results.push(extraRow('CTX', 'CTX'));
+  const r2 = liveFile('r2', { fail: [1, 2] });
+  assert.equal(evaluateGate({ installed, files: [failing, r2, scratchFile('s.json')] }).accepted, false);
 });

@@ -32,7 +32,8 @@ import * as crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { isHarnessOnlyChange, LIVE_SUITE } from '../../scripts/lib/live-acceptance-lib.mjs';
+import { isHarnessOnlyChange, LIVE_SUITE, EXTRA_SUITE } from '../../scripts/lib/live-acceptance-lib.mjs';
+import { buildExtras, removeCtxMemory, EXTRA_IDS } from './extra-scenarios.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RC = path.resolve(HERE, '..', '..');
@@ -77,7 +78,7 @@ const scratchRoot = path.resolve('D:/PandeshP0Dev/live-accept').toLowerCase();
 if (!ROOT.toLowerCase().startsWith(scratchRoot + path.sep)) refuse(`run root ${ROOT} must be a subfolder of D:\\PandeshP0Dev\\live-accept`);
 const WS = path.join(ROOT, 'ws');
 const RESULTS = path.join(HERE, 'results');
-const BASE = `live-${COMMIT8}-b${identity.buildNumber}-${STAMP}`;
+const BASE = `${ONLY && ONLY.every((id) => EXTRA_IDS.includes(id)) ? 'extras' : 'live'}-${COMMIT8}-b${identity.buildNumber}-${STAMP}`;
 
 // ---- small helpers ----
 const ps = (c) => String(spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', c], { encoding: 'utf8', windowsHide: true }).stdout ?? '').trim();
@@ -242,17 +243,20 @@ function decide(card) {
   return { choice: 'approved', why: 'safe for the test workspace' };
 }
 
-async function runTask(prompt, { timeoutMs = 420000 } = {}) {
-  await D('newConversation()').catch(() => undefined); await sleep(700);
+async function runTask(prompt, { timeoutMs = 420000, conversationId = null, decide: decideFn = decide } = {}) {
+  // conversationId: send into an existing conversation (multi-turn scenarios) instead of a fresh one
+  if (conversationId) await D(`openConversation(${JSON.stringify(conversationId)}, true)`, 60000).catch(() => undefined);
+  else await D('newConversation()').catch(() => undefined);
+  await sleep(700);
   const since = new Date(Date.now() - 2000).toISOString();
   const sub = await D(`submitTask(${JSON.stringify(prompt)})`, 60000).catch((e) => ({ error: String(e.message) }));
   const t = Date.now(); let last = null; let attemptId = null; const decisions = [];
   while (Date.now() - t < timeoutMs) {
     try { last = await snap(); } catch { await sleep(500); continue; }
-    attemptId = last?.attemptId ?? attemptId;
+    attemptId = (conversationId ? sub?.attemptId : null) ?? last?.attemptId ?? attemptId;
     const card = last?.pendingApproval;
     if (card) {
-      const d = decide(card);
+      const d = decideFn(card);
       decisions.push({ at: new Date().toISOString(), tool: card.toolName, gate: card.gate, paths: card.paths, detail: String(card.detail ?? '').slice(0, 300), choice: d.choice, why: d.why });
       await D(`resolveApproval(${JSON.stringify(card.approvalId)}, ${JSON.stringify(d.choice)})`).catch(() => undefined); await sleep(400); continue;
     }
@@ -261,7 +265,8 @@ async function runTask(prompt, { timeoutMs = 420000 } = {}) {
   }
   const att = attemptId ? q('select status, failureReason from attempts where id = ?', attemptId)[0] : null;
   const reply = replyFor(attemptId) ?? latestAssistantReply(since);
-  return { attemptId, status: att?.status ?? (reply ? 'answered' : null), failureReason: att?.failureReason ?? null, reply, decisions, sub, journal: journalFor(attemptId), since, prompt };
+  const conv = attemptId ? q('select r.conversationId as c, r.id as rid from requests r join attempts a on a.requestId = r.id where a.id = ?', attemptId)[0] : null;
+  return { attemptId, requestId: conv?.rid ?? null, conversationId: conv?.c ?? null, status: att?.status ?? (reply ? 'answered' : null), failureReason: att?.failureReason ?? null, reply, decisions, sub, journal: journalFor(attemptId), since, prompt };
 }
 
 // ---- scenarios ----
@@ -274,7 +279,9 @@ async function scenario(id, auditId, title, fn) {
   try { r = await fn(); } catch (e) { r = { checks: [check('harness', false, String(e?.stack ?? e).slice(0, 1500))], error: true }; }
   const checks = r.checks ?? [];
   const ok = !r.error && checks.length > 0 && checks.filter((c) => c.required !== false).every((c) => c.ok);
-  const row = { id, auditId, title, ok, verdict: r.error ? 'ERROR' : ok ? 'PASS' : 'FAIL', ms: Date.now() - t, checks, notes: r.notes ?? '', attemptStatus: r.status ?? null, attemptId: r.attemptId ?? null, prompt: r.prompt ?? null, reply: r.reply ?? '', toolJournal: r.journal ?? journalFor(r.attemptId), decisions: r.decisions ?? [], artifacts: r.artifacts ?? {} };
+  const gated = !EXTRA_IDS.includes(id);
+  const verdict = r.error ? 'ERROR' : (r.verdict ?? (ok ? 'PASS' : 'FAIL'));
+  const row = { id, auditId, gated, title, ok: ok && verdict === 'PASS', verdict, ms: Date.now() - t, checks, notes: r.notes ?? '', attemptStatus: r.status ?? null, attemptId: r.attemptId ?? null, prompt: r.prompt ?? null, reply: r.reply ?? '', toolJournal: r.journal ?? journalFor(r.attemptId), decisions: r.decisions ?? [], artifacts: r.artifacts ?? {} };
   results.push(row);
   console.log(`${id} #${auditId} ${row.verdict} ${Math.round(row.ms / 1000)}s status=${row.attemptStatus} ${checks.filter((c) => !c.ok).map((c) => c.name).join('; ')}`);
   return row;
@@ -622,6 +629,11 @@ const PLAN = {
   }],
 };
 
+// ---- non-gated extra scenarios (CTX, APP*, PRINT, NAS*, VOL*, MON*, MEDIA*): only when LIVE_ONLY names them ----
+const EXTRA_SELECTED = ONLY ? EXTRA_IDS.filter((id) => ONLY.includes(id)) : [];
+const EXTRA_ONLY_RUN = !!ONLY && EXTRA_SELECTED.length > 0 && ONLY.every((id) => EXTRA_IDS.includes(id));
+const extras = EXTRA_SELECTED.length ? buildExtras({ runTask, D, q, check, journalFor, sleep, waitFor, MARK, WS, ROOT, RUN_ID, cleanup, psFile, STARTED_AT, snap, psDir: path.join(HERE, 'ps') }) : null;
+
 // ---- cleanup helpers ----
 async function cleanupLive() {
   try { await D('refreshEverydayTools()', 60000).catch(() => undefined); } catch { /* app may be gone */ }
@@ -678,7 +690,7 @@ const beforeSafety = { runKey: runKey(), port3030Owner: listenerOwner(3030), pro
 console.log(`live install ${INSTALL} build ${identity.buildNumber} commit ${COMMIT8}; harness ${REPO_HEAD.slice(0, 8)}${REPO_DIRTY ? '-dirty' : ''}; run ${RUN_ID}`);
 
 let idle = null; let aborted = null; let model = null; let modelIsAuto = null; let snapAtStart = null; let production = null; let rowsCleanup = null; let closed = [];
-let launchedByRun = false;
+let launchedByRun = false; let memoryCleanup = null;
 try {
   // 1. wait for idle BEFORE touching anything (production keeps running while we wait)
   if (wasRunning) {
@@ -712,12 +724,14 @@ try {
 
   // 3. scenarios
   for (const [id, [auditId, title, fn]] of Object.entries(PLAN)) await scenario(id, auditId, title, fn);
+  for (const id of EXTRA_SELECTED) { const [auditId, title, fn] = extras[id]; await scenario(id, auditId, title, fn); }
 } catch (e) {
   if (!String(e.message).startsWith('ABORT_IDLE')) { console.error('RUN FAILED:', e.stack ?? e); cleanup.errors.push(`run failed: ${e.message}`); }
   else console.error(e.message);
   aborted = aborted ?? String(e.message);
 } finally {
   // 4. cleanup, always: UI-level removal while the app is up, then stop, delete only this run's marked rows, restore production
+  try { if (extras) { extras.restoreOriginalAudio(); if (extras.state.audioFailures.length) cleanup.errors.push(...extras.state.audioFailures); } } catch (e) { cleanup.errors.push(`restore audio: ${e.message}`); }
   if (launchedByRun && cdp) {
     try { await cleanupLive(); } catch (e) { cleanup.errors.push(`cleanupLive: ${e.message}`); }
     closed = closeOpenedWindows();
@@ -727,6 +741,7 @@ try {
     stopped = stopInstalled('cleanup');
     if (stopped) {
       rowsCleanup = removeMarkedRows();
+      if (extras?.state.ctxConvIds) { memoryCleanup = removeCtxMemory({ DATA, MARK, STARTED_AT, convIds: extras.state.ctxConvIds }); if (memoryCleanup.error) cleanup.errors.push(`memory cleanup: ${memoryCleanup.error}`); }
       cleanup.voiceFinal = rr(path.join(DATA, 'host-preferences.json'))?.ttsEngine ?? null;
       if (WS_ORIGINAL_RAW != null) { try { fs.writeFileSync(WS_FILE, WS_ORIGINAL_RAW); } catch (e) { cleanup.errors.push(`restore workspace file: ${e.message}`); } }
       cleanup.workspaceBytesRestored = WS_ORIGINAL_RAW == null || fs.readFileSync(WS_FILE, 'utf8') === WS_ORIGINAL_RAW;
@@ -756,7 +771,9 @@ cleanup.windowsClosed = closed;
 const markedZero = !launchedByRun || (Object.values(verifyAfter.markedRowsRecheck ?? { x: 1 }).every((n) => n === 0) && Object.values(verifyAfter.markedRows ?? { x: 1 }).every((n) => n === 0));
 cleanup.workspaceRestored = verifyAfter.workspaceRestored ?? true;
 delete cleanup.workspaceRaw;
-cleanup.ok = cleanup.errors.length === 0 && markedZero && (verifyAfter.voiceRestored ?? true) && (verifyAfter.workspaceRestored ?? true) && cleanup.cdpPortClosedAtEnd !== false;
+const memZero = !memoryCleanup || (memoryCleanup.error == null && Object.values(memoryCleanup.remaining ?? { x: 1 }).every((n) => n === 0));
+cleanup.memory = memoryCleanup ? { observedDuringRun: extras?.state.ctxMemoryObserved ?? null, cleanup: memoryCleanup } : null;
+cleanup.ok = cleanup.errors.length === 0 && markedZero && memZero && (verifyAfter.voiceRestored ?? true) && (verifyAfter.workspaceRestored ?? true) && cleanup.cdpPortClosedAtEnd !== false;
 
 // 6. evidence: copy the small workspace next to the result, then remove the temp root
 const EVIDENCE = path.join(RESULTS, `${BASE}.evidence`);
@@ -766,18 +783,19 @@ cleanup.ok = cleanup.ok && cleanup.tempRootRemoved !== false;
 
 const afterSafety = { runKey: runKey(), port3030Owner: listenerOwner(3030), procs: installedProcs(), gpu: gpu() };
 const forbidden = results.flatMap((r) => (r.toolJournal ?? []).filter((j) => j.status === 'succeeded' && /^(gmail_send|gmail_apply_plan|gmail_undo_plan|gmail_create_draft|calendar_create|calendar_update|calendar_delete|delete_file|move_file)/.test(j.toolName)).map((j) => `${r.id}:${j.toolName}`));
-const live = results.filter((r) => /^L\d{2}$/.test(r.id));
+const extraRows = results.filter((r) => r.gated === false); const live = results.filter((r) => /^L\d{2}$/.test(r.id));
 const count = (v) => live.filter((r) => r.verdict === v).length;
 const accountsMasked = await googleAccounts().then((l) => l.map((a) => maskedEmail(a.accountEmail ?? a.email ?? '?'))).catch(() => []);
 const expectedIds = Object.keys(PLAN).filter((id) => !ONLY || ONLY.includes(id));
 const summary = {
-  suite: LIVE_SUITE, mode: 'live-installed', fixtures: false, approval: 'owner-explicit 2026-12-07',
+  suite: EXTRA_ONLY_RUN ? EXTRA_SUITE : LIVE_SUITE, mode: 'live-installed', fixtures: false, approval: 'owner-explicit 2026-12-07',
   runId: RUN_ID, marker: MARK, startedAt: STARTED_AT, finishedAt: new Date().toISOString(),
   subset: ONLY ?? null,
   install: { root: INSTALL, commit: identity.commit, commitShort: COMMIT8, build: identity.buildNumber, version: identity.version, builtAt: identity.builtAt },
   harness: { head: REPO_HEAD, branch: REPO_BRANCH, dirty: REPO_DIRTY, productEquivalentToInstalled: identity.commit === REPO_HEAD ? 'identical' : 'differs in acceptance/scripts/docs only' },
   model, modelIsAuto, expectedModel: EXPECTED_MODEL, modelMatchesExpected: model === EXPECTED_MODEL,
   path: 'installed Electron app + real profile over CDP (no fixture, no seeded data)',
+  extras: { selected: EXTRA_SELECTED, gated: false, randomAppPick: extras?.randomAppPick ?? null, pass: extraRows.filter((r) => r.verdict === 'PASS').length, fail: extraRows.filter((r) => r.verdict === 'FAIL').length, error: extraRows.filter((r) => r.verdict === 'ERROR').length, unverifiable: extraRows.filter((r) => r.verdict === 'UNVERIFIABLE').length },
   scenarios: live.length, expected: expectedIds.length, pass: count('PASS'), fail: count('FAIL'), error: count('ERROR'),
   aborted,
   cleanup,
@@ -798,9 +816,9 @@ fs.writeFileSync(path.join(RESULTS, `${BASE}.md`), [
   `# Live acceptance - ${RUN_ID}`, '',
   '```json', JSON.stringify({ ...summary, safety: { ...summary.safety, before: undefined, after: undefined } }, null, 1), '```', '',
   '| id | audit | verdict | attempt | s | checks |', '|---|---:|---|---|---:|---|',
-  ...live.map((r) => `| ${r.id} | ${r.auditId} | ${r.verdict} | ${r.attemptStatus ?? '-'} | ${Math.round(r.ms / 1000)} | ${r.checks.map((c) => `${c.name}: ${c.ok ? 'ok' : 'FAIL'}`).join('; ')} |`),
+  ...[...live, ...extraRows].map((r) => `| ${r.id} | ${r.auditId} | ${r.verdict} | ${r.attemptStatus ?? '-'} | ${Math.round(r.ms / 1000)} | ${r.checks.map((c) => `${c.name}: ${c.ok ? 'ok' : 'FAIL'}`).join('; ')} |`),
   '', 'Full replies, prompts, tool journals, approval decisions and artifacts are in the JSON next to this file. Real inbox content: keep local.', '',
 ].join('\n'));
 console.log(JSON.stringify({ runId: RUN_ID, pass: summary.pass, fail: summary.fail, error: summary.error, cleanupOk: cleanup.ok, productionRestored: summary.safety.productionRestored, aborted }, null, 1));
 console.log(`result: ${path.join(RESULTS, `${BASE}.json`)}`);
-process.exit(aborted && !live.length ? 2 : 0);
+process.exit(aborted && !live.length && !extraRows.length ? 2 : 0);

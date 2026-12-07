@@ -15,6 +15,8 @@ export const STARRED = [1, 2, 3, 5, 6, 7, 9, 10, 11, 12, 13, 14, 17, 22, 28, 33,
 export const SCRATCH_ONLY = [33, 59];
 export const LIVE_SUITE = 'first-mission-step1-live-acceptance';
 export const SCRATCH_SUITE = 'first-mission-step1-owner-smoke';
+/** Non-gated extra scenarios (CTX, APP*, PRINT, NAS*, VOL*, MON*, MEDIA*). A result file with this suite is never read by the gate. */
+export const EXTRA_SUITE = 'first-mission-step1-live-extras';
 export const DEFAULT_MIN_AGREE = 19;
 export const STATUS_PENDING = 'pending live acceptance';
 export const STATUS_ACCEPTED = 'accepted';
@@ -30,6 +32,7 @@ export function verdictsOf(file) {
   const out = new Map();
   for (const r of file?.results ?? []) {
     const id = Number(r?.auditId);
+    if (r?.gated === false) continue; // extras never count toward the gate, whatever their id
     if (!STARRED.includes(id)) continue;
     // A scenario recorded twice in one file (should not happen) counts as the worse verdict.
     const v = r.verdict === 'PASS' && r.ok === true ? 'PASS' : (r.verdict === 'FAIL' ? 'FAIL' : 'ERROR');
