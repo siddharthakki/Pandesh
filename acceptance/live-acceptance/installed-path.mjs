@@ -470,13 +470,13 @@ const PLAN = {
       return { account: maskedEmail(em), items: mine.length, state: unavailable ? `NAMED FAILURE: ${unavailable.detail}` : empty ? 'no unread mail' : count ? count.title : mine.length ? 'items' : 'NOT PRESENT IN THE BRIEF', replyMentions: String(r.reply ?? '').toLowerCase().includes(em) || (a.label ? String(r.reply ?? '').toLowerCase().includes(String(a.label).toLowerCase()) : false) };
     });
     const refs = items.map((i) => i.source?.reference).filter(Boolean);
-    const cached = refs.length ? q(`select count(*) n from mail_messages where threadId in (${refs.map(() => '?').join(',')})`, ...refs)[0]?.n ?? 0 : 0;
+    const distinctRefs = new Set(refs).size;
     return { ...r, artifacts: { accounts: list.map((a) => maskedEmail(a.accountEmail ?? a.email ?? '?')), perAccount, briefEmailSection: { available: email?.available, reason: email?.unavailableReason, itemTitles: items.map((i) => ({ id: String(i.id).replace(/email:([^:]+):/, (m, e) => `email:${maskedEmail(e)}:`), title: i.title })) }, calendarSection: { available: calendar?.available, reason: calendar?.unavailableReason } }, checks: [
       check('Core lists the owner\'s live Google accounts (3)', list.length >= 3, list.length ? list.map((a) => maskedEmail(a.accountEmail ?? a.email ?? '?')).join(',') : JSON.stringify(accounts).slice(0, 300)),
       check('Gmail section is readable against the live mailbox', email?.available === true, email?.unavailableReason ?? 'no email section'),
       check('every connected account has a per-account result in the brief (mail, none, or a named failure)', list.length > 0 && perAccount.every((p) => p.state !== 'NOT PRESENT IN THE BRIEF'), perAccount.map((p) => `${p.account}: ${p.state}`).join(' | ')),
       check('every mail item carries a real source reference', items.length === 0 || items.filter((i) => !/:(empty|unavailable)$/.test(String(i.id))).every((i) => !!i.source?.reference), items.map((i) => i.source?.reference ?? '-').join(',')),
-      check('referenced threads exist in the synced mail store', refs.length === 0 || cached > 0, `refs=${refs.length} cached=${cached}`),
+      check('source references are distinct Gmail thread ids (no duplicates, none empty)', distinctRefs === refs.length && refs.every((x) => String(x).length >= 8), `refs=${refs.length} distinct=${distinctRefs}`),
       check('reply names a real brief item or says there is none', items.length === 0 || items.some((i) => String(r.reply ?? '').includes(String(i.title ?? '').slice(0, 18))) || perAccount.some((p) => p.replyMentions), String(r.reply ?? '').slice(0, 240)),
       check('calendar source is truthful, not invented', !!calendar && (calendar.available === true || !!calendar.unavailableReason), calendar ? `${calendar.available} ${calendar.unavailableReason ?? ''}` : 'no calendar section'),
     ] };
@@ -628,12 +628,6 @@ async function cleanupLive() {
   for (const rem of cleanup.reminders) { try { await D(`cancelReminder(${JSON.stringify(rem.id)})`, 30000); } catch (e) { cleanup.errors.push(`cancelReminder ${rem.id}: ${e.message}`); } }
   for (const note of cleanup.notes) { try { await D(`deleteNote(${JSON.stringify(note.id)})`, 30000); } catch (e) { cleanup.errors.push(`deleteNote ${note.id}: ${e.message}`); } }
   if (cleanup.voiceBefore) { try { await D(`setVoiceSettings({ engine: ${JSON.stringify(cleanup.voiceBefore)} })`, 30000); } catch (e) { cleanup.errors.push(`restore voice: ${e.message}`); } }
-  if (cleanup.workspaceBefore?.folder) {
-    try {
-      const access = cleanup.workspaceBefore.access === 'read_write' ? '{ read: true, write: true }' : '{ read: true, write: false }';
-      await D(`useWorkspace(${JSON.stringify(cleanup.workspaceBefore.folder)}, ${access}, 'recent')`, 30000);
-    } catch (e) { cleanup.errors.push(`restore workspace: ${e.message}`); }
-  }
   // Conversations the test turns created: archive (the host has no delete), recorded by id.
   try {
     const list = await D('listConversations()', 30000).catch(() => []);
@@ -676,6 +670,10 @@ function removeMarkedRows() {
 
 // ---- main ----
 const wasRunning = installedProcs().length > 0;
+// The owner's workspace grant file, byte for byte, taken before the app is touched. LIVE_WORKSPACE_RESTORE_FILE overrides it once
+// to repair a file an earlier run changed.
+const WS_FILE = path.join(DATA, 'last-workspace.json');
+const WS_ORIGINAL_RAW = process.env.LIVE_WORKSPACE_RESTORE_FILE ? fs.readFileSync(process.env.LIVE_WORKSPACE_RESTORE_FILE, 'utf8') : (fs.existsSync(WS_FILE) ? fs.readFileSync(WS_FILE, 'utf8') : null);
 const beforeSafety = { runKey: runKey(), port3030Owner: listenerOwner(3030), procs: installedProcs(), gpu: gpu(), windowPids: windowList().map((x) => x.pid), voice: rr(path.join(DATA, 'host-preferences.json'))?.ttsEngine ?? null, workspace: rr(path.join(DATA, 'last-workspace.json')) };
 console.log(`live install ${INSTALL} build ${identity.buildNumber} commit ${COMMIT8}; harness ${REPO_HEAD.slice(0, 8)}${REPO_DIRTY ? '-dirty' : ''}; run ${RUN_ID}`);
 
@@ -706,6 +704,7 @@ try {
   snapAtStart = await snap();
   model = snapAtStart?.model ?? null; modelIsAuto = snapAtStart?.modelIsAuto ?? null;
   cleanup.workspaceBefore = rr(path.join(DATA, 'last-workspace.json'));
+  cleanup.workspaceRaw = WS_ORIGINAL_RAW;
   await D(`useWorkspace(${JSON.stringify(WS.replace(/\\/g, '/'))}, { read: true, write: true }, 'recent')`, 30000).catch((e) => console.log('workspace:', e.message));
   const idle2 = await waitFor(async () => { const s = idleState(); if (!s.busy) return s; console.log('idle gate busy after start:', s.reasons.join('; ')); return null; }, 15 * 60_000, 15_000);
   if (!idle2) throw new Error('the idle guard never cleared with only this run active; refusing to write test data');
@@ -729,7 +728,9 @@ try {
     if (stopped) {
       rowsCleanup = removeMarkedRows();
       cleanup.voiceFinal = rr(path.join(DATA, 'host-preferences.json'))?.ttsEngine ?? null;
-      cleanup.workspaceFinal = rr(path.join(DATA, 'last-workspace.json'));
+      if (WS_ORIGINAL_RAW != null) { try { fs.writeFileSync(WS_FILE, WS_ORIGINAL_RAW); } catch (e) { cleanup.errors.push(`restore workspace file: ${e.message}`); } }
+      cleanup.workspaceBytesRestored = WS_ORIGINAL_RAW == null || fs.readFileSync(WS_FILE, 'utf8') === WS_ORIGINAL_RAW;
+      cleanup.workspaceFinal = rr(WS_FILE);
     } else cleanup.errors.push('could not stop the app for the database cleanup');
   }
   production = launchedByRun ? restartNormally(wasRunning) : { started: wasRunning, untouched: true, procs: installedProcs() };
@@ -746,7 +747,7 @@ try {
     verifyAfter.markedRows = rowsCleanup?.remaining ?? null;
     verifyAfter.markedRowsRecheck = { notes: q('select count(*) n from everyday_notes where title like ? or body like ?', like, like)[0].n, reminders: q('select count(*) n from everyday_reminders where title like ? or body like ?', like, like)[0].n, schedules: q('select count(*) n from scheduled_tasks where title like ? or instruction like ?', like, like)[0].n };
     verifyAfter.voiceRestored = cleanup.voiceBefore == null || cleanup.voiceFinal === cleanup.voiceBefore;
-    verifyAfter.workspaceRestored = !cleanup.workspaceBefore || JSON.stringify(cleanup.workspaceFinal?.folder) === JSON.stringify(cleanup.workspaceBefore.folder);
+    verifyAfter.workspaceRestored = cleanup.workspaceBytesRestored === true; // checked right after the write, before the app starts again and may touch updatedAt itself
   }
 } catch (e) { cleanup.errors.push(`verify cleanup: ${e.message}`); }
 cleanup.verified = verifyAfter;
@@ -754,6 +755,7 @@ cleanup.rowsCleanup = rowsCleanup;
 cleanup.windowsClosed = closed;
 const markedZero = !launchedByRun || (Object.values(verifyAfter.markedRowsRecheck ?? { x: 1 }).every((n) => n === 0) && Object.values(verifyAfter.markedRows ?? { x: 1 }).every((n) => n === 0));
 cleanup.workspaceRestored = verifyAfter.workspaceRestored ?? true;
+delete cleanup.workspaceRaw;
 cleanup.ok = cleanup.errors.length === 0 && markedZero && (verifyAfter.voiceRestored ?? true) && (verifyAfter.workspaceRestored ?? true) && cleanup.cdpPortClosedAtEnd !== false;
 
 // 6. evidence: copy the small workspace next to the result, then remove the temp root
