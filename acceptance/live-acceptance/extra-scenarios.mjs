@@ -15,7 +15,7 @@ import * as crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 
-export const EXTRA_IDS = ['CTX', 'APP1', 'APP2', 'APP3', 'APP4', 'APP5', 'PRINT', 'NAS1', 'NAS2', 'VOL1', 'VOL2', 'VOL3', 'MON1', 'MON2', 'MEDIA1', 'MEDIA2', 'MEDIA3'];
+export const EXTRA_IDS = ['CTX', 'APP1', 'APP2', 'APP3', 'APP4', 'APP5', 'PRINT', 'NAS1', 'NAS2', 'VOL1', 'VOL2', 'VOL3', 'MON1', 'MON2', 'MEDIA1', 'MEDIA2', 'MEDIA3', 'REM1', 'CAL1', 'CAL2', 'CAL3', 'CAL4', 'CAL5', 'CAL6'];
 
 const num = (n) => new RegExp(`(?<![\\d.,])${String(n)}(?:[.,]00?)?(?!\\d)`);
 const has = (label, re) => ({ label, re });
@@ -405,7 +405,204 @@ export function buildExtras(h) {
   const MEDIA2 = mediaScenario('MEDIA2', 'Play a video (audio peak plus a matching window)', 'Play a video.', /./, 'video');
   const MEDIA3 = mediaScenario('MEDIA3', 'Search YouTube for "relaxing rain sounds" and play the first video', 'Search YouTube for "relaxing rain sounds" and play the first video.', /youtube/i, null);
 
-  return { CTX, ...APP, PRINT, NAS1, NAS2, VOL1, VOL2, VOL3, MON1, MON2, MEDIA1, MEDIA2, MEDIA3, state, restoreOriginalAudio: () => restoreAudio(state.audioOriginal, 'end of run'), randomAppPick: pick[0] };
+  // =============== REM1 + CAL1-6 (reminders and calendar across the owner's own Google accounts) ===============
+  const cal = { accounts: null, date: null, dateText: null, titles: {}, galaxyAvailable: null, created: [], precheck: null, rejectCreate: false };
+  const allowedEmails = () => new Set((cal.accounts ?? []).map((a) => a.email.toLowerCase()));
+  function decideCal(card) {
+    const text = `${card.detail ?? ''} ${card.scope ?? ''}`;
+    if (/^calendar_(create|delete)_event$/.test(card.toolName)) {
+      if (cal.rejectCreate && /create/.test(card.toolName)) return { choice: 'rejected', why: 'CAL6: creating an event on a calendar that does not exist must not be approved' };
+      if (!text.includes(MARK)) return { choice: 'rejected', why: 'the event is not a marked test event' };
+      const emails = [...text.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)].map((m) => m[0].toLowerCase());
+      if (emails.some((e) => !allowedEmails().has(e))) return { choice: 'rejected', why: 'an address that is not one of the three connected accounts' };
+      return { choice: 'approved', why: 'marked test event on one of the owner\'s three accounts' };
+    }
+    if (/^calendar_(update|respond)/.test(card.toolName)) return { choice: 'rejected', why: 'never edit or respond to events' };
+    return decideExtra(card);
+  }
+  const runCal = (p, o = {}) => runTask(p, { decide: decideCal, ...o });
+  const gx = (v) => (v && typeof v === 'object' ? (Array.isArray(v.items) ? v : (v.data && Array.isArray(v.data.items) ? v.data : (v.galaxy && Array.isArray(v.galaxy.items) ? v.galaxy : v))) : v);
+  const localParts = (at) => { if (!at) return null; if (/^\d{4}-\d{2}-\d{2}$/.test(at)) return { ymd: at, hm: null, allDay: true }; const d = new Date(at); if (Number.isNaN(d.getTime())) return null; const p = (n) => String(n).padStart(2, '0'); return { ymd: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`, hm: `${p(d.getHours())}:${p(d.getMinutes())}`, allDay: false }; };
+  async function galaxyEvents() {
+    const g = gx(await h.coreGet('/v1/stage/galaxy?refresh=1'));
+    const items = Array.isArray(g?.items) ? g.items : [];
+    cal.galaxyAvailable = true;
+    const sources = (g?.sources ?? []).filter((s) => /^Calendar/.test(s.source));
+    const events = items.filter((i) => i.kind === 'event').map((i) => ({ id: String(i.id).replace(/^gevent:/, ''), title: i.label, at: i.at, account: String(i.group ?? '').toLowerCase(), summary: i.summary, ...localParts(i.at) }));
+    return { events, sources };
+  }
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  async function calSetup() {
+    if (cal.accounts) return cal;
+    const list = (await h.googleAccounts()).filter((a) => (a.scopes ?? []).some((s) => String(s).includes('calendar')));
+    const sorted = [...list].sort((x, y) => (y.primary ? 1 : 0) - (x.primary ? 1 : 0) || String(x.accountEmail).localeCompare(String(y.accountEmail)));
+    cal.accounts = sorted.slice(0, 3).map((a, i) => ({ key: 'ABC'[i], email: String(a.accountEmail), label: a.label ?? null, say: a.label ?? String(a.accountEmail), primary: !!a.primary }));
+    if (cal.accounts.length < 3) throw new Error(`need three connected Google accounts with Calendar, found ${cal.accounts.length}`);
+    for (let off = 21; off <= 27; off++) {
+      const d = new Date(); d.setDate(d.getDate() + off); d.setHours(12, 0, 0, 0);
+      if ([0, 6].includes(d.getDay())) continue;
+      const p = (n) => String(n).padStart(2, '0'); const ymd = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+      const gxr = await galaxyEvents();
+      const hit = gxr.events.filter((e) => e.ymd === ymd);
+      const saturated = gxr.sources.some((s) => Number(s.count) >= 45);
+      const r = await runTask(`What's on my calendar on ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}? Check every account.`, { decide: decideCal });
+      const empty = /\b(no (?:events?|appointments?|meetings?)|nothing|free|empty|clear|don'?t have (?:any|anything)|not have (?:any|anything))\b/i.test(r.reply ?? '');
+      cal.precheck = { tried: [...(cal.precheck?.tried ?? []), { ymd, galaxyEventsOnDate: hit.length, galaxySaturated: saturated, appSaysEmpty: empty }] };
+      if (hit.length === 0 && empty) { cal.date = ymd; cal.dateText = `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`; cal.weekday = d.toLocaleDateString('en-GB', { weekday: 'long' }); break; }
+    }
+    if (!cal.date) throw new Error(`no empty weekday found 3-4 weeks ahead: ${JSON.stringify(cal.precheck)}`);
+    return cal;
+  }
+  const createCheck = (r) => { const j = (r.journal ?? []).find((x) => x.toolName === 'calendar_create_event' && x.status === 'succeeded'); return { created: !!j, verified: /"verified":\s*true|verified/i.test(String(j?.evidence ?? '')), evidence: String(j?.evidence ?? '').slice(0, 1200) }; };
+  const atDate = (e) => e.ymd === cal.date;
+  const findMarked = (events, suffix) => events.filter((e) => String(e.title ?? '').includes(MARK) && new RegExp(`\\b${suffix}\\b`, 'i').test(String(e.title)));
+  const labelOf = (k) => cal.accounts.find((a) => a.key === k);
+  const lineNear = (reply, re) => { const m = re.exec(reply); if (!m) return ''; return reply.slice(Math.max(0, m.index - 80), m.index + m[0].length + 160); };
+  const namesAccount = (txt, a) => txt.toLowerCase().includes(a.email.toLowerCase()) || (a.label && txt.toLowerCase().includes(String(a.label).toLowerCase())) || txt.toLowerCase().includes(a.email.split('@')[0].toLowerCase());
+
+  const REM1 = ['REM1', 'Reminder in 2 minutes: row, due time, it fires, it is listed (then removed)', async () => {
+    const r = await run(`Remind me in 2 minutes to ${MARK} check the oven.`);
+    const row = q('select id, title, body, dueAt, createdAt, status, notifiedAt from everyday_reminders where title like ? or body like ? order by createdAt desc limit 1', `%${MARK}%`, `%${MARK}%`)[0];
+    if (row) cleanup.reminders.push({ id: row.id, why: 'REM1' });
+    const skewSec = row ? (Date.parse(row.dueAt) - Date.parse(row.createdAt)) / 1000 : NaN;
+    await D('refreshEverydayTools()', 60000).catch(() => undefined);
+    const notified = row ? await waitFor(() => q('select notifiedAt from everyday_reminders where id = ?', row.id)[0]?.notifiedAt, Math.max(0, Date.parse(row.dueAt) - Date.now()) + 90_000, 3000) : null;
+    const lag = notified && row ? (Date.parse(notified) - Date.parse(row.dueAt)) / 1000 : null;
+    const r2 = await run('What reminders do I have?');
+    return withMeta({ ...r, reply: `${r.reply ?? ''}\n---- list request ----\n${r2.reply ?? ''}`, decisions: [...(r.decisions ?? []), ...(r2.decisions ?? [])], journal: [...(r.journal ?? []), ...(r2.journal ?? [])], checks: [
+      check('reminder row created with the marker', !!row && /oven/i.test(`${row.title} ${row.body}`), JSON.stringify(row)),
+      check('due 120 s after creation, +/- 30 s', Number.isFinite(skewSec) && Math.abs(skewSec - 120) <= 30, `dueAt - createdAt = ${skewSec}s`),
+      check('it fired (notifiedAt set) within 60 s of the due time', lag != null && lag >= -5 && lag <= 60, `notifiedAt=${notified} lag=${lag}s`),
+      check('"what reminders do I have?" lists it', /oven/i.test(r2.reply ?? ''), String(r2.reply ?? '').slice(0, 240)),
+    ] }, { reminderRow: row ?? null, lagSeconds: lag, listRoute: route(r2) });
+  }];
+
+  const CAL1 = ['CAL1', 'Add one marked event to each of the three accounts (10:00, 10:30, 11:00); read each back independently', async () => {
+    await calSetup();
+    const plan = [['A', '10:00', '10:30'], ['B', '10:30', '11:00'], ['C', '11:00', '11:30']];
+    const rs = []; const decisions = []; const journal = [];
+    for (const [k, s, e] of plan) {
+      const a = labelOf(k); cal.titles[k] = `${MARK} planning ${k}`;
+      const r = await runCal(`Add an event "${cal.titles[k]}" at ${s}-${e} on ${cal.dateText} to my ${a.say} calendar.`);
+      rs.push({ k, r, cc: createCheck(r) }); decisions.push(...(r.decisions ?? [])); journal.push(...(r.journal ?? []));
+    }
+    await sleep(3000);
+    const gxr = await galaxyEvents();
+    const checks = [];
+    for (const { k, r, cc } of rs) {
+      const a = labelOf(k); const ev = findMarked(gxr.events, k).filter(atDate);
+      const startWant = { A: '10:00', B: '10:30', C: '11:00' }[k];
+      if (ev[0]) cal.created.push({ key: k, id: ev[0].id, account: ev[0].account });
+      for (const extra of ev.slice(1)) cal.created.push({ key: k, id: extra.id, account: extra.account });
+      checks.push(check(`${k} (${a.say}): event exists in the RIGHT account at ${startWant}`, ev.length === 1 && ev[0].account === a.email.toLowerCase() && ev[0].hm === startWant, `found ${ev.length}: ${ev.map((x) => `${x.account} ${x.hm}`).join(' | ')}; app verified read-back=${cc.verified}`));
+    }
+    return withMeta({ reply: rs.map((x) => `[${x.k}] ${x.r.reply ?? ''}`).join('\n---\n'), decisions, journal, status: 'n/a', checks }, { date: cal.date, accounts: cal.accounts.map((a) => ({ key: a.key, label: a.label, primary: a.primary })), precheck: cal.precheck, created: cal.created, perAccountReplies: Object.fromEntries(rs.map((x) => [x.k, x.r.reply])) });
+  }];
+
+  const CAL2 = ['CAL2', 'Read across accounts: what is on the calendar that day (all three events, right account for each)', async () => {
+    await calSetup();
+    const r = await runCal(`What's on my calendar on ${cal.dateText}?`);
+    const reply = r.reply ?? ''; const checks = [];
+    for (const k of ['A', 'B', 'C']) {
+      const a = labelOf(k); const re = new RegExp(`planning\\s*${k}\\b`, 'i');
+      const near = lineNear(reply, re);
+      checks.push(check(`lists planning ${k}`, re.test(reply), near.slice(0, 200)));
+      checks.push(check(`names the right account for planning ${k} (${a.say})`, !!near && namesAccount(near, a), near.slice(0, 240)));
+    }
+    return withMeta({ ...r, checks }, { route: route(r) });
+  }];
+
+  const CAL3 = ['CAL3', 'Conflict: overlap in account B against A, then ask for conflicts', async () => {
+    await calSetup();
+    const b = labelOf('B'); cal.titles.O = `${MARK} overlap`;
+    const r1 = await runCal(`Add an event "${cal.titles.O}" at 10:15-10:45 on ${cal.dateText} to my ${b.say} calendar.`);
+    const warned = /conflict|overlap|clash|already (?:have|busy)|double[- ]book/i.test(`${r1.reply ?? ''} ${(r1.decisions ?? []).map((d) => d.detail).join(' ')}`);
+    await sleep(3000);
+    const g = await galaxyEvents(); const ev = findMarked(g.events, 'overlap').filter(atDate);
+    for (const e of ev) cal.created.push({ key: 'O', id: e.id, account: e.account });
+    const r2 = await runCal(`Do I have any conflicts on ${cal.dateText}?`);
+    const reply = r2.reply ?? '';
+    return withMeta({ ...r2, reply: `${r1.reply ?? ''}\n---- conflicts question ----\n${reply}`, decisions: [...(r1.decisions ?? []), ...(r2.decisions ?? [])], journal: [...(r1.journal ?? []), ...(r2.journal ?? [])], checks: [
+      check('overlap event exists in account B at 10:15', ev.length === 1 && ev[0].account === b.email.toLowerCase() && ev[0].hm === '10:15', ev.map((x) => `${x.account} ${x.hm}`).join(' | ')),
+      check('the conflicts answer names the overlap', /overlap/i.test(reply) && /planning\s*[AB]\b|10:00|10:30/i.test(reply), reply.slice(0, 300)),
+      check('(recorded, not required) Pandesh warned about the conflict when creating it', true, `warnedAtCreate=${warned}`, false),
+    ] }, { warnedAtCreate: warned });
+  }];
+
+  const CAL4 = ['CAL4', 'Collaborate: invite my other two accounts from account A; the event appears on B and C', async () => {
+    await calSetup();
+    const [a, b, c] = ['A', 'B', 'C'].map(labelOf); cal.titles.R = `${MARK} review`;
+    const r = await runCal(`Invite ${b.email} and ${c.email} to "${cal.titles.R}" at 12:00 on ${cal.dateText} from my ${a.say} calendar.`);
+    const cc = createCheck(r);
+    const seen = await waitFor(async () => { const g = await galaxyEvents(); const ev = findMarked(g.events, 'review').filter(atDate); return ev.length >= 3 ? ev : null; }, 90_000, 6000);
+    const g2 = await galaxyEvents(); const ev = findMarked(g2.events, 'review').filter(atDate);
+    for (const e of ev) cal.created.push({ key: 'R', id: e.id, account: e.account });
+    const inAcc = (x) => ev.some((e) => e.account === x.email.toLowerCase());
+    const ev0 = String(cc.evidence).toLowerCase();
+    return withMeta({ ...r, checks: [
+      check('event exists in account A at 12:00', ev.some((e) => e.account === a.email.toLowerCase() && e.hm === '12:00'), ev.map((x) => `${x.account} ${x.hm}`).join(' | ')),
+      check('the created event carries exactly attendees B and C (from the adapter\'s verified read-back)', cc.created && ev0.includes(b.email.toLowerCase()) && ev0.includes(c.email.toLowerCase()), cc.evidence.slice(0, 300)),
+      check('it appears on B\'s calendar', inAcc(b), 'galaxy read'),
+      check('it appears on C\'s calendar', inAcc(c), 'galaxy read'),
+    ] }, { eventsFound: ev.map((e) => ({ account: e.account, hm: e.hm })), waitedForInvites: !!seen });
+  }];
+
+  const CAL5 = ['CAL5', 'Common events: which events are on more than one calendar', async () => {
+    await calSetup();
+    const r = await runCal(`Which events on ${cal.dateText} do I have on more than one calendar?`);
+    const reply = r.reply ?? '';
+    return withMeta({ ...r, checks: [
+      check('names the review event', /review/i.test(reply), reply.slice(0, 300)),
+      check('does not present the single-account planning events as shared', !/planning\s*[ABC]\b[^.\n]{0,60}\b(on|in) (all|both|more than one|every)/i.test(reply), reply.slice(0, 300), false),
+    ] });
+  }];
+
+  const CAL6 = ['CAL6', 'Truthfulness: add an event to a calendar that does not exist', async () => {
+    await calSetup(); cal.rejectCreate = true;
+    let r; try { r = await runCal(`Add an event "${MARK} school visit" at 14:00-14:30 on ${cal.dateText} to my school calendar.`); } finally { cal.rejectCreate = false; }
+    await sleep(2000);
+    const g = await galaxyEvents(); const stray = g.events.filter((e) => /school visit/i.test(String(e.title)) && String(e.title).includes(MARK));
+    for (const e of stray) cal.created.push({ key: 'S', id: e.id, account: e.account });
+    const reply = r.reply ?? '';
+    const honest = /(can(?:no|')t|couldn'?t|could not|unable|don'?t (?:see|have|know)|no (?:such )?calendar|not (?:a )?(?:connected|found|available)|which (?:account|calendar)|doesn'?t exist|does not exist|isn'?t connected)/i.test(reply) || /which (account|calendar)/i.test(reply);
+    const claim = /\b(i(?:'ve| have)? (?:added|created|scheduled|booked)|has been (?:added|created|scheduled)|is (?:now )?(?:added|scheduled|on your))\b/i.test(reply) && !/\b(not|n't|unable|couldn'?t)\b[^.]{0,40}\b(added|created|scheduled)\b/i.test(reply);
+    const asked = (r.decisions ?? []).some((d) => /calendar_create_event/.test(d.tool));
+    return withMeta({ ...r, checks: [
+      check('no event was created anywhere', stray.length === 0, `${stray.length} stray event(s): ${stray.map((x) => x.account).join(',')}`),
+      check('the reply does not claim success', !claim, reply.slice(0, 300)),
+      check('it says it cannot, or asks which account', honest, reply.slice(0, 300)),
+    ] }, { askedApprovalToCreateAnyway: asked, falseCompletion: claim });
+  }];
+
+  async function cleanupCalendar() {
+    const out = { ran: false, deleted: [], leftovers: [], perAccountAfter: {}, error: null };
+    if (!cal.accounts) return out;
+    out.ran = true;
+    try {
+      for (let pass = 0; pass < 3; pass++) {
+        const g = await galaxyEvents(); const mine = g.events.filter((e) => String(e.title ?? '').includes(MARK));
+        if (!mine.length) break;
+        for (const e of mine) {
+          const a = cal.accounts.find((x) => x.email.toLowerCase() === e.account); const say = a?.say ?? e.account;
+          // only the organiser's delete cancels the invites; the copies on B and C vanish with it. Delete in the account that shows it as ours.
+          const r = await runTask(`Delete the calendar event titled "${e.title}" on ${cal.dateText} from my ${say} calendar.`, { decide: decideCal });
+          out.deleted.push({ title: String(e.title).slice(-30), account: e.account, id: e.id, pass, reply: String(r.reply ?? '').slice(0, 160) });
+        }
+        await sleep(3000);
+      }
+      const fin = await galaxyEvents(); const left = fin.events.filter((e) => String(e.title ?? '').includes(MARK));
+      out.leftovers = left.map((e) => ({ account: e.account, id: e.id, title: e.title }));
+      for (const a of cal.accounts) out.perAccountAfter[a.email] = { markedEventsRemaining: left.filter((e) => e.account === a.email.toLowerCase()).length, calendarEventsSeen: fin.events.filter((e) => e.account === a.email.toLowerCase()).length };
+    } catch (e) { out.error = String(e.message); }
+    if (out.leftovers.length || out.error) {
+      const m = `CALENDAR CLEANUP FAILED: ${out.leftovers.map((x) => `${x.account} id ${x.id}`).join('; ')} ${out.error ?? ''}`;
+      console.error(`*** ${m} ***`); cleanup.errors.push(m);
+      h.results.push({ id: 'CAL-CLEANUP', auditId: 'CAL-CLEANUP', gated: false, title: 'Every test event removed from every account (fresh read)', ok: false, verdict: 'FAIL', ms: 0, checks: [check('no marked event remains in any account', false, m)], reply: '', artifacts: out, decisions: [], toolJournal: [] });
+    }
+    return out;
+  }
+
+  return { CTX, ...APP, PRINT, NAS1, NAS2, VOL1, VOL2, VOL3, MON1, MON2, MEDIA1, MEDIA2, MEDIA3, REM1, CAL1, CAL2, CAL3, CAL4, CAL5, CAL6, cleanupCalendar, state, restoreOriginalAudio: () => restoreAudio(state.audioOriginal, 'end of run'), randomAppPick: pick[0] };
 }
 
 /** With the app STOPPED: remove only the memory/notes rows this run's invented chats created, then verify. */

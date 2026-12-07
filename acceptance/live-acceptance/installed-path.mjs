@@ -632,7 +632,7 @@ const PLAN = {
 // ---- non-gated extra scenarios (CTX, APP*, PRINT, NAS*, VOL*, MON*, MEDIA*): only when LIVE_ONLY names them ----
 const EXTRA_SELECTED = ONLY ? EXTRA_IDS.filter((id) => ONLY.includes(id)) : [];
 const EXTRA_ONLY_RUN = !!ONLY && EXTRA_SELECTED.length > 0 && ONLY.every((id) => EXTRA_IDS.includes(id));
-const extras = EXTRA_SELECTED.length ? buildExtras({ runTask, D, q, check, journalFor, sleep, waitFor, MARK, WS, ROOT, RUN_ID, cleanup, psFile, STARTED_AT, snap, psDir: path.join(HERE, 'ps') }) : null;
+const extras = EXTRA_SELECTED.length ? buildExtras({ runTask, D, q, check, journalFor, sleep, waitFor, MARK, WS, ROOT, RUN_ID, cleanup, psFile, STARTED_AT, snap, coreGet, googleAccounts, results, psDir: path.join(HERE, 'ps') }) : null;
 
 // ---- cleanup helpers ----
 async function cleanupLive() {
@@ -733,6 +733,7 @@ try {
   // 4. cleanup, always: UI-level removal while the app is up, then stop, delete only this run's marked rows, restore production
   try { if (extras) { extras.restoreOriginalAudio(); if (extras.state.audioFailures.length) cleanup.errors.push(...extras.state.audioFailures); } } catch (e) { cleanup.errors.push(`restore audio: ${e.message}`); }
   if (launchedByRun && cdp) {
+    if (extras?.cleanupCalendar) { try { cleanup.calendar = await extras.cleanupCalendar(); } catch (e) { cleanup.errors.push(`calendar cleanup: ${e.message}`); } }
     try { await cleanupLive(); } catch (e) { cleanup.errors.push(`cleanupLive: ${e.message}`); }
     closed = closeOpenedWindows();
   }
