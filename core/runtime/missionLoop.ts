@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import { hardenedGitArgs, hardenedGitEnv } from '../security/hardenedGit';
+import { createCredentialFreeEnvironment, createSanitizedChildEnvironment } from '../security/childEnvironment';
 import type { ModelToolCall } from './modelBackend';
 import { decodeMissionTurn, type MissionAction } from './missionActions';
 import {
@@ -278,7 +279,7 @@ function runTypedCheck(
       };
     }
     const gitEnv = {
-      ...process.env,
+      ...createSanitizedChildEnvironment(),
       GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME ?? 'karkedikha-mission',
       GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL ?? 'mission@karkedikha.local',
       GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME ?? 'karkedikha-mission',
@@ -345,6 +346,7 @@ function runTypedCheck(
     encoding: 'utf8',
     windowsHide: true,
     maxBuffer: 2 * 1024 * 1024,
+    env: createCredentialFreeEnvironment(),
   });
   const output = `${result.stdout || ''}${result.stderr || ''}`.trim();
   const ok = result.status === 0;

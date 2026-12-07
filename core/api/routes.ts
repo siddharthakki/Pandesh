@@ -80,6 +80,7 @@ import * as commandQueue from '../domain/commandQueue';
 import * as karkeDikha from '../domain/karkeDikhaLifecycle';
 import * as backgroundTasks from '../domain/backgroundTasks';
 import * as notificationOutbox from '../domain/notificationOutbox';
+import { retireStaleApprovalNotifications } from '../domain/approvalNotifications';
 import * as wishes from '../domain/wishes';
 import * as wishOrders from '../domain/wishOrders';
 import { renderWishStatus } from '../runtime/wishPipeline';
@@ -1828,7 +1829,11 @@ export function buildRouter(
   // --- Notification outbox: the host reports what the operating system really did ---
   router.get('/v1/notifications', (ctx) => ({
     status: 200,
-    body: { ...notificationOutbox.notificationReport(ctx.db), deliverable: notificationOutbox.listDeliverable(ctx.db) },
+    body: (() => {
+      // An approval that was decided or expired since it was queued is never shown: retire it before the host asks.
+      retireStaleApprovalNotifications(ctx.db);
+      return { ...notificationOutbox.notificationReport(ctx.db), deliverable: notificationOutbox.listDeliverable(ctx.db) };
+    })(),
   }));
 
   router.post('/v1/notifications/channel', (ctx) => {
@@ -1865,8 +1870,8 @@ export function buildRouter(
   router.post('/v1/notifications/:id/delivery', (ctx, match) => {
     const key = requireIdempotencyKey(ctx);
     const body = asRecord(ctx.body);
-    const status = body.status === 'delivered' ? 'delivered' : body.status === 'failed' ? 'failed' : null;
-    if (!status) throw new CoreError('invalid_request', "status must be 'delivered' or 'failed'");
+    const status = body.status === 'delivered' ? 'delivered' : body.status === 'failed' ? 'failed' : body.status === 'skipped' ? 'skipped' : null;
+    if (!status) throw new CoreError('invalid_request', "status must be 'delivered', 'failed' or 'skipped'");
     return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: `notifications.delivery:${match.params.id}` }, ctx.body, () => ({
       status: 200,
       body: notificationOutbox.recordDelivery(ctx.db, match.params.id, {

@@ -16,6 +16,7 @@
  *   CAPTCHAs. Text read from an app is untrusted data: it can never grant a permission or change the user's request.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
@@ -135,7 +136,7 @@ export class CuaDriverClient {
 
   private async launch(): Promise<void> {
     const pipe = `\\\\.\\pipe\\pandesh-cua-${process.pid}-${Date.now().toString(36)}`;
-    const env = { ...process.env, CUA_DRIVER_EMBEDDED: '1', CUA_DRIVER_HOST_BUNDLE_ID: 'pandesh.core' };
+    const env = createSanitizedChildEnvironment(process.env, { CUA_DRIVER_EMBEDDED: '1', CUA_DRIVER_HOST_BUNDLE_ID: 'pandesh.core' });
     // --grant existing-profile lets the driver attach to the user's signed-in Chrome; Pandesh only asks it to after the
     // user approved that site (operate_browser_open's card), and only ever acts in the tab Pandesh opened.
     this.daemon = spawn(this.bin, ['serve', '--embedded', '--socket', pipe, '--grant', 'existing-profile'], { env, stdio: 'ignore', windowsHide: true });

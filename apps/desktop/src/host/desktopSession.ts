@@ -186,6 +186,7 @@ import {
 import { WAKE_SCORE_THRESHOLD, WAKE_WARMUP_AUDIO_FRAMES } from './wakeWordConfig';
 import { collectDesktopHostTelemetry, type DesktopHostTelemetry } from './desktopHostTelemetry';
 import { runStartupStep } from './startupResilience';
+import { shouldSkipToast } from './approvalToastPolicy';
 import { buildConversationContextView, conversationWorkspaceIdentity } from './desktopConversationContext';
 import {
   ensureImageStudioServices,
@@ -237,6 +238,8 @@ export interface DesktopSessionOptions {
    * resolved `ok: true` is ever reported to Core as delivered.
    */
   deliverNotification?: (input: { id: string; kind: string; title: string; body: string }) => Promise<{ ok: boolean; via: string; error?: string }>;
+  /** True while the owner is looking at the Pandesh window (visible, not minimised, focused). Approval toasts are skipped then. */
+  windowAttended?: () => boolean;
   /** What this host can honestly say about its notification channel. */
   notificationChannel?: () => { supported: boolean; detail: string };
   ensureImageStudio?: (onStatus?: (text: string) => void) => Promise<ImageStudioServiceStatus>;
@@ -3965,6 +3968,11 @@ export class DesktopSession {
       await this.client.registerNotificationChannel({ channel: 'desktop', supported: channel.supported, detail: channel.detail });
       const { deliverable } = await this.client.getNotifications();
       for (const item of deliverable) {
+        if (shouldSkipToast(item.kind, this.options.windowAttended?.() === true)) {
+          await this.client.reportNotificationDelivery(item.id, { status: 'skipped', via: 'window_focused', error: 'the Pandesh window was in front, so the approval card was already on screen' });
+          this.options.log?.(`notification ${item.id} (${item.kind}) skipped: window in front`);
+          continue;
+        }
         let report: { ok: boolean; via: string; error?: string };
         try {
           report = channel.supported ? await deliver({ id: item.id, kind: item.kind, title: item.title, body: item.body }) : { ok: false, via: 'none', error: 'desktop notifications are not supported on this system' };

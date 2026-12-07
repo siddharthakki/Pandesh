@@ -6,6 +6,7 @@
  * call starts a fresh one. Nothing here can change a mailbox: the worker has no write command.
  */
 import * as cp from 'node:child_process';
+import { createSanitizedChildEnvironment } from '../../security/childEnvironment';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { OUTLOOK_WORKER_SCRIPT } from './outlookWorkerScript';
@@ -124,7 +125,7 @@ export class OutlookConnector {
       file = 'powershell.exe';
       args = ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script];
     }
-    const child = cp.spawn(file, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = cp.spawn(file, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: createSanitizedChildEnvironment() });
     child.stdout!.setEncoding('utf8');
     child.stdout!.on('data', (d: string) => this.onData(child, d));
     child.stderr!.on('data', () => undefined);

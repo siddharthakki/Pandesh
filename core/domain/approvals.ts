@@ -9,6 +9,7 @@ import { isTerminalAttemptStatus } from './attemptTransitions';
 import { canonicalArgumentsDigest, canonicalJson, MAX_APPROVAL_ACTION_ARGUMENTS_BYTES } from './approvalArguments';
 import { PLAN_ONLY_ACTOR, planOnlyApprovalVeto, READ_ONLY_WORKSPACE_ACTOR, readOnlyWorkspaceApprovalVeto } from './permissionModes';
 import { assertPersonDecision } from './personDecision';
+import { notifyApprovalNeeded } from './approvalNotifications';
 
 const MAX_SUMMARY_BYTES = 8192;
 /** The proposal-time presentation (a bounded diff) is rendering, not
@@ -306,7 +307,10 @@ export function createApproval(db: CoreDatabase, input: CreateApprovalInput): Ap
         resultingRevision: 1,
       });
     }
-    return getApproval(db, id);
+    const created = getApproval(db, id);
+    // One 'Pandesh needs your OK' notification per pending approval; the outbox key makes a second one impossible.
+    notifyApprovalNeeded(db, created);
+    return created;
   });
 }
 
