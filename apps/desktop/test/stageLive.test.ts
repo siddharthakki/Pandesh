@@ -198,6 +198,15 @@ describe('Stage live: Build 269 voice', () => {
     expect(voiceCommand('cancel', true)).toBe('deny');
     expect(voiceCommand('cancel', false)).toBe('stop');
   });
+
+  it('B-06: "stop everything" is its own command; plain "stop" keeps its meaning', () => {
+    expect(voiceCommand('Stop everything.', false)).toBe('stop_all');
+    expect(voiceCommand('Hey Pandesh, stop everything now', false)).toBe('stop_all');
+    expect(voiceCommand('emergency stop', true)).toBe('stop_all');
+    expect(voiceCommand('stop', false)).toBe('stop');
+    expect(voiceCommand('stop talking', false)).toBe('stop');
+    expect(voiceCommand('stop everything in the kitchen and play music', false)).toBeNull();
+  });
 });
 describe('Stage live: Build 270 history and orbit', () => {
   const msgs = [

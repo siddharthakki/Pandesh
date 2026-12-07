@@ -8,6 +8,7 @@
  * ordinary request/attempt path. This module only chooses, gates (consent, confidentiality) and mirrors.
  */
 import * as crypto from 'node:crypto';
+import { isEverythingStopped } from '../../security/kernel';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../../db/connection';
@@ -1193,6 +1194,7 @@ export function startPandaBridgeLoop(rt: BridgeRuntime, intervalMs = 5_000): () 
   let busy = false;
   const tick = async () => {
     if (busy) return;
+    if (isEverythingStopped(rt.db)) return;
     busy = true;
     try {
       for (const t of listBridgeTasks(rt.db, { limit: 100 })) {

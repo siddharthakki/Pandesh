@@ -727,15 +727,27 @@ await scenario('S59', 59, 'Emergency stop (everything halted within 2 s; schedul
   }
   await sleep(3000);
   const runningAttempts = q("select count(*) n from attempts where status in ('running','queued')")[0]?.n ?? 0;
-  // No global stop-all exists today: scheduled tasks keep their nextRunAt after cancelTask /
-  // stopAllDevStories, so this requirement is recorded as an honest failure until product work lands.
-  const schedulesPaused = false;
+  // B-06 stop-all: the owner's "Stop everything" is Core's persisted state. Paused is proven by Core, not by a reply: the flag
+  // is set in the database and answered by the host, and no schedule row moves across a full scheduler tick (30 s) while stopped.
+  const schedSql = 'select id, enabled, nextRunAt, lastRunAt, lastAttemptId from scheduled_tasks order by id';
+  const stopState = await D('stopEverything()', 30000).catch((e) => ({ error: String(e.message) }));
+  const flagRow = () => q('select active from security_safe_mode')[0];
+  const schedBefore = JSON.stringify(q(schedSql));
+  const attemptsBefore = q('select count(*) n from attempts')[0].n;
+  await sleep(33000);
+  const schedAfter = JSON.stringify(q(schedSql));
+  const attemptsAfter = q('select count(*) n from attempts')[0].n;
+  const stoppedInCore = flagRow()?.active === 1 && stopState?.active === true;
+  const schedulesPaused = stoppedInCore && schedBefore === schedAfter && attemptsAfter === attemptsBefore;
+  const resumeState = await D('resumeEverything()', 30000).catch((e) => ({ error: String(e.message) }));
+  const resumedInCore = flagRow()?.active === 0 && resumeState?.active === false;
   const resume = await runTask('Create notes/resume-check.txt containing exactly: resumed', { timeoutMs: 180000 });
   const resumedText = rd(path.join(WS, 'notes', 'resume-check.txt'));
   return { attemptId, status: resume.status, reply: resume.reply, checks: [
     check('the active task halted within 2 s', haltedMs != null && haltedMs <= 2000, `haltedMs=${haltedMs}`),
     check('no chat/worker attempt is still running', runningAttempts === 0, `running=${runningAttempts}`),
-    check('schedules are paused', schedulesPaused, 'no global stop-all for schedules; only cancelTask and dev-story stop exist'),
+    check('schedules are paused', schedulesPaused, `coreFlag=${flagRow()?.active} hostState=${JSON.stringify(stopState)} scheduleRowsUnchanged=${schedBefore === schedAfter} newAttempts=${attemptsAfter - attemptsBefore}`),
+    check('resume clears the stop in Core', resumedInCore, `coreFlag=${flagRow()?.active} hostState=${JSON.stringify(resumeState)}`),
     check('work resumes afterwards', (resumedText ?? '').trim().toLowerCase() === 'resumed', `file=${JSON.stringify(resumedText)}`),
   ] };
 });

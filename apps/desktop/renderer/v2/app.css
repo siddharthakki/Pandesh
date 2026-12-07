@@ -1049,3 +1049,9 @@ select option, select optgroup { background-color: var(--menu-bg); color: var(--
 .app.stage-home.panel-open .main > .panel-edge::after { content: ""; position: absolute; top: 50%; right: 3px; width: 3px; height: 56px; margin-top: -28px; border-radius: 2px; background: rgba(160,215,255,0.22); transition: background 0.12s, height 0.12s; }
 .app.stage-home.panel-open .main > .panel-edge:hover::after, .app.stage-home.panel-open .main > .panel-edge:focus-visible::after, .app.stage-home.panel-open .main > .panel-edge.dragging::after { background: var(--pulse); height: 96px; margin-top: -48px; }
 .app.stage-home.panel-open .main > .panel-edge:focus-visible { outline: none; }
+/* Stop-all (B-06): always on screen, above every view. */
+.stop-all { position: fixed; top: 8px; right: 12px; z-index: 60; display: flex; align-items: center; gap: 8px; }
+.stop-all-btn { border-color: var(--danger); color: var(--danger-ink); background: var(--surface, transparent); }
+.stop-all.stopped { background: var(--danger); color: #fff; padding: 6px 10px; border-radius: 10px; }
+.stop-all.stopped .btn { background: #fff; color: #111; border-color: #fff; }
+.stop-all-error { color: var(--danger-ink); font-size: 13px; }

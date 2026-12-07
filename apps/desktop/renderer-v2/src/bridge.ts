@@ -24,6 +24,7 @@ export type WorkshopCommandEvent = WorkshopCommand & { conversationId: string | 
 
 export type ApprovalResolution = 'approved' | 'rejected';
 
+export interface StopStateView { active: boolean; reason: string | null; activatedAt: string | null; activatedBy: string | null }
 export interface ApprovalCard { approvalId: string; gate: string; toolName: string; scope: string; paths: string[]; detail: string }
 
 export interface ArtifactView { id: string; conversationId: string | null; kind: 'image' | 'video' | 'document' | 'file'; title: string; mimeType: string; fileName: string; byteSize: number; source: string; createdAt: string; availability: 'ready' | 'missing' | 'changed' | 'unreadable' }
@@ -248,6 +249,10 @@ export interface DesktopApi {
   confirmNavigation(navigationId: string, ok: boolean, detail?: string, surface?: 'v2' | 'classic'): Promise<{ recorded: boolean }>;
   cancel(): Promise<void>;
   cancelTask(attemptId: string): Promise<{ requested: boolean }>;
+  /** Stop-all (B-06): Core's persisted "stopped by the owner" state, the owner's stop, and the owner's resume. */
+  getStopState(): Promise<StopStateView>;
+  stopEverything(): Promise<StopStateView>;
+  resumeEverything(): Promise<StopStateView>;
   resumeTask(attemptId: string): Promise<{ attemptId: string }>;
   resolveApproval(approvalId: string, resolution: ApprovalResolution, options?: { rememberFolder?: boolean }): Promise<void>;
   resolveAssistantApproval(approvalId: string, resolution: ApprovalResolution): Promise<{ status: string }>;

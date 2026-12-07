@@ -7,6 +7,7 @@
  * are fully preserved.
  */
 import type { CoreDatabase } from '../db/connection';
+import { isEverythingStopped } from '../security/kernel';
 import type { EventBroadcaster } from '../ws/broadcaster';
 import {
   getBackgroundTask,
@@ -1132,9 +1133,10 @@ export function startBackgroundTaskLoop(
   options: BackgroundWorkerOptions = {},
 ): () => void {
   // Immediate recovery on boot
-  void recoverBackgroundTasks(db, broadcaster, options).catch(() => undefined);
+  if (!isEverythingStopped(db)) void recoverBackgroundTasks(db, broadcaster, options).catch(() => undefined);
 
   const timer = setInterval(() => {
+    if (isEverythingStopped(db)) return;
     void recoverBackgroundTasks(db, broadcaster, options).catch(() => undefined);
   }, intervalMs);
 
