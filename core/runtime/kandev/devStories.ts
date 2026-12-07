@@ -16,6 +16,7 @@ import * as fs from 'node:fs';
 import { isEverythingStopped } from '../../security/kernel';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createSanitizedChildEnvironment } from '../../security/childEnvironment';
 import { createHash } from 'node:crypto';
 import type { CoreDatabase } from '../../db/connection';
 import type { StoryRecord, StoryStatus } from '../../shared/wireTypes';
@@ -907,7 +908,7 @@ export function permissionDecision(p: KandevPermission, worktree: string | undef
 // ---------------------------------------------------------------- verification + integration
 
 function sh(cwd: string, argv: string[], timeoutMs = 10 * 60_000): { ok: boolean; out: string } {
-  const r = spawnSync(argv[0], argv.slice(1), { cwd, encoding: 'utf8', windowsHide: true, timeout: timeoutMs, shell: process.platform === 'win32' && /^(npm|npx|pnpm)$/.test(argv[0]) });
+  const r = spawnSync(argv[0], argv.slice(1), { cwd, encoding: 'utf8', windowsHide: true, timeout: timeoutMs, env: createSanitizedChildEnvironment(), shell: process.platform === 'win32' && /^(npm|npx|pnpm)$/.test(argv[0]) });
   return { ok: r.status === 0, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? String(r.error) : ''}`.trim().slice(-4_000) };
 }
 

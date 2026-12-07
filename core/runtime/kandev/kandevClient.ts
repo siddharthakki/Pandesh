@@ -12,6 +12,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createPandeshSecretFreeEnvironment } from '../../security/childEnvironment';
 
 export interface KandevTask {
   id: string;
@@ -121,7 +122,7 @@ export class KandevClient {
     const dir = kandevScriptsDir();
     if (!dir || process.platform !== 'win32') throw new KandevUnavailableError('Kandev is not running and its launcher (scripts/kandev/start-kandev.ps1) was not found');
     const out = await new Promise<{ code: number | null; text: string }>((resolve) => {
-      const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(dir, 'start-kandev.ps1')], { windowsHide: true });
+      const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(dir, 'start-kandev.ps1')], { windowsHide: true, env: createPandeshSecretFreeEnvironment() });
       let text = '';
       child.stdout.on('data', d => { text += d; });
       child.stderr.on('data', d => { text += d; });

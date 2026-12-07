@@ -39,6 +39,13 @@ const ALLOWED_ENV_VAR_KEYS = new Set([
   'PROCESSOR_LEVEL',
   'PROCESSOR_REVISION',
   'NUMBER_OF_PROCESSORS',
+  'SystemDrive',
+  'USERNAME',
+  'USERDOMAIN',
+  'COMPUTERNAME',
+  'ALLUSERSPROFILE',
+  'ProgramW6432',
+  'CommonProgramW6432',
 
   // POSIX / Cross-platform standard
   'HOME',
@@ -53,6 +60,14 @@ const ALLOWED_ENV_VAR_KEYS = new Set([
   'NODE_ENV',
   'NODE_OPTIONS',
   'NODE_PATH',
+  // Toolchain locations (paths only) that project tests and coding agents commonly need.
+  'JAVA_HOME',
+  'CARGO_HOME',
+  'RUSTUP_HOME',
+  'GOPATH',
+  'GOROOT',
+  'NVM_HOME',
+  'NVM_SYMLINK',
   'npm_config_user_agent',
   'GIT_EXEC_PATH',
   'GIT_PAGER',
@@ -92,5 +107,37 @@ export function createSanitizedChildEnvironment(
     env[key] = value;
   }
 
+  return env;
+}
+
+/** The names of the variables the sanitized environment can ever contain (for the allowlist test and reviewers). */
+export function sanitizedEnvironmentAllowlist(): readonly string[] {
+  return Array.from(ALLOWED_ENV_VAR_KEYS);
+}
+
+const PANDESH_OWNED_NAME = /^(?:karkedikha|pandesh)_/i;
+const PANDESH_SECRET_WORD = /(?:token|secret|password|passwd|key|auth|credential|bearer|session|oauth)/i;
+
+/**
+ * For a program Pandesh did not write whose own environment needs are not documented (a "configured" coding agent such as
+ * Cline or Hermes, the Kandev launcher): everything the person's environment already holds is kept, so a provider key the
+ * person set for THAT program still works, but every Pandesh-owned token, key, secret or credential variable
+ * (KARKEDIKHA_* / PANDESH_* with a secret-like name) is removed. Prefer createSanitizedChildEnvironment wherever the
+ * program's needs are known.
+ */
+export function createPandeshSecretFreeEnvironment(
+  source: NodeJS.ProcessEnv = process.env,
+  overrides: Record<string, string> = {},
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    if (PANDESH_OWNED_NAME.test(key) && PANDESH_SECRET_WORD.test(key)) continue;
+    env[key] = value;
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    if (PANDESH_OWNED_NAME.test(key) && PANDESH_SECRET_WORD.test(key)) continue;
+    env[key] = value;
+  }
   return env;
 }

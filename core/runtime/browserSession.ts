@@ -13,6 +13,7 @@
  * Page content is returned as untrusted data, never as instructions.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createWindowsProcessIdentityProviderSync, type SyncProcessIdentityProvider } from './processOwnership';
@@ -375,7 +376,7 @@ class BrowserSession {
       `--user-data-dir=${profileDir}`,
       `--remote-debugging-port=${debugPort}`,
       'about:blank',
-    ], { windowsHide: headless, stdio: 'ignore' });
+    ], { windowsHide: headless, stdio: 'ignore', env: createSanitizedChildEnvironment() });
     const live: LiveBrowser = { child, profileDir };
     trackLiveBrowser(live);
     recordBrowserLaunch(dataDir, child, spawnedAtMs, profileDir);

@@ -9,6 +9,7 @@
  * files). Results are capped in count, line length and time; a cancelled turn stops the search.
  */
 import * as cp from 'node:child_process';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -96,7 +97,7 @@ export function globToRegExp(glob: string): RegExp {
 
 function runRipgrep(rg: string, args: string[], timeoutMs: number, signal: AbortSignal | undefined, onLine: (line: string) => boolean): Promise<{ timedOut: boolean; error?: string }> {
   return new Promise((resolve) => {
-    const child = cp.spawn(rg, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = cp.spawn(rg, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: createSanitizedChildEnvironment() });
     let buf = '';
     let stopped = false;
     let stderr = '';

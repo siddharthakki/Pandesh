@@ -7,6 +7,7 @@
  * Nothing here installs, sends, deletes, edits or restarts anything.
  */
 import * as cp from 'node:child_process';
+import { createSanitizedChildEnvironment } from '../../security/childEnvironment';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../../db/connection';
@@ -266,7 +267,7 @@ async function aiRadar(deps: BotSourceDeps): Promise<BotEvidence> {
 // ── Engineering: source, git, build, logs ────────────────────────────────────────────────────
 
 const runGit = (repo: string, args: string[]): Promise<{ ok: boolean; out: string }> => new Promise((resolve) => {
-  cp.execFile('git', ['-C', repo, ...args], { timeout: 20_000, windowsHide: true, maxBuffer: 2_000_000 }, (err, stdout, stderr) => {
+  cp.execFile('git', ['-C', repo, ...args], { timeout: 20_000, windowsHide: true, maxBuffer: 2_000_000, env: createSanitizedChildEnvironment() }, (err, stdout, stderr) => {
     resolve({ ok: !err || Boolean(stdout), out: (stdout || stderr || (err ? err.message : '')).toString() });
   });
 });

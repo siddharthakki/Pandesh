@@ -9,6 +9,7 @@
  * minimal host is still fully usable (the context engine falls back to `search`/lexical work).
  */
 import { execFile } from 'node:child_process';
+import { createSanitizedChildEnvironment } from '../../security/childEnvironment';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -70,7 +71,7 @@ const MAX_BUFFER = 512 * 1024 * 1024;
 function run(cwd: string, file: string, args: string[], timeoutMs: number, signal?: AbortSignal): Promise<{ ok: boolean; stdout: string }> {
   return new Promise(resolve => {
     try {
-      execFile(file, args, { cwd, maxBuffer: MAX_BUFFER, timeout: timeoutMs, windowsHide: true, signal, encoding: 'utf8' }, (error, stdout) => {
+      execFile(file, args, { cwd, maxBuffer: MAX_BUFFER, timeout: timeoutMs, windowsHide: true, signal, encoding: 'utf8', env: createSanitizedChildEnvironment() }, (error, stdout) => {
         resolve({ ok: !error, stdout: typeof stdout === 'string' ? stdout : '' });
       });
     } catch {

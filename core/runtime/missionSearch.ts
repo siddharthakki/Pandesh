@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import { recoverRepositoryPath } from './repositoryPathRecovery';
 import { fingerprintText, MAX_SEARCH_RESULTS, boundText, isInsideWorkspace, type MissionObservation } from './missionObservations';
 import { isHostOwnedSearchPath } from './missionHostPaths';
@@ -82,6 +83,7 @@ export function searchWorkspace(input: {
     encoding: 'utf8',
     windowsHide: true,
     maxBuffer: 2 * 1024 * 1024,
+    env: createSanitizedChildEnvironment(),
   });
   if ((git.status === 0 || git.status === 1) && !git.error) {
     const lines = (git.stdout || '')

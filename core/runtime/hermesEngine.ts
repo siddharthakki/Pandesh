@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as cp from 'node:child_process';
+import { createPandeshSecretFreeEnvironment } from '../security/childEnvironment';
 import type { CoreDatabase } from '../db/connection';
 import type { EventBroadcaster } from '../ws/broadcaster';
 import { startToolInvocation, completeToolInvocation } from '../domain/toolInvocations';
@@ -319,7 +320,7 @@ export class HermesEngine {
     if (!bin) return { available: false, error: `${first.error ?? 'Hermes is not running'}; no Hermes executable was found (looked in ${HermesEngine.hermesBinaryCandidates().join(', ')}; set HERMES_BIN to override).` };
     if (!this.startAttempt) {
       this.startAttempt = (async () => {
-        const child = cp.spawn(bin, ['gateway', 'run'], { detached: true, stdio: 'ignore', windowsHide: true });
+        const child = cp.spawn(bin, ['gateway', 'run'], { detached: true, stdio: 'ignore', windowsHide: true, env: createPandeshSecretFreeEnvironment() });
         child.unref();
         const deadline = Date.now() + waitMs;
         while (Date.now() < deadline && !(await this.checkCapabilities()).available) await new Promise((r) => setTimeout(r, 1_000));
