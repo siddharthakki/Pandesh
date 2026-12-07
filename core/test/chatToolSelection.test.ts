@@ -335,3 +335,13 @@ describe('a URL or a web form selects the browser group', () => {
     expect(TOOL_GROUPS.browser.pattern.test('Write a haiku about rain')).toBe(false);
   });
 });
+
+describe('calendar conflict questions reach the calendar (live CAL3, Build 298: "conflicts" read Google Tasks instead)', () => {
+  it.each([
+    'Do I have any conflicts on 28 December 2026?',
+    'Any clashes on Monday?',
+    'Is anything overlapping tomorrow afternoon?',
+  ])('"%s" offers calendar_list_events', (text) => {
+    expect(selectChatTools([...ALL, 'calendar_list_events', 'google_tasks_list'], { requestText: text, capabilities: CAPS }).offered.has('calendar_list_events')).toBe(true);
+  });
+});

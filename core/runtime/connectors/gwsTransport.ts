@@ -141,6 +141,9 @@ export function runGws(input: RunGwsInput): Promise<RunGwsResult> {
     fs.mkdirSync(input.configDir, { recursive: true });
     const child = spawn(input.binaryPath, input.args, {
       env,
+      // gws saves an empty or non-JSON response (a calendar delete) as download.html in its working directory. Without a cwd
+      // it inherited Core's, which left stray download.html files in whatever folder Pandesh was started from (live run, b298).
+      cwd: input.configDir,
       windowsHide: true,
       // No shell: argv is passed as a real argv array to the OS, so nothing
       // in a caller-supplied JSON string can be interpreted as shell syntax.

@@ -87,7 +87,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   calendar: {
     purpose: 'Google Calendar: events, availability, create or change an event',
-    pattern: /\b(?:calendar|kalender|meetings?|events?|appointments?|termine?|besprechung\w*|availability|free (?:slot|time|on|for)|(?:am|are|is) i free|booked|double-booked|blocked|gap between|timetable|diary|agenda|schedule|invites?)\b/i,
+    pattern: /\b(?:calendar|kalender|meetings?|events?|appointments?|termine?|besprechung\w*|availability|free (?:slot|time|on|for)|(?:am|are|is) i free|booked|double-booked|conflicts?|conflicting|clash(?:es|ing)?|overlap(?:s|ping)?|blocked|gap between|timetable|diary|agenda|schedule|invites?)\b/i,
   },
   memory: {
     purpose: 'durable memory: remember, recall or forget facts about the user',
