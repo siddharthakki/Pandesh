@@ -17,6 +17,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
+import { createPandeshSecretFreeEnvironment } from '../security/childEnvironment';
 import { createPortProcessManager, type PortProcessManager } from './portManager';
 import { collectListeningPorts, type ListeningPort } from './software/inventory';
 
@@ -395,7 +396,7 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
     try {
       child = spawnFn(executable, launchCommand.args, {
         cwd: workload.folder,
-        env: { ...env, PORT: String(workload.assignedPort) },
+        env: createPandeshSecretFreeEnvironment(env, { PORT: String(workload.assignedPort) }),
       });
     } catch (err) {
       return { started: false, reason: `could not start: ${err instanceof Error ? err.message : String(err)}` };

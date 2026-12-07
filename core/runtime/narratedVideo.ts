@@ -17,6 +17,7 @@
  * subject: the caller supplies the scenes; nothing here knows what the story is about.
  */
 import { execFile, spawn } from 'node:child_process';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -114,7 +115,7 @@ interface RunResult { code: number | null; stdout: string; stderr: string }
 
 function run(file: string, args: string[], opts: { cwd?: string; timeoutMs?: number; input?: string; signal?: AbortSignal } = {}): Promise<RunResult> {
   return new Promise((resolve) => {
-    const child = execFile(file, args, { cwd: opts.cwd, timeout: opts.timeoutMs ?? 180_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', signal: opts.signal }, (err, stdout, stderr) => {
+    const child = execFile(file, args, { cwd: opts.cwd, timeout: opts.timeoutMs ?? 180_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', signal: opts.signal, env: createSanitizedChildEnvironment() }, (err, stdout, stderr) => {
       const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? Number((err as { code: number }).code) : null) : 0;
       resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
     });

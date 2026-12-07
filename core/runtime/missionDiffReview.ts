@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import {
   buildDeliveryManifest,
   findUnsafeDeliveryPaths,
@@ -64,6 +65,7 @@ export function reviewWorkspaceDiff(workspaceRoot: string, authorizedPaths?: rea
     cwd: workspaceRoot,
     encoding: 'utf8',
     windowsHide: true,
+    env: createSanitizedChildEnvironment(),
   });
   if (diff.error) {
     return { verdict: 'reject', summary: `diff review unavailable: ${diff.error.message}`, changedPaths: manifest };
@@ -104,6 +106,7 @@ export function listStagedPaths(workspaceRoot: string): string[] {
     cwd: workspaceRoot,
     encoding: 'utf8',
     windowsHide: true,
+    env: createSanitizedChildEnvironment(),
   });
   return (staged.stdout || '')
     .split(/\r?\n/)

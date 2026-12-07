@@ -11,6 +11,7 @@
  * winget package, and `pc_install_utility` installs it only after the person approves that exact package.
  */
 import { execFile } from 'node:child_process';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -170,7 +171,7 @@ export interface InventoryProbeDeps {
 }
 
 export const defaultExec: ExecRunner = (file, args, timeoutMs) => new Promise((resolve) => {
-  execFile(file, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
+  execFile(file, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8', env: createSanitizedChildEnvironment() }, (err, stdout, stderr) => {
     const code = err ? (typeof (err as NodeJS.ErrnoException & { code?: unknown }).code === 'number' ? Number((err as { code: number }).code) : null) : 0;
     resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? (err ? err.message : '')) });
   });

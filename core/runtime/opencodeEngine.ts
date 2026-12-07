@@ -1,4 +1,5 @@
 import * as cp from 'node:child_process';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
@@ -118,8 +119,10 @@ export function withPandeshPermissions<T extends Record<string, unknown>>(config
 export function openCodeEnv(workspaceRoot: string, config: Record<string, unknown>, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const isolatedConfigHome = path.join(os.tmpdir(), 'pandesh-opencode-config');
   fs.mkdirSync(isolatedConfigHome, { recursive: true });
+  // Sanitized base: OpenCode here runs against local Ollama and needs no provider key from Core's environment. The per-session
+  // server password in `extra` is generated for this child and is added after the sanitizing (its name would otherwise be dropped).
   return {
-    ...process.env,
+    ...createSanitizedChildEnvironment(),
     OPENCODE_DISABLE_AUTOUPDATE: '1',
     // OpenCode prefers an inherited PWD over the spawn cwd, so a Core started from a terminal would work in that terminal's folder.
     PWD: workspaceRoot,
@@ -716,7 +719,7 @@ export class OpenCodeEngineAdapter implements EngineAdapter {
     try {
       const exe = findOpenCodeExe();
       if (fs.existsSync(exe)) return true;
-      const res = cp.spawnSync(exe, ['--version'], { windowsHide: true });
+      const res = cp.spawnSync(exe, ['--version'], { windowsHide: true, env: createSanitizedChildEnvironment() });
       return res.status === 0;
     } catch {
       return false;

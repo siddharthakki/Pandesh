@@ -630,6 +630,7 @@ export async function withInspectedPage<T>(
   ], {
     windowsHide: true,
     stdio: 'ignore',
+    env: createSanitizedChildEnvironment(),
   });
 
   let cdp: CdpSession | undefined;

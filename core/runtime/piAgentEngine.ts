@@ -64,6 +64,7 @@ import { launchApp, resolveAppTarget } from './appLaunch';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
 import { FolderReadLedger, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
 import * as cp from 'node:child_process';
+import { createCredentialFreeEnvironment, createSanitizedChildEnvironment } from '../security/childEnvironment';
 import { holdAwaitedApproval } from './cancellationRecovery';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
@@ -329,7 +330,7 @@ const defaultPowerShellRunner: PowerShellRunner = (script, env, timeoutMs, signa
   new Promise((resolve) => {
     const child = cp.spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
       windowsHide: true,
-      env: { ...process.env, ...env },
+      env: createSanitizedChildEnvironment(process.env, env),
     });
     let stdout = '';
     let stderr = '';
@@ -357,7 +358,7 @@ const defaultPowerShellRunner: PowerShellRunner = (script, env, timeoutMs, signa
  * writing to the workspace after the tool has returned. */
 function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   return new Promise((resolve) => {
-    const child = cp.spawn(command, { cwd, shell: true, windowsHide: true });
+    const child = cp.spawn(command, { cwd, shell: true, windowsHide: true, env: createCredentialFreeEnvironment() });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -386,7 +387,7 @@ function runShellCommand(command: string, cwd: string, timeoutMs: number, signal
  * and tree-kill as runShellCommand. Used for external coding agents. */
 function runArgvCommand(file: string, args: string[], cwd: string, env: Record<string, string>, timeoutMs: number, signal?: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   return new Promise((resolve) => {
-    const child = cp.spawn(file, args, { cwd, shell: false, windowsHide: true, env: { ...process.env, ...env } });
+    const child = cp.spawn(file, args, { cwd, shell: false, windowsHide: true, env: { ...createSanitizedChildEnvironment(), ...env } });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
