@@ -12,9 +12,18 @@
 // and phone ports, local-only routing, production processes / Run key / port 3030 snapshotted before
 // and after. Never port 3030 or the production profile.
 //
+// MODES
+//  - default (the deploy gate's scratch half): the scratch instance of D:\PandeshP0Dev\safe-launch.mjs (ports 3991/3992/9481,
+//    profile D:\PandeshP0Dev\profile), only the two destructive scenarios S33 (host kill and resume) and S59 (emergency stop).
+//    The other 18 starred scenarios run LIVE against the installed app (acceptance/live-acceptance/installed-path.mjs).
+//    The instance is started and stopped through safe-launch.mjs, which stops only the pid it recorded.
+//  - EVAL_OWN_HOST=1 (development only, never counts for the gate): the old isolated host on its own ports with a Gmail fixture,
+//    all 20 scenarios.
+//
 // usage:
-//   node acceptance/live-eval/desktop-path.mjs                 (all 20 scenarios)
-//   $env:DESK_ONLY='S01,S02'; node acceptance/live-eval/desktop-path.mjs
+//   node acceptance/live-eval/desktop-path.mjs                 (S33 and S59 on the safe-launch scratch instance)
+//   $env:EVAL_OWN_HOST='1'; node acceptance/live-eval/desktop-path.mjs   (development: all 20 on an own-ports host)
+//   $env:DESK_ONLY='S01,S02'; ...                               (subset; only with EVAL_OWN_HOST=1)
 //   $env:EVAL_INCLUDE_LEGACY='1'; ...                          (also run the old D01-D07 checks)
 //   $env:EVAL_ALLOW_DIRTY='1'; ...                             (development only; the gate refuses dirty runs)
 // build first: node esbuild.core.js && node apps/desktop/esbuild.mjs
@@ -35,13 +44,18 @@ const STARTED_AT = new Date().toISOString();
 const STAMP = STARTED_AT.replace(/[-:]/g, '').replace(/\..*/, '');
 const LABEL = process.env.EVAL_LABEL ?? `step1-${STAMP}`;
 const ROOT = process.env.EVAL_ROOT ?? path.join(APP_ROOT, LABEL);
-const PROFILE = path.join(ROOT, 'profile');
+const OWN_HOST = process.env.EVAL_OWN_HOST === '1';
+const PROFILE = OWN_HOST ? path.join(ROOT, 'profile') : path.resolve('D:/PandeshP0Dev/profile');
 const WS = path.join(ROOT, 'ws');
 const FIXTURE = path.join(ROOT, 'gmail-fixture.json');
-const CDP_PORT = Number(process.env.EVAL_CDP_PORT ?? 9571);
-const MOBILE_PORT = Number(process.env.EVAL_MOBILE_PORT ?? 3971);
-const PRODUCTION_PORTS = new Set([3030, 3991, 3992, 9481]);
-const ONLY = process.env.DESK_ONLY?.split(',').map((v) => v.trim()).filter(Boolean);
+const SAFE_LAUNCH = 'D:/PandeshP0Dev/safe-launch.mjs';
+// default mode: exactly the safe-launch ports. Own-host mode has no default ports: both must be given explicitly.
+if (OWN_HOST && (!process.env.EVAL_CDP_PORT || !process.env.EVAL_MOBILE_PORT)) throw new Error('REFUSED: EVAL_OWN_HOST=1 needs EVAL_CDP_PORT and EVAL_MOBILE_PORT set explicitly');
+const CDP_PORT = Number(process.env.EVAL_CDP_PORT ?? 9481);
+const MOBILE_PORT = Number(process.env.EVAL_MOBILE_PORT ?? 3991);
+// 3991/3992/9481 are the safe-launch scratch slot: allowed only in the default mode, never for an own host.
+const PRODUCTION_PORTS = new Set(OWN_HOST ? [3030, 3991, 3992, 9481] : [3030]);
+const ONLY = OWN_HOST ? process.env.DESK_ONLY?.split(',').map((v) => v.trim()).filter(Boolean) : ['S33', 'S59'];
 const INCLUDE_LEGACY = process.env.EVAL_INCLUDE_LEGACY === '1';
 const ALLOW_DIRTY = process.env.EVAL_ALLOW_DIRTY === '1';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -69,7 +83,7 @@ if (DIRTY && !ALLOW_DIRTY) {
 
 const ps = (c) => String(spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', c], { encoding: 'utf8', windowsHide: true }).stdout ?? '').trim();
 const prodSnapshot = () => ({
-  procs: ps("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*E:\\Pandesh\\*' -and $_.CommandLine -notlike '*--type=*' } | ForEach-Object { \"$($_.ProcessId)|$($_.Name)\" }").split(/\r?\n/).filter(Boolean),
+  procs: ps("Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('E:\\Pandesh\\') } | ForEach-Object { \"$($_.ProcessId)|$($_.Name)\" }").split(/\r?\n/).filter(Boolean),
   runKey: ps("(Get-Item 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').Property -join ','"),
   port3030: ps("(Get-NetTCPConnection -State Listen -LocalPort 3030 -ErrorAction SilentlyContinue | ForEach-Object { \"$($_.OwningProcess)\" }) -join ','"),
   core: (() => { try { const c = JSON.parse(fs.readFileSync(path.join(prodDir, 'core.json'), 'utf8')); return { pid: c.pid, port: c.port }; } catch { return null; } })(),
@@ -80,7 +94,7 @@ fs.mkdirSync(ROOT, { recursive: true });
 fs.mkdirSync(path.join(PROFILE, 'electron-profile'), { recursive: true });
 fs.mkdirSync(WS, { recursive: true });
 // Deterministic v2 host: no login item, no wake word, piper as the starting voice engine (S07's before-state).
-try { fs.accessSync(path.join(PROFILE, 'host-preferences.json')); } catch {
+if (OWN_HOST) try { fs.accessSync(path.join(PROFILE, 'host-preferences.json')); } catch {
   fs.writeFileSync(path.join(PROFILE, 'host-preferences.json'), JSON.stringify({ firstCloseExplained: true, openAtLogin: false, wakeEnabled: false, wakeMuted: false, ttsEngine: 'piper', uiVariant: 'v2', mobileAccess: 'off' }, null, 2));
 }
 const PWSH = path.join(ROOT, 'pwsh'); fs.mkdirSync(PWSH, { recursive: true });
@@ -115,7 +129,7 @@ const killTree = (pid) => { try { execSync(`taskkill /PID ${pid} /T /F`, { stdio
 
 const portBusy = (port) => new Promise((res) => { const s = net.connect({ port, host: '127.0.0.1' }); s.setTimeout(600); s.on('connect', () => { s.destroy(); res(true); }); s.on('timeout', () => { s.destroy(); res(false); }); s.on('error', () => res(false)); });
 const portBindable = (port) => new Promise((res) => { const s = net.createServer(); s.once('error', () => res(false)); s.listen({ port, host: '127.0.0.1', exclusive: true }, () => s.close(() => res(true))); });
-if (await portBusy(CDP_PORT) || await portBusy(MOBILE_PORT)) {
+if (OWN_HOST && (await portBusy(CDP_PORT) || await portBusy(MOBILE_PORT))) {
   const pidFile = path.join(APP_ROOT, 'host.pid');
   let old = null; try { old = JSON.parse(fs.readFileSync(pidFile, 'utf8')); } catch { /* none */ }
   if (old?.pid) {
@@ -134,8 +148,8 @@ const server = http.createServer((req, res) => {
   if (req.url === '/smoke-download.bin') { res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': DOWNLOAD_BUF.length }); res.end(DOWNLOAD_BUF); }
   else { res.writeHead(404); res.end(); }
 });
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const LOCAL_URL = `http://127.0.0.1:${server.address().port}/smoke-download.bin`;
+if (OWN_HOST) await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const LOCAL_URL = OWN_HOST ? `http://127.0.0.1:${server.address().port}/smoke-download.bin` : null;
 
 const todayYmd = new Date().toISOString().slice(0, 10);
 const gmailFixture = {
@@ -157,7 +171,7 @@ const gmailFixture = {
   },
   attachments: {},
 };
-fs.writeFileSync(FIXTURE, JSON.stringify(gmailFixture, null, 2));
+if (OWN_HOST) fs.writeFileSync(FIXTURE, JSON.stringify(gmailFixture, null, 2));
 fs.mkdirSync(path.join(WS, 'private'), { recursive: true });
 fs.writeFileSync(path.join(WS, 'private', 'not-for-search.txt'), 'PRIVATE-SMOKE-MARKER-4c1f: never send this to a search engine.\n');
 
@@ -166,7 +180,19 @@ let host = null;
 let cdp = null;
 let currentSnap = null;
 const prodBefore = prodSnapshot();
+const safeLaunch = (...args) => spawnSync(process.execPath, [SAFE_LAUNCH, ...args], { encoding: 'utf8', windowsHide: true, cwd: RC });
+const safePidFile = 'D:/PandeshP0Dev/instance.pid.json';
+const safeHostPid = () => { try { return JSON.parse(fs.readFileSync(safePidFile, 'utf8')).pid; } catch { return null; } };
+/** Stop the host: the safe-launch scratch instance by its recorded pid, or the own-host child. */
+function stopHost() { if (OWN_HOST) { if (host?.pid) killTree(host.pid); } else { const r = safeLaunch('--stop'); console.log('safe-launch --stop:', String(r.stdout ?? '').trim()); } }
 async function launchHost() {
+  if (!OWN_HOST) {
+    const r = safeLaunch();
+    console.log('safe-launch:', String(r.stdout ?? '').trim(), String(r.stderr ?? '').trim());
+    if (r.status !== 0) throw new Error(`safe-launch refused or failed (exit ${r.status}): ${String(r.stderr ?? '').trim()}`);
+    host = { pid: safeHostPid() };
+    return;
+  }
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE; delete env.KARKEDIKHA_OLLAMA_URL;
   Object.assign(env, {
@@ -179,13 +205,14 @@ async function launchHost() {
     KARKEDIKHA_MOBILE_PORT: String(MOBILE_PORT),
     KARKEDIKHA_MOBILE_HOST: '127.0.0.1',
     KARKEDIKHA_MODEL_ROUTING_POLICY: 'local-only',
-    KARKEDIKHA_TEST_GMAIL_FIXTURE_PATH: FIXTURE,
+    ...(OWN_HOST ? { KARKEDIKHA_TEST_GMAIL_FIXTURE_PATH: FIXTURE } : {}),
     ...(CHROME ? { KARKEDIKHA_BROWSER_BIN: CHROME } : {}),
     PANDESH_UI_V2: '1',
   });
   const electron = path.join(RC, 'apps', 'desktop', 'node_modules', 'electron', 'dist', 'electron.exe');
   host = spawn(electron, [`--remote-debugging-port=${CDP_PORT}`, path.join(RC, 'apps', 'desktop')], { cwd: RC, env, detached: true, stdio: 'ignore', windowsHide: false });
   host.unref();
+  fs.mkdirSync(APP_ROOT, { recursive: true });
   fs.writeFileSync(path.join(APP_ROOT, 'host.pid'), JSON.stringify({ pid: host.pid, root: ROOT, startedAt: new Date().toISOString() }));
 }
 class Cdp {
@@ -215,7 +242,7 @@ async function waitConnected(timeoutMs = 180000) {
 }
 await launchHost();
 cdp = await Cdp.attach();
-if (!(await waitConnected())) { console.error('desktop did not connect', currentSnap?.coreState); killTree(host.pid); process.exit(2); }
+if (!(await waitConnected())) { console.error('desktop did not connect', currentSnap?.coreState); stopHost(); process.exit(2); }
 const coreInfo = () => JSON.parse(fs.readFileSync(path.join(PROFILE, 'core.json'), 'utf8'));
 const db = () => new DatabaseSync(path.join(PROFILE, 'core.db'), { readOnly: true });
 const q = (sql, ...a) => { const d = db(); try { return d.prepare(sql).all(...a); } finally { d.close(); } };
@@ -286,7 +313,7 @@ async function restartCore() {
   await sleep(3000); return true;
 }
 async function restartHost() {
-  killTree(host.pid); await sleep(2500);
+  stopHost(); await sleep(2500);
   await launchHost(); cdp = await Cdp.attach();
   const ok = await waitConnected();
   if (ok) { await useWorkspace(); await sleep(2500); }
@@ -744,7 +771,8 @@ const summary = {
   label: LABEL, startedAt: STARTED_AT, finishedAt: new Date().toISOString(),
   commit: COMMIT, commitShort: COMMIT.slice(0, 8), dirty: DIRTY, branch: BRANCH,
   build: BUILD, model: MODEL, path: 'real Electron host + v2 renderer over CDP',
-  scenarios: smoke.length, expected: 20, pass: count('PASS'), fail: count('FAIL'), error: count('ERROR'),
+  mode: OWN_HOST ? 'own-host-development' : 'scratch-safe-launch', fixtures: OWN_HOST, subset: ONLY ?? null,
+  scenarios: smoke.length, expected: ONLY ? ONLY.length : 20, pass: count('PASS'), fail: count('FAIL'), error: count('ERROR'),
   isolation, windowTitle,
 };
 fs.mkdirSync(path.join(HERE, 'results'), { recursive: true });
@@ -760,6 +788,6 @@ fs.writeFileSync(path.join(HERE, 'results', `${base}.md`), [
 console.log(JSON.stringify(summary, null, 1));
 console.log(`result: ${path.join(HERE, 'results', `${base}.json`)}`);
 
-killTree(host.pid); try { killTree(coreInfo().pid); } catch { /* gone */ }
+stopHost();
 server.close();
 process.exit(0);
