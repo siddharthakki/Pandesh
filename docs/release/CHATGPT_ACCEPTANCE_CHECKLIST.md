@@ -9,7 +9,7 @@ Nothing here runs until the owner says so. Production Build 187 (`E:\Pandesh`), 
 | 3975 | `tunnel-client.exe` (58528) | the OLD launcher: its parent is the launcher's PowerShell (15836, window opened from cmd 33448) |
 | 3973 / 3974 | `node.exe` gateway (47196) | the OLD connector path: started by the assistant to replace the launcher's gateway (the launcher's own gateway was replaced after the CSP fix); not a child of the launcher |
 | 3961/3962/9483 | isolated Build 188 (host 46468, Core 25252) | the isolated test instance the live gateway talks to (Core 3962) |
-| 3030 | `electron.exe` (7280) from `D:\PandeshRelease188\dist\pandesh-installer-staging` | **NOT `E:\Pandesh`.** A Build 188 staging payload was started at 13:13 today on the real profile (`C:\Users\siddh\AppData\Local\KarkeDikha\desktop`). The assistant did not start it. See the report. |
+| 3030 | `electron.exe` (7280) from `D:\PandeshRelease188\dist\pandesh-installer-staging` | **NOT `E:\Pandesh`.** A Build 188 staging payload was started at 13:13 today on the real profile (`C:\Users\owner\AppData\Local\KarkeDikha\desktop`). The assistant did not start it. See the report. |
 
 ### How to stop ONLY the old launcher's processes (do this yourself, in this order)
 1. In the launcher's PowerShell window press Ctrl+C. Its `finally` block stops the tunnel-client and its own (already replaced) gateway; it does not stop the isolated Build 188 because it did not start it.

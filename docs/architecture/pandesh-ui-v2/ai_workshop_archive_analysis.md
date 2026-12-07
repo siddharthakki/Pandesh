@@ -1,6 +1,6 @@
 # AI Workshop archives — inventory, n8n analysis and Reuse / Adapt / Reject matrix
 
-Inputs (user-provided, untrusted): `C:\Users\siddh\Downloads\AI-Workshop-n8n-Workflows.zip` (241,594 B) and `C:\Users\siddh\Downloads\AI-Workshop-All-Prompt-Packs.zip` (15,375,660 B). Extracted into isolated scratch folders; nothing was imported, installed, executed, or copied into the repository.
+Inputs (user-provided, untrusted): `C:\Users\owner\Downloads\AI-Workshop-n8n-Workflows.zip` (241,594 B) and `C:\Users\owner\Downloads\AI-Workshop-All-Prompt-Packs.zip` (15,375,660 B). Extracted into isolated scratch folders; nothing was imported, installed, executed, or copied into the repository.
 
 ## 1. Inventory
 

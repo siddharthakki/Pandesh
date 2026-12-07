@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 
@@ -25,7 +26,7 @@ export interface ImageStudioServiceOptions {
 }
 
 const DEFAULT_STUDIO_ROOT = 'C:\\Projects\\ImageGeneration';
-const DEFAULT_COMFY_ROOT = 'C:\\Users\\siddh\\ComfyUI-Installs\\ComfyUI\\ComfyUI';
+const DEFAULT_COMFY_ROOT = path.join(os.homedir(), 'ComfyUI-Installs', 'ComfyUI', 'ComfyUI');
 /** The standalone Studio app's own browser UI (distinct from its :8989 JSON API also used above). */
 export const IMAGE_STUDIO_APP_URL = 'http://127.0.0.1:8989/';
 

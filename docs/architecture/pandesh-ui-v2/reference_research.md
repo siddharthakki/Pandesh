@@ -94,4 +94,4 @@ Sources are product documentation and public behaviour known as of 2026; items m
 - YouTube (titles only): https://www.youtube.com/watch?v=ud7wzdiM0gk · https://www.youtube.com/watch?v=mitzci4FsOg · https://www.youtube.com/watch?v=OTb1DR47LSo · https://www.youtube.com/watch?v=BgpRjk4Yoqk
 - Metricool API (third-party guide): https://tygartmedia.com/metricool-api-guide/ ; Metricool scheduling help: https://help.metricool.com/scheduling-and-publishing-options-and-requirements-crtqp
 - OpenClaw architecture (secondary): https://agentic-ai.readthedocs.io/en/latest/AgentPlatforms/openclaw/ ; https://dev.to/ialijr/lessons-from-openclaws-architecture-for-agent-builders-1j93
-- Local archives: `C:\Users\siddh\Downloads\AI-Workshop-All-Prompt-Packs.zip`, `C:\Users\siddh\Downloads\AI-Workshop-n8n-Workflows.zip` (see `ai_workshop_archive_analysis.md`)
+- Local archives: `C:\Users\owner\Downloads\AI-Workshop-All-Prompt-Packs.zip`, `C:\Users\owner\Downloads\AI-Workshop-n8n-Workflows.zip` (see `ai_workshop_archive_analysis.md`)

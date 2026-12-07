@@ -35,7 +35,7 @@ describe('System management governed capability', () => {
       identityProvider: async (pid: number) => ({
         pid,
         alive: true,
-        executablePath: 'C:\\Users\\siddh\\dev\\server.exe',
+        executablePath: 'C:\\Users\\owner\\dev\\server.exe',
         creationTimeMs: 1_700_000_000_000,
         commandLine: 'server.exe',
       }),
@@ -52,14 +52,14 @@ describe('System management governed capability', () => {
       identityProvider: async (pid: number) => ({
         pid,
         alive: true,
-        executablePath: 'C:\\Users\\siddh\\dev\\server.exe',
+        executablePath: 'C:\\Users\\owner\\dev\\server.exe',
         creationTimeMs: 1_700_000_000_000,
         commandLine: 'server.exe',
       }),
     });
     const prepared = await adapter.prepare!('system_kill_process', { pid: 1234 });
     expect(prepared.targetCreatedAtMs).toBe(1_700_000_000_000);
-    expect(prepared.targetExecutablePath).toBe('C:\\Users\\siddh\\dev\\server.exe');
+    expect(prepared.targetExecutablePath).toBe('C:\\Users\\owner\\dev\\server.exe');
   });
 
   it('refuses to kill a process whose identity cannot be read', async () => {
@@ -81,13 +81,13 @@ describe('System management governed capability', () => {
       identityProvider: async (pid: number) => ({
         pid,
         alive: true,
-        executablePath: 'C:\\Users\\siddh\\dev\\other.exe',
+        executablePath: 'C:\\Users\\owner\\dev\\other.exe',
         creationTimeMs: 1_700_000_999_999,
         commandLine: 'other.exe',
       }),
     });
     const result = await adapter.run(
-      { name: 'system_kill_process', arguments: { pid: 1234, targetCreatedAtMs: 1_700_000_000_000, targetExecutablePath: 'C:\\Users\\siddh\\dev\\server.exe' } },
+      { name: 'system_kill_process', arguments: { pid: 1234, targetCreatedAtMs: 1_700_000_000_000, targetExecutablePath: 'C:\\Users\\owner\\dev\\server.exe' } },
       { cwd: process.cwd() },
     );
     expect(result.status).toBe('failed');

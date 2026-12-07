@@ -116,7 +116,7 @@ describe('Process ownership verification boundary', () => {
   it('refuses when the pid now runs a different executable', () => {
     const verdict = verifyProcessOwnership({
       expectation: { pid: 4242, creationTimeMs: 1_700_000_000_000, executablePath: 'C:\\Program Files\\Pandesh\\runtime\\node.exe' },
-      identity: identity({ executablePath: 'C:\\Users\\siddh\\dev\\server.exe' }),
+      identity: identity({ executablePath: 'C:\\Users\\owner\\dev\\server.exe' }),
       provenance: provenance(),
       currentOwnerToken: OWNER,
     });

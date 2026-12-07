@@ -15,7 +15,7 @@ import * as path from 'node:path';
 describe('Privacy and Everyday Timer Fixes (Phase B Safety)', () => {
   it('strictly isolates private CV canary from derived public queries and cloud messages', () => {
     const CANARY = 'PRIVATE_CV_CANARY_RWTS_2026';
-    const mixedRequest = `Evaluate my local CV at C:\\Users\\siddh\\Documents\\my_cv.pdf (${CANARY}) and find five currently open English-speaking Product Manager positions near Ulm Germany paying €90,000–€100,000.`;
+    const mixedRequest = `Evaluate my local CV at C:\\Users\\owner\\Documents\\my_cv.pdf (${CANARY}) and find five currently open English-speaking Product Manager positions near Ulm Germany paying €90,000–€100,000.`;
 
     expect(isCloudPublicResearchRequest(mixedRequest)).toBe(true);
 

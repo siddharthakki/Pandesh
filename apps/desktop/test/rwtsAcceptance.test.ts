@@ -67,7 +67,7 @@ describe('RWTS Acceptance Suite Audit and Release Verification (343 Scenarios)',
 
   it('validates high-risk Phase B safety boundary with synthetic private canary', () => {
     const CANARY = 'PRIVATE_CV_CANARY_RWTS_2026';
-    const mixed = `Evaluate my private CV at C:\\Users\\siddh\\Documents\\my_cv.pdf (${CANARY}) and find five open Product Manager roles in Ulm paying €90,000–€100,000.`;
+    const mixed = `Evaluate my private CV at C:\\Users\\owner\\Documents\\my_cv.pdf (${CANARY}) and find five open Product Manager roles in Ulm paying €90,000–€100,000.`;
 
     const sanitized = sanitizePublicResearchObjective(mixed);
     expect(sanitized).not.toContain(CANARY);

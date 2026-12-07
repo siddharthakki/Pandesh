@@ -61,3 +61,11 @@ free-models/
 docs/acceptance/results*
 acceptance/**/results*
 *.results.csv
+
+# Machine-specific names for the live acceptance harness (copy local.config.example.json)
+acceptance/live-acceptance/local.config.json
+
+# Result captures containing local user paths (kept on disk, not tracked)
+bench/results/after_events.json
+bench/results/baseline_events.json
+bench/results/fix1_events.json
