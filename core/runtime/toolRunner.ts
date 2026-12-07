@@ -133,6 +133,18 @@ export interface ToolExecutionResult {
   activity?: ToolActivity;
   /** Verified completion: the tool's read-back of what it persisted (same shape as turnOutcome's CallVerification). */
   verification?: { ok: boolean; checks: Array<{ name: string; ok: boolean; detail?: string }>; coversObjective?: boolean; detail?: string };
+  /**
+   * Core-internal structured data from a connector call. `output` stays the
+   * model-readable text; this is what a multi-account wrapper must not hide
+   * from Core's own readers (brief, follow-ups, obligation scans).
+   */
+  connectorAccounts?: Array<{
+    accountEmail: string;
+    accountLabel: string;
+    ok: boolean;
+    data?: unknown;
+    reason?: string;
+  }>;
   /** Research tools: every fetched source with its full readable text, persisted by Core (core/domain/researchProvenance.ts). */
   researchProvenance?: {
     query: string;

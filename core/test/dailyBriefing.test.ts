@@ -300,4 +300,15 @@ describe('repeatability and honesty', () => {
     expect(briefing.nextAction.text).toContain('AI Collusion Research Sprint');
     expect(briefing.nextAction.basis).toContain('[Gmail m1]');
   });
+
+  it('keeps the account each merged message came from', async () => {
+    const merged = yesterdaysItems.map((message, index) => ({
+      ...message,
+      account: index === 0 ? 'Personal (me@gmail.com)' : 'Work (me@company.com)',
+    }));
+    const briefing = await buildDailyBriefing(db, { nowMs: NOW, timeZone: TZ, read: fakeReader({ inbox: merged }) });
+    const text = renderDailyBriefing(briefing);
+    expect(text).toContain('via Personal (me@gmail.com)');
+    expect(text).toContain('via Work (me@company.com)');
+  });
 });

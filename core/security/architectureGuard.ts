@@ -31,6 +31,12 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   // tree, terminates it with the platform tree primitive and VERIFIES that
   // the processes are gone. Every "stop the work" path uses it.
   'core/runtime/processTree.ts',
+  // Build 291: stops a registered project's own dev server with a fixed
+  // `taskkill /PID <pid> /T /F` argv (no shell, nothing from a model) and only
+  // after the shared ownership boundary has verified the pid is the process
+  // Pandesh started. Missed from this allowlist in the Build 291 change; the
+  // guard failed until it was recorded here.
+  'core/runtime/portManager.ts',
 
   // Core quarantined / platform capabilities
   'core/attachments/audioProcessing.ts',

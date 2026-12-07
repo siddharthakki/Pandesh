@@ -28,7 +28,7 @@ import type { EventBroadcaster } from '../ws/broadcaster';
 import { appendMessage, createConversation } from '../domain/conversations';
 import { claimRoutineDelivery, completeRoutineDelivery, releaseRoutineDelivery } from '../domain/assistantRoutine';
 import { listDueCommitments, updateCommitmentStatus, type CommitmentRecord } from '../domain/commitments';
-import { getGmailAccountEmail } from './connectors/gmailAccessTokenStore';
+import { getGmailAccountEmail, listGoogleAccounts } from './connectors/gmailAccessTokenStore';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { nowIso } from '../domain/ids';
 import type { ConnectorAdapter } from './connectors/connectorCapability';
@@ -85,7 +85,13 @@ export async function checkForReply(
     ? ((read.data as { messages: Array<Record<string, unknown>> }).messages)
     : [];
   const account = (getGmailAccountEmail() ?? '').trim().toLowerCase();
-  if (!account) {
+  const ownAddresses = new Set(
+    listGoogleAccounts()
+      .map((entry) => entry.accountEmail.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (account) ownAddresses.add(account);
+  if (!ownAddresses.size) {
     // Without the signed-in address there is no way to tell the other party's
     // reply from the user's own message. Saying "no reply yet" here would be a
     // guess, so the check reports that it could not be made instead.
@@ -103,7 +109,7 @@ export async function checkForReply(
   for (const message of messages) {
     const from = typeof message.from === 'string' ? message.from : '';
     const fromAddress = (from.match(/<([^>]+)>/)?.[1] ?? from).trim().toLowerCase();
-    if (account && fromAddress === account) continue; // the user's own message
+    if (ownAddresses.has(fromAddress)) continue; // the user's own message, from any connected account
     const receivedAt = typeof message.receivedAt === 'string' ? message.receivedAt : null;
     const receivedMs = receivedAt ? Date.parse(receivedAt) : Number.NaN;
     if (Number.isFinite(since) && Number.isFinite(receivedMs) && receivedMs < since) continue; // older than the promise
@@ -123,8 +129,10 @@ function followUpLine(commitment: CommitmentRecord, check: ReplyCheck, zone: str
   if (check.replied) {
     return `- ${commitment.title}${subject} — answered${check.repliedBy ? ` by ${check.repliedBy}` : ''}${check.repliedAt ? ` on ${formatDay(check.repliedAt, zone)}` : ''}. Closed.`;
   }
-  const reason = check.reason ? ` (could not check: ${check.reason})` : '';
-  return `- ${commitment.title}${subject}${due} — no reply yet${reason}.`;
+  // "I could not look" must never be written as "no reply yet": the first is a
+  // fact about Pandesh, the second is a fact about the other person.
+  if (check.reason) return `- ${commitment.title}${subject}${due} — could not check (${check.reason}). The promise is still open.`;
+  return `- ${commitment.title}${subject}${due} — no reply yet.`;
 }
 
 function formatDay(iso: string, zone: string): string {
@@ -195,15 +203,10 @@ export async function runFollowUpCheck(
         lines.push(followUpLine(commitment, check, zone));
         continue;
       }
-      outstanding.push(commitment.id);
-      if (check.reason) {
-        // The promise could not be checked (Gmail not connected, no permission).
-        // It is still reported, but it must not claim a delivery slot it did
-        // not use, and it must not read as "no reply yet" when the truth is
-        // "I could not look".
-        lines.push(followUpLine(commitment, check, zone));
-        continue;
-      }
+      // A check that could not be made claims the same once-a-day slot as a
+      // readable check. Otherwise an unreadable thread would post every minute
+      // (the 2026-11-24 pattern). "I could not look" is not "no reply yet",
+      // but the user still needs to hear it only once a day.
       const occurrenceKey = `${FOLLOW_UP_ROUTINE_ID}:${commitment.id}:${new Date(nowMs).toISOString().slice(0, 10)}`;
       if (!claimRoutineDelivery(db, FOLLOW_UP_ROUTINE_ID, occurrenceKey)) {
         // Already reported today. Say nothing again — the promise is still
@@ -211,6 +214,7 @@ export async function runFollowUpCheck(
         continue;
       }
       claimed.push({ key: occurrenceKey, commitmentId: commitment.id });
+      outstanding.push(commitment.id);
       lines.push(followUpLine(commitment, check, zone));
     }
   } finally {
@@ -224,40 +228,52 @@ export async function runFollowUpCheck(
     return { satisfied, outstanding, delivered: false, reason: 'nothing to report' };
   }
 
-  const conversationId = findOrCreateFollowUpConversation(db);
-  const markdown = [
-    '**Follow-ups**',
-    '',
-    ...lines,
-    '',
-    `_Checked ${formatDay(new Date(nowMs).toISOString(), zone)}. Nothing was sent on your behalf._`,
-  ].join('\n');
-  const message = appendMessage(db, conversationId, {
-    role: 'assistant',
-    content: markdown,
-    actor: ACTOR,
-    clientId: CLIENT_ID,
-  });
-  for (const entry of claimed) {
-    completeRoutineDelivery(db, FOLLOW_UP_ROUTINE_ID, entry.key, { conversationId, messageId: message.id });
+  let delivery: { conversationId: string; messageId: string; event: ReturnType<typeof recordRuntimeEvent> };
+  try {
+    delivery = db.transaction(() => {
+      const conversationId = findOrCreateFollowUpConversation(db);
+      const markdown = [
+        '**Follow-ups**',
+        '',
+        ...lines,
+        '',
+        `_Checked ${formatDay(new Date(nowMs).toISOString(), zone)}. Nothing was sent on your behalf._`,
+      ].join('\n');
+      const message = appendMessage(db, conversationId, {
+        role: 'assistant',
+        content: markdown,
+        actor: ACTOR,
+        clientId: CLIENT_ID,
+      });
+      for (const entry of claimed) {
+        completeRoutineDelivery(db, FOLLOW_UP_ROUTINE_ID, entry.key, { conversationId, messageId: message.id });
+      }
+      const event = recordRuntimeEvent(db, {
+        domain: 'assistant_routine',
+        entityId: FOLLOW_UP_ROUTINE_ID,
+        eventType: 'follow_up_delivered',
+        actor: ACTOR,
+        clientId: CLIENT_ID,
+        idempotencyKey: `follow_up:${message.id}`,
+        metadata: {
+          conversationId,
+          messageId: message.id,
+          satisfied,
+          outstanding,
+          checkedAt: nowIso(),
+          title: 'A promise is still open',
+          body: `${outstanding.length} follow-up${outstanding.length === 1 ? '' : 's'} standing.`,
+        },
+      });
+      return { conversationId, messageId: message.id, event };
+    });
+  } catch (err) {
+    // The message was not written, so the day is not spent: give the claims
+    // back before the failure propagates.
+    for (const entry of claimed) releaseRoutineDelivery(db, FOLLOW_UP_ROUTINE_ID, entry.key);
+    throw err;
   }
-  const event = recordRuntimeEvent(db, {
-    domain: 'assistant_routine',
-    entityId: FOLLOW_UP_ROUTINE_ID,
-    eventType: 'follow_up_delivered',
-    actor: ACTOR,
-    clientId: CLIENT_ID,
-    metadata: {
-      conversationId,
-      messageId: message.id,
-      satisfied,
-      outstanding,
-      checkedAt: nowIso(),
-      title: 'A promise is still open',
-      body: `${outstanding.length} follow-up${outstanding.length === 1 ? '' : 's'} standing.`,
-    },
-  });
-  broadcaster.publishRuntime(event);
+  broadcaster.publishRuntime(delivery.event);
   return { satisfied, outstanding, delivered: true, reason: 'delivered' };
 }
 

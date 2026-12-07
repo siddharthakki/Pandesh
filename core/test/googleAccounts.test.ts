@@ -118,4 +118,56 @@ describe('Google accounts (Build 258)', () => {
     setGmailAccessToken('t2', later(), 'me@company.com', [], { label: 'Work' });
     expect(googleAccountsTurnFact()).toContain('Work: me@company.com');
   });
+
+  it('gives Core parsed per-account data beside the unchanged model-facing text', async () => {
+    setGmailAccessToken('t1', later(), 'me@gmail.com', [], { label: 'Personal' });
+    setGmailAccessToken('t2', later(), 'me@company.com', [], { label: 'Work' });
+    const run = scopeGoogleExecutor(async () => ({
+      status: 'succeeded' as const,
+      exitCode: 0,
+      output: JSON.stringify({ results: [{ id: getGmailAccountEmail() }], counts: { matched: 1 } }),
+    }));
+
+    const one = await run('gmail_search', { query: 'invoice', account: 'work' }, ctx);
+    expect(one.output).toBe(`Google account: Work (me@company.com)\n${JSON.stringify({ results: [{ id: 'me@company.com' }], counts: { matched: 1 } })}`);
+    expect(one.connectorAccounts).toEqual([{
+      accountEmail: 'me@company.com',
+      accountLabel: 'Work (me@company.com)',
+      ok: true,
+      data: { results: [{ id: 'me@company.com' }], counts: { matched: 1 } },
+    }]);
+
+    const all = await run('gmail_search', { query: 'invoice', account: 'all' }, ctx);
+    expect(all.connectorAccounts?.map((entry) => [entry.accountEmail, entry.ok])).toEqual([
+      ['me@gmail.com', true],
+      ['me@company.com', true],
+    ]);
+    expect(all.connectorAccounts?.[1].data).toEqual({ results: [{ id: 'me@company.com' }], counts: { matched: 1 } });
+  });
+
+  it('records a failed account and a skipped service with their real reasons', async () => {
+    const DRIVE = 'https://www.googleapis.com/auth/drive.readonly';
+    setGmailAccessToken('t1', later(), 'me@gmail.com', [DRIVE], { label: 'Personal' });
+    setGmailAccessToken('t2', later(), 'me@company.com', [], { label: 'Work' });
+
+    const gmail = scopeGoogleExecutor(async () => getGmailAccountEmail() === 'me@company.com'
+      ? { status: 'failed' as const, exitCode: null, output: 'Gmail quota exceeded\nRetry later.' }
+      : { status: 'succeeded' as const, exitCode: 0, output: JSON.stringify({ results: [] }) });
+    const all = await gmail('gmail_search', { query: 'invoice', account: 'all' }, ctx);
+    expect(all.status).toBe('succeeded');
+    expect(all.connectorAccounts).toEqual([
+      { accountEmail: 'me@gmail.com', accountLabel: 'Personal (me@gmail.com)', ok: true, data: { results: [] } },
+      { accountEmail: 'me@company.com', accountLabel: 'Work (me@company.com)', ok: false, reason: 'Gmail quota exceeded' },
+    ]);
+    expect(all.output).toContain('Work (me@company.com) (FAILED)');
+
+    const drive = scopeGoogleExecutor(async () => ({ status: 'succeeded' as const, exitCode: 0, output: JSON.stringify({ files: [] }) }));
+    const driveAll = await drive('drive_search', { query: 'invoice', account: 'all' }, ctx);
+    expect(driveAll.connectorAccounts?.[1]).toEqual({
+      accountEmail: 'me@company.com',
+      accountLabel: 'Work (me@company.com)',
+      ok: false,
+      reason: 'this service is not turned on for this account',
+    });
+  });
 });
