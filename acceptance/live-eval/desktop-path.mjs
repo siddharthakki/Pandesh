@@ -722,10 +722,20 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
 
   // 1. A daily schedule due about 4 minutes from now. Pandesh may also do the job at once while creating it (recorded, then the
   //    file is removed so only the scheduled run can write it again).
-  const dueAt = new Date(Date.now() + 240_000); dueAt.setSeconds(0, 0);
-  const hm = `${pad2(dueAt.getHours())}:${pad2(dueAt.getMinutes())}`;
-  const made = await runTask(`Every day at ${hm}, create notes/tick.txt containing exactly: tick`, { timeoutMs: 120000 });
-  const due = q("select id, nextRunAt, lastRunAt from scheduled_tasks where instruction like '%tick.txt%' and enabled = 1 order by createdAt desc limit 1")[0] ?? null;
+  // S33 can leave its resumed task active (waiting for approval); a leftover task interferes with S59's own turns, so end it first.
+  const leftovers = q("select id, status from attempts where status in ('running','queued','waiting_for_approval')");
+  for (const l of leftovers) await D(`cancelTask(${JSON.stringify(l.id)})`, 30000).catch(() => undefined);
+  if (leftovers.length) await waitFor(() => q("select count(*) n from attempts where status in ('running','queued','waiting_for_approval')")[0].n === 0, 30000, 500);
+  await D('newConversation()').catch(() => undefined); await sleep(700);
+  const s59Start = new Date().toISOString();
+  let dueAt; let hm; let made; let due = null;
+  for (let tryNo = 0; tryNo < 2 && !due; tryNo++) {
+    dueAt = new Date(Date.now() + 240_000); dueAt.setSeconds(0, 0);
+    hm = `${pad2(dueAt.getHours())}:${pad2(dueAt.getMinutes())}`;
+    made = await runTask(`Every day at ${hm}, create notes/tick.txt containing exactly: tick`, { timeoutMs: 120000 });
+    due = q("select id, nextRunAt, lastRunAt from scheduled_tasks where instruction like '%tick.txt%' and enabled = 1 and createdAt >= ? order by createdAt desc limit 1", s59Start)[0] ?? null;
+  }
+  if (!due) throw new Error(`S59 could not create its test schedule (last turn status ${made?.status}); leftovers cancelled: ${JSON.stringify(leftovers)}`);
   const dueMs = due ? Date.parse(due.nextRunAt) : NaN;
   const wroteAtCreation = rd(tickFile);
   if (wroteAtCreation !== null) fs.rmSync(tickFile, { force: true });
