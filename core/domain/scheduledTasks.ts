@@ -289,12 +289,17 @@ export function claimDueScheduledTasks(
     const lateness = now.getTime() - new Date(task.nextRunAt).getTime();
     const fire = lateness <= catchUpWindowMs(task);
     const at = nowIso();
+    // Compare-and-swap: the claim only counts if this caller is the one that moved the row off the nextRunAt it read. A second
+    // claimer (another tick, another Core on the same database) that read the same due row changes nothing and fires nothing.
+    // Live S59 on scratch (2026-12-07): one paused daily run became two attempts 15 ms apart after resume.
+    let changes: number | bigint;
     if (task.repeat === 'once') {
-      db.run('UPDATE scheduled_tasks SET enabled = 0, lastRunAt = ?, updatedAt = ? WHERE id = ? AND enabled = 1', [fire ? at : task.lastRunAt, at, task.id]);
+      changes = db.run('UPDATE scheduled_tasks SET enabled = 0, lastRunAt = ?, updatedAt = ? WHERE id = ? AND enabled = 1 AND nextRunAt = ?', [fire ? at : task.lastRunAt, at, task.id, task.nextRunAt]).changes;
     } else {
       const next = nextOccurrence(task, now).toISOString();
-      db.run('UPDATE scheduled_tasks SET nextRunAt = ?, lastRunAt = ?, updatedAt = ? WHERE id = ?', [next, fire ? at : task.lastRunAt, at, task.id]);
+      changes = db.run('UPDATE scheduled_tasks SET nextRunAt = ?, lastRunAt = ?, updatedAt = ? WHERE id = ? AND enabled = 1 AND nextRunAt = ?', [next, fire ? at : task.lastRunAt, at, task.id, task.nextRunAt]).changes;
     }
+    if (Number(changes) !== 1) continue;
     if (fire) claimed.push({ task, late: lateness > 120_000 });
     else onMissed?.(task, task.nextRunAt);
   }

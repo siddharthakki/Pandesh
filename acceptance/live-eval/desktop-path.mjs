@@ -780,7 +780,11 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
   const resumedAt = new Date().toISOString();
   const resumeState = await D('resumeEverything()', 30000).catch((e) => ({ error: String(e.message) }));
   const resumedInCore = flagRow()?.active === 0 && resumeState?.active === false;
-  const caughtUp = due ? await waitFor(() => (rd(tickFile) ?? '').trim().toLowerCase() === 'tick', 180_000, 3000) : false;
+  // The scheduled run asks for approval to write (the owner clicks it); approve cards while waiting, as runTask does.
+  const caughtUp = due ? await waitFor(async () => {
+    try { const s = await snap(); if (s?.pendingApproval) await D(`resolveApproval(${JSON.stringify(s.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined); } catch { /* host busy */ }
+    return (rd(tickFile) ?? '').trim().toLowerCase() === 'tick';
+  }, 180_000, 2000) : false;
   await sleep(65_000); // two more scheduler ticks: a duplicate run or a restarted task would appear here
   const afterResume = attemptRows(resumedAt);
   const tickRunsAfterResume = about(afterResume, /tick\.txt/i);
