@@ -63,6 +63,7 @@ const CAPABILITY_LABELS: Record<string, string> = {
   hermes: 'the Hermes specialist skills',
   bots: 'the owner\'s Bots (Inbox Assistant, PC Manager, AI Scout, Pandesh Engineer): asking one, creating one, and their recurring routines',
   weather: 'weather',
+  n8n: "the owner's local n8n workflows (find, run, read the result)",
   'capability-inventory': "this PC's capabilities",
   'pc-organizer': 'organizing folders',
   household: 'household records and the phone companion',

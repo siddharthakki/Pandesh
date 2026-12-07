@@ -24,6 +24,7 @@ import { settleAttemptsOnBoot, settleIdleCapabilityAnchorsOnBoot } from './domai
 import { retireUnprovenGrants } from './domain/grantProvenance';
 import { purgeExpiredResearchContent } from './domain/researchProvenance';
 import { createWeatherCapabilityAdapter } from './runtime/weatherCapability';
+import { createN8nCapabilityAdapter } from './runtime/n8nCapability';
 import { createFilesystemCapabilityAdapter } from './runtime/filesystemCapability';
 import { createNetworkDriveCapabilityAdapter } from './runtime/networkDriveCapability';
 import { createSystemManagementCapabilityAdapter } from './runtime/systemManagementCapability';
@@ -373,6 +374,8 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
     try { const u = new URL(value); return u.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(u.hostname) ? value : undefined; } catch { return undefined; }
   })();
 
+  // n8n (local, through its instance-level MCP server): four allowlisted tools; runs ask for approval unless the workflow is tagged pandesh-readonly.
+  const n8n = createN8nCapabilityAdapter();
   const registry = new GovernedCapabilityRegistry()
     .register(createWorkspaceCapabilityAdapter())
     .register(research)
@@ -396,6 +399,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
     .register(createOperatorCapabilityAdapter({ dataDir }))
     .register(createHermesSkillCapabilityAdapter())
     .register(createWeatherCapabilityAdapter())
+    .register(n8n)
     .register(createFilesystemCapabilityAdapter())
     .register(createNetworkDriveCapabilityAdapter())
     .register(createSystemManagementCapabilityAdapter())
@@ -419,6 +423,8 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
   // The plan capability reads the registry it is registered in (it checks a
   // declared plan against the capabilities that really exist), so it is
   // added last.
+  // Learn n8n's real health without blocking anything (never in tests: no PowerShell child, no network).
+  if (!process.env.VITEST) n8n.probeHealth().catch(() => {});
   registry.register(createExecutionPlanAdapter({ db, registry }));
   registry.register(createWishCapabilityAdapter({ db, dataDir }));
   if (github) {

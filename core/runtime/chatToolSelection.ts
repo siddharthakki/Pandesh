@@ -153,6 +153,10 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     purpose: 'weather and forecast',
     pattern: /\b(?:weather|forecast|temperature|rain\w*|snow\w*|sunny|umbrella|degrees|celsius)\b/i,
   },
+  n8n: {
+    purpose: "the owner's local n8n automations: find a workflow, see how it is triggered, run it and read the result",
+    pattern: /\bn8n\b|\b(?:run|trigger|execute|start|launch|find|list)\b[^.?!]{0,40}\bworkflows?\b|\bworkflows?\b[^.?!]{0,30}\b(?:in|on|from)\s+n8n\b/i,
+  },
   // Personal Context mission. Recall over precision: any message about the user, their plans, or what Pandesh did or
   // stored. Pure arithmetic or a general question does not pay for these two definitions (~400 tokens).
   personal: {
@@ -246,6 +250,7 @@ export const CAPABILITY_GROUP: Record<string, string> = {
   operator: 'pc',
   'ollama-management': 'models',
   weather: 'weather',
+  n8n: 'n8n',
   workshop: 'workshop',
   bots: 'bots',
 };
