@@ -23,24 +23,27 @@ const scratchFile = (name, { commit = C1, fail = [], dirty = false, finished = '
   data: { summary: { suite: SCRATCH_SUITE, commit, dirty, finishedAt: finished }, results: SCRATCH_ONLY.map((id) => row(id, fail.includes(id) ? 'FAIL' : 'PASS')) },
 });
 
+// Each live run pairs with its own scratch run (nearest finished at/after it, never reused), so tests supply two.
+const scratchPair = (name, o = {}) => [scratchFile(name.replace('.json', '-1.json'), { finished: '2026-12-07T10:30:00Z', ...o }), scratchFile(name.replace('.json', '-2.json'), { finished: '2026-12-07T11:30:00Z', ...o })];
+
 test('two live runs plus scratch results for the exact commit, 20 of 20: accepted', () => {
-  const r = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2', { finished: '2026-12-07T11:00:00Z' }), scratchFile('s1.json')] });
+  const r = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2', { finished: '2026-12-07T11:00:00Z' }), ...scratchPair('s1.json')] });
   assert.equal(r.accepted, true);
   assert.equal(r.passBoth, 20);
   assert.equal(r.agree, 20);
 });
 
 test('19 of 20 is enough, 18 of 20 is not (agreement counted per scenario across both runs)', () => {
-  const ok = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), scratchFile('s.json', { fail: [59] })] });
+  const ok = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), ...scratchPair('s.json', { fail: [59] })] });
   assert.equal(ok.passBoth, 19);
   assert.equal(ok.accepted, true);
-  const no = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), scratchFile('s.json', { fail: [59, 33] })] });
+  const no = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), ...scratchPair('s.json', { fail: [59, 33] })] });
   assert.equal(no.passBoth, 18);
   assert.equal(no.accepted, false);
 });
 
 test('two runs that disagree do not count the scenario; agreeing on a failure never accepts', () => {
-  const r = evaluateGate({ installed, files: [liveFile('r1', { fail: [10, 11] }), liveFile('r2', { fail: [10] }), scratchFile('s.json')] });
+  const r = evaluateGate({ installed, files: [liveFile('r1', { fail: [10, 11] }), liveFile('r2', { fail: [10] }), ...scratchPair('s.json')] });
   assert.equal(r.passBoth, 18);
   assert.equal(r.agree, 19); // 10 agreed (both FAIL), 11 disagreed
   assert.equal(r.accepted, false);
@@ -49,7 +52,7 @@ test('two runs that disagree do not count the scenario; agreeing on a failure ne
 });
 
 test('a live run for another commit is ignored: exact installed commit is required', () => {
-  const r = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2', { commit: C2 }), scratchFile('s.json')] });
+  const r = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2', { commit: C2 }), ...scratchPair('s.json')] });
   assert.equal(r.accepted, false);
   assert.equal(r.rejected.length, 1);
   assert.match(r.rejected[0].why, /installed is aaaaaaaa/);
@@ -58,7 +61,7 @@ test('a live run for another commit is ignored: exact installed commit is requir
 
 test('a live run against another build number, with a fixture, without cleanup or without a normal restart is refused', () => {
   for (const bad of [{ build: 293 }, { fixtures: true }, { cleanupOk: false }, { restored: false }, { mode: 'scratch' }]) {
-    const r = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2', bad), scratchFile('s.json')] });
+    const r = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2', bad), ...scratchPair('s.json')] });
     assert.equal(r.accepted, false, JSON.stringify(bad));
     assert.equal(r.rejected.length, 1, JSON.stringify(bad));
   }
@@ -67,14 +70,14 @@ test('a live run against another build number, with a fixture, without cleanup o
 test('aborted and development-subset runs are refused', () => {
   for (const extra of [{ aborted: 'busy' }, { subset: ['L01'] }]) {
     const bad = liveFile('r2'); Object.assign(bad.data.summary, extra);
-    const r = evaluateGate({ installed, files: [liveFile('r1'), bad, scratchFile('s.json')] });
+    const r = evaluateGate({ installed, files: [liveFile('r1'), bad, ...scratchPair('s.json')] });
     assert.equal(r.accepted, false);
     assert.equal(r.rejected.length, 1);
   }
 });
 
 test('the same run counted twice is not two runs', () => {
-  const r = evaluateGate({ installed, files: [liveFile('same'), { ...liveFile('same'), name: 'copy.json' }, scratchFile('s.json')] });
+  const r = evaluateGate({ installed, files: [liveFile('same'), { ...liveFile('same'), name: 'copy.json' }, ...scratchPair('s.json')] });
   assert.equal(r.accepted, false);
   assert.match(r.problems.join(' '), /found 1/);
 });
@@ -94,13 +97,13 @@ test('missing scratch results leave S33 and S59 MISSING, which is not a pass', (
 
 test('scratch results must be exact-commit, or differ only in harness/scripts/docs; dirty scratch runs are refused', () => {
   const drift = (a, b) => a === C1 && b === C2; // C2 differs from the installed commit in harness files only
-  const ok = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), scratchFile('s.json', { commit: C2 })], harnessOnlyDrift: drift });
+  const ok = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), ...scratchPair('s.json', { commit: C2 })], harnessOnlyDrift: drift });
   assert.equal(ok.accepted, true);
-  const strict = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), scratchFile('s.json', { commit: C2 })] });
+  const strict = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), ...scratchPair('s.json', { commit: C2 })] });
   assert.equal(strict.accepted, false);
-  const product = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), scratchFile('s.json', { commit: C2 })], harnessOnlyDrift: () => false });
+  const product = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), ...scratchPair('s.json', { commit: C2 })], harnessOnlyDrift: () => false });
   assert.equal(product.accepted, false);
-  const dirty = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), scratchFile('s.json', { dirty: true })] });
+  const dirty = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), ...scratchPair('s.json', { dirty: true })] });
   assert.equal(dirty.accepted, false);
 });
 
@@ -123,7 +126,7 @@ test('state: pending is recorded, accepted is not demoted by recording pending a
   const p = recordPending(null, installed, t);
   assert.equal(p.status, STATUS_PENDING);
   assert.equal(recordPending(p, installed, 'later').since, t);
-  const good = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), scratchFile('s.json')] });
+  const good = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), ...scratchPair('s.json')] });
   const acc = applyCheck(p, installed, good, t);
   assert.equal(acc.status, STATUS_ACCEPTED);
   assert.equal(recordPending(acc, installed, 'later').status, STATUS_ACCEPTED);
@@ -151,7 +154,7 @@ test('CLI: refuses (exit 2) without a result file, records pending (exit 3), nev
     fs.mkdirSync(path.join(dir, 'live')); fs.mkdirSync(path.join(dir, 'scratch'));
     fs.writeFileSync(path.join(dir, 'live', 'a.json'), JSON.stringify(liveFile('r1').data));
     fs.writeFileSync(path.join(dir, 'live', 'b.json'), JSON.stringify(liveFile('r2').data));
-    fs.writeFileSync(path.join(dir, 'scratch', 's.json'), JSON.stringify(scratchFile('s.json').data));
+    for (const [n, fin] of [['s1.json', '2026-12-07T10:30:00Z'], ['s2.json', '2026-12-07T11:30:00Z']]) fs.writeFileSync(path.join(dir, 'scratch', n), JSON.stringify(scratchFile(n, { finished: fin }).data));
     const ok = spawnSync(process.execPath, [script, ...common], { encoding: 'utf8' });
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
     const st2 = spawnSync(process.execPath, [script, ...common, '--status'], { encoding: 'utf8' });
@@ -165,13 +168,13 @@ test('non-gated extra scenarios (gated:false) never change the gate, in a separa
   const extraRow = (id, auditId, verdict = 'PASS') => ({ id, auditId, gated: false, verdict, ok: verdict === 'PASS' });
   // 1) an extras-only result file (its own suite) is ignored: two real runs still decide, a failing extra changes nothing
   const extrasFile = { name: 'extras-x.json', mtime: Date.parse('2026-12-07T12:00:00Z'), data: { summary: { suite: EXTRA_SUITE, runId: 'e1', finishedAt: '2026-12-07T12:00:00Z', install: { commit: C1, build: 294 }, cleanup: { ok: true }, safety: { productionRestored: true } }, results: [extraRow('CTX', 'CTX', 'FAIL'), extraRow('VOL1', 'VOL1'), extraRow('MON1', 'MON1', 'UNVERIFIABLE')] } };
-  const base = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), scratchFile('s.json')] });
-  const withExtras = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), scratchFile('s.json'), extrasFile] });
+  const base = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), ...scratchPair('s.json')] });
+  const withExtras = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), ...scratchPair('s.json'), extrasFile] });
   assert.equal(withExtras.accepted, base.accepted);
   assert.equal(withExtras.passBoth, base.passBoth);
   assert.equal(withExtras.rejected.length, 0, 'an extras file is not a rejected live file, it is simply not read');
   // 2) an extras-only file can never stand in for a live run
-  const alone = evaluateGate({ installed, files: [liveFile('r1'), extrasFile, scratchFile('s.json')] });
+  const alone = evaluateGate({ installed, files: [liveFile('r1'), extrasFile, ...scratchPair('s.json')] });
   assert.equal(alone.accepted, false);
   // 3) a gated:false row inside a live file is skipped even if its auditId were a starred number
   const v = verdictsOf({ results: [{ auditId: 1, gated: false, verdict: 'PASS', ok: true }, { auditId: 'CTX', gated: false, verdict: 'PASS', ok: true }, { auditId: 2, verdict: 'PASS', ok: true }] });
@@ -181,5 +184,22 @@ test('non-gated extra scenarios (gated:false) never change the gate, in a separa
   // 4) a PASS extras row does not rescue a failing gated scenario
   const failing = liveFile('r1', { fail: [1, 2] }); failing.data.results.push(extraRow('CTX', 'CTX'));
   const r2 = liveFile('r2', { fail: [1, 2] });
-  assert.equal(evaluateGate({ installed, files: [failing, r2, scratchFile('s.json')] }).accepted, false);
+  assert.equal(evaluateGate({ installed, files: [failing, r2, ...scratchPair('s.json')] }).accepted, false);
+});
+
+test('each live run pairs with a DISTINCT scratch run (nearest after it, never reused); the pairing is reported', () => {
+  const r1 = liveFile('r1', { finished: '2026-12-07T10:00:00Z' }); const r2 = liveFile('r2', { finished: '2026-12-07T12:00:00Z' });
+  const s1 = scratchFile('s-round1.json', { finished: '2026-12-07T10:30:00Z', fail: [33] });
+  const s2 = scratchFile('s-round2.json', { finished: '2026-12-07T12:30:00Z' });
+  const g = evaluateGate({ installed, files: [r1, r2, s2, s1] });
+  const row33 = g.table.find((t) => t.id === 33);
+  assert.equal(row33.run2, 'FAIL'); assert.equal(row33.run1, 'PASS'); // run1 = newer live run, run2 = older assert.equal(row33.passBoth, false);
+  assert.deepEqual(g.runs.map((r) => r.scratchFile.file), ['s-round2.json', 's-round1.json']);
+  assert.notEqual(g.runs[0].scratchFile.file, g.runs[1].scratchFile.file);
+  // a single scratch file can serve only one run; the other run's S33/S59 stay MISSING (not a pass)
+  const one = evaluateGate({ installed, files: [r1, r2, s1] });
+  assert.ok(['MISSING'].includes(one.table.find((t) => t.id === 59).run1) || ['MISSING'].includes(one.table.find((t) => t.id === 59).run2));
+  // a scratch result that finished before the live run is not "after" it
+  const before = evaluateGate({ installed, files: [r1, r2, scratchFile('early.json', { finished: '2026-12-07T09:00:00Z' })] });
+  assert.equal(before.table.find((t) => t.id === 33).run1, 'MISSING');
 });

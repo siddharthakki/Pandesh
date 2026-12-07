@@ -107,15 +107,27 @@ export function evaluateGate({ installed, files, minAgree = DEFAULT_MIN_AGREE, h
   for (const f of live) { if (seen.has(f.data.summary.runId)) continue; seen.add(f.data.summary.runId); runs.push(f); if (runs.length === 2) break; }
   if (runs.length < 2) problems.push(`need two live runs for commit ${installed.commit.slice(0, 8)}, found ${runs.length}`);
 
+  // Each live run pairs with its OWN scratch run (S33/S59): the nearest valid scratch result finished at or after that live run,
+  // never reused by the other run. Runs are paired oldest first so the earlier live run gets the earlier scratch result.
+  const fin = (x) => Date.parse(x.data.summary.finishedAt ?? 0) || x.mtime;
+  const usedScratch = new Set();
+  const ordered = [...runs].sort((x, y) => fin(x) - fin(y));
+  const pairing = new Map();
+  for (const r of ordered) {
+    const cand = scratch.filter((x) => !usedScratch.has(x.name) && fin(x) >= fin(r)).sort((x, y) => fin(x) - fin(y))[0] ?? null;
+    if (cand) usedScratch.add(cand.name);
+    pairing.set(r.name, cand);
+  }
   const perRun = runs.map((r) => {
     const v = verdictsOf(r.data);
     const used = [];
+    const s = pairing.get(r.name);
     for (const id of SCRATCH_ONLY) {
-      if (v.has(id)) continue;
-      const s = scratch.find((x) => verdictsOf(x.data).has(id));
-      if (s) { v.set(id, verdictsOf(s.data).get(id)); used.push({ id, file: s.name }); }
+      if (v.has(id) || !s) continue;
+      const sv = verdictsOf(s.data);
+      if (sv.has(id)) { v.set(id, sv.get(id)); used.push({ id, file: s.name, commit: s.data.summary.commit, finishedAt: s.data.summary.finishedAt ?? null }); }
     }
-    return { file: r.name, runId: r.data.summary.runId, verdicts: v, scratchUsed: used };
+    return { file: r.name, runId: r.data.summary.runId, finishedAt: r.data.summary.finishedAt ?? null, verdicts: v, scratchUsed: used, scratchFile: s ? { file: s.name, commit: s.data.summary.commit, finishedAt: s.data.summary.finishedAt ?? null } : null };
   });
 
   const table = STARRED.map((id) => {
@@ -127,7 +139,7 @@ export function evaluateGate({ installed, files, minAgree = DEFAULT_MIN_AGREE, h
   const passBoth = table.filter((t) => t.passBoth).length;
   const accepted = runs.length === 2 && problems.length === 0 && passBoth >= minAgree;
   if (runs.length === 2 && passBoth < minAgree) problems.push(`only ${passBoth} of ${STARRED.length} scenarios pass in both runs (need ${minAgree}); ${agree} agree`);
-  return { accepted, minAgree, passBoth, agree, total: STARRED.length, problems, rejected, runs: perRun.map((r) => ({ file: r.file, runId: r.runId, scratchUsed: r.scratchUsed })), table };
+  return { accepted, minAgree, passBoth, agree, total: STARRED.length, problems, rejected, runs: perRun.map((r) => ({ file: r.file, runId: r.runId, finishedAt: r.finishedAt, scratchFile: r.scratchFile, scratchUsed: r.scratchUsed })), table };
 }
 
 /** Read every *.json result file in the given directories (never throws; unreadable files are reported by name). */
