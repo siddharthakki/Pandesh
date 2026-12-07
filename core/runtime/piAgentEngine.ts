@@ -229,7 +229,6 @@ export const PARKED_RELEASE_AFTER_MS = 30_000;
 /** Build 248: the most model calls / tool calls one turn may make before it stops and reports how far it got. */
 export const PI_MAX_MODEL_CALLS_PER_TURN = 30;
 export const PI_MAX_TOOL_CALLS_PER_TURN = 80;
-/** The honest reply when a turn hit the step ceiling: what it did, that it is not finished, and how to go on. */
 /**
  * Whether a finished tool call failed. pi-agent-core reports a tool that THREW as a plain error-text result with the failure flag
  * on the hook context (`afterCtx.isError`), not on `result`: reading only `result.isError` recorded a thrown tool as succeeded.
@@ -238,6 +237,7 @@ export function toolCallFailed(afterCtx: { isError?: unknown; result?: { isError
   return afterCtx.isError === true || afterCtx.result?.isError === true;
 }
 
+/** The honest reply when a turn hit the step ceiling: what it did, that it is not finished, and how to go on. */
 export function stepCeilingReply(partial: string, ceiling: { modelCalls: number; toolCalls: number }, toolsRun: string[]): string {
   const counts = new Map<string, number>();
   for (const t of toolsRun) counts.set(t, (counts.get(t) ?? 0) + 1);
