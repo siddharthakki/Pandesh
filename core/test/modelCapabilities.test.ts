@@ -46,7 +46,7 @@ describe('measured capability table (Build 242)', () => {
     expect(footprintMiB(small, 32_768)).toBe(8_581);
     expect(footprintMiB(small, 40_000)).toBe(9_474);
     expect(footprintMiB(small, 100_000)).toBeUndefined();
-    expect(typicalCallMs(capabilityOf('qwen3.8:27b-mtp-q4_K_M'))).toBeGreaterThan(typicalCallMs(capabilityOf('gemma4:26b-a4b-it-qat'))!);
+    expect(typicalCallMs(capabilityOf('qwen3.8:27b-mtp-q4_K_M'))).toBeGreaterThan(typicalCallMs(capabilityOf('hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL'))!);
     expect(typicalCallMs(undefined)).toBeUndefined();
   });
 });
