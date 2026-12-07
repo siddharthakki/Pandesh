@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeCredentialBlob } from '../platform/windowsCredentialRead';
 import { selectChatTools } from '../runtime/chatToolSelection';
 import { GovernedCapabilityRegistry } from '../runtime/governedCapability';
+import { selectCapabilitiesForIntent } from '../runtime/piCapabilityBridge';
 import { ALLOWED_N8N_TOOLS, N8N_TOKEN_MISSING_REASON, createN8nCapabilityAdapter, n8nUrlProblem, parseMcpBody } from '../runtime/n8nCapability';
 
 const TOKEN = 'n8n-test-token-0123456789abcdef';
@@ -17,6 +18,8 @@ interface FakeOptions {
   runningReads?: number;
   disabled?: boolean;
   leakToken?: boolean;
+  /** execute_workflow answers with n8n's refusal shape and this reason. */
+  refuseStart?: string;
 }
 
 const WORKFLOWS: Record<string, any> = {
@@ -64,13 +67,16 @@ async function startFake(options: FakeOptions = {}) {
         else if (!w.mcp) text('Workflow is not available in MCP. Enable MCP access in the workflow settings.', true);
         else text({ workflow: { id: w.id, name: w.name, active: w.active, publicationStatus: { status: w.publication }, settings: { availableInMCP: w.mcp }, tags: w.tags }, triggerInfo: 'This workflow has the following trigger(s):\n\nWebhook trigger(s):\n - Node name: Pandesh calls\n - HTTP Method: POST' });
       } else if (name === 'execute_workflow') {
-        text({ success: true, executionId: 'e1' });
+        // Shapes recorded from n8n 3.4.5 on 2026-12-07.
+        if (options.refuseStart) text({ executionId: null, status: 'error', error: options.refuseStart });
+        else if (args.triggerNodeName !== 'Pandesh calls') text({ executionId: null, status: 'error', error: `Trigger node "${args.triggerNodeName}" was not found. Available triggers: Pandesh calls.` });
+        else text({ executionId: 'e1', status: 'started' });
       } else if (name === 'get_workflow_execution') {
         reads += 1;
         const running = reads <= (options.runningReads ?? 0);
         text({
-          id: args.executionId, status: running ? 'running' : 'success',
-          data: running ? undefined : { resultData: { lastNodeExecuted: 'Respond', runData: { Start: [{ data: { main: [[{ json: { x: 1 } }]] } }], Respond: [{ data: { main: [[{ json: { total: 42 } }]] } }] } } },
+          execution: { id: args.executionId, workflowId: args.workflowId, mode: 'webhook', status: running ? 'running' : 'success' },
+          data: running ? undefined : { version: 1, startData: {}, resultData: { lastNodeExecuted: 'Respond', runData: { Start: [{ data: { main: [[{ json: { x: 1 } }]] } }], Respond: [{ data: { main: [[{ json: { total: 42 } }]] } }] } } },
         });
       } else {
         text('unexpected tool', true);
@@ -124,7 +130,7 @@ describe('n8n governed capability', () => {
 
   it('runs a workflow tagged pandesh-readonly: production mode, trigger node, polls to success, returns the last node output', async () => {
     const fake = await startFake({ runningReads: 2 });
-    const result = await adapterFor(fake.url).run(call('n8n_run_readonly_workflow', { workflowId: 'w1' }), CTX);
+    const result = await adapterFor(fake.url).run(call('n8n_run_readonly_workflow', { workflowId: 'w1', inputs: { webhookData: { method: 'POST', body: { text: 'hi' } } } }), CTX);
     expect(result.status).toBe('succeeded');
     expect(result.resultCategory).toBe('n8n_workflow_succeeded');
     expect(JSON.parse(result.output)).toMatchObject({ status: 'success', executionId: 'e1', lastNode: 'Respond', output: '[{"total":42}]' });
@@ -147,10 +153,39 @@ describe('n8n governed capability', () => {
 
   it('n8n_run_workflow runs any published, MCP-available workflow', async () => {
     const fake = await startFake();
-    const result = await adapterFor(fake.url).run(call('n8n_run_workflow', { workflowId: 'w2', inputs: { chatInput: 'hello', evil: 1 } }), CTX);
+    const result = await adapterFor(fake.url).run(call('n8n_run_workflow', { workflowId: 'w2', inputs: { webhookData: { method: 'POST', body: { text: 'hello' } }, evil: 1 } }), CTX);
     expect(result.status).toBe('succeeded');
-    expect(fake.calls.find((c) => c.tool === 'execute_workflow')!.args).toMatchObject({ workflowId: 'w2', executionMode: 'production', inputs: { chatInput: 'hello' } });
+    expect(fake.calls.find((c) => c.tool === 'execute_workflow')!.args).toMatchObject({ workflowId: 'w2', executionMode: 'production', inputs: { webhookData: { method: 'POST', body: { text: 'hello' } } } });
     expect(fake.calls.find((c) => c.tool === 'execute_workflow')!.args.inputs.evil).toBeUndefined();
+  });
+
+  // Live run on the scratch instance (Build 300): the model passed {chatInput} to a webhook workflow; n8n refused the start
+  // with executionId null, and the adapter waited 90 s on an execution called "null".
+  it('shapes the payload for the trigger: a message or a mis-wrapped chatInput reaches a webhook as {"text": ...}', async () => {
+    const fake = await startFake();
+    const adapter = adapterFor(fake.url);
+    for (const args of [{ message: 'hello' }, { inputs: { chatInput: 'hello' } }]) {
+      const result = await adapter.run(call('n8n_run_workflow', { workflowId: 'w2', ...args }), CTX);
+      expect(result.status).toBe('succeeded');
+    }
+    const data = await adapter.run(call('n8n_run_workflow', { workflowId: 'w2', data: { amount: 84 } }), CTX);
+    expect(data.status).toBe('succeeded');
+    const sent = fake.calls.filter((c) => c.tool === 'execute_workflow').map((c) => c.args.inputs);
+    expect(sent).toEqual([
+      { webhookData: { method: 'POST', body: { text: 'hello' } } },
+      { webhookData: { method: 'POST', body: { text: 'hello' } } },
+      { webhookData: { method: 'POST', body: { amount: 84 } } },
+    ]);
+  });
+
+  it('reports a start n8n refused (executionId null, status error) at once, with n8n\'s reason, and never polls', async () => {
+    const fake = await startFake({ refuseStart: 'Webhook body is missing the field "text"' });
+    const result = await adapterFor(fake.url).run(call('n8n_run_workflow', { workflowId: 'w2', inputs: { webhookData: { method: 'POST', body: {} } } }), CTX);
+    expect(result.status).toBe('failed');
+    expect(result.resultCategory).toBe('n8n_tool_error');
+    expect(result.output).toMatch(/did not start the workflow: Webhook body is missing the field "text"/);
+    expect(result.output).not.toMatch(/null/);
+    expect(fake.tools()).not.toContain('get_workflow_execution');
   });
 
   it('fails clearly for a workflow not available in MCP or not published, and never falls back to manual mode', async () => {
@@ -170,7 +205,7 @@ describe('n8n governed capability', () => {
 
   it('returns status running with the execution id when the wait deadline passes', async () => {
     const fake = await startFake({ runningReads: Infinity });
-    const result = await adapterFor(fake.url, { maxWaitMs: 60, pollIntervalMs: 10 }).run(call('n8n_run_workflow', { workflowId: 'w2' }), CTX);
+    const result = await adapterFor(fake.url, { maxWaitMs: 60, pollIntervalMs: 10 }).run(call('n8n_run_workflow', { workflowId: 'w2', inputs: { webhookData: { method: 'POST', body: { text: 'hi' } } } }), CTX);
     expect(result.status).toBe('succeeded');
     expect(result.resultCategory).toBe('n8n_workflow_running');
     expect(JSON.parse(result.output)).toMatchObject({ status: 'running', executionId: 'e1' });
@@ -181,7 +216,7 @@ describe('n8n governed capability', () => {
     const fake = await startFake({ runningReads: Infinity });
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 40);
-    const result = await adapterFor(fake.url, { maxWaitMs: 5_000, pollIntervalMs: 10 }).run(call('n8n_run_workflow', { workflowId: 'w2' }), { ...CTX, signal: controller.signal });
+    const result = await adapterFor(fake.url, { maxWaitMs: 5_000, pollIntervalMs: 10 }).run(call('n8n_run_workflow', { workflowId: 'w2', inputs: { webhookData: { method: 'POST', body: { text: 'hi' } } } }), { ...CTX, signal: controller.signal });
     expect(result.status).toBe('failed');
     expect(result.resultCategory).toBe('n8n_cancelled');
   });
@@ -256,7 +291,7 @@ describe('n8n governed capability', () => {
     expect(n8nUrlProblem('http://127.0.0.1.evil.com/mcp')).toMatch(/not a loopback/);
     const adapter = createN8nCapabilityAdapter({ baseUrl: 'http://n8n.example.com/mcp', fetchImpl: fetchImpl as unknown as typeof fetch, readToken: async () => TOKEN });
     expect(adapter.health().state).toBe('unavailable');
-    const result = await adapter.run(call('n8n_run_workflow', { workflowId: 'w1' }), CTX);
+    const result = await adapter.run(call('n8n_run_workflow', { workflowId: 'w1', inputs: { webhookData: { method: 'POST', body: { text: 'hi' } } } }), CTX);
     expect(result.status).toBe('failed');
     expect(result.output).toMatch(/loopback/);
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -267,7 +302,7 @@ describe('n8n governed capability', () => {
     const adapter = adapterFor(leaky.url);
     const results = [
       await adapter.run(call('n8n_find_workflows'), CTX),
-      await adapter.run(call('n8n_run_workflow', { workflowId: 'w1' }), CTX),
+      await adapter.run(call('n8n_run_workflow', { workflowId: 'w1', inputs: { webhookData: { method: 'POST', body: { text: 'hi' } } } }), CTX),
       await adapter.run(call('n8n_workflow_details', { workflowId: 'w1' }), CTX),
     ];
     for (const r of results) expect(JSON.stringify(r)).not.toContain(TOKEN);
@@ -275,7 +310,7 @@ describe('n8n governed capability', () => {
     const redacted = adapter.redactArguments!('n8n_run_workflow', { workflowId: 'w1', inputs: { chatInput: `use ${TOKEN} please` } });
     expect(JSON.stringify(redacted)).not.toContain(TOKEN);
     const good = await startFake();
-    const ok = await adapterFor(good.url).run(call('n8n_run_workflow', { workflowId: 'w2' }), CTX);
+    const ok = await adapterFor(good.url).run(call('n8n_run_workflow', { workflowId: 'w2', inputs: { webhookData: { method: 'POST', body: { text: 'hi' } } } }), CTX);
     expect(JSON.stringify(ok)).not.toContain(TOKEN);
   });
 
@@ -284,7 +319,7 @@ describe('n8n governed capability', () => {
     expect(parseMcpBody('{"jsonrpc":"2.0","id":2,"result":{"b":2}}')).toEqual({ jsonrpc: '2.0', id: 2, result: { b: 2 } });
     expect(() => parseMcpBody('<html>nope</html>')).toThrow();
     const plain = await startFake({ plainJson: true });
-    const result = await adapterFor(plain.url).run(call('n8n_run_readonly_workflow', { workflowId: 'w1' }), CTX);
+    const result = await adapterFor(plain.url).run(call('n8n_run_readonly_workflow', { workflowId: 'w1', inputs: { webhookData: { method: 'POST', body: { text: 'hi' } } } }), CTX);
     expect(result.status).toBe('succeeded');
   });
 
@@ -307,5 +342,13 @@ describe('n8n governed capability', () => {
     expect(selectChatTools(names, { requestText: 'Run my n8n workflow for the daily report', capabilities: caps }).offered.has('n8n_run_workflow')).toBe(true);
     expect(selectChatTools(names, { requestText: 'Find the workflow that sends invoices', capabilities: caps }).offered.has('n8n_find_workflows')).toBe(true);
     expect(selectChatTools(names, { requestText: 'What is the weather in Ulm?', capabilities: caps }).offered.has('n8n_run_workflow')).toBe(false);
+  });
+
+  // Live run on the scratch instance (Build 300): the chat bridge never loaded the n8n capability, so the model was
+  // offered no n8n tool and answered "I do not have access to any n8n workflows".
+  it('the chat bridge loads the n8n capability for an n8n request, and not for plain chat', () => {
+    expect(selectCapabilitiesForIntent('Which workflows do I have in n8n that you can run?')).toContain('n8n');
+    expect(selectCapabilitiesForIntent('Run the summarize workflow')).toContain('n8n');
+    expect(selectCapabilitiesForIntent('What is the weather in Ulm?')).not.toContain('n8n');
   });
 });

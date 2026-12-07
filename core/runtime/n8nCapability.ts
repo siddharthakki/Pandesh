@@ -312,7 +312,7 @@ export function createN8nCapabilityAdapter(options: N8nCapabilityOptions = {}): 
    * One get_workflow_details read before any run: the workflow must be available in MCP and published (never falls back to a
    * manual run), and for the read-only tool it must carry the tag. Returns the problem, or the trigger node name to use.
    */
-  async function preflight(workflowId: string, readonly: boolean, signal?: AbortSignal): Promise<{ problem: string } | { triggerNodeName?: string }> {
+  async function preflight(workflowId: string, readonly: boolean, signal?: AbortSignal): Promise<{ problem: string } | { triggerNodeName?: string; triggerKind?: string; httpMethod?: string }> {
     let text: string;
     try {
       text = await callTool('get_workflow_details', { workflowId, detailLevel: 'execution' }, signal);
@@ -330,8 +330,35 @@ export function createN8nCapabilityAdapter(options: N8nCapabilityOptions = {}): 
     if (readonly && !tagNames(workflow.tags).some((t) => t.toLowerCase() === READONLY_TAG)) {
       return { problem: `workflow ${workflowId} does not carry the n8n tag '${READONLY_TAG}' (or is unknown); it was not run. Use n8n_run_workflow, which asks for approval` };
     }
-    const names = [...String(isObject(parsed) ? parsed.triggerInfo ?? '' : '').matchAll(/Node name:\s*([^\r\n]+)/g)].map((m) => m[1].trim());
-    return names.length === 1 ? { triggerNodeName: names[0] } : {};
+    const triggerInfo = String(isObject(parsed) ? parsed.triggerInfo ?? '' : '');
+    const names = [...triggerInfo.matchAll(/Node name:\s*([^\r\n]+)/g)].map((m) => m[1].trim());
+    // n8n groups triggers under headings such as "Webhook trigger(s):", "Chat trigger(s):", "Form trigger(s):".
+    const kinds = [...triggerInfo.matchAll(/^\s*(\w+) trigger\(s\):/gim)].map((m) => m[1].toLowerCase());
+    const method = /HTTP Method:\s*([A-Z]+)/.exec(triggerInfo)?.[1];
+    return names.length === 1 ? { triggerNodeName: names[0], triggerKind: kinds.length === 1 ? kinds[0] : undefined, httpMethod: method } : {};
+  }
+
+  /**
+   * The model gives the payload (`message` and/or `data`); the adapter wraps it for the workflow's trigger, because a
+   * local model picks n8n's transport shape wrongly (live 2026-12-07: {chatInput} sent twice to a webhook workflow).
+   * Webhook: data is the JSON body, a message alone becomes {"text": message}. Chat: the message. Form: the fields.
+   * Shapes the model already wrapped correctly (inputs.webhookData / chatInput / formData) pass through.
+   */
+  function triggerPayload(args: Record<string, unknown>, kind: string | undefined, httpMethod: string | undefined): Record<string, unknown> | undefined {
+    const raw = isObject(args.inputs) ? args.inputs : {};
+    const message = typeof args.message === 'string' ? args.message : typeof raw.chatInput === 'string' ? raw.chatInput : undefined;
+    const webhookBody = isObject(raw.webhookData) && isObject(raw.webhookData.body) ? raw.webhookData.body : undefined;
+    const data = isObject(args.data) ? args.data : isObject(raw.formData) ? raw.formData : webhookBody;
+    if (kind === 'webhook') {
+      if (isObject(raw.webhookData) && !isObject(args.data) && typeof args.message !== 'string') return { webhookData: raw.webhookData };
+      return { webhookData: { method: httpMethod ?? 'POST', body: data ?? (message !== undefined ? { text: message } : {}) } };
+    }
+    if (kind === 'chat') return message !== undefined || data ? { chatInput: message ?? JSON.stringify(data) } : undefined;
+    if (kind === 'form') return data || message !== undefined ? { formData: data ?? { text: message } } : undefined;
+    // Unknown or several triggers: pass what the model wrapped itself, nothing else.
+    const passed: Record<string, unknown> = {};
+    for (const key of ['chatInput', 'formData', 'webhookData']) if (key in raw) passed[key] = raw[key];
+    return Object.keys(passed).length ? passed : undefined;
   }
 
   function summarize(workflowId: string, executionId: string, view: ExecutionView, status: string, note?: string): string {
@@ -356,16 +383,16 @@ export function createN8nCapabilityAdapter(options: N8nCapabilityOptions = {}): 
     if ('problem' in check) return failure(check.problem, readonly && /tag/.test(check.problem) ? 'n8n_not_readonly' : 'n8n_not_runnable');
     const execArgs: Record<string, unknown> = { workflowId, executionMode: 'production' };
     if (check.triggerNodeName) execArgs.triggerNodeName = check.triggerNodeName;
-    if (isObject(call.arguments.inputs)) {
-      if (JSON.stringify(call.arguments.inputs).length > MAX_INPUT_CHARS) return failure(`inputs are larger than ${MAX_INPUT_CHARS} characters`, 'invalid_arguments');
-      const inputs: Record<string, unknown> = {};
-      for (const key of ['chatInput', 'formData', 'webhookData']) if (key in call.arguments.inputs) inputs[key] = call.arguments.inputs[key];
-      if (Object.keys(inputs).length) execArgs.inputs = inputs;
-    }
+    if (JSON.stringify([call.arguments.inputs, call.arguments.message, call.arguments.data]).length > MAX_INPUT_CHARS) return failure(`inputs are larger than ${MAX_INPUT_CHARS} characters`, 'invalid_arguments');
+    const inputs = triggerPayload(call.arguments, check.triggerKind, check.httpMethod);
+    if (inputs) execArgs.inputs = inputs;
     const started = await callTool('execute_workflow', execArgs, ctx.signal);
     const parsed = tryJson(started);
-    if (isObject(parsed) && parsed.success === false) return failure(`n8n did not start the workflow: ${truncate(String(parsed.error ?? parsed.message ?? started), 500)}`, 'n8n_tool_error');
-    const idValue = findKey(parsed, 'executionId', 3) ?? /executionId"?\s*[:=]\s*"?([A-Za-z0-9_-]+)/.exec(started)?.[1];
+    // A refused start comes back as {"executionId":null,"status":"error","error":"..."} (n8n 3.4, live 2026-12-07).
+    if (isObject(parsed) && (parsed.success === false || parsed.status === 'error' || parsed.executionId === null)) {
+      return failure(`n8n did not start the workflow: ${truncate(String(parsed.error ?? parsed.message ?? started), 500)}`, 'n8n_tool_error');
+    }
+    const idValue = findKey(parsed, 'executionId', 3) ?? /executionId"?\s*[:=]\s*"?(?!null\b)([A-Za-z0-9_-]+)/.exec(started)?.[1];
     const executionId = typeof idValue === 'string' || typeof idValue === 'number' ? String(idValue) : '';
     if (!executionId) return failure(`n8n did not return an execution id: ${truncate(started, 300)}`, 'n8n_tool_error');
 
@@ -399,6 +426,12 @@ export function createN8nCapabilityAdapter(options: N8nCapabilityOptions = {}): 
     return ok(summarize(workflowId, executionId, view, view.status ?? 'unknown'), 'n8n_execution_read', { workflowId, executionId });
   }
 
+  const RUN_PARAMETERS = schema({
+    workflowId: { type: 'string' },
+    message: { type: 'string', description: 'Text to hand to the workflow (a webhook receives it as {"text": message})' },
+    data: { type: 'object', description: 'Structured fields to hand to the workflow (a webhook receives them as its JSON body, a form as its fields)' },
+  }, ['workflowId']);
+
   const definitions: ModelToolDefinition[] = [
     {
       name: 'n8n_find_workflows',
@@ -412,13 +445,13 @@ export function createN8nCapabilityAdapter(options: N8nCapabilityOptions = {}): 
     },
     {
       name: 'n8n_run_readonly_workflow',
-      description: `Run an n8n workflow that the owner tagged '${READONLY_TAG}' (safe, read-only automations) and return its result. Refuses any workflow without that tag; for those use n8n_run_workflow.`,
-      parameters: schema({ workflowId: { type: 'string' }, inputs: { type: 'object', description: 'Optional: {chatInput} or {formData} or {webhookData:{method,query,body,headers}}' } }, ['workflowId']),
+      description: `Run an n8n workflow that the owner tagged '${READONLY_TAG}' (safe, read-only automations) and return its result. Refuses any workflow without that tag; for those use n8n_run_workflow. Give the payload as message and/or data; Pandesh shapes it for the workflow's trigger.`,
+      parameters: RUN_PARAMETERS,
     },
     {
       name: 'n8n_run_workflow',
-      description: 'Run any n8n workflow that is available in MCP and return its result. This can have side effects (send mail, change records), so the owner is asked to approve each run.',
-      parameters: schema({ workflowId: { type: 'string' }, inputs: { type: 'object', description: 'Optional: {chatInput} or {formData} or {webhookData:{method,query,body,headers}}' } }, ['workflowId']),
+      description: 'Run any n8n workflow that is available in MCP and return its result. This can have side effects (send mail, change records), so the owner is asked to approve each run. Give the payload as message and/or data; Pandesh shapes it for the workflow trigger.',
+      parameters: RUN_PARAMETERS,
     },
     {
       name: 'n8n_execution_result',
