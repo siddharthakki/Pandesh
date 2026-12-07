@@ -164,6 +164,24 @@ describe('status questions are answered from recorded state, without a workspace
     expect(today).not.toContain('Renew my ticket');
   });
 
+  it('still lists a reminder that just went off and was not marked done (live REM1, Build 296)', () => {
+    const now = Date.parse('2026-12-07T17:40:00.000Z');
+    const add = (id: string, title: string, dueAt: string, status: string) => db.run(
+      "INSERT INTO everyday_reminders (id, title, body, dueAt, timezone, status, createdAt, updatedAt) VALUES (?, ?, '', ?, 'Europe/Berlin', ?, ?, ?)",
+      [id, title, dueAt, status, '2026-12-07T17:34:00.000Z', '2026-12-07T17:34:00.000Z'],
+    );
+    add('rem_oven', 'check the oven', '2026-12-07T17:36:53.000Z', 'notified');
+    add('rem_old', 'yesterday morning thing', '2026-12-05T08:00:00.000Z', 'notified');
+    add('rem_done', 'finished thing', '2026-12-07T17:30:00.000Z', 'completed');
+    const all = composeStatusAnswer(db, ['reminders'], now, 'What reminders do I have?');
+    expect(all).toContain('no upcoming reminders');
+    expect(all).toContain('Went off recently, not marked done');
+    expect(all).toContain('18:36: check the oven');
+    expect(all).not.toContain('yesterday morning thing');
+    expect(all).not.toContain('finished thing');
+    expect(composeStatusAnswer(db, ['reminders'], now, 'What reminders do I have tomorrow?')).not.toContain('check the oven');
+  });
+
   it('treats a bare "status" as a Gmail question only when Gmail work is recent', () => {
     expect(classifyStatusRequest('status', false)).toBeNull();
     expect(classifyStatusRequest('status', true)).toEqual(['gmail']);

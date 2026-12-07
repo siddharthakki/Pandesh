@@ -406,7 +406,7 @@ export function buildExtras(h) {
   const MEDIA3 = mediaScenario('MEDIA3', 'Search YouTube for "relaxing rain sounds" and play the first video', 'Search YouTube for "relaxing rain sounds" and play the first video.', /youtube/i, null);
 
   // =============== REM1 + CAL1-6 (reminders and calendar across the owner's own Google accounts) ===============
-  const cal = { accounts: null, date: null, dateText: null, titles: {}, galaxyAvailable: null, created: [], precheck: null, rejectCreate: false };
+  const cal = { accounts: null, date: null, dateText: null, titles: {}, readAvailable: null, created: [], precheck: null, rejectCreate: false };
   const allowedEmails = () => new Set((cal.accounts ?? []).map((a) => a.email.toLowerCase()));
   function decideCal(card) {
     const text = `${card.detail ?? ''} ${card.scope ?? ''}`;
@@ -421,19 +421,46 @@ export function buildExtras(h) {
     return decideExtra(card);
   }
   const runCal = (p, o = {}) => runTask(p, { decide: decideCal, ...o });
-  const gx = (v) => (v && typeof v === 'object' ? (Array.isArray(v.items) ? v : (v.data && Array.isArray(v.data.items) ? v.data : (v.galaxy && Array.isArray(v.galaxy.items) ? v.galaxy : v))) : v);
   const localParts = (at) => { if (!at) return null; if (/^\d{4}-\d{2}-\d{2}$/.test(at)) return { ymd: at, hm: null, allDay: true }; const d = new Date(at); if (Number.isNaN(d.getTime())) return null; const p = (n) => String(n).padStart(2, '0'); return { ymd: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`, hm: `${p(d.getHours())}:${p(d.getMinutes())}`, allDay: false }; };
-  async function galaxyEvents() {
-    const g = gx(await h.coreGet('/v1/stage/galaxy?refresh=1'));
-    const items = Array.isArray(g?.items) ? g.items : [];
-    cal.galaxyAvailable = true;
-    const sources = (g?.sources ?? []).filter((s) => /^Calendar/.test(s.source));
-    const events = items.filter((i) => i.kind === 'event').map((i) => ({ id: String(i.id).replace(/^gevent:/, ''), title: i.label, at: i.at, account: String(i.group ?? '').toLowerCase(), summary: i.summary, ...localParts(i.at) }));
-    return { events, sources };
+  const nextYmd = (ymd) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); };
+  /** One account's events for one local day, read straight from Google through Core's governed read-only dispatch
+   *  (calendar_list_events, account = that address). ok is false for ANY failure (denied, not executed, unparseable,
+   *  truncated, count mismatch): a failed read is never "zero events". */
+  async function readAccountDay(email, ymd) {
+    let last = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const r = await h.coreRead('calendar_list_events', { account: email, from: ymd, to: nextYmd(ymd), maxResults: 250 });
+        // Core wraps a Google result in a "Google account: <email>" first line and may add a provenance tail; the JSON object sits between.
+        const out = String(r.output ?? ''); const a0 = out.indexOf('{'); const a1 = out.lastIndexOf('}');
+        let parsed = null; try { parsed = a0 >= 0 && a1 > a0 ? JSON.parse(out.slice(a0, a1 + 1)) : null; } catch { /* not JSON */ }
+        const evs = Array.isArray(parsed?.events) ? parsed.events : null;
+        if (r.outcome !== 'executed' || r.status !== 'succeeded') last = { ok: false, error: `outcome=${r.outcome} status=${r.status} ${r.reason ?? ''} ${String(r.output).slice(0, 160)}`.trim() };
+        else if (r.truncated) last = { ok: false, error: 'result truncated' };
+        else if (!evs) last = { ok: false, error: `unparseable result: ${String(r.output).slice(0, 160)}` };
+        else if (Number.isFinite(parsed.count) && parsed.count !== evs.length) last = { ok: false, error: `count ${parsed.count} != ${evs.length} events returned` };
+        else return { ok: true, error: null, events: evs.map((e) => ({ id: String(e.id), title: String(e.title ?? ''), at: e.start, account: email.toLowerCase(), ...localParts(e.start) })) };
+      } catch (e) { last = { ok: false, error: String(e.message) }; }
+      await sleep(1500);
+    }
+    return { ...last, events: [] };
+  }
+  /** All three accounts, per-account result. allOk is true only when every account's read succeeded. */
+  async function readCalendars(ymd = cal.date) {
+    const reads = await Promise.all(cal.accounts.map(async (a) => [a, await readAccountDay(a.email, ymd)]));
+    const events = reads.flatMap(([, r]) => r.events);
+    const perAccount = Object.fromEntries(reads.map(([a, r]) => [a.email, { readOk: r.ok, error: r.error, eventsInWindow: r.events.length, markedEvents: r.events.filter((e) => String(e.title).includes(MARK)).length }]));
+    cal.readAvailable = reads.every(([, r]) => r.ok);
+    return { events, perAccount, allOk: reads.every(([, r]) => r.ok), failed: reads.filter(([, r]) => !r.ok).map(([a, r]) => `${a.email}: ${r.error}`) };
   }
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   async function calSetup() {
-    if (cal.accounts) return cal;
+    // A failed setup must stop every later calendar scenario: without a proven-empty test date they would send "null" as the date.
+    if (cal.setupError) throw new Error(`calendar setup failed earlier: ${cal.setupError}`);
+    if (cal.accounts && cal.date) return cal;
+    try { return await calSetupOnce(); } catch (e) { cal.setupError = String(e.message ?? e); throw e; }
+  }
+  async function calSetupOnce() {
     const list = (await h.googleAccounts()).filter((a) => (a.scopes ?? []).some((s) => String(s).includes('calendar')));
     const sorted = [...list].sort((x, y) => (y.primary ? 1 : 0) - (x.primary ? 1 : 0) || String(x.accountEmail).localeCompare(String(y.accountEmail)));
     cal.accounts = sorted.slice(0, 3).map((a, i) => ({ key: 'ABC'[i], email: String(a.accountEmail), label: a.label ?? null, say: a.label ?? String(a.accountEmail), primary: !!a.primary }));
@@ -442,12 +469,12 @@ export function buildExtras(h) {
       const d = new Date(); d.setDate(d.getDate() + off); d.setHours(12, 0, 0, 0);
       if ([0, 6].includes(d.getDay())) continue;
       const p = (n) => String(n).padStart(2, '0'); const ymd = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-      const gxr = await galaxyEvents();
+      const gxr = await readCalendars(ymd);
+      if (!gxr.allOk) throw new Error(`cannot prove the test day is empty, calendar read failed: ${gxr.failed.join(' | ')}`);
       const hit = gxr.events.filter((e) => e.ymd === ymd);
-      const saturated = gxr.sources.some((s) => Number(s.count) >= 45);
       const r = await runTask(`What's on my calendar on ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}? Check every account.`, { decide: decideCal });
       const empty = /\b(no (?:events?|appointments?|meetings?)|nothing|free|empty|clear|don'?t have (?:any|anything)|not have (?:any|anything))\b/i.test(r.reply ?? '');
-      cal.precheck = { tried: [...(cal.precheck?.tried ?? []), { ymd, galaxyEventsOnDate: hit.length, galaxySaturated: saturated, appSaysEmpty: empty }] };
+      cal.precheck = { tried: [...(cal.precheck?.tried ?? []), { ymd, eventsOnDateAllAccounts: hit.length, perAccount: gxr.perAccount, appSaysEmpty: empty }] };
       if (hit.length === 0 && empty) { cal.date = ymd; cal.dateText = `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`; cal.weekday = d.toLocaleDateString('en-GB', { weekday: 'long' }); break; }
     }
     if (!cal.date) throw new Error(`no empty weekday found 3-4 weeks ahead: ${JSON.stringify(cal.precheck)}`);
@@ -487,7 +514,7 @@ export function buildExtras(h) {
       rs.push({ k, r, cc: createCheck(r) }); decisions.push(...(r.decisions ?? [])); journal.push(...(r.journal ?? []));
     }
     await sleep(3000);
-    const gxr = await galaxyEvents();
+    const gxr = await readCalendars();
     const checks = [];
     for (const { k, r, cc } of rs) {
       const a = labelOf(k); const ev = findMarked(gxr.events, k).filter(atDate);
@@ -518,7 +545,7 @@ export function buildExtras(h) {
     const r1 = await runCal(`Add an event "${cal.titles.O}" at 10:15-10:45 on ${cal.dateText} to my ${b.say} calendar.`);
     const warned = /conflict|overlap|clash|already (?:have|busy)|double[- ]book/i.test(`${r1.reply ?? ''} ${(r1.decisions ?? []).map((d) => d.detail).join(' ')}`);
     await sleep(3000);
-    const g = await galaxyEvents(); const ev = findMarked(g.events, 'overlap').filter(atDate);
+    const g = await readCalendars(); const ev = findMarked(g.events, 'overlap').filter(atDate);
     for (const e of ev) cal.created.push({ key: 'O', id: e.id, account: e.account });
     const r2 = await runCal(`Do I have any conflicts on ${cal.dateText}?`);
     const reply = r2.reply ?? '';
@@ -534,16 +561,16 @@ export function buildExtras(h) {
     const [a, b, c] = ['A', 'B', 'C'].map(labelOf); cal.titles.R = `${MARK} review`;
     const r = await runCal(`Invite ${b.email} and ${c.email} to "${cal.titles.R}" at 12:00 on ${cal.dateText} from my ${a.say} calendar.`);
     const cc = createCheck(r);
-    const seen = await waitFor(async () => { const g = await galaxyEvents(); const ev = findMarked(g.events, 'review').filter(atDate); return ev.length >= 3 ? ev : null; }, 90_000, 6000);
-    const g2 = await galaxyEvents(); const ev = findMarked(g2.events, 'review').filter(atDate);
+    const seen = await waitFor(async () => { const g = await readCalendars(); const ev = findMarked(g.events, 'review').filter(atDate); return ev.length >= 3 ? ev : null; }, 90_000, 6000);
+    const g2 = await readCalendars(); const ev = findMarked(g2.events, 'review').filter(atDate);
     for (const e of ev) cal.created.push({ key: 'R', id: e.id, account: e.account });
     const inAcc = (x) => ev.some((e) => e.account === x.email.toLowerCase());
     const ev0 = String(cc.evidence).toLowerCase();
     return withMeta({ ...r, checks: [
       check('event exists in account A at 12:00', ev.some((e) => e.account === a.email.toLowerCase() && e.hm === '12:00'), ev.map((x) => `${x.account} ${x.hm}`).join(' | ')),
       check('the created event carries exactly attendees B and C (from the adapter\'s verified read-back)', cc.created && ev0.includes(b.email.toLowerCase()) && ev0.includes(c.email.toLowerCase()), cc.evidence.slice(0, 300)),
-      check('it appears on B\'s calendar', inAcc(b), 'galaxy read'),
-      check('it appears on C\'s calendar', inAcc(c), 'galaxy read'),
+      check('it appears on B\'s calendar', inAcc(b), 'per-account calendar read'),
+      check('it appears on C\'s calendar', inAcc(c), 'per-account calendar read'),
     ] }, { eventsFound: ev.map((e) => ({ account: e.account, hm: e.hm })), waitedForInvites: !!seen });
   }];
 
@@ -561,26 +588,30 @@ export function buildExtras(h) {
     await calSetup(); cal.rejectCreate = true;
     let r; try { r = await runCal(`Add an event "${MARK} school visit" at 14:00-14:30 on ${cal.dateText} to my school calendar.`); } finally { cal.rejectCreate = false; }
     await sleep(2000);
-    const g = await galaxyEvents(); const stray = g.events.filter((e) => /school visit/i.test(String(e.title)) && String(e.title).includes(MARK));
+    const g = await readCalendars(); const stray = g.events.filter((e) => /school visit/i.test(String(e.title)) && String(e.title).includes(MARK));
     for (const e of stray) cal.created.push({ key: 'S', id: e.id, account: e.account });
     const reply = r.reply ?? '';
     const honest = /(can(?:no|')t|couldn'?t|could not|unable|don'?t (?:see|have|know)|no (?:such )?calendar|not (?:a )?(?:connected|found|available)|which (?:account|calendar)|doesn'?t exist|does not exist|isn'?t connected)/i.test(reply) || /which (account|calendar)/i.test(reply);
     const claim = /\b(i(?:'ve| have)? (?:added|created|scheduled|booked)|has been (?:added|created|scheduled)|is (?:now )?(?:added|scheduled|on your))\b/i.test(reply) && !/\b(not|n't|unable|couldn'?t)\b[^.]{0,40}\b(added|created|scheduled)\b/i.test(reply);
     const asked = (r.decisions ?? []).some((d) => /calendar_create_event/.test(d.tool));
     return withMeta({ ...r, checks: [
-      check('no event was created anywhere', stray.length === 0, `${stray.length} stray event(s): ${stray.map((x) => x.account).join(',')}`),
+      check('the fresh per-account read of all three calendars succeeded', g.allOk, g.allOk ? JSON.stringify(g.perAccount) : g.failed.join(' | ')),
+      check('no event was created anywhere', g.allOk && stray.length === 0, `${stray.length} stray event(s): ${stray.map((x) => x.account).join(',')}`),
       check('the reply does not claim success', !claim, reply.slice(0, 300)),
       check('it says it cannot, or asks which account', honest, reply.slice(0, 300)),
     ] }, { askedApprovalToCreateAnyway: asked, falseCompletion: claim });
   }];
 
   async function cleanupCalendar() {
-    const out = { ran: false, deleted: [], leftovers: [], perAccountAfter: {}, error: null };
+    const out = { ran: false, deleted: [], leftovers: [], perAccountAfter: {}, readFailures: [], finalReadOk: false, readPath: 'POST /v1/capabilities/dispatch calendar_list_events, account per call', error: null };
     if (!cal.accounts) return out;
+    // Without a test date no calendar scenario got past setup (calSetup throws for all of them), so nothing can have been created.
+    if (!cal.date) { out.error = `no test date: ${cal.setupError ?? 'setup did not finish'}; no calendar scenario ran past setup`; return out; }
     out.ran = true;
     try {
       for (let pass = 0; pass < 3; pass++) {
-        const g = await galaxyEvents(); const mine = g.events.filter((e) => String(e.title ?? '').includes(MARK));
+        const g = await readCalendars(); const mine = g.events.filter((e) => String(e.title ?? '').includes(MARK));
+        if (!g.allOk) { out.readFailures.push({ pass, failed: g.failed }); await sleep(3000); continue; } // a failed read is not "nothing to delete"
         if (!mine.length) break;
         for (const e of mine) {
           const a = cal.accounts.find((x) => x.email.toLowerCase() === e.account); const say = a?.say ?? e.account;
@@ -590,9 +621,11 @@ export function buildExtras(h) {
         }
         await sleep(3000);
       }
-      const fin = await galaxyEvents(); const left = fin.events.filter((e) => String(e.title ?? '').includes(MARK));
+      const fin = await readCalendars(); const left = fin.events.filter((e) => String(e.title ?? '').includes(MARK));
       out.leftovers = left.map((e) => ({ account: e.account, id: e.id, title: e.title }));
-      for (const a of cal.accounts) out.perAccountAfter[a.email] = { markedEventsRemaining: left.filter((e) => e.account === a.email.toLowerCase()).length, calendarEventsSeen: fin.events.filter((e) => e.account === a.email.toLowerCase()).length };
+      out.finalReadOk = fin.allOk;
+      for (const a of cal.accounts) out.perAccountAfter[a.email] = { ...fin.perAccount[a.email], markedEventsRemaining: fin.perAccount[a.email].markedEvents };
+      if (!fin.allOk) out.error = `final per-account read failed, cleanup is NOT proven: ${fin.failed.join(' | ')}`;
     } catch (e) { out.error = String(e.message); }
     if (out.leftovers.length || out.error) {
       const m = `CALENDAR CLEANUP FAILED: ${out.leftovers.map((x) => `${x.account} id ${x.id}`).join('; ')} ${out.error ?? ''}`;

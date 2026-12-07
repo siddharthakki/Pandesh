@@ -198,15 +198,27 @@ function describeReminders(db: CoreDatabase, nowMs: number, request: string, tim
   const day = /\btomorrow\b/i.test(request) ? localDay(nowMs + 24 * 3600_000, timeZone) : /\btoday\b/i.test(request) ? localDay(nowMs, timeZone) : null;
   const shown = (day ? rows.filter((r) => Number.isFinite(Date.parse(r.dueAt)) && localDay(Date.parse(r.dueAt), timeZone) === day) : rows).slice(0, 10);
   const when = day === null ? '' : /\btomorrow\b/i.test(request) ? ' due tomorrow' : ' due today';
-  if (shown.length === 0) return `**Reminders:** you have no upcoming reminders${when}.`;
-  const zones = [...new Set(shown.map(zoneOf))];
+  // Reminders that went off in the last 24 h and were not marked done or cancelled are still the person's reminders:
+  // "What reminders do I have?" right after one fired answered "none" (live REM1, Build 296). Not for "due tomorrow".
+  const firedSince = new Date(nowMs - 24 * 3600_000).toISOString();
+  const fired = /\btomorrow\b/i.test(request) ? [] : db.all<{ title: string; dueAt: string; status: string; timezone: string | null }>(
+    `SELECT title, dueAt, status, timezone FROM everyday_reminders WHERE status = 'notified' AND dueAt >= ? ORDER BY dueAt DESC LIMIT 10`,
+    [firedSince],
+  ).filter((r) => day === null || (Number.isFinite(Date.parse(r.dueAt)) && localDay(Date.parse(r.dueAt), timeZone) === day));
+  if (shown.length === 0 && fired.length === 0) return `**Reminders:** you have no upcoming reminders${when}.`;
+  const zones = [...new Set([...shown, ...fired].map(zoneOf))];
   const local = (iso: string, zone: string) => {
     const ms = Date.parse(iso);
     if (!Number.isFinite(ms)) return iso;
     return new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(ms));
   };
-  const header = `**Your upcoming reminders${when}**${zones.length === 1 ? ` (times in ${zones[0]})` : ''}:`;
-  return [header, '', ...shown.map((r) => `- ${local(r.dueAt, zoneOf(r))}${zones.length === 1 ? '' : ` (${zoneOf(r)})`}: ${r.title}`)].join('\n');
+  const line = (r: { title: string; dueAt: string; timezone: string | null }) => `- ${local(r.dueAt, zoneOf(r))}${zones.length === 1 ? '' : ` (${zoneOf(r)})`}: ${r.title}`;
+  const zoneNote = zones.length === 1 ? ` (times in ${zones[0]})` : '';
+  const out: string[] = [];
+  if (shown.length) out.push(`**Your upcoming reminders${when}**${zoneNote}:`, '', ...shown.map(line));
+  else out.push(`**Reminders:** you have no upcoming reminders${when}.`);
+  if (fired.length) out.push('', `**Went off recently, not marked done**${shown.length ? '' : zoneNote}:`, '', ...fired.map(line));
+  return out.join('\n');
 }
 
 function isTimeZone(zone: string): boolean {

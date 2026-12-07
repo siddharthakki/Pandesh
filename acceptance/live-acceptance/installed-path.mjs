@@ -140,6 +140,23 @@ async function coreGet(pathname) {
   return r.json();
 }
 const googleAccounts = async () => (await coreGet('/v1/connectors/google/accounts')).accounts ?? [];
+// A governed READ-ONLY connector call without a chat turn: Core's own POST /v1/capabilities/dispatch route (no route added).
+// Only the tools listed here can go through this helper; every write tool is refused before anything is sent.
+const CORE_READ_TOOLS = new Set(['calendar_list_events']);
+async function coreRead(toolName, args) {
+  if (!CORE_READ_TOOLS.has(toolName)) throw new Error(`coreRead: ${toolName} is not an allowed read-only tool`);
+  const c = coreInfo();
+  const r = await fetch(`http://127.0.0.1:${c.port}/v1/capabilities/dispatch`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${coreToken()}`, 'X-Host-Token': hostToken(), 'X-Client-Id': 'live-acceptance', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ correlationId: `live-acceptance-read-${RUN_ID}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, toolName, arguments: args, cwd: DATA }),
+    signal: AbortSignal.timeout(60000),
+  });
+  if (!r.ok) throw new Error(`Core dispatch ${toolName} HTTP ${r.status}`);
+  const body = await r.json();
+  const ev = body?.toolInvocation?.evidence ?? {};
+  return { outcome: body?.outcome ?? null, reason: body?.reason ?? null, status: body?.toolInvocation?.status ?? null, resultCategory: ev.resultCategory ?? null, output: typeof ev.output === 'string' ? ev.output : '', truncated: ev.truncated === true };
+}
 const q = (sql, ...a) => { const d = new DatabaseSync(path.join(DATA, 'core.db'), { readOnly: true }); try { return d.prepare(sql).all(...a); } finally { d.close(); } };
 const journalFor = (attemptId) => {
   if (!attemptId) return [];
@@ -632,7 +649,7 @@ const PLAN = {
 // ---- non-gated extra scenarios (CTX, APP*, PRINT, NAS*, VOL*, MON*, MEDIA*): only when LIVE_ONLY names them ----
 const EXTRA_SELECTED = ONLY ? EXTRA_IDS.filter((id) => ONLY.includes(id)) : [];
 const EXTRA_ONLY_RUN = !!ONLY && EXTRA_SELECTED.length > 0 && ONLY.every((id) => EXTRA_IDS.includes(id));
-const extras = EXTRA_SELECTED.length ? buildExtras({ runTask, D, q, check, journalFor, sleep, waitFor, MARK, WS, ROOT, RUN_ID, cleanup, psFile, STARTED_AT, snap, coreGet, googleAccounts, results, psDir: path.join(HERE, 'ps') }) : null;
+const extras = EXTRA_SELECTED.length ? buildExtras({ runTask, D, q, check, journalFor, sleep, waitFor, MARK, WS, ROOT, RUN_ID, cleanup, psFile, STARTED_AT, snap, coreGet, coreRead, googleAccounts, results, psDir: path.join(HERE, 'ps') }) : null;
 
 // ---- cleanup helpers ----
 async function cleanupLive() {
