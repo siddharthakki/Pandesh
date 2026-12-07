@@ -16,7 +16,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createPandeshSecretFreeEnvironment } from '../security/childEnvironment';
+import { createCredentialFreeEnvironment, createPandeshSecretFreeEnvironment } from '../security/childEnvironment';
 
 /** local: this PC's models only. cloud: a vendor's service. configured: whatever the agent's own settings use (may be cloud). */
 export type AgentLocality = 'local' | 'cloud' | 'configured';
@@ -43,9 +43,11 @@ const OLLAMA = process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434';
 
 /**
  * Every agent starts from the sanitized child environment (paths and locale only, no Pandesh token or key). `env` adds to it.
- * Claude Code, Cline and Hermes are the person's own installed agents with their own accounts, proxies and settings: they
- * keep the person's variables and lose only Pandesh's own token / key / secret variables.
+ * Claude Code keeps the person's development environment and, of the credential-named variables, only the ones its own
+ * documentation names. Cline and Hermes use whatever provider the person configured, and their own key cannot be told
+ * from an unrelated one by name, so they keep the person's variables and lose only Pandesh's own secrets.
  */
+export const CLAUDE_CODE_CREDENTIAL_VARIABLES = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'] as const;
 
 export const CODING_AGENTS: CodingAgentSpec[] = [
   {
@@ -86,7 +88,7 @@ export const CODING_AGENTS: CodingAgentSpec[] = [
     dataFlow: "sends the task and the files it reads to Anthropic's cloud (uses your Claude account and may cost money)",
     // acceptEdits: file edits in the folder are allowed; shell commands still need its own permission, which -p cannot grant.
     args: (objective) => ['-p', objective, '--output-format', 'json', '--permission-mode', 'acceptEdits'],
-    env: () => ({ ...createPandeshSecretFreeEnvironment() } as Record<string, string>),
+    env: () => ({ ...createCredentialFreeEnvironment(process.env, {}, CLAUDE_CODE_CREDENTIAL_VARIABLES) } as Record<string, string>),
     strengths: 'hard, multi-file coding and debugging tasks',
   },
   {

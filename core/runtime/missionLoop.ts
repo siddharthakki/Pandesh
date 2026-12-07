@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import { hardenedGitArgs, hardenedGitEnv } from '../security/hardenedGit';
-import { createPandeshSecretFreeEnvironment, createSanitizedChildEnvironment } from '../security/childEnvironment';
+import { createCredentialFreeEnvironment, createSanitizedChildEnvironment } from '../security/childEnvironment';
 import type { ModelToolCall } from './modelBackend';
 import { decodeMissionTurn, type MissionAction } from './missionActions';
 import {
@@ -346,7 +346,7 @@ function runTypedCheck(
     encoding: 'utf8',
     windowsHide: true,
     maxBuffer: 2 * 1024 * 1024,
-    env: createPandeshSecretFreeEnvironment(),
+    env: createCredentialFreeEnvironment(),
   });
   const output = `${result.stdout || ''}${result.stderr || ''}`.trim();
   const ok = result.status === 0;

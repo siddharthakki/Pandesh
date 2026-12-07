@@ -11,6 +11,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  createCredentialFreeEnvironment,
   createPandeshSecretFreeEnvironment,
   createSanitizedChildEnvironment,
   sanitizedEnvironmentAllowlist,
@@ -126,7 +127,7 @@ describe('B-05: sites whose environment is built from process.env at call time',
   it('the person\'s own agents (Claude Code, Cline, Hermes): their variables stay, Pandesh\'s tokens and keys go', () => {
     Object.assign(process.env, fakeSecretEnv(false));
     process.env.SOME_PROVIDER_SETTING = 'kept';
-    for (const id of ['claude-code', 'cline', 'hermes']) {
+    for (const id of ['cline', 'hermes']) {
       const out = CODING_AGENTS.find((a) => a.id === id)!.env!('m');
       expect(Object.keys(out)).not.toContain('KARKEDIKHA_CORE_TOKEN');
       expect(Object.keys(out)).not.toContain('KARKEDIKHA_HOST_TOKEN');
@@ -135,6 +136,20 @@ describe('B-05: sites whose environment is built from process.env at call time',
       expect(Object.keys(out).filter((k) => /^(karkedikha|pandesh)_.*(token|secret|key|credential|password)/i.test(k))).toEqual([]);
       expect(out.SOME_PROVIDER_SETTING).toBe('kept');
     }
+  });
+
+  it('model-written commands and Claude Code: development variables stay, credential-named variables go', () => {
+    const source = { PATH: 'p', VIRTUAL_ENV: 'v', PYTHONPATH: 'pp', HTTPS_PROXY: 'x', HF_HOME: 'h', PIP_INDEX_URL: 'i', OPENAI_API_KEY: 'c', GH_TOKEN: 'g', KARKEDIKHA_CORE_TOKEN: 'a', ANTHROPIC_API_KEY: 'k' };
+    expect(createCredentialFreeEnvironment(source)).toEqual({ PATH: 'p', VIRTUAL_ENV: 'v', PYTHONPATH: 'pp', HTTPS_PROXY: 'x', HF_HOME: 'h', PIP_INDEX_URL: 'i' });
+    expect(createCredentialFreeEnvironment(source, {}, ['ANTHROPIC_API_KEY', 'KARKEDIKHA_CORE_TOKEN']).ANTHROPIC_API_KEY).toBe('k');
+    expect(Object.keys(createCredentialFreeEnvironment(source, {}, ['KARKEDIKHA_CORE_TOKEN']))).not.toContain('KARKEDIKHA_CORE_TOKEN');
+    Object.assign(process.env, fakeSecretEnv(false));
+    process.env.ANTHROPIC_API_KEY = 'fake-anthropic-not-a-real-secret';
+    process.env.SOME_PROVIDER_SETTING = 'kept';
+    const claude = CODING_AGENTS.find((a) => a.id === 'claude-code')!.env!('m');
+    expect(claude.ANTHROPIC_API_KEY).toBe('fake-anthropic-not-a-real-secret');
+    expect(claude.SOME_PROVIDER_SETTING).toBe('kept');
+    for (const name of SECRET_NAMES) expect(Object.keys(claude)).not.toContain(name);
   });
 
   it('secret-free environment drops only Pandesh-owned secret-like names', () => {
@@ -154,14 +169,14 @@ describe('B-05: the spawn sites keep their sanitizing (guards against a later re
   /** file, then a fragment that must stay in it. */
   const SITES: Array<[string, string]> = [
     ['core/runtime/piAgentEngine.ts', 'env: createSanitizedChildEnvironment(process.env, env)'],
-    ['core/runtime/piAgentEngine.ts', "shell: true, windowsHide: true, env: createPandeshSecretFreeEnvironment()"],
+    ['core/runtime/piAgentEngine.ts', "shell: true, windowsHide: true, env: createCredentialFreeEnvironment()"],
     ['core/runtime/piAgentEngine.ts', 'env: { ...createSanitizedChildEnvironment(), ...env }'],
     ['core/runtime/opencodeEngine.ts', '...createSanitizedChildEnvironment(),'],
     ['core/runtime/hermesEngine.ts', 'env: createPandeshSecretFreeEnvironment()'],
     ['core/runtime/kandev/kandevClient.ts', 'env: createPandeshSecretFreeEnvironment()'],
-    ['core/runtime/kandev/devStories.ts', 'env: createPandeshSecretFreeEnvironment()'],
+    ['core/runtime/kandev/devStories.ts', 'env: createCredentialFreeEnvironment()'],
     ['core/runtime/missionLoop.ts', '...createSanitizedChildEnvironment(),'],
-    ['core/runtime/missionLoop.ts', 'env: createPandeshSecretFreeEnvironment(),'],
+    ['core/runtime/missionLoop.ts', 'env: createCredentialFreeEnvironment(),'],
     ['core/runtime/missionDiffReview.ts', 'env: createSanitizedChildEnvironment(),'],
     ['core/runtime/missionSearch.ts', 'env: createSanitizedChildEnvironment(),'],
     ['core/runtime/browserSession.ts', "stdio: 'ignore', env: createSanitizedChildEnvironment()"],

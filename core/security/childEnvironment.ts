@@ -143,3 +143,26 @@ export function createPandeshSecretFreeEnvironment(
   }
   return env;
 }
+
+/**
+ * For a command the MODEL wrote (a shell line, a project check a mission runs) and for a delegated agent: the person's
+ * development environment is kept whole (Python environments, proxies, caches, PATH, tool settings), but no variable whose
+ * NAME says it is a credential is passed, whoever owns it. Concrete risk: text the model read can steer the command it
+ * writes, and a credential in that command's environment could be sent out. Uses the same name words as the Pandesh-owned
+ * check; no command inspection. `keep` names the credentials a delegated agent documents as its own.
+ */
+export function createCredentialFreeEnvironment(
+  source: NodeJS.ProcessEnv = process.env,
+  overrides: Record<string, string> = {},
+  keep: readonly string[] = [],
+): NodeJS.ProcessEnv {
+  const kept = new Set(keep.map((k) => k.toLowerCase()));
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries({ ...source, ...overrides })) {
+    if (value === undefined) continue;
+    if (PANDESH_OWNED_NAME.test(key) && PANDESH_SECRET_WORD.test(key)) continue;
+    if (PANDESH_SECRET_WORD.test(key) && !kept.has(key.toLowerCase())) continue;
+    env[key] = value;
+  }
+  return env;
+}
