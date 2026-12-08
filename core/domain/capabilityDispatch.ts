@@ -921,6 +921,9 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   if (existing?.status === 'approved') {
     const consumed = findMatchingInvocation(listToolInvocationsForAttempt(db, attemptId), existing);
     if (consumed?.status === 'failed') existing = undefined;
+    // A call that reads or drives a live surface authorized one execution too: once it has finished, an identical call is a
+    // new call that runs again under its own approval, not a replay of the first result (audit F-26).
+    else if (consumed && consumed.status !== 'pending' && !registry.replayable(input.toolName)) existing = undefined;
   }
 
   if (policy.decision === 'deny') {

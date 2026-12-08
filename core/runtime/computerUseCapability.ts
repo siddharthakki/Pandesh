@@ -326,6 +326,8 @@ ${SCREENSHOT_CONTENTS_NOTE}`
     ],
     // These tools read or drive the person's whole screen: consequential, so dispatch asks before every call and no Auto grant covers it.
     classify: () => 'consequential',
+    // A screen read or a click describes one moment: an identical second call runs again (own card), never the stored result.
+    replayable: () => false,
     health: () => ({
       state: process.platform === 'win32' ? 'available' : 'unavailable',
       reason: process.platform === 'win32' ? undefined : 'the Windows computer surface is Windows-only',

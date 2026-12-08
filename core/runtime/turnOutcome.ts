@@ -183,7 +183,9 @@ const BOOKKEEPING_TOOL = /^(?:update_task_outcome|update_plan|request_tools)$/;
 /** What one finished consequential call says about itself: refused (nothing happened), failed, performed, or bookkeeping. */
 function classifyFinishedCall(tool: string, call: TurnToolCall): 'refused' | 'failed' | 'performed' | 'bookkeeping' {
   const full = resultText(call.result);
-  const errored = Boolean((call.result as ToolResultShape | undefined)?.isError);
+  // The ledger entry itself says 'failed' when the tool threw or reported status failed (the engine sets it from the hook
+  // context, and a thrown tool's result carries no isError): that is an error whatever the result object says (F-04).
+  const errored = Boolean((call.result as ToolResultShape | undefined)?.isError) || call.status === 'failed';
   // A refusal is what a tool says about itself: its first line, or the text of an error result. The rest of a result
   // is its output — a hand-off's report (live revenue run 2026-11-09: a completed offer was judged "did not happen"),
   // a test run, a file name — which may legitimately say "declined", "refused" or "denied" about its subject (Build 161
@@ -450,13 +452,20 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
     return readBackFailed.length ? out('failed', 'verification_failed', readBackFailed.map(readBackReason).join('; ')) : out('failed', 'tool_failed', legacy.reason);
   }
   if (!consequentialCalled) {
-    if (input.requestKind === 'action' && !input.otherWork) {
+    // F-04: the request's kind is judged from what the turn did as well as from the words. A model that wrote a task record
+    // (update_task_outcome) treated the request as work to do, and a tool the model reached for that then failed shows work
+    // was meant: neither can end as "answered". Reuses calls already recorded; nothing is asked of the model.
+    const declared = calls.filter((c) => c.tool === 'update_task_outcome' && c.status === 'completed' && !(c.result as ToolResultShape | undefined)?.isError);
+    const declaredBlocked = declared.some((c) => (c.args as { status?: unknown } | undefined)?.status === 'blocked');
+    const treatAsAction = input.requestKind === 'action' || declared.length > 0 || (Boolean(input.otherFailed?.length) && !input.otherWork);
+    if (treatAsAction && declaredBlocked && !input.otherWork) return out('blocked', 'declared_blocked', 'the work is blocked and the task record says what blocks it');
+    if (treatAsAction && !input.otherWork) {
       if (input.workInProgress) return out('executed_unverified', 'work_in_progress', 'the work continues elsewhere in this chat');
       if (input.asksOrDeclines) return out('blocked', 'needs_input', 'the reply asks for something before the work can be done');
       if (input.otherFailed?.length) return out('failed', 'tool_failed', `${input.otherFailed.join(', ')} did not succeed, so the requested work was not done`);
       return out('failed', 'advice_instead_of_action', 'the request asked for something to be done, and no tool did it in this turn; the reply only describes it');
     }
-    if (input.requestKind === 'action') {
+    if (treatAsAction) {
       return input.missingDeliverables ? out('partial', 'missing_deliverable', legacy.reason) : out('executed_unverified', 'not_verified', legacy.reason);
     }
     if (input.withheldCount > 0) return out('failed', 'claims_withheld', `the reply claimed ${input.withheldCount} action${input.withheldCount === 1 ? '' : 's'} that no tool carried out`);
