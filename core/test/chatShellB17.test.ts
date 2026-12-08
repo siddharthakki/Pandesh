@@ -15,6 +15,7 @@ import { classifyChatToolCall, decidePermission, folderAutoEscalation, isWorkspa
 import { isNonMutatingShellCommand } from '../domain/mutationPolicy';
 import { projectPythonEnvironment, resolveRunChecksTimeoutMs, runShellCommand } from '../runtime/piAgentEngine';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
+import { isInstallCommand, RUN_CHECKS_INSTALL, withholdUnsupportedActionClaims } from '../runtime/actionClaims';
 
 let dir: string;
 let ws: string;
@@ -227,5 +228,21 @@ describe('the folder\'s own Python environment is the one a command gets', () =>
     fs.writeFileSync(path.join(bin, 'python.bat'), '@echo PROJECT-VENV-PYTHON %VIRTUAL_ENV%\r\n');
     const result = await runShellCommand('where python', dir, 20_000);
     expect(result.stdout.split(/\r?\n/)[0].toLowerCase()).toContain(bin.toLowerCase());
+  });
+});
+
+describe('an install run in the terminal is an installation (PR #242 scratch check: a real npm install was reported "Not done")', () => {
+  const reply = 'I installed the package is-number in the ws folder.';
+  it('recognises package-manager install commands, and nothing else', () => {
+    for (const c of ['npm install is-number', 'cd ws && npm i left-pad', 'pnpm add zod', 'yarn add react', '.venv\\Scripts\\python -m pip install requests', 'pip install requests', 'uv add httpx', 'winget install Git.Git']) expect(isInstallCommand(c), c).toBe(true);
+    for (const c of ['npm test', 'npm run install-check', 'echo npm installed', 'dir', 'pip list', undefined, 42]) expect(isInstallCommand(c), String(c)).toBe(false);
+  });
+  it('run_checks alone does not support "installed"; with an install command it does', () => {
+    expect(withholdUnsupportedActionClaims(reply, ['run_checks']).withheld.map((w) => w.kind)).toEqual(['install']);
+    expect(withholdUnsupportedActionClaims(reply, ['run_checks', RUN_CHECKS_INSTALL]).withheld).toEqual([]);
+  });
+  it('the engine adds that support only for a completed run_checks with an install command', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'runtime', 'piAgentEngine.ts'), 'utf8');
+    expect(src).toContain("t.status === 'completed' && t.tool === 'run_checks' && isInstallCommand(");
   });
 });

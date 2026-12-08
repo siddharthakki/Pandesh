@@ -404,6 +404,16 @@ export function claimedOutputFiles(line: string): string[] {
   return [...new Set([...withoutUrls.matchAll(OUTPUT_FILE)].map((m) => m[0].replace(/^[`*"'(]+|[`*"').,:;]+$/g, '')))];
 }
 
+/** A package-manager install command (npm, pnpm, yarn, pip, uv, winget, choco). A run_checks that completed with one is an
+ * installation: scratch check of PR #242, "npm install is-number" succeeded and the package was on disk, yet the reply was
+ * rewritten to "Not done: no installation was performed" because only tool NAMES were looked at. */
+const INSTALL_COMMAND = /(?:^|[\s;&|(])(?:\S*[\\/])?(?:(?:npm|pnpm)(?:\.cmd)?\s+(?:install|i|ci|add)|yarn(?:\.cmd)?\s+(?:add|install)|(?:pip3?|uv\s+pip)(?:\.exe)?\s+install|python3?(?:\.exe)?\s+-m\s+pip\s+install|py\s+(?:-3\s+)?-m\s+pip\s+install|uv\s+add|winget\s+install|choco\s+install)(?:\s|$)/i;
+export function isInstallCommand(command: unknown): boolean {
+  return typeof command === 'string' && INSTALL_COMMAND.test(command);
+}
+/** The name a completed call supports claims under: run_checks with an install command also counts as an installation. */
+export const RUN_CHECKS_INSTALL = 'run_checks:install';
+
 export function withholdUnsupportedActionClaims(message: string, succeededTools: readonly string[], options: ActionClaimOptions = {}): ActionClaimResult {
   const withheld: ActionClaimResult['withheld'] = [];
   const out: string[] = [];

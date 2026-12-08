@@ -1,5 +1,5 @@
 import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
-import { claimedOutputFiles, leadStatusLine, withholdUnsupportedActionClaims } from './actionClaims';
+import { claimedOutputFiles, isInstallCommand, leadStatusLine, RUN_CHECKS_INSTALL, withholdUnsupportedActionClaims } from './actionClaims';
 import { conversationHandleRegistry, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
 import { collectCapabilityEvidence, isSelfAssessmentQuestion, parseConnectorLines, renderCapabilityEvidence, withholdUnbackedCapabilityClaims, type CapabilityEvidence } from './selfAssessment';
 import { userFacingToolFailure, withoutEchoedToolDirectives, withoutModelDirectives } from './userFacingToolText';
@@ -9051,6 +9051,8 @@ ${screenCorrection}`;
     // second fabricated "I have now executed the commands" is withheld too.
     {
       const succeeded = toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool);
+      // The terminal is how chat installs things: a completed run_checks whose command is a package-manager install supports "installed".
+      if (toolCallsRecorded.some((t) => t.status === 'completed' && t.tool === 'run_checks' && isInstallCommand((t.args as { command?: unknown } | undefined)?.command))) succeeded.push(RUN_CHECKS_INSTALL);
       // A question about a hand-off that finished in an EARLIER turn ("what did the agent find?") is answered from that
       // turn's recorded delegate_to_agent result. It supports the attribution only when Core itself resolved this message
       // to that recorded hand-off; a claim of a new hand-off in this turn still needs one that ran now.

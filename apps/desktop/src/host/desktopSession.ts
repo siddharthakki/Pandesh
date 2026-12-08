@@ -6387,6 +6387,13 @@ export class DesktopSession {
       await sleep(60);
     }
     if (!selected) {
+      // An approval answered without the person (an Auto folder resolves it in the same moment it is requested) leaves no
+      // pending gate, and the attempt has already moved on: nothing was interrupted. Scratch check of PR #242: a completed
+      // "npm install" turn showed "Interrupted - the approval this task was waiting for no longer exists".
+      try {
+        const attempt = await client.getAttempt(active.attemptId);
+        if (attempt.status !== 'waiting_for_approval') return;
+      } catch { /* Core did not answer: report the missing gate below */ }
       this.emit({
         kind: 'error',
         at: nowIso(),

@@ -138,3 +138,41 @@ describe('Complete approval lifecycle', () => {
     expect(cockpit.checkpoints.some((cp) => cp.title === 'Mission completed')).toBe(false);
   });
 });
+
+describe('an approval answered without the person leaves no "interrupted" task (PR #242 scratch check)', () => {
+  async function run(attemptStatus: string | Error) {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-auto-approved-'));
+    const session = new DesktopSession({ productRoot: process.cwd(), dataDir });
+    const internal = session as unknown as {
+      coreState: string; client: unknown; active: unknown;
+      emit: (event: { kind: string; summary?: string }) => void;
+      loadPendingApproval: () => Promise<void>;
+    };
+    const emitted: Array<{ kind: string; summary?: string }> = [];
+    internal.coreState = 'connected';
+    internal.active = { attemptId: 'att-1', requestId: 'req-1', conversationId: 'conv-1', terminal: false };
+    internal.emit = (event) => { emitted.push(event); };
+    internal.client = {
+      listCapabilityActions: vi.fn(async () => ({ attemptId: 'att-1', actions: [] })),
+      getAttempt: vi.fn(async () => { if (attemptStatus instanceof Error) throw attemptStatus; return { id: 'att-1', status: attemptStatus }; }),
+    };
+    await internal.loadPendingApproval();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    return emitted;
+  }
+
+  it('the attempt already moved on (Auto approved it): nothing is reported', async () => {
+    expect(await run('running')).toEqual([]);
+    expect(await run('completed')).toEqual([]);
+  }, 20_000);
+
+  it('the attempt is still waiting and Core has no gate: the missing gate is reported, as before', async () => {
+    const emitted = await run('waiting_for_approval');
+    expect(emitted.map((e) => e.summary)).toEqual(['waiting for approval but Core has no actionable gate']);
+  }, 20_000);
+
+  it('Core does not answer the status question: the missing gate is still reported', async () => {
+    const emitted = await run(new Error('fetch failed'));
+    expect(emitted.map((e) => e.kind)).toEqual(['error']);
+  }, 20_000);
+});
