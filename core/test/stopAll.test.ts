@@ -11,6 +11,10 @@ import { openCoreDatabase } from '../db/openCore';
 import type { CoreDatabase } from '../db/connection';
 import { EventBroadcaster } from '../ws/broadcaster';
 import { createScheduledTask } from '../domain/scheduledTasks';
+import { createConversation } from '../domain/conversations';
+import { createRequest } from '../domain/requests';
+import { createAttempt } from '../domain/attempts';
+import { acquireFence } from '../domain/fence';
 import { startScheduledTaskLoop } from '../runtime/scheduler';
 import { startFollowUpCheckLoop } from '../runtime/followUpRoutine';
 import { startBackgroundTaskLoop } from '../runtime/backgroundWorker';
@@ -166,5 +170,22 @@ describe('only the owner host can stop and resume (through the one Core route)',
     expect(exited.status).toBe(200);
     expect(isEverythingStopped(db)).toBe(false);
     expect(await (await call('/v1/security/safe-mode/status', 'GET')).json()).toMatchObject({ active: false });
+  });
+});
+
+describe('Stop everything ends running attempts the way a Stop does', () => {
+  it('a fenced running attempt becomes cancelled with cancelledAt and an attempt_cancelled event, so the desktop does not keep a ghost run (scratch S59)', () => {
+    const conv = createConversation(db, { mode: 'saath_kar', actor: 'user', title: 'T' });
+    const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: 'Analyze each file', requestedMode: 'saath_kar', resolvedMode: 'saath_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: 'corr_stopall_attempt' });
+    const att = createAttempt(db, { requestId: req.id, kind: 'saath_kar', actor: 'client:desktop' });
+    acquireFence(db, att.id, { owner: 'executor', actor: 'test' });
+    db.run("UPDATE attempts SET status = 'running' WHERE id = ?", [att.id]);
+    stopNow(db);
+    const row = db.get<{ status: string; cancelledAt: string | null; cancelRequestedAt: string | null }>('SELECT status, cancelledAt, cancelRequestedAt FROM attempts WHERE id = ?', [att.id]);
+    expect(row?.status).toBe('cancelled');
+    expect(row?.cancelledAt).toBeTruthy();
+    expect(row?.cancelRequestedAt).toBeTruthy();
+    const events = db.all<{ eventType: string }>("SELECT eventType FROM runtime_events WHERE entityId = ? ORDER BY rowid", [att.id]).map((e) => e.eventType);
+    expect(events).toContain('attempt_cancelled');
   });
 });
