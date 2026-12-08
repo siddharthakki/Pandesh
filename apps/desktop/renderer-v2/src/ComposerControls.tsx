@@ -62,7 +62,8 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
     const now = Date.now();
     if (now - lastEngineRefresh.current < MODEL_MENU_REFRESH_MS) return;
     lastEngineRefresh.current = now;
-    void api.listModels().then(() => refresh()).catch(() => undefined);
+    // Inside the chain, so a bridge that cannot list models leaves the menu as it is instead of throwing in the click.
+    void Promise.resolve().then(() => api.listModels()).then(() => refresh()).catch(() => undefined);
   };
 
   const chooseModel = (value: string) => {

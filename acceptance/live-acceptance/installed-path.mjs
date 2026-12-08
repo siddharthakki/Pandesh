@@ -100,7 +100,10 @@ const urlsIn = (text) => [...new Set([...(text ?? '').matchAll(/https?:\/\/[^\s)
 async function waitFor(fn, timeoutMs, intervalMs = 2000) { const t = Date.now(); while (Date.now() - t < timeoutMs) { const v = await fn(); if (v) return v; await sleep(intervalMs); } return null; }
 function waitForSync(fn, timeoutMs, intervalMs = 1000) { const t = Date.now(); while (Date.now() - t < timeoutMs) { if (fn()) return true; sleepSync(intervalMs); } return false; }
 async function getJson(url, ms = 20000) { const r = await fetch(url, { signal: AbortSignal.timeout(ms), headers: { 'user-agent': 'Pandesh-live-acceptance/1.0' } }); if (!r.ok) throw new Error(`${url} ${r.status}`); return r.json(); }
-async function reachable(url) { try { const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(12000), headers: { 'user-agent': 'Pandesh-live-acceptance/1.0' } }); return { ok: r.status < 500, status: r.status }; } catch (e) { return { ok: false, status: 0, error: String(e.message) }; } }
+// One site answering 502 for a moment failed "three reachable sources" on 2026-12-08 although the reply was right: a server
+// error or a network failure is asked once more after 4 s before the source counts as unreachable. A 4xx is an answer.
+async function reachableOnce(url) { try { const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(12000), headers: { 'user-agent': 'Pandesh-live-acceptance/1.0' } }); return { ok: r.status < 500, status: r.status }; } catch (e) { return { ok: false, status: 0, error: String(e.message) }; } }
+async function reachable(url) { const first = await reachableOnce(url); if (first.ok) return first; await sleep(4000); const second = await reachableOnce(url); return second.ok ? { ...second, retried: true, firstStatus: first.status } : { ...second, firstStatus: first.status }; }
 
 fs.mkdirSync(ROOT, { recursive: true });
 fs.mkdirSync(WS, { recursive: true });
@@ -218,8 +221,11 @@ function restartNormally(wasRunning) {
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
   spawn('explorer.exe', [LAUNCHER], { env, detached: true, stdio: 'ignore', windowsHide: true }).unref();
   const up = waitForSync(() => installedProcs().length > 0, 90_000);
-  logAct('started normally via explorer.exe Launch-Pandesh.cmd', { up, pids: installedProcs().map((x) => x.split('|')[0]) });
-  return { started: up, leftStopped: false, procs: installedProcs() };
+  // "Restored" means it serves again: a process alone is not readiness (review 2026-12-08: the final snapshot showed no
+  // owner of port 3030 while the run reported the app restored). Reads the listener only; sends nothing to the port.
+  const ready = up && waitForSync(() => !!listenerOwner(3030), 90_000);
+  logAct('started normally via explorer.exe Launch-Pandesh.cmd', { up, ready, port3030Owner: listenerOwner(3030), pids: installedProcs().map((x) => x.split('|')[0]) });
+  return { started: up && ready, processUp: up, ready, leftStopped: false, procs: installedProcs() };
 }
 
 class Cdp {

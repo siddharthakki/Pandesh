@@ -514,6 +514,16 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const checked = validateOffice(args, cwd);
     if ('error' in checked) return checked.error;
     const { file, kind } = checked;
+    if (kind === 'docx') {
+      const normal = normalizeDocBlocks(args.blocks);
+      if ('problem' in normal) return failure(`NOT SAVED: ${normal.problem}. Nothing was written.`, 'invalid_arguments');
+      args.blocks = normal.blocks;
+    }
+    if (kind === 'xlsx') {
+      const normal = normalizeSheets(args.sheets);
+      if ('problem' in normal) return failure(`NOT SAVED: ${normal.problem}. Nothing was written.`, 'invalid_arguments');
+      args.sheets = normal.sheets;
+    }
     const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -664,6 +674,76 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     redactArguments: (_toolName, args) => ({ ...args, ...(typeof args.markdown === 'string' && args.markdown.length > 400 ? { markdown: `${args.markdown.slice(0, 400)}… (${args.markdown.length} characters)` } : {}) }),
     run,
   };
+}
+
+/**
+ * Build 305. Live acceptance on Build 304: the model sent {"type":"paragraph","content":"..."} instead of "text"; the tool
+ * saved a document with only its title and reported it "saved and verified", so the person got a thinner document than
+ * they asked for. The text of a block is now also read from "content" (and "value"), and a block that carries nothing the
+ * document can show is refused before anything is written, naming the block.
+ */
+export function normalizeDocBlocks(raw: unknown): { blocks: DocBlock[] } | { problem: string } {
+  if (!Array.isArray(raw)) return { problem: '"blocks" must be a list' };
+  const blocks: DocBlock[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const b = (raw[i] && typeof raw[i] === 'object' ? raw[i] : {}) as Record<string, unknown>;
+    const type = String(b.type ?? 'paragraph') as DocBlock['type'];
+    const text = [b.text, b.content, b.value].find((v) => typeof v === 'string' && v.trim().length > 0) as string | undefined;
+    const items = Array.isArray(b.items) ? b.items : Array.isArray(b.content) ? b.content : undefined;
+    const where = `block ${i + 1} (${type})`;
+    if (type === 'heading' || type === 'paragraph') {
+      if (!text) return { problem: `${where} has no "text"` };
+      blocks.push({ ...(b as unknown as DocBlock), type, text });
+    } else if (type === 'bullets' || type === 'numbered') {
+      if (!items || !items.some((x) => String(x ?? '').trim())) return { problem: `${where} has no "items"` };
+      blocks.push({ ...(b as unknown as DocBlock), type, items: items.map((x) => String(x ?? '')) });
+    } else if (type === 'table') {
+      if (!Array.isArray(b.rows) || b.rows.length === 0) return { problem: `${where} has no "rows"` };
+      blocks.push(b as unknown as DocBlock);
+    } else {
+      return { problem: `${where}: the type must be heading, paragraph, bullets, numbered or table` };
+    }
+  }
+  return { blocks };
+}
+
+/**
+ * Build 305: Excel cells as models actually send them. A formula arrives as {"formula": "SUM(B2:B4)"}, as the text
+ * "=SUM(B2:B4)", or misplaced into the key ({"formula:SUM(B2:B4)": null}, which crashed the writer in live acceptance
+ * and left a CSV saved under an .xlsx name). Anything that is not text, a number or a formula is refused by cell address.
+ */
+export function normalizeSheets(raw: unknown): { sheets: SheetInput[] } | { problem: string } {
+  if (!Array.isArray(raw)) return { problem: '"sheets" must be a list' };
+  const sheets: SheetInput[] = [];
+  for (let s = 0; s < raw.length; s++) {
+    const sheet = (raw[s] && typeof raw[s] === 'object' ? raw[s] : {}) as Record<string, unknown>;
+    if (!Array.isArray(sheet.rows) || sheet.rows.length === 0) return { problem: `sheet ${s + 1} has no "rows"` };
+    const rows: SheetInput['rows'] = [];
+    for (let r = 0; r < sheet.rows.length; r++) {
+      const row = sheet.rows[r];
+      if (!Array.isArray(row)) return { problem: `sheet ${s + 1}, row ${r + 1} must be a list of cells` };
+      const out: SheetInput['rows'][number] = [];
+      for (let c = 0; c < row.length; c++) {
+        const cell = row[c] as unknown;
+        const addr = `${String.fromCharCode(65 + (c % 26))}${r + 1}`;
+        if (cell === null || cell === undefined || typeof cell === 'number' || typeof cell === 'boolean') { out.push((cell ?? null) as number | boolean | null); continue; }
+        if (typeof cell === 'string') { out.push(/^=\s*\S/.test(cell) ? { formula: cell.replace(/^=\s*/, '') } : cell); continue; }
+        if (typeof cell === 'object' && !Array.isArray(cell)) {
+          const o = cell as Record<string, unknown>;
+          const keys = Object.keys(o);
+          const inKey = keys.length === 1 ? /^=?\s*formula\s*[:=]\s*=?\s*(\S.*)$/i.exec(keys[0]) : null;
+          const formula = typeof o.formula === 'string' && o.formula.trim() ? o.formula.trim().replace(/^=\s*/, '') : inKey ? inKey[1].trim() : null;
+          if (formula) { out.push({ formula }); continue; }
+          const plain = [o.value, o.text].find((v) => typeof v === 'string' || typeof v === 'number');
+          if (plain !== undefined) { out.push(plain as string | number); continue; }
+        }
+        return { problem: `cell ${addr} on sheet ${s + 1} is not text, a number or {"formula": "SUM(B2:B4)"}` };
+      }
+      rows.push(out);
+    }
+    sheets.push({ ...(sheet as unknown as SheetInput), rows });
+  }
+  return { sheets };
 }
 
 /** The yt-dlp binary, when it is installed. */

@@ -138,6 +138,9 @@ export async function launchApp(target: Extract<AppTarget, { ok: true }>, deps: 
     await new Promise((r) => setTimeout(r, Math.min(500, Math.max(1, waitMs))));
     after = await count(target.process);
   } while ((after ?? 0) <= before && Date.now() < deadline);
+  // An app that was running before the request was not "opened" by it, even when one more process appears (Chrome adds
+  // a process for every new window): live acceptance, "I have opened Google Chrome" while Chrome had been open all along.
+  if (before > 0 && (after ?? 0) > before) return { opened: true, verified: true, before, after, text: `${target.name} was already running (${before} ${target.process} process${before === 1 ? '' : 'es'} before); Windows was asked to open it again and now shows ${after}. Say both: it was already running, and it is open now.` };
   if ((after ?? 0) > before) return { opened: true, verified: true, before, after, text: `Opened ${target.name} on the user's screen (checked: Windows now shows ${after} ${target.process} process${after === 1 ? '' : 'es'}, ${before} before).` };
   if (before > 0 && (after ?? 0) >= before) return { opened: true, verified: true, before, after, text: `${target.name} was already running (${before} ${target.process} process${before === 1 ? '' : 'es'}); Windows was asked to open it again and it is still running. Say it was already open.` };
   return { opened: false, verified: false, before, after, text: `NOT OPENED: Windows was asked to start ${target.name}, but no ${target.process} process appeared within ${Math.round(waitMs / 1000)} seconds. Do not say it is open; tell the user it did not start.` };

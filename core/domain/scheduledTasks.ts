@@ -209,6 +209,27 @@ function fileNamesIn(text: string): Set<string> {
  * named notes/tick.txt containing exactly: tick", 6 s apart, became two daily schedules).
  */
 /**
+ * When a one-time schedule should run, from what the model sent. Build 305: in three live acceptance runs the model sent
+ * only {"time":"08:54"} for "two minutes from now"; that was neither a daily time nor a date and time, so the tool
+ * answered "dailyTime must be HH:MM" twice and the model gave up on scheduling and did the job at once instead. A time
+ * on its own now means the next time it is that time (today, or tomorrow when it has passed). Returns undefined when the
+ * arguments describe no one-time run (then it is a daily schedule, or an error the caller reports).
+ */
+export function resolveOneTimeRunAt(args: { date?: unknown; time?: unknown; inMinutes?: unknown; dailyTime?: unknown }, opts: { nowMs: number; timeZone: string; toIso: (date: string, time: string) => string }): string | undefined {
+  const time = typeof args.time === 'string' ? args.time.trim() : '';
+  const date = typeof args.date === 'string' ? args.date.trim() : '';
+  if (date && time) return opts.toIso(date, time);
+  if (args.inMinutes !== undefined && args.inMinutes !== null && Number.isFinite(Number(args.inMinutes))) return new Date(opts.nowMs + Number(args.inMinutes) * 60_000).toISOString();
+  if (time && !args.dailyTime && /^\d{1,2}:\d{2}$/.test(time)) {
+    const localDate = (ms: number) => new Intl.DateTimeFormat('en-CA', { timeZone: opts.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+    const padded = time.padStart(5, '0');
+    const today = opts.toIso(localDate(opts.nowMs), padded);
+    return Date.parse(today) > opts.nowMs + 15_000 ? today : opts.toIso(localDate(opts.nowMs + 24 * 3_600_000), padded);
+  }
+  return undefined;
+}
+
+/**
  * The model a schedule created in this turn should run on: the one the request itself asked for, or none.
  *
  * Build 304. A schedule used to store the model the creating turn happened to be running on. On 2026-12-08 that turn was
