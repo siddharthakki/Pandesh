@@ -20,7 +20,7 @@ import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './
 import { csvShapeProblem } from './csvShape';
 import { describeRequestTools, groupOfTool, groupsForText, hiddenGroups, offerActiveTools, selectChatTools, toolsInGroups } from './chatToolSelection';
 import { recordResearchProvenance, researchSourcesForTurn } from '../domain/researchProvenance';
-import { buildGroundingRewritePrompt, problemCount, ungroundedClaims } from './researchGrounding';
+import { appendCitedSourceLinks, buildGroundingRewritePrompt, problemCount, ungroundedClaims } from './researchGrounding';
 import { correctWeekdayDates } from './dateConsistency';
 import { asksForSingleChoice, SINGLE_CHOICE_RULE } from './choiceConstraint';
 import { delegationChangedNothing, isGitRepository, renderDelegationReport, snapshotFiles, untrackedPaths, verifyDelegation } from './delegationVerification';
@@ -9146,6 +9146,11 @@ ${screenCorrection}`;
         } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'research_grounding_check_failed', { error: err?.message ?? String(err) }, actor);
         }
+      }
+      // Build 304: every source marker the reply cites gets its address, from this turn's research results (not from the model).
+      if (!signal?.aborted) {
+        const withLinks = appendCitedSourceLinks(finalReply, toolCallsRecorded.filter((t) => (t.tool === 'web_research' || t.tool === 'governed_research') && t.status === 'completed').map((t) => extractToolResultText(t.result)));
+        if (withLinks !== finalReply) { finalReply = withLinks; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'research_source_links_appended', {}, actor); }
       }
       // Audit D12: the delegation's verified diff and test run are part of the answer, whatever the model wrote. They
       // are Core's own text, appended after the claim guard below (which judges what the model said).

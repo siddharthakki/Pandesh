@@ -468,7 +468,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const kind = officeKindOf(file);
     if (!kind) return { error: failure('the output must end in .docx (Word), .xlsx (Excel) or .pptx (PowerPoint); for a PDF use export_document_pdf', 'invalid_arguments') };
     if (isProtectedDocumentPath(file)) return { error: failure('that location holds credentials or protected application data; nothing is written there', 'office_write_refused') };
-    if (!fs.existsSync(path.dirname(file))) return { error: failure(`the folder "${path.dirname(file)}" does not exist`, 'office_no_folder') };
+    // A folder that does not exist yet is created when the document is written (runOffice), as write_file does. Refusing here
+    // failed "create docs/launch-summary.docx" in every live acceptance run (2026-12-07 and 2026-12-08): the model then wrote
+    // the file somewhere else or gave up.
     if (fs.existsSync(file) && args.overwrite !== true) return { error: failure(`"${path.basename(file)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'office_exists') };
     const need = kind === 'docx' ? 'blocks' : kind === 'xlsx' ? 'sheets' : 'slides';
     if (!Array.isArray(args[need]) || !(args[need] as unknown[]).length) return { error: failure(`a .${kind} needs "${need}" (see the tool description)`, 'invalid_arguments') };
@@ -482,6 +484,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const { file, kind } = checked;
     const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
     try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
       const report = kind === 'docx' ? await writeDocx(file, title, args.blocks as DocBlock[])
         : kind === 'xlsx' ? await writeXlsx(file, args.sheets as SheetInput[])
           : await writePptx(file, title, args.slides as SlideInput[]);
