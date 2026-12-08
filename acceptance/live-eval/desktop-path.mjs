@@ -297,12 +297,22 @@ async function runTask(prompt, { approve = true, killWhen, onTick, timeoutMs = 4
     if (onTick && await onTick({ snap: last, attemptId })) return { attemptId, aborted: true, sub, decisions, journal: journalFor(attemptId) };
     const card = last?.pendingApproval;
     if (card) { const choice = approve ? 'approved' : 'rejected'; decisions.push({ tool: card.toolName, choice }); await D(`resolveApproval(${JSON.stringify(card.approvalId)}, ${JSON.stringify(choice)})`).catch(() => undefined); await sleep(400); continue; }
+    if (approve && await approvePendingCards()) { decisions.push({ tool: 'other-conversation card', choice: 'approved' }); await sleep(400); continue; }
     if (!last?.running && attemptId) { await sleep(1200); let again = null; try { again = await snap(); } catch { /* reload */ } if (!again?.running && !again?.pendingApproval) break; }
     await sleep(killWhen || onTick ? 150 : 800);
   }
   const att = attemptId ? q('select status, failureReason from attempts where id = ?', attemptId)[0] : null;
   const reply = replyFor(attemptId) ?? latestAssistantReply(since);
   return { attemptId, status: att?.status ?? (reply ? 'answered' : null), failureReason: att?.failureReason ?? null, reply, decisions, sub, journal: journalFor(attemptId) };
+}
+/**
+ * Approval cards of every active attempt, not only the selected conversation's: a scheduled run and a resumed task have their own
+ * conversations, so snap().pendingApproval never shows their cards (scratch S33/S59, 2026-12-08). Approves pending ones by id.
+ */
+async function approvePendingCards() {
+  const pending = q("select ap.id from approvals ap join attempts a on a.id = ap.attemptId where ap.status = 'pending' and a.status in ('running','waiting_for_approval')");
+  for (const p of pending) await D(`resolveApproval(${JSON.stringify(p.id)}, 'approved')`).catch(() => undefined);
+  return pending.length;
 }
 async function approveCardsFor(ms = 2000) { const end = Date.now() + ms; while (Date.now() < end) { try { const s = await snap(); if (s?.pendingApproval) { await D(`resolveApproval(${JSON.stringify(s.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined); } } catch { /* reload */ } await sleep(300); } }
 async function restartCore() {
@@ -766,9 +776,10 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
     }
     await sleep(250);
   }
-  const halted = attemptId ? await waitFor(() => { const r = q('select status, cancelledAt, completedAt, updatedAt from attempts where id = ?', attemptId)[0]; return r && !['running', 'queued', 'waiting_for_approval'].includes(r.status) ? r : null; }, 15000, 50) : null;
-  const haltedAtMs = halted ? Date.parse(halted.cancelledAt ?? halted.completedAt ?? halted.updatedAt) : NaN;
-  const haltedMs = pressedMs != null && Number.isFinite(haltedAtMs) ? haltedAtMs - pressedMs : null;
+  let haltedObservedAt = null;
+  const halted = attemptId ? await waitFor(() => { const r = q('select status, cancelledAt, completedAt, updatedAt from attempts where id = ?', attemptId)[0]; if (r && !['running', 'queued', 'waiting_for_approval'].includes(r.status)) { haltedObservedAt = Date.now(); return r; } return null; }, 15000, 50) : null;
+  // Timed by observation (50 ms polls) from the press: the attempt row's updatedAt is not set on cancel, so it cannot time this.
+  const haltedMs = pressedMs != null && halted && haltedObservedAt != null ? haltedObservedAt - pressedMs : null;
   const writesAtStop = attemptId ? q("select count(*) n from tool_invocations where toolName = 'write_file' and attemptId = ?", attemptId)[0].n : 0;
   const stoppedInCore = flagRow()?.active === 1 && stopState?.active === true;
   const dueWhileStopped = Number.isFinite(dueMs) && stoppedAt != null && dueMs > Date.parse(stoppedAt) + 5_000;
@@ -793,7 +804,7 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
   const resumedInCore = flagRow()?.active === 0 && resumeState?.active === false;
   // The scheduled run asks for approval to write (the owner clicks it); approve cards while waiting, as runTask does.
   const caughtUp = due ? await waitFor(async () => {
-    try { const s = await snap(); if (s?.pendingApproval) await D(`resolveApproval(${JSON.stringify(s.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined); } catch { /* host busy */ }
+    await approvePendingCards();
     return (rd(tickFile) ?? '').trim().toLowerCase() === 'tick';
   }, 180_000, 2000) : false;
   await sleep(65_000); // two more scheduler ticks: a duplicate run or a restarted task would appear here

@@ -7191,8 +7191,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // A request to do X at a time or on a recurrence is a schedule, not X now (found live: schedule_task, then write_file at once).
         // Once schedule_task succeeded in this turn, a write to a file its instruction names is refused unless the user also asked for it now.
         if (/^(?:write_file|edit_file)$/.test(toolName) && toolCallsRecorded.some((t) => t.tool === 'schedule_task' && t.status === 'completed')) {
+          // Match on the file NAME: the model rewords the instruction ("a file named tick.txt in the notes folder"), so the exact
+          // path is rarely in it (scratch S59, 2026-12-08). The name must appear in the scheduled instruction or in the request.
           const target = String((args as any).filePath ?? (args as any).path ?? '').split('\\').join('/').trim().toLowerCase();
-          const named = toolCallsRecorded.some((t) => t.tool === 'schedule_task' && t.status === 'completed' && target && String((t.args as any)?.instruction ?? '').split('\\').join('/').toLowerCase().includes(target));
+          const fileName = target.split('/').pop() ?? '';
+          const mentions = (text: unknown) => fileName.length > 0 && String(text ?? '').split('\\').join('/').toLowerCase().includes(fileName);
+          const named = toolCallsRecorded.some((t) => t.tool === 'schedule_task' && t.status === 'completed' && (mentions((t.args as any)?.instruction) || mentions(requestText)));
           if (named && !/\b(?:and also now|also now|starting now|right away|straight away|immediately|as well as now|now and)\b/i.test(requestText)) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'scheduled_work_done_now_refused', { toolName }, actor);
             return { block: true, reason: 'NOT DONE (refused by Pandesh Core): the user asked for this to happen on a schedule, and the schedule is now set up; the scheduled run will do it at its time. Do not do it now. Tell the user the schedule is set, with its next run time.' };

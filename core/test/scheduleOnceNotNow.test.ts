@@ -79,6 +79,16 @@ describe('a schedule request in one whole turn', () => {
     expect(fs.existsSync(path.join(process.cwd(), file))).toBe(false);
   });
 
+  it('a reworded instruction ("a file named … in the notes folder") still stops the write now (live S59 wording)', async () => {
+    const file = 'notes/sched-once-test-w.txt';
+    const results = await turn(`Every day at 01:22, create ${file} containing exactly: w`, [
+      { name: 'schedule_task', args: { title: 'Daily W', instruction: 'Create a file named sched-once-test-w.txt in the notes folder containing exactly the word "w"', dailyTime: '01:22' } },
+      { name: 'write_file', args: { filePath: file, content: 'w' } },
+    ]);
+    expect(results.some((r) => /refused by Pandesh Core.*schedule/s.test(r))).toBe(true);
+    expect(fs.existsSync(path.join(process.cwd(), file))).toBe(false);
+  });
+
   it('a different time is a second schedule', async () => {
     const base = { title: 'Daily X', instruction: 'Write "x" into the file notes/y.txt' };
     await turn('Every day at 08:00 and 09:00, create notes/y.txt', [
