@@ -141,7 +141,13 @@ describe('UI v2 composer — permission mode', () => {
     const active = permission({ mode: 'auto', authorizations: [{ id: 'auth_1', categories: ['web_research_public'], workspaceRoot: null, expiresAt }] });
     const lines = permissionStatus(active);
     expect(lines[0]).toMatchObject({ revokeId: 'auth_1', items: [AUTHORIZATION_CATEGORIES.web_research_public] });
-    expect(lines[0].text).toMatch(/^Auto until .+Everything else still asks you\.$/);
+    // Build 307: one short line; the rest is behind Details.
+    expect(lines[0].text).toMatch(/^Auto until .+: 1 kind of action without asking$/);
+    expect(lines[0].detail).toBe('Everything else still asks you.');
+    const inFolder = permissionStatus(permission({ mode: 'auto', authorizations: [{ id: 'auth_2', categories: ['workspace_read_commands', 'workspace_inspect_page'], workspaceRoot: 'C:\\Projects\\ImageGeneration', expiresAt, pinnedScripts: ['test'] }] }));
+    expect(inFolder[0].text).toMatch(/^Auto in ImageGeneration until .+: 2 kinds of action without asking$/);
+    expect(inFolder[0].items).toContain('Pinned npm scripts: test');
+    expect(inFolder[0].detail).toBe('Folder: C:\\Projects\\ImageGeneration. Everything else still asks you.');
     expect(permissionChip(active).label).toMatch(/^Auto · until /);
   });
 
