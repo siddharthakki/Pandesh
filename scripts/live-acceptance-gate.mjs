@@ -3,10 +3,10 @@
 //   node scripts/live-acceptance-gate.mjs --record-pending   run by the deploy right after install: marks the installed build
 //                                                            "pending live acceptance" (idempotent; never demotes an accepted build)
 //   node scripts/live-acceptance-gate.mjs                    evaluate the result files; exit 0 + state "accepted" only when two live
-//                                                            runs for the EXACT installed commit pass at least 19 of the 20 in BOTH
-//                                                            runs (the 18 live ones plus the 2 scratch ones, S33 and S59, for that commit)
+//                                                            runs for the EXACT installed commit pass at least 18 of the 19 in BOTH
+//                                                            runs (the 17 live ones plus the 2 scratch ones, S33 and S59, for that commit)
 //   node scripts/live-acceptance-gate.mjs --status           print the state, exit 0 only if the installed build is accepted
-//   options: --install E:\Pandesh  --min 19  --json
+//   options: --install E:\Pandesh  --min 18  --json
 //
 // Exit codes: 0 accepted, 2 refused (no result file, or nothing to judge), 3 not accepted (pending). Read-only except the state file.
 // Result files: acceptance/live-acceptance/results/*.json (live runs) and acceptance/live-eval/results/*.json (scratch S33/S59 runs).

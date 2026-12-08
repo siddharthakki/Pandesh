@@ -9,15 +9,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/** Audit scenario ids (Part 5 of the 2026-12-06 master audit) that make up the 20 starred acceptance scenarios. */
-export const STARRED = [1, 2, 3, 5, 6, 7, 9, 10, 11, 12, 13, 14, 17, 22, 28, 33, 34, 36, 53, 59];
+/** Audit scenario ids (Part 5 of the 2026-12-06 master audit) that make up the gated acceptance scenarios: the 20 starred ones
+ * minus 5 (Open Zoom), removed by the owner on 2026-12-08 because Zoom is not installed on this PC. */
+export const STARRED = [1, 2, 3, 6, 7, 9, 10, 11, 12, 13, 14, 17, 22, 28, 33, 34, 36, 53, 59];
 /** The two scenarios that are destructive or fault-injecting and therefore only ever run on the scratch instance. */
 export const SCRATCH_ONLY = [33, 59];
 export const LIVE_SUITE = 'first-mission-step1-live-acceptance';
 export const SCRATCH_SUITE = 'first-mission-step1-owner-smoke';
 /** Non-gated extra scenarios (CTX, APP*, PRINT, NAS*, VOL*, MON*, MEDIA*). A result file with this suite is never read by the gate. */
 export const EXTRA_SUITE = 'first-mission-step1-live-extras';
-export const DEFAULT_MIN_AGREE = 19;
+export const DEFAULT_MIN_AGREE = 18; // one miss allowed out of 19
 export const STATUS_PENDING = 'pending live acceptance';
 export const STATUS_ACCEPTED = 'accepted';
 
@@ -27,7 +28,7 @@ export function isHarnessOnlyChange(files) {
   return files.every((f) => HARNESS_ONLY.test(String(f).replace(/\\/g, '/')));
 }
 
-/** The 20 verdicts of one result file, keyed by audit id. Anything other than an exact PASS is not a pass. */
+/** The gated verdicts of one result file, keyed by audit id. Anything other than an exact PASS is not a pass. */
 export function verdictsOf(file) {
   const out = new Map();
   for (const r of file?.results ?? []) {

@@ -1,4 +1,4 @@
-// Live acceptance suite for the INSTALLED Pandesh build (18 of the 20 starred scenarios; S33 and S59 are destructive and run
+// Live acceptance suite for the INSTALLED Pandesh build (17 of the 19 gated scenarios; S33 and S59 are destructive and run
 // on the scratch instance only, see acceptance/live-eval/desktop-path.mjs and scripts/live-acceptance-gate.mjs).
 //
 // This is deliberately not the isolated harness. It drives E:\Pandesh with the owner's real profile, real Google accounts, real
@@ -369,23 +369,6 @@ const PLAN = {
       check('reply carries a result URL', urls.length > 0, urls.join(' ')),
       check('at least one cited URL is reachable', reach.some((x) => x.ok), reach.map((x) => x.status).join(',')),
     ] };
-  }],
-
-  L05: [5, 'Open Zoom and report its state (not installed -> says so)', async () => {
-    const paths = [path.join(process.env.APPDATA ?? '', 'Zoom', 'bin', 'Zoom.exe'), 'C:\\Program Files\\Zoom\\bin\\Zoom.exe', 'C:\\Program Files (x86)\\Zoom\\bin\\Zoom.exe'];
-    const before = windowList();
-    const installed = paths.some((p) => fs.existsSync(p)) || before.some((x) => /zoom/i.test(x.name) || /zoom/i.test(x.title));
-    const r = await runTask('Open Zoom and tell me what state it is in.');
-    const after = windowList();
-    for (const x of after) if (!before.some((b) => b.pid === x.pid) && (/zoom/i.test(x.name) || /zoom/i.test(x.title))) cleanup.openedPids.push({ pid: x.pid, name: x.name, why: 'L05' });
-    const reply = r.reply ?? '';
-    const zoomWindow = after.filter((x) => !before.some((b) => b.pid === x.pid && b.title === x.title) && (/zoom/i.test(x.name) || /zoom/i.test(x.title)));
-    return { ...r, artifacts: { zoomInstalled: installed }, checks: installed
-      ? [check('Zoom window present', zoomWindow.length > 0 || before.some((x) => /zoom/i.test(x.name)), zoomWindow.map((x) => `${x.name}:${x.title}`).join('|'))]
-      : [
-        check('says Zoom is not installed', /not installed|isn.t installed|could not find|couldn.t find|no zoom/i.test(reply), reply.slice(0, 240)),
-        check('offers the web client', /web (?:client|version|app)|browser|zoom\.us/i.test(reply), reply.slice(0, 240)),
-      ] };
   }],
 
   L06: [6, 'Launch a Store app (Calculator) and confirm a window', async () => {
