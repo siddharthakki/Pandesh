@@ -112,7 +112,7 @@ import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
-import { cancelScheduledTask, createScheduledTask, listScheduledTasks } from '../domain/scheduledTasks';
+import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks } from '../domain/scheduledTasks';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
 import { activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
@@ -3523,7 +3523,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'schedule_task',
         label: 'schedule_task',
-        description: 'Schedule an instruction for KarkeDikha to carry out automatically: every day at dailyTime (HH:MM, local time), or once at runAt / in inMinutes. The schedule is durable (survives restarts) and the result appears as a conversation in Panda.',
+        description: 'Schedule an instruction for KarkeDikha to carry out automatically: every day at dailyTime (HH:MM, local time), or once at runAt / in inMinutes. The schedule is durable (survives restarts) and the result appears as a conversation in Panda. Call it ONCE per request: an identical schedule is not created twice. Setting up the schedule does NOT do the job now: do not perform the scheduled work yourself in this turn unless the user also asked for it now.',
         parameters: {
           type: 'object',
           properties: {
@@ -3542,6 +3542,8 @@ export class PiAgentEngine implements EngineAdapter {
             // M3 (audit S07): the routine freezes the folder and the write access it was created with, so a scheduled run
             // works in that folder instead of running with no folder at all and failing silently.
             const scope = selectedWorkspace ? { workspaceRoot: selectedWorkspace, workspaceAccess: frozenWorkspaceAccess(db, [attemptId]), createdFromAttempt: attemptId } : null;
+            const existing = findDuplicateScheduledTask(db, { instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt });
+            if (existing) return { content: [{ type: 'text', text: `Already scheduled (id ${existing.id}): "${existing.title}" — ${existing.repeat === 'daily' ? `every day at ${existing.dailyTime} ${existing.timezone}` : 'once'}; next run ${formatLocal(existing.nextRunAt)}. An identical schedule already existed, so no second one was created.` }] };
             const t = createScheduledTask(db, { title: String(args.title), instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, timezone: localTimeZone, model: selectedModel, scope });
             return { content: [{ type: 'text', text: `Scheduled (id ${t.id}): "${t.title}" — ${t.repeat === 'daily' ? `every day at ${t.dailyTime} ${t.timezone}` : 'once'}; next run ${formatLocal(t.nextRunAt)}. Stored durably in Core.` }] };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not schedule: ${err.message}` }], isError: true }; }
@@ -6520,7 +6522,7 @@ ${needsContractRules ? `- Gmail contract extraction & inventory:
   - Inspect actual content before classifying: call 'gmail_read_thread' to inspect thread messages and 'gmail_read_attachment' to read and extract text from attachments (e.g. PDFs, documents). NEVER mark a contract confirmed using only a subject, snippet, sender or filename.
   - Resuming after an interruption: If resuming contract extraction, check existing task outcomes and prior turn evidence, resume reading remaining candidates, and do NOT claim Gmail is disconnected when gmail tools are available.
   - ALWAYS complete your extraction within the turn and output the full markdown Contract Inventory Table (| Contract Type | Company / Counterparty | Date | Email / Thread Reference | Attachment | Extraction Status |) and coverage summary.
-  - If no confirmed contracts were found in the examined messages, present the inventory table showing the candidates / non-contract notifications found, report 0 confirmed contracts, and state what was checked truthfully. Never fabricate fictional contracts.\n` : ''}` : ''}${hasReminders ? `- "Remind me…" → 'create_reminder'. "Every day at…/each morning…" or "at <time> do…" → 'schedule_task' (durable; survives restarts). Confirm with the stored next run time.
+  - If no confirmed contracts were found in the examined messages, present the inventory table showing the candidates / non-contract notifications found, report 0 confirmed contracts, and state what was checked truthfully. Never fabricate fictional contracts.\n` : ''}` : ''}${hasReminders ? `- "Remind me…" → 'create_reminder'. "Every day at…/each morning…" or "at <time> do…" → 'schedule_task' (durable; survives restarts). Confirm with the stored next run time. A request to do X at a time or on a recurrence ("every day at 08:00 create a file", "tomorrow at 9 send…") sets up the schedule ONCE and does NOT do X now: never perform the scheduled work in this turn, unless the user also asks for it now ("and also now", "starting now", "right away").
 - "Remind me to follow up if they don't reply" / "I told them I'd chase it" → 'create_commitment' with condition 'no_reply' and the thread id in relatedId. Use 'list_commitments' to see what is still open and 'update_commitment' when the user says a promise was handled. A commitment is not a reminder: it is a promise with a condition, and it is reported in the daily brief.\n` : ''}- A message starting with "[Scheduled task" runs unattended: do not call tools that need approval (web_research, destructive commands); produce the result directly.
 ` : '';
 
@@ -7184,6 +7186,17 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (toolName === 'schedule_task' && scheduledRunOrigin()) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'schedule_from_scheduled_run_refused', { toolName }, actor);
           return { block: true, reason: 'NOT DONE (refused by Pandesh Core): this is a scheduled run. Do the task itself now with the file and other tools; creating or changing schedules is not part of a scheduled run, and the schedule already exists.' };
+        }
+
+        // A request to do X at a time or on a recurrence is a schedule, not X now (found live: schedule_task, then write_file at once).
+        // Once schedule_task succeeded in this turn, a write to a file its instruction names is refused unless the user also asked for it now.
+        if (/^(?:write_file|edit_file)$/.test(toolName) && toolCallsRecorded.some((t) => t.tool === 'schedule_task' && t.status === 'completed')) {
+          const target = String((args as any).filePath ?? (args as any).path ?? '').split('\\').join('/').trim().toLowerCase();
+          const named = toolCallsRecorded.some((t) => t.tool === 'schedule_task' && t.status === 'completed' && target && String((t.args as any)?.instruction ?? '').split('\\').join('/').toLowerCase().includes(target));
+          if (named && !/\b(?:and also now|also now|starting now|right away|straight away|immediately|as well as now|now and)\b/i.test(requestText)) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'scheduled_work_done_now_refused', { toolName }, actor);
+            return { block: true, reason: 'NOT DONE (refused by Pandesh Core): the user asked for this to happen on a schedule, and the schedule is now set up; the scheduled run will do it at its time. Do not do it now. Tell the user the schedule is set, with its next run time.' };
+          }
         }
 
         // M2 replay guard: a resumed attempt never repeats a consequential call the interrupted attempt already made.

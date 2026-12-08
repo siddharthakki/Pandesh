@@ -189,6 +189,26 @@ export function createScheduledTask(db: CoreDatabase, input: {
   return getScheduledTask(db, id);
 }
 
+const normInstruction = (s: string): string => s.trim().replace(/\s+/g, ' ').toLowerCase();
+
+/**
+ * An enabled model-created schedule that is an exact duplicate of the requested one: same instruction (trimmed, case and whitespace
+ * insensitive), same time (dailyTime, or the same minute for a one-time run) and same recurrence. Core routines are never matched.
+ * Found live: the model called schedule_task twice with identical arguments in one turn, so the job ran twice a day.
+ */
+export function findDuplicateScheduledTask(db: CoreDatabase, input: { instruction: string; dailyTime?: string; runAt?: string; recurrence?: Recurrence | null }): ScheduledTaskRecord | null {
+  const want = normInstruction(input.instruction);
+  const rec = input.runAt ? null : (input.recurrence ? JSON.stringify(validateRecurrence(input.recurrence)) : null);
+  for (const t of listScheduledTasks(db)) {
+    if (t.routine || normInstruction(t.instruction) !== want) continue;
+    if (input.runAt) {
+      const at = new Date(input.runAt).getTime();
+      if (t.repeat === 'once' && !Number.isNaN(at) && Math.floor(new Date(t.nextRunAt).getTime() / 60_000) === Math.floor(at / 60_000)) return t;
+    } else if (t.repeat === 'daily' && t.dailyTime === String(input.dailyTime ?? '').trim() && (t.recurrence ? JSON.stringify(t.recurrence) : null) === rec) return t;
+  }
+  return null;
+}
+
 export function getScheduledTask(db: CoreDatabase, id: string): ScheduledTaskRecord {
   const row = db.get<Record<string, unknown>>('SELECT * FROM scheduled_tasks WHERE id = ?', [id]);
   if (!row) throw new CoreError('not_found', `scheduled task ${id} not found`);
