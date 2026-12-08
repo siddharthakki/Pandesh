@@ -26,6 +26,7 @@ import { recordRuntimeEvent } from './runtimeEvents';
 import { getAttemptContext } from './attemptContext';
 import { classifyPrivacy } from './operatorPlan';
 import { assertPersonDecision } from './personDecision';
+import { isNonMutatingShellCommand } from './mutationPolicy';
 
 export type PermissionMode = 'ask' | 'auto' | 'plan';
 export const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'auto', 'plan'];
@@ -549,11 +550,57 @@ export const FOLDER_AUTO_TOOLS: ReadonlySet<string> = new Set([
   'run_command', 'run_checks', 'workspace_validation', 'inspect_page', 'propose_file_change', 'propose_text_edit', 'file_modification',
 ]);
 
-/** What an Auto folder still asks about (owner rule: installs, network, sending, money, cloud always ask; deletes are permanent here). */
-export function folderAutoEscalation(args: Record<string, unknown>): string | null {
+/** Flags that send an install somewhere other than this folder's own environment (global, per-user, another prefix, target or directory). */
+const INSTALL_ELSEWHERE_FLAG = /^(?:-g|--global|--location(?:=.*)?|--prefix(?:=.*)?|--cwd(?:=.*)?|-C|--dir(?:=.*)?|--user|--target(?:=.*)?|-t|--root(?:=.*)?|--system|--python(?:=.*)?|--break-system-packages)$/i;
+const NODE_INSTALL = /^(?:npm|pnpm|yarn)\s+(?:install|i|add|ci)(?:\s|$)/i;
+const PIP_INSTALL = /^(?:pip3?|(?:python3?|py)(?:\s+-3)?\s+-m\s+pip3?|uv\s+pip)\s+install(?:\s|$)/i;
+const VENV_RUNNER = /^["']?\.?[/\\]?(?:\.venv|venv)[/\\](?:Scripts|bin)[/\\]/i;
+const VENV_PIP_INSTALL = /^\S+?(?:python3?(?:\.exe)?\s+-m\s+pip3?|pip3?(?:\.exe)?)["']?\s+install(?:\s|$)/i;
+const VENV_ACTIVATE = /^["']?\.?[/\\]?(?:\.venv|venv)[/\\]Scripts[/\\]activate(?:\.bat)?["']?$/i;
+
+/**
+ * Whether one command segment is a package install that lands inside the folder's own environment: npm/pnpm/yarn without
+ * a global or redirecting flag (node_modules of the folder), or pip / uv pip when the command itself runs the folder's
+ * virtual environment (its python or pip by path, or after activating it). A bare "pip install" in a fresh shell targets
+ * the system Python even when a .venv folder exists, so it is not local.
+ */
+function isProjectLocalInstall(segment: string, where: string, venvActive: boolean): boolean {
+  if (/[\x60$()<>%^]/.test(segment)) return false; // substitution, redirection or expansion: not one plain install
+  const tokens = segment.trim().split(/\s+/);
+  if (tokens.slice(1).some((t) => INSTALL_ELSEWHERE_FLAG.test(t))) return false;
+  if (NODE_INSTALL.test(segment.trim())) return true;
+  const hasVenvDir = ['.venv', 'venv'].some((d) => { try { return fs.statSync(path.join(where, d)).isDirectory(); } catch { return false; } });
+  if (!hasVenvDir) return false;
+  const text = segment.trim();
+  if (VENV_RUNNER.test(text)) return VENV_PIP_INSTALL.test(text);
+  if (!PIP_INSTALL.test(text)) return false;
+  return /^uv\s/i.test(text) || venvActive;
+}
+
+/** The command with its project-local install segments removed (they are covered by an Auto folder); the rest is still checked. */
+function withoutLocalInstalls(command: string, where: string | null | undefined): string {
+  if (!where) return command;
+  let venvActive = false;
+  const kept: string[] = [];
+  for (const segment of command.split(/[;&|\n]+/)) {
+    const text = segment.trim();
+    if (!text) continue;
+    if (VENV_ACTIVATE.test(text.replace(/^call\s+/i, ''))) { venvActive = true; continue; }
+    if (isProjectLocalInstall(text, where, venvActive)) continue;
+    kept.push(text);
+  }
+  return kept.join(' ; ');
+}
+
+/**
+ * What an Auto folder still asks about (owner rule: installs, network, sending, money, cloud always ask; deletes are permanent here).
+ * Exception (B-17): a package install that lands inside the folder's own environment is covered; where is the folder the command runs in.
+ */
+export function folderAutoEscalation(args: Record<string, unknown>, where?: string | null): string | null {
   if (args.alwaysAsk === true) return 'this action always asks';
-  const command = typeof args.command === 'string' ? args.command : Array.isArray(args.command) ? args.command.map(String).join(' ') : '';
-  if (!command) return null;
+  const rawCommand = typeof args.command === 'string' ? args.command : Array.isArray(args.command) ? args.command.map(String).join(' ') : '';
+  if (!rawCommand) return null;
+  const command = withoutLocalInstalls(rawCommand, where);
   if (/\b(?:git\s+(?:push|remote|fetch|pull|clone)|npm\s+(?:publish|install|i|ci|uninstall|add)|pnpm\s+(?:add|install|i)|yarn\s+(?:add|install)|pip3?\s+install|uv\s+(?:add|pip)|winget|choco|curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer|ssh|scp|shutdown|restart-computer|stop-computer|format|reg\s+(?:add|delete|import)|set-itemproperty|new-itemproperty|schtasks|sc\s+(?:create|delete|config))\b/i.test(command)) {
     return 'installs, network and system commands always ask, even in an Auto folder';
   }
@@ -586,9 +633,9 @@ function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, inpu
     return null;
   }
   if ((permission.folderAutoIds ?? []).length === 0 || !FOLDER_AUTO_TOOLS.has(input.toolName)) return null;
-  if (folderAutoEscalation(args)) return null; // the ordinary path asks, with its own reason
   const root = input.workspaceRoot || (typeof args.workspaceRoot === 'string' ? args.workspaceRoot : null);
   const where = [args.workingDirectory, args.workspacePath].find((d): d is string => typeof d === 'string' && Boolean(d)) ?? root;
+  if (folderAutoEscalation(args, where && path.isAbsolute(where) ? where : null)) return null; // the ordinary path asks, with its own reason
   if (!where || !path.isAbsolute(where)) return null;
   const paths = namedPaths(args, where).map(canonicalPathSpelling);
   for (const grant of activeFolderAutoGrants(db, nowMs)) {
@@ -1079,9 +1126,33 @@ export function classifyChatToolCall(toolName: string, args: Record<string, unkn
   if (toolName === 'run_checks') {
     const dir = typeof args.workspacePath === 'string' && args.workspacePath ? args.workspacePath : workspaceRoot;
     if (!dir) return 'mutating';
-    return classifyWorkspaceCommand(String(args.command ?? ''), dir, {}).category === 'workspace_read_commands' ? 'read' : 'mutating';
+    return isWorkspaceReadCommand(String(args.command ?? ''), dir) ? 'read' : 'mutating';
   }
   return 'mutating';
+}
+
+/**
+ * Whether a command only reads inside the folder (B-17): either one of the exact strict forms above (dir, git status/diff/log/show,
+ * with their config and hook checks), or an ordinary read-only program from the shared read-only list in mutationPolicy
+ * (every segment, every argument: no redirect, no write flag, no pipe into a writer). The wider path never covers git (git can run
+ * programs the repository configures; only the strict form checks that), a program a file in the folder would shadow
+ * (cmd.exe runs ./cat.exe before the real one), or an argument that leaves the folder (reading a file elsewhere is not "in this folder").
+ */
+export function isWorkspaceReadCommand(command: string, dir: string): boolean {
+  if (classifyWorkspaceCommand(command, dir, {}).category === 'workspace_read_commands') return true;
+  if (!isNonMutatingShellCommand(command)) return false;
+  const segments = command.replace(/\d?>&\d/g, ' ').split(/[;|&\n]/).map((s) => s.trim()).filter(Boolean);
+  if (segments.length === 0) return false;
+  return segments.every((segment) => {
+    const parts = segment.split(/\s+/);
+    const program = parts[0].replace(/^["']|["']$/g, '').replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+    if (program === 'git' || shadowedInWorkspace(program, dir)) return false;
+    return parts.slice(1).every((raw) => {
+      const arg = raw.replace(/^["']|["']$/g, '');
+      if (!arg || arg.startsWith('-') || /^\/[a-z]$/i.test(arg)) return true; // an option, not a path
+      return !/%/.test(arg) && staysInside(arg);
+    });
+  });
 }
 
 /** Approval cards that only ask consent for read-only access or a public lookup; Plan Only keeps them as cards. */
@@ -1145,7 +1216,7 @@ export function readOnlyWorkspaceRefusal(toolName: string, args: Record<string, 
   if (toolName === 'run_command' || toolName === 'run_checks') {
     const command = String(args.command ?? '');
     const dir = [args.workingDirectory, args.workspacePath].find((d): d is string => typeof d === 'string' && Boolean(d)) ?? workspaceRoot;
-    if (command && dir && classifyWorkspaceCommand(command, dir, {}).category === 'workspace_read_commands') return null;
+    if (command && dir && isWorkspaceReadCommand(command, dir)) return null;
     return `Read-only folder: the person let Pandesh read this folder but not change it, so ${toolName} was not run. Nothing was changed. Only the person can allow changes, from the folder menu next to the message box.`;
   }
   return `Read-only folder: the person let Pandesh read this folder but not change it, so ${toolName} was not done. Nothing was changed. Only the person can allow changes, from the folder menu next to the message box.`;
