@@ -25,6 +25,18 @@ describe('create_office_document tool', () => {
     expect((await a.run(call({ output: 'notes.txt', blocks: [{ type: 'paragraph', text: 'x' }] }), { cwd: dir } as never)).output).toMatch(/\.docx \(Word\), \.xlsx/);
     expect((await a.run(call({ output: path.join(dir, 'deck.pptx') }), { cwd: dir } as never)).output).toMatch(/needs "slides"/);
   }, 30_000);
+
+  // Live acceptance "Create a Word document at docs/launch-summary.docx" failed in every run: the folder did not exist yet.
+  it('creates the folder a document is asked into when it does not exist yet (relative and full path), with no refusal before the card', async () => {
+    const blocks = [{ type: 'heading', text: 'Launch Summary' }, { type: 'paragraph', text: 'The launch is on 2026-12-01.' }];
+    const rel = await a.run(call({ output: 'docs/launch-summary.docx', title: 'Launch Summary', blocks }), { cwd: dir } as never);
+    expect(rel.status, rel.output).toBe('succeeded');
+    expect(fs.statSync(path.join(dir, 'docs', 'launch-summary.docx')).size).toBeGreaterThan(1000);
+    const full = path.join(dir, 'new', 'deeper', 'plan.docx');
+    expect(a.precheck!('create_office_document', { output: full, blocks })).toBeNull();
+    expect((await a.run(call({ output: full, blocks }), { cwd: dir } as never)).status).toBe('succeeded');
+    expect(fs.existsSync(full)).toBe(true);
+  }, 30_000);
 });
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-office-'));

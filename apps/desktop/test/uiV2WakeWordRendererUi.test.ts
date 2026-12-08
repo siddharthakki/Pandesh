@@ -33,6 +33,8 @@ const bridge = {
   onVoiceEvent: (listener: VoiceListener) => { voiceListeners.add(listener); return () => { voiceListeners.delete(listener); }; },
   // the surfaces around it
   onEvent: () => () => undefined,
+  // PR #243: the Stop everything control reads this when the shell mounts.
+  getStopState: vi.fn(async () => ({ active: false, reason: null, activatedAt: null, activatedBy: null })),
   getSnapshot: vi.fn(async () => currentSnapshot),
   getUiVariant: vi.fn(async () => ({ variant: 'v2', forcedByEnv: true })),
   getTaskOverview: vi.fn(async () => ({ tasks: [], queued: [] })),

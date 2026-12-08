@@ -164,6 +164,27 @@ describe('Build 252: engine handover (one GPU, several engines)', () => {
     await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', engine: shipped.engine, otherAttemptsRunning: false });
     expect(shipped.unloaded).toEqual([]);
   });
+
+  // 2026-12-08: with the 27B resident and idle, Ollama never made room for the 26B chat model; every load timed out at 180 s.
+  it('Build 304: before an Ollama load of a model that is not resident, Pandesh\'s other Ollama models are unloaded', async () => {
+    const unloaded: string[] = [];
+    const ollama = { id: 'ollama', resident: async () => [{ model: AUTO_RETAINED_MODEL }, { model: 'hf.co/someone/owner-experiment:Q4_K_M' }], unload: async (model: string) => { unloaded.push(model); return { outcome: 'ok', latencyMs: 1 }; } } as unknown as EngineAdapter;
+    const r = await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', targetModel: AUTO_PRIMARY_MODEL, engine: (id) => (id === 'ollama' ? ollama : undefined), otherAttemptsRunning: false, table: table() });
+    expect(unloaded).toEqual([AUTO_RETAINED_MODEL]); // never the owner's own experiment
+    expect(r.unloaded).toEqual([AUTO_RETAINED_MODEL]);
+  });
+
+  it('Build 304: nothing is unloaded when the model is already resident, while another attempt runs, or when Ollama does not answer', async () => {
+    const unloaded: string[] = [];
+    const make = (resident: string[] | undefined) => ({ id: 'ollama', resident: async () => resident?.map((model) => ({ model })), unload: async (model: string) => { unloaded.push(model); return { outcome: 'ok', latencyMs: 1 }; } }) as unknown as EngineAdapter;
+    const both = make([AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL]);
+    await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', targetModel: AUTO_PRIMARY_MODEL, engine: () => both, otherAttemptsRunning: false, table: table() });
+    const other = make([AUTO_RETAINED_MODEL]);
+    await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', targetModel: AUTO_PRIMARY_MODEL, engine: () => other, otherAttemptsRunning: true, table: table() });
+    const down = make(undefined);
+    await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', targetModel: AUTO_PRIMARY_MODEL, engine: () => down, otherAttemptsRunning: false, table: table() });
+    expect(unloaded).toEqual([]);
+  });
 });
 
 describe('Build 252: engine context hint uses the real numbers', () => {

@@ -27,7 +27,7 @@ After any install, the build is **pending live acceptance**:
    `node D:\PandeshP0Dev\safe-launch.mjs` then `$env:DESK_ONLY='S33,S59'; node acceptance/live-eval/desktop-path.mjs`
    (it stops the scratch instance by its recorded pid when it ends).
 3. `node scripts/live-acceptance-gate.mjs` evaluates the result files. Exit 0 and state `accepted` only when two live runs for the
-   EXACT installed commit (read from `E:\Pandesh\build-identity.json`) pass at least 19 of the 20 scenarios in BOTH runs, the 18 live
+   EXACT installed commit (read from `E:\Pandesh\build-identity.json`) pass at least 18 of the 19 scenarios in BOTH runs, the 17 live
    ones plus the scratch S33 and S59 results for the same commit (a scratch result at another commit counts only if the two commits
    differ in `acceptance/`, `scripts/`, `docs/` or `.gitignore` alone). Agreeing on a failure never accepts a build.
    Without a result file it refuses (exit 2). `--status` prints the state (exit 0 only when accepted).

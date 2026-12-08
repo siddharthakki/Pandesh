@@ -2079,9 +2079,25 @@ export function runMigrations(db: CoreDatabase): { applied: number[] } {
   // Why: each commit syncs the journal to disk. With 53 migrations a new database cost 53 syncs; on the CI runner,
   // where every test creates its own database, those syncs stalled past the 10 s hook limit in a different suite on
   // every run of PR #118 (three runs, also at two workers), while the same files passed alone.
-  if (recorded === 0) return db.transaction(() => applyMigrations(db));
-  return applyMigrations(db);
+  const result = recorded === 0 ? db.transaction(() => applyMigrations(db)) : applyMigrations(db);
+  db.exec(PERFORMANCE_INDEXES);
+  return result;
 }
+
+/**
+ * Indexes that only make existing queries faster. Created on every start (IF NOT EXISTS), deliberately NOT as a numbered
+ * migration: an index changes no data and an older build simply ignores it, so the previous build can still open this
+ * database (a numbered migration would make it refuse, see runMigrations).
+ *
+ * Build 304, measured 2026-12-08 with a CPU profile of a scratch Core: 40% of all time (18 s of 45 s) went into
+ * `SELECT ... FROM runtime_events WHERE entityId = ? AND eventType = ...`, which no index covered
+ * (idx_runtime_events_entity starts with `domain`), so each call read the whole table (105,024 rows there). The task
+ * overview and the brief run it once per task, and the executor runs a dozen of them per attempt. Core's one thread did
+ * nothing else for 2 to 9 s at a time: Stop everything took 3 s, and a local engine was reported "not answering".
+ */
+export const PERFORMANCE_INDEXES = `
+CREATE INDEX IF NOT EXISTS idx_runtime_events_entity_type ON runtime_events(entityId, eventType, sequence);
+`;
 
 function applyMigrations(db: CoreDatabase): { applied: number[] } {
   db.exec(MIGRATION_1_BOOTSTRAP);

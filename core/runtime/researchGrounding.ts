@@ -62,6 +62,36 @@ export function namedOrganisations(reply: string): string[] {
   return [...found];
 }
 
+/**
+ * Build 304: a research reply names its sources by marker ("[S1.1]") and the person cannot open a marker. Live acceptance
+ * "at least three sources, cite each claim" failed in every run (2026-12-07, 2026-12-08): the reply listed site names and
+ * markers and not one address. Every marker the reply cites gets its address, taken from the tool results of this turn
+ * (never from the model), in one list at the end. A marker whose address the reply already shows is left out; a marker no
+ * tool result defines is never given an address.
+ */
+export function appendCitedSourceLinks(reply: string, evidenceTexts: readonly string[]): string {
+  if (!reply) return reply;
+  const byMarker = new Map<string, { title: string; url: string }>();
+  for (const text of evidenceTexts) {
+    for (const m of String(text ?? '').matchAll(/(?:^|\r?\n)\[(S\d+(?:\.\d+)?)\]\s*Title:\s*([^\r\n]*)\r?\nURL:\s*(https?:\/\/[^\s]+)/g)) {
+      if (!byMarker.has(m[1])) byMarker.set(m[1], { title: m[2].trim(), url: m[3].trim() });
+    }
+  }
+  if (byMarker.size === 0) return reply;
+  const shown = new Set(urlsIn(reply).map(normUrl));
+  const lines: string[] = [];
+  const done = new Set<string>();
+  for (const m of reply.matchAll(/\[(S\d+(?:\.\d+)?)\]/g)) {
+    const marker = m[1];
+    if (done.has(marker)) continue;
+    done.add(marker);
+    const source = byMarker.get(marker);
+    if (!source || shown.has(normUrl(source.url))) continue;
+    lines.push(`- [${marker}] ${source.title && source.title !== 'Untitled' ? `${source.title}: ` : ''}${source.url}`);
+  }
+  return lines.length ? `${reply.trimEnd()}\n\n**Source links (from the pages Pandesh read):**\n${lines.join('\n')}` : reply;
+}
+
 export function urlsIn(text: string): string[] {
   return [...new Set([...text.matchAll(/https?:\/\/[^\s)\]>"'`*]+/g)].map((m) => m[0].replace(/[.,;:!?]+$/, '')))];
 }

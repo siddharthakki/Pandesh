@@ -114,13 +114,19 @@ export function engineModelVerdict(engineId: string, info: EngineModelInfo): Mod
 type EngineListing = { reachable: boolean; models: EngineModelInfo[]; loaded: string[]; residency: 'known' | 'unknown' };
 
 async function engineModels(engine: EngineAdapter): Promise<EngineListing> {
-  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), ENGINE_LIST_TIMEOUT_MS).unref?.());
-  const listing: Promise<EngineModelInfo[] | null> = engine.listModelInfoOrNull
-    ? engine.listModelInfoOrNull()
-    : (engine.listModelsOrNull ? engine.listModelsOrNull() : engine.listModels()).then((ids) => ids?.map((id) => classifyOpenAIModel({ id })) ?? null);
-  const listed = await Promise.race([listing.catch(() => null), timeout]);
+  const deadline = () => new Promise<null>((resolve) => setTimeout(() => resolve(null), ENGINE_LIST_TIMEOUT_MS).unref?.());
+  const listOnce = (): Promise<EngineModelInfo[] | null> => {
+    const listing: Promise<EngineModelInfo[] | null> = engine.listModelInfoOrNull
+      ? engine.listModelInfoOrNull()
+      : (engine.listModelsOrNull ? engine.listModelsOrNull() : engine.listModels()).then((ids) => ids?.map((id) => classifyOpenAIModel({ id })) ?? null);
+    return Promise.race([listing.catch(() => null), deadline()]);
+  };
+  // One more try before saying "not answering". 2026-12-08: llama-swap answered in 2 ms, but Core itself did not run for
+  // 3.1 s right after the request went out, so the 3 s limit expired first and three of four turns on an engine model were
+  // refused. An engine that really is down fails both tries (at once when nothing listens on its port).
+  const listed = await listOnce() ?? await listOnce();
   if (!listed) return { reachable: false, models: [], loaded: [], residency: 'unknown' };
-  const resident = await Promise.race([engine.resident().catch(() => undefined), timeout.then(() => undefined)]);
+  const resident = await Promise.race([engine.resident().catch(() => undefined), deadline().then(() => undefined)]);
   // An engine that cannot report what is loaded says "unknown", never "nothing loaded".
   return { reachable: true, models: listed, loaded: (resident ?? []).map((r) => r.model), residency: resident ? 'known' : 'unknown' };
 }

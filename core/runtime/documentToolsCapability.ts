@@ -33,6 +33,7 @@ import { startEgressProxy, vetHost, type EgressProxy } from './browserEgressProx
 import { EXPORTABLE_SOURCE_EXTENSIONS, PdfExportError, printHtmlToPdf, renderReportHtml } from './documentExport';
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { verifyPdfExport } from './callVerifiers';
+import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownload';
 import { formatOfficeReport, officeKindOf, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
 
 const MAX_OCR_CHARS = 120_000;
@@ -156,6 +157,8 @@ export interface DocumentToolsOptions {
   downloadsDir?: string;
   /** Test seam: the binaries to use. */
   tools?: OcrTools;
+  /** Test seam: how download_file vets a host (the real one refuses this PC, which is where a test server runs). */
+  downloadVet?: (host: string) => Promise<import('./browserEgressProxy').VettedAddress>;
   /** Test seam: the yt-dlp binary. */
   ytdlp?: string | null;
   /** Test seam: the headless browser that prints PDFs. */
@@ -468,11 +471,42 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const kind = officeKindOf(file);
     if (!kind) return { error: failure('the output must end in .docx (Word), .xlsx (Excel) or .pptx (PowerPoint); for a PDF use export_document_pdf', 'invalid_arguments') };
     if (isProtectedDocumentPath(file)) return { error: failure('that location holds credentials or protected application data; nothing is written there', 'office_write_refused') };
-    if (!fs.existsSync(path.dirname(file))) return { error: failure(`the folder "${path.dirname(file)}" does not exist`, 'office_no_folder') };
+    // A folder that does not exist yet is created when the document is written (runOffice), as write_file does. Refusing here
+    // failed "create docs/launch-summary.docx" in every live acceptance run (2026-12-07 and 2026-12-08): the model then wrote
+    // the file somewhere else or gave up.
     if (fs.existsSync(file) && args.overwrite !== true) return { error: failure(`"${path.basename(file)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'office_exists') };
     const need = kind === 'docx' ? 'blocks' : kind === 'xlsx' ? 'sheets' : 'slides';
     if (!Array.isArray(args[need]) || !(args[need] as unknown[]).length) return { error: failure(`a .${kind} needs "${need}" (see the tool description)`, 'invalid_arguments') };
     return { file, kind };
+  }
+
+  /** download_file: where the bytes go and what is asked for. Full paths are judged before the card; relative ones when it runs. */
+  function validateFileDownload(args: Record<string, unknown>, cwd?: string): { error: ToolExecutionResult } | { url: string; file: string; expected: string | null } {
+    const resolvedUrl = resolveMediaUrl(args.url);
+    if (resolvedUrl.error) return { error: resolvedUrl.error };
+    const raw = typeof args.output === 'string' ? args.output.trim() : '';
+    if (!raw) return { error: failure('"output" is required: the file to save the download as', 'invalid_arguments') };
+    const file = path.isAbsolute(raw) ? path.resolve(raw) : cwd ? path.resolve(cwd, raw) : '';
+    if (!file) return { error: failure(`"${raw}" is a relative path and no folder is selected; give the full path`, 'invalid_arguments') };
+    if (isProtectedDocumentPath(file)) return { error: failure('that location holds credentials or protected application data; nothing is written there', 'download_write_refused') };
+    if (fs.existsSync(file) && args.overwrite !== true) return { error: failure(`"${path.basename(file)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'download_exists') };
+    const expected = typeof args.sha256 === 'string' && args.sha256.trim() ? args.sha256.trim().toLowerCase() : null;
+    if (expected && !/^[0-9a-f]{64}$/.test(expected)) return { error: failure('"sha256" must be 64 hexadecimal characters', 'invalid_arguments') };
+    return { url: resolvedUrl.url!, file, expected };
+  }
+
+  async function runFileDownload(call: ModelToolCall, cwd?: string, signal?: AbortSignal): Promise<ToolExecutionResult> {
+    const checked = validateFileDownload(call.arguments ?? {}, cwd);
+    if ('error' in checked) return checked.error;
+    const { url, file, expected } = checked;
+    try { fs.mkdirSync(path.dirname(file), { recursive: true }); } catch { return failure(`the folder "${path.dirname(file)}" could not be created`, 'download_failed'); }
+    const got = await downloadPublicFile(url, file, { signal, ...(options.downloadVet ? { vet: options.downloadVet } : {}) });
+    if (!got.ok) return failure(`NOT SAVED: ${got.reason}.`, `download_${got.category}`);
+    const measured = `Saved: ${got.file} (${got.bytes} bytes). SHA-256 measured by Pandesh while writing: ${got.sha256}.`;
+    if (expected && expected !== got.sha256) {
+      return { status: 'failed', exitCode: 1, output: `${measured} It DOES NOT MATCH the expected SHA-256 ${expected}. The file was kept so it can be inspected; do not trust or run it.`, resultCategory: 'download_hash_mismatch', normalizedArguments: { url, output: file } };
+    }
+    return { status: 'succeeded', exitCode: 0, output: `${measured}${expected ? ' It matches the expected SHA-256.' : ''}`, resultCategory: 'download_completed', normalizedArguments: { url, output: file } };
   }
 
   async function runOffice(call: ModelToolCall, cwd?: string): Promise<ToolExecutionResult> {
@@ -482,6 +516,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const { file, kind } = checked;
     const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
     try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
       const report = kind === 'docx' ? await writeDocx(file, title, args.blocks as DocBlock[])
         : kind === 'xlsx' ? await writeXlsx(file, args.sheets as SheetInput[])
           : await writePptx(file, title, args.slides as SlideInput[]);
@@ -500,6 +535,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     if (call.name === 'document_ocr') return runOcr(call, signal);
     if (call.name === 'document_read') return runRead(call, signal);
     if (call.name === 'media_download') return runDownload(call, signal);
+    if (call.name === 'download_file') return runFileDownload(call, ctx?.cwd, signal);
     if (call.name === 'export_document_pdf') return runExport(call, signal);
     return failure(`unknown tool '${call.name}'`, 'invalid_arguments');
   }
@@ -540,6 +576,20 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         },
       },
       {
+        name: 'download_file',
+        description: 'Download ONE file from a public http(s) address and save it as a file: in the selected folder (a relative path such as downloads/report.pdf means inside that folder) or at a full path. Use this whenever the person asks to download, fetch or save a file from an address; do not use a shell command for it. Nothing is executed. The result gives the size and the SHA-256 that Pandesh measured while writing; pass sha256 to have it compared with a published checksum. The person approves the address and the file first. For a video or audio page use media_download.',
+        parameters: {
+          type: 'object',
+          properties: {
+            url: { type: 'string', description: 'The http(s) address of the file.' },
+            output: { type: 'string', description: 'The file to save it as; relative to the selected folder, or a full path.' },
+            sha256: { type: 'string', description: 'Optional: the published SHA-256 to compare with.' },
+            overwrite: { type: 'boolean', description: 'Replace an existing file; only when the person asked to.' },
+          },
+          required: ['url', 'output'],
+        },
+      },
+      {
         name: 'create_office_document',
         description: 'Create a real Word (.docx), Excel (.xlsx) or PowerPoint (.pptx) file, then read it back from disk and verify it (text, headings and tables; every Excel formula result recomputed by Pandesh; slide titles and bullets). Use this whenever the user wants a document, spreadsheet, budget, table or presentation, instead of write_file or clicking through Word/Excel/PowerPoint. Excel: put real formulas as {"formula": "SUM(B2:B5)"} so totals stay live. Never invent figures: use numbers the user gave or that a tool returned. Consequential: the person approves the file first.',
         parameters: {
@@ -570,7 +620,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         },
       },
     ],
-    classify: (toolName) => (toolName === 'document_read' || toolName === 'document_ocr' || toolName === 'media_download' || toolName === 'export_document_pdf' || toolName === 'create_office_document' ? 'consequential' : 'read_only'),
+    classify: (toolName) => (toolName === 'document_read' || toolName === 'document_ocr' || toolName === 'media_download' || toolName === 'download_file' || toolName === 'export_document_pdf' || toolName === 'create_office_document' ? 'consequential' : 'read_only'),
     // Reading one document inside the folder the user selected needs no card (Core checks real paths); anywhere else it asks.
     readTarget: (toolName, args) => (toolName === 'document_read' || toolName === 'document_ocr') && typeof args.path === 'string' && args.path.trim() ? args.path.trim() : null,
     health: () => {
@@ -599,6 +649,12 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         const out = typeof args?.output === 'string' ? args.output.trim() : '';
         if (out && !path.isAbsolute(out)) return null;
         const c = validateOffice(args ?? {});
+        return 'error' in c ? `NOT DONE: ${c.error.output}.` : null;
+      }
+      if (toolName === 'download_file') {
+        const out = typeof args?.output === 'string' ? args.output.trim() : '';
+        if (out && !path.isAbsolute(out)) { const u = resolveMediaUrl(args?.url); return u.error ? `NOT DONE: ${u.error.output}.` : null; }
+        const c = validateFileDownload(args ?? {});
         return 'error' in c ? `NOT DONE: ${c.error.output}.` : null;
       }
       if (toolName !== 'export_document_pdf') return null;

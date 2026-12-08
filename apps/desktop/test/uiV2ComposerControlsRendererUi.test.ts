@@ -14,6 +14,7 @@ import { AUTHORIZATION_CATEGORIES } from '../../../core/domain/permissionModes';
 type Snap = Record<string, any>;
 const bridge = {
   selectModel: vi.fn(async (_model: string) => null),
+  listModels: vi.fn(async () => ['gemma4:12b', 'qwen3:8b']),
   setPermissionMode: vi.fn(async (_mode: string, _grant?: unknown) => ({})),
   revokeAuthorization: vi.fn(async (_id: string) => ({})),
   onEvent: () => () => undefined,
@@ -60,6 +61,19 @@ describe('UI v2 composer — model menu', () => {
     await waitFor(() => expect(refresh).toHaveBeenCalled());
     fireEvent.change(select, { target: { value: '__auto__' } });
     await waitFor(() => expect(bridge.selectModel).toHaveBeenLastCalledWith('__auto__'));
+  });
+
+  // 2026-12-08: llama-swap was started an hour after Pandesh and the menu kept saying "Not running" until a model was picked.
+  it('opening the menu asks the host for a fresh engine and model list (not on every click), without picking a model', async () => {
+    const { refresh } = mount(snapshot());
+    const select = screen.getByLabelText('Model for your next message');
+    fireEvent.mouseDown(select);
+    await waitFor(() => expect(bridge.listModels).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    fireEvent.focus(select);
+    fireEvent.mouseDown(select);
+    expect(bridge.listModels).toHaveBeenCalledTimes(1);
+    expect(bridge.selectModel).not.toHaveBeenCalled();
   });
 
   it('cannot be changed while a task runs, and reports a refused switch', async () => {

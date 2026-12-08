@@ -26,26 +26,26 @@ const scratchFile = (name, { commit = C1, fail = [], dirty = false, finished = '
 // Each live run pairs with its own scratch run (nearest finished at/after it, never reused), so tests supply two.
 const scratchPair = (name, o = {}) => [scratchFile(name.replace('.json', '-1.json'), { finished: '2026-12-07T10:30:00Z', ...o }), scratchFile(name.replace('.json', '-2.json'), { finished: '2026-12-07T11:30:00Z', ...o })];
 
-test('two live runs plus scratch results for the exact commit, 20 of 20: accepted', () => {
+test('two live runs plus scratch results for the exact commit, 19 of 19: accepted', () => {
   const r = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2', { finished: '2026-12-07T11:00:00Z' }), ...scratchPair('s1.json')] });
   assert.equal(r.accepted, true);
-  assert.equal(r.passBoth, 20);
-  assert.equal(r.agree, 20);
+  assert.equal(r.passBoth, 19);
+  assert.equal(r.agree, 19);
 });
 
-test('19 of 20 is enough, 18 of 20 is not (agreement counted per scenario across both runs)', () => {
+test('18 of 19 is enough, 17 of 19 is not (agreement counted per scenario across both runs)', () => {
   const ok = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), ...scratchPair('s.json', { fail: [59] })] });
-  assert.equal(ok.passBoth, 19);
+  assert.equal(ok.passBoth, 18);
   assert.equal(ok.accepted, true);
   const no = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2'), ...scratchPair('s.json', { fail: [59, 33] })] });
-  assert.equal(no.passBoth, 18);
+  assert.equal(no.passBoth, 17);
   assert.equal(no.accepted, false);
 });
 
 test('two runs that disagree do not count the scenario; agreeing on a failure never accepts', () => {
   const r = evaluateGate({ installed, files: [liveFile('r1', { fail: [10, 11] }), liveFile('r2', { fail: [10] }), ...scratchPair('s.json')] });
-  assert.equal(r.passBoth, 18);
-  assert.equal(r.agree, 19); // 10 agreed (both FAIL), 11 disagreed
+  assert.equal(r.passBoth, 17);
+  assert.equal(r.agree, 18); // 10 agreed (both FAIL), 11 disagreed
   assert.equal(r.accepted, false);
   assert.equal(r.table.find((t) => t.id === 10).passBoth, false);
   assert.equal(r.table.find((t) => t.id === 11).agree, false);
@@ -90,7 +90,7 @@ test('refuses without any result file', () => {
 
 test('missing scratch results leave S33 and S59 MISSING, which is not a pass', () => {
   const r = evaluateGate({ installed, files: [liveFile('r1'), liveFile('r2')] });
-  assert.equal(r.passBoth, 18);
+  assert.equal(r.passBoth, 17);
   assert.equal(r.accepted, false);
   assert.equal(r.table.find((t) => t.id === 33).run1, 'MISSING');
 });

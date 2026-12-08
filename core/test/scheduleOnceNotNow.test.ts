@@ -15,7 +15,7 @@ import { appendMessage, createConversation } from '../domain/conversations';
 import { createRequest } from '../domain/requests';
 import { createAttempt } from '../domain/attempts';
 import { acquireFence } from '../domain/fence';
-import { createScheduledTask, findDuplicateScheduledTask, listScheduledTasks } from '../domain/scheduledTasks';
+import { createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { afterToolResult, startScriptedOllama, type ScriptedModelCall, type ScriptedOllama, type ScriptedReply } from './support/scriptedOllama';
 
 let dir: string;
@@ -48,6 +48,20 @@ describe('createScheduledTask duplicates (domain)', () => {
   });
 });
 
+// 2026-12-08: a schedule created by a retry on the 27B stayed pinned to it and pushed the chat model off the GPU when it ran.
+describe('the model a new schedule stores (Build 304)', () => {
+  const attemptFor = (requestedModel?: string) => {
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' });
+    const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: 'm', requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: `model_${Math.random()}`, ...(requestedModel ? { requestedProvider: 'ollama', requestedModel } : {}) });
+    return createAttempt(db, { requestId: req.id, kind: 'baat_kar', actor: 'client:desktop' }).id;
+  };
+  it('is the model the request asked for, and none when the request named none (Auto, or a fallback run)', () => {
+    expect(scheduleModelForAttempt(db, attemptFor('picked-by-owner:12b'))).toBe('picked-by-owner:12b');
+    expect(scheduleModelForAttempt(db, attemptFor())).toBeNull();
+    expect(scheduleModelForAttempt(db, 'att_missing')).toBeNull();
+  });
+});
+
 let lastTurn: unknown = null;
 async function turn(message: string, steps: Array<{ name: string; args: Record<string, unknown> }>, workspaceRoot?: string) {
   const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' });
@@ -75,6 +89,8 @@ describe('a schedule request in one whole turn', () => {
       { name: 'write_file', args: { filePath: file, content: 'x' } },
     ]);
     expect(listScheduledTasks(db).filter((t) => !t.routine)).toHaveLength(1);
+    // Build 304: the turn ran on 'fake-model' but the request named no model, so the schedule stores none.
+    expect(listScheduledTasks(db).filter((t) => !t.routine)[0].model ?? null).toBeNull();
     expect(results.some((r) => /Already scheduled/.test(r))).toBe(true);
     expect(results.some((r) => /refused by Pandesh Core.*schedule/s.test(r))).toBe(true);
     expect(fs.existsSync(path.join(process.cwd(), file))).toBe(false);

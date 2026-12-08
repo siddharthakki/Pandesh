@@ -20,7 +20,8 @@ import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './
 import { csvShapeProblem } from './csvShape';
 import { describeRequestTools, groupOfTool, groupsForText, hiddenGroups, offerActiveTools, selectChatTools, toolsInGroups } from './chatToolSelection';
 import { recordResearchProvenance, researchSourcesForTurn } from '../domain/researchProvenance';
-import { buildGroundingRewritePrompt, problemCount, ungroundedClaims } from './researchGrounding';
+import { currentVoiceEngine, parseVoiceEngineName, setVoiceEngine, VOICE_ENGINES } from '../platform/hostVoicePreference';
+import { appendCitedSourceLinks, buildGroundingRewritePrompt, problemCount, ungroundedClaims } from './researchGrounding';
 import { correctWeekdayDates } from './dateConsistency';
 import { asksForSingleChoice, SINGLE_CHOICE_RULE } from './choiceConstraint';
 import { delegationChangedNothing, isGitRepository, renderDelegationReport, snapshotFiles, untrackedPaths, verifyDelegation } from './delegationVerification';
@@ -114,7 +115,7 @@ import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
-import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks } from '../domain/scheduledTasks';
+import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
 import { activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
@@ -156,7 +157,7 @@ import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFet
 import { parseLocalModelRef } from './inference/engineRegistry';
 import { checkModelChoice, type ModelChoiceVerdict } from './modelChoices';
 import { isApprovedLocalModel } from '../shared/approvedModels';
-import { createPiCloudFetch, LOCAL_ENGINE_SILENCE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
+import { createPiCloudFetch, LOCAL_ENGINE_REASONING_EFFORT, LOCAL_ENGINE_SILENCE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
@@ -1539,10 +1540,11 @@ export class PiAgentEngine implements EngineAdapter {
       }
       // Build 252: one GPU, several engines. Pandesh's own idle models on the other engines make room first (never another
       // running turn's model, never anything that is not Pandesh's). Fails soft: the load proceeds as before.
+      // Build 304: also Pandesh's other models on Ollama itself, when the one this turn needs is not loaded.
       const coordinator = getActiveInferenceCoordinator();
       if (coordinator) {
         const otherAttemptsRunning = (db.get<{ n: number }>("SELECT COUNT(*) AS n FROM attempts WHERE status IN ('created', 'running', 'waiting_for_approval') AND id <> ?", [attemptId])?.n ?? 0) > 0;
-        const freed = await freePandeshModelsOnOtherEngines({ targetEngine: otherEngineId ?? 'ollama', engine: (id) => coordinator.engine(id), otherAttemptsRunning }).catch(() => undefined);
+        const freed = await freePandeshModelsOnOtherEngines({ targetEngine: otherEngineId ?? 'ollama', targetModel: otherEngineId ? undefined : engineModel, engine: (id) => coordinator.engine(id), otherAttemptsRunning }).catch(() => undefined);
         if (freed && (freed.unloaded.length || freed.failed.length)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'engine_handover', { model: selectedModel, unloaded: freed.unloaded, failed: freed.failed }, actor);
       }
       if (otherEngine) {
@@ -1618,6 +1620,7 @@ export class PiAgentEngine implements EngineAdapter {
       provider: otherEngine.id,
       noRedirects: true,
       silenceLimitMs: LOCAL_ENGINE_SILENCE_LIMIT_MS,
+      defaultReasoningEffort: LOCAL_ENGINE_REASONING_EFFORT,
       onCall: (call) => {
         modelCalls.push({
           provider: call.provider, model: selectedModel, totalMs: call.totalMs, status: call.status === 'error' || (typeof call.status === 'number' && call.status >= 400) ? 'error' : 'ok',
@@ -2511,6 +2514,25 @@ export class PiAgentEngine implements EngineAdapter {
             notice: 'processCwd is the internal process startup directory. It is NOT the user\'s workspace. If selectedWorkspace is "None (no workspace selected)", do not treat processCwd as an authorized project.',
           };
           return { content: [{ type: 'text', text: JSON.stringify(info, null, 2) }], details: info };
+        },
+      },
+      {
+        name: 'set_voice_engine',
+        label: 'set_voice_engine',
+        description: `See or change the engine Pandesh speaks with. Engines: ${VOICE_ENGINES.join(', ')} (voicestudio is Voice Studio). Call it with no engine to see the current one. A change is the person's own setting and takes effect on the next spoken reply; your reply to this message is spoken with the new engine when voice is on, so a short test line in the reply is heard in it. You cannot play audio yourself: do not claim a sound was played.`,
+        parameters: { type: 'object', properties: { engine: { type: 'string', description: `One of: ${VOICE_ENGINES.join(', ')}. Leave out to only read the current engine.` } } },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: Pandesh\'s data folder is not available in this run, so the voice engine cannot be read or changed.' }], isError: true };
+          const wanted = args?.engine === undefined || args?.engine === null || String(args.engine).trim() === '' ? null : parseVoiceEngineName(args.engine);
+          if (wanted === null && args?.engine !== undefined && String(args.engine ?? '').trim() !== '') return { content: [{ type: 'text', text: `NOT DONE: "${String(args.engine).slice(0, 40)}" is not a voice engine Pandesh has. The engines are: ${VOICE_ENGINES.join(', ')}. Nothing was changed; the engine is still ${currentVoiceEngine(ctx.dataDir)}.` }], isError: true };
+          if (wanted === null) return { content: [{ type: 'text', text: `The voice engine is ${currentVoiceEngine(ctx.dataDir)}. Available: ${VOICE_ENGINES.join(', ')}.` }] };
+          try {
+            const r = setVoiceEngine(ctx.dataDir, wanted);
+            if (r.after !== wanted) return { content: [{ type: 'text', text: `NOT DONE: the setting was written but reads back as ${r.after}, not ${wanted}.` }], isError: true };
+            return { content: [{ type: 'text', text: r.changed ? `Done and read back: the voice engine is now ${r.after} (it was ${r.before}). Spoken replies use it from now on, starting with your reply to this message if voice is on.` : `The voice engine was already ${r.after}; nothing had to change.` }] };
+          } catch (err: any) {
+            return { content: [{ type: 'text', text: `NOT DONE: the voice setting could not be saved (${err?.message ?? err}). Nothing was changed.` }], isError: true };
+          }
         },
       },
       {
@@ -3609,8 +3631,8 @@ export class PiAgentEngine implements EngineAdapter {
             const turnStartedAt = db.get<{ createdAt: string }>('SELECT createdAt FROM attempts WHERE id = ?', [attemptId])?.createdAt;
             const existing = findDuplicateScheduledTask(db, { instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, ...(turnStartedAt ? { createdSince: turnStartedAt } : {}) });
             if (existing) return { content: [{ type: 'text', text: `Already scheduled (id ${existing.id}): "${existing.title}" — ${existing.repeat === 'daily' ? `every day at ${existing.dailyTime} ${existing.timezone}` : 'once'}; next run ${formatLocal(existing.nextRunAt)}. An identical schedule already existed, so no second one was created.` }] };
-            const t = createScheduledTask(db, { title: String(args.title), instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, timezone: localTimeZone, model: selectedModel, scope });
-            return { content: [{ type: 'text', text: `Scheduled (id ${t.id}): "${t.title}" — ${t.repeat === 'daily' ? `every day at ${t.dailyTime} ${t.timezone}` : 'once'}; next run ${formatLocal(t.nextRunAt)}. Stored durably in Core.` }] };
+            const t = createScheduledTask(db, { title: String(args.title), instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, timezone: localTimeZone, model: scheduleModelForAttempt(db, attemptId), scope });
+            return { content: [{ type: 'text', text: `Scheduled (id ${t.id}): "${t.title}" — ${t.repeat === 'daily' ? `every day at ${t.dailyTime} ${t.timezone}` : 'once'}; next run ${formatLocal(t.nextRunAt)}. Stored durably in Core.${scope ? ` Tell the person this too: when it runs, it will ask before it changes a file in ${scope.workspaceRoot}, each time. To let it write there on its own, they can turn on its standing write permission under Automations.` : ''}` }] };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not schedule: ${err.message}` }], isError: true }; }
         },
       },
@@ -9144,6 +9166,11 @@ ${screenCorrection}`;
         } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'research_grounding_check_failed', { error: err?.message ?? String(err) }, actor);
         }
+      }
+      // Build 304: every source marker the reply cites gets its address, from this turn's research results (not from the model).
+      if (!signal?.aborted) {
+        const withLinks = appendCitedSourceLinks(finalReply, toolCallsRecorded.filter((t) => (t.tool === 'web_research' || t.tool === 'governed_research') && t.status === 'completed').map((t) => extractToolResultText(t.result)));
+        if (withLinks !== finalReply) { finalReply = withLinks; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'research_source_links_appended', {}, actor); }
       }
       // Audit D12: the delegation's verified diff and test run are part of the answer, whatever the model wrote. They
       // are Core's own text, appended after the claim guard below (which judges what the model said).

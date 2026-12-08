@@ -142,7 +142,7 @@ describe('document tools — refusals and argument handling', () => {
   it('classifies every tool as consequential and names it honestly', () => {
     const adapter = createDocumentToolsAdapter({ tools });
     const names = adapter.definitions().map((definition) => definition.name);
-    expect(names).toEqual(['document_read', 'document_ocr', 'media_download', 'create_office_document', 'export_document_pdf']);
+    expect(names).toEqual(['document_read', 'document_ocr', 'media_download', 'download_file', 'create_office_document', 'export_document_pdf']);
     for (const name of names) expect(adapter.classify(name)).toBe('consequential');
   });
 

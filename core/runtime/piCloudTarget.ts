@@ -118,7 +118,25 @@ export class ModelSilenceError extends Error {
   }
 }
 
-export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof fetch; onCall?: (call: PiCloudCall) => void; noRedirects?: boolean; silenceLimitMs?: number }): typeof fetch {
+/**
+ * Build 304: what a local engine is asked for when the request says nothing about thinking. Ollama turns run with thinking
+ * off (piOllamaNativeFetch), but requests to other engines carried no setting at all, so a model whose own default is
+ * HIGH (Qwen4 on Strata, 2026-12-08) thought at full effort: one call ran 189 s and returned nothing. "low" is a value
+ * every OpenAI-compatible server accepts or ignores.
+ */
+export const LOCAL_ENGINE_REASONING_EFFORT = 'low';
+
+/** The request body with reasoning_effort added when it is a chat request that does not set one; otherwise unchanged. */
+export function withDefaultReasoningEffort(body: unknown, effort: string): unknown {
+  if (typeof body !== 'string' || !body.startsWith('{')) return body;
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    if (!Array.isArray(parsed.messages) || parsed.reasoning_effort != null) return body;
+    return JSON.stringify({ ...parsed, reasoning_effort: effort });
+  } catch { return body; }
+}
+
+export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof fetch; onCall?: (call: PiCloudCall) => void; noRedirects?: boolean; silenceLimitMs?: number; defaultReasoningEffort?: string }): typeof fetch {
   const base = options.fetchFn ?? fetch;
   const envLimit = Number(process.env.PANDESH_MODEL_SILENCE_LIMIT_MS);
   const silenceMs = envLimit > 0 ? envLimit : (options.silenceLimitMs ?? CLOUD_SILENCE_LIMIT_MS);
@@ -127,7 +145,7 @@ export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof
     // Build 250: the call is also stopped when nothing arrives for silenceMs; the turn's own Stop still works.
     const silence = new AbortController();
     const signal = rawInit?.signal ? AbortSignal.any([rawInit.signal, silence.signal]) : silence.signal;
-    const init = { ...(rawInit ?? {}), signal, ...(options.noRedirects ? { redirect: 'error' } : {}) };
+    const init = { ...(rawInit ?? {}), signal, ...(options.noRedirects ? { redirect: 'error' } : {}), ...(options.defaultReasoningEffort && rawInit?.body != null ? { body: withDefaultReasoningEffort(rawInit.body, options.defaultReasoningEffort) } : {}) };
     const started = Date.now();
     const maxTokens = requestedMaxTokens(init?.body);
     try {

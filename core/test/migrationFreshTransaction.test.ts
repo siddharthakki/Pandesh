@@ -26,6 +26,21 @@ describe('migrations on a new and on an existing database', () => {
     expect(runMigrations(db).applied).toEqual([]);
   });
 
+  // Build 304: the per-entity event lookups read the whole table (40% of Core's time in a profile). The index is added
+  // without a numbered migration, so the schema version stays put and the previous build still opens the database.
+  it('event lookups by entity and type use an index, on a new database and on one that was already migrated', () => {
+    const plan = (d: CoreDatabase) => d.all<{ detail: string }>("EXPLAIN QUERY PLAN SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'final_verification_recorded' ORDER BY sequence DESC LIMIT 1", ['att_x']).map((r) => r.detail).join(' | ');
+    runMigrations(db);
+    expect(plan(db)).toMatch(/SEARCH runtime_events USING (COVERING )?INDEX idx_runtime_events_entity_type/);
+    expect(plan(db)).not.toMatch(/SCAN/);
+    // A database from the previous build: migrated, without the index.
+    db.exec('DROP INDEX idx_runtime_events_entity_type;');
+    expect(plan(db)).toMatch(/SCAN/);
+    expect(runMigrations(db).applied).toEqual([]);
+    expect(appliedSchemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
+    expect(plan(db)).toMatch(/idx_runtime_events_entity_type/);
+  });
+
   it('an existing database one version behind applies only what is missing and ends with the same schema', () => {
     runMigrations(db);
     const full = tables(db);
