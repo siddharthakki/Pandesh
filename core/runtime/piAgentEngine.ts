@@ -4239,6 +4239,9 @@ export class PiAgentEngine implements EngineAdapter {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_write_refused', { path: full, reason }, actor);
             return { content: [{ type: 'text', text }], isError: true };
           };
+          // Build 305 (scratch pair): write_file("analysis/") saved a 9-byte FILE named "analysis", and every later write
+          // into that folder failed with EEXIST. A path that ends in a slash names a folder, never a file.
+          if (/[\\/]\s*$/.test(raw)) return refuse(`NOT WRITTEN: "${raw}" is a folder, not a file. A folder is created by itself when a file is written into it: call write_file with the full file path (for example ${raw.trim()}notes.md). Nothing was written.`, 'folder path');
           if (typeof args.content !== 'string') return refuse('Error: write_file needs the full text content to write. Nothing was written.', 'no text content');
           // Challenge T11: the model's tool call carried every quote of a Python file escaped (\"\"\"), so a correct fix
           // was saved as a SyntaxError. Undone before authorization, so the approval covers what is really written.
