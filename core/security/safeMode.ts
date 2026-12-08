@@ -12,6 +12,7 @@
 import { spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import type { CoreDatabase } from '../db/connection';
+import { confirmAttemptCancelled, requestCancelAttempt } from '../domain/attempts';
 import type { AuthenticatedPrincipal, SafeModeReport, SafeModeStatus } from './types';
 import type { SecurityJournal } from './securityJournal';
 import {
@@ -291,6 +292,35 @@ export class SafeModeManager {
     this.activatedAt = new Date().toISOString();
     this.activatedBy = options.principal ? options.principal.id : options.actor;
 
+    // Cancel running attempts FIRST: the database write is instant and the run loop stops at it, while a verified tree kill of
+    // every tracked process can take seconds (scratch S59 measured 2.9 s from the press when the kills ran first).
+    // Through the normal cancel path, not a raw status write: the raw write set no cancelledAt and recorded no attempt_cancelled
+    // event, so the desktop kept a "running" ghost after Stop everything and queued every later request behind it, even after
+    // resume (scratch S59, 2026-12-08). Stop-all is the kill switch above every executor, so it closes the attempt with the
+    // attempt's own current fence token.
+    const cancelledAttemptIds: string[] = [];
+    if (this.db) {
+      try {
+        const running = this.db.all<{ id: string; fenceToken: string | null }>(
+          "SELECT id, fenceToken FROM attempts WHERE status IN ('running', 'waiting_for_approval', 'cancelling')",
+        );
+        const actor = 'core:security:safe_mode';
+        for (const row of running) {
+          try {
+            requestCancelAttempt(this.db, row.id, { actor });
+            confirmAttemptCancelled(this.db, row.id, { actor, fenceToken: row.fenceToken });
+            cancelledAttemptIds.push(row.id);
+          } catch {
+            // best-effort: a row a newer executor took over in between is left to that executor
+            try {
+              this.db.run("UPDATE attempts SET status = 'cancelled', cancelRequestedAt = COALESCE(cancelRequestedAt, ?), cancelledAt = COALESCE(cancelledAt, ?) WHERE id = ? AND status IN ('running', 'waiting_for_approval', 'cancelling')", [this.activatedAt, this.activatedAt, row.id]);
+              cancelledAttemptIds.push(row.id);
+            } catch { /* best-effort */ }
+          }
+        }
+      } catch { /* best-effort */ }
+    }
+
     // Terminate all tracked child processes
     const terminatedPids = this.terminateAllTrackedProcesses();
 
@@ -307,25 +337,8 @@ export class SafeModeManager {
       });
     }
 
-    // Cancel active running attempts in the database if available
-    const cancelledAttemptIds: string[] = [];
     if (this.db) {
       try {
-        const running = this.db.all<{ id: string }>(
-          "SELECT id FROM attempts WHERE status IN ('running', 'waiting_for_approval')",
-        );
-        for (const row of running) {
-          try {
-            this.db.run(
-              "UPDATE attempts SET status = 'cancelled', cancelRequestedAt = ? WHERE id = ?",
-              [this.activatedAt, row.id],
-            );
-            cancelledAttemptIds.push(row.id);
-          } catch {
-            // best-effort
-          }
-        }
-
         // Persist SAFE_MODE status in DB
         this.db.run(
           `INSERT INTO security_safe_mode (

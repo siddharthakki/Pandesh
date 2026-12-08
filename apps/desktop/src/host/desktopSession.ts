@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CoreLauncher, defaultCorePath } from '../../../../src/core-client/CoreLauncher';
 import { CoreClient, type StopState } from '../../../../src/core-client/CoreClient';
+import { callUntilCoreAnswers } from './stopRetry';
 import { discardForeignDiscoveryRecord, lifecycleAddress, probeOwnedCore } from '../../../../src/core-client/coreOwnership';
 import type { RuntimeEventRecord, RuntimeTokenFrame, ConnectorId, ConnectorStatus, ApprovalRecord, CapabilityDispatchResult } from '../../../../core/shared/wireTypes';
 import {
@@ -2758,6 +2759,23 @@ export class DesktopSession {
   ): Promise<{ requestId: string; attemptId: string; model: string }> {
     const text = goal.trim();
     if (!text) throw new Error('task text is required');
+    // Stop everything is on: nothing new starts (Core refuses it too). The request is held in the command queue, which asks the
+    // person to confirm it once everything is resumed, instead of failing or starting work while stopped (scratch S59, 2026-12-08).
+    {
+      // A failed check (thrown or rejected) is "not known to be stopped": Core's own /v1/submit refusal still holds the line.
+      const stop = await Promise.resolve().then(() => this.requireClient().getStopState()).catch(() => null);
+      if (stop?.active) {
+        // Attachments cannot ride in the command queue: they stay staged (list() does not take them) for after the resume.
+        if ((preStaged?.length ?? 0) > 0 || this.attachmentStaging.list().length > 0) {
+          throw new Error('Everything is stopped (Stop everything is on), so nothing was sent. Your attachments are kept. Resume, then send again.');
+        }
+        const item = await this.requireClient().enqueueCommand({ instruction: text, source: 'text' });
+        await this.refreshCommandQueue();
+        this.emit({ kind: 'status', at: nowIso(), summary: `Held, everything is stopped: "${text.slice(0, 50)}${text.length > 50 ? '...' : ''}". Resume to run it.`, eventType: 'composer_instruction_queued', clientOrigin });
+        const held: { requestId: string; attemptId: string; model: string; routed: 'queued'; commandId: string } = { requestId: '', attemptId: '', model: this.activeModel ?? '', routed: 'queued', commandId: String(item.id) };
+        return held;
+      }
+    }
     const staged = preStaged ?? this.attachmentStaging.take();
 
     if (this.active && !this.active.terminal) {
@@ -4612,7 +4630,11 @@ export class DesktopSession {
    */
   async stopEverything(): Promise<StopState> {
     const client = this.requireClient();
-    await client.stopEverything();
+    // Retried while Core does not answer (a stall, a reset); an answer, even a refusal, is final. A plain failure if it never does.
+    await callUntilCoreAnswers(() => client.stopEverything(), {
+      what: 'Stop everything',
+      onRetry: (attempt, error) => this.emit({ kind: 'status', at: nowIso(), summary: `Stop everything: Core did not answer (${error instanceof Error ? error.message : String(error)}); trying again (${attempt})`, eventType: 'stop_everything_retry' }),
+    });
     try { if (this.active && !this.active.terminal) await this.cancel(); } catch { /* Core already cancelled it */ }
     try { await client.stopAllDevStories(); } catch { /* the development workers are optional */ }
     return client.getStopState();

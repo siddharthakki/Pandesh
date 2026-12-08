@@ -11,6 +11,11 @@ import { openCoreDatabase } from '../db/openCore';
 import type { CoreDatabase } from '../db/connection';
 import { EventBroadcaster } from '../ws/broadcaster';
 import { createScheduledTask } from '../domain/scheduledTasks';
+import { createConversation } from '../domain/conversations';
+import { createRequest } from '../domain/requests';
+import { createAttempt } from '../domain/attempts';
+import { acquireFence } from '../domain/fence';
+import { ensureTaskOutcome, getTaskOutcome } from '../domain/taskOutcomes';
 import { startScheduledTaskLoop } from '../runtime/scheduler';
 import { startFollowUpCheckLoop } from '../runtime/followUpRoutine';
 import { startBackgroundTaskLoop } from '../runtime/backgroundWorker';
@@ -134,9 +139,11 @@ describe('only the owner host can stop and resume (through the one Core route)',
   const HOST = generateToken();
   let api: RunningApiServer;
   let baseUrl: string;
+  let broadcaster: EventBroadcaster;
   beforeEach(async () => {
+    broadcaster = new EventBroadcaster();
     api = await startApiServer({
-      db, token: TOKEN, hostToken: HOST, broadcaster: new EventBroadcaster(), dataDir: dir,
+      db, token: TOKEN, hostToken: HOST, broadcaster, dataDir: dir,
       coreInfo: () => ({ coreVersion: '0.1.0', apiVersion: 1, instanceId: 't', startedAt: new Date().toISOString(), nodeVersion: process.version, electronVersion: null, dataDir: dir }),
       onShutdown: () => {},
     });
@@ -166,5 +173,60 @@ describe('only the owner host can stop and resume (through the one Core route)',
     expect(exited.status).toBe(200);
     expect(isEverythingStopped(db)).toBe(false);
     expect(await (await call('/v1/security/safe-mode/status', 'GET')).json()).toMatchObject({ active: false });
+  });
+
+  it('Stop everything through the route broadcasts attempt_cancelled live, so the desktop ends the run (scratch S59)', async () => {
+    const conv = createConversation(db, { mode: 'saath_kar', actor: 'user', title: 'R' });
+    const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: 'Analyze each file', requestedMode: 'saath_kar', resolvedMode: 'saath_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: 'corr_stopall_route' });
+    const att = createAttempt(db, { requestId: req.id, kind: 'saath_kar', actor: 'client:desktop' });
+    acquireFence(db, att.id, { owner: 'executor', actor: 'test' });
+    db.run("UPDATE attempts SET status = 'running' WHERE id = ?", [att.id]);
+    const published: Array<{ entityId: string; eventType: string }> = [];
+    const original = broadcaster.publishRuntime.bind(broadcaster);
+    broadcaster.publishRuntime = ((event: { entityId: string; eventType: string }) => { published.push(event); return original(event as never); }) as typeof broadcaster.publishRuntime;
+    expect((await call('/v1/security/safe-mode/enter', 'POST', { 'X-Host-Token': HOST }, { reason: 'The owner pressed Stop everything' })).status).toBe(200);
+    expect(published.some((e) => e.entityId === att.id && e.eventType === 'attempt_cancelled')).toBe(true);
+  });
+  it('a new request while stopped starts nothing: /v1/submit is refused and no request or attempt is created (scratch S59)', async () => {
+    expect((await call('/v1/security/safe-mode/enter', 'POST', { 'X-Host-Token': HOST }, { reason: 'The owner pressed Stop everything' })).status).toBe(200);
+    const before = db.get<{ n: number }>('SELECT COUNT(*) n FROM attempts')?.n;
+    const refused = await call('/v1/submit', 'POST', { 'Idempotency-Key': 'stopall-submit-1' }, { conversationId: null, message: 'Create notes/while-stopped.txt containing exactly: no', requestedMode: 'baat_kar' });
+    expect(refused.status).toBe(409);
+    expect(JSON.stringify(await refused.json())).toMatch(/Everything is stopped/);
+    expect(db.get<{ n: number }>('SELECT COUNT(*) n FROM attempts')?.n).toBe(before);
+  });
+});
+
+describe('Stop everything ends running attempts the way a Stop does', () => {
+  it('a fenced running attempt becomes cancelled with cancelledAt and an attempt_cancelled event, so the desktop does not keep a ghost run (scratch S59)', () => {
+    const conv = createConversation(db, { mode: 'saath_kar', actor: 'user', title: 'T' });
+    const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: 'Analyze each file', requestedMode: 'saath_kar', resolvedMode: 'saath_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: 'corr_stopall_attempt' });
+    const att = createAttempt(db, { requestId: req.id, kind: 'saath_kar', actor: 'client:desktop' });
+    acquireFence(db, att.id, { owner: 'executor', actor: 'test' });
+    db.run("UPDATE attempts SET status = 'running' WHERE id = ?", [att.id]);
+    stopNow(db);
+    const row = db.get<{ status: string; cancelledAt: string | null; cancelRequestedAt: string | null }>('SELECT status, cancelledAt, cancelRequestedAt FROM attempts WHERE id = ?', [att.id]);
+    expect(row?.status).toBe('cancelled');
+    expect(row?.cancelledAt).toBeTruthy();
+    expect(row?.cancelRequestedAt).toBeTruthy();
+    const events = db.all<{ eventType: string }>("SELECT eventType FROM runtime_events WHERE entityId = ? ORDER BY rowid", [att.id]).map((e) => e.eventType);
+    expect(events).toContain('attempt_cancelled');
+  });
+
+  it('no task record is left in_progress: two running attempts with open records are both closed as partial', () => {
+    const conv = createConversation(db, { mode: 'saath_kar', actor: 'user', title: 'T2' });
+    const ids: string[] = [];
+    for (const n of [1, 2]) {
+      const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: `task ${n}`, requestedMode: 'saath_kar', resolvedMode: 'saath_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: `corr_stopall_outcome_${n}` });
+      const att = createAttempt(db, { requestId: req.id, kind: 'saath_kar', actor: 'client:desktop' });
+      acquireFence(db, att.id, { owner: `executor-${n}`, actor: 'test' });
+      db.run("UPDATE attempts SET status = 'running' WHERE id = ?", [att.id]);
+      ensureTaskOutcome(db, { attemptId: att.id, conversationId: conv.id, requestId: req.id, objective: `task ${n}` });
+      ids.push(att.id);
+    }
+    stopNow(db);
+    const outcomes = ids.map((id) => getTaskOutcome(db, id)?.status);
+    expect(outcomes).toEqual(['partial', 'partial']);
+    expect(db.get<{ n: number }>("SELECT COUNT(*) n FROM task_outcomes WHERE status = 'in_progress'")?.n).toBe(0);
   });
 });

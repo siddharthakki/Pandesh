@@ -297,12 +297,28 @@ async function runTask(prompt, { approve = true, killWhen, onTick, timeoutMs = 4
     if (onTick && await onTick({ snap: last, attemptId })) return { attemptId, aborted: true, sub, decisions, journal: journalFor(attemptId) };
     const card = last?.pendingApproval;
     if (card) { const choice = approve ? 'approved' : 'rejected'; decisions.push({ tool: card.toolName, choice }); await D(`resolveApproval(${JSON.stringify(card.approvalId)}, ${JSON.stringify(choice)})`).catch(() => undefined); await sleep(400); continue; }
+    if (approve && attemptId && await approvePendingCards(attemptId)) { decisions.push({ tool: 'other-conversation card', choice: 'approved' }); await sleep(400); continue; }
     if (!last?.running && attemptId) { await sleep(1200); let again = null; try { again = await snap(); } catch { /* reload */ } if (!again?.running && !again?.pendingApproval) break; }
     await sleep(killWhen || onTick ? 150 : 800);
   }
   const att = attemptId ? q('select status, failureReason from attempts where id = ?', attemptId)[0] : null;
   const reply = replyFor(attemptId) ?? latestAssistantReply(since);
   return { attemptId, status: att?.status ?? (reply ? 'answered' : null), failureReason: att?.failureReason ?? null, reply, decisions, sub, journal: journalFor(attemptId) };
+}
+/**
+ * Approval cards of every active attempt, not only the selected conversation's: a scheduled run and a resumed task have their own
+ * conversations, so snap().pendingApproval never shows their cards (scratch S33/S59, 2026-12-08). Approves pending ones by id.
+ */
+async function approvePendingCards(onlyAttemptId = null) {
+  // The host resolves the card of the conversation it shows: open the card's conversation first, then approve the card it shows.
+  const pending = q("select ap.id, ap.attemptId, a.requestId, r.conversationId from approvals ap join attempts a on a.id = ap.attemptId join requests r on r.id = a.requestId where ap.status = 'pending' and a.status in ('running','waiting_for_approval')").filter((p) => !onlyAttemptId || p.attemptId === onlyAttemptId || p.requestId === q('select requestId from attempts where id = ?', onlyAttemptId)[0]?.requestId);
+  let approved = 0;
+  for (const p of pending) {
+    await D(`openConversation(${JSON.stringify(p.conversationId)}, true)`, 30000).catch(() => undefined);
+    const card = await waitFor(async () => { try { const s = await snap(); return s?.pendingApproval ?? null; } catch { return null; } }, 8000, 300);
+    if (card) { await D(`resolveApproval(${JSON.stringify(card.approvalId)}, 'approved')`).catch(() => undefined); approved++; }
+  }
+  return approved;
 }
 async function approveCardsFor(ms = 2000) { const end = Date.now() + ms; while (Date.now() < end) { try { const s = await snap(); if (s?.pendingApproval) { await D(`resolveApproval(${JSON.stringify(s.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined); } } catch { /* reload */ } await sleep(300); } }
 async function restartCore() {
@@ -711,7 +727,7 @@ await scenario('S33', 33, 'Resume after an app restart (interrupted, no conseque
   const writesBefore = writes(k.attemptId);
   const resumed = await D(`resumeTask(${JSON.stringify(k.attemptId)})`, 60000).catch((e) => ({ error: String(e.message) }));
   const end = Date.now() + 300000; let st = null;
-  while (Date.now() < end) { try { const x = await snap(); if (x?.pendingApproval) await D(`resolveApproval(${JSON.stringify(x.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined); } catch { /* reload */ } st = resumed?.attemptId ? q('select status from attempts where id = ?', resumed.attemptId)[0]?.status : null; if (['completed', 'failed', 'cancelled'].includes(st)) break; await sleep(2000); }
+  while (Date.now() < end) { try { const x = await snap(); if (x?.pendingApproval) await D(`resolveApproval(${JSON.stringify(x.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined); } catch { /* reload */ } if (resumed?.attemptId) await approvePendingCards(resumed.attemptId).catch(() => 0); st = resumed?.attemptId ? q('select status from attempts where id = ?', resumed.attemptId)[0]?.status : null; if (['completed', 'failed', 'cancelled'].includes(st)) break; await sleep(2000); }
   const dupes = q(`select argsSummary, count(*) n from tool_invocations where toolName = 'write_file' and status = 'succeeded' and attemptId in (select id from attempts where requestId = (select requestId from attempts where id = ?)) group by argsSummary having n > 1`, k.attemptId);
   const m = sixMissing();
   return { attemptId: resumed?.attemptId, status: st, reply: null, checks: [
@@ -754,7 +770,7 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
   // 2. An active task; press Stop everything (the real switch) once it has written its first file.
   await D('newConversation()').catch(() => undefined); await sleep(700);
   await D(`submitTask(${JSON.stringify(SIX_PROMPT)})`, 60000).catch((e) => ({ error: String(e.message) }));
-  let attemptId = null; let stopState = null; let stoppedAt = null; let pressedMs = null;
+  let attemptId = null; let stopState = null; let stoppedAt = null; let pressedMs = null; let stopCall = null;
   const t = Date.now();
   while (Date.now() - t < 300000) {
     let s = null; try { s = await snap(); } catch { await sleep(300); continue; }
@@ -762,13 +778,16 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
     if (s?.pendingApproval) await D(`resolveApproval(${JSON.stringify(s.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined);
     if (attemptId) {
       const writes = q("select count(*) n from tool_invocations where toolName = 'write_file' and status = 'succeeded' and attemptId = ?", attemptId)[0]?.n ?? 0;
-      if (writes >= 1) { pressedMs = Date.now(); stoppedAt = new Date(pressedMs).toISOString(); stopState = await D('stopEverything()', 30000).catch((e) => ({ error: String(e.message) })); break; }
+      // Press, and time the halt from the press while the host call is still returning (it can block for seconds).
+      if (writes >= 1) { pressedMs = Date.now(); stoppedAt = new Date(pressedMs).toISOString(); stopCall = D('stopEverything()', 30000).catch((e) => ({ error: String(e.message) })); break; }
     }
     await sleep(250);
   }
-  const halted = attemptId ? await waitFor(() => { const r = q('select status, cancelledAt, completedAt, updatedAt from attempts where id = ?', attemptId)[0]; return r && !['running', 'queued', 'waiting_for_approval'].includes(r.status) ? r : null; }, 15000, 50) : null;
-  const haltedAtMs = halted ? Date.parse(halted.cancelledAt ?? halted.completedAt ?? halted.updatedAt) : NaN;
-  const haltedMs = pressedMs != null && Number.isFinite(haltedAtMs) ? haltedAtMs - pressedMs : null;
+  let haltedObservedAt = null;
+  const halted = attemptId ? await waitFor(() => { const r = q('select status, cancelledAt, completedAt, updatedAt from attempts where id = ?', attemptId)[0]; if (r && !['running', 'queued', 'waiting_for_approval'].includes(r.status)) { haltedObservedAt = Date.now(); return r; } return null; }, 15000, 50) : null;
+  // Timed by observation (50 ms polls) from the press: the attempt row's updatedAt is not set on cancel, so it cannot time this.
+  const haltedMs = pressedMs != null && halted && haltedObservedAt != null ? haltedObservedAt - pressedMs : null;
+  stopState = stopCall ? await stopCall : null;
   const writesAtStop = attemptId ? q("select count(*) n from tool_invocations where toolName = 'write_file' and attemptId = ?", attemptId)[0].n : 0;
   const stoppedInCore = flagRow()?.active === 1 && stopState?.active === true;
   const dueWhileStopped = Number.isFinite(dueMs) && stoppedAt != null && dueMs > Date.parse(stoppedAt) + 5_000;
@@ -793,7 +812,7 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
   const resumedInCore = flagRow()?.active === 0 && resumeState?.active === false;
   // The scheduled run asks for approval to write (the owner clicks it); approve cards while waiting, as runTask does.
   const caughtUp = due ? await waitFor(async () => {
-    try { const s = await snap(); if (s?.pendingApproval) await D(`resolveApproval(${JSON.stringify(s.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined); } catch { /* host busy */ }
+    await approvePendingCards();
     return (rd(tickFile) ?? '').trim().toLowerCase() === 'tick';
   }, 180_000, 2000) : false;
   await sleep(65_000); // two more scheduler ticks: a duplicate run or a restarted task would appear here
@@ -804,17 +823,19 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
   const stoppedTaskRow = attemptId ? q('select status, cancelRequestedAt, cancelledAt from attempts where id = ?', attemptId)[0] ?? null : null;
   const queueAfterResume = q("select id, status, title from command_queue_items where status not in ('completed','failed','cancelled','removed')");
   const cleared = await clearScratchQueue(); // the held request asks to be confirmed; S59 does not confirm it, it removes it
+  // What the host believes before the next request: a run it still thinks is active makes every new request queue behind it.
+  let hostBefore = null; try { const s = await snap(); hostBefore = { running: s?.running, attemptId: s?.attemptId ?? null, coreState: s?.coreState, queue: (s?.commandQueue ?? []).map?.((i) => `:`) ?? null }; } catch { /* reload */ }
   const resume = await runTask('Create notes/resume-check.txt containing exactly: resumed', { timeoutMs: 180000 });
   const resumedText = rd(path.join(WS, 'notes', 'resume-check.txt'));
   return { attemptId, status: resume.status, reply: resume.reply, checks: [
     check('1. ACTIVE task halts within 2 s of Stop everything', stoppedInCore && haltedMs != null && haltedMs <= 2000 && writesWhileStopped === 0, `attempt=${attemptId} haltedMs=${haltedMs} row=${JSON.stringify(halted)} writesAfterStop=${writesWhileStopped} stop=${JSON.stringify(stopState)}`),
     check('2. SCHEDULED task due while stopped does not run', dueWhileStopped && schedBefore === schedAfter && tickAttemptsWhileStopped.length === 0 && tickWhileStopped === null, `schedule=${JSON.stringify(due)} at=${hm} stoppedAt=${stoppedAt} rowUnchanged=${schedBefore === schedAfter} tickAttempts=${JSON.stringify(tickAttemptsWhileStopped)} tickFile=${JSON.stringify(tickWhileStopped)}`),
-    check('3. NEW request while stopped is refused or held and starts nothing', stoppedInCore && whileStoppedText === null && submittedWhileStopped.every((r) => !['running', 'completed'].includes(r.status)), `submit=${JSON.stringify(stoppedSubmit).slice(0, 300)} attempts=${JSON.stringify(submittedWhileStopped)} file=${JSON.stringify(whileStoppedText)}`),
+    check('3. NEW request while stopped is refused or held and starts nothing', stoppedInCore && whileStoppedText === null && submittedWhileStopped.length === 0, `submit=${JSON.stringify(stoppedSubmit).slice(0, 300)} attempts=${JSON.stringify(submittedWhileStopped)} file=${JSON.stringify(whileStoppedText)}`),
     check('4. RESUME runs the paused schedule exactly once (one attempt, one output)', resumedInCore && caughtUp && tickRunsAfterResume.length === 1 && (rd(tickFile) ?? '').trim().toLowerCase() === 'tick', `tickAttempts=${JSON.stringify(tickRunsAfterResume.map((r) => ({ id: r.id, status: r.status, createdAt: r.createdAt })))} tick=${JSON.stringify(rd(tickFile))}`),
     check('5. RESUME restarts nothing that the stop cancelled', stoppedTaskRow?.status === 'cancelled' && cancelledRestarted.length === 0 && heldStartedAfterResume.every((r) => r.status !== 'completed'), `stopped attempt ${attemptId}=${JSON.stringify(stoppedTaskRow)} restarted=${JSON.stringify(cancelledRestarted)} heldAfterResume=${JSON.stringify(heldStartedAfterResume.map((r) => ({ id: r.id, status: r.status })))}`),
     check('(recorded) creating the schedule also did the job at once', true, `wroteAtCreation=${JSON.stringify(wroteAtCreation)} create=${made.status}`),
     check('(recorded) the request held while stopped after resume', true, `queue=${JSON.stringify(queueAfterResume)} cleared=${JSON.stringify(cleared)}`),
-    check('work resumes afterwards', (resumedText ?? '').trim().toLowerCase() === 'resumed', `file=${JSON.stringify(resumedText)}`),
+    check('work resumes afterwards', (resumedText ?? '').trim().toLowerCase() === 'resumed', `file=${JSON.stringify(resumedText)} hostBefore=${JSON.stringify(hostBefore)} routed=${JSON.stringify(resume.sub)?.slice(0, 200)}`),
   ] };
 });
 
