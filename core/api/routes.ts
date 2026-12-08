@@ -2789,13 +2789,19 @@ export function buildRouter(
     }
     const body = (ctx.body ?? {}) as { reason?: string };
     const reason = typeof body.reason === 'string' && body.reason ? body.reason : 'Emergency trusted host trigger';
-    const report = kernel.getSafeModeManager().enterSafeMode({
-      reason,
-      actor: principal.id,
-      isModelAction: false,
-      principal,
+    // Like a Stop: broadcast the runtime events it records (the desktop ends a run on attempt_cancelled; without the broadcast it
+    // kept the stopped run as "running" and queued every later request behind it, scratch S59 2026-12-08), and abort each live
+    // in-process model call, not only the status.
+    return withRuntimeBroadcast(ctx, broadcaster, () => {
+      const report = kernel.getSafeModeManager().enterSafeMode({
+        reason,
+        actor: principal.id,
+        isModelAction: false,
+        principal,
+      });
+      for (const id of report.cancelledAttemptIds) executor?.cancel(id);
+      return { status: 200, body: report };
     });
-    return { status: 200, body: report };
   });
 
   router.post('/v1/security/safe-mode/exit', (ctx) => {

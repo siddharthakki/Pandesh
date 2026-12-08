@@ -139,9 +139,11 @@ describe('only the owner host can stop and resume (through the one Core route)',
   const HOST = generateToken();
   let api: RunningApiServer;
   let baseUrl: string;
+  let broadcaster: EventBroadcaster;
   beforeEach(async () => {
+    broadcaster = new EventBroadcaster();
     api = await startApiServer({
-      db, token: TOKEN, hostToken: HOST, broadcaster: new EventBroadcaster(), dataDir: dir,
+      db, token: TOKEN, hostToken: HOST, broadcaster, dataDir: dir,
       coreInfo: () => ({ coreVersion: '0.1.0', apiVersion: 1, instanceId: 't', startedAt: new Date().toISOString(), nodeVersion: process.version, electronVersion: null, dataDir: dir }),
       onShutdown: () => {},
     });
@@ -173,6 +175,18 @@ describe('only the owner host can stop and resume (through the one Core route)',
     expect(await (await call('/v1/security/safe-mode/status', 'GET')).json()).toMatchObject({ active: false });
   });
 
+  it('Stop everything through the route broadcasts attempt_cancelled live, so the desktop ends the run (scratch S59)', async () => {
+    const conv = createConversation(db, { mode: 'saath_kar', actor: 'user', title: 'R' });
+    const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: 'Analyze each file', requestedMode: 'saath_kar', resolvedMode: 'saath_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: 'corr_stopall_route' });
+    const att = createAttempt(db, { requestId: req.id, kind: 'saath_kar', actor: 'client:desktop' });
+    acquireFence(db, att.id, { owner: 'executor', actor: 'test' });
+    db.run("UPDATE attempts SET status = 'running' WHERE id = ?", [att.id]);
+    const published: Array<{ entityId: string; eventType: string }> = [];
+    const original = broadcaster.publishRuntime.bind(broadcaster);
+    broadcaster.publishRuntime = ((event: { entityId: string; eventType: string }) => { published.push(event); return original(event as never); }) as typeof broadcaster.publishRuntime;
+    expect((await call('/v1/security/safe-mode/enter', 'POST', { 'X-Host-Token': HOST }, { reason: 'The owner pressed Stop everything' })).status).toBe(200);
+    expect(published.some((e) => e.entityId === att.id && e.eventType === 'attempt_cancelled')).toBe(true);
+  });
   it('a new request while stopped starts nothing: /v1/submit is refused and no request or attempt is created (scratch S59)', async () => {
     expect((await call('/v1/security/safe-mode/enter', 'POST', { 'X-Host-Token': HOST }, { reason: 'The owner pressed Stop everything' })).status).toBe(200);
     const before = db.get<{ n: number }>('SELECT COUNT(*) n FROM attempts')?.n;
