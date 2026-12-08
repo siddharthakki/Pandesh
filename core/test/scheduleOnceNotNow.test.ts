@@ -102,6 +102,29 @@ describe('a schedule request in one whole turn', () => {
     } finally { fs.rmSync(ws, { recursive: true, force: true }); }
   });
 
+  it('the same job reworded twice in one request is one schedule (live S59 wording)', async () => {
+    const results = await turn('Every day at 02:02, create notes/tick-r.txt containing exactly: tick', [
+      { name: 'schedule_task', args: { title: 'Daily tick note', instruction: 'Write the text "tick" into a file named "notes/tick-r.txt".', dailyTime: '02:02' } },
+      { name: 'schedule_task', args: { title: 'Daily tick note', instruction: 'Create a file named "notes/tick-r.txt" containing exactly: tick', dailyTime: '02:02' } },
+    ]);
+    expect(listScheduledTasks(db).filter((t) => !t.routine && t.dailyTime === '02:02')).toHaveLength(1);
+    expect(results.some((r) => /Already scheduled/.test(r))).toBe(true);
+  });
+
+  it('two different files at the same time in one request stay two schedules', async () => {
+    await turn('Every day at 07:00 create notes/a.txt and notes/b.txt', [
+      { name: 'schedule_task', args: { title: 'A', instruction: 'Create notes/a.txt containing a', dailyTime: '07:00' } },
+      { name: 'schedule_task', args: { title: 'B', instruction: 'Create notes/b.txt containing b', dailyTime: '07:00' } },
+    ]);
+    expect(listScheduledTasks(db).filter((t) => !t.routine && t.dailyTime === '07:00')).toHaveLength(2);
+  });
+
+  it('the same file in a LATER request with other wording is a new schedule (only one request is merged)', () => {
+    createScheduledTask(db, { title: 'Old', instruction: 'Write "x" into notes/later.txt', dailyTime: '06:00', timezone: 'Europe/Berlin' });
+    const since = new Date(Date.now() + 1000).toISOString(); // a request that started after that schedule was made
+    expect(findDuplicateScheduledTask(db, { instruction: 'Create a file named notes/later.txt with x', dailyTime: '06:00', createdSince: since })).toBeNull();
+  });
+
   it('a different time is a second schedule', async () => {
     const base = { title: 'Daily X', instruction: 'Write "x" into the file notes/y.txt' };
     await turn('Every day at 08:00 and 09:00, create notes/y.txt', [
