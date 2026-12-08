@@ -227,7 +227,8 @@ describe('the folder\'s own Python environment is the one a command gets', () =>
     fs.writeFileSync(path.join(bin, 'python.exe'), ''); // marks the environment; cmd finds python.bat in the same directory first on PATH
     fs.writeFileSync(path.join(bin, 'python.bat'), '@echo PROJECT-VENV-PYTHON %VIRTUAL_ENV%\r\n');
     const result = await runShellCommand('where python', dir, 20_000);
-    expect(result.stdout.split(/\r?\n/)[0].toLowerCase()).toContain(bin.toLowerCase());
+    // The temp directory can be spelled two ways (short 8.3 name or long name), so compare from the test folder down.
+    expect(result.stdout.split(/\r?\n/)[0].toLowerCase()).toContain(path.join(path.basename(dir), '.venv', 'Scripts', 'python').toLowerCase());
   });
 });
 
