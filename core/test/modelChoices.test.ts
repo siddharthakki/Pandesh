@@ -60,6 +60,18 @@ describe('model choices', () => {
     expect(await checkModelChoice('swap#not-there', d)).toMatchObject({ selectable: false, code: 'model_not_installed' });
   });
 
+  // 2026-12-08: llama-swap answered in 2 ms but Core did not run for 3.1 s, the 3 s limit expired, and the turn was refused.
+  it('one missed listing is not "the engine is not answering": the check tries once more', async () => {
+    let calls = 0;
+    const once = { id: 'swap', baseUrl: engine.url, listModelsOrNull: async () => (++calls === 1 ? null : ['qwen-3b']), listModels: async () => ['qwen-3b'], resident: async () => [] } as unknown as EngineAdapter;
+    expect(await checkModelChoice('swap#qwen-3b', deps({ engines: { swap: once } }))).toMatchObject({ selectable: true });
+    expect(calls).toBe(2);
+    let never = 0;
+    const down = { id: 'swap', baseUrl: engine.url, listModelsOrNull: async () => { never++; return null; }, listModels: async () => [], resident: async () => [] } as unknown as EngineAdapter;
+    expect(await checkModelChoice('swap#qwen-3b', deps({ engines: { swap: down } }))).toMatchObject({ selectable: false, code: 'engine_unreachable' });
+    expect(never).toBe(2);
+  });
+
   it('an Ollama model is refused only on positive evidence (its list can lag a fresh pull)', async () => {
     expect(await checkModelChoice('just-pulled:1b', deps())).toEqual({ selectable: true });
     expect(await checkModelChoice('anything:1b', deps({ available: false }))).toEqual({ selectable: true });
