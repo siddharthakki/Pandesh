@@ -243,6 +243,12 @@ async function waitConnected(timeoutMs = 180000) {
 await launchHost();
 cdp = await Cdp.attach();
 if (!(await waitConnected())) { console.error('desktop did not connect', currentSnap?.coreState); stopHost(); process.exit(2); }
+// "Everything stopped" survives a restart. A run that was interrupted while stopped (2026-12-08) left the scratch profile
+// stopped: every request of the next run was held and no scenario could start. Scratch profile only, so resume it and say so.
+if (!OWN_HOST) {
+  const stale = await D('getStopState()', 15000).catch(() => null);
+  if (stale?.active) { console.log(`scratch profile was left stopped since ${stale.activatedAt}; resuming before the run`); await D('resumeEverything()', 30000).catch((e) => console.log('resumeEverything:', e.message)); }
+}
 const coreInfo = () => JSON.parse(fs.readFileSync(path.join(PROFILE, 'core.json'), 'utf8'));
 const db = () => new DatabaseSync(path.join(PROFILE, 'core.db'), { readOnly: true });
 const q = (sql, ...a) => { const d = db(); try { return d.prepare(sql).all(...a); } finally { d.close(); } };
