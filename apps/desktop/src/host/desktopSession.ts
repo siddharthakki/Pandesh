@@ -2762,7 +2762,8 @@ export class DesktopSession {
     // Stop everything is on: nothing new starts (Core refuses it too). The request is held in the command queue, which asks the
     // person to confirm it once everything is resumed, instead of failing or starting work while stopped (scratch S59, 2026-12-08).
     {
-      const stop = await this.requireClient().getStopState().catch(() => null);
+      // A failed check (thrown or rejected) is "not known to be stopped": Core's own /v1/submit refusal still holds the line.
+      const stop = await Promise.resolve().then(() => this.requireClient().getStopState()).catch(() => null);
       if (stop?.active) {
         // Attachments cannot ride in the command queue: they stay staged (list() does not take them) for after the resume.
         if ((preStaged?.length ?? 0) > 0 || this.attachmentStaging.list().length > 0) {
