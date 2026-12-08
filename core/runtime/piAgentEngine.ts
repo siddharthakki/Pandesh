@@ -20,6 +20,7 @@ import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './
 import { csvShapeProblem } from './csvShape';
 import { describeRequestTools, groupOfTool, groupsForText, hiddenGroups, offerActiveTools, selectChatTools, toolsInGroups } from './chatToolSelection';
 import { recordResearchProvenance, researchSourcesForTurn } from '../domain/researchProvenance';
+import { currentVoiceEngine, parseVoiceEngineName, setVoiceEngine, VOICE_ENGINES } from '../platform/hostVoicePreference';
 import { appendCitedSourceLinks, buildGroundingRewritePrompt, problemCount, ungroundedClaims } from './researchGrounding';
 import { correctWeekdayDates } from './dateConsistency';
 import { asksForSingleChoice, SINGLE_CHOICE_RULE } from './choiceConstraint';
@@ -2516,6 +2517,25 @@ export class PiAgentEngine implements EngineAdapter {
         },
       },
       {
+        name: 'set_voice_engine',
+        label: 'set_voice_engine',
+        description: `See or change the engine Pandesh speaks with. Engines: ${VOICE_ENGINES.join(', ')} (voicestudio is Voice Studio). Call it with no engine to see the current one. A change is the person's own setting and takes effect on the next spoken reply; your reply to this message is spoken with the new engine when voice is on, so a short test line in the reply is heard in it. You cannot play audio yourself: do not claim a sound was played.`,
+        parameters: { type: 'object', properties: { engine: { type: 'string', description: `One of: ${VOICE_ENGINES.join(', ')}. Leave out to only read the current engine.` } } },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: Pandesh\'s data folder is not available in this run, so the voice engine cannot be read or changed.' }], isError: true };
+          const wanted = args?.engine === undefined || args?.engine === null || String(args.engine).trim() === '' ? null : parseVoiceEngineName(args.engine);
+          if (wanted === null && args?.engine !== undefined && String(args.engine ?? '').trim() !== '') return { content: [{ type: 'text', text: `NOT DONE: "${String(args.engine).slice(0, 40)}" is not a voice engine Pandesh has. The engines are: ${VOICE_ENGINES.join(', ')}. Nothing was changed; the engine is still ${currentVoiceEngine(ctx.dataDir)}.` }], isError: true };
+          if (wanted === null) return { content: [{ type: 'text', text: `The voice engine is ${currentVoiceEngine(ctx.dataDir)}. Available: ${VOICE_ENGINES.join(', ')}.` }] };
+          try {
+            const r = setVoiceEngine(ctx.dataDir, wanted);
+            if (r.after !== wanted) return { content: [{ type: 'text', text: `NOT DONE: the setting was written but reads back as ${r.after}, not ${wanted}.` }], isError: true };
+            return { content: [{ type: 'text', text: r.changed ? `Done and read back: the voice engine is now ${r.after} (it was ${r.before}). Spoken replies use it from now on, starting with your reply to this message if voice is on.` : `The voice engine was already ${r.after}; nothing had to change.` }] };
+          } catch (err: any) {
+            return { content: [{ type: 'text', text: `NOT DONE: the voice setting could not be saved (${err?.message ?? err}). Nothing was changed.` }], isError: true };
+          }
+        },
+      },
+      {
         name: 'list_system_drives',
         label: 'list_system_drives',
         description: 'Discover available local drives and storage volumes on this PC (e.g. C:\\, D:\\, E:\\).',
@@ -3612,7 +3632,7 @@ export class PiAgentEngine implements EngineAdapter {
             const existing = findDuplicateScheduledTask(db, { instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, ...(turnStartedAt ? { createdSince: turnStartedAt } : {}) });
             if (existing) return { content: [{ type: 'text', text: `Already scheduled (id ${existing.id}): "${existing.title}" — ${existing.repeat === 'daily' ? `every day at ${existing.dailyTime} ${existing.timezone}` : 'once'}; next run ${formatLocal(existing.nextRunAt)}. An identical schedule already existed, so no second one was created.` }] };
             const t = createScheduledTask(db, { title: String(args.title), instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, timezone: localTimeZone, model: scheduleModelForAttempt(db, attemptId), scope });
-            return { content: [{ type: 'text', text: `Scheduled (id ${t.id}): "${t.title}" — ${t.repeat === 'daily' ? `every day at ${t.dailyTime} ${t.timezone}` : 'once'}; next run ${formatLocal(t.nextRunAt)}. Stored durably in Core.` }] };
+            return { content: [{ type: 'text', text: `Scheduled (id ${t.id}): "${t.title}" — ${t.repeat === 'daily' ? `every day at ${t.dailyTime} ${t.timezone}` : 'once'}; next run ${formatLocal(t.nextRunAt)}. Stored durably in Core.${scope ? ` Tell the person this too: when it runs, it will ask before it changes a file in ${scope.workspaceRoot}, each time. To let it write there on its own, they can turn on its standing write permission under Automations.` : ''}` }] };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not schedule: ${err.message}` }], isError: true }; }
         },
       },

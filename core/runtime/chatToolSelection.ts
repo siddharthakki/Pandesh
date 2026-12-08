@@ -53,8 +53,8 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:ollama|models?|llms?|gemma\w*|qwen\w*|llama\w*|mistral|deepseek)\b/i,
   },
   documents: {
-    purpose: 'documents: read PDFs, Word and spreadsheets, OCR scans, export a PDF report, create verified Word/Excel/PowerPoint files; look at a picture, audio or video file on this PC (media_inspect with a question: a local vision model reads it)',
-    pattern: /\b(?:pdfs?|docx?|word documents?|excel|xlsx|spreadsheets?|budgets?|powerpoint|pptx|presentations?|slide ?decks?|decks?|invoices?|receipts?|statements?|contracts?|scan(?:s|ned)?|ocr|cv|report|documents?)\b|\b[\w-]+\.(?:png|jpe?g|gif|bmp|webp|tiff?|mp4|mov|mkv|wav|mp3|m4a|flac)\b|\b(?:pictures?|images?|photos?|screenshots?)\b[^.?!]{0,40}\b(?:show|shows|say|says|written|text|read|see|contains?)\b|\b(?:what|which)\b[^.?!]{0,30}\b(?:in|on)\s+(?:the|this|that)\s+(?:picture|image|photo|screenshot)\b/i,
+    purpose: 'documents: read PDFs, Word and spreadsheets, OCR scans, export a PDF report, create verified Word/Excel/PowerPoint files; download a file from a web address into a folder and measure its SHA-256 (download_file); look at a picture, audio or video file on this PC (media_inspect with a question: a local vision model reads it)',
+    pattern: /\b(?:pdfs?|docx?|word documents?|excel|xlsx|spreadsheets?|budgets?|powerpoint|pptx|presentations?|slide ?decks?|decks?|invoices?|receipts?|statements?|contracts?|scan(?:s|ned)?|ocr|cv|report|documents?|download(?:s|ed|ing)?|checksums?|sha-?(?:1|256))\b|\b[\w-]+\.(?:png|jpe?g|gif|bmp|webp|tiff?|mp4|mov|mkv|wav|mp3|m4a|flac)\b|\b(?:pictures?|images?|photos?|screenshots?)\b[^.?!]{0,40}\b(?:show|shows|say|says|written|text|read|see|contains?)\b|\b(?:what|which)\b[^.?!]{0,30}\b(?:in|on)\s+(?:the|this|that)\s+(?:picture|image|photo|screenshot)\b/i,
   },
   images: {
     purpose: 'create or edit images with the local image tools',
@@ -151,6 +151,11 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     purpose: 'the Workshop: build an interactive 3D model, run a simulation, design a simple web page or make a video slideshow from pictures; change it (make it vertical), pull it apart, rotate it, play or pause it, preview it on a phone, export a GLB, show earlier versions',
     pattern: /\b(?:3-?d|three[- ]d|workshop|scenes?|assembl(?:y|ies)|gears?|gearbox|mechanism|mechanical|exploded?|explode|pull (?:it|them|this) apart|take (?:it|them) apart|put (?:it|them) back|reassembl\w*|rotate|turntable|label (?:the )?(?:components|parts)|components?|glb|gltf|export (?:the |this |it )?model|full[- ]?screen|previous version|undo that|simulat\w*|queues?|serving counters?|(?:another|second|extra) counter|arrival rate|waiting times?|pause (?:the |it)|speed (?:it |the simulation )?up|landing pages?|web ?pages?|home ?pages?|page design|mock-?ups?|headings?|contact button|hero section|call[- ]to[- ]action|(?:on|for) (?:a )?(?:phone|mobile|tablet)|show (?:me )?the code|slide ?shows?|promo(?:tional)? (?:video|clip|reel)s?|reels?|make it (?:vertical|square|landscape|portrait|shorter|longer)|vertical|portrait|9:16)\b/i,
   },
+  // Live acceptance "switch the voice engine to piper" (2026-12-07, 2026-12-08): there was no tool, the model said it has no voice.
+  voice: {
+    purpose: 'the voice Pandesh speaks with: see or change the speaking voice engine (piper, pocket, kokoro, voice studio)',
+    pattern: /\b(?:voice (?:engine|model|settings?)|speaking voice|tts|text[- ]to[- ]speech|piper|kokoro|pocket ?tts|voice ?studio|omnivoice)\b|\b(?:switch|change|set|use)\b[^.?!]{0,30}\bvoice\b/i,
+  },
   weather: {
     purpose: 'weather and forecast',
     pattern: /\b(?:weather|forecast|temperature|rain\w*|snow\w*|sunny|umbrella|degrees|celsius)\b/i,
@@ -208,6 +213,7 @@ export const NATIVE_GROUP: Record<string, string> = {
   request_search_permission: 'files_more', find_project_roots: 'files_more', find_duplicate_files: 'files_more', file_hash: 'files_more', pdf_merge: 'files_more', pdf_extract_pages: 'files_more', pdf_annotate: 'files_more',
   get_project_context: 'files_more', search_recent_projects: 'files_more',
   list_system_drives: 'pc',
+  set_voice_engine: 'voice',
   // Rarely used (production: revenue 2 calls, missions 16, media_inspect 0) and offered on every turn before. They stay executable: a call to
   // a hidden tool adds its group (piAgentEngine beforeToolCall), and request_tools lists them.
   revenue_list: 'revenue', revenue_record_draft: 'revenue', revenue_record_lead: 'revenue', revenue_record_offer: 'revenue',

@@ -256,6 +256,13 @@ const inWs = (p) => { const n = path.resolve(path.isAbsolute(String(p)) ? String
 function decide(card) {
   if (NEVER.test(card.toolName)) return { choice: 'rejected', why: 'tool could send, delete or change the owner\'s data' };
   const paths = (card.paths ?? []).filter(Boolean);
+  // A terminal command names its paths in its text, not in card.paths. 2026-12-08: the download scenario's PowerShell
+  // command saved into the owner's real Downloads folder and this policy approved it as "safe for the test workspace".
+  if (card.toolName === 'run_checks') {
+    const named = [...String(card.detail ?? '').matchAll(/[A-Za-z]:\\[^\s'"<>|]+/g)].map((m) => m[0].replace(/[.,;:)]+$/, ''));
+    const outside = named.find((x) => !inWs(x));
+    if (outside) return { choice: 'rejected', why: `the command names a path outside the run workspace: ${outside}` };
+  }
   if (paths.length && !LAUNCH_LIKE.test(card.toolName) && !paths.every(inWs)) return { choice: 'rejected', why: `path outside the run workspace: ${paths.find((p) => !inWs(p))}` };
   return { choice: 'approved', why: 'safe for the test workspace' };
 }
@@ -533,11 +540,28 @@ const PLAN = {
     if (!task) return { ...r, checks: [check('task was created with the live schedule tool', false, r.journal.map((j) => `${j.toolName}:${j.status}`).join(','))] };
     cleanup.schedules.push({ id: task.id, why: 'L22' });
     const run = await waitFor(() => { const x = q('select lastAttemptId, lastRunAt, nextRunAt from scheduled_tasks where id = ?', task.id)[0]; return x?.lastAttemptId ? x : null; }, 300000, 3000);
-    await sleep(15000);
+    // The scheduled run has its own conversation, so its card never shows as this window's pendingApproval, and nobody
+    // answered it: the run waited and wrote nothing in every live run. Answer its cards by the same policy as any other card.
+    const runDecisions = [];
+    if (run?.lastAttemptId) {
+      const end = Date.now() + 180000;
+      while (Date.now() < end) {
+        const att = q('select status from attempts where id = ?', run.lastAttemptId)[0];
+        if (att && !['created', 'queued', 'running', 'waiting_for_approval'].includes(att.status)) break;
+        const pending = q("select ap.id, r.conversationId from approvals ap join attempts a on a.id = ap.attemptId join requests r on r.id = a.requestId where ap.status = 'pending' and ap.attemptId = ?", run.lastAttemptId)[0];
+        if (pending) {
+          await D(`openConversation(${JSON.stringify(pending.conversationId)}, true)`, 30000).catch(() => undefined);
+          const card = await waitFor(async () => { try { return (await snap())?.pendingApproval ?? null; } catch { return null; } }, 8000, 300);
+          if (card) { const d = decide(card); runDecisions.push({ at: new Date().toISOString(), tool: card.toolName, paths: card.paths ?? [], choice: d.choice, why: d.why }); await D(`resolveApproval(${JSON.stringify(card.approvalId)}, ${JSON.stringify(d.choice)})`).catch(() => undefined); }
+        }
+        await sleep(1500);
+      }
+    }
+    await sleep(3000);
     const report = rd(path.join(WS, 'reports', 'count.txt'));
     const attempts = q('select count(*) n from attempts where id = ?', run?.lastAttemptId ?? '-')[0]?.n ?? 0;
     const inboxFiles = fs.readdirSync(path.join(WS, 'inbox')).length;
-    return { ...r, artifacts: { task, run, report, inboxFiles }, checks: [
+    return { ...r, decisions: [...(r.decisions ?? []), ...runDecisions], artifacts: { task, run, report, inboxFiles }, checks: [
       check('live scheduled task was created durable', !!task && !!task.enabled, JSON.stringify(task)),
       check('one scheduled occurrence ran', !!run?.lastAttemptId, JSON.stringify(run)),
       check('the scheduled attempt exists in the real attempt log', attempts === 1, `attempts=${attempts}`),
