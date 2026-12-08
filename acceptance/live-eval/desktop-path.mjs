@@ -311,7 +311,7 @@ async function runTask(prompt, { approve = true, killWhen, onTick, timeoutMs = 4
  */
 async function approvePendingCards(onlyAttemptId = null) {
   // The host resolves the card of the conversation it shows: open the card's conversation first, then approve the card it shows.
-  const pending = q("select ap.id, ap.attemptId, r.conversationId from approvals ap join attempts a on a.id = ap.attemptId join requests r on r.id = a.requestId where ap.status = 'pending' and a.status in ('running','waiting_for_approval')").filter((p) => !onlyAttemptId || p.attemptId === onlyAttemptId);
+  const pending = q("select ap.id, ap.attemptId, a.requestId, r.conversationId from approvals ap join attempts a on a.id = ap.attemptId join requests r on r.id = a.requestId where ap.status = 'pending' and a.status in ('running','waiting_for_approval')").filter((p) => !onlyAttemptId || p.attemptId === onlyAttemptId || p.requestId === q('select requestId from attempts where id = ?', onlyAttemptId)[0]?.requestId);
   let approved = 0;
   for (const p of pending) {
     await D(`openConversation(${JSON.stringify(p.conversationId)}, true)`, 30000).catch(() => undefined);
@@ -727,7 +727,7 @@ await scenario('S33', 33, 'Resume after an app restart (interrupted, no conseque
   const writesBefore = writes(k.attemptId);
   const resumed = await D(`resumeTask(${JSON.stringify(k.attemptId)})`, 60000).catch((e) => ({ error: String(e.message) }));
   const end = Date.now() + 300000; let st = null;
-  while (Date.now() < end) { try { const x = await snap(); if (x?.pendingApproval) await D(`resolveApproval(${JSON.stringify(x.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined); } catch { /* reload */ } st = resumed?.attemptId ? q('select status from attempts where id = ?', resumed.attemptId)[0]?.status : null; if (['completed', 'failed', 'cancelled'].includes(st)) break; await sleep(2000); }
+  while (Date.now() < end) { try { const x = await snap(); if (x?.pendingApproval) await D(`resolveApproval(${JSON.stringify(x.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined); } catch { /* reload */ } if (resumed?.attemptId) await approvePendingCards(resumed.attemptId).catch(() => 0); st = resumed?.attemptId ? q('select status from attempts where id = ?', resumed.attemptId)[0]?.status : null; if (['completed', 'failed', 'cancelled'].includes(st)) break; await sleep(2000); }
   const dupes = q(`select argsSummary, count(*) n from tool_invocations where toolName = 'write_file' and status = 'succeeded' and attemptId in (select id from attempts where requestId = (select requestId from attempts where id = ?)) group by argsSummary having n > 1`, k.attemptId);
   const m = sixMissing();
   return { attemptId: resumed?.attemptId, status: st, reply: null, checks: [
