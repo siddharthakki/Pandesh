@@ -106,6 +106,8 @@ export const DESKTOP_CHANNELS = {
   setPermissionMode: 'desktop:setPermissionMode',
   revokeAuthorization: 'desktop:revokeAuthorization',
   setFolderAuto: 'desktop:setFolderAuto',
+  folderAutoMigrationPlan: 'desktop:folderAutoMigrationPlan',
+  answerFolderAutoMigration: 'desktop:answerFolderAutoMigration',
   setReadPc: 'desktop:setReadPc',
   /** The window's answer to a navigate_to request (it opened the place, or why not). */
   confirmNavigation: 'desktop:confirmNavigation',
@@ -699,8 +701,17 @@ export interface DesktopFolderCheck {
   state: 'ok' | 'missing' | 'not_a_folder' | 'refused' | 'unreadable';
   reason?: string;
   warning?: string;
+  /** Why Auto would refuse this folder (set only when the folder can be used otherwise). */
+  autoRefusal?: string;
   readable: boolean;
   writable: boolean;
+}
+
+/** The one-time offer to turn Auto on for folders already authorized for reading and writing. */
+export interface DesktopFolderAutoMigrationAnswer {
+  turnedOn: string[];
+  failed: Array<{ folder: string; error: string }>;
+  snapshot: DesktopSnapshot;
 }
 
 /** A message named a folder that is not the workspace: the window asks before making it one. */

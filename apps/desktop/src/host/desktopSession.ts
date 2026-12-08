@@ -79,6 +79,8 @@ import {
   rememberWorkspace, writeWorkspaceRecord, type FolderCheck, type RecentWorkspace, type WorkspaceAccess, type WorkspaceSource,
 } from './workspaceAccess';
 import { asksToChangeFiles, findFolderMentionWithin, findFolderOfNamedFile } from './folderMention';
+import { answerMigration, planMigration, withAutoRefusal, type MigrationDeps } from './folderAutoMigration';
+import { folderAutoRefusal } from '../../../../core/domain/permissionModes';
 import { emptyMissionCockpit, projectMissionCockpit } from './missionCockpit';
 import { WorkspaceActivityLog, activityTitle } from './workspaceActivity';
 import { BROWSER_SCREENSHOT_SOURCE, sanitizeToolActivity } from '../../../../core/shared/toolActivity';
@@ -2046,7 +2048,7 @@ export class DesktopSession {
 
   /** Whether `folder` can be the workspace, and what the person should know first (the v2 folder card). */
   checkWorkspaceFolder(folder: string): FolderCheck {
-    return checkWorkspaceFolder(String(folder ?? ''), { dataDir: this.dataDir });
+    return withAutoRefusal(checkWorkspaceFolder(String(folder ?? ''), { dataDir: this.dataDir }));
   }
 
   /**
@@ -2065,10 +2067,10 @@ export class DesktopSession {
       // same card comes back for this workspace with Write offered, instead of a refusal in words that sends the person
       // to find a menu.
       if (!(needsWrite && this.workspaceAccess === 'read')) return null;
-      const here = checkWorkspaceFolder(this.folder, { dataDir: this.dataDir });
+      const here = withAutoRefusal(checkWorkspaceFolder(this.folder, { dataDir: this.dataDir }));
       return { folder: here.folder, spelled: mention.spelled, check: here, rememberedAccess: 'read', needsWrite: true };
     }
-    const check = checkWorkspaceFolder(mention.folder, { dataDir: this.dataDir });
+    const check = withAutoRefusal(checkWorkspaceFolder(mention.folder, { dataDir: this.dataDir }));
     const remembered = this.recentWorkspaces.find((r) => folderInside(r.folder, check.folder) && folderInside(check.folder, r.folder));
     return { folder: check.folder, spelled: mention.spelled, check, rememberedAccess: remembered?.access ?? null, ...(needsWrite ? { needsWrite: true } : {}) };
   }
@@ -4493,6 +4495,30 @@ export class DesktopSession {
     await this.requireClient().setFolderAuto(this.folder, on);
     await this.refreshPermission();
     return this.snapshot();
+  }
+
+  private folderAutoMigrationDeps(): MigrationDeps {
+    const client = this.requireClient();
+    return {
+      dataDir: this.dataDir,
+      isStopped: async () => (await client.getStopState()).active,
+      autoFolders: async () => (await client.getFolderPermissions()).autoFolders.flatMap((g) => (g.folder ? [g.folder] : [])),
+      refusal: (folder) => folderAutoRefusal(folder),
+      turnOn: (folder) => client.setFolderAuto(folder, true),
+    };
+  }
+
+  /** The folders to list on the one-time "turn on Auto" card, or null when there is nothing to show (see folderAutoMigration.ts). */
+  async folderAutoMigrationPlan(): Promise<{ folders: string[] } | null> {
+    if (!this.client) return null;
+    return planMigration(this.folderAutoMigrationDeps());
+  }
+
+  /** The person's answer to that card. "Turn on" uses the same person-verified route as the folder menu, once per folder. */
+  async answerFolderAutoMigration(turnOn: boolean): Promise<{ turnedOn: string[]; failed: Array<{ folder: string; error: string }>; snapshot: DesktopSnapshot }> {
+    const result = await answerMigration(this.folderAutoMigrationDeps(), turnOn);
+    if (result.turnedOn.length > 0) await this.refreshPermission();
+    return { ...result, snapshot: this.snapshot() };
   }
 
   async setReadPc(on: boolean): Promise<DesktopSnapshot> {

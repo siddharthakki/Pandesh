@@ -18,6 +18,8 @@ export interface FolderCheck {
   state: 'ok' | 'missing' | 'not_a_folder' | 'refused' | 'unreadable';
   reason?: string;
   warning?: string;
+  /** Why Auto would refuse this folder (a whole drive, the user folder, a system folder). */
+  autoRefusal?: string;
   readable: boolean;
   writable: boolean;
 }
@@ -33,6 +35,8 @@ export interface FolderProposal {
   voiceTurnId?: string;
   read: boolean;
   write: boolean;
+  /** "Work in this folder without asking each time (Auto)": ticked by default; it only takes effect with Write. */
+  auto: boolean;
   /** The held message asks to create or change files: Write starts ticked and the card says why. */
   needsWrite?: boolean;
 }
@@ -102,6 +106,7 @@ export function proposalFor(check: FolderCheck, source: FolderProposal['source']
     ...(held ? { message: held.message, ...(held.voiceTurnId ? { voiceTurnId: held.voiceTurnId } : {}) } : {}),
     read: true,
     write: remembered === 'read_write' || needsWrite,
+    auto: true,
     ...(needsWrite ? { needsWrite: true } : {}),
   };
 }
@@ -112,6 +117,24 @@ export function proposalActions(p: FolderProposal): { use: string; skip: string 
   if (p.message) return { use: usable ? 'Use this folder and send' : '', skip: 'Send without it', cancel: 'Edit message' };
   return { use: usable ? 'Use this folder' : '', skip: null, cancel: usable ? 'Cancel' : 'OK' };
 }
+
+export const AUTO_CHECKBOX_LABEL = 'Let Pandesh work in this folder without asking each time (Auto)';
+
+/** The Auto checkbox on the folder card: ticked by default; off and explained when Auto refuses the folder or Write is off. */
+export function autoCheckbox(p: FolderProposal): { checked: boolean; disabled: boolean; note: string | null } {
+  if (p.check.autoRefusal) return { checked: false, disabled: true, note: `Auto is not available here: ${p.check.autoRefusal}.` };
+  if (!p.write) return { checked: p.auto, disabled: true, note: 'Auto needs Write. Tick Write to use it.' };
+  return { checked: p.auto, disabled: false, note: null };
+}
+
+/** Whether confirming the card also turns Auto on. */
+export function wantsAuto(p: FolderProposal): boolean {
+  return p.check.state === 'ok' && p.write && p.auto && !p.check.autoRefusal;
+}
+
+/** The one-time card that offers Auto for folders already authorized for reading and writing. */
+export const AUTO_MIGRATION_TITLE = 'Turn on Auto for your folders?';
+export const AUTO_MIGRATION_SENTENCE = 'Pandesh may run commands and change files inside these folders without asking each time. Deleting, sending things out and system changes still ask. You can turn Auto off for any folder from the folder button under the message box.';
 
 /** Why the main button is off, or null when it may be pressed. */
 export function proposalProblem(p: FolderProposal): string | null {

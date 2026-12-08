@@ -1300,6 +1300,16 @@ function registerIpc(): void {
     sendSnapshot();
     return snapshot;
   });
+  ipcMain.handle(DESKTOP_CHANNELS.folderAutoMigrationPlan, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.folderAutoMigrationPlan();
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.answerFolderAutoMigration, async (_event, turnOn: unknown) => {
+    if (!session) throw new Error('desktop session is not started');
+    const answer = await session.answerFolderAutoMigration(turnOn === true);
+    sendSnapshot();
+    return answer;
+  });
   ipcMain.handle(DESKTOP_CHANNELS.setReadPc, async (_event, on: unknown) => {
     if (!session) throw new Error('desktop session is not started');
     const snapshot = await session.setReadPc(on === true);
