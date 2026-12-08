@@ -216,7 +216,7 @@ const CATEGORIES: ActionClaimCategory[] = [
     verbs: '',
     claim: /\b(?:(?:has|have|was|were|been|is|are)\s+(?:now\s+|also\s+|successfully\s+|fully\s+)*(?:verified|validated|double-checked)|i\s+(?:have\s+|also\s+|successfully\s+)*(?:verified|validated|double-checked))\b/i,
     exclude: /\b(?:not|never|cannot|unable|could(?:n't| not)|would|should|will|please|if|before)\b|n't\b/i,
-    tools: /^(?:run_checks|read_file|inspect_page)$/,
+    tools: /^(?:run_checks|read_file|inspect_page|file_hash|download_file)$/,
     label: 'verification of the result',
   },
   {

@@ -5,7 +5,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { createDocumentToolsAdapter, normalizeDocBlocks } from '../runtime/documentToolsCapability';
+import { createDocumentToolsAdapter, normalizeDocBlocks, normalizeSheets } from '../runtime/documentToolsCapability';
+import { launchApp } from '../runtime/appLaunch';
+import { unsupportedActionClaim } from '../runtime/actionClaims';
 import { resolveOneTimeRunAt } from '../domain/scheduledTasks';
 import { filesNotFound, withBlockedNextStep } from '../runtime/blockedNextStep';
 
@@ -38,6 +40,51 @@ describe('a Word document keeps every paragraph it was asked for', () => {
     expect(r.status).toBe('failed');
     expect(r.output).toMatch(/NOT SAVED: block 1 \(paragraph\) has no "text"/);
     expect(fs.existsSync(path.join(dir, 'empty.docx'))).toBe(false);
+  });
+});
+
+describe('an Excel workbook from the cells the model actually sends', () => {
+  // The live call, verbatim: the formula ended up in the key.
+  const sent = [{ name: 'Budget', rows: [['Item', 'Amount'], ['Rent', 1200], ['Food', 300], ['Transport', 150], ['Total', { 'formula:SUM(B2:B4)': null }]] }];
+
+  it('reads a formula from {"formula"}, from "=..." text and from a key that carries it', () => {
+    const n = normalizeSheets(sent);
+    expect('sheets' in n && n.sheets[0].rows[4][1]).toEqual({ formula: 'SUM(B2:B4)' });
+    const more = normalizeSheets([{ rows: [[1, '=A1*2', { formula: '=A1+1' }, { value: 7 }, 'text', null]] }]);
+    expect('sheets' in more && more.sheets[0].rows[0]).toEqual([1, { formula: 'A1*2' }, { formula: 'A1+1' }, 7, 'text', null]);
+  });
+
+  it('writes the workbook with the formula and its result', async () => {
+    const a = createDocumentToolsAdapter({ browserBin: null });
+    const r = await a.run({ id: 'c', name: 'create_office_document', arguments: { output: 'docs/budget.xlsx', sheets: sent } } as never, { cwd: dir } as never);
+    expect(r.status, r.output).toBe('succeeded');
+    expect(r.output).toMatch(/B5 =SUM\(B2:B4\) → 1650/);
+  }, 30_000);
+
+  it('refuses a cell it cannot read, by address, and writes nothing', async () => {
+    expect(normalizeSheets([{ rows: [['a'], [{ colour: 'red' }]] }])).toEqual({ problem: 'cell A2 on sheet 1 is not text, a number or {"formula": "SUM(B2:B4)"}' });
+    const a = createDocumentToolsAdapter({ browserBin: null });
+    const r = await a.run({ id: 'c', name: 'create_office_document', arguments: { output: 'bad.xlsx', sheets: [{ rows: [[{ colour: 'red' }]] }] } } as never, { cwd: dir } as never);
+    expect(r.output).toMatch(/NOT SAVED: cell A1 on sheet 1/);
+    expect(fs.existsSync(path.join(dir, 'bad.xlsx'))).toBe(false);
+  });
+});
+
+describe('opening an app that is already running', () => {
+  it('says it was already running, even when one more process appears', async () => {
+    let started = 0;
+    const chrome = { ok: true as const, builtin: false as const, name: 'Google Chrome', file: 'C:\\x\\chrome.exe', process: 'chrome.exe' };
+    const r = await launchApp(chrome as never, { start: () => { started += 1; }, count: async () => (started ? 42 : 41), waitMs: 50 });
+    expect(r).toMatchObject({ opened: true, verified: true, before: 41, after: 42 });
+    expect(r.text).toMatch(/^Google Chrome was already running \(41 chrome\.exe processes before\).*now shows 42/);
+  });
+});
+
+describe('"I verified the hash" stands after the hash was measured', () => {
+  const claim = 'I have verified the result: the SHA-256 is 765258eabfa9de594cd78803ea2218d2802e34840bbe21c35ecdfcd5e2055db5.';
+  it('file_hash or download_file supports the claim; no check at all does not', () => {
+    expect(unsupportedActionClaim(claim, ['download_file', 'file_hash'])).toBeNull();
+    expect(unsupportedActionClaim(claim, ['update_plan'])?.kind).toBe('verified');
   });
 });
 
