@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CoreLauncher, defaultCorePath } from '../../../../src/core-client/CoreLauncher';
 import { CoreClient, type StopState } from '../../../../src/core-client/CoreClient';
+import { callUntilCoreAnswers } from './stopRetry';
 import { discardForeignDiscoveryRecord, lifecycleAddress, probeOwnedCore } from '../../../../src/core-client/coreOwnership';
 import type { RuntimeEventRecord, RuntimeTokenFrame, ConnectorId, ConnectorStatus, ApprovalRecord, CapabilityDispatchResult } from '../../../../core/shared/wireTypes';
 import {
@@ -4628,7 +4629,11 @@ export class DesktopSession {
    */
   async stopEverything(): Promise<StopState> {
     const client = this.requireClient();
-    await client.stopEverything();
+    // Retried while Core does not answer (a stall, a reset); an answer, even a refusal, is final. A plain failure if it never does.
+    await callUntilCoreAnswers(() => client.stopEverything(), {
+      what: 'Stop everything',
+      onRetry: (attempt, error) => this.emit({ kind: 'status', at: nowIso(), summary: `Stop everything: Core did not answer (${error instanceof Error ? error.message : String(error)}); trying again (${attempt})`, eventType: 'stop_everything_retry' }),
+    });
     try { if (this.active && !this.active.terminal) await this.cancel(); } catch { /* Core already cancelled it */ }
     try { await client.stopAllDevStories(); } catch { /* the development workers are optional */ }
     return client.getStopState();
