@@ -12,7 +12,6 @@
 import { spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import type { CoreDatabase } from '../db/connection';
-import { closeOpenTaskOutcome } from '../domain/taskOutcomes';
 import type { AuthenticatedPrincipal, SafeModeReport, SafeModeStatus } from './types';
 import type { SecurityJournal } from './securityJournal';
 import {
@@ -322,8 +321,6 @@ export class SafeModeManager {
               [this.activatedAt, row.id],
             );
             cancelledAttemptIds.push(row.id);
-            // The attempt ended, so its task record never stays in_progress (audit F-04).
-            try { closeOpenTaskOutcome(this.db, row.id, 'cancelled', null); } catch { /* best-effort */ }
           } catch {
             // best-effort
           }

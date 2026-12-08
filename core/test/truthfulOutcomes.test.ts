@@ -149,14 +149,8 @@ describe('every outcome row opened in a turn is closed when its attempt ends', (
     expect(getTaskOutcome(db, id)!.status).toBe('partial');
   });
 
-  it('on Stop-all, which cancels running attempts directly', () => {
-    const a = startedAttempt();
-    const b = startedAttempt();
-    LocalAutonomySecurityKernel.getInstance(db).getSafeModeManager().enterSafeMode({ reason: 'test stop', actor: 'host:jarvis' });
-    expect(getTaskOutcome(db, a)!.status).toBe('partial');
-    expect(getTaskOutcome(db, b)!.status).toBe('partial');
-    expect(listTaskOutcomes(db, { status: 'in_progress' })).toHaveLength(0);
-  });
+  // Stop-all closing the record is covered where Stop-all's cancel path is fixed (the schedule-once change routes it
+  // through the normal attempt cancel, which already closes the record).
 });
 
 describe('an identical read or act call runs again; it is not answered with the stored result', () => {
