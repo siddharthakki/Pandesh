@@ -270,7 +270,12 @@ async function waitFor(fn, timeoutMs, intervalMs = 2000) { const t = Date.now();
 // Pick the same 26B daily driver Core uses (core/shared/approvedModels.ts AUTO_PRIMARY_MODEL), then record exactly what the host used.
 const PREFERRED_MODEL = 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL';
 const models = await D('listModels()', 30000).catch(() => []);
-const gem = models.find((m) => m === PREFERRED_MODEL)
+// EVAL_MODEL=<exact name from the model menu> runs the suite on another model (for example an engine model being qualified).
+// It must be listed; the run stops rather than silently falling back to the 26B.
+const WANTED_MODEL = process.env.EVAL_MODEL?.trim();
+if (WANTED_MODEL && !models.includes(WANTED_MODEL)) { console.log(`REFUSED: EVAL_MODEL ${WANTED_MODEL} is not in the model list:\n  ${models.join('\n  ')}`); stopHost(); process.exit(2); }
+const gem = (WANTED_MODEL ? models.find((m) => m === WANTED_MODEL) : undefined)
+  ?? models.find((m) => m === PREFERRED_MODEL)
   ?? models.find((m) => /unsloth.*26B.*qat/i.test(m))
   ?? models.find((m) => /gemma4:26b/i.test(m))
   ?? models.find((m) => /^gemma4/.test(m));
