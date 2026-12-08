@@ -1,5 +1,5 @@
 import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
-import { claimedOutputFiles, leadStatusLine, withholdUnsupportedActionClaims } from './actionClaims';
+import { claimedOutputFiles, isInstallCommand, leadStatusLine, RUN_CHECKS_INSTALL, withholdUnsupportedActionClaims } from './actionClaims';
 import { conversationHandleRegistry, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
 import { collectCapabilityEvidence, isSelfAssessmentQuestion, parseConnectorLines, renderCapabilityEvidence, withholdUnbackedCapabilityClaims, type CapabilityEvidence } from './selfAssessment';
 import { userFacingToolFailure, withoutEchoedToolDirectives, withoutModelDirectives } from './userFacingToolText';
@@ -65,6 +65,8 @@ import { answerActivityQuestion, collectActivity, renderActivityReport } from '.
 import { FolderReadLedger, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
 import * as cp from 'node:child_process';
 import { createCredentialFreeEnvironment, createSanitizedChildEnvironment } from '../security/childEnvironment';
+import { LocalAutonomySecurityKernel } from '../security/kernel';
+import { createProcessTreeTracker, describeTermination, terminateProcessTree, type ProcessTreeTerminationResult } from './processTree';
 import { holdAwaitedApproval } from './cancellationRecovery';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
@@ -216,6 +218,21 @@ const DESTRUCTIVE_COMMANDS: Array<[RegExp, string]> = [
 ];
 
 const RUN_CHECKS_TIMEOUT_MS = 120_000;
+/**
+ * B-17: the longest one run_checks command may be given (owner-configurable, read once: PANDESH_RUN_CHECKS_MAX_SECONDS).
+ * Longer work belongs to a mission. The ceiling exists so a hung command cannot hold the turn and the machine indefinitely.
+ */
+const RUN_CHECKS_DEFAULT_MAX_SECONDS = 30 * 60;
+const RUN_CHECKS_MAX_TIMEOUT_MS = (() => {
+  const configured = Number(process.env.PANDESH_RUN_CHECKS_MAX_SECONDS);
+  return (Number.isFinite(configured) && configured >= 1 ? Math.floor(configured) : RUN_CHECKS_DEFAULT_MAX_SECONDS) * 1000;
+})();
+/** The time limit for one run_checks call: the model's requested seconds, default 120 s, never above the ceiling. */
+export function resolveRunChecksTimeoutMs(requestedSeconds: unknown, ceilingMs = RUN_CHECKS_MAX_TIMEOUT_MS): number {
+  const seconds = Number(requestedSeconds);
+  if (requestedSeconds === undefined || requestedSeconds === null || requestedSeconds === '' || !Number.isFinite(seconds) || seconds <= 0) return Math.min(RUN_CHECKS_TIMEOUT_MS, ceilingMs);
+  return Math.min(Math.max(Math.floor(seconds) * 1000, 1000), ceilingMs);
+}
 /** Pi's model window. Measured: gemma4 26B runs fully in VRAM at 32K and spills at the 64K machine default. */
 const PI_CONTEXT_WINDOW = 32_768;
 /** Output cap per model call: large enough for one complete file (a dashboard, a report) inside a write_file call. */
@@ -353,33 +370,80 @@ const defaultPowerShellRunner: PowerShellRunner = (script, env, timeoutMs, signa
   });
 
 
-/** Runs a shell command without blocking Core's event loop. On timeout or
- * cancel the whole process tree is killed, so no orphaned child keeps
- * writing to the workspace after the tool has returned. */
-function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+/** The folder's own Python environment (.venv or venv), as its terminal would have it after activation: its Scripts/bin
+ * directory first on PATH and VIRTUAL_ENV set. The command text is not changed. Scratch check of PR #242: with ws\.venv
+ * present the model ran bare "python check_env.py" and got the system interpreter, not the project's. */
+export function projectPythonEnvironment(cwd: string, source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  for (const name of ['.venv', 'venv']) {
+    const bin = path.join(cwd, name, process.platform === 'win32' ? 'Scripts' : 'bin');
+    if (!fs.existsSync(path.join(bin, process.platform === 'win32' ? 'python.exe' : 'python'))) continue;
+    const pathKey = Object.keys(source).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
+    return { [pathKey]: `${bin}${path.delimiter}${source[pathKey] ?? ''}`, VIRTUAL_ENV: path.join(cwd, name) };
+  }
+  return {};
+}
+
+/** Runs a shell command without blocking Core's event loop. On timeout, cancel or Stop-all the whole process tree is
+ * terminated with the verified primitive (processTree.ts: owned descendants enumerated first, then killed, then re-read),
+ * so no orphaned child keeps writing to the workspace after the tool has returned. With a `kernel` the child is also
+ * registered with the Stop-all machinery (SafeModeManager), so a stop reaches a command that is still running. */
+export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   return new Promise((resolve) => {
-    const child = cp.spawn(command, { cwd, shell: true, windowsHide: true, env: createCredentialFreeEnvironment() });
+    const spawnedAtMs = Date.now();
+    const child = cp.spawn(command, { cwd, shell: true, windowsHide: true, env: createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd)) });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let stopped = false;
+    let settled = false;
     const cap = (s: string, add: string) => (s.length > 200_000 ? s : s + add);
     child.stdout?.on('data', (d) => { stdout = cap(stdout, String(d)); });
     child.stderr?.on('data', (d) => { stderr = cap(stderr, String(d)); });
-    const killTree = () => {
-      if (child.pid === undefined || child.exitCode !== null) return;
-      if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
-      else child.kill('SIGKILL');
+    let unregister: (() => void) | undefined;
+    // The tracker remembers the descendants while the shell is alive, so a command whose shell exits early still has its
+    // grandchildren accounted for when the stop comes.
+    const tree = child.pid ? createProcessTreeTracker(child.pid) : undefined;
+    let termination: ProcessTreeTerminationResult | undefined;
+    let killPromise: Promise<void> | undefined;
+    const killTree = (): Promise<void> => {
+      if (killPromise) return killPromise;
+      killPromise = (async () => {
+        if (unregister) { unregister(); unregister = undefined; }
+        if (child.pid === undefined) return;
+        termination = tree ? await tree.terminate() : await terminateProcessTree(child.pid);
+      })();
+      return killPromise;
     };
-    const timer = setTimeout(() => { timedOut = true; killTree(); }, timeoutMs);
-    const onAbort = () => killTree();
-    signal?.addEventListener('abort', onAbort, { once: true });
+    if (kernel && child.pid !== undefined) {
+      unregister = kernel.getSafeModeManager().registerChildProcess(
+        child.pid,
+        () => { stopped = true; void killTree(); },
+        `run_checks: ${command.slice(0, 100)}`,
+        undefined,
+        { spawnedAtMs },
+      );
+    }
     const finish = (code: number | null, extra = '') => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      if (unregister) { unregister(); unregister = undefined; }
       signal?.removeEventListener('abort', onAbort);
-      resolve({ code, stdout, stderr: stderr + extra, timedOut });
+      tree?.dispose();
+      const note = [
+        stopped ? '[stopped before it finished]' : '',
+        termination && !termination.terminated ? `[${describeTermination(termination)}]` : '',
+        extra,
+      ].filter(Boolean).join('\n');
+      resolve({ code: stopped ? null : code, stdout, stderr: note ? `${stderr}${stderr && !stderr.endsWith('\n') ? '\n' : ''}${note}` : stderr, timedOut });
     };
+    const timer = setTimeout(() => { timedOut = true; void killTree().then(() => finish(null)); }, timeoutMs);
+    timer.unref?.();
+    const onAbort = () => { stopped = true; void killTree().then(() => finish(null)); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
     child.on('error', (err) => finish(1, err.message));
-    child.on('close', (code) => finish(code));
+    child.on('close', (code) => { if (killPromise) void killPromise.then(() => finish(code)); else finish(code); });
   });
 }
 
@@ -4738,16 +4802,25 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'run_checks',
         label: 'run_checks',
-        description: `Execute build, test, or check commands in the project workspace to verify code correctness. Runs under ${process.platform === 'win32' ? 'Windows cmd.exe (use && to chain; no bash syntax; use powershell -NoProfile -Command "..." for PowerShell)' : '/bin/sh'}; timeout 120s.`,
+        description: `The way to run a command on this PC in an authorized folder: PowerShell, CMD, Python, scripts, tests, builds and other development commands (not only checks). Read the output and act on it. Runs under ${process.platform === 'win32' ? 'Windows cmd.exe (use && to chain; no bash syntax; use powershell -NoProfile -Command "..." for PowerShell)' : '/bin/sh'}. Default time limit 120 s; pass timeoutSeconds for a longer build or test run (up to ${Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 60000)} minutes). A command that exceeds its limit is stopped with its child processes and reported as timed out. Read-only commands run at once; others may need the person's approval unless the folder is set to Auto. Each call is a fresh shell. When the folder has its own Python environment (.venv or venv), python and pip already resolve to it here; to install into it without a question, name it (for example .venv\\Scripts\\python -m pip install <package>).`,
         parameters: {
           type: 'object',
           properties: {
             command: { type: 'string', description: 'Command to run, e.g. "npm test", "node test.js", "npx jest"' },
             workspacePath: { type: 'string', description: 'Working directory to execute command in' },
+            timeoutSeconds: { type: 'number', description: 'Optional time limit in seconds (default 120). Raise it for a long build or test run; it is capped at the configured maximum.' },
           },
           required: ['command'],
         },
         execute: async (_id: string, args: any) => {
+          // B-17: Stop-all means nothing starts. A command begun after the stop would outlive the owner's stop button.
+          const kernel = LocalAutonomySecurityKernel.getInstance(db);
+          if (kernel.isSafeModeActive()) {
+            return {
+              content: [{ type: 'text', text: 'Not run: everything is stopped (Stop-all is on), so no command was started. Nothing was changed. Tell the user to resume Pandesh if they want it run.' }],
+              isError: true,
+            };
+          }
           // A relative workspacePath ("." or "bugfix") means relative to the selected folder, never to the Core process's own
           // working directory (audit G10: 51 of 138 run_checks calls failed in production, partly from this).
           const baseDir = selectedWorkspace || inspectedPath;
@@ -4804,7 +4877,8 @@ export class PiAgentEngine implements EngineAdapter {
             }
           }
           const ranAt = Date.now();
-          const run = await runShellCommand(String(args.command), targetDir, RUN_CHECKS_TIMEOUT_MS, signal);
+          const timeoutMs = resolveRunChecksTimeoutMs(args.timeoutSeconds);
+          const run = await runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel);
           const combined = redactCredentialShapes(`${run.stdout}${run.stderr ? `\n${run.stderr}` : ''}`);
           const checkView = {
             kind: 'code', title: `Ran ${String(args.command).slice(0, 120)}`, excerpt: combined.slice(-1_200),
@@ -4818,8 +4892,8 @@ export class PiAgentEngine implements EngineAdapter {
             };
           }
           const why = run.timedOut
-            ? `Timed out after ${RUN_CHECKS_TIMEOUT_MS / 1000}s; the command and all of its child processes were stopped.`
-            : `Exit code ${run.code}.`;
+            ? `Timed out after ${timeoutMs / 1000}s; the command and all of its child processes were stopped.`
+            : run.code === null ? 'Stopped before it finished (Stop-all or cancel); the command and its child processes were stopped.' : `Exit code ${run.code}.`;
           return {
             content: [{ type: 'text', text: `Check failed. ${why}\n${combined.slice(-4000)}` }],
             details: { success: false, error: why, activity: checkView },
@@ -9006,6 +9080,8 @@ ${screenCorrection}`;
     // second fabricated "I have now executed the commands" is withheld too.
     {
       const succeeded = toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool);
+      // The terminal is how chat installs things: a completed run_checks whose command is a package-manager install supports "installed".
+      if (toolCallsRecorded.some((t) => t.status === 'completed' && t.tool === 'run_checks' && isInstallCommand((t.args as { command?: unknown } | undefined)?.command))) succeeded.push(RUN_CHECKS_INSTALL);
       // A question about a hand-off that finished in an EARLIER turn ("what did the agent find?") is answered from that
       // turn's recorded delegate_to_agent result. It supports the attribution only when Core itself resolved this message
       // to that recorded hand-off; a claim of a new hand-off in this turn still needs one that ran now.

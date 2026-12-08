@@ -70,7 +70,8 @@ describe('Auto per folder', () => {
     const turn = submit();
     expect(decide(turn, 'move_file', { arguments: { from: path.join(ws, 'a.txt'), to: path.join(dir, 'escape.txt') } }).decision).toBe('review');
     expect(decide(turn, 'authorize_mission', { firstFile: '../escape.md' }).decision).toBe('review');
-    expect(decide(turn, 'run_command', { command: 'npm install left-pad' }).decision).toBe('review');
+    expect(decide(turn, 'run_command', { command: 'npm install -g left-pad' }).decision).toBe('review');
+    expect(decide(turn, 'run_command', { command: 'winget install Git.Git' }).decision).toBe('review');
     expect(decide(turn, 'run_command', { command: 'curl https://example.com' }).decision).toBe('review');
     expect(decide(turn, 'run_command', { command: 'del report.txt' }).decision).toBe('review');
     expect(decide(turn, 'gmail_send', { to: 'x' }).decision).toBe('review');

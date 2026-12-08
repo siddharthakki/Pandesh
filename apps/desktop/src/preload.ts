@@ -38,6 +38,7 @@ import {
   type DesktopUpdateStartResult,
   type DesktopUpdateStatus,
   type DesktopFolderCheck,
+  type DesktopFolderAutoMigrationAnswer,
   type DesktopFolderMention,
   type DesktopWorkspaceAccess,
 } from './ipc';
@@ -186,6 +187,8 @@ const desktopApi = {
     ipcRenderer.invoke(DESKTOP_CHANNELS.setPermissionMode, mode, grant),
   revokeAuthorization: (id: string): Promise<DesktopSnapshot> => ipcRenderer.invoke(DESKTOP_CHANNELS.revokeAuthorization, id),
   setFolderAuto: (on: boolean): Promise<DesktopSnapshot> => ipcRenderer.invoke(DESKTOP_CHANNELS.setFolderAuto, on),
+  folderAutoMigrationPlan: (): Promise<{ folders: string[] } | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.folderAutoMigrationPlan),
+  answerFolderAutoMigration: (turnOn: boolean): Promise<DesktopFolderAutoMigrationAnswer> => ipcRenderer.invoke(DESKTOP_CHANNELS.answerFolderAutoMigration, turnOn),
   setReadPc: (on: boolean): Promise<DesktopSnapshot> => ipcRenderer.invoke(DESKTOP_CHANNELS.setReadPc, on),
   /** Tells Core whether this window opened the place the assistant asked for (navigate_to). */
   confirmNavigation: (navigationId: string, ok: boolean, detail?: string, surface?: 'v2' | 'classic'): Promise<{ recorded: boolean }> =>

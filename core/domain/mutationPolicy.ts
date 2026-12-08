@@ -115,19 +115,24 @@ function hasOutputRedirection(command: string): boolean {
 export function isNonMutatingShellCommand(command: string): boolean {
   const text = String(command ?? '').trim();
   if (!text || hasOutputRedirection(text) || /[`]|\$\(/.test(text)) return false;
-  const segments = text.split(/&&|\|\||[;|\n]/).map((segment) => segment.trim()).filter(Boolean);
+  // A single & also chains in cmd.exe (dir & del x); 2>&1 is stream duplication, not a chain.
+  const segments = text.replace(/\d?>&\d/g, ' ').split(/[;|&\n]/).map((segment) => segment.trim()).filter(Boolean);
   if (segments.length === 0) return false;
   return segments.every((segment) => {
     if (VERSION_ONLY.test(segment)) return true;
     const tokens = segment.split(/\s+/);
     const program = (tokens[0] ?? '').replace(/^["']|["']$/g, '').replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+    // Arguments, not only the program: these flags make an otherwise read-only program write a file or run another program.
+    if (program === 'git' && tokens.some((token) => /^(?:--output(?:=|$)|-O|--open-files-in-pager)/.test(token))) return false;
+    if (program === 'rg' && tokens.some((token) => /^--(?:pre|hostname-bin)(?:=|$)/.test(token))) return false;
+    if (program === 'uniq' && tokens.slice(1).filter((token) => !token.startsWith('-')).length > 1) return false; // the second operand is an output file
     if (program === 'git') {
       const sub = tokens.slice(1).find((token) => !token.startsWith('-'));
       if (sub === 'branch') return !tokens.slice(2).some((token) => /^-(?:d|D|m|M|c|C)$|^--(?:delete|move|copy)$/.test(token));
       return sub !== undefined && GIT_READ_SUBCOMMANDS.has(sub);
     }
     if (program === 'find') return !FIND_MUTATING_FLAGS.test(` ${segment}`);
-    if (program === 'sort') return !/\s-o\b/i.test(segment);
+    if (program === 'sort') return !/\s(?:-o|--output\b|\/o\b)/i.test(segment);
     return READ_ONLY_PROGRAMS.has(program);
   });
 }

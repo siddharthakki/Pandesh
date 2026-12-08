@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText, type Snapshot } from './bridge';
 import { Icon } from './ui';
 import {
-  ACCESS_LABEL, AUTO_FOLDER_SENTENCE, accessSentence, folderChip, folderName, grantNote, isAutoFolder, proposalActions, proposalFor, proposalProblem, recentChoices,
+  ACCESS_LABEL, AUTO_CHECKBOX_LABEL, AUTO_FOLDER_SENTENCE, AUTO_MIGRATION_SENTENCE, AUTO_MIGRATION_TITLE, accessSentence, autoCheckbox, folderChip, folderName, grantNote, isAutoFolder,
+  proposalActions, proposalFor, proposalProblem, recentChoices, wantsAuto,
   type FolderProposal, type WorkspaceAccess,
 } from './folderModel';
 
@@ -29,6 +30,9 @@ export function useFolderControl(opts: {
   const [proposal, setProposal] = useState<FolderProposal | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  /** The one-time offer to turn Auto on for folders already authorized for reading and writing (host/folderAutoMigration.ts). */
+  const [migration, setMigration] = useState<string[] | null>(null);
+  const migrationAsked = useRef(false);
   const chipRef = useRef<HTMLButtonElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const workspace = snapshot?.workspace ?? (snapshot?.folder ? { folder: snapshot.folder, access: 'read_write' as const, grantedAt: null, source: 'picker' as const } : null);
@@ -36,6 +40,34 @@ export function useFolderControl(opts: {
   const auto = isAutoFolder(workspace, snapshot?.permission?.autoFolders);
   const chip = folderChip(workspace, auto);
   const recent = recentChoices(snapshot?.recentWorkspaces, workspace);
+
+  // Asked once per window, when Core first connects. The host decides: it says nothing when the offer was answered,
+  // Stop everything is on, or no folder qualifies. No timer, no retry.
+  useEffect(() => {
+    if (snapshot?.coreState !== 'connected' || migrationAsked.current) return;
+    migrationAsked.current = true;
+    Promise.resolve().then(() => api.folderAutoMigrationPlan()).then((plan) => { if (plan && plan.folders.length > 0) setMigration(plan.folders); }).catch(() => undefined);
+  }, [snapshot?.coreState]);
+
+  const answerMigration = async (turnOn: boolean) => {
+    setSaving(true);
+    try {
+      const result = await api.answerFolderAutoMigration(turnOn);
+      setMigration(null);
+      if (turnOn) {
+        const n = result.turnedOn.length;
+        onNotice(result.failed.length > 0
+          ? { text: `Auto is on for ${n} folder${n === 1 ? '' : 's'}. ${result.failed.length} could not be changed: ${result.failed.map((f) => f.error).join('; ')}`, error: true }
+          : { text: `Auto is on for ${n} folder${n === 1 ? '' : 's'}, from your next message. Turn it off any time from the folder button.` });
+      }
+    } catch (err) {
+      setMigration(null);
+      onNotice({ text: errorText(err), error: true });
+    } finally {
+      setSaving(false);
+      refresh();
+    }
+  };
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -138,8 +170,13 @@ export function useFolderControl(opts: {
     try {
       await api.useWorkspace(p.folder, { read: p.read, write: p.write }, p.source);
       setProposal(null);
+      let autoNote = '';
+      // The folder is the workspace now, so the folder menu's own call (person-verified in the host) applies to it.
+      if (wantsAuto(p)) {
+        try { await api.setFolderAuto(true); autoNote = ' Auto is on.'; } catch (err) { autoNote = ` Auto could not be turned on: ${errorText(err)}`; }
+      }
       refresh();
-      onNotice({ text: `Workspace: ${p.folder} (${(p.write ? ACCESS_LABEL.read_write : ACCESS_LABEL.read).toLowerCase()}).` });
+      onNotice({ text: `Workspace: ${p.folder} (${(p.write ? ACCESS_LABEL.read_write : ACCESS_LABEL.read).toLowerCase()}).${autoNote}` });
       if (p.message) await onSendHeld(p.message, p.voiceTurnId);
     } catch (err) {
       setError(errorText(err));
@@ -185,7 +222,7 @@ export function useFolderControl(opts: {
                 <span>Turn off Auto</span><span className="sub">Each change asks you first again</span>
               </button>
             : <button type="button" className="menu-item" disabled={saving} onClick={() => void act(async () => { await api.setFolderAuto(true); setMenuOpen(false); }, `Auto is on for ${folderName(workspace.folder)} from your next message, until you turn it off.`)}>
-                <span>Auto: do anything here without asking</span><span className="sub">Files and commands in this folder. Installs, network, permanent deletes, sending and anything outside still ask</span>
+                <span>Auto: do anything here without asking</span><span className="sub">Files, commands and project installs in this folder. Global installs, network, permanent deletes, sending and anything outside still ask</span>
               </button>)}
           {workspace && (
             <button type="button" className="menu-item" onClick={() => void act(async () => { await api.openWorkspaceFolder(); setMenuOpen(false); })}>
@@ -243,6 +280,15 @@ export function useFolderControl(opts: {
               <input type="checkbox" checked={proposal.write} disabled={!proposal.read} onChange={(e) => setProposal({ ...proposal, write: e.target.checked })} />
               <span><strong>Write</strong> — create and change files and run programs here. Each change is still shown to you for approval first.</span>
             </label>
+            {(() => {
+              const box = autoCheckbox(proposal);
+              return (
+                <label className={box.disabled ? 'disabled' : undefined}>
+                  <input type="checkbox" checked={box.checked} disabled={box.disabled} onChange={(e) => setProposal({ ...proposal, auto: e.target.checked })} />
+                  <span><strong>{AUTO_CHECKBOX_LABEL}</strong> — Deleting, sending things out and system changes still ask.{box.note && <> <span className="note">{box.note}</span></>}</span>
+                </label>
+              );
+            })()}
           </fieldset>
         )}
         {(error || problem) && <p className="perm-error folder-error" role="alert">{error || problem}</p>}
@@ -252,6 +298,26 @@ export function useFolderControl(opts: {
           <button type="button" className={buttons.skip || usable ? 'btn link' : 'btn'} disabled={saving} onClick={() => void answer('cancel')}>{buttons.cancel}</button>
         </div>
         <div className="foot">{usable ? 'Nothing changes until you choose. You can change this any time with the folder button under the message box.' : 'Nothing was changed.'}</div>
+      </section>
+    );
+  }
+
+  if (!cardEl && migration && migration.length > 0) {
+    cardEl = (
+      <section className="approval folder-card" aria-label={AUTO_MIGRATION_TITLE}>
+        <div className="approval-head">
+          <span className="dot attention" aria-hidden="true" />
+          <span className="title">{`Needs your OK · ${AUTO_MIGRATION_TITLE}`}</span>
+        </div>
+        <dl>
+          <dt>Folders</dt><dd className="code" style={{ whiteSpace: 'pre-wrap' }}>{migration.join('\n')}</dd>
+          <dt>What Auto means</dt><dd>{AUTO_MIGRATION_SENTENCE}</dd>
+        </dl>
+        <div className="actions">
+          <button type="button" className="btn primary" autoFocus disabled={saving} onClick={() => void answerMigration(true)}>Turn on Auto for these folders</button>
+          <button type="button" className="btn link" disabled={saving} onClick={() => void answerMigration(false)}>Not now</button>
+        </div>
+        <div className="foot">You will not be asked about this again. Nothing changes until you choose.</div>
       </section>
     );
   }

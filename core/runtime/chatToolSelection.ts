@@ -114,8 +114,10 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:plan|step[- ]by[- ]step|phases?|roadmap)\b/i,
   },
   coding: {
-    purpose: 'code in the selected project: run its checks and tests, delegate a code change to OpenCode',
-    pattern: /\b(?:code|coding|bugs?|tests?|failing|defects?|refactor|compile|build|function|opencode|lint|typecheck|script)\b|\.(?:js|ts|tsx|py|java|cs|go|rs)\b/i,
+    // run_checks is chat's terminal. Scratch check of PR #242 (2026-12-08): "run this command and show me its output" and
+    // "install the npm package is-number" did not offer it, so the model refused or went to the browser and the app launcher.
+    purpose: 'the terminal in the selected folder: run a command there and read its output (PowerShell, CMD, npm, pip, python, git, scripts, tests, builds, project-local installs); delegate a code change to OpenCode',
+    pattern: /\b(?:code|coding|bugs?|tests?|failing|defects?|refactor|compile|build|function|opencode|lint|typecheck|scripts?|commands?|command[- ]line|cmd|powershell|pwsh|bash|shell|terminal|console|npm|npx|pnpm|yarn|pip3?|python3?|pytest|node(?:\.?js)?|git|venv|packages?|dependenc(?:y|ies)|(?:un|re)?install\w*|execute)\b|\brun\b[^.?!]{0,40}\b(?:it|this|that|program|file)\b|\.(?:js|ts|tsx|py|java|cs|go|rs|ps1|bat|cmd|sh)\b/i,
   },
   dev_stories: {
     purpose: 'development stories for the dev team: plan, dispatch, review, retry, status',
