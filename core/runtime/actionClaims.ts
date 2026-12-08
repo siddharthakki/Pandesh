@@ -482,6 +482,10 @@ export function leadStatusLine(input: LeadStatusInput): string | null {
   if (input.state === 'unknown') {
     return `**OUTCOME UNKNOWN** (checked by Pandesh Core): ${input.stateReason ?? input.reason}.`;
   }
+  // Build 306: "Done, sir — with an honest caveat… the file does not exist" opens as success even though the caveat negates it.
+  if (input.state === 'blocked' && input.cause === 'input_not_found' && (readsAsSuccess || /^\W*(?:done|completed|finished|success)\b/i.test(opening))) {
+    return `**NOT DONE** (checked by Pandesh Core): ${input.stateReason ?? input.reason}. The model's draft below says otherwise; it is wrong where it claims success.`;
+  }
   if (input.state === 'failed' && (input.cause === 'advice_instead_of_action' || input.cause === 'verification_failed')) {
     return `**NOT DONE** (checked by Pandesh Core): ${input.stateReason ?? input.reason}.${readsAsSuccess ? ' The model\'s draft below says otherwise; it is wrong where it claims success.' : ''}`;
   }
