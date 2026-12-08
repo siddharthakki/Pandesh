@@ -8,6 +8,11 @@
  *  - only Pandesh's own models: the approved Ollama chain, and engine models in the capability table. Anything else
  *    resident (the owner's experiments, ComfyUI, another app) is never touched;
  *  - bounded: each engine call has a deadline, failures are reported and ignored (the load then proceeds as before).
+ *
+ * Build 304: the same on Ollama itself. Ollama was trusted to drop an idle model when another needs the memory, and it does
+ * not always: on 2026-12-08, with the 27B resident and idle, every load of the 26B chat model waited the full 180 s and
+ * failed, on production and on the scratch instance, until the 27B was unloaded by hand (the 26B then loaded in 17 s). So
+ * when the model about to load on Ollama is not resident, Pandesh's other resident Ollama models are unloaded first.
  */
 import type { EngineAdapter } from './engineAdapters';
 import { isNonOllamaLocalRef, localModelRef, parseLocalModelRef } from './engineRegistry';
@@ -20,6 +25,8 @@ export async function freePandeshModelsOnOtherEngines(input: {
   /** The engine about to load ('ollama' or another configured engine id). */
   targetEngine: string;
   engine: (id: string) => EngineAdapter | undefined;
+  /** The model about to load. Given with targetEngine 'ollama', Pandesh's other resident Ollama models make room for it. */
+  targetModel?: string;
   /** True when another Core attempt is running: then nothing is unloaded. */
   otherAttemptsRunning: boolean;
   table?: readonly ModelCapabilityEntry[];
@@ -39,10 +46,13 @@ export async function freePandeshModelsOnOtherEngines(input: {
     own.set(engine, (m) => refs.has(m));
   }
   for (const [engineId, isOwn] of own) {
-    if (engineId === input.targetEngine) continue;
+    const sameEngine = engineId === input.targetEngine;
+    if (sameEngine && !(engineId === 'ollama' && input.targetModel)) continue;
     const adapter = input.engine(engineId);
     if (!adapter) continue;
     const resident = await withDeadline(adapter.resident(), deadline);
+    // The model is already loaded: nothing has to make room for it.
+    if (sameEngine && (resident ?? []).some((r) => r.model === input.targetModel)) continue;
     for (const r of resident ?? []) {
       if (!isOwn(r.model)) continue;
       const ref = localModelRef(engineId, r.model);

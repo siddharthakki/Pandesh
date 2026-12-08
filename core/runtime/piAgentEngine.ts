@@ -1539,10 +1539,11 @@ export class PiAgentEngine implements EngineAdapter {
       }
       // Build 252: one GPU, several engines. Pandesh's own idle models on the other engines make room first (never another
       // running turn's model, never anything that is not Pandesh's). Fails soft: the load proceeds as before.
+      // Build 304: also Pandesh's other models on Ollama itself, when the one this turn needs is not loaded.
       const coordinator = getActiveInferenceCoordinator();
       if (coordinator) {
         const otherAttemptsRunning = (db.get<{ n: number }>("SELECT COUNT(*) AS n FROM attempts WHERE status IN ('created', 'running', 'waiting_for_approval') AND id <> ?", [attemptId])?.n ?? 0) > 0;
-        const freed = await freePandeshModelsOnOtherEngines({ targetEngine: otherEngineId ?? 'ollama', engine: (id) => coordinator.engine(id), otherAttemptsRunning }).catch(() => undefined);
+        const freed = await freePandeshModelsOnOtherEngines({ targetEngine: otherEngineId ?? 'ollama', targetModel: otherEngineId ? undefined : engineModel, engine: (id) => coordinator.engine(id), otherAttemptsRunning }).catch(() => undefined);
         if (freed && (freed.unloaded.length || freed.failed.length)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'engine_handover', { model: selectedModel, unloaded: freed.unloaded, failed: freed.failed }, actor);
       }
       if (otherEngine) {
