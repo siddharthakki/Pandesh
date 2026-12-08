@@ -146,8 +146,11 @@ describe('UI v2 composer — Ask / Auto / Plan only', () => {
     const mode = screen.getByLabelText('Permission mode') as HTMLSelectElement;
     expect(mode.value).toBe('auto');
     expect(mode.selectedOptions[0].text).toMatch(/^Auto · until /);
-    expect(screen.getByText(/^Auto until .+ in C:\\work\\demo\. Everything else still asks you\.$/)).toBeTruthy();
+    // Build 307: one short line; what it covers is behind Details.
+    expect(screen.getByText(/^Auto in demo until .+: 1 kind of action without asking$/)).toBeTruthy();
+    expect(screen.getByText('Details')).toBeTruthy();
     expect(screen.getByText(AUTHORIZATION_CATEGORIES.workspace_read_commands)).toBeTruthy();
+    expect(screen.getByText('Folder: C:\\work\\demo. Everything else still asks you.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
     await waitFor(() => expect(bridge.revokeAuthorization).toHaveBeenCalledWith('auth_7'));
   });

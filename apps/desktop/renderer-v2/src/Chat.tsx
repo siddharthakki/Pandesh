@@ -24,7 +24,7 @@ import { useComposerControls } from './ComposerControls';
 import { AttachmentChips, useAttachments } from './Attachments';
 import { canSend, goalFor } from './attachmentModel';
 import { useFolderControl } from './FolderControl';
-import { isLoadFailure, LOAD_FAILURE, modelLabel as describeModel } from './composerModel';
+import { AUTO_MODEL, isLoadFailure, LOAD_FAILURE, modelLabel as describeModel, modelMenu } from './composerModel';
 import { useDialogFocus } from './dialogFocus';
 import { replyToAnnounce } from './announce';
 
@@ -343,6 +343,21 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     }
   };
 
+  // Build 307 (owner 2026-12-08, option 1): on a cloud model Pandesh never sends files from this PC, so "what does this
+  // project do" gets "switch to a local model". Under the last reply of a chat on a cloud model, one click switches to a
+  // local model (Auto when Core can choose, else the first local model it offers) and sends the last message again.
+  const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id ?? null;
+  const localRetry = Boolean(snapshot?.cloud?.selectedModel) && !runningHere && !snapshot?.running;
+  const askLocally = async () => {
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    const menu = modelMenu(snapshot);
+    const local = menu.options.find((o) => o.value === AUTO_MODEL && !o.disabled) ?? menu.options.find((o) => o.group === 'local' && o.value && !o.disabled);
+    if (!lastUser || !local) { setNotice({ text: 'No local model is available on this PC right now.', error: true }); return; }
+    try { await api.selectModel(local.value); } catch (err) { setNotice({ text: `Could not switch to a local model: ${errorText(err)}`, error: true }); return; }
+    refresh();
+    await submitNow(lastUser.content);
+  };
+
   const stop = async () => {
     // Set before the request: Core can confirm the cancel before cancel() resolves.
     stopRequested.current = true;
@@ -641,6 +656,11 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                         {/* Build 249: Copy the whole reply (Markdown text + the formatting as shown), on every reply, old ones too. */}
                         <CopyButton label="Copy" getText={() => m.content} getHtml={() => richHtmlOf(document.querySelector(`[data-msg="${m.id}"] .md-body`))} />
                         <span>{[m.model, timeOf(m.createdAt)].filter(Boolean).join(' · ')}</span>
+                        {/* Build 307 (owner, option 1): a cloud model never reads files on this PC; one click asks again locally. */}
+                        {localRetry && m.id === lastAssistantId && (
+                          <button type="button" className="btn link small" disabled={busy} title="Cloud models never get files from this PC. This switches the chat to a model on this PC and sends your last message again."
+                            onClick={() => void askLocally()}>Ask a local model instead</button>
+                        )}
                       </div>
                     </div>
                   </div>

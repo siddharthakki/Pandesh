@@ -3,6 +3,13 @@ import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
 
 const MAX_LOCATION_CHARS = 200;
+
+/** The `days` argument as a whole number of days, 1..MAX_FORECAST_DAYS (1 when missing or not a number). */
+export function daysArgument(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : NaN;
+  if (!Number.isFinite(n)) return 1;
+  return Math.max(1, Math.min(7, Math.round(n)));
+}
 const FETCH_TIMEOUT_MS = 8_000;
 
 export interface WeatherCapabilityOptions {
@@ -50,7 +57,34 @@ interface ForecastResult {
     weather_code?: number[];
     temperature_2m_max?: number[];
     temperature_2m_min?: number[];
+    precipitation_probability_max?: number[];
   };
+}
+
+/** Build 307: the most days a forecast may list (Open-Meteo gives 7 by default). */
+export const MAX_FORECAST_DAYS = 7;
+
+/**
+ * Build 307 (owner, 2026-12-08: "how will it be tomorrow and next 4 days" got today's line again): one line per day,
+ * starting today, for `days` days. Empty when the provider sent no daily values.
+ */
+export function dailyForecastLines(forecast: ForecastResult, days: number, tempUnit = '°C'): string[] {
+  const d = forecast.daily;
+  if (!d?.time?.length || !d.temperature_2m_max?.length) return [];
+  const out: string[] = [];
+  for (let i = 0; i < Math.min(days, d.time.length); i++) {
+    const date = d.time[i];
+    const [y, m, day] = date.split('-').map(Number);
+    const weekday = new Date(Date.UTC(y, m - 1, day)).toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' });
+    const code = d.weather_code?.[i];
+    const label = code != null ? WEATHER_CODE_LABELS[code] ?? 'unknown conditions' : 'unknown conditions';
+    const max = d.temperature_2m_max[i];
+    const min = d.temperature_2m_min?.[i];
+    const rain = d.precipitation_probability_max?.[i];
+    const when = i === 0 ? 'today' : i === 1 ? 'tomorrow' : weekday;
+    out.push(`- ${when === weekday ? weekday : `${weekday} (${when})`} ${date}: ${label}, ${min != null ? `${min} to ` : ''}${max}${tempUnit}${rain != null ? `, rain chance ${rain}%` : ''}`);
+  }
+  return out;
 }
 
 // WMO weather interpretation codes (subset covering Open-Meteo's `weather_code`).
@@ -263,7 +297,7 @@ export function createWeatherCapabilityAdapter(options: WeatherCapabilityOptions
         `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}`
         + '&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code'
         + '&hourly=temperature_2m,relative_humidity_2m,weather_code'
-        + '&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto',
+        + '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto',
       ) as ForecastResult;
       const current = forecast.current;
       if (!current || current.temperature_2m == null) {
@@ -300,7 +334,10 @@ export function createWeatherCapabilityAdapter(options: WeatherCapabilityOptions
         }
       }
 
-      const summary = `${summaryParts.filter(Boolean).join(', ')}. ${observedNote(forecast, nowMs())}`;
+      const days = daysArgument(call.arguments.days);
+      const dayLines = days > 1 ? dailyForecastLines(forecast, days, tempUnit) : [];
+      const summary = `${summaryParts.filter(Boolean).join(', ')}. ${observedNote(forecast, nowMs())}`
+        + (dayLines.length ? `\n\nForecast, ${dayLines.length} days:\n${dayLines.join('\n')}` : '');
       return {
         status: 'succeeded',
         exitCode: 0,
@@ -342,8 +379,8 @@ export function createWeatherCapabilityAdapter(options: WeatherCapabilityOptions
     id: 'weather',
     definitions: () => [{
       name: 'get_weather',
-      description: 'Look up current weather conditions for a named location (city, region, or place name). Read-only: queries current forecast and conditions without modifying system or account state.',
-      parameters: { type: 'object', properties: { location: { type: 'string' } }, required: ['location'] },
+      description: 'Look up the weather for a named location (city, region, or place name): current conditions, and with days 2-7 a forecast line per day starting today. Read-only: queries current forecast and conditions without modifying system or account state.',
+      parameters: { type: 'object', properties: { location: { type: 'string' }, days: { type: 'number', description: 'How many days of forecast to list, counted from today (1-7; today is the first line). Cover every day the person asked about. Leave out for current conditions only.' } }, required: ['location'] },
     }],
     classify: () => 'read_only',
     health: () => ({ state: 'available', checkedAt: new Date().toISOString() }),

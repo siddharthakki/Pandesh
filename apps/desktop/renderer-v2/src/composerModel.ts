@@ -285,7 +285,7 @@ export function permissionChip(p: PermissionState | null | undefined): { mode: P
   return { mode, label: `Auto · until ${shortTime(last.expiresAt)}` };
 }
 
-export interface StatusLine { text: string; revokeId?: string; items?: string[] }
+export interface StatusLine { text: string; revokeId?: string; items?: string[]; /** Shown with the items, behind Details. */ detail?: string }
 
 /** What is in force right now, in plain sentences, with a Revoke handle for each active grant. */
 export function permissionStatus(p: PermissionState | null | undefined): StatusLine[] {
@@ -300,10 +300,18 @@ export function permissionStatus(p: PermissionState | null | undefined): StatusL
   if (p.mode === 'plan') lines.push({ text: 'Plan only: Pandesh researches and plans. Nothing is created, changed, sent or run.' });
   if (p.mode === 'auto') {
     if (p.authorizations.length === 0 && !p.pending) lines.push({ text: 'Auto has no active authorization, so everything still asks you.' });
+    // Build 307 (owner 2026-12-08: "the auto options are so complex"): one short line per grant; what it covers, the full
+    // folder path and the pinned scripts are behind Details.
     for (const a of p.authorizations) {
-      const where = a.workspaceRoot ? ` in ${a.workspaceRoot}` : '';
-      const scripts = a.pinnedScripts?.length ? ` (pinned npm scripts: ${a.pinnedScripts.join(', ')})` : '';
-      lines.push({ text: `Auto until ${shortTime(a.expiresAt)}${where}${scripts}. Everything else still asks you.`, revokeId: a.id, items: a.categories.map((c) => p.categories?.[c] || c) });
+      const folderName = a.workspaceRoot ? a.workspaceRoot.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || a.workspaceRoot : '';
+      const n = a.categories.length;
+      const scripts = a.pinnedScripts?.length ? [`Pinned npm scripts: ${a.pinnedScripts.join(', ')}`] : [];
+      lines.push({
+        text: `Auto${folderName ? ` in ${folderName}` : ''} until ${shortTime(a.expiresAt)}: ${n} kind${n === 1 ? '' : 's'} of action without asking`,
+        revokeId: a.id,
+        items: [...a.categories.map((c) => p.categories?.[c] || c), ...scripts],
+        detail: `${a.workspaceRoot ? `Folder: ${a.workspaceRoot}. ` : ''}Everything else still asks you.`,
+      });
     }
   }
   if (p.pending) {

@@ -101,11 +101,17 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
             <li key={line.revokeId ?? i}>
               <span>{line.text}</span>
               {line.revokeId && <button type="button" className="btn small" disabled={saving} onClick={() => void run(() => api.revokeAuthorization(line.revokeId!))}>Revoke</button>}
-              {line.items?.length ? <ul className="perm-items">{line.items.map((it) => <li key={it}>{it}</li>)}</ul> : null}
+              {line.items?.length ? (
+                <details className="perm-details">
+                  <summary>Details</summary>
+                  <ul className="perm-items">{line.items.map((it) => <li key={it}>{it}</li>)}</ul>
+                  {line.detail ? <p className="perm-note">{line.detail}</p> : null}
+                </details>
+              ) : null}
             </li>
           ))}
           {mode === 'auto' && !granting && (
-            <li><button type="button" className="btn small" disabled={disabled || saving} onClick={() => chooseMode('auto')}>{permission?.authorizations.length ? 'Grant more to Auto…' : 'Choose what Auto may do…'}</button></li>
+            <li><button type="button" className="btn link small" disabled={disabled || saving} onClick={() => chooseMode('auto')}>{permission?.authorizations.length ? 'Add more…' : 'Choose what Auto may do…'}</button></li>
           )}
         </ul>
       )}
