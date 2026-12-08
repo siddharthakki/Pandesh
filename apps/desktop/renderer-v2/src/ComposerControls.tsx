@@ -7,6 +7,9 @@ import {
 
 type Notice = { text: string; error?: boolean } | null;
 
+/** Opening the model menu asks the host for a fresh engine and model list, at most this often. */
+export const MODEL_MENU_REFRESH_MS = 5_000;
+
 /**
  * The two choices made before a message — the conversation's permission mode and the model — plus the panel that
  * says what is in force (Auto's grants with Revoke) and the form that grants Auto. Uses the host bridge only
@@ -49,6 +52,17 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
     setGrantError('');
     void run(async () => { const title = ticked.includes(TEST_WINDOW_CATEGORY) ? windowTitle.trim() : '';
       await api.setPermissionMode('auto', { categories: ticked, expiresInMinutes: expiry, ...(title ? { windowTitle: title } : {}) }); setGranting(false); });
+  };
+
+  // The host keeps the engine list from its last refresh. An engine started after Pandesh (llama-swap at 10:12 on
+  // 2026-12-08, Pandesh running since 09:03) stayed "Not running" in this menu until a model was picked. Opening the menu
+  // asks again (at most once every 5 s); the row's hint already promises "start it, then the menu refreshes".
+  const lastEngineRefresh = useRef(0);
+  const refreshEngines = () => {
+    const now = Date.now();
+    if (now - lastEngineRefresh.current < MODEL_MENU_REFRESH_MS) return;
+    lastEngineRefresh.current = now;
+    void api.listModels().then(() => refresh()).catch(() => undefined);
   };
 
   const chooseModel = (value: string) => {
@@ -146,7 +160,8 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
     <>
       <label className="sr-only" htmlFor="v2-model">Model for your next message</label>
       <select id="v2-model" ref={modelRef} className="ctl-select" title="Model for your next message. Auto lets Pandesh pick for each request; the reply shows which model answered."
-        value={pendingCloud ?? menu.selected} disabled={disabled || saving || !snapshot || Boolean(snapshot?.running)} onChange={(e) => chooseModel(e.target.value)}>
+        value={pendingCloud ?? menu.selected} disabled={disabled || saving || !snapshot || Boolean(snapshot?.running)} onChange={(e) => chooseModel(e.target.value)}
+        onFocus={refreshEngines} onMouseDown={refreshEngines}>
         {menu.options.filter((o) => o.group === 'auto').map((o) => <option key={o.value} value={o.value} disabled={o.disabled} title={o.hint}>{o.label}</option>)}
         {/* Build 249: one group per local engine (Ollama, llama-swap, any configured OpenAI-compatible server). */}
         {localEngineGroups(menu.options).map(([engine, list]) => (
