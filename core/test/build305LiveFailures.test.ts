@@ -88,6 +88,19 @@ describe('"I verified the hash" stands after the hash was measured', () => {
   });
 });
 
+describe('the engine uses what the journal already shows (source pins; proven live after the install)', () => {
+  const engine = fs.readFileSync(path.join(__dirname, '..', 'runtime', 'piAgentEngine.ts'), 'utf8');
+  it('a request scheduled this turn is not failed for "nothing was read from the disk"', () => {
+    expect(engine).toMatch(/const observationDeferred = toolCallsRecorded\.some\(\(t\) => t\.status === 'completed' && t\.tool === 'schedule_task'/);
+    expect(engine).toMatch(/asksForDiskObservation\(requestText\) && !declinesToRead\(finalReply\) && !observationDeferred/);
+  });
+  it('write_file refuses text under an Office extension before anyone is asked', () => {
+    const refusal = engine.indexOf("'text under an office extension'");
+    expect(refusal).toBeGreaterThan(0);
+    expect(refusal).toBeLessThan(engine.indexOf('const grant = await authorizeFileWrite(full, args.content);'));
+  });
+});
+
 describe('a one-time schedule from a time on its own', () => {
   const toIso = (date: string, time: string) => new Date(`${date}T${time}:00+01:00`).toISOString();
   const now = Date.parse('2026-12-08T12:52:00+01:00');

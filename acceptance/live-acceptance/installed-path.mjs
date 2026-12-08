@@ -221,8 +221,11 @@ function restartNormally(wasRunning) {
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
   spawn('explorer.exe', [LAUNCHER], { env, detached: true, stdio: 'ignore', windowsHide: true }).unref();
   const up = waitForSync(() => installedProcs().length > 0, 90_000);
-  logAct('started normally via explorer.exe Launch-Pandesh.cmd', { up, pids: installedProcs().map((x) => x.split('|')[0]) });
-  return { started: up, leftStopped: false, procs: installedProcs() };
+  // "Restored" means it serves again: a process alone is not readiness (review 2026-12-08: the final snapshot showed no
+  // owner of port 3030 while the run reported the app restored). Reads the listener only; sends nothing to the port.
+  const ready = up && waitForSync(() => !!listenerOwner(3030), 90_000);
+  logAct('started normally via explorer.exe Launch-Pandesh.cmd', { up, ready, port3030Owner: listenerOwner(3030), pids: installedProcs().map((x) => x.split('|')[0]) });
+  return { started: up && ready, processUp: up, ready, leftStopped: false, procs: installedProcs() };
 }
 
 class Cdp {

@@ -4251,6 +4251,9 @@ export class PiAgentEngine implements EngineAdapter {
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'write_content_unescaped', { path: full }, actor);
             }
           }
+          // Build 305: text saved under an Office name is not an Office file (live run 2: a CSV written as budget.xlsx
+          // after the workbook tool failed; Excel cannot open it).
+          if (/\.(?:xlsx|docx|pptx)$/i.test(full)) return refuse(`NOT WRITTEN: ${path.basename(full)} is an Office file and write_file only writes text, so the result would not open. Use create_office_document for it (fix the arguments it reported and call it again). Nothing was written.`, 'text under an office extension');
           if (/\.csv$/i.test(full)) {
             const csvProblem = csvShapeProblem(args.content);
             if (csvProblem) return refuse(`NOT WRITTEN: ${path.basename(full)} would not open as one table: ${csvProblem}. Write one header row and give every row the same columns, with no separator, blank or title lines (put a total on its own row with the same columns). Nothing was written; call write_file again with the corrected content.`, 'csv not one table');
@@ -8897,7 +8900,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // An answer that exists only on the disk ("how many files are in rw/inbox") is an observation. If no read of the disk
     // succeeded this turn, the number or list in the reply was not observed, whatever the model wrote: say so, and the
     // task is not complete. Independent of routing and of permissions: it only ever adds a correction.
-    if (!signal?.aborted && finalReply && asksForDiskObservation(requestText) && !declinesToRead(finalReply)) {
+    // Build 305: a request that was scheduled this turn is observed by the scheduled run, not now. The journal shows the
+    // schedule was stored; demanding a disk read here failed a correct turn and handed it to a second model (live run 2).
+    const observationDeferred = toolCallsRecorded.some((t) => t.status === 'completed' && t.tool === 'schedule_task' && !(t.result as { isError?: boolean } | undefined)?.isError);
+    if (!signal?.aborted && finalReply && asksForDiskObservation(requestText) && !declinesToRead(finalReply) && !observationDeferred) {
       const DISK_READ = /^(?:list_directory|read_file|file_hash|search_files|search_content|find_files|glob|grep|file_info|stat_file|get_file_info|document_read|document_ocr|media_inspect|pc_organize_scan|run_checks)$/;
       const reads = toolCallsRecorded.filter((t) => t.status === 'completed' && DISK_READ.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
       // The evidence must be about what was asked: a read of another folder does not observe the one the request names.
