@@ -292,30 +292,15 @@ export class SafeModeManager {
     this.activatedAt = new Date().toISOString();
     this.activatedBy = options.principal ? options.principal.id : options.actor;
 
-    // Terminate all tracked child processes
-    const terminatedPids = this.terminateAllTrackedProcesses();
-
-    // Audit each terminated process
-    for (const pid of terminatedPids) {
-      this.journal?.record({
-        eventType: 'EXECUTION_TERMINATED',
-        executor: 'core:security:safe_mode',
-        payload: {
-          pid,
-          reason: 'SAFE_MODE kill-switch activated',
-          actor: this.activatedBy,
-        },
-      });
-    }
-
-    // Cancel active running attempts in the database if available
+    // Cancel running attempts FIRST: the database write is instant and the run loop stops at it, while a verified tree kill of
+    // every tracked process can take seconds (scratch S59 measured 2.9 s from the press when the kills ran first).
+    // Through the normal cancel path, not a raw status write: the raw write set no cancelledAt and recorded no attempt_cancelled
+    // event, so the desktop kept a "running" ghost after Stop everything and queued every later request behind it, even after
+    // resume (scratch S59, 2026-12-08). Stop-all is the kill switch above every executor, so it closes the attempt with the
+    // attempt's own current fence token.
     const cancelledAttemptIds: string[] = [];
     if (this.db) {
       try {
-        // Through the normal cancel path, not a raw status write: the raw write set no cancelledAt and recorded no
-        // attempt_cancelled event, so the desktop kept a "running" ghost after Stop everything and queued every later request
-        // behind it, even after resume (scratch S59, 2026-12-08). Stop-all is the kill switch above every executor, so it closes
-        // the attempt with the attempt's own current fence token.
         const running = this.db.all<{ id: string; fenceToken: string | null }>(
           "SELECT id, fenceToken FROM attempts WHERE status IN ('running', 'waiting_for_approval', 'cancelling')",
         );
@@ -333,7 +318,27 @@ export class SafeModeManager {
             } catch { /* best-effort */ }
           }
         }
+      } catch { /* best-effort */ }
+    }
 
+    // Terminate all tracked child processes
+    const terminatedPids = this.terminateAllTrackedProcesses();
+
+    // Audit each terminated process
+    for (const pid of terminatedPids) {
+      this.journal?.record({
+        eventType: 'EXECUTION_TERMINATED',
+        executor: 'core:security:safe_mode',
+        payload: {
+          pid,
+          reason: 'SAFE_MODE kill-switch activated',
+          actor: this.activatedBy,
+        },
+      });
+    }
+
+    if (this.db) {
+      try {
         // Persist SAFE_MODE status in DB
         this.db.run(
           `INSERT INTO security_safe_mode (

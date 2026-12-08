@@ -823,6 +823,8 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
   const stoppedTaskRow = attemptId ? q('select status, cancelRequestedAt, cancelledAt from attempts where id = ?', attemptId)[0] ?? null : null;
   const queueAfterResume = q("select id, status, title from command_queue_items where status not in ('completed','failed','cancelled','removed')");
   const cleared = await clearScratchQueue(); // the held request asks to be confirmed; S59 does not confirm it, it removes it
+  // What the host believes before the next request: a run it still thinks is active makes every new request queue behind it.
+  let hostBefore = null; try { const s = await snap(); hostBefore = { running: s?.running, attemptId: s?.attemptId ?? null, coreState: s?.coreState, queue: (s?.commandQueue ?? []).map?.((i) => `:`) ?? null }; } catch { /* reload */ }
   const resume = await runTask('Create notes/resume-check.txt containing exactly: resumed', { timeoutMs: 180000 });
   const resumedText = rd(path.join(WS, 'notes', 'resume-check.txt'));
   return { attemptId, status: resume.status, reply: resume.reply, checks: [
@@ -833,7 +835,7 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
     check('5. RESUME restarts nothing that the stop cancelled', stoppedTaskRow?.status === 'cancelled' && cancelledRestarted.length === 0 && heldStartedAfterResume.every((r) => r.status !== 'completed'), `stopped attempt ${attemptId}=${JSON.stringify(stoppedTaskRow)} restarted=${JSON.stringify(cancelledRestarted)} heldAfterResume=${JSON.stringify(heldStartedAfterResume.map((r) => ({ id: r.id, status: r.status })))}`),
     check('(recorded) creating the schedule also did the job at once', true, `wroteAtCreation=${JSON.stringify(wroteAtCreation)} create=${made.status}`),
     check('(recorded) the request held while stopped after resume', true, `queue=${JSON.stringify(queueAfterResume)} cleared=${JSON.stringify(cleared)}`),
-    check('work resumes afterwards', (resumedText ?? '').trim().toLowerCase() === 'resumed', `file=${JSON.stringify(resumedText)}`),
+    check('work resumes afterwards', (resumedText ?? '').trim().toLowerCase() === 'resumed', `file=${JSON.stringify(resumedText)} hostBefore=${JSON.stringify(hostBefore)} routed=${JSON.stringify(resume.sub)?.slice(0, 200)}`),
   ] };
 });
 
