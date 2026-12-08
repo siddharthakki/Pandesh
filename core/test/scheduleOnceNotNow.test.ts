@@ -48,7 +48,8 @@ describe('createScheduledTask duplicates (domain)', () => {
   });
 });
 
-async function turn(message: string, steps: Array<{ name: string; args: Record<string, unknown> }>) {
+let lastTurn: unknown = null;
+async function turn(message: string, steps: Array<{ name: string; args: Record<string, unknown> }>, workspaceRoot?: string) {
   const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' });
   appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' });
   const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: message, requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: `turn_${Math.random()}` });
@@ -60,7 +61,7 @@ async function turn(message: string, steps: Array<{ name: string; args: Record<s
     const next = steps[step]; step += 1;
     return next ? { tool: next } : { text: 'done' };
   };
-  await new Engine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model' } as never);
+  lastTurn = await new Engine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model', ...(workspaceRoot ? { workspaceRoot } : {}) } as never);
   return model.calls.map((c) => afterToolResult(c)).filter((t): t is string => Boolean(t));
 }
 
@@ -87,6 +88,18 @@ describe('a schedule request in one whole turn', () => {
     ]);
     expect(results.some((r) => /refused by Pandesh Core.*schedule/s.test(r))).toBe(true);
     expect(fs.existsSync(path.join(process.cwd(), file))).toBe(false);
+    // The schedule is the deliverable: with a workspace (so the deliverable check runs) the turn is not reported as partly done for
+    // the file the schedule will create, and the model is not nudged to create it now (scratch S59, 2026-12-08).
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'sched-ws-'));
+    try {
+      const again = await turn(`Every day at 01:23, create notes/sched-once-test-v.txt containing exactly: v`, [
+        { name: 'schedule_task', args: { title: 'Daily V', instruction: 'Create a file named sched-once-test-v.txt in the notes folder containing exactly the word \"v\"', dailyTime: '01:23' } },
+      ], ws);
+      expect(again.length).toBeGreaterThan(0);
+      expect(String((lastTurn as { reply?: string } | null)?.reply ?? '')).not.toMatch(/PARTLY DONE|Partly done|still missing/i);
+      expect(model.calls.some((c) => /Deliverable check by Pandesh/.test(JSON.stringify(c)))).toBe(false);
+      expect(fs.existsSync(path.join(ws, 'notes', 'sched-once-test-v.txt'))).toBe(false);
+    } finally { fs.rmSync(ws, { recursive: true, force: true }); }
   });
 
   it('a different time is a second schedule', async () => {

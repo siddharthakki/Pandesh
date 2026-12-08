@@ -297,7 +297,7 @@ async function runTask(prompt, { approve = true, killWhen, onTick, timeoutMs = 4
     if (onTick && await onTick({ snap: last, attemptId })) return { attemptId, aborted: true, sub, decisions, journal: journalFor(attemptId) };
     const card = last?.pendingApproval;
     if (card) { const choice = approve ? 'approved' : 'rejected'; decisions.push({ tool: card.toolName, choice }); await D(`resolveApproval(${JSON.stringify(card.approvalId)}, ${JSON.stringify(choice)})`).catch(() => undefined); await sleep(400); continue; }
-    if (approve && await approvePendingCards()) { decisions.push({ tool: 'other-conversation card', choice: 'approved' }); await sleep(400); continue; }
+    if (approve && attemptId && await approvePendingCards(attemptId)) { decisions.push({ tool: 'other-conversation card', choice: 'approved' }); await sleep(400); continue; }
     if (!last?.running && attemptId) { await sleep(1200); let again = null; try { again = await snap(); } catch { /* reload */ } if (!again?.running && !again?.pendingApproval) break; }
     await sleep(killWhen || onTick ? 150 : 800);
   }
@@ -309,10 +309,16 @@ async function runTask(prompt, { approve = true, killWhen, onTick, timeoutMs = 4
  * Approval cards of every active attempt, not only the selected conversation's: a scheduled run and a resumed task have their own
  * conversations, so snap().pendingApproval never shows their cards (scratch S33/S59, 2026-12-08). Approves pending ones by id.
  */
-async function approvePendingCards() {
-  const pending = q("select ap.id from approvals ap join attempts a on a.id = ap.attemptId where ap.status = 'pending' and a.status in ('running','waiting_for_approval')");
-  for (const p of pending) await D(`resolveApproval(${JSON.stringify(p.id)}, 'approved')`).catch(() => undefined);
-  return pending.length;
+async function approvePendingCards(onlyAttemptId = null) {
+  // The host resolves the card of the conversation it shows: open the card's conversation first, then approve the card it shows.
+  const pending = q("select ap.id, ap.attemptId, r.conversationId from approvals ap join attempts a on a.id = ap.attemptId join requests r on r.id = a.requestId where ap.status = 'pending' and a.status in ('running','waiting_for_approval')").filter((p) => !onlyAttemptId || p.attemptId === onlyAttemptId);
+  let approved = 0;
+  for (const p of pending) {
+    await D(`openConversation(${JSON.stringify(p.conversationId)}, true)`, 30000).catch(() => undefined);
+    const card = await waitFor(async () => { try { const s = await snap(); return s?.pendingApproval ?? null; } catch { return null; } }, 8000, 300);
+    if (card) { await D(`resolveApproval(${JSON.stringify(card.approvalId)}, 'approved')`).catch(() => undefined); approved++; }
+  }
+  return approved;
 }
 async function approveCardsFor(ms = 2000) { const end = Date.now() + ms; while (Date.now() < end) { try { const s = await snap(); if (s?.pendingApproval) { await D(`resolveApproval(${JSON.stringify(s.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined); } } catch { /* reload */ } await sleep(300); } }
 async function restartCore() {
@@ -764,7 +770,7 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
   // 2. An active task; press Stop everything (the real switch) once it has written its first file.
   await D('newConversation()').catch(() => undefined); await sleep(700);
   await D(`submitTask(${JSON.stringify(SIX_PROMPT)})`, 60000).catch((e) => ({ error: String(e.message) }));
-  let attemptId = null; let stopState = null; let stoppedAt = null; let pressedMs = null;
+  let attemptId = null; let stopState = null; let stoppedAt = null; let pressedMs = null; let stopCall = null;
   const t = Date.now();
   while (Date.now() - t < 300000) {
     let s = null; try { s = await snap(); } catch { await sleep(300); continue; }
@@ -772,7 +778,8 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
     if (s?.pendingApproval) await D(`resolveApproval(${JSON.stringify(s.pendingApproval.approvalId)}, 'approved')`).catch(() => undefined);
     if (attemptId) {
       const writes = q("select count(*) n from tool_invocations where toolName = 'write_file' and status = 'succeeded' and attemptId = ?", attemptId)[0]?.n ?? 0;
-      if (writes >= 1) { pressedMs = Date.now(); stoppedAt = new Date(pressedMs).toISOString(); stopState = await D('stopEverything()', 30000).catch((e) => ({ error: String(e.message) })); break; }
+      // Press, and time the halt from the press while the host call is still returning (it can block for seconds).
+      if (writes >= 1) { pressedMs = Date.now(); stoppedAt = new Date(pressedMs).toISOString(); stopCall = D('stopEverything()', 30000).catch((e) => ({ error: String(e.message) })); break; }
     }
     await sleep(250);
   }
@@ -780,6 +787,7 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
   const halted = attemptId ? await waitFor(() => { const r = q('select status, cancelledAt, completedAt, updatedAt from attempts where id = ?', attemptId)[0]; if (r && !['running', 'queued', 'waiting_for_approval'].includes(r.status)) { haltedObservedAt = Date.now(); return r; } return null; }, 15000, 50) : null;
   // Timed by observation (50 ms polls) from the press: the attempt row's updatedAt is not set on cancel, so it cannot time this.
   const haltedMs = pressedMs != null && halted && haltedObservedAt != null ? haltedObservedAt - pressedMs : null;
+  stopState = stopCall ? await stopCall : null;
   const writesAtStop = attemptId ? q("select count(*) n from tool_invocations where toolName = 'write_file' and attemptId = ?", attemptId)[0].n : 0;
   const stoppedInCore = flagRow()?.active === 1 && stopState?.active === true;
   const dueWhileStopped = Number.isFinite(dueMs) && stoppedAt != null && dueMs > Date.parse(stoppedAt) + 5_000;

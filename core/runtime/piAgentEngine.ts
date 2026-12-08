@@ -8710,7 +8710,18 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // A file this turn renamed or moved into place is there, checked on disk by move_file, though its date did not change:
       // asking for it to be "created with write_file" would overwrite the file the user just had renamed.
       const movedFilesNow = () => [...movedThisTurn];
-      const judge = () => deliverableLedger({ requestText, workspace: selectedWorkspace, writtenFiles: [...priorWrites, ...writtenFilesNow(), ...unchangedFilesNow(), ...movedFilesNow()], unchangedFiles: [...unchangedFilesNow(), ...movedFilesNow()], turnStartMs: chainStartMs });
+      // A file a schedule set up in this turn will create is that schedule's job, not a deliverable of this turn ("Every day at 01:41,
+      // create notes/tick.txt" ended "Partly done: still missing notes/tick.txt", and the deliverable nudge would have pushed the model
+      // to do the scheduled job now). Same file-name rule as the schedule-now guard.
+      const scheduledHere = () => toolCallsRecorded.filter((t) => t.tool === 'schedule_task' && t.status === 'completed');
+      const scheduleWillMake = (missing: string) => {
+        const name = missing.split('\\').join('/').trim().toLowerCase().split('/').pop() ?? '';
+        return name.length > 0 && (scheduledHere().some((t) => String((t.args as any)?.instruction ?? '').split('\\').join('/').toLowerCase().includes(name)) || requestText.toLowerCase().includes(name));
+      };
+      const judge = () => {
+        const ledger = deliverableLedger({ requestText, workspace: selectedWorkspace, writtenFiles: [...priorWrites, ...writtenFilesNow(), ...unchangedFilesNow(), ...movedFilesNow()], unchangedFiles: [...unchangedFilesNow(), ...movedFilesNow()], turnStartMs: chainStartMs });
+        return scheduledHere().length > 0 ? { ...ledger, missing: ledger.missing.filter((m) => !scheduleWillMake(m)) } : ledger;
+      };
       try {
         deliverables = judge();
         if (deliverables.missing.length > 0 && tools.some((t) => t.name === 'write_file')) {
