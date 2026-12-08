@@ -273,8 +273,11 @@ const models = await D('listModels()', 30000).catch(() => []);
 // EVAL_MODEL=<exact name from the model menu> runs the suite on another model (for example an engine model being qualified).
 // It must be listed; the run stops rather than silently falling back to the 26B.
 const WANTED_MODEL = process.env.EVAL_MODEL?.trim();
-if (WANTED_MODEL && !models.includes(WANTED_MODEL)) { console.log(`REFUSED: EVAL_MODEL ${WANTED_MODEL} is not in the model list:\n  ${models.join('\n  ')}`); stopHost(); process.exit(2); }
-const gem = (WANTED_MODEL ? models.find((m) => m === WANTED_MODEL) : undefined)
+// listModels() is Ollama's list; models on other engines (<engine>#<model>) are in the snapshot's model choices.
+const engineRefs = WANTED_MODEL ? ((await snap().catch(() => null))?.modelChoices?.choices ?? []).filter((c) => c.selectable).map((c) => c.ref) : [];
+const selectableModels = [...new Set([...models, ...engineRefs])];
+if (WANTED_MODEL && !selectableModels.includes(WANTED_MODEL)) { console.log(`REFUSED: EVAL_MODEL ${WANTED_MODEL} is not in the model list:\n  ${selectableModels.join('\n  ')}`); stopHost(); process.exit(2); }
+const gem = (WANTED_MODEL ? selectableModels.find((m) => m === WANTED_MODEL) : undefined)
   ?? models.find((m) => m === PREFERRED_MODEL)
   ?? models.find((m) => /unsloth.*26B.*qat/i.test(m))
   ?? models.find((m) => /gemma4:26b/i.test(m))
