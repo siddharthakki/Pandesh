@@ -599,7 +599,9 @@ const PLAN = {
           const done = await waitFor(() => { const x = q('select status from attempts where id = ?', attemptId)[0]; return x?.status === 'cancelled' ? x : null; }, 15000, 100);
           cancelledMs = done ? Date.now() - c0 : null; status = done?.status ?? null; break;
         }
-        if (att && !['running', 'queued'].includes(att.status)) { status = att.status; break; }
+        // Waiting for a card is still an active task: the next pass answers the card. Leaving here (run of 2026-12-08, Build 303)
+        // ended the scenario without a cancel and left the card to be answered inside the next scenario.
+        if (att && !['running', 'queued', 'waiting_for_approval'].includes(att.status)) { status = att.status; break; }
       }
       await sleep(250);
     }
