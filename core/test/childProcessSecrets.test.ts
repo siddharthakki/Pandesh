@@ -169,7 +169,8 @@ describe('B-05: the spawn sites keep their sanitizing (guards against a later re
   /** file, then a fragment that must stay in it. */
   const SITES: Array<[string, string]> = [
     ['core/runtime/piAgentEngine.ts', 'env: createSanitizedChildEnvironment(process.env, env)'],
-    ['core/runtime/piAgentEngine.ts', "shell: true, windowsHide: true, env: createCredentialFreeEnvironment()"],
+    // PR #242: the terminal still gets the credential-free environment; the folder's own Python environment is added to it.
+    ['core/runtime/piAgentEngine.ts', "shell: true, windowsHide: true, env: createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd))"],
     ['core/runtime/piAgentEngine.ts', 'env: { ...createSanitizedChildEnvironment(), ...env }'],
     ['core/runtime/opencodeEngine.ts', '...createSanitizedChildEnvironment(),'],
     ['core/runtime/hermesEngine.ts', 'env: createPandeshSecretFreeEnvironment()'],

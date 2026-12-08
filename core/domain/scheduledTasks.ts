@@ -208,6 +208,20 @@ function fileNamesIn(text: string): Set<string> {
  * the same job reworded (scratch S59, 2026-12-08: "Write the text "tick" into a file named notes/tick.txt" and then "Create a file
  * named notes/tick.txt containing exactly: tick", 6 s apart, became two daily schedules).
  */
+/**
+ * The model a schedule created in this turn should run on: the one the request itself asked for, or none.
+ *
+ * Build 304. A schedule used to store the model the creating turn happened to be running on. On 2026-12-08 that turn was
+ * a retry on the 27B after the 26B had failed once, so the schedule was pinned to the 27B; when it fired two minutes later
+ * it pushed the chat model off the GPU in the middle of the next request. A model the owner picked is still kept (the
+ * request names it); Auto and a fallback store none, and the run then uses the current chat model.
+ */
+export function scheduleModelForAttempt(db: CoreDatabase, attemptId: string): string | null {
+  const row = db.get<{ requestedModel: string | null }>('SELECT r.requestedModel AS requestedModel FROM attempts a JOIN requests r ON r.id = a.requestId WHERE a.id = ?', [attemptId]);
+  const model = row?.requestedModel?.trim();
+  return model ? model : null;
+}
+
 export function findDuplicateScheduledTask(db: CoreDatabase, input: { instruction: string; dailyTime?: string; runAt?: string; recurrence?: Recurrence | null; createdSince?: string }): ScheduledTaskRecord | null {
   const want = normInstruction(input.instruction);
   const wantFiles = fileNamesIn(input.instruction);

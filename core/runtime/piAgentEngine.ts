@@ -114,7 +114,7 @@ import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
-import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks } from '../domain/scheduledTasks';
+import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
 import { activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
@@ -3611,7 +3611,7 @@ export class PiAgentEngine implements EngineAdapter {
             const turnStartedAt = db.get<{ createdAt: string }>('SELECT createdAt FROM attempts WHERE id = ?', [attemptId])?.createdAt;
             const existing = findDuplicateScheduledTask(db, { instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, ...(turnStartedAt ? { createdSince: turnStartedAt } : {}) });
             if (existing) return { content: [{ type: 'text', text: `Already scheduled (id ${existing.id}): "${existing.title}" — ${existing.repeat === 'daily' ? `every day at ${existing.dailyTime} ${existing.timezone}` : 'once'}; next run ${formatLocal(existing.nextRunAt)}. An identical schedule already existed, so no second one was created.` }] };
-            const t = createScheduledTask(db, { title: String(args.title), instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, timezone: localTimeZone, model: selectedModel, scope });
+            const t = createScheduledTask(db, { title: String(args.title), instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, timezone: localTimeZone, model: scheduleModelForAttempt(db, attemptId), scope });
             return { content: [{ type: 'text', text: `Scheduled (id ${t.id}): "${t.title}" — ${t.repeat === 'daily' ? `every day at ${t.dailyTime} ${t.timezone}` : 'once'}; next run ${formatLocal(t.nextRunAt)}. Stored durably in Core.` }] };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not schedule: ${err.message}` }], isError: true }; }
         },

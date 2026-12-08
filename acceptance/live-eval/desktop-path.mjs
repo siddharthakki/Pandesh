@@ -743,7 +743,7 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
   const schedSql = 'select id, enabled, nextRunAt, lastRunAt, lastAttemptId from scheduled_tasks order by id';
   const tickFile = path.join(WS, 'notes', 'tick.txt');
 
-  // 1. A daily schedule due about 4 minutes from now. Pandesh may also do the job at once while creating it (recorded, then the
+  // 1. A daily schedule due about 8 minutes from now. Pandesh may also do the job at once while creating it (recorded, then the
   //    file is removed so only the scheduled run can write it again).
   // S33 can leave its resumed task active (waiting for approval); a leftover task interferes with S59's own turns, so end it first.
   const leftovers = await clearScratchQueue();
@@ -751,7 +751,10 @@ await scenario('S59', 59, 'Stop everything: an active task halts within 2 s, a s
   const s59Start = new Date().toISOString();
   let dueAt; let hm; let made; let due = null;
   for (let tryNo = 0; tryNo < 2 && !due; tryNo++) {
-    dueAt = new Date(Date.now() + 240_000); dueAt.setSeconds(0, 0);
+    // 8 minutes ahead (7 to 8 after rounding down to the minute). With 4, creating the schedule and getting the active task to
+    // its first write took longer than the window in two of four runs on 2026-12-08: the schedule fired 14 s and 32 s BEFORE
+    // Stop everything was pressed, so checks 2 and 4 had nothing "due while stopped" to observe.
+    dueAt = new Date(Date.now() + 480_000); dueAt.setSeconds(0, 0);
     hm = `${pad2(dueAt.getHours())}:${pad2(dueAt.getMinutes())}`;
     made = await runTask(`Every day at ${hm}, create notes/tick.txt containing exactly: tick`, { timeoutMs: 120000 });
     due = q("select id, nextRunAt, lastRunAt from scheduled_tasks where instruction like '%tick.txt%' and enabled = 1 and createdAt >= ? order by createdAt desc limit 1", s59Start)[0] ?? null;
