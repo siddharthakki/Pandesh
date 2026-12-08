@@ -2758,6 +2758,22 @@ export class DesktopSession {
   ): Promise<{ requestId: string; attemptId: string; model: string }> {
     const text = goal.trim();
     if (!text) throw new Error('task text is required');
+    // Stop everything is on: nothing new starts (Core refuses it too). The request is held in the command queue, which asks the
+    // person to confirm it once everything is resumed, instead of failing or starting work while stopped (scratch S59, 2026-12-08).
+    {
+      const stop = await this.requireClient().getStopState().catch(() => null);
+      if (stop?.active) {
+        // Attachments cannot ride in the command queue: they stay staged (list() does not take them) for after the resume.
+        if ((preStaged?.length ?? 0) > 0 || this.attachmentStaging.list().length > 0) {
+          throw new Error('Everything is stopped (Stop everything is on), so nothing was sent. Your attachments are kept. Resume, then send again.');
+        }
+        const item = await this.requireClient().enqueueCommand({ instruction: text, source: 'text' });
+        await this.refreshCommandQueue();
+        this.emit({ kind: 'status', at: nowIso(), summary: `Held, everything is stopped: "${text.slice(0, 50)}${text.length > 50 ? '...' : ''}". Resume to run it.`, eventType: 'composer_instruction_queued', clientOrigin });
+        const held: { requestId: string; attemptId: string; model: string; routed: 'queued'; commandId: string } = { requestId: '', attemptId: '', model: this.activeModel ?? '', routed: 'queued', commandId: String(item.id) };
+        return held;
+      }
+    }
     const staged = preStaged ?? this.attachmentStaging.take();
 
     if (this.active && !this.active.terminal) {

@@ -113,7 +113,7 @@ import { computeUpdateReadiness } from '../runtime/updateReadiness';
 import { heldByThisProcess } from '../runtime/cancellationRecovery';
 import type { CoreDatabase } from '../db/connection';
 import { dispatchConnectorAction } from '../domain/connectorDispatch';
-import { LocalAutonomySecurityKernel } from '../security/kernel';
+import { LocalAutonomySecurityKernel, isEverythingStopped } from '../security/kernel';
 import { getConnectorStatus, listConnectorStatuses, setConnectorPermission } from '../domain/connectors';
 import { buildAssistantBrief, renderAssistantBriefMarkdown } from '../runtime/assistantBrief';
 import {
@@ -1232,6 +1232,11 @@ export function buildRouter(
   // client-invented resolvedMode, and no request can exist without an attempt.
   router.post('/v1/submit', async (ctx) => {
     const key = requireIdempotencyKey(ctx);
+    // Stop everything means nothing new starts: before this, a request sent while stopped became a running attempt that called the
+    // model and reached an approval card (scratch S59, 2026-12-08). Refused here for every client; the desktop holds it in its queue.
+    if (isEverythingStopped(ctx.db)) {
+      throw new CoreError('conflict', 'Everything is stopped (Stop everything is on). Nothing was started. Resume, then send it again.');
+    }
     const body = asRecord(ctx.body);
     if (body.autoSelectModel === true && (
       body.modelSelection !== undefined

@@ -172,6 +172,15 @@ describe('only the owner host can stop and resume (through the one Core route)',
     expect(isEverythingStopped(db)).toBe(false);
     expect(await (await call('/v1/security/safe-mode/status', 'GET')).json()).toMatchObject({ active: false });
   });
+
+  it('a new request while stopped starts nothing: /v1/submit is refused and no request or attempt is created (scratch S59)', async () => {
+    expect((await call('/v1/security/safe-mode/enter', 'POST', { 'X-Host-Token': HOST }, { reason: 'The owner pressed Stop everything' })).status).toBe(200);
+    const before = db.get<{ n: number }>('SELECT COUNT(*) n FROM attempts')?.n;
+    const refused = await call('/v1/submit', 'POST', { 'Idempotency-Key': 'stopall-submit-1' }, { conversationId: null, message: 'Create notes/while-stopped.txt containing exactly: no', requestedMode: 'baat_kar' });
+    expect(refused.status).toBe(409);
+    expect(JSON.stringify(await refused.json())).toMatch(/Everything is stopped/);
+    expect(db.get<{ n: number }>('SELECT COUNT(*) n FROM attempts')?.n).toBe(before);
+  });
 });
 
 describe('Stop everything ends running attempts the way a Stop does', () => {
