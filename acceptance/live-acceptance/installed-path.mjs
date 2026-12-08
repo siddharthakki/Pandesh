@@ -100,7 +100,10 @@ const urlsIn = (text) => [...new Set([...(text ?? '').matchAll(/https?:\/\/[^\s)
 async function waitFor(fn, timeoutMs, intervalMs = 2000) { const t = Date.now(); while (Date.now() - t < timeoutMs) { const v = await fn(); if (v) return v; await sleep(intervalMs); } return null; }
 function waitForSync(fn, timeoutMs, intervalMs = 1000) { const t = Date.now(); while (Date.now() - t < timeoutMs) { if (fn()) return true; sleepSync(intervalMs); } return false; }
 async function getJson(url, ms = 20000) { const r = await fetch(url, { signal: AbortSignal.timeout(ms), headers: { 'user-agent': 'Pandesh-live-acceptance/1.0' } }); if (!r.ok) throw new Error(`${url} ${r.status}`); return r.json(); }
-async function reachable(url) { try { const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(12000), headers: { 'user-agent': 'Pandesh-live-acceptance/1.0' } }); return { ok: r.status < 500, status: r.status }; } catch (e) { return { ok: false, status: 0, error: String(e.message) }; } }
+// One site answering 502 for a moment failed "three reachable sources" on 2026-12-08 although the reply was right: a server
+// error or a network failure is asked once more after 4 s before the source counts as unreachable. A 4xx is an answer.
+async function reachableOnce(url) { try { const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(12000), headers: { 'user-agent': 'Pandesh-live-acceptance/1.0' } }); return { ok: r.status < 500, status: r.status }; } catch (e) { return { ok: false, status: 0, error: String(e.message) }; } }
+async function reachable(url) { const first = await reachableOnce(url); if (first.ok) return first; await sleep(4000); const second = await reachableOnce(url); return second.ok ? { ...second, retried: true, firstStatus: first.status } : { ...second, firstStatus: first.status }; }
 
 fs.mkdirSync(ROOT, { recursive: true });
 fs.mkdirSync(WS, { recursive: true });

@@ -20,6 +20,7 @@ import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './
 import { csvShapeProblem } from './csvShape';
 import { describeRequestTools, groupOfTool, groupsForText, hiddenGroups, offerActiveTools, selectChatTools, toolsInGroups } from './chatToolSelection';
 import { recordResearchProvenance, researchSourcesForTurn } from '../domain/researchProvenance';
+import { withBlockedNextStep } from './blockedNextStep';
 import { currentVoiceEngine, parseVoiceEngineName, setVoiceEngine, VOICE_ENGINES } from '../platform/hostVoicePreference';
 import { appendCitedSourceLinks, buildGroundingRewritePrompt, problemCount, ungroundedClaims } from './researchGrounding';
 import { correctWeekdayDates } from './dateConsistency';
@@ -115,7 +116,7 @@ import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
-import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, scheduleModelForAttempt } from '../domain/scheduledTasks';
+import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, resolveOneTimeRunAt, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
 import { activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
@@ -3617,14 +3618,14 @@ export class PiAgentEngine implements EngineAdapter {
             instruction: { type: 'string', description: 'What to do when it fires, written as a request to Pandesh, e.g. "Give me my daily briefing."' },
             dailyTime: { type: 'string', description: 'HH:MM 24-hour local time for a daily schedule' },
             date: { type: 'string', description: 'One-time run: local date YYYY-MM-DD' },
-            time: { type: 'string', description: 'One-time run: local time HH:MM' },
+            time: { type: 'string', description: 'One-time run: local time HH:MM, with date; on its own it means the next time it is that time (today, or tomorrow if it has passed)' },
             inMinutes: { type: 'number', description: 'One-time run this many minutes from now' },
           },
           required: ['title', 'instruction'],
         },
         execute: async (_id: string, args: any) => {
           try {
-            const runAt = args.date && args.time ? localWallTimeToIso(String(args.date), String(args.time)) : (args.inMinutes !== undefined ? new Date(Date.now() + Number(args.inMinutes) * 60_000).toISOString() : undefined);
+            const runAt = resolveOneTimeRunAt(args ?? {}, { nowMs: Date.now(), timeZone: localTimeZone, toIso: localWallTimeToIso });
             // M3 (audit S07): the routine freezes the folder and the write access it was created with, so a scheduled run
             // works in that folder instead of running with no folder at all and failing silently.
             const scope = selectedWorkspace ? { workspaceRoot: selectedWorkspace, workspaceAccess: frozenWorkspaceAccess(db, [attemptId]), createdFromAttempt: attemptId } : null;
@@ -6644,6 +6645,7 @@ ${learningOnLine}- When the user asks you to learn or remember things without as
 - For any request that means doing something (not just answering a question), call 'update_task_outcome' early with the user's objective and the conditions that would make it successful, and again when the state changes. This is the durable record of the task: it is what survives an interruption, a restart and a change of surface.
 - 'evidence' is proof, not a promise: a tool that reported success, a file that was created, an approval you were given, a draft that exists. A task can only be marked 'satisfied' with real evidence — the record refuses it otherwise.
 - If something outside your reach stops the work, mark it 'blocked' and say what blocks it. If part is done, mark it 'partial' and name the next action.
+- When you cannot do what was asked, your reply says why in one sentence and then offers ONE concrete thing the person can do or tell you so the work can go on.
 - Never mark a task 'satisfied' just because you are about to say it is done.
 ${availableToolNames.has('update_plan') ? `- For a request with 3 or more distinct steps, call 'update_plan' FIRST with the whole plan (short imperative steps, the first one in progress), then 'update_plan' with advance:true as each step finishes. The person watches this list live. Skip it for a quick answer.
 - End a multi-step task with a short recap: what is now done (with the proof: the file, the result), then what is NOT done or not verified. At most one question, and only when the next move is the person's decision.
@@ -9166,6 +9168,12 @@ ${screenCorrection}`;
         } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'research_grounding_check_failed', { error: err?.message ?? String(err) }, actor);
         }
+      }
+      // Build 305: a reply that stops at "the file does not exist" also says what the person can do next.
+      if (!signal?.aborted) {
+        const wroteAFile = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:write_file|create_office_document|export_document_pdf|download_file|move_file|copy_file)$/.test(t.tool));
+        const withNext = withBlockedNextStep(finalReply, toolCallsRecorded.map((t) => extractToolResultText(t.result)), { turnWroteAFile: wroteAFile });
+        if (withNext !== finalReply) { finalReply = withNext; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'blocked_next_step_added', {}, actor); }
       }
       // Build 304: every source marker the reply cites gets its address, from this turn's research results (not from the model).
       if (!signal?.aborted) {
