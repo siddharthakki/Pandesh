@@ -94,6 +94,14 @@ describe('the engine uses what the journal already shows (source pins; proven li
     expect(engine).toMatch(/const observationDeferred = toolCallsRecorded\.some\(\(t\) => t\.status === 'completed' && t\.tool === 'schedule_task'/);
     expect(engine).toMatch(/asksForDiskObservation\(requestText\) && !declinesToRead\(finalReply\) && !observationDeferred/);
   });
+  it('write_file refuses a path that ends in a slash (a folder) before anything else', () => {
+    const refusal = engine.indexOf("'folder path'");
+    expect(refusal).toBeGreaterThan(0);
+    expect(refusal).toBeLessThan(engine.indexOf("'no text content'"));
+    expect(/[\\/]\s*$/.test('analysis/')).toBe(true);
+    expect(/[\\/]\s*$/.test('analysis\\ ')).toBe(true);
+    expect(/[\\/]\s*$/.test('analysis/index.md')).toBe(false);
+  });
   it('write_file refuses text under an Office extension before anyone is asked', () => {
     const refusal = engine.indexOf("'text under an office extension'");
     expect(refusal).toBeGreaterThan(0);
