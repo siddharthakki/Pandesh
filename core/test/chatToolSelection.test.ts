@@ -345,3 +345,26 @@ describe('calendar conflict questions reach the calendar (live CAL3, Build 298: 
     expect(selectChatTools([...ALL, 'calendar_list_events', 'google_tasks_list'], { requestText: text, capabilities: CAPS }).offered.has('calendar_list_events')).toBe(true);
   });
 });
+
+describe('a request to run a command or install a package reaches the terminal (PR #242 scratch check: it was offered only for "test"/"build")', () => {
+  const all = ['run_checks', 'delegate_to_opencode', 'read_file', 'request_tools'];
+  for (const text of [
+    'In the ws folder, run this command and show me its output: dir /b',
+    'install the npm package is-number in this folder with npm install is-number',
+    'open a terminal here and check which python is used',
+    'run it with powershell and tell me what it prints',
+    'pip install requests into the project',
+    'what does git status say here?',
+    'execute setup.bat',
+  ]) {
+    it(text, () => {
+      expect(groupsForText(text).has('coding')).toBe(true);
+      expect(selectChatTools(all, { requestText: text }).offered.has('run_checks')).toBe(true);
+    });
+  }
+  it('a plain question still carries no terminal', () => {
+    for (const text of ['What is the capital of Australia?', 'run a simulation of a queue with two counters', 'what is on my calendar tomorrow?']) {
+      expect(groupsForText(text).has('coding'), text).toBe(false);
+    }
+  });
+});

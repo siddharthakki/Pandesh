@@ -13,7 +13,7 @@ import { createConversation } from '../domain/conversations';
 import { submitRequest } from '../domain/submission';
 import { classifyChatToolCall, decidePermission, folderAutoEscalation, isWorkspaceReadCommand, setFolderAuto } from '../domain/permissionModes';
 import { isNonMutatingShellCommand } from '../domain/mutationPolicy';
-import { resolveRunChecksTimeoutMs, runShellCommand } from '../runtime/piAgentEngine';
+import { projectPythonEnvironment, resolveRunChecksTimeoutMs, runShellCommand } from '../runtime/piAgentEngine';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 
 let dir: string;
@@ -199,6 +199,33 @@ describe('fix 5: stop reaches the running command and its children', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'runtime', 'piAgentEngine.ts'), 'utf8');
     expect(src).toMatch(/LocalAutonomySecurityKernel\.getInstance\(db\);\s+if \(kernel\.isSafeModeActive\(\)\)/);
     expect(src).toContain('runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel)');
-    expect(src).toContain('shell: true, windowsHide: true, env: createCredentialFreeEnvironment()');
+    expect(src).toContain('shell: true, windowsHide: true, env: createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd))');
+  });
+});
+
+describe('the folder\'s own Python environment is the one a command gets', () => {
+  let dir: string;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-venv-')); });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  it('no environment in the folder: nothing is changed', () => {
+    expect(projectPythonEnvironment(dir, { Path: 'C:\\Windows' })).toEqual({});
+  });
+
+  it('.venv present: its Scripts directory comes first on the existing PATH key and VIRTUAL_ENV is set', () => {
+    const bin = path.join(dir, '.venv', process.platform === 'win32' ? 'Scripts' : 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'python.exe' : 'python'), '');
+    const env = projectPythonEnvironment(dir, { Path: 'C:\\Windows' });
+    expect(env).toEqual({ Path: bin + path.delimiter + 'C:\\Windows', VIRTUAL_ENV: path.join(dir, '.venv') });
+  });
+
+  it.runIf(process.platform === 'win32')('a bare "python" in run_checks resolves to the folder\'s .venv', async () => {
+    const bin = path.join(dir, '.venv', 'Scripts');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'python.exe'), ''); // marks the environment; cmd finds python.bat in the same directory first on PATH
+    fs.writeFileSync(path.join(bin, 'python.bat'), '@echo PROJECT-VENV-PYTHON %VIRTUAL_ENV%\r\n');
+    const result = await runShellCommand('where python', dir, 20_000);
+    expect(result.stdout.split(/\r?\n/)[0].toLowerCase()).toContain(bin.toLowerCase());
   });
 });

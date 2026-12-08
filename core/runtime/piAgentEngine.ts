@@ -370,6 +370,19 @@ const defaultPowerShellRunner: PowerShellRunner = (script, env, timeoutMs, signa
   });
 
 
+/** The folder's own Python environment (.venv or venv), as its terminal would have it after activation: its Scripts/bin
+ * directory first on PATH and VIRTUAL_ENV set. The command text is not changed. Scratch check of PR #242: with ws\.venv
+ * present the model ran bare "python check_env.py" and got the system interpreter, not the project's. */
+export function projectPythonEnvironment(cwd: string, source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  for (const name of ['.venv', 'venv']) {
+    const bin = path.join(cwd, name, process.platform === 'win32' ? 'Scripts' : 'bin');
+    if (!fs.existsSync(path.join(bin, process.platform === 'win32' ? 'python.exe' : 'python'))) continue;
+    const pathKey = Object.keys(source).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
+    return { [pathKey]: `${bin}${path.delimiter}${source[pathKey] ?? ''}`, VIRTUAL_ENV: path.join(cwd, name) };
+  }
+  return {};
+}
+
 /** Runs a shell command without blocking Core's event loop. On timeout, cancel or Stop-all the whole process tree is
  * terminated with the verified primitive (processTree.ts: owned descendants enumerated first, then killed, then re-read),
  * so no orphaned child keeps writing to the workspace after the tool has returned. With a `kernel` the child is also
@@ -377,7 +390,7 @@ const defaultPowerShellRunner: PowerShellRunner = (script, env, timeoutMs, signa
 export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   return new Promise((resolve) => {
     const spawnedAtMs = Date.now();
-    const child = cp.spawn(command, { cwd, shell: true, windowsHide: true, env: createCredentialFreeEnvironment() });
+    const child = cp.spawn(command, { cwd, shell: true, windowsHide: true, env: createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd)) });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -4786,7 +4799,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'run_checks',
         label: 'run_checks',
-        description: `The way to run a command on this PC in an authorized folder: PowerShell, CMD, Python, scripts, tests, builds and other development commands (not only checks). Read the output and act on it. Runs under ${process.platform === 'win32' ? 'Windows cmd.exe (use && to chain; no bash syntax; use powershell -NoProfile -Command "..." for PowerShell)' : '/bin/sh'}. Default time limit 120 s; pass timeoutSeconds for a longer build or test run (up to ${Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 60000)} minutes). A command that exceeds its limit is stopped with its child processes and reported as timed out. Read-only commands run at once; others may need the person's approval unless the folder is set to Auto. Each call is a fresh shell: when the project has its own Python environment, run that environment's python by path (for example .venv\\Scripts\\python -m pip install <package>, or .venv\\Scripts\\python script.py) rather than bare python or pip.`,
+        description: `The way to run a command on this PC in an authorized folder: PowerShell, CMD, Python, scripts, tests, builds and other development commands (not only checks). Read the output and act on it. Runs under ${process.platform === 'win32' ? 'Windows cmd.exe (use && to chain; no bash syntax; use powershell -NoProfile -Command "..." for PowerShell)' : '/bin/sh'}. Default time limit 120 s; pass timeoutSeconds for a longer build or test run (up to ${Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 60000)} minutes). A command that exceeds its limit is stopped with its child processes and reported as timed out. Read-only commands run at once; others may need the person's approval unless the folder is set to Auto. Each call is a fresh shell. When the folder has its own Python environment (.venv or venv), python and pip already resolve to it here; to install into it without a question, name it (for example .venv\\Scripts\\python -m pip install <package>).`,
         parameters: {
           type: 'object',
           properties: {

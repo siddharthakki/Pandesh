@@ -63,7 +63,7 @@ export function isAutoFolder(workspace: WorkspaceView | null | undefined, autoFo
   return (autoFolders ?? []).some((g) => key(g.folder) === key(workspace.folder));
 }
 
-export const AUTO_FOLDER_SENTENCE = 'Pandesh creates, changes, moves and copies files and runs commands here without asking. Installs, network commands, permanent deletes, sending, and anything outside this folder still ask. Everything is logged.';
+export const AUTO_FOLDER_SENTENCE = 'Pandesh creates, changes, moves and copies files and runs commands here without asking. Installs into this project (npm packages, its own Python environment) are included. Global installs, network commands, permanent deletes, sending, and anything outside this folder still ask. Everything is logged.';
 
 /** The chip under the message box: the folder's name, and whether it is read-only or Auto. */
 export function folderChip(workspace: WorkspaceView | null | undefined, auto = false): { label: string; title: string; readOnly: boolean; auto: boolean } {

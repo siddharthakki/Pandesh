@@ -222,7 +222,7 @@ export function useFolderControl(opts: {
                 <span>Turn off Auto</span><span className="sub">Each change asks you first again</span>
               </button>
             : <button type="button" className="menu-item" disabled={saving} onClick={() => void act(async () => { await api.setFolderAuto(true); setMenuOpen(false); }, `Auto is on for ${folderName(workspace.folder)} from your next message, until you turn it off.`)}>
-                <span>Auto: do anything here without asking</span><span className="sub">Files and commands in this folder. Installs, network, permanent deletes, sending and anything outside still ask</span>
+                <span>Auto: do anything here without asking</span><span className="sub">Files, commands and project installs in this folder. Global installs, network, permanent deletes, sending and anything outside still ask</span>
               </button>)}
           {workspace && (
             <button type="button" className="menu-item" onClick={() => void act(async () => { await api.openWorkspaceFolder(); setMenuOpen(false); })}>
