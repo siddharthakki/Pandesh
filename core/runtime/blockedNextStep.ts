@@ -24,10 +24,57 @@ export function filesNotFound(toolResultTexts: readonly string[]): string[] {
 /** The reply itself says a file was not there (so the turn did not recover from the failed read some other way). */
 const SAYS_MISSING = /\b(?:not found|does not exist|doesn.t exist|could not find|couldn.t find|cannot find|can.t find|no such file|is missing|not there)\b/i;
 
-export function withBlockedNextStep(reply: string, toolResultTexts: readonly string[], opts: { turnWroteAFile: boolean }): string {
-  if (!reply || opts.turnWroteAFile || !SAYS_MISSING.test(reply) || OFFERS_NEXT_STEP.test(reply)) return reply;
-  const missing = filesNotFound(toolResultTexts);
+/**
+ * Build 306: a turn that wrote a file still gets the line. In the Build 305 live run the model wrote a note saying the file
+ * does not exist and replied "I cannot fulfill your request"; skipping the line because a file was written left the person
+ * at the same dead end. "Nothing was written." is said only when it is true.
+ */
+export function withBlockedNextStep(reply: string, toolResultTexts: readonly string[], opts: { turnWroteAFile: boolean; requestedMissing?: readonly string[] }): string {
+  if (!reply || !SAYS_MISSING.test(reply) || OFFERS_NEXT_STEP.test(reply)) return reply;
+  // A file the request named comes first (requestedInputsNotFound); any not-found path of this turn otherwise.
+  const missing = [...(opts.requestedMissing ?? []).filter((m) => !m.endsWith('/')), ...filesNotFound(toolResultTexts)];
   if (missing.length === 0) return reply;
   const name = missing[0].split(/[\\/]/).pop() ?? missing[0];
-  return `${reply.trimEnd()}\n\n**What you can do:** if \`${name}\` has another name or is in another folder, tell me which one and I will use that file. Nothing was written.`;
+  return `${reply.trimEnd()}\n\n**What you can do:** if \`${name}\` has another name or is in another folder, tell me which one and I will use that file.${opts.turnWroteAFile ? '' : ' Nothing was written.'}`;
+}
+
+/** Argument names that hold a path (not file content). */
+const PATH_ARG = /path|file|source|dest|target|^from$|^to$/i;
+
+/**
+ * Build 306: files the REQUEST named that this turn's tools reported as not found, and that no later successful call of the
+ * turn found or created (same file name). Built only from the journal: the request text and the recorded tool results.
+ * "Create notes.md" that first tries to read notes.md and then writes it is not a missing input.
+ */
+export function requestedInputsNotFound(
+  requestText: string,
+  calls: readonly { tool: string; status?: string; args?: unknown; result?: unknown }[],
+  resultText: (result: unknown) => string,
+): string[] {
+  const asked = String(requestText ?? '').replace(/\\/g, '/').toLowerCase();
+  const baseOf = (p: string) => (p.trim().split(/[\\/]/).pop() ?? '').toLowerCase();
+  const missing = new Set<string>();
+  calls.forEach((call, i) => {
+    const text = resultText(call.result);
+    const seen: string[] = filesNotFound([text]).map(baseOf).filter((b) => b && asked.includes(b));
+    // Qwen4, Build 305 live: a folder of the requested path does not exist ("missing/" of missing/does-not-exist.txt).
+    for (const m of text.matchAll(/Directory does not exist[^:\r\n]*:\s*"?([^\r\n"]+)/g)) {
+      const dir = baseOf(m[1]);
+      if (dir && asked.includes(`${dir}/`)) seen.push(`${dir}/`);
+    }
+    // ...and a name search for the requested file found nothing.
+    const query = String((call.args as { query?: unknown; pattern?: unknown } | undefined)?.query ?? (call.args as { pattern?: unknown } | undefined)?.pattern ?? '');
+    if (/^(?:search_files|find_files|glob_files)$/.test(call.tool) && /\.[a-z0-9]{1,6}$/i.test(query) && !/[*?]/.test(query)
+      && asked.includes(baseOf(query)) && /^\s*\[\s*\]\s*$/.test(text)) seen.push(baseOf(query));
+    for (const base of seen) {
+      const name = base.replace(/\/$/, '');
+      const foundLater = calls.slice(i + 1).some((c) => c.status === 'completed'
+        && !(c.result as { isError?: boolean } | undefined)?.isError
+        && !/^(?:search_files|find_files|glob_files)$/.test(c.tool)
+        && Object.entries((c.args ?? {}) as Record<string, unknown>).some(([k, v]) => PATH_ARG.test(k) && typeof v === 'string' && v.length < 500
+          && (baseOf(v) === name || v.replace(/\\/g, '/').toLowerCase().split('/').includes(name))));
+      if (!foundLater) missing.add(base);
+    }
+  });
+  return [...missing];
 }

@@ -141,10 +141,19 @@ describe('a blocked request ends with something the person can do', () => {
     expect(out).toMatch(/\*\*What you can do:\*\* if `does-not-exist\.txt` has another name or is in another folder, tell me/);
   });
 
-  it('adds nothing when the reply already offers a step, when the turn recovered and wrote a file, or when no file was missing', () => {
+  it('Build 306: a turn that wrote a note about the missing file still gets the step, without "Nothing was written"', () => {
+    // Build 305 live run 1, verbatim: the model wrote notes/missing-summary.md saying the file does not exist, then replied this.
+    const live = 'I am afraid I cannot fulfill your request, sir. I attempted to read `missing/does-not-exist.txt`, but the file does not exist in the workspace.';
+    const out = withBlockedNextStep(live, failed, { turnWroteAFile: true });
+    expect(out.startsWith(live)).toBe(true);
+    expect(out).toMatch(/\*\*What you can do:\*\* if `does-not-exist\.txt` has another name or is in another folder, tell me/);
+    expect(out).not.toMatch(/Nothing was written/);
+    expect(withBlockedNextStep(live, failed, { turnWroteAFile: false })).toMatch(/Nothing was written\.$/);
+  });
+
+  it('adds nothing when the reply already offers a step, or when no file was missing', () => {
     const offers = `${reply} If you give me the correct path, I will summarise it.`;
     expect(withBlockedNextStep(offers, failed, { turnWroteAFile: false })).toBe(offers);
-    expect(withBlockedNextStep(reply, failed, { turnWroteAFile: true })).toBe(reply);
     expect(withBlockedNextStep(reply, ['{"fileCount":8}'], { turnWroteAFile: false })).toBe(reply);
     expect(withBlockedNextStep('Here is the summary of the report.', failed, { turnWroteAFile: false })).toBe('Here is the summary of the report.');
   });

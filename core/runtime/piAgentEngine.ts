@@ -20,7 +20,7 @@ import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './
 import { csvShapeProblem } from './csvShape';
 import { describeRequestTools, groupOfTool, groupsForText, hiddenGroups, offerActiveTools, selectChatTools, toolsInGroups } from './chatToolSelection';
 import { recordResearchProvenance, researchSourcesForTurn } from '../domain/researchProvenance';
-import { withBlockedNextStep } from './blockedNextStep';
+import { requestedInputsNotFound, withBlockedNextStep } from './blockedNextStep';
 import { currentVoiceEngine, parseVoiceEngineName, setVoiceEngine, VOICE_ENGINES } from '../platform/hostVoicePreference';
 import { appendCitedSourceLinks, buildGroundingRewritePrompt, problemCount, ungroundedClaims } from './researchGrounding';
 import { correctWeekdayDates } from './dateConsistency';
@@ -9183,7 +9183,7 @@ ${screenCorrection}`;
       // Build 305: a reply that stops at "the file does not exist" also says what the person can do next.
       if (!signal?.aborted) {
         const wroteAFile = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:write_file|create_office_document|export_document_pdf|download_file|move_file|copy_file)$/.test(t.tool));
-        const withNext = withBlockedNextStep(finalReply, toolCallsRecorded.map((t) => extractToolResultText(t.result)), { turnWroteAFile: wroteAFile });
+        const withNext = withBlockedNextStep(finalReply, toolCallsRecorded.map((t) => extractToolResultText(t.result)), { turnWroteAFile: wroteAFile, requestedMissing: requestedInputsNotFound(requestText, toolCallsRecorded, extractToolResultText) });
         if (withNext !== finalReply) { finalReply = withNext; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'blocked_next_step_added', {}, actor); }
       }
       // Build 304: every source marker the reply cites gets its address, from this turn's research results (not from the model).
@@ -9408,6 +9408,7 @@ ${screenCorrection}`;
       otherWork: otherCalls.some((t) => t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError),
       otherFailed: [...new Set(otherCalls.filter((t) => t.status !== 'completed' || (t.result as { isError?: boolean } | undefined)?.isError).map((t) => t.tool))],
       workInProgress: hasActiveWorker(db, conversationId, attemptId),
+      inputsNotFound: requestedInputsNotFound(requestText, toolCallsRecorded, extractToolResultText),
     });
     // Build 262: a looping sentence is kept once in the stored reply.
     if (finalReply) finalReply = collapseRepeatedSentences(finalReply);
@@ -9573,11 +9574,13 @@ ${screenCorrection}`;
     // reported as a completed task. A turn whose action ran and failed
     // (a build that does not compile) DID do its job of finding that out, so
     // it completes; the failure lives in the task record and the evidence.
-    if (turnOutcome.verdict === 'unverified' || turnOutcome.verdict === 'partial') {
+    // Build 306: a requested input that was not found ends the attempt as not done, with Core's reason (journal evidence).
+    const inputMissing = judged.cause === 'input_not_found';
+    if (turnOutcome.verdict === 'unverified' || turnOutcome.verdict === 'partial' || inputMissing) {
       try {
         mutateWithBroadcast(db, broadcaster, () => {
           failAttempt(db, attemptId, {
-            failureReason: turnOutcome.reason,
+            failureReason: inputMissing ? judged.reason : turnOutcome.reason,
             fenceToken,
             actor,
           });
@@ -9588,8 +9591,8 @@ ${screenCorrection}`;
           durationMs: Date.now() - startTime,
           modelCalls: modelCalls.length,
           modelMs: modelCalls.reduce((sum, call) => sum + call.totalMs, 0),
-          outcome: turnOutcome.verdict,
-          reason: turnOutcome.reason,
+          outcome: inputMissing ? 'blocked' : turnOutcome.verdict,
+          reason: inputMissing ? judged.reason : turnOutcome.reason,
         }, actor);
         return { success: false, reply: finalReply };
       } catch (e) {

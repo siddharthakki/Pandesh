@@ -347,6 +347,8 @@ export interface JudgeTurnInput {
   otherFailed?: readonly string[];
   /** Work for this request is still running elsewhere (an active worker in this chat). */
   workInProgress?: boolean;
+  /** Build 306: files the request named that were not found and that nothing later in the turn found or created. */
+  inputsNotFound?: readonly string[];
 }
 
 export interface JudgedTurn {
@@ -447,6 +449,11 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
     return out('unknown', 'started_not_finished', `${unknownInv.length} call${unknownInv.length === 1 ? '' : 's'} of ${unknown.join(', ')} started and never reported back${also}, so it is not known whether ${unknownInv.length === 1 ? 'it' : 'they'} happened; check before repeating it`);
   }
   if (input.unanswered) return out('failed', 'no_reply', legacy.reason);
+  // Build 306 (live, Build 305): the file to summarise did not exist, the model wrote a note saying so, and the attempt ended
+  // "completed". A requested input that was not found means the requested work was not done; a note about it is not the work.
+  if (input.inputsNotFound?.length) {
+    return out('blocked', 'input_not_found', `${input.inputsNotFound.join(', ')} could not be found, so the requested work was not done${performed.length ? ` (${performed.join(', ')} ran)` : ''}`);
+  }
   if (!performed.length && refused.length) return out('blocked', 'refused', legacy.reason);
   if (!performed.length && failed.length) {
     return readBackFailed.length ? out('failed', 'verification_failed', readBackFailed.map(readBackReason).join('; ')) : out('failed', 'tool_failed', legacy.reason);
