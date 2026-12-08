@@ -107,8 +107,10 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
       if (cmd) { void onVoiceCommand(cmd); return; }
       // A lone "yeah" / "ok" / "thanks" in the follow-up window is not a request: never send it.
       if ((followed || wasBarge) && isFiller(text)) { d({ type: 'mood', mood: 'idle' }); return; }
-      // Talked over an answer that is still being written: that answer stops first, then the new request goes.
-      if (wasBarge && latest.current.running) { void replaceRunning(latest.current.running, text, voiceTurnId, needsReview, reasons); return; }
+      // Build 307 (live acceptance, 2026-12-08): talk in the room over a spoken reply cancelled the running task and sent what
+      // was heard as a new request. Talking over Pandesh now stops its voice only; the task keeps running and what was heard
+      // waits behind it (the host queues it). "Stop" still stops the task (voiceCommand above).
+      if (wasBarge && latest.current.running && !needsReview) { void queueBehindRunning(text, voiceTurnId); return; }
       if (needsReview) {
         d({ type: 'card', card: { id: 'review', kind: 'decision', meta: 'Check what I heard', title: `“${text}”`, body: reasons.length ? `Not sure about: ${reasons.join(', ')}` : undefined,
           actions: [{ id: `send:${voiceTurnId}`, label: 'Send', primary: true }, { id: 'drop', label: 'Drop it' }] } });
@@ -123,19 +125,12 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const [bargeOnState, setBargeOn] = useState<boolean>(() => { try { return localStorage.getItem('pandesh.stage.bargeIn') !== '0'; } catch { return true; } });
   const bargeOn = useRef(bargeOnState); bargeOn.current = bargeOnState;
   const barged = useRef(false);
-  const replaceRunning = async (running: string, text: string, voiceTurnId: string, needsReview: boolean, reasons: string[]) => {
-    live.current = null;
-    try { await api.cancelTask(running); } catch { /* Core says no: the new request below is then refused with a reason */ }
-    // Wait (at most 15 s) until Core has really stopped it, so the new request is not refused as "busy".
-    for (let i = 0; i < 60; i++) { const s = await api.getSnapshot().catch(() => null); if (!s?.running) break; await new Promise((r) => setTimeout(r, 250)); }
-    refresh();
-    if (needsReview) {
-      d({ type: 'card', card: { id: 'review', kind: 'decision', meta: 'Check what I heard', title: `“${text}”`, body: reasons.length ? `Not sure about: ${reasons.join(', ')}` : undefined,
-        actions: [{ id: `send:${voiceTurnId}`, label: 'Send', primary: true }, { id: 'drop', label: 'Drop it' }] } });
-      pendingReview.current = { text, voiceTurnId };
-      return;
-    }
-    await submit(text, voiceTurnId);
+  /** Build 307: what was said over a reply while a task runs goes in the queue behind that task; the task is not cancelled. */
+  const queueBehindRunning = async (text: string, voiceTurnId: string) => {
+    d({ type: 'say', text: `Heard “${text}”. I will do that after the current task. Say “stop” to stop it now.` });
+    d({ type: 'mood', mood: 'idle' });
+    try { await api.submitTask(text, undefined, voiceTurnId); refresh(); }
+    catch (err) { d({ type: 'say', text: `I could not queue that: ${errorText(err)}` }); }
   };
   /** Build 269: what the once-created voice handlers must see from the latest render. */
   const latest = useRef<{ decision: ReturnType<typeof pendingDecision>; running: string | null; onAction: (c: string, a: string) => Promise<void> }>({ decision: null, running: null, onAction: async () => undefined });

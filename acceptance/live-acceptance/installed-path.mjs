@@ -246,6 +246,31 @@ class Cdp {
 let cdp = null;
 const D = (call, ms) => cdp.eval(`window.karkedikhaDesktop.${call}`, ms);
 const snap = () => D('getSnapshot()', 20000);
+/** Build 307: Stage barge-in off (a page setting, read when the page loads) and the wake word muted (held by the host for
+ *  this launch only) for the run. Returns the settings before, so cleanup can put the page setting back. */
+const BARGE_KEY = 'pandesh.stage.bargeIn';
+async function quietMicrophone() {
+  const before = { bargeIn: await cdp.eval(`localStorage.getItem(${JSON.stringify(BARGE_KEY)})`, 10000), wakeMuted: Boolean((await snap())?.wakeWord?.muted) };
+  await cdp.eval(`localStorage.setItem(${JSON.stringify(BARGE_KEY)}, '0')`, 10000);
+  await cdp.eval('location.reload()', 5000).catch(() => undefined); // the Stage reads the setting when the page loads
+  await sleep(1500);
+  if (!await waitConnected(90000)) return { before, quiet: false, why: 'the page did not reconnect after the reload' };
+  await D('setWakeWordMuted(true)', 10000).catch(() => undefined);
+  const s = await snap();
+  const bargeOff = (await cdp.eval(`localStorage.getItem(${JSON.stringify(BARGE_KEY)})`, 10000)) === '0';
+  const wakeQuiet = !s?.wakeWord || s.wakeWord.capability !== 'available' || !s.wakeWord.enabled || Boolean(s.wakeWord.muted);
+  return { before, bargeOff, wakeQuiet, quiet: bargeOff && wakeQuiet };
+}
+async function restoreMicrophone(state) {
+  if (!state?.before) return { restored: false, why: 'nothing was changed' };
+  const b = state.before.bargeIn;
+  await cdp.eval(b == null ? `localStorage.removeItem(${JSON.stringify(BARGE_KEY)})` : `localStorage.setItem(${JSON.stringify(BARGE_KEY)}, ${JSON.stringify(b)})`, 10000);
+  await D(`setWakeWordMuted(${state.before.wakeMuted ? 'true' : 'false'})`, 10000).catch(() => undefined);
+  const now = await cdp.eval(`localStorage.getItem(${JSON.stringify(BARGE_KEY)})`, 10000);
+  const wakeMuted = Boolean((await snap())?.wakeWord?.muted); // also saved in host-preferences.json by the host
+  return { restored: now === b && wakeMuted === state.before.wakeMuted, bargeIn: now, wakeMuted };
+}
+
 async function waitConnected(timeoutMs = 180000) {
   const t = Date.now();
   while (Date.now() - t < timeoutMs) {
@@ -758,6 +783,10 @@ try {
   await sleep(8000);
   snapAtStart = await snap();
   model = snapAtStart?.model ?? null; modelIsAuto = snapAtStart?.modelIsAuto ?? null;
+  // Build 307: the microphone takes no part in the run. Talk in the room over a spoken reply (Stage barge-in) and false wake
+  // detections sent "Yeah, yeah." and "I'm trying to find a rap." into the scenarios' conversations (Build 305, Qwen4 run 1).
+  cleanup.microphone = await quietMicrophone();
+  if (!cleanup.microphone.quiet) throw new Error(`the microphone could not be kept out of the run: ${JSON.stringify(cleanup.microphone)}`);
   cleanup.workspaceBefore = rr(path.join(DATA, 'last-workspace.json'));
   cleanup.workspaceRaw = WS_ORIGINAL_RAW;
   await D(`useWorkspace(${JSON.stringify(WS.replace(/\\/g, '/'))}, { read: true, write: true }, 'recent')`, 30000).catch((e) => console.log('workspace:', e.message));
@@ -778,6 +807,7 @@ try {
   if (launchedByRun && cdp) {
     if (extras?.cleanupCalendar) { try { cleanup.calendar = await extras.cleanupCalendar(); } catch (e) { cleanup.errors.push(`calendar cleanup: ${e.message}`); } }
     try { await cleanupLive(); } catch (e) { cleanup.errors.push(`cleanupLive: ${e.message}`); }
+    if (cleanup.microphone) { try { cleanup.microphoneRestored = await restoreMicrophone(cleanup.microphone); if (!cleanup.microphoneRestored.restored) cleanup.errors.push(`microphone settings not restored: ${JSON.stringify(cleanup.microphoneRestored)}`); } catch (e) { cleanup.errors.push(`restore microphone settings: ${e.message}`); } }
     closed = closeOpenedWindows();
   }
   let stopped = true;
