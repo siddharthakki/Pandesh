@@ -91,6 +91,12 @@ export interface GovernedCapabilityAdapter {
    * conversation (real paths, no link out of it, not a credential file), the read is treated like read_file there: no card.
    */
   readTarget?(toolName: string, args: Record<string, unknown>): string | null;
+  /**
+   * Optional (default true): whether an identical, already-finished call may be answered with its stored result. A tool that
+   * reads or drives a live surface (a click, a screen read) is NOT replayable: a second identical call must run again, under
+   * a fresh approval, because the first result describes a moment that has passed (audit F-26).
+   */
+  replayable?(toolName: string): boolean;
   run(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult>;
 }
 
@@ -145,6 +151,12 @@ export class GovernedCapabilityRegistry implements ToolRunner {
     const adapter = this.adaptersByTool.get(toolName);
     if (!adapter) return undefined;
     return { capabilityId: adapter.id, risk: adapter.classify(toolName) };
+  }
+
+  /** False when an identical finished call of this tool must run again instead of returning the stored result. */
+  replayable(toolName: string): boolean {
+    const adapter = this.adaptersByTool.get(toolName);
+    return adapter?.replayable ? adapter.replayable(toolName) : true;
   }
 
   /** Evidence-safe arguments for a tool call: the owning adapter's own
