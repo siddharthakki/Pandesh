@@ -23,6 +23,12 @@ export interface ActionClaimCategory {
   claim?: RegExp;
   /** A sentence matching this is not a claim of this kind (negations: "the test did not pass"). */
   exclude?: RegExp;
+  /**
+   * Build 309: the claim is about a memory OPERATION ("I'll remember", "I've noted that you…"), so it is checked only when
+   * one is in scope for the turn (see ActionClaimOptions.memoryOperationInScope). In plain conversation "I'll keep that
+   * in mind" refers to this conversation, which the model does hold.
+   */
+  needsMemoryOperation?: boolean;
 }
 
 /** A stored-instruction promise ("I've noted your instruction", "noted … and will …"): judged by the standing_note rule. */
@@ -139,6 +145,7 @@ const CATEGORIES: ActionClaimCategory[] = [
     exclude: STANDING_NOTE_CLAIM,
     tools: /^(?:memory_remember|memory_correct|create_note|update_note)$/i,
     label: 'memory change',
+    needsMemoryOperation: true,
   },
   {
     // Re-run T6b: 'The "Project color: orange" fact has been removed' after only a memory_recall.
@@ -350,10 +357,11 @@ const echo = (value: string): string => {
 /** "I have not created the reminder": a denial is not a claim. Only the negated verb is removed, so a real claim in the same sentence still counts. */
 const NEGATED_DONE = /\b(?:not|never|n't|no)\s+(?:(?:yet|actually|really|successfully|even|been)\s+)*(?:\w+ed|set|made|sent|run|done|built|written|saved|put|begun)\b/gi;
 
-export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'testsVerified' | 'outputsVerified' | 'skipKinds'> = {}): ActionClaimCategory | null {
+export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {
   sentence = sentence.replace(NEGATED_DONE, ' ');
   for (const category of COMPILED) {
     if (options.skipKinds?.includes(category.kind)) continue;
+    if (category.needsMemoryOperation && options.memoryOperationInScope === false) continue;
     if (!category.claim.test(sentence) || !category.object.test(sentence)) continue;
     if (category.exclude?.test(sentence)) continue;
     if (category.kind === 'verified' && options.outputsVerified !== undefined) {
@@ -391,6 +399,13 @@ export interface ActionClaimOptions {
   outputsVerified?: boolean;
   /** Claim kinds not checked at all (a chat-answer request: "here is the draft" is not a file claim). A named output file is still checked through fileExists. */
   skipKinds?: readonly string[];
+  /**
+   * Build 309: whether a memory operation is in scope for this turn: the person asked to remember or forget something
+   * (typed intent), or a memory/note tool was attempted (operation record). Only `false` turns off the rules marked
+   * needsMemoryOperation; undefined keeps every check (the strict default). Explicit storage claims ("saved to your
+   * memory") are always checked.
+   */
+  memoryOperationInScope?: boolean;
 }
 
 const OUTPUT_FILE = /(?:[A-Za-z]:[\\/][^\s`*"'<>|]+|[\w.\\/-]+)\.(?:pdf|docx?|xlsx?|pptx?|md|txt|csv|html?|json|png|jpe?g|zip|odt|rtf)\b/gi;

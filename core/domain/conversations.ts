@@ -4,6 +4,7 @@ import { CoreError } from './errors';
 import { newId, nowIso } from './ids';
 import { recordRuntimeEvent } from './runtimeEvents';
 import { stripReasoningMarkers } from '../runtime/reasoningMarkers';
+import { stripInternalMarkers } from '../runtime/internalMarkers';
 
 export interface CreateConversationInput {
   mode: ConversationMode;
@@ -231,7 +232,8 @@ export interface AppendMessageInput {
  */
 export function appendMessage(db: CoreDatabase, conversationId: string, rawInput: AppendMessageInput): ConversationMessageRecord {
   // A model's raw thought/channel markers are never part of what the operator is shown or what is stored.
-  const input = rawInput.role === 'assistant' ? { ...rawInput, content: stripReasoningMarkers(rawInput.content) } : rawInput;
+  // Build 309: nor are Core's own turn-state markers (execution metadata, never part of an answer).
+  const input = rawInput.role === 'assistant' ? { ...rawInput, content: stripInternalMarkers(stripReasoningMarkers(rawInput.content)) } : rawInput;
   if (input.content.length > MAX_MESSAGE_CHARS) {
     throw new CoreError('invalid_request', `message content exceeds ${MAX_MESSAGE_CHARS} characters`);
   }

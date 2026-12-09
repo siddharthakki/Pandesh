@@ -2850,7 +2850,12 @@ export class DesktopSession {
       if (media.attachedImage) this.attachmentStaging.release(staged);
       return result;
     }
-    if (staged.length === 0 && detectWeatherIntent(text, this.lastWeatherLocation)) {
+    // Build 309: the host answers weather itself only when it knows the place (named, a two-place comparison, or the
+    // conversation's last one). Without one it no longer stops the turn with "Which location?": master suite v2 showed
+    // "plan a picnic … if it rains" and "winter tyres" stuck on that question three turns running. Such a message goes
+    // to the model, which sees the whole request and has get_weather when a forecast is really wanted.
+    if (staged.length === 0 && detectWeatherIntent(text, this.lastWeatherLocation)
+      && (extractWeatherLocation(text) || extractWeatherComparison(text) || this.lastWeatherLocation)) {
       return this.handleWeatherIntent(text, clientOrigin);
     }
     if (this.awaitingWeatherLocation) {

@@ -167,6 +167,7 @@ import { unbackedScreenClaims } from './screenClaims';
 import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, formatTurnState } from './turnState';
+import { createReasoningFilter } from './reasoningMarkers';
 import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
 import { interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
 import {
@@ -3669,7 +3670,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'web_research',
         label: 'web_research',
-        description: 'Search the public web and return readable excerpts from up to 3 retrieved pages, each with its URL, as numbered evidence [S1].. for citation. Use for current events, recent developments, comparisons, or anything needing real sources. Call again with a different query to gather more sources.',
+        description: 'Search the public web and return readable excerpts from up to 3 retrieved pages, each with its URL, as numbered evidence [S1].. for citation. Use for current events, recent developments, market comparisons, or anything needing real sources. Not for what the conversation already answers: figures, prices or options the user gave, arithmetic on them, advice, wording or translation. Call again with a different query to gather more sources.',
         parameters: {
           type: 'object',
           properties: { query: { type: 'string', description: 'Search query' } },
@@ -5245,7 +5246,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     tools.push({
       name: 'calculate',
       label: 'calculate',
-      description: 'Exact arithmetic: evaluate an expression with numbers, + - * / and parentheses (e.g. "1250 + 2040 + 23.45", "34 * 2 + 6", "310 / 730 * 100"). Use it for EVERY total, sum, difference, price for a quantity or percentage you report; never add numbers yourself. Read-only.',
+      description: 'Exact arithmetic: evaluate an expression with numbers, + - * / and parentheses (e.g. "1250 + 2040 + 23.45", "34 * 2 + 6", "310 / 730 * 100"). Clock times and durations go in as H:MM and come back as H:MM ("16:25 + 2:35" = 19:00, "17:10 - 9:45" = 7:25). Use it for EVERY total, sum, difference, price for a quantity or percentage you report; never add numbers yourself. Read-only.',
       parameters: { type: 'object', properties: { expression: { type: 'string', description: 'The arithmetic expression, numbers written with a dot as decimal separator.' } }, required: ['expression'] },
       execute: async (_id: string, args: any) => {
         try {
@@ -6027,6 +6028,9 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     const turnStartedIso = new Date(Date.now() - 1_000).toISOString();
     const activeToolNames = new Set<string>();
     let requestToolsCalls = 0;
+    // Build 309: the tool groups this request points at (null = every tool was offered). Also decides which PC facts the
+    // turn needs: the models/GPU summary goes in only when the request is about models or this PC.
+    let selectedToolGroups: string[] | null = null;
     if (isPublicResearch) {
       for (const t of tools) activeToolNames.add(t.name);
     } else {
@@ -6048,6 +6052,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       const selection = selectChatTools(allNames, { requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
       // Diagnostic switch (default off): offer the whole catalog, to measure task-aware selection against it.
       if (process.env.PANDESH_TOOL_SELECTION === 'all') for (const t of tools) activeToolNames.add(t.name);
+      else selectedToolGroups = selection.groups.map((g) => g.group);
       for (const name of selection.offered) activeToolNames.add(name);
       // An answer-in-chat request with no folder chosen is not offered write_file: the model otherwise "helps" by saving an
       // outline or savings plan to the Desktop, the write is refused, and the good answer is replaced by NOT DONE (live
@@ -7137,7 +7142,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const modelWithoutTools = !cloudTarget && !simpleInteractive && await modelLacksTools(ollamaRoot, selectedModel);
     // What the models on this PC can do right now, in a few lines, from live facts (never for a cloud turn: the cloud model
     // is told nothing about this PC). Detail is on demand through capability_explain. Abilities are not permissions.
-    if (!cloudTarget && !simpleInteractive) {
+    // Build 309 (master suite v2): this summary was in every turn ("24 GB total, 1.7 GB free", the installed models), and
+    // general answers quoted it: a model list for "which memory helps large AI models", "your 3 GB free VRAM" in a
+    // hypothetical. It now goes in when the request's own tool selection points at models or this PC, or the person asks
+    // what Pandesh can do. The one-line "MODEL IN USE" fact further down stays in every turn.
+    const turnNeedsPcFacts = selectedToolGroups === null || selectedToolGroups.some((g) => g === 'models' || g === 'pc')
+      || isSelfAssessmentQuestion(ctx.currentMessage ?? requestText);
+    if (!cloudTarget && !simpleInteractive && turnNeedsPcFacts) {
       try {
         const snap = await Promise.race([snapshotModels({ selectedModel, provider: 'ollama' }), new Promise<never>((_, rej) => setTimeout(() => rej(new Error('model snapshot timed out')), 4_000))]);
         addTurnFact(renderModelSummary(snap));
@@ -7498,12 +7509,23 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     };
     let streamedSoFar = '';
     let streamLooping = false;
+    // Build 309: Gemma sometimes writes its reasoning inline ("thought\n…<channel|>"). The stored reply already drops it
+    // (stripReasoningMarkers in appendMessage); the live stream now drops it too, so it is never typed out on screen.
+    // One filter per model pass, as each pass is a separate reply that may open with its own reasoning.
+    let liveFilter = createReasoningFilter();
+    const publishLive = (delta: string) => {
+      if (delta && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') {
+        broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta });
+      }
+    };
     agent.subscribe((event: any) => {
       try {
         if (event.type === 'turn_start') {
           passNo += 1; passPhase = ''; passToolCalls = 0; passTextChars = 0; passReasoned = false; passStartedAt = Date.now();
+          liveFilter = createReasoningFilter();
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_pass_started', { pass: passNo }, actor);
         } else if (event.type === 'turn_end') {
+          if (!streamLooping) publishLive(liveFilter.flush());
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_pass_ended', { pass: passNo, toolCalls: passToolCalls, textChars: passTextChars, reasoned: passReasoned, durationMs: passStartedAt ? Date.now() - passStartedAt : null }, actor);
         } else if (event.type === 'message_update') {
           const t = event.assistantMessageEvent?.type;
@@ -7535,13 +7557,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_repetition_cut', { tail: streamedSoFar.slice(-120) }, actor);
             }
           }
-          if (deltaText && !streamLooping && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') {
-            broadcaster.publishRuntimeToken({
-              attemptId,
-              invocationId: 'pi',
-              delta: deltaText,
-            });
-          }
+          if (deltaText && !streamLooping) publishLive(liveFilter.push(deltaText));
         }
       } catch {}
     });
@@ -7810,13 +7826,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             },
           );
 
+          const synthLive = createReasoningFilter();
+          const publishSynth = (delta: string) => {
+            if (delta && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta });
+          };
           for await (const event of synthStream) {
-            if (event.type === 'text_delta' && typeof event.delta === 'string') {
-              if (broadcaster && typeof broadcaster.publishRuntimeToken === 'function') {
-                broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta: event.delta });
-              }
-            }
+            if (event.type === 'text_delta' && typeof event.delta === 'string') publishSynth(synthLive.push(event.delta));
           }
+          publishSynth(synthLive.flush());
 
           const synthMsg = await synthStream.result();
           const synthText = (synthMsg.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n').trim();
@@ -8130,9 +8147,20 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // already done the work, and a web search with the whole message as its query was proposed. A request another
     // tool already handled is not a product search.
     const handledByAnotherTool = toolCallsRecorded.some((t) => t.status === 'completed' && !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate|get_system_info)$/.test(t.tool));
+    // Build 309 (master suite v2, MS-08/MS-14/MS-15): "What is the price difference?" after "A costs €800, B costs €650",
+    // or "a short shopping note" for a recipe, is answered from the conversation. The forced search replaced correct
+    // answers with web results about consumer trends, or with "the web search failed". The same test that already
+    // keeps a message carrying its own figures out of this search (carriesOwnFigures) now covers the conversation: when
+    // an earlier message gave them, the model answers from them, and it can still call web_research itself.
+    const conversationGaveFigures = (() => {
+      if (!conversationId) return false;
+      try {
+        return listMessages(db, conversationId).some((m) => m.role === 'user' && carriesOwnFigures(String(m.content ?? '')));
+      } catch { return false; }
+    })();
     // A turn addressed to a specialist is that specialist's job: when the hand-off fails, the honest answer is that it
     // failed, not a web search with the user's request as the query.
-    if (fallbackAllowed && !requestedSpecialist && !handledByAnotherTool && !chatTextOnlyRequest && isProductResearchRequest(fallbackMessage) && !signal?.aborted) {
+    if (fallbackAllowed && !requestedSpecialist && !handledByAnotherTool && !chatTextOnlyRequest && !conversationGaveFigures && isProductResearchRequest(fallbackMessage) && !signal?.aborted) {
       // Re-run M9: the governed research capability is web research too; ignoring it re-searched and re-prompted a
       // turn that had already answered from two real searches, and the 1-token re-answer replaced the real answer.
       const hasWebResearch = toolCallsRecorded.some(t => (t.tool === 'web_research' || t.tool === 'governed_research') && t.status === 'completed');
@@ -8483,11 +8511,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             },
             { fetch: piFetch, signal },
           );
+          const evidenceLive = createReasoningFilter();
+          const publishEvidence = (delta: string) => {
+            if (delta && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta });
+          };
           for await (const event of synthStream) {
-            if (event.type === 'text_delta' && typeof event.delta === 'string' && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') {
-              broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta: event.delta });
-            }
+            if (event.type === 'text_delta' && typeof event.delta === 'string') publishEvidence(evidenceLive.push(event.delta));
           }
+          publishEvidence(evidenceLive.flush());
           const synthMsg = await synthStream.result();
           const synthText = (synthMsg.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n').trim();
           if (synthText.length >= 20 && !isTruncationArtifact(synthText) && !isIncompleteReply(synthText, false)) {
@@ -8953,7 +8984,10 @@ ${screenCorrection}`;
       const stillInProgress = declaredInProgressWithoutAction(toolCallsRecorded.map((t) => ({ tool: t.tool, status: t.status, args: t.args, isError: Boolean((t.result as { isError?: boolean } | undefined)?.isError) })), LOOKUP_ONLY);
       const lastModelCall = modelCalls[modelCalls.length - 1];
       const replyCutOff = !signal?.aborted && !isUnanswered && lastModelCall?.status === 'error' && Boolean(finalReply.trim());
-      const correction = auditPromises(finalReply, {
+      // Build 309 (output contract): when the request asks for text in the reply (a draft, a translation, a message to
+      // send yourself), the reply IS that text; "I will make it work" in a drafted email is the person's words to someone
+      // else, not Pandesh promising background work (master suite v2 MS-18-02). Operational turns are audited as before.
+      const correction = chatTextOnlyRequest && !asksToBuildOutsideChat ? null : auditPromises(finalReply, {
         activeWorker: hasActiveWorker(db, conversationId, attemptId),
         canNotify: capability.canNotify,
         notifyStatement: capability.statement,
@@ -9244,7 +9278,11 @@ ${screenCorrection}`;
         finalReply = `${finalReply.trimEnd()}\n\nCorrection: nothing was saved or changed in this turn — no tool carried this out, so it is not done.`;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_completion_corrected', {}, actor);
       }
-      const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, testsVerified, outputsVerified, skipKinds: chatTextOnlyRequest ? ['file'] : [] });
+      // Build 309: memory-operation claims are checked when a memory operation is in scope: the person asked for one
+      // (typed intent) or a memory/note tool was attempted (operation record). Plain conversation is not one.
+      const memoryOperationInScope = isMemorySaveIntent(requestText) || clearSaveRequest(requestText) !== null
+        || toolCallsRecorded.some((t) => /^(?:memory_\w+|create_note|update_note)$/.test(t.tool));
+      const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, testsVerified, outputsVerified, skipKinds: chatTextOnlyRequest ? ['file'] : [], memoryOperationInScope });
       for (const w of guarded.withheld) withheldKinds.add(w.kind);
       withheldCount += guarded.withheld.length;
       if (guarded.withheld.length > 0) {
