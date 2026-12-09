@@ -59,6 +59,12 @@ const TOOL_OBJECT_WORDS = 'reminders?|calendar events?|appointments?|invit(?:e|a
  * "nothing built"). The object may follow the verb within three words, or be the place the verb puts something.
  */
 const TOOL_OBJECT_OF_VERB = new RegExp('\\b(?:' + ACTION_VERB.source.slice(5, -3) + '|set|cancel|update|change|label|archive)\\s+(?:(?:an?|the|my|some|new|this|that|\\S+)\\s+){0,3}?(?:' + TOOL_OBJECT_WORDS + ')\\b|\\b(?:to|in|into|on|from)\\s+(?:my\\s+|the\\s+|our\\s+)?(?:calendar|gmail|tasks?|reminders?|inbox)\\b', 'i');
+/**
+ * The object can be a pronoun that stands for a tool object named earlier in the message ("check my reminders, then add
+ * one for 6 pm"). Only verbs that put something into a tool; "draft one" or "make it shorter" stay text.
+ */
+const PRONOUN_TOOL_OBJECT = /\b(?:add|create|set(?:\s+up)?|schedule|book)\s+(?:one|another|it|them)\b/i;
+const TOOL_OBJECT_NAMED = new RegExp('\\b(?:' + TOOL_OBJECT_WORDS + ')\\b', 'i');
 
 /** The destination is the reply: "just show me", "draft only", "show me what you would add". */
 const REPLY_DESTINATION = /\b(?:draft|text|wording|outline)\s+only\b|\b(?:just|only)\s+(?:show|tell|list|give|write)\b|\bshow me what\b|\b(?:explain(?:ing)?|explanation)\s+only\b|\bjust explain\b/i;
@@ -92,7 +98,7 @@ export function asksToMakeSomething(requestText: string): boolean {
   const text = original.replace(ARITHMETIC_ADD, ' sum ').replace(NEGATED_ACTION, ' ').replace(SAVE_MONEY, ' ').replace(MODIFIER_OF_TEXT, ' text ');
   if (!ACTION_VERB.test(text)) return false;
   if (REPLY_DESTINATION.test(original)) return false;
-  return PRODUCED_ARTIFACT.test(text) || CODE_INTO_FILE.test(text) || PATH_AS_DESTINATION.test(text) || PRODUCED_FILE.test(text) || (ACTS_ON.test(text) && PATH_OR_EXTENSION.test(text)) || SIDE_EFFECT.test(text) || TOOL_OBJECT_OF_VERB.test(text) || (ACTS_ON.test(text) && ARTIFACT_KIND.test(text));
+  return PRODUCED_ARTIFACT.test(text) || CODE_INTO_FILE.test(text) || PATH_AS_DESTINATION.test(text) || PRODUCED_FILE.test(text) || (ACTS_ON.test(text) && PATH_OR_EXTENSION.test(text)) || SIDE_EFFECT.test(text) || TOOL_OBJECT_OF_VERB.test(text) || (PRONOUN_TOOL_OBJECT.test(text) && TOOL_OBJECT_NAMED.test(text)) ||(ACTS_ON.test(text) && ARTIFACT_KIND.test(text));
 }
 
 /** A clause that asks how something is done, or for an explanation: the answer is the reply ("How do I set a reminder in Windows 11?"). */

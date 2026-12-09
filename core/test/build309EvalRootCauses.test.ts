@@ -54,6 +54,10 @@ describe('Build 309: a tool object counts only as the object of the verb', () =>
     expect(asksToMakeSomething('Create two tasks: buy milk and call Bob.')).toBe(true);
     expect(asksToMakeSomething('Schedule an appointment with Dr. Weber on Friday.')).toBe(true);
   });
+  it('a pronoun can stand for a tool object named earlier; text verbs stay text', () => {
+    expect(asksToMakeSomething('Check my reminders, then add one for today at 6 pm to water the plants.')).toBe(true);
+    expect(asksToMakeSomething('I got an appointment invite from the school. Draft one reply that accepts it.')).toBe(false);
+  });
 });
 
 describe('Build 309: a place named before a weather word must be right before it', () => {
