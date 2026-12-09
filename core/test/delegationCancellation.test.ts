@@ -69,8 +69,9 @@ beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'delegation-cancel-'));
   ws = path.join(dir, 'project');
   fs.mkdirSync(ws);
-  // Records its PID, then would write late.txt after 4 s and otherwise run for ever.
-  fs.writeFileSync(path.join(ws, 'slow.js'), "const fs = require('fs'); fs.writeFileSync('pid.txt', String(process.pid)); setTimeout(() => fs.writeFileSync('late.txt', 'continued after the stop'), 4000); setInterval(() => {}, 1000);\n");
+  // Records its PID, then would write late.txt after 20 s and otherwise run for ever. The stop lands in about 1.4 s
+  // locally; 20 s keeps the check about the stop, not about how fast the CI runner is (4 s raced on a slow runner).
+  fs.writeFileSync(path.join(ws, 'slow.js'), "const fs = require('fs'); fs.writeFileSync('pid.txt', String(process.pid)); setTimeout(() => fs.writeFileSync('late.txt', 'continued after the stop'), 20000); setInterval(() => {}, 1000);\n");
   db = openCoreDatabase(path.join(dir, 'core.db')).db;
   const broadcaster = new EventBroadcaster();
   executor = new Executor(db, broadcaster, { defaultModel: 'fake-model', dataDir: dir, defaultWorkingDirectory: ws });
@@ -133,6 +134,7 @@ describe('stopping a task stops what it delegated', () => {
     const pidFile = path.join(ws, 'pid.txt');
     await waitFor(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').length > 0, 45_000, "the child's command to start");
     const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    const commandStartedAt = Date.now();
     expect(isAlive(pid)).toBe(true);
     const child = db.get<{ id: string }>('SELECT a.id AS id FROM agent_handoffs h JOIN attempts a ON a.requestId = h.childRequestId WHERE h.parentAttemptId = ?', [attempt.id]);
     expect(child).toBeTruthy();
@@ -152,7 +154,8 @@ describe('stopping a task stops what it delegated', () => {
     expect(childStatus).toBe('cancelled');
     expect(db.all('SELECT toolName, status FROM tool_invocations WHERE attemptId IN (?, ?) AND status IN (\'pending\', \'running\')', [attempt.id, child!.id])).toEqual([]);
 
-    await new Promise((r) => setTimeout(r, 4_500));
+    // Wait past the moment the command would have written late.txt had it survived the stop.
+    await new Promise((r) => setTimeout(r, Math.max(0, commandStartedAt + 20_500 - Date.now())));
     expect(fs.existsSync(path.join(ws, 'late.txt'))).toBe(false);
     expect(model.calls.slice(callsAtStop).filter(isChild)).toEqual([]);
   }, 120_000);
