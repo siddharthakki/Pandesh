@@ -160,3 +160,27 @@ export function buildCapabilityBrief(options: {
 
   return { entries, text: lines.join('\n'), byCapability };
 }
+
+/**
+ * Build 310: the brief says "each line is a tool you may call", but a turn offers only the tools its request points at
+ * (chatToolSelection), so it listed tools the model could not see and then invited it to call them. This keeps the lines
+ * whose tools are offered on this call, keeps every NOT AVAILABLE line and the "installed but not drivable" line (they stop a
+ * promise), and drops the rest. request_tools adds the groups that are hidden.
+ */
+export function briefForOfferedTools(brief: string, offered: ReadonlySet<string>): string {
+  const header = 'WHAT PANDESH CAN DO RIGHT NOW (each line is a tool you may call):';
+  const items: string[] = [];
+  const rest: string[] = [];
+  for (const line of brief.split('\n')) {
+    if (line.startsWith('WHAT PANDESH CAN DO RIGHT NOW')) continue;
+    const m = /^- ([^:]+): (.+)$/.exec(line);
+    if (!m) { rest.push(line); continue; }
+    if (/^NOT AVAILABLE/.test(m[2]) || m[1].startsWith('installed on this PC')) { items.push(line); continue; }
+    const degraded = /\s- DEGRADED.*$/.exec(m[2])?.[0] ?? '';
+    const names = m[2].slice(0, m[2].length - degraded.length).split(',').map((n) => n.trim()).filter(Boolean);
+    const shown = names.filter((n) => offered.has(n));
+    if (shown.length > 0) items.push(`- ${m[1]}: ${shown.join(', ')}${degraded}`);
+  }
+  const hasTools = items.some((l) => !/^- [^:]+: NOT AVAILABLE/.test(l) && !l.startsWith('- installed on this PC'));
+  return [hasTools ? header.replace('each line is a tool you may call', 'tools you can call now; request_tools adds the rest') : 'WHAT PANDESH CAN DO RIGHT NOW:', ...items, ...rest].join('\n');
+}
