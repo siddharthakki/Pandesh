@@ -37,3 +37,18 @@ describe('a reply that says the task was not done (real-site test 2026-12-03)', 
     expect(IN_PAGE_BROWSER_STEP.test('browser_submit')).toBe(false);
   });
 });
+
+describe('words inside content the person asked for are not a failure (Build 311, live 2026-12-09)', () => {
+  it('a drafted email that says "I am unable to attend" is not "not done"', () => {
+    for (const reply of [
+      'Here is a draft:\n\nSubject: Tomorrow\n\nHi Anna,\n\nI am unable to attend the meeting on Friday. I could not find a free slot, sorry.\n\nBest,\nSam',
+      'Subject: Friday\n\nI am unable to attend the review. I cannot make it.',
+      '**Draft**\n> I am unable to attend and I could not get time off.',
+      'I am unable to attend, so please remove me from the list.',
+    ]) expect(replyAdmitsNotDone(reply), reply).toBe(false);
+  });
+  it('the model saying in its own opening sentence that the task failed still counts', () => {
+    expect(replyAdmitsNotDone('I am unable to find the search box. Here is what I tried.')).toBe(true);
+    expect(replyAdmitsNotDone('**I could not open the page.** The site returned an error.')).toBe(true);
+  });
+});

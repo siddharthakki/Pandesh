@@ -63,6 +63,35 @@ export async function freePandeshModelsOnOtherEngines(input: {
   return out;
 }
 
+/** An attempt row left in a live status with no claim and no update for this long is a leftover, not work in progress. */
+export const STALE_ATTEMPT_MS = 30 * 60_000;
+export interface LiveAttemptDb { get<T>(sql: string, params?: unknown[]): T | undefined }
+
+/**
+ * Build 311: is another Core attempt really running? The handover must not be blocked for ever by a row that was left in
+ * 'created' or 'running' (an app stop, an eval run): scratch had one 'created' attempt from the day before, so no model
+ * was ever handed over and an idle 27B stayed beside the 26B. A row counts only while its claim has not expired or it
+ * was updated within STALE_ATTEMPT_MS.
+ */
+export function otherLiveAttemptExists(db: LiveAttemptDb, attemptId: string, now: number = Date.now()): boolean {
+  const n = db.get<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM attempts WHERE status IN ('created', 'running', 'waiting_for_approval') AND id <> ? AND ((claimExpiresAt IS NOT NULL AND claimExpiresAt > ?) OR updatedAt > ?)",
+    [attemptId, new Date(now).toISOString(), new Date(now - STALE_ATTEMPT_MS).toISOString()],
+  )?.n ?? 0;
+  return n > 0;
+}
+
+/**
+ * Build 311: after an escalated chain ends, the escalation model (the 27B) is unloaded so the primary can load for the next
+ * turn and a simple chat does not stay on the slow warm model. Only Pandesh's approved models other than the primary, only
+ * when no other live attempt exists. Bounded; a failure is reported to the caller and never thrown.
+ */
+export async function releaseEscalationModel(input: { model: string; primary: string; adapter: EngineAdapter | undefined; otherAttemptsRunning: boolean; deadlineMs?: number }): Promise<'unloaded' | 'skipped' | 'failed'> {
+  if (input.otherAttemptsRunning || !input.adapter || input.model === input.primary || !isApprovedLocalModel(input.model)) return 'skipped';
+  const done = await withDeadline(input.adapter.unload(input.model), input.deadlineMs ?? HANDOVER_DEADLINE_MS);
+  return done?.outcome === 'ok' ? 'unloaded' : 'failed';
+}
+
 async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
   let timer: NodeJS.Timeout | undefined;
   try {

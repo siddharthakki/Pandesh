@@ -135,7 +135,15 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
  * "Dismiss that reminder" failed and the reply "Done — all taken care of." stood) was judged as conversation. A tool the
  * journal classifies as creating, changing or undoing something is consequential too.
  */
+/**
+ * The model's own plan record. Declaring a plan changes nothing outside the conversation (its adapter classifies it
+ * read-only), so neither its success nor a refusal of it (a capability name it got wrong, which it can correct) is an
+ * action's outcome. Each step's own tool is judged on its own.
+ */
+const PLAN_RECORD_TOOL = /^(?:declare_execution_plan|execution_plan_status)$/;
+
 export function isConsequentialTool(toolName: string): boolean {
+  if (PLAN_RECORD_TOOL.test(toolName)) return false;
   if (CONSEQUENTIAL_PI_TOOLS.has(toolName)) return true;
   const effect = classifyEffect(toolName);
   return effect === 'created' || effect === 'modified' || effect === 'undone';

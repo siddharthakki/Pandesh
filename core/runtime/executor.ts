@@ -28,6 +28,10 @@ import { settleOwnerGone } from '../domain/ownerSettlement';
 import { settleIdleCapabilityAnchorsForConversation } from '../domain/bootReconciliation';
 import { acquireFence, renewFenceLease } from '../domain/fence';
 import { getRequest } from '../domain/requests';
+import { forgetResidentModel } from './ollamaResidency';
+import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
+import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
+import { otherLiveAttemptExists, releaseEscalationModel } from './inference/engineHandover';
 import { maybeEscalate, startAcceptedCloudOffer, type InstalledModel, type ResidentModel } from './escalation';
 import { classifyAttemptLane, interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
 import { getAttemptContext } from '../domain/attemptContext';
@@ -877,8 +881,28 @@ export class RuntimeExecutor {
         return;
       }
       const escalated = await maybeEscalate(escalationDeps, attemptId);
-      if (escalated) await this.execute(escalated.id, options);
+      if (escalated) {
+        await this.execute(escalated.id, options);
+        await this.releaseEscalationModel(escalated.id);
+      }
     }
+  }
+
+  /**
+   * Build 311: the end of an escalated chain. The escalation model (the 27B) is unloaded so the primary loads for the next
+   * turn (live 2026-12-09: a simple chat after an escalation stayed on the 27B, 267 s, because it was the warm model).
+   */
+  private async releaseEscalationModel(attemptId: string): Promise<void> {
+    try {
+      const context = getAttemptContext(this.db, attemptId);
+      if (context.selectedProvider !== 'ollama') return;
+      const result = await releaseEscalationModel({
+        model: context.selectedModel, primary: AUTO_PRIMARY_MODEL, adapter: getActiveInferenceCoordinator()?.engine('ollama'),
+        otherAttemptsRunning: otherLiveAttemptExists(this.db, attemptId),
+      });
+      if (result === 'unloaded') forgetResidentModel(context.selectedModel);
+      if (result !== 'skipped') this.mutate(() => recordRuntimeEvent(this.db, { domain: 'attempt', entityId: attemptId, eventType: 'escalation_model_released', actor: CORE_ACTOR, metadata: { model: context.selectedModel, result } }));
+    } catch { /* the turn's outcome is already durable */ }
   }
 
   private async runChat(attemptId: string, fenceToken: string, signal: AbortSignal): Promise<void> {

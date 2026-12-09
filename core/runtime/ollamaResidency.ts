@@ -42,6 +42,8 @@ export function isKnownResident(model: string, options: { baseUrl?: string; numC
   return until !== undefined && until > (options.now ?? Date.now());
 }
 export function forgetResidentNotes(): void { residentUntil.clear(); }
+/** Build 311: a model Pandesh just unloaded is no longer known resident, whatever context it was noted with. */
+export function forgetResidentModel(model: string): void { for (const key of [...residentUntil.keys()]) if (key.split('|')[1] === model) residentUntil.delete(key); }
 
 export interface ResidencyResult {
   ok: boolean;

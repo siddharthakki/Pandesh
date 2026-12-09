@@ -61,6 +61,37 @@ export interface DeclaredPlan {
   privacy: string;
 }
 
+function knownCapabilities(registry: GovernedCapabilityRegistry): string[] {
+  return [...new Set(registry.definitions().map((definition) => registry.classify(definition.name)?.capabilityId).filter((id): id is string => Boolean(id)))].sort();
+}
+
+const squash = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+/**
+ * What a step's "capability" means. The model often writes a TOOL name (list_directory) or a spelling variant
+ * (File-System) where a capability id belongs. Both name something Pandesh really has, so they are resolved to the
+ * capability that owns it instead of refusing the plan. A name that matches nothing returns the nearest ids.
+ */
+export function resolveCapability(registry: GovernedCapabilityRegistry, wanted: string): { id: string | null; suggestions: string[] } {
+  const known = knownCapabilities(registry);
+  if (known.includes(wanted)) return { id: wanted, suggestions: [] };
+  const key = squash(wanted);
+  const bySpelling = known.filter((id) => squash(id) === key);
+  if (bySpelling.length === 1) return { id: bySpelling[0], suggestions: [] };
+  const owners = new Set<string>();
+  for (const definition of registry.definitions()) {
+    if (definition.name === wanted || squash(definition.name) === key) {
+      const owner = registry.classify(definition.name)?.capabilityId;
+      if (owner) owners.add(owner);
+    }
+  }
+  if (owners.size === 1) return { id: [...owners][0], suggestions: [] };
+  const suggestions = known
+    .filter((id) => key.length >= 3 && (squash(id).includes(key) || key.includes(squash(id))))
+    .slice(0, 3);
+  return { id: null, suggestions };
+}
+
 /** The tools a capability owns, so an invocation can satisfy a step. */
 function toolsOfCapability(registry: GovernedCapabilityRegistry, capabilityId: string): string[] {
   return registry.definitions()
@@ -179,16 +210,19 @@ export function createExecutionPlanAdapter(options: ExecutionPlanOptions): Gover
     for (const [index, raw] of rawSteps.entries()) {
       const step = (raw ?? {}) as Record<string, unknown>;
       const title = typeof step.title === 'string' ? step.title.trim() : '';
-      const capability = typeof step.capability === 'string' ? step.capability.trim() : '';
+      let capability = typeof step.capability === 'string' ? step.capability.trim() : '';
       if (!title) return failure(`step ${index + 1} needs a title`, 'invalid_arguments');
       if (!capability) return failure(`step ${index + 1} needs the capability it uses`, 'invalid_arguments');
       // The capability must exist AND be usable right now. A plan that names
       // something that cannot run is refused BEFORE anything runs, so nobody
       // watches half a plan execute.
-      const owned = registry.definitions().some((definition) => registry.classify(definition.name)?.capabilityId === capability);
-      if (!owned) {
-        return failure(`step ${index + 1} ("${title}") needs the capability "${capability}", which Pandesh does not have. Known capabilities: ${[...new Set(registry.definitions().map((definition) => registry.classify(definition.name)?.capabilityId).filter(Boolean))].sort().join(', ')}.`, 'plan_capability_unknown');
+      const resolved = resolveCapability(registry, capability);
+      if (!resolved.id) {
+        const known = knownCapabilities(registry);
+        const near = resolved.suggestions.length ? ` Closest: ${resolved.suggestions.join(', ')}.` : '';
+        return failure(`step ${index + 1} ("${title}") names the capability "${capability}", which is not a capability id. Nothing was started and nothing is wrong with the request: call declare_execution_plan again and put one of these ids in "capability" (a tool name such as list_directory is accepted too): ${known.join(', ')}.${near}`, 'plan_capability_unknown');
       }
+      capability = resolved.id;
       const state = health[capability];
       if (state && state.state !== 'available' && state.state !== 'degraded') {
         return failure(`step ${index + 1} ("${title}") needs "${capability}", which is ${state.state}${state.reason ? `: ${state.reason}` : ''}. Nothing was started; fix that first or plan something else.`, 'plan_capability_unavailable');

@@ -74,6 +74,42 @@ describe('the execution plan', () => {
     db.close();
   });
 
+  it('resolves a tool name or a spelling variant in "capability" to the capability that owns it (Build 311)', async () => {
+    const db = openDb();
+    const registry = new GovernedCapabilityRegistry().register(capability('filesystem', 'list_directory')).register(capability('image-studio', 'image_generate'));
+    const adapter = createExecutionPlanAdapter({ db, registry });
+    const result = await adapter.run({
+      name: 'declare_execution_plan',
+      arguments: {
+        goal: 'plan a folder tidy-up',
+        steps: [
+          { title: 'List the folder', capability: 'list_directory' },
+          { title: 'Make a picture', capability: 'Image_Studio' },
+        ],
+      },
+    }, {});
+    expect(result.status).toBe('succeeded');
+    const steps = JSON.parse(result.output).steps as Array<{ capability: string }>;
+    expect(steps.map((step) => step.capability)).toEqual(['filesystem', 'image-studio']);
+    db.close();
+  });
+
+  it('answers an unknown capability with the valid ids and says nothing was started (Build 311)', async () => {
+    const db = openDb();
+    const registry = new GovernedCapabilityRegistry().register(capability('filesystem', 'list_directory')).register(capability('browser', 'browser_open_site'));
+    const adapter = createExecutionPlanAdapter({ db, registry });
+    const result = await adapter.run({
+      name: 'declare_execution_plan',
+      arguments: { goal: 'x', steps: [{ title: 'Do it', capability: 'file' }] },
+    }, {});
+    expect(result.status).toBe('failed');
+    expect(result.resultCategory).toBe('plan_capability_unknown');
+    expect(result.output).toContain('browser, filesystem');
+    expect(result.output).toContain('Closest: filesystem');
+    expect(result.output).toContain('Nothing was started');
+    db.close();
+  });
+
   it('refuses a plan whose capability is not available right now', async () => {
     const db = openDb();
     const registry = new GovernedCapabilityRegistry()
@@ -184,5 +220,40 @@ describe('the execution plan', () => {
     expect(truth[0].status).toBe('succeeded');
     expect(truth[0].evidence).toBe('browser_open_site');
     db.close();
+  });
+});
+
+describe('a refused plan declaration is not a failed action (Build 311)', () => {
+  const refusedPlan = {
+    tool: 'declare_execution_plan',
+    status: 'completed',
+    result: { isError: true, content: [{ type: 'text', text: 'NOT DONE (plan_capability_unknown): step 1 names the capability "list_directory", which is not a capability id.' }] },
+  };
+
+  it('does not make a plan-only turn "NOT DONE", and the plan record is not an action', async () => {
+    const { evaluateTurnOutcome, isConsequentialTool } = await import('../runtime/turnOutcome');
+    expect(isConsequentialTool('declare_execution_plan')).toBe(false);
+    expect(isConsequentialTool('execution_plan_status')).toBe(false);
+    const outcome = evaluateTurnOutcome([refusedPlan]);
+    expect(outcome.verdict).toBe('conversational');
+    expect(outcome.refused).toEqual([]);
+    expect(outcome.failed).toEqual([]);
+  });
+
+  it('a successful plan declaration alone is not a performed action either', async () => {
+    const { evaluateTurnOutcome } = await import('../runtime/turnOutcome');
+    const outcome = evaluateTurnOutcome([{ tool: 'declare_execution_plan', status: 'completed', result: { content: [{ type: 'text', text: '{"planId":"x"}' }] } }]);
+    expect(outcome.verdict).toBe('conversational');
+    expect(outcome.performed).toEqual([]);
+  });
+
+  it('a real refused action in the same turn is still NOT DONE', async () => {
+    const { evaluateTurnOutcome } = await import('../runtime/turnOutcome');
+    const outcome = evaluateTurnOutcome([
+      refusedPlan,
+      { tool: 'write_file', status: 'completed', result: { isError: true, content: [{ type: 'text', text: 'NOT DONE: the user declined this action, so nothing was done.' }] } },
+    ]);
+    expect(outcome.verdict).toBe('unverified');
+    expect(outcome.refused).toEqual(['write_file']);
   });
 });
