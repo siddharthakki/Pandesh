@@ -97,7 +97,7 @@ describe('a turn on a configured OpenAI-compatible engine', () => {
     expect(engine.calls[0].tools).toContain('calculate');
     // Build 250: the model is told from Core which model and engine it runs on (production: it could not name itself).
     const firstUser = JSON.stringify(engine.calls[0].messages.find((m) => m.role === 'user')?.content ?? '');
-    expect(firstUser).toContain('MODEL IN USE (from Pandesh Core, exact): this turn runs on the model \\"qwen-3b\\" via the local engine fakeswap on this PC');
+    expect(firstUser).toContain('MODEL IN USE (Core, exact): \\"qwen-3b\\" via the local engine fakeswap on this PC');
     const runs = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tool_invocations WHERE attemptId = ? AND toolName = 'calculate' AND status = 'succeeded'", [att.id])!.n;
     expect(runs).toBe(1);
     const calls = events.filter((e) => e.eventType === 'model_call').map((e) => JSON.parse(e.metadata) as { engine?: string; model?: string });

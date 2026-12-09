@@ -242,6 +242,7 @@ const ACT_ON_PC_START = /^\s*(?:please\s+|pls\s+|can you\s+|could you\s+)?(?:ope
 /** Words that name a thing the plain-chat trim must not hide tools from: files, this PC, apps, the user's mail, calendar, tasks and stored facts. */
 const NOT_PLAIN_THING = /\b(?:this|these|those|here|there|files?|folders?|directory|disk|drives?|pc|computer|machine|screen|window|windows|app|apps|project|projects|e-?mails?|mail|calendar|remember|remind\w*|notes?|tasks?|saved|stored|installed|running|desktop|document|documents)\b/i;
 const PLAIN_CHAT_MAX_WORDS = 80;
+const POSSESSIVE = /\b(?:my|our|mine)\b/i;
 /** A first-person statement (no question mark anywhere): with automatic learning on it may state a lasting fact, so the memory tools are offered. */
 function statesAboutSelf(text: string): boolean {
   return /\b(?:i|i'm|i've|i'd|my|mine|we|our)\b/i.test(text) && !/\?/.test(text);
@@ -415,6 +416,9 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
       if (g && !matched.has(g)) matched.set(g, 'recent_tool');
     }
   }
+  // Build 310: "When does my rice supplier deliver?" asks about the user's own things (notes, Second Brain), so a possessive still points
+  // at the personal tools, unless the message carries its own figures ("my shift was 9:45 to 13:00": a number, or suppliesItsOwnData).
+  if (!matched.has('personal') && POSSESSIVE.test(input.requestText) && !/\d/.test(input.requestText) && !suppliesItsOwnData(input.requestText)) matched.set('personal', 'request');
   if (input.learningOn && !matched.has('memory') && (matched.has('personal') || statesAboutSelf(input.requestText))) matched.set('memory', 'request');
   // Managing mail needs the reading tools too (find the message, then draft or sort).
   if (matched.has('email_manage') && !matched.has('email')) matched.set('email', matched.get('email_manage')!);

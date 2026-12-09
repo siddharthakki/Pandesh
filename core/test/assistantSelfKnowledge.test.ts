@@ -94,8 +94,8 @@ describe('the permission modes section of the system prompt', () => {
     for (const q of ['what is the weather tomorrow', 'summarise this PDF', 'who are you']) expect(asksAboutPermissions(q), q).toBe(false);
 
     const brief = permissionModesPromptSection({ mode: 'ask', authorizations: [] }, undefined, { brief: true });
-    expect(brief).toMatch(/^PERMISSION MODE: this conversation is in Ask permission/);
-    expect(brief).toMatch(/Auto \(governed: .+for up to 24 hours, revocable\) and Plan only/);
+    expect(brief).toMatch(/^PERMISSION MODE: Ask permission/);
+    expect(brief).toMatch(/Other modes: Auto and Plan only; only the user switches them/);
     expect(brief).toMatch(/permission menu next to the model menu/);
     expect(brief.length).toBeLessThan(500);
     // Outside Ask the model gets the full facts, so it can explain what is in force.

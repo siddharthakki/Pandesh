@@ -505,3 +505,14 @@ describe('Build 310: a conversation\'s tool set only grows, in a stable order (p
     expect([...mergeStickyTools(new Set(['a']), ['gone', 'a'], () => 10, (n) => n !== 'gone')]).toEqual(['a']);
   });
 });
+
+describe('Build 310: a possessive question about the user\'s own things still reaches the personal tools', () => {
+  const names = [...ALL, 'personal_overview', 'search_second_brain', 'activity_report'];
+  const off = (requestText: string) => selectChatTools(names, { requestText, capabilities: CAPS }).offered;
+  it('"When does my rice supplier deliver?" offers search_second_brain; a message that carries its own figures does not', () => {
+    expect(off('When does my rice supplier deliver?').has('search_second_brain')).toBe(true);
+    expect(off('What is my favourite colour?').has('personal_overview')).toBe(true);
+    expect(off('My shift was 9:45 to 13:00. How long?').has('search_second_brain')).toBe(false);
+    expect(off('I worked 9:45 to 13:00 and 14:00 to 18:15. How long?').has('search_second_brain')).toBe(false);
+  });
+});
