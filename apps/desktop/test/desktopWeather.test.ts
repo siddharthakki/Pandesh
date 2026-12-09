@@ -79,7 +79,10 @@ describe('Desktop governed weather', () => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
-  it('asks for a location rather than guessing one when the question has none', async () => {
+  // Build 309: with no place known the host no longer stops the turn with "Which location?" (master suite v2: picnic and
+  // winter-tyre questions stuck on it). It neither guesses a place nor answers; the message goes to the model, which has
+  // get_weather. The mock client here has no chat path, so that hand-off may fail; it must never be a weather lookup.
+  it('never guesses a location when the question has none; the message goes to the model', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-weather-session-nolocation-'));
     const dispatchCapability = vi.fn();
     const host = new DesktopSession({ productRoot: process.cwd(), dataDir });
@@ -89,11 +92,10 @@ describe('Desktop governed weather', () => {
 
     const events: Array<{ kind?: string; text?: string }> = [];
     host.onEvent((event) => events.push(event));
-    const submitted = await host.submitTask('what is the weather like today');
-    expect(submitted.model).toBe('weather');
+    const submitted = await host.submitTask('what is the weather like today').catch(() => null);
+    expect(submitted?.model).not.toBe('weather');
     expect(dispatchCapability).not.toHaveBeenCalled();
-    expect(events.some((e) => e.kind === 'result' && /which location/i.test(e.text ?? ''))).toBe(true);
-    expect(events.some((e) => e.kind === 'error')).toBe(false);
+    expect(events.some((e) => e.kind === 'result' && /which location/i.test(e.text ?? ''))).toBe(false);
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
@@ -144,40 +146,10 @@ describe('Desktop governed weather', () => {
 
     const events: Array<{ kind?: string; text?: string }> = [];
     host.onEvent((event) => events.push(event));
-    await host.submitTask('will it rain?');
+    // The old place is forgotten: no second lookup for Ulm. With no place the message goes to the model (Build 309).
+    await host.submitTask('will it rain?').catch(() => undefined);
     expect(dispatchCapability).toHaveBeenCalledTimes(1);
-    expect(events.some((e) => e.kind === 'result' && /which location/i.test(e.text ?? ''))).toBe(true);
-    fs.rmSync(dataDir, { recursive: true, force: true });
-  });
-
-  it('treats a bare place-name reply to "Which location?" as the answer', async () => {
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-weather-session-bareanswer-'));
-    const dispatchCapability = vi.fn().mockResolvedValueOnce({
-      outcome: 'executed', attemptId: 'attempt-weather',
-      toolInvocation: { status: 'succeeded', evidence: { output: 'Ulm, Baden-Württemberg, Germany: clear sky, 18°C, humidity 55%' } },
-    });
-    const host = new DesktopSession({ productRoot: process.cwd(), dataDir });
-    const internal = host as unknown as { client: unknown; coreState: string };
-    internal.client = { createConversation: async () => ({ id: 'conversation-weather-bareanswer' }), dispatchCapability };
-    internal.coreState = 'connected';
-
-    // "what is the weather today" has no location -> Jarvis asks which one.
-    await host.submitTask('what is the weather today');
-    expect(dispatchCapability).not.toHaveBeenCalled();
-
-    // The natural reply to a direct question is just the place name, with
-    // no weather keyword of its own — this must not fall through to
-    // ordinary chat.
-    const events: Array<{ kind?: string; text?: string }> = [];
-    host.onEvent((event) => events.push(event));
-    const submitted = await host.submitTask('in Ulm');
-    expect(submitted.model).toBe('weather');
-    expect(dispatchCapability).toHaveBeenCalledTimes(1);
-    expect(dispatchCapability.mock.calls[0][0]).toMatchObject({
-      toolName: 'get_weather',
-      arguments: { location: 'Ulm' },
-    });
-    expect(events.some((e) => e.kind === 'result' && /clear sky/i.test(e.text ?? ''))).toBe(true);
+    expect(events.some((e) => e.kind === 'result' && /ulm/i.test(e.text ?? ''))).toBe(false);
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
@@ -192,7 +164,7 @@ describe('Desktop governed weather', () => {
     };
     internal.coreState = 'connected';
 
-    await host.submitTask('what is the weather today');
+    await host.submitTask('what is the weather today').catch(() => undefined);
     // A genuinely unrelated follow-up must not be swallowed as a "location"
     // and dispatched as a (wrong) weather lookup. It may still fail deeper
     // in the ordinary chat pipeline here (the mock client is intentionally
