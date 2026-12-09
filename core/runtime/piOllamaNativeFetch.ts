@@ -27,6 +27,8 @@ export interface OllamaCallMetrics {
   outputTokens: number;
   generationMs: number;
   loadMs: number;
+  /** Build 310: prompt tokens Ollama served from its prompt cache (prompt_eval_cached_count). */
+  cachedTokens?: number;
   /** Request sent to first streamed token (content, thinking or tool call). */
   firstTokenMs: number | null;
   totalMs: number;
@@ -372,7 +374,7 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
             const frame = raw as {
               error?: unknown; done?: boolean; done_reason?: string;
               message?: { content?: string; thinking?: string; tool_calls?: Array<{ function?: { name?: string; arguments?: unknown } }> };
-              prompt_eval_count?: number; prompt_eval_duration?: number; eval_count?: number; eval_duration?: number; load_duration?: number;
+              prompt_eval_count?: number; prompt_eval_cached_count?: number; prompt_eval_duration?: number; eval_count?: number; eval_duration?: number; load_duration?: number;
             };
             if (frame.error) throw new Error(String(frame.error));
             const msg = frame.message;
@@ -430,6 +432,7 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
               metrics.outputTokens = frame.eval_count ?? 0;
               metrics.generationMs = Math.round((frame.eval_duration ?? 0) / 1e6);
               metrics.loadMs = Math.round((frame.load_duration ?? 0) / 1e6);
+              if (typeof frame.prompt_eval_cached_count === 'number') metrics.cachedTokens = frame.prompt_eval_cached_count;
               if (frame.done_reason) metrics.finishReason = frame.done_reason;
               if (contextExhausted(metrics.promptTokens, metrics.outputTokens, numCtx)) metrics.contextExhausted = true;
               const finish = metrics.toolCalls ? 'tool_calls' : frame.done_reason === 'length' ? 'length' : 'stop';

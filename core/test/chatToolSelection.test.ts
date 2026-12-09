@@ -62,9 +62,10 @@ describe('base set', () => {
     }
     for (const text of ['open notepad', 'rename report.txt to old.txt', 'show me what is in downloads']) expect(offered(text).has('open_app') || offered(text).has('move_file'), text).toBe(true);
   });
-  it('a question with no tool group gets only the base tools and the capabilities the bridge chose', () => {
+  it('a question with no tool group gets only the knowledge tools and the capabilities the bridge chose (Build 310: arithmetic and rewriting are chat)', () => {
     const o = offered('Please add 17 and 23 and put the answer in a sentence.');
-    for (const n of BASE_TOOLS) expect(o.has(n)).toBe(true);
+    for (const n of ['request_tools', 'resolve_time', 'calculate', 'memory_recall']) expect(o.has(n), n).toBe(true);
+    for (const n of ['list_directory', 'read_file', 'write_file', 'search_files', 'update_task_outcome', 'open_app', 'move_file', 'navigate_to']) expect(o.has(n), n).toBe(false);
     for (const n of ['gmail_search', 'calendar_create_event', 'memory_remember', 'wish_order', 'dev_stories_plan', 'print_test_page', 'ollama_list_models', 'pc_capability_inventory', 'image_generate']) expect(o.has(n)).toBe(false);
     expect(o.has('get_weather')).toBe(true); // selected by the bridge for this request
     expect(o.size).toBeLessThan(ALL.length / 2);
@@ -366,5 +367,152 @@ describe('a request to run a command or install a package reaches the terminal (
     for (const text of ['What is the capital of Australia?', 'run a simulation of a queue with two counters', 'what is on my calendar tomorrow?']) {
       expect(groupsForText(text).has('coding'), text).toBe(false);
     }
+  });
+});
+
+describe('Build 310: Google Drive and Google Tasks tools belong to groups (they were offered on every turn, ~1,480 tokens)', () => {
+  const G = ['drive_search', 'drive_read_file', 'google_tasks_list', 'google_tasks_create', 'google_tasks_complete'];
+  const names = [...ALL, ...G, 'some_future_tool'];
+  const off = (requestText: string) => selectChatTools(names, { requestText, capabilities: CAPS }).offered;
+  it('a physics question and arithmetic offer none of them', () => {
+    for (const text of ['Is lightning hotter than the Sun?', 'I worked 9:45 to 13:00 and 14:00 to 18:15. How long?', 'Rewrite this sentence to sound friendlier.']) {
+      const o = off(text);
+      for (const t of G) expect(o.has(t), `${text} -> ${t}`).toBe(false);
+    }
+  });
+  it('Drive wording offers the Drive tools', () => {
+    for (const text of ['find the lease in my Google Drive', 'search Drive for the expenses sheet', 'look in my drive for the invoice']) {
+      expect(off(text).has('drive_search'), text).toBe(true);
+      expect(off(text).has('drive_read_file'), text).toBe(true);
+    }
+  });
+  it('task wording offers the Google Tasks tools', () => {
+    for (const text of ['add a task: buy milk', 'what is on my Google Tasks list?', 'mark the dentist task as done']) {
+      expect(off(text).has('google_tasks_create'), text).toBe(true);
+      expect(off(text).has('google_tasks_list'), text).toBe(true);
+    }
+  });
+  it('a follow-up after a Drive turn keeps the Drive tools (carry-over by recent tool)', () => {
+    expect(selectChatTools(names, { requestText: 'and open the second one', capabilities: CAPS, recentToolNames: ['drive_search'] }).offered.has('drive_read_file')).toBe(true);
+  });
+  it('the unknown-tool rule still holds: a tool this module does not know is always offered', () => {
+    expect(off('Is lightning hotter than the Sun?').has('some_future_tool')).toBe(true);
+  });
+  it('a hidden Drive tool is reachable: it maps to a group request_tools can add', () => {
+    expect(toolsInGroups(names, ['documents'])).toContain('drive_search');
+    expect(toolsInGroups(names, ['projects'])).toContain('google_tasks_complete');
+  });
+});
+
+describe('Build 310: a pronoun is not a request about the user\'s records, and the plain-chat trim follows what is asked, not how long it is', () => {
+  const PERSONAL = ['personal_overview', 'search_second_brain', 'activity_report'];
+  const names = [...ALL, ...PERSONAL];
+  const off = (requestText: string, extra: Partial<Parameters<typeof selectChatTools>[1]> = {}) => selectChatTools(names, { requestText, capabilities: CAPS, ...extra }).offered;
+  const FILE_AND_TASK_TOOLS = ['list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'find_files', 'update_task_outcome', 'update_plan', 'open_app', 'move_file', 'copy_file', 'navigate_to', 'get_system_info'];
+  it('the personal group is not selected by I, my, me, we, our or us', () => {
+    for (const text of ['I worked 9:45 to 13:00 and 14:00 to 18:15. How long?', 'my sister is taller than me', 'we are four people, split 120 euro evenly', 'tell us a joke']) {
+      expect(groupsForText(text).has('personal'), text).toBe(false);
+    }
+  });
+  it('words about the user\'s records still select it', () => {
+    for (const text of ['what are my priorities this week?', 'what did you finish yesterday?', 'list my overdue deadlines', 'what is in my second brain about the lease?', 'what do you know about my goals?']) {
+      expect(groupsForText(text).has('personal'), text).toBe(true);
+      expect(off(text).has('personal_overview'), text).toBe(true);
+    }
+  });
+  it('chat of any length or wording gets the four knowledge tools: no file, task, plan or navigation tools', () => {
+    for (const text of [
+      'I worked 9:45 to 13:00 and 14:00 to 18:15. How long?',
+      'Add 10% extra.',
+      'Make it suitable for a child.',
+      'Put them in order of importance, most urgent first, and keep each line short.',
+      'Rewrite that so it sounds friendlier but still professional, in about three sentences.',
+      'Is lightning hotter than the Sun?',
+    ]) {
+      const o = off(text);
+      for (const n of ['request_tools', 'resolve_time', 'calculate', 'memory_recall']) expect(o.has(n), `${text} ${n}`).toBe(true);
+      for (const n of [...FILE_AND_TASK_TOOLS, ...PERSONAL]) expect(o.has(n), `${text} ${n}`).toBe(false);
+    }
+  });
+  it('requests that act on a file, the PC or an app keep the base tools', () => {
+    for (const text of ['create a file notes.txt with my shopping list', 'open notepad', 'rename that to old', 'delete the old logs', 'read the contract and tell me the notice period', 'Write a Python script that sorts a list and save it as sort.py', 'check this folder for duplicates', 'send this to my phone']) {
+      const o = off(text);
+      expect(o.has('list_directory') || o.has('write_file') || o.has('open_app') || o.has('move_file') || o.has('read_file'), text).toBe(true);
+    }
+  });
+  it('a follow-up to a file task keeps its tools (carry-over still wins over the trim)', () => {
+    expect(off('make it shorter', { previousUserText: 'summarise D:/docs/lease.pdf', recentToolNames: ['read_file'] }).has('read_file')).toBe(true);
+  });
+  it('learning on: a first-person statement still offers the memory tools, a first-person question does not', () => {
+    expect(off('just so you know, my PC has an RTX 3090', { learningOn: true }).has('memory_remember')).toBe(true);
+    expect(off('I worked 9:45 to 13:00 and 14:00 to 18:15. How long?', { learningOn: true }).has('memory_remember')).toBe(false);
+    expect(off('just so you know, my PC has an RTX 3090').has('memory_remember')).toBe(false);
+  });
+});
+
+describe('Build 310: request_tools stays discoverable but short', () => {
+  it('every group has a label of at most eight words', async () => {
+    const { TOOL_GROUPS } = await import('../runtime/chatToolSelection');
+    for (const [g, spec] of Object.entries(TOOL_GROUPS)) {
+      expect(spec.short.split(/\s+/).length, g).toBeLessThanOrEqual(8);
+      expect(spec.short.length, g).toBeGreaterThan(5);
+    }
+  });
+  it('the description lists every addable group and stays under 2,000 characters; the empty-list call returns every full purpose', async () => {
+    const { TOOL_GROUPS, describeRequestTools, listRequestToolGroups } = await import('../runtime/chatToolSelection');
+    const all = Object.keys(TOOL_GROUPS);
+    const d = describeRequestTools(all);
+    for (const g of all) expect(d).toContain(`${g} (`);
+    expect(d.length).toBeLessThan(2000);
+    const full = listRequestToolGroups(all);
+    for (const g of all) expect(full).toContain(`${g}: ${TOOL_GROUPS[g].purpose}`);
+  });
+  it('the description is byte-stable for a given hidden set', async () => {
+    const { describeRequestTools } = await import('../runtime/chatToolSelection');
+    expect(describeRequestTools(['pc', 'email'])).toBe(describeRequestTools(['pc', 'email']));
+  });
+});
+
+describe('Build 310: a conversation\'s tool set only grows, in a stable order (prompt-cache stability)', () => {
+  it('offerActiveTools keeps the order in which the names joined the offered set, so a later addition lands last', () => {
+    const ctx = { tools: ['a', 'b', 'c', 'd', 'e'].map((name) => ({ name })) };
+    const offered = new Set(['c', 'a']);
+    expect(offerActiveTools(ctx, offered).tools!.map((t) => t.name)).toEqual(['c', 'a']);
+    offered.add('b'); // request_tools adds a group during the turn
+    expect(offerActiveTools(ctx, offered).tools!.map((t) => t.name)).toEqual(['c', 'a', 'b']);
+    expect(offerActiveTools(ctx, new Set(['zzz'])).tools).toEqual([]);
+  });
+  it('keeps earlier tools in their old order and appends the new ones', async () => {
+    const { mergeStickyTools } = await import('../runtime/chatToolSelection');
+    const size = () => 400;
+    const merged = mergeStickyTools(new Set(['calculate', 'resolve_time', 'gmail_search']), ['resolve_time', 'calculate', 'memory_recall'], size, () => true);
+    expect([...merged]).toEqual(['resolve_time', 'calculate', 'memory_recall', 'gmail_search']);
+  });
+  it('the same selection twice gives the identical list (no change, so the cache holds)', async () => {
+    const { mergeStickyTools } = await import('../runtime/chatToolSelection');
+    const first = [...mergeStickyTools(new Set(['b', 'a', 'c']), undefined, () => 10, () => true)];
+    const second = [...mergeStickyTools(new Set(['a', 'b', 'c']), first, () => 10, () => true)];
+    expect(second).toEqual(first);
+  });
+  it('drops earlier tools when keeping them would add more than the allowance (a small turn after a big one stays small)', async () => {
+    const { mergeStickyTools, STICKY_EXTRA_CHARS } = await import('../runtime/chatToolSelection');
+    const big = Array.from({ length: 30 }, (_, i) => `tool_${i}`);
+    const merged = mergeStickyTools(new Set(['calculate']), big, () => STICKY_EXTRA_CHARS / 10, () => true);
+    expect([...merged]).toEqual(['calculate']);
+  });
+  it('never offers a tool that no longer exists', async () => {
+    const { mergeStickyTools } = await import('../runtime/chatToolSelection');
+    expect([...mergeStickyTools(new Set(['a']), ['gone', 'a'], () => 10, (n) => n !== 'gone')]).toEqual(['a']);
+  });
+});
+
+describe('Build 310: a possessive question about the user\'s own things still reaches the personal tools', () => {
+  const names = [...ALL, 'personal_overview', 'search_second_brain', 'activity_report'];
+  const off = (requestText: string) => selectChatTools(names, { requestText, capabilities: CAPS }).offered;
+  it('"When does my rice supplier deliver?" offers search_second_brain; a message that carries its own figures does not', () => {
+    expect(off('When does my rice supplier deliver?').has('search_second_brain')).toBe(true);
+    expect(off('What is my favourite colour?').has('personal_overview')).toBe(true);
+    expect(off('My shift was 9:45 to 13:00. How long?').has('search_second_brain')).toBe(false);
+    expect(off('I worked 9:45 to 13:00 and 14:00 to 18:15. How long?').has('search_second_brain')).toBe(false);
   });
 });

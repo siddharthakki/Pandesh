@@ -893,9 +893,11 @@ export function permissionPromptState(db: CoreDatabase, attemptIds: Array<string
 }
 
 /** One prompt line for Auto folders and "search this PC", or ''. */
-function folderScopedPromptLine(current: PermissionPromptState): string {
+function folderScopedPromptLine(current: PermissionPromptState, workspace?: string | null): string {
   const parts: string[] = [];
-  if (current.autoFolders?.length) parts.push(`Auto folders (the user set these; inside them you may create, change, move, copy files and run commands without a card; installs, network commands, permanent deletes, sending and anything outside the folder still ask): ${current.autoFolders.join('; ')}.`);
+  // Build 310: in the brief form only the Auto folders around the selected folder are listed (enforcement is in code either way); the full form lists all.
+  const folders = workspace === undefined ? current.autoFolders : (current.autoFolders ?? []).filter((f) => !!workspace && (underPath(workspace, f) || underPath(f, workspace)));
+  if (folders?.length) parts.push(`Auto folders (the user set these; inside them you may create, change, move, copy files and run commands without a card; installs, network commands, permanent deletes, sending and anything outside the folder still ask): ${folders.join('; ')}.`);
   if (current.readPc) parts.push('"Search this PC" is on: read-only search and reading anywhere on this PC except Windows, program, app-data and other people\'s folders needs no card.');
   return parts.length ? `\n${parts.join('\n')}` : '';
 }
@@ -911,9 +913,9 @@ export function asksAboutPermissions(text: string): boolean {
  * the constants Core enforces, so the answer is product truth rather than an improvised policy. With `brief`, one
  * line: the mode in force and that the others exist (the full facts cost ~350 tokens on every turn).
  */
-export function permissionModesPromptSection(current: PermissionPromptState, formatTime: (iso: string) => string = (iso) => iso, options: { brief?: boolean } = {}): string {
+export function permissionModesPromptSection(current: PermissionPromptState, formatTime: (iso: string) => string = (iso) => iso, options: { brief?: boolean; workspace?: string | null } = {}): string {
   if (options.brief && current.mode === 'ask') {
-    return 'PERMISSION MODE: this conversation is in Ask permission (every protected action waits for the user\'s approval card). The other modes are Auto (governed: the user lets a few low-risk kinds of work run without a card for up to 24 hours, revocable) and Plan only (nothing is changed). Only the user switches them, with the permission menu next to the model menu at the message box; never invent other modes or rules.' + folderScopedPromptLine(current);
+    return 'PERMISSION MODE: Ask permission (every protected action waits for the user\'s approval card). Other modes: Auto and Plan only; only the user switches them (permission menu next to the model menu); never invent other modes or rules.' + folderScopedPromptLine(current, options.brief ? (options.workspace ?? null) : undefined);
   }
   const categories = Object.values(AUTHORIZATION_CATEGORIES).map((text) => `"${text}"`).join('; ');
   const short = (c: string) => CATEGORY_SHORT_NAMES[c as AuthorizationCategory] ?? c;
