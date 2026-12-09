@@ -368,6 +368,19 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (ownPids.has(pid) || NEVER_OPERATED_APP.test(appKey(exe)) || /^\s*Pandesh\b/.test(String(main.title ?? ''))) {
       return failure(`${exe} is never operated by Pandesh`, 'operator_app_forbidden');
     }
+    // 2026-12-09: "open notepad and type how are you" gave up here every time Notepad restored earlier tabs. The launched
+    // window is new with this launch, so a new blank tab in it (ctrl+N) is a fresh document; the user's restored tabs are
+    // never touched. Only when the window then shows an untitled document is it operated.
+    if (!freshDocumentTitle(String(main.title ?? ''), app)) {
+      const tab = await driver!.call('run_steps', { pid, window_id: main.window_id, steps: [{ tool: 'hotkey', args: { keys: ['ctrl', 'n'] } }] }, ctx?.signal);
+      if (!tab.isError && tab.structured.ok !== false) {
+        for (let i = 0; i < 8; i++) {
+          const cur = (await windowsOf(pid, ctx?.signal)).find((w) => Number(w.window_id) === Number(main.window_id));
+          if (cur && freshDocumentTitle(String(cur.title ?? ''), app)) { main.title = cur.title; break; }
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      }
+    }
     if (!freshDocumentTitle(String(main.title ?? ''), app)) {
       return failure(`${app} opened with your own documents ("${String(main.title ?? '')}"), which Pandesh does not operate. Close ${app}'s restored documents (or turn off "reopen previous files" in ${app}), then ask again`, 'operator_user_documents');
     }
