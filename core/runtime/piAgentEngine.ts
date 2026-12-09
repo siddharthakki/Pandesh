@@ -6599,7 +6599,7 @@ ${memoryWriteRulesText}` : '';
 
     // Build 250: the provider named here is the one this turn really uses (it said "Ollama" for every engine and cloud).
     const runtimeProvider = cloudTarget ? `${cloudTarget.label} (a cloud provider, not this PC)` : otherEngine ? `the local engine ${otherEngine.id} on this PC (not Ollama)` : `Ollama on this PC (${apiBase})`;
-    const modelPromptSection = `MODEL: ${engineModel} via ${runtimeProvider}. When asked which model is running, say exactly that. Ollama's model list is Ollama's only (a model on another engine or a cloud provider is not in it, and that is expected).${modelToolName ? ` For installed or running Ollama models call '${modelToolName}' and report its result; never tell the user to run 'ollama list'.` : ''}
+    const modelPromptSection = `MODEL: ${engineModel} via ${runtimeProvider}. When asked which model is running, say exactly that. Ollama's model list is Ollama's only (a model on another engine or a cloud provider is not in it, and that is expected).${modelToolName ? `\n\nMODEL LIST: for installed or running Ollama models call '${modelToolName}' and report its result; never tell the user to run 'ollama list'.` : ''}
 `;
 
     const weatherPromptSection = availableToolNames.has('get_weather') ? `WEATHER & ENVIRONMENT (STRICT RULES):
@@ -6779,7 +6779,6 @@ HOW YOU DECIDE (keep it simple):
 ${decideLines}
 
 ${[navigationBlock, printingPromptSection, modelPromptSection, weatherPromptSection, systemAnalysisPromptSection, setupHealthPromptSection, specialistPromptSection, botPromptSection, pcOrgPromptSection].map((s) => s.trim()).filter(Boolean).join('\n\n')}
-${workspaceBlock}
 
 ${needsWorkspaceRules ? 'TRUTHFULNESS & BEHAVIORAL PROTOCOL:\n' : ''}${needsWorkspaceRules ? `1. WORKSPACE AWARENESS:
    - If asked what project folder or workspace you are connected to or inspecting:
@@ -6865,6 +6864,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (suppliesItsOwnData(requestText)) addTurnFact("DATA IN THE MESSAGE: the items, figures or text to work on are written in the user's message itself. Use exactly those. Do not look anything up with a tool and do not replace them with the user's stored tasks, files, mail or calendar.");
     if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
     addTurnFact(skillGuidance);
+    // Build 312: the folder facts (selected folder, authorized search roots, inspected project) change during a conversation,
+    // so they travel in the state block; the cached system prompt keeps only rules.
+    if (!simpleInteractive) addTurnFact(workspaceBlock);
 
     // Load prior conversation turns for multi-turn continuity
     const priorMessages: any[] = [];
@@ -6877,7 +6879,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // the model should reach for. This is what makes the larger exposed tool
     // list safe for a local model.
     if (ctx.capabilities?.brief) {
-      systemPrompt += `\n\n${briefForOfferedTools(ctx.capabilities.brief, availableToolNames)}`;
+      // Build 312: the brief follows the tools offered this call, so it travels in the state block, not the cached system prompt.
+      addTurnFact(briefForOfferedTools(ctx.capabilities.brief, availableToolNames));
     }
     // Audit D5: a PDF is made with the built-in exporter, not by installing or shelling out to a converter.
     if (availableToolNames.has('export_document_pdf')) {
