@@ -151,7 +151,7 @@ import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../sh
 import { googleActivity, mergeActivities } from '../shared/googleActivity';
 import { approveDevStoryReview, assertClientPlanInput, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
 import { KandevClient } from './kandev/kandevClient';
-import { ensureModelResident } from './ollamaResidency';
+import { ensureModelResident, isKnownResident, noteResidentNow } from './ollamaResidency';
 import { collapseRepeatedSentences, endsInRepetition } from './replyRepetition';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
 import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, TOOL_RESULT_MODEL_CAP_CHARS } from './contextBudget';
@@ -1562,7 +1562,9 @@ export class PiAgentEngine implements EngineAdapter {
         }
         return null;
       }
-      const residency = await ensureModelResident(selectedModel, { baseUrl: this.defaultUrl, signal, numCtx: baseNumCtx });
+      // Build 310: skip the empty load call when this process saw the model answer within the last minutes (unknown: make the call).
+      const knownResident = isKnownResident(selectedModel, { baseUrl: this.defaultUrl, numCtx: baseNumCtx });
+      const residency = knownResident ? { ok: true, model: selectedModel, durationMs: 0 } as Awaited<ReturnType<typeof ensureModelResident>> : await ensureModelResident(selectedModel, { baseUrl: this.defaultUrl, signal, numCtx: baseNumCtx });
       modelResidentOk = residency.ok;
       // Ends the GPU reservation; the model becomes Pandesh's only when the engine confirms it resident.
       await getActiveInferenceCoordinator()?.confirmLoad(admit, residency.ok).catch(() => undefined);
@@ -1575,7 +1577,7 @@ export class PiAgentEngine implements EngineAdapter {
         try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
         return { success: false, reply: `${reason}. Nothing was run.` };
       }
-      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: residency.ok, durationMs: residency.durationMs }, actor);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: residency.ok, durationMs: residency.durationMs, ...(knownResident ? { skipped: 'known_resident' } : {}) }, actor);
       console.log(`[karkedikha-core ${new Date().toISOString()}] attemptId=${attemptId} stage=model_residency model=${selectedModel} ok=${residency.ok} durationMs=${residency.durationMs} numCtx=${baseNumCtx}${residency.error ? ' error=' + residency.error : ''}`);
       return null;
     };
@@ -1651,7 +1653,8 @@ export class PiAgentEngine implements EngineAdapter {
       onStall: (info) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_stalled', { ...info, model: selectedModel, message: info.retrying ? `The model has not answered for ${Math.round(info.waitedMs / 1000)} s; trying once more.` : `The model did not answer after ${Math.round(info.waitedMs / 1000)} s and a retry. Stop here and try again, or check Ollama.` }, actor),
       onMetrics: (m) => {
         modelCalls.push(m);
-        console.log(`[karkedikha-core ${new Date().toISOString()}] attemptId=${attemptId} stage=model_call model=${m.model} numCtx=${m.numCtx} think=${m.think} promptTokens=${m.promptTokens} promptMs=${m.promptMs} outputTokens=${m.outputTokens} generationMs=${m.generationMs} loadMs=${m.loadMs} firstTokenMs=${m.firstTokenMs} totalMs=${m.totalMs} toolCalls=${m.toolCalls} tools=${m.toolDefinitions} chars=${JSON.stringify(m.chars)} status=${m.status}`);
+        if (m.status === 'ok' && !cloudTarget && !otherEngine) noteResidentNow(selectedModel, { baseUrl: this.defaultUrl, numCtx: baseNumCtx });
+        console.log(`[karkedikha-core ${new Date().toISOString()}] attemptId=${attemptId} stage=model_call model=${m.model} numCtx=${m.numCtx} think=${m.think} promptTokens=${m.promptTokens} cachedTokens=${m.cachedTokens ?? 0} promptMs=${m.promptMs} outputTokens=${m.outputTokens} generationMs=${m.generationMs} loadMs=${m.loadMs} firstTokenMs=${m.firstTokenMs} totalMs=${m.totalMs} toolCalls=${m.toolCalls} tools=${m.toolDefinitions} chars=${JSON.stringify(m.chars)} status=${m.status}`);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { ...m }, actor);
         enforceStepCeiling();
       },

@@ -25,6 +25,24 @@ function ollamaBase(baseUrl?: string): string {
   return (baseUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\/v1\/?$/, '').replace(/\/$/, '');
 }
 
+/**
+ * Build 310: the per-turn residency call (an empty /api/generate, about 0.78 s measured) is skipped while this process has
+ * a recent successful sign that the model is loaded: a residency call that answered, or a model call that completed. Ollama
+ * keeps the model for the keep-alive (30 min) after every request, so the window is much shorter than that; anything unknown
+ * (never seen, expired, another model asked for in between, a failed call) still makes the call.
+ */
+export const RESIDENCY_SKIP_WINDOW_MS = 4 * 60_000;
+const residentUntil = new Map<string, number>();
+const residentKey = (model: string, baseUrl?: string, numCtx?: number) => `${ollamaBase(baseUrl)}|${model}|${numCtx ?? ''}`;
+export function noteResidentNow(model: string, options: { baseUrl?: string; numCtx?: number; now?: number } = {}): void {
+  residentUntil.set(residentKey(model, options.baseUrl, options.numCtx), (options.now ?? Date.now()) + RESIDENCY_SKIP_WINDOW_MS);
+}
+export function isKnownResident(model: string, options: { baseUrl?: string; numCtx?: number; now?: number } = {}): boolean {
+  const until = residentUntil.get(residentKey(model, options.baseUrl, options.numCtx));
+  return until !== undefined && until > (options.now ?? Date.now());
+}
+export function forgetResidentNotes(): void { residentUntil.clear(); }
+
 export interface ResidencyResult {
   ok: boolean;
   model: string;
@@ -54,6 +72,7 @@ export async function ensureModelResident(model: string, options: { baseUrl?: st
     });
     if (!res.ok) return { ok: false, model, durationMs: Date.now() - startedAt, error: `HTTP ${res.status}` };
     await res.arrayBuffer();
+    noteResidentNow(model, { baseUrl: options.baseUrl, numCtx: options.numCtx });
     return { ok: true, model, durationMs: Date.now() - startedAt };
   } catch (err) {
     return { ok: false, model, durationMs: Date.now() - startedAt, error: err instanceof Error ? err.message : String(err), timedOut: timeout.aborted && !options.signal?.aborted };
