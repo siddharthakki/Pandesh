@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createOperatorCapabilityAdapter, drawingArea, freshDocumentTitle, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
+import { CuaDriverClient, createOperatorCapabilityAdapter, drawingArea, freshDocumentTitle, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
 import { groupsForText } from '../runtime/chatToolSelection';
 
 describe('drawing in Paint (owner run 2026-12-03)', () => {
@@ -38,6 +38,36 @@ describe('drawing in Paint (owner run 2026-12-03)', () => {
     expect(r.status).toBe('failed');
     expect(r.output).toMatch(/at least two \[x, y\] points/);
     expect(a.classify('operate_draw')).toBe('read_only');
+  });
+});
+
+describe('the driver session (2026-12-09: "session has ended" failed every Notepad open until Core restarted)', () => {
+  /** A CuaDriverClient whose transport is faked: answers come from `answer`, every request is recorded. */
+  function clientWith(answer: (name: string, n: number) => Record<string, unknown>) {
+    const sent: string[] = [];
+    const c = new CuaDriverClient('cua-driver.exe') as unknown as Record<string, unknown>;
+    c.start = async () => undefined;
+    c.rpc = async (_m: string, p: { name: string }) => { sent.push(p.name); return answer(p.name, sent.filter((s) => s === p.name).length); };
+    return { client: c as unknown as CuaDriverClient, sent };
+  }
+  const ended = { result: { isError: true, content: [{ type: 'text', text: "session has ended; tool call 'launch_app' was rejected. Call start_session with session 'pandesh' to start it again" }] } };
+  const ok = { result: { content: [{ type: 'text', text: 'launched' }], structuredContent: { pid: 7 } } };
+
+  it('starts the ended session again and sends the rejected call once more', async () => {
+    const { client, sent } = clientWith((name, n) => (name === 'launch_app' && n === 1 ? ended : ok));
+    const r = await client.call('launch_app', { name: 'notepad' });
+    expect(r.isError).toBe(false);
+    expect(r.structured.pid).toBe(7);
+    expect(sent).toEqual(['launch_app', 'start_session', 'set_agent_cursor_enabled', 'launch_app']);
+  });
+
+  it('retries only once, and never for other errors', async () => {
+    const still = clientWith((name) => (name === 'launch_app' ? ended : ok));
+    expect((await still.client.call('launch_app', { name: 'notepad' })).isError).toBe(true);
+    expect(still.sent.filter((s) => s === 'launch_app')).toHaveLength(2);
+    const other = clientWith(() => ({ result: { isError: true, content: [{ type: 'text', text: 'no such window' }] } }));
+    expect((await other.client.call('click', {})).isError).toBe(true);
+    expect(other.sent).toEqual(['click']);
   });
 });
 
