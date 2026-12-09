@@ -15,7 +15,7 @@ import { ownerSkillPrivateTexts } from '../platform/skills/skillEgress';
 import { checkPublicQuery, derivePublicQuery, explicitlyRequestsWebSearch, referencesLocalContent } from './publicQueryGuard';
 import { commandOpinionWarnings, readCommandReviewSettings, recordCommandReview, reviewCommand, warmCommandReview, type CommandOpinion, type CommandReviewOutcome } from './commandSecondOpinion';
 import { queryPrivacySummary, queryPrivacyWarning, readQueryPrivacySettings, recordQueryPrivacyReview, reviewQueryPrivacy, warmQueryPrivacy, type QueryPrivacyOpinion } from './queryPrivacySecondOpinion';
-import { checkStatedTotals, evaluateExpression } from './arithmeticCheck';
+import { calculationUnitNote, checkStatedTotals, evaluateExpression } from './arithmeticCheck';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
 import { csvShapeProblem } from './csvShape';
 import { describeRequestTools, listRequestToolGroups, groupOfTool, groupsForText, hiddenGroups, mergeStickyTools, offerActiveTools, selectChatTools, toolsInGroups } from './chatToolSelection';
@@ -107,7 +107,7 @@ import {
 } from '../domain/commitments';
 import { finalizeTaskOutcome, ensureTaskOutcome, listTaskOutcomes, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
-import { freePandeshModelsOnOtherEngines } from './inference/engineHandover';
+import { freePandeshModelsOnOtherEngines, otherLiveAttemptExists } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
@@ -965,9 +965,19 @@ export function replyAsksUser(reply: string): boolean {
  * else (the installed models) and the turn counted as completed, with no stronger-model retry.
  */
 export function replyAdmitsNotDone(reply: string): boolean {
-  const head = String(reply ?? '').slice(0, 600);
-  return /\b(?:i\s+(?:am|was|'m)\s+(?:unable|not\s+able)\s+to|i\s+(?:could\s+not|couldn'?t|cannot|can'?t|did\s+not\s+manage\s+to|failed\s+to)\s+(?:complete|finish|do|get|find|access|reach|navigate|extract|provide|open|perform|search|read|load)|unable\s+to\s+complete\s+(?:the|this|your)\s+(?:request|task)|i\s+encountered\s+(?:some\s+)?(?:issues|problems|errors|difficult(?:y|ies)))\b/i.test(head)
+  // Build 311: only the reply's OPENING sentence is the model speaking about its own task. Everything after it can be content the
+  // person asked for (live 2026-12-09: a drafted email saying "I am unable to attend" was read as a failed turn and escalated to
+  // the 27B, which then wedged the GPU). The admitted action must also be a task verb, never "unable to attend / join / make it".
+  const head = openingSentence(reply);
+  return /\b(?:i\s+(?:am|was|'m)\s+(?:unable|not\s+able)\s+to\s+(?:complete|finish|do|get|find|access|reach|navigate|extract|provide|open|perform|search|read|load|submit|fill|click|log|sign|upload|download|select|run|create|save)|i\s+(?:could\s+not|couldn'?t|cannot|can'?t|did\s+not\s+manage\s+to|failed\s+to)\s+(?:complete|finish|do|get|find|access|reach|navigate|extract|provide|open|perform|search|read|load)|unable\s+to\s+complete\s+(?:the|this|your)\s+(?:request|task)|i\s+encountered\s+(?:some\s+)?(?:issues|problems|errors|difficult(?:y|ies)))\b/i.test(head)
     || /\b(?:ich\s+(?:konnte|kann)\s+(?:die\s+aufgabe|das|die\s+anfrage)?\s*(?:leider\s+)?nicht\s+(?:abschlie(?:ß|ss)en|erledigen|finden|ausf(?:ü|ue)hren))\b/i.test(head);
+}
+
+/** The first sentence of a reply (at most 300 characters, never past the first line break), without leading markdown marks. */
+function openingSentence(reply: string): string {
+  const firstLine = String(reply ?? '').trimStart().split(/\r?\n/, 1)[0].replace(/^[\s>*_#-]+/, '');
+  const m = /^.*?[.!?](?=\s|$)/.exec(firstLine);
+  return (m ? m[0] : firstLine).slice(0, 300);
 }
 
 export function replyDeclinesOrWaits(reply: string): boolean {
@@ -1556,7 +1566,7 @@ export class PiAgentEngine implements EngineAdapter {
       // Build 304: also Pandesh's other models on Ollama itself, when the one this turn needs is not loaded.
       const coordinator = getActiveInferenceCoordinator();
       if (coordinator) {
-        const otherAttemptsRunning = (db.get<{ n: number }>("SELECT COUNT(*) AS n FROM attempts WHERE status IN ('created', 'running', 'waiting_for_approval') AND id <> ?", [attemptId])?.n ?? 0) > 0;
+        const otherAttemptsRunning = otherLiveAttemptExists(db, attemptId);
         const freed = await freePandeshModelsOnOtherEngines({ targetEngine: otherEngineId ?? 'ollama', targetModel: otherEngineId ? undefined : engineModel, engine: (id) => coordinator.engine(id), otherAttemptsRunning }).catch(() => undefined);
         if (freed && (freed.unloaded.length || freed.failed.length)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'engine_handover', { model: selectedModel, unloaded: freed.unloaded, failed: freed.failed }, actor);
       }
@@ -5264,7 +5274,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         try {
           const expression = String(args?.expression ?? '');
           const value = evaluateExpression(expression);
-          return { content: [{ type: 'text', text: `${expression} = ${value}` }], details: { expression, value } };
+          return { content: [{ type: 'text', text: `${expression} = ${value}${calculationUnitNote(expression)}` }], details: { expression, value } };
         } catch (err: any) {
           return { content: [{ type: 'text', text: `NOT CALCULATED: ${err?.message ?? String(err)}` }], isError: true };
         }

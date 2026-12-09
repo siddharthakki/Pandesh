@@ -51,6 +51,15 @@ export function evaluateClockExpression(expression: string): string | null {
   return `${sign}${hhmm(abs)}${wrapped}`;
 }
 
+/**
+ * Build 311: the result of `calculate` is a bare number. Holdout 2026-12-09: "10000 / 1000 = 10" was reported as "10 megabytes"
+ * for a question that wanted gigabytes, because nothing said the unit had changed. A plain-number result now says it has no
+ * unit, so the reply names the unit the question asks for. Clock results (H:MM) carry their own form and get no note.
+ */
+export function calculationUnitNote(expression: string): string {
+  return /\d:[0-5]\d/.test(expression) ? '' : ' (no unit: name the unit the question asks for)';
+}
+
 /** Evaluates + - * / ( ) over decimal numbers exactly, and H:MM clock times and durations. Throws on anything else. */
 export function evaluateExpression(expression: string): string {
   return evaluateClockExpression(expression) ?? evaluateNumeric(expression);

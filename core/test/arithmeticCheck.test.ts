@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkStatedTotals, evaluateExpression, parseAmountNumber } from '../runtime/arithmeticCheck';
+import { calculationUnitNote, checkStatedTotals, evaluateExpression, parseAmountNumber } from '../runtime/arithmeticCheck';
 
 // Verbatim M2 reply (Build 159 independent audit, evidence/M2/p1.json): the five amounts add up to 3,770.45 EUR.
 const M2 = `I have examined the files in the \`m2_documents\` folder. I found 5 documents that qualify as invoices or receipts.
@@ -67,5 +67,13 @@ describe('checkStatedTotals (audit D11)', () => {
   it('corrects a German-format total in the same style', () => {
     const result = checkStatedTotals('- Miete: 1.200,00 €\n- Strom: 89,50 €\n\nGesamtsumme: 1.280,50 €');
     expect(result.text).toContain('Gesamtsumme: 1.289,50 €');
+  });
+});
+
+describe('a calculate result without a unit says so (Build 311, holdout 2026-12-09: "10000 / 1000 = 10" became "10 megabytes")', () => {
+  it('adds the no-unit note to a plain number and leaves clock results alone', () => {
+    expect(calculationUnitNote('10000 / 1000')).toMatch(/no unit/);
+    expect(calculationUnitNote('8.75 * 40')).toMatch(/unit the question asks for/);
+    expect(calculationUnitNote('16:25 + 2:35')).toBe('');
   });
 });
