@@ -109,6 +109,17 @@ export class CuaDriverClient {
     if (signal?.aborted) throw new Error('cancelled');
     await this.start();
     // One named session: its agent cursor (switched on at start) shows the person where Pandesh is clicking.
+    const reply = await this.once(name, args, signal, timeoutMs);
+    // 2026-12-09: the driver ends an idle named session, then rejects every call that names it ("session has ended; tool
+    // call ... was rejected"), and every Notepad open failed until Core restarted. A rejected call did nothing, so the
+    // session is started again and that one call is sent once more.
+    if (!reply.isError || !/session has ended/i.test(reply.text)) return reply;
+    await this.rpc('tools/call', { name: 'start_session', arguments: { session: DRIVER_SESSION } }, signal, 10_000).catch(() => undefined);
+    await this.rpc('tools/call', { name: 'set_agent_cursor_enabled', arguments: { session: DRIVER_SESSION, enabled: true } }, signal, 10_000).catch(() => undefined);
+    return this.once(name, args, signal, timeoutMs);
+  }
+
+  private async once(name: string, args: Record<string, unknown>, signal: AbortSignal | undefined, timeoutMs: number): Promise<DriverReply> {
     const msg = await this.rpc('tools/call', { name, arguments: { session: DRIVER_SESSION, ...args } }, signal, timeoutMs);
     if (msg.error) return { text: JSON.stringify(msg.error).slice(0, 500), structured: {}, isError: true };
     const result = (msg.result ?? {}) as { content?: Array<{ type?: string; text?: string }>; structuredContent?: Record<string, unknown>; isError?: boolean };
