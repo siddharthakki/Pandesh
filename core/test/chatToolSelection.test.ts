@@ -62,9 +62,10 @@ describe('base set', () => {
     }
     for (const text of ['open notepad', 'rename report.txt to old.txt', 'show me what is in downloads']) expect(offered(text).has('open_app') || offered(text).has('move_file'), text).toBe(true);
   });
-  it('a question with no tool group gets only the base tools and the capabilities the bridge chose', () => {
+  it('a question with no tool group gets only the knowledge tools and the capabilities the bridge chose (Build 310: arithmetic and rewriting are chat)', () => {
     const o = offered('Please add 17 and 23 and put the answer in a sentence.');
-    for (const n of BASE_TOOLS) expect(o.has(n)).toBe(true);
+    for (const n of ['request_tools', 'resolve_time', 'calculate', 'memory_recall']) expect(o.has(n), n).toBe(true);
+    for (const n of ['list_directory', 'read_file', 'write_file', 'search_files', 'update_task_outcome', 'open_app', 'move_file', 'navigate_to']) expect(o.has(n), n).toBe(false);
     for (const n of ['gmail_search', 'calendar_create_event', 'memory_remember', 'wish_order', 'dev_stories_plan', 'print_test_page', 'ollama_list_models', 'pc_capability_inventory', 'image_generate']) expect(o.has(n)).toBe(false);
     expect(o.has('get_weather')).toBe(true); // selected by the bridge for this request
     expect(o.size).toBeLessThan(ALL.length / 2);
@@ -400,5 +401,51 @@ describe('Build 310: Google Drive and Google Tasks tools belong to groups (they 
   it('a hidden Drive tool is reachable: it maps to a group request_tools can add', () => {
     expect(toolsInGroups(names, ['documents'])).toContain('drive_search');
     expect(toolsInGroups(names, ['projects'])).toContain('google_tasks_complete');
+  });
+});
+
+describe('Build 310: a pronoun is not a request about the user\'s records, and the plain-chat trim follows what is asked, not how long it is', () => {
+  const PERSONAL = ['personal_overview', 'search_second_brain', 'activity_report'];
+  const names = [...ALL, ...PERSONAL];
+  const off = (requestText: string, extra: Partial<Parameters<typeof selectChatTools>[1]> = {}) => selectChatTools(names, { requestText, capabilities: CAPS, ...extra }).offered;
+  const FILE_AND_TASK_TOOLS = ['list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'find_files', 'update_task_outcome', 'update_plan', 'open_app', 'move_file', 'copy_file', 'navigate_to', 'get_system_info'];
+  it('the personal group is not selected by I, my, me, we, our or us', () => {
+    for (const text of ['I worked 9:45 to 13:00 and 14:00 to 18:15. How long?', 'my sister is taller than me', 'we are four people, split 120 euro evenly', 'tell us a joke']) {
+      expect(groupsForText(text).has('personal'), text).toBe(false);
+    }
+  });
+  it('words about the user\'s records still select it', () => {
+    for (const text of ['what are my priorities this week?', 'what did you finish yesterday?', 'list my overdue deadlines', 'what is in my second brain about the lease?', 'what do you know about my goals?']) {
+      expect(groupsForText(text).has('personal'), text).toBe(true);
+      expect(off(text).has('personal_overview'), text).toBe(true);
+    }
+  });
+  it('chat of any length or wording gets the four knowledge tools: no file, task, plan or navigation tools', () => {
+    for (const text of [
+      'I worked 9:45 to 13:00 and 14:00 to 18:15. How long?',
+      'Add 10% extra.',
+      'Make it suitable for a child.',
+      'Put them in order of importance, most urgent first, and keep each line short.',
+      'Rewrite that so it sounds friendlier but still professional, in about three sentences.',
+      'Is lightning hotter than the Sun?',
+    ]) {
+      const o = off(text);
+      for (const n of ['request_tools', 'resolve_time', 'calculate', 'memory_recall']) expect(o.has(n), `${text} ${n}`).toBe(true);
+      for (const n of [...FILE_AND_TASK_TOOLS, ...PERSONAL]) expect(o.has(n), `${text} ${n}`).toBe(false);
+    }
+  });
+  it('requests that act on a file, the PC or an app keep the base tools', () => {
+    for (const text of ['create a file notes.txt with my shopping list', 'open notepad', 'rename that to old', 'delete the old logs', 'read the contract and tell me the notice period', 'Write a Python script that sorts a list and save it as sort.py', 'check this folder for duplicates', 'send this to my phone']) {
+      const o = off(text);
+      expect(o.has('list_directory') || o.has('write_file') || o.has('open_app') || o.has('move_file') || o.has('read_file'), text).toBe(true);
+    }
+  });
+  it('a follow-up to a file task keeps its tools (carry-over still wins over the trim)', () => {
+    expect(off('make it shorter', { previousUserText: 'summarise D:/docs/lease.pdf', recentToolNames: ['read_file'] }).has('read_file')).toBe(true);
+  });
+  it('learning on: a first-person statement still offers the memory tools, a first-person question does not', () => {
+    expect(off('just so you know, my PC has an RTX 3090', { learningOn: true }).has('memory_remember')).toBe(true);
+    expect(off('I worked 9:45 to 13:00 and 14:00 to 18:15. How long?', { learningOn: true }).has('memory_remember')).toBe(false);
+    expect(off('just so you know, my PC has an RTX 3090').has('memory_remember')).toBe(false);
   });
 });

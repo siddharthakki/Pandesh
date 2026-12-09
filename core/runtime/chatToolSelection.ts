@@ -23,7 +23,7 @@ export interface ToolGroup {
   pattern: RegExp;
 }
 
-import { BUILD_WEB_REQUEST, suppliesItsOwnData } from './makeIntent';
+import { BUILD_WEB_REQUEST, asksToMakeSomething, suppliesItsOwnData } from './makeIntent';
 
 /** Drawing in a Windows drawing app ("open paint and draw a house", "draw it in Paint"). */
 export const DRAW_IN_APP = /\b(?:(?:open|in|using|with|into)\s+(?:ms\s*|microsoft\s+)?paint\b|paint\s*(?:app|\.exe)\b|mspaint)\b/i;
@@ -164,11 +164,12 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     purpose: "the owner's local n8n automations: find a workflow, see how it is triggered, run it and read the result",
     pattern: /\bn8n\b|\b(?:run|trigger|execute|start|launch|find|list)\b[^.?!]{0,40}\bworkflows?\b|\bworkflows?\b[^.?!]{0,30}\b(?:in|on|from)\s+n8n\b/i,
   },
-  // Personal Context mission. Recall over precision: any message about the user, their plans, or what Pandesh did or
-  // stored. Pure arithmetic or a general question does not pay for these two definitions (~400 tokens).
+  // Personal Context mission. Recall over precision on WORDS about the user's records (priorities, deadlines, goals, what Pandesh did or
+  // stored). Build 310: the bare pronouns i/my/me/we/our/us no longer select it: they matched ~every sentence, so arithmetic and
+  // rewriting turns carried three tools (~550 tokens) and lost the plain-chat trim. A learning-on statement about oneself still gets memory (below).
   personal: {
     purpose: "the user's own life and work as Core records it (priorities, deadlines, goals, what Pandesh finished or failed, remembered facts and their source) and their Second Brain (saved notes, documents, promises)",
-    pattern: /\b(?:i|i'm|i've|i'd|my|me|mine|we|our|us|you did|you (?:made|created|finished|did|said|promised|told)|priorit\w*|focus|deadlines?|due|overdue|neglect\w*|goals?|plans?|planned|promis\w*|commitments?|unfinished|finish\w*|complete\w*|decid\w*|decisions?|recommend\w*|saved|notes?|wrote|written|posting|documents?|second brain|remember\w*|earlier|yesterday|last (?:week|time|month)|this week|today|tomorrow)\b/i,
+    pattern: /\b(?:you did|you know|you (?:made|created|finished|did|said|promised|told)|priorit\w*|focus|deadlines?|due|overdue|neglect\w*|goals?|plans?|planned|promis\w*|commitments?|unfinished|finish\w*|complete\w*|decid\w*|decisions?|recommend\w*|saved|notes?|wrote|written|posting|documents?|second brain|remember\w*|earlier|yesterday|last (?:week|time|month)|this week|today|tomorrow)\b/i,
   },
 };
 
@@ -201,7 +202,15 @@ export function continuesKnowledgeQuestion(text: string, previousUserText: strin
   const t = text.trim();
   return Boolean(previousUserText) && t.length > 0 && t.split(/\s+/).length <= 14 && !NOT_PLAIN_KNOWLEDGE.test(t) && isPlainKnowledgeQuestion(previousUserText!);
 }
-const COMMAND_START = /^\s*(?:please\s+|pls\s+|can you\s+|could you\s+)?(?:open|run|start|launch|close|kill|stop|show|list|find|search|read|write|create|make|delete|remove|rename|move|copy|send|set|turn|play|save|add|change|edit|print|take|check|call|install|download|upload|go|navigate|do|fix|update|build|compile)\b/i;
+/** Verbs that act on the PC, a file or an app (the old COMMAND_START list without the content verbs). Content verbs (make, add, change, write, show, list, edit, update, fix ...) are left to asksToMakeSomething. */
+const ACT_ON_PC_START = /^\s*(?:please\s+|pls\s+|can you\s+|could you\s+)?(?:open|run|start|launch|close|kill|stop|read|find|search|delete|remove|rename|move|copy|send|save|print|install|download|upload|go|navigate|call|check|turn|play|take)\b/i;
+/** Words that name a thing the plain-chat trim must not hide tools from: files, this PC, apps, the user's mail, calendar, tasks and stored facts. */
+const NOT_PLAIN_THING = /\b(?:this|these|those|here|there|files?|folders?|directory|disk|drives?|pc|computer|machine|screen|window|windows|app|apps|project|projects|e-?mails?|mail|calendar|remember|remind\w*|notes?|tasks?|saved|stored|installed|running|desktop|document|documents)\b/i;
+const PLAIN_CHAT_MAX_WORDS = 80;
+/** A first-person statement (no question mark anywhere): with automatic learning on it may state a lasting fact, so the memory tools are offered. */
+function statesAboutSelf(text: string): boolean {
+  return /\b(?:i|i'm|i've|i'd|my|mine|we|our)\b/i.test(text) && !/\?/.test(text);
+}
 const FILE_TOKEN = /[\\/]|\b[\w-]+\.[a-z0-9]{2,5}\b/i;
 const KNOWLEDGE_TOOLS = new Set(['request_tools', 'resolve_time', 'calculate', 'memory_recall']);
 export function isPlainKnowledgeQuestion(text: string): boolean {
@@ -371,15 +380,18 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
       if (g && !matched.has(g)) matched.set(g, 'recent_tool');
     }
   }
-  if (input.learningOn && matched.has('personal') && !matched.has('memory')) matched.set('memory', 'request');
+  if (input.learningOn && !matched.has('memory') && (matched.has('personal') || statesAboutSelf(input.requestText))) matched.set('memory', 'request');
   // Managing mail needs the reading tools too (find the message, then draft or sort).
   if (matched.has('email_manage') && !matched.has('email')) matched.set('email', matched.get('email_manage')!);
   const offered = new Set<string>();
   // Nothing in this message or the recent turns points at a tool group, and it names no file, PC or personal thing: it is
   // conversation or a general question, whatever its wording (typos, greetings, no question word). request_tools still adds a group.
   // A command ("open notepad", "change the line in x.txt") or a message naming a file is never plain chat: it keeps the base tools.
-  const plainChat = matched.size === 0 && words <= 25 && (words <= 6 || /\?\s*$/.test(input.requestText))
-    && !NOT_PLAIN_KNOWLEDGE.test(input.requestText) && !COMMAND_START.test(input.requestText) && !FILE_TOKEN.test(input.requestText);
+  // Build 310: the trim no longer needs a short message or a question mark ("Add 10% extra.", "Put them in order of importance, most urgent first."):
+  // what decides is that nothing points at a tool group, nothing names a file, the PC or the user's records, and the message is not one that
+  // asksToMakeSomething (the existing make/act classifier) or starts with a PC or file action.
+  const plainChat = matched.size === 0 && words <= PLAIN_CHAT_MAX_WORDS
+    && !NOT_PLAIN_THING.test(input.requestText) && !ACT_ON_PC_START.test(input.requestText) && !FILE_TOKEN.test(input.requestText) && !asksToMakeSomething(input.requestText);
   const knowledgeOnly = plainChat || ([...matched.keys()].every((g) => g === 'personal') && (isPlainKnowledgeQuestion(input.requestText) || continuesKnowledgeQuestion(input.requestText, input.previousUserText)));
   for (const name of allNames) {
     if (BASE_TOOLS.has(name)) { if (!knowledgeOnly || KNOWLEDGE_TOOLS.has(name)) offered.add(name); continue; }
