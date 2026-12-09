@@ -491,8 +491,8 @@ export function offerActiveTools<C extends { messages?: any[]; tools?: any[] }>(
   };
 }
 
-/** How many characters of earlier-offered tools a later turn may keep beyond what it selects (about 1,500 tokens). */
-export const STICKY_EXTRA_CHARS = 6000;
+/** How many characters of earlier-offered tools a later turn may keep beyond what it selects (about 4,000 tokens). */
+export const STICKY_EXTRA_CHARS = 16000;
 
 /**
  * Build 310: the tool set of a conversation only grows, in a stable order. The prompt cache is lost whenever the tools array
@@ -502,13 +502,13 @@ export const STICKY_EXTRA_CHARS = 6000;
  * question) the old ones are dropped instead, so a small turn stays small. Only the offer changes: execution, approvals and the
  * request_tools / hidden-call paths are untouched.
  */
-export function mergeStickyTools(selected: ReadonlySet<string>, previous: readonly string[] | undefined, sizeOf: (name: string) => number, exists: (name: string) => boolean): Set<string> {
+export function mergeStickyTools(selected: ReadonlySet<string>, previous: readonly string[] | undefined, sizeOf: (name: string) => number, exists: (name: string) => boolean, extraAllowance: number = STICKY_EXTRA_CHARS): Set<string> {
   const out = new Set<string>();
   const prev = (previous ?? []).filter((n) => exists(n));
   const extra = prev.filter((n) => !selected.has(n));
   const selectedChars = [...selected].reduce((sum, n) => sum + sizeOf(n), 0);
   const extraChars = extra.reduce((sum, n) => sum + sizeOf(n), 0);
-  const keepExtra = extraChars <= Math.max(STICKY_EXTRA_CHARS, selectedChars * 0.5);
+  const keepExtra = extraChars <= Math.max(extraAllowance, selectedChars * 0.5);
   for (const n of prev) if (selected.has(n) || keepExtra) out.add(n);
   for (const n of selected) out.add(n);
   return out;
