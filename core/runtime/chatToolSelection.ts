@@ -467,7 +467,17 @@ export function toolsInGroups(allNames: readonly string[], groups: readonly stri
  * limited to the offered names. The loop's own context, which decides what can execute, is left untouched.
  */
 export function offerActiveTools<C extends { messages?: any[]; tools?: any[] }>(context: C, offered: ReadonlySet<string>): C {
-  const keep = (list: any[] | undefined) => (Array.isArray(list) ? list.filter((t) => offered.has(t?.name)) : list);
+  // Build 310: the order is the order the names joined the offered set, not the catalogue order. Ollama's prompt cache keeps the
+  // prefix only while the tools array changes at its end (measured: appending keeps 83-89% cached, inserting anywhere else 0%), so a
+  // group added during the turn or in a later turn of the conversation lands last instead of in the middle.
+  const keep = (list: any[] | undefined) => {
+    if (!Array.isArray(list)) return list;
+    const byName = new Map<string, any>();
+    for (const t of list) if (t && typeof t.name === 'string' && !byName.has(t.name)) byName.set(t.name, t);
+    const out: any[] = [];
+    for (const name of offered) { const t = byName.get(name); if (t) out.push(t); }
+    return out;
+  };
   return {
     ...context,
     ...(Array.isArray(context.tools) ? { tools: keep(context.tools) } : {}),
@@ -475,6 +485,29 @@ export function offerActiveTools<C extends { messages?: any[]; tools?: any[] }>(
       ? { messages: context.messages.map((m) => (m && m.role === 'system' && Array.isArray(m.toolsAdded) ? { ...m, toolsAdded: keep(m.toolsAdded) } : m)) }
       : {}),
   };
+}
+
+/** How many characters of earlier-offered tools a later turn may keep beyond what it selects (about 1,500 tokens). */
+export const STICKY_EXTRA_CHARS = 6000;
+
+/**
+ * Build 310: the tool set of a conversation only grows, in a stable order. The prompt cache is lost whenever the tools array
+ * changes anywhere but at its end, and 39 of 60 follow-up turns in the 15-journey run changed it (7% cached, 4 s of prefill, against
+ * 81% and 1 s). A turn keeps the tools that earlier turns of the conversation offered, in their old order, and appends what it newly
+ * selects. When the carried tools would add more than STICKY_EXTRA_CHARS beyond the new selection (a mail turn followed by a chat
+ * question) the old ones are dropped instead, so a small turn stays small. Only the offer changes: execution, approvals and the
+ * request_tools / hidden-call paths are untouched.
+ */
+export function mergeStickyTools(selected: ReadonlySet<string>, previous: readonly string[] | undefined, sizeOf: (name: string) => number, exists: (name: string) => boolean): Set<string> {
+  const out = new Set<string>();
+  const prev = (previous ?? []).filter((n) => exists(n));
+  const extra = prev.filter((n) => !selected.has(n));
+  const selectedChars = [...selected].reduce((sum, n) => sum + sizeOf(n), 0);
+  const extraChars = extra.reduce((sum, n) => sum + sizeOf(n), 0);
+  const keepExtra = extraChars <= Math.max(STICKY_EXTRA_CHARS, selectedChars * 0.5);
+  for (const n of prev) if (selected.has(n) || keepExtra) out.add(n);
+  for (const n of selected) out.add(n);
+  return out;
 }
 
 export function describeRequestTools(groups: readonly string[]): string {

@@ -472,3 +472,36 @@ describe('Build 310: request_tools stays discoverable but short', () => {
     expect(describeRequestTools(['pc', 'email'])).toBe(describeRequestTools(['pc', 'email']));
   });
 });
+
+describe('Build 310: a conversation\'s tool set only grows, in a stable order (prompt-cache stability)', () => {
+  it('offerActiveTools keeps the order in which the names joined the offered set, so a later addition lands last', () => {
+    const ctx = { tools: ['a', 'b', 'c', 'd', 'e'].map((name) => ({ name })) };
+    const offered = new Set(['c', 'a']);
+    expect(offerActiveTools(ctx, offered).tools!.map((t) => t.name)).toEqual(['c', 'a']);
+    offered.add('b'); // request_tools adds a group during the turn
+    expect(offerActiveTools(ctx, offered).tools!.map((t) => t.name)).toEqual(['c', 'a', 'b']);
+    expect(offerActiveTools(ctx, new Set(['zzz'])).tools).toEqual([]);
+  });
+  it('keeps earlier tools in their old order and appends the new ones', async () => {
+    const { mergeStickyTools } = await import('../runtime/chatToolSelection');
+    const size = () => 400;
+    const merged = mergeStickyTools(new Set(['calculate', 'resolve_time', 'gmail_search']), ['resolve_time', 'calculate', 'memory_recall'], size, () => true);
+    expect([...merged]).toEqual(['resolve_time', 'calculate', 'memory_recall', 'gmail_search']);
+  });
+  it('the same selection twice gives the identical list (no change, so the cache holds)', async () => {
+    const { mergeStickyTools } = await import('../runtime/chatToolSelection');
+    const first = [...mergeStickyTools(new Set(['b', 'a', 'c']), undefined, () => 10, () => true)];
+    const second = [...mergeStickyTools(new Set(['a', 'b', 'c']), first, () => 10, () => true)];
+    expect(second).toEqual(first);
+  });
+  it('drops earlier tools when keeping them would add more than the allowance (a small turn after a big one stays small)', async () => {
+    const { mergeStickyTools, STICKY_EXTRA_CHARS } = await import('../runtime/chatToolSelection');
+    const big = Array.from({ length: 30 }, (_, i) => `tool_${i}`);
+    const merged = mergeStickyTools(new Set(['calculate']), big, () => STICKY_EXTRA_CHARS / 10, () => true);
+    expect([...merged]).toEqual(['calculate']);
+  });
+  it('never offers a tool that no longer exists', async () => {
+    const { mergeStickyTools } = await import('../runtime/chatToolSelection');
+    expect([...mergeStickyTools(new Set(['a']), ['gone', 'a'], () => 10, (n) => n !== 'gone')]).toEqual(['a']);
+  });
+});

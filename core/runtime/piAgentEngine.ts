@@ -18,7 +18,7 @@ import { queryPrivacySummary, queryPrivacyWarning, readQueryPrivacySettings, rec
 import { checkStatedTotals, evaluateExpression } from './arithmeticCheck';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
 import { csvShapeProblem } from './csvShape';
-import { describeRequestTools, listRequestToolGroups, groupOfTool, groupsForText, hiddenGroups, offerActiveTools, selectChatTools, toolsInGroups } from './chatToolSelection';
+import { describeRequestTools, listRequestToolGroups, groupOfTool, groupsForText, hiddenGroups, mergeStickyTools, offerActiveTools, selectChatTools, toolsInGroups } from './chatToolSelection';
 import { recordResearchProvenance, researchSourcesForTurn } from '../domain/researchProvenance';
 import { requestedInputsNotFound, withBlockedNextStep } from './blockedNextStep';
 import { currentVoiceEngine, parseVoiceEngineName, setVoiceEngine, VOICE_ENGINES } from '../platform/hostVoicePreference';
@@ -247,6 +247,16 @@ const PI_MAX_OUTPUT_TOKENS = 12_288;
  */
 const PI_REASONING_MAX_OUTPUT_TOKENS = 32_768;
 /** Build 247: how long a folder-read card parks the turn (as long as other cards wait), and when the GPU is released. */
+/**
+ * Build 310: the tools each conversation was last offered, in the order they were offered (see mergeStickyTools). In memory only: after a
+ * restart the first turn simply selects afresh (one prompt-cache miss). Bounded to the most recent 200 conversations.
+ */
+const stickyToolOrder = new Map<string, string[]>();
+function rememberToolOrder(conversationId: string, offered: ReadonlySet<string>): void {
+  stickyToolOrder.delete(conversationId);
+  stickyToolOrder.set(conversationId, [...offered]);
+  while (stickyToolOrder.size > 200) { const oldest = stickyToolOrder.keys().next().value; if (oldest === undefined) break; stickyToolOrder.delete(oldest); }
+}
 export const SEARCH_PERMISSION_WAIT_MS = 15 * 60_000;
 export const PARKED_RELEASE_AFTER_MS = 30_000;
 /** Build 248: the most model calls / tool calls one turn may make before it stops and reports how far it got. */
@@ -6056,6 +6066,14 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       if (process.env.PANDESH_TOOL_SELECTION === 'all') for (const t of tools) activeToolNames.add(t.name);
       else selectedToolGroups = selection.groups.map((g) => g.group);
       for (const name of selection.offered) activeToolNames.add(name);
+      // Build 310: keep what earlier turns of this conversation offered, in the same order, so the prompt cache survives (chatToolSelection.mergeStickyTools).
+      if (conversationId && !agentScope && !cloudTarget && process.env.PANDESH_TOOL_SELECTION !== 'all' && process.env.PANDESH_STICKY_TOOLS !== 'off') {
+        const toolByName = new Map(tools.map((t: any) => [String(t.name), t]));
+        const sizeOf = (n: string) => { const t: any = toolByName.get(n); return t ? JSON.stringify({ d: t.description, p: t.parameters }).length + n.length : 0; };
+        const merged = mergeStickyTools(activeToolNames, stickyToolOrder.get(conversationId), sizeOf, (n) => toolByName.has(n) || n === 'request_tools');
+        activeToolNames.clear();
+        for (const n of merged) activeToolNames.add(n);
+      }
       // An answer-in-chat request with no folder chosen is not offered write_file: the model otherwise "helps" by saving an
       // outline or savings plan to the Desktop, the write is refused, and the good answer is replaced by NOT DONE (live
       // 2026-11-29, "Outline a savings plan ..."). A request that names a file, save or export, or a chat that already wrote, keeps it.
@@ -6063,15 +6081,18 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       // A message that lists its own items ("Which of these tasks look stale? A: ...; B: ...") is answered from them: the record readers are withheld so the stored tasks are not read instead (retest 2026-11-29).
       for (const name of toolsWithheldForOwnData(requestText, activeToolNames)) activeToolNames.delete(name);
       const addable = hiddenGroups(allNames, activeToolNames, capabilityMarks);
+      // Build 310: the description and the group enum list every group that has tools, offered or not, so request_tools is byte-identical
+      // from turn to turn (it used to list only the hidden groups, which changed with every selection and lost the prompt cache).
+      const describedGroups = hiddenGroups(allNames, new Set<string>(), capabilityMarks);
       if (addable.length > 0) {
         tools.push({
           name: 'request_tools',
           label: 'request_tools',
-          description: describeRequestTools(addable),
+          description: describeRequestTools(describedGroups),
           parameters: {
             type: 'object',
             properties: {
-              groups: { type: 'array', items: { type: 'string', enum: addable }, description: 'The tool groups to add (an empty list describes every group).' },
+              groups: { type: 'array', items: { type: 'string', enum: describedGroups }, description: 'The tool groups to add (an empty list describes every group).' },
               reason: { type: 'string', description: 'What in the request needs them, in a few words.' },
             },
             required: ['groups'],
@@ -6083,16 +6104,17 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
             if (asked.some((g: string) => g === 'agents' || g === 'missions') && isChatTextRequest(requestText)) {
               return { content: [{ type: 'text', text: 'This is a request for text in the reply. Answer it yourself now; do not delegate it.' }], isError: false };
             }
-            if (asked.length === 0) return { content: [{ type: 'text', text: listRequestToolGroups(addable) }] };
-            const known = asked.filter((g: string) => addable.includes(g));
-            const unknown = asked.filter((g: string) => !addable.includes(g));
+            if (asked.length === 0) return { content: [{ type: 'text', text: listRequestToolGroups(describedGroups) }] };
+            const known = asked.filter((g: string) => describedGroups.includes(g));
+            const unknown = asked.filter((g: string) => !describedGroups.includes(g));
             if (requestToolsCalls > 4) return { content: [{ type: 'text', text: 'NOT DONE: request_tools was already used 4 times in this turn. Work with the tools you have and tell the user what is missing.' }], isError: true };
             const blockedForData = new Set(toolsWithheldForOwnData(requestText, tools.map((t) => t.name)));
             const added = toolsInGroups(tools.map((t) => t.name), known, capabilityMarks).filter((n) => !activeToolNames.has(n) && !blockedForData.has(n));
             for (const n of added) activeToolNames.add(n);
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_groups_added', { groups: known, unknown, added, reason: String(args?.reason ?? '').slice(0, 200) }, actor);
             if (added.length === 0) {
-              return { content: [{ type: 'text', text: `Nothing added${unknown.length ? ` (unknown group: ${unknown.join(', ')})` : ''}. Groups you can add: ${addable.join(', ')}.` }], isError: unknown.length > 0 && known.length === 0 };
+              if (unknown.length === 0) return { content: [{ type: 'text', text: 'Those groups are already available: their tools are in your list. Use them now.' }] };
+              return { content: [{ type: 'text', text: `Nothing added (unknown group: ${unknown.join(', ')}). Groups you can add: ${describedGroups.join(', ')}.` }], isError: known.length === 0 };
             }
             // The memory rules ship with the memory tools: the system prompt was written before this group joined, so they go with the result.
             const lateRules = known.includes('memory') && !memoryWriteToolsOffered ? `
@@ -7284,7 +7306,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       },
       // Every tool stays executable (same approvals and receipts); the model is offered the active set only, which
       // request_tools (or a call to a hidden tool) grows during the turn. Pi declares tools on system messages.
-      streamFn: (model: any, context: any, streamOptions: any) => models.streamSimple(model, simpleInteractive || modelWithoutTools ? context : offerActiveTools(context, activeToolNames), { ...streamOptions, fetch: piFetch }),
+      streamFn: (model: any, context: any, streamOptions: any) => (conversationId && !agentScope && !cloudTarget ? rememberToolOrder(conversationId, activeToolNames) : undefined, models.streamSimple(model, simpleInteractive || modelWithoutTools ? context : offerActiveTools(context, activeToolNames), { ...streamOptions, fetch: piFetch })),
       getApiKey: () => piApiKey,
       // Runs before every model call of the loop: the cooperative yield point for the interactive lane.
       transformContext: async (messages: any[], ctxSignal?: AbortSignal) => {
