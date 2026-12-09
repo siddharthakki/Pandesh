@@ -43,18 +43,18 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:bots?|inbox assistant|pc manager|ai scout|pandesh engineer|engineer|automations?|every (?:morning|evening|night|day|week|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|each (?:morning|evening|day|week)|daily|weekly|monitor(?:ing)?\s+(?:my|the|our|all|any|this|these|installed|new|for|local|software|updates?|email|e-mail|inbox)|keep an eye on|keep track of|follow new|watch for|recurring|routines?)\b|\b(?:why is|why does|what(?:'s| is) wrong with|what(?:'s| is) missing (?:for|in)|which features)\b[^.?!]{0,60}\bpandesh\b|\bpandesh\b[^.?!]{0,40}\b(?:slow|broken|fail(?:s|ed|ing)?|crash\w*|source code|codebase|commits?|architecture)\b/i,
   },
   projects: {
-    purpose: "Pandesh's Projects workspace: create a project with tasks, list saved projects",
+    purpose: "Pandesh's Projects workspace and Google Tasks: create a project with tasks, list saved projects, list, add and complete Google Tasks",
     // F13e: "current project tasks" did not offer list_projects, and the model went through the folder running tests.
     // Personal Context mission: task wording (TSK-001..025) — create/add/mark/move/rename/reopen a task, deadlines, overdue.
-    pattern: /\b(?:tasks?|to-?dos?|checklist|overdue|deadlines?|due (?:today|tomorrow|this week|next week|on|by))\b|\b(?:create|new|add|start|set up|make)\b[^.]{0,40}\bprojects?\b|\bprojects?\s+(?:workspace|named|called|with|tasks?|status|list)\b|\b(?:my|saved|list|show|current|open|active|all)\s+projects\b|\bprojects workspace\b|\b(?:current|open|pending)\s+(?:project\s+)?tasks\b/i,
+    pattern: /\b(?:google tasks?|tasks?|to-?dos?|checklist|overdue|deadlines?|due (?:today|tomorrow|this week|next week|on|by))\b|\b(?:create|new|add|start|set up|make)\b[^.]{0,40}\bprojects?\b|\bprojects?\s+(?:workspace|named|called|with|tasks?|status|list)\b|\b(?:my|saved|list|show|current|open|active|all)\s+projects\b|\bprojects workspace\b|\b(?:current|open|pending)\s+(?:project\s+)?tasks\b/i,
   },
   models: {
     purpose: 'local AI models in Ollama: list, pull, unload, delete',
     pattern: /\b(?:ollama|models?|llms?|gemma\w*|qwen\w*|llama\w*|mistral|deepseek)\b/i,
   },
   documents: {
-    purpose: 'documents: read PDFs, Word and spreadsheets, OCR scans, export a PDF report, create verified Word/Excel/PowerPoint files; download a file from a web address into a folder and measure its SHA-256 (download_file); look at a picture, audio or video file on this PC (media_inspect with a question: a local vision model reads it)',
-    pattern: /\b(?:pdfs?|docx?|word documents?|excel|xlsx|spreadsheets?|budgets?|powerpoint|pptx|presentations?|slide ?decks?|decks?|invoices?|receipts?|statements?|contracts?|scan(?:s|ned)?|ocr|cv|report|documents?|download(?:s|ed|ing)?|checksums?|sha-?(?:1|256))\b|\b[\w-]+\.(?:png|jpe?g|gif|bmp|webp|tiff?|mp4|mov|mkv|wav|mp3|m4a|flac)\b|\b(?:pictures?|images?|photos?|screenshots?)\b[^.?!]{0,40}\b(?:show|shows|say|says|written|text|read|see|contains?)\b|\b(?:what|which)\b[^.?!]{0,30}\b(?:in|on)\s+(?:the|this|that)\s+(?:picture|image|photo|screenshot)\b/i,
+    purpose: 'documents: read PDFs, Word and spreadsheets, OCR scans, search and read files in Google Drive, export a PDF report, create verified Word/Excel/PowerPoint files; download a file from a web address into a folder and measure its SHA-256 (download_file); look at a picture, audio or video file on this PC (media_inspect with a question: a local vision model reads it)',
+    pattern: /\b(?:pdfs?|docx?|word documents?|google[- ]?drive|gdrive|drive|excel|xlsx|spreadsheets?|budgets?|powerpoint|pptx|presentations?|slide ?decks?|decks?|invoices?|receipts?|statements?|contracts?|scan(?:s|ned)?|ocr|cv|report|documents?|download(?:s|ed|ing)?|checksums?|sha-?(?:1|256))\b|\b[\w-]+\.(?:png|jpe?g|gif|bmp|webp|tiff?|mp4|mov|mkv|wav|mp3|m4a|flac)\b|\b(?:pictures?|images?|photos?|screenshots?)\b[^.?!]{0,40}\b(?:show|shows|say|says|written|text|read|see|contains?)\b|\b(?:what|which)\b[^.?!]{0,30}\b(?:in|on)\s+(?:the|this|that)\s+(?:picture|image|photo|screenshot)\b/i,
   },
   images: {
     purpose: 'create or edit images with the local image tools',
@@ -219,6 +219,9 @@ export const NATIVE_GROUP: Record<string, string> = {
   revenue_list: 'revenue', revenue_record_draft: 'revenue', revenue_record_lead: 'revenue', revenue_record_offer: 'revenue',
   mission_start: 'missions', mission_manage: 'missions',
   media_inspect: 'documents',
+  // Build 310: the Google Drive and Google Tasks tools were in no group, so every chat carried their five definitions (~1,480 tokens).
+  drive_search: 'documents', drive_read_file: 'documents',
+  google_tasks_list: 'projects', google_tasks_create: 'projects', google_tasks_complete: 'projects',
   dev_stories_plan: 'dev_stories', dev_stories_dispatch: 'dev_stories', dev_story_reassign: 'dev_stories',
   dev_story_approve_review: 'dev_stories', dev_stories_stop_all: 'dev_stories', dev_story_retry: 'dev_stories', dev_stories_status: 'dev_stories',
   create_reminder: 'reminders', list_reminders: 'reminders', dismiss_reminder: 'reminders', create_note: 'reminders',

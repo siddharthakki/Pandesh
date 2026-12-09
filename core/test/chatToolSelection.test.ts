@@ -368,3 +368,37 @@ describe('a request to run a command or install a package reaches the terminal (
     }
   });
 });
+
+describe('Build 310: Google Drive and Google Tasks tools belong to groups (they were offered on every turn, ~1,480 tokens)', () => {
+  const G = ['drive_search', 'drive_read_file', 'google_tasks_list', 'google_tasks_create', 'google_tasks_complete'];
+  const names = [...ALL, ...G, 'some_future_tool'];
+  const off = (requestText: string) => selectChatTools(names, { requestText, capabilities: CAPS }).offered;
+  it('a physics question and arithmetic offer none of them', () => {
+    for (const text of ['Is lightning hotter than the Sun?', 'I worked 9:45 to 13:00 and 14:00 to 18:15. How long?', 'Rewrite this sentence to sound friendlier.']) {
+      const o = off(text);
+      for (const t of G) expect(o.has(t), `${text} -> ${t}`).toBe(false);
+    }
+  });
+  it('Drive wording offers the Drive tools', () => {
+    for (const text of ['find the lease in my Google Drive', 'search Drive for the expenses sheet', 'look in my drive for the invoice']) {
+      expect(off(text).has('drive_search'), text).toBe(true);
+      expect(off(text).has('drive_read_file'), text).toBe(true);
+    }
+  });
+  it('task wording offers the Google Tasks tools', () => {
+    for (const text of ['add a task: buy milk', 'what is on my Google Tasks list?', 'mark the dentist task as done']) {
+      expect(off(text).has('google_tasks_create'), text).toBe(true);
+      expect(off(text).has('google_tasks_list'), text).toBe(true);
+    }
+  });
+  it('a follow-up after a Drive turn keeps the Drive tools (carry-over by recent tool)', () => {
+    expect(selectChatTools(names, { requestText: 'and open the second one', capabilities: CAPS, recentToolNames: ['drive_search'] }).offered.has('drive_read_file')).toBe(true);
+  });
+  it('the unknown-tool rule still holds: a tool this module does not know is always offered', () => {
+    expect(off('Is lightning hotter than the Sun?').has('some_future_tool')).toBe(true);
+  });
+  it('a hidden Drive tool is reachable: it maps to a group request_tools can add', () => {
+    expect(toolsInGroups(names, ['documents'])).toContain('drive_search');
+    expect(toolsInGroups(names, ['projects'])).toContain('google_tasks_complete');
+  });
+});
