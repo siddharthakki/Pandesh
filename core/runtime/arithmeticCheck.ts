@@ -31,8 +31,32 @@ function toDecimal(r: Rational, places = 10): string {
   return `${neg && scaled !== 0n ? '-' : ''}${int}${frac ? `.${frac}` : ''}`;
 }
 
-/** Evaluates + - * / ( ) over decimal numbers exactly. Throws on anything else. */
+/**
+ * Build 309: clock times and durations written H:MM ("16:25 + 2:35", "11:30 + 0:45", "17:10 - 9:45"). Each H:MM becomes
+ * minutes, the expression is evaluated exactly, and a whole-minute result is written back as H:MM (a time of day past
+ * midnight wraps, and says so). Master suite v2: the calculator refused "16:25 + 2:35", the model split hours and minutes
+ * and answered 19:25 (Gemma alone: 19:00). Anything that is not whole minutes is returned as minutes.
+ */
+const CLOCK = /(\d{1,3}):([0-5]\d)(?!\d)/g;
+export function evaluateClockExpression(expression: string): string | null {
+  if (!/\d:[0-5]\d/.test(expression)) return null;
+  const minutesExpression = expression.replace(CLOCK, (_m, h: string, mm: string) => `(${Number(h) * 60 + Number(mm)})`);
+  const minutes = Number(evaluateNumeric(minutesExpression));
+  if (!Number.isFinite(minutes)) throw new Error('the clock expression has no finite result');
+  if (!Number.isInteger(minutes)) return `${minutes} minutes`;
+  const sign = minutes < 0 ? '-' : '';
+  const abs = Math.abs(minutes);
+  const hhmm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+  const wrapped = !sign && abs >= 24 * 60 ? ` (${hhmm(abs % (24 * 60))} on a 24-hour clock, ${Math.floor(abs / (24 * 60)) === 1 ? '1 day' : `${Math.floor(abs / (24 * 60))} days`} later)` : '';
+  return `${sign}${hhmm(abs)}${wrapped}`;
+}
+
+/** Evaluates + - * / ( ) over decimal numbers exactly, and H:MM clock times and durations. Throws on anything else. */
 export function evaluateExpression(expression: string): string {
+  return evaluateClockExpression(expression) ?? evaluateNumeric(expression);
+}
+
+function evaluateNumeric(expression: string): string {
   const src = expression.replace(/[×x]/g, '*').replace(/÷/g, '/').replace(/−/g, '-').replace(/\s+/g, '');
   if (!src || /[^0-9.+\-*/()]/.test(src)) throw new Error('only numbers, + - * / and parentheses are allowed');
   let i = 0;

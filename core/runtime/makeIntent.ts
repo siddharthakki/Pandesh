@@ -51,7 +51,14 @@ const SIDE_EFFECT_VERB = '(?:copy|restore|extract(?!\\s+(?:(?:the|all|every|thes
 const SIDE_EFFECT = new RegExp('(?:^|[.!?;,\\n:]\\s*|\\b(?:please|kindly|and|then|also|to|can you|could you|would you|will you|you|let\'s|should|must|need to|want to|that|which|who|or|so|will|would|can|could|may|might|shall)\\s+)(?:(?:now|just|also|quickly|first|then)\\s+)?' + SIDE_EFFECT_VERB, 'i');
 
 /** Objects that live in a tool rather than in the reply. */
-const TOOL_OBJECT = /\b(?:reminders?|calendar events?|appointments?|invit(?:e|ation)s?|tasks?|labels?|filters?|gmail|draft in|routines?)\b/i;
+const TOOL_OBJECT_WORDS = 'reminders?|calendar events?|appointments?|invit(?:e|ation)s?|tasks?|labels?|filters?|gmail|draft in|routines?';
+/**
+ * Build 309: the tool object must be what the verb acts on, the same rule PRODUCED_ARTIFACT applies to artifacts ("set a
+ * reminder", "create two tasks", "add it to my calendar"), not the topic of text ("draft a message to a teacher about an
+ * appointment request" is a message about an appointment; master suite v2 MS-18-05 was escalated to another model as
+ * "nothing built"). The object may follow the verb within three words, or be the place the verb puts something.
+ */
+const TOOL_OBJECT_OF_VERB = new RegExp('\\b(?:' + ACTION_VERB.source.slice(5, -3) + '|set|cancel|update|change|label|archive)\\s+(?:(?:an?|the|my|some|new|this|that|\\S+)\\s+){0,3}?(?:' + TOOL_OBJECT_WORDS + ')\\b|\\b(?:to|in|into|on|from)\\s+(?:my\\s+|the\\s+|our\\s+)?(?:calendar|gmail|tasks?|reminders?|inbox)\\b', 'i');
 
 /** The destination is the reply: "just show me", "draft only", "show me what you would add". */
 const REPLY_DESTINATION = /\b(?:draft|text|wording|outline)\s+only\b|\b(?:just|only)\s+(?:show|tell|list|give|write)\b|\bshow me what\b|\b(?:explain(?:ing)?|explanation)\s+only\b|\bjust explain\b/i;
@@ -71,6 +78,10 @@ const SAVE_MONEY = /\bsav(?:e|ing)\s+(?:up\s+)?(?:[0-9€$£]|money|time|energy|
  */
 export function withoutPastedData(text: string): string {
   const t = String(text ?? '')
+    // Build 309 (master suite v2, CI-025/MS-17), the case this function's own doc names: "Translate into German: Please
+    // send the updated quotation by Friday." was read as a send, because only long or multi-line material after a colon
+    // counted as pasted. After a text-work instruction and its colon, the rest is the material, whatever its length.
+    .replace(/^(\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:translate|rephrase|reword|rewrite|proofread|correct|polish|shorten|summari[sz]e|paraphrase)\b[^:\n]{0,60}):[\s\S]+$/i, '$1 text')
     .replace(/"[^"\n]{8,}"|“[^”]{8,}”|`[^`]+`/g, ' ')
     .replace(/:[ \t]*(?=[^\n:]*[\n(){}=\[\]][\s\S]{25,}$)[\s\S]+$/, ' ');
   return t;
@@ -81,7 +92,7 @@ export function asksToMakeSomething(requestText: string): boolean {
   const text = original.replace(ARITHMETIC_ADD, ' sum ').replace(NEGATED_ACTION, ' ').replace(SAVE_MONEY, ' ').replace(MODIFIER_OF_TEXT, ' text ');
   if (!ACTION_VERB.test(text)) return false;
   if (REPLY_DESTINATION.test(original)) return false;
-  return PRODUCED_ARTIFACT.test(text) || CODE_INTO_FILE.test(text) || PATH_AS_DESTINATION.test(text) || PRODUCED_FILE.test(text) || (ACTS_ON.test(text) && PATH_OR_EXTENSION.test(text)) || SIDE_EFFECT.test(text) || TOOL_OBJECT.test(text) || (ACTS_ON.test(text) && ARTIFACT_KIND.test(text));
+  return PRODUCED_ARTIFACT.test(text) || CODE_INTO_FILE.test(text) || PATH_AS_DESTINATION.test(text) || PRODUCED_FILE.test(text) || (ACTS_ON.test(text) && PATH_OR_EXTENSION.test(text)) || SIDE_EFFECT.test(text) || TOOL_OBJECT_OF_VERB.test(text) || (ACTS_ON.test(text) && ARTIFACT_KIND.test(text));
 }
 
 /** A clause that asks how something is done, or for an explanation: the answer is the reply ("How do I set a reminder in Windows 11?"). */

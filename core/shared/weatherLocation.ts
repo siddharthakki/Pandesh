@@ -45,6 +45,10 @@ export function extractWeatherLocation(text: string): string | null {
   if (!t) return null;
   for (const re of [AFTER_WEATHER, BEFORE_WEATHER, NAME_THEN_WEATHER]) {
     const m = re.exec(t);
+    // Build 309: a name BEFORE the weather word must be right before it. "bike tyre in winter when temperature is
+    // involved" crosses a clause ("when"), so "winter" is not the place the temperature is about (master suite v2:
+    // it looked up Winter, Wisconsin).
+    if (re === BEFORE_WEATHER && m?.[1] && CLAUSE_END.test(` ${m[1]}`)) continue;
     if (m?.[1]) {
       const place = clean(m[1]);
       if (place) return place;
