@@ -943,7 +943,7 @@ export function isWebOrBrowserTask(message: string, calls: Array<{ tool: string 
 
 /** Browser steps that stay inside the page: nothing is sent anywhere (browser_submit is the step that sends). */
 export const IN_PAGE_BROWSER_STEP = /^browser_(?:fill|click|scroll|stop|decline_cookies)$/;
-export const LOOKUP_ONLY_TOOL =/^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|verify_web_artifact|calculate|resolve_time|get_system_info|update_task_outcome|update_plan|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/;
+export const LOOKUP_ONLY_TOOL =/^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|verify_web_artifact|calculate|resolve_time|get_system_info|update_task_outcome|update_plan|declare_execution_plan|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/;
 
 /**
  * A reply that ends by asking the user something is waiting for them, not a failure. A clarifying question also counts
