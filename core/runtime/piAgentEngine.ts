@@ -167,6 +167,7 @@ import { unbackedScreenClaims } from './screenClaims';
 import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, formatTurnState } from './turnState';
+import { createReasoningFilter } from './reasoningMarkers';
 import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
 import { interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
 import {
@@ -7508,12 +7509,23 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     };
     let streamedSoFar = '';
     let streamLooping = false;
+    // Build 309: Gemma sometimes writes its reasoning inline ("thought\n…<channel|>"). The stored reply already drops it
+    // (stripReasoningMarkers in appendMessage); the live stream now drops it too, so it is never typed out on screen.
+    // One filter per model pass, as each pass is a separate reply that may open with its own reasoning.
+    let liveFilter = createReasoningFilter();
+    const publishLive = (delta: string) => {
+      if (delta && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') {
+        broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta });
+      }
+    };
     agent.subscribe((event: any) => {
       try {
         if (event.type === 'turn_start') {
           passNo += 1; passPhase = ''; passToolCalls = 0; passTextChars = 0; passReasoned = false; passStartedAt = Date.now();
+          liveFilter = createReasoningFilter();
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_pass_started', { pass: passNo }, actor);
         } else if (event.type === 'turn_end') {
+          if (!streamLooping) publishLive(liveFilter.flush());
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_pass_ended', { pass: passNo, toolCalls: passToolCalls, textChars: passTextChars, reasoned: passReasoned, durationMs: passStartedAt ? Date.now() - passStartedAt : null }, actor);
         } else if (event.type === 'message_update') {
           const t = event.assistantMessageEvent?.type;
@@ -7545,13 +7557,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_repetition_cut', { tail: streamedSoFar.slice(-120) }, actor);
             }
           }
-          if (deltaText && !streamLooping && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') {
-            broadcaster.publishRuntimeToken({
-              attemptId,
-              invocationId: 'pi',
-              delta: deltaText,
-            });
-          }
+          if (deltaText && !streamLooping) publishLive(liveFilter.push(deltaText));
         }
       } catch {}
     });
@@ -7820,13 +7826,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             },
           );
 
+          const synthLive = createReasoningFilter();
+          const publishSynth = (delta: string) => {
+            if (delta && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta });
+          };
           for await (const event of synthStream) {
-            if (event.type === 'text_delta' && typeof event.delta === 'string') {
-              if (broadcaster && typeof broadcaster.publishRuntimeToken === 'function') {
-                broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta: event.delta });
-              }
-            }
+            if (event.type === 'text_delta' && typeof event.delta === 'string') publishSynth(synthLive.push(event.delta));
           }
+          publishSynth(synthLive.flush());
 
           const synthMsg = await synthStream.result();
           const synthText = (synthMsg.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n').trim();
@@ -8504,11 +8511,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             },
             { fetch: piFetch, signal },
           );
+          const evidenceLive = createReasoningFilter();
+          const publishEvidence = (delta: string) => {
+            if (delta && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta });
+          };
           for await (const event of synthStream) {
-            if (event.type === 'text_delta' && typeof event.delta === 'string' && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') {
-              broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta: event.delta });
-            }
+            if (event.type === 'text_delta' && typeof event.delta === 'string') publishEvidence(evidenceLive.push(event.delta));
           }
+          publishEvidence(evidenceLive.flush());
           const synthMsg = await synthStream.result();
           const synthText = (synthMsg.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n').trim();
           if (synthText.length >= 20 && !isTruncationArtifact(synthText) && !isIncompleteReply(synthText, false)) {

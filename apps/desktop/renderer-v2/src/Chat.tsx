@@ -195,6 +195,9 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   useEffect(() => { if (draft) { setText(draft); onDraftUsed?.(); setTimeout(() => textarea.current?.focus(), 0); } }, [draft]);
   const convId = openConversationId ?? snapshot?.selectedConversationId ?? null;
   const runningHere = Boolean(snapshot?.running) && (snapshot?.activeConversationId ?? null) === convId;
+  // Build 309: the turn ends before the saved reply has loaded. The streamed text of this chat's last task stays on
+  // screen until the transcript load that replaces it clears it, so the answer is swapped in place, with no blank gap.
+  const settling = !runningHere && Boolean(live.text) && live.attemptId != null && live.attemptId === snapshot?.attemptId && (snapshot?.activeConversationId ?? null) === convId;
 
   // Poll missions for the contextual Mission Control pane.
   useEffect(() => {
@@ -679,13 +682,13 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                   <RehearsalPane plan={rehearsalPlan} onAuthorize={() => { void (async () => { try { await api.household('apply', { id: rehearsalPlan.planId, digest: rehearsalPlan.digest }); setRehearsalPlan(null); } catch { /* ignore */ } })(); }} onCancel={() => setRehearsalPlan(null)} />
                 </div>
               )}
-              {runningHere && (
+              {(runningHere || settling) && (
                 <div className="msg-assistant">
                   <Mark />
                   <div className="content">
                     {live.text ? <p className="text">{live.text}</p> : null}
                     {/* Build 263: one live line in plain words; the plan is one click away and the technical detail is in Activity. */}
-                    {(() => {
+                    {runningHere && (() => {
                       const line = liveLine({ run: liveRun, plan: liveRun?.plan, stepTitle: step?.title ?? null, awaitingApproval: Boolean(snapshot?.awaitingApproval), hasText: Boolean(live.text), now });
                       const hasPlan = (liveRun?.plan?.length ?? 0) > 1;
                       return (
