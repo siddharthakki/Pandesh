@@ -42,7 +42,7 @@ describe('drawing in Paint (owner run 2026-12-03)', () => {
 });
 
 /** A fake cua-driver: Notepad as pid 4242 with one window; records every call. */
-function fakeDriver(opts: { exe?: string; title?: string; usersWindow?: boolean; joinsExisting?: boolean } = {}) {
+function fakeDriver(opts: { exe?: string; title?: string; usersWindow?: boolean; joinsExisting?: boolean; newTabTitle?: string } = {}) {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const win = { window_id: 77, pid: 4242, app_name: opts.exe ?? 'Notepad.exe', title: opts.title ?? 'Untitled - Notepad', z_index: 1 };
   // The user's own window of the same app, open before Pandesh launched it.
@@ -56,6 +56,7 @@ function fakeDriver(opts: { exe?: string; title?: string; usersWindow?: boolean;
       if (name === 'launch_app') { launched = true; return { text: 'ok', structured: { pid: 4242, windows: opts.joinsExisting ? users : [...users, win] }, isError: false }; }
       if (name === 'list_windows') return { text: '', structured: { windows: launched && !opts.joinsExisting ? [...users, win] : users }, isError: false };
       if (name === 'get_window_state') return { text: '', structured: { tree_markdown: '- Document "Text editor"\n- Button "Save"' }, isError: false };
+      if (name === 'run_steps' && opts.newTabTitle && JSON.stringify(args.steps).includes('"ctrl","n"')) win.title = opts.newTabTitle;
       if (name === 'run_steps') return { text: '', structured: { ok: true, steps: (args.steps as unknown[]).map((_, i) => ({ index: i, ok: true })) }, isError: false };
       return { text: '', structured: {}, isError: false };
     },
@@ -193,6 +194,16 @@ describe('operating Windows apps through cua-driver (task 15)', () => {
     expect(freshDocumentTitle('*Unbenannt - Editor', 'notepad')).toBe(true);
     expect(freshDocumentTitle('Calculator', 'calculator')).toBe(true);
     expect(freshDocumentTitle('private-notes.txt - Notepad', 'notepad')).toBe(false);
+  });
+
+  it('opens a new blank tab when Notepad restored earlier tabs, and types only there (2026-12-09)', async () => {
+    const d = fakeDriver({ title: 'audit_and_wow_ui_proposal.md - Notepad', newTabTitle: 'Untitled - Notepad' });
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: os.tmpdir() });
+    const opened = await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
+    expect(opened.status).toBe('succeeded');
+    expect(opened.output).toMatch(/Untitled - Notepad/);
+    expect(d.calls.find((c) => c.name === 'run_steps')?.args).toMatchObject({ pid: 4242, window_id: 77, steps: [{ tool: 'hotkey', args: { keys: ['ctrl', 'n'] } }] });
+    expect((await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'how are you' }] }), ctx() as never)).status).toBe('succeeded');
   });
 
   it('reads "^s" as the shortcut ctrl+s, and a send shortcut still needs operate_send', () => {
