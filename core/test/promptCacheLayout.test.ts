@@ -181,7 +181,7 @@ describe('prompt-cache layout of an assistant turn', () => {
       const content = userContent(t.calls[0]);
       expect(content.startsWith(TURN_STATE_OPEN)).toBe(true);
       expect(content).toContain('Current local time:');
-      expect(content).toContain('MOBILE COMPANION STATUS');
+      expect(content).not.toContain('MOBILE COMPANION STATUS'); // Build 310: only with a paired phone or send_to_phone
       expect(content).toContain('PERMISSION MODE');
       expect(content.trim().endsWith(text)).toBe(true);
     }

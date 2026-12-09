@@ -449,3 +449,26 @@ describe('Build 310: a pronoun is not a request about the user\'s records, and t
     expect(off('just so you know, my PC has an RTX 3090').has('memory_remember')).toBe(false);
   });
 });
+
+describe('Build 310: request_tools stays discoverable but short', () => {
+  it('every group has a label of at most eight words', async () => {
+    const { TOOL_GROUPS } = await import('../runtime/chatToolSelection');
+    for (const [g, spec] of Object.entries(TOOL_GROUPS)) {
+      expect(spec.short.split(/\s+/).length, g).toBeLessThanOrEqual(8);
+      expect(spec.short.length, g).toBeGreaterThan(5);
+    }
+  });
+  it('the description lists every addable group and stays under 2,000 characters; the empty-list call returns every full purpose', async () => {
+    const { TOOL_GROUPS, describeRequestTools, listRequestToolGroups } = await import('../runtime/chatToolSelection');
+    const all = Object.keys(TOOL_GROUPS);
+    const d = describeRequestTools(all);
+    for (const g of all) expect(d).toContain(`${g} (`);
+    expect(d.length).toBeLessThan(2000);
+    const full = listRequestToolGroups(all);
+    for (const g of all) expect(full).toContain(`${g}: ${TOOL_GROUPS[g].purpose}`);
+  });
+  it('the description is byte-stable for a given hidden set', async () => {
+    const { describeRequestTools } = await import('../runtime/chatToolSelection');
+    expect(describeRequestTools(['pc', 'email'])).toBe(describeRequestTools(['pc', 'email']));
+  });
+});

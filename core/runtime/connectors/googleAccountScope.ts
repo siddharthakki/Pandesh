@@ -62,7 +62,7 @@ function calendarDefault(toolName: string, account: unknown, choice: ReturnType<
 
 export const GOOGLE_ACCOUNT_PARAM = {
   type: 'string',
-  description: 'Which Google account: an email or the name the user gave it (e.g. "work"). Leave it out for the main account. For searches and calendar lookups, "all" checks every connected account. Use the same account for follow-up calls on a result (read a thread, an attachment, change an event).',
+  description: 'Google account (email or name). Omit for the main account; "all" = every account (searches, calendar reads).',
 } as const;
 
 export function accountLine(email: string): string {
@@ -230,6 +230,6 @@ export function googleAccountsTurnFact(): string | null {
   return [
     'GOOGLE ACCOUNTS connected (pass `account` to Gmail, Calendar, Drive and Google Tasks tools):',
     ...lines,
-    'When the user names an account ("my work calendar"), use it. When they do not and the answer could be in any account (a search, "what\'s on my calendar"), use account "all" and say which account each result came from. Changes (drafts, events) need one account: use the one the user meant, or ask.',
+    'Use the same account for follow-up calls on a result (read a thread or attachment, change an event). When the user names an account ("my work calendar"), use it. When they do not and the answer could be in any account (a search, "what\'s on my calendar"), use account "all" and say which account each result came from. Changes (drafts, events) need one account: use the one the user meant, or ask.',
   ].join('\n');
 }

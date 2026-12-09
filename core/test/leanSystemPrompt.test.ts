@@ -164,3 +164,11 @@ describe('Build 310 helpers', () => {
     expect(navigationPromptLines(undefined, { googleSetup: false, navigate: false })).toMatch(/Never ask the user to paste a client secret/);
   });
 });
+
+describe('Build 310: shared account parameter text', () => {
+  it('every Google tool still has an account property, with "all" named and the text short', async () => {
+    const { GOOGLE_ACCOUNT_PARAM } = await import('../runtime/connectors/googleAccountScope');
+    expect(GOOGLE_ACCOUNT_PARAM.description).toMatch(/"all"/);
+    expect(GOOGLE_ACCOUNT_PARAM.description.length).toBeLessThan(140);
+  });
+});

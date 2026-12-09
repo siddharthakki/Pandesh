@@ -17,7 +17,9 @@
  */
 
 export interface ToolGroup {
-  /** One line for the request_tools description. */
+  /** Build 310: at most eight words, what the request_tools description lists per group (the full purpose comes back from request_tools with an empty list). */
+  short: string;
+  /** The full line, returned by request_tools when it is called with no groups. */
   purpose: string;
   /** Request wording that points at the group. */
   pattern: RegExp;
@@ -30,137 +32,169 @@ export const DRAW_IN_APP = /\b(?:(?:open|in|using|with|into)\s+(?:ms\s*|microsof
 
 export const TOOL_GROUPS: Record<string, ToolGroup> = {
   files_more: {
+    short: 'projects, other drives, duplicates, hashes, PDF merge',
     purpose: 'projects and repositories, other folders and drives, duplicate files, file checksums (SHA-256 of a file), merging PDFs and taking pages out of a PDF, permission to search outside the selected folder',
     pattern: /\b(?:(?:merge|combine|join|split|extract|take|pull|copy)\b[^?!]{0,60}pdfs?\b|pdfs?\b[^.?!]{0,60}\b(?:merge|combine|join|split)\b|(?:annotate|highlight|comment on|add (?:a )?(?:note|comment))[^?!]{0,60}pdfs?|pdfs?[^?!]{0,60}(?:annotatw*|highlightw*)|pdf pages?|pages? \d+(?:\s*(?:-|to|and)\s*\d+)? (?:of|from|out of) [^.?!]{0,40}\bpdf)|\b(?:checksums?|file hash(?:es)?|hash of (?:a |the |this )?(?:file|download|installer)|sha-?(?:1|256)|md5|verify (?:a |the |this )?(?:download|installer|file)|projects?|repos?|repositor(?:y|ies)|drives?|duplicates?|across (?:my|the)|outside|other folders?|whole (?:pc|computer|disk)|search (?:my|the) (?:pc|computer|disk|drive))\b|\b[a-z]:\\/i,
   },
   pc: {
+    short: 'disks, hardware, processes, screen, apps, software updates',
     purpose: 'this PC: disks and free space, hardware and GPU, processes, services and listening ports, screen and windows (screenshot, list, click and type in apps), installed software and where an app is, available software updates and what Pandesh can do',
     // Locating an app: "find/where … app|program" (not "write a program"), and a short "where is X?" question.
     pattern: /\b(?:pc|computer|machine|laptop|hardware|specs?|disks?|drives?|free space|storage|ram|cpu|gpu|vram|nvidia|processes?|services?|ports?|graphics cards?|processor|cpu tempw*|usb|wi-?fi|uptime|fans?|displays?|monitors?|ssds?|nvme|network adapters?|adapters?|ip addresses?|how hot|screen(?:shot)?|desktop|windows? (?:list|open)|click(?:s|ing)?|double-click|keyboard|keystrokes?|mouse|notepad|type (?:in|into)|press (?:the )?(?:key|button)|window titled|ui automation|installed|install|software|utilit(?:y|ies)|setup|diagnos\w*|capabilit(?:y|ies)|what can you do|can you (?:see|read|hear)|vision|which tools|updates?|outdated|upgrades?|versions?|[\w-]+\.exe)\b|\b(?:where|find|locate)\b[^.?!]{0,40}\b(?:apps?|applications?|programs?)\b|^\s*(?:(?:hey|ok|so)[\s,]+)?(?:pandesh[\s,]+)?where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+)?[\w.+-]+(?:\s+[\w.+-]+)?\s*[?.!]*\s*$/i,
   },
   bots: {
+    short: 'the owner\'s Bots and their routines',
     purpose: "the owner's Bots (Inbox Assistant, PC Manager, AI Scout, Pandesh Engineer): ask one, create one, give one a recurring routine, pause or resume",
     pattern: /\b(?:bots?|inbox assistant|pc manager|ai scout|pandesh engineer|engineer|automations?|every (?:morning|evening|night|day|week|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|each (?:morning|evening|day|week)|daily|weekly|monitor(?:ing)?\s+(?:my|the|our|all|any|this|these|installed|new|for|local|software|updates?|email|e-mail|inbox)|keep an eye on|keep track of|follow new|watch for|recurring|routines?)\b|\b(?:why is|why does|what(?:'s| is) wrong with|what(?:'s| is) missing (?:for|in)|which features)\b[^.?!]{0,60}\bpandesh\b|\bpandesh\b[^.?!]{0,40}\b(?:slow|broken|fail(?:s|ed|ing)?|crash\w*|source code|codebase|commits?|architecture)\b/i,
   },
   projects: {
+    short: 'projects, tasks and Google Tasks',
     purpose: "Pandesh's Projects workspace and Google Tasks: create a project with tasks, list saved projects, list, add and complete Google Tasks",
     // F13e: "current project tasks" did not offer list_projects, and the model went through the folder running tests.
     // Personal Context mission: task wording (TSK-001..025) — create/add/mark/move/rename/reopen a task, deadlines, overdue.
     pattern: /\b(?:google tasks?|tasks?|to-?dos?|checklist|overdue|deadlines?|due (?:today|tomorrow|this week|next week|on|by))\b|\b(?:create|new|add|start|set up|make)\b[^.]{0,40}\bprojects?\b|\bprojects?\s+(?:workspace|named|called|with|tasks?|status|list)\b|\b(?:my|saved|list|show|current|open|active|all)\s+projects\b|\bprojects workspace\b|\b(?:current|open|pending)\s+(?:project\s+)?tasks\b/i,
   },
   models: {
+    short: 'local Ollama models: list, pull, delete',
     purpose: 'local AI models in Ollama: list, pull, unload, delete',
     pattern: /\b(?:ollama|models?|llms?|gemma\w*|qwen\w*|llama\w*|mistral|deepseek)\b/i,
   },
   documents: {
+    short: 'PDF, Word, Excel, OCR, Google Drive, pictures',
     purpose: 'documents: read PDFs, Word and spreadsheets, OCR scans, search and read files in Google Drive, export a PDF report, create verified Word/Excel/PowerPoint files; download a file from a web address into a folder and measure its SHA-256 (download_file); look at a picture, audio or video file on this PC (media_inspect with a question: a local vision model reads it)',
     pattern: /\b(?:pdfs?|docx?|word documents?|google[- ]?drive|gdrive|drive|excel|xlsx|spreadsheets?|budgets?|powerpoint|pptx|presentations?|slide ?decks?|decks?|invoices?|receipts?|statements?|contracts?|scan(?:s|ned)?|ocr|cv|report|documents?|download(?:s|ed|ing)?|checksums?|sha-?(?:1|256))\b|\b[\w-]+\.(?:png|jpe?g|gif|bmp|webp|tiff?|mp4|mov|mkv|wav|mp3|m4a|flac)\b|\b(?:pictures?|images?|photos?|screenshots?)\b[^.?!]{0,40}\b(?:show|shows|say|says|written|text|read|see|contains?)\b|\b(?:what|which)\b[^.?!]{0,30}\b(?:in|on)\s+(?:the|this|that)\s+(?:picture|image|photo|screenshot)\b/i,
   },
   images: {
+    short: 'create or edit images',
     purpose: 'create or edit images with the local image tools',
     pattern: /\b(?:images?|photos?|pictures?|pics?|artwork|illustrations?|drawings?|draw|render|wallpaper|logo|comfyui)\b/i,
   },
   web: {
+    short: 'web search with sources and links',
     purpose: 'search the public web and official sources, with links',
     pattern: /\b(?:search|web|online|internet|google|look (?:it )?up|look for|tutorials?|guides?|latest|current|news|official|sources?|websites?|links?|urls?|jobs?|vacanc\w*|research|reddit|youtube|subtitles?|transcripts?|recommend\w*|compar(?:e|ison|ing)|alternatives?|which (?:one )?(?:should|do) (?:i|we)|what (?:would|do) (?:you|u) (?:go for|pick|choose|buy|use)|worth (?:it|buying|getting))\b|https?:\/\//i,
   },
   browser: {
+    short: 'open and inspect web pages, run built pages',
     purpose: 'open a web page in the browser and inspect what it says; run a page or game you built and check that it works (verify_web_artifact)',
     pattern: /\b(?:browser|browse|web ?pages?|websites?|open (?:the |that |this )?(?:site|page|link|url)s?)\b|\bhttps?:\/\/\S+|\b(?:fill(?:\s+in)?|submit)\b[^.?!]{0,40}\b(?:web\s*)?forms?\b|\b(?:sign|log)\s*in\b[^.?!]{0,40}\b(?:page|site|portal|account)\b/i,
   },
   email: {
+    short: 'Gmail: search and read mail and attachments',
     purpose: 'Gmail: search and read email, attachments, invoices and documents in it',
     pattern: /\b(?:e-?mails?|mail|gmail|posteingang|(?<![\\/_-])inbox(?![-_.]\w)(?!['"`’”]?\s+(?:folder|directory|dir)\b)(?<!\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox)|mails|senders?|(?:wrote|write|written) to me|unread (?:messages?|mails?)|messages? (?:from|about|had|with)|drafts?|replies|reply to|newsletters?|attachments?)\b|\b(?:invoices?|receipts?|bills?|rechnung\w*)\b[^.?!]{0,60}\b(?:from|von)\s+\w+|[\w.+-]+@[\w-]+\.\w+/i, // "inbox" is mail only when it is not a folder on disk (live runs sent "the inbox folder" to Gmail tools)
   },
   // Offered only through request_tools or a direct call (no wording selects them), so a plain question carries none of their definitions.
   revenue: {
+    short: 'revenue leads, offers, outreach',
     purpose: 'revenue pipeline: list, record and draft leads, offers and outreach',
     pattern: /(?!)/,
   },
   missions: {
+    short: 'long background missions',
     purpose: 'missions: start long multi-step background work, and check, pause, stop or continue it',
     pattern: /(?!)/,
   },
   email_manage: {
+    short: 'Gmail drafts, sending, bulk organizing',
     purpose: 'Gmail: write or send a draft, organize the inbox in bulk (labels, archive, cleanup), long multi-batch mail tasks',
     pattern: /\b(?:draft|compose|reply|respond|send|sent|forward|e-?mail(?:ed)?\s+(?:the|this|that|it|him|her|them|my|an?)|organi[sz]e|clean ?up|declutter|sort|label|archive|unsubscribe|bulk|sweep|tidy)\b/i,
   },
   calendar: {
+    short: 'Google Calendar events and availability',
     purpose: 'Google Calendar: events, availability, create or change an event',
     pattern: /\b(?:calendar|kalender|meetings?|events?|appointments?|termine?|besprechung\w*|availability|free (?:slot|time|on|for)|(?:am|are|is) i free|booked|double-booked|conflicts?|conflicting|clash(?:es|ing)?|overlap(?:s|ping)?|blocked|gap between|timetable|diary|agenda|schedule|invites?)\b/i,
   },
   memory: {
+    short: 'remember, correct, forget facts about the user',
     purpose: 'durable memory: remember, recall or forget facts about the user',
     pattern: /\b(?:remember|memor(?:y|ies|i[sz]e)|forget|recall|about me|preferences?|(?:store|save|keep|note) (?:that|this|it)|keep (?:that |this |it )?in mind|from now on|going forward|next time|in (?:the )?future|don'?t over-?engineer|stop (?:asking|explaining)|keep (?:it|answers|replies) (?:short|simple|brief)|future (?:chats?|conversations?|sessions?))\b/i,
   },
   reminders: {
+    short: 'reminders and quick notes',
     purpose: 'reminders and quick notes',
     pattern: /\b(?:remind\w*|reminders?|notes?|jot|log (?:my|the|a) |journal|diary|mood|write (?:this|that|it) down|alarm|nudge)\b/i,
   },
   scheduling: {
+    short: 'scheduled tasks, commitments, follow-ups',
     purpose: 'scheduled and recurring tasks, commitments and follow-ups',
     pattern: /\b(?:schedul\w*|every (?:day|week|month|morning|evening|night|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|daily|weekly|monthly|recurring|commitments?|promis\w*|follow[- ]?ups?|chase|deadlines?|due)\b/i,
   },
   household: {
+    short: 'bills, warranties, renewals, PC organizing',
     purpose: 'household routines, bills, warranties, renewals, organizing the PC',
     pattern: /\b(?:routines?|bills?|obligations?|warrant(?:y|ies)|renewals?|household|organi[sz]e)\b/i,
   },
   wish: {
+    short: 'wishes: earn money for a goal',
     purpose: 'wishes: earn the money for something the user wants (goal, deliverable, orders, money records)',
     pattern: /\b(?:wish(?:es)?|wish list|earn (?:the )?money|side (?:income|business)|start (?:a|my) business|sell (?:my|online)|deliverables?)\b/i,
   },
   plan: {
+    short: 'step-by-step execution plans',
     purpose: 'a step-by-step execution plan checked against what Pandesh can do',
     pattern: /\b(?:plan|step[- ]by[- ]step|phases?|roadmap)\b/i,
   },
   coding: {
+    short: 'terminal commands, scripts, tests, installs, code changes',
     // run_checks is chat's terminal. Scratch check of PR #242 (2026-12-08): "run this command and show me its output" and
     // "install the npm package is-number" did not offer it, so the model refused or went to the browser and the app launcher.
     purpose: 'the terminal in the selected folder: run a command there and read its output (PowerShell, CMD, npm, pip, python, git, scripts, tests, builds, project-local installs); delegate a code change to OpenCode',
     pattern: /\b(?:code|coding|bugs?|tests?|failing|defects?|refactor|compile|build|function|opencode|lint|typecheck|scripts?|commands?|command[- ]line|cmd|powershell|pwsh|bash|shell|terminal|console|npm|npx|pnpm|yarn|pip3?|python3?|pytest|node(?:\.?js)?|git|venv|packages?|dependenc(?:y|ies)|(?:un|re)?install\w*|execute)\b|\brun\b[^.?!]{0,40}\b(?:it|this|that|program|file)\b|\.(?:js|ts|tsx|py|java|cs|go|rs|ps1|bat|cmd|sh)\b/i,
   },
   dev_stories: {
+    short: 'development stories for the dev team',
     purpose: 'development stories for the dev team: plan, dispatch, review, retry, status',
     pattern: /\b(?:dev(?:eloper)? stor(?:y|ies)|stor(?:y|ies)|backlog|sprint|epics?)\b/i,
   },
   briefing: {
+    short: 'daily briefing',
     purpose: 'the daily briefing: what is on today',
     pattern: /\b(?:briefing|brief me|morning (?:summary|update)|what'?s on (?:today|my day)|daily summary)\b/i,
   },
   printing: {
+    short: 'printers and test pages',
     purpose: 'printers: list them, print a test page',
     pattern: /\bprint\w*\b/i,
   },
   phone: {
+    short: 'send a file to the paired phone',
     purpose: 'put a file on the paired phone',
     pattern: /\b(?:phone|mobile|smartphone|android|iphone)\b/i,
   },
   skills: {
+    short: 'find, read or draft written procedures',
     purpose: 'skills: find a written procedure for a kind of work, read it, or save a draft of a better one for the owner to review',
     pattern: /\b(?:skills?|playbooks?|procedures?|checklists?|work ?flows?|best practices?|step[- ]by[- ]step (?:method|guide)|how (?:do|should) (?:we|i|you) usually|template for)\b/i,
   },
   providers: {
+    short: 'model providers and API keys status',
     purpose: 'which model providers and API keys are configured and usable (never shows a key): local Ollama, cloud providers, the free cloud model',
     pattern: /\b(?:api[- ]?keys?|providers?|cloud (?:model|provider|fallback|key)s?|openrouter|orcarouter|credentials?|endpoint|connections?|which (?:models?|keys?) (?:are|is) (?:set up|configured|connected))\b/i,
   },
   agents: {
+    short: 'hand work to specialist agents',
     purpose: "hand work to Pandesh's specialist agents (Coding, Research, Operations, Personal, Reviewer, Skill Engineering) and get their result",
     pattern: /\b(?:delegate|hand (?:it|this|that) (?:off|over)|agents?|specialists?|(?:research|coding|operations|personal) (?:agent|team)|my team|ask (?:the )?(?:research|coding|operations)|have (?:the )?(?:research|coding|operations))\b/i,
   },
   workshop: {
+    short: '3D models, simulations, web pages, slideshow videos',
     purpose: 'the Workshop: build an interactive 3D model, run a simulation, design a simple web page or make a video slideshow from pictures; change it (make it vertical), pull it apart, rotate it, play or pause it, preview it on a phone, export a GLB, show earlier versions',
     pattern: /\b(?:3-?d|three[- ]d|workshop|scenes?|assembl(?:y|ies)|gears?|gearbox|mechanism|mechanical|exploded?|explode|pull (?:it|them|this) apart|take (?:it|them) apart|put (?:it|them) back|reassembl\w*|rotate|turntable|label (?:the )?(?:components|parts)|components?|glb|gltf|export (?:the |this |it )?model|full[- ]?screen|previous version|undo that|simulat\w*|queues?|serving counters?|(?:another|second|extra) counter|arrival rate|waiting times?|pause (?:the |it)|speed (?:it |the simulation )?up|landing pages?|web ?pages?|home ?pages?|page design|mock-?ups?|headings?|contact button|hero section|call[- ]to[- ]action|(?:on|for) (?:a )?(?:phone|mobile|tablet)|show (?:me )?the code|slide ?shows?|promo(?:tional)? (?:video|clip|reel)s?|reels?|make it (?:vertical|square|landscape|portrait|shorter|longer)|vertical|portrait|9:16)\b/i,
   },
   // Live acceptance "switch the voice engine to piper" (2026-12-07, 2026-12-08): there was no tool, the model said it has no voice.
   voice: {
+    short: 'change the speaking voice engine',
     purpose: 'the voice Pandesh speaks with: see or change the speaking voice engine (piper, pocket, kokoro, voice studio)',
     pattern: /\b(?:voice (?:engine|model|settings?)|speaking voice|tts|text[- ]to[- ]speech|piper|kokoro|pocket ?tts|voice ?studio|omnivoice)\b|\b(?:switch|change|set|use)\b[^.?!]{0,30}\bvoice\b/i,
   },
   weather: {
+    short: 'weather and forecast',
     purpose: 'weather and forecast',
     pattern: /\b(?:weather|forecast|temperature|rain\w*|snow\w*|sunny|umbrella|degrees|celsius)\b/i,
   },
   n8n: {
+    short: 'local n8n automations',
     purpose: "the owner's local n8n automations: find a workflow, see how it is triggered, run it and read the result",
     pattern: /\bn8n\b|\b(?:run|trigger|execute|start|launch|find|list)\b[^.?!]{0,40}\bworkflows?\b|\bworkflows?\b[^.?!]{0,30}\b(?:in|on|from)\s+n8n\b/i,
   },
@@ -168,6 +202,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   // stored). Build 310: the bare pronouns i/my/me/we/our/us no longer select it: they matched ~every sentence, so arithmetic and
   // rewriting turns carried three tools (~550 tokens) and lost the plain-chat trim. A learning-on statement about oneself still gets memory (below).
   personal: {
+    short: 'the user\'s priorities, deadlines, Second Brain',
     purpose: "the user's own life and work as Core records it (priorities, deadlines, goals, what Pandesh finished or failed, remembered facts and their source) and their Second Brain (saved notes, documents, promises)",
     pattern: /\b(?:you did|you know|you (?:made|created|finished|did|said|promised|told)|priorit\w*|focus|deadlines?|due|overdue|neglect\w*|goals?|plans?|planned|promis\w*|commitments?|unfinished|finish\w*|complete\w*|decid\w*|decisions?|recommend\w*|saved|notes?|wrote|written|posting|documents?|second brain|remember\w*|earlier|yesterday|last (?:week|time|month)|this week|today|tomorrow)\b/i,
   },
@@ -443,10 +478,15 @@ export function offerActiveTools<C extends { messages?: any[]; tools?: any[] }>(
 }
 
 export function describeRequestTools(groups: readonly string[]): string {
-  const lines = groups.map((g) => `${g} (${TOOL_GROUPS[g].purpose})`).join('; ');
+  const lines = groups.map((g) => `${g} (${TOOL_GROUPS[g].short})`).join('; ');
   return 'Your tools are the ones this request appears to need. If the task needs something you have no tool for, call '
-    + `request_tools with the group names, then use the new tools. Groups you can add: ${lines}. `
+    + `request_tools with the group names, then use the new tools (with an empty list it describes every group). Groups you can add: ${lines}. `
     + 'Do not tell the user you cannot do something before checking whether a group covers it.';
+}
+
+/** What request_tools answers when it is called with no groups: every addable group with its full purpose. */
+export function listRequestToolGroups(groups: readonly string[]): string {
+  return `Groups you can add (call request_tools with the names): ${groups.map((g) => `${g}: ${TOOL_GROUPS[g].purpose}`).join('; ')}.`;
 }
 
 /** Tools that read or write the user's own records: tasks, projects, files, reminders, commitments, mail, calendar. */

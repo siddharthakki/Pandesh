@@ -18,7 +18,7 @@ import { queryPrivacySummary, queryPrivacyWarning, readQueryPrivacySettings, rec
 import { checkStatedTotals, evaluateExpression } from './arithmeticCheck';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
 import { csvShapeProblem } from './csvShape';
-import { describeRequestTools, groupOfTool, groupsForText, hiddenGroups, offerActiveTools, selectChatTools, toolsInGroups } from './chatToolSelection';
+import { describeRequestTools, listRequestToolGroups, groupOfTool, groupsForText, hiddenGroups, offerActiveTools, selectChatTools, toolsInGroups } from './chatToolSelection';
 import { recordResearchProvenance, researchSourcesForTurn } from '../domain/researchProvenance';
 import { requestedInputsNotFound, withBlockedNextStep } from './blockedNextStep';
 import { currentVoiceEngine, parseVoiceEngineName, setVoiceEngine, VOICE_ENGINES } from '../platform/hostVoicePreference';
@@ -3105,10 +3105,8 @@ export class PiAgentEngine implements EngineAdapter {
         name: 'update_task_outcome',
         label: 'update_task_outcome',
         description:
-          'Keep the durable record of the task you are working on: the user\'s objective, the conditions that would make it successful, '
-          + 'the capabilities you chose, the evidence that the work happened, the blocker if something stops you, and the next action. '
-          + 'Call it early with the objective and success conditions, and again when the state changes, so the task survives an interruption. '
-          + 'A task can only be marked satisfied with real evidence (a tool that succeeded, a file that was created, an approval you were given) — never on a promise.',
+          'Keep the durable record of the task: success conditions, capabilities, evidence, blocker, next action. '
+          + 'Call it early and again when the state changes. Satisfied only with real evidence (a tool that succeeded, a file created, an approval given), never a promise.',
         parameters: {
           type: 'object',
           properties: {
@@ -6070,7 +6068,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
           parameters: {
             type: 'object',
             properties: {
-              groups: { type: 'array', items: { type: 'string', enum: addable }, description: 'The tool groups to add.' },
+              groups: { type: 'array', items: { type: 'string', enum: addable }, description: 'The tool groups to add (an empty list describes every group).' },
               reason: { type: 'string', description: 'What in the request needs them, in a few words.' },
             },
             required: ['groups'],
@@ -6082,6 +6080,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
             if (asked.some((g: string) => g === 'agents' || g === 'missions') && isChatTextRequest(requestText)) {
               return { content: [{ type: 'text', text: 'This is a request for text in the reply. Answer it yourself now; do not delegate it.' }], isError: false };
             }
+            if (asked.length === 0) return { content: [{ type: 'text', text: listRequestToolGroups(addable) }] };
             const known = asked.filter((g: string) => addable.includes(g));
             const unknown = asked.filter((g: string) => !addable.includes(g));
             if (requestToolsCalls > 4) return { content: [{ type: 'text', text: 'NOT DONE: request_tools was already used 4 times in this turn. Work with the tools you have and tell the user what is missing.' }], isError: true };
@@ -6674,7 +6673,7 @@ ${availableToolNames.has('update_plan') ? `- For a request with 3 or more distin
       permissionPromptSection = permissionModesPromptSection(
         permissionPromptState(db, [attemptId]),
         (iso) => new Date(iso).toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }),
-        { brief: !asksAboutPermissions(requestText) },
+        { brief: !asksAboutPermissions(requestText), workspace: selectedWorkspace || null },
       );
     } catch (err) {
       console.warn('[piAgentEngine] permission prompt section unavailable:', err);
@@ -6788,11 +6787,11 @@ ${has('send_to_phone') ? `   - "Send/put that document on my phone" means call '
     // Ollama reuses its cached prefix; the facts that change per message travel with this turn's user message instead.
     // A small-talk turn keeps its short prompt as before; every other turn collects these facts and rules here.
     const turnStateParts: string[] = simpleInteractive ? [] : [
-      `Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone} (UTC${utcOffsetLabel()}). Reference days: ${upcomingDaysTable(Date.now(), localTimeZone)}.`,
+      `Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone} (UTC${utcOffsetLabel()}). Reference days: ${upcomingDaysTable(Date.now(), localTimeZone, 4)}.`,
       // A cloud turn gets neither PC details nor earlier local requests (verification of #78, L3/L5).
       // The user's real folders, so "my downloads" is never guessed as another account name (live check: C:\Users\Siddharth\Downloads).
-      cloudTarget ? '' : `USER FOLDERS ON THIS PC: home ${os.homedir()}${['Downloads', 'Documents', 'Desktop', 'Pictures', 'Videos', 'Music'].map((d) => { const p = path.join(os.homedir(), d); return fs.existsSync(p) ? `; ${d} ${p}` : ''; }).join('')}`,
-      cloudTarget ? '' : `MOBILE COMPANION STATUS:\n${mobileCompanionState}`,
+      cloudTarget || !(has('list_directory') || has('search_files') || has('read_file')) ? '' : `USER FOLDERS ON THIS PC: home ${os.homedir()}${['Downloads', 'Documents', 'Desktop', 'Pictures', 'Videos', 'Music'].map((d) => { const p = path.join(os.homedir(), d); return fs.existsSync(p) ? `; ${d} ${p}` : ''; }).join('')}`,
+      cloudTarget || !(pairedPhones > 0 || has('send_to_phone')) ? '' : `MOBILE COMPANION STATUS:\n${mobileCompanionState}`,
       activeTask && !cloudTarget ? `ACTIVE WORKFLOW IN THIS CONVERSATION:
 - Objective: ${activeTask.objective}
 - Status: ${activeTask.status}
@@ -6817,7 +6816,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (asksForTextOnly(requestText)) addTurnFact('TEXT ONLY: the user wants only text in this reply (a draft, suggestion, plan or answer) and nothing created, sent or saved. Write that text now, directly. Do not refuse, do not describe what you did or did not do, and do not offer to send or save it unless asked.');
     // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.
     // A chosen folder is where the user's own words point: "the inbox folder", "data/sales.csv" are relative to it. Measured on a scratch instance (2026-11-29): models searched Documents/Downloads/Desktop for them instead and stopped at a consent card.
-    if (selectedWorkspace && !cloudTarget) addTurnFact(`WORKSPACE FIRST: the user chose ${selectedWorkspace}. Folders and files named in the request ("the inbox folder", "folderA", "data/sales.csv", "this folder") are inside it. Use list_directory and read_file there first, with paths under ${selectedWorkspace}. Search elsewhere only if the name is not found in it. Do not ask for the path. To find a word INSIDE files, read the files (list_directory, then read_file on each small text file); search_files finds names only, so "no match" from it says nothing about contents.`);
+    if (selectedWorkspace && !cloudTarget && (has('list_directory') || has('read_file'))) addTurnFact(`WORKSPACE FIRST: the user chose ${selectedWorkspace}. Folders and files named in the request ("the inbox folder", "folderA", "data/sales.csv", "this folder") are inside it. Use list_directory and read_file there first, with paths under ${selectedWorkspace}. Search elsewhere only if the name is not found in it. Do not ask for the path. To find a word INSIDE files, read the files (list_directory, then read_file on each small text file); search_files finds names only, so "no match" from it says nothing about contents.`);
     // Sources, links, citations or official pages asked for: measured 2026-11-30 on scratch, 6 of 12 such questions were answered from memory with no search, so any named source was unchecked.
     if (asksForSources(requestText) && !suppliesItsOwnData(requestText) && tools.some((t) => t.name === 'web_research' || t.name === 'governed_research')) addTurnFact('SOURCES REQUESTED: the user asked for sources, links, citations or official pages. Search first with web_research (or governed_research) and cite only what the results show. Never write a URL or a source name from memory.');
     // A requested change in a chosen folder is asked for by calling the tool: Pandesh shows its own approval card. Asking "please approve this plan" in text leaves the work undone (scratch retest 2026-11-30: 3 of 6 file-change prompts ended that way and were escalated for nothing).
@@ -6902,7 +6901,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Earlier tasks' real outcomes (cancelled / failed / interrupted), so the model never presents them as pending (D4).
     const taskHistorySection = renderTaskHistorySection(priorTurns);
     // It quotes earlier requests verbatim, so a cloud turn does not get it (verification of #78, L3).
-    if (!cloudTarget) addTurnFact(taskHistorySection);
+    // Build 310: only when an earlier task did not complete (the history messages already carry the completed ones).
+    if (!cloudTarget && priorTurns.some((t: { status: string }) => t.status !== 'completed')) addTurnFact(taskHistorySection);
     // Micro-test cluster C4 (D-JOB-1): tool results are not part of the history, so a file read two turns ago was
     // "reviewed" from memory and its deadline, salary and link reported missing. Carry the latest content of each file
     // read earlier in this conversation, bounded.
@@ -7219,11 +7219,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Core, which model and engine this turn runs on and what it has, so "which model are you" is answered, not guessed.
     {
       const where = cloudTarget ? `${cloudTarget.label} (a cloud provider, not this PC)` : otherEngine ? `the local engine ${otherEngine.id} on this PC` : 'Ollama on this PC';
-      const offered = simpleInteractive || modelWithoutTools ? [] : tools.map((t: any) => String(t.name));
+      const offered = simpleInteractive || modelWithoutTools ? [] : tools.map((t: any) => String(t.name)).filter((n: string) => availableToolNames.has(n));
       const toolLine = offered.length === 0 ? 'no tools in this turn'
-        : offered.length <= 12 ? `tools: ${offered.join(', ')}`
-        : `${offered.length} tools (files, apps, web, memory and more; request_tools lists them)`;
-      addTurnFact(`MODEL IN USE (from Pandesh Core, exact): this turn runs on the model "${engineModel}" via ${where}. Pictures: ${ctx.images?.length ? 'attached to this message' : 'none attached'}. You have ${toolLine}.${cloudTarget ? ' Private data (local files, email, calendar, memory, tasks) stays off cloud models, so those tools are not available in this chat; a local model has them.' : ''} When asked which model you are or what you can do, answer from this line; never guess or say the name is unknown.`);
+        : offered.length <= 12 ? `tools: ${offered.join(', ')}${availableToolNames.has('request_tools') ? '; request_tools adds more' : ''}`
+        : `${offered.length} tools in this call (request_tools adds more)`;
+      addTurnFact(`MODEL IN USE (Core, exact): "${engineModel}" via ${where}. Pictures: ${ctx.images?.length ? 'attached' : 'none'}. Offered now: ${toolLine}.${cloudTarget ? ' Private data (local files, email, calendar, memory, tasks) stays off cloud models, so those tools are not available in this chat; a local model has them.' : ''} Answer "which model are you" from this line.`);
     }
 
     // Messages that were in the conversation before this turn: the state block goes on the first user message after them.
