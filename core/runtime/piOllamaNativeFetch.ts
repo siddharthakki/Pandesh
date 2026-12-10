@@ -21,7 +21,8 @@ import type { ModelToolDefinition } from './modelBackend';
 export interface OllamaCallMetrics {
   model: string;
   numCtx: number;
-  think: boolean | string;
+  /** null = the field was omitted (the model's own default thinking). */
+  think: boolean | string | null;
   promptTokens: number;
   promptMs: number;
   outputTokens: number;
@@ -61,8 +62,12 @@ export interface PiOllamaFetchOptions {
   baseUrl: string;
   /** Context window for this call; may grow with the request. */
   numCtx: (estimatedPromptTokens: number) => number;
-  /** Used when the request carries no reasoning_effort. */
-  think: boolean;
+  /**
+   * Used when the request carries no reasoning_effort. undefined = omit the field, so the model's own default applies
+   * (Build 315 deep lane: Gemma 4 thinks by default and answers an explicit `true` with HTTP 400). A function is read
+   * per request.
+   */
+  think: boolean | undefined | (() => boolean | undefined);
   onMetrics?: (metrics: OllamaCallMetrics) => void;
   /** The model produced nothing within the first-output allowance: whether the call is being retried once or given up. */
   onStall?: (info: { waitedMs: number; retrying: boolean }) => void;
@@ -249,7 +254,8 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
     const sentChars = chars.system + chars.history + chars.tools;
     const numCtx = options.numCtx(estimatePromptTokens(sentChars, String(params.model)));
     const effort = params.reasoning_effort;
-    const think: boolean | string = effort === 'none' ? false : typeof effort === 'string' ? true : options.think;
+    const think: boolean | string | undefined = effort === 'none' ? false : typeof effort === 'string' ? true
+      : typeof options.think === 'function' ? options.think() : options.think;
     const ollamaOptions: Record<string, unknown> = { num_ctx: numCtx };
     const maxTokens = params.max_tokens ?? params.max_completion_tokens;
     if (typeof maxTokens === 'number') ollamaOptions.num_predict = maxTokens;
@@ -261,14 +267,14 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
       messages: toOllamaMessages(messages),
       ...(tools.length ? { tools } : {}),
       stream: true,
-      think,
+      ...(think === undefined ? {} : { think }),
       keep_alive: resolveKeepAlive(),
       options: ollamaOptions,
     };
 
     const started = Date.now();
     const metrics: OllamaCallMetrics = {
-      model: String(params.model), numCtx, think, promptTokens: 0, promptMs: 0, outputTokens: 0, generationMs: 0, loadMs: 0,
+      model: String(params.model), numCtx, think: think ?? null, promptTokens: 0, promptMs: 0, outputTokens: 0, generationMs: 0, loadMs: 0,
       firstTokenMs: null, totalMs: 0, thinkingChars: 0, toolCalls: 0, messages: messages.length, toolDefinitions: tools.length, chars, status: 'ok',
     };
     let reported = false;

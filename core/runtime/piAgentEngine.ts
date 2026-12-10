@@ -170,6 +170,7 @@ import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, formatTurnState } from './turnState';
 import { promptBlocksFromText, stableSystemPrompt } from './promptStability';
 import { createReasoningFilter } from './reasoningMarkers';
+import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
 import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
 import { interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
 import {
@@ -1532,6 +1533,11 @@ export class PiAgentEngine implements EngineAdapter {
     }
     const controls = resolveOllamaChatControls({ profile: 'pi', model: selectedModel });
     const baseNumCtx = controls.numCtx ?? PI_CONTEXT_WINDOW;
+    // Build 315 (W2): thinking off by default; the model's own thinking only when asked for or retrying an unfinished turn.
+    const reasoningLane = decideReasoningLane(reasoningLaneFacts(db, { attemptId, requestId, conversationId, userText: requestText, envThink: controls.think }));
+    if (!cloudTarget && !otherEngine) {
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, REASONING_LANE_EVENT, { lane: reasoningLane.lane, reason: reasoningLane.reason, model: selectedModel }, actor);
+    }
     let modelResidentOk = false;
     // Loads the local model (GPU lease admission, then residency). A clear save (clearSaveRequest) defers it: the save
     // needs no model, and the 2026-12-01 scratch smoke spent 18.3 s loading before a 2 s deterministic save. If the save
@@ -1667,7 +1673,7 @@ export class PiAgentEngine implements EngineAdapter {
         if (needed <= baseNumCtx) return baseNumCtx;
         return OLLAMA_IMPLICIT_NUM_CTX_BUCKETS.find((size) => size >= needed) ?? OLLAMA_IMPLICIT_NUM_CTX_BUCKETS[OLLAMA_IMPLICIT_NUM_CTX_BUCKETS.length - 1];
       },
-      think: controls.think ?? false,
+      think: reasoningLane.think,
       // The model is already loaded, so silence this long is a stuck runner, not a slow start: a 30K-token prompt is read in
       // ~25 s here. The old 300 s left "Waiting for the model" with no answer until the user pressed Stop (2026-11-28).
       ...(modelResidentOk ? { firstOutputTimeoutMs: (Number(process.env.PANDESH_MODEL_RESIDENT_FIRST_OUTPUT_TIMEOUT_MS) > 0 ? Number(process.env.PANDESH_MODEL_RESIDENT_FIRST_OUTPUT_TIMEOUT_MS) : 120_000) } : {}),
