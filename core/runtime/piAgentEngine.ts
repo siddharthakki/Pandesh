@@ -189,7 +189,7 @@ import { MODEL_HIDDEN_CONNECTOR_TOOLS } from './connectors/connectorCapability';
 import type { ToolExecutionResult } from './toolRunner';
 import { listGoogleAccounts, resolveGoogleAccount } from './connectors/gmailAccessTokenStore';
 import { driveFileIdOf, googleDriveLinkIds } from './connectors/gwsDriveAdapter';
-import { taughtRoutinesFact } from '../domain/taughtRoutines';
+import { taughtRoutinesFact, teachingRoutineFact } from '../domain/taughtRoutines';
 import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork } from './missionTools';
 import { asksForIndependentCheck, independentCheckBrief, reviewerReport, reviewerTookPart } from './independentCheck';
 import { drivesAsked, formatDiskSpace, isDiskSpaceRequest } from './directSystemAnswers';
@@ -6988,6 +6988,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) addTurnFact(homeLocationFact(readHomeLocation(db), String(ctx.currentMessage ?? prompt ?? '')));
     // Workflow reuse: a routine the user taught earlier ("when I say weekly report for X, ...") that this request triggers.
     if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) addTurnFact(taughtRoutinesFact(db, String(ctx.currentMessage ?? prompt ?? '')));
+    if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) addTurnFact(teachingRoutineFact(String(ctx.currentMessage ?? prompt ?? '')));
     // Background missions: what is running or just finished, so the lead never guesses and knows a plan that worked before.
     if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief') && ctx.delegation?.missions) addTurnFact(missionTurnFact(db, conversationId || null, String(ctx.currentMessage ?? prompt ?? '')));
     // Build 258: which Google accounts exist, so "my work calendar" goes to the right one. Names and emails only.

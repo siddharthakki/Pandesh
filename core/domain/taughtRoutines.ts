@@ -48,3 +48,23 @@ export function taughtRoutinesFact(db: CoreDatabase, request: string): string | 
   const lines = hits.map((e) => `- "${e.memory.subject}": ${String(e.memory.displayValue).slice(0, MAX_STEPS_CHARS)}`);
   return `ROUTINES THE USER TAUGHT YOU that this request triggers (stored in memory; follow the steps for the part they named instead of asking again, and still do only what the steps and the request cover):\n${lines.join('\n')}`;
 }
+
+const TEACHING = /\b(?:when|whenever|if)\s+i\s+say\s+["“'`]([^"”'`\n]{4,80})["”'`]/i;
+const LEARN_WORD = /\b(?:learn|remember|routine|workflow|procedure|from now on|going forward|teach)\b/i;
+
+/** The trigger phrase when the message teaches a routine ("a routine I want you to learn. When I say "weekly report for X": ..."). */
+export function teachingTrigger(request: string): string | null {
+  const text = String(request ?? '').trim();
+  if (text.length < 40 || text.length > 4_000) return null;
+  const m = TEACHING.exec(text);
+  if (!m || !LEARN_WORD.test(text)) return null;
+  const phrase = m[1].trim();
+  return triggerShape(phrase).fixed.length >= 2 ? phrase : null;
+}
+
+/** A turn fact for the message that teaches a routine: say what to store, so it is proposed (the person approves the card) rather than left to the model's habit. */
+export function teachingRoutineFact(request: string): string | null {
+  const phrase = teachingTrigger(request);
+  if (!phrase) return null;
+  return `THE USER IS TEACHING YOU A ROUTINE (trigger "${phrase}"). Do the task now, and also store the routine so later chats can reuse it: call 'memory_remember' once with memoryType 'procedural', scopeType 'user', subject "${phrase}", predicate "routine", value = the steps from their message in order, in their own words (keep the variable written as X), sensitivity 'internal'. The person approves the card; do not store it any other way.`;
+}

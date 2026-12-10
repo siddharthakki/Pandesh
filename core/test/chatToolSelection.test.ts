@@ -563,3 +563,12 @@ describe('Build 310: a possessive question about the user\'s own things still re
     expect(off('I worked 9:45 to 13:00 and 14:00 to 18:15. How long?').has('search_second_brain')).toBe(false);
   });
 });
+
+describe('a message that teaches a routine gets the memory tools so it can be stored', () => {
+  it('offers memory_remember for "when I say ..." with a routine to learn', () => {
+    expect(offered('Here is a routine I want you to learn. When I say "weekly report for X": read X.csv, then write X-weekly.md with four lines. Do it now for X = north.').has('memory_remember')).toBe(true);
+  });
+  it('does not for an ordinary file request', () => {
+    expect(offered('Read data.csv and write report.md with the total.').has('memory_remember')).toBe(false);
+  });
+});

@@ -7,7 +7,7 @@ import type { CoreDatabase } from '../db/connection';
 import { openCoreDatabase } from '../db/openCore';
 import { appendMessage, createConversation } from '../domain/conversations';
 import { rememberMemory } from '../domain/memory';
-import { requestTriggers, taughtRoutinesFact, triggerShape } from '../domain/taughtRoutines';
+import { requestTriggers, taughtRoutinesFact, teachingRoutineFact, teachingTrigger, triggerShape } from '../domain/taughtRoutines';
 
 let dir: string;
 let db: CoreDatabase;
@@ -61,5 +61,19 @@ describe('taughtRoutinesFact', () => {
     const before = count();
     for (let i = 0; i < 200; i++) taughtRoutinesFact(db, 'weekly report for south');
     expect(count()).toBe(before);
+  });
+});
+
+describe('teaching a routine', () => {
+  const teach = 'Here is a routine I want you to learn. When I say "weekly report for X": read X.csv, then write X-weekly.md with four lines. Do it now for X = north.';
+  it('recognises a teaching message and names the trigger', () => {
+    expect(teachingTrigger(teach)).toBe('weekly report for X');
+    expect(teachingRoutineFact(teach)).toContain("memory_remember");
+    expect(teachingRoutineFact(teach)).toContain('subject "weekly report for X"');
+  });
+  it('is silent for the later request and for ordinary messages', () => {
+    expect(teachingRoutineFact('weekly report for south')).toBeNull();
+    expect(teachingRoutineFact('What do you do when I say "hello" to you in the morning? Just curious about it today.')).toBeNull();
+    expect(teachingRoutineFact('Please summarise this file for me')).toBeNull();
   });
 });

@@ -26,6 +26,7 @@ export interface ToolGroup {
 }
 
 import { BUILD_WEB_REQUEST, asksToMakeSomething, suppliesItsOwnData } from './makeIntent';
+import { teachingTrigger } from '../domain/taughtRoutines';
 
 /** Drawing in a Windows drawing app ("open paint and draw a house", "draw it in Paint"). */
 export const DRAW_IN_APP = /\b(?:(?:open|in|using|with|into)\s+(?:ms\s*|microsoft\s+)?paint\b|paint\s*(?:app|\.exe)\b|mspaint)\b/i;
@@ -449,6 +450,8 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // Build 310: "When does my rice supplier deliver?" asks about the user's own things (notes, Second Brain), so a possessive still points
   // at the personal tools, unless the message carries its own figures ("my shift was 9:45 to 13:00": a number, or suppliesItsOwnData).
   if (!matched.has('personal') && POSSESSIVE.test(input.requestText) && !/\d/.test(input.requestText) && !suppliesItsOwnData(input.requestText)) matched.set('personal', 'request');
+  // A message that teaches a routine ("when I say "weekly report for X": ...") is to be stored, so the memory tools come with it.
+  if (!matched.has('memory') && teachingTrigger(input.requestText)) matched.set('memory', 'request');
   if (input.learningOn && !matched.has('memory') && (matched.has('personal') || statesAboutSelf(input.requestText))) matched.set('memory', 'request');
   // Organizing mail in bulk needs the reading tools too (find the messages, then sort them).
   if (matched.has('email_manage') && !matched.has('email')) matched.set('email', matched.get('email_manage')!);
