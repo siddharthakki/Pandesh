@@ -75,6 +75,18 @@ describe('the system prompt only grows, at the end (Build 311)', () => {
     expect(next.text).toBe('You are Pandesh.');
   });
 
+  it('Build 317: a reset drops only the stale blocks; current blocks keep their places (cached prefix survives)', () => {
+    const big = (n: number) => ({ key: `r${n}`, text: `RULE ${n}: ${'x'.repeat(2_500)}` });
+    const tail = { key: 'tail', text: 'TAIL: kept.' };
+    const before = stableSystemPrompt('c12', [core, memory, big(1), big(2), big(3), tail]).text;
+    const next = stableSystemPrompt('c12', [core, memory, tail, { key: 'new', text: 'NEW: added.' }]);
+    expect(next.reset).toBe(true);
+    expect(next.text).toBe('You are Pandesh.\n\nMEMORY: recall first.\n\nTAIL: kept.\n\nNEW: added.');
+    expect(before.startsWith('You are Pandesh.\n\nMEMORY: recall first.\n\nRULE 1')).toBe(true);
+    // The next turn with the same blocks is identical: nothing stale is left.
+    expect(stableSystemPrompt('c12', [core, memory, tail, { key: 'new', text: 'NEW: added.' }]).text).toBe(next.text);
+  });
+
   it('empty blocks are never emitted and the first turn is exactly its own blocks (token saving kept)', () => {
     const first = stableSystemPrompt('c1', [core, { key: 'files', text: '   ' }, memory]);
     expect(first.text).toBe('You are Pandesh.\n\nMEMORY: recall first.');
