@@ -1825,7 +1825,7 @@ export class PiAgentEngine implements EngineAdapter {
         return { reason: 'the write would erase the file', text: `NOT WRITTEN: this would erase all ${existing.length} bytes of ${name}, because write_file replaces the whole file. Nothing was changed. To change part of it, write the complete new text. To rename or move a file call move_file. write_file cannot delete a file; if that is what the user asked for, tell them Pandesh cannot do it here.` };
       }
       if (empty && !existing && !path.extname(name) && !name.startsWith('.')) {
-        return { reason: 'an empty file named like a folder', text: `NOT WRITTEN: write_file writes a file's text; "${name}" would be an empty file with no extension, not a folder. Pandesh has no tool that creates folders here, so tell the user that instead of saying a folder was created.` };
+        return { reason: 'an empty file named like a folder', text: `NOT WRITTEN: write_file writes a file's text; "${name}" would be an empty file with no extension, not a folder. Pandesh has no tool that makes an empty folder. To put files into a new folder, move them with move_file (it creates the destination folder, e.g. to "Sandbox/a.txt"); for a new file, write_file creates its folder by itself. Never say a folder was created unless one of those succeeded.` };
       }
       if (existing && existing.equals(Buffer.from(content, 'utf8'))) {
         return { reason: 'the file already has this text', text: `UNCHANGED: ${name} already contains exactly this text, so nothing was written. Do not write it again; tell the user it already says this.` };
@@ -4407,7 +4407,7 @@ export class PiAgentEngine implements EngineAdapter {
         // Everyday tasks 2026-11-24: "Rename draft.txt to final.txt" had no tool; the model wrote a junk final.txt instead.
         name: 'move_file',
         label: 'move_file',
-        description: 'Rename a file, or move it to another folder, inside the selected folder. Use it for "rename X to Y" and "move X into Z"; never use write_file for that. It never overwrites (the new name must be free), the file\'s contents are untouched, and the user approves each one. One file per call; not for folders.',
+        description: 'Rename a file, or move it to another folder, inside the selected folder. Use it for "rename X to Y" and "move X into Z"; never use write_file for that. It creates the destination folder when it does not exist yet, so no separate "create folder" step is needed. It never overwrites (the new name must be free), the file\'s contents are untouched, and the user approves each one. One file per call; not for folders.',
         parameters: {
           type: 'object',
           properties: {

@@ -370,6 +370,10 @@ describe('write_file guards (micro-tests DRV-010, DRV-012)', () => {
     expect(asked).toEqual([]);
     expect(fs.existsSync(path.join(ws, 'Sandbox Notes'))).toBe(false);
     expect(writeEvents(attemptId)[0]).toMatchObject({ type: 'file_write_refused', reason: 'an empty file named like a folder' });
+    // F03: the refusal must point at move_file (which creates the destination folder), not leave the model thinking folders cannot be made.
+    const refusal = model.calls.flatMap((c) => c.messages.filter((m) => m.role === 'tool').map((m) => JSON.stringify(m.content))).join(' | ');
+    expect(refusal).toMatch(/move_file/);
+    expect(refusal).not.toMatch(/no tool that creates folders/);
   }, 60_000);
 
   it('an empty file with an extension (an __init__.py) is still allowed', async () => {
