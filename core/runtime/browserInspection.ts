@@ -408,7 +408,7 @@ export async function applyStep(cdp: CdpSession, sessionId: string, step: Browse
   }
   const locator = resolveInspectLocator(step);
   if (!locator) {
-    throw new Error(`inspect_page ${step.action} requires a locator`);
+    throw new Error(`inspect_page ${step.action} requires a locator: use one of {"css":"input[name=email]"}, {"role":"button","name":"Submit"}, {"label":"Email"}, {"text":"Sign in"} (or {"name":"email"} for a form field), or a "selector" string`);
   }
   const missing = `locator not found: ${describeLocator(locator)}`;
   if (step.action === 'fill') {
@@ -765,9 +765,12 @@ export async function runWorkspacePageInspection(input: {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   let absoluteUrl: string | undefined;
-  let relativePath = input.relativePath.replace(/^\/+/, '');
-  if (input.url) {
-    const live = resolveLivePageUrl(input.url);
+  // Live run 2026-12-10 (tools suite T12): a model put "http://127.0.0.1:4777/" in `path`. A web address there is the page's url; it
+  // goes through the same host check below, so nothing new becomes reachable.
+  const urlInput = input.url ?? (/^https?:\/\//i.test(input.relativePath.trim()) ? input.relativePath.trim() : undefined);
+  let relativePath = urlInput && !input.url ? '' : input.relativePath.replace(/^\/+/, '');
+  if (urlInput) {
+    const live = resolveLivePageUrl(urlInput);
     if (!live.ok) throw new Error(live.reason);
     absoluteUrl = live.url;
   } else {

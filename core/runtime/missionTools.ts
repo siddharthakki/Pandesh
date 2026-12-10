@@ -23,7 +23,7 @@ import {
  * here, so a specialist the owner adds or turns off changes what the lead is offered without a code change. A
  * specialist is usable when it is on, has tools of its own, and at least one of them exists in this build.
  */
-export interface RosterEntry { id: string; name: string; role: string; online: boolean; ready: boolean; missing: string[]; maxMinutes: number }
+export interface RosterEntry { id: string; name: string; role: string; online: boolean; ready: boolean; missing: string[]; maxMinutes: number; canRunCommands: boolean }
 
 export function missionRoster(db: CoreDatabase, knownToolNames?: readonly string[]): RosterEntry[] {
   const known = knownToolNames ? new Set(knownToolNames) : null;
@@ -32,7 +32,7 @@ export function missionRoster(db: CoreDatabase, knownToolNames?: readonly string
     .filter((a) => a.id !== 'chief' && a.enabled && a.availability === 'available' && a.tools.length > 0)
     .map((a) => {
       const missing = a.tools.filter((t) => !exists(t));
-      return { id: a.id, name: a.name, role: a.role, online: a.egress !== 'none', ready: missing.length < a.tools.length, missing, maxMinutes: Math.round(a.limits.maxWallSeconds / 60) };
+      return { id: a.id, name: a.name, role: a.role, online: a.egress !== 'none', ready: missing.length < a.tools.length, missing, maxMinutes: Math.round(a.limits.maxWallSeconds / 60), canRunCommands: a.tools.includes('run_checks') && exists('run_checks') };
     });
 }
 
@@ -55,7 +55,7 @@ export function mailboxSortStepRefusal(brief: string, agentTools: readonly strin
 }
 
 function rosterText(roster: RosterEntry[]): string {
-  return roster.filter((r) => r.ready).map((r) => `${r.id}: ${r.role}${r.online ? ' [may go online, with the user\'s OK]' : ' [local only]'}`).join('; ');
+  return roster.filter((r) => r.ready).map((r) => `${r.id}: ${r.role}${r.online ? ' [may go online, with the user\'s OK]' : ' [local only]'}${r.canRunCommands ? ' [can run programs and commands]' : ' [cannot run programs or commands]'}`).join('; ');
 }
 
 export interface MissionToolDeps {
@@ -226,7 +226,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
   const start = {
     name: 'mission_start',
     label: 'mission_start',
-    description: `Start a mission: substantial work that runs in the BACKGROUND while you keep talking to the user. Use it when the work takes more than about a minute, has several parts, needs more than one specialist, or should be checked by a second specialist (inspect something then fix it then review it; research then write; produce a video, a report, a build). You write the plan as ordered steps, each for one specialist. Choose by what the work needs; the specialists available now are: ${rosterText(rosterNow)}. Later steps receive the earlier steps\' results. Give every step real work for that specialist\'s own tools, and keep the plan short (one to three steps is usual): the specialist that gathers the facts also analyses them, so never add a step that only thinks about an earlier step\'s result, and use coding only when code has to be read, changed or run. Do not add a reviewer step yourself. Set review=true to add an independent Reviewer step at the end that checks the real output; do that for anything the user will rely on. The call returns at once; a report is posted in this conversation when the mission ends. For one quick specialist job whose answer the user is waiting for, use delegate_to_agent instead.`,
+    description: `Start a mission: substantial work that runs in the BACKGROUND while you keep talking to the user. Use it when the work takes more than about a minute, has several parts, needs more than one specialist, or should be checked by a second specialist (inspect something then fix it then review it; research then write; produce a video, a report, a build). You write the plan as ordered steps, each for one specialist. Choose by what the work needs; the specialists available now are: ${rosterText(rosterNow)}. Later steps receive the earlier steps\' results. Give every step real work for that specialist\'s own tools, and keep the plan short (one to three steps is usual): the specialist that gathers the facts also analyses them, so never add a step that only thinks about an earlier step\'s result, and use coding when code has to be read, changed or run, and for any step that must run a program, a script or a command-line tool (live run 2026-12-10: a Blender step went to a specialist that had no way to run commands and nothing was made). Only a specialist marked [can run programs and commands] can do that. Do not add a reviewer step yourself. Set review=true to add an independent Reviewer step at the end that checks the real output; do that for anything the user will rely on. The call returns at once; a report is posted in this conversation when the mission ends. For one quick specialist job whose answer the user is waiting for, use delegate_to_agent instead.`,
     parameters: {
       type: 'object',
       properties: {
