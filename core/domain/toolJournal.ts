@@ -475,6 +475,12 @@ export function resolveReference(message: string, entries: JournalEntry[], forei
   const latestSeq = Math.max(...pool.map((i) => i.bySeq));
   const latestAttempt = pool.find((i) => i.bySeq === latestSeq)!.byAttempt;
   const latest = pool.filter((i) => i.byAttempt === latestAttempt);
+  // "Continue the task you were working on" names a TASK, not one of its files: when everything the latest attempt
+  // touched came from that one attempt there is nothing to disambiguate, and asking "which action?" (strengths suite
+  // R1, 2026-12-10) left an interrupted 12-file job unfinished. The model gets the whole attempt in the journal context.
+  if (cue === 'continue' && latest.length > 1) {
+    return { status: 'resolved', cue, item: latest[latest.length - 1], reason: `the most recent task Core recorded (${latest.length} items from the same attempt; continue it, do only what is still missing)` };
+  }
   if (latest.length === 1) {
     // The newest record wins over older ones of the same kind, unless the older ones carry the same label (two
     // similarly named items): then Core asks.
