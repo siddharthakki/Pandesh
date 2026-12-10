@@ -15,7 +15,8 @@ import { ownerSkillPrivateTexts } from '../platform/skills/skillEgress';
 import { checkPublicQuery, derivePublicQuery, explicitlyRequestsWebSearch, referencesLocalContent } from './publicQueryGuard';
 import { commandOpinionWarnings, readCommandReviewSettings, recordCommandReview, reviewCommand, warmCommandReview, type CommandOpinion, type CommandReviewOutcome } from './commandSecondOpinion';
 import { queryPrivacySummary, queryPrivacyWarning, readQueryPrivacySettings, recordQueryPrivacyReview, reviewQueryPrivacy, warmQueryPrivacy, type QueryPrivacyOpinion } from './queryPrivacySecondOpinion';
-import { calculationUnitNote, checkStatedTotals, evaluateExpression } from './arithmeticCheck';
+import { CALCULATION_UNIT_NOTE, calculationUnitNote, checkStatedTotals, evaluateExpression } from './arithmeticCheck';
+import { ANSWER_CONTINUATION_PROMPT, answerCheckApplies, checkAnswerDelivered } from './answerDelivered';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
 import { csvShapeProblem } from './csvShape';
 import { describeRequestTools, listRequestToolGroups, groupOfTool, groupsForText, hiddenGroups, mergeStickyTools, offerActiveTools, selectChatTools, toolsInGroups } from './chatToolSelection';
@@ -5276,7 +5277,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     tools.push({
       name: 'calculate',
       label: 'calculate',
-      description: 'Exact arithmetic: evaluate an expression with numbers, + - * / and parentheses (e.g. "1250 + 2040 + 23.45", "34 * 2 + 6", "310 / 730 * 100"). Clock times and durations go in as H:MM and come back as H:MM ("16:25 + 2:35" = 19:00, "17:10 - 9:45" = 7:25). Use it for EVERY total, sum, difference, price for a quantity or percentage you report; never add numbers yourself. Read-only.',
+      description: 'Exact arithmetic: evaluate an expression with numbers, + - * / and parentheses (e.g. "1250 + 2040 + 23.45", "34 * 2 + 6", "310 / 730 * 100"). Clock times and durations go in as H:MM and come back as H:MM ("16:25 + 2:35" = 19:00, "17:10 - 9:45" = 7:25). A span between two clock times ("20:30 to 22:00", "from 9:45 until 13:00") is end - start ("22:00 - 20:30"); two clock times are never added to each other. Use it for EVERY total, sum, difference, price for a quantity or percentage you report; never add numbers yourself. Read-only.',
       parameters: { type: 'object', properties: { expression: { type: 'string', description: 'The arithmetic expression, numbers written with a dot as decimal separator.' } }, required: ['expression'] },
       execute: async (_id: string, args: any) => {
         try {
@@ -8750,6 +8751,34 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }
       }
     }
+
+    // Build 318 (answerDelivered.ts): an answer turn whose short reply only acknowledges the message ("ठीक है, अब मैं केवल
+    // हिंदी में बात करूँगा।", "I shall provide my response in a bulleted list of three points.") is asked once for the answer
+    // itself. The local model judges it, in any language; no phrase list.
+    if (finalReply && answerCheckApplies({ requestKind, toolCalls: toolCallsRecorded.length, reply: finalReply, cloud: Boolean(cloudTarget || otherEngine), aborted: Boolean(signal?.aborted) })) {
+      let previousReply = '';
+      for (let i = Math.min(replyFloor, agent.state.messages.length) - 1; i >= 0 && !previousReply; i--) {
+        const msg: any = agent.state.messages[i];
+        if (msg?.role === 'assistant') previousReply = (msg.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n').trim();
+      }
+      const verdict = await checkAnswerDelivered({ baseUrl: this.defaultUrl, model: selectedModel }, requestText, finalReply, previousReply);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'answer_delivered_check', { verdict: verdict ?? 'unknown' }, actor);
+      if (verdict === 'acknowledges' && !signal?.aborted) {
+        try {
+          const floor = agent.state.messages.length;
+          await promptWithinBudget(ANSWER_CONTINUATION_PROMPT);
+          await agent.waitForIdle();
+          const continued = lastAssistantTextFrom(floor);
+          if (continued && !isTruncationArtifact(continued)) finalReply = continued;
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: finalReply.slice(0, 200), reason: 'acknowledged_without_answer' }, actor);
+        } catch (err: any) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continue_failed', { error: err?.message ?? String(err) }, actor);
+        }
+      }
+    }
+    // Build 318: the calculate unit note (arithmeticCheck.calculationUnitNote) is for the model, never for the user; a reply
+    // that copied the tool output verbatim ("9 + 15/60 = 9.25 (no unit: name the unit ...)") loses it.
+    if (finalReply.includes(CALCULATION_UNIT_NOTE)) finalReply = finalReply.split(CALCULATION_UNIT_NOTE).join('');
 
     // Gap 1 (F13g): the dashboard was written but not opened although the user asked to open it, and the reply told the
     // user to "correct line 92" although the model could write the file itself. Core compares what the request asked
