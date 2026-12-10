@@ -198,6 +198,20 @@ describe('prompt-cache layout of an assistant turn', () => {
     expect(JSON.parse(layout[0].metadata)).toMatchObject({ systemChars: first.calls[0].system.length });
   }, 60_000);
 
+  it('Build 317: small talk inside a conversation stays on its cached prompt; a fresh chat still gets the short one', async () => {
+    const fresh = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'Hello' });
+    const hi = await turn(fresh.id, 'hi');
+    expect(hi.calls[0].system).toMatch(/Current local time:/); // the short small-talk prompt
+    expect(hi.calls[0].tools).toEqual([]);
+
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'Thanks' });
+    const first = await turn(conv.id, 'Explain in one sentence what a hash table is.');
+    const thanks = await turn(conv.id, 'thanks');
+    const next = await turn(conv.id, 'And in one sentence, what is a hash collision?');
+    expect(thanks.calls[0].system).toBe(first.calls[0].system);
+    expect(next.calls[0].system).toBe(first.calls[0].system);
+  }, 60_000);
+
   it('keeps every model call of one turn on the same prefix', async () => {
     const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'Tool turn' });
     const t = await turn(conv.id, 'What date is tomorrow?');

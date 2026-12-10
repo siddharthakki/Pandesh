@@ -69,16 +69,24 @@ export function promptBlocksFromText(text: string): PromptBlock[] {
   return blocks;
 }
 
-/** Stale text kept past this many characters: the prompt is rebuilt from this turn's blocks (one cache miss). */
+/** Stale text kept past this many characters: the stale blocks are dropped (a cache miss from the first of them). */
 export const MAX_RETAINED_CHARS = 6_000;
 
-/** The system prompt for a turn. `conversationId` null (or `remember` false) builds the prompt without memory. */
+/**
+ * The system prompt for a turn. `conversationId` null (or `remember` false) builds the prompt without memory.
+ * Build 317: past MAX_RETAINED_CHARS the stale blocks are removed and every current block keeps its place, so the cached
+ * prefix up to the first stale block survives. Build 311 rebuilt the prompt in canonical order (the 312 capture: two resets,
+ * each re-reading from about 3.6K characters in).
+ */
 export function stableSystemPrompt(conversationId: string | null | undefined, candidates: readonly PromptBlock[], remember = true): StablePromptResult & { reset: boolean } {
   const result = stableSystemPromptOnce(conversationId, candidates, remember);
-  const retainedChars = result.retained.reduce((n, key) => n + (remembered.get(conversationId ?? '')?.text.get(key)?.length ?? 0), 0);
-  if (conversationId && remember && retainedChars > MAX_RETAINED_CHARS) {
-    remembered.delete(conversationId);
-    return { ...stableSystemPromptOnce(conversationId, candidates, remember), reset: true };
+  const memory = conversationId ? remembered.get(conversationId) : undefined;
+  const retainedChars = result.retained.reduce((n, key) => n + (memory?.text.get(key)?.length ?? 0), 0);
+  if (memory && remember && retainedChars > MAX_RETAINED_CHARS) {
+    const stale = new Set(result.retained);
+    memory.order = memory.order.filter((key) => !stale.has(key));
+    for (const key of stale) memory.text.delete(key);
+    return { ...result, text: join(memory.order.map((key) => memory.text.get(key) ?? '')), retained: [], reset: true };
   }
   return { ...result, reset: false };
 }
