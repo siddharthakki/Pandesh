@@ -32,7 +32,7 @@ import { forgetResidentModel } from './ollamaResidency';
 import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { otherLiveAttemptExists, releaseEscalationModel } from './inference/engineHandover';
-import { maybeEscalate, startAcceptedCloudOffer, type InstalledModel, type ResidentModel } from './escalation';
+import { maybeEscalate, nextStrongerLocalModel, startAcceptedCloudOffer, type InstalledModel, type ResidentModel } from './escalation';
 import { classifyAttemptLane, interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
 import { getAttemptContext } from '../domain/attemptContext';
 import { MAX_EXECUTION_EPOCHS, buildEpochCheckpoint } from './executionEpoch';
@@ -462,6 +462,8 @@ export class RuntimeExecutor {
       db: this.db, broadcaster: this.broadcaster,
       executor: { execute: (id, options) => this.execute(id, options), cancel: (id) => this.cancel(id) },
       setHandoffFacts: setMissionHandoffFacts,
+      isMutatingTool: (name) => this.isMutatingCall(name),
+      ...(this.escalationInventory ? { nextLocalModel: (input) => nextStrongerLocalModel({ installedModels: this.escalationInventory!, ...(this.escalationResidency ? { residentModels: this.escalationResidency } : {}) }, input) } : {}),
       knownToolNames: () => [...new Set([...this.allToolDefinitions().map((t) => t.name), ...(this.governedCapabilities?.definitions().map((d) => d.name) ?? [])])],
       recordExperience: (mission) => {
         const draft = missionProcedure(mission, (id) => { try { return missionAgentDefinition(this.db, id).name; } catch { return id; } });

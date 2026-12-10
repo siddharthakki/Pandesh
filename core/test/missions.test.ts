@@ -19,6 +19,8 @@ import {
 import { MissionRunner, existingPathsIn, missionProcedure, openCaveats, renderMissionReport, resultsForStep, reviewFoundProblems, stepBatches, toolCaveats } from '../runtime/missionRunner';
 import { buildMissionTools, describeMission, mailboxSortStepRefusal, missionRoster, missionTurnFact } from '../runtime/missionTools';
 import { missionView, approvalLine } from '../api/missionRoutes';
+import { getAttemptContext } from '../domain/attemptContext';
+import { MAX_STEP_RECOVERIES, planStepRecovery, rungsFor } from '../runtime/missionRecovery';
 import { hasActiveWorker } from '../runtime/assistantStatus';
 
 let dir: string;
@@ -43,7 +45,7 @@ const mission = (steps: Array<{ agentId: string; title?: string; brief?: string;
   });
 };
 
-type Script = (ctx: { attemptId: string; conversationId: string; brief: string; agentId: string }) => { status?: 'completed' | 'failed' | 'cancelled'; answer?: string; tools?: Array<{ name: string; status?: string; args?: string; evidence?: string }>; delayMs?: number };
+type Script = (ctx: { attemptId: string; conversationId: string; brief: string; agentId: string }) => { failureReason?: string; status?: 'completed' | 'failed' | 'cancelled'; answer?: string; tools?: Array<{ name: string; status?: string; args?: string; evidence?: string }>; delayMs?: number };
 
 /** Stands in for RuntimeExecutor: settles the delegated attempt the way a real run would leave it in the database. */
 function fakeExecutor(script: Script) {
@@ -68,7 +70,7 @@ function fakeExecutor(script: Script) {
       }
       const status = cancelled.has(attemptId) ? 'cancelled' : out.status ?? 'completed';
       if (status === 'completed' && out.answer) appendMessage(db, row.conversationId, { role: 'assistant', content: out.answer, actor: 'test' });
-      db.run('UPDATE attempts SET status = ? WHERE id = ?', [status, attemptId]);
+      db.run('UPDATE attempts SET status = ?, failureReason = ? WHERE id = ?', [status, out.failureReason ?? null, attemptId]);
       active -= 1;
     },
     cancel(attemptId: string) { cancelled.add(attemptId); },
@@ -606,5 +608,80 @@ describe('mission view for the window', () => {
 
   it('builds a short line from short arguments only', () => {
     expect(approvalLine('run_checks', { command: 'npm test', content: 'x'.repeat(500) })).toBe('run checks — command: npm test');
+  });
+});
+
+describe('mission failure ladder (missionRecovery.ts)', () => {
+  const ok = (agentId: string) => ({ answer: `done by ${agentId}`, tools: [{ name: 'read_file' }] });
+  const events = (missionId: string, type: string) => db.all<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE eventType = ?", [type])
+    .map((e) => JSON.parse(e.metadata) as Record<string, unknown>).filter((m) => m.missionId === missionId);
+
+  it('planner: decisions stop at once, model causes climb the ladder in order, nothing repeats, the ceiling holds', () => {
+    const ctx = { strongerLocalModelAvailable: true };
+    for (const cause of ['permission_block', 'policy_block', 'consent_declined', 'side_effect_applied', 'cancelled', 'none'] as const) {
+      expect(planStepRecovery(cause, { tried: [] }, ctx).kind, cause).toBe('stop');
+    }
+    expect(planStepRecovery('tool_selection_error', { tried: [] }, ctx)).toMatchObject({ kind: 'rung', rung: 'escalate_model' });
+    expect(planStepRecovery('tool_selection_error', { tried: ['escalate_model'] }, ctx)).toMatchObject({ rung: 'retry_alternative' });
+    expect(planStepRecovery('tool_selection_error', { tried: ['escalate_model', 'retry_alternative'] }, ctx)).toMatchObject({ rung: 'reset_context' });
+    expect(planStepRecovery('tool_selection_error', { tried: ['escalate_model', 'retry_alternative', 'reset_context'] }, ctx).kind).toBe('stop');
+    // No stronger local model, or the person picked the model: skip the escalation rung, never fake it.
+    expect(rungsFor('model_output_failure', { strongerLocalModelAvailable: false })).toEqual(['retry_alternative', 'reset_context']);
+    expect(rungsFor('model_output_failure', { strongerLocalModelAvailable: true, explicitSelection: true })).toEqual(['retry_alternative', 'reset_context']);
+    expect(rungsFor('tool_execution_failure', ctx)).toEqual(['retry_alternative']);
+    expect(rungsFor('context_exhausted', ctx)).toEqual(['reset_context']);
+    expect(rungsFor('lease_wait', ctx)).toEqual(['wait_retry']);
+    expect(MAX_STEP_RECOVERIES).toBe(3);
+  });
+
+  it('a protocol failure retries the step on the stronger local model, records the rung, and the mission completes', async () => {
+    const m = mission([{ agentId: 'operations' }, { agentId: 'coding' }]);
+    let calls = 0;
+    const { r, executor } = runner(({ agentId }) => {
+      if (agentId === 'operations') { calls += 1; return calls === 1 ? { status: 'failed', failureReason: 'tool call was malformed (protocol)' } : ok(agentId); }
+      return ok(agentId);
+    }, { nextLocalModel: async () => 'omega:27b', recoveryWaitMs: 1 });
+    r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(done.steps.map((s) => s.status)).toEqual(['succeeded', 'succeeded']);
+    expect(done.status).toBe('completed');
+    expect(executor.started).toHaveLength(3);
+    const retryChild = done.steps[0].childAttemptId!;
+    expect(getAttemptContext(db, retryChild).selectedModel).toBe('omega:27b');
+    expect(events(m.id, 'mission_step_recovery')).toMatchObject([{ step: 0, cause: 'tool_selection_error', rung: 'escalate_model', model: 'omega:27b' }]);
+  });
+
+  it('with no stronger model it retries once with a different-method lesson, then stops with every tried rung named', async () => {
+    const m = mission([{ agentId: 'operations' }, { agentId: 'coding' }]);
+    const briefs: string[] = [];
+    const { r } = runner(({ agentId, brief }) => { if (agentId === 'operations') { briefs.push(brief); return { status: 'failed', failureReason: 'tool call was malformed (protocol)' }; } return ok(agentId); }, { recoveryWaitMs: 1 });
+    r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(done.status).toBe('failed');
+    expect(done.steps.map((s) => s.status)).toEqual(['failed', 'skipped']);
+    // first run + retry_alternative + reset_context, then the ladder is out of rungs for this cause
+    expect(briefs).toHaveLength(3);
+    expect(briefs[1]).toMatch(/Do NOT repeat the same call/);
+    expect(briefs[2]).toMatch(/filled the model's context window/);
+    expect(done.steps[0].error).toMatch(/recovery stopped.*tried: retry_alternative, reset_context/);
+  });
+
+  it('a decision or an unclassified failure is never retried (the existing honest stop is unchanged)', async () => {
+    const m = mission([{ agentId: 'operations' }, { agentId: 'coding' }]);
+    const { r, executor } = runner(({ agentId }) => agentId === 'operations' ? { status: 'failed' } : ok(agentId), { nextLocalModel: async () => 'omega:27b' });
+    r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(done.steps.map((s) => s.status)).toEqual(['failed', 'skipped']);
+    expect(executor.started).toHaveLength(1);
+    expect(events(m.id, 'mission_step_recovery')).toHaveLength(0);
+  });
+
+  it('a runner shutting down starts no recovery', async () => {
+    const m = mission([{ agentId: 'operations' }]);
+    const { r, executor } = runner(() => ({ status: 'failed', failureReason: 'tool call was malformed (protocol)' }), { nextLocalModel: async () => 'omega:27b' });
+    r.start(m.id);
+    r.beginShutdown();
+    await new Promise((res) => setTimeout(res, 60));
+    expect(executor.started.length).toBeLessThanOrEqual(1);
   });
 });

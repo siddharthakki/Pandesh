@@ -691,3 +691,24 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
     return undefined;
   }
 }
+
+/**
+ * The next stronger approved LOCAL model for a mission step that failed (failure ladder, missionRecovery.ts), or null when
+ * none is left or the model server cannot list its models. Same selection rules as a turn's escalation (approved list,
+ * installed, fits the GPU, not weaker than one that already tried); never a cloud model.
+ */
+export async function nextStrongerLocalModel(
+  deps: Pick<EscalationDeps, 'installedModels' | 'residentModels'>,
+  input: { usedModels: readonly string[]; requestText: string; escalationsSoFar: number },
+): Promise<string | null> {
+  const installed = await deps.installedModels();
+  if (!installed) return null;
+  const resident = await deps.residentModels?.().catch(() => undefined);
+  const plan = planEscalation({
+    usedModels: input.usedModels, installed, escalationsSoFar: input.escalationsSoFar, requestText: input.requestText,
+    ...(resident ? { resident } : {}),
+    needsTools: true, needsVision: needsSight(input.requestText),
+    gpuBudgetBytes: gpuBudgetBytes((await detectGpuAsync())?.totalVramMb),
+  });
+  return plan.kind === 'escalate' ? plan.model : null;
+}
