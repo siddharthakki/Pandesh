@@ -40,7 +40,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     short: 'disks, hardware, processes, screen, apps, software updates',
     purpose: 'this PC: disks and free space, hardware and GPU, processes, services and listening ports, screen and windows (screenshot, list, click and type in apps), installed software and where an app is, available software updates and what Pandesh can do',
     // Locating an app: "find/where … app|program" (not "write a program"), and a short "where is X?" question.
-    pattern: /\b(?:pc|computer|machine|laptop|hardware|specs?|disks?|drives?|free space|storage|ram|cpu|gpu|vram|nvidia|processes?|services?|ports?|graphics cards?|processor|cpu tempw*|usb|wi-?fi|uptime|fans?|displays?|monitors?|ssds?|nvme|network adapters?|adapters?|ip addresses?|how hot|screen(?:shot)?|desktop|windows? (?:list|open)|click(?:s|ing)?|double-click|keyboard|keystrokes?|mouse|notepad|type (?:in|into)|press (?:the )?(?:key|button)|window titled|ui automation|installed|install|software|utilit(?:y|ies)|setup|diagnos\w*|capabilit(?:y|ies)|what can you do|can you (?:see|read|hear)|vision|which tools|updates?|outdated|upgrades?|versions?|[\w-]+\.exe)\b|\b(?:where|find|locate)\b[^.?!]{0,40}\b(?:apps?|applications?|programs?)\b|^\s*(?:(?:hey|ok|so)[\s,]+)?(?:pandesh[\s,]+)?where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+)?[\w.+-]+(?:\s+[\w.+-]+)?\s*[?.!]*\s*$/i,
+    pattern: /\b(?:pc|computer|machine|laptop|hardware|specs?|disks?|drives?|free space|(?<!cloud |online )storage|ram|cpu|gpu|vram|nvidia|processes?|services?|ports?|graphics cards?|processor|cpu tempw*|usb|wi-?fi|uptime|fans?|displays?|monitors?|ssds?|nvme|network adapters?|adapters?|ip addresses?|how hot|screen(?:shot)?|desktop|windows? (?:list|open)|click(?:s|ing)?|double-click|keyboard|keystrokes?|mouse|notepad|type (?:in|into)|press (?:the )?(?:key|button)|window titled|ui automation|installed|install|software|utilit(?:y|ies)|setup|diagnos\w*|capabilit(?:y|ies)|what can you do|can you (?:see|read|hear)|vision|which tools|updates?|outdated|upgrades?|versions? (?:of|number)|(?:app|software|windows|driver|program|browser|bios|firmware) versions?|[\w-]+\.exe)\b|\b(?:where|find|locate)\b[^.?!]{0,40}\b(?:apps?|applications?|programs?)\b|^\s*(?:(?:hey|ok|so)[\s,]+)?(?:pandesh[\s,]+)?where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+)?[\w.+-]+(?:\s+[\w.+-]+)?\s*[?.!]*\s*$/i,
   },
   bots: {
     short: 'the owner\'s Bots and their routines',
@@ -95,10 +95,17 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     purpose: 'missions: start long multi-step background work, and check, pause, stop or continue it',
     pattern: /(?!)/,
   },
+  // Build 316: writing a mail and organizing the inbox are separate groups. "Draft a polite email" offered all 13 Gmail tools
+  // (about 13K characters); writing needs the draft tools plus search and read-thread to find what it answers.
+  email_write: {
+    short: 'Gmail: write and send drafts',
+    purpose: 'Gmail: write a draft, reply to or forward a mail, send a draft',
+    pattern: /\b(?:draft|compose|reply|respond|send|sent|forward|e-?mail(?:ed)?\s+(?:the|this|that|it|him|her|them|my|an?))\b/i,
+  },
   email_manage: {
-    short: 'Gmail drafts, sending, bulk organizing',
-    purpose: 'Gmail: write or send a draft, organize the inbox in bulk (labels, archive, cleanup), long multi-batch mail tasks',
-    pattern: /\b(?:draft|compose|reply|respond|send|sent|forward|e-?mail(?:ed)?\s+(?:the|this|that|it|him|her|them|my|an?)|organi[sz]e|clean ?up|declutter|sort|label|archive|unsubscribe|bulk|sweep|tidy)\b/i,
+    short: 'Gmail bulk organizing, long mail tasks',
+    purpose: 'Gmail: organize the inbox in bulk (labels, archive, cleanup), long multi-batch mail tasks',
+    pattern: /\b(?:organi[sz]e|clean ?up|declutter|sort|label|archive|unsubscribe|bulk|sweep|tidy)\b/i,
   },
   calendar: {
     short: 'Google Calendar events and availability',
@@ -108,7 +115,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   memory: {
     short: 'remember, correct, forget facts about the user',
     purpose: 'durable memory: remember, recall or forget facts about the user',
-    pattern: /\b(?:remember|memor(?:y|ies|i[sz]e)|forget|recall|about me|preferences?|(?:store|save|keep|note) (?:that|this|it)|keep (?:that |this |it )?in mind|from now on|going forward|next time|in (?:the )?future|don'?t over-?engineer|stop (?:asking|explaining)|keep (?:it|answers|replies) (?:short|simple|brief)|future (?:chats?|conversations?|sessions?))\b/i,
+    pattern: /\b(?:remember|memor(?:y|ies|i[sz]e)|forget|recall|about me|preferences?|(?:store|save|note) (?:that|this|it)|keep (?:that|this) (?:for|about)|keep (?:that |this |it )?in mind|from now on|going forward|next time|in (?:the )?future|don'?t over-?engineer|stop (?:asking|explaining)|keep (?:it|answers|replies) (?:short|simple|brief)|future (?:chats?|conversations?|sessions?))\b/i,
   },
   reminders: {
     short: 'reminders and quick notes',
@@ -180,7 +187,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   workshop: {
     short: '3D models, simulations, web pages, slideshow videos',
     purpose: 'the Workshop: build an interactive 3D model, run a simulation, design a simple web page or make a video slideshow from pictures; change it (make it vertical), pull it apart, rotate it, play or pause it, preview it on a phone, export a GLB, show earlier versions',
-    pattern: /\b(?:3-?d|three[- ]d|workshop|scenes?|assembl(?:y|ies)|gears?|gearbox|mechanism|mechanical|exploded?|explode|pull (?:it|them|this) apart|take (?:it|them) apart|put (?:it|them) back|reassembl\w*|rotate|turntable|label (?:the )?(?:components|parts)|components?|glb|gltf|export (?:the |this |it )?model|full[- ]?screen|previous version|undo that|simulat\w*|queues?|serving counters?|(?:another|second|extra) counter|arrival rate|waiting times?|pause (?:the |it)|speed (?:it |the simulation )?up|landing pages?|web ?pages?|home ?pages?|page design|mock-?ups?|headings?|contact button|hero section|call[- ]to[- ]action|(?:on|for) (?:a )?(?:phone|mobile|tablet)|show (?:me )?the code|slide ?shows?|promo(?:tional)? (?:video|clip|reel)s?|reels?|make it (?:vertical|square|landscape|portrait|shorter|longer)|vertical|portrait|9:16)\b/i,
+    pattern: /\b(?:3-?d|three[- ]d|workshop|scenes?|assembl(?:y|ies)|gears?|gearbox|mechanism|mechanical|exploded?|explode|pull (?:it|them|this) apart|take (?:it|them) apart|put (?:it|them) back|reassembl\w*|rotate|turntable|label (?:the )?(?:components|parts)|components?|glb|gltf|export (?:the |this |it )?model|full[- ]?screen|previous version|undo that|simulat\w*|queues?|serving counters?|(?:another|second|extra) counter|arrival rate|waiting times?|pause (?:the |it)|speed (?:it |the simulation )?up|landing pages?|web ?pages?|home ?pages?|page design|mock-?ups?|headings?|contact button|hero section|call[- ]to[- ]action|(?:on|for) (?:a )?(?:phone|mobile|tablet)|show (?:me )?the code|slide ?shows?|promo(?:tional)? (?:video|clip|reel)s?|reels?|make it (?:vertical|square|landscape|portrait)|vertical|portrait|9:16)\b/i,
   },
   // Live acceptance "switch the voice engine to piper" (2026-12-07, 2026-12-08): there was no tool, the model said it has no voice.
   voice: {
@@ -319,15 +326,24 @@ const GATED_CAPABILITIES = new Set(['ollama-management', 'capability-inventory']
 
 export interface CapabilityMark { capabilityId?: string; deferred?: boolean }
 
-/** Gmail tools that change or create something. A search for an email does not need their definitions. */
+/** Gmail tools that write or send one mail. A search for an email does not need their definitions. */
+const EMAIL_WRITE_TOOLS = new Set(['gmail_create_draft', 'gmail_send_draft']);
+/** Gmail tools that organize the inbox in bulk. Neither a search nor a draft needs them. */
 const EMAIL_MANAGE_TOOLS = new Set([
-  'gmail_create_draft', 'gmail_send_draft', 'gmail_plan_changes', 'gmail_apply_plan', 'gmail_undo_plan',
+  'gmail_plan_changes', 'gmail_apply_plan', 'gmail_undo_plan',
   'gmail_create_task', 'gmail_task_next_batch', 'gmail_task_status',
 ]);
+/** What writing a mail needs from the reading tools: find the mail it answers and read its thread. */
+const EMAIL_WRITE_LOOKUP = ['gmail_search', 'gmail_read_thread'];
+/** The email group's own nouns: on their own, in a request to write, they name what is written, not mail to read. */
+const MAIL_NOUN = /\b(?:e-?mails?|mails?|gmail|drafts?|replies|reply to|messages?)\b/gi;
+/** Calendar words that are only the subject of a message ("declining a meeting"); the rest (calendar, free, invite) ask for it. */
+const CALENDAR_SUBJECT_ONLY = /\b(?:meetings?|events?|appointments?|termine?|besprechung\w*)\b/gi;
 
 export function groupOfTool(name: string, capability?: CapabilityMark): string | null {
   if (BASE_TOOLS.has(name)) return null;
   if (NATIVE_GROUP[name]) return NATIVE_GROUP[name];
+  if (EMAIL_WRITE_TOOLS.has(name)) return 'email_write';
   if (EMAIL_MANAGE_TOOLS.has(name)) return 'email_manage';
   if (name.startsWith('gmail_')) return 'email';
   if (name.startsWith('calendar_')) return 'calendar';
@@ -395,10 +411,24 @@ export interface ToolSelection {
   groups: Array<{ group: string; source: 'request' | 'previous_message' | 'recent_tool' }>;
 }
 
+/**
+ * Build 316: the groups one message points at. In a request to write a mail, the mail nouns ("email", "message") and a
+ * meeting or event that is only the message's subject do not select the reading or calendar groups; other wording does
+ * ("from Anna", "attachment", "my calendar", "am I free").
+ */
+export function messageGroups(text: string): Set<string> {
+  const groups = groupsForText(text);
+  if (!groups.has('email_write')) return groups;
+  const asked = scrubMentions(text);
+  if (groups.has('email') && !TOOL_GROUPS.email.pattern.test(asked.replace(MAIL_NOUN, ' '))) groups.delete('email');
+  if (groups.has('calendar') && !TOOL_GROUPS.calendar.pattern.test(asked.replace(CALENDAR_SUBJECT_ONLY, ' '))) groups.delete('calendar');
+  return groups;
+}
+
 export function selectChatTools(allNames: readonly string[], input: ToolSelectionInput): ToolSelection {
   const caps = input.capabilities ?? new Map<string, CapabilityMark>();
   const matched = new Map<string, 'request' | 'previous_message' | 'recent_tool'>();
-  for (const g of groupsForText(input.requestText)) matched.set(g, 'request');
+  for (const g of messageGroups(input.requestText)) matched.set(g, 'request');
   // A request that names its own subject gets that subject's tools only. Earlier turns' groups carry over for a
   // follow-up: one that points at nothing itself ("and the second one?"), or a short one that refers back ("it's blocked: the
   // insurer has to send the policy number" mentions sending but continues the task). An extra group costs ~2K tokens on
@@ -410,7 +440,7 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // follow-up.
   const savesFact = matched.has('memory') && /^\s*(?:please\s+)?(?:remember|note|keep\s+in\s+mind|don'?t\s+forget)\b(?!\s+to\b)/i.test(input.requestText);
   if (!savesFact && (matched.size === 0 || refersBack)) {
-    for (const g of groupsForText(input.previousUserText ?? '')) if (!matched.has(g)) matched.set(g, 'previous_message');
+    for (const g of messageGroups(input.previousUserText ?? '')) if (!matched.has(g)) matched.set(g, 'previous_message');
     for (const name of input.recentToolNames ?? []) {
       const g = groupOfTool(name, caps.get(name));
       if (g && !matched.has(g)) matched.set(g, 'recent_tool');
@@ -420,8 +450,13 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // at the personal tools, unless the message carries its own figures ("my shift was 9:45 to 13:00": a number, or suppliesItsOwnData).
   if (!matched.has('personal') && POSSESSIVE.test(input.requestText) && !/\d/.test(input.requestText) && !suppliesItsOwnData(input.requestText)) matched.set('personal', 'request');
   if (input.learningOn && !matched.has('memory') && (matched.has('personal') || statesAboutSelf(input.requestText))) matched.set('memory', 'request');
-  // Managing mail needs the reading tools too (find the message, then draft or sort).
+  // Organizing mail in bulk needs the reading tools too (find the messages, then sort them).
   if (matched.has('email_manage') && !matched.has('email')) matched.set('email', matched.get('email_manage')!);
+  // Build 316: a request to write a mail ("Draft a polite email declining a meeting") names the mail and its subject. Only
+  // search and read-thread come with the draft tools, unless the request also asks to read mail ("from Anna", "attachment",
+  // "my inbox"); a meeting that is only the subject of the message does not bring the calendar. request_tools adds either.
+  // (messageGroups applies it to this message and to the previous one.)
+  const writeLookup = matched.has('email_write') && !matched.has('email');
   const offered = new Set<string>();
   // Nothing in this message or the recent turns points at a tool group, and it names no file, PC or personal thing: it is
   // conversation or a general question, whatever its wording (typos, greetings, no question word). request_tools still adds a group.
@@ -444,6 +479,7 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // "Build a gear assembly": a local model offered navigate_to opened Wish to Reality instead of building (Workshop
   // acceptance, 2026-11-11). For a request that plainly asks for a 3D model, the window navigation tool is not offered.
   if (matched.get('workshop') === 'request' && BUILD_3D_REQUEST.test(input.requestText)) offered.delete('navigate_to');
+  if (writeLookup) for (const name of EMAIL_WRITE_LOOKUP) if (allNames.includes(name)) offered.add(name);
   return { offered, groups: [...matched].map(([group, source]) => ({ group, source })) };
 }
 

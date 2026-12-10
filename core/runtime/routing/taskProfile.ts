@@ -42,7 +42,7 @@ export interface TaskProfile {
 /** Groups whose tools do one everyday thing in one call. */
 const EVERYDAY_GROUPS = new Set(['reminders', 'scheduling', 'memory', 'weather']);
 /** Groups that read the person's data or the PC and answer from it. */
-const LOOKUP_GROUPS = new Set(['email', 'calendar', 'files_more', 'pc', 'web', 'browser', 'personal', 'models', 'household', 'printing', 'phone', 'documents', 'email_manage']);
+const LOOKUP_GROUPS = new Set(['email', 'calendar', 'files_more', 'pc', 'web', 'browser', 'personal', 'models', 'household', 'printing', 'phone', 'documents', 'email_manage', 'email_write']);
 /** Groups that make something that must exist outside the chat. */
 const BUILD_GROUPS = new Set(['coding', 'workshop', 'images', 'dev_stories', 'projects']);
 /** Groups that coordinate other work: always several steps. */
