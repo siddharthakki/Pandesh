@@ -56,8 +56,9 @@ export function evaluateClockExpression(expression: string): string | null {
  * for a question that wanted gigabytes, because nothing said the unit had changed. A plain-number result now says it has no
  * unit, so the reply names the unit the question asks for. Clock results (H:MM) carry their own form and get no note.
  */
+export const CALCULATION_UNIT_NOTE = ' (no unit: name the unit the question asks for)';
 export function calculationUnitNote(expression: string): string {
-  return /\d:[0-5]\d/.test(expression) ? '' : ' (no unit: name the unit the question asks for)';
+  return /\d:[0-5]\d/.test(expression) ? '' : CALCULATION_UNIT_NOTE;
 }
 
 /** Evaluates + - * / ( ) over decimal numbers exactly, and H:MM clock times and durations. Throws on anything else. */
