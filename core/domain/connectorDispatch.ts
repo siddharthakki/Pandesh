@@ -21,11 +21,12 @@ import { hasConnectorPermission } from './connectors';
 import { recordRuntimeEvent } from './runtimeEvents';
 import { getGmailDraftBinding } from './gmailDrafts';
 import { judgeConnectorMutationIntent } from './connectorIntent';
+import { asksForRepeat, externalActionDone, externalActionFingerprint, recordExternalActionDone } from './externalActionGuard';
 import { buildGmailSendPresentation } from '../runtime/connectors/gmailDraftDigest';
 import type { GovernedCapabilityRegistry } from '../runtime/governedCapability';
 import type { ConnectorAdapter } from '../runtime/connectors/connectorCapability';
 
-export async function dispatchConnectorAction(
+async function dispatchConnectorActionGated(
   db: CoreDatabase,
   registry: GovernedCapabilityRegistry,
   adapters: Map<ConnectorId, ConnectorAdapter>,
@@ -149,4 +150,34 @@ function dispatchGmailSendDraft(
       }) },
     },
   });
+}
+
+/**
+ * The connector gate, plus duplicate protection for 'execute' actions (send, create, change): an identical action that
+ * already succeeded in the last 24 hours is not asked for approval or run again unless the person's own words ask for
+ * it again. The same call re-dispatched (a refreshed card, a restart) still returns its own result. See externalActionGuard.ts.
+ */
+export async function dispatchConnectorAction(
+  db: CoreDatabase,
+  registry: GovernedCapabilityRegistry,
+  adapters: Map<ConnectorId, ConnectorAdapter>,
+  input: DispatchCapabilityInput & { requestText?: string },
+): Promise<CapabilityDispatchResult> {
+  const classification = registry.classify(input.toolName);
+  const adapter = classification ? [...adapters.values()].find((candidate) => candidate.id === classification.capabilityId) : undefined;
+  if (!adapter || adapter.tier(input.toolName) !== 'execute') return dispatchConnectorActionGated(db, registry, adapters, input);
+  const fingerprint = externalActionFingerprint(adapter.connectorId, input.toolName, input.arguments);
+  const done = externalActionDone(db, fingerprint);
+  if (done && !asksForRepeat(input.requestText)) {
+    const attemptId = ensureCapabilityAttempt(db, input);
+    if (done.attemptId !== attemptId) {
+      recordRuntimeEvent(db, { domain: 'connector', entityId: adapter.connectorId, eventType: 'connector_action_duplicate_refused', actor: input.actor, clientId: input.clientId, metadata: { connectorId: adapter.connectorId, toolName: input.toolName, doneAt: done.at } });
+      return { outcome: 'denied', attemptId, reason: `this exact action ('${input.toolName}') already succeeded at ${done.at}; it was not repeated. If the person really wants it again they must ask for it again.` };
+    }
+  }
+  const result = await dispatchConnectorActionGated(db, registry, adapters, input);
+  if (result.outcome === 'executed' && result.toolInvocation.status === 'succeeded') {
+    try { recordExternalActionDone(db, { attemptId: result.attemptId, connectorId: adapter.connectorId, toolName: input.toolName, arguments: input.arguments }); } catch { /* the action happened; a missing record only loses the duplicate guard */ }
+  }
+  return result;
 }
