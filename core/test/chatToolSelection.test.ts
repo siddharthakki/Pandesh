@@ -136,7 +136,7 @@ describe('follow-ups and expansion', () => {
     const groups = hiddenGroups(ALL, o, CAPS);
     expect(groups).toEqual(expect.arrayContaining(['email', 'calendar', 'memory', 'images', 'documents', 'wish', 'models']));
     expect(toolsInGroups(ALL, ['email', 'images'], CAPS).sort()).toEqual(['gmail_search', 'image_generate']);
-    expect(toolsInGroups(ALL, ['email_manage'], CAPS)).toEqual(['gmail_create_draft']);
+    expect(toolsInGroups(ALL, ['email_write'], CAPS)).toEqual(['gmail_create_draft']);
   });
 
   it('"resume" and "profit" do not pull in documents or wishes', () => {
@@ -158,6 +158,53 @@ describe('shortest path: only what the request points at', () => {
     expect(own.offered.has('schedule_task')).toBe(false);
     const followUp = selectChatTools(ALL, { requestText: 'and the second one?', previousUserText: 'Is there any email from Enterprise?', capabilities: CAPS });
     expect(followUp.offered.has('gmail_search')).toBe(true);
+  });
+});
+
+describe('Build 316: writing a mail is not reading or organizing mail', () => {
+  const MAIL = ['gmail_search', 'gmail_read_thread', 'gmail_read_attachment', 'gmail_collect_documents', 'gmail_analyze_inbox', 'gmail_create_draft', 'gmail_send_draft',
+    'gmail_plan_changes', 'gmail_apply_plan', 'gmail_undo_plan', 'gmail_create_task', 'gmail_task_next_batch', 'gmail_task_status',
+    'calendar_list_events', 'calendar_check_availability', 'calendar_create_event', 'calendar_update_event', 'calendar_delete_event'];
+  const ALL_MAIL = [...ALL.filter((n) => !MAIL.includes(n)), ...MAIL];
+  const pick = (requestText: string, extra: Partial<Parameters<typeof selectChatTools>[1]> = {}) =>
+    [...selectChatTools(ALL_MAIL, { requestText, capabilities: CAPS, ...extra }).offered].filter((n) => MAIL.includes(n)).sort();
+
+  it('a draft gets the draft tools plus search and read-thread, not the whole Gmail and Calendar set', () => {
+    const lookupAndWrite = ['gmail_create_draft', 'gmail_read_thread', 'gmail_search', 'gmail_send_draft'];
+    expect(pick('Draft a polite email declining a meeting because I have another commitment.')).toEqual(lookupAndWrite);
+    expect(pick('Draft a short message to a supplier about delivery delay.')).toEqual(lookupAndWrite);
+    // The short follow-up reads the previous message the same way.
+    expect(pick('Make it shorter.', { previousUserText: 'Draft a polite email declining a meeting because I have another commitment.' })).toEqual(lookupAndWrite);
+  });
+
+  it('a draft that also reads mail or uses the calendar keeps those groups', () => {
+    expect(pick('Reply to the email and attach the invoice from Acme.')).toEqual(expect.arrayContaining(['gmail_read_attachment', 'gmail_create_draft']));
+    expect(pick('Draft an email to Bob and add the meeting to my calendar.')).toEqual(expect.arrayContaining(['calendar_create_event', 'gmail_create_draft']));
+    expect(pick('Reply to Anna and tell her when I am free on Friday.')).toEqual(expect.arrayContaining(['calendar_check_availability', 'gmail_create_draft']));
+  });
+
+  it('reading mail offers no write or organizing tools; organizing offers reading but no drafting', () => {
+    expect(pick('Check my inbox for new mail.')).not.toContain('gmail_create_draft');
+    expect(pick('Check my inbox for new mail.')).not.toContain('gmail_plan_changes');
+    const tidy = pick('Clean up my inbox and archive the newsletters.');
+    expect(tidy).toEqual(expect.arrayContaining(['gmail_search', 'gmail_plan_changes', 'gmail_apply_plan']));
+    expect(tidy).not.toContain('gmail_create_draft');
+  });
+});
+
+describe('Build 316: everyday words that are not tool requests', () => {
+  it('"make it shorter", "a German version", "cloud storage" and "keep it under" select nothing on their own', () => {
+    expect(groupsForText('Make it shorter.').has('workshop')).toBe(false);
+    expect(groupsForText('Give me a German version.').has('pc')).toBe(false);
+    expect(groupsForText('Explain cloud storage.').has('pc')).toBe(false);
+    expect(groupsForText('Keep it under 45 words.').has('memory')).toBe(false);
+  });
+  it('the PC, Workshop and memory wording they replaced still selects them', () => {
+    expect(groupsForText('How much free storage is on my C drive?').has('pc')).toBe(true);
+    expect(groupsForText('Which version of Chrome is installed?').has('pc')).toBe(true);
+    expect(groupsForText('What is the Windows version number?').has('pc')).toBe(true);
+    expect(groupsForText('Make it vertical for a phone.').has('workshop')).toBe(true);
+    expect(groupsForText('Please save that for next time.').has('memory')).toBe(true);
   });
 });
 

@@ -123,7 +123,7 @@ import { activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, dec
 import { getAttemptContext } from '../domain/attemptContext';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
 import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
-import { GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
+import { GOOGLE_SETUP_STEPS, GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
 import { briefForOfferedTools } from './capabilityBrief';
 import { navigateTo } from '../domain/uiNavigation';
 import { destinationsFor, parseUiSurface, type UiSurface } from '../shared/uiDestinations';
@@ -168,7 +168,7 @@ import { unbackedScreenClaims } from './screenClaims';
 import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, formatTurnState } from './turnState';
-import { promptBlocksFromText, stableSystemPrompt } from './promptStability';
+import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
 import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
@@ -6464,7 +6464,11 @@ ${memoryWriteRulesText}` : '';
     const needsTools = promptMentionsNonWorkspace || Boolean(activeTask) || (isContinuation && priorTaskOutcomes.length > 0) || Boolean(projectEvidence);
     // Tools are offered by default. Only a turn that is nothing but small talk is answered without them: a keyword
     // list cannot enumerate everything a user may ask for, and a tool-less model can only offer to act, not act.
-    const simpleInteractive = !needsTools && !ctx.images?.length && prompt === requestText && isSmallTalk(requestText);
+    // Build 317: not in a conversation that already has a stable full prompt. Its own short prompt there was two cache
+    // misses ("thanks" re-read a different prompt, and the next real turn re-read the full one); the full prompt is cached.
+    const stablePromptKey = conversationId ? `${conversationId}:${cloudTarget ? 'cloud' : 'local'}` : null;
+    const simpleInteractive = !needsTools && !ctx.images?.length && prompt === requestText && isSmallTalk(requestText)
+      && !(stablePromptKey && !agentScope && hasRememberedPrompt(stablePromptKey));
 
     /** Incomplete = the stub rules, or the last call was cut off by the token limit or a full window and the text stops without closing. */
     const isIncompleteReply = (text: string, research: boolean): boolean => isResearchStubReply(text, research, isTruncationArtifact)
@@ -6754,10 +6758,12 @@ ${availableToolNames.has('update_plan') ? `- For a request with 3 or more distin
       "- Private content stays on local models; cloud use only with the user's yes. If asked to use a cloud model (GPT, Claude, Gemini), tell them they can pick one in the model menu (you ask before private data leaves the PC), answer locally meanwhile, and never say cloud models are impossible. While work runs, keep answering the newest message.",
     ].filter(Boolean).join('\n');
     const googleToolsOffered = ['gmail_search', 'calendar_list_events', 'drive_search', 'google_tasks_list'].some(has);
+    // Build 317: the Google setup line is its own paragraph (its own block in promptStability), so a mail turn after a chat
+    // turn appends it instead of changing the navigation rules in place (the 312 capture: the prompt differed from 3.6K in).
     const navigationBlock = has('navigate_to') || googleToolsOffered
       ? `NAVIGATION & WORKFLOW (STRICT RULES):
 - When an approval is required, tell the user to approve or deny it on the approval card (it is also listed in Tasks & Missions).
-${navigationPromptLines(uiSurface, { listPlaces: false, googleSetup: googleToolsOffered, navigate: has('navigate_to') })}
+${navigationPromptLines(uiSurface, { listPlaces: false, googleSetup: false, navigate: has('navigate_to') })}${googleToolsOffered ? `\n\nGOOGLE SETUP: Google (Gmail, Calendar) is connected by the user in ${GOOGLE_SETUP_WHERE}. ${GOOGLE_SETUP_STEPS}.` : ''}
 
 `
       : '';
@@ -7277,8 +7283,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const scrubForCloud = (text: string): string => cloudTarget ? scrubLocalPaths(text, { workspace: selectedWorkspace || null, home: os.homedir() }) : text;
     // Build 311: within one conversation the system prompt only grows, at the end (promptStability.ts), so Ollama keeps the
     // cached prefix when a chat turn follows a file turn. Not for small talk (its own short prompt) or a specialist's run.
-    if (!simpleInteractive && !agentScope && conversationId) {
-      const stable = stableSystemPrompt(`${conversationId}:${cloudTarget ? 'cloud' : 'local'}`, promptBlocksFromText(systemPrompt));
+    if (!simpleInteractive && !agentScope && stablePromptKey) {
+      const stable = stableSystemPrompt(stablePromptKey, promptBlocksFromText(systemPrompt));
       systemPrompt = stable.text;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'prompt_stability', { appended: stable.appended.length, retained: stable.retained.length, changed: stable.changed.map((k) => k.startsWith('fact:') ? k : 'rule'), reset: stable.reset }, actor);
     }
