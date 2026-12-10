@@ -24,6 +24,11 @@ export function parsePageLocator(raw: unknown): PageLocator | undefined {
   if (typeof record.text === 'string') {
     return { text: record.text };
   }
+  // Live run 2026-12-10 (tools suite T13): a model sent {name: "email"} for a form field. A bare name is the field's name attribute.
+  if (typeof record.name === 'string' && record.name.trim() && typeof record.role !== 'string') {
+    const escaped = record.name.trim().split('\\').join('\\\\').split('"').join('\\"');
+    return { css: `[name="${escaped}"]` };
+  }
   return undefined;
 }
 

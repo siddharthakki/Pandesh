@@ -105,7 +105,7 @@ export function resolvePublicWebUrl(rawUrl: string): BrowserTargetUrl {
   const isIpLiteral = /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':');
   if (LOOPBACK_BROWSER_HOSTS.includes(host) || host.endsWith('.localhost') || host.endsWith('.local')
     || host.endsWith('.internal') || !host.includes('.') || (isIpLiteral && isNonPublicAddress(host))) {
-    return { ok: false, reason: `host '${host}' is a local or private-network address; the web browser only opens public sites` };
+    return { ok: false, reason: `host '${host}' is a local or private-network address; the web browser only opens public sites; for a page running on this PC use inspect_page with url` };
   }
   return { ok: true, url: parsed.toString(), host };
 }

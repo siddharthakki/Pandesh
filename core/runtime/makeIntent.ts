@@ -113,6 +113,12 @@ const HYPOTHETICAL_QUESTION = /^\s*(?:(?:so|and|but|ok(?:ay)?)[,\s]+)*(?:if|supp
 
 /** A request for a reminder, in any polite form ("Could you remind me at 9?", "set a reminder for 5 pm"). */
 const REMINDER_REQUEST = /\bremind\s+(?:me|us|him|her|them)\b|\b(?:set|create|add|make|schedule|put\s+in)\s+(?:me\s+)?(?:a|an|the|my)?\s*(?:\w+\s+)?reminders?\b/i;
+/**
+ * Live run 2026-12-10 (tools suite P2): "Remind me, what did I say I like?" asks to RECALL, and was judged an action and stamped
+ * NOT DONE. A clause that starts "remind me" and then asks a question ending in "?" is a question about what was said; a request for a
+ * reminder ("remind me to ...", "remind me at 5") is not a question and is unchanged.
+ */
+const RECALL_QUESTION = /\bremind\s+(?:me|us)\s*[,:]?\s+(?:what|who|where|which|how|why|did|do|does|was|were|is|are|have|had)\b[^.!]*\?\s*$/i;
 
 /**
  * Everyday phrasings measured as missed on 2026-12-01 (P1 audit, 7 of 45 synthetic everyday prompts): each one names a
@@ -147,7 +153,7 @@ export interface RequestKindOptions {
 export function classifyRequestKind(text: string, options: RequestKindOptions = {}): 'action' | 'answer' {
   if (options.memorySave) return 'action';
   for (const clause of requestClauses(text)) {
-    if (HOW_TO_QUESTION.test(clause)) continue;
+    if (HOW_TO_QUESTION.test(clause) || RECALL_QUESTION.test(clause)) continue;
     if (HYPOTHETICAL_QUESTION.test(clause)) continue;
     if (options.isConditional?.(clause)) continue;
     if (REMINDER_REQUEST.test(clause) || FORGET_TO_REMINDER.test(clause) || NOTE_REQUEST.test(clause) || FORGET_REQUEST.test(clause)) return 'action';
@@ -176,7 +182,7 @@ export function isExplicitNoteRequest(text: string): boolean {
 /** What the request needs done, as NEED_TOOLS keys (Rule K): 'reminder', 'note', 'memory' and/or 'forget'. */
 export function requestNeeds(text: string, options: RequestKindOptions = {}): string[] {
   const needs: string[] = [];
-  const clauses = requestClauses(text).filter((c) => !HOW_TO_QUESTION.test(c) && !options.isConditional?.(c));
+  const clauses = requestClauses(text).filter((c) => !HOW_TO_QUESTION.test(c) && !RECALL_QUESTION.test(c) && !options.isConditional?.(c));
   if (clauses.some((c) => REMINDER_REQUEST.test(c) || FORGET_TO_REMINDER.test(c))) needs.push('reminder');
   if (!options.memorySave && clauses.some((c) => NOTE_REQUEST.test(c))) needs.push('note');
   if (!options.memorySave && clauses.some((c) => FORGET_REQUEST.test(c))) needs.push('forget');
