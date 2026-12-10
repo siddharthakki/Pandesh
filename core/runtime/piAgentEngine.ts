@@ -190,6 +190,7 @@ import { MODEL_HIDDEN_CONNECTOR_TOOLS } from './connectors/connectorCapability';
 import type { ToolExecutionResult } from './toolRunner';
 import { listGoogleAccounts, resolveGoogleAccount } from './connectors/gmailAccessTokenStore';
 import { driveFileIdOf, googleDriveLinkIds } from './connectors/gwsDriveAdapter';
+import { taughtRoutinesFact } from '../domain/taughtRoutines';
 import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork } from './missionTools';
 import { asksForIndependentCheck, independentCheckBrief, reviewerReport, reviewerTookPart } from './independentCheck';
 import { drivesAsked, formatDiskSpace, isDiskSpaceRequest } from './directSystemAnswers';
@@ -6695,6 +6696,7 @@ ${needsContractRules ? `- Gmail contract extraction & inventory:
     const memoryWriteRulesText = `${learningOnLine}- When the user asks you to learn or remember things without asking them each time ("just learn what I tell you"), call 'memory_learning_policy' with enabled=true: they approve that one call and plain facts and preferences are then saved without a card. "Ask me again" or "stop learning automatically" is the same call with enabled=false. Never say learning is on unless that call succeeded.
 - Write with 'memory_remember' ONLY when the user asks for something to be remembered, states a durable preference or decision explicitly, or asks you to keep track of something. A standing instruction about HOW to work with the user ("from now on...", "always...", "don't overengineer it", "keep answers short", "ask less") is a durable preference, not a one-off comment: store it with subject 'working_style' and predicate 'standing_instruction', worded as a rule. Choose scopeType honestly: 'user' for personal preferences and commitments, 'project' for a project's decisions, 'task' for one job's outcome, 'global' only when it is truly cross-project.
 - When one message asks you to remember SEVERAL facts ("remember these: my sister is Mira; I prefer tea; ..."), call 'memory_remember' once for EACH fact in the same turn (one short fact per call, scopeType 'user' for facts about the person), then say "noted" only if every call succeeded; name any fact that was not stored.
+- When the user TEACHES a repeatable routine ("when I say weekly report for X, read X.csv and write ..."), store it once with 'memory_remember': memoryType 'procedural', scopeType 'user', subject = the trigger phrase with the variable part written as X (e.g. "weekly report for X"), value = the steps in order. Then do it now if they asked. Later chats get the routine in the turn automatically; follow it when it is listed.
 - A memory write is consequential: the user must approve the exact fact. If the write is declined or times out, NOTHING was stored — say so plainly and never claim it was remembered.
 - To CHANGE a stored fact, or to forget only PART of it, call 'memory_correct' once with 'about' (a few words from the OLD fact; Core finds it, no memory_recall needed) and the COMPLETE new value (keep every part that stays, leave out what the user wants forgotten); Core retires the old fact itself. Do not use memory_remember plus memory_forget for a correction. 'memory_forget' is only for dropping a WHOLE fact. A user correction of something you said ("no, it's X, not Y") with no stored fact is recorded with 'memory_remember'. 'memory_impact' shows what a remembered decision affects.
 - Never put a password, token, key or other secret into a memory: the write will be refused.
@@ -6985,6 +6987,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Micro-test cluster C6 (D-LOC-5): local searches went to Berlin (from the time zone) although the user stored
     // "I live in Ulm". The main assistant gets the stored home place; specialists keep receiving no user memory.
     if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) addTurnFact(homeLocationFact(readHomeLocation(db), String(ctx.currentMessage ?? prompt ?? '')));
+    // Workflow reuse: a routine the user taught earlier ("when I say weekly report for X, ...") that this request triggers.
+    if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) addTurnFact(taughtRoutinesFact(db, String(ctx.currentMessage ?? prompt ?? '')));
     // Background missions: what is running or just finished, so the lead never guesses and knows a plan that worked before.
     if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief') && ctx.delegation?.missions) addTurnFact(missionTurnFact(db, conversationId || null, String(ctx.currentMessage ?? prompt ?? '')));
     // Build 258: which Google accounts exist, so "my work calendar" goes to the right one. Names and emails only.

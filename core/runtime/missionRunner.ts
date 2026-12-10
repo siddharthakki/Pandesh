@@ -39,6 +39,7 @@ import { getAttemptContext } from '../domain/attemptContext';
 import { classifyTurnFailure } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
+import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
 
 const ACTOR = 'core:mission';
@@ -294,6 +295,8 @@ export class MissionRunner {
 
 ${change.lesson}` : '';
     const stepBrief = `Mission step ${step.idx + 1} of ${mission.steps.length} (run ${Date.now().toString(36).slice(-5)}). ${step.brief.slice(0, 3_900 - lesson.length - 80)}${lesson}`.slice(0, 3_900);
+    // A review must not change what it reviews: hash the earlier steps' files now, compare when it ends.
+    const reviewed = step.kind === 'review' ? snapshotArtifacts(mission.steps.filter((x) => x.idx < step.idx).flatMap((x) => (x.artifacts ?? []).filter((a) => a.exists).map((a) => a.path))) : null;
     let started: ReturnType<typeof startDelegation>;
     try {
       started = startDelegation(db, {
@@ -353,9 +356,11 @@ ${change.lesson}` : '';
       const requiresEvidence = step.kind === 'review' || taskNeedsEvidence(step.brief);
       const toolText = records.filter((r) => r.status === 'succeeded').map((r) => `${r.args ?? ''}\n${r.evidence ?? ''}`).join('\n').replace(/\\\\/g, '\\');
       const caveats = toolCaveats(records.filter((r) => r.status === 'succeeded').map((r) => r.evidence ?? ''));
+      const altered = reviewed ? changedArtifacts(reviewed) : [];
+      if (altered.length) { caveats.push(`this review changed the files it was reviewing (${altered.map((f) => f.split(/[\\/]/).pop()).slice(0, 5).join(', ')}), so its verdict is not trusted`); this.event(mission, 'mission_review_altered_artifacts', { step: step.idx, files: altered.slice(0, 10) }); }
       const evidence: MissionStepEvidence = { ...ledger, modelCalls, seconds, ...(caveats.length ? { caveats } : {}) };
       const artifacts = existingPathsIn(`${out.answer}\n${toolText}`);
-      const status = ledgerNeedsStatement(ledger, requiresEvidence) ? 'unverified' : 'succeeded';
+      const status = altered.length || ledgerNeedsStatement(ledger, requiresEvidence) ? 'unverified' : 'succeeded';
       updateMissionStep(db, step.id, { status, resultText: out.answer.slice(0, 12_000), evidence, artifacts, completedAt: nowIso(), error: null });
       this.event(mission, 'mission_step_finished', { step: step.idx, agent: step.agentId, status, seconds, tools: ledger.verified.map((v) => v.tool), artifacts: artifacts.length });
       return 'succeeded';

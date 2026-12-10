@@ -685,3 +685,36 @@ describe('mission failure ladder (missionRecovery.ts)', () => {
     expect(executor.started.length).toBeLessThanOrEqual(1);
   });
 });
+
+describe('review hash guard (missionArtifactGuard.ts)', () => {
+  const twoSteps = () => mission([{ agentId: 'operations' }, { agentId: 'reviewer', kind: 'review' }]);
+
+  it('a review that rewrites the file it was reviewing is not trusted', async () => {
+    const report = path.join(dir, 'report.md');
+    const m = twoSteps();
+    const { r } = runner(({ agentId }) => {
+      if (agentId === 'operations') { fs.writeFileSync(report, 'disk C: 88% full'); return { answer: `Wrote ${report}: disk C: is 88% full.`, tools: [{ name: 'run_system_diagnostics' }] }; }
+      fs.writeFileSync(report, 'disk C: 12% full'); // the "reviewer" edits the thing it judges
+      return { answer: 'Verdict: ready. Measured the same figure myself.', tools: [{ name: 'run_system_diagnostics' }] };
+    });
+    r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(done.steps[0].artifacts?.some((a) => a.path === report && a.exists)).toBe(true);
+    expect(done.steps[1].status).toBe('unverified');
+    expect(done.steps[1].evidence?.caveats?.join(" ")).toContain("changed the files it was reviewing (report.md)");
+    expect(done.status).toBe('completed_with_issues');
+  });
+
+  it('a review that leaves the file alone is trusted as before', async () => {
+    const report = path.join(dir, 'report.md');
+    const m = twoSteps();
+    const { r } = runner(({ agentId }) => {
+      if (agentId === 'operations') { fs.writeFileSync(report, 'disk C: 88% full'); return { answer: `Wrote ${report}: disk C: is 88% full.`, tools: [{ name: 'run_system_diagnostics' }] }; }
+      return { answer: 'Verdict: ready. Measured the same figure myself.', tools: [{ name: 'run_system_diagnostics' }] };
+    });
+    r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(done.steps.map((x) => x.status)).toEqual(['succeeded', 'succeeded']);
+    expect(done.status).toBe('completed');
+  });
+});
