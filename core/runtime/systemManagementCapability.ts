@@ -8,6 +8,7 @@ import {
   createWindowsProcessIdentityProvider,
   type ProcessIdentityProvider,
 } from './processOwnership';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export interface SystemManagementCapabilityOptions {
   runScript?: typeof runPowerShellScript;
@@ -408,7 +409,7 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
     }
 
     try {
-      const apiBase = (options.ollamaUrl || process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
+      const apiBase = (options.ollamaUrl || defaultOllamaUrl()).replace(/\/$/, '');
       const fetcher = options.fetchImpl ?? fetch;
       const res = await fetcher(`${apiBase}/api/tags`, { signal: AbortSignal.timeout(3_000) });
       if (res.ok) {
@@ -439,7 +440,7 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
         };
       }
     } catch (err) {
-      const apiBase = (options.ollamaUrl || process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
+      const apiBase = (options.ollamaUrl || defaultOllamaUrl()).replace(/\/$/, '');
       checks.ollama = {
         success: false,
         data: { reachable: false, apiBase, models: [], resident: [], detail: err instanceof Error ? err.message : String(err) },
@@ -475,7 +476,7 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
   }
 
   async function listModels(): Promise<ToolExecutionResult> {
-    const apiBase = (options.ollamaUrl || process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
+    const apiBase = (options.ollamaUrl || defaultOllamaUrl()).replace(/\/$/, '');
     const activeModelName = typeof options.activeModel === 'function' ? options.activeModel() : options.activeModel;
     const fetcher = options.fetchImpl ?? fetch;
 

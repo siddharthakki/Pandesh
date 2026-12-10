@@ -26,6 +26,7 @@ import { DEFAULT_OLLAMA_URL } from './modelBackend';
 import { nowIso } from '../domain/ids';
 import { invalidateLocalModelInventory } from './escalation';
 import { clearModelAwarenessCache } from './modelAwareness';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export interface OllamaManagementOptions {
   db?: CoreDatabase;
@@ -45,7 +46,7 @@ function failure(output: string, category: string): ToolExecutionResult {
 }
 
 function ollamaUrl(options: OllamaManagementOptions): string {
-  return (options.baseUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? DEFAULT_OLLAMA_URL).replace(/\/$/, '');
+  return (options.baseUrl ?? defaultOllamaUrl()).replace(/\/$/, '');
 }
 
 async function ollamaGet(options: OllamaManagementOptions, urlPath: string, timeoutMs = 10_000): Promise<unknown> {

@@ -13,6 +13,7 @@ import { readTailscaleStatus } from '../tailscaleStatus';
 import { searchBrain } from '../../domain/secondBrain';
 import { searchConversations } from '../../domain/workbench';
 import { DEFAULT_OLLAMA_URL } from '../modelBackend';
+import { defaultOllamaUrl } from '../inference/gatewayConfig';
 
 const MAX_LIST = 200;
 
@@ -201,7 +202,7 @@ export function healthService(): BridgeService {
       const out: Record<string, unknown> = { kind: 'health', checkedAt: new Date().toISOString() };
       try { out.database = db ? (db.get<{ ok: number }>('SELECT 1 AS ok')?.ok === 1 ? 'ok' : 'unexpected') : 'unavailable'; } catch (e) { out.database = `failed: ${(e as Error).message.slice(0, 80)}`; }
       try {
-        const base = (process.env.KARKEDIKHA_OLLAMA_URL ?? DEFAULT_OLLAMA_URL).replace(/\/$/, '');
+        const base = (defaultOllamaUrl()).replace(/\/$/, '');
         const r = await fetch(`${base}/api/tags`, { signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]) });
         const j = await r.json().catch(() => null) as { models?: unknown[] } | null;
         out.ollama = { reachable: r.ok, models: Array.isArray(j?.models) ? j!.models.length : null };

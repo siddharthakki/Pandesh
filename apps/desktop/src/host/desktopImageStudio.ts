@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { defaultOllamaUrl } from '../../../../core/runtime/inference/gatewayConfig';
 
 export interface ImageStudioServiceStatus {
   studio: boolean;
@@ -70,7 +71,7 @@ async function probeOllama(fetcher: typeof fetch, base: string): Promise<{ ok: b
   } catch { return { ok: false, version: null }; }
 }
 
-export async function probeImageStudioServices(fetcher: typeof fetch = fetch, ollamaBase = process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434'): Promise<ImageStudioServiceStatus> {
+export async function probeImageStudioServices(fetcher: typeof fetch = fetch, ollamaBase = defaultOllamaUrl()): Promise<ImageStudioServiceStatus> {
   let studio = false; let comfyui = false;
   const ollamaProbe = probeOllama(fetcher, ollamaBase);
   let checkpoints: Array<{ name: string; category: string }> = [];

@@ -198,6 +198,7 @@ import {
   IMAGE_STUDIO_APP_URL,
   type ImageStudioServiceStatus,
 } from './desktopImageStudio';
+import { defaultOllamaUrl } from '../../../../core/runtime/inference/gatewayConfig';
 
 export const AUTO_MODEL = '__auto__';
 
@@ -1133,7 +1134,7 @@ export class DesktopSession {
   async refreshHostTelemetry(): Promise<DesktopHostTelemetry> {
     const apiBase = this.selectedInferenceProvider === 'openrouter'
       ? OPENROUTER_OFFICIAL_API_BASE
-      : (this.provider?.apiBase ?? 'http://127.0.0.1:11434');
+      : (this.provider?.apiBase ?? defaultOllamaUrl());
     this.hostTelemetry = await collectDesktopHostTelemetry({
       folder: this.folder,
       apiBase,
@@ -1178,7 +1179,7 @@ export class DesktopSession {
             : (this.provider?.model ?? null);
     const displayApiBase = displayProvider === 'openrouter'
       ? OPENROUTER_OFFICIAL_API_BASE
-      : (this.provider?.apiBase ?? 'http://127.0.0.1:11434');
+      : (this.provider?.apiBase ?? defaultOllamaUrl());
     return {
       coreState: this.coreState,
       coreDetail: this.coreDetail,
@@ -1718,7 +1719,7 @@ export class DesktopSession {
     const box = tryElectronSecretBox();
     const env = buildDesktopCoreExtraEnv({
       ollamaModel: this.provider?.model || 'unset',
-      ollamaApiBase: this.provider?.apiBase ?? 'http://127.0.0.1:11434',
+      ollamaApiBase: this.provider?.apiBase ?? defaultOllamaUrl(),
       hostBrowserBin: resolveHostBrowserBin() ?? undefined,
       openRouterModel: openRouter.model,
       openRouterMaxUsd: openRouter.maxUsd,
@@ -1763,7 +1764,7 @@ export class DesktopSession {
     let migrated: string | null = null;
     if (legacy) {
       try {
-        const installed = await listInstalledOllamaModels(this.provider?.apiBase ?? 'http://127.0.0.1:11434');
+        const installed = await listInstalledOllamaModels(this.provider?.apiBase ?? defaultOllamaUrl());
         const isInstalled = installed.includes(legacy.model)
           || installed.some((name) => name === legacy.model || name.startsWith(`${legacy.model}:`));
         if (isInstalled) migrated = legacy.model;
@@ -2180,7 +2181,7 @@ export class DesktopSession {
 
   async refreshInstalledModels(): Promise<string[]> {
     this.refreshProviderSoft();
-    const apiBase = this.provider?.apiBase ?? 'http://127.0.0.1:11434';
+    const apiBase = this.provider?.apiBase ?? defaultOllamaUrl();
     try {
       this.installedModels = await listInstalledOllamaModels(apiBase);
       this.modelServerReachable = true;
@@ -2930,7 +2931,7 @@ export class DesktopSession {
     } else if (isAutoModel) {
       await this.refreshInstalledModels();
       if (this.installedModels.length === 0 && this.modelServerReachable === false) {
-        throw new Error(this.modelServerUnreachableMessage(this.provider?.apiBase ?? 'http://127.0.0.1:11434'));
+        throw new Error(this.modelServerUnreachableMessage(this.provider?.apiBase ?? defaultOllamaUrl()));
       }
       if (this.installedModels.length === 0) {
         throw new Error('No models found in Ollama. Install a model (e.g. ollama pull gemma4:12b) before submitting.');
@@ -3002,7 +3003,7 @@ export class DesktopSession {
     let visionChoice: ReturnType<typeof chooseVisionModel> = null;
     if (staged.some((item) => item.kind === 'image')) {
       if (useOpenRouter) throw new Error('Images are only read by local models. Switch off OpenRouter to send this image.');
-      const visionModels = await fetchOllamaVisionModels(this.provider?.apiBase ?? 'http://127.0.0.1:11434', [...this.installedModels]);
+      const visionModels = await fetchOllamaVisionModels(this.provider?.apiBase ?? defaultOllamaUrl(), [...this.installedModels]);
       visionChoice = chooseVisionModel({ selectedModel: isAutoModel ? '' : model, isAuto: isAutoModel, visionModels });
       if (!visionChoice) {
         // C1 (Build 236): Auto uses only approved models; one outside the list is the person's to pick by hand.
@@ -3758,7 +3759,7 @@ export class DesktopSession {
 
   private async probeOllamaResidency(): Promise<Array<{ name: string; size: number; sizeVram: number; contextLength: number | null; expiresAt: string | null }> | null> {
     try {
-      const base = this.provider?.apiBase ?? 'http://127.0.0.1:11434';
+      const base = this.provider?.apiBase ?? defaultOllamaUrl();
       const res = await fetch(new URL('/api/ps', base), { signal: AbortSignal.timeout(1500) });
       const body = await res.json() as { models?: Array<Record<string, unknown>> };
       return (body.models ?? []).map((m) => ({
@@ -6009,7 +6010,7 @@ export class DesktopSession {
     } catch {
       this.provider = {
         providerType: 'ollama',
-        apiBase: (process.env.KARKEDIKHA_OLLAMA_URL?.trim() || 'http://127.0.0.1:11434').replace(/\/$/, ''),
+        apiBase: defaultOllamaUrl().replace(/\/$/, ''),
         model: this.operatorSelectedModel === AUTO_MODEL ? '' : this.operatorSelectedModel ?? '',
         routingPolicy: 'local-only',
         source: 'unset',
@@ -6024,7 +6025,7 @@ export class DesktopSession {
   private localModelUnavailableMessage(): string {
     // Build 251: a model on another local engine is judged by Core, not by Ollama's list.
     if (this.provider?.model?.includes('#')) return this.coreDetail || `${this.provider.model} cannot be used right now`;
-    if (this.modelServerReachable === false) return this.modelServerUnreachableMessage(this.provider?.apiBase ?? 'http://127.0.0.1:11434');
+    if (this.modelServerReachable === false) return this.modelServerUnreachableMessage(this.provider?.apiBase ?? defaultOllamaUrl());
     return `configured local model '${this.provider?.model ?? 'unset'}' is not installed in Ollama`;
   }
 

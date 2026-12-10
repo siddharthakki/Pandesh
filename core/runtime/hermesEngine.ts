@@ -20,10 +20,11 @@ import {
 } from './adapters/EngineAdapter';
 import { sharedCloudCredentials } from './cloudCredentials';
 import { ensureModelResident } from './ollamaResidency';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export const DEFAULT_HERMES_URL = 'http://127.0.0.1:8642';
 export const DEFAULT_HERMES_MODEL = 'qwen3.8:27b-mtp-q4_K_M';
-export const DEFAULT_OLLAMA_URL = process.env.KARKEDIKHA_OLLAMA_URL || 'http://localhost:11434';
+export const DEFAULT_OLLAMA_URL = defaultOllamaUrl();
 
 /**
  * The installed Hermes profile directories that hold real skills.

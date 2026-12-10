@@ -12,6 +12,7 @@ import { DEFAULT_OLLAMA_URL } from './modelBackend';
 import { nowIso } from '../domain/ids';
 import { AUTO_FALLBACK_MODEL, AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, isApprovedLocalModel } from '../shared/approvedModels';
 import { extractPdfFromBytes } from '../attachments/documentExtraction';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export interface CatalogProbeDeps {
   kandev: KandevClient;
@@ -33,7 +34,7 @@ const MODEL_PREFERENCE = [AUTO_PRIMARY_MODEL, AUTO_FALLBACK_MODEL, AUTO_RETAINED
 const EXECUTOR_PREFERENCE: Record<string, number> = { opencode: 10, hermes: 20, claude: 90, antigravity: 95 };
 
 async function probeOllama(deps: CatalogProbeDeps): Promise<CatalogEntry[]> {
-  const base = (deps.ollamaUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? DEFAULT_OLLAMA_URL).replace(/\/$/, '');
+  const base = (deps.ollamaUrl ?? defaultOllamaUrl()).replace(/\/$/, '');
   const fetchFn = deps.fetchFn ?? fetch;
   try {
     const res = await fetchFn(`${base}/api/tags`, { signal: AbortSignal.timeout(2_500) });

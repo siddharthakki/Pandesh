@@ -1,3 +1,4 @@
+import { defaultOllamaUrl } from './gatewayConfig';
 /**
  * Engine control through the engines' own HTTP APIs (no subprocess per operation, no engine process start/stop).
  * Ollama runs from its tray app; llama-swap and its always-on backends belong to InferenceLab. Every operation
@@ -119,7 +120,7 @@ async function bounded(url: string, init: RequestInit & { timeoutMs?: number }):
 
 export class OllamaAdapter implements EngineAdapter {
   readonly id = 'ollama';
-  constructor(readonly baseUrl: string = (process.env.KARKEDIKHA_OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\/v1\/?$/, '').replace(/\/$/, '')) {
+  constructor(readonly baseUrl: string = (defaultOllamaUrl()).replace(/\/v1\/?$/, '').replace(/\/$/, '')) {
     assertLoopbackUrl(baseUrl);
   }
 

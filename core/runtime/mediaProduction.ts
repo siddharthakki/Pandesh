@@ -23,6 +23,7 @@ import { inspectMedia, produceNarratedVideo, renderNarratedVideoResult, slugify,
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
 import { probeCapabilityInventory, workingExecutable, type InventoryProbeDeps } from './capabilityInventory';
 import { nowIso } from '../domain/ids';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 const IMAGE_EXT = /\.(jpe?g|png|webp|bmp|gif|tiff?)$/i;
 const MAX_IMAGES = 40;
@@ -164,7 +165,7 @@ export async function createPromoVideo(input: CreateVideoInput, deps: InventoryP
   if (!usable.length) throw new Error('none of the inputs is a readable picture');
 
   const model = input.visionModel ?? inv.vision.find((m) => /qwen2\.5vl|llava|vision|gemma3/i.test(m)) ?? inv.vision[0] ?? null;
-  const ollamaUrl = deps.ollamaUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? DEFAULT_OLLAMA_URL;
+  const ollamaUrl = deps.ollamaUrl ?? defaultOllamaUrl();
   const captions = await timedStage(steps, model && input.captions === 'auto' ? `ollama:${model}` : 'captions', 'write one caption per picture locally', async () => {
     const out: VideoResult['captions'] = [];
     for (const [i, u] of usable.entries()) {

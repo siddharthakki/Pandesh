@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { DEFAULTS } from '../../../../src/config/Defaults';
 import { OPENROUTER_API_KEY_ENV } from './openRouterCredential';
 import { AUTO_PRIMARY_MODEL } from '../../../../core/domain/modelRouting';
+import { gatewayModeEnabled, gatewayUrl } from '../../../../core/runtime/inference/gatewayConfig';
 
 /** Gate 1 code is preserved; cloud submission stays disabled until budget/product gate is ready. */
 export const OPENROUTER_SUBMISSION_READY = false;
@@ -160,7 +161,8 @@ export function resolveDesktopProviderConfig(input: {
   const apiBaseRaw = env.KARKEDIKHA_OLLAMA_URL?.trim()
     || stringSetting(layers, 'ollama-agent.apiBase')?.value
     || DEFAULTS.apiBase;
-  const apiBase = apiBaseRaw.replace(/\/$/, '');
+  // Gateway mode: the gateway is the only local model address, whatever the editor setting or the launch override says.
+  const apiBase = gatewayModeEnabled(env) ? gatewayUrl(env) : apiBaseRaw.replace(/\/$/, '');
 
   let model: string;
   let source: string;

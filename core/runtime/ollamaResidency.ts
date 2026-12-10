@@ -1,3 +1,4 @@
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 /**
  * Model residency for KKD-managed Ollama requests.
  *
@@ -22,7 +23,7 @@ export function resolveKeepAlive(raw: string | undefined = process.env[KEEP_ALIV
 }
 
 function ollamaBase(baseUrl?: string): string {
-  return (baseUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\/v1\/?$/, '').replace(/\/$/, '');
+  return (baseUrl ?? defaultOllamaUrl()).replace(/\/v1\/?$/, '').replace(/\/$/, '');
 }
 
 /**

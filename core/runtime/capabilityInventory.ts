@@ -27,6 +27,7 @@ import { DEFAULT_OLLAMA_URL } from './modelBackend';
 import { detectGpuAsync, gpuDetectionKnown, gpuStateFreshness, GPU_STALE_AFTER_MS } from './hardwareCapacity';
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { nowIso } from '../domain/ids';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export type InventoryStatus = 'working' | 'installed_unverified' | 'unreachable' | 'missing' | 'not_connected';
 
@@ -243,7 +244,7 @@ async function probeExecutable(spec: ExecutableSpec, deps: Required<Pick<Invento
 }
 
 async function probeOllama(deps: InventoryProbeDeps, fetchFn: typeof fetch): Promise<InventoryItem[]> {
-  const base = (deps.ollamaUrl ?? deps.env?.KARKEDIKHA_OLLAMA_URL ?? DEFAULT_OLLAMA_URL).replace(/\/$/, '');
+  const base = (deps.ollamaUrl ?? defaultOllamaUrl(deps.env)).replace(/\/$/, '');
   let models: Array<{ name: string; size?: number }>;
   try {
     const res = await fetchFn(`${base}/api/tags`, { signal: AbortSignal.timeout(3_000) });

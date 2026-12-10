@@ -11,11 +11,12 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export const COPILOT_LOCAL_WORKER_ID = 'copilot-local';
 
 /** The loopback origin Core itself uses. Copilot BYOK must name this exactly. */
-export const LOCAL_MODEL_ENDPOINT = 'http://127.0.0.1:11434';
+export const LOCAL_MODEL_ENDPOINT = defaultOllamaUrl();
 
 export const CONFINEMENT_PRE_IDS = ['PRE-1', 'PRE-2', 'PRE-3', 'PRE-4'] as const;
 

@@ -28,6 +28,7 @@ const MAX_PROVIDER_MESSAGE_CHARS = 500;
 const GENERATION_TIMEOUT_MS = 12 * 60_000;
 
 import { ensureFailureText, ensureLocalService } from './ensureLocalService';
+import { gatewayModeEnabled } from './inference/gatewayConfig';
 
 export interface ImageStudioCapabilityOptions {
   db: CoreDatabase;

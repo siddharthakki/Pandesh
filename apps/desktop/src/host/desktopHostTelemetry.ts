@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { defaultOllamaUrl } from '../../../../core/runtime/inference/gatewayConfig';
 
 export interface DesktopMetricValue {
   /** Null when not measured on this host. */
@@ -291,7 +292,7 @@ export async function readRepositoryGitStatus(folder: string | null): Promise<De
 }
 
 export async function probeOllamaEndpoint(apiBase: string): Promise<DesktopOllamaEndpointStatus> {
-  const base = (apiBase || 'http://127.0.0.1:11434').replace(/\/$/, '');
+  const base = (apiBase || defaultOllamaUrl()).replace(/\/$/, '');
   try {
     const res = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(2_500) });
     if (!res.ok) {
