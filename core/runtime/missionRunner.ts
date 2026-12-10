@@ -10,7 +10,10 @@
  * Rules it keeps:
  *  - The lead's turn is over before any step runs, so the person can keep talking. Steps run in the background lane
  *    and yield to interactive turns at their model-call and tool boundaries (interactiveLane.ts).
- *  - One failed step never takes the rest down silently and is never retried on its own: the steps after it are
+ *  - One failed step never takes the rest down silently. Its recorded cause decides what happens next
+ *    (missionRecovery.ts, the failure ladder): a stronger local model, a retry that must use a different method, a
+ *    fresh context, or a short wait; at most three recoveries per step, never a cloud model, and a decision (permission,
+ *    policy, consent) or a side effect already applied is never retried. When the ladder ends, the steps after it are
  *    marked skipped, the mission ends as failed with the exact reason, and the person can continue it.
  *  - A review step judges what earlier steps produced. It gets the files Core found on disk, not the worker's claims,
  *    and its own report is held to the same evidence ledger (delegationEvidence.ts).
@@ -32,6 +35,10 @@ import {
 } from '../domain/missions';
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
 import { nowIso } from '../domain/ids';
+import { getAttemptContext } from '../domain/attemptContext';
+import { classifyTurnFailure } from './routing/failureCause';
+import { turnFailureFacts } from './routing/turnFailureFacts';
+import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
 
 const ACTOR = 'core:mission';
@@ -58,6 +65,12 @@ export interface MissionRunnerDeps {
   recordExperience?: (mission: Mission) => void;
   pollMs?: number;
   log?: (line: string) => void;
+  /** Failure ladder: whether a tool changes something (read from the child's tool records by turnFailureFacts). */
+  isMutatingTool?: (tool: string) => boolean;
+  /** Failure ladder: the next stronger approved LOCAL model that has not tried this step, or null. Never a cloud model. */
+  nextLocalModel?: (input: { usedModels: string[]; requestText: string; escalationsSoFar: number }) => Promise<string | null>;
+  /** Failure ladder: how long the wait rung waits (default 20 s). */
+  recoveryWaitMs?: number;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); (t as { unref?: () => void }).unref?.(); });
@@ -189,7 +202,7 @@ export class MissionRunner {
         for (const step of todo) updateMissionStep(db, step.id, { status: cancelled ? 'cancelled' : 'skipped', error: cancelled ? 'The mission was cancelled before this step started' : `Not started: ${stopReason}`, completedAt: nowIso() });
         continue;
       }
-      const outcomes = await Promise.all(todo.map((step) => this.runStep(mission, step).catch((err): 'failed' => {
+      const outcomes = await Promise.all(todo.map((step) => this.runStepWithRecovery(mission, step).catch((err): 'failed' => {
         updateMissionStep(db, step.id, { status: 'failed', error: `Pandesh hit an internal error in this step: ${err instanceof Error ? err.message : String(err)}`.slice(0, 600), completedAt: nowIso() });
         return 'failed';
       })));
@@ -213,7 +226,51 @@ export class MissionRunner {
     this.finish(mission, issues ? 'completed_with_issues' : 'completed', null);
   }
 
-  private async runStep(mission: Mission, step: MissionStep): Promise<'succeeded' | 'failed' | 'cancelled'> {
+  /**
+   * The failure ladder around one step. A step that fails is classified from its child attempt's own records (the same
+   * facts and cause table a chat turn uses); the planner picks the next rung or stops. Each rung is one recorded event.
+   */
+  private async runStepWithRecovery(mission: Mission, step: MissionStep): Promise<'succeeded' | 'failed' | 'cancelled'> {
+    const { db } = this.deps;
+    const tried: StepRung[] = [];
+    const usedModels: string[] = [];
+    let change: StepRetryChange = {};
+    for (;;) {
+      const outcome = await this.runStep(mission, step, change);
+      if (outcome !== 'failed' || this.shuttingDown) return outcome;
+      let failed: MissionStep;
+      try { failed = getMission(db, mission.id).steps[step.idx]; } catch { return outcome; }
+      const childId = failed.childAttemptId;
+      // No child attempt (Core refused to start it, an internal error): nothing to classify, nothing to retry.
+      if (!childId) return outcome;
+      let cause: ReturnType<typeof classifyTurnFailure> = 'none';
+      let model: string | null = null;
+      try {
+        cause = classifyTurnFailure(turnFailureFacts(db, childId, { isMutatingTool: this.deps.isMutatingTool ?? (() => true) }));
+        model = getAttemptContext(db, childId).selectedModel ?? null;
+      } catch { return outcome; }
+      if (model && !usedModels.includes(model)) usedModels.push(model);
+      let candidate: string | null = null;
+      if (this.deps.nextLocalModel && tried.length < MAX_STEP_RECOVERIES && !tried.includes('escalate_model')) {
+        try { candidate = await this.deps.nextLocalModel({ usedModels: [...usedModels], requestText: step.brief, escalationsSoFar: tried.filter((r) => r === 'escalate_model').length }); } catch { candidate = null; }
+      }
+      const plan = planStepRecovery(cause, { tried }, { strongerLocalModelAvailable: Boolean(candidate) });
+      if (plan.kind === 'stop') {
+        this.event(mission, 'mission_step_recovery_stopped', { step: step.idx, cause, reason: plan.reason, tried });
+        if (tried.length) {
+          try { updateMissionStep(db, step.id, { error: `${failed.error ?? 'the step failed'} (recovery stopped: ${plan.reason}; tried: ${tried.join(', ')})`.slice(0, 600) }); } catch { /* the record is the truth */ }
+        }
+        return outcome;
+      }
+      tried.push(plan.rung);
+      change = retryChangeFor(plan.rung, { cause, error: failed.error }, candidate ?? undefined);
+      this.event(mission, 'mission_step_recovery', { step: step.idx, cause, rung: plan.rung, attempt: tried.length, model: change.model ?? null, previousChild: childId });
+      if (plan.rung === 'wait_retry') await sleep(this.deps.recoveryWaitMs ?? change.waitMs ?? 20_000);
+      if (this.shuttingDown) return outcome;
+    }
+  }
+
+  private async runStep(mission: Mission, step: MissionStep, change: StepRetryChange = {}): Promise<'succeeded' | 'failed' | 'cancelled'> {
     const { db, executor } = this.deps;
     const agent = getAgentDefinition(db, step.agentId);
     const live = this.running.get(mission.id) ?? { children: new Set<string>() };
@@ -227,19 +284,24 @@ export class MissionRunner {
     };
 
     if (this.shuttingDown) return 'failed'; // no new child while Core shuts down (it could never start)
-    const context = resultsForStep(db, mission, step);
+    const full = resultsForStep(db, mission, step);
+    // The reset_context rung: a fresh child with a short summary, not the full hand-off.
+    const context = change.compactContext ? { text: full.text.slice(0, 1_500), privateTexts: full.privateTexts } : full;
     const grant: Grant | null = agent.egress !== 'none' && mission.egressApprovalId ? { egressApprovalId: mission.egressApprovalId } : null;
     // A continued mission runs the step again as a new task: the run mark keeps Core's duplicate check (same parent, same
     // brief) from handing back the earlier, failed one.
-    const stepBrief = `Mission step ${step.idx + 1} of ${mission.steps.length} (run ${Date.now().toString(36).slice(-5)}). ${step.brief}`.slice(0, 3_900);
+    const lesson = change.lesson ? `
+
+${change.lesson}` : '';
+    const stepBrief = `Mission step ${step.idx + 1} of ${mission.steps.length} (run ${Date.now().toString(36).slice(-5)}). ${step.brief.slice(0, 3_900 - lesson.length - 80)}${lesson}`.slice(0, 3_900);
     let started: ReturnType<typeof startDelegation>;
     try {
       started = startDelegation(db, {
         parentAttemptId: mission.parentAttemptId, toAgentId: step.agentId, brief: stepBrief, grant, clientId: mission.clientId,
-        defaults: { selectedProvider: mission.selectedProvider, selectedModel: mission.selectedModel },
+        defaults: { selectedProvider: mission.selectedProvider, selectedModel: change.model ?? mission.selectedModel },
         workspaceRoot: mission.workspaceRoot, conversation: 'own',
         // A continued mission re-runs this step: its earlier child is the new one's predecessor (replay guard).
-        predecessorAttemptId: step.childAttemptId ?? null,
+        predecessorAttemptId: (() => { try { return getMission(db, mission.id).steps[step.idx].childAttemptId ?? step.childAttemptId ?? null; } catch { return step.childAttemptId ?? null; } })(),
       });
     } catch (err) {
       return fail(`Core refused to start the ${agent.name} agent: ${err instanceof Error ? err.message : String(err)}`);
