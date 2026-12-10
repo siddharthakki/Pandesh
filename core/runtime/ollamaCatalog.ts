@@ -1,5 +1,6 @@
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
 import { CORE_ASSUMED_CONTEXT_TOKENS, reasoningReserveForReasoningModel } from '../shared/contextBudget';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export interface InstalledModelsCatalog {
   models: string[];
@@ -38,7 +39,7 @@ export async function fetchOllamaCatalog(
 async function fetchOllamaCatalogOnce(
   options: FetchOllamaCatalogOptions,
 ): Promise<InstalledModelsCatalog> {
-  const baseUrl = (options.baseUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? DEFAULT_OLLAMA_URL).replace(/\/$/, '');
+  const baseUrl = (options.baseUrl ?? defaultOllamaUrl()).replace(/\/$/, '');
   const fetchFn = options.fetchFn ?? fetch;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 1_500);
@@ -78,7 +79,7 @@ export async function getOllamaContextLength(
 ): Promise<number | undefined> {
   const cached = contextLengthCache.get(model);
   if (cached !== undefined) return cached;
-  const baseUrl = (options.baseUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? DEFAULT_OLLAMA_URL).replace(/\/$/, '');
+  const baseUrl = (options.baseUrl ?? defaultOllamaUrl()).replace(/\/$/, '');
   const fetchFn = options.fetchFn ?? fetch;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 3_000);
@@ -120,7 +121,7 @@ export async function getOllamaCapabilities(
 ): Promise<readonly string[] | undefined> {
   const cached = capabilitiesCache.get(model);
   if (cached) return cached;
-  const baseUrl = (options.baseUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? DEFAULT_OLLAMA_URL).replace(/\/$/, '');
+  const baseUrl = (options.baseUrl ?? defaultOllamaUrl()).replace(/\/$/, '');
   const fetchFn = options.fetchFn ?? fetch;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 3_000);

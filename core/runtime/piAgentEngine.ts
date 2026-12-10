@@ -212,6 +212,7 @@ import {
   getLatestBackgroundTask,
   updateBackgroundTask,
 } from '../domain/backgroundTasks';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 const dynamicImport = new Function('specifier', 'return import(specifier)');
 
@@ -1334,7 +1335,7 @@ export class PiAgentEngine implements EngineAdapter {
   readonly description = 'Primary general-purpose observe-act agent loop with native tool calling and task orchestration';
 
   private defaultModel = 'qwen3.8:27b-mtp-q4_K_M';
-  private defaultUrl = process.env.KARKEDIKHA_OLLAMA_URL || 'http://localhost:11434';
+  private defaultUrl = defaultOllamaUrl();
 
   async isAvailable(): Promise<boolean> {
     try {
@@ -6175,7 +6176,7 @@ ${memoryWriteRulesText}` : '';
     const projectInspection = isProjectInspectionRequest(requestText) && !suppliesItsOwnData(requestText) && !listsItsOwnItems(requestText);
     const projectResolution = projectInspection ? resolveActiveProject(ctx.workspaceRoot) : null;
     const projectEvidence = projectResolution?.ok ? gatherProjectEvidence(projectResolution.root) : null;
-    const ollamaEndpoint = (process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
+    const ollamaEndpoint = (defaultOllamaUrl()).replace(/\/$/, '');
     // Private project files only ever reach a model that runs on this machine.
     // A cloud chat model is served by its provider, not by the local Ollama endpoint (audit 2026-11-12, SEC-2).
     const projectModelIsLocal = !cloudTarget && isLocalModelEndpoint(ollamaEndpoint, selectedModel);
@@ -6595,7 +6596,7 @@ ${memoryWriteRulesText}` : '';
       return null;
     }
 
-    const apiBase = (process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
+    const apiBase = (defaultOllamaUrl()).replace(/\/$/, '');
     const modelToolName = availableToolNames.has('ollama_list_models')
       ? 'ollama_list_models'
       : availableToolNames.has('system_list_models')

@@ -6,6 +6,7 @@
  */
 import { applyDesignEdits, checkDesignHtml, designTitle } from '../shared/workshop/design';
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export interface WriterOptions {
   model: string;
@@ -17,7 +18,7 @@ export interface WriterOptions {
 }
 
 async function askJson(system: string, user: string, schema: unknown, options: WriterOptions, history: Array<{ role: string; content: string }> = []): Promise<{ ok: true; value: Record<string, unknown>; raw: string } | { ok: false; error: string }> {
-  const url = `${(options.ollamaUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? DEFAULT_OLLAMA_URL).replace(/\/$/, '')}/api/chat`;
+  const url = `${(options.ollamaUrl ?? defaultOllamaUrl()).replace(/\/$/, '')}/api/chat`;
   try {
     const res = await (options.fetchImpl ?? fetch)(url, {
       method: 'POST',

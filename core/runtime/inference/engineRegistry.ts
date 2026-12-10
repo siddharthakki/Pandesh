@@ -12,6 +12,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { assertLoopbackUrl, LlamaSwapAdapter, OllamaAdapter, OpenAICompatibleAdapter, type EngineAdapter } from './engineAdapters';
+import { defaultOllamaUrl } from './gatewayConfig';
 
 export type EngineKind = 'ollama' | 'llama-swap' | 'openai';
 export const ENGINE_KINDS: readonly EngineKind[] = ['ollama', 'llama-swap', 'openai'];
@@ -79,7 +80,7 @@ export function readEngineConfig(options: { dataDir?: string; env?: NodeJS.Proce
   const problems: string[] = [];
   const byId = new Map<string, EngineConfigEntry>();
   const add = (e: EngineConfigEntry) => byId.set(e.id, e);
-  add({ id: 'ollama', kind: 'ollama', baseUrl: (env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '').replace(/\/v1$/, ''), label: 'Ollama', source: 'builtin' });
+  add({ id: 'ollama', kind: 'ollama', baseUrl: (defaultOllamaUrl(env)).replace(/\/+$/, '').replace(/\/v1$/, ''), label: 'Ollama', source: 'builtin' });
   add({ id: 'llama-swap', kind: 'llama-swap', baseUrl: (env.PANDESH_LLAMA_SWAP_URL || 'http://127.0.0.1:18090').replace(/\/+$/, ''), label: 'llama-swap', source: 'builtin' });
   if (options.dataDir) {
     const file = path.join(options.dataDir, 'engines.json');

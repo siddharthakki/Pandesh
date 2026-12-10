@@ -25,6 +25,7 @@ import {
   type OllamaSentValues,
 } from './ollamaChatControls';
 import { adoptLoadedContext, loadedContextLength, resolveKeepAlive } from './ollamaResidency';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export interface ModelChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -135,7 +136,8 @@ export class ModelBackendError extends Error {
   }
 }
 
-export const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
+/** The local model server address: the one gateway in gateway mode, otherwise the configured Ollama (default 127.0.0.1:11434). */
+export const DEFAULT_OLLAMA_URL = defaultOllamaUrl();
 
 /** Bounded backoff (ms) between retries of a transient (5xx) /api/chat dispatch failure. Two retries = three total attempts. */
 const OLLAMA_TRANSIENT_RETRY_BACKOFF_MS = [300, 800];
@@ -197,7 +199,7 @@ export class OllamaModelBackend implements ModelBackend {
   private readonly baseUrl: string;
 
   constructor(baseUrl?: string) {
-    this.baseUrl = (baseUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? DEFAULT_OLLAMA_URL).replace(/\/$/, '');
+    this.baseUrl = (baseUrl ?? defaultOllamaUrl()).replace(/\/$/, '');
   }
 
   async streamChat(request: ModelChatRequest, onToken: (delta: string) => void): Promise<ModelChatResult> {

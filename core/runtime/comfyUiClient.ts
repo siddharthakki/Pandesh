@@ -13,6 +13,7 @@
  * other host.
  */
 import * as crypto from 'node:crypto';
+import { gatewayModeEnabled, gatewayUrl, setGatewayProfile } from './inference/gatewayConfig';
 
 export const DEFAULT_COMFYUI_URL = 'http://127.0.0.1:8188';
 
@@ -22,15 +23,25 @@ export interface ComfyUiOptions {
   timeoutMs?: number;
 }
 
-/** The ComfyUI endpoint, refused unless it is loopback HTTP. */
+/**
+ * The ComfyUI endpoint, refused unless it is loopback HTTP. In gateway mode ComfyUI is a member of the one gateway
+ * (model id comfyui_auto, served under /comfyui/), so the address keeps that path prefix.
+ */
 export function comfyUiBaseUrl(raw?: string): string {
-  const candidate = raw ?? process.env.KARKEDIKHA_COMFYUI_URL ?? DEFAULT_COMFYUI_URL;
+  const gateway = gatewayModeEnabled();
+  const candidate = raw ?? (gateway ? `${gatewayUrl()}/comfyui` : (process.env.KARKEDIKHA_COMFYUI_URL ?? DEFAULT_COMFYUI_URL));
   const url = new URL(candidate);
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '::1'].includes(host)) {
     throw new Error('the ComfyUI endpoint must be loopback HTTP');
   }
-  return url.origin;
+  return gateway ? url.origin + url.pathname.replace(/\/+$/, '') : url.origin;
+}
+
+/** `path` under the ComfyUI base, keeping the base's path prefix (the gateway's /comfyui). */
+export function comfyUrl(path: string, base: string): URL {
+  const b = new URL(base);
+  return new URL(b.pathname.replace(/\/+$/, '') + path, b.origin);
 }
 
 export class ComfyUiError extends Error {
@@ -82,7 +93,7 @@ async function request(url: URL, options: ComfyRequestOptions = {}): Promise<Res
 /** The checkpoints ComfyUI actually has on disk right now. */
 export async function listComfyCheckpoints(options: ComfyRequestOptions & { baseUrl?: string } = {}): Promise<string[]> {
   const base = comfyUiBaseUrl(options.baseUrl);
-  const url = new URL('/models/checkpoints', base);
+  const url = comfyUrl('/models/checkpoints', base);
   const response = await request(url, { ...options, timeoutMs: options.timeoutMs ?? 10_000 });
   const body = await response.json() as unknown;
   if (!Array.isArray(body)) return [];
@@ -141,9 +152,17 @@ export async function submitComfyWorkflow(
   options: ComfyRequestOptions & { baseUrl?: string } = {},
 ): Promise<string> {
   const base = comfyUiBaseUrl(options.baseUrl);
-  const url = new URL('/prompt', base);
+  const url = comfyUrl('/prompt', base);
+  // llama-swap does not count a running ComfyUI job as in-flight, so another model request would evict ComfyUI and kill
+  // it. Reserve the GPU first (runtime profile comfy-busy); the gateway's interlock clears it once the queue is empty.
+  // The first request also waits for the gateway to start ComfyUI (about a minute cold).
+  if (gatewayModeEnabled() && !options.baseUrl) {
+    const reserved = await setGatewayProfile('comfy-busy', { fetchFn: options.fetchImpl });
+    if (!reserved) throw new ComfyUiError('the GPU could not be reserved for image generation (the gateway refused the comfy-busy profile); nothing was submitted', 'unreachable');
+  }
   const response = await request(url, {
     ...options,
+    timeoutMs: options.timeoutMs ?? (gatewayModeEnabled() ? 180_000 : undefined),
     method: 'POST',
     body: { prompt: workflow, client_id: crypto.randomUUID() },
   });
@@ -172,7 +191,7 @@ export interface ComfyJobState {
 /** Reads the job state from ComfyUI's history. */
 export async function readComfyJob(promptId: string, options: ComfyRequestOptions & { baseUrl?: string } = {}): Promise<ComfyJobState> {
   const base = comfyUiBaseUrl(options.baseUrl);
-  const url = new URL(`/history/${encodeURIComponent(promptId)}`, base);
+  const url = comfyUrl(`/history/${encodeURIComponent(promptId)}`, base);
   const response = await request(url, { ...options, timeoutMs: options.timeoutMs ?? 15_000 });
   const body = await response.json() as Record<string, {
     outputs?: Record<string, { images?: Array<{ filename?: string; subfolder?: string; type?: string }> }>;
@@ -224,7 +243,7 @@ export async function waitForComfyJob(
 /** Fetches the rendered image bytes from ComfyUI's output. */
 export async function fetchComfyImage(output: ComfyImageOutput, options: ComfyRequestOptions & { baseUrl?: string } = {}): Promise<Buffer> {
   const base = comfyUiBaseUrl(options.baseUrl);
-  const url = new URL('/view', base);
+  const url = comfyUrl('/view', base);
   url.searchParams.set('filename', output.filename);
   url.searchParams.set('subfolder', output.subfolder);
   url.searchParams.set('type', output.type);
@@ -237,6 +256,6 @@ export async function fetchComfyImage(output: ComfyImageOutput, options: ComfyRe
 /** Removes a queued (not yet running) job. */
 export async function cancelComfyQueueItem(promptId: string, options: ComfyRequestOptions & { baseUrl?: string } = {}): Promise<void> {
   const base = comfyUiBaseUrl(options.baseUrl);
-  const url = new URL('/queue', base);
+  const url = comfyUrl('/queue', base);
   await request(url, { ...options, method: 'POST', body: { delete: [promptId] } });
 }

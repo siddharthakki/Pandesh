@@ -34,6 +34,7 @@ import { onlyWorkspaceFileSteps } from './turnOutcome';
 import { causeAllowsStrongerModel, classifyTurnFailure, recoveryFor, type TurnFailureCause } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
 import { resolveRoutingMode, type RoutingMode } from './routing/measuredRouting';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 /** The context size Pandesh runs local models at (piAgentEngine PI_CONTEXT_WINDOW). */
 const ESCALATION_NUM_CTX = 32_768;
@@ -204,7 +205,7 @@ export function invalidateLocalModelInventory(): void {
  * What Ollama has installed right now, with parameter counts and capabilities. When Ollama does not answer, the last
  * list it gave within INVENTORY_MAX_STALE_MS; undefined when there is none.
  */
-export async function localInstalledModels(baseUrl = process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434', now = Date.now()): Promise<InstalledModel[] | undefined> {
+export async function localInstalledModels(baseUrl = defaultOllamaUrl(), now = Date.now()): Promise<InstalledModel[] | undefined> {
   const stale = (): InstalledModel[] | undefined =>
     lastGoodInventory && lastGoodInventory.baseUrl === baseUrl && now - lastGoodInventory.at <= INVENTORY_MAX_STALE_MS ? lastGoodInventory.models : undefined;
   try {

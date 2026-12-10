@@ -40,6 +40,7 @@ import { ChatgptConnector, CONNECTOR_KEY_PROVIDER, readConnectorConfig, writeCon
 import { CredentialVault, defaultCredentialBackend } from './host/credentialVault';
 import { tryElectronSecretBox } from './host/openRouterCredential';
 import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
+import { installGatewayFetchIfEnabled } from '../../../core/runtime/inference/gatewayOllamaCompat';
 
 /**
  * Dev: repo root. Portable / installed: directory that contains `app/` + `runtime/core.js`
@@ -2242,6 +2243,9 @@ if (gotSingleInstanceLock) {
     hostLog('second instance attempted; focusing existing Pandesh window');
     showJarvisWindow();
   });
+
+  // One inference gateway (PANDESH_GATEWAY_MODE=on): native Ollama calls made by the host are answered by it.
+  installGatewayFetchIfEnabled();
 
   app.whenReady().then(async () => {
     hostLog('Electron ready');

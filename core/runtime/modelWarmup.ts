@@ -12,6 +12,7 @@
 import type { CoreDatabase } from '../db/connection';
 import { ensureModelResident, residentModels, type ResidencyResult } from './ollamaResidency';
 import { detectGpuAsync, VRAM_PER_GPU_WORKLOAD_MB, type GpuInfo } from './hardwareCapacity';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export const WARMUP_LOOKBACK_DAYS = 7;
 export const WARMUP_NUM_CTX = 32_768; // the chat engine's window (piAgentEngine PI_CONTEXT_WINDOW); another value would reload
@@ -67,7 +68,7 @@ export interface WarmupDeps {
 }
 
 /** The installed size of `model` from Ollama's list, in MB; null when Ollama does not answer or does not list it. */
-export async function ollamaModelSizeMb(model: string, baseUrl = process.env.KARKEDIKHA_OLLAMA_URL ?? 'http://127.0.0.1:11434'): Promise<number | null> {
+export async function ollamaModelSizeMb(model: string, baseUrl = defaultOllamaUrl()): Promise<number | null> {
   try {
     const res = await fetch(`${baseUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '')}/api/tags`, { signal: AbortSignal.timeout(2_000) });
     if (!res.ok) return null;

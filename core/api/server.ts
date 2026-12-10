@@ -37,6 +37,7 @@ import { InferenceCoordinator } from '../runtime/inference/inferenceCoordinator'
 import { InferenceLabStatusReader } from '../runtime/inference/inferenceLabStatus';
 import { buildEngineAdapters, readEngineConfig, setActiveEngineConfig } from '../runtime/inference/engineRegistry';
 import { setActiveInferenceCoordinator } from '../runtime/inference/activeCoordinator';
+import { installGatewayFetchIfEnabled } from '../runtime/inference/gatewayOllamaCompat';
 
 const MAX_BODY_BYTES = 1_000_000; // 1MB bound on request bodies
 const UNAUTHENTICATED_ROUTES = new Set(['GET /v1/health']);
@@ -261,6 +262,8 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
   const operatorToken = options.operatorToken ?? process.env.KARKEDIKHA_OPERATOR_TOKEN ?? crypto.randomBytes(32).toString('hex');
   const hostToken = options.hostToken ?? process.env.KARKEDIKHA_HOST_TOKEN ?? crypto.randomBytes(32).toString('hex');
   // Build 249: engines come from configuration (built-ins + <dataDir>/engines.json + PANDESH_ENGINES), loopback only.
+  // One inference gateway (PANDESH_GATEWAY_MODE=on): every native Ollama call this process makes is answered by it.
+  installGatewayFetchIfEnabled();
   const engineConfig = readEngineConfig({ dataDir: options.dataDir });
   const builtEngines = buildEngineAdapters(engineConfig);
   setActiveEngineConfig(engineConfig, builtEngines.problems);

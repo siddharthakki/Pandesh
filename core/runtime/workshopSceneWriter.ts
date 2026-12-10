@@ -13,6 +13,7 @@ import { checkSceneCode } from '../shared/workshop/scenePage';
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
 import { isLoopbackUrl } from './localVisionInspector';
 import { chooseModel, snapshotModels, type ModelSnapshot } from './modelAwareness';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export interface SceneWriterOptions {
   model: string;
@@ -94,7 +95,7 @@ export function checkWrittenScene(code: string): { ok: true } | { ok: false; err
  * picture check could not see), with that version's code, for one repair.
  */
 export async function writeSceneCode(description: string, options: SceneWriterOptions, feedback?: { previousCode: string; problems: string[] }): Promise<SceneWriteResult> {
-  const root = (options.ollamaUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? DEFAULT_OLLAMA_URL).replace(/\/$/, '');
+  const root = (options.ollamaUrl ?? defaultOllamaUrl()).replace(/\/$/, '');
   if (!isLoopbackUrl(root)) return { ok: false, error: `the model endpoint ${root} is not on this PC`, model: options.model, attempts: 0 };
   const fetcher = options.fetchImpl ?? fetch;
   const ask = description.replace(/\s+/g, ' ').trim().slice(0, 2_000);
@@ -175,7 +176,7 @@ const list = (value: unknown): string[] => (Array.isArray(value) ? value.map((v)
  * A failure to look is a reason, never a judgement: no picture, no vision model or a bad answer returns { ok: false }.
  */
 export async function judgeScenePictures(description: string, picturePaths: string[], options: SceneJudgeOptions = {}): Promise<SceneJudgeResult> {
-  const root = (options.baseUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? DEFAULT_OLLAMA_URL).replace(/\/v1\/?$/, '').replace(/\/$/, '');
+  const root = (options.baseUrl ?? defaultOllamaUrl()).replace(/\/v1\/?$/, '').replace(/\/$/, '');
   if (!isLoopbackUrl(root)) return { ok: false, reason: `the model endpoint ${root} is not on this PC` };
   const images: string[] = [];
   for (const p of picturePaths.slice(0, 3)) {

@@ -59,9 +59,10 @@ import {
   type EngineProgressEvent,
   EngineRegistry
 } from './adapters/EngineAdapter';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 const DEFAULT_MODEL = 'qwen3.8:27b-mtp-q4_K_M';
-const DEFAULT_OLLAMA_URL = process.env.KARKEDIKHA_OLLAMA_URL || 'http://localhost:11434';
+const DEFAULT_OLLAMA_URL = defaultOllamaUrl();
 /**
  * Where OpenCode may live. %APPDATA% is not trusted alone: a profile that redirects it (a portable or test profile)
  * must still find the person's own npm-installed OpenCode, so the real home directory is searched too.

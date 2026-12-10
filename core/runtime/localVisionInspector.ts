@@ -8,6 +8,7 @@
  */
 import * as fs from 'node:fs';
 import { chooseModel, snapshotModels, type ModelChoice, type ModelSnapshot } from './modelAwareness';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export type InspectResult =
   | { ok: true; model: string; text: string }
@@ -29,7 +30,7 @@ export function isLoopbackUrl(url: string): boolean {
 
 export function createLocalVisionInspector(options: { baseUrl?: string; fetchFn?: typeof fetch; timeoutMs?: number; snapshot?: () => Promise<ModelSnapshot> } = {}): ImageInspector {
   return async ({ path: imagePath, question }) => {
-    const root = (options.baseUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\/v1\/?$/, '').replace(/\/$/, '');
+    const root = (options.baseUrl ?? defaultOllamaUrl()).replace(/\/v1\/?$/, '').replace(/\/$/, '');
     if (!isLoopbackUrl(root)) return { ok: false, reason: `the model endpoint ${root} is not on this PC, and a private screenshot is never sent off this PC without separate consent` };
     const fetchFn = options.fetchFn ?? fetch;
     let bytes: Buffer;

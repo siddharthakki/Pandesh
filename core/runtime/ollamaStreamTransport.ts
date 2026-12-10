@@ -12,6 +12,8 @@
  * the attempt AbortSignal for cancellation and mission deadlines.
  */
 import { Agent, request as undiciRequest } from 'undici';
+import { gatewayModeEnabled } from './inference/gatewayConfig';
+import { createGatewayFetch, undiciStreamFetch } from './inference/gatewayOllamaCompat';
 
 /** Disable undici idle timers; AbortSignal owns attempt deadlines. */
 export const CORE_OLLAMA_STREAM_TIMEOUTS = {
@@ -20,6 +22,7 @@ export const CORE_OLLAMA_STREAM_TIMEOUTS = {
 } as const;
 
 let sharedAgent: Agent | undefined;
+let gatewayFetch: ReturnType<typeof createGatewayFetch> | undefined;
 
 export function getCoreOllamaStreamAgent(): Agent {
   if (!sharedAgent) {
@@ -55,6 +58,17 @@ export interface CoreOllamaStreamResponse {
 export async function streamOllamaChatNdjson(options: CoreOllamaStreamRequest): Promise<CoreOllamaStreamResponse> {
   const headersTimeout = options.headersTimeoutMs ?? CORE_OLLAMA_STREAM_TIMEOUTS.headersTimeoutMs;
   const bodyTimeout = options.bodyTimeoutMs ?? CORE_OLLAMA_STREAM_TIMEOUTS.bodyTimeoutMs;
+  if (gatewayModeEnabled()) {
+    // One inference gateway: the native chat call is answered by llama-swap and translated back to NDJSON frames.
+    gatewayFetch ??= createGatewayFetch(fetch, { streamFetch: undiciStreamFetch });
+    const res = await gatewayFetch(`${options.baseUrl.replace(/\/$/, '')}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(options.body), signal: options.signal });
+    const stream = res.body;
+    return {
+      statusCode: res.status,
+      lines: stream ? ndjsonLines(stream as unknown as AsyncIterable<Uint8Array>) : (async function* () { /* no body */ })(),
+      destroy: () => { try { void stream?.cancel().catch(() => undefined); } catch { /* ignore */ } },
+    };
+  }
   const agent = options.agent ?? getCoreOllamaStreamAgent();
   const response = await undiciRequest(`${options.baseUrl.replace(/\/$/, '')}/api/chat`, {
     method: 'POST',

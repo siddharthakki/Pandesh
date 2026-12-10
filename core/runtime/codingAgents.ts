@@ -17,6 +17,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createCredentialFreeEnvironment, createPandeshSecretFreeEnvironment } from '../security/childEnvironment';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 /** local: this PC's models only. cloud: a vendor's service. configured: whatever the agent's own settings use (may be cloud). */
 export type AgentLocality = 'local' | 'cloud' | 'configured';
@@ -39,7 +40,7 @@ export interface CodingAgentSpec {
   experimental?: string;
 }
 
-const OLLAMA = process.env.KARKEDIKHA_OLLAMA_URL || 'http://127.0.0.1:11434';
+const OLLAMA = defaultOllamaUrl();
 
 /**
  * Every agent starts from the sanitized child environment (paths and locale only, no Pandesh token or key). `env` adds to it.

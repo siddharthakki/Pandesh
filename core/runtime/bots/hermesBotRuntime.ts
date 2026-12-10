@@ -21,6 +21,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { HermesEngine } from '../hermesEngine';
+import { defaultOllamaUrl } from '../inference/gatewayConfig';
 
 export const BOT_PROFILE_PREFIX = 'pandesh';
 /** Hermes refuses a model served with less than 64,000 tokens of context (agent_init._enforce_minimum_context). */
@@ -175,7 +176,7 @@ export class HermesBotRuntime {
   private get env(): NodeJS.ProcessEnv { return this.options.env ?? process.env; }
   private get exec(): Exec { return this.options.exec ?? spawnExec; }
   private binary(): string | undefined { return this.options.binary ? this.options.binary() : HermesEngine.findHermesBinary(); }
-  private get ollamaUrl(): string { return this.options.ollamaUrl ?? this.env.KARKEDIKHA_OLLAMA_URL ?? 'http://127.0.0.1:11434'; }
+  private get ollamaUrl(): string { return this.options.ollamaUrl ?? defaultOllamaUrl(this.env); }
 
   private statusCache: { at: number; value: HermesStatus } | null = null;
 

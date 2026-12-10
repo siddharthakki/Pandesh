@@ -9,6 +9,7 @@
  */
 import { COMPONENT_KINDS, COMPONENT_PARAMS, MATERIAL_PRESET_IDS, validateGeneratedScene, type Scene3D } from '../shared/workshop/scene3d';
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export interface DesignOptions {
   model: string;
@@ -71,7 +72,7 @@ export const DESIGNER_RULES = [
 export async function designScene(description: string, options: DesignOptions): Promise<DesignResult> {
   const started = Date.now();
   const fetcher = options.fetchImpl ?? fetch;
-  const url = `${(options.ollamaUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? DEFAULT_OLLAMA_URL).replace(/\/$/, '')}/api/chat`;
+  const url = `${(options.ollamaUrl ?? defaultOllamaUrl()).replace(/\/$/, '')}/api/chat`;
   const ask = description.replace(/\s+/g, ' ').trim().slice(0, 1_000);
   const messages: Array<{ role: string; content: string }> = [
     { role: 'system', content: DESIGNER_RULES },

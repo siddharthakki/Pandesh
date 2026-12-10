@@ -20,6 +20,7 @@ import { detectGpuAsync, type GpuInfo } from './hardwareCapacity';
 import { gpuBudgetBytes } from './ollamaModelInfo';
 import { localInstalledModels, type InstalledModel } from './escalation';
 import { APPROVED_LOCAL_MODELS, isApprovedLocalModel } from '../shared/approvedModels';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 /** Models never chosen automatically: modified "uncensored" variants are the owner's to pick by hand. */
 const NOT_AUTO = /abliterat|uncensor|heretic|jailbr/i;
@@ -131,7 +132,7 @@ function fitsFor(m: InstalledModel, loaded: LoadedEntry | undefined, budget: num
 /** What is true about the models on this PC right now. Cached for a few seconds so one turn asks Ollama once. */
 export async function snapshotModels(options: SnapshotOptions = {}): Promise<ModelSnapshot> {
   const now = (options.now ?? Date.now)();
-  const root = (options.baseUrl ?? process.env.KARKEDIKHA_OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\/v1\/?$/, '').replace(/\/$/, '');
+  const root = (options.baseUrl ?? defaultOllamaUrl()).replace(/\/v1\/?$/, '').replace(/\/$/, '');
   const selectedName = options.selectedModel ?? lastActive?.name ?? null;
   const kind: ModelSnapshot['selectedKind'] = options.provider !== undefined && options.provider !== null
     ? (options.provider === 'ollama' ? 'local' : 'cloud')

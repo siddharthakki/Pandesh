@@ -18,6 +18,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { defaultExec, type ExecRunner } from '../capabilityInventory';
+import { defaultOllamaUrl } from '../inference/gatewayConfig';
 
 export type InstallMethod = 'git' | 'winget' | 'scoop' | 'choco' | 'pip' | 'uv' | 'npm' | 'docker' | 'installer' | 'ollama' | 'windows_service' | 'unknown';
 export type ItemKind = 'program' | 'python_package' | 'node_package' | 'uv_tool' | 'docker_container' | 'docker_image' | 'model' | 'git_repo' | 'python_environment';
@@ -455,7 +456,7 @@ export async function collectSoftwareInventory(deps: InventoryDeps = {}): Promis
     fetchFn: deps.fetchFn ?? fetch,
     env,
     dataDir: deps.dataDir ?? null,
-    ollamaUrl: deps.ollamaUrl ?? (env.OLLAMA_HOST ? `http://${env.OLLAMA_HOST.replace(/^https?:\/\//, '')}` : 'http://127.0.0.1:11434'),
+    ollamaUrl: deps.ollamaUrl ?? (env.OLLAMA_HOST ? `http://${env.OLLAMA_HOST.replace(/^https?:\/\//, '')}` : defaultOllamaUrl(env)),
     roots: deps.scanRoots ?? defaultScanRoots(env),
   };
   const now = deps.now ?? (() => new Date());
