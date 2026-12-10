@@ -115,6 +115,18 @@ describe('tool execution journal', () => {
     expect(resolveReference('what is the weather', entries)).toEqual({ status: 'none' });
   });
 
+  it('"continue the task" after an interrupted multi-item attempt resolves to that task instead of asking which action', () => {
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user' });
+    const att = attemptIn(conv.id);
+    run(att.id, 'create_reminder', { title: 'Rent March' }, `Reminder created (id ${R1})`);
+    run(att.id, 'create_reminder', { title: 'Rent April' }, `Reminder created (id ${R2})`);
+    const entries = listConversationEntries(db, { conversationId: conv.id, agentId: null });
+    expect(resolveReference('The program crashed a moment ago. Please continue the task you were working on and finish it.', entries))
+      .toMatchObject({ status: 'resolved', cue: 'continue', reason: expect.stringContaining('2 items from the same attempt') });
+    // A change request with the same two candidates still asks.
+    expect(resolveReference('dismiss that reminder', entries)).toMatchObject({ status: 'ambiguous' });
+  });
+
   it('a failed call never becomes the current item', () => {
     const conv = createConversation(db, { mode: 'baat_kar', actor: 'user' });
     const att = attemptIn(conv.id);
