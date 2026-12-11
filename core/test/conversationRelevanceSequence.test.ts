@@ -176,10 +176,11 @@ describe('P0 conversation relevance and real-action reliability (isolated sequen
       for (const call of t.calls) expect(call.system + JSON.stringify(call.messages)).not.toContain('ACTIVE WORKFLOW IN THIS CONVERSATION');
     }
 
-    // 2. The latest request is authoritative and the old contract table is not in the unrelated turn's context.
+    // 2. The latest request is authoritative. Since Build 319 the conversation itself stays in context (a word-overlap
+    //    cut removed the topic from real follow-ups); the rule forbids re-delivering the earlier table instead.
     expect(unrelated.calls[0].system).toMatch(/most recent message|LATEST REQUEST IS AUTHORITATIVE/);
+    expect(unrelated.calls[0].system).toContain('Never repeat, summarize or re-deliver an earlier answer');
     expect(printer.calls[0].system).toContain('LATEST REQUEST IS AUTHORITATIVE');
-    expect(JSON.stringify(unrelated.calls[0].messages)).not.toContain('Contract Inventory');
     expect(unrelated.result.reply).not.toContain('Contract Type');
     expect(unrelated.result.reply).toContain('Paris');
 

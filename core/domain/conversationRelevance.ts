@@ -93,35 +93,36 @@ export interface ContextTurn {
 export interface BoundedContext<T extends ContextTurn> {
   turns: T[];
   omitted: number;
-  /** True when the request was treated as a new topic and history was reduced to a short tail. */
-  newTopic: boolean;
+  /** Earlier assistant replies that were shortened to their opening and closing. */
+  shortened: number;
 }
 
 export const MAX_RELEVANT_TURNS = 10;
-export const MAX_NEW_TOPIC_TURNS = 4;
 export const MAX_TURN_CHARS = 4_000;
-
-export const ANAPHORIC_FOLLOW_UP_RE = /\b(it|that|this|the same|tomorrow|evening|morning|tonight|yesterday|cheapest|links?|prices?|offers?|deals?|products?|another|second|third|other|next|more|add|remove|also|too|instead)\b/i;
+/** An assistant reply before the latest one keeps this much: its opening and its closing (decisions usually come last). */
+export const OLD_REPLY_HEAD_CHARS = 1_000;
+export const OLD_REPLY_TAIL_CHARS = 500;
+export const SHORTENED_MARK = '\n[... earlier answer shortened ...]\n';
 
 /**
- * Bounds the prior turns offered to the model. Relevant requests (resume, or sharing subject
- * words with recent history) keep up to MAX_RELEVANT_TURNS; a new topic keeps only the last
- * MAX_NEW_TOPIC_TURNS, so long structured answers from earlier topics fall out of context.
- * Every kept turn is length-capped.
+ * Bounds the prior turns offered to the model. The last MAX_RELEVANT_TURNS turns are always kept, whatever words the
+ * new message uses: a short follow-up ("I only have 15 minutes") continues the conversation, and a word-overlap test
+ * cut the topic away from it (2026-12-11, Build 319). The user's own messages are never shortened beyond
+ * MAX_TURN_CHARS, because they carry the objective and the standing instructions. A long assistant reply before the
+ * latest one keeps its opening and closing, so a big table from an earlier topic is not there to be re-delivered whole.
  */
-export function boundConversationContext<T extends ContextTurn>(turns: readonly T[], requestText: string): BoundedContext<T> {
-  const request = contentWords(requestText);
+export function boundConversationContext<T extends ContextTurn>(turns: readonly T[], _requestText: string): BoundedContext<T> {
   const recent = turns.slice(-MAX_RELEVANT_TURNS);
-  const isShortFollowUp = requestText.trim().length <= 80 && /^(?:and\b|what about\b|how about\b|show me\b|the\b|which\b|is it\b|will it\b|can you\b)/i.test(requestText.trim());
-  const related = isExplicitResumeRequest(requestText) || ANAPHORIC_FOLLOW_UP_RE.test(requestText) || isShortFollowUp || recent.some((t) => {
-    if (t.role !== 'user') return false;
-    const words = contentWords(t.content);
-    for (const w of request) if (words.has(w)) return true;
-    return false;
+  const latestReply = recent.map((t) => t.role).lastIndexOf('assistant');
+  let shortened = 0;
+  const capped = recent.map((t, i) => {
+    if (t.role === 'assistant' && i !== latestReply && t.content.length > OLD_REPLY_HEAD_CHARS + OLD_REPLY_TAIL_CHARS + SHORTENED_MARK.length) {
+      shortened += 1;
+      return { ...t, content: `${t.content.slice(0, OLD_REPLY_HEAD_CHARS)}${SHORTENED_MARK}${t.content.slice(-OLD_REPLY_TAIL_CHARS)}` };
+    }
+    return t.content.length > MAX_TURN_CHARS ? { ...t, content: `${t.content.slice(0, MAX_TURN_CHARS)}...` } : t;
   });
-  const kept = related ? recent : turns.slice(-MAX_NEW_TOPIC_TURNS);
-  const capped = kept.map((t) => (t.content.length > MAX_TURN_CHARS ? { ...t, content: `${t.content.slice(0, MAX_TURN_CHARS)}...` } : t));
-  return { turns: capped, omitted: Math.max(0, turns.length - capped.length), newTopic: !related };
+  return { turns: capped, omitted: Math.max(0, turns.length - capped.length), shortened };
 }
 
 const SMALL_TALK = new RegExp(String.raw`^(?:(?:hi|hello|hey|hiya|yo|namaste|good (?:morning|afternoon|evening|night)|(?:many )?thanks(?: a lot| so much)?|thank you(?: so much| very much)?|thx|ty|cheers|ok(?:ay)?|cool|nice|great|awesome|perfect|got it|sounds good|bye|goodbye|see you(?: later)?|how are you(?: doing)?|who are you|what(?:'s| is) your name|what model are you(?: running| using)?|which model are you(?: running| using)?)[\s,.!?]*)+$`, 'i');
@@ -139,5 +140,6 @@ export function isSmallTalk(text: string): boolean {
 
 /** Appended to the system prompt so the model answers the latest request and never re-answers history. */
 export const LATEST_REQUEST_AUTHORITATIVE = `LATEST REQUEST IS AUTHORITATIVE (STRICT RULE):
-- Answer only the user's most recent message. Earlier messages are background; never repeat, summarize or re-deliver an earlier answer unless the latest message asks for it.
-- Earlier workflows are not active unless the latest message refers to them.`;
+- Answer the user's most recent message. Never repeat, summarize or re-deliver an earlier answer unless the latest message asks for it.
+- The earlier messages are this conversation. A short message ("I only have 15 minutes", "give me the first two steps", "make it suitable for a child") continues the topic being discussed, and what the user set earlier (language, format, platform, budget, limits, decisions) still holds until they change it.
+- Stored workflows and tasks from earlier chats or runs are not resumed unless the latest message refers to them. That never makes this conversation's own topic unknown.`;
