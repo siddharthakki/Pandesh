@@ -56,6 +56,8 @@ export function mayLearnWithoutCard(db: CoreDatabase, toolName: string, args: Re
   if (toolName !== 'memory_remember' && toolName !== 'memory_correct') return false;
   if (!getMemoryLearningPolicy(db).enabled) return false;
   const value = String(args.value ?? args.fact ?? args.text ?? args.content ?? '');
+  // A taught routine steers later behaviour, so it always shows its card, whatever the learning switch says.
+  if (String(args.memoryType ?? '') === 'procedural') return false;
   if (!value.trim() || value.length > MAX_AUTO_VALUE_CHARS) return false;
   if (redactMemoryText(value).redacted) return false;
   let sensitivity = args.sensitivity === undefined ? 'internal' : String(args.sensitivity);
