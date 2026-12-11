@@ -507,6 +507,14 @@ export function destructiveCommandReason(command: string): string | null {
   return null;
 }
 
+/**
+ * The request options every OpenAI-compatible model is built with (Ollama, local engines, the free cloud pools).
+ * Build 321: `supportsStore: false`. Pi adds `store: false` to every provider it does not list as non-standard, and
+ * Google's endpoint (generativelanguage.googleapis.com/v1beta/openai) rejects the field: live acceptance 2026-12-11 on
+ * Build 320, every Gemini turn failed with 400 "Unknown name \"store\"" before the model ran. No target Pandesh calls uses it.
+ */
+export const PI_OPENAI_COMPAT = { supportsDeveloperRole: false, supportsReasoningEffort: false, supportsStore: false } as const;
+
 let cachedPiModules: any = null;
 async function getPiModules() {
   if (cachedPiModules) return cachedPiModules;
@@ -1709,7 +1717,7 @@ export class PiAgentEngine implements EngineAdapter {
       // content, and no tool ran ("Now I'll build the dashboard…"). 12288 still leaves the prompt ~20k of the 32k window.
       // Build 246: a cloud model already seen thinking starts with the reasoning budget (Pi clamps it to the window).
       maxTokens: cloudTarget && cloudModelsThatThink.has(cloudModelKey) ? PI_REASONING_MAX_OUTPUT_TOKENS : PI_MAX_OUTPUT_TOKENS,
-      compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
+      compat: { ...PI_OPENAI_COMPAT },
     };
 
     const provider = createProvider({
