@@ -70,6 +70,11 @@ if (identity.commit !== REPO_HEAD) {
   const diff = git(['diff', '--name-only', identity.commit, REPO_HEAD]).split(/\r?\n/).filter(Boolean);
   if (!isHarnessOnlyChange(diff)) refuse(`installed commit ${identity.commit.slice(0, 8)} differs from HEAD ${REPO_HEAD.slice(0, 8)} in product code (${diff.filter((f) => !isHarnessOnlyChange([f])).slice(0, 3).join(', ')}); check out the installed commit's product code first`);
 }
+// Optional model for this run (owner decision per run). A cloud model ('provider::model') needs LIVE_CLOUD_APPROVED=1: every
+// turn on the installed profile carries the owner's personal context to that provider. The selection is put back at the end
+// and the two files that hold it are restored byte for byte.
+const LIVE_MODEL = process.env.LIVE_MODEL?.trim() || null;
+if (LIVE_MODEL?.includes('::') && process.env.LIVE_CLOUD_APPROVED !== '1') refuse(`LIVE_MODEL ${LIVE_MODEL} is a cloud model; LIVE_CLOUD_APPROVED=1 is required (the owner's explicit OK for this run)`);
 const COMMIT8 = String(identity.commit).slice(0, 8);
 const RUN_ID = `${COMMIT8}-b${identity.buildNumber}-${STAMP}`;
 const MARK = `PANDESH-ACCEPT-${RUN_ID}`;
@@ -753,6 +758,8 @@ const wasRunning = installedProcs().length > 0;
 // The owner's workspace grant file, byte for byte, taken before the app is touched. LIVE_WORKSPACE_RESTORE_FILE overrides it once
 // to repair a file an earlier run changed.
 const WS_FILE = path.join(DATA, 'last-workspace.json');
+const MODEL_FILES = ['selected-model.json', 'cloud-providers.json'].map((f) => path.join(DATA, f));
+const MODEL_FILES_RAW = MODEL_FILES.map((f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null));
 const WS_ORIGINAL_RAW = process.env.LIVE_WORKSPACE_RESTORE_FILE ? fs.readFileSync(process.env.LIVE_WORKSPACE_RESTORE_FILE, 'utf8') : (fs.existsSync(WS_FILE) ? fs.readFileSync(WS_FILE, 'utf8') : null);
 const beforeSafety = { runKey: runKey(), port3030Owner: listenerOwner(3030), procs: installedProcs(), gpu: gpu(), windowPids: windowList().map((x) => x.pid), voice: rr(path.join(DATA, 'host-preferences.json'))?.ttsEngine ?? null, workspace: rr(path.join(DATA, 'last-workspace.json')) };
 console.log(`live install ${INSTALL} build ${identity.buildNumber} commit ${COMMIT8}; harness ${REPO_HEAD.slice(0, 8)}${REPO_DIRTY ? '-dirty' : ''}; run ${RUN_ID}`);
@@ -783,6 +790,15 @@ try {
   await sleep(8000);
   snapAtStart = await snap();
   model = snapAtStart?.model ?? null; modelIsAuto = snapAtStart?.modelIsAuto ?? null;
+  if (LIVE_MODEL) {
+    cleanup.modelSwitch = { from: model, fromAuto: modelIsAuto, to: LIVE_MODEL, switched: false };
+    await D(`selectModel(${JSON.stringify(LIVE_MODEL)})`, 30000);
+    cleanup.modelSwitch.switched = true;
+    await sleep(3000);
+    snapAtStart = await snap();
+    model = snapAtStart?.model ?? null; modelIsAuto = snapAtStart?.modelIsAuto ?? null;
+    cleanup.modelSwitch.snapshotModel = model;
+  }
   // Build 307: the microphone takes no part in the run. Talk in the room over a spoken reply (Stage barge-in) and false wake
   // detections sent "Yeah, yeah." and "I'm trying to find a rap." into the scenarios' conversations (Build 305, Qwen4 run 1).
   cleanup.microphone = await quietMicrophone();
@@ -807,6 +823,10 @@ try {
   if (launchedByRun && cdp) {
     if (extras?.cleanupCalendar) { try { cleanup.calendar = await extras.cleanupCalendar(); } catch (e) { cleanup.errors.push(`calendar cleanup: ${e.message}`); } }
     try { await cleanupLive(); } catch (e) { cleanup.errors.push(`cleanupLive: ${e.message}`); }
+    if (cleanup.modelSwitch?.switched) {
+      const back = cleanup.modelSwitch.fromAuto || !cleanup.modelSwitch.from ? '__auto__' : cleanup.modelSwitch.from;
+      try { await D(`selectModel(${JSON.stringify(back)})`, 30000); cleanup.modelSwitch.selectedBack = back; } catch (e) { cleanup.errors.push(`select model back (${back}): ${e.message}`); }
+    }
     if (cleanup.microphone) { try { cleanup.microphoneRestored = await restoreMicrophone(cleanup.microphone); if (!cleanup.microphoneRestored.restored) cleanup.errors.push(`microphone settings not restored: ${JSON.stringify(cleanup.microphoneRestored)}`); } catch (e) { cleanup.errors.push(`restore microphone settings: ${e.message}`); } }
     closed = closeOpenedWindows();
   }
@@ -820,6 +840,11 @@ try {
       if (WS_ORIGINAL_RAW != null) { try { fs.writeFileSync(WS_FILE, WS_ORIGINAL_RAW); } catch (e) { cleanup.errors.push(`restore workspace file: ${e.message}`); } }
       cleanup.workspaceBytesRestored = WS_ORIGINAL_RAW == null || fs.readFileSync(WS_FILE, 'utf8') === WS_ORIGINAL_RAW;
       cleanup.workspaceFinal = rr(WS_FILE);
+      if (cleanup.modelSwitch) {
+        MODEL_FILES.forEach((f, i) => { try { if (MODEL_FILES_RAW[i] == null) fs.rmSync(f, { force: true }); else fs.writeFileSync(f, MODEL_FILES_RAW[i]); } catch (e) { cleanup.errors.push(`restore ${path.basename(f)}: ${e.message}`); } });
+        cleanup.modelSwitch.filesRestored = MODEL_FILES.every((f, i) => (MODEL_FILES_RAW[i] == null ? !fs.existsSync(f) : fs.existsSync(f) && fs.readFileSync(f, 'utf8') === MODEL_FILES_RAW[i]));
+        if (!cleanup.modelSwitch.filesRestored) cleanup.errors.push('model selection files not restored byte for byte');
+      }
     } else cleanup.errors.push('could not stop the app for the database cleanup');
   }
   production = launchedByRun ? restartNormally(wasRunning) : { started: wasRunning, untouched: true, procs: installedProcs() };
@@ -862,7 +887,7 @@ const count = (v) => live.filter((r) => r.verdict === v).length;
 const accountsMasked = await googleAccounts().then((l) => l.map((a) => maskedEmail(a.accountEmail ?? a.email ?? '?'))).catch(() => []);
 const expectedIds = Object.keys(PLAN).filter((id) => !ONLY || ONLY.includes(id));
 const summary = {
-  suite: EXTRA_ONLY_RUN ? EXTRA_SUITE : LIVE_SUITE, mode: 'live-installed', fixtures: false, approval: 'owner-explicit 2026-12-07',
+  suite: EXTRA_ONLY_RUN ? EXTRA_SUITE : LIVE_SUITE, mode: 'live-installed', fixtures: false, approval: 'owner-explicit 2026-12-07', liveModel: LIVE_MODEL, cloudModelApproved: LIVE_MODEL?.includes('::') ? 'owner-explicit for this run' : null,
   runId: RUN_ID, marker: MARK, startedAt: STARTED_AT, finishedAt: new Date().toISOString(),
   subset: ONLY ?? null,
   install: { root: INSTALL, commit: identity.commit, commitShort: COMMIT8, build: identity.buildNumber, version: identity.version, builtAt: identity.builtAt },
