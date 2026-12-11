@@ -64,6 +64,30 @@ const GOAL_PREDICATE = /\b(?:goal|goals|priority|priorities|focus|objective|aim|
 const IDENTITY_PREDICATE = /\b(?:name|home|lives?|live in|city|location|language|prefer\w*|preference|works?|job|role|occupation|profession|business|family|partner|wife|husband|child|kids?|birthday|timezone|diet|allerg\w*)\b/i;
 /** How the user wants to be worked with ("don't overengineer it"): an ongoing instruction, shown on every turn, not only on personal ones. */
 const STANDING_PREDICATE = /\b(?:working[ _-]?style|standing[ _-]?instruction)\b/i;
+/** Build 320 (W3 E7): standing instructions travel with every turn, so they are kept short: at most this many ... */
+export const STANDING_MAX = 3;
+/** ... and about 120 tokens of text in all (the first one is always kept, whatever its length). */
+export const STANDING_MAX_CHARS = 480;
+
+/**
+ * The standing instructions shown with a turn. `facts` come newest first (userFacts orders by createdAt DESC). When two
+ * contradict each other, only the newer one is used: the older one is skipped, not shown next to it. Then the newest
+ * STANDING_MAX are kept, within STANDING_MAX_CHARS.
+ */
+export function pickStandingInstructions(facts: readonly PersonalFact[]): PersonalFact[] {
+  const kept: PersonalFact[] = [];
+  let chars = 0;
+  for (const f of facts) {
+    if (!STANDING_PREDICATE.test(`${f.subject} ${f.predicate}`)) continue;
+    if (f.conflict && kept.some((k) => f.conflict!.includes(`(${k.id})`))) continue;
+    if (kept.length >= STANDING_MAX) break;
+    if (kept.length && chars + f.value.length > STANDING_MAX_CHARS) break;
+    kept.push(f);
+    chars += f.value.length;
+  }
+  return kept;
+}
+
 const HIGH_IMPORTANCE = /\b(?:top|highest|most important|number one|#1|critical|urgent|main|high)\b/i;
 
 export interface PersonalFact {
@@ -355,7 +379,9 @@ export function buildPersonalContextSection(db: CoreDatabase, opts: PersonalCont
   const personal = PERSONAL_WORDS.test(msg) || planning;
   let state: PersonalState;
   try { state = collectPersonalState(db, { now: opts.now }); } catch { return empty; }
-  const standing = state.facts.filter((f) => STANDING_PREDICATE.test(`${f.subject} ${f.predicate}`)).slice(0, 5);
+  const standing = pickStandingInstructions(state.facts);
+  // A standing instruction that was not picked (an older, contradicted or surplus one) is not shown as an ordinary fact either.
+  const otherFacts = state.facts.filter((f) => !STANDING_PREDICATE.test(`${f.subject} ${f.predicate}`));
   if (!personal) {
     if (!standing.length || !opts.localModel) return empty;
     const section = `HOW THE USER WANTS TO BE WORKED WITH (standing instructions, keep following them in every reply):\n${standing.map((f) => `- ${f.value}`).join('\n')}`;
@@ -370,13 +396,13 @@ export function buildPersonalContextSection(db: CoreDatabase, opts: PersonalCont
   const max = opts.maxChars ?? 1800;
   const words = msg.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2 && !STOP.has(w));
   const relevance = (f: PersonalFact) => words.filter((w) => `${f.subject} ${f.predicate} ${f.value}`.toLowerCase().includes(w)).length;
-  const scored = state.facts.map((f) => ({ f, r: relevance(f) })).filter((x) => x.r > 0).sort((a, b) => b.r - a.r).map((x) => x.f);
-  const identity = state.facts.filter((f) => IDENTITY_PREDICATE.test(`${f.subject} ${f.predicate}`) && !scored.includes(f)).slice(0, 4);
+  const scored = otherFacts.map((f) => ({ f, r: relevance(f) })).filter((x) => x.r > 0).sort((a, b) => b.r - a.r).map((x) => x.f);
+  const identity = otherFacts.filter((f) => IDENTITY_PREDICATE.test(`${f.subject} ${f.predicate}`) && !scored.includes(f)).slice(0, 4);
   const goalFacts = planning ? state.goals.filter((g) => !scored.includes(g) && !identity.includes(g)) : [];
   // While everything remembered fits in a small block, show all of it: the model matches meaning ("NAS" to "network storage")
   // better than word overlap does, and nothing is left out because the user's wording differs. Larger stores fall back to overlap.
-  const everything = state.facts.reduce((n, f) => n + f.subject.length + f.value.length + 40, 0) <= 1100;
-  const chosen = everything ? [...standing, ...state.facts.filter((f) => !standing.includes(f)), ...goalFacts.slice(0, 5)] : [...standing, ...scored.filter((f) => !standing.includes(f)).slice(0, 8), ...identity.filter((f) => !standing.includes(f)), ...goalFacts.slice(0, 5)];
+  const everything = [...standing, ...otherFacts].reduce((n, f) => n + f.subject.length + f.value.length + 40, 0) <= 1100;
+  const chosen = everything ? [...standing, ...otherFacts, ...goalFacts.slice(0, 5)] : [...standing, ...scored.filter((f) => !standing.includes(f)).slice(0, 8), ...identity.filter((f) => !standing.includes(f)), ...goalFacts.slice(0, 5)];
   const lines: string[] = [];
   const factLine = (f: PersonalFact) => `- ${f.subject}${f.predicate && !/^(?:preference_or_fact|fact|value)$/.test(f.predicate) ? ` (${f.predicate})` : ''}: ${f.value} [${SOURCE_LABEL[f.source]}, ${f.since.slice(0, 10)}${f.stale ? ', may be outdated' : ''}${f.conflict ? `, ${f.conflict}` : ''}; ${f.id}]`;
   for (const f of chosen) lines.push(factLine(f));

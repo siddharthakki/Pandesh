@@ -57,7 +57,8 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   models: {
     short: 'local Ollama models: list, pull, delete',
     purpose: 'local AI models in Ollama: list, pull, unload, delete',
-    pattern: /\b(?:ollama|models?|llms?|gemma\w*|qwen\w*|llama\w*|mistral|deepseek)\b/i,
+    // Build 320 (E8): "model" alone (a business model, a role model, a car model) no longer points here; an AI model does.
+    pattern: /\b(?:ollama|llms?|gemma\w*|qwen\w*|llama\w*|mistral|deepseek|gguf|quantiz\w*)\b|\b(?:ai|local|language|installed|loaded|downloaded|open[- ]?(?:source|weights?)|vision|embedding|reasoning|coding|chat|your|my)\s+models?\b|\bmodels?\s+(?:(?:are|is)\s+)?(?:installed|loaded|running|in use|on (?:this|my) (?:pc|computer|machine|gpu))\b|\b(?:which|what)\s+models?\s+(?:are|is|do|does|can|should)\s+(?:you|i|we|pandesh)\b|\b(?:pull|unload|delete|remove|download|switch|change)\s+(?:the\s+|a\s+|that\s+|this\s+)?models?\b/i,
   },
   documents: {
     short: 'PDF, Word, Excel, OCR, Google Drive, pictures',
