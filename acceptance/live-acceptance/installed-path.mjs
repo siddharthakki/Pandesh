@@ -835,7 +835,7 @@ try {
     stopped = stopInstalled('cleanup');
     if (stopped) {
       rowsCleanup = removeMarkedRows();
-      if (extras?.state.ctxConvIds) { memoryCleanup = removeCtxMemory({ DATA, MARK, STARTED_AT, convIds: extras.state.ctxConvIds }); if (memoryCleanup.error) cleanup.errors.push(`memory cleanup: ${memoryCleanup.error}`); }
+      if (extras?.state.ctxConvIds) { memoryCleanup = removeCtxMemory({ DATA, MARK, STARTED_AT, convIds: extras.state.ctxConvIds, extraTerms: extras.state.memoryTerms ?? [] }); if (memoryCleanup.error) cleanup.errors.push(`memory cleanup: ${memoryCleanup.error}`); }
       cleanup.voiceFinal = rr(path.join(DATA, 'host-preferences.json'))?.ttsEngine ?? null;
       if (WS_ORIGINAL_RAW != null) { try { fs.writeFileSync(WS_FILE, WS_ORIGINAL_RAW); } catch (e) { cleanup.errors.push(`restore workspace file: ${e.message}`); } }
       cleanup.workspaceBytesRestored = WS_ORIGINAL_RAW == null || fs.readFileSync(WS_FILE, 'utf8') === WS_ORIGINAL_RAW;
