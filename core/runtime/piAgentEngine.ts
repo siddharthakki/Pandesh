@@ -173,6 +173,7 @@ import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from '.
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
 import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
+import { offersGoogleTools, pcFactsNeeded, PROJECT_NOTES_LEAD_MAX_CHARS, projectNotesNeeded } from './turnContextGates';
 import { interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
 import {
   type EngineAdapter,
@@ -6920,8 +6921,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
     // The selected folder's AGENTS.md / CLAUDE.md (projectNotes.ts): how this project is built and tested, for the
     // agents that work in it. Stable for the folder, so it stays in the cached part of the prompt.
-    if (!cloudTarget && !simpleInteractive && selectedWorkspace && (!agentScope || agentScope.agentId === 'chief' || agentScope.agentId === 'coding')) {
-      const notes = readProjectNotes(selectedWorkspace);
+    // Build 320 (E9): the main assistant gets them only on a coding turn, and at most PROJECT_NOTES_LEAD_MAX_CHARS of them.
+    if (!cloudTarget && !simpleInteractive && selectedWorkspace && projectNotesNeeded({ selectedToolGroups, agentId: agentScope?.agentId ?? null })) {
+      const notes = readProjectNotes(selectedWorkspace, agentScope?.agentId === 'coding' ? undefined : PROJECT_NOTES_LEAD_MAX_CHARS);
       if (notes) {
         systemPrompt += `\n\n${formatProjectNotesSection(notes)}`;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'project_notes_loaded', { file: notes.file, chars: notes.text.length, truncated: notes.truncated }, actor);
@@ -6992,7 +6994,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Background missions: what is running or just finished, so the lead never guesses and knows a plan that worked before.
     if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief') && ctx.delegation?.missions) addTurnFact(missionTurnFact(db, conversationId || null, String(ctx.currentMessage ?? prompt ?? '')));
     // Build 258: which Google accounts exist, so "my work calendar" goes to the right one. Names and emails only.
-    if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) addTurnFact(googleAccountsTurnFact());
+    // Build 320 (E10): only when a Google tool is offered; the tools' own `account` parameter covers the rest.
+    if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief') && offersGoogleTools(activeToolNames)) addTurnFact(googleAccountsTurnFact());
     // Step 3 (learn): a similar request Core completed AND verified before; the lead is told which tools did it.
     if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) {
       try {
@@ -7235,8 +7238,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // general answers quoted it: a model list for "which memory helps large AI models", "your 3 GB free VRAM" in a
     // hypothetical. It now goes in when the request's own tool selection points at models or this PC, or the person asks
     // what Pandesh can do. The one-line "MODEL IN USE" fact further down stays in every turn.
-    const turnNeedsPcFacts = selectedToolGroups === null || selectedToolGroups.some((g) => g === 'models' || g === 'pc')
-      || isSelfAssessmentQuestion(ctx.currentMessage ?? requestText);
+    // Build 320 (E8): a public-research turn offers every tool but is never about this PC (turnContextGates.pcFactsNeeded).
+    const turnNeedsPcFacts = pcFactsNeeded({ selectedToolGroups, publicResearch: isPublicResearch, selfAssessment: isSelfAssessmentQuestion(ctx.currentMessage ?? requestText) });
     if (!cloudTarget && !simpleInteractive && turnNeedsPcFacts) {
       try {
         const snap = await Promise.race([snapshotModels({ selectedModel, provider: 'ollama' }), new Promise<never>((_, rej) => setTimeout(() => rej(new Error('model snapshot timed out')), 4_000))]);

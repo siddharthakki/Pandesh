@@ -137,12 +137,15 @@ describe('prompt-cache layout of an assistant turn', () => {
     return { result, calls: modelCalls.slice(before), attemptId: att.id };
   }
 
-  it("puts the selected folder's AGENTS.md in the cached part of the prompt", async () => {
+  // Build 320 (E9): the notes go with a coding turn; a later chat turn in the same conversation keeps the cached prompt.
+  it("puts the selected folder's AGENTS.md in the cached part of the prompt on a coding turn", async () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-notes-ws-'));
     fs.writeFileSync(path.join(workspace, 'AGENTS.md'), '# Tip calculator\nRun the tests with: python -m pytest -q\nNever edit data/rates.csv.\n');
     try {
       const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'Notes' });
-      const first = await turn(conv.id, 'Explain in one sentence what a hash table is.', workspace);
+      const plain = await turn(createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'Plain' }).id, 'Explain in one sentence what a hash table is.', workspace);
+      expect(plain.calls[0].system).not.toContain('PROJECT NOTES');
+      const first = await turn(conv.id, 'Which test command does this project use?', workspace);
       const second = await turn(conv.id, 'And in one sentence, what is a hash collision?', workspace);
       expect(first.calls[0].system).toContain('PROJECT NOTES (AGENTS.md in the selected folder');
       expect(first.calls[0].system).toContain('python -m pytest -q');
