@@ -7083,7 +7083,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           keptTurns = keptTurns.slice(1);
         }
         omittedTurnsCount = Math.max(0, priorTurnsTotal - keptTurns.length);
-        if (bounded.newTopic) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_new_topic', { priorTurns: priorTurnsTotal, kept: keptTurns.length }, actor);
+        if (bounded.shortened) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_old_reply_shortened', { priorTurns: priorTurnsTotal, kept: keptTurns.length, shortened: bounded.shortened }, actor);
         for (const m of keptTurns) {
           priorMessages.push({
             role: m.role,

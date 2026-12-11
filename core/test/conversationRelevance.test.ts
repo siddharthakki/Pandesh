@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { selectRelevantTask, boundConversationContext, isExplicitResumeRequest, MAX_TURN_CHARS } from '../domain/conversationRelevance';
+import { selectRelevantTask, boundConversationContext, isExplicitResumeRequest, MAX_TURN_CHARS, LATEST_REQUEST_AUTHORITATIVE } from '../domain/conversationRelevance';
 
 const gmail = { objective: 'Extract the contracts from my Gmail', status: 'partial' };
 
@@ -35,15 +35,44 @@ describe('boundConversationContext', () => {
     { role: 'user', content: 'list devices' },
     { role: 'assistant', content: 'Printers: Brother.' },
   ];
-  it('keeps only a short tail on a new topic so earlier answers cannot be echoed', () => {
-    const b = boundConversationContext(turns, 'What is the capital of France?');
-    expect(b.newTopic).toBe(true);
-    expect(b.turns.length).toBeLessThanOrEqual(4);
-    expect(JSON.stringify(b.turns)).not.toContain('Contract Type');
-  });
-  it('keeps the wider window for a related or resume request', () => {
+  it('keeps the conversation whatever words the new message uses', () => {
+    expect(boundConversationContext(turns, 'What is the capital of France?').turns.length).toBe(6);
     expect(boundConversationContext(turns, 'Continue').turns.length).toBe(6);
-    expect(boundConversationContext(turns, 'show the contracts table again').newTopic).toBe(false);
+  });
+  it('a short follow-up keeps the topic and the standing instructions (picnic, Hindi only)', () => {
+    const picnic = [
+      { role: 'user', content: 'I am planning a picnic. What should I consider about dry weather?' },
+      { role: 'assistant', content: 'Shade, water, sunscreen.' },
+      { role: 'user', content: 'Ab sirf Hindi mein batao.' },
+      { role: 'assistant', content: 'छाया, पानी और सनस्क्रीन।' },
+      { role: 'user', content: 'Assume rain happens. What would you do?' },
+      { role: 'assistant', content: 'Bring a tarp and pick a sheltered spot.' },
+    ];
+    const b = boundConversationContext(picnic, 'I only have 15 minutes.');
+    expect(b.turns).toEqual(picnic);
+    expect(b.omitted).toBe(0);
+  });
+  it('shortens a long earlier answer to its opening and closing, never a user message or the latest answer', () => {
+    const table = `| Contract Type | Party |\n${'| lease | landlord |\n'.repeat(400)}DECISION: renew the lease.`;
+    const userLong = `Constraints: ${'local only, free, metered. '.repeat(100)}`;
+    const latest = 'y'.repeat(3_000);
+    const b = boundConversationContext([
+      { role: 'user', content: userLong },
+      { role: 'assistant', content: table },
+      { role: 'user', content: 'weather?' },
+      { role: 'assistant', content: latest },
+    ], 'What is the capital of France?');
+    expect(b.shortened).toBe(1);
+    expect(b.turns[1].content.length).toBeLessThan(table.length / 2);
+    expect(b.turns[1].content).toContain('| Contract Type |');
+    expect(b.turns[1].content).toContain('DECISION: renew the lease.');
+    expect(b.turns[0].content).toBe(userLong);
+    expect(b.turns[3].content).toBe(latest);
+  });
+  it('the prompt rule separates this conversation from stored tasks', () => {
+    expect(LATEST_REQUEST_AUTHORITATIVE).not.toMatch(/Earlier workflows are not active/);
+    expect(LATEST_REQUEST_AUTHORITATIVE).toMatch(/earlier messages are this conversation/i);
+    expect(LATEST_REQUEST_AUTHORITATIVE).toMatch(/Never repeat, summarize or re-deliver an earlier answer/);
   });
   it('caps each turn', () => {
     const b = boundConversationContext([{ role: 'assistant', content: 'x'.repeat(MAX_TURN_CHARS * 3) }], 'hello');
