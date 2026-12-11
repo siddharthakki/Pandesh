@@ -191,7 +191,7 @@ import { MODEL_HIDDEN_CONNECTOR_TOOLS } from './connectors/connectorCapability';
 import type { ToolExecutionResult } from './toolRunner';
 import { listGoogleAccounts, resolveGoogleAccount } from './connectors/gmailAccessTokenStore';
 import { driveFileIdOf, googleDriveLinkIds } from './connectors/gwsDriveAdapter';
-import { taughtRoutinesFact } from '../domain/taughtRoutines';
+import { taughtRoutinesFact, extractTaughtRoutine } from '../domain/taughtRoutines';
 import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork } from './missionTools';
 import { asksForIndependentCheck, independentCheckBrief, reviewerReport, reviewerTookPart } from './independentCheck';
 import { drivesAsked, formatDiskSpace, isDiskSpaceRequest } from './directSystemAnswers';
@@ -8106,6 +8106,34 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           }
         } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'weather_fallback_failed', { error: err?.message ?? String(err) }, actor);
+        }
+      }
+    }
+
+    // Taught routine (owner decision 2026-12-11): "learn this: when I say "weekly report for X": ..." must not depend on a
+    // small model calling memory_remember (0/4 live). Once the turn has done the task, Core proposes the procedural-memory
+    // write itself through the same tool: the same approval card, read-back and secret refusal. A card the model already
+    // opened (stored, declined or unanswered) is never opened again, and nothing is claimed unless the read-back passes.
+    if (!cloudTarget && !signal?.aborted && ctx.memory && (!agentScope || agentScope.agentId === 'chief')) {
+      const taught = extractTaughtRoutine(String(ctx.currentMessage ?? prompt ?? ''));
+      const modelAskedToStore = toolCallsRecorded.some((t) => t.tool === 'memory_remember');
+      if (taught && !modelAskedToStore && !looksLikeSecret(taught.steps)) {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'routine_card_proposed_by_core', { trigger: taught.trigger }, actor);
+        try {
+          const stored = await runMemoryTool('memory_remember', {
+            memoryType: 'procedural', scopeType: 'user', scopeId: 'user_profile',
+            subject: taught.trigger, predicate: 'routine', value: taught.steps, sensitivity: 'internal',
+          });
+          const textOut = stored.content?.[0]?.text ?? '';
+          const savedOk = !stored.isError && /"memoryId"\s*:\s*"[^"]+"/.test(textOut);
+          toolCallsRecorded.push({ tool: 'memory_remember', status: savedOk ? 'completed' : 'failed', result: stored });
+          const said = savedOk
+            ? `I saved the routine "${taught.trigger}". Next time you say it, I will follow these steps: ${taught.steps}`
+            : `I did not save the routine "${taught.trigger}". ${userFacingToolFailure(textOut) || 'It was not stored.'}`;
+          finalReply = finalReply.trim() ? `${finalReply.trimEnd()}\n\n${said}` : said;
+        } catch (err: any) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'routine_card_failed', { error: err?.message ?? String(err) }, actor);
+          finalReply = `${finalReply.trimEnd()}\n\nI did not save the routine "${taught.trigger}": the memory write failed.`.trim();
         }
       }
     }

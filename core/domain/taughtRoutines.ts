@@ -48,3 +48,33 @@ export function taughtRoutinesFact(db: CoreDatabase, request: string): string | 
   const lines = hits.map((e) => `- "${e.memory.subject}": ${String(e.memory.displayValue).slice(0, MAX_STEPS_CHARS)}`);
   return `ROUTINES THE USER TAUGHT YOU that this request triggers (stored in memory; follow the steps for the part they named instead of asking again, and still do only what the steps and the request cover):\n${lines.join('\n')}`;
 }
+
+/**
+ * Teaching a routine (owner decision 2026-12-11): when the person explicitly teaches one ("learn this: when I say "weekly
+ * report for X": read ..., write ..."), Core itself builds the procedural-memory write; the model's tool-calling is not
+ * relied on. The write still goes through memory_remember, so the person approves the exact card and nothing is stored
+ * until they do. Deterministic and conservative: the trigger must be quoted, the message must say it is teaching
+ * ("learn", "routine", "from now on" ...), and the steps must be a real instruction. Anything else returns null and stays
+ * an ordinary request ("when I say stop, stop" teaches nothing).
+ */
+const TEACHING_TRIGGER = /\b(?:when|whenever|if)\s+i\s+say\s+(["“'`])([^"”'`\n]{4,80})["”'`]/i;
+const TEACHING_WORD = /\b(?:learn|remember|routine|workflow|procedure|from\s+now\s+on|going\s+forward|teach|every\s+time)\b/i;
+const ACTION_VERB = /\b(?:read|write|create|make|send|list|summari[sz]e|open|check|compute|calculate|sum|add|save|find|search|email|copy|move|run|fetch|pull|compile|generate|produce|update|append|count|export|collect|draft|build)\b/i;
+const NOW_TAIL = /(?:^|[.!?]\s+)(?:please\s+)?(?:do|run|apply|try|start)\s+(?:it|this|that|the\s+routine)?\s*(?:now|first|once)\b[^]*$/i;
+const LEARN_LEAD = /^(?:here\s+is|here'?s|this\s+is)\s+a\s+(?:routine|workflow|procedure)[^.:]*[.:]\s*/i;
+
+export interface TaughtRoutine { trigger: string; steps: string }
+
+export function extractTaughtRoutine(request: string): TaughtRoutine | null {
+  const text = String(request ?? '').trim();
+  if (text.length < 40 || text.length > 4_000) return null;
+  const m = TEACHING_TRIGGER.exec(text);
+  if (!m || !TEACHING_WORD.test(text)) return null;
+  const trigger = m[2].trim().replace(/\s+/g, ' ');
+  if (triggerShape(trigger).fixed.length < 2) return null;
+  let steps = text.slice(m.index + m[0].length).replace(/^[\s:,\-–—]+/, '').replace(/^(?:then|you\s+(?:should|must)|do\s+the\s+following)[:,\s]+/i, '');
+  steps = steps.replace(NOW_TAIL, '').replace(/\s*(?:please\s+)?(?:learn|remember)\s+(?:this|it)(?:\s+routine)?[.!]?\s*$/i, '').trim().replace(/[\s,;]+$/, '');
+  steps = steps.replace(LEARN_LEAD, '').trim();
+  if (steps.length < 25 || steps.length > 1_800 || !ACTION_VERB.test(steps)) return null;
+  return { trigger, steps };
+}
