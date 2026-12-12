@@ -7,6 +7,7 @@ import { answerTaskStatusQuestion, isTaskStatusQuestion, listPriorTurns, renderT
 import { listEarlierReads, renderEarlierReadsSection } from '../domain/earlierReads';
 import { listOpenGmailPlans, renderOpenGmailPlansSection } from '../domain/openGmailPlans';
 import { homeLocationFact, readHomeLocation } from '../domain/homeLocation';
+import { CLOUD_HARNESS_TEST_TOOLS, cloudHarnessTestFact, cloudHarnessTestFolder, harnessTestPathRefusal } from './cloudDataBoundary';
 import { CLOUD_LOCAL_OUTPUT_TOOLS, cloudBoundaryFact, cloudMayOpen, cloudOutputReceipt, cloudVisibleHistory, insideChosenFolder, isCloudAllowedTool, isCloudProvider, isCloudSafeTool, partitionCloudTools, scrubLocalPaths } from './cloudDataBoundary';
 import { asksProviderReadiness } from './providerReadiness';
 const safeJson = (v: unknown): string => { try { return JSON.stringify(v ?? '').slice(0, 800); } catch { return ''; } };
@@ -5992,7 +5993,11 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     let cloudWithheldTools = 0;
     if (cloudTarget) {
       // Build 249: in a folder the person chose, the write/open tools too (receipts only, approvals unchanged).
-      const { allowed, withheld } = partitionCloudTools(tools, { workspace: Boolean(selectedWorkspace) });
+      const harnessFolder = cloudHarnessTestFolder(process.env, selectedWorkspace);
+      const { allowed, withheld } = harnessFolder
+        ? { allowed: tools.filter((t) => isCloudSafeTool(t.name) || CLOUD_HARNESS_TEST_TOOLS.has(t.name)), withheld: tools.filter((t) => !isCloudSafeTool(t.name) && !CLOUD_HARNESS_TEST_TOOLS.has(t.name)).map((t) => t.name) }
+        : partitionCloudTools(tools, { workspace: Boolean(selectedWorkspace) });
+      if (harnessFolder) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_harness_test_folder', { provider: cloudTarget.provider, offered: allowed.length }, actor);
       tools.length = 0;
       tools.push(...allowed);
       cloudWithheldTools = withheld.length;
@@ -6190,7 +6195,8 @@ ${memoryWriteRulesText}` : '';
     const ollamaEndpoint = (defaultOllamaUrl()).replace(/\/$/, '');
     // Private project files only ever reach a model that runs on this machine.
     // A cloud chat model is served by its provider, not by the local Ollama endpoint (audit 2026-11-12, SEC-2).
-    const projectModelIsLocal = !cloudTarget && isLocalModelEndpoint(ollamaEndpoint, selectedModel);
+    // Build 322: in a scratch harness-test folder (cloudHarnessTestFolder) the cloud model may see that folder's files.
+    const projectModelIsLocal = cloudTarget ? Boolean(cloudHarnessTestFolder(process.env, selectedWorkspace)) : isLocalModelEndpoint(ollamaEndpoint, selectedModel);
 
     if (projectInspection && (projectResolution && (!projectResolution.ok || !projectEvidence || !projectModelIsLocal))) {
       const reply = !projectResolution!.ok
@@ -7104,7 +7110,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       } catch {}
     }
 
-    if (cloudTarget) addTurnFact(cloudBoundaryFact(cloudTarget.label, { withheldTools: cloudWithheldTools, withheldHistory: cloudWithheldHistory, canWriteChosenFolder: Boolean(selectedWorkspace) }));
+    const harnessTestFolder = cloudTarget ? cloudHarnessTestFolder(process.env, selectedWorkspace) : null;
+    if (cloudTarget && harnessTestFolder) addTurnFact(cloudHarnessTestFact(cloudTarget.label));
+    else if (cloudTarget) addTurnFact(cloudBoundaryFact(cloudTarget.label, { withheldTools: cloudWithheldTools, withheldHistory: cloudWithheldHistory, canWriteChosenFolder: Boolean(selectedWorkspace) }));
 
     let modelInvocationRecord: any = null;
     try {
@@ -7174,7 +7182,34 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Private-data boundary, enforced where tools run (verification of #78, L2): after every tool has been added, a
     // cloud turn keeps only CLOUD_SAFE_TOOLS, and each kept tool re-checks its name when it executes. A tool added
     // after the first partition (recall_execution was) can no longer slip through.
-    if (cloudTarget) {
+    if (cloudTarget && harnessTestFolder) {
+      // Build 322: harness test (scratch only, see cloudHarnessTestFolder): the test-folder tools run with their real
+      // results, each call checked against the folder; everything else stays withheld.
+      const allowedHere = (name: string) => isCloudSafeTool(name) || CLOUD_HARNESS_TEST_TOOLS.has(name);
+      const late = tools.filter((t) => !allowedHere(t.name)).map((t) => t.name);
+      if (late.length > 0) {
+        const kept = tools.filter((t) => allowedHere(t.name));
+        tools.length = 0;
+        tools.push(...kept);
+        for (const name of late) activeToolNames.delete(name);
+      }
+      for (let i = 0; i < tools.length; i += 1) {
+        const tool = tools[i];
+        const original = tool.execute;
+        tools[i] = {
+          ...tool,
+          execute: async (id: string, args: any, ...rest: any[]) => {
+            if (!allowedHere(tool.name)) return { content: [{ type: 'text', text: `NOT DONE: ${tool.name} is not available in a test-folder chat.` }], isError: true };
+            const refusal = CLOUD_HARNESS_TEST_TOOLS.has(tool.name) ? harnessTestPathRefusal(harnessTestFolder, args) : null;
+            if (refusal) {
+              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_harness_test_refused', { tool: tool.name, reason: refusal.slice(0, 200) }, actor);
+              return { content: [{ type: 'text', text: `NOT DONE: ${refusal}. Work only inside the test folder, with paths relative to it.` }], isError: true };
+            }
+            return original(id, args, ...rest);
+          },
+        };
+      }
+    } else if (cloudTarget) {
       const cloudOpts = { workspace: Boolean(selectedWorkspace) };
       // Build 249: files this cloud chat itself created in the chosen folder (earlier cloud turns of this conversation and
       // this turn). Only these may be rewritten or opened; an existing file the person had is never touched from a cloud chat.

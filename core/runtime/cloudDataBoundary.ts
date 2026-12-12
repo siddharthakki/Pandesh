@@ -53,6 +53,72 @@ export function isCloudAllowedTool(name: string, opts: { workspace: boolean } = 
   return CLOUD_SAFE_TOOLS.has(name) || (opts.workspace && CLOUD_LOCAL_OUTPUT_TOOLS.has(name));
 }
 
+/**
+ * Build 322 (owner 2026-12-12, "I have free cloud models and want to test the harness"): a scratch instance may let a
+ * cloud model work freely in ONE test folder, to judge Pandesh as a harness apart from the local model. Honoured only when
+ * PANDESH_CLOUD_HARNESS_TEST_FOLDER names the folder chosen for the chat AND Core runs on a fixed scratch port
+ * (KARKEDIKHA_CORE_PORT, which production never sets). Production never sets either variable, so it is unchanged.
+ * PC use stays off: desktop and browser control, voice, Google accounts, memory, personal context and standing
+ * instructions are not on this list, and the history and personal-context boundaries are not touched.
+ */
+export const CLOUD_HARNESS_TEST_TOOLS: ReadonlySet<string> = new Set([
+  // files in the test folder
+  'read_file', 'write_file', 'list_directory', 'find_files', 'search_files', 'search_content', 'copy_file', 'move_file',
+  'file_hash', 'find_duplicate_files', 'propose_file_change', 'propose_text_edit',
+  // documents
+  'create_office_document', 'document_read', 'document_ocr', 'export_document_pdf',
+  // coding and shell (inside the folder)
+  'run_command', 'run_check', 'run_checks',
+  // web and conversation
+  'governed_research', 'get_weather', 'get_city_time', 'download_file', 'ask_user', 'answer', 'finish',
+  'declare_execution_plan', 'execution_plan_status',
+]);
+
+/** The harness-test folder when this turn may use it (see CLOUD_HARNESS_TEST_TOOLS), else null. */
+export function cloudHarnessTestFolder(env: Record<string, string | undefined>, workspace: string | null | undefined): string | null {
+  const folder = env.PANDESH_CLOUD_HARNESS_TEST_FOLDER?.trim();
+  const port = env.KARKEDIKHA_CORE_PORT?.trim();
+  if (!folder || !workspace || !port || port === '3030') return null;
+  const prodData = env.LOCALAPPDATA ? path.resolve(env.LOCALAPPDATA, 'KarkeDikha').toLowerCase() : null;
+  const dataDir = env.KARKEDIKHA_DESKTOP_DATA_DIR ? path.resolve(env.KARKEDIKHA_DESKTOP_DATA_DIR).toLowerCase() : null;
+  if (prodData && dataDir && (dataDir === prodData || dataDir.startsWith(prodData + path.sep))) return null;
+  const resolved = path.resolve(folder);
+  if (prodData && resolved.toLowerCase().startsWith(prodData + path.sep)) return null;
+  return resolved.toLowerCase() === path.resolve(workspace).toLowerCase() ? resolved : null;
+}
+
+const PATH_ARG = /path|dir|folder|cwd|root|destination|target|output|source|file/i;
+const COMMAND_ARG = /^(command|commands|script|args|argv|cmd)$/i;
+const ABS_IN_TEXT =/(?:[A-Za-z]:[\\/]|\\\\)[^\s'"<>|;,)]*/g;
+
+/** Why a harness-test tool call is refused (a path outside the test folder), or null when it may run. */
+export function harnessTestPathRefusal(folder: string, args: unknown): string | null {
+  const a = (args && typeof args === 'object') ? args as Record<string, unknown> : {};
+  const inside = (p: string) => {
+    const full = path.resolve(folder, p);
+    const rel = path.relative(folder, full);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel) && insideChosenFolder(folder, rel) !== null);
+  };
+  for (const [key, value] of Object.entries(a)) {
+    const values = Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : typeof value === 'string' ? [value] : [];
+    for (const v of values) {
+      if (PATH_ARG.test(key) && v.trim() && !/^https?:\/\//i.test(v) && !inside(v.trim())) return `${key} ${v} is outside the test folder`;
+      if (COMMAND_ARG.test(key)) {
+        for (const m of v.matchAll(ABS_IN_TEXT)) {
+          const named = m[0].replace(/[.:]+$/, '');
+          if (named.length > 3 && !inside(named)) return `${key} names ${named}, outside the test folder`;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/** The turn fact for a harness-test cloud turn. */
+export function cloudHarnessTestFact(label: string): string {
+  return `TEST FOLDER: this chat runs on ${label}, a cloud model, in a test folder. Work freely inside that folder: read, write, list, search, move and copy files, create and read documents, write code and run commands and tests there (paths relative to the folder). Desktop control, voice, email, calendar, memory and the user's personal data are not available in this chat.`;
+}
+
 /** The path relative to the chosen folder, or null when it is outside it (a cloud turn never writes or opens there). */
 export function insideChosenFolder(workspace: string, target: string): string | null {
   if (!workspace || !target) return null;
