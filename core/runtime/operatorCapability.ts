@@ -175,6 +175,11 @@ export function forbiddenStepReason(step: OperatorStep): string | null {
   const name = String(step.name ?? '');
   if (SECRET_FIELD.test(name)) return `"${name}" asks for a password, PIN, card number or CAPTCHA: Pandesh never fills those; ask the user to do it`;
   if (!['click', 'type', 'set_value', 'key', 'hotkey', 'scroll', 'save_as', 'open_file'].includes(step.action)) return `unknown action "${step.action}" (use click, type, set_value, key, hotkey, scroll, save_as or open_file)`;
+  if (step.action === 'key' || step.action === 'hotkey') {
+    const names = step.keys?.length ? step.keys : step.key !== undefined && /^[\^+%]./.test(step.key.trim()) ? shortcutKeys(step.key) : [String(step.key ?? step.text ?? '')];
+    const bad = names.find((k) => !KEY_NAME.test(String(k).trim().replace(/^\{|\}$/g, '')));
+    if (bad !== undefined) return `"${bad}" is not a key name (use one key per step, such as "enter", "tab", "backspace", or a shortcut such as ["ctrl","s"]; text goes in a type step)`;
+  }
   return null;
 }
 
@@ -349,9 +354,47 @@ function jsonKeyList(raw: string): string[] | null {
   try { const v = JSON.parse(raw); return Array.isArray(v) && v.length ? v.map(String) : null; } catch { return null; }
 }
 
-function stepsOf(raw: unknown): OperatorStep[] {
+/** Key names press_key understands; anything else is refused instead of being sent (pass Y: an unknown name typed "8"). */
+const KEY_NAME = /^(?:[a-z0-9]|enter|return|tab|escape|esc|backspace|delete|del|insert|ins|space|up|down|left|right|home|end|pageup|pagedown|page_up|page_down|f(?:[1-9]|1[0-9]|2[0-4])|ctrl|control|alt|shift|win|cmd|meta|super|apps|menu|capslock|printscreen)$/i;
+const MODIFIER = /^(?:ctrl|control|alt|shift|win|cmd|meta|super)$/i;
+
+/**
+ * One key entry ("^a", "ctrl+a", "Ctrl+Shift+S", "backspace") as the keys pressed together.
+ * Exported for tests.
+ */
+export function keyChord(spec: string): string[] {
+  const t = spec.trim();
+  if (/^[\^+%]./.test(t)) return shortcutKeys(t);
+  if (/^[^+\s]+(?:\s*\+\s*[^+\s]+)+$/.test(t)) return t.split(/\s*\+\s*/).map((k) => k.replace(/^\{|\}$/g, '').toLowerCase());
+  return [t.replace(/^\{|\}$/g, '').toLowerCase()];
+}
+
+/**
+ * A key list the model gave ("[\"^a\", \"backspace\"]", ["ctrl","s"]): one chord (modifiers plus one key) or a
+ * sequence of chords pressed one after another. Exported for tests.
+ */
+export function keySequence(list: string[]): string[][] {
+  const items = list.map(String).map((k) => k.trim()).filter(Boolean);
+  if (!items.length) return [];
+  const plain = items.every((k) => !/^[\^+%]./.test(k) && !/.\+./.test(k));
+  // ["ctrl","s"] / ["ctrl","shift","s"]: modifiers then one key, pressed together.
+  if (plain && items.length > 1 && items.slice(0, -1).every((k) => MODIFIER.test(k)) && !MODIFIER.test(items[items.length - 1])) return [items.map((k) => k.toLowerCase())];
+  return items.map(keyChord);
+}
+
+export function stepsOf(raw: unknown): OperatorStep[] {
   if (!Array.isArray(raw)) return [];
-  return raw.slice(0, MAX_STEPS + 1).map((s) => {
+  return raw.slice(0, MAX_STEPS + 1).flatMap((s): unknown[] => {
+    const o1 = (s ?? {}) as Record<string, unknown>;
+    // A key step whose keys are a sequence ("key": "[\"^a\", \"backspace\"]", pass Y 2026-12-13) is several key steps.
+    const act1 = String(o1.action ?? '').trim().toLowerCase();
+    if (act1 === 'key' || act1 === 'hotkey' || act1 === 'press' || act1 === 'keys') {
+      const rawKeys = Array.isArray(o1.keys) ? o1.keys.map(String) : typeof o1.keys === 'string' ? (jsonKeyList(o1.keys) ?? [o1.keys]) : typeof o1.key === 'string' ? (jsonKeyList(o1.key) ?? [o1.key]) : [];
+      const seq = keySequence(rawKeys);
+      if (seq.length) return seq.map((chord) => (chord.length > 1 ? { action: 'hotkey', keys: chord } : { action: 'key', key: chord[0] }));
+    }
+    return [s];
+  }).map((s) => {
     const o0 = (s ?? {}) as Record<string, unknown>;
     // The control's name under another key ("element": "File", run 2026-12-13) is still its name: without it the step read as an
     // unnamed icon and was refused.
@@ -824,7 +867,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       const pathHere = !steps[i].name && ds.tool === 'type_text' && SAVE_PATH_TEXT.test(String(steps[i].text ?? '').trim()) && !/ - /.test(String(win.title ?? ''));
       if (pathHere) ds = { tool: 'set_value', args: { role: 'edit', name: 'File name', value: String(steps[i].text ?? '').trim() } };
       const last = i === steps.length - 1;
-      const run = (d: { tool: string; args: Record<string, unknown> }) => driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [d], ...(last ? { observe: { include_screenshot: false, max_elements: 120 } } : {}) }, ctx?.signal, 60_000);
+      const run = (d: { tool: string; args: Record<string, unknown> }) => driver!.call('run_steps', { pid: g.pid, window_id: (win as WindowRow).window_id, steps: [d], ...(last ? { observe: { include_screenshot: false, max_elements: 120 } } : {}) }, ctx?.signal, 60_000);
       let r = await run(ds);
       let stepOk = !r.isError && r.structured.ok !== false;
       let message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);

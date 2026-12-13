@@ -197,3 +197,46 @@ describe('reopening a file the app saved (pass K, 2026-12-13)', () => {
     expect(operatorReopenRefusal('D:\\t\\how-are-you-k.txt', null, [])).toBeNull();
   });
 });
+
+import { forbiddenStepReason, keySequence, stepsOf } from '../runtime/operatorCapability';
+import { deliverableLedger, requestedFileText } from '../runtime/deliverableLedger';
+
+describe('a key list written as a string (Notepad pass Y, 2026-12-13: each press typed "8")', () => {
+  it('a JSON list of shortcuts in "key" is a sequence of key steps', () => {
+    const steps = stepsOf([{ action: 'key', key: '["^a", "backspace"]' }, { action: 'key', key: '["^s"]' }]);
+    expect(steps.map((s) => [s.action, s.keys ?? s.key])).toEqual([['hotkey', ['ctrl', 'a']], ['key', 'backspace'], ['hotkey', ['ctrl', 's']]]);
+    expect(steps.every((s) => forbiddenStepReason(s) === null)).toBe(true);
+  });
+  it('modifiers then one key stay one chord; "ctrl+shift+s" is a chord too', () => {
+    expect(keySequence(['ctrl', 's'])).toEqual([['ctrl', 's']]);
+    expect(keySequence(['Ctrl+Shift+S'])).toEqual([['ctrl', 'shift', 's']]);
+    expect(keySequence(['tab', 'tab', 'enter'])).toEqual([['tab'], ['tab'], ['enter']]);
+  });
+  it('an unknown key name is refused, never sent', () => {
+    expect(forbiddenStepReason({ action: 'key', key: '[weird' })).toMatch(/not a key name/);
+    expect(forbiddenStepReason({ action: 'key', key: 'How are you?' })).toMatch(/not a key name/);
+    expect(forbiddenStepReason({ action: 'key', key: 'enter' })).toBeNull();
+    expect(forbiddenStepReason({ action: 'hotkey', keys: ['ctrl', 's'] })).toBeNull();
+  });
+});
+
+describe('the requested text of a named file (Notepad pass Y, 2026-12-13)', () => {
+  const prompt = "Open Notepad. If a document is already open, leave it alone and create a new tab. Type 'How are you?', save the new tab as a new text file in D:\\x\\passY named how-are-you-y.txt, and reopen it to check the text.";
+  it('reads the one quoted text after the typing verb', () => {
+    expect(requestedFileText(prompt)).toEqual({ file: 'D:/x/passY/how-are-you-y.txt', text: 'How are you?' });
+    expect(requestedFileText('Write a summary and save it as notes.txt')).toBeNull();
+    expect(requestedFileText('Type "a" and "b" into notes.txt and save it as notes.txt')).toBeNull();
+  });
+  it('a file that holds anything else is missing its content', () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'ledgertext-'));
+    const file = path.join(ws, 'hi.txt');
+    const req = "Type 'How are you?' and save it as hi.txt.";
+    fs.writeFileSync(file, 'How are you?8How are you?8');
+    const bad = deliverableLedger({ requestText: req, workspace: ws, writtenFiles: [file], turnStartMs: Date.now() - 1000 });
+    expect(bad.missing.join(' ')).toMatch(/holds exactly "How are you\?"/);
+    fs.writeFileSync(file, '\uFEFFHow are you?\r\n');
+    const good = deliverableLedger({ requestText: req, workspace: ws, writtenFiles: [file], turnStartMs: Date.now() - 1000 });
+    expect(good.missing).toEqual([]);
+    fs.rmSync(ws, { recursive: true, force: true });
+  });
+});

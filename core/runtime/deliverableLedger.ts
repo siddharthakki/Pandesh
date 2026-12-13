@@ -95,6 +95,22 @@ export function namedOutputFiles(requestText: string): string[] {
   return found.slice(0, 12);
 }
 
+/**
+ * The exact text the request asks one named text file to hold ("Type 'How are you?', save it ... named x.txt"), or null.
+ * Only one named .txt/.md output and one quoted text right after a typing verb: anything looser is not checked
+ * (Notepad pass Y, 2026-12-13: the file held "How are you?8How are you?8" and the turn was recorded complete).
+ */
+export function requestedFileText(requestText: string): { file: string; text: string } | null {
+  const files = namedOutputFiles(requestText);
+  if (files.length !== 1 || !/\.(?:txt|md)$/i.test(files[0])) return null;
+  const quote = /\b(?:type|types|typing|write|writes|enter|with the text|with text|containing|that says|saying)\s*:?\s*(?:"([^"\n]{1,200})"|“([^”\n]{1,200})”|'([^'\n]{1,200})'(?!\w)|‘([^’\n]{1,200})’)/gi;
+  const hits = [...requestText.matchAll(quote)].map((m) => m[1] ?? m[2] ?? m[3] ?? m[4]);
+  // Any other quoted text in the request makes "which text" ambiguous: not checked.
+  const quotedAll = requestText.match(/"[^"\n]+"|“[^”\n]+”|(?<!\w)'[^'\n]+'(?!\w)|‘[^’\n]+’/g) ?? [];
+  if (hits.length !== 1 || quotedAll.length !== 1 || !hits[0].trim()) return null;
+  return { file: files[0], text: hits[0] };
+}
+
 /** "one analysis for each file in inbox": how many outputs, and the folder that decides it. Exported for tests. */
 export function perInputRequirement(requestText: string, workspace: string): { folder: string; count: number } | null {
   const m = /\b(?:for|of|per)\s+(?:each|every)\s+(?:of\s+the\s+)?(?:\w+\s+){0,3}?(?:files?|documents?|pages?|sources?)\s+(?:in|inside|of|from)\s+(?:the\s+)?[`"']?([\w./\\-]+?)[`"']?(?:\s+(?:folder|directory))?(?=[\s,.;:!?)]|$)/i.exec(requestText)
@@ -148,6 +164,12 @@ export function deliverableLedger(input: LedgerInput): LedgerResult {
     const ok = freshAndNonEmpty(exact, turnStartMs)
       || (bare && written.some((w) => path.basename(w).toLowerCase() === token.toLowerCase() && isInside(w, workspace) && freshAndNonEmpty(w, turnStartMs)));
     mark(token, ok);
+    const want = requestedFileText(input.requestText);
+    if (ok && want && want.file === token) {
+      const file = freshAndNonEmpty(exact, turnStartMs) ? exact : written.find((w) => path.basename(w).toLowerCase() === token.toLowerCase() && isInside(w, workspace)) ?? exact;
+      let held = ''; try { held = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''); } catch { /* unreadable: counts as different */ }
+      mark(`${token} holds exactly "${want.text}"${held.trim() === want.text.trim() ? '' : ` (it holds "${held.slice(0, 80)}")`}`, held.trim() === want.text.trim());
+    }
   }
 
   // 2. One output per input file.
