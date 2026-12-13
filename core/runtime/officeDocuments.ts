@@ -90,7 +90,9 @@ export function inconsistentFormulas(cells: Array<{ row: number; col: number; fo
       const counts = new Map<string, number>();
       for (const c of group) { const k = relative(c.formula, c.row, c.col); counts.set(k, (counts.get(k) ?? 0) + 1); }
       const [common, n] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
-      if (n < 2 || n === group.length) continue;
+      if (n === group.length) continue;
+      // No two follow the same pattern (package mission run 2026-12-13: D2 =B2*C2, D3 =B3*C4, D4 =B4*C3): the run as a whole is wrong.
+      if (n < 2) { problems.push(`${group.map((c) => `${c.addr ?? `${colName(c.col)}${c.row}`} =${c.formula.replace(/^=/, '')}`).join(', ')} do not follow one pattern: each points at different rows or columns`); continue; }
       const example = group.find((c) => relative(c.formula, c.row, c.col) === common)!;
       for (const c of group) if (relative(c.formula, c.row, c.col) !== common) problems.push(`${c.addr ?? `${colName(c.col)}${c.row}`} =${c.formula.replace(/^=/, '')} breaks the pattern of its column (like ${example.addr ?? `${colName(example.col)}${example.row}`} =${example.formula.replace(/^=/, '')}): it points at another row or column`);
     }

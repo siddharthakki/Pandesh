@@ -157,6 +157,7 @@ describe('a formula that breaks its column is refused (mission run 2026-12-13: =
     expect(inconsistentFormulas(cells).join()).toMatch(/D3 =B3\*C4 breaks the pattern/);
     expect(inconsistentFormulas([{ row: 2, col: 4, formula: 'B2*C2' }, { row: 3, col: 4, formula: 'B3*C3' }, { row: 4, col: 4, formula: 'B4*$C$1' }, { row: 5, col: 4, formula: 'B5*C5' }]).join()).toMatch(/D4/);
     expect(inconsistentFormulas([{ row: 2, col: 4, formula: 'B2*C2' }, { row: 3, col: 4, formula: 'B3*C3' }, { row: 4, col: 4, formula: 'B4*C4' }])).toEqual([]);
+    expect(inconsistentFormulas([{ row: 2, col: 4, formula: 'B2*C2' }, { row: 3, col: 4, formula: 'B3*C4' }, { row: 4, col: 4, formula: 'B4*C3' }]).join()).toMatch(/do not follow one pattern/);
   });
   it('writes nothing and says so', async () => {
     const file = path.join(dir, 'bad-pattern.xlsx');
