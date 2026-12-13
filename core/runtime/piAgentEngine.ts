@@ -1,4 +1,4 @@
-import { officeRebuildRefusal } from './officeCom';
+import { officeRebuildRefusal, officeReopenRefusal } from './officeCom';
 import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
 import { claimedOutputFiles, isInstallCommand, leadStatusLine, RUN_CHECKS_INSTALL, withholdUnsupportedActionClaims } from './actionClaims';
 import { conversationHandleRegistry, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
@@ -7422,6 +7422,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           if (shell) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName }, actor);
             return { block: true, reason: shell };
+          }
+        }
+        if (toolName === 'open_app' || toolName === 'open_local_file') {
+          const reopen = officeReopenRefusal(toolName, (args ?? {}) as Record<string, unknown>, toolCallsRecorded);
+          if (reopen) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'office_reopen_redirected', { toolName }, actor);
+            return { block: true, reason: reopen };
           }
         }
         if (toolName === 'create_office_document') {

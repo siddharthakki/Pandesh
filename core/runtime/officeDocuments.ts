@@ -48,6 +48,26 @@ const FUNCS: Record<string, (xs: number[]) => number> = {
 };
 
 /**
+ * Why a formula cannot be what was meant (null when it is well-formed as far as brackets, quotes and its last character go).
+ * Mission run 2026-12-13: "SUM(D2:D4" was saved, Excel showed no total, and the file was reported verified.
+ */
+export function formulaSyntaxProblem(formula: string): string | null {
+  const src = String(formula ?? '').replace(/^=/, '').trim();
+  if (!src) return 'is empty';
+  let depth = 0; let quote = false;
+  for (const ch of src) {
+    if (ch === '"') quote = !quote;
+    else if (!quote && ch === '(') depth += 1;
+    else if (!quote && ch === ')') { depth -= 1; if (depth < 0) return 'has a ")" with no "(" before it'; }
+  }
+  if (quote) return 'has an unclosed quote';
+  if (depth !== 0) return `is missing ${depth} closing bracket(s)`;
+  if (/[+\-*/^&,(=<>]\s*$/.test(src)) return 'ends with an operator';
+  if (/[^\x20-\x7E\u00C0-\u024F]/.test(src.replace(/"[^"]*"/g, ''))) return 'contains characters a formula cannot hold';
+  return null;
+}
+
+/**
  * Evaluates a formula over one sheet: numbers, cell refs, ranges, + - * / ^, parentheses, SUM/AVERAGE/MIN/MAX/COUNT/
  * PRODUCT and ROUND(x, n). Anything else returns null (Excel computes it on open; Pandesh says it is unchecked).
  */

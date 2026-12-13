@@ -116,3 +116,28 @@ describe('the source document decides which paragraph is meant (Word chat run 20
     expect(officeJobProblem({ app: 'word', source: file, output: out, operations: [{ op: 'set_paragraph', heading: 1, text: 'x' }, { op: 'set_paragraph', match: 'This summary', text: 'y' }] })).toBeNull();
   });
 });
+
+import { formulaSyntaxProblem } from '../runtime/officeDocuments';
+import { normalizeSheets } from '../runtime/documentToolsCapability';
+describe('a malformed formula is refused before anything is written (mission run 2026-12-13)', () => {
+  it('catches missing brackets, a trailing operator and stray characters', () => {
+    expect(formulaSyntaxProblem('SUM(D2:D4')).toMatch(/missing 1 closing/);
+    expect(formulaSyntaxProblem('4*2.50°')).toMatch(/characters/);
+    expect(formulaSyntaxProblem('B2*')).toMatch(/operator/);
+    expect(formulaSyntaxProblem('=SUM(D2:D4)')).toBeNull();
+    expect(formulaSyntaxProblem('"€ "&A1')).toBeNull();
+    expect(JSON.stringify(normalizeSheets([{ name: 'S', rows: [['Total', '=SUM(D2:D4']] }]))).toMatch(/missing 1 closing/);
+    expect(officeJobProblem({ app: 'excel', source: xls, output: path.join(dir, 'f.xlsx'), operations: [{ op: 'set_cell', cell: 'D5', formula: 'SUM(D2:D4' }] })).toMatch(/closing bracket/);
+  });
+});
+
+import { officeReopenRefusal } from '../runtime/officeCom';
+describe('no empty Office window to "reopen" a file the tool already checked (mission run 2026-12-13)', () => {
+  const calls = [{ tool: 'create_office_document', status: 'completed', args: { output: 'D:\\x\\orders.xlsx' }, result: { isError: false } }];
+  it('redirects open_app of the bare app and open_local_file of that file', () => {
+    expect(officeReopenRefusal('open_app', { name: 'Excel' }, calls)).toMatch(/already saved and read back/);
+    expect(officeReopenRefusal('open_local_file', { path: 'D:\\x\\orders.xlsx' }, calls)).toMatch(/orders\.xlsx/);
+    expect(officeReopenRefusal('open_app', { name: 'Notepad' }, calls)).toBeNull();
+    expect(officeReopenRefusal('open_app', { name: 'Excel' }, [])).toBeNull();
+  });
+});

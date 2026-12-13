@@ -35,7 +35,7 @@ import { EXPORTABLE_SOURCE_EXTENSIONS, PdfExportError, printHtmlToPdf, renderRep
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { verifyPdfExport } from './callVerifiers';
 import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownload';
-import { formatOfficeReport, officeKindOf, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
+import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
 
 const MAX_OCR_CHARS = 120_000;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
@@ -802,13 +802,16 @@ export function normalizeSheets(raw: unknown): { sheets: SheetInput[] } | { prob
         const cell = row[c] as unknown;
         const addr = `${String.fromCharCode(65 + (c % 26))}${r + 1}`;
         if (cell === null || cell === undefined || typeof cell === 'number' || typeof cell === 'boolean') { out.push((cell ?? null) as number | boolean | null); continue; }
-        if (typeof cell === 'string') { out.push(/^=\s*\S/.test(cell) ? { formula: cell.replace(/^=\s*/, '') } : cell); continue; }
+        if (typeof cell === 'string') {
+          if (/^=\s*\S/.test(cell)) { const f = cell.replace(/^=\s*/, ''); const bad = formulaSyntaxProblem(f); if (bad) return { problem: `cell ${addr} on sheet ${s + 1}: the formula =${f} ${bad}` }; out.push({ formula: f }); } else out.push(cell);
+          continue;
+        }
         if (typeof cell === 'object' && !Array.isArray(cell)) {
           const o = cell as Record<string, unknown>;
           const keys = Object.keys(o);
           const inKey = keys.length === 1 ? /^=?\s*formula\s*[:=]\s*=?\s*(\S.*)$/i.exec(keys[0]) : null;
           const formula = typeof o.formula === 'string' && o.formula.trim() ? o.formula.trim().replace(/^=\s*/, '') : inKey ? inKey[1].trim() : null;
-          if (formula) { out.push({ formula }); continue; }
+          if (formula) { const bad = formulaSyntaxProblem(formula); if (bad) return { problem: `cell ${addr} on sheet ${s + 1}: the formula =${formula} ${bad}` }; out.push({ formula }); continue; }
           const plain = [o.value, o.text].find((v) => typeof v === 'string' || typeof v === 'number');
           if (plain !== undefined) { out.push(plain as string | number); continue; }
         }

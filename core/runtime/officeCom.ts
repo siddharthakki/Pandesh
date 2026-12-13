@@ -19,6 +19,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
+import { formulaSyntaxProblem } from './officeDocuments';
 
 export type OfficeApp = 'word' | 'excel' | 'powerpoint';
 export interface OfficeOp {
@@ -127,9 +128,8 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
       else if (op.op === 'add_paragraph') { if (typeof op.text !== 'string' || !op.text.trim()) return `${where} needs "text"`; }
       else return `${where}: Word supports set_paragraph and add_paragraph`;
     } else if (job.app === 'excel') {
-      if (op.op === 'set_cell') { if (!/^\$?[A-Z]{1,3}\$?\d{1,7}$/i.test(String(op.cell ?? ''))) return `${where} needs "cell" such as "D5"`; if (op.formula === undefined && op.value === undefined) return `${where} needs "value" or "formula"`; }
+      if (op.op === 'set_cell') { if (!/^\$?[A-Z]{1,3}\$?\d{1,7}$/i.test(String(op.cell ?? ''))) return `${where} needs "cell" such as "D5"`; if (op.formula === undefined && op.value === undefined) return `${where} needs "value" or "formula"`; if (op.formula !== undefined) { const bad = formulaSyntaxProblem(String(op.formula)); if (bad) return `${where}: the formula =${String(op.formula).replace(/^=/, '')} ${bad}`; } }
       else if (op.op !== 'totals_row') return `${where}: Excel supports set_cell and totals_row`;
-      if (op.op === 'totals_row' && !job.source) return `${where} totals existing rows: give "source"`;
     } else {
       if (op.op !== 'add_slide') return `${where}: PowerPoint supports add_slide`;
       if (typeof op.title !== 'string' || !op.title.trim()) return `${where} needs "title"`;
@@ -164,6 +164,23 @@ export function officeRebuildRefusal(requestText: string, workspace: string | nu
     return `NOT DONE (refused by Pandesh Core): the request puts the picture ${pictures[0]} into the file, and create_office_document cannot place pictures. Use office_app_edit: for PowerPoint {app:"powerpoint", output:"<the file the person named>", operations:[{op:"add_slide", title, text, image:"${pictures[0]}"}, ...]} (no source makes a new deck).`;
   }
   return `NOT DONE (refused by Pandesh Core): the request starts from the existing file ${found[0]}; a file written from scratch would lose what it holds. Use office_app_edit with source "${found[0]}", output = the NEW file the person named, and only the changes as operations (Word: set_paragraph / add_paragraph; Excel: set_cell with "formula" or "value", totals_row; PowerPoint: add_slide). Opening, saving and reopening are done by the tool; they are not operations.`;
+}
+
+/**
+ * A "reopen to check" after an Office tool already saved the file and read it back: open_app of the bare app starts an empty
+ * Word or Excel that nobody closes, and open_local_file cannot show Office files (mission run 2026-12-13: Excel and Word were
+ * left running after the turn). Returns the redirection, or null. Exported for tests.
+ */
+export function officeReopenRefusal(toolName: string, args: Record<string, unknown>, calls: ReadonlyArray<{ tool: string; status: string; args?: unknown; result?: unknown }>): string | null {
+  const done = calls.filter((c) => c.status === 'completed' && /^(?:office_app_edit|create_office_document)$/.test(c.tool) && !(c.result as { isError?: boolean } | undefined)?.isError);
+  if (!done.length) return null;
+  const outputs = done.map((c) => String((c.args as { output?: string } | undefined)?.output ?? '')).filter(Boolean);
+  const named = String(args.name ?? args.app ?? '').trim().toLowerCase();
+  const file = String(args.path ?? args.filePath ?? '').trim();
+  const officeApp = /^(?:microsoft\s+)?(?:word|winword|excel|powerpoint|powerpnt)(?:\.exe)?$/.test(named);
+  const officeFile = /\.(?:docx|xlsx|pptx)$/i.test(file) && outputs.some((o) => path.resolve(o).toLowerCase() === path.resolve(file).toLowerCase() || path.basename(o).toLowerCase() === path.basename(file).toLowerCase());
+  if (!(toolName === 'open_app' && officeApp) && !(toolName === 'open_local_file' && officeFile)) return null;
+  return `NOT DONE (redirected by Pandesh Core): ${outputs.map((o) => path.basename(o)).join(' and ')} ${outputs.length > 1 ? 'were' : 'was'} already saved and read back by ${[...new Set(done.map((c) => c.tool))].join(' / ')} in this turn; its result lists what the file holds. Opening the app again would only leave an empty window. Report those checked facts instead.`;
 }
 
 function sha256(file: string): string | null {
