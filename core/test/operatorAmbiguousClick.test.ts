@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ambiguousActionableRole, editorValue, operatorShellBypassRefusal, reapLauncherStub, stepTarget, operatorBypassRefusal, operatorSavePaths } from '../runtime/operatorCapability';
+import { ambiguousActionableRole, editorValue, nearestExactRole, operatorShellBypassRefusal, reapLauncherStub, stepTarget, operatorBypassRefusal, operatorSavePaths } from '../runtime/operatorCapability';
 
 describe('a name that matches a control and its own label (Notepad File menu, 2026-12-13)', () => {
   it('picks the one actionable role from the driver message', () => {
@@ -161,5 +161,17 @@ describe('a Notepad task is not offered the Chrome tools (pass B, 2026-12-13)', 
     expect(groupOfTool('operate_act', op)).toBe('pc');
     const groups = groupsForText("Open Notepad. If a document is already open, leave it alone and create a new tab. Type 'How are you?', save the new tab as a new text file in D:\\x named how-are-you.txt, and reopen it to check the text.");
     expect(groups.has('browser')).toBe(false);
+  });
+});
+
+describe('a named step with the wrong role (pass D, 2026-12-13)', () => {
+  it('the pasted row\'s role wins over the model\'s guess', () => {
+    expect(stepTarget({ action: 'set_value', name: 'Document "Text editor"', role: 'text', text: 'x' })).toEqual({ name: 'Text editor', role: 'document' });
+  });
+  it('retries with the one nearest element of exactly that name', () => {
+    const msg = 'no text "Text editor" in window 465800; nearest: [0] Document "Text editor"; [25] Text "Plain text"; [3] Text "Untitled"';
+    expect(nearestExactRole(msg)).toBe('document');
+    expect(nearestExactRole('no button "Save" in window 1; nearest: [3] Button "Save as"; [4] Text "Save"; [5] MenuItem "Save"')).toBeNull();
+    expect(nearestExactRole('element not found')).toBeNull();
   });
 });

@@ -47,6 +47,18 @@ export interface OperatorStep { action: string; role?: string; name?: string; te
 
 const ACTIONABLE_ROLE = /^(?:menuitem|button|splitbutton|tabitem|listitem|checkbox|radiobutton|hyperlink|link|treeitem|combobox)$/i;
 /** From the driver's "N elements match" message: the one actionable role among the candidates, when the rest are only labels. */
+/**
+ * A named step whose role was wrong ("no text \"Text editor\"", nearest: [0] Document "Text editor"): the role of the one
+ * nearest element with exactly that name, or null.
+ */
+export function nearestExactRole(message: string): string | null {
+  const miss = /no (\w+) "([^"]+)" in window/.exec(message);
+  if (!miss) return null;
+  const wanted = miss[2].trim().toLowerCase().replace(/:$/, '');
+  const exact = [...message.matchAll(/\[\d+\] (\w+) "([^"]+)"/g)].filter((m) => m[2].trim().toLowerCase().replace(/:$/, '') === wanted);
+  return exact.length === 1 && exact[0][1].toLowerCase() !== miss[1].toLowerCase() ? exact[0][1].toLowerCase() : null;
+}
+
 export function ambiguousActionableRole(message: string): string | null {
   if (!/\d+ elements match/.test(message)) return null;
   const roles = [...message.matchAll(/nth \d+: \[\d+\] (\w+)/g)].map((m) => m[1]);
@@ -71,7 +83,8 @@ export function stepTarget(s: OperatorStep): { name?: string; role?: string } {
   let name = String(s.name ?? '').trim();
   let role = s.role ? String(s.role) : undefined;
   const row = /^\[?\d*\]?\s*([A-Za-z]+)\s+"([^"]+)"/.exec(name);
-  if (row) { role = role ?? row[1].toLowerCase(); name = row[2]; }
+  // The row's own role is what operate_read showed; a role the model added next to it is a guess (pass D: role "text").
+  if (row) { role = row[1].toLowerCase(); name = row[2]; }
   const paren = /^([^(]+?)\s*\(\s*[A-Za-z]+\s+"[^"]+"\s*\)\s*$/.exec(name);
   if (paren) name = paren[1].trim();
   name = name.replace(/\s*(?:\.\.\.|…)$/, '');
@@ -787,7 +800,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       }
       // A name that matches a control and its own label ("Save as": MenuItem + Text) is one target, not a choice for the model
       // (2026-12-13: every Notepad "Save as" click failed and the model fell back to key guesses): use the one actionable role.
-      const role = !stepOk && ds.tool === 'click' ? ambiguousActionableRole(message) : null;
+      const role = !stepOk ? ((ds.tool === 'click' ? ambiguousActionableRole(message) : null) ?? (ds.args && (ds.args as Record<string, unknown>).name ? nearestExactRole(message) : null)) : null;
       if (role) {
         ds = { ...ds, args: { ...ds.args, role } };
         r = await run(ds);
