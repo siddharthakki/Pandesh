@@ -1,3 +1,4 @@
+import { withLaunchLedger } from './launchLedger';
 import { officeRebuildRefusal, officeReopenRefusal } from './officeCom';
 import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
 import { claimedOutputFiles, isInstallCommand, leadStatusLine, RUN_CHECKS_INSTALL, withholdUnsupportedActionClaims } from './actionClaims';
@@ -4633,7 +4634,10 @@ export class PiAgentEngine implements EngineAdapter {
             if (outcome.outcome !== 'approved') return fail(`Not opened: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was opened.`, `approval ${outcome.outcome}`);
             approvalId = outcome.approvalId ?? null;
           }
-          const result = await launchApp(target);
+          // Test runs record what this launch started (new processes, or new windows of a running one) so the scratch stop ends
+          // exactly that (2026-12-13: Excel and Word opened by open_app stayed after the run). Production records nothing.
+          const programs = [target.process ?? (target.builtin ? target.start : path.basename(target.file))].filter((p): p is string => !!p && /\.exe$|^[\w.-]+$/i.test(p));
+          const { result } = await withLaunchLedger(programs, () => launchApp(target), { source: 'open_app' });
           safeRecordRuntimeEvent(db, broadcaster, attemptId, result.opened ? 'app_opened' : 'app_open_refused', { name: target.name, builtin: target.builtin, file: target.builtin ? null : target.file, verified: result.verified, processesBefore: result.before, processesAfter: result.after, approvalId, ...(result.opened ? {} : { reason: 'no process appeared' }) }, actor);
           if (!result.opened) return { content: [{ type: 'text', text: result.text }], details: { success: false, error: 'no process appeared' }, isError: true };
           return { content: [{ type: 'text', text: result.text }], details: { success: true, verified: result.verified, activity: { kind: 'tool', title: `Opened ${target.name}` } } };
