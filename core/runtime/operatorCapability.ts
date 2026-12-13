@@ -707,6 +707,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const app = String((call.arguments as Record<string, unknown>)?.app ?? '').trim();
     if (!app) return failure('name the app to open, e.g. notepad or calculator', 'invalid_arguments');
     if (NEVER_OPERATED_APP.test(appKey(app))) return failure(`${app} is never operated by Pandesh (its own windows, shells, the registry and password managers stay with the user)`, 'operator_app_forbidden');
+    // Word, Excel and PowerPoint files are changed through office_app_edit (COM, on the named file, checked), which can leave the
+    // result open on the screen (round 2, 2026-12-13: operate_open_app "excel" met Excel's restored documents and the edit stopped).
+    if (/^(?:microsoft\s+)?(?:word|winword|excel|powerpoint|powerpnt)$/.test(appKey(app))) return failure(`${app} files are opened and changed with office_app_edit {app: "${/excel/i.test(app) ? 'excel' : /power/i.test(app) ? 'powerpoint' : 'word'}", source, output, operations}; add show: true when the person wants to see the result on the screen (it stays open there)`, 'operator_use_office');
     if (BROWSER_APP.test(appKey(app))) return failure(`web pages are operated in Pandesh's own browser tab, not by opening ${app}: call operate_browser_open with the page's full address (then operate_browser_read / operate_browser_act)`, 'operator_use_browser');
     // Already open for Pandesh in this conversation: reuse that window instead of launching another one.
     const existing = grantsFor(ctx?.correlationId ?? 'default').get(appKey(app));

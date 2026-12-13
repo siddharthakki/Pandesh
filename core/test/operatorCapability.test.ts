@@ -142,6 +142,9 @@ describe('operating Windows apps through cua-driver (task 15)', () => {
       expect((await a.run(call('operate_open_app', { app }), ctx() as never)).resultCategory, app).toBe('operator_app_forbidden');
     }
     // A browser is never opened as a desktop window (chat run 2026-12-13: a window opened in the user's own Chrome).
+    for (const app of ['excel', 'Microsoft Word', 'powerpnt.exe']) {
+      expect((await a.run(call('operate_open_app', { app }), ctx() as never)).resultCategory, app).toBe('operator_use_office');
+    }
     for (const app of ['chrome', 'Google Chrome', 'msedge.exe', 'Firefox']) {
       expect((await a.run(call('operate_open_app', { app }), ctx() as never)).resultCategory, app).toBe('operator_use_browser');
     }

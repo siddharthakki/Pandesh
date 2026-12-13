@@ -9424,6 +9424,8 @@ ${screenCorrection}`;
       if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:act|send)$/.test(t.tool) && /reopened in the app/.test(extractToolResultText(t.result)))) succeeded.push('operate_open_file');
       // An app that saved the file through its own Save dialog, checked on disk, supports "I saved the file".
       if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:act|send)$/.test(t.tool) && /saved through the app's Save as dialog/.test(extractToolResultText(t.result)))) succeeded.push('operate_save_file');
+      // An Office file left open on the screen for the person (office_app_edit show) supports "I opened it / it is open in Word".
+      if (toolCallsRecorded.some((t) => t.status === 'completed' && t.tool === 'office_app_edit' && /is open on the screen showing/.test(extractToolResultText(t.result)))) succeeded.push('open_local_file');
       // A file Pandesh saved from its Chrome tab (download, measured on disk) or renamed in File Explorer (checked in the list)
       // supports "I downloaded / renamed the file" (chat run 2026-12-13: a real download was marked "no file change").
       if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:browser_)?(?:act|send)$/.test(t.tool) && /^done: (?:download .* measured by Pandesh on disk|rename ".*" to ".*".* \(File Explorer now lists)/m.test(extractToolResultText(t.result)))) succeeded.push('operate_save_file');

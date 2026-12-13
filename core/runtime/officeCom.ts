@@ -21,8 +21,38 @@ import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 import { cellRef, formulaSyntaxProblem, inconsistentFormulas } from './officeDocuments';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
+import { snapshotPrograms, withLaunchLedger } from './launchLedger';
 
 export type OfficeApp = 'word' | 'excel' | 'powerpoint';
+
+const OFFICE_PROC: Record<OfficeApp, string> = { word: 'WINWORD', excel: 'EXCEL', powerpoint: 'POWERPNT' };
+const OFFICE_LABEL: Record<OfficeApp, string> = { word: 'Word', excel: 'Excel', powerpoint: 'PowerPoint' };
+
+/**
+ * "Open Word and show me the edit" (round 2, 2026-12-13): the COM job quits its own instance, so nothing stayed on screen.
+ * After the file is saved and checked, it is handed to Windows as a double-click would (its Office app opens it, visible,
+ * for the person, and Pandesh does not touch that window again), and the window that shows it is looked for. A test run
+ * records that launch, so the scratch stop closes it.
+ */
+export async function showInOfficeApp(app: OfficeApp, file: string, deps: { snapshot?: typeof snapshotPrograms; start?: (file: string) => void; waitMs?: number } = {}): Promise<{ shown: boolean; text: string }> {
+  const proc = OFFICE_PROC[app]; const label = OFFICE_LABEL[app];
+  const snap = deps.snapshot ?? snapshotPrograms;
+  const base = path.basename(file).toLowerCase(); const stem = base.replace(/\.[^.]+$/, '');
+  const start = deps.start ?? ((f: string) => { const c = spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe'), [f], { detached: true, stdio: 'ignore', env: createSanitizedChildEnvironment() }); c.on('error', () => undefined); c.unref(); });
+  const { result } = await withLaunchLedger([proc], async () => {
+    start(file);
+    const deadline = Date.now() + (deps.waitMs ?? 20_000);
+    while (Date.now() < deadline) {
+      const w = snap([proc]).windows.find((x) => { const t = x.title.toLowerCase(); return t.includes(base) || t.startsWith(`${stem} `) || t.startsWith(`${stem}.`); });
+      if (w) return w.title;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    return null;
+  }, { settleMs: 1500, snapshot: snap, source: 'office_app_edit' });
+  return result
+    ? { shown: true, text: `${label} is open on the screen showing ${path.basename(file)} (window "${result}"); Pandesh does not touch that window again, it is the person's to look at and close.` }
+    : { shown: false, text: `NOT SHOWN: ${path.basename(file)} was handed to Windows to open, but no ${label} window showing it appeared within ${Math.round((deps.waitMs ?? 20_000) / 1000)} s. Say so; do not say it is on the screen.` };
+}
 export interface OfficeOp {
   op: 'set_paragraph' | 'add_paragraph' | 'set_cell' | 'totals_row' | 'add_slide';
   text?: string; match?: string; index?: number; heading?: number; level?: number;

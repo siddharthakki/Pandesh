@@ -19,7 +19,7 @@
  * is present to approve a file; they are deliberately not a second gate on a
  * read a person already approved.
  */
-import { officeAppOf, officeJobProblem, runOfficeJob, type OfficeJob, type OfficeOp } from './officeCom';
+import { officeAppOf, officeJobProblem, runOfficeJob, showInOfficeApp, type OfficeJob, type OfficeOp } from './officeCom';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -588,6 +588,14 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     try { fs.mkdirSync(path.dirname(built.job.output), { recursive: true }); } catch { return failure(`the folder "${path.dirname(built.job.output)}" could not be created`, 'office_app_failed'); }
     const r = await runOfficeJob(built.job, { signal: ctx?.signal });
     const normalizedArguments = { app: built.job.app, output: built.job.output, ...(built.job.source ? { source: built.job.source } : {}), performedBy: 'com' };
+    // "show me" / "leave it open": the checked file opened in its app for the person (show: true; visible: true on a read-only
+    // look at an existing file means the same: the person wants to see it).
+    const args = (call.arguments ?? {}) as Record<string, unknown>;
+    const showFile = built.job.output || built.job.source || '';
+    if (r.ok && showFile && (args.show === true || (built.job.inspect && args.visible === true))) {
+      const shown = await showInOfficeApp(built.job.app, showFile);
+      return { status: 'succeeded', exitCode: 0, output: `${r.output}\n${shown.text}`, resultCategory: shown.shown ? 'office_app_shown' : r.category, normalizedArguments: { ...normalizedArguments, shown: shown.shown } };
+    }
     return r.ok
       ? { status: 'succeeded', exitCode: 0, output: r.output, resultCategory: r.category, normalizedArguments }
       : { status: 'failed', exitCode: 1, output: r.output, resultCategory: r.category, normalizedArguments };
@@ -681,6 +689,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
             output: { type: 'string', description: 'The NEW file to save (.docx, .xlsx or .pptx); full path or relative to the selected folder.' },
             operations: { type: 'array', items: { type: 'object' }, description: 'The changes, in order (see the description).' },
             visible: { type: 'boolean', description: 'Show the app window while it works (still COM). Default hidden.' },
+            show: { type: 'boolean', description: 'When the person asks to see the result or to leave the app open ("show me the edit", "leave Word open"): after the file is saved and checked, open it in the app on their screen and leave it there.' },
             overwrite: { type: 'boolean', description: 'Replace an existing output file; only when the person asked to.' },
           },
           required: ['app'],
