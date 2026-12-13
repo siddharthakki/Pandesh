@@ -20,6 +20,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 import { formulaSyntaxProblem } from './officeDocuments';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 
 export type OfficeApp = 'word' | 'excel' | 'powerpoint';
 export interface OfficeOp {
@@ -443,7 +444,7 @@ export async function runOfficeJob(job: OfficeJob, opts: { signal?: AbortSignal;
     fs.writeFileSync(scriptPath, `﻿${OFFICE_COM_SCRIPT}`, 'utf8');
     fs.writeFileSync(jobPath, JSON.stringify({ ...job, resultPath, statusPath }), 'utf8');
     const stopped = await new Promise<string | null>((resolve) => {
-      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, jobPath], { windowsHide: true, stdio: 'ignore', ...(opts.env ? { env: opts.env } : {}) });
+      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, jobPath], { windowsHide: true, stdio: 'ignore', env: opts.env ?? createSanitizedChildEnvironment() });
       let done = false;
       const finish = (why: string | null) => { if (done) return; done = true; clearTimeout(timer); opts.signal?.removeEventListener('abort', onAbort); resolve(why); };
       const stop = (why: string) => { try { child.kill(); } catch { /* gone */ } finish(why); };

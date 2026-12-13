@@ -36,11 +36,16 @@ const TESSERACT_KNOWN = [
 
 /** Locates the OCR/PDF binaries once per process. */
 export function resolveOcrTools(env: NodeJS.ProcessEnv = process.env): OcrTools {
+  const pdftoppm = resolveExecutable(['pdftoppm'], env);
+  // Poppler's tools come as one set. Git for Windows puts an Xpdf 4.00 "pdftotext" on PATH whose -layout output moves table
+  // cells onto the wrong rows (mission run 2026-12-13: every unit price was read one row off); the pdftotext next to Poppler's
+  // pdftoppm is the one that matches it.
+  const sibling = (name: string) => { if (!pdftoppm) return null; const p = path.join(path.dirname(pdftoppm), name + (process.platform === 'win32' ? '.exe' : '')); try { return fs.statSync(p).isFile() ? p : null; } catch { return null; } };
   return {
     tesseract: resolveExecutable(['tesseract'], env, TESSERACT_KNOWN),
-    pdftoppm: resolveExecutable(['pdftoppm'], env),
-    pdftotext: resolveExecutable(['pdftotext'], env),
-    pdfinfo: resolveExecutable(['pdfinfo'], env),
+    pdftoppm,
+    pdftotext: sibling('pdftotext') ?? resolveExecutable(['pdftotext'], env),
+    pdfinfo: sibling('pdfinfo') ?? resolveExecutable(['pdfinfo'], env),
   };
 }
 

@@ -142,7 +142,7 @@ describe('document tools — refusals and argument handling', () => {
   it('classifies every tool as consequential and names it honestly', () => {
     const adapter = createDocumentToolsAdapter({ tools });
     const names = adapter.definitions().map((definition) => definition.name);
-    expect(names).toEqual(['document_read', 'document_ocr', 'media_download', 'download_file', 'create_office_document', 'export_document_pdf']);
+    expect(names).toEqual(['document_read', 'document_ocr', 'media_download', 'download_file', 'create_office_document', 'office_app_edit', 'export_document_pdf']);
     for (const name of names) expect(adapter.classify(name)).toBe('consequential');
   });
 
@@ -186,4 +186,21 @@ describe.skipIf(!liveOcr)('document tools — a real scan read locally', () => {
 
     fs.rmSync(dir, { recursive: true, force: true });
   }, 120_000);
+});
+
+import * as osMod from 'node:os';
+import * as fsMod from 'node:fs';
+import * as pathMod from 'node:path';
+import { resolveOcrTools as resolveOcr } from '../runtime/documentOcr';
+describe('pdftotext comes from the same Poppler as pdftoppm (mission run 2026-12-13)', () => {
+  it('prefers the pdftotext next to pdftoppm over an earlier one on PATH', () => {
+    const root = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'poppler-'));
+    const git = pathMod.join(root, 'git'); const pop = pathMod.join(root, 'poppler');
+    fsMod.mkdirSync(git); fsMod.mkdirSync(pop);
+    const ext = process.platform === 'win32' ? '.exe' : '';
+    for (const f of [pathMod.join(git, `pdftotext${ext}`), pathMod.join(pop, `pdftotext${ext}`), pathMod.join(pop, `pdftoppm${ext}`)]) fsMod.writeFileSync(f, '');
+    const tools = resolveOcr({ PATH: [git, pop].join(pathMod.delimiter) } as NodeJS.ProcessEnv);
+    expect(tools.pdftotext).toBe(pathMod.join(pop, `pdftotext${ext}`));
+    fsMod.rmSync(root, { recursive: true, force: true });
+  });
 });

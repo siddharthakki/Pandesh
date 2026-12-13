@@ -110,6 +110,12 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   // process-tree kill. Every argument is either a resolved binary path or a
   // document path the caller already had to be authorized for.
   'core/runtime/documentOcr.ts',
+  // Word, Excel and PowerPoint through COM (office_app_edit, 2026-12-13): starts Windows PowerShell directly (no shell) with
+  // the fixed argv `-NoProfile -NonInteractive -ExecutionPolicy Bypass -File <its own worker script> <its own job file>`, both
+  // written by Pandesh into a fresh temp folder; the job holds only checked paths and operations (data, never code). Sanitized
+  // child environment, bounded timeout, abort on stop; on timeout or stop it ends only the Office pid the worker reported
+  // starting itself (taskkill /PID with an IMAGENAME filter, fixed argv).
+  'core/runtime/officeCom.ts',
 
   // Tailscale status, read-only: starts the installed tailscale.exe directly (no shell) with the single fixed argv
   // `status --json` (nothing from a task, user or model), an 8 s timeout and a field allow-list on the output (no keys,
