@@ -113,7 +113,7 @@ import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../dom
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
-import { operatorBypassRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
+import { operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
@@ -7406,6 +7406,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }
 
         // The user asked for the work in an app and the turn already aimed a save step at this file: no write_file in its place.
+        if (toolName === 'open_local_file') {
+          const reopen = operatorReopenRefusal(String((args as Record<string, unknown>)?.path ?? (args as Record<string, unknown>)?.filePath ?? ''), selectedWorkspace ?? null, toolCallsRecorded);
+          if (reopen) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_reopen_redirected', { toolName }, actor);
+            return { block: true, reason: reopen };
+          }
+        }
         if (toolName === 'run_checks' || toolName === 'run_command') {
           const shell = operatorShellBypassRefusal(String((args as Record<string, unknown>)?.command ?? ''), toolCallsRecorded, requestText);
           if (shell) {

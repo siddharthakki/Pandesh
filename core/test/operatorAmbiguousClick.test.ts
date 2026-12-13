@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ambiguousActionableRole, editorValue, nearestExactRole, operatorShellBypassRefusal, reapLauncherStub, stepTarget, operatorBypassRefusal, operatorSavePaths } from '../runtime/operatorCapability';
+import { ambiguousActionableRole, editorValue, nearestExactRole, operatorReopenRefusal, operatorShellBypassRefusal, reapLauncherStub, stepTarget, operatorBypassRefusal, operatorSavePaths } from '../runtime/operatorCapability';
 
 describe('a name that matches a control and its own label (Notepad File menu, 2026-12-13)', () => {
   it('picks the one actionable role from the driver message', () => {
@@ -186,5 +186,14 @@ describe('the bridge selecting the operator for a desktop app does not bring the
     expect([...notepad].some((n) => n.startsWith('operate_browser_'))).toBe(false);
     const web = selectChatTools(names, { requestText: 'Open the website example.com in my Chrome browser and click Sign up.', capabilities: caps }).offered;
     expect(web.has('operate_browser_open')).toBe(true);
+  });
+});
+
+describe('reopening a file the app saved (pass K, 2026-12-13)', () => {
+  it('sends open_local_file of that file to the app\'s open_file; other files are left alone', () => {
+    const calls = [{ tool: 'operate_act', status: 'completed', args: { steps: [{ action: 'save_as', text: 'D:\\t\\how-are-you-k.txt' }] } }];
+    expect(operatorReopenRefusal('D:\\t\\how-are-you-k.txt', null, calls)).toMatch(/open_file/);
+    expect(operatorReopenRefusal('D:\\t\\other.txt', null, calls)).toBeNull();
+    expect(operatorReopenRefusal('D:\\t\\how-are-you-k.txt', null, [])).toBeNull();
   });
 });

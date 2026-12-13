@@ -127,6 +127,18 @@ export function operatorShellBypassRefusal(command: string, calls: Array<{ tool:
   return hit ? `NOT DONE (refused by Pandesh Core): ${hit} has to come out of the app the user asked for; writing it with a command is not that. Save it in the app with one operate_act step {action: "save_as", text: "<full path>"}, or tell the user plainly what blocked it.` : null;
 }
 
+/**
+ * "Reopen it to check" after an app saved the file: open_local_file shows it in the default app but nothing reads what that app
+ * shows (pass K, 2026-12-13). A file an operator step saved in this turn is reopened in the app with open_file, which checks it.
+ */
+export function operatorReopenRefusal(filePath: string, workspace: string | null, calls: Array<{ tool: string; args?: unknown; status?: string }>): string | null {
+  if (!filePath) return null;
+  const abs = path.isAbsolute(filePath) ? filePath : path.resolve(workspace ?? '.', filePath);
+  const saved = operatorSavePaths(calls.filter((c) => c.status === 'completed'));
+  if (!saved.includes(abs.replace(/\\/g, '/').toLowerCase())) return null;
+  return `NOT DONE (refused by Pandesh Core): ${abs} was saved in the app this turn; reopen it there so the app shows it and Pandesh checks the text: operate_act with one step {action: "open_file", text: "${abs.replace(/\\/g, '\\\\')}"}.`;
+}
+
 export function operatorBypassRefusal(toolName: string, filePath: string, workspace: string | null, calls: Array<{ tool: string; args?: unknown; status?: string }>, requestText = ''): string | null {
   if (toolName !== 'write_file' || !filePath) return null;
   const abs = path.isAbsolute(filePath) ? filePath : path.resolve(workspace ?? '.', filePath);
@@ -720,7 +732,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       // Text with no control named, that is not a file path, while a Save as / Open dialog is in front: it is meant for the
       // document (pass J, 2026-12-13: "How are you?" went into the File name box and an empty document was saved). The dialog
       // is cancelled untouched and the text goes to the document; a later save step opens the dialog again.
+      // A bare file name ("how-are-you-l.txt") is not document text: it goes on to the bare-name refusal below (pass L).
       if (steps[i].action === 'type' && !steps[i].name && !SAVE_PATH_TEXT.test(String(steps[i].text ?? '').trim())
+        && !/^[^\\/:*?"<>|\s]+\.[A-Za-z0-9]{1,8}$/.test(String(steps[i].text ?? '').trim())
         && /^(?:save as|speichern unter|open|öffnen)$/i.test(String(win.title ?? '').trim())) {
         const dialogTitle = String(win.title ?? '').trim();
         await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [{ tool: 'click', args: { role: 'button', name: 'Cancel' } }] }, ctx?.signal, 15_000);
