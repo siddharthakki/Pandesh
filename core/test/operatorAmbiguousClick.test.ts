@@ -278,3 +278,19 @@ describe('a click on Save as keeps its own flow (live test 2026-12-13)', () => {
     expect(collapseSaveShortcuts(steps)).toHaveLength(4);
   });
 });
+
+import { evaluateTurnOutcome } from '../runtime/turnOutcome';
+describe('a failed save attempt is recovered by a later save in the same app (final Notepad run 2026-12-13)', () => {
+  const saved = { content: [{ type: 'text', text: 'done: save as D:\\x\\a.txt — saved through the app\'s Save as dialog; on disk: 12 bytes' }] };
+  it('recovers a failed operate_send save attempt, not a failed send', () => {
+    const calls = [
+      { tool: 'operate_send', status: 'failed', args: { app: 'notepad', steps: [{ action: 'key', keys: '^n' }, { action: 'click', name: 'Save as...' }] }, result: { content: [{ type: 'text', text: 'NOT DONE: FAILED: press ctrl+n' }], isError: true } },
+      { tool: 'operate_act', status: 'completed', args: { app: 'notepad', steps: [{ action: 'save_as', text: 'D:\\x\\a.txt' }] }, result: saved },
+    ];
+    expect(evaluateTurnOutcome(calls).verdict).toBe('verified');
+    const send = [{ ...calls[0], args: { app: 'notepad', steps: [{ action: 'click', name: 'Send' }] } }, calls[1]];
+    expect(evaluateTurnOutcome(send).verdict).not.toBe('verified');
+    const otherApp = [calls[0], { ...calls[1], args: { app: 'paint', steps: [{ action: 'save_as', text: 'D:\\x\\a.png' }] } }];
+    expect(evaluateTurnOutcome(otherApp).verdict).not.toBe('verified');
+  });
+});

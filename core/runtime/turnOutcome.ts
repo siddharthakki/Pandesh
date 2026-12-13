@@ -258,7 +258,18 @@ export function evaluateTurnOutcome(calls: readonly TurnToolCall[]): TurnOutcome
     if (/^operate_(?:act|send)$/.test(c.tool)) return classifyFinishedCall(c.tool, c) === 'performed' && /saved through the app's Save as dialog|File check: .* exists, [1-9]\d* bytes/.test(resultText(c.result));
     return false;
   };
+  // A save attempt in an app that failed (a shortcut the app ignored, a dialog that did not open) is recovered by a later save in
+  // the SAME app that wrote the file (final Notepad run 2026-12-13: Ctrl+N / File / Save as failed, save_as then saved and the
+  // reopen matched, and the turn said NOT DONE). Only an attempt that was itself a save; a failed send stays a failure.
+  const appOf = (c: TurnToolCall | undefined) => String((c?.args as { app?: unknown } | undefined)?.app ?? '').trim().toLowerCase();
+  const saveAttempt = (c: TurnToolCall | undefined) => /"(?:save_as|save as(?:\.\.\.)?|save|speichern(?: unter)?)"|"\^s"|"f12"|"\{f12\}"|\["ctrl","s"\]/i.test(JSON.stringify((c?.args as { steps?: unknown } | undefined)?.steps ?? []));
   const unrecovered = (list: string[]) => list.filter((tool) => {
+    if (/^operate_(?:act|send)$/.test(tool)) {
+      const at = lastIndex(tool);
+      const failedCall = calls[at];
+      if (!saveAttempt(failedCall)) return true;
+      return !calls.some((c, i) => i > at && producedAt(i) && /^operate_(?:act|send)$/.test(c.tool) && appOf(c) === appOf(failedCall));
+    }
     if (!PRODUCING.test(tool)) return true;
     if (/declin|did not approve|didn't approve|not approved/i.test(resultText(completed.get(tool)?.result))) return true;
     const at = lastIndex(tool);
