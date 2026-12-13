@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CuaDriverClient, createOperatorCapabilityAdapter, drawingArea, freshDocumentTitle, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
+import { CuaDriverClient, TEST_CHROME_FLAGS, createOperatorCapabilityAdapter, describeStep, drawingArea, forbiddenStepReason, freshDocumentTitle, newTabsSince, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
 import { groupsForText } from '../runtime/chatToolSelection';
 
 describe('drawing in Paint (owner run 2026-12-03)', () => {
@@ -267,5 +267,27 @@ describe('step aliases the model invents (runs 2026-12-13)', () => {
     const sent = JSON.stringify(d.calls.filter((c) => c.name === 'run_steps').map((c) => c.args));
     expect(sent).toContain('"tool":"type_text"');
     expect(sent).toMatch(/"keys":\["tab"\]|"key":"tab"/);
+  });
+});
+
+describe('Chrome tabs and File Explorer steps (live runs 2026-12-13)', () => {
+  it('a new tab is one no earlier address accounts for, each address counted once', () => {
+    const before = ['http://shop.test/upload?decoy=1', 'http://shop.test/'];
+    const rows = [{ url: 'http://shop.test/upload?decoy=1' }, { url: 'http://shop.test/' }, { url: 'http://shop.test/' }, { url: 'http://shop.test/files' }];
+    expect(newTabsSince(before, rows).map((r) => r.url)).toEqual(['http://shop.test/', 'http://shop.test/files']);
+    // A tab of the same site that existed before is never new, however its id was minted.
+    expect(newTabsSince(before, rows.slice(0, 2))).toEqual([]);
+    expect(newTabsSince([], [{ url: 'about:blank' }])).toHaveLength(1);
+  });
+
+  it('the test Chrome gets a local DevTools port so the driver attaches without a consent prompt', () => {
+    expect(TEST_CHROME_FLAGS).toContain('--remote-debugging-port=0');
+  });
+
+  it('open_folder, select and rename are File Explorer steps', () => {
+    expect(forbiddenStepReason({ action: 'open_folder', text: 'C:\\work\\archive' } as never)).toBeNull();
+    expect(forbiddenStepReason({ action: 'select', name: 'a.csv' } as never)).toBeNull();
+    expect(describeStep({ action: 'open_folder', text: 'C:\\work\\archive' } as never)).toBe('go to folder C:\\work\\archive');
+    expect(forbiddenStepReason({ action: 'teleport' } as never)).toMatch(/open_folder/);
   });
 });
