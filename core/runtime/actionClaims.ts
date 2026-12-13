@@ -208,7 +208,9 @@ const CATEGORIES: ActionClaimCategory[] = [
     object: /\b(?:pages?|views?|screens?|tabs?|sections?|menus?|panels?|dashboard|settings|board|connections)\b/i,
     verbs: 'opened|launched|displayed|switched|navigated|brought up|taken you|took you',
     exclude: /\b(?:cannot|can't|could\s*not|couldn't|unable|not|never|wasn't|was\s+not|please\s+open)\b/i,
-    tools: /^navigate_to$|^open_local_file$|^inspect_page$|^browser_open_site$/i,
+    // A tab or window opened inside an app Pandesh operates (run 2026-12-13: "opened Notepad and a new tab") is backed by the
+    // operator's own calls.
+    tools: /^navigate_to$|^open_local_file$|^inspect_page$|^browser_open_site$|^operate_open_app$|^operate_act$|^operate_open_file$/i,
     label: 'navigation',
   },
   {

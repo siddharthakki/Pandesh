@@ -125,3 +125,11 @@ describe('"I saved the file" after the app saved it (run 2026-12-13)', () => {
     expect(unsupportedActionClaim('I saved gruss.txt in the run20 folder.', ['operate_open_app', 'operate_act'])).not.toBeNull();
   });
 });
+
+describe('"opened Notepad and a new tab" after the operator did it (run 2026-12-13)', () => {
+  it('is backed by the operator calls, and still unbacked with no tool at all', async () => {
+    const { unsupportedActionClaim } = await import('../runtime/actionClaims');
+    expect(unsupportedActionClaim('I opened Notepad and opened a new tab.', ['operate_open_app', 'operate_act'])).toBeNull();
+    expect(unsupportedActionClaim('I opened a new tab.', [])).not.toBeNull();
+  });
+});
