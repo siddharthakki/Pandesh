@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CuaDriverClient, LINK_ACTION, TEST_CHROME_FLAGS, createOperatorCapabilityAdapter, describeStep, drawingArea, forbiddenStepReason, freshDocumentTitle, newTabsSince, normalizeBrowserSteps, resolveBrowserTarget, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
+import { CuaDriverClient, LINK_ACTION, explorerRequestRefusal, TEST_CHROME_FLAGS, createOperatorCapabilityAdapter, describeStep, drawingArea, forbiddenStepReason, freshDocumentTitle, newTabsSince, normalizeBrowserSteps, resolveBrowserTarget, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
 import { groupsForText } from '../runtime/chatToolSelection';
 
 describe('drawing in Paint (owner run 2026-12-03)', () => {
@@ -338,5 +338,15 @@ describe('links are navigation unless their words act (chat run 2026-12-13)', ()
   it('"Order form" is a page; "Place order", "Delete" and "Sign out" act', () => {
     for (const n of ['Order form', 'Downloads', 'Orders', 'Home']) expect(LINK_ACTION.test(n), n).toBe(false);
     for (const n of ['Place order', 'Delete account', 'Sign out', 'Buy now', 'Checkout', 'Pay invoice']) expect(LINK_ACTION.test(n), n).toBe(true);
+  });
+});
+
+describe('work the user asked for in File Explorer (chat run 2026-12-13)', () => {
+  const ask = 'Use File Explorer: open the incoming folder, copy the Q4 report into archive and rename the copy.';
+  it('a plain launch or a file tool in its place is refused with the way that works', () => {
+    expect(explorerRequestRefusal('open_app', { name: 'File Explorer' }, ask, [])).toMatch(/operate_open_app \{app: "explorer"/);
+    expect(explorerRequestRefusal('copy_file', { from: 'a', to: 'b' }, ask, [])).toMatch(/asked for this to be done in File Explorer/);
+    expect(explorerRequestRefusal('copy_file', { from: 'a', to: 'b' }, 'copy the Q4 report into archive', [])).toBeNull();
+    expect(explorerRequestRefusal('open_app', { name: 'Notepad' }, ask, [])).toBeNull();
   });
 });

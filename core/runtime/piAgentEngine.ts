@@ -36,6 +36,12 @@ const HANDOFF_FACTS = new Map<string, string>();
 /** The private part of those facts (memory, reminders): the child's public web query must not repeat it. */
 const HANDOFF_PRIVATE_FACTS = new Map<string, string[]>();
 /** The mission runner's side of the same channel: what earlier mission steps produced, for the step that runs next. */
+/** A reply that ends by asking whether to go on with work ("May I proceed?", "Shall I copy it now?"). */
+export function askedToProceed(reply: string): boolean {
+  const tail = reply.trim().slice(-400);
+  return /\b(?:may|shall|should|can) I (?:proceed|go ahead|continue|start|do (?:it|that|this)|copy|move|rename|submit|send|download|upload|save)\b[^?]*\?|\b(?:would|do) you (?:like|want) me to (?:proceed|go ahead|continue|do (?:it|that|this)|copy|move|rename|submit|download|upload|save)\b[^?]*\?|\bready to [^.?!]{0,80}\. (?:may|shall) I\b/i.test(tail);
+}
+
 export function setMissionHandoffFacts(attemptId: string, facts: { text: string; privateTexts: string[] } | null): void {
   if (!facts) { HANDOFF_FACTS.delete(attemptId); HANDOFF_PRIVATE_FACTS.delete(attemptId); return; }
   if (facts.text) HANDOFF_FACTS.set(attemptId, facts.text);
@@ -115,7 +121,7 @@ import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../dom
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
-import { operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
+import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
@@ -6896,6 +6902,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (!cloudTarget && /(?:click|press|type|enter|select|read)/i.test(requestText) && /(?:window|dialog|app)s+(?:titled|named|called)|(?:in|into|on)s+thes+[w .-]{1,40}s+(?:window|dialog|app)/i.test(requestText) && !/(?:open|launch|start)/i.test(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Call desktop_act directly with window set to part of its title (request_tools with group pc if it is not offered); do not list windows first unless the user asked which windows are open. Do not use open_app: it only starts apps and answers "not installed" for a window title.');
     if (!cloudTarget && !selectedWorkspace && asksToMakeOutsideChat(requestText) && ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t))) addTurnFact('ACT, DO NOT DRAW A CARD: call the tool for the step (image_generate, comfyui_generate_image, video_generate...). Pandesh itself shows the real approval card and waits for the click. Never write approval text, buttons or HTML yourself, and never say "please approve" instead of calling the tool.');
     if (selectedWorkspace && !cloudTarget && asksToMakeOutsideChat(requestText)) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, ...); Pandesh itself shows the approval card and waits for the click. Do not write "please approve this plan" or "would you like me to" instead of calling the tool, and do not say you cannot do it without approval.');
+    // Chat runs 2026-12-13: "Use File Explorer: ... copy ... rename" was answered "I cannot use File Explorer" or done with file tools.
+    if (!cloudTarget && availableToolNames.has('operate_open_app') && /\b(?:file explorer|windows explorer|(?:in|use|using|with|through) (?:the )?explorer)\b/i.test(requestText)) addTurnFact('FILE EXPLORER WORK: the user wants this done in File Explorer, where they can see it, and Pandesh can: operate_open_app {app: "explorer", folder: "<full path>"} opens a File Explorer window on that folder; operate_read {app: "explorer"} lists its files; operate_act {app: "explorer"} steps: {action: "select", name: "<file>"} selects one file (a click would open it), click "Copy", {action: "open_folder", text: "<full path>"} goes to another folder, click "Paste", {action: "rename", name: "<file>", text: "<new name>"}. Do not use copy_file or move_file for it, and do not say you cannot use File Explorer.');
     if (tools.some((t) => t.name === 'update_plan') && multiStepRequest(requestText)) addTurnFact(`SEVERAL STEPS: this request has ${multiStepRequest(requestText)} distinct steps. Call update_plan FIRST with one short step per part, then advance it as each part is done. The person watches the list.`);
     if (suppliesItsOwnData(requestText)) addTurnFact("DATA IN THE MESSAGE: the items, figures or text to work on are written in the user's message itself. Use exactly those. Do not look anything up with a tool and do not replace them with the user's stored tasks, files, mail or calendar.");
     if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
@@ -7430,6 +7438,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           if (shell) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName }, actor);
             return { block: true, reason: shell };
+          }
+        }
+        if (toolName === 'open_app' || toolName === 'copy_file' || toolName === 'move_file') {
+          const explorer = explorerRequestRefusal(toolName, (args ?? {}) as Record<string, unknown>, requestText, toolCallsRecorded);
+          if (explorer) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName, app: 'explorer' }, actor);
+            return { block: true, reason: explorer };
           }
         }
         if (toolName === 'open_app' || toolName === 'open_local_file') {
@@ -9051,6 +9066,20 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const again = lastAssistantTextFrom(floor);
       if (again && !isTruncationArtifact(again)) finalReply = again;
     }
+    // Asked instead of acting (chat run 2026-12-13: File Explorer was open on the folder and the right file found, then "May I
+    // proceed?" ended the turn). The user's message is the request; cards ask for whatever needs approval. One nudge, only when
+    // no card was declined this turn.
+    if (!cloudTarget && !signal?.aborted && finalReply && askedToProceed(finalReply) && toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_/.test(t.tool))
+      && !toolCallsRecorded.some((t) => /\b(?:you declined|declined by the user|the user declined|rejected by the user)\b/i.test(extractToolResultText(t.result)))) {
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'asked_instead_of_acting_nudged', {}, actor);
+      try {
+        const floor = agent.state.messages.length;
+        await promptWithinBudget('Pandesh: the user already asked for this in their message, so do not ask whether to proceed. Carry on now with the tool calls for the remaining steps; Pandesh itself shows the user a card and waits for any step that needs approval. Then report what was done, with what the tools returned.');
+        await agent.waitForIdle();
+        const again = lastAssistantTextFrom(floor);
+        if (again && !isTruncationArtifact(again)) finalReply = again;
+      } catch (err: any) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'asked_instead_of_acting_nudge_failed', { error: err?.message ?? String(err) }, actor); }
+    }
     // M1 deliverable ledger: what the request asked to exist, checked against the file system (audit S21: six files asked,
     // four written, "verified"). One "still missing" nudge, then whatever is still absent makes the turn PARTIAL.
     let deliverables: LedgerResult | null = null;
@@ -9395,7 +9424,7 @@ ${screenCorrection}`;
       if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:act|send)$/.test(t.tool) && /saved through the app's Save as dialog/.test(extractToolResultText(t.result)))) succeeded.push('operate_save_file');
       // A file Pandesh saved from its Chrome tab (download, measured on disk) or renamed in File Explorer (checked in the list)
       // supports "I downloaded / renamed the file" (chat run 2026-12-13: a real download was marked "no file change").
-      if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:browser_)?(?:act|send)$/.test(t.tool) && /^done: (?:download .* measured by Pandesh on disk|rename ".*" to ".*" \(File Explorer now lists)/m.test(extractToolResultText(t.result)))) succeeded.push('operate_save_file');
+      if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:browser_)?(?:act|send)$/.test(t.tool) && /^done: (?:download .* measured by Pandesh on disk|rename ".*" to ".*".* \(File Explorer now lists)/m.test(extractToolResultText(t.result)))) succeeded.push('operate_save_file');
       // A question about a hand-off that finished in an EARLIER turn ("what did the agent find?") is answered from that
       // turn's recorded delegate_to_agent result. It supports the attribution only when Core itself resolved this message
       // to that recorded hand-off; a claim of a new hand-off in this turn still needs one that ran now.

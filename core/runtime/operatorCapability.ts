@@ -165,6 +165,21 @@ export function operatorBypassRefusal(toolName: string, filePath: string, worksp
     : `NOT DONE (refused by Pandesh Core): the user asked for this in the app, and the app's Save did not produce ${abs}. Do not write the file yourself instead. Read the dialog with operate_read, fix the step and try again, or tell the user plainly what blocked it.`;
 }
 
+/**
+ * The user asked for the work in File Explorer (chat run 2026-12-13: "Use File Explorer ... copy it ... rename the copy" was
+ * done with open_app, which gives Pandesh no window to work in, and copy_file, which picked the wrong file unseen). Until the
+ * turn has opened Explorer for the work, a plain launch or a file tool in its place is refused with the way that works.
+ */
+export function explorerRequestRefusal(toolName: string, args: Record<string, unknown>, requestText: string, calls: Array<{ tool: string; args?: unknown; status?: string }>): string | null {
+  if (!/\b(?:file explorer|windows explorer|(?:in|use|using|with|through) (?:the )?explorer)\b/i.test(requestText)) return null;
+  const how = 'operate_open_app {app: "explorer", folder: "<full path of the folder>"}, then operate_act steps in that window: {action: "select", name: "<file>"}, click "Copy", {action: "open_folder", text: "<full path>"}, click "Paste", {action: "rename", name: "<file>", text: "<new name>"}';
+  if (toolName === 'open_app' && /explorer/i.test(String(args.name ?? args.app ?? ''))) return `NOT DONE (refused by Pandesh Core): open_app only launches File Explorer; Pandesh cannot work in that window. Use ${how}.`;
+  if (/^(?:copy_file|move_file)$/.test(toolName) && !calls.some((c) => c.tool === 'operate_act' && c.status === 'completed' && /explorer/i.test(String((c.args as Record<string, unknown> | undefined)?.app ?? '')))) {
+    return `NOT DONE (refused by Pandesh Core): the user asked for this to be done in File Explorer, where they can see it; ${toolName} is not that. Use ${how}.`;
+  }
+  return null;
+}
+
 /** Why a step may not run through operate_act (null when it may). Sending is only through operate_send. */
 export function routineStepRefusal(step: OperatorStep): string | null {
   const name = String(step.name ?? '').trim();
@@ -432,7 +447,7 @@ export class CuaDriverClient {
 }
 
 /** usersWindows: the app's windows that were already open before Pandesh launched it; they are never operated. */
-interface Grant { app: string; pid: number; exe: string; mainWindowId: number; usersWindows: Set<number>; hosted: boolean; lastUsed: number }
+interface Grant { app: string; pid: number; exe: string; mainWindowId: number; usersWindows: Set<number>; hosted: boolean; lastUsed: number; folder?: string }
 
 export interface OperatorCapabilityOptions {
   dataDir?: string;
@@ -678,6 +693,15 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const existing = grantsFor(ctx?.correlationId ?? 'default').get(appKey(app));
     if (existing) {
       const win = await liveWindow(existing, ctx?.signal);
+      // Pandesh's File Explorer window asked for another folder goes there (chat run 2026-12-13: "already open" answered with the
+      // incoming window, and the model renamed the source file there, believing it was in archive).
+      const wantFolder = String((call.arguments as Record<string, unknown>)?.folder ?? '').trim();
+      if (typeof win !== 'string' && isExplorerWindow(existing) && wantFolder && path.resolve(wantFolder).toLowerCase() !== String(existing.folder ?? '').toLowerCase()) {
+        const moved = await act({ ...call, name: 'operate_act', arguments: { app: 'explorer', steps: [{ action: 'open_folder', text: wantFolder }] } }, ctx, false);
+        return moved.status === 'succeeded'
+          ? { status: 'succeeded', exitCode: 0, resultCategory: 'operator_app_opened', output: `Pandesh's File Explorer window now shows ${path.resolve(wantFolder)} (it is the same window as before, so the earlier folder is no longer shown). Read it with operate_read {app: "explorer"}.`, normalizedArguments: { app: 'explorer', folder: path.resolve(wantFolder), reused: true } }
+          : moved;
+      }
       if (typeof win !== 'string') {
         existing.lastUsed = now();
         return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_app_opened', output: `${app} is already open for Pandesh (window "${String(win.title ?? '')}"); continue with operate_read / operate_act.`, normalizedArguments: { app, pid: existing.pid, exe: existing.exe, reused: true } };
@@ -787,7 +811,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     await new Promise((r) => setTimeout(r, 800));
     await showIfMinimized(Number(win.pid), Number(win.window_id), ctx?.signal);
     const others = new Set((await windowsOf(Number(win.pid), ctx?.signal)).map((w) => Number(w.window_id)).filter((id) => id !== Number(win!.window_id)));
-    grantsFor(ctx?.correlationId ?? 'default').set('explorer', { app: 'explorer', pid: Number(win.pid), exe: 'explorer.exe', mainWindowId: Number(win.window_id), usersWindows: new Set([...before, ...others]), hosted: false, lastUsed: now() });
+    grantsFor(ctx?.correlationId ?? 'default').set('explorer', { app: 'explorer', pid: Number(win.pid), exe: 'explorer.exe', mainWindowId: Number(win.window_id), usersWindows: new Set([...before, ...others]), hosted: false, lastUsed: now(), folder: full });
     return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_app_opened', output: `Opened File Explorer on ${full} (window "${String(win.title ?? '')}"). Read it with operate_read {app: "explorer"}. Steps: {action: "select", name: "<file name>"} selects one file without opening it; then click "Copy", go to another folder with {action: "open_folder", text: "<full path>"} and click "Paste"; {action: "rename", name: "<file name>", text: "<new name>"} renames it. A plain click on a file would open it and is refused.`, normalizedArguments: { app: 'explorer', folder: full, pid: Number(win.pid) } };
   }
 
@@ -937,7 +961,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   async function act(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean): Promise<ToolExecutionResult> {
     const g = grantOf(call, ctx);
     if (typeof g === 'string') return failure(g, 'operator_not_granted');
-    const steps = collapseSaveShortcuts(stepsOf((call.arguments as Record<string, unknown>)?.steps));
+    const parsed = collapseSaveShortcuts(stepsOf((call.arguments as Record<string, unknown>)?.steps));
+    // In File Explorer, copy / cut / paste are its toolbar buttons (chat run 2026-12-13: {action: "paste"} was refused as unknown).
+    const steps = isExplorerWindow(g) ? parsed.map((st) => (/^(?:copy|cut|paste)$/i.test(st.action) ? { ...st, action: 'click', role: 'button', name: st.action[0].toUpperCase() + st.action.slice(1).toLowerCase() } as OperatorStep : st)) : parsed;
     if (steps.length === 0) return failure('steps is empty', 'invalid_arguments');
     if (steps.length > MAX_STEPS) return failure(`at most ${MAX_STEPS} steps per call`, 'invalid_arguments');
     const roots = [sandbox, ...(ctx?.cwd ? [ctx.cwd] : [])];
@@ -999,15 +1025,25 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if (!fs.existsSync(dest) || !fs.statSync(dest).isDirectory()) { lines.push(`FAILED: ${describeStep(st)} — "${dest}" is not an existing folder`); ok = false; break; }
         const winId = Number(win.window_id);
         const addressBar = async () => (((await driver!.call('get_window_state', { pid: g.pid, window_id: winId, include_screenshot: false, tree_format: 'elements', max_elements: 800, timeout_ms: 6000 }, ctx?.signal)).structured.elements ?? []) as Array<{ element_token: string; role?: string; label?: string }>).find((e) => String(e.role ?? '').toLowerCase() === 'edit' && /^address bar$/i.test(String(e.label ?? '')));
-        const bar = await addressBar();
-        if (!bar) { lines.push(`FAILED: ${describeStep(st)} — File Explorer shows no Address Bar`); ok = false; break; }
-        await driver!.call('set_value', { element_token: bar.element_token, value: dest }, ctx?.signal);
-        const bar2 = await addressBar();
-        if (bar2) await driver!.call('press_key', { element_token: bar2.element_token, key: 'return' }, ctx?.signal);
         const want = `${path.basename(dest)} - File Explorer`.toLowerCase();
         let there = false;
-        for (let k = 0; k < 16 && !there; k++) { await new Promise((res) => setTimeout(res, 300)); const w2 = await liveWindow(g, ctx?.signal); there = typeof w2 !== 'string' && String(w2.title ?? '').toLowerCase() === want; }
+        let noBar = false;
+        // The Address Bar can open its suggestion list instead of going there (chat run 2026-12-13): close it and try once more.
+        for (let attempt = 0; attempt < 2 && !there; attempt++) {
+          if (attempt) { await driver!.call('run_steps', { pid: g.pid, window_id: winId, steps: [{ tool: 'press_key', args: { key: 'escape' } }] }, ctx?.signal, 15_000); await new Promise((res) => setTimeout(res, 400)); }
+          const bar = await addressBar();
+          if (!bar) { noBar = true; continue; }
+          noBar = false;
+          await driver!.call('set_value', { element_token: bar.element_token, value: dest }, ctx?.signal);
+          const bar2 = await addressBar();
+          if (bar2) await driver!.call('press_key', { element_token: bar2.element_token, key: 'return' }, ctx?.signal);
+          for (let k = 0; k < 16 && !there; k++) { await new Promise((res) => setTimeout(res, 300)); const w2 = await liveWindow(g, ctx?.signal); there = typeof w2 !== 'string' && String(w2.title ?? '').toLowerCase() === want; }
+        }
+        if (!there && noBar) { lines.push(`FAILED: ${describeStep(st)} — File Explorer shows no Address Bar`); ok = false; break; }
         if (!there) { lines.push(`FAILED: ${describeStep(st)} — the window did not change to ${dest}`); ok = false; break; }
+        g.folder = dest;
+        // The scratch stop closes this window by its title: record the new one.
+        writeLedger([{ kind: 'window', pid: g.pid, hwnd: winId, title: `${path.basename(dest)} - File Explorer`, exe: 'explorer.exe', source: 'operate_act' }]);
         lines.push(`done: File Explorer now shows ${dest}`);
         continue;
       }
@@ -1023,7 +1059,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           const after = await explorerItems(g.pid, Number(win.window_id), ctx?.signal);
           const sel = after.filter((x) => x.selected).map((x) => x.name);
           if (sel.length !== 1 || sel[0] !== item.name) { lines.push(`FAILED: ${describeStep(st)} — the selection is now ${sel.length ? sel.map((n) => `"${n}"`).join(', ') : 'empty'}`); ok = false; break; }
-          lines.push(`done: select "${item.name}" (the only selected file; nothing was opened)`);
+          lines.push(`done: select "${item.name}" in ${g.folder ?? String(win.title ?? '')} (the only selected file; nothing was opened)`);
           continue;
         }
         const newName = String(st.text ?? '').trim();
@@ -1034,7 +1070,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         let renamed = false;
         for (let k = 0; k < 10 && !renamed; k++) { await new Promise((res) => setTimeout(res, 300)); const now2 = await explorerItems(g.pid, Number(win.window_id), ctx?.signal); renamed = now2.some((x) => x.name === newName) && !now2.some((x) => x.name === item.name); }
         if (!renamed) { lines.push(`FAILED: ${describeStep(st)} — File Explorer does not show "${newName}" (the rename did not happen)`); ok = false; break; }
-        lines.push(`done: rename "${item.name}" to "${newName}" (File Explorer now lists "${newName}")`);
+        lines.push(`done: rename "${item.name}" to "${newName}" in ${g.folder ?? String(win.title ?? '')} (File Explorer now lists "${newName}")`);
         continue;
       }
       // Text with no control named, that is not a file path, while a Save as / Open dialog is in front: it is meant for the
