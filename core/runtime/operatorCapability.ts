@@ -1495,9 +1495,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       for (const w of await candidateWindows()) {
         const b = await bindOnce(w);
         if (typeof b === 'string') continue;
-        const fresh = newTabsSince(before.get(Number(w.window_id)) ?? [], b.tabs).filter((t) => onSite(String(t.url ?? ''), site));
+        const prev = before.get(Number(w.window_id)) ?? [];
+        const changed = newTabsSince(prev, b.tabs);
+        const fresh = changed.filter((t) => onSite(String(t.url ?? ''), site));
         const exact = fresh.filter((t) => String(t.url ?? '') === url);
-        const pick = exact.length === 1 ? exact[0] : fresh.length === 1 ? fresh[0] : null;
+        // Only a tab that is really new counts: the window must have gained a tab, and every changed address must be one of
+        // the gained ones (mission run 2026-12-13: the tab that existed before showed the new address and was taken for
+        // Pandesh's; a tab of the user's that navigated is never Pandesh's).
+        const grew = b.tabs.length - prev.length;
+        const pick = grew < 1 || changed.length > grew ? null : exact.length === 1 ? exact[0] : fresh.length === 1 ? fresh[0] : null;
+        if (!pick && grew < 1 && fresh.length) unclear = ' (a tab that was already open now shows that address; Pandesh does not take it for its own)';
         if (pick) { found = { win: w, targetId: b.targetId, tab: pick, all: b.tabs }; break; }
         if (fresh.length > 1) unclear = ` (${fresh.length} new tabs of ${site} appeared and Pandesh could not tell which is its own)`;
       }
