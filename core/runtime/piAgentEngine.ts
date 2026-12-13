@@ -113,7 +113,7 @@ import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../dom
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
-import { operatorBypassRefusal } from './operatorCapability';
+import { operatorBypassRefusal, operatorSavePaths } from './operatorCapability';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
@@ -7407,7 +7407,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
         // The user asked for the work in an app and the turn already aimed a save step at this file: no write_file in its place.
         if (toolName === 'write_file') {
-          const bypass = operatorBypassRefusal(toolName, String((args as Record<string, unknown>)?.filePath ?? (args as Record<string, unknown>)?.path ?? ''), selectedWorkspace ?? null, toolCallsRecorded);
+          const bypass = operatorBypassRefusal(toolName, String((args as Record<string, unknown>)?.filePath ?? (args as Record<string, unknown>)?.path ?? ''), selectedWorkspace ?? null, toolCallsRecorded, requestText);
           if (bypass) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName }, actor);
             return { block: true, reason: bypass };
@@ -9002,7 +9002,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const writtenFilesNow = () => toolCallsRecorded
         .filter((t) => t.status === 'completed' && t.tool === 'write_file' && !(t.result as { isError?: boolean } | undefined)?.isError)
         .map((t) => String((t.args as { filePath?: string } | undefined)?.filePath ?? ''))
-        .filter(Boolean).map((p) => path.resolve(selectedWorkspace, p));
+        .filter(Boolean).map((p) => path.resolve(selectedWorkspace, p))
+        // A file an app saved through its own Save dialog (operate_act / operate_send) is this turn's output too, when it is on disk
+        // (run 2026-12-13: Notepad saved how-are-you.txt, verified on disk, and the ledger still said "Missing").
+        .concat(operatorSavePaths(toolCallsRecorded.filter((t) => t.status === 'completed'))
+          .map((p) => path.resolve(p)).filter((p) => fs.existsSync(p)));
       // A resumed or escalated attempt continues the SAME request: files its predecessors wrote count, and "fresh" is measured
       // from the first attempt of the chain (review finding: the replay guard refuses re-writes the ledger would demand).
       const chain = predecessorChain(db, attemptId);

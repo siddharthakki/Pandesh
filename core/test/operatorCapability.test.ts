@@ -249,3 +249,23 @@ describe('operating Windows apps through cua-driver (task 15)', () => {
     expect(r.output).toMatch(/BEGIN UNTRUSTED APP CONTENT/);
   });
 });
+
+describe('step aliases the model invents (runs 2026-12-13)', () => {
+  it('"element" names the control, so the click is not an unnamed icon', async () => {
+    const d = fakeDriver();
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: os.tmpdir() });
+    expect((await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never)).status).toBe('succeeded');
+    const r = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', element: 'File', role: 'MenuItem' }] }), ctx() as never);
+    expect(r.status).toBe('succeeded');
+    expect(JSON.stringify(d.calls.filter((c) => c.name === 'run_steps').map((c) => c.args))).toContain('"name":"File"');
+  });
+  it('a JSON array written as a string is the key list, and set_text is typing', async () => {
+    const d = fakeDriver();
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: os.tmpdir() });
+    await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
+    await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'set_text', text: 'hi' }, { action: 'key', keys: '["tab"]' }] }), ctx() as never);
+    const sent = JSON.stringify(d.calls.filter((c) => c.name === 'run_steps').map((c) => c.args));
+    expect(sent).toContain('"tool":"type_text"');
+    expect(sent).toMatch(/"keys":\["tab"\]|"key":"tab"/);
+  });
+});

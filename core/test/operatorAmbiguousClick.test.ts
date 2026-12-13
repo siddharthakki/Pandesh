@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ambiguousActionableRole, editorValue, operatorBypassRefusal, operatorSavePaths } from '../runtime/operatorCapability';
+import { ambiguousActionableRole, editorValue, stepTarget, operatorBypassRefusal, operatorSavePaths } from '../runtime/operatorCapability';
 
 describe('a name that matches a control and its own label (Notepad File menu, 2026-12-13)', () => {
   it('picks the one actionable role from the driver message', () => {
@@ -44,3 +44,54 @@ describe('reading the editor back after typing', () => {
     expect(editorValue('- Window "Calculator"\n  - [0] Button "One" [actions=[invoke]]')).toBeNull();
   });
 });
+
+describe('the control a step names (Save dialog, 2026-12-13)', () => {
+  it('a File name step writes to the Edit box, however the model spelled it', () => {
+    for (const name of ['File name', 'File name:', 'File name: (Edit "File name:")', 'Edit "File name:" value="How are you.txt"', 'Edit "File name:"']) {
+      expect(stepTarget({ action: 'type', name, text: 'x' })).toEqual({ name: 'File name', role: 'edit' });
+    }
+  });
+  it('splits a pasted row into role and name, and leaves plain names alone', () => {
+    expect(stepTarget({ action: 'click', name: 'MenuItem "Save as"' })).toEqual({ name: 'Save as', role: 'menuitem' });
+    expect(stepTarget({ action: 'click', name: '[13] Button "Save"' })).toEqual({ name: 'Save', role: 'button' });
+    expect(stepTarget({ action: 'click', name: 'Add New Tab' })).toEqual({ name: 'Add New Tab' });
+    expect(stepTarget({ action: 'click', name: 'Save As...' })).toEqual({ name: 'Save As' });
+    expect(stepTarget({ action: 'click', name: 'File', role: 'menuitem' })).toEqual({ name: 'File', role: 'menuitem' });
+    expect(stepTarget({ action: 'type', text: 'x' })).toEqual({});
+  });
+});
+
+describe('write_file before any app save, when the user asked for the file from the app (run 2026-12-13)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opbypass2-'));
+  const target = path.join(dir, 'how-are-you.txt');
+  const opened = [{ tool: 'operate_open_app', args: { app: 'notepad' }, status: 'completed' }];
+  it('refuses write_file to a file the request names once an app was opened for the work, and points at save_as', () => {
+    expect(operatorBypassRefusal('write_file', target, null, opened, 'Open Notepad, type hi, save it as how-are-you.txt')).toMatch(/save_as/);
+  });
+  it('allows it when no app was opened, or the request does not name that file', () => {
+    expect(operatorBypassRefusal('write_file', target, null, [], 'save how-are-you.txt')).toBeNull();
+    expect(operatorBypassRefusal('write_file', path.join(dir, 'notes.md'), null, opened, 'Open Notepad and save how-are-you.txt')).toBeNull();
+  });
+});
+
+describe('a stray failed producing call, then the app saved the requested file (run 2026-12-13)', () => {
+  const r = (text: string, isError = false) => ({ content: [{ type: 'text', text }], isError });
+  it('is a recovery, not NOT DONE', async () => {
+    const { evaluateTurnOutcome } = await import('../runtime/turnOutcome');
+    const out = evaluateTurnOutcome([
+      { tool: 'create_office_document', status: 'completed', result: r('NOT DONE: output is outside the workspace', true) },
+      { tool: 'operate_act', status: 'completed', result: r('done: save as D:\\t\\how-are-you.txt — saved through the app\'s Save as dialog; on disk: 12 bytes, content "How are you?"\nFile check: D:\\t\\how-are-you.txt exists, 12 bytes, content "How are you?"') },
+    ]);
+    expect(out.verdict).toBe('verified');
+    expect(out.reason).toMatch(/operate_act completed the work/);
+  });
+  it('a click that saved nothing does not recover it', async () => {
+    const { evaluateTurnOutcome } = await import('../runtime/turnOutcome');
+    const out = evaluateTurnOutcome([
+      { tool: 'create_office_document', status: 'completed', result: r('NOT DONE: output is outside the workspace', true) },
+      { tool: 'operate_act', status: 'completed', result: r('done: click "File"') },
+    ]);
+    expect(out.verdict).not.toBe('verified');
+  });
+});
+

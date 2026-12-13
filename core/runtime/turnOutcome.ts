@@ -247,19 +247,28 @@ export function evaluateTurnOutcome(calls: readonly TurnToolCall[]): TurnOutcome
   // Real-world challenge T13: OpenCode produced nothing (NOT DONE), then the turn wrote and opened the file itself, and
   // the reply still ended "the requested work did not happen". A producing step that did not work, followed later by a
   // producing step that did, is a recovery. A declined approval is never "recovered": the person said no.
-  const PRODUCING = /^(?:write_file|propose_file_change|propose_text_edit|delegate_to_opencode|delegate_to_coding_agent|delegate_to_agent)$/;
+  // An app that saved the file through its own Save dialog (operate_act / operate_send with a save step that succeeded) produced
+  // it too (run 2026-12-13: a stray create_office_document failed, then Notepad saved the requested file, and the turn said NOT DONE).
+  const PRODUCING = /^(?:write_file|propose_file_change|propose_text_edit|delegate_to_opencode|delegate_to_coding_agent|delegate_to_agent|create_office_document)$/;
   const lastIndex = (tool: string) => { for (let i = calls.length - 1; i >= 0; i -= 1) if (calls[i].tool === tool && calls[i].status !== 'running') return i; return -1; };
+  const producedAt = (i: number) => {
+    const c = calls[i];
+    if (!c || c.status === 'running') return false;
+    if (PRODUCING.test(c.tool)) return classifyFinishedCall(c.tool, c) === 'performed';
+    if (/^operate_(?:act|send)$/.test(c.tool)) return classifyFinishedCall(c.tool, c) === 'performed' && /saved through the app's Save as dialog|File check: .* exists, [1-9]\d* bytes/.test(resultText(c.result));
+    return false;
+  };
   const unrecovered = (list: string[]) => list.filter((tool) => {
     if (!PRODUCING.test(tool)) return true;
     if (/declin|did not approve|didn't approve|not approved/i.test(resultText(completed.get(tool)?.result))) return true;
     const at = lastIndex(tool);
-    return !performed.some((p) => PRODUCING.test(p) && lastIndex(p) > at);
+    return !calls.some((_, i) => i > at && producedAt(i));
   });
   const recovered = [...refused, ...failed].filter((t) => !unrecovered([t]).length);
   if (recovered.length > 0 && unrecovered(refused).length === 0 && unrecovered(failed).length === 0) {
     return {
       verdict: 'verified',
-      reason: `${recovered.join(', ')} did not work, then ${performed.filter((p) => PRODUCING.test(p)).join(', ')} completed the work (recovered)`,
+      reason: `${recovered.join(', ')} did not work, then ${[...new Set(calls.filter((_, i) => producedAt(i)).map((c) => c.tool))].join(', ')} completed the work (recovered)`,
       performed,
       refused,
       failed,

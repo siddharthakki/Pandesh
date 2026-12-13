@@ -68,5 +68,20 @@ describe.skipIf(!live)('live: Calculator through the private cua-driver', () => 
     ] }), nctx);
     console.log('[live] saved:', saved.output.slice(0, 1800));
     expect(fs.readFileSync(target, 'utf8')).toBe('How are you?');
+    // The harness route: one save_as step does the whole dialog and reports what is on disk.
+    const second = path.join(dir, `how-are-you-b-${Date.now()}.txt`);
+    await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'Add New Tab' }, { action: 'type', text: 'Wie geht es dir? äöü' }] }), nctx);
+    const viaSaveAs = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'save_as', text: second }] }), nctx);
+    console.log('[live] save_as:', viaSaveAs.output.slice(0, 600));
+    expect(viaSaveAs.status).toBe('succeeded');
+    expect(fs.readFileSync(second, 'utf8')).toBe('Wie geht es dir? äöü');
+    // Reopen it in the app and compare what the app shows with the disk.
+    const reopened = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'open_file', text: second }] }), nctx);
+    console.log('[live] reopen:', reopened.output.slice(0, 400));
+    expect(reopened.status).toBe('succeeded');
+    expect(reopened.output).toMatch(/exactly what is on disk/);
+    // Outside the allowed folders is refused before anything happens.
+    const outside = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'open_file', text: 'C:\\Windows\\win.ini' }] }), nctx);
+    expect(outside.status).toBe('failed');
   }, 180_000);
 });
