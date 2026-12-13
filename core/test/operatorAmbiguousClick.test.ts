@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ambiguousActionableRole, editorValue, operatorShellBypassRefusal, stepTarget, operatorBypassRefusal, operatorSavePaths } from '../runtime/operatorCapability';
+import { ambiguousActionableRole, editorValue, operatorShellBypassRefusal, reapLauncherStub, stepTarget, operatorBypassRefusal, operatorSavePaths } from '../runtime/operatorCapability';
 
 describe('a name that matches a control and its own label (Notepad File menu, 2026-12-13)', () => {
   it('picks the one actionable role from the driver message', () => {
@@ -131,5 +131,23 @@ describe('"opened Notepad and a new tab" after the operator did it (run 2026-12-
     const { unsupportedActionClaim } = await import('../runtime/actionClaims');
     expect(unsupportedActionClaim('I opened Notepad and opened a new tab.', ['operate_open_app', 'operate_act'])).toBeNull();
     expect(unsupportedActionClaim('I opened a new tab.', [])).not.toBeNull();
+  });
+});
+
+describe('a save_as step names its file for the ledger (pass 1, 2026-12-13)', () => {
+  it('is one of the turn\'s save paths', () => {
+    expect(operatorSavePaths([{ tool: 'operate_act', args: { steps: [{ action: 'save_as', text: 'D:\\t\\how-are-you-p1.txt' }] } }])).toEqual(['d:/t/how-are-you-p1.txt']);
+  });
+});
+
+describe('the launcher stub a launch leaves behind (2026-12-13)', () => {
+  it('ends only the same program, with no window, by its pid', async () => {
+    const killed: number[] = [];
+    const kill = (p: number) => { killed.push(p); };
+    expect(await reapLauncherStub(10, 'Notepad.exe', async () => true, { image: () => 'Notepad.exe', kill })).toBe(true);
+    expect(await reapLauncherStub(11, 'Notepad.exe', async () => false, { image: () => 'Notepad.exe', kill })).toBe(false);
+    expect(await reapLauncherStub(12, 'Notepad.exe', async () => true, { image: () => 'explorer.exe', kill })).toBe(false);
+    expect(await reapLauncherStub(13, 'Notepad.exe', async () => true, { image: () => null, kill })).toBe(false);
+    expect(killed).toEqual([10]);
   });
 });

@@ -184,3 +184,14 @@ describe('open_app: "opened" is only said after Windows shows the process', () =
     expect(result.text).toContain('access denied');
   });
 });
+
+describe('apps are started through the Windows shell, not as children of Pandesh (2026-12-13 port leak)', () => {
+  it('maps built-ins to their System32 program or URI, and a program file to itself', async () => {
+    const { builtinShellArgs, resolveAppTarget } = await import('../runtime/appLaunch');
+    const t = (n: string) => resolveAppTarget(n, null) as never;
+    expect(builtinShellArgs(t('notepad'), 'C:\\Windows')).toEqual(['C:\\Windows\\System32\\notepad.exe']);
+    expect(builtinShellArgs(t('settings'), 'C:\\Windows')).toEqual(['ms-settings:']);
+    expect(builtinShellArgs(t('file explorer'), 'C:\\Windows')).toEqual([]);
+    expect(builtinShellArgs({ ok: true, builtin: false, name: 'X', file: 'C:\\Apps\\x.exe', process: 'x.exe', source: 'start_menu' } as never)).toEqual(['C:\\Apps\\x.exe']);
+  });
+});

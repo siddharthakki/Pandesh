@@ -99,18 +99,25 @@ export const countProcesses: ProcessCounter = (imageName) => new Promise((resolv
   });
 });
 
+/** What Explorer is given to start an app: a built-in's System32 program or settings URI, or the program file. */
+export function builtinShellArgs(target: Extract<AppTarget, { ok: true }>, systemRoot = 'C:\\Windows'): string[] {
+  if (!target.builtin) return [target.file];
+  if (/^explorer\.exe$/i.test(target.start)) return [];
+  if (/^[a-z-]+:$/i.test(target.start)) return [target.start];
+  return [path.join(systemRoot, 'System32', target.start)];
+}
+
 export type AppStarter = (target: Extract<AppTarget, { ok: true }>) => void;
 
 /** Hands the app to Windows, detached and without arguments. Throws only when Windows refuses to start the launcher. */
 export const startApp: AppStarter = (target) => {
   const systemRoot = process.env.SystemRoot || 'C:\\Windows';
-  // Built-ins go through the shell's own "start" (it knows the Store versions of Notepad, Paint and Calculator); the
-  // name comes from the fixed table above, never from the request. A program file goes to Explorer, as a double-click.
-  const [bin, argv] = target.builtin
-    ? [path.join(systemRoot, 'System32', 'cmd.exe'), ['/d', '/c', 'start', '""', target.start]]
-    : [path.join(systemRoot, 'explorer.exe'), [target.file]];
-  // Verbatim for cmd: Node would otherwise escape the empty window title ("") that "start" needs as its first argument.
-  const child = cp.spawn(bin, argv, { detached: true, stdio: 'ignore', windowsHide: target.builtin, windowsVerbatimArguments: target.builtin, env: createPandeshSecretFreeEnvironment() });
+  // Everything goes to the Windows shell, as a double-click: Explorer hands it to the desktop's own launcher and exits, so
+  // the app is NOT a child of Pandesh and inherits none of its handles (2026-12-13: Notepad started through "cmd /c start"
+  // held a copy of the scratch instance's debugging socket, and port 9481 stayed taken after that instance was stopped).
+  // Built-in names come from the fixed table above, never from the request.
+  const argv = builtinShellArgs(target, systemRoot);
+  const child = cp.spawn(path.join(systemRoot, 'explorer.exe'), argv, { detached: true, stdio: 'ignore', env: createPandeshSecretFreeEnvironment() });
   child.on('error', () => { /* a failed start shows up as "no process appeared" below */ });
   child.unref();
 };

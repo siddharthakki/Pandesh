@@ -90,7 +90,7 @@ export function operatorSavePaths(calls: Array<{ tool: string; args?: unknown }>
     if (!Array.isArray(steps)) continue;
     for (const st of steps as Array<Record<string, unknown>>) {
       const text = String(st?.text ?? '').trim();
-      if ((st?.action === 'type' || st?.action === 'set_value') && SAVE_PATH_TEXT.test(text)) out.add(text.replace(/\\/g, '/').toLowerCase());
+      if ((st?.action === 'type' || st?.action === 'set_value' || st?.action === 'save_as') && SAVE_PATH_TEXT.test(text)) out.add(text.replace(/\\/g, '/').toLowerCase());
     }
   }
   return [...out];
@@ -170,6 +170,25 @@ export function freshDocumentTitle(title: string, app: string): boolean {
   const a = app.trim().toLowerCase().replace(/\.exe$/, '');
   if (t.toLowerCase() === a || t.toLowerCase().startsWith(`${a} -`) || t.toLowerCase().startsWith(`${a} –`)) return true;
   return /^(?:untitled|unbenannt|new|neu|document\d*|dokument\d*|book\d*|mappe\d*|presentation\d*|pr(?:ä|ae)sentation\d*)\b/i.test(t);
+}
+
+/** The image name Windows shows for a pid ("Notepad.exe"), or null. */
+function imageNameOf(pid: number): string | null {
+  if (process.platform !== 'win32') return null;
+  const r = spawnSync('tasklist.exe', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { windowsHide: true, encoding: 'utf8', timeout: 10_000 });
+  const m = /^"([^"]+)"/.exec(String(r.stdout ?? '').trim());
+  return m ? m[1] : null;
+}
+
+/**
+ * Ends a launcher process the operator itself started, when it is the same program as the window it handed over and has no
+ * window of its own. Returns whether it was ended. Never touches another program or a process with a window.
+ */
+export async function reapLauncherStub(launchPid: number, exe: string, hasNoWindow: (pid: number) => Promise<boolean>, deps: { image?: (pid: number) => string | null; kill?: (pid: number) => void } = {}): Promise<boolean> {
+  const image = (deps.image ?? imageNameOf)(launchPid);
+  if (!image || image.toLowerCase() !== path.basename(exe).toLowerCase()) return false;
+  if (!(await hasNoWindow(launchPid))) return false;
+  try { (deps.kill ?? ((p) => process.kill(p)))(launchPid); return true; } catch { return false; }
 }
 
 export function resolveCuaDriverBin(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -481,6 +500,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // restored the owner's tabs into the launched window and Pandesh typed into audit_and_wow_ui_proposal.md). Only a window
     // showing a new, untitled document, or just the app itself ("Calculator"), is operated.
     const exe = String(main.app_name ?? app);
+    // The process this launch started may be only a launcher (Windows 11 Notepad's stub) that handed the window to another
+    // process and then stays alive with no window, one per launch (2026-12-13). It is Pandesh's own: end it, by its exact pid,
+    // when it is the same program and shows no window at all.
+    if (launchPid && launchPid !== pid && !ownPids.has(launchPid)) {
+      await reapLauncherStub(launchPid, exe, async (p) => (await windowsOf(p, ctx?.signal)).length === 0);
+    }
     if (ownPids.has(pid) || NEVER_OPERATED_APP.test(appKey(exe)) || /^\s*Pandesh\b/.test(String(main.title ?? ''))) {
       return failure(`${exe} is never operated by Pandesh`, 'operator_app_forbidden');
     }
