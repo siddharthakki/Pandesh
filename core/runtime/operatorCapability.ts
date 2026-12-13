@@ -385,6 +385,8 @@ const MODIFIER = /^(?:ctrl|control|alt|shift|win|cmd|meta|super)$/i;
  */
 export function keyChord(spec: string): string[] {
   const t = spec.trim();
+  // "{ctrl}{s}": braces around each key of one chord (final Notepad run 2026-12-13).
+  if (/^(?:\{[^{}]+\}){2,}$/.test(t)) return [...t.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1].trim().toLowerCase());
   if (/^[\^+%]./.test(t)) return shortcutKeys(t);
   if (/^[^+\s]+(?:\s*\+\s*[^+\s]+)+$/.test(t)) return t.split(/\s*\+\s*/).map((k) => k.replace(/^\{|\}$/g, '').toLowerCase());
   return [t.replace(/^\{|\}$/g, '').toLowerCase()];
@@ -395,12 +397,45 @@ export function keyChord(spec: string): string[] {
  * sequence of chords pressed one after another. Exported for tests.
  */
 export function keySequence(list: string[]): string[][] {
-  const items = list.map(String).map((k) => k.trim()).filter(Boolean);
+  // An element that is itself a JSON list (["[\"ctrl\",\"s\"]"]) is that list.
+  const flat = list.map(String).flatMap((k) => (jsonKeyList(k.trim()) ?? [k]));
+  if (flat.length !== list.length) return keySequence(flat);
+  const items = flat.map((k) => k.trim()).filter(Boolean);
   if (!items.length) return [];
   const plain = items.every((k) => !/^[\^+%]./.test(k) && !/.\+./.test(k));
   // ["ctrl","s"] / ["ctrl","shift","s"]: modifiers then one key, pressed together.
   if (plain && items.length > 1 && items.slice(0, -1).every((k) => MODIFIER.test(k)) && !MODIFIER.test(items[items.length - 1])) return [items.map((k) => k.toLowerCase())];
   return items.map(keyChord);
+}
+
+/** A Save / Save as shortcut, or a click on Save / Save as: the steps after it are meant for the save dialog. */
+function isSaveIntent(s: OperatorStep | undefined): boolean {
+  if (!s) return false;
+  const keys = (s.keys?.length ? s.keys : s.key !== undefined ? [s.key] : []).map((k) => String(k).trim().toLowerCase().replace(/^\{|\}$/g, ''));
+  if ((s.action === 'key' || s.action === 'hotkey') && (keys.join('+') === 'f12' || keys.join('+') === 'ctrl+s' || keys.join('+') === 'ctrl+shift+s')) return true;
+  return s.action === 'click' && /^(?:save|save as|save as\.\.\.|speichern|speichern unter)$/i.test(String(s.name ?? '').trim());
+}
+
+/**
+ * "Save shortcut, type the full path, Enter" is one save_as step (final Notepad run 2026-12-13: F12 never reached the app in the
+ * background, and the path was typed into the document). The save is then done by Pandesh's own dialog handling. Exported for tests.
+ */
+export function collapseSaveShortcuts(steps: OperatorStep[]): OperatorStep[] {
+  const out: OperatorStep[] = [];
+  for (let i = 0; i < steps.length; i++) {
+    const next = steps[i + 1];
+    const path = String(next?.text ?? '').trim();
+    // Keyboard shortcuts only: a click on Save as opens the dialog itself and the steps after it already go there.
+    if (isSaveIntent(steps[i]) && steps[i].action !== 'click' && next && (next.action === 'type' || next.action === 'set_value') && (!next.name || /file ?name/i.test(next.name)) && SAVE_PATH_TEXT.test(path)) {
+      out.push({ action: 'save_as', text: path });
+      i += 1;
+      const after = steps[i + 1];
+      if (after && after.action === 'key' && /^(?:enter|return)$/i.test(String(after.key ?? '').trim())) i += 1;
+      continue;
+    }
+    out.push(steps[i]);
+  }
+  return out;
 }
 
 export function stepsOf(raw: unknown): OperatorStep[] {
@@ -749,7 +784,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   async function act(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean): Promise<ToolExecutionResult> {
     const g = grantOf(call, ctx);
     if (typeof g === 'string') return failure(g, 'operator_not_granted');
-    const steps = stepsOf((call.arguments as Record<string, unknown>)?.steps);
+    const steps = collapseSaveShortcuts(stepsOf((call.arguments as Record<string, unknown>)?.steps));
     if (steps.length === 0) return failure('steps is empty', 'invalid_arguments');
     if (steps.length > MAX_STEPS) return failure(`at most ${MAX_STEPS} steps per call`, 'invalid_arguments');
     const roots = [sandbox, ...(ctx?.cwd ? [ctx.cwd] : [])];
@@ -884,6 +919,14 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         observed = res.note;
         if (!res.ok) { ok = false; break; }
         continue;
+      }
+      // A full file path typed into a document right after a save shortcut or before Enter was meant for a Save dialog that is
+      // not open: it would end up as document text (final Notepad run 2026-12-13). Nothing is typed.
+      const typedPath = String(steps[i].text ?? '').trim();
+      if (steps[i].action === 'type' && !steps[i].name && SAVE_PATH_TEXT.test(typedPath) && / - /.test(String(win.title ?? ''))
+        && (isSaveIntent(steps[i - 1]) || (steps[i + 1]?.action === 'key' && /^(?:enter|return)$/i.test(String(steps[i + 1]?.key ?? '').trim())))) {
+        lines.push(`FAILED: ${describeStep(steps[i])} — no Save dialog is open, so this path would be typed into the document; nothing was typed. To save, use ONE step {action: "save_as", text: "${typedPath.replace(/\\/g, '\\\\')}"}`);
+        ok = false; break;
       }
       let ds = toDriver(steps[i]);
       // A full file path with no control named, in a dialog (its title has no "document - App" form), is the File name box: write

@@ -257,3 +257,24 @@ describe('test runs record the processes the operator launched (2026-12-13)', ()
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
+
+import { collapseSaveShortcuts } from '../runtime/operatorCapability';
+describe('a save shortcut followed by a path is one save (final Notepad run 2026-12-13: the path went into the document)', () => {
+  it('collapses F12 / ctrl+s / a Save click, the path and Enter into save_as', () => {
+    const steps = stepsOf([{ action: 'key', keys: ['{F12}'] }, { action: 'type', text: 'D:\\x\\a.txt' }, { action: 'key', key: 'enter' }]);
+    expect(collapseSaveShortcuts(steps)).toEqual([{ action: 'save_as', text: 'D:\\x\\a.txt' }]);
+    expect(collapseSaveShortcuts(stepsOf([{ action: 'key', keys: '^s' }, { action: 'type', text: 'D:\\x\\a.txt' }]))).toEqual([{ action: 'save_as', text: 'D:\\x\\a.txt' }]);
+    expect(collapseSaveShortcuts(stepsOf([{ action: 'type', text: 'hello' }, { action: 'key', key: 'enter' }]))).toHaveLength(2);
+  });
+  it('reads {ctrl}{s} and a JSON list inside a list as one chord', () => {
+    expect(keySequence(['{ctrl}{s}'])).toEqual([['ctrl', 's']]);
+    expect(keySequence(['["ctrl","s"]'])).toEqual([['ctrl', 's']]);
+  });
+});
+
+describe('a click on Save as keeps its own flow (live test 2026-12-13)', () => {
+  it('does not collapse File > Save as clicks', () => {
+    const steps = stepsOf([{ action: 'click', name: 'File' }, { action: 'click', name: 'Save as' }, { action: 'type', text: 'D:\\x\\a.txt' }, { action: 'key', key: 'enter' }]);
+    expect(collapseSaveShortcuts(steps)).toHaveLength(4);
+  });
+});
