@@ -1334,7 +1334,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   // each of Pandesh's tabs keeps the ids it was found with, and a new tab is told apart by comparing the window's tab list
   // with the last one (others = the addresses of the tabs that are not Pandesh's).
   interface PandeshTab { targetId: string; tabId: string; url: string; title: string }
-  interface ChromeTab { site: string; pid: number; windowId: number; tabs: PandeshTab[]; current: string; others: string[]; lastUsed: number; labels: Map<string, string>; refs: Set<string>; fields: Map<string, { name: string; value: string }>; links: Map<string, string>; roles: Map<string, string>; refPage?: string }
+  interface ChromeTab { site: string; pid: number; windowId: number; tabs: PandeshTab[]; current: string; others: string[]; lastUsed: number; labels: Map<string, string>; refs: Set<string>; fields: Map<string, { name: string; value: string }>; links: Map<string, string>; roles: Map<string, string>; fileInputs: Map<string, string>; refPage?: string }
   const chromeTabs = new Map<string, ChromeTab>();
   const siteOf = (url: string): string | null => { try { const u = new URL(url); return /^https?:$/.test(u.protocol) ? u.hostname.toLowerCase().replace(/^www\./, '') : null; } catch { return null; } };
   const onSite = (url: string, site: string) => { const h = siteOf(url); return !!h && (h === site || h.endsWith(`.${site}`)); };
@@ -1347,7 +1347,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   const testProfile = (): string | null => { const p = process.env.PANDESH_OPERATOR_CHROME_PROFILE?.trim(); return p && path.isAbsolute(p) ? p : null; };
 
   /** One line per element that has a name or value: `[p1:12] link "Title" -> href`. Nameless containers are skipped. */
-  function outlineLines(structured: Record<string, unknown>, labels: Map<string, string>, seen = new Set<string>(), fields?: Map<string, { name: string; value: string }>, roles?: Map<string, string>, links?: Map<string, string>): string[] {
+  function outlineLines(structured: Record<string, unknown>, labels: Map<string, string>, seen = new Set<string>(), fields?: Map<string, { name: string; value: string }>, roles?: Map<string, string>, links?: Map<string, string>, fileInputs?: Map<string, string>): string[] {
     const lines: string[] = [];
     const walk = (v: unknown, depth: number): void => {
       if (depth > 12 || v === null || typeof v !== 'object') return;
@@ -1362,6 +1362,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if (fields && /^(?:textbox|searchbox|spinbutton|combobox)$/i.test(String(o.role ?? ''))) fields.set(ref, { name, value });
         if (roles) roles.set(ref, String(o.role ?? ''));
         if (links && /^link$/i.test(String(o.role ?? ''))) links.set(ref, href);
+        // A file input: the driver lists "upload" among its actions, and its value says which file is chosen ("No file chosen").
+        if (fileInputs && Array.isArray(o.actions) && (o.actions as unknown[]).includes('upload')) fileInputs.set(ref, value);
         if (name || value) {
           if (name) labels.set(ref, name.slice(0, 80));
           lines.push(`[${ref}] ${String(o.role ?? '')} ${name ? JSON.stringify(name.slice(0, 200)) : ''}${value && value !== name ? ` = ${JSON.stringify(value.slice(0, 200))}` : ''}${href ? ` -> ${href.slice(0, 160)}` : ''}`.replace(/\s+/g, ' ').trim());
@@ -1486,7 +1488,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const same = prior && prior.windowId === Number(found.win.window_id);
     const keep = same ? prior.tabs : [];
     const others = newTabsSince([tab.url, ...keep.map((x) => x.url)], found.all).map((t) => String(t.url ?? ''));
-    chromeTabs.set(key, { site: same ? prior.site : site, pid: Number(found.win.pid), windowId: Number(found.win.window_id), tabs: [...keep, tab], current: tab.tabId, others, lastUsed: now(), labels: new Map(), refs: new Set(), fields: new Map(), links: new Map(), roles: new Map() });
+    chromeTabs.set(key, { site: same ? prior.site : site, pid: Number(found.win.pid), windowId: Number(found.win.window_id), tabs: [...keep, tab], current: tab.tabId, others, lastUsed: now(), labels: new Map(), refs: new Set(), fields: new Map(), links: new Map(), roles: new Map(), fileInputs: new Map() });
     const sites = new Set([site, ...(keep.length ? [prior!.site] : [])]);
     const where = profile ? "a new tab of Pandesh's test Chrome (a separate profile; your own Chrome is not used)" : 'a new tab of your Chrome (signed in as you)';
     return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_browser_opened', output: `Opened ${url} in ${where}. Pandesh works only in its own tabs and only on ${[...sites].join(', ')}. Read it with operate_browser_read.`, normalizedArguments: { url, site } };
@@ -1550,7 +1552,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // The semantic outline (refs, names, visible text) is in the structured reply; the text part is only a summary line.
     // Raw JSON spent the whole budget on nameless containers (run 2026-12-03: 2 of 3 results made it), so render one
     // line per named element instead.
-    const body = `${r.text}\n${outlineLines(r.structured, t.labels, t.refs, t.fields, t.roles, t.links).join('\n')}`.trim();
+    const body = `${r.text}\n${outlineLines(r.structured, t.labels, t.refs, t.fields, t.roles, t.links, t.fileInputs).join('\n')}`.trim();
     t.refPage = /\bsnapshot (p\d+)\b/.exec(r.text)?.[1] ?? /^(p\d+):/.exec([...t.refs][0] ?? '')?.[1];
     return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_read', output: `${t.site} (Pandesh's tab): ${tabListText(t)}\n${untrusted(body.slice(0, MAX_TREE_CHARS))}`, normalizedArguments: { site: t.site } };
   }
@@ -1574,6 +1576,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if (['click', 'type', 'download', 'upload'].includes(action) && !/^p\d+:\d+$/.test(String(s.ref ?? '')) && !String(s.name ?? '').trim() && !String(s.role ?? '').trim()) return failure(`${action} needs the element's ref from operate_browser_read (e.g. "p3:12") or its name`, 'invalid_arguments');
       if (SECRET_FIELD.test(name)) return failure(`"${name}" asks for a password, PIN, card number or CAPTCHA: Pandesh never fills those; ask the user to do it`, 'operator_step_forbidden');
       if (action === 'navigate' && !onSite(String(s.url ?? ''), t.site)) return failure(`only addresses on ${t.site} in this tab; another site needs operate_browser_open`, 'operator_site_not_approved');
+      // A file input opens the system's file dialog on a click, which Pandesh does not drive: the file goes in with upload.
+      if (action === 'click' && t.fileInputs.has(String(s.ref ?? ''))) return failure(`"${name}" is a file field: a click only opens a file dialog. Use {action: "upload", ref: "${String(s.ref)}", file: "<full path of the file>"} in operate_browser_send, then the click on the form's submit button, in one call`, 'invalid_arguments');
       // A link named like a file downloads it: Chrome would save it in its own Downloads folder (chat run 2026-12-13: six
       // copies landed in the user's Downloads folder), so it goes through download, which saves into the selected folder.
       if (action === 'click' && downloadName(name)) return failure(`"${name}" is a file link: a click would make Chrome save it in its own Downloads folder. Use {action: "download", ref: "${String(s.ref)}"}, which saves it into the selected folder and reports path, size and SHA-256`, 'invalid_arguments');
@@ -1623,7 +1627,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         const n = Number(want);
         const pick = Number.isInteger(n) && n >= 1 && n <= t.tabs.length ? t.tabs[n - 1] : t.tabs.find((x) => want && (x.title.toLowerCase().includes(want.toLowerCase()) || x.url.toLowerCase().includes(want.toLowerCase())));
         if (!pick) return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: switch_tab "${want}" — not one of Pandesh's tabs. ${tabListText(t)}`].join('\n')}` };
-        t.current = pick.tabId; t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); t.refPage = undefined;
+        t.current = pick.tabId; t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); t.fileInputs.clear(); t.refPage = undefined;
         done.push(`done: switched to Pandesh's tab "${pick.title}" ${pick.url}`);
         continue;
       }
@@ -1646,7 +1650,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           const snap = await driver!.call('get_browser_state', { ...args, snapshot_format: 'semantic_v2' }, ctx?.signal);
           if (snap.isError || String(snap.structured.status ?? '') === 'refused') continue;
           const roles = new Map<string, string>(); const names = new Map<string, string>();
-          outlineLines(snap.structured, names, t.refs, t.fields, roles, t.links);
+          outlineLines(snap.structured, names, t.refs, t.fields, roles, t.links, t.fileInputs);
           for (const [k, v] of names) t.labels.set(k, v);
           for (const [k, v] of roles) t.roles.set(k, v);
           t.refPage = /\bsnapshot (p\d+)\b/.exec(snap.text)?.[1] ?? /^(p\d+):/.exec([...t.refs][0] ?? '')?.[1];
@@ -1656,6 +1660,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if (typeof got !== 'string') return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: ${action} ${String(s.name ?? s.role ?? '')} — ${got.error}`].join('\n')}` };
         s.ref = got;
         const resolved = t.labels.get(got) ?? '';
+        if (action === 'click' && t.fileInputs.has(got)) return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: "${resolved}" is a file field: a click only opens a file dialog. Use {action: "upload", ref: "${got}", file: "<full path>"} in operate_browser_send, before the submit click`].join('\n')}` };
         if (SECRET_FIELD.test(resolved)) return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_forbidden', output: `NOT DONE: ${[...done, `FAILED: "${resolved}" asks for a password, PIN, card number or CAPTCHA: Pandesh never fills those`].join('\n')}` };
         if (action === 'click' && downloadName(resolved)) return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: "${resolved}" is a file link: use {action: "download", ref: "${got}"}`].join('\n')}` };
         if (!sending && action === 'click' && !(t.links.has(got) && !LINK_ACTION.test(resolved))) { const refusal = routineStepRefusal({ action: 'click', name: resolved }); if (refusal) return { status: 'failed', exitCode: 1, resultCategory: 'operator_use_send', output: `NOT DONE: ${[...done, `FAILED: ${refusal.replace('operate_send', 'operate_browser_send')}`].join('\n')}` }; }
@@ -1696,8 +1701,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if (!now.isError && String(now.structured.status ?? '') !== 'refused') {
           // That read is the page's newest snapshot, so the click's ref is taken again from it (an older ref is stale).
           const oldRole = t.roles.get(String(s.ref ?? '')) ?? (typeof s.role === 'string' ? s.role : undefined);
-          const fields = new Map<string, { name: string; value: string }>(); const roles = new Map<string, string>(); const names = new Map<string, string>();
-          outlineLines(now.structured, names, t.refs, fields, roles, t.links);
+          const fields = new Map<string, { name: string; value: string }>(); const roles = new Map<string, string>(); const names = new Map<string, string>(); const files = new Map<string, string>();
+          outlineLines(now.structured, names, t.refs, fields, roles, t.links, files);
           for (const [k, v] of names) t.labels.set(k, v);
           for (const [k, v] of roles) t.roles.set(k, v);
           t.refPage = /\bsnapshot (p\d+)\b/.exec(now.text)?.[1] ?? t.refPage;
@@ -1708,6 +1713,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           if (lost.length) return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: click ${label} — NOT sent: the text typed into ${lost.join(', ')} is not in the field now. Read the tab and type it again with a ref from that read`].join('\n')}` };
           // A file chosen earlier in this call is the form's content (an upload form whose name field is optional). Mission run
           // 2026-12-13: the submit click came before the upload step in the same call, and an empty upload went out.
+          // An upload form whose file is still not chosen (mission run 2026-12-13: two uploads went out with "no file" after the
+          // model clicked the file input, which only opens a dialog).
+          const noFile = [...files].filter(([, v]) => !v || /^no file/i.test(v)).map(([r]) => names.get(r) ?? r);
+          if (noFile.length && !fileChosen) return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: click ${label} — NOT sent: no file is chosen in ${noFile.join(', ')}. Choose it with {action: "upload", ref: <that field's ref>, file: "<full path>"} in this same call, before the click`].join('\n')}` };
           if (fields.size && !fileChosen && [...fields.values()].every((x) => !x.value)) return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: click ${label} — NOT sent: every field on the page is still empty (${[...fields.values()].map((x) => x.name || 'unnamed').join(', ')}). Read the tab, type the values into those fields, then click again`].join('\n')}` };
         }
       }
@@ -1721,14 +1730,14 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       }
       if (action === 'type') typed.push(label);
       done.push(action === 'type' ? `done: type ${JSON.stringify(String(s.text ?? '').slice(0, 80))} into ${label}` : `done: ${action} ${label}`);
-      if (action === 'navigate') { t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); }
+      if (action === 'navigate') { t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); t.fileInputs.clear(); }
       if (action === 'click') {
         await new Promise((res) => setTimeout(res, 600));
         const urlBefore = cur.url;
         const opened = await refreshTabs(t, ctx?.signal);
-        if ((currentTab(t)?.url ?? urlBefore) !== urlBefore) { t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); }
+        if ((currentTab(t)?.url ?? urlBefore) !== urlBefore) { t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); t.fileInputs.clear(); }
         if (typeof opened === 'string') done.push(opened);
-        else if (opened) { t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); t.refPage = undefined; done.push(`a new tab opened from it: "${opened.title}" ${opened.url}; Pandesh now works in that tab (switch back with {action: "switch_tab", tab: 1})`); }
+        else if (opened) { t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); t.fileInputs.clear(); t.refPage = undefined; done.push(`a new tab opened from it: "${opened.title}" ${opened.url}; Pandesh now works in that tab (switch back with {action: "switch_tab", tab: 1})`); }
       }
     }
     return { status: 'succeeded', exitCode: 0, resultCategory: sending ? 'operator_sent' : 'operator_acted', output: `${done.join('\n')}\n${tabListText(t)}\nRead the tab again (operate_browser_read) to check the result before telling the user it worked.`, normalizedArguments: { site: t.site, steps: done } };
