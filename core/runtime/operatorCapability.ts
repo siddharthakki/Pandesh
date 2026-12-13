@@ -54,6 +54,47 @@ export function ambiguousActionableRole(message: string): string | null {
   return roles.length >= 2 && actionable.length === 1 ? actionable[0].toLowerCase() : null;
 }
 
+/** The text of the window's editor (a UIA Document row) from a read of the window: null when it shows no editor, '' when it is empty. */
+export function editorValue(treeMarkdown: string): string | null {
+  const row = treeMarkdown.split('\n').find((l) => /^\s*-\s*\[\d+\]\s+Document\b/.test(l) && /actions=\[[^\]]*set_value/.test(l));
+  if (!row) return null;
+  const m = /\[value="((?:[^"\\]|\\.)*)"/.exec(row);
+  return m ? m[1].replace(/\\(["\\])/g, '$1') : '';
+}
+
+const SAVE_PATH_TEXT = /^[A-Za-z]:[\\/].*\.[A-Za-z0-9]{1,8}$/;
+/** Full file paths that operate_act / operate_send steps of this turn typed or set (a save dialog's File name), lower-cased with forward slashes. */
+export function operatorSavePaths(calls: Array<{ tool: string; args?: unknown }>): string[] {
+  const out = new Set<string>();
+  for (const c of calls) {
+    if (c.tool !== 'operate_act' && c.tool !== 'operate_send') continue;
+    const steps = (c.args as { steps?: unknown } | undefined)?.steps;
+    if (!Array.isArray(steps)) continue;
+    for (const st of steps as Array<Record<string, unknown>>) {
+      const text = String(st?.text ?? '').trim();
+      if ((st?.action === 'type' || st?.action === 'set_value') && SAVE_PATH_TEXT.test(text)) out.add(text.replace(/\\/g, '/').toLowerCase());
+    }
+  }
+  return [...out];
+}
+
+/**
+ * The model gave up on an app's Save dialog and wrote the same file itself (2026-12-13: write_file replaced what Notepad had
+ * just saved, and the run reported "created" with no Notepad evidence). When the turn already aimed an operator step at this
+ * path, write_file to it is refused: the file is checked, not rewritten, or the UI step is fixed.
+ */
+export function operatorBypassRefusal(toolName: string, filePath: string, workspace: string | null, calls: Array<{ tool: string; args?: unknown }>): string | null {
+  if (toolName !== 'write_file' || !filePath) return null;
+  const abs = path.isAbsolute(filePath) ? filePath : path.resolve(workspace ?? '.', filePath);
+  const key = abs.replace(/\\/g, '/').toLowerCase();
+  if (!operatorSavePaths(calls).includes(key)) return null;
+  let size = -1;
+  try { size = fs.statSync(abs).size; } catch { /* not there */ }
+  return size >= 0
+    ? `NOT DONE (refused by Pandesh Core): ${abs} was just saved through the app's own Save dialog (${size} bytes) and is not rewritten. Check it with read_file and report what it holds; reopen it with open_local_file if the user asked to see it.`
+    : `NOT DONE (refused by Pandesh Core): the user asked for this in the app, and the app's Save did not produce ${abs}. Do not write the file yourself instead. Read the dialog with operate_read, fix the step and try again, or tell the user plainly what blocked it.`;
+}
+
 /** Why a step may not run through operate_act (null when it may). Sending is only through operate_send. */
 export function routineStepRefusal(step: OperatorStep): string | null {
   const name = String(step.name ?? '').trim();
@@ -470,11 +511,21 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       const win = await liveWindow(g, ctx?.signal);
       if (typeof win === 'string') { lines.push(`FAILED: ${describeStep(steps[i])} — ${win}`); ok = false; break; }
       let ds = toDriver(steps[i]);
+      // A full file path with no control named, in a dialog (its title has no "document - App" form), is the File name box: write
+      // it whole and read it back (typed keys into that combo box once produced "name.txt.txt").
+      const pathHere = !steps[i].name && ds.tool === 'type_text' && SAVE_PATH_TEXT.test(String(steps[i].text ?? '').trim()) && !/ - /.test(String(win.title ?? ''));
+      if (pathHere) ds = { tool: 'set_value', args: { role: 'edit', name: 'File name', value: String(steps[i].text ?? '').trim() } };
       const last = i === steps.length - 1;
       const run = (d: { tool: string; args: Record<string, unknown> }) => driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [d], ...(last ? { observe: { include_screenshot: false, max_elements: 120 } } : {}) }, ctx?.signal, 60_000);
       let r = await run(ds);
       let stepOk = !r.isError && r.structured.ok !== false;
       let message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
+      if (pathHere && !stepOk) {
+        ds = toDriver(steps[i]);
+        r = await run(ds);
+        stepOk = !r.isError && r.structured.ok !== false;
+        message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
+      }
       // A name that matches a control and its own label ("Save as": MenuItem + Text) is one target, not a choice for the model
       // (2026-12-13: every Notepad "Save as" click failed and the model fell back to key guesses): use the one actionable role.
       const role = !stepOk && ds.tool === 'click' ? ambiguousActionableRole(message) : null;
@@ -484,12 +535,32 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         stepOk = !r.isError && r.structured.ok !== false;
         message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
       }
+      // "done" is not "typed": background keystrokes can be dropped by an app (Notepad's editor) and still report success.
+      // Read the editor back; an empty editor is filled through its value, a non-empty one is never replaced.
+      // Not for a dialog (its title has no "document - App" form) or a file path: reading a Save dialog between the path and Enter changes what it saves.
+      if (stepOk && ds.tool === 'type_text' && !steps[i].name && / - /.test(String(win.title ?? '')) && !SAVE_PATH_TEXT.test(String(steps[i].text ?? '').trim())) {
+        const typed = String(steps[i].text ?? '');
+        const readEditor = async () => editorValue(String((await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_screenshot: false, max_elements: 120, timeout_ms: 4000 }, ctx?.signal)).structured.tree_markdown ?? ''));
+        let shown = await readEditor();
+        if (shown !== null && typed.length > 0 && !shown.includes(typed.slice(0, 40))) {
+          if (shown === '') {
+            await run({ tool: 'set_value', args: { role: 'document', value: typed } });
+            shown = await readEditor();
+          }
+          if (shown === null || !shown.includes(typed.slice(0, 40))) { stepOk = false; message = `the typed text did not appear in the window (the editor shows ${shown === null ? 'nothing readable' : `"${shown.slice(0, 80)}"`}); nothing was saved or changed`; }
+        }
+      }
       lines.push(`${stepOk ? 'done' : 'FAILED'}: ${describeStep(steps[i])}${stepOk ? '' : ` — ${message.slice(0, 200)}`}`);
       observed = r.structured.observation ? JSON.stringify(r.structured.observation).slice(0, 4000) : r.text.slice(-4000);
       if (!stepOk) { ok = false; break; }
       if (!last && ds.tool !== 'type_text' && ds.tool !== 'set_value') await new Promise((res) => setTimeout(res, 400));
     }
-    const output = `${lines.join('\n')}\nWhat the window shows now:\n${untrusted(observed)}\nCheck the result (operate_read, or the file on disk) before telling the user it worked.`;
+    // Independent check of a file the steps saved: what is on disk, not what the app said.
+    const fileChecks = operatorSavePaths([{ tool: 'operate_act', args: { steps } }]).map((p) => {
+      const real = steps.map((st) => String(st.text ?? '').trim()).find((t) => t.replace(/\\/g, '/').toLowerCase() === p) ?? p;
+      try { const b = fs.readFileSync(real); return `File check: ${real} exists, ${b.length} bytes, content "${b.toString('utf8').slice(0, 200)}"`; } catch { return `File check: ${real} does NOT exist on disk (the save did not happen)`; }
+    });
+    const output = `${[...lines, ...fileChecks].join('\n')}\nWhat the window shows now:\n${untrusted(observed)}\nCheck the result (operate_read, or the file on disk) before telling the user it worked.`;
     return ok
       ? { status: 'succeeded', exitCode: 0, resultCategory: sending ? 'operator_sent' : 'operator_acted', output, normalizedArguments: { app: g.app, steps: steps.map(describeStep) } }
       : { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${output}`, normalizedArguments: { app: g.app, steps: steps.map(describeStep) } };

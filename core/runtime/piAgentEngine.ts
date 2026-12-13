@@ -113,6 +113,7 @@ import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../dom
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
+import { operatorBypassRefusal } from './operatorCapability';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
@@ -7402,6 +7403,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (missionStartedThisTurn && !/^(?:mission_manage|update_task_outcome|update_plan)$/.test(toolName)) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_after_mission_start_refused', { toolName }, actor);
           return { block: true, reason: 'NOT DONE (refused by Pandesh Core): you started a mission in this turn and its specialists are doing this work in the background; doing it here too would do it twice. End your turn now: tell the user what you started, who does what, and that they can keep talking to you.' };
+        }
+
+        // The user asked for the work in an app and the turn already aimed a save step at this file: no write_file in its place.
+        if (toolName === 'write_file') {
+          const bypass = operatorBypassRefusal(toolName, String((args as Record<string, unknown>)?.filePath ?? (args as Record<string, unknown>)?.path ?? ''), selectedWorkspace ?? null, toolCallsRecorded);
+          if (bypass) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName }, actor);
+            return { block: true, reason: bypass };
+          }
         }
 
         // M3: a scheduled run IS the routine; it must do the work, never create or change schedules (live run: the stored instruction

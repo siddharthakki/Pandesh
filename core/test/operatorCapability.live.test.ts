@@ -60,13 +60,13 @@ describe.skipIf(!live)('live: Calculator through the private cua-driver', () => 
     const opened = await a.run(call('operate_open_app', { app: 'notepad' }), nctx);
     console.log('[live] open notepad:', opened.output);
     expect(opened.status).toBe('succeeded');
-    const typed = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', name: 'Text editor', text: 'How are you?' }] }), nctx);
+    const typed = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'How are you?' }] }), nctx);
     console.log('[live] typed:', typed.output.slice(0, 500));
     // The way a model writes it: menu, item, then the path and Enter as plain steps.
     const saved = await a.run(call('operate_send', { app: 'notepad', summary: 'Save as', steps: [
       { action: 'click', name: 'File' }, { action: 'click', name: 'Save as' }, { action: 'type', text: target }, { action: 'key', keys: ['enter'] },
     ] }), nctx);
-    console.log('[live] saved:', saved.output.slice(0, 900));
+    console.log('[live] saved:', saved.output.slice(0, 1800));
     expect(fs.readFileSync(target, 'utf8')).toBe('How are you?');
   }, 180_000);
 });
