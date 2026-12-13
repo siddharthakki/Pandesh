@@ -477,6 +477,9 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
     const group = groupOfTool(name, cap);
     if (group === null) { offered.add(name); continue; } // unknown tool: never hidden
     if (matched.has(group)) { offered.add(name); continue; }
+    // The operator's Chrome tools act in the user's own browser: only a request that points at the browser gets them, even when the
+    // bridge selected the operator for a desktop app (Notepad pass G, 2026-12-13: operate_browser_send against Notepad's Save dialog).
+    if (name.startsWith('operate_browser_')) continue;
     // A capability the bridge selected for this request stays, unless it is one of the near-always ones.
     if (cap && !cap.deferred && !(cap.capabilityId && GATED_CAPABILITIES.has(cap.capabilityId))) offered.add(name);
   }

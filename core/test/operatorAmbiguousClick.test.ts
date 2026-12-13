@@ -175,3 +175,16 @@ describe('a named step with the wrong role (pass D, 2026-12-13)', () => {
     expect(nearestExactRole('element not found')).toBeNull();
   });
 });
+
+describe('the bridge selecting the operator for a desktop app does not bring the Chrome tools (pass G, 2026-12-13)', () => {
+  it('offers operate_act for Notepad but not operate_browser_*; a browser request gets them', async () => {
+    const { selectChatTools } = await import('../runtime/chatToolSelection');
+    const names = ['operate_open_app', 'operate_act', 'operate_read', 'operate_browser_open', 'operate_browser_send', 'operate_browser_search', 'read_file'];
+    const caps = new Map(names.filter((n) => n.startsWith('operate_')).map((n) => [n, { capabilityId: 'operator' }]));
+    const notepad = selectChatTools(names, { requestText: "Open Notepad, type 'How are you?', save it as a new text file and reopen it.", capabilities: caps }).offered;
+    expect(notepad.has('operate_act')).toBe(true);
+    expect([...notepad].some((n) => n.startsWith('operate_browser_'))).toBe(false);
+    const web = selectChatTools(names, { requestText: 'Open the website example.com in my Chrome browser and click Sign up.', capabilities: caps }).offered;
+    expect(web.has('operate_browser_open')).toBe(true);
+  });
+});
