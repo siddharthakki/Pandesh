@@ -210,6 +210,27 @@ function imageNameOf(pid: number): string | null {
   return m ? m[1] : null;
 }
 
+/** When a process started, in epoch ms (Windows), or null. */
+function processStartMs(pid: number): number | null {
+  if (process.platform !== 'win32' || !pid) return null;
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().ToString('o')`], { windowsHide: true, encoding: 'utf8', timeout: 15_000 });
+  const ms = Date.parse(String(r.stdout ?? '').trim());
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Test runs only (PANDESH_APP_LAUNCH_LEDGER, set by the scratch launcher): records each process this launch started, by pid,
+ * program and start time, so the run's stop can end exactly those and nothing that was already running (2026-12-13: run-owned
+ * Notepad windows stayed after every scratch run). A process that existed before the launch is never recorded. Exported for tests.
+ */
+export function recordLaunchedProcess(entry: { pid: number; exe: string; launchStartedMs: number; role: 'app' | 'launcher' }, deps: { ledger?: string; startMs?: (pid: number) => number | null } = {}): boolean {
+  const ledger = deps.ledger ?? process.env.PANDESH_APP_LAUNCH_LEDGER;
+  if (!ledger || !entry.pid) return false;
+  const started = (deps.startMs ?? processStartMs)(entry.pid);
+  if (started === null || started < entry.launchStartedMs - 1500) return false;
+  try { fs.appendFileSync(ledger, `${JSON.stringify({ pid: entry.pid, exe: entry.exe, startedMs: started, role: entry.role, recordedAt: new Date().toISOString() })}\n`); return true; } catch { return false; }
+}
+
 /**
  * Ends a launcher process the operator itself started, when it is the same program as the window it handed over and has no
  * window of its own. Returns whether it was ended. Never touches another program or a process with a window.
@@ -539,6 +560,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       return [...byName, ...hosted];
     };
     const before = new Set((await appWindows()).map((w) => Number(w.window_id)));
+    const launchStartedMs = Date.now();
     const launched = await driver!.call('launch_app', { name: app, creates_new_application_instance: true }, ctx?.signal);
     if (launched.isError) return failure(`could not open ${app}: ${launched.text.slice(0, 300)}`, 'operator_launch_failed');
     const launchPid = Number(launched.structured.pid ?? 0);
@@ -572,8 +594,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // process and then stays alive with no window, one per launch (2026-12-13). It is Pandesh's own: end it, by its exact pid,
     // when it is the same program and shows no window at all.
     if (launchPid && launchPid !== pid && !ownPids.has(launchPid)) {
-      await reapLauncherStub(launchPid, exe, async (p) => (await windowsOf(p, ctx?.signal)).length === 0);
+      const reaped = await reapLauncherStub(launchPid, exe, async (p) => (await windowsOf(p, ctx?.signal)).length === 0);
+      if (!reaped) recordLaunchedProcess({ pid: launchPid, exe, launchStartedMs, role: 'launcher' });
     }
+    if (!ownPids.has(pid)) recordLaunchedProcess({ pid, exe, launchStartedMs, role: 'app' });
     if (ownPids.has(pid) || NEVER_OPERATED_APP.test(appKey(exe)) || /^\s*Pandesh\b/.test(String(main.title ?? ''))) {
       return failure(`${exe} is never operated by Pandesh`, 'operator_app_forbidden');
     }

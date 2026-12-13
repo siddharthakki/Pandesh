@@ -240,3 +240,20 @@ describe('the requested text of a named file (Notepad pass Y, 2026-12-13)', () =
     fs.rmSync(ws, { recursive: true, force: true });
   });
 });
+
+import { recordLaunchedProcess } from '../runtime/operatorCapability';
+
+describe('test runs record the processes the operator launched (2026-12-13)', () => {
+  it('records a process that started with this launch, never one that was already running, and nothing without a ledger', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launchledger-'));
+    const ledger = path.join(dir, 'app-launches.jsonl');
+    const t0 = Date.now();
+    expect(recordLaunchedProcess({ pid: 11, exe: 'Notepad.exe', launchStartedMs: t0, role: 'app' }, { ledger, startMs: () => t0 + 300 })).toBe(true);
+    expect(recordLaunchedProcess({ pid: 12, exe: 'Notepad.exe', launchStartedMs: t0, role: 'app' }, { ledger, startMs: () => t0 - 60_000 })).toBe(false);
+    expect(recordLaunchedProcess({ pid: 13, exe: 'Notepad.exe', launchStartedMs: t0, role: 'app' }, { ledger, startMs: () => null })).toBe(false);
+    expect(recordLaunchedProcess({ pid: 14, exe: 'Notepad.exe', launchStartedMs: t0, role: 'app' }, { ledger: '', startMs: () => t0 })).toBe(false);
+    const rows = fs.readFileSync(ledger, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows.map((r) => r.pid)).toEqual([11]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
