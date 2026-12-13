@@ -349,6 +349,9 @@ export function groupOfTool(name: string, capability?: CapabilityMark): string |
   if (name.startsWith('gmail_')) return 'email';
   if (name.startsWith('calendar_')) return 'calendar';
   if (name.startsWith('memory_')) return 'memory';
+  // The operator's Chrome tools open tabs in the user's own browser: offered with the browser, not with every desktop-app task
+  // (Notepad pass 2026-12-13: "type How are you? in Notepad" also ran a Google search for it in the user's Chrome).
+  if (name.startsWith('operate_browser_')) return 'browser';
   if (capability?.capabilityId && CAPABILITY_GROUP[capability.capabilityId]) return CAPABILITY_GROUP[capability.capabilityId];
   return null;
 }

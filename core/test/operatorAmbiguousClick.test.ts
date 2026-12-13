@@ -151,3 +151,15 @@ describe('the launcher stub a launch leaves behind (2026-12-13)', () => {
     expect(killed).toEqual([10]);
   });
 });
+
+describe('a Notepad task is not offered the Chrome tools (pass B, 2026-12-13)', () => {
+  it('puts operate_browser_* in the browser group and leaves the desktop operator in pc', async () => {
+    const { groupOfTool, groupsForText } = await import('../runtime/chatToolSelection');
+    const op = { capabilityId: 'operator' };
+    expect(groupOfTool('operate_browser_search', op)).toBe('browser');
+    expect(groupOfTool('operate_browser_open', op)).toBe('browser');
+    expect(groupOfTool('operate_act', op)).toBe('pc');
+    const groups = groupsForText("Open Notepad. If a document is already open, leave it alone and create a new tab. Type 'How are you?', save the new tab as a new text file in D:\\x named how-are-you.txt, and reopen it to check the text.");
+    expect(groups.has('browser')).toBe(false);
+  });
+});
