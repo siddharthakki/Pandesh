@@ -42,3 +42,20 @@ describe('a new Explorer process owns only its windows (2026-12-13)', () => {
     expect(owned.windows).toEqual([{ pid: 2, hwnd: 77, title: 'archive - File Explorer' }]);
   });
 });
+
+describe('a file handed to its default app (open_local_file, round 2 2026-12-13)', () => {
+  it('records only a NEW window that shows the file; a tab in a window that was open stays unrecorded', async () => {
+    const { withWindowLedger } = await import('../runtime/launchLedger');
+    const fsm = await import('node:fs'); const osm = await import('node:os'); const pathm = await import('node:path');
+    const ledger = pathm.join(fsm.mkdtempSync(pathm.join(osm.tmpdir(), 'wl-')), 'l.jsonl');
+    let phase = 0;
+    const snapshot = () => ({ procs: [], windows: phase === 0
+      ? [{ pid: 5, hwnd: 100, title: 'News - Personal - Microsoft Edge' }]
+      : [{ pid: 5, hwnd: 100, title: 'scanned-invoice.pdf and 1 more page - Edge' }, { pid: 5, hwnd: 200, title: 'scanned-invoice.pdf - Personal - Microsoft Edge' }] });
+    const r = await withWindowLedger('scanned-invoice.pdf', () => { phase = 1; }, { snapshot, ledger, waitMs: 2000 });
+    expect(r.recorded).toBe(1);
+    const rows = fsm.readFileSync(ledger, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows.map((x) => x.hwnd)).toEqual([200]);
+    expect(rows[0].kind).toBe('window');
+  });
+});

@@ -21,6 +21,8 @@ export interface WindowRowL { pid: number; hwnd: number; title: string }
 
 const PS_LIST = String.raw`
 $ErrorActionPreference = 'SilentlyContinue'
+# Window titles carry characters the console code page loses (Edge: a zero-width space): UTF-8 out, read as UTF-8.
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -Namespace PandeshLedger -Name W -MemberDefinition @"
 public delegate bool EnumProc(System.IntPtr h, System.IntPtr p);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, System.IntPtr p);
@@ -45,7 +47,8 @@ $cb = [PandeshLedger.W+EnumProc]{ param($h, $x)
 
 /** Processes and visible titled windows of the given programs (image names without .exe). Windows only; empty elsewhere. */
 export function snapshotPrograms(names: string[]): { procs: ProcRow[]; windows: WindowRowL[] } {
-  const list = names.map((n) => n.replace(/\.exe$/i, '').trim()).filter((n) => /^[\w .-]{1,64}$/.test(n));
+  // '*' lists every process's windows (open_local_file: the program that opens a file is the user's choice, not known here).
+  const list = names.map((n) => n.replace(/\.exe$/i, '').trim()).filter((n) => n === '*' || /^[\w .-]{1,64}$/.test(n));
   if (process.platform !== 'win32' || list.length === 0) return { procs: [], windows: [] };
   // -EncodedCommand: the script's quotes reach PowerShell unchanged (a plain -Command argument mangled them and listed nothing).
   const script = PS_LIST.replace('__NAMES__', list.map((n) => `'${n}'`).join(','));
@@ -89,6 +92,28 @@ export function writeLedger(entries: Array<Record<string, unknown>>, ledger = le
  * Around one launch: snapshot, launch, wait for the program to settle, snapshot again, record what the launch owns. Only when
  * the ledger is set; otherwise just runs the launch. Exported for tests (snapshot injectable).
  */
+/**
+ * Around handing a file to its default app (open_local_file): a window that is NEW with this launch and shows the file
+ * (its title names it) is recorded, so a test run's stop closes it (round 2, 2026-12-13: two PDFs opened in a new Edge window
+ * stayed after the stop). A tab added to a window that was already open is never recorded: that window holds the user's
+ * other tabs. No ledger, nothing recorded.
+ */
+export async function withWindowLedger<T>(fileName: string, launch: () => Promise<T> | T, opts: { waitMs?: number; snapshot?: typeof snapshotPrograms; ledger?: string | null; source?: string } = {}): Promise<{ result: T; recorded: number }> {
+  const ledger = opts.ledger === undefined ? ledgerPath() : opts.ledger;
+  if (!ledger) return { result: await launch(), recorded: 0 };
+  const snap = opts.snapshot ?? snapshotPrograms;
+  const before = new Set(snap(['*']).windows.map((w) => w.hwnd));
+  const result = await launch();
+  const name = fileName.toLowerCase();
+  let fresh: WindowRowL[] = [];
+  for (const deadline = Date.now() + (opts.waitMs ?? 8000); Date.now() < deadline && fresh.length === 0;) {
+    await new Promise((r) => setTimeout(r, 500));
+    fresh = snap(['*']).windows.filter((w) => !before.has(w.hwnd) && w.title.toLowerCase().includes(name));
+  }
+  const recorded = writeLedger(fresh.map((w) => ({ kind: 'window', pid: w.pid, hwnd: w.hwnd, title: w.title, exe: 'default app', source: opts.source ?? 'open_local_file' })), ledger);
+  return { result, recorded };
+}
+
 export async function withLaunchLedger<T>(programs: string[], launch: () => Promise<T> | T, opts: { settleMs?: number; snapshot?: typeof snapshotPrograms; ledger?: string | null; source?: string } = {}): Promise<{ result: T; recorded: number }> {
   const ledger = opts.ledger === undefined ? ledgerPath() : opts.ledger;
   if (!ledger) return { result: await launch(), recorded: 0 };

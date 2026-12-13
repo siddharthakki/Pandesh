@@ -1,4 +1,4 @@
-import { withLaunchLedger } from './launchLedger';
+import { withLaunchLedger, withWindowLedger } from './launchLedger';
 import { officeRebuildRefusal, officeReopenRefusal } from './officeCom';
 import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
 import { claimedOutputFiles, isInstallCommand, leadStatusLine, RUN_CHECKS_INSTALL, withholdUnsupportedActionClaims } from './actionClaims';
@@ -4875,9 +4875,12 @@ export class PiAgentEngine implements EngineAdapter {
           try {
             // The OS's own file association, detached: explorer (Windows) / open (macOS) / xdg-open return at once.
             const [bin, argv] = process.platform === 'win32' ? ['explorer.exe', [target.file]] : process.platform === 'darwin' ? ['open', [target.file]] : ['xdg-open', [target.file]];
-            const child = cp.spawn(bin, argv as string[], { detached: true, stdio: 'ignore', windowsHide: false });
-            child.on('error', () => { /* reported below only if spawn throws synchronously */ });
-            child.unref();
+            // A test run records a new window that shows the file, so its stop closes it (nothing is recorded otherwise).
+            await withWindowLedger(path.basename(target.file), () => {
+              const child = cp.spawn(bin, argv as string[], { detached: true, stdio: 'ignore', windowsHide: false });
+              child.on('error', () => { /* reported below only if spawn throws synchronously */ });
+              child.unref();
+            });
           } catch (err: any) {
             return { content: [{ type: 'text', text: `NOT OPENED: ${err?.message ?? String(err)}` }], details: { success: false }, isError: true };
           }
