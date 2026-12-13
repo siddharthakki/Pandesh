@@ -294,3 +294,10 @@ describe('a failed save attempt is recovered by a later save in the same app (fi
     expect(evaluateTurnOutcome(otherApp).verdict).not.toBe('verified');
   });
 });
+
+describe('save_as written as folder + name, or twice (final Notepad run 2026-12-13)', () => {
+  it('joins folder and name, and drops the repeat', () => {
+    const steps = stepsOf([{ action: 'save_as', name: 'a.txt', text: 'D:\\x\\n5' }, { action: 'save_as', name: 'a.txt', text: 'D:\\x\\n5\\a.txt' }]);
+    expect(collapseSaveShortcuts(steps)).toEqual([{ action: 'save_as', text: path.join('D:\\x\\n5', 'a.txt') }]);
+  });
+});

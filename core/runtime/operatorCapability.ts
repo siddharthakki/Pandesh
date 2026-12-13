@@ -420,7 +420,19 @@ function isSaveIntent(s: OperatorStep | undefined): boolean {
  * "Save shortcut, type the full path, Enter" is one save_as step (final Notepad run 2026-12-13: F12 never reached the app in the
  * background, and the path was typed into the document). The save is then done by Pandesh's own dialog handling. Exported for tests.
  */
-export function collapseSaveShortcuts(steps: OperatorStep[]): OperatorStep[] {
+export function collapseSaveShortcuts(input: OperatorStep[]): OperatorStep[] {
+  // save_as with the folder in "text" and the file name in "name" is that folder's file; the same save_as twice is one save
+  // (final Notepad run 2026-12-13: both in one call, and the repeat failed the call after the file was saved).
+  const steps: OperatorStep[] = [];
+  for (const st of input) {
+    let x = st;
+    if (x.action === 'save_as' && x.name && /\.[A-Za-z0-9]{1,8}$/.test(x.name.trim()) && /^[A-Za-z]:[\\/]/.test(String(x.text ?? '').trim()) && !/\.[A-Za-z0-9]{1,8}$/.test(String(x.text ?? '').trim())) {
+      x = { action: 'save_as', text: path.join(String(x.text).trim(), x.name.trim()) };
+    } else if (x.action === 'save_as' && x.name) x = { action: 'save_as', text: x.text };
+    const prev = steps[steps.length - 1];
+    if (x.action === 'save_as' && prev?.action === 'save_as' && path.resolve(String(prev.text ?? '')).toLowerCase() === path.resolve(String(x.text ?? '')).toLowerCase()) continue;
+    steps.push(x);
+  }
   const out: OperatorStep[] = [];
   for (let i = 0; i < steps.length; i++) {
     const next = steps[i + 1];
