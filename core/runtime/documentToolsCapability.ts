@@ -526,6 +526,15 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       args.sheets = normal.sheets;
     }
     const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+    // A deck's title (or a heading given as blocks) that no slide carries is the title slide the person asked for (round 2,
+    // 2026-12-13: "a title slide 'Q4 Review' and a second slide 'Totals'" came as title + blocks + one slide, and the deck had
+    // only the Totals slide; the title went into the file's metadata).
+    if (kind === 'pptx' && Array.isArray(args.slides)) {
+      const slides = args.slides as SlideInput[];
+      const heading = Array.isArray(args.blocks) ? (args.blocks as Array<Record<string, unknown>>).find((b) => /heading|title/i.test(String(b.type ?? '')) && typeof b.text === 'string')?.text as string | undefined : undefined;
+      const deckTitle = title ?? heading;
+      if (deckTitle && !slides.some((x) => String(x.title ?? '').trim().toLowerCase() === deckTitle.trim().toLowerCase())) args.slides = [{ title: deckTitle }, ...slides];
+    }
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const report = kind === 'docx' ? await writeDocx(file, title, args.blocks as DocBlock[])
@@ -578,6 +587,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     // Only a source, no changes and no new file: read it in the app (the "reopen and check" a request asks for).
     const inspect = !!source && ops.length === 0 && (!output || path.resolve(output).toLowerCase() === path.resolve(source).toLowerCase());
     const job: OfficeJob = { app, output: inspect ? '' : output, operations: ops, ...(source ? { source } : {}), ...(args.visible === true ? { visible: true } : {}), ...(inspect ? { inspect: true } : {}) };
+    // Chat run 2026-12-13 (round 2): "show me" on a deck that already existed came with restated operations and no output.
+    if (source && !output && ops.length > 0 && (args.show === true || args.visible === true)) return { problem: `to show ${path.basename(source)} on the screen as it is, call office_app_edit with only {app, source, show: true} and no operations; to change it, also give "output" (the new file)` };
     const problem = officeJobProblem(job, { overwrite: args.overwrite === true });
     return problem ? { problem } : { job };
   }

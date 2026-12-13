@@ -26,6 +26,13 @@ describe('create_office_document tool', () => {
     expect((await a.run(call({ output: path.join(dir, 'deck.pptx') }), { cwd: dir } as never)).output).toMatch(/needs "slides"/);
   }, 30_000);
 
+  it('a deck title no slide carries becomes the first slide (round 2, 2026-12-13)', async () => {
+    const r = await a.run(call({ output: 'review.pptx', title: 'Q4 Review', blocks: [{ type: 'heading', level: 1, text: 'Q4 Review' }], slides: [{ title: 'Totals', bullets: ['Total 17.6'] }] }), { cwd: dir } as never);
+    expect(r.status).toBe('succeeded');
+    expect(r.output).toMatch(/2 slide/);
+    expect(r.output.indexOf('Q4 Review')).toBeLessThan(r.output.indexOf('Totals'));
+  }, 30_000);
+
   // Live acceptance "Create a Word document at docs/launch-summary.docx" failed in every run: the folder did not exist yet.
   it('creates the folder a document is asked into when it does not exist yet (relative and full path), with no refusal before the card', async () => {
     const blocks = [{ type: 'heading', text: 'Launch Summary' }, { type: 'paragraph', text: 'The launch is on 2026-12-01.' }];
