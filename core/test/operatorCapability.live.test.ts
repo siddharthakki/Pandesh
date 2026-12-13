@@ -91,5 +91,22 @@ describe.skipIf(!live)('live: Calculator through the private cua-driver', () => 
     expect(early.status).toBe('failed');
     expect(early.output).toMatch(/is empty/);
     expect(fs.existsSync(empty)).toBe(false);
+    // The model's way with the dialog already open: menu clicks again, the path, then Save.
+    const third = path.join(dir, `third-${Date.now()}.txt`);
+    await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'Third' }, { action: 'click', name: 'File' }, { action: 'click', name: 'Save as' }] }), nctx);
+    const viaButton = await a.run(call('operate_act', { app: 'notepad', steps: [
+      { action: 'click', name: 'File' }, { action: 'click', name: 'Save as' }, { action: 'set_value', name: 'File name', text: third }, { action: 'click', name: 'Save', role: 'button' },
+    ] }), nctx);
+    console.log('[live] via button:', viaButton.output.slice(0, 500));
+    expect(viaButton.status).toBe('succeeded');
+    expect(fs.readFileSync(third, 'utf8')).toBe('Third');
+    // Save pressed with only the dialog's default name: refused, nothing written.
+    const before = fs.readdirSync(dir).length;
+    await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'Add New Tab' }, { action: 'type', text: 'Fourth' }, { action: 'click', name: 'File' }, { action: 'click', name: 'Save as' }] }), nctx);
+    const bare = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'Save', role: 'button' }] }), nctx);
+    console.log('[live] bare save:', bare.output.slice(0, 300));
+    expect(bare.status).toBe('failed');
+    expect(fs.readdirSync(dir).length).toBe(before);
+    await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'Cancel', role: 'button' }] }), nctx);
   }, 180_000);
 });

@@ -692,6 +692,35 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       // previous run's folder, not the one the user named).
       const bareIntoDialog = (steps[i].action === 'type' || steps[i].action === 'set_value') && /^[^\\/:*?"<>|]+\.[A-Za-z0-9]{1,8}$/.test(pathText)
         && (!steps[i].name || FILE_NAME_FIELD.test(String(steps[i].name))) && /^(?:save as|speichern unter)$/i.test(String(win.title ?? '').trim());
+      const dialogTitle = String(win.title ?? '').trim();
+      const inSaveDialog = /^(?:save as|speichern unter)$/i.test(dialogTitle);
+      const inOpenDialog = /^(?:open|öffnen)$/i.test(dialogTitle);
+      const clickName = steps[i].action === 'click' ? String(steps[i].name ?? '').trim().replace(/\s*(?:\.\.\.|…)$/, '') : '';
+      // The dialog is already open: the menu clicks that open it are done, not a failure that stops the steps after them
+      // (run 2026-12-13: "click File" in the Save as dialog failed, and the path step behind it never ran).
+      if ((inSaveDialog && /^(?:file|datei|save as|speichern unter)$/i.test(clickName)) || (inOpenDialog && /^(?:file|datei|open|öffnen)$/i.test(clickName))) {
+        lines.push(`done: ${describeStep(steps[i])} (the ${dialogTitle} dialog is already open)`);
+        continue;
+      }
+      // Save pressed in the dialog: what the File name box holds decides. A full path is saved (and checked) by the harness; a bare
+      // name would land in whatever folder the dialog shows (run 2026-12-13: "How are you.txt" went to another folder).
+      if (inSaveDialog && /^(?:save|speichern)$/i.test(clickName) && !justSaved) {
+        const tree = String((await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_screenshot: false, query: 'File name', max_elements: 400, timeout_ms: 4000 }, ctx?.signal)).structured.tree_markdown ?? '');
+        const box = /Edit "File name:?"[^\n]*?\[value="([^"]*)"/i.exec(tree)?.[1] ?? '';
+        const refusal = box && path.isAbsolute(box) ? savePathRefusal(box, roots, sending) : `the File name box holds "${box}", not a full path`;
+        if (refusal) {
+          lines.push(`FAILED: ${describeStep(steps[i])} — ${refusal}. Nothing was saved. Save with one step {action: "save_as", text: "<full path>"}.`);
+          observed = 'nothing saved';
+          ok = false;
+          break;
+        }
+        const res = await saveAs(g, box, ctx?.signal);
+        justSaved = res.ok;
+        lines.push(`${res.ok ? 'done' : 'FAILED'}: ${describeStep(steps[i])} — ${res.note}`);
+        observed = res.note;
+        if (!res.ok) { ok = false; break; }
+        continue;
+      }
       if (bareIntoDialog || (steps[i].action === 'save_as' && !path.isAbsolute(pathText))) {
         lines.push(`FAILED: ${describeStep(steps[i])} — give the FULL path (folder and name, e.g. D:\\folder\\${path.basename(pathText) || 'name.txt'}): a bare name saves into whatever folder the dialog shows. Nothing was saved.`);
         observed = 'nothing saved';
