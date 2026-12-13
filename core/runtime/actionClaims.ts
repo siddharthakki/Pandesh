@@ -197,7 +197,8 @@ const CATEGORIES: ActionClaimCategory[] = [
     verbs: 'opened|launched|displayed',
     // F13g: "I cannot confirm that the file has been opened" is the honest opposite of a claim.
     exclude: /\b(?:cannot|can't|could\s*not|couldn't|unable|not|never|wasn't|was\s+not|please\s+open)\b/i,
-    tools: /^open_local_file$|^inspect_page$|^browser_open_site$|^operate_open_file$|^office_app_edit$/i,
+    // An app Pandesh opened for the work (operate_open_app) supports "I opened Paint and saved house.png" (round 2, 2026-12-13).
+    tools: /^open_local_file$|^inspect_page$|^browser_open_site$|^operate_open_file$|^office_app_edit$|^operate_open_app$/i,
     label: 'file opening',
   },
   {

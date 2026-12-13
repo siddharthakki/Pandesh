@@ -28,6 +28,17 @@ export type OfficeApp = 'word' | 'excel' | 'powerpoint';
 const OFFICE_PROC: Record<OfficeApp, string> = { word: 'WINWORD', excel: 'EXCEL', powerpoint: 'POWERPNT' };
 const OFFICE_LABEL: Record<OfficeApp, string> = { word: 'Word', excel: 'Excel', powerpoint: 'PowerPoint' };
 
+/** The installed Office program for an app, from App Paths (HKLM, then HKCU), read with reg.exe's fixed query argv. */
+export function officeExePath(app: OfficeApp): string | null {
+  if (process.platform !== 'win32') return null;
+  for (const hive of ['HKLM', 'HKCU']) {
+    const r = spawnSync('reg.exe', ['query', `${hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${OFFICE_PROC[app]}.EXE`, '/ve'], { windowsHide: true, encoding: 'utf8', timeout: 10_000 });
+    const m = /REG_(?:EXPAND_)?SZ\s+(.+\.exe)\s*$/im.exec(String(r.stdout ?? ''));
+    if (m) { const exe = m[1].trim().replace(/^"|"$/g, ''); if (fs.existsSync(exe)) return exe; }
+  }
+  return null;
+}
+
 /**
  * "Open Word and show me the edit" (round 2, 2026-12-13): the COM job quits its own instance, so nothing stayed on screen.
  * After the file is saved and checked, it is handed to Windows as a double-click would (its Office app opens it, visible,
@@ -38,9 +49,18 @@ export async function showInOfficeApp(app: OfficeApp, file: string, deps: { snap
   const proc = OFFICE_PROC[app]; const label = OFFICE_LABEL[app];
   const snap = deps.snapshot ?? snapshotPrograms;
   const base = path.basename(file).toLowerCase(); const stem = base.replace(/\.[^.]+$/, '');
-  const start = deps.start ?? ((f: string) => { const c = spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe'), [f], { detached: true, stdio: 'ignore', env: createSanitizedChildEnvironment() }); c.on('error', () => undefined); c.unref(); });
+  // The program itself, from Windows' App Paths registration (read-only), with the file: handing the file to its association
+  // instead popped Windows' "How do you want to open this file?" for a .pptx (round 2, 2026-12-13), and that prompt then held
+  // the foreground for every later run.
+  let start = deps.start;
+  if (!start) {
+    const exe = officeExePath(app);
+    if (!exe) return { shown: false, text: `NOT SHOWN: ${label} is not registered with Windows on this PC (no App Paths entry for ${proc}.EXE), so ${path.basename(file)} was not opened on the screen. Say so.` };
+    start = (f: string) => { const c = spawn(exe, [f], { detached: true, stdio: 'ignore', env: createSanitizedChildEnvironment() }); c.on('error', () => undefined); c.unref(); };
+  }
+  const launch = start;
   const { result } = await withLaunchLedger([proc], async () => {
-    start(file);
+    launch(file);
     const deadline = Date.now() + (deps.waitMs ?? 20_000);
     while (Date.now() < deadline) {
       const w = snap([proc]).windows.find((x) => { const t = x.title.toLowerCase(); return t.includes(base) || t.startsWith(`${stem} `) || t.startsWith(`${stem}.`); });

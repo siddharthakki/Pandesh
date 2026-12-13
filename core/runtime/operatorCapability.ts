@@ -896,7 +896,26 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       const win = await documentWindow(g, signal);
       if (typeof win === 'string') return { ok: false, note: win };
       const opened = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [{ tool: 'click', args: { role: 'menuitem', name: 'File' } }, { tool: 'click', args: { role: 'menuitem', name: 'Save as' } }] }, signal, 30_000);
-      for (let k = 0; k < 20 && !dialog; k++) { await wait(250); dialog = (await ours()).find(isDialog); }
+      for (let k = 0; k < 20 && !dialog && !(opened.isError || opened.structured.ok === false); k++) { await wait(250); dialog = (await ours()).find(isDialog); }
+      // Windows 11 Paint (round 2, 2026-12-13): its File menu opens in a separate "PopupHost" window of the app, and "Save as" there
+      // is a submenu of formats ("PNG picture", ...) in another popup. Follow it: Save as, then the format of the target's extension.
+      if (!dialog) {
+        const clickInPopups = async (name: string | RegExp, before: Set<number>): Promise<boolean> => {
+          for (const p of (await windowsOf(g.pid, signal)).filter((w) => /popup/i.test(String(w.title ?? '')) && !before.has(Number(w.window_id)))) {
+            const st = await driver!.call('get_window_state', { pid: g.pid, window_id: p.window_id, tree_format: 'elements', max_elements: 80, include_screenshot: false }, signal);
+            const item = ((st.structured.elements ?? []) as Array<{ element_token: string; role?: string; label?: string }>).find((e) => String(e.role ?? '').toLowerCase() === 'menuitem' && (typeof name === 'string' ? String(e.label ?? '').toLowerCase() === name.toLowerCase() : name.test(String(e.label ?? ''))));
+            if (item) { const r = await driver!.call('run_steps', { pid: g.pid, window_id: p.window_id, steps: [{ tool: 'click', args: { element_token: item.element_token } }] }, signal, 15_000); if (!r.isError && r.structured.ok !== false) return true; }
+          }
+          return false;
+        };
+        const none = new Set<number>();
+        const ext = path.extname(target).toLowerCase();
+        const fmt = ext === '.png' ? /^png\b/i : /^jpe?g$/.test(ext.slice(1)) ? /^jpe?g\b/i : ext === '.bmp' ? /^bmp\b/i : ext === '.gif' ? /^gif\b/i : /^other format$/i;
+        // The format submenu may already be open (Save as expanded through the main window's tree); else open it from the popup.
+        let picked = await clickInPopups(fmt, none);
+        if (!picked && (await clickInPopups('Save as', none))) { await wait(600); picked = await clickInPopups(fmt, none); }
+        for (let k = 0; k < 24 && picked && !dialog; k++) { await wait(250); dialog = (await ours()).find(isDialog); }
+      }
       if (!dialog) return { ok: false, note: `no Save as dialog opened (File > Save as: ${opened.isError || opened.structured.ok === false ? opened.text.slice(0, 200) : 'clicked'}); nothing was saved` };
     }
     // The document being saved is the frontmost of the app's document windows ("name - App"). An empty editor there is a save
@@ -927,7 +946,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if (fs.existsSync(target) && !wins.some(isDialog)) {
         const b = fs.readFileSync(target);
         if (b.length === 0) return { ok: false, note: `${target} was saved EMPTY (0 bytes): the document had no text. Put the text in the document, then save it again with operate_send {action: "save_as"} (replacing a file asks the user)` };
-        return { ok: true, note: `saved through the app's Save as dialog; on disk: ${b.length} bytes, content "${b.toString('utf8').slice(0, 200)}". To reopen it in the app and check what the app shows, use operate_act with one step {action: "open_file", text: "${target.replace(/\\/g, "\\\\")}"}` };
+        return { ok: true, note: `saved through the app's Save as dialog; on disk: ${b.length} bytes, ${b.subarray(0, 4096).includes(0) ? `a binary file (${b.subarray(0, 8).toString('latin1').includes('PNG') ? 'PNG image' : 'not text'})` : `content "${b.toString('utf8').slice(0, 200)}"`}. To reopen it in the app and check what the app shows, use operate_act with one step {action: "open_file", text: "${target.replace(/\\/g, "\\\\")}"}` };
       }
     }
     return { ok: false, note: fs.existsSync(target) ? `${target} exists but the Save as dialog is still open` : `${target} is not on disk after Save; the dialog may show an error (operate_read)` };
