@@ -100,3 +100,19 @@ describe('a picture in a deck goes through the app (PowerPoint chat run 2026-12-
     expect(officeRebuildRefusal('Make a PowerPoint with two slides about apples, save it as deck.pptx', dir)).toBeNull();
   });
 });
+
+import JSZip from 'jszip';
+import { docxParagraphs } from '../runtime/officeCom';
+describe('the source document decides which paragraph is meant (Word chat run 2026-12-13)', () => {
+  it('reads paragraphs from the .docx and refuses a pick that fits nothing, listing them', async () => {
+    const zip = new JSZip();
+    zip.file('word/document.xml', '<w:document><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Quarterly Report Draft</w:t></w:r></w:p><w:p><w:r><w:t>This summary paragraph is a placeholder.</w:t></w:r></w:p><w:p/></w:body></w:document>');
+    const file = path.join(dir, 'paras.docx');
+    fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+    expect(docxParagraphs(file)).toEqual([{ index: 1, text: 'Quarterly Report Draft', style: 'Heading1', heading: true }, { index: 2, text: 'This summary paragraph is a placeholder.', style: 'Normal', heading: false }]);
+    const out = path.join(dir, 'paras-out.docx');
+    expect(officeJobProblem({ app: 'word', source: file, output: out, operations: [{ op: 'set_paragraph', match: 'Summary', text: 'x' }] })).toMatch(/no paragraph contains "Summary".*2 \[Normal\] "This summary/);
+    expect(officeJobProblem({ app: 'word', source: file, output: out, operations: [{ op: 'set_paragraph', text: 'x' }] })).toMatch(/names no paragraph/);
+    expect(officeJobProblem({ app: 'word', source: file, output: out, operations: [{ op: 'set_paragraph', heading: 1, text: 'x' }, { op: 'set_paragraph', match: 'This summary', text: 'y' }] })).toBeNull();
+  });
+});

@@ -18,6 +18,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 
 export type OfficeApp = 'word' | 'excel' | 'powerpoint';
 export interface OfficeOp {
@@ -45,6 +46,59 @@ export function officeAppOf(raw: unknown): OfficeApp | null {
   return v === 'word' || v === 'winword' ? 'word' : v === 'excel' ? 'excel' : v === 'powerpoint' || v === 'ppt' || v === 'powerpnt' ? 'powerpoint' : null;
 }
 
+/** One file from a .docx/.xlsx/.pptx (a zip), read synchronously; null when it is not there. Exported for tests. */
+export function readZipEntrySync(file: string, entry: string): string | null {
+  let buf: Buffer; try { buf = fs.readFileSync(file); } catch { return null; }
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65_557); i--) if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) return null;
+  const count = buf.readUInt16LE(eocd + 10); let at = buf.readUInt32LE(eocd + 16);
+  for (let n = 0; n < count && at + 46 <= buf.length; n++) {
+    if (buf.readUInt32LE(at) !== 0x02014b50) return null;
+    const method = buf.readUInt16LE(at + 10); const size = buf.readUInt32LE(at + 20);
+    const nameLen = buf.readUInt16LE(at + 28); const extra = buf.readUInt16LE(at + 30); const comment = buf.readUInt16LE(at + 32);
+    const local = buf.readUInt32LE(at + 42); const name = buf.toString('utf8', at + 46, at + 46 + nameLen);
+    if (name === entry) {
+      const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+      const data = buf.subarray(start, start + size);
+      try { return (method === 0 ? data : zlib.inflateRawSync(data)).toString('utf8'); } catch { return null; }
+    }
+    at += 46 + nameLen + extra + comment;
+  }
+  return null;
+}
+
+/** A .docx's non-empty paragraphs as Word numbers them for set_paragraph (index), with style and whether it is a heading. */
+export function docxParagraphs(file: string): Array<{ index: number; text: string; style: string; heading: boolean }> | null {
+  const xml = readZipEntrySync(file, 'word/document.xml');
+  if (xml === null) return null;
+  const out: Array<{ index: number; text: string; style: string; heading: boolean }> = [];
+  for (const m of xml.matchAll(/<w:p[ >][\s\S]*?<\/w:p>|<w:p\/>/g)) {
+    const text = [...m[0].matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>|<w:tab\/>/g)].map((t) => t[1] ?? ' ').join('')
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&').trim();
+    if (!text) continue;
+    const style = (/<w:pStyle w:val="([^"]+)"/.exec(m[0]) ?? [])[1] ?? 'Normal';
+    out.push({ index: out.length + 1, text, style, heading: /^(?:heading\d|title)$/i.test(style) || /<w:outlineLvl w:val="[0-8]"/.test(m[0]) });
+  }
+  return out;
+}
+
+/** "1 [Heading1] Quarterly Report Draft | 2 [Normal] This summary ..." for a refusal the model can act on. */
+function paragraphListing(paras: Array<{ index: number; text: string; style: string }>): string {
+  return paras.slice(0, 30).map((p) => `${p.index} [${p.style}] "${p.text.slice(0, 70)}${p.text.length > 70 ? '…' : ''}"`).join(' | ');
+}
+
+/** Which paragraph a set_paragraph picks in the source, as the worker will: the problem, or null. */
+function paragraphPickProblem(op: OfficeOp, paras: Array<{ index: number; text: string; style: string; heading: boolean }>): string | null {
+  if (op.heading) { const hs = paras.filter((p) => p.heading); return op.heading >= 1 && op.heading <= hs.length ? null : `there is no heading number ${op.heading} (${hs.length} heading(s))`; }
+  if (op.index) return op.index >= 1 && op.index <= paras.length ? null : `there is no paragraph number ${op.index} (${paras.length} paragraphs)`;
+  const m = String(op.match ?? '').trim();
+  if (!m) return 'it names no paragraph';
+  if (paras.filter((p) => p.text === m).length === 1) return null;
+  const part = paras.filter((p) => p.text.includes(m));
+  return part.length === 1 ? null : part.length === 0 ? `no paragraph contains "${m}"` : `"${m}" fits ${part.length} paragraphs`;
+}
+
 /** Checks a job before anything runs: the problem, or null. Paths must be absolute (the caller resolves relative ones). */
 export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } = {}): string | null {
   if (!job.output || !path.isAbsolute(job.output)) return 'give the full path of the new file ("output")';
@@ -61,7 +115,15 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
   for (const [i, op] of job.operations.entries()) {
     const where = `operation ${i + 1} (${op?.op ?? '?'})`;
     if (job.app === 'word') {
-      if (op.op === 'set_paragraph') { if (typeof op.text !== 'string') return `${where} needs "text"`; if (!op.match && !op.index && !op.heading) return `${where} needs "match" (some of the paragraph's current text), "index" or "heading"`; if (!job.source) return `${where} changes an existing paragraph: give "source"`; }
+      if (op.op === 'set_paragraph') {
+        if (typeof op.text !== 'string') return `${where} needs "text"`;
+        if (!job.source) return `${where} changes an existing paragraph: give "source"`;
+        // The source's own paragraphs decide which one is meant; a pick that fits none (or several) is refused with the list, before
+        // Word opens (Word chat run 2026-12-13: match "Summary" fit nothing and the model added a paragraph instead of replacing it).
+        const paras = /\.docx$/i.test(job.source) ? docxParagraphs(job.source) : null;
+        if (paras) { const bad = paragraphPickProblem(op, paras); if (bad) return `${where}: ${bad}. Pick the paragraph by "heading" (its number among the headings), "index" or "match" (some of its exact current text). The document's paragraphs: ${paragraphListing(paras)}`; }
+        else if (!op.match && !op.index && !op.heading) return `${where} needs "match" (some of the paragraph's current text), "index" or "heading"`;
+      }
       else if (op.op === 'add_paragraph') { if (typeof op.text !== 'string' || !op.text.trim()) return `${where} needs "text"`; }
       else return `${where}: Word supports set_paragraph and add_paragraph`;
     } else if (job.app === 'excel') {
