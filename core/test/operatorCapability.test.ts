@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CuaDriverClient, LINK_ACTION, explorerRequestRefusal, TEST_CHROME_FLAGS, createOperatorCapabilityAdapter, describeStep, drawingArea, forbiddenStepReason, freshDocumentTitle, newTabsSince, normalizeBrowserSteps, resolveBrowserTarget, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
+import { CuaDriverClient, LINK_ACTION, explorerRequestRefusal, splitAppArguments, TEST_CHROME_FLAGS, createOperatorCapabilityAdapter, describeStep, drawingArea, forbiddenStepReason, freshDocumentTitle, newTabsSince, normalizeBrowserSteps, resolveBrowserTarget, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
 import { groupsForText } from '../runtime/chatToolSelection';
 
 describe('drawing in Paint (owner run 2026-12-03)', () => {
@@ -348,5 +348,12 @@ describe('work the user asked for in File Explorer (chat run 2026-12-13)', () =>
     expect(explorerRequestRefusal('copy_file', { from: 'a', to: 'b' }, ask, [])).toMatch(/asked for this to be done in File Explorer/);
     expect(explorerRequestRefusal('copy_file', { from: 'a', to: 'b' }, 'copy the Q4 report into archive', [])).toBeNull();
     expect(explorerRequestRefusal('open_app', { name: 'Notepad' }, ask, [])).toBeNull();
+  });
+});
+
+describe('operate_open_app arguments written into the app string (mission run 2026-12-13)', () => {
+  it('takes the app and folder apart; a plain app stays as it was', () => {
+    expect(splitAppArguments({ app: 'explorer", folder: "D:\\Projects\\Pandesh\\x\\downloads"' })).toEqual({ app: 'explorer', folder: 'D:\\Projects\\Pandesh\\x\\downloads' });
+    expect(splitAppArguments({ app: 'notepad' })).toEqual({ app: 'notepad' });
   });
 });

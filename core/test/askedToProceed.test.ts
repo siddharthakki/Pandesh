@@ -7,5 +7,6 @@ describe('a reply that asks whether to go on with work the user asked for (chat 
     expect(askedToProceed('Would you like me to copy it now?')).toBe(true);
     expect(askedToProceed('Would you like me to try a different approach?')).toBe(false);
     expect(askedToProceed('Done. The receipt is R-1001.')).toBe(false);
+    expect(askedToProceed('I have downloaded the report, but I have not yet renamed or uploaded it. I will proceed with those steps next.')).toBe(true);
   });
 });

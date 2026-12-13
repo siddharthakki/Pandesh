@@ -39,6 +39,8 @@ const HANDOFF_PRIVATE_FACTS = new Map<string, string[]>();
 /** A reply that ends by asking whether to go on with work ("May I proceed?", "Shall I copy it now?"). */
 export function askedToProceed(reply: string): boolean {
   const tail = reply.trim().slice(-400);
+  // "I will proceed with those steps next." (mission run 2026-12-13) ends the turn as surely as asking.
+  if (/\bI(?:'ll| will) (?:now )?(?:proceed|continue|go on|move on|do (?:that|those|the rest))\b[^.?!]{0,80}\b(?:next|now|shortly)?[.!]?\s*(?:\*\*Plan steps[\s\S]*)?$/i.test(tail)) return true;
   return /\b(?:may|shall|should|can) I (?:proceed|go ahead|continue|start|do (?:it|that|this)|copy|move|rename|submit|send|download|upload|save)\b[^?]*\?|\b(?:would|do) you (?:like|want) me to (?:proceed|go ahead|continue|do (?:it|that|this)|copy|move|rename|submit|download|upload|save)\b[^?]*\?|\bready to [^.?!]{0,80}\. (?:may|shall) I\b/i.test(tail);
 }
 

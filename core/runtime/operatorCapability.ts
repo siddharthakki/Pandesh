@@ -265,6 +265,17 @@ export async function reapLauncherStub(launchPid: number, exe: string, hasNoWind
   try { (deps.kill ?? ((p) => process.kill(p)))(launchPid); return true; } catch { return false; }
 }
 
+/**
+ * operate_open_app arguments written into the app string (mission run 2026-12-13: app = 'explorer", folder: "D:\\...'): the
+ * app name and folder are taken apart. Anything else is returned as it was.
+ */
+export function splitAppArguments(args: Record<string, unknown>): Record<string, unknown> {
+  const raw = String(args.app ?? '');
+  const m = /^\s*([\w .+-]+?)\s*"?\s*,\s*"?folder"?\s*:\s*"?(.+?)"?\s*\}?\s*$/i.exec(raw);
+  if (!m || args.folder !== undefined) return args;
+  return { ...args, app: m[1], folder: m[2].replace(/\\\\/g, '\\') };
+}
+
 /** How Pandesh starts its test Chrome (and how a test harness must start one it opens first): a local DevTools port lets the
  *  driver attach without Chrome's remote-debugging consent prompt, which it could not answer (live run 2026-12-13: every
  *  attach to a test Chrome started without it was refused and left one more prompt window). Test profile only. */
@@ -684,7 +695,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     return g;
   }
 
-  async function openApp(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
+  async function openApp(call0: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
+    const call = { ...call0, arguments: splitAppArguments((call0.arguments ?? {}) as Record<string, unknown>) };
     const app = String((call.arguments as Record<string, unknown>)?.app ?? '').trim();
     if (!app) return failure('name the app to open, e.g. notepad or calculator', 'invalid_arguments');
     if (NEVER_OPERATED_APP.test(appKey(app))) return failure(`${app} is never operated by Pandesh (its own windows, shells, the registry and password managers stay with the user)`, 'operator_app_forbidden');
