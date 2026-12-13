@@ -45,6 +45,15 @@ const FILE_NAME_FIELD = /file ?name|dateiname/i;
 
 export interface OperatorStep { action: string; role?: string; name?: string; text?: string; key?: string; keys?: string[]; direction?: string }
 
+const ACTIONABLE_ROLE = /^(?:menuitem|button|splitbutton|tabitem|listitem|checkbox|radiobutton|hyperlink|link|treeitem|combobox)$/i;
+/** From the driver's "N elements match" message: the one actionable role among the candidates, when the rest are only labels. */
+export function ambiguousActionableRole(message: string): string | null {
+  if (!/\d+ elements match/.test(message)) return null;
+  const roles = [...message.matchAll(/nth \d+: \[\d+\] (\w+)/g)].map((m) => m[1]);
+  const actionable = roles.filter((x) => ACTIONABLE_ROLE.test(x));
+  return roles.length >= 2 && actionable.length === 1 ? actionable[0].toLowerCase() : null;
+}
+
 /** Why a step may not run through operate_act (null when it may). Sending is only through operate_send. */
 export function routineStepRefusal(step: OperatorStep): string | null {
   const name = String(step.name ?? '').trim();
@@ -433,13 +442,14 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if (bad) return failure(bad, 'operator_save_path');
       }
     }
-    const win = await liveWindow(g, ctx?.signal);
-    if (typeof win === 'string') return failure(win, 'operator_window_gone');
+    const first = await liveWindow(g, ctx?.signal);
+    if (typeof first === 'string') return failure(first, 'operator_window_gone');
     const target = (s: OperatorStep) => (s.name ? { name: s.name, ...(s.role ? { role: s.role } : {}) } : {});
-    const driverSteps = steps.map((s) => {
+    const toDriver = (s: OperatorStep) => {
       switch (s.action) {
         case 'click': return { tool: 'click', args: target(s) };
-        case 'type': return { tool: 'type_text', args: { text: String(s.text ?? ''), ...target(s) } };
+        // A save dialog's File name box is a combo box: set_value writes it whole and reads it back; typed keys may not reach it.
+        case 'type': return s.name && FILE_NAME_FIELD.test(s.name) ? { tool: 'set_value', args: { value: String(s.text ?? ''), ...target(s) } } : { tool: 'type_text', args: { text: String(s.text ?? ''), ...target(s) } };
         case 'set_value': return { tool: 'set_value', args: { value: String(s.text ?? ''), ...target(s) } };
         // "^s" / ["ctrl","s"] given to a key step is a shortcut (run 2026-12-03: an empty key name failed every save).
         case 'key': {
@@ -449,13 +459,37 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         case 'hotkey': return { tool: 'hotkey', args: { keys: s.keys ?? [] } };
         default: return { tool: 'scroll', args: { direction: s.direction === 'up' ? 'up' : 'down' } };
       }
-    });
-    const r = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: driverSteps, observe: { include_screenshot: false, max_elements: 120 } }, ctx?.signal, 60_000);
-    const report = (r.structured.steps ?? []) as Array<{ index?: number; ok?: boolean; message?: string }>;
-    const lines = report.map((s, i) => `${s.ok ? 'done' : 'FAILED'}: ${describeStep(steps[Number(s.index ?? i)] ?? steps[i])}${s.ok ? '' : ` — ${String(s.message ?? '').slice(0, 200)}`}`);
-    const observed = r.structured.observation ? JSON.stringify(r.structured.observation).slice(0, 4000) : r.text.slice(-4000);
-    const ok = !r.isError && r.structured.ok !== false;
-    const output = `${lines.join('\n') || r.text.slice(0, 500)}\nWhat the window shows now:\n${untrusted(observed)}\nCheck the result (operate_read, or the file on disk) before telling the user it worked.`;
+    };
+    // One step at a time, each aimed at the app's frontmost window of that moment: a File > Save as click opens a dialog
+    // (its own top-level window), and the steps after it belong to the dialog, not to the window that was in front when the
+    // call began (2026-12-13: the typed path and Enter went to the document, the dialog stayed open, nothing was saved).
+    const lines: string[] = [];
+    let observed = '';
+    let ok = true;
+    for (let i = 0; i < steps.length; i++) {
+      const win = await liveWindow(g, ctx?.signal);
+      if (typeof win === 'string') { lines.push(`FAILED: ${describeStep(steps[i])} — ${win}`); ok = false; break; }
+      let ds = toDriver(steps[i]);
+      const last = i === steps.length - 1;
+      const run = (d: { tool: string; args: Record<string, unknown> }) => driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [d], ...(last ? { observe: { include_screenshot: false, max_elements: 120 } } : {}) }, ctx?.signal, 60_000);
+      let r = await run(ds);
+      let stepOk = !r.isError && r.structured.ok !== false;
+      let message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
+      // A name that matches a control and its own label ("Save as": MenuItem + Text) is one target, not a choice for the model
+      // (2026-12-13: every Notepad "Save as" click failed and the model fell back to key guesses): use the one actionable role.
+      const role = !stepOk && ds.tool === 'click' ? ambiguousActionableRole(message) : null;
+      if (role) {
+        ds = { ...ds, args: { ...ds.args, role } };
+        r = await run(ds);
+        stepOk = !r.isError && r.structured.ok !== false;
+        message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
+      }
+      lines.push(`${stepOk ? 'done' : 'FAILED'}: ${describeStep(steps[i])}${stepOk ? '' : ` — ${message.slice(0, 200)}`}`);
+      observed = r.structured.observation ? JSON.stringify(r.structured.observation).slice(0, 4000) : r.text.slice(-4000);
+      if (!stepOk) { ok = false; break; }
+      if (!last && ds.tool !== 'type_text' && ds.tool !== 'set_value') await new Promise((res) => setTimeout(res, 400));
+    }
+    const output = `${lines.join('\n')}\nWhat the window shows now:\n${untrusted(observed)}\nCheck the result (operate_read, or the file on disk) before telling the user it worked.`;
     return ok
       ? { status: 'succeeded', exitCode: 0, resultCategory: sending ? 'operator_sent' : 'operator_acted', output, normalizedArguments: { app: g.app, steps: steps.map(describeStep) } }
       : { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${output}`, normalizedArguments: { app: g.app, steps: steps.map(describeStep) } };
