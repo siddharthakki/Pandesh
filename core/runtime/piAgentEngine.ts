@@ -113,7 +113,7 @@ import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../dom
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
-import { operatorBypassRefusal, operatorSavePaths } from './operatorCapability';
+import { operatorBypassRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
@@ -7406,6 +7406,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }
 
         // The user asked for the work in an app and the turn already aimed a save step at this file: no write_file in its place.
+        if (toolName === 'run_checks' || toolName === 'run_command') {
+          const shell = operatorShellBypassRefusal(String((args as Record<string, unknown>)?.command ?? ''), toolCallsRecorded, requestText);
+          if (shell) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName }, actor);
+            return { block: true, reason: shell };
+          }
+        }
         if (toolName === 'write_file') {
           const bypass = operatorBypassRefusal(toolName, String((args as Record<string, unknown>)?.filePath ?? (args as Record<string, unknown>)?.path ?? ''), selectedWorkspace ?? null, toolCallsRecorded, requestText);
           if (bypass) {
@@ -9328,6 +9335,9 @@ ${screenCorrection}`;
       const succeeded = toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool);
       // The terminal is how chat installs things: a completed run_checks whose command is a package-manager install supports "installed".
       if (toolCallsRecorded.some((t) => t.status === 'completed' && t.tool === 'run_checks' && isInstallCommand((t.args as { command?: unknown } | undefined)?.command))) succeeded.push(RUN_CHECKS_INSTALL);
+      // An app that really reopened a file (operate_act open_file: "reopened in the app") supports "I opened the file" (run
+      // 2026-12-13: the reopen happened in Notepad and the reply was marked "no file opening was performed").
+      if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:act|send)$/.test(t.tool) && /reopened in the app/.test(extractToolResultText(t.result)))) succeeded.push('operate_open_file');
       // A question about a hand-off that finished in an EARLIER turn ("what did the agent find?") is answered from that
       // turn's recorded delegate_to_agent result. It supports the attribution only when Core itself resolved this message
       // to that recorded hand-off; a claim of a new hand-off in this turn still needs one that ran now.

@@ -197,7 +197,7 @@ const CATEGORIES: ActionClaimCategory[] = [
     verbs: 'opened|launched|displayed',
     // F13g: "I cannot confirm that the file has been opened" is the honest opposite of a claim.
     exclude: /\b(?:cannot|can't|could\s*not|couldn't|unable|not|never|wasn't|was\s+not|please\s+open)\b/i,
-    tools: /^open_local_file$|^inspect_page$|^browser_open_site$/i,
+    tools: /^open_local_file$|^inspect_page$|^browser_open_site$|^operate_open_file$/i,
     label: 'file opening',
   },
   {

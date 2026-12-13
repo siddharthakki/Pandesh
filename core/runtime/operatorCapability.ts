@@ -101,6 +101,19 @@ export function operatorSavePaths(calls: Array<{ tool: string; args?: unknown }>
  * just saved, and the run reported "created" with no Notepad evidence). When the turn already aimed an operator step at this
  * path, write_file to it is refused: the file is checked, not rewritten, or the UI step is fixed.
  */
+/**
+ * The same shortcut through a shell (run 2026-12-13: Set-Content wrote gruss.txt in ANSI after the Notepad save went to the wrong
+ * folder): once an app was opened for the work, a command that writes a file the request names is refused.
+ */
+export function operatorShellBypassRefusal(command: string, calls: Array<{ tool: string; status?: string }>, requestText: string): string | null {
+  if (!command || !calls.some((c) => c.tool === 'operate_open_app' && c.status !== 'failed')) return null;
+  const writes = /\b(?:set-content|add-content|out-file|new-item\b[^;|]*-itemtype\s+file|copy-item|move-item|copy|move|ren|rename-item|echo|type)\b|>>?/i;
+  if (!writes.test(command)) return null;
+  const names = [...new Set((requestText.match(/[\w.-]+\.[A-Za-z0-9]{1,8}\b/g) ?? []).map((n) => n.toLowerCase()))];
+  const hit = names.find((n) => command.toLowerCase().includes(n));
+  return hit ? `NOT DONE (refused by Pandesh Core): ${hit} has to come out of the app the user asked for; writing it with a command is not that. Save it in the app with one operate_act step {action: "save_as", text: "<full path>"}, or tell the user plainly what blocked it.` : null;
+}
+
 export function operatorBypassRefusal(toolName: string, filePath: string, workspace: string | null, calls: Array<{ tool: string; args?: unknown; status?: string }>, requestText = ''): string | null {
   if (toolName !== 'write_file' || !filePath) return null;
   const abs = path.isAbsolute(filePath) ? filePath : path.resolve(workspace ?? '.', filePath);
@@ -665,6 +678,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if (!res.ok) { ok = false; break; }
         continue;
       }
+      // A bare name in a Save dialog saves into whatever folder the dialog last showed (run 2026-12-13: gruss.txt went to the
+      // previous run's folder, not the one the user named).
+      const bareIntoDialog = (steps[i].action === 'type' || steps[i].action === 'set_value') && /^[^\\/:*?"<>|]+\.[A-Za-z0-9]{1,8}$/.test(pathText)
+        && (!steps[i].name || FILE_NAME_FIELD.test(String(steps[i].name))) && /^(?:save as|speichern unter)$/i.test(String(win.title ?? '').trim());
+      if (bareIntoDialog || (steps[i].action === 'save_as' && !path.isAbsolute(pathText))) {
+        lines.push(`FAILED: ${describeStep(steps[i])} — give the FULL path (folder and name, e.g. D:\\folder\\${path.basename(pathText) || 'name.txt'}): a bare name saves into whatever folder the dialog shows. Nothing was saved.`);
+        observed = 'nothing saved';
+        ok = false;
+        break;
+      }
       if (steps[i].action === 'save_as' || intoDialog) {
         // A full path written into the Save as dialog has one purpose: the harness finishes the save and checks the disk
         // (run 2026-12-13: the model typed the path and never pressed Save, every time).
@@ -719,6 +742,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       observed = r.structured.observation ? JSON.stringify(r.structured.observation).slice(0, 4000) : r.text.slice(-4000);
       if (!stepOk) { ok = false; break; }
       if (!last && ds.tool !== 'type_text' && ds.tool !== 'set_value') await new Promise((res) => setTimeout(res, 400));
+      // A click that opens a file dialog: the next step belongs to the dialog, so wait for it (run 2026-12-13: the dialog came up
+      // after the next step had already gone to the document window).
+      const opens = ds.tool === 'click' ? /^(save as|open|speichern unter|öffnen)\b/i.exec(String(steps[i].name ?? '').trim()) : null;
+      if (!last && opens) {
+        const want = opens[1].toLowerCase().startsWith('save') || opens[1].toLowerCase().startsWith('speichern') ? /^(?:save as|speichern unter)$/i : /^(?:open|öffnen)$/i;
+        for (let k = 0; k < 20; k++) {
+          if ((await windowsOf(g.pid, ctx?.signal)).some((w) => !g.usersWindows.has(Number(w.window_id)) && want.test(String(w.title ?? '').trim()))) break;
+          await new Promise((res) => setTimeout(res, 250));
+        }
+      }
     }
     // Independent check of a file the steps saved: what is on disk, not what the app said.
     const fileChecks = operatorSavePaths([{ tool: 'operate_act', args: { steps } }]).map((p) => {

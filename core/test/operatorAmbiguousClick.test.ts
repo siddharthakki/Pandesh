@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ambiguousActionableRole, editorValue, stepTarget, operatorBypassRefusal, operatorSavePaths } from '../runtime/operatorCapability';
+import { ambiguousActionableRole, editorValue, operatorShellBypassRefusal, stepTarget, operatorBypassRefusal, operatorSavePaths } from '../runtime/operatorCapability';
 
 describe('a name that matches a control and its own label (Notepad File menu, 2026-12-13)', () => {
   it('picks the one actionable role from the driver message', () => {
@@ -95,3 +95,25 @@ describe('a stray failed producing call, then the app saved the requested file (
   });
 });
 
+
+describe('writing the requested file with a shell command instead of the app (run 2026-12-13)', () => {
+  const opened = [{ tool: 'operate_open_app', status: 'completed' }];
+  const req = "In Notepad write 'Guten Morgen' and save it as gruss.txt in D:\\x";
+  it('refuses a command that writes the named file once an app was opened for the work', () => {
+    expect(operatorShellBypassRefusal("powershell -Command \"Set-Content -Path 'D:\\x\\gruss.txt' -Value 'Guten Morgen'\"", opened, req)).toMatch(/save_as/);
+    expect(operatorShellBypassRefusal('cmd /c echo hi > D:\\x\\gruss.txt', opened, req)).toMatch(/gruss\.txt/);
+  });
+  it('allows reading it, other files, and turns without an opened app', () => {
+    expect(operatorShellBypassRefusal("powershell -Command \"Get-Content 'D:\\x\\gruss.txt'\"", opened, req)).toBeNull();
+    expect(operatorShellBypassRefusal("powershell -Command \"Set-Content -Path 'D:\\x\\other.txt' -Value 1\"", opened, req)).toBeNull();
+    expect(operatorShellBypassRefusal("powershell -Command \"Set-Content -Path 'D:\\x\\gruss.txt' -Value 1\"", [], req)).toBeNull();
+  });
+});
+
+describe('"I opened the file" after the app really reopened it (run 2026-12-13)', () => {
+  it('is supported by operate_open_file and still unsupported with no opening at all', async () => {
+    const { unsupportedActionClaim } = await import('../runtime/actionClaims');
+    expect(unsupportedActionClaim('I opened gruss.txt in Notepad again and it shows the text.', ['operate_open_app', 'operate_act', 'operate_open_file'])).toBeNull();
+    expect(unsupportedActionClaim('I opened gruss.txt in Notepad again and it shows the text.', ['operate_open_app', 'operate_act'])).not.toBeNull();
+  });
+});
