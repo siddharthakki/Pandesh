@@ -117,3 +117,11 @@ describe('"I opened the file" after the app really reopened it (run 2026-12-13)'
     expect(unsupportedActionClaim('I opened gruss.txt in Notepad again and it shows the text.', ['operate_open_app', 'operate_act'])).not.toBeNull();
   });
 });
+
+describe('"I saved the file" after the app saved it (run 2026-12-13)', () => {
+  it('is supported by operate_save_file', async () => {
+    const { unsupportedActionClaim } = await import('../runtime/actionClaims');
+    expect(unsupportedActionClaim('I saved gruss.txt in the run20 folder.', ['operate_open_app', 'operate_act', 'operate_save_file'])).toBeNull();
+    expect(unsupportedActionClaim('I saved gruss.txt in the run20 folder.', ['operate_open_app', 'operate_act'])).not.toBeNull();
+  });
+});

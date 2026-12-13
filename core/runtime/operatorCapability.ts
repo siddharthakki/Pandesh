@@ -541,6 +541,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       for (let k = 0; k < 20 && !dialog; k++) { await wait(250); dialog = (await ours()).find(isDialog); }
       if (!dialog) return { ok: false, note: `no Save as dialog opened (File > Save as: ${opened.isError || opened.structured.ok === false ? opened.text.slice(0, 200) : 'clicked'}); nothing was saved` };
     }
+    // The document being saved is the frontmost of the app's document windows ("name - App"). An empty editor there is a save
+    // before the typing (run 2026-12-13: Save as first, text after, a 0-byte file): refuse it and close the dialog untouched.
+    const docWin = [...(await ours())].filter((w) => / - /.test(String(w.title ?? ''))).sort((x, y) => Number(y.z_index ?? -1) - Number(x.z_index ?? -1))[0];
+    if (docWin) {
+      const shown = editorValue(String((await driver!.call('get_window_state', { pid: g.pid, window_id: docWin.window_id, include_screenshot: false, max_elements: 120, timeout_ms: 4000 }, signal)).structured.tree_markdown ?? ''));
+      if (shown === '') {
+        await driver!.call('run_steps', { pid: g.pid, window_id: dialog.window_id, steps: [{ tool: 'click', args: { role: 'button', name: 'Cancel' } }] }, signal, 15_000);
+        return { ok: false, note: `the document in "${String(docWin.title ?? '')}" is empty: put the text in it first, then save. Nothing was saved (the dialog was closed).` };
+      }
+    }
     const filled = await driver!.call('run_steps', { pid: g.pid, window_id: dialog.window_id, steps: [
       { tool: 'set_value', args: { role: 'edit', name: 'File name', value: target } },
       { tool: 'click', args: { role: 'button', name: 'Save' } },

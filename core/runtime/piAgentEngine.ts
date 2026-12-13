@@ -9338,6 +9338,8 @@ ${screenCorrection}`;
       // An app that really reopened a file (operate_act open_file: "reopened in the app") supports "I opened the file" (run
       // 2026-12-13: the reopen happened in Notepad and the reply was marked "no file opening was performed").
       if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:act|send)$/.test(t.tool) && /reopened in the app/.test(extractToolResultText(t.result)))) succeeded.push('operate_open_file');
+      // An app that saved the file through its own Save dialog, checked on disk, supports "I saved the file".
+      if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:act|send)$/.test(t.tool) && /saved through the app's Save as dialog/.test(extractToolResultText(t.result)))) succeeded.push('operate_save_file');
       // A question about a hand-off that finished in an EARLIER turn ("what did the agent find?") is answered from that
       // turn's recorded delegate_to_agent result. It supports the attribution only when Core itself resolved this message
       // to that recorded hand-off; a claim of a new hand-off in this turn still needs one that ran now.

@@ -83,5 +83,13 @@ describe.skipIf(!live)('live: Calculator through the private cua-driver', () => 
     // Outside the allowed folders is refused before anything happens.
     const outside = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'open_file', text: 'C:\\Windows\\win.ini' }] }), nctx);
     expect(outside.status).toBe('failed');
+    // Save before typing: an empty new tab is not saved, and nothing appears on disk.
+    const empty = path.join(dir, `empty-${Date.now()}.txt`);
+    await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'Add New Tab' }] }), nctx);
+    const early = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'save_as', text: empty }] }), nctx);
+    console.log('[live] empty:', early.output.slice(0, 300));
+    expect(early.status).toBe('failed');
+    expect(early.output).toMatch(/is empty/);
+    expect(fs.existsSync(empty)).toBe(false);
   }, 180_000);
 });
