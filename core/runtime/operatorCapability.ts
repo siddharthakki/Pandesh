@@ -913,6 +913,13 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       }
     }
     // Independent check of a file the steps saved: what is on disk, not what the app said.
+    // The steps ended with a file dialog open: say so, with the one step that finishes it (pass T, 2026-12-13: the read after the
+    // last step hit the document window under the modal dialog, came back as an error, and the model gave up).
+    if (ok) {
+      const open = (await windowsOf(g.pid, ctx?.signal)).filter((w) => !g.usersWindows.has(Number(w.window_id)));
+      if (open.some((w) => /^(?:save as|speichern unter)$/i.test(String(w.title ?? '').trim()))) observed = 'The Save as dialog is open now. Finish with operate_act and ONE step {action: "save_as", text: "<full path of the new file>"}: Pandesh fills the File name box, saves and checks the file on disk.';
+      else if (open.some((w) => /^(?:open|öffnen)$/i.test(String(w.title ?? '').trim()))) observed = 'The Open dialog is open now. Finish with operate_act and ONE step {action: "open_file", text: "<full path>"}: Pandesh opens it and reports what the app shows.';
+    }
     const fileChecks = operatorSavePaths([{ tool: 'operate_act', args: { steps } }]).map((p) => {
       const real = steps.map((st) => String(st.text ?? '').trim()).find((t) => t.replace(/\\/g, '/').toLowerCase() === p) ?? p;
       try { const b = fs.readFileSync(real); return `File check: ${real} exists, ${b.length} bytes, content "${b.toString('utf8').slice(0, 200)}"`; } catch { return `File check: ${real} does NOT exist on disk (the save did not happen)`; }
