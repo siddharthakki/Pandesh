@@ -19,6 +19,7 @@
  * is present to approve a file; they are deliberately not a second gate on a
  * read a person already approved.
  */
+import { officeAppOf, officeJobProblem, runOfficeJob, type OfficeJob, type OfficeOp } from './officeCom';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -539,9 +540,39 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     }
   }
 
+  /** office_app_edit: the job, with relative paths resolved against the selected folder, or the problem. */
+  function officeJobOf(args: Record<string, unknown>, cwd?: string): { job: OfficeJob } | { problem: string } {
+    const abs = (v: unknown) => { const raw = typeof v === 'string' ? v.trim().replace(/^"|"$/g, '') : ''; return !raw ? '' : path.isAbsolute(raw) ? path.resolve(raw) : cwd ? path.resolve(cwd, raw) : raw; };
+    const output = abs(args.output);
+    const source = abs(args.source);
+    const app = officeAppOf(args.app) ?? (/\.docx$/i.test(output) ? 'word' : /\.xlsx$/i.test(output) ? 'excel' : /\.pptx$/i.test(output) ? 'powerpoint' : null);
+    if (!app) return { problem: '"app" must be word, excel or powerpoint' };
+    const ops = (Array.isArray(args.operations) ? args.operations : []).map((o) => {
+      const x = (o && typeof o === 'object' ? o : {}) as Record<string, unknown>;
+      const op = String(x.op ?? x.operation ?? x.action ?? '').trim().toLowerCase();
+      return { ...x, op, ...(typeof x.image === 'string' ? { image: abs(x.image) } : {}) } as unknown as OfficeOp;
+    });
+    if (output && isProtectedDocumentPath(output)) return { problem: 'that location holds credentials or protected application data; nothing is written there' };
+    const job: OfficeJob = { app, output, operations: ops, ...(source ? { source } : {}), ...(args.visible === true ? { visible: true } : {}) };
+    const problem = officeJobProblem(job, { overwrite: args.overwrite === true });
+    return problem ? { problem } : { job };
+  }
+
+  async function runOfficeApp(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string }): Promise<ToolExecutionResult> {
+    const built = officeJobOf(call.arguments ?? {}, ctx?.cwd);
+    if ('problem' in built) return failure(`NOT DONE: ${built.problem}. Nothing was opened or saved.`, 'invalid_arguments');
+    try { fs.mkdirSync(path.dirname(built.job.output), { recursive: true }); } catch { return failure(`the folder "${path.dirname(built.job.output)}" could not be created`, 'office_app_failed'); }
+    const r = await runOfficeJob(built.job, { signal: ctx?.signal });
+    const normalizedArguments = { app: built.job.app, output: built.job.output, ...(built.job.source ? { source: built.job.source } : {}), performedBy: 'com' };
+    return r.ok
+      ? { status: 'succeeded', exitCode: 0, output: r.output, resultCategory: r.category, normalizedArguments }
+      : { status: 'failed', exitCode: 1, output: r.output, resultCategory: r.category, normalizedArguments };
+  }
+
   async function run(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string }): Promise<ToolExecutionResult> {
     const signal = ctx?.signal;
     if (call.name === 'create_office_document') return runOffice(call, ctx?.cwd);
+    if (call.name === 'office_app_edit') return runOfficeApp(call, ctx);
     if (call.name === 'document_ocr') return runOcr(call, signal);
     if (call.name === 'document_read') return runRead(call, signal);
     if (call.name === 'media_download') return runDownload(call, signal);
@@ -616,6 +647,22 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         },
       },
       {
+        name: 'office_app_edit',
+        description: 'Work in the real Word, Excel or PowerPoint app (through COM, on the exact file named, never on whatever document is in front): open an existing file READ-ONLY, change it, save the result as a NEW file, then reopen that file and check it. Use this when the person wants an existing Office file edited or copied with changes, a deck with pictures, or asks for Word/Excel/PowerPoint itself; use create_office_document for a new file written from scratch. The source is never changed, the person\'s open windows are not touched, and the app instance Pandesh starts is closed afterwards. Word operations: {op:"set_paragraph", heading:N | match:"some of its current text" | index:N, text} (keeps the paragraph\'s style), {op:"add_paragraph", text, level?:1-3 for a heading}. Excel: {op:"set_cell", cell:"D2", value? | formula:"B2*C2", sheet?}, {op:"totals_row", label?:"Total", sheet?} (a SUM under every numeric column). PowerPoint: {op:"add_slide", title, text?, image?:"full path of a picture"}; without "source" a new deck is made. Consequential: the person approves the files first.',
+        parameters: {
+          type: 'object',
+          properties: {
+            app: { type: 'string', enum: ['word', 'excel', 'powerpoint'] },
+            source: { type: 'string', description: 'The existing file to start from (opened read-only, never changed). Leave out for a new PowerPoint deck or Word document.' },
+            output: { type: 'string', description: 'The NEW file to save (.docx, .xlsx or .pptx); full path or relative to the selected folder.' },
+            operations: { type: 'array', items: { type: 'object' }, description: 'The changes, in order (see the description).' },
+            visible: { type: 'boolean', description: 'Show the app window while it works (still COM). Default hidden.' },
+            overwrite: { type: 'boolean', description: 'Replace an existing output file; only when the person asked to.' },
+          },
+          required: ['app', 'output', 'operations'],
+        },
+      },
+      {
         name: 'export_document_pdf',
         description: 'Turn a report into a real PDF file on this PC. Give either "source" (a .md or .txt file, e.g. one you just wrote with write_file) or "markdown" (the report text, with headings, lists and tables) plus "output" (the .pdf path). Markdown formatting is kept; the PDF is printed locally and verified before success is reported. Use this instead of pandoc, LibreOffice or installing a converter. Consequential: the person approves the output file first.',
         parameters: {
@@ -630,7 +677,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         },
       },
     ],
-    classify: (toolName) => (toolName === 'document_read' || toolName === 'document_ocr' || toolName === 'media_download' || toolName === 'download_file' || toolName === 'export_document_pdf' || toolName === 'create_office_document' ? 'consequential' : 'read_only'),
+    classify: (toolName) => (toolName === 'document_read' || toolName === 'document_ocr' || toolName === 'media_download' || toolName === 'download_file' || toolName === 'export_document_pdf' || toolName === 'create_office_document' || toolName === 'office_app_edit' ? 'consequential' : 'read_only'),
     // Reading one document inside the folder the user selected needs no card (Core checks real paths); anywhere else it asks.
     readTarget: (toolName, args) => (toolName === 'document_read' || toolName === 'document_ocr') && typeof args.path === 'string' && args.path.trim() ? args.path.trim() : null,
     health: () => {
@@ -660,6 +707,12 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         if (out && !path.isAbsolute(out)) return null;
         const c = validateOffice(args ?? {});
         return 'error' in c ? `NOT DONE: ${c.error.output}.` : null;
+      }
+      if (toolName === 'office_app_edit') {
+        const paths = [args?.output, args?.source].filter((v) => typeof v === 'string' && v.trim()) as string[];
+        if (paths.some((p) => !path.isAbsolute(p.trim().replace(/^"|"$/g, '')))) return null;
+        const built = officeJobOf(args ?? {});
+        return 'problem' in built ? `NOT DONE: ${built.problem}.` : null;
       }
       if (toolName === 'download_file') {
         const out = typeof args?.output === 'string' ? args.output.trim() : '';

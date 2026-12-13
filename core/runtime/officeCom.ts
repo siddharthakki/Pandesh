@@ -1,0 +1,380 @@
+/**
+ * Office through the apps themselves (2026-12-13 desktop operator brief): Word, Excel and PowerPoint driven through COM on the
+ * exact document Pandesh opened, never "the active document". The operation set is adapted from Microsoft UFO2's Word, Excel
+ * and PowerPoint COM executors (MIT licence, github.com/microsoft/UFO): open by full path, change, Save As a copy, close.
+ *
+ * What Pandesh adds around it:
+ *  - the source is opened READ-ONLY and never saved; the result is always a new file (its own path), so the user's file and
+ *    anything they have open stay as they were;
+ *  - the app instance is Pandesh's own when the launch started a new process (Word and Excel do); PowerPoint has one process
+ *    per user, so when it was already running only Pandesh's own presentation object is used and the app is never quit;
+ *  - the copy is reopened read-only and read back; Core checks it against what was asked (texts and heading levels, formulas
+ *    and values with an independent sum, slide titles and pictures) and that the source file is byte-for-byte unchanged;
+ *  - the instance Pandesh started is quit and released; if it lingers, that pid (and only it) is ended, also on a timeout or
+ *    when the user stops the turn.
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+export type OfficeApp = 'word' | 'excel' | 'powerpoint';
+export interface OfficeOp {
+  op: 'set_paragraph' | 'add_paragraph' | 'set_cell' | 'totals_row' | 'add_slide';
+  text?: string; match?: string; index?: number; heading?: number; level?: number;
+  sheet?: string; cell?: string; value?: string | number | null; formula?: string; label?: string; columns?: string[];
+  title?: string; image?: string;
+}
+export interface OfficeJob { app: OfficeApp; source?: string; output: string; operations: OfficeOp[]; visible?: boolean }
+interface WordPara { index: number; text: string; style: string; level: number }
+interface ExcelCell { sheet: string; cell: string; kind: string; formula: string; value: unknown; text: string; independentSum?: number }
+interface PptSlide { index: number; title: string; text: string; pictures: number }
+export interface OfficeComResult {
+  ok: boolean; app: string; steps: string[]; problems: string[]; released: boolean;
+  instance: { owned: boolean; pid: number | null; sharedWithUser: boolean } | null;
+  after: { paragraphs?: WordPara[]; cells?: ExcelCell[]; slides?: PptSlide[] } | null;
+}
+
+const EXT: Record<OfficeApp, string> = { word: '.docx', excel: '.xlsx', powerpoint: '.pptx' };
+const SOURCE_EXT: Record<OfficeApp, RegExp> = { word: /\.(?:docx|doc|docm|rtf)$/i, excel: /\.(?:xlsx|xls|xlsm|csv)$/i, powerpoint: /\.(?:pptx|ppt|pptm)$/i };
+const MAX_OPS = 40;
+
+export function officeAppOf(raw: unknown): OfficeApp | null {
+  const v = String(raw ?? '').trim().toLowerCase().replace(/^microsoft\s+/, '');
+  return v === 'word' || v === 'winword' ? 'word' : v === 'excel' ? 'excel' : v === 'powerpoint' || v === 'ppt' || v === 'powerpnt' ? 'powerpoint' : null;
+}
+
+/** Checks a job before anything runs: the problem, or null. Paths must be absolute (the caller resolves relative ones). */
+export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } = {}): string | null {
+  if (!job.output || !path.isAbsolute(job.output)) return 'give the full path of the new file ("output")';
+  if (path.extname(job.output).toLowerCase() !== EXT[job.app]) return `the ${job.app} result must be a ${EXT[job.app]} file`;
+  if (fs.existsSync(job.output) && !opts.overwrite) return `"${path.basename(job.output)}" already exists and was left unchanged; choose a new name (pass overwrite=true only if the person asked to replace it)`;
+  if (job.source) {
+    if (!path.isAbsolute(job.source)) return 'give the full path of the file to open ("source")';
+    if (!fs.existsSync(job.source)) return `"${job.source}" does not exist`;
+    if (!SOURCE_EXT[job.app].test(job.source)) return `"${path.basename(job.source)}" is not a ${job.app} file`;
+    if (path.resolve(job.source).toLowerCase() === path.resolve(job.output).toLowerCase()) return 'the result must be a new file: the source is opened read-only and never changed';
+  }
+  if (!Array.isArray(job.operations) || job.operations.length === 0) return 'give at least one operation';
+  if (job.operations.length > MAX_OPS) return `at most ${MAX_OPS} operations in one call`;
+  for (const [i, op] of job.operations.entries()) {
+    const where = `operation ${i + 1} (${op?.op ?? '?'})`;
+    if (job.app === 'word') {
+      if (op.op === 'set_paragraph') { if (typeof op.text !== 'string') return `${where} needs "text"`; if (!op.match && !op.index && !op.heading) return `${where} needs "match" (some of the paragraph's current text), "index" or "heading"`; if (!job.source) return `${where} changes an existing paragraph: give "source"`; }
+      else if (op.op === 'add_paragraph') { if (typeof op.text !== 'string' || !op.text.trim()) return `${where} needs "text"`; }
+      else return `${where}: Word supports set_paragraph and add_paragraph`;
+    } else if (job.app === 'excel') {
+      if (op.op === 'set_cell') { if (!/^\$?[A-Z]{1,3}\$?\d{1,7}$/i.test(String(op.cell ?? ''))) return `${where} needs "cell" such as "D5"`; if (op.formula === undefined && op.value === undefined) return `${where} needs "value" or "formula"`; }
+      else if (op.op !== 'totals_row') return `${where}: Excel supports set_cell and totals_row`;
+      if (op.op === 'totals_row' && !job.source) return `${where} totals existing rows: give "source"`;
+    } else {
+      if (op.op !== 'add_slide') return `${where}: PowerPoint supports add_slide`;
+      if (typeof op.title !== 'string' || !op.title.trim()) return `${where} needs "title"`;
+      if (op.image !== undefined) { if (!path.isAbsolute(String(op.image)) || !fs.existsSync(String(op.image))) return `${where}: the picture "${op.image}" does not exist (full path)`; if (!/\.(?:png|jpe?g|gif|bmp)$/i.test(String(op.image))) return `${where}: the picture must be .png, .jpg, .gif or .bmp`; }
+    }
+  }
+  return null;
+}
+
+function sha256(file: string): string | null {
+  try { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); } catch { return null; }
+}
+const normFormula = (f: string) => String(f ?? '').replace(/^=/, '').replace(/\s+/g, '').toUpperCase();
+
+/** What the reopened copy shows against what was asked: facts and problems. Exported for tests. */
+export function checkOfficeResult(job: OfficeJob, r: OfficeComResult): { facts: string[]; problems: string[] } {
+  const facts: string[] = []; const problems: string[] = [];
+  if (job.app === 'word') {
+    const paras = r.after?.paragraphs ?? [];
+    for (const op of job.operations) {
+      const hit = paras.find((p) => p.text === String(op.text ?? '').trim());
+      if (!hit) { problems.push(`the reopened document has no paragraph "${String(op.text).slice(0, 80)}"`); continue; }
+      const wantsHeading = op.op === 'set_paragraph' ? !!op.heading : !!op.level;
+      if (wantsHeading && hit.level >= 10) problems.push(`"${hit.text.slice(0, 60)}" is no longer a heading (${hit.style})`);
+      else facts.push(`paragraph ${hit.index} reads "${hit.text.slice(0, 80)}" (${hit.style})`);
+    }
+  } else if (job.app === 'excel') {
+    const cells = r.after?.cells ?? [];
+    for (const op of job.operations.filter((o) => o.op === 'set_cell')) {
+      const c = cells.find((x) => x.cell.toUpperCase() === String(op.cell).replace(/\$/g, '').toUpperCase() && (!op.sheet || x.sheet === op.sheet));
+      if (!c) { problems.push(`${op.cell} was not read back`); continue; }
+      if (op.formula !== undefined) {
+        if (normFormula(c.formula) !== normFormula(String(op.formula))) problems.push(`${c.sheet}!${c.cell} holds ${c.formula}, not =${normFormula(String(op.formula))}`);
+        else if (typeof c.value !== 'number') problems.push(`${c.sheet}!${c.cell} =${normFormula(c.formula)} shows ${String(c.text)} (not a number)`);
+        else facts.push(`${c.sheet}!${c.cell} ${c.formula} = ${c.text}`);
+      } else if (String(c.value ?? '') !== String(op.value ?? '') && Number(c.value) !== Number(op.value)) problems.push(`${c.sheet}!${c.cell} shows "${String(c.text)}", not "${String(op.value)}"`);
+      else facts.push(`${c.sheet}!${c.cell} = ${c.text}`);
+    }
+    if (job.operations.some((o) => o.op === 'totals_row')) {
+      const totals = cells.filter((x) => x.independentSum !== undefined);
+      if (!totals.length) problems.push('the totals row has no SUM formula (no numeric column found)');
+      for (const t of totals) {
+        if (!/^=SUM\(/i.test(t.formula)) problems.push(`${t.sheet}!${t.cell} holds ${t.formula}, not a SUM`);
+        else if (typeof t.value !== 'number' || Math.abs(t.value - Number(t.independentSum)) > 1e-9 * Math.max(1, Math.abs(Number(t.independentSum)))) problems.push(`${t.sheet}!${t.cell} ${t.formula} shows ${String(t.text)}, but the cells add up to ${t.independentSum}`);
+        else facts.push(`${t.sheet}!${t.cell} ${t.formula} = ${t.text} (Pandesh added the cells itself: ${t.independentSum})`);
+      }
+    }
+  } else {
+    const slides = r.after?.slides ?? [];
+    for (const op of job.operations) {
+      const s = slides.find((x) => x.title === String(op.title).trim());
+      if (!s) { problems.push(`no slide titled "${op.title}" in the reopened deck`); continue; }
+      if (op.text && !s.text.includes(String(op.text).trim())) problems.push(`slide ${s.index} does not show "${String(op.text).slice(0, 60)}"`);
+      else if (op.image && s.pictures < 1) problems.push(`slide ${s.index} has no picture`);
+      else facts.push(`slide ${s.index} "${s.title}"${s.pictures ? ` with ${s.pictures} picture(s)` : ''}`);
+    }
+    facts.push(`${slides.length} slide(s) in the saved deck`);
+  }
+  return { facts, problems };
+}
+
+/** The COM worker (Windows PowerShell 5.1). It reads one job file and writes one result file. */
+export const OFFICE_COM_SCRIPT = String.raw`param([string]$JobPath)
+# Office COM worker for Pandesh (operation set adapted from Microsoft UFO2's Word/Excel/PowerPoint COM executors, MIT).
+# Reads one job (JSON), works only on the document object it opened itself, saves a copy, reopens the copy and reports.
+$ErrorActionPreference = 'Stop'
+$job = Get-Content -LiteralPath $JobPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$res = [ordered]@{ ok = $false; app = $job.app; steps = @(); after = $null; problems = @(); instance = $null; released = $false }
+$CR = [string][char]13; $BELL = [string][char]7
+function Clean([string]$t) { if ($null -eq $t) { return '' } return $t.Replace($CR, '').Replace($BELL, '').Replace([string][char]11, ' ').Trim() }
+function Save-Status($obj) { if ($job.statusPath) { ($obj | ConvertTo-Json -Compress) | Set-Content -LiteralPath $job.statusPath -Encoding UTF8 } }
+function Release($o) { if ($null -ne $o) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($o) } catch {} } }
+
+$procName = @{ word = 'WINWORD'; excel = 'EXCEL'; powerpoint = 'POWERPNT' }[$job.app]
+$progId = @{ word = 'Word.Application'; excel = 'Excel.Application'; powerpoint = 'PowerPoint.Application' }[$job.app]
+$before = @(Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+$app = $null; $doc = $null; $doc2 = $null; $ownedPid = $null; $owned = $false
+try {
+  $app = New-Object -ComObject $progId
+  Start-Sleep -Milliseconds 400
+  $new = @(Get-Process -Name $procName -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | ForEach-Object { $_.Id })
+  if ($new.Count -eq 1) { $owned = $true; $ownedPid = $new[0] }
+  $res.instance = [ordered]@{ owned = $owned; pid = $ownedPid; sharedWithUser = (-not $owned) }
+  Save-Status @{ owned = $owned; pid = $ownedPid }
+
+  if ($job.app -eq 'word') {
+    if ($owned) { $app.Visible = [bool]$job.visible; $app.DisplayAlerts = 0 }
+    if ($job.source) { $doc = $app.Documents.Open([string]$job.source, $false, $true, $false); $res.steps += "COM: opened $($job.source) read-only in Word (document object bound by full path)" }
+    else { $doc = $app.Documents.Add(); $res.steps += 'COM: new Word document' }
+    function Para-Info($p, $i) { [ordered]@{ index = $i; text = (Clean $p.Range.Text); style = [string]$p.Range.Style.NameLocal; level = [int]$p.OutlineLevel } }
+    function Find-Para($op) {
+      $all = @(); $i = 0
+      foreach ($p in $doc.Paragraphs) { $i++; $info = Para-Info $p $i; if ($info.text -ne '') { $all += ,@($p, $info) } }
+      if ($op.heading) { $hs = @($all | Where-Object { $_[1].level -lt 10 }); $n = [int]$op.heading; if ($n -ge 1 -and $n -le $hs.Count) { return $hs[$n - 1] } ; return $null }
+      if ($op.index) { $n = [int]$op.index; if ($n -ge 1 -and $n -le $all.Count) { return $all[$n - 1] } ; return $null }
+      if ($op.match) {
+        $m = [string]$op.match
+        $exact = @($all | Where-Object { $_[1].text -eq $m.Trim() })
+        if ($exact.Count -eq 1) { return $exact[0] }
+        $part = @($all | Where-Object { $_[1].text.Contains($m.Trim()) })
+        if ($part.Count -eq 1) { return $part[0] }
+        if ($part.Count -gt 1) { throw "match '$m' fits $($part.Count) paragraphs; give more of its text or its index" }
+      }
+      return $null
+    }
+    foreach ($op in $job.operations) {
+      if ($op.op -eq 'set_paragraph') {
+        $hit = Find-Para $op
+        if ($null -eq $hit) { throw "no paragraph fits $($op | ConvertTo-Json -Compress)" }
+        $p = $hit[0]; $info = $hit[1]
+        $r = $p.Range; [void]$r.MoveEnd(1, -1); $r.Text = [string]$op.text
+        $res.steps += "COM: paragraph $($info.index) ($($info.style)) '$($info.text)' -> '$($op.text)'"
+      } elseif ($op.op -eq 'add_paragraph') {
+        $doc.Content.InsertParagraphAfter()
+        $r = $doc.Paragraphs.Last.Range; $r.Text = [string]$op.text
+        $lvl = [int]$op.level
+        if ($lvl -ge 1 -and $lvl -le 3) { $doc.Paragraphs.Last.Range.Style = [int](-1 - $lvl) } else { $doc.Paragraphs.Last.Range.Style = [int]-1 }
+        $res.steps += "COM: added paragraph '$($op.text)'" + $(if ($lvl -ge 1) { " (heading $lvl)" } else { '' })
+      } else { throw "unknown Word operation '$($op.op)'" }
+    }
+    $doc.SaveAs2([string]$job.output, 16); $res.steps += "COM: saved a copy as $($job.output)"
+    $doc.Close(0); Release $doc; $doc = $null
+    $doc2 = $app.Documents.Open([string]$job.output, $false, $true, $false)
+    $paras = @(); $i = 0
+    foreach ($p in $doc2.Paragraphs) { $i++; $info = Para-Info $p $i; if ($info.text -ne '') { $paras += $info } }
+    $res.after = [ordered]@{ paragraphs = $paras }
+    $res.steps += "COM: reopened $($job.output) read-only and read $($paras.Count) paragraphs"
+    $doc2.Close(0); Release $doc2; $doc2 = $null
+  }
+
+  elseif ($job.app -eq 'excel') {
+    if ($owned) { $app.Visible = [bool]$job.visible; $app.DisplayAlerts = $false }
+    if ($job.source) { $doc = $app.Workbooks.Open([string]$job.source, 0, $true); $res.steps += "COM: opened $($job.source) read-only in Excel (workbook object bound by full path)" }
+    else { $doc = $app.Workbooks.Add(); $res.steps += 'COM: new Excel workbook' }
+    $touched = @()
+    foreach ($op in $job.operations) {
+      $ws = if ($op.sheet) { $doc.Worksheets.Item([string]$op.sheet) } else { $doc.Worksheets.Item(1) }
+      if ($op.op -eq 'set_cell') {
+        $c = $ws.Range([string]$op.cell)
+        if ($op.formula) { $f = [string]$op.formula; if (-not $f.StartsWith('=')) { $f = '=' + $f }; $c.Formula = $f; $res.steps += "COM: $($ws.Name)!$($op.cell) formula $f" }
+        else { $v = $op.value; if ($v -is [string]) { $c.Value2 = [string]$v } elseif ($null -eq $v) { $c.Value2 = $null } else { $c.Value2 = [double]$v }; $res.steps += "COM: $($ws.Name)!$($op.cell) = $($op.value)" }
+        $touched += [ordered]@{ sheet = $ws.Name; cell = ([string]$op.cell).ToUpper(); kind = $(if ($op.formula) { 'formula' } else { 'value' }) }
+      } elseif ($op.op -eq 'totals_row') {
+        $used = $ws.UsedRange
+        $top = [int]$used.Row; $last = $top + [int]$used.Rows.Count - 1; $left = [int]$used.Column; $right = $left + [int]$used.Columns.Count - 1
+        $row = $last + 1
+        $label = if ($op.label) { [string]$op.label } else { 'Total' }
+        $ws.Cells.Item($row, $left).Value2 = $label
+        $touched += [ordered]@{ sheet = $ws.Name; cell = ($ws.Cells.Item($row, $left).Address($false, $false)); kind = 'label' }
+        for ($col = $left + 1; $col -le $right; $col++) {
+          $numeric = $false
+          for ($r = $top + 1; $r -le $last; $r++) { $v = $ws.Cells.Item($r, $col).Value2; if ($v -is [double] -or $v -is [int]) { $numeric = $true; break } }
+          $wanted = if ($op.columns) { @($op.columns) -contains (($ws.Cells.Item(1, $col).Address($false, $false)) -replace '\d', '') } else { $numeric }
+          if (-not $wanted) { continue }
+          $from = $ws.Cells.Item($top + 1, $col).Address($false, $false); $to = $ws.Cells.Item($last, $col).Address($false, $false)
+          $cell = $ws.Cells.Item($row, $col); $cell.Formula = "=SUM($($from):$($to))"
+          $touched += [ordered]@{ sheet = $ws.Name; cell = $cell.Address($false, $false); kind = 'formula'; range = "$($from):$($to)" }
+          $res.steps += "COM: $($ws.Name)!$($cell.Address($false, $false)) formula =SUM($($from):$($to))"
+        }
+        $res.steps += "COM: totals row $row on $($ws.Name) labelled '$label'"
+      } else { throw "unknown Excel operation '$($op.op)'" }
+    }
+    $app.Calculate()
+    $fmt = 51; $doc.SaveAs([string]$job.output, $fmt); $res.steps += "COM: saved a copy as $($job.output)"
+    $doc.Close($false); Release $doc; $doc = $null
+    $doc2 = $app.Workbooks.Open([string]$job.output, 0, $true)
+    $app.Calculate()
+    $cells = @()
+    foreach ($t in $touched) {
+      $ws = $doc2.Worksheets.Item([string]$t.sheet); $c = $ws.Range([string]$t.cell)
+      $entry = [ordered]@{ sheet = $t.sheet; cell = $t.cell; kind = $t.kind; formula = [string]$c.Formula; value = $c.Value2; text = [string]$c.Text }
+      if ($t.range) {
+        $sum = 0.0; foreach ($x in $ws.Range([string]$t.range).Cells) { if ($x.Value2 -is [double]) { $sum += [double]$x.Value2 } }
+        $entry.independentSum = $sum
+      }
+      $cells += $entry
+    }
+    $res.after = [ordered]@{ cells = $cells }
+    $res.steps += "COM: reopened $($job.output) read-only and read $($cells.Count) cells"
+    $doc2.Close($false); Release $doc2; $doc2 = $null
+  }
+
+  elseif ($job.app -eq 'powerpoint') {
+    $alertsBefore = $app.DisplayAlerts; $app.DisplayAlerts = 1
+    if ($job.source) { $doc = $app.Presentations.Open([string]$job.source, -1, 0, 0); $res.steps += "COM: opened $($job.source) read-only in PowerPoint (presentation object, no window)" }
+    else { $doc = $app.Presentations.Add(0); $res.steps += 'COM: new PowerPoint presentation (no window)' }
+    foreach ($op in $job.operations) {
+      if ($op.op -ne 'add_slide') { throw "unknown PowerPoint operation '$($op.op)'" }
+      $idx = $doc.Slides.Count + 1
+      $layout = if ($op.text) { 2 } else { 11 }
+      $s = $doc.Slides.Add($idx, $layout)
+      $s.Shapes.Title.TextFrame.TextRange.Text = [string]$op.title
+      if ($op.text) { $s.Shapes.Placeholders.Item(2).TextFrame.TextRange.Text = [string]$op.text }
+      $note = ''
+      if ($op.image) {
+        $w = [double]$doc.PageSetup.SlideWidth; $h = [double]$doc.PageSetup.SlideHeight
+        if ($op.text) { $s.Shapes.Placeholders.Item(2).Width = $w * 0.5 - 40 }
+        $pic = $s.Shapes.AddPicture([string]$op.image, 0, -1, $w * 0.55, $h * 0.3)
+        $maxW = $w * 0.4; if ($pic.Width -gt $maxW) { $pic.LockAspectRatio = -1; $pic.Width = $maxW }
+        $note = " with picture $([System.IO.Path]::GetFileName([string]$op.image))"
+        Release $pic
+      }
+      $res.steps += "COM: slide $idx '$($op.title)'$note"
+      Release $s
+    }
+    $doc.SaveAs([string]$job.output, 24); $res.steps += "COM: saved as $($job.output)"
+    $doc.Close(); Release $doc; $doc = $null
+    $doc2 = $app.Presentations.Open([string]$job.output, -1, 0, 0)
+    $slides = @()
+    foreach ($s in $doc2.Slides) {
+      $title = ''; $texts = @(); $pics = 0
+      foreach ($sh in $s.Shapes) {
+        if ([int]$sh.Type -eq 13) { $pics++ }
+        elseif ($sh.HasTextFrame) { $t = Clean $sh.TextFrame.TextRange.Text; if ($sh.Name -eq $s.Shapes.Title.Name) { $title = $t } elseif ($t) { $texts += $t } }
+      }
+      $slides += [ordered]@{ index = [int]$s.SlideIndex; title = $title; text = ($texts -join ' | '); pictures = $pics }
+    }
+    $res.after = [ordered]@{ slides = $slides }
+    $res.steps += "COM: reopened $($job.output) read-only and read $($slides.Count) slides"
+    $doc2.Close(); Release $doc2; $doc2 = $null
+    $app.DisplayAlerts = $alertsBefore
+  }
+  $res.ok = $true
+} catch {
+  $res.problems += $_.Exception.Message
+} finally {
+  foreach ($d in @($doc, $doc2)) { if ($null -ne $d) { try { if ($job.app -eq 'word') { $d.Close(0) } elseif ($job.app -eq 'excel') { $d.Close($false) } else { $d.Close() } } catch {}; Release $d } }
+  if ($null -ne $app) {
+    if ($owned) {
+      $left = 0
+      try { $left = if ($job.app -eq 'word') { $app.Documents.Count } elseif ($job.app -eq 'excel') { $app.Workbooks.Count } else { $app.Presentations.Count } } catch {}
+      if ($left -eq 0) { try { $app.Quit() } catch {} } else { $res.problems += "the instance Pandesh started holds $left other document(s); it was left open" }
+    }
+    Release $app; $app = $null
+  }
+  [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+  if ($owned -and $ownedPid) {
+    for ($k = 0; $k -lt 20; $k++) { if (-not (Get-Process -Id $ownedPid -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }
+    if (Get-Process -Id $ownedPid -ErrorAction SilentlyContinue) { Stop-Process -Id $ownedPid -Force -ErrorAction SilentlyContinue; $res.steps += "stopped the instance Pandesh started (pid $ownedPid) after Quit left it running"; for ($k = 0; $k -lt 12; $k++) { if (-not (Get-Process -Id $ownedPid -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 } }
+    $res.released = -not (Get-Process -Id $ownedPid -ErrorAction SilentlyContinue)
+  } else { $res.released = $true }
+  ($res | ConvertTo-Json -Depth 8 -Compress) | Set-Content -LiteralPath $job.resultPath -Encoding UTF8
+}
+`;
+
+export interface OfficeRunOutcome { ok: boolean; output: string; category: string; result: OfficeComResult | null }
+
+function killOwnedInstance(statusPath: string, app: OfficeApp): string | null {
+  let status: { owned?: boolean; pid?: number } = {};
+  try { status = JSON.parse(fs.readFileSync(statusPath, 'utf8').replace(/^﻿/, '')); } catch { return null; }
+  if (!status.owned || !status.pid) return null;
+  const image = { word: 'WINWORD.EXE', excel: 'EXCEL.EXE', powerpoint: 'POWERPNT.EXE' }[app];
+  const r = spawnSync('taskkill', ['/PID', String(status.pid), '/FI', `IMAGENAME eq ${image}`, '/F'], { windowsHide: true, encoding: 'utf8', timeout: 15_000 });
+  return `ended the ${app} instance Pandesh had started (pid ${status.pid}): ${String(r.stdout || r.stderr || '').trim().slice(0, 120)}`;
+}
+
+/** Runs one job through the COM worker; the instance Pandesh started is always released, also on timeout and on stop. */
+export async function runOfficeJob(job: OfficeJob, opts: { signal?: AbortSignal; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<OfficeRunOutcome> {
+  if (process.platform !== 'win32') return { ok: false, output: 'Word, Excel and PowerPoint are driven only on Windows', category: 'office_app_unavailable', result: null };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-office-'));
+  const scriptPath = path.join(dir, 'officeCom.ps1');
+  const jobPath = path.join(dir, 'job.json');
+  const resultPath = path.join(dir, 'result.json');
+  const statusPath = path.join(dir, 'status.json');
+  const sourceHash = job.source ? sha256(job.source) : null;
+  try {
+    fs.writeFileSync(scriptPath, `﻿${OFFICE_COM_SCRIPT}`, 'utf8');
+    fs.writeFileSync(jobPath, JSON.stringify({ ...job, resultPath, statusPath }), 'utf8');
+    const stopped = await new Promise<string | null>((resolve) => {
+      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, jobPath], { windowsHide: true, stdio: 'ignore', ...(opts.env ? { env: opts.env } : {}) });
+      let done = false;
+      const finish = (why: string | null) => { if (done) return; done = true; clearTimeout(timer); opts.signal?.removeEventListener('abort', onAbort); resolve(why); };
+      const stop = (why: string) => { try { child.kill(); } catch { /* gone */ } finish(why); };
+      const onAbort = () => stop('stopped by the user');
+      const timer = setTimeout(() => stop(`no answer from ${job.app} within ${Math.round((opts.timeoutMs ?? 180_000) / 1000)} s`), opts.timeoutMs ?? 180_000);
+      opts.signal?.addEventListener('abort', onAbort, { once: true });
+      if (opts.signal?.aborted) onAbort();
+      child.on('exit', () => finish(null));
+      child.on('error', (e) => finish(`could not start PowerShell: ${e.message}`));
+    });
+    if (stopped) {
+      const ended = killOwnedInstance(statusPath, job.app);
+      const kept = job.source && sourceHash && sha256(job.source) !== sourceHash ? ' WARNING: the source file changed.' : '';
+      return { ok: false, output: `NOT DONE: ${stopped}.${ended ? ` ${ended}.` : ''}${fs.existsSync(job.output) ? ` A partial ${path.basename(job.output)} may exist.` : ' Nothing was saved.'}${kept}`, category: stopped.startsWith('stopped') ? 'office_app_cancelled' : 'office_app_timeout', result: null };
+    }
+    let r: OfficeComResult;
+    try { r = JSON.parse(fs.readFileSync(resultPath, 'utf8').replace(/^﻿/, '')) as OfficeComResult; }
+    catch { const ended = killOwnedInstance(statusPath, job.app); return { ok: false, output: `NOT DONE: the ${job.app} worker gave no result.${ended ? ` ${ended}.` : ''}`, category: 'office_app_failed', result: null }; }
+    r.steps = Array.isArray(r.steps) ? r.steps : r.steps ? [String(r.steps)] : [];
+    r.problems = Array.isArray(r.problems) ? r.problems : r.problems ? [String(r.problems)] : [];
+    const check = r.ok ? checkOfficeResult(job, r) : { facts: [], problems: [] };
+    const sourceSame = !job.source || (sourceHash !== null && sha256(job.source) === sourceHash);
+    const problems = [...r.problems, ...check.problems, ...(sourceSame ? [] : [`the source file ${job.source} changed`]), ...(r.released ? [] : ['the instance Pandesh started is still running'])];
+    const progId = { word: 'Word.Application', excel: 'Excel.Application', powerpoint: 'PowerPoint.Application' }[job.app];
+    const who = r.instance?.owned
+      ? `COM (${progId}), in an instance Pandesh started (pid ${r.instance.pid}${job.visible ? ', visible' : ', hidden'}); quit and released afterwards${r.released ? '' : ' FAILED'}`
+      : `COM (${progId}), in the ${job.app} you already had running; only Pandesh's own ${job.app === 'powerpoint' ? 'presentation' : 'document'} was used, and your windows were not touched`;
+    const lines = [
+      `Performed by: ${who}. No clicks or keystrokes in the app's window.`,
+      ...r.steps.map((s) => `- ${s}`),
+      ...(check.facts.length ? [`Checked in the reopened ${path.basename(job.output)}:`, ...check.facts.map((f) => `- ${f}`)] : []),
+      ...(job.source ? [sourceSame ? `Source ${job.source}: unchanged (same SHA-256 as before).` : `Source ${job.source}: CHANGED.`] : []),
+    ];
+    if (problems.length || !r.ok) return { ok: false, output: `NOT DONE: ${problems.join('; ')}\n${lines.join('\n')}`, category: 'office_app_check_failed', result: r };
+    const bytes = (() => { try { return fs.statSync(job.output).size; } catch { return 0; } })();
+    return { ok: true, output: `Saved ${job.output} (${bytes} bytes), reopened in ${job.app} and verified.\n${lines.join('\n')}`, category: 'office_app_verified', result: r };
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* temp */ }
+  }
+}

@@ -6916,6 +6916,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (availableToolNames.has('create_office_document')) {
       systemPrompt += '\n\nOFFICE FILES: for a Word document, an Excel spreadsheet (budget, table, tracker) or a PowerPoint deck, call create_office_document; it writes the real file and verifies it by reading it back. In Excel use real formulas for totals. Do not write CSV/HTML instead, do not click through the Office apps, and report the file only after the tool succeeds, with the facts it returned.';
     }
+    if (availableToolNames.has('office_app_edit')) {
+      systemPrompt += '\n\nOFFICE APPS: to change an EXISTING Word, Excel or PowerPoint file (open it, edit, save a copy), for a deck with pictures, or when the user asks for Word, Excel or PowerPoint itself, call office_app_edit with the full paths: it works in the real app through COM on that exact file, saves a NEW file, reopens it and checks it. Never write_file or a script for this. When it reports NOT DONE, say so. In your answer say that COM performed the change (the tool says so) and give the facts it checked.';
+    }
     // Alpha e2e T1/T2: the model reported 1 of 37 listening ports (port_list_services knows only Pandesh's own services)
     // and guessed update status without the stored check.
     if (availableToolNames.has('list_projects')) {
@@ -9020,7 +9023,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // A file an app saved through its own Save dialog (operate_act / operate_send) is this turn's output too, when it is on disk
         // (run 2026-12-13: Notepad saved how-are-you.txt, verified on disk, and the ledger still said "Missing").
         .concat(operatorSavePaths(toolCallsRecorded.filter((t) => t.status === 'completed'))
-          .map((p) => path.resolve(p)).filter((p) => fs.existsSync(p)));
+          .map((p) => path.resolve(p)).filter((p) => fs.existsSync(p)))
+        // An Office file saved through the app (office_app_edit) or written by create_office_document is this turn's output too.
+        .concat(toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:office_app_edit|create_office_document)$/.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError)
+          .map((t) => String((t.args as { output?: string } | undefined)?.output ?? '').trim()).filter(Boolean)
+          .map((p) => path.resolve(selectedWorkspace, p)).filter((p) => fs.existsSync(p)));
       // A resumed or escalated attempt continues the SAME request: files its predecessors wrote count, and "fresh" is measured
       // from the first attempt of the chain (review finding: the replay guard refuses re-writes the ledger would demand).
       const chain = predecessorChain(db, attemptId);
@@ -9412,7 +9419,7 @@ ${screenCorrection}`;
       }
       // Build 305: a reply that stops at "the file does not exist" also says what the person can do next.
       if (!signal?.aborted) {
-        const wroteAFile = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:write_file|create_office_document|export_document_pdf|download_file|move_file|copy_file)$/.test(t.tool));
+        const wroteAFile = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:write_file|create_office_document|office_app_edit|export_document_pdf|download_file|move_file|copy_file)$/.test(t.tool));
         const withNext = withBlockedNextStep(finalReply, toolCallsRecorded.map((t) => extractToolResultText(t.result)), { turnWroteAFile: wroteAFile, requestedMissing: requestedInputsNotFound(requestText, toolCallsRecorded, extractToolResultText) });
         if (withNext !== finalReply) { finalReply = withNext; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'blocked_next_step_added', {}, actor); }
       }

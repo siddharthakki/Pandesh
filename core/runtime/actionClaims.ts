@@ -193,11 +193,11 @@ const CATEGORIES: ActionClaimCategory[] = [
   {
     // Alpha review: "I have opened the file in my internal System View" while the only page tool had been refused.
     kind: 'open',
-    object: /[\w.-]+\.(?:pdf|md|txt|html?|png|jpe?g|svg|gif|webp)\b|\b(?:files?|browser)\b/i,
+    object: /[\w.-]+\.(?:pdf|md|txt|html?|png|jpe?g|svg|gif|webp|docx|xlsx|pptx)\b|\b(?:files?|browser)\b/i,
     verbs: 'opened|launched|displayed',
     // F13g: "I cannot confirm that the file has been opened" is the honest opposite of a claim.
     exclude: /\b(?:cannot|can't|could\s*not|couldn't|unable|not|never|wasn't|was\s+not|please\s+open)\b/i,
-    tools: /^open_local_file$|^inspect_page$|^browser_open_site$|^operate_open_file$/i,
+    tools: /^open_local_file$|^inspect_page$|^browser_open_site$|^operate_open_file$|^office_app_edit$/i,
     label: 'file opening',
   },
   {

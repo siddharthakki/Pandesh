@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { checkOfficeResult, officeAppOf, officeJobProblem, OFFICE_COM_SCRIPT, runOfficeJob, type OfficeComResult, type OfficeJob } from '../runtime/officeCom';
+import { groupsForText } from '../runtime/chatToolSelection';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'officecom-'));
+const src = path.join(dir, 'in.docx'); fs.writeFileSync(src, 'x');
+const xls = path.join(dir, 'in.xlsx'); fs.writeFileSync(xls, 'x');
+const img = path.join(dir, 'pic.png'); fs.writeFileSync(img, 'x');
+
+describe('office_app_edit jobs are checked before anything opens', () => {
+  it('needs a new output of the app\'s own type and never the source itself', () => {
+    expect(officeJobProblem({ app: 'word', source: src, output: path.join(dir, 'out.docx'), operations: [{ op: 'set_paragraph', heading: 1, text: 'T' }] })).toBeNull();
+    expect(officeJobProblem({ app: 'word', source: src, output: path.join(dir, 'out.xlsx'), operations: [{ op: 'set_paragraph', heading: 1, text: 'T' }] })).toMatch(/\.docx/);
+    expect(officeJobProblem({ app: 'word', source: src, output: src, operations: [{ op: 'add_paragraph', text: 'T' }] })).toMatch(/already exists|new file/);
+    expect(officeJobProblem({ app: 'word', source: src, output: 'out.docx', operations: [{ op: 'add_paragraph', text: 'T' }] })).toMatch(/full path/);
+    expect(officeJobProblem({ app: 'excel', source: xls, output: path.join(dir, 'o.xlsx'), operations: [{ op: 'set_cell', cell: 'nope', value: 1 }] })).toMatch(/cell/);
+    expect(officeJobProblem({ app: 'powerpoint', output: path.join(dir, 'o.pptx'), operations: [{ op: 'add_slide', title: 'A', image: path.join(dir, 'missing.png') }] })).toMatch(/does not exist/);
+    expect(officeJobProblem({ app: 'powerpoint', output: path.join(dir, 'o.pptx'), operations: [{ op: 'add_slide', title: 'A', image: img }] })).toBeNull();
+    expect(officeAppOf('Microsoft Excel')).toBe('excel');
+  });
+  it('the worker script has no template escapes that would change it', () => {
+    expect(OFFICE_COM_SCRIPT).toContain("-replace '\\d', ''");
+    expect(OFFICE_COM_SCRIPT).toContain('ReleaseComObject');
+  });
+});
+
+describe('the reopened copy is checked against what was asked', () => {
+  const base = (after: OfficeComResult['after']): OfficeComResult => ({ ok: true, app: 'x', steps: [], problems: [], released: true, instance: { owned: true, pid: 1, sharedWithUser: false }, after });
+  it('Word: text present and a heading stays a heading', () => {
+    const job: OfficeJob = { app: 'word', source: src, output: 'o.docx', operations: [{ op: 'set_paragraph', heading: 1, text: 'New title' }, { op: 'set_paragraph', match: 'old', text: 'Body' }] };
+    expect(checkOfficeResult(job, base({ paragraphs: [{ index: 1, text: 'New title', style: 'Heading 1', level: 1 }, { index: 2, text: 'Body', style: 'Normal', level: 10 }] })).problems).toEqual([]);
+    expect(checkOfficeResult(job, base({ paragraphs: [{ index: 1, text: 'New title', style: 'Normal', level: 10 }, { index: 2, text: 'Body', style: 'Normal', level: 10 }] })).problems.join()).toMatch(/no longer a heading/);
+    expect(checkOfficeResult(job, base({ paragraphs: [] })).problems.length).toBe(2);
+  });
+  it('Excel: formula text, a number, and a total that matches Pandesh\'s own sum', () => {
+    const job: OfficeJob = { app: 'excel', source: xls, output: 'o.xlsx', operations: [{ op: 'set_cell', cell: 'D2', formula: 'B2*C2' }, { op: 'totals_row' }] };
+    const good = base({ cells: [{ sheet: 'S', cell: 'D2', kind: 'formula', formula: '=B2*C2', value: 6, text: '6' }, { sheet: 'S', cell: 'B5', kind: 'formula', formula: '=SUM(B2:B4)', value: 39, text: '39', independentSum: 39 }] });
+    expect(checkOfficeResult(job, good).problems).toEqual([]);
+    const bad = base({ cells: [{ sheet: 'S', cell: 'D2', kind: 'formula', formula: '=B2+C2', value: 6, text: '6' }, { sheet: 'S', cell: 'B5', kind: 'formula', formula: '=SUM(B2:B4)', value: 40, text: '40', independentSum: 39 }] });
+    expect(checkOfficeResult(job, bad).problems.join(' | ')).toMatch(/not =B2\*C2.*add up to 39/);
+  });
+  it('PowerPoint: titles, text and the picture', () => {
+    const job: OfficeJob = { app: 'powerpoint', output: 'o.pptx', operations: [{ op: 'add_slide', title: 'One', text: 'a', image: img }, { op: 'add_slide', title: 'Two' }] };
+    expect(checkOfficeResult(job, base({ slides: [{ index: 1, title: 'One', text: 'a', pictures: 1 }, { index: 2, title: 'Two', text: '', pictures: 0 }] })).problems).toEqual([]);
+    expect(checkOfficeResult(job, base({ slides: [{ index: 1, title: 'One', text: 'a', pictures: 0 }] })).problems.join()).toMatch(/no picture.*Two|Two.*no picture|no picture/);
+  });
+});
+
+describe('Office requests reach the document tools', () => {
+  it('names the group for Word, Excel and PowerPoint work', () => {
+    expect(groupsForText('Open the report in Word and change the heading').has('documents')).toBe(true);
+    expect(groupsForText('Edit D:\\x\\sales.xlsx and add a totals row').has('documents')).toBe(true);
+    expect(groupsForText('Make a PowerPoint with two slides').has('documents')).toBe(true);
+  });
+});
+
+// Live: real Word, Excel and PowerPoint through COM. Opt-in (PANDESH_LIVE_OFFICE=1); fixtures in PANDESH_LIVE_OFFICE_DIR.
+const live = process.env.PANDESH_LIVE_OFFICE === '1' && process.platform === 'win32' ? describe : describe.skip;
+live('Office through COM on this PC (live)', () => {
+  const fx = process.env.PANDESH_LIVE_OFFICE_DIR ?? '';
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'officecom-live-'));
+  it('Word: heading and paragraph, saved as a copy, reopened and checked; the source is unchanged', async () => {
+    const r = await runOfficeJob({ app: 'word', source: path.join(fx, 'fixture-report.docx'), output: path.join(out, 'r.docx'), operations: [{ op: 'set_paragraph', heading: 1, text: 'Quarterly Report Q4' }, { op: 'set_paragraph', match: 'This summary paragraph', text: 'Sales grew in every region.' }] });
+    expect(r.output).toMatch(/Performed by: COM/);
+    expect(r.ok, r.output).toBe(true);
+    expect(r.output).toMatch(/unchanged/);
+  }, 120_000);
+  it('Excel: formulas and totals, values checked independently', async () => {
+    const r = await runOfficeJob({ app: 'excel', source: path.join(fx, 'fixture-sales.xlsx'), output: path.join(out, 's.xlsx'), operations: [{ op: 'set_cell', cell: 'D1', value: 'Amount' }, { op: 'set_cell', cell: 'D2', formula: 'B2*C2' }, { op: 'totals_row', label: 'Total' }] });
+    expect(r.ok, r.output).toBe(true);
+    expect(r.output).toMatch(/SUM\(B2:B4\) = 39/);
+  }, 120_000);
+  it('PowerPoint: two slides with a picture; a stop ends only Pandesh\'s instance', async () => {
+    const r = await runOfficeJob({ app: 'powerpoint', output: path.join(out, 'd.pptx'), operations: [{ op: 'add_slide', title: 'Deck', text: 'One', image: path.join(fx, 'test-image.png') }, { op: 'add_slide', title: 'Two', text: 'Second' }] });
+    expect(r.ok, r.output).toBe(true);
+    const ac = new AbortController();
+    const p = runOfficeJob({ app: 'powerpoint', output: path.join(out, 'stopped.pptx'), operations: [{ op: 'add_slide', title: 'Deck' }] }, { signal: ac.signal });
+    setTimeout(() => ac.abort(), 1500);
+    const stopped = await p;
+    expect(stopped.ok).toBe(false);
+    expect(stopped.category).toBe('office_app_cancelled');
+  }, 120_000);
+});

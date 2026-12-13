@@ -249,7 +249,7 @@ export function evaluateTurnOutcome(calls: readonly TurnToolCall[]): TurnOutcome
   // producing step that did, is a recovery. A declined approval is never "recovered": the person said no.
   // An app that saved the file through its own Save dialog (operate_act / operate_send with a save step that succeeded) produced
   // it too (run 2026-12-13: a stray create_office_document failed, then Notepad saved the requested file, and the turn said NOT DONE).
-  const PRODUCING = /^(?:write_file|propose_file_change|propose_text_edit|delegate_to_opencode|delegate_to_coding_agent|delegate_to_agent|create_office_document)$/;
+  const PRODUCING = /^(?:write_file|propose_file_change|propose_text_edit|delegate_to_opencode|delegate_to_coding_agent|delegate_to_agent|create_office_document|office_app_edit)$/;
   const lastIndex = (tool: string) => { for (let i = calls.length - 1; i >= 0; i -= 1) if (calls[i].tool === tool && calls[i].status !== 'running') return i; return -1; };
   const producedAt = (i: number) => {
     const c = calls[i];
