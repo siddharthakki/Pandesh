@@ -20,6 +20,9 @@ import { startScriptedOllama, type ScriptedOllama } from './support/scriptedOlla
 
 let model: ScriptedOllama;
 let parallel = 1;
+/** Each call asks a new sum, so the loop reaches the ceiling; an identical repeated call is stopped earlier by another guard. */
+let distinct = true;
+let n = 0;
 let previousUrl: string | undefined;
 let engine: typeof import('../runtime/piAgentEngine');
 
@@ -27,8 +30,8 @@ beforeAll(async () => {
   // Never stops on its own: every model call asks for one more calculation.
   // Never stops on its own: every model call asks for more calculations (several at once when `parallel` is set).
   model = await startScriptedOllama(() => (parallel > 1
-    ? { tools: Array.from({ length: parallel }, (_, i) => ({ name: 'calculate', args: { expression: `${i}+1` } })) }
-    : { tool: { name: 'calculate', args: { expression: '1+1' } } }));
+    ? { tools: Array.from({ length: parallel }, (_, i) => ({ name: 'calculate', args: { expression: `${i}+${++n}` } })) }
+    : { tool: { name: 'calculate', args: { expression: distinct ? `${++n}+1` : '1+1' } } }));
   previousUrl = process.env.KARKEDIKHA_OLLAMA_URL;
   process.env.KARKEDIKHA_OLLAMA_URL = model.url;
   engine = await import('../runtime/piAgentEngine');
@@ -47,6 +50,7 @@ describe('a looping agent stops at the step ceiling', () => {
     runMigrations(db);
     model.calls.length = 0;
     parallel = 1;
+    distinct = true;
   });
   afterEach(() => { try { db.close(); } catch {} fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -75,6 +79,23 @@ describe('a looping agent stops at the step ceiling', () => {
     expect(reply).toMatch(/NOT done/);
     expect(reply).toMatch(/calculate ×\d+/);
     expect(getTaskOutcome(db, att.id)?.status).toBe('partial');
+  }, 60_000);
+
+  it('the same call with the same result again and again is stopped before the ceiling (round 2, 2026-12-13)', async () => {
+    distinct = false;
+    const message = 'Add one and one, again and again, until you are completely sure.';
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' });
+    appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' });
+    const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: message, requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: `turn_${Math.random()}` });
+    const att = createAttempt(db, { requestId: req.id, kind: 'baat_kar', actor: 'client:desktop' });
+    ensureTaskOutcome(db, { attemptId: att.id, conversationId: conv.id, requestId: req.id, objective: message });
+    const fence = acquireFence(db, att.id, { owner: 'test', actor: 'test' });
+    await new engine.PiAgentEngine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model' } as never);
+    const events = db.all<{ eventType: string }>('SELECT eventType FROM runtime_events WHERE entityId = ? ORDER BY sequence', [att.id]);
+    expect(events.some((e) => e.eventType === 'repeated_same_result_refused')).toBe(true);
+    const toolRuns = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tool_invocations WHERE attemptId = ? AND toolName = 'calculate' AND status = 'succeeded'", [att.id])!.n;
+    expect(toolRuns).toBe(3);
+    expect(model.calls.length).toBeLessThan(engine.PI_MAX_MODEL_CALLS_PER_TURN);
   }, 60_000);
 
   it('reserves the tool budget before execution: parallel calls never pass the tool limit', async () => {

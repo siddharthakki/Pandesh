@@ -116,6 +116,11 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   // child environment, bounded timeout, abort on stop; on timeout or stop it ends only the Office pid the worker reported
   // starting itself (taskkill /PID with an IMAGENAME filter, fixed argv).
   'core/runtime/officeCom.ts',
+  // Launch ledger for test runs (round 2, 2026-12-13): lists the processes and visible windows of fixed program names with
+  // Windows PowerShell started directly (no shell), argv `-NoProfile -NonInteractive -EncodedCommand <its own read-only
+  // script>`; the names are checked against [\w .-] before they go into the script. It never starts or stops anything else:
+  // the scratch launcher ends what it recorded.
+  'core/runtime/launchLedger.ts',
 
   // Tailscale status, read-only: starts the installed tailscale.exe directly (no shell) with the single fixed argv
   // `status --json` (nothing from a task, user or model), an 8 s timeout and a field allow-list on the output (no keys,
