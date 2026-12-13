@@ -490,7 +490,7 @@ export async function runOfficeJob(job: OfficeJob, opts: { signal?: AbortSignal;
         : job.app === 'excel' ? (a.cells ?? []).map((c) => `${c.sheet}!${c.cell} ${c.kind === 'formula' ? `${c.formula} = ${c.text}` : `= ${c.text}`}`)
           : (a.slides ?? []).map((s) => `slide ${s.index} "${s.title}"${s.text ? ` text "${s.text.slice(0, 100)}"` : ''}${s.pictures ? `, ${s.pictures} picture(s)` : ''}`);
       const okRead = r.ok && r.released !== false;
-      return { ok: okRead, output: `${okRead ? '' : `NOT DONE: ${r.problems.join('; ') || 'the instance was not released'}\n`}Opened ${job.source} read-only in ${job.app} through COM and read it; nothing was changed or saved.\nIt holds:\n${holds.slice(0, 120).map((h) => `- ${h}`).join('\n')}`, category: okRead ? 'office_app_read' : 'office_app_failed', result: r };
+      return { ok: okRead, output: `${okRead ? '' : `NOT DONE: ${r.problems.join('; ') || 'the instance was not released'}\n`}Performed by: COM (${({ word: 'Word.Application', excel: 'Excel.Application', powerpoint: 'PowerPoint.Application' } as const)[job.app]}), ${r.instance?.owned ? `in an instance Pandesh started (pid ${r.instance.pid}); quit and released afterwards` : `in the ${job.app} you already had running; your windows were not touched`}. No clicks or keystrokes in the app's window.\nOpened ${job.source} read-only and read it; nothing was changed or saved.\nIt holds:\n${holds.slice(0, 120).map((h) => `- ${h}`).join('\n')}`, category: okRead ? 'office_app_read' : 'office_app_failed', result: r };
     }
     const check = r.ok ? checkOfficeResult(job, r) : { facts: [], problems: [] };
     const sourceSame = !job.source || (sourceHash !== null && sha256(job.source) === sourceHash);

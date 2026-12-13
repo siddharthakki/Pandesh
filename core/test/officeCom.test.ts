@@ -183,5 +183,6 @@ liveRead('inspect through COM (live)', () => {
     expect(r.ok, r.output).toBe(true);
     expect(r.output).toMatch(/Sales!B2 = 12/);
     expect(r.output).toMatch(/nothing was changed or saved/);
+    expect(r.output).toMatch(/^Performed by: COM/);
   }, 120_000);
 });
