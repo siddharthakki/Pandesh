@@ -1598,6 +1598,23 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const done: string[] = [];
     /** Fields typed into in this call (their names), checked again right before a submitting click. */
     const typed: string[] = [];
+    /** Whether a file was really chosen earlier in this call (an upload step that ran, not one listed after the click). */
+    let fileChosen = false;
+    /** After the driver called a ref stale: read the page again and take the same element (role and name) from that read. */
+    const freshRef = async (args: { target_id: string; tab_id: string }, ref: string): Promise<string | null> => {
+      const name = t.labels.get(ref); const role = t.roles.get(ref);
+      if (!name && !role) return null;
+      const snap = await driver!.call('get_browser_state', { ...args, snapshot_format: 'semantic_v2' }, ctx?.signal);
+      if (snap.isError || String(snap.structured.status ?? '') === 'refused') return null;
+      const roles = new Map<string, string>(); const names = new Map<string, string>();
+      outlineLines(snap.structured, names, t.refs, t.fields, roles, t.links);
+      for (const [k, v] of names) t.labels.set(k, v);
+      for (const [k, v] of roles) t.roles.set(k, v);
+      t.refPage = /\bsnapshot (p\d+)\b/.exec(snap.text)?.[1] ?? t.refPage;
+      const got = resolveBrowserTarget([...roles].map(([r, ro]) => ({ ref: r, role: ro, name: names.get(r) ?? '' })), { name, role, forType: FIELD_ROLE.test(role ?? '') });
+      return typeof got === 'string' ? got : null;
+    };
+    const isStale = (r: { text: string; structured: Record<string, unknown> }) => /browser_ref_stale/.test(`${r.text} ${JSON.stringify(r.structured)}`);
     for (const s of steps) {
       const action = String(s.action);
       if (action === 'switch_tab') {
@@ -1665,8 +1682,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       }
       if (action === 'upload') {
         const file = path.resolve(String(s.file ?? s.text ?? '').trim());
-        const r = await driver!.call('browser_set_input_files', { ...args, ref: String(s.ref), files: [file] }, ctx?.signal);
+        let r = await driver!.call('browser_set_input_files', { ...args, ref: String(s.ref), files: [file] }, ctx?.signal);
+        if (isStale(r)) { const again = await freshRef(args, String(s.ref)); if (again) { s.ref = again; r = await driver!.call('browser_set_input_files', { ...args, ref: again, files: [file] }, ctx?.signal); } }
         if (r.isError || String(r.structured.status ?? '') !== 'ok') return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: upload ${file} into ${label} — ${(r.text || JSON.stringify(r.structured)).slice(0, 200)}`].join('\n')}` };
+        fileChosen = true;
         done.push(`done: chose ${file} (${fs.statSync(file).size} bytes) for ${label}`);
         continue;
       }
@@ -1687,13 +1706,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           s.ref = again;
           const lost = typed.filter((n) => { const fv = [...fields.values()].find((x) => x.name === n); return !!fv && !fv.value; });
           if (lost.length) return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: click ${label} — NOT sent: the text typed into ${lost.join(', ')} is not in the field now. Read the tab and type it again with a ref from that read`].join('\n')}` };
-          // A chosen file is the form's content (an upload form whose name field is optional).
-          if (fields.size && !steps.some((x) => x.action === 'upload') && [...fields.values()].every((x) => !x.value)) return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: click ${label} — NOT sent: every field on the page is still empty (${[...fields.values()].map((x) => x.name || 'unnamed').join(', ')}). Read the tab, type the values into those fields, then click again`].join('\n')}` };
+          // A file chosen earlier in this call is the form's content (an upload form whose name field is optional). Mission run
+          // 2026-12-13: the submit click came before the upload step in the same call, and an empty upload went out.
+          if (fields.size && !fileChosen && [...fields.values()].every((x) => !x.value)) return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: click ${label} — NOT sent: every field on the page is still empty (${[...fields.values()].map((x) => x.name || 'unnamed').join(', ')}). Read the tab, type the values into those fields, then click again`].join('\n')}` };
         }
       }
-      const r = action === 'navigate' ? await driver!.call('browser_navigate', { ...args, url: String(s.url) }, ctx?.signal)
-        : action === 'type' ? await driver!.call('browser_type', { ...args, ref: String(s.ref ?? ''), text: String(s.text ?? ''), replace: s.replace === true }, ctx?.signal)
-          : await driver!.call('browser_click', { ...args, ref: String(s.ref ?? ''), ...(testProfile() ? {} : { delivery_mode: 'foreground' }) }, ctx?.signal);
+      const send = () => (action === 'navigate' ? driver!.call('browser_navigate', { ...args, url: String(s.url) }, ctx?.signal)
+        : action === 'type' ? driver!.call('browser_type', { ...args, ref: String(s.ref ?? ''), text: String(s.text ?? ''), replace: s.replace === true }, ctx?.signal)
+          : driver!.call('browser_click', { ...args, ref: String(s.ref ?? ''), ...(testProfile() ? {} : { delivery_mode: 'foreground' }) }, ctx?.signal));
+      let r = await send();
+      if (action !== 'navigate' && isStale(r)) { const again = await freshRef(args, String(s.ref ?? '')); if (again) { s.ref = again; r = await send(); } }
       if (r.isError || String(r.structured.status ?? '') === 'refused') {
         return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: ${action} ${label} — ${(r.text || JSON.stringify(r.structured)).slice(0, 200)}`].join('\n')}` };
       }
