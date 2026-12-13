@@ -77,6 +77,33 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
   return null;
 }
 
+/**
+ * create_office_document writes a file from scratch. When the request starts from an EXISTING Word, Excel or PowerPoint file
+ * ("open sales.xlsx in Excel and add a totals row"), a file rebuilt from scratch is a substitute that loses what the original
+ * holds (Excel chat run 2026-12-13: office_app_edit was called wrongly, then create_office_document wrote a new workbook with
+ * plain numbers and the turn was recorded complete). Returns the refusal, or null. Exported for tests.
+ */
+export function officeRebuildRefusal(requestText: string, workspace: string | null): string | null {
+  const edits = /\b(?:open|opens|edit|change|update|modify|add|insert|replace|in (?:microsoft )?(?:word|excel|powerpoint))\b/i.test(requestText);
+  const found: string[] = [];
+  for (const m of requestText.matchAll(/[A-Za-z]:[\\/][^\n"'<>|?*:]*?\.(?:docx|xlsx|pptx)\b|(?<![\w.\\/:-])[\w.\\/-]+\.(?:docx|xlsx|pptx)\b/gi)) {
+    const raw = m[0].trim();
+    const full = path.isAbsolute(raw) ? path.resolve(raw) : workspace ? path.resolve(workspace, raw) : '';
+    if (full && fs.existsSync(full) && !found.includes(full)) found.push(full);
+  }
+  if (!found.length || !edits) {
+    // A picture the request puts into a deck or document: create_office_document has no pictures, so the file would come out
+    // without it (PowerPoint chat run 2026-12-13: the deck was saved without the requested picture and reported done).
+    const wantsOffice = /\.(?:pptx|docx)\b|\b(?:powerpoint|presentation|slides?|deck|word document)\b/i.test(requestText);
+    const pictures = [...requestText.matchAll(/[A-Za-z]:[\\/][^\n"'<>|?*:]*?\.(?:png|jpe?g|gif|bmp)\b|(?<![\w.\\/:-])[\w.\\/-]+\.(?:png|jpe?g|gif|bmp)\b/gi)]
+      .map((m) => { const raw = m[0].trim(); return path.isAbsolute(raw) ? path.resolve(raw) : workspace ? path.resolve(workspace, raw) : ''; })
+      .filter((p) => p && fs.existsSync(p));
+    if (!wantsOffice || !pictures.length) return null;
+    return `NOT DONE (refused by Pandesh Core): the request puts the picture ${pictures[0]} into the file, and create_office_document cannot place pictures. Use office_app_edit: for PowerPoint {app:"powerpoint", output:"<the file the person named>", operations:[{op:"add_slide", title, text, image:"${pictures[0]}"}, ...]} (no source makes a new deck).`;
+  }
+  return `NOT DONE (refused by Pandesh Core): the request starts from the existing file ${found[0]}; a file written from scratch would lose what it holds. Use office_app_edit with source "${found[0]}", output = the NEW file the person named, and only the changes as operations (Word: set_paragraph / add_paragraph; Excel: set_cell with "formula" or "value", totals_row; PowerPoint: add_slide). Opening, saving and reopening are done by the tool; they are not operations.`;
+}
+
 function sha256(file: string): string | null {
   try { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); } catch { return null; }
 }

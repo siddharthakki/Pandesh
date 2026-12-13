@@ -84,3 +84,19 @@ live('Office through COM on this PC (live)', () => {
     expect(stopped.category).toBe('office_app_cancelled');
   }, 120_000);
 });
+
+import { officeRebuildRefusal } from '../runtime/officeCom';
+describe('an existing Office file is edited, not rebuilt (Excel chat run 2026-12-13)', () => {
+  it('refuses create_office_document when the request opens an existing file', () => {
+    expect(officeRebuildRefusal(`Open ${xls} in Excel and add a totals row, save as a copy named out.xlsx`, null)).toMatch(/office_app_edit with source/);
+    expect(officeRebuildRefusal('Create a budget spreadsheet named budget.xlsx', dir)).toBeNull();
+    expect(officeRebuildRefusal('Open in.xlsx and add a column', dir)).toMatch(/in\.xlsx/);
+  });
+});
+
+describe('a picture in a deck goes through the app (PowerPoint chat run 2026-12-13)', () => {
+  it('refuses create_office_document when the request puts an existing picture into a deck', () => {
+    expect(officeRebuildRefusal(`Make a PowerPoint with two slides and the picture ${img}, save it as deck.pptx`, null)).toMatch(/cannot place pictures/);
+    expect(officeRebuildRefusal('Make a PowerPoint with two slides about apples, save it as deck.pptx', dir)).toBeNull();
+  });
+});

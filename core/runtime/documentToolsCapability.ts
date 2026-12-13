@@ -544,14 +544,36 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
   function officeJobOf(args: Record<string, unknown>, cwd?: string): { job: OfficeJob } | { problem: string } {
     const abs = (v: unknown) => { const raw = typeof v === 'string' ? v.trim().replace(/^"|"$/g, '') : ''; return !raw ? '' : path.isAbsolute(raw) ? path.resolve(raw) : cwd ? path.resolve(cwd, raw) : raw; };
     const output = abs(args.output);
-    const source = abs(args.source);
     const app = officeAppOf(args.app) ?? (/\.docx$/i.test(output) ? 'word' : /\.xlsx$/i.test(output) ? 'excel' : /\.pptx$/i.test(output) ? 'powerpoint' : null);
     if (!app) return { problem: '"app" must be word, excel or powerpoint' };
-    const ops = (Array.isArray(args.operations) ? args.operations : []).map((o) => {
+    // Steps the tool does itself (open the source, save, reopen) are not operations; an "open" step names the source
+    // (Excel chat run 2026-12-13: {op:"open_file", text:"<the file>"} with the source as output).
+    let openStep = '';
+    const rawOps = (Array.isArray(args.operations) ? args.operations : []).filter((o) => {
       const x = (o && typeof o === 'object' ? o : {}) as Record<string, unknown>;
       const op = String(x.op ?? x.operation ?? x.action ?? '').trim().toLowerCase();
-      return { ...x, op, ...(typeof x.image === 'string' ? { image: abs(x.image) } : {}) } as unknown as OfficeOp;
+      if (/^(?:open|open_file|open_document|open_workbook|load)$/.test(op)) { openStep = abs(x.path ?? x.file ?? x.text ?? x.source); return false; }
+      return !/^(?:save|save_as|saveas|reopen|close|verify|check|read)$/.test(op);
     });
+    const ops = rawOps.map((o) => {
+      const x = (o && typeof o === 'object' ? o : {}) as Record<string, unknown>;
+      const op = String(x.op ?? x.operation ?? x.action ?? '').trim().toLowerCase();
+      // {op:"set_paragraph", type:"heading", level:1} (Word chat run 2026-12-13) names the first heading of that level's order.
+      const headingWord = /^heading/i.test(String(x.type ?? x.style ?? ''));
+      const pick = op === 'set_paragraph' && headingWord && x.match === undefined && x.index === undefined && x.heading === undefined ? { heading: 1 } : {};
+      // Excel: a value written as "=B2*C2" is a formula, and "text" is a value (Excel chat run 2026-12-13).
+      const cellFix: Record<string, unknown> = {};
+      if (op === 'set_cell') {
+        const v = x.value !== undefined ? x.value : x.text;
+        if (x.formula === undefined && typeof v === 'string' && v.trim().startsWith('=')) cellFix.formula = v.trim();
+        else if (x.value === undefined && x.text !== undefined) cellFix.value = x.text;
+        if (cellFix.formula !== undefined) cellFix.value = undefined;
+      }
+      return { ...x, op, ...pick, ...cellFix, ...(typeof x.image === 'string' ? { image: abs(x.image) } : {}) } as unknown as OfficeOp;
+    });
+    const source = abs(args.source) || (openStep && fs.existsSync(openStep) ? openStep : '');
+    // The source named as the output too: the output must be the new copy.
+    if (source && output && path.resolve(source).toLowerCase() === path.resolve(output).toLowerCase()) return { problem: `output is the file to open (${path.basename(source)}); give the NEW file as output and the existing one as source` };
     if (output && isProtectedDocumentPath(output)) return { problem: 'that location holds credentials or protected application data; nothing is written there' };
     const job: OfficeJob = { app, output, operations: ops, ...(source ? { source } : {}), ...(args.visible === true ? { visible: true } : {}) };
     const problem = officeJobProblem(job, { overwrite: args.overwrite === true });
@@ -648,7 +670,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       },
       {
         name: 'office_app_edit',
-        description: 'Work in the real Word, Excel or PowerPoint app (through COM, on the exact file named, never on whatever document is in front): open an existing file READ-ONLY, change it, save the result as a NEW file, then reopen that file and check it. Use this when the person wants an existing Office file edited or copied with changes, a deck with pictures, or asks for Word/Excel/PowerPoint itself; use create_office_document for a new file written from scratch. The source is never changed, the person\'s open windows are not touched, and the app instance Pandesh starts is closed afterwards. Word operations: {op:"set_paragraph", heading:N | match:"some of its current text" | index:N, text} (keeps the paragraph\'s style), {op:"add_paragraph", text, level?:1-3 for a heading}. Excel: {op:"set_cell", cell:"D2", value? | formula:"B2*C2", sheet?}, {op:"totals_row", label?:"Total", sheet?} (a SUM under every numeric column). PowerPoint: {op:"add_slide", title, text?, image?:"full path of a picture"}; without "source" a new deck is made. Consequential: the person approves the files first.',
+        description: 'Work in the real Word, Excel or PowerPoint app (through COM, on the exact file named, never on whatever document is in front): open an existing file READ-ONLY, change it, save the result as a NEW file, then reopen that file and check it. Use this when the person wants an existing Office file edited or copied with changes, a deck with pictures, or asks for Word/Excel/PowerPoint itself; use create_office_document for a new file written from scratch. The source is never changed, the person\'s open windows are not touched, and the app instance Pandesh starts is closed afterwards. Word operations: {op:"set_paragraph", heading:N | match:"some of its current text" | index:N, text} (keeps the paragraph\'s style), {op:"add_paragraph", text, level?:1-3 for a heading}. Excel: {op:"set_cell", cell:"D2", value? | formula:"B2*C2", sheet?}, {op:"totals_row", label?:"Total", sheet?} (a SUM under every numeric column). PowerPoint: {op:"add_slide", title, text?, image?:"full path of a picture"}; without "source" a new deck is made. Opening the source, saving and reopening are done by the tool: list only the changes. Example: {app:"excel", source:"D:\\data\\sales.xlsx", output:"D:\\data\\sales-copy.xlsx", operations:[{op:"set_cell", cell:"D2", formula:"B2*C2"}, {op:"totals_row", label:"Total"}]}. Consequential: the person approves the files first.',
         parameters: {
           type: 'object',
           properties: {
