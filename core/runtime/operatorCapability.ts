@@ -528,6 +528,13 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
    * (2026-12-13: the model got every part of this wrong in a different way on each run: ambiguous names, the path appended to the
    * default name, Enter sent to the document.)
    */
+  /** The window whose menu opens a file dialog: the frontmost of the app's own document windows ("name - App"), not a popup. */
+  async function documentWindow(g: Grant, signal?: AbortSignal): Promise<WindowRow | string> {
+    const docs = (await windowsOf(g.pid, signal)).filter((w) => !g.usersWindows.has(Number(w.window_id)) && / - /.test(String(w.title ?? '')));
+    const top = [...docs].sort((a, b) => Number(b.z_index ?? -1) - Number(a.z_index ?? -1))[0];
+    return top ?? liveWindow(g, signal);
+  }
+
   async function saveAs(g: Grant, target: string, signal?: AbortSignal): Promise<{ ok: boolean; note: string }> {
     const ours = async () => (await windowsOf(g.pid, signal)).filter((w) => !g.usersWindows.has(Number(w.window_id)));
     const isDialog = (w: WindowRow) => /^(?:save as|speichern unter)$/i.test(String(w.title ?? '').trim());
@@ -535,7 +542,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     let dialog = (await ours()).find(isDialog);
     if (!dialog) {
-      const win = await liveWindow(g, signal);
+      const win = await documentWindow(g, signal);
       if (typeof win === 'string') return { ok: false, note: win };
       const opened = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [{ tool: 'click', args: { role: 'menuitem', name: 'File' } }, { tool: 'click', args: { role: 'menuitem', name: 'Save as' } }] }, signal, 30_000);
       for (let k = 0; k < 20 && !dialog; k++) { await wait(250); dialog = (await ours()).find(isDialog); }
@@ -584,11 +591,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const before = new Set((await ours()).map((w) => Number(w.window_id)));
     let dialog = (await ours()).find(isDialog);
     if (!dialog) {
-      const win = await liveWindow(g, signal);
+      const win = await documentWindow(g, signal);
       if (typeof win === 'string') return { ok: false, note: win };
-      await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [{ tool: 'click', args: { role: 'menuitem', name: 'File' } }, { tool: 'click', args: { role: 'menuitem', name: 'Open' } }] }, signal, 30_000);
+      const opened = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [{ tool: 'click', args: { role: 'menuitem', name: 'File' } }, { tool: 'click', args: { role: 'menuitem', name: 'Open' } }] }, signal, 30_000);
       for (let k = 0; k < 20 && !dialog; k++) { await wait(250); dialog = (await ours()).find(isDialog); }
-      if (!dialog) return { ok: false, note: 'no Open dialog appeared (File > Open)' };
+      if (!dialog) return { ok: false, note: `no Open dialog appeared (File > Open in "${String(win.title ?? '')}": ${opened.isError || opened.structured.ok === false ? opened.text.slice(0, 200) : 'clicked'})` };
     }
     let filled = await driver!.call('run_steps', { pid: g.pid, window_id: dialog.window_id, steps: [{ tool: 'set_value', args: { role: 'edit', name: 'File name', value: target } }, { tool: 'press_key', args: { key: 'return' } }] }, signal, 30_000);
     // The Open dialog's File name box is read as a drop-down whose value must be one of its (empty) options: type into it instead.
