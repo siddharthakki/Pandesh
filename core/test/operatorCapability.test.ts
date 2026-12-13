@@ -311,6 +311,9 @@ describe('browser steps as the model writes them (chat runs 2026-12-13)', () => 
     expect(normalizeBrowserSteps([{ action: 'type', ref: 'p52:1', text: '2' }], form)).toMatch(/is a button \("Place test order"\), not a text field/);
     expect(normalizeBrowserSteps([{ action: 'type', ref: 'p52:0', text: '2' }], form)).toEqual([{ action: 'type', ref: 'p52:0', text: '2' }]);
   });
+  it('a locator written as a string gives the role and name', () => {
+    expect(normalizeBrowserSteps([{ action: 'fill', locator: '{role:"textbox", name:"Uploader name"}', value: 'Test Buyer' }], last)).toEqual([{ action: 'type', name: 'Uploader name', role: 'textbox', value: 'Test Buyer', text: 'Test Buyer' }]);
+  });
   it('the text to type may come as value or key; a type step with no text is refused', () => {
     expect(normalizeBrowserSteps([{ action: 'type', key: '2', locator: { name: 'Quantity', role: 'spinbutton' } }], last)).toEqual([{ action: 'type', key: '2', name: 'Quantity', role: 'spinbutton', text: '2' }]);
     expect(normalizeBrowserSteps([{ action: 'type', name: 'Quantity' }], last)).toMatch(/has no text/);

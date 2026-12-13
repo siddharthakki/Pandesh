@@ -293,6 +293,13 @@ export function normalizeBrowserSteps(raw: Array<Record<string, unknown>>, last:
   const out: Array<Record<string, unknown>> = [];
   for (const s0 of raw) {
     const s: Record<string, unknown> = { ...s0 };
+    // A locator written as a string: '{role:"textbox", name:"Uploader name"}' (mission run 2026-12-13), or JSON.
+    if (typeof s.locator === 'string') {
+      const txt = s.locator; let parsed: Record<string, unknown> | null = null;
+      try { const j = JSON.parse(txt); if (j && typeof j === 'object') parsed = j as Record<string, unknown>; } catch { /* not JSON */ }
+      if (!parsed) { parsed = {}; for (const m of txt.matchAll(/\b(ref|role|name|text|label)\s*[:=]\s*["']([^"']*)["']/gi)) parsed[m[1].toLowerCase()] = m[2]; }
+      s.locator = parsed;
+    }
     const loc = s.locator && typeof s.locator === 'object' ? s.locator as Record<string, unknown> : null;
     if (loc) { if (s.ref === undefined && loc.ref !== undefined) s.ref = loc.ref; if (s.name === undefined && typeof (loc.text ?? loc.name ?? loc.label) === 'string') s.name = loc.text ?? loc.name ?? loc.label; if (s.role === undefined && typeof loc.role === 'string') s.role = loc.role; delete s.locator; }
     if (/^(?:fill|input|enter|enter_text|set_value|type_text)$/i.test(String(s.action ?? ''))) s.action = 'type';
