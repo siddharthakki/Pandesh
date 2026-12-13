@@ -573,9 +573,11 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     });
     const source = abs(args.source) || (openStep && fs.existsSync(openStep) ? openStep : '');
     // The source named as the output too: the output must be the new copy.
-    if (source && output && path.resolve(source).toLowerCase() === path.resolve(output).toLowerCase()) return { problem: `output is the file to open (${path.basename(source)}); give the NEW file as output and the existing one as source` };
+    if (source && output && ops.length > 0 && path.resolve(source).toLowerCase() === path.resolve(output).toLowerCase()) return { problem: `output is the file to open (${path.basename(source)}); give the NEW file as output and the existing one as source` };
     if (output && isProtectedDocumentPath(output)) return { problem: 'that location holds credentials or protected application data; nothing is written there' };
-    const job: OfficeJob = { app, output, operations: ops, ...(source ? { source } : {}), ...(args.visible === true ? { visible: true } : {}) };
+    // Only a source, no changes and no new file: read it in the app (the "reopen and check" a request asks for).
+    const inspect = !!source && ops.length === 0 && (!output || path.resolve(output).toLowerCase() === path.resolve(source).toLowerCase());
+    const job: OfficeJob = { app, output: inspect ? '' : output, operations: ops, ...(source ? { source } : {}), ...(args.visible === true ? { visible: true } : {}), ...(inspect ? { inspect: true } : {}) };
     const problem = officeJobProblem(job, { overwrite: args.overwrite === true });
     return problem ? { problem } : { job };
   }
@@ -670,7 +672,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       },
       {
         name: 'office_app_edit',
-        description: 'Work in the real Word, Excel or PowerPoint app (through COM, on the exact file named, never on whatever document is in front): open an existing file READ-ONLY, change it, save the result as a NEW file, then reopen that file and check it. Use this when the person wants an existing Office file edited or copied with changes, a deck with pictures, or asks for Word/Excel/PowerPoint itself; use create_office_document for a new file written from scratch. The source is never changed, the person\'s open windows are not touched, and the app instance Pandesh starts is closed afterwards. Word operations: {op:"set_paragraph", heading:N | match:"some of its current text" | index:N, text} (keeps the paragraph\'s style), {op:"add_paragraph", text, level?:1-3 for a heading}. Excel: {op:"set_cell", cell:"D2", value? | formula:"B2*C2", sheet?}, {op:"totals_row", label?:"Total", sheet?} (a SUM under every numeric column). PowerPoint: {op:"add_slide", title, text?, image?:"full path of a picture"}; without "source" a new deck is made. Opening the source, saving and reopening are done by the tool: list only the changes. Example: {app:"excel", source:"D:\\data\\sales.xlsx", output:"D:\\data\\sales-copy.xlsx", operations:[{op:"set_cell", cell:"D2", formula:"B2*C2"}, {op:"totals_row", label:"Total"}]}. Consequential: the person approves the files first.',
+        description: 'Work in the real Word, Excel or PowerPoint app (through COM, on the exact file named, never on whatever document is in front): open an existing file READ-ONLY, change it, save the result as a NEW file, then reopen that file and check it. Use this when the person wants an existing Office file edited or copied with changes, a deck with pictures, or asks for Word/Excel/PowerPoint itself; use create_office_document for a new file written from scratch. The source is never changed, the person\'s open windows are not touched, and the app instance Pandesh starts is closed afterwards. Word operations: {op:"set_paragraph", heading:N | match:"some of its current text" | index:N, text} (keeps the paragraph\'s style), {op:"add_paragraph", text, level?:1-3 for a heading}. Excel: {op:"set_cell", cell:"D2", value? | formula:"B2*C2", sheet?}, {op:"totals_row", label?:"Total", sheet?} (a SUM under every numeric column). PowerPoint: {op:"add_slide", title, text?, image?:"full path of a picture"}; without "source" a new deck is made. Opening the source, saving and reopening are done by the tool: list only the changes. To READ a file in the app (check what it holds, e.g. one you just wrote), give only app and source, no operations and no output: nothing is saved. Example: {app:"excel", source:"D:\\data\\sales.xlsx", output:"D:\\data\\sales-copy.xlsx", operations:[{op:"set_cell", cell:"D2", formula:"B2*C2"}, {op:"totals_row", label:"Total"}]}. Consequential: the person approves the files first.',
         parameters: {
           type: 'object',
           properties: {
@@ -681,7 +683,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
             visible: { type: 'boolean', description: 'Show the app window while it works (still COM). Default hidden.' },
             overwrite: { type: 'boolean', description: 'Replace an existing output file; only when the person asked to.' },
           },
-          required: ['app', 'output', 'operations'],
+          required: ['app'],
         },
       },
       {
@@ -761,7 +763,15 @@ export function normalizeDocBlocks(raw: unknown): { blocks: DocBlock[] } | { pro
   if (!Array.isArray(raw)) return { problem: '"blocks" must be a list' };
   const blocks: DocBlock[] = [];
   for (let i = 0; i < raw.length; i++) {
-    const b = (raw[i] && typeof raw[i] === 'object' ? raw[i] : {}) as Record<string, unknown>;
+    const b0 = (raw[i] && typeof raw[i] === 'object' ? raw[i] : {}) as Record<string, unknown>;
+    // The block's kind as its key (mission run 2026-12-13): {"paragraph": {"text": "..."}}, {"paragraph": "..."},
+    // {"heading": 3, "text": "..."}, {"heading": "Title"}.
+    const inner = (v: unknown) => (typeof v === 'string' ? { text: v } : v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+    const b: Record<string, unknown> = b0.type !== undefined ? b0
+      : inner(b0.paragraph) ? { ...b0, ...inner(b0.paragraph), type: 'paragraph' }
+        : typeof b0.heading === 'number' ? { ...b0, type: 'heading', level: b0.level ?? b0.heading }
+          : inner(b0.heading) ? { ...b0, ...inner(b0.heading), type: 'heading' }
+            : b0;
     const type = String(b.type ?? 'paragraph') as DocBlock['type'];
     const text = [b.text, b.content, b.value].find((v) => typeof v === 'string' && v.trim().length > 0) as string | undefined;
     const items = Array.isArray(b.items) ? b.items : Array.isArray(b.content) ? b.content : undefined;

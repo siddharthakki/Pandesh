@@ -216,3 +216,10 @@ describe('a named file in a named folder (Notepad pass I, 2026-12-13)', () => {
     expect(namedOutputFiles('Write the summary to out/report.csv')).toEqual(['out/report.csv']);
   });
 });
+
+describe('full Windows paths are named outputs (mission run 2026-12-13)', () => {
+  it('expects both files of a PDF → Excel → Word request, and not the PDF it reads', () => {
+    const req = 'Read the order list in D:\\x\\fixtures\\orders.pdf. Put its items into a new Excel workbook with an Amount column and a Total row, and save it as D:\\x\\chat\\orders-m5.xlsx. Then write a short Word report D:\\x\\chat\\orders-m5.docx that states how many items the order has. Reopen both files and check them.';
+    expect(namedOutputFiles(req)).toEqual(['D:/x/chat/orders-m5.xlsx', 'D:/x/chat/orders-m5.docx']);
+  });
+});

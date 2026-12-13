@@ -19,7 +19,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
-import { formulaSyntaxProblem } from './officeDocuments';
+import { cellRef, formulaSyntaxProblem, inconsistentFormulas } from './officeDocuments';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 
 export type OfficeApp = 'word' | 'excel' | 'powerpoint';
@@ -29,7 +29,8 @@ export interface OfficeOp {
   sheet?: string; cell?: string; value?: string | number | null; formula?: string; label?: string; columns?: string[];
   title?: string; image?: string;
 }
-export interface OfficeJob { app: OfficeApp; source?: string; output: string; operations: OfficeOp[]; visible?: boolean }
+/** inspect: open the source read-only, read it, save nothing (output and operations empty). */
+export interface OfficeJob { app: OfficeApp; source?: string; output: string; operations: OfficeOp[]; visible?: boolean; inspect?: boolean }
 interface WordPara { index: number; text: string; style: string; level: number }
 interface ExcelCell { sheet: string; cell: string; kind: string; formula: string; value: unknown; text: string; independentSum?: number }
 interface PptSlide { index: number; title: string; text: string; pictures: number }
@@ -103,8 +104,16 @@ function paragraphPickProblem(op: OfficeOp, paras: Array<{ index: number; text: 
 
 /** Checks a job before anything runs: the problem, or null. Paths must be absolute (the caller resolves relative ones). */
 export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } = {}): string | null {
+  if (job.inspect) {
+    if (!job.source || !path.isAbsolute(job.source) || !fs.existsSync(job.source)) return 'to read a file in the app, give its full path as "source"';
+    if (!SOURCE_EXT[job.app].test(job.source)) return `"${path.basename(job.source)}" is not a ${job.app} file`;
+    return null;
+  }
   if (!job.output || !path.isAbsolute(job.output)) return 'give the full path of the new file ("output")';
   if (path.extname(job.output).toLowerCase() !== EXT[job.app]) return `the ${job.app} result must be a ${EXT[job.app]} file`;
+  // A blank new document saved over an existing file loses everything in it (mission run 2026-12-13: overwrite=true with no source
+  // replaced the workbook Pandesh had just written with one cell). An existing file is changed only by naming it as the source.
+  if (fs.existsSync(job.output) && !job.source) return `"${path.basename(job.output)}" already exists: to change it, give it as "source" and save the result as a NEW "output"; it is never replaced by a blank document`;
   if (fs.existsSync(job.output) && !opts.overwrite) return `"${path.basename(job.output)}" already exists and was left unchanged; choose a new name (pass overwrite=true only if the person asked to replace it)`;
   if (job.source) {
     if (!path.isAbsolute(job.source)) return 'give the full path of the file to open ("source")';
@@ -113,6 +122,11 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
     if (path.resolve(job.source).toLowerCase() === path.resolve(job.output).toLowerCase()) return 'the result must be a new file: the source is opened read-only and never changed';
   }
   if (!Array.isArray(job.operations) || job.operations.length === 0) return 'give at least one operation';
+  if (job.app === 'excel') {
+    const set = job.operations.filter((o) => o?.op === 'set_cell' && o.formula !== undefined && !o.sheet).map((o) => { const rc = cellRef(String(o.cell)); return rc ? { row: rc[0], col: rc[1], formula: String(o.formula), addr: String(o.cell).toUpperCase() } : null; }).filter((x): x is { row: number; col: number; formula: string; addr: string } => x !== null);
+    const bad = inconsistentFormulas(set);
+    if (bad.length) return bad.join('; ');
+  }
   if (job.operations.length > MAX_OPS) return `at most ${MAX_OPS} operations in one call`;
   for (const [i, op] of job.operations.entries()) {
     const where = `operation ${i + 1} (${op?.op ?? '?'})`;
@@ -295,13 +309,14 @@ try {
         $res.steps += "COM: added paragraph '$($op.text)'" + $(if ($lvl -ge 1) { " (heading $lvl)" } else { '' })
       } else { throw "unknown Word operation '$($op.op)'" }
     }
+    if ($job.inspect) { $doc2 = $doc; $doc = $null } else {
     $doc.SaveAs2([string]$job.output, 16); $res.steps += "COM: saved a copy as $($job.output)"
     $doc.Close(0); Release $doc; $doc = $null
-    $doc2 = $app.Documents.Open([string]$job.output, $false, $true, $false)
+    $doc2 = $app.Documents.Open([string]$job.output, $false, $true, $false) }
     $paras = @(); $i = 0
     foreach ($p in $doc2.Paragraphs) { $i++; $info = Para-Info $p $i; if ($info.text -ne '') { $paras += $info } }
     $res.after = [ordered]@{ paragraphs = $paras }
-    $res.steps += "COM: reopened $($job.output) read-only and read $($paras.Count) paragraphs"
+    $res.steps += $(if ($job.inspect) { "COM: read $($paras.Count) paragraphs (nothing changed or saved)" } else { "COM: reopened $($job.output) read-only and read $($paras.Count) paragraphs" })
     $doc2.Close(0); Release $doc2; $doc2 = $null
   }
 
@@ -338,9 +353,12 @@ try {
       } else { throw "unknown Excel operation '$($op.op)'" }
     }
     $app.Calculate()
+    if ($job.inspect) { $doc2 = $doc; $doc = $null
+      foreach ($ws in $doc2.Worksheets) { $n = 0; foreach ($c in $ws.UsedRange.Cells) { if ($n -ge 200) { break }; if ($null -ne $c.Value2 -or $c.HasFormula) { $touched += [ordered]@{ sheet = $ws.Name; cell = $c.Address($false, $false); kind = $(if ($c.HasFormula) { 'formula' } else { 'value' }) }; $n++ } } }
+    } else {
     $fmt = 51; $doc.SaveAs([string]$job.output, $fmt); $res.steps += "COM: saved a copy as $($job.output)"
     $doc.Close($false); Release $doc; $doc = $null
-    $doc2 = $app.Workbooks.Open([string]$job.output, 0, $true)
+    $doc2 = $app.Workbooks.Open([string]$job.output, 0, $true) }
     $app.Calculate()
     $cells = @()
     foreach ($t in $touched) {
@@ -353,7 +371,7 @@ try {
       $cells += $entry
     }
     $res.after = [ordered]@{ cells = $cells }
-    $res.steps += "COM: reopened $($job.output) read-only and read $($cells.Count) cells"
+    $res.steps += $(if ($job.inspect) { "COM: read $($cells.Count) cells (nothing changed or saved)" } else { "COM: reopened $($job.output) read-only and read $($cells.Count) cells" })
     $doc2.Close($false); Release $doc2; $doc2 = $null
   }
 
@@ -380,9 +398,10 @@ try {
       $res.steps += "COM: slide $idx '$($op.title)'$note"
       Release $s
     }
+    if ($job.inspect) { $doc2 = $doc; $doc = $null } else {
     $doc.SaveAs([string]$job.output, 24); $res.steps += "COM: saved as $($job.output)"
     $doc.Close(); Release $doc; $doc = $null
-    $doc2 = $app.Presentations.Open([string]$job.output, -1, 0, 0)
+    $doc2 = $app.Presentations.Open([string]$job.output, -1, 0, 0) }
     $slides = @()
     foreach ($s in $doc2.Slides) {
       $title = ''; $texts = @(); $pics = 0
@@ -393,7 +412,7 @@ try {
       $slides += [ordered]@{ index = [int]$s.SlideIndex; title = $title; text = ($texts -join ' | '); pictures = $pics }
     }
     $res.after = [ordered]@{ slides = $slides }
-    $res.steps += "COM: reopened $($job.output) read-only and read $($slides.Count) slides"
+    $res.steps += $(if ($job.inspect) { "COM: read $($slides.Count) slides (nothing changed or saved)" } else { "COM: reopened $($job.output) read-only and read $($slides.Count) slides" })
     $doc2.Close(); Release $doc2; $doc2 = $null
     $app.DisplayAlerts = $alertsBefore
   }
@@ -465,6 +484,14 @@ export async function runOfficeJob(job: OfficeJob, opts: { signal?: AbortSignal;
     catch { const ended = killOwnedInstance(statusPath, job.app); return { ok: false, output: `NOT DONE: the ${job.app} worker gave no result.${ended ? ` ${ended}.` : ''}`, category: 'office_app_failed', result: null }; }
     r.steps = Array.isArray(r.steps) ? r.steps : r.steps ? [String(r.steps)] : [];
     r.problems = Array.isArray(r.problems) ? r.problems : r.problems ? [String(r.problems)] : [];
+    if (job.inspect) {
+      const a = r.after ?? {};
+      const holds = job.app === 'word' ? (a.paragraphs ?? []).map((p) => `paragraph ${p.index} [${p.style}] "${p.text.slice(0, 120)}"`)
+        : job.app === 'excel' ? (a.cells ?? []).map((c) => `${c.sheet}!${c.cell} ${c.kind === 'formula' ? `${c.formula} = ${c.text}` : `= ${c.text}`}`)
+          : (a.slides ?? []).map((s) => `slide ${s.index} "${s.title}"${s.text ? ` text "${s.text.slice(0, 100)}"` : ''}${s.pictures ? `, ${s.pictures} picture(s)` : ''}`);
+      const okRead = r.ok && r.released !== false;
+      return { ok: okRead, output: `${okRead ? '' : `NOT DONE: ${r.problems.join('; ') || 'the instance was not released'}\n`}Opened ${job.source} read-only in ${job.app} through COM and read it; nothing was changed or saved.\nIt holds:\n${holds.slice(0, 120).map((h) => `- ${h}`).join('\n')}`, category: okRead ? 'office_app_read' : 'office_app_failed', result: r };
+    }
     const check = r.ok ? checkOfficeResult(job, r) : { facts: [], problems: [] };
     const sourceSame = !job.source || (sourceHash !== null && sha256(job.source) === sourceHash);
     const problems = [...r.problems, ...check.problems, ...(sourceSame ? [] : [`the source file ${job.source} changed`]), ...(r.released ? [] : ['the instance Pandesh started is still running'])];

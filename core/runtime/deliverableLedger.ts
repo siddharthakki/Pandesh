@@ -18,7 +18,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const EXT = 'md|markdown|txt|csv|tsv|json|jsonl|xlsx?|docx?|pptx?|pdf|html?|xml|ya?ml|toml|ini|log|js|mjs|cjs|ts|tsx|jsx|py|ps1|bat|sh|sql|css|png|jpe?g|gif|webp|svg|zip';
-const FILE_TOKEN = new RegExp(`(?<![\\w/\\\\:.-])((?:[\\w.-]+[\\\\/])*[\\w][\\w.-]*\\.(?:${EXT}))(?![\\w/-])`, 'gi');
+// A full Windows path ("D:\\data\\out.xlsx") is one token too (mission run 2026-12-13: two requested outputs written as full paths
+// were never expected, and a turn that produced neither was recorded complete).
+const FILE_TOKEN = new RegExp(`(?<![\\w/\\\\:.-])((?:[A-Za-z]:[\\\\/])?(?:[\\w.-]+[\\\\/])*[\\w][\\w.-]*\\.(?:${EXT}))(?![\\w/-])`, 'gi');
 // A verb, not part of a file name or path: "Rename draft.txt to final.txt" has no output verb (everyday tasks 2026-11-24:
 // "draft" in draft.txt made final.txt an expected new file, and a correct rename was reported "Missing: final.txt").
 const OUTPUT_VERB = /(?<![\\/.\w-])(create|creates|created|write|writes|save|saves|produce|produces|generate|generates|make|makes|export|exports|output|store|put|build|draft|compose)\b(?![\w-]*\.\w)/i;

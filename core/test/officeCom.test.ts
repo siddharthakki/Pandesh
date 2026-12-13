@@ -141,3 +141,47 @@ describe('no empty Office window to "reopen" a file the tool already checked (mi
     expect(officeReopenRefusal('open_app', { name: 'Excel' }, [])).toBeNull();
   });
 });
+
+import { normalizeDocBlocks } from '../runtime/documentToolsCapability';
+describe('Word blocks written with their kind as the key (mission run 2026-12-13)', () => {
+  it('reads {"paragraph": {...}} and {"heading": 3, "text"}', () => {
+    const r = normalizeDocBlocks([{ heading: 3, text: 'Order Summary' }, { paragraph: { text: 'The order has 3 items.' } }, { paragraph: 'Total 17.6' }]);
+    expect('blocks' in r && r.blocks.map((b) => [b.type, b.text, b.level])).toEqual([['heading', 'Order Summary', 3], ['paragraph', 'The order has 3 items.', undefined], ['paragraph', 'Total 17.6', undefined]]);
+  });
+});
+
+import { inconsistentFormulas, writeXlsx } from '../runtime/officeDocuments';
+describe('a formula that breaks its column is refused (mission run 2026-12-13: =B3*C4 among =Bn*Cn)', () => {
+  it('flags the odd one out and leaves consistent columns alone', () => {
+    const cells = [{ row: 2, col: 4, formula: 'B2*C2' }, { row: 3, col: 4, formula: 'B3*C4' }, { row: 4, col: 4, formula: 'B4*C4' }, { row: 5, col: 4, formula: 'SUM(D2:D4)' }];
+    expect(inconsistentFormulas(cells).join()).toMatch(/D3 =B3\*C4 breaks the pattern/);
+    expect(inconsistentFormulas([{ row: 2, col: 4, formula: 'B2*C2' }, { row: 3, col: 4, formula: 'B3*C3' }, { row: 4, col: 4, formula: 'B4*$C$1' }, { row: 5, col: 4, formula: 'B5*C5' }]).join()).toMatch(/D4/);
+    expect(inconsistentFormulas([{ row: 2, col: 4, formula: 'B2*C2' }, { row: 3, col: 4, formula: 'B3*C3' }, { row: 4, col: 4, formula: 'B4*C4' }])).toEqual([]);
+  });
+  it('writes nothing and says so', async () => {
+    const file = path.join(dir, 'bad-pattern.xlsx');
+    const r = await writeXlsx(file, [{ name: 'S', rows: [['Item', 'Qty', 'Price', 'Amount'], ['a', 4, 2.5, { formula: 'B2*C2' }], ['b', 10, 0.4, { formula: 'B3*C4' }], ['c', 3, 1.2, { formula: 'B4*C4' }]] }]);
+    expect(r.verified).toBe(false);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+  it('office_app_edit never saves a blank document over an existing file', () => {
+    expect(officeJobProblem({ app: 'excel', output: xls, operations: [{ op: 'set_cell', cell: 'D5', value: 25.6 }] }, { overwrite: true })).toMatch(/never replaced by a blank document/);
+  });
+});
+
+describe('reading a file in the app without saving anything (mission run 2026-12-13: "_verified" copies)', () => {
+  it('a source with no operations and no output is an inspect job', () => {
+    expect(officeJobProblem({ app: 'excel', source: xls, output: '', operations: [], inspect: true })).toBeNull();
+    expect(officeJobProblem({ app: 'word', source: xls, output: '', operations: [], inspect: true })).toMatch(/not a word file/);
+  });
+});
+const liveRead = process.env.PANDESH_LIVE_OFFICE === '1' && process.platform === 'win32' ? describe : describe.skip;
+liveRead('inspect through COM (live)', () => {
+  it('reads the Excel fixture and saves nothing', async () => {
+    const fx = process.env.PANDESH_LIVE_OFFICE_DIR ?? '';
+    const r = await runOfficeJob({ app: 'excel', source: path.join(fx, 'fixture-sales.xlsx'), output: '', operations: [], inspect: true });
+    expect(r.ok, r.output).toBe(true);
+    expect(r.output).toMatch(/Sales!B2 = 12/);
+    expect(r.output).toMatch(/nothing was changed or saved/);
+  }, 120_000);
+});
