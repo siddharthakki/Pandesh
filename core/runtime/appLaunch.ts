@@ -99,12 +99,23 @@ export const countProcesses: ProcessCounter = (imageName) => new Promise((resolv
   });
 });
 
-/** What Explorer is given to start an app: a built-in's System32 program or settings URI, or the program file. */
-export function builtinShellArgs(target: Extract<AppTarget, { ok: true }>, systemRoot = 'C:\\Windows'): string[] {
+/** A file, or an app execution alias (a reparse point that fs.existsSync reports as missing). */
+const present = (p: string): boolean => { try { fs.lstatSync(p); return true; } catch { return false; } };
+
+/**
+ * What Explorer is given to start an app: a built-in's System32 program, its app execution alias (Windows 11 Paint is a
+ * Store app with no System32 program), its settings URI, or the program file. Null when none exists: Explorer given a
+ * path that does not exist opens the Documents folder instead (scratch run 2026-12-13: "open Paint" left a stray
+ * "Documents - File Explorer" window and no Paint).
+ */
+export function builtinShellArgs(target: Extract<AppTarget, { ok: true }>, systemRoot = 'C:\\Windows', localAppData = process.env.LOCALAPPDATA ?? '', exists: (p: string) => boolean = present): string[] | null {
   if (!target.builtin) return [target.file];
   if (/^explorer\.exe$/i.test(target.start)) return [];
   if (/^[a-z-]+:$/i.test(target.start)) return [target.start];
-  return [path.join(systemRoot, 'System32', target.start)];
+  const system = path.join(systemRoot, 'System32', target.start);
+  if (exists(system)) return [system];
+  const alias = localAppData ? path.join(localAppData, 'Microsoft', 'WindowsApps', target.start) : '';
+  return alias && exists(alias) ? [alias] : null;
 }
 
 export type AppStarter = (target: Extract<AppTarget, { ok: true }>) => void;
@@ -117,6 +128,7 @@ export const startApp: AppStarter = (target) => {
   // held a copy of the scratch instance's debugging socket, and port 9481 stayed taken after that instance was stopped).
   // Built-in names come from the fixed table above, never from the request.
   const argv = builtinShellArgs(target, systemRoot);
+  if (!argv) throw new Error(`${target.name} is not installed here (no program in System32 or as a Windows app alias)`);
   const child = cp.spawn(path.join(systemRoot, 'explorer.exe'), argv, { detached: true, stdio: 'ignore', env: createPandeshSecretFreeEnvironment() });
   child.on('error', () => { /* a failed start shows up as "no process appeared" below */ });
   child.unref();
