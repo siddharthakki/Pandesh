@@ -48,6 +48,18 @@ export interface LedgerResult {
 }
 
 /** Output files the request names. Exported for tests. */
+/** The folder a sentence puts a named file in ("in <folder> named <file>", "<file> in <folder>"), or null. */
+export function folderNamedFor(sentence: string, fileName: string): string | null {
+  const name = fileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const folder = String.raw`((?:[A-Za-z]:[\\/]|\.{0,2}[\\/])?[\w.\\/-]*[\w-])`;
+  const before = new RegExp(`\\b(?:in|into|to)\\s+(?:the\\s+)?(?:folder\\s+)?${folder}\\s+(?:folder\\s+)?(?:named|called|as)\\s+[\`"']?${name}`, 'i').exec(sentence);
+  const after = new RegExp(`${name}[\`"']?\\s+(?:in|into)\\s+(?:the\\s+)?(?:folder\\s+)?${folder}(?=[\\s,.;:!?)]|$)`, 'i').exec(sentence);
+  const hit = (before ?? after)?.[1];
+  // Only a folder written as a path ("D:\x\passI", "out/reports"); "in this", "in my" are words, not folders.
+  if (!hit || !/[\\/]/.test(hit) || /\.[A-Za-z0-9]{1,5}$/.test(hit)) return null;
+  return hit;
+}
+
 export function namedOutputFiles(requestText: string): string[] {
   const found: string[] = [];
   for (const sentence of requestText.split(/(?<=[.!?])\s+|\n+/)) {
@@ -72,7 +84,11 @@ export function namedOutputFiles(requestText: string): string[] {
         const before = part.slice(Math.max(0, (m.index ?? 0) - 40), m.index ?? 0);
         const lastOf = (re: RegExp) => { let at = -1; for (const x of before.matchAll(re)) at = x.index ?? -1; return at; };
         if (lastOf(INPUT_WORDS) > lastOf(/\b(?:into|to|as|named|called)\b/gi)) continue;
-        if (!found.includes(token)) found.push(token);
+        // "save it in D:\x\passI named y.txt" / "save y.txt in D:\x\passI": the deliverable is that folder's y.txt, not a y.txt
+        // anywhere (Notepad pass I, 2026-12-13: saved one folder up and the turn was recorded complete).
+        const withFolder = !token.includes('/') ? folderNamedFor(sentence, m[1]) : null;
+        const entry = withFolder ? `${withFolder.replace(/\\/g, '/').replace(/\/$/, '')}/${token}` : token;
+        if (!found.includes(entry)) found.push(entry);
       }
     });
   }

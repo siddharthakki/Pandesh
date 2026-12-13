@@ -573,7 +573,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     return top ?? liveWindow(g, signal);
   }
 
-  async function saveAs(g: Grant, target: string, signal?: AbortSignal): Promise<{ ok: boolean; note: string }> {
+  async function saveAs(g: Grant, target: string, signal?: AbortSignal, allowReplace = false): Promise<{ ok: boolean; note: string }> {
     const ours = async () => (await windowsOf(g.pid, signal)).filter((w) => !g.usersWindows.has(Number(w.window_id)));
     const isDialog = (w: WindowRow) => /^(?:save as|speichern unter)$/i.test(String(w.title ?? '').trim());
     const isConfirm = (w: WindowRow) => /^(?:confirm save as|speichern unter best(?:ä|ae)tigen)$/i.test(String(w.title ?? '').trim());
@@ -606,11 +606,14 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       const wins = await ours();
       const confirm = wins.find(isConfirm);
       if (confirm) {
-        await driver!.call('run_steps', { pid: g.pid, window_id: confirm.window_id, steps: [{ tool: 'click', args: { role: 'button', name: 'No' } }] }, signal, 15_000);
-        return { ok: false, note: `${target} already exists; it was NOT replaced (answered No)` };
+        // Replacing goes through operate_send only, whose card the user approved with this step on it.
+        await driver!.call('run_steps', { pid: g.pid, window_id: confirm.window_id, steps: [{ tool: 'click', args: { role: 'button', name: allowReplace ? 'Yes' : 'No' } }] }, signal, 15_000);
+        if (!allowReplace) return { ok: false, note: `${target} already exists; it was NOT replaced (answered No)` };
+        continue;
       }
       if (fs.existsSync(target) && !wins.some(isDialog)) {
         const b = fs.readFileSync(target);
+        if (b.length === 0) return { ok: false, note: `${target} was saved EMPTY (0 bytes): the document had no text. Put the text in the document, then save it again with operate_send {action: "save_as"} (replacing a file asks the user)` };
         return { ok: true, note: `saved through the app's Save as dialog; on disk: ${b.length} bytes, content "${b.toString('utf8').slice(0, 200)}". To reopen it in the app and check what the app shows, use operate_act with one step {action: "open_file", text: "${target.replace(/\\/g, "\\\\")}"}` };
       }
     }
@@ -712,8 +715,27 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     let ok = true;
     let justSaved = false;
     for (let i = 0; i < steps.length; i++) {
-      const win = await liveWindow(g, ctx?.signal);
+      let win = await liveWindow(g, ctx?.signal);
       if (typeof win === 'string') { lines.push(`FAILED: ${describeStep(steps[i])} — ${win}`); ok = false; break; }
+      // Text with no control named, that is not a file path, while a Save as / Open dialog is in front: it is meant for the
+      // document (pass J, 2026-12-13: "How are you?" went into the File name box and an empty document was saved). The dialog
+      // is cancelled untouched and the text goes to the document; a later save step opens the dialog again.
+      if (steps[i].action === 'type' && !steps[i].name && !SAVE_PATH_TEXT.test(String(steps[i].text ?? '').trim())
+        && /^(?:save as|speichern unter|open|öffnen)$/i.test(String(win.title ?? '').trim())) {
+        const dialogTitle = String(win.title ?? '').trim();
+        await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [{ tool: 'click', args: { role: 'button', name: 'Cancel' } }] }, ctx?.signal, 15_000);
+        for (let k = 0; k < 12; k++) {
+          await new Promise((res) => setTimeout(res, 250));
+          const now = await liveWindow(g, ctx?.signal);
+          if (typeof now !== 'string' && String(now.title ?? '').trim() !== dialogTitle) { win = now; break; }
+        }
+        if (/^(?:save as|speichern unter|open|öffnen)$/i.test(String(win.title ?? '').trim())) {
+          lines.push(`FAILED: ${describeStep(steps[i])} — the ${dialogTitle} dialog is in front and did not close; the text was not typed anywhere`);
+          ok = false;
+          break;
+        }
+        lines.push(`note: the ${dialogTitle} dialog was in front; it was cancelled so the text goes into the document`);
+      }
       // After a save the dialog is gone: an Enter or a Save click that the model added would land in the document instead.
       if (justSaved && ((steps[i].action === 'key' && /^(?:enter|return)$/i.test(String(steps[i].key ?? steps[i].keys?.join('') ?? ''))) || (steps[i].action === 'click' && /^save$/i.test(String(steps[i].name ?? '').trim())))) {
         lines.push(`done: ${describeStep(steps[i])} (already saved)`);
@@ -759,7 +781,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           ok = false;
           break;
         }
-        const res = await saveAs(g, box, ctx?.signal);
+        const res = await saveAs(g, box, ctx?.signal, sending);
         justSaved = res.ok;
         lines.push(`${res.ok ? 'done' : 'FAILED'}: ${describeStep(steps[i])} — ${res.note}`);
         observed = res.note;
@@ -775,7 +797,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if (steps[i].action === 'save_as' || intoDialog) {
         // A full path written into the Save as dialog has one purpose: the harness finishes the save and checks the disk
         // (run 2026-12-13: the model typed the path and never pressed Save, every time).
-        const res = await saveAs(g, pathText, ctx?.signal);
+        const res = await saveAs(g, pathText, ctx?.signal, sending);
         justSaved = res.ok;
         lines.push(`${res.ok ? 'done' : 'FAILED'}: ${describeStep(steps[i])} — ${res.note}`);
         observed = res.note;
