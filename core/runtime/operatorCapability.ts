@@ -843,10 +843,49 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         stepOk = !r.isError && r.structured.ok !== false;
         message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
       }
+      const notFound = !stepOk && /no (?:element|\w+) "/.test(message);
+      // A menu popup in front (File menu left open) is not where the next step belongs: try the step once on the document window
+      // (pass P, 2026-12-13: every later "click File" went to the open popup and failed).
+      // When the popup already holds the next step's target, the menu this step opens is the one already open: it is done, and
+      // clicking it again would close it.
+      const nextName = steps[i + 1]?.action === 'click' ? stepTarget(steps[i + 1]).name : undefined;
+      let menuAlreadyOpen = false;
+      if (notFound && String(win.title ?? '').trim() === 'PopupHost' && ds.tool === 'click' && nextName) {
+        const popupTree = String((await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_screenshot: false, max_elements: 120, timeout_ms: 4000 }, ctx?.signal)).structured.tree_markdown ?? '');
+        menuAlreadyOpen = popupTree.toLowerCase().includes(`"${nextName.toLowerCase()}"`);
+        if (menuAlreadyOpen) { stepOk = true; message = 'the menu is already open'; }
+      }
+      if (notFound && !menuAlreadyOpen && String(win.title ?? '').trim() === 'PopupHost') {
+        const doc = await documentWindow(g, ctx?.signal);
+        if (typeof doc !== 'string' && Number(doc.window_id) !== Number(win.window_id)) {
+          win = doc;
+          r = await run(ds);
+          stepOk = !r.isError && r.structured.ok !== false;
+          message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
+        }
+      }
+      // Text aimed at a control that is not there ("ContentTextBlock", an automation id), in a document window with an editor: it is
+      // the document's text. It is typed into the editor and read back like a nameless type (pass P).
+      let editorFallback = false;
+      if (!stepOk && /no (?:element|\w+) "/.test(message) && (ds.tool === 'type_text' || ds.tool === 'set_value') && steps[i].name
+        && !FILE_NAME_FIELD.test(String(steps[i].name)) && !SAVE_PATH_TEXT.test(String(steps[i].text ?? '').trim())) {
+        const doc = / - /.test(String(win.title ?? '')) ? win : await documentWindow(g, ctx?.signal);
+        if (typeof doc !== 'string') {
+          const tree = String((await driver!.call('get_window_state', { pid: g.pid, window_id: doc.window_id, include_screenshot: false, max_elements: 120, timeout_ms: 4000 }, ctx?.signal)).structured.tree_markdown ?? '');
+          if (editorValue(tree) !== null) {
+            win = doc;
+            ds = { tool: 'type_text', args: { text: String(steps[i].text ?? '') } };
+            r = await run(ds);
+            stepOk = !r.isError && r.structured.ok !== false;
+            message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
+            editorFallback = true;
+          }
+        }
+      }
       // "done" is not "typed": background keystrokes can be dropped by an app (Notepad's editor) and still report success.
       // Read the editor back; an empty editor is filled through its value, a non-empty one is never replaced.
       // Not for a dialog (its title has no "document - App" form) or a file path: reading a Save dialog between the path and Enter changes what it saves.
-      if (stepOk && ds.tool === 'type_text' && !steps[i].name && / - /.test(String(win.title ?? '')) && !SAVE_PATH_TEXT.test(String(steps[i].text ?? '').trim())) {
+      if (stepOk && ds.tool === 'type_text' && (!steps[i].name || editorFallback) && / - /.test(String(win.title ?? '')) && !SAVE_PATH_TEXT.test(String(steps[i].text ?? '').trim())) {
         const typed = String(steps[i].text ?? '');
         const readEditor = async () => editorValue(String((await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_screenshot: false, max_elements: 120, timeout_ms: 4000 }, ctx?.signal)).structured.tree_markdown ?? ''));
         let shown = await readEditor();
@@ -858,7 +897,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           if (shown === null || !shown.includes(typed.slice(0, 40))) { stepOk = false; message = `the typed text did not appear in the window (the editor shows ${shown === null ? 'nothing readable' : `"${shown.slice(0, 80)}"`}); nothing was saved or changed`; }
         }
       }
-      lines.push(`${stepOk ? 'done' : 'FAILED'}: ${describeStep(steps[i])}${stepOk ? '' : ` — ${message.slice(0, 200)}`}`);
+      lines.push(`${stepOk ? 'done' : 'FAILED'}: ${describeStep(steps[i])}${stepOk ? (menuAlreadyOpen ? ' (the menu was already open)' : '') : ` — ${message.slice(0, 200)}`}`);
       observed = r.structured.observation ? JSON.stringify(r.structured.observation).slice(0, 4000) : r.text.slice(-4000);
       if (!stepOk) { ok = false; break; }
       if (!last && ds.tool !== 'type_text' && ds.tool !== 'set_value') await new Promise((res) => setTimeout(res, 400));

@@ -108,5 +108,15 @@ describe.skipIf(!live)('live: Calculator through the private cua-driver', () => 
     expect(bare.status).toBe('failed');
     expect(fs.readdirSync(dir).length).toBe(before);
     await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'Cancel', role: 'button' }] }), nctx);
+    // Pass P: text aimed at an automation id lands in the editor; a File click with the File menu already open still works.
+    const fifth = path.join(dir, `fifth-${Date.now()}.txt`);
+    await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'Add New Tab' }] }), nctx);
+    const byId = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', name: 'ContentTextBlock', text: 'Fifth' }] }), nctx);
+    console.log('[live] by id:', byId.output.slice(0, 200));
+    expect(byId.status).toBe('succeeded');
+    await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'File', role: 'menuitem' }] }), nctx);
+    const again = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'File', role: 'menuitem' }, { action: 'click', name: 'Save as', role: 'menuitem' }, { action: 'type', text: fifth }] }), nctx);
+    console.log('[live] menu open:', again.output.slice(0, 300));
+    expect(fs.readFileSync(fifth, 'utf8')).toBe('Fifth');
   }, 180_000);
 });
