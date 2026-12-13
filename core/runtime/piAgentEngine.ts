@@ -1813,6 +1813,10 @@ export class PiAgentEngine implements EngineAdapter {
 
     const failedCalls = new Map<string, string>();
     let refusedRepeats = 0;
+    /** Calls that succeeded with the same result again and again (chat run 2026-12-13: inspect_page 44 times with the same
+     *  arguments and page; the turn ran out of steps). Keyed like failedCalls; the result is compared without timestamps/ids. */
+    const sameResults = new Map<string, { result: string; count: number }>();
+    const resultShape = (text: string) => text.replace(/\d{10,}/g, '#').replace(/[a-z]+_[0-9a-f]{8}-[0-9a-f-]{27}/gi, '#').slice(0, 4000);
     const callSignature = (name: string, args: unknown) => `${name}:${JSON.stringify(args ?? {}, (_k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v))}`;
 
     /** How many times this turn wrote each file; a model stuck in a loop stops here (micro-test DRV-010: 321 writes). */
@@ -7505,6 +7509,16 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           }
         }
 
+        const same = sameResults.get(callSignature(toolName, args));
+        if (same && same.count >= 3) {
+          refusedRepeats += 1;
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'repeated_same_result_refused', { toolName, repeats: refusedRepeats }, actor);
+          return {
+            block: true,
+            reason: `Not run: this exact ${toolName} call already returned the same result ${same.count} times in this turn; running it again changes nothing. Use that result and do the next step with another tool, or stop and tell the user plainly what is blocking you.`,
+            terminate: refusedRepeats >= 3,
+          };
+        }
         const earlierFailure = failedCalls.get(callSignature(toolName, args));
         if (earlierFailure !== undefined) {
           refusedRepeats += 1;
@@ -7607,11 +7621,17 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (toolStatus === 'failed' && !signal?.aborted && !String(output?.content?.[0]?.text ?? '').startsWith('NOT WRITTEN YET:')) {
           failedCalls.set(callSignature(toolName, afterCtx.args ?? toolArgs), String(output?.content?.[0]?.text ?? 'it failed'));
         }
+        if (toolStatus === 'completed') {
+          const sig = callSignature(toolName, afterCtx.args ?? toolArgs);
+          const shape = resultShape(String(output?.content?.[0]?.text ?? ''));
+          const prev = sameResults.get(sig);
+          sameResults.set(sig, prev && prev.result === shape ? { result: shape, count: prev.count + 1 } : { result: shape, count: 1 });
+        }
         // Challenge T11: after the fix was written, the model's re-run of the same failing test command was refused three
         // times as a "repeated failed call", and the turn ended in a synthesis that never saw the test output. A change
         // on disk means an earlier failure says nothing about the same call now.
         if (toolStatus === 'completed' && /^(?:write_file|edit_file|apply_patch|delegate_to_opencode|delegate_to_agent)$|^propose_|file_change/.test(toolName) && failedCalls.size > 0) {
-          failedCalls.clear();
+          failedCalls.clear(); sameResults.clear();
           refusedRepeats = 0;
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'failed_call_memory_cleared', { after: toolName }, actor);
         }
@@ -9373,6 +9393,9 @@ ${screenCorrection}`;
       if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:act|send)$/.test(t.tool) && /reopened in the app/.test(extractToolResultText(t.result)))) succeeded.push('operate_open_file');
       // An app that saved the file through its own Save dialog, checked on disk, supports "I saved the file".
       if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:act|send)$/.test(t.tool) && /saved through the app's Save as dialog/.test(extractToolResultText(t.result)))) succeeded.push('operate_save_file');
+      // A file Pandesh saved from its Chrome tab (download, measured on disk) or renamed in File Explorer (checked in the list)
+      // supports "I downloaded / renamed the file" (chat run 2026-12-13: a real download was marked "no file change").
+      if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:browser_)?(?:act|send)$/.test(t.tool) && /^done: (?:download .* measured by Pandesh on disk|rename ".*" to ".*" \(File Explorer now lists)/m.test(extractToolResultText(t.result)))) succeeded.push('operate_save_file');
       // A question about a hand-off that finished in an EARLIER turn ("what did the agent find?") is answered from that
       // turn's recorded delegate_to_agent result. It supports the attribution only when Core itself resolved this message
       // to that recorded hand-off; a claim of a new hand-off in this turn still needs one that ran now.
