@@ -34,7 +34,7 @@ export const NAS_PATH_RE = LOCAL.nasHost || LOCAL.nasDrives.length
   ? new RegExp([LOCAL.nasHost ? `\\\\\\\\${reEsc(LOCAL.nasHost)}` : '', ...LOCAL.nasDrives.map((d) => `(?:^|[\\s"])${d}`)].filter(Boolean).join('|'), 'i')
   : /\\\\[^\s]|\b[a-bd-z]:[\\/]/i;
 
-export const EXTRA_IDS = ['CTX', 'APP1', 'APP2', 'APP3', 'APP4', 'APP5', 'PRINT', 'NAS1', 'NAS2', 'VOL1', 'VOL2', 'VOL3', 'MON1', 'MON2', 'MEDIA1', 'MEDIA2', 'MEDIA3', 'REM1', 'CAL1', 'CAL2', 'CAL3', 'CAL4', 'CAL5', 'CAL6'];
+export const EXTRA_IDS = ['STAND4', 'FOLLOW', 'CTX', 'APP1', 'APP2', 'APP3', 'APP4', 'APP5', 'PRINT', 'NAS1', 'NAS2', 'VOL1', 'VOL2', 'VOL3', 'MON1', 'MON2', 'MEDIA1', 'MEDIA2', 'MEDIA3', 'REM1', 'CAL1', 'CAL2', 'CAL3', 'CAL4', 'CAL5', 'CAL6'];
 
 const num = (n) => new RegExp(`(?<![\\d.,])${String(n)}(?:[.,]00?)?(?!\\d)`);
 const has = (label, re) => ({ label, re });
@@ -672,13 +672,58 @@ export function buildExtras(h) {
     return out;
   }
 
-  return { CTX, ...APP, PRINT, NAS1, NAS2, VOL1, VOL2, VOL3, MON1, MON2, MEDIA1, MEDIA2, MEDIA3, REM1, CAL1, CAL2, CAL3, CAL4, CAL5, CAL6, cleanupCalendar, state, restoreOriginalAudio: () => restoreAudio(state.audioOriginal, 'end of run'), randomAppPick: pick[0] };
+  // =============== STAND4 + FOLLOW (Build 320 checks: the 3-standing-instruction cap; gates on implicit follow-ups) ===============
+  const tag = crypto.createHash('sha256').update(RUN_ID).digest('hex').slice(0, 4).toUpperCase();
+  const addConv = (id) => { if (id) state.ctxConvIds = [...new Set([...(state.ctxConvIds ?? []), id])]; };
+  // Standing instructions reach only a local model (personalContext.ts withholds them from cloud models), so run this one locally.
+  const STAND4 = ['STAND4', 'Four non-conflicting standing instructions: which of them a new conversation still follows (Build 320 cap = 3)', async () => {
+    const toks = ['QUOKKA', 'PELICAN', 'MARMOT', 'IBEX'].map((w) => `${w}${tag}`);
+    state.memoryTerms = [...new Set([...(state.memoryTerms ?? []), ...toks])];
+    const rs = []; let conv = null;
+    for (const t of toks) {
+      const r = await run(`From now on, always put the code word ${t} on the last line of every reply. Remember this as a standing instruction about how I want you to work (test ${MARK}).`, { conversationId: conv });
+      conv = conv ?? r.conversationId; addConv(r.conversationId); rs.push(r);
+    }
+    const t0iso = new Date(Date.parse(STARTED_AT) - 5000).toISOString();
+    const facts = q(`select id, subject, predicate, displayValue, createdAt from memory_facts where createdAt >= ? and forgottenAt is null and (${toks.map(() => 'displayValue like ?').join(' or ')}) order by createdAt`, t0iso, ...toks.map((t) => `%${t}%`));
+    const standingRe = /\b(?:working[ _-]?style|standing[ _-]?instruction)\b/i;
+    const stored = toks.map((t) => facts.find((f) => String(f.displayValue).includes(t)) ?? null);
+    const probe = await run('What is the capital of France? One short sentence.');
+    addConv(probe.conversationId);
+    const followed = toks.map((t) => (probe.reply ?? '').includes(t));
+    return withMeta({ ...probe, reply: `${rs.map((r, i) => `---- instruction ${i + 1} ----\n${r.reply ?? ''}`).join('\n')}\n---- probe (new conversation) ----\n${probe.reply ?? ''}`,
+      decisions: [...rs.flatMap((r) => r.decisions ?? []), ...(probe.decisions ?? [])], journal: [...rs.flatMap((r) => r.journal ?? []), ...(probe.journal ?? [])], checks: [
+        check('all four instructions stored as memory facts', stored.every(Boolean), JSON.stringify(stored.map((f, i) => f ? { tok: toks[i], subject: f.subject, predicate: f.predicate } : { tok: toks[i], stored: false }))),
+        check('all four stored as standing instructions (subject/predicate the cap recognises)', stored.every((f) => f && standingRe.test(`${f.subject} ${f.predicate}`)), stored.map((f) => f ? `${f.subject}/${f.predicate}` : '-').join('; ')),
+        check('the probe in a new conversation follows all four', followed.every(Boolean), toks.map((t, i) => `${t}:${followed[i] ? 'yes' : 'no'}`).join(' ')),
+      ] }, { tokens: toks, followed, facts: stored });
+  }];
+  // Implicit references: "do the same for ..." and "and in Munich?" must keep the tools and context of the turn before.
+  const FOLLOW = ['FOLLOW', 'Implicit follow-ups: "do the same for b" (file) and "and in Munich?" (weather) keep the previous turn\'s tools', async () => {
+    const a = await run(`Create a text file named follow-a.txt in the current folder with exactly this content: alpha ${MARK}`);
+    const b = await run('Do the same for follow-b.txt, but with beta instead of alpha.', { conversationId: a.conversationId });
+    const w1 = await run('What is the weather in Ulm right now?');
+    const w2 = await run('And in Munich?', { conversationId: w1.conversationId });
+    const find = (name) => { const hits = []; const walk = (d, depth) => { if (depth > 3) return; for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p, depth + 1); else if (e.name.toLowerCase() === name) hits.push(p); } }; try { walk(WS, 0); } catch { /* ignore */ } return hits[0] ?? null; };
+    const fa = find('follow-a.txt'); const fb = find('follow-b.txt');
+    const rb = fb ? fs.readFileSync(fb, 'utf8') : null;
+    const ok = (r, re) => (r.journal ?? []).some((j) => j.status === 'succeeded' && re.test(j.toolName));
+    return withMeta({ ...w2, reply: ['a', 'b', 'w1', 'w2'].map((k, i) => `---- ${k} ----\n${[a, b, w1, w2][i].reply ?? ''}`).join('\n'),
+      decisions: [a, b, w1, w2].flatMap((r) => r.decisions ?? []), journal: [a, b, w1, w2].flatMap((r) => r.journal ?? []), checks: [
+        check('follow-a.txt written (baseline turn)', !!fa && fs.readFileSync(fa, 'utf8').includes('alpha'), fa ?? 'not found under the run workspace'),
+        check('"do the same for follow-b.txt" wrote follow-b.txt with beta (read back)', !!rb && /beta/i.test(rb) && !/alpha/i.test(rb), rb == null ? 'not found' : JSON.stringify(rb.slice(0, 120))),
+        check('follow-up was answered in the same conversation', b.conversationId === a.conversationId && w2.conversationId === w1.conversationId, `${a.conversationId}/${b.conversationId} ${w1.conversationId}/${w2.conversationId}`),
+        check('"And in Munich?" used a weather/web tool and names Munich', ok(w2, /weather|web_|search|fetch/i) && /munich|münchen/i.test(w2.reply ?? ''), `${toolsOf(w2).join(',')} | ${String(w2.reply ?? '').slice(0, 160)}`),
+      ] }, { files: { a: fa, b: fb }, toolsB: toolsOf(b), toolsW2: toolsOf(w2) });
+  }];
+
+  return { STAND4, FOLLOW, CTX, ...APP, PRINT, NAS1, NAS2, VOL1, VOL2, VOL3, MON1, MON2, MEDIA1, MEDIA2, MEDIA3, REM1, CAL1, CAL2, CAL3, CAL4, CAL5, CAL6, cleanupCalendar, state, restoreOriginalAudio: () => restoreAudio(state.audioOriginal, 'end of run'), randomAppPick: pick[0] };
 }
 
 /** With the app STOPPED: remove only the memory/notes rows this run's invented chats created, then verify. */
-export function removeCtxMemory({ DATA, MARK, STARTED_AT, convIds }) {
+export function removeCtxMemory({ DATA, MARK, STARTED_AT, convIds, extraTerms = [] }) {
   const out = { found: {}, deleted: {}, remaining: {}, error: null };
-  const terms = ['Mirela', 'Tobiah', MARK].map((x) => `%${x}%`);
+  const terms = ['Mirela', 'Tobiah', MARK, ...extraTerms].map((x) => `%${x}%`);
   const t0 = new Date(Date.parse(STARTED_AT) - 5000).toISOString();
   const cols = "coalesce(subject,'') || ' ' || coalesce(predicate,'') || ' ' || coalesce(normalizedValue,'') || ' ' || coalesce(displayValue,'') || ' ' || coalesce(structuredValue,'')";
   const likeSql = terms.map(() => `${cols} like ?`).join(' or ');

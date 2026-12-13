@@ -7,10 +7,12 @@
  * a marker is held back until the next chunk decides.
  */
 
-const HIDDEN_STARTS = ['<think>', '<thinking>'];
-const HIDDEN_ENDS = ['<channel|>', '</think>', '</thinking>'];
+// Build 321: Gemma served by Google's API writes `<thought> ... </thought>` (live acceptance 2026-12-11: the whole
+// reasoning ended up in the reply of L07/L10/L22).
+const HIDDEN_STARTS = ['<think>', '<thinking>', '<thought>'];
+const HIDDEN_ENDS = ['<channel|>', '</think>', '</thinking>', '</thought>'];
 /** Markers removed on their own, without hiding anything after them. */
-const STRAY = ['<|channel>', '<channel|>', '<|turn>', '<turn|>', '<|think|>', '</think>', '</thinking>'];
+const STRAY = ['<|channel>', '<channel|>', '<|turn>', '<turn|>', '<|think|>', '</think>', '</thinking>', '</thought>'];
 const CHANNEL_OPEN = '<|channel>';
 const THOUGHT = 'thought';
 const ALL_MARKERS = [...HIDDEN_STARTS, ...STRAY];
