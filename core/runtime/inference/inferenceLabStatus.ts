@@ -2,6 +2,11 @@
  * Reads the machine through InferenceLab's status command (schema `inferencelab-status/1`), so Core keeps no second
  * nvidia-smi/engine parser. Bounded (12 s), cached (2 s), and fail-closed: anything unexpected is "unknown", and the
  * lease decision refuses on unknown.
+ *
+ * DR-20: two things are NOT "unknown". A status without an NVIDIA GPU (no gpu block, or zero total memory) is a CPU-only
+ * machine: validated with cpuOnly = true and zero GPU figures, so RAM/commit admission still applies and nothing refuses
+ * for the lack of a GPU. And a PC without InferenceLab at all (no status command) is reported as `notInstalled`, which the
+ * chat path treats as "nothing to gate on", never as a reason to block.
  */
 import * as fs from 'node:fs';
 import { runPowerShellScript as runSanctionedPowerShell } from '../windowsShellExec';
@@ -28,11 +33,13 @@ export interface InferenceLabStatus {
   /** Optional blocks OpenCode is adding (llama-swap running keys, engine adapters); tolerated when absent. */
   llamaSwapRunning?: Array<{ model: string; state: string }>;
   memory?: StatusMemory;
+  /** DR-20: no NVIDIA GPU on this machine (set by validateStatus; gpu then holds zeros). */
+  cpuOnly?: boolean;
 }
 
 export type StatusRead =
   | { ok: true; status: InferenceLabStatus; readAtMs: number; durationMs: number }
-  | { ok: false; reason: string; readAtMs: number; durationMs: number };
+  | { ok: false; reason: string; readAtMs: number; durationMs: number; /** DR-20: InferenceLab is not installed on this PC (not a failure of the machine). */ notInstalled?: boolean };
 
 export type RunScript = (script: string, timeoutMs: number) => Promise<{ code: number | null; stdout: string; timedOut: boolean }>;
 
@@ -53,10 +60,13 @@ export function validateStatus(value: unknown): { status: InferenceLabStatus } |
   const v = value as Partial<InferenceLabStatus> & { error?: unknown };
   if (v.schema !== STATUS_SCHEMA) return { reason: `unexpected schema ${String(v.schema)}` };
   if (v.error) return { reason: `status command error: ${String(v.error).slice(0, 200)}` };
-  const gpu = v.gpu;
-  if (!gpu || !(Number(gpu.totalMiB) > 0) || !(Number(gpu.usedMiB) >= 0)) return { reason: 'GPU totals missing (nvidia-smi unavailable?)' };
+  const gpu = v.gpu as Partial<InferenceLabStatus['gpu']> | null | undefined;
+  // No gpu block, or zero total memory: a PC without an NVIDIA GPU. A block that claims memory but is malformed still fails.
+  const noGpu = gpu == null || gpu.totalMiB == null || Number(gpu.totalMiB) === 0;
+  if (!noGpu && (!(Number(gpu!.totalMiB) > 0) || !(Number(gpu!.usedMiB) >= 0))) return { reason: 'GPU totals malformed' };
   if (v.loopbackOnly !== true) return { reason: 'an engine endpoint is not loopback-only: refusing to use it' };
   if (!Array.isArray(v.engines) || !Array.isArray(v.loadedModels)) return { reason: 'engines/loadedModels missing' };
+  if (noGpu) return { status: { ...(v as InferenceLabStatus), gpu: { totalMiB: 0, usedMiB: 0, freeMiB: 0 }, externalVramMiB: 0, cpuOnly: true } };
   return { status: v as InferenceLabStatus };
 }
 
@@ -104,7 +114,7 @@ export class InferenceLabStatusReader {
   private async readOnce(): Promise<StatusRead> {
     const started = this.now();
     const fail = (reason: string): StatusRead => ({ ok: false, reason, readAtMs: this.now(), durationMs: this.now() - started });
-    if (!this.exists(this.script)) return fail(`InferenceLab status command not found at ${this.script}`);
+    if (!this.exists(this.script)) return { ok: false, reason: `InferenceLab is not installed (no status command at ${this.script})`, readAtMs: this.now(), durationMs: this.now() - started, notInstalled: true };
     let out: Awaited<ReturnType<RunScript>>;
     // The reader bounds itself: a runner that never settles (a kill that never completes) must not hold the read, nor
     // every read after it (they share this in-flight promise). 500 ms of grace lets the runner report its own timeout.

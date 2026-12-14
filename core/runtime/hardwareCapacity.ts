@@ -134,6 +134,33 @@ export async function detectGpuAsync(now = Date.now()): Promise<GpuInfo | null> 
   return refresh(now);
 }
 
+/**
+ * A fresh reading for a caller that watches memory change (a settle-wait after an unload): bypasses the 30 s cache, still
+ * bounded and still never spawns a second nvidia-smi while one is alive (then: the last known answer). Not for the hot path.
+ */
+export async function detectGpuFresh(): Promise<GpuInfo | null> { return refresh(Date.now()); }
+
+/**
+ * After an unload the driver returns memory over a second or two. Reads free VRAM until two consecutive readings grow by
+ * less than `minGrowthMiB` (default 128), at most `maxReads` times `intervalMs` apart (10 x 500 ms). Returns the last
+ * reading, or null when the GPU cannot be read (then there is nothing to wait for).
+ */
+export async function waitForVramSettle(opts: { probe?: () => Promise<GpuInfo | null>; sleep?: (ms: number) => Promise<void>; intervalMs?: number; maxReads?: number; minGrowthMiB?: number } = {}): Promise<GpuInfo | null> {
+  const probe = opts.probe ?? detectGpuFresh;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let prev = await probe();
+  if (!prev) return null;
+  for (let i = 0; i < (opts.maxReads ?? 10); i++) {
+    await sleep(opts.intervalMs ?? 500);
+    const cur = await probe();
+    if (!cur) return prev;
+    const grew = cur.freeVramMb - prev.freeVramMb;
+    prev = cur;
+    if (grew < (opts.minGrowthMiB ?? 128)) break;
+  }
+  return prev;
+}
+
 /** False while no GPU query has completed (null then means "unknown", not "no GPU"). */
 export function gpuDetectionKnown(): boolean { return cached?.known ?? false; }
 
