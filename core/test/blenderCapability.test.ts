@@ -128,3 +128,28 @@ describe('operations as models write them (creative run cs6b, 2026-12-14)', () =
     expect(normalizeBlenderOps([{ foo: 1 }])).toEqual({ error: expect.stringMatching(/has no "op"/) });
   });
 });
+
+describe('a retry keeps what the failed call asked for (creative run cs6c, 2026-12-14)', () => {
+  it('a retry that drops the materials is refused; with them it runs; drop: true lets the person drop them', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'blender-carry-'));
+    let n = 0;
+    const runWorker = async (req: { ops: Array<{ op: string }> }) => {
+      n += 1;
+      const ok = n !== 1;
+      return { ok, ops: req.ops.map((o) => ({ op: o.op, ok, detail: ok ? 'done' : 'KeyError' })), saved: ok ? path.join(ws, 'chest.blend') : null, scene: null, error: ok ? null : 'failed', files: {} };
+    };
+    const a = createBlenderCapabilityAdapter({ dataDir: ws, runWorker: runWorker as never, blenderBin: 'x' });
+    const c = { cwd: ws, correlationId: 'carry' } as never;
+    const run = (ops: unknown[], extra: Record<string, unknown> = {}) => a.run({ id: 'b', name: 'blender_run', arguments: { project: 'chest.blend', ops, ...extra } } as never, c);
+    const first = await run([{ op: 'add_object', kind: 'cube', name: 'body' }, { op: 'material', object: 'body', name: 'wood', color: 'brown' }]);
+    expect(first.status).toBe('failed');
+    const dropped = await run([{ op: 'add_object', kind: 'cube', name: 'body' }]);
+    expect(dropped.resultCategory).toBe('blender_dropped_ops');
+    expect(dropped.output).toMatch(/also asked for material body/);
+    expect(n).toBe(1);
+    const fixed = await run([{ op: 'add_object', kind: 'cube', name: 'body' }, { op: 'material', object: 'body', name: 'wood', color: [0.4, 0.2, 0.1] }]);
+    expect(fixed.status, fixed.output).toBe('succeeded');
+    const noObject = await run([{ op: 'material', name: 'gold', color: 'gold' }]);
+    expect(noObject.output).toMatch(/a material op needs the object it goes on/);
+  });
+});

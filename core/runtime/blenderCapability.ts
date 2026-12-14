@@ -128,6 +128,13 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
     }
     if (op === 'add_object' && /^box$/i.test(kind)) o.kind = 'cube';
     if (op === 'light' && /^(?:light|lamp)$/i.test(kind)) o.kind = 'point';
+    if (op === 'material' && !o.object) {
+      const targets = Array.isArray(o.objects) ? (o.objects as unknown[]).map(String) : [];
+      if (!targets.length) return { error: `a material op needs the object it goes on: {op: "material", object: "<object name>", name: ${JSON.stringify(String(o.name ?? 'wood'))}, color, roughness, metallic} (one per object)` };
+      delete o.objects;
+      for (const t of targets) out.push({ ...o, object: t, op } as Op);
+      continue;
+    }
     if (op === 'material') {
       const ref = o.material;
       if (typeof ref === 'string') { const d = defs.get(ref); if (!d) return { error: `material "${ref}" for ${String(o.object)} was never defined (give its color, roughness, metallic in the material op itself)` }; Object.assign(o, d); used.add(ref); }
@@ -333,6 +340,15 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     };
   }
 
+  /**
+   * Parts of a request that a failed call carried stay wanted on the next call for the same project (creative run cs6c
+   * 2026-12-14: a material op failed, the retry dropped every material, and the chest was saved with none). Keyed by
+   * conversation and project; cleared when a call succeeds.
+   */
+  const carried = new Map<string, Op[]>();
+  const opKey = (o: Op) => `${o.op}|${String((o.op === 'material' ? o.name ?? o.object : o.object ?? o.name ?? o.kind) ?? '').toLowerCase()}`;
+  const CARRIED_OPS = new Set(['add_object', 'material', 'modifier', 'mesh_edit', 'light', 'camera', 'keyframe', 'turntable', 'render_still', 'render_animation', 'export', 'timeline']);
+
   async function blenderRun(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
     const a = (call.arguments ?? {}) as Record<string, unknown>;
     const cwd = ctx?.cwd ? path.resolve(ctx.cwd) : null;
@@ -342,7 +358,12 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     const project = path.resolve(cwd, rawProject);
     if (resolveOpPaths([{ op: 'export', path: project }], cwd, [cwd], [])) return failure(`project ${project} is outside the selected folder ${cwd}`, 'blender_path');
     const norm = normalizeBlenderOps(Array.isArray(a.ops) ? a.ops : []);
-    if ('error' in norm) return failure(`NOT DONE: ${norm.error}. Nothing ran in Blender.`, 'invalid_arguments');
+    if ('error' in norm) {
+      // What this refused call asked for stays wanted for the same project (each op with its own "op").
+      const asked = (Array.isArray(a.ops) ? a.ops : []).filter((o): o is Op => !!o && typeof o === 'object' && typeof (o as Op).op === 'string' && CARRIED_OPS.has(String((o as Op).op)));
+      if (asked.length && rawProject && cwd) { const k = `${ctx?.correlationId ?? 'default'}|${path.resolve(cwd, rawProject).toLowerCase()}`; const prev = carried.get(k) ?? []; carried.set(k, [...asked, ...prev.filter((p) => !asked.some((x) => opKey(x) === opKey(p)))]); }
+      return failure(`NOT DONE: ${norm.error}. Nothing ran in Blender.`, 'invalid_arguments');
+    }
     const ops = norm.ops;
     if (norm.fresh) a.new = true;
     if (!ops.length || ops.length > MAX_OPS) return failure(`give 1 to ${MAX_OPS} operations (each an object with "op")`, 'invalid_arguments');
@@ -350,6 +371,13 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     if (unknown.length) return failure(`unknown operation(s) ${unknown.map((o) => `"${o.op}"`).join(', ')}; use ${BLENDER_OPS.join(', ')}`, 'invalid_arguments');
     const badPath = resolveOpPaths(ops, cwd, [cwd], [imagesRoot]);
     if (badPath) return failure(badPath, 'blender_path');
+    const carryKey = `${ctx?.correlationId ?? 'default'}|${project.toLowerCase()}`;
+    const before = carried.get(carryKey) ?? [];
+    const have = new Set(ops.map(opKey));
+    const dropped = before.filter((o) => !have.has(opKey(o)));
+    if (dropped.length && a.drop !== true) {
+      return failure(`NOT DONE: the earlier call for ${path.basename(project)} also asked for ${dropped.map((o) => `${o.op} ${String(o.object ?? o.name ?? o.kind ?? '')}`.trim()).join(', ')}, and this call leaves ${dropped.length === 1 ? 'it' : 'them'} out. Fix what failed instead of dropping it: put ${dropped.length === 1 ? 'it' : 'them'} back (e.g. ${JSON.stringify(dropped[0]).slice(0, 200)}). If the person no longer wants ${dropped.length === 1 ? 'it' : 'them'}, pass drop: true. Nothing ran in Blender.`, 'blender_dropped_ops');
+    }
     const fresh = a.new === true || !fs.existsSync(project);
     if (!fresh && ops[0]?.op === 'new_scene') return failure(`${path.basename(project)} already exists and new_scene would empty it; use another project name, or new: true to start it over (the old file is kept as ${path.basename(project)}1)`, 'invalid_arguments');
     const renders = ops.filter((o) => o.op === 'render_animation');
@@ -364,10 +392,12 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
       return failure(msg === 'cancelled' ? `stopped by the user${jobId ? '; the frames already rendered are kept, and blender_resume_jobs finishes the render later' : ''}` : `Blender failed: ${msg}`, msg === 'cancelled' ? 'cancelled' : 'blender_failed');
     }
     if (!run.ok) {
+      carried.set(carryKey, [...ops.filter((o) => CARRIED_OPS.has(o.op)), ...before.filter((o) => !have.has(opKey(o)))]);
       if (jobId) updateJob(jobId, { status: 'failed', detail: run.error ?? run.ops.find((o) => !o.ok)?.detail });
       const failed = run.ops.find((o) => !o.ok);
       return failure(`NOT DONE: ${failed ? `${failed.op} failed — ${failed.detail}` : run.error}. ${run.ops.filter((o) => o.ok).length} operation(s) before it ran${run.saved ? `; the project was saved before the failing step at ${run.saved}` : '; nothing was saved'}. Fix that operation and call blender_run again.`, 'blender_op_failed');
     }
+    carried.delete(carryKey);
     const v = await verify(ops, run, ctx?.signal);
     if (jobId) updateJob(jobId, { status: 'done', finishedAt: new Date().toISOString() });
     const stills = ops.filter((o) => o.op === 'render_still').map((o) => String(o.output)).filter((f) => fs.existsSync(f));
@@ -423,7 +453,7 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
       {
         name: 'blender_run',
         description: `Make or change a 3D project in Blender (headless, through its Python API) and save it in the selected folder: original objects, mesh edits, materials and image textures, lights, camera, keyframe animation, renders (still or animation + preview video) and exports (GLB, glTF, OBJ, FBX, STL). The project is saved before renders/exports run; then Pandesh reopens the saved .blend and every exported file in a separate Blender and checks each requested object, material, texture, keyframe, frame count, video length and export; the result lists those checks. An existing project is opened and changed (follow-ups like "make it red", "add a light"); Blender keeps the previous version as <name>.blend1. ${opDoc} Asks the user first.`,
-        parameters: { type: 'object', properties: { project: { type: 'string', description: 'The .blend file in the selected folder, e.g. "crate.blend". Opened when it exists.' }, ops: { type: 'array', items: { type: 'object' }, description: 'The operations, in order.' }, new: { type: 'boolean', description: 'true to start the project over even if the file exists.' } }, required: ['project', 'ops'] },
+        parameters: { type: 'object', properties: { project: { type: 'string', description: 'The .blend file in the selected folder, e.g. "crate.blend". Opened when it exists.' }, ops: { type: 'array', items: { type: 'object' }, description: 'The operations, in order.' }, new: { type: 'boolean', description: 'true to start the project over even if the file exists.' }, drop: { type: 'boolean', description: 'true only when the person no longer wants parts an earlier failed call asked for.' } }, required: ['project', 'ops'] },
       },
       {
         name: 'blender_inspect',
