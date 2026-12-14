@@ -23,7 +23,7 @@ function fakeFetch(engine: (body: any) => { status: number; body: string }) {
 describe('the vision check reads with the model running the turn (owner review of q12-s2, 2026-12-14)', () => {
   it('Qwen4 on llama-swap is asked directly, with the image inline and the instruction for a generated picture; no Ollama model is loaded', async () => {
     const f = fakeFetch(() => ({ status: 200, body: JSON.stringify({ choices: [{ message: { content: 'YES. A log cabin among green trees in daylight.' } }] }) }));
-    const inspect = createLocalVisionInspector({ fetchFn: f.fn, active: () => ({ name: QWEN, kind: 'local' }), engineUrl: () => 'http://127.0.0.1:18090', snapshot: ollamaSnap });
+    const inspect = createLocalVisionInspector({ fetchFn: f.fn, active: () => ({ name: QWEN, kind: 'local' }), engineUrl: () => 'http://127.0.0.1:18090', snapshot: ollamaSnap, baseUrl: 'http://127.0.0.1:11434' });
     const r = await inspect({ path: png, question: 'Does it show a summer cabin?', kind: 'generated' });
     expect(r).toMatchObject({ ok: true, model: QWEN });
     expect(f.calls).toHaveLength(1);
@@ -34,14 +34,14 @@ describe('the vision check reads with the model running the turn (owner review o
   });
   it('an engine model that takes no images falls back to an Ollama vision model, and says which one read it', async () => {
     const f = fakeFetch(() => ({ status: 400, body: '{"error":"image input is not supported by this model"}' }));
-    const inspect = createLocalVisionInspector({ fetchFn: f.fn, active: () => ({ name: 'llama-swap#qwen-3b', kind: 'local' }), engineUrl: () => 'http://127.0.0.1:18090', snapshot: ollamaSnap });
+    const inspect = createLocalVisionInspector({ fetchFn: f.fn, active: () => ({ name: 'llama-swap#qwen-3b', kind: 'local' }), engineUrl: () => 'http://127.0.0.1:18090', snapshot: ollamaSnap, baseUrl: 'http://127.0.0.1:11434' });
     const r = await inspect({ path: png, question: 'What is in it?', kind: 'generated' });
     expect(r).toMatchObject({ ok: true, model: 'gemma3:12b' });
     expect(f.calls.map((c) => c.url)).toEqual(['http://127.0.0.1:18090/v1/chat/completions', 'http://127.0.0.1:11434/api/chat']);
   });
   it('a desktop described for a generated picture or a render is refused as evidence; a screenshot may describe a desktop', async () => {
     const f = fakeFetch(() => ({ status: 200, body: JSON.stringify({ choices: [{ message: { content: 'The screenshot shows a Windows desktop with a taskbar and several browser windows.' } }] }) }));
-    const inspect = createLocalVisionInspector({ fetchFn: f.fn, active: () => ({ name: QWEN, kind: 'local' }), engineUrl: () => 'http://127.0.0.1:18090', snapshot: ollamaSnap });
+    const inspect = createLocalVisionInspector({ fetchFn: f.fn, active: () => ({ name: QWEN, kind: 'local' }), engineUrl: () => 'http://127.0.0.1:18090', snapshot: ollamaSnap, baseUrl: 'http://127.0.0.1:11434' });
     const r = await inspect({ path: png, question: 'Does it show a summer cabin?', kind: 'generated' });
     expect(r.ok).toBe(false);
     expect(!r.ok && r.reason).toMatch(/not used as evidence/);
@@ -51,7 +51,7 @@ describe('the vision check reads with the model running the turn (owner review o
   });
   it('a cloud turn never sends the picture to an engine; the local Ollama path is used', async () => {
     const f = fakeFetch(() => ({ status: 200, body: '{}' }));
-    const inspect = createLocalVisionInspector({ fetchFn: f.fn, active: () => ({ name: 'openrouter::x', kind: 'cloud' }), engineUrl: () => 'http://127.0.0.1:18090', snapshot: ollamaSnap });
+    const inspect = createLocalVisionInspector({ fetchFn: f.fn, active: () => ({ name: 'openrouter::x', kind: 'cloud' }), engineUrl: () => 'http://127.0.0.1:18090', snapshot: ollamaSnap, baseUrl: 'http://127.0.0.1:11434' });
     const r = await inspect({ path: png, question: 'q', kind: 'image' });
     expect(r).toMatchObject({ ok: true, model: 'gemma3:12b' });
     expect(f.calls.every((c) => c.url.includes('11434'))).toBe(true);

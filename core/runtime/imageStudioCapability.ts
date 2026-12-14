@@ -364,7 +364,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       const r = await options.inspectImage({ kind: 'generated', path: file, question: `This is a generated picture, not a screenshot. Does it clearly show this: "${prompt.slice(0, 400)}"? Answer YES or NO first, then one short sentence describing what the picture actually shows (season, light, main objects).` });
       if (!r.ok) return null;
       const t = r.text.replace(/\s+/g, ' ').trim();
-      return { matches: /^\W*yes\b/i.test(t), text: `${t}${r.model ? ` [looked at by ${r.model}]` : ""}` };
+      return { matches: /^\W*yes\b/i.test(t), text: `${r.model ? `[${r.model}] ` : ""}${t}` };
     } catch { return null; }
   }
 
