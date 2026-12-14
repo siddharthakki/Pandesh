@@ -116,8 +116,13 @@ export function collectTurnEvidence(db: CoreDatabase, attemptId: string, extra: 
     const refs = parseJson<JournalRef[]>(row.refsJson, []);
     const args = parseJson<Record<string, unknown>>(row.argsJson, {});
     let touchedFile = false;
+    // Build 324 acceptance: a tool records one file twice, as its full path and as the bare name ("report.txt"). The bare
+    // name says nothing more and cannot be checked later (it would resolve against Core's own folder), so it is dropped
+    // when the same call also recorded a full path with that name.
+    const fullNames = new Set(refs.filter((r) => r.id && path.win32.isAbsolute(String(r.id))).map((r) => path.win32.basename(String(r.id)).toLowerCase()));
     for (const ref of refs) {
       if (!FILE_REF_KINDS.test(String(ref.kind ?? '')) || !ref.id) continue;
+      if (!path.win32.isAbsolute(String(ref.id)) && fullNames.has(path.win32.basename(String(ref.id)).toLowerCase())) continue;
       if (ref.role === 'read') filesRead.push(ref.id);
       else if (ref.role === 'created') { filesCreated.push(ref.id); touchedFile = true; }
       else if (ref.role === 'modified') { filesModified.push(ref.id); touchedFile = true; }

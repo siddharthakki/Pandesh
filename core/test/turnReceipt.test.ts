@@ -147,6 +147,16 @@ describe('four-dimension receipt', () => {
     expect(scopeJudgePrompt('tidy up my budget sheet', r.dimensions.scope.pending)).toContain('m2: changed the existing file "K:\\Money\\savings.xlsx"');
   });
 
+  it('ACCEPTANCE b324: a bare-name duplicate of a full path is dropped from the evidence', () => {
+    const { att, build } = receiptFor('Read source.csv only and save the total in report.txt');
+    journal(att.id, 'read_file', 'read', [{ kind: 'document', id: 'L:\\Acc\\source.csv', role: 'read' }, { kind: 'document', id: 'source.csv', role: 'read' }]);
+    journal(att.id, 'write_file', 'created', [{ kind: 'document', id: 'L:\\Acc\\report.txt', role: 'created' }, { kind: 'document', id: 'report.txt', role: 'created' }]);
+    const r = build();
+    expect(r.evidence.filesCreated).toEqual(['L:\\Acc\\report.txt']);
+    expect(r.evidence.filesRead).toEqual(['L:\\Acc\\source.csv']);
+    expect(r.state).toBe('VERIFIED');
+  });
+
   it('states follow the worst dimension: failed, partial, blocked, unknown, cancelled; a corrected reply is not VERIFIED', () => {
     for (const [state, expected] of [['failed', 'FAILED'], ['partial', 'PARTIAL'], ['blocked', 'BLOCKED'], ['unknown', 'UNVERIFIED'], ['executed_unverified', 'UNVERIFIED']] as const) {
       const { build } = receiptFor('rename a.txt to b.txt', { state, cause: 'x', reason: 'y', checks: [] });

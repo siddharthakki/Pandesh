@@ -4,6 +4,7 @@
  * Idempotent: earlier recheck lines are replaced, never stacked, and nothing is written when the answers did not change.
  */
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { getTurnReceipt, saveTurnReceipt, stateOf, type ReceiptDimensions, type TurnReceipt } from './turnReceipt';
 
@@ -16,7 +17,9 @@ export function recheckReceipt(db: CoreDatabase, attemptId: string, deps: Rechec
   if (!current) return null;
   const exists = deps.exists ?? ((p: string) => { try { return fs.existsSync(p); } catch { return false; } });
   const sizeOf = deps.sizeOf ?? ((p: string) => { try { return fs.statSync(p).size; } catch { return null; } });
-  const files = [...new Set([...(current.evidence.filesCreated ?? []), ...(current.evidence.filesModified ?? [])])].slice(0, 50);
+  // Only full paths can be re-read: a bare name would resolve against Core's own folder and report a present file as missing.
+  const files = [...new Set([...(current.evidence.filesCreated ?? []), ...(current.evidence.filesModified ?? [])])]
+    .filter((p) => path.win32.isAbsolute(p) || path.posix.isAbsolute(p)).slice(0, 50);
   const rechecks = files.map((p) => {
     const there = exists(p);
     const size = there ? sizeOf(p) : null;

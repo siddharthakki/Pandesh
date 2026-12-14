@@ -56,6 +56,13 @@ describe('re-run checks', () => {
     const oos = stored([path.join(dir, 'never-written.docx')], { state: 'OUT_OF_SCOPE' });
     expect(recheckReceipt(db, oos.attemptId)!.receipt.state).toBe('OUT_OF_SCOPE');
   });
+  it('ACCEPTANCE b324: a recheck of a present file leaves a VERIFIED receipt unchanged, and a bare name is never "missing"', () => {
+    const file = path.join(dir, 'report.txt'); fs.writeFileSync(file, 'Total 17.60');
+    const r = stored([file, 'report.txt']);
+    const out = recheckReceipt(db, r.attemptId)!;
+    expect(out.checked).toBe(1);
+    expect(out.receipt.state).toBe('VERIFIED');
+  });
   it('an unknown attempt has nothing to recheck', () => { expect(recheckReceipt(db, 'nope')).toBeNull(); });
 });
 
