@@ -41,6 +41,9 @@ def rad(v):
     return [math.radians(float(x)) for x in v][:3]
 
 def obj(name):
+    if name is None or name == "":
+        names = ", ".join(sorted(x.name for x in bpy.data.objects)[:30])
+        raise ValueError(f"this op needs \"object\": one of {names or 'none'} (or \"all\" to move or animate the whole model)")
     o = bpy.data.objects.get(name)
     if o is None:
         names = ", ".join(sorted(x.name for x in bpy.data.objects)[:30])
@@ -90,8 +93,27 @@ def op_add_object(a):
         sc = a["scale"]; o.scale = vec([sc, sc, sc] if isinstance(sc, (int, float)) else sc, (1, 1, 1))
     return f"{kind} {o.name}"
 
+def model_pivot():
+    """One empty at the base centre of all meshes, every mesh parented to it (world positions kept): "the whole model"."""
+    p = bpy.data.objects.get("ModelPivot")
+    if p is not None: return p
+    meshes = [x for x in bpy.data.objects if x.type == "MESH" and x.parent is None]
+    if not meshes: raise ValueError("there is no mesh to move or animate")
+    xs = [m.location.x for m in meshes]; ys = [m.location.y for m in meshes]; zs = [m.location.z - m.dimensions.z / 2 for m in meshes]
+    p = bpy.data.objects.new("ModelPivot", None); bpy.context.collection.objects.link(p)
+    p.location = Vector((sum(xs) / len(xs), sum(ys) / len(ys), min(zs)))
+    bpy.context.view_layer.update()
+    for m in meshes:
+        mw = m.matrix_world.copy(); m.parent = p; m.matrix_parent_inverse = p.matrix_world.inverted(); m.matrix_world = mw
+    return p
+
+def target(a):
+    n = a.get("object")
+    if isinstance(n, str) and n.lower() in ("all", "*", "everything", "model", "whole model"): return model_pivot()
+    return obj(n)
+
 def op_transform(a):
-    o = obj(a["object"])
+    o = target(a)
     if a.get("location") is not None: o.location = vec(a["location"])
     if a.get("rotation") is not None: o.rotation_euler = rad(a["rotation"])
     if a.get("scale") is not None:
@@ -230,7 +252,7 @@ def op_timeline(a):
     return f"frames {s.frame_start}-{s.frame_end} at {s.render.fps} fps"
 
 def op_keyframe(a):
-    o = obj(a["object"]); f = int(a["frame"])
+    o = target(a); f = int(a["frame"])
     keyed = []
     for prop in ("location", "rotation", "scale"):
         if a.get(prop) is None: continue

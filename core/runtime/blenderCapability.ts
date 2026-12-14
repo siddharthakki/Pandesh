@@ -120,6 +120,18 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
       if (typeof v === 'string' && /^\s*\[[-\d.,\s]+\]\s*$/.test(v)) { try { o[k] = JSON.parse(v); } catch { /* left as written */ } }
     }
     if (op === 'new_scene' && o.new === true) fresh = true;
+    // Timeline fields under other names (creative run cs7_2: {op: "timeline", start_frames: 1, end_frames: 120}).
+    if (op === 'timeline') {
+      for (const [from, to] of [['start_frames', 'frame_start'], ['start_frame', 'frame_start'], ['start', 'frame_start'], ['end_frames', 'frame_end'], ['end_frame', 'frame_end'], ['end', 'frame_end'], ['duration', 'seconds'], ['length', 'seconds'], ['frame_rate', 'fps']] as const) {
+        if (o[from] !== undefined && o[to] === undefined) { o[to] = o[from]; delete o[from]; }
+      }
+    }
+    // Several objects at once: one op per object ("objects": [...]); "all" moves or animates the whole model in the worker.
+    if ((op === 'keyframe' || op === 'transform' || op === 'modifier' || op === 'mesh_edit') && !o.object && Array.isArray(o.objects)) {
+      const list = (o.objects as unknown[]).map(String); delete o.objects;
+      for (const t of list) out.push({ ...o, object: t, op } as Op);
+      continue;
+    }
     // "Export" to .blend is the save the tool always does (creative run cs6e: {op: "export", format: "blend"} failed and was then
     // demanded back on every retry).
     if (op === 'export' && (/^blend$/i.test(String(o.format ?? '')) || /\.blend$/i.test(String(o.path ?? '')))) continue;
@@ -223,7 +235,7 @@ export function checkRun(ops: Op[], run: WorkerResult, saved: SceneInfo | null, 
       if (o.image) checks.push({ name: `${String(o.object)} carries the texture ${path.basename(String(o.image))}, packed into the project`, ok: Boolean(m?.textures?.some((t) => t.packed && t.size[0] > 0)), ...(m?.textures?.[0] ? { detail: `${m.textures[0].size.join('x')}` } : {}) });
     }
     if (o.op === 'keyframe' && o.object) {
-      const hit = objs.get(String(o.object));
+      const hit = objs.get(/^(?:all|\*|everything|model|whole model)$/i.test(String(o.object)) ? 'ModelPivot' : String(o.object));
       checks.push({ name: `${String(o.object)} has a keyframe at frame ${Number(o.frame)}`, ok: Boolean(hit?.keyframes?.includes(Number(o.frame))) });
     }
     if (o.op === 'turntable') checks.push({ name: 'the camera moves (a keyframed pivot)', ok: Boolean(saved?.objects.some((x) => x.name.startsWith('CameraPivot') && (x.keyframes?.length ?? 0) >= 2)) });

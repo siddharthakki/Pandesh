@@ -184,3 +184,24 @@ describe('more shapes from creative run cs6e (2026-12-14)', () => {
     expect((await run('theirs.blend')).output).toMatch(/already exists and new_scene would empty it/);
   });
 });
+
+describe.skipIf(!blender || !ffmpegOk)('the whole model turns (creative run cs7_2, 2026-12-14), live', () => {
+  it('"all" keys a pivot that carries every part; timeline names like end_frames are read', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-blender-turn-'));
+    const a = createBlenderCapabilityAdapter({ dataDir: ws });
+    const c = { cwd: ws, correlationId: 't1' } as never;
+    const r = await a.run({ id: 'b', name: 'blender_run', arguments: { project: 'chest.blend', ops: [
+      { op: 'add_object', kind: 'cube', name: 'body' }, { op: 'add_object', kind: 'cube', name: 'lock', size: 0.3, location: [0, -1.1, 0] },
+      { op: 'camera', location: [6, -6, 4], look_at: [0, 0, 0] }, { op: 'light', kind: 'sun' },
+      { op: 'timeline', fps: 12, start_frames: 1, end_frames: 12 },
+      { op: 'keyframe', object: 'all', frame: 1, rotation: [0, 0, 0] }, { op: 'keyframe', object: 'all', frame: 12, rotation: [0, 0, 360] },
+      { op: 'render_settings', engine: 'eevee', width: 160, height: 90, samples: 1 }, { op: 'render_animation', output_dir: 'frames', video: 'preview.mp4' },
+    ] } } as never, c);
+    expect(r.status, r.output).toBe('succeeded');
+    expect(r.verification?.coversObjective, r.output).toBe(true);
+    expect(r.output).toMatch(/OK: all has a keyframe at frame 12/);
+    expect(r.output).toMatch(/OK: preview video preview\.mp4 lasts 1\.00 s/);
+    const seen = await a.run({ id: 'i', name: 'blender_inspect', arguments: { file: 'chest.blend' } } as never, c);
+    expect(seen.output).toMatch(/"name":"lock"[^}]*"parent":"ModelPivot"/);
+  }, 180_000);
+});
