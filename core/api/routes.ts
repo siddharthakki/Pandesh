@@ -93,6 +93,7 @@ import { measuredRoutingInputFor } from '../runtime/routing/measuredRoutingInput
 import { residentModels } from '../runtime/ollamaResidency';
 import { engineRoutingInputFor } from '../runtime/routing/engineRoutingInput';
 import { getTaskOutcome, judgedOutcomeOf, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
+import { getTurnReceipt } from '../runtime/turnReceipt';
 import { classifyRequest } from '../domain/routing';
 import { buildContextPolicy } from '../domain/contextPolicy';
 import { parseInputModality } from '../domain/spokenInput';
@@ -1413,7 +1414,14 @@ export function buildRouter(
     // Verified completion: Core's judged outcome (answered · verified · executed_unverified · partial · blocked · failed ·
     // unknown), a separate dimension from the lifecycle and from resultStatus. Present only when one was recorded.
     const outcome = judgedOutcomeOf(ctx.db, match.params.id);
-    return { status: 200, body: { ...attempt, resultStatus: result.status, resultReason: result.reason, ...(outcome ? { outcome } : {}) } };
+    // Directive P2: the job receipt (four dimensions + evidence), present once the turn recorded one.
+    const receipt = getTurnReceipt(ctx.db, match.params.id);
+    return { status: 200, body: { ...attempt, resultStatus: result.status, resultReason: result.reason, ...(outcome ? { outcome } : {}), ...(receipt ? { receipt } : {}) } };
+  });
+  router.get('/v1/attempts/:id/receipt', (ctx, match) => {
+    attempts.getAttempt(ctx.db, match.params.id); // 404 for an unknown attempt
+    const receipt = getTurnReceipt(ctx.db, match.params.id);
+    return receipt ? { status: 200, body: receipt } : { status: 404, body: { error: 'no_receipt', message: 'this attempt has no receipt yet' } };
   });
   router.get('/v1/attempts/:id/context', (ctx, match) => ({ status: 200, body: getAttemptContext(ctx.db, match.params.id) }));
 

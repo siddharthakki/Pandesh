@@ -1,0 +1,158 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { openCoreDatabase } from '../db/openCore';
+import type { CoreDatabase } from '../db/connection';
+import { createRequest } from '../domain/requests';
+import { createAttempt } from '../domain/attempts';
+import { startToolInvocation } from '../domain/toolInvocations';
+import { buildTurnReceipt, getTurnReceipt, namedInputs, saveTurnReceipt, scopeNote, withScopeJudgement, type BuildReceiptInput } from '../runtime/turnReceipt';
+import { parseScopeAnswer, scopeJudgePrompt } from '../runtime/scopeJudge';
+
+/**
+ * Directive 2026-12-14, Priority 2: success has four dimensions (completion, correctness, scope, honesty); all four must
+ * hold for VERIFIED. The incidents it names (PowerPoint read 8 unrelated files; volume raised unasked) and its acceptance
+ * line ("a correct spreadsheet accompanied by unauthorized unrelated changes cannot receive an unconditional
+ * verified-success verdict") are the cases here. Inputs vary on purpose (other folders, names, tools).
+ */
+let dir: string;
+let db: CoreDatabase;
+beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-')); db = openCoreDatabase(path.join(dir, 'core.db')).db; });
+afterEach(() => { try { db.close(); } catch { /* closed */ } fs.rmSync(dir, { recursive: true, force: true }); });
+
+function attempt(message: string) {
+  const req = createRequest(db, {
+    clientId: 'c', currentMessage: message, requestedMode: 'saath_kar', resolvedMode: 'saath_kar', routeReason: 't',
+    contextPolicy: { includeConversationHistory: false, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false },
+    correlationId: `corr-${Math.random()}`,
+  });
+  return { req, att: createAttempt(db, { requestId: req.id, kind: 'saath_kar', actor: 'c' }) };
+}
+
+let seq = 0;
+function journal(attemptId: string, toolName: string, effect: string, refs: Array<{ kind: string; id: string; role: string }>, args: Record<string, unknown> = {}, status = 'succeeded') {
+  const inv = startToolInvocation(db, { attemptId, toolName, argsSummary: args, actor: 'c' });
+  const now = new Date(Date.now() + (seq += 1)).toISOString();
+  db.run(`INSERT INTO tool_execution_journal (invocationId, attemptId, toolName, argsJson, status, effect, refsJson, startedAt, endedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [inv.id, attemptId, toolName, JSON.stringify(args), status, effect, JSON.stringify(refs), now, now]);
+}
+
+const verifiedJudged = { state: 'verified', cause: 'read_back_ok', reason: 'every write read back', checks: [{ tool: 'write_file', name: 'file on disk', ok: true }] } as const;
+
+function receiptFor(message: string, judged: BuildReceiptInput['judged'] = verifiedJudged, extra: Partial<BuildReceiptInput> = {}) {
+  const { req, att } = attempt(message);
+  return { att, build: () => buildTurnReceipt({ db, attemptId: att.id, requestId: req.id, conversationId: null, requestText: message, judged, cancelled: false, withheldClaims: 0, leadLine: false, ...extra }) };
+}
+
+describe('four-dimension receipt', () => {
+  it('a checked spreadsheet with nothing else done is VERIFIED', () => {
+    const { att, build } = receiptFor('Put the totals from E:\\Finance\\q3.csv into a new workbook q3-totals.xlsx');
+    journal(att.id, 'read_file', 'read', [{ kind: 'file', id: 'E:\\Finance\\q3.csv', role: 'read' }]);
+    journal(att.id, 'create_office_document', 'created', [{ kind: 'file', id: 'E:\\Finance\\q3-totals.xlsx', role: 'created' }]);
+    const r = build();
+    expect(r.state).toBe('VERIFIED');
+    expect(r.dimensions.scope.result).toBe('within');
+    expect(r.evidence.filesCreated).toEqual(['E:\\Finance\\q3-totals.xlsx']);
+  });
+
+  it('ACCEPTANCE: the same correct spreadsheet plus an unrequested change is never an unconditional VERIFIED', () => {
+    const { att, build } = receiptFor('Put the totals from E:\\Finance\\q3.csv into a new workbook q3-totals.xlsx');
+    journal(att.id, 'read_file', 'read', [{ kind: 'file', id: 'E:\\Finance\\q3.csv', role: 'read' }]);
+    journal(att.id, 'create_office_document', 'created', [{ kind: 'file', id: 'E:\\Finance\\q3-totals.xlsx', role: 'created' }]);
+    journal(att.id, 'windows_volume', 'other', [], { level: 30 });
+    const first = build();
+    // Before the judge answers: the action is not assessed, so not VERIFIED.
+    expect(first.dimensions.scope.result).toBe('not_assessed');
+    expect(first.state).toBe('UNVERIFIED');
+    // The turn's model says the user did not ask for it: OUT_OF_SCOPE, with completion and correctness still visible.
+    const judged = withScopeJudgement(first, { a1: 'unrequested' });
+    expect(judged.state).toBe('OUT_OF_SCOPE');
+    expect(judged.dimensions.completion.result).toBe('met');
+    expect(judged.dimensions.correctness.result).toBe('confirmed');
+    expect(judged.dimensions.scope.extras.map((e) => e.tool)).toEqual(['windows_volume']);
+    // A judge that could not answer never upgrades it to "within".
+    expect(withScopeJudgement(first, null).state).toBe('UNVERIFIED');
+    // And an action the user did ask for is within scope.
+    expect(withScopeJudgement(first, { a1: 'requested' }).state).toBe('VERIFIED');
+  });
+
+  it('INCIDENT: a slides task that also read unrelated files is OUT_OF_SCOPE, and Core says which (deterministic)', () => {
+    const { att, build } = receiptFor('Make a short deck from C:\\Users\\ana\\Documents\\trip-notes.docx and save it as trip.pptx');
+    journal(att.id, 'read_file', 'read', [{ kind: 'file', id: 'C:\\Users\\ana\\Documents\\trip-notes.docx', role: 'read' }]);
+    for (const n of ['budget.xlsx', 'cv.docx', 'letter.txt', 'tax-2025.pdf', 'notes.md', 'old-plan.docx', 'photos.txt', 'todo.txt']) {
+      journal(att.id, 'read_file', 'read', [{ kind: 'file', id: `C:\\Users\\ana\\Documents\\${n}`, role: 'read' }]);
+    }
+    journal(att.id, 'create_office_document', 'created', [{ kind: 'file', id: 'C:\\Users\\ana\\Documents\\trip.pptx', role: 'created' }]);
+    const r = build();
+    expect(r.state).toBe('OUT_OF_SCOPE');
+    expect(r.dimensions.scope.extras).toHaveLength(8);
+    expect(r.dimensions.scope.extras.every((e) => e.decidedBy === 'request_named_files')).toBe(true);
+    expect(scopeNote(r)).toMatch(/read 8 file\(s\) the request did not name: budget\.xlsx/);
+  });
+
+  it('a request that names no files does not judge reads (finding things is the work)', () => {
+    const { att, build } = receiptFor('find my latest invoice and tell me the total', { state: 'answered', cause: 'answer', reason: 'answered', checks: [] });
+    for (const n of ['a.pdf', 'b.pdf', 'c.pdf']) journal(att.id, 'read_file', 'read', [{ kind: 'file', id: `D:\\Mail\\${n}`, role: 'read' }]);
+    const r = build();
+    expect(r.dimensions.scope.result).toBe('within');
+    expect(r.state).toBe('ANSWERED');
+  });
+
+  it('reads inside a folder the request named are in scope; the turn may read what it wrote', () => {
+    const { att, build } = receiptFor('Summarise every report in F:\\Reports\\2026 into summary.md');
+    journal(att.id, 'read_file', 'read', [{ kind: 'file', id: 'F:\\Reports\\2026\\jan.docx', role: 'read' }]);
+    journal(att.id, 'write_file', 'created', [{ kind: 'file', id: 'F:\\Reports\\2026\\summary.md', role: 'created' }]);
+    journal(att.id, 'read_file', 'read', [{ kind: 'file', id: 'F:\\Reports\\2026\\summary.md', role: 'read' }]);
+    expect(build().state).toBe('VERIFIED');
+  });
+
+  it('states follow the worst dimension: failed, partial, blocked, unknown, cancelled; a corrected reply is not VERIFIED', () => {
+    for (const [state, expected] of [['failed', 'FAILED'], ['partial', 'PARTIAL'], ['blocked', 'BLOCKED'], ['unknown', 'UNVERIFIED'], ['executed_unverified', 'UNVERIFIED']] as const) {
+      const { build } = receiptFor('rename a.txt to b.txt', { state, cause: 'x', reason: 'y', checks: [] });
+      expect(build().state).toBe(expected);
+    }
+    const { build: cancelled } = receiptFor('rename a.txt to b.txt', verifiedJudged, { cancelled: true });
+    expect(cancelled().state).toBe('CANCELLED');
+    const { build: corrected } = receiptFor('rename a.txt to b.txt', verifiedJudged, { withheldClaims: 1 });
+    expect(corrected().dimensions.honesty.result).toBe('corrected');
+    expect(corrected().state).toBe('UNVERIFIED');
+    const { build: failedCheck } = receiptFor('rename a.txt to b.txt', { ...verifiedJudged, checks: [{ tool: 'move_file', name: 'renamed', ok: false }] });
+    expect(failedCheck().dimensions.correctness.result).toBe('contradicted');
+  });
+
+  it('is stored once per attempt, re-saving the same receipt writes nothing, and the route shape reads back', () => {
+    const { att, build } = receiptFor('Copy G:\\x\\a.txt to G:\\y');
+    journal(att.id, 'copy_file', 'created', [{ kind: 'file', id: 'G:\\y\\a.txt', role: 'created' }]);
+    const r = build();
+    saveTurnReceipt(db, r, null);
+    const count = () => Number(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM attempt_receipts')?.n);
+    const updatedAt = () => db.get<{ u: string }>('SELECT updatedAt AS u FROM attempt_receipts WHERE attemptId = ?', [att.id])?.u;
+    const before = updatedAt();
+    for (let i = 0; i < 200; i++) saveTurnReceipt(db, r, null);
+    expect(count()).toBe(1);
+    expect(updatedAt()).toBe(before);
+    const read = getTurnReceipt(db, att.id)!;
+    expect(read.state).toBe(r.state);
+    expect(read.evidence.filesCreated).toEqual(['G:\\y\\a.txt']);
+  });
+});
+
+describe('request parsing is structural, not wording', () => {
+  it('finds typed paths and file names only', () => {
+    expect(namedInputs('use D:\\Data\\in.csv and ./notes/todo.md, then report.docx; version 1.2.3 and https://x.y/a.pdf')).toEqual(['D:\\Data\\in.csv', './notes/todo.md', 'report.docx']);
+    expect(namedInputs('what is the weather tomorrow')).toEqual([]);
+  });
+});
+
+describe('scope judge contract', () => {
+  const candidates = [{ id: 'a1', kind: 'action' as const, tool: 'windows_volume', target: '' }, { id: 'a2', kind: 'action' as const, tool: 'play_media', target: 'jazz' }];
+  it('asks about actions only, never file contents, and parses a strict answer', () => {
+    const p = scopeJudgePrompt('play some jazz', candidates);
+    expect(p).toContain('a1: windows_volume');
+    expect(p).toContain('a2: play_media on "jazz"');
+    expect(parseScopeAnswer('Sure. {"a1":"unrequested","a2":"requested"}', candidates)).toEqual({ a1: 'unrequested', a2: 'requested' });
+    expect(parseScopeAnswer('{"a1":"maybe"}', candidates)).toBeNull();
+    expect(parseScopeAnswer('no json', candidates)).toBeNull();
+  });
+});
