@@ -4457,7 +4457,7 @@ export class PiAgentEngine implements EngineAdapter {
             const verification = verifyFileWrite(full, String(args.content), outputChecks.get(full), requestText);
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
-            return { content: [{ type: 'text', text: `Successfully wrote file: ${args.filePath}${unescapeNote}${checkNote}${readBackNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification } };
+            return { content: [{ type: 'text', text: `Successfully wrote file: ${args.filePath}${unescapeNote}${checkNote}${readBackNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
           }
