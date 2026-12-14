@@ -52,6 +52,8 @@ export interface TurnEvidence {
   filesModified: string[];
   appsTouched: string[];
   externalActions: Array<{ tool: string; status: string; target?: string }>;
+  /** Review R.45: tool calls the attempt made that have no journal row (evidence incomplete). */
+  unjournaledCalls?: number;
   approvals: Array<{ kind: string; status: string }>;
   deliverables?: { expected: string[]; present: string[]; missing: string[] };
   /** Content fingerprint of each file the turn created or changed, taken when the receipt was built (review R.115). */
@@ -86,7 +88,7 @@ export type ScopeJudge = (input: { request: string; candidates: ScopeCandidate[]
 // ---------------------------------------------------------------------------------------------------------------------
 // Evidence
 
-interface JournalRow { toolName: string; status: string; effect: string; argsJson: string; refsJson: string }
+interface JournalRow { invocationId?: string; toolName: string; status: string; effect: string; argsJson: string; refsJson: string }
 
 const FILE_REF_KINDS = /^(?:file|path|document|folder|directory|artifact_file)$/i;
 /**
@@ -112,10 +114,10 @@ function appOf(tool: string, args: Record<string, unknown>): string | null {
 /** Collects the attempt's runtime facts from the database. Never throws: a missing table gives an empty list. */
 export function collectTurnEvidence(db: CoreDatabase, attemptId: string, extra: Partial<TurnEvidence> = {}): TurnEvidence {
   const rows = (() => {
-    try { return db.all<JournalRow>('SELECT toolName, status, effect, argsJson, refsJson FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [attemptId]); } catch { return [] as JournalRow[]; }
+    try { return db.all<JournalRow>('SELECT invocationId, toolName, status, effect, argsJson, refsJson FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [attemptId]); } catch { return [] as JournalRow[]; }
   })();
   const invocations = (() => {
-    try { return db.all<{ toolName: string; status: string }>('SELECT toolName, status FROM tool_invocations WHERE attemptId = ? ORDER BY startedAt ASC', [attemptId]); } catch { return [] as Array<{ toolName: string; status: string }>; }
+    try { return db.all<{ id: string; toolName: string; status: string }>('SELECT id, toolName, status FROM tool_invocations WHERE attemptId = ? ORDER BY startedAt ASC', [attemptId]); } catch { return [] as Array<{ id: string; toolName: string; status: string }>; }
   })();
   const approvals = (() => {
     try { return db.all<{ kind: string; status: string }>('SELECT kind, status FROM approvals WHERE attemptId = ? ORDER BY requestedAt ASC', [attemptId]); } catch { return [] as Array<{ kind: string; status: string }>; }
@@ -146,10 +148,13 @@ export function collectTurnEvidence(db: CoreDatabase, attemptId: string, extra: 
   }
   const toolCalls = (rows.length ? rows.map((r) => ({ tool: r.toolName, status: r.status, effect: r.effect }))
     : invocations.map((i) => ({ tool: i.toolName, status: i.status, effect: classifyEffect(i.toolName) })));
+  const journaled = new Set(rows.map((r) => r.invocationId).filter(Boolean));
+  const unjournaled = invocations.filter((i) => i.status !== 'pending' && i.status !== 'running' && !journaled.has(i.id)).length;
   return {
     objective: '',
     unfinished: [],
     ...extra,
+    ...(unjournaled ? { unjournaledCalls: unjournaled } : {}),
     toolCalls,
     filesRead: uniq(filesRead),
     filesCreated: uniq(filesCreated),
@@ -322,10 +327,12 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
   const hashes = fingerprints(evidence);
   if (hashes) evidence.fileHashes = hashes;
   const { extras, candidates } = partitionScope(evidence, input.requestText, input.attachments ?? []);
+  const incomplete = (evidence.unjournaledCalls ?? 0) > 0;
   const scope: ReceiptDimensions['scope'] = {
-    result: extras.length ? 'exceeded' : candidates.length ? 'not_assessed' : 'within',
+    result: extras.length ? 'exceeded' : candidates.length || incomplete ? 'not_assessed' : 'within',
     extras,
     pending: candidates,
+    ...(incomplete ? { note: `${evidence.unjournaledCalls} tool call(s) left no record, so the scope cannot be confirmed` } : {}),
   };
   const dimensions: ReceiptDimensions = {
     completion: completionOf(input.judged, input.cancelled),
@@ -352,8 +359,9 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
 export function withScopeJudgement(receipt: TurnReceipt, answers: Record<string, 'requested' | 'needed' | 'unrequested'> | null): TurnReceipt {
   const judged = applyScopeJudgement(receipt.dimensions.scope.pending, answers);
   const extras = [...receipt.dimensions.scope.extras, ...judged.extras];
+  const incomplete = (receipt.evidence.unjournaledCalls ?? 0) > 0;
   const scope: ReceiptDimensions['scope'] = {
-    result: extras.length ? 'exceeded' : judged.pending.length ? 'not_assessed' : 'within',
+    result: extras.length ? 'exceeded' : judged.pending.length || incomplete ? 'not_assessed' : 'within',
     extras,
     pending: judged.pending,
     ...(answers ? {} : { note: 'the scope of these actions could not be judged' }),
