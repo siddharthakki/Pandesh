@@ -527,6 +527,11 @@ export class CoreClient {
     return this.requestAsHost('/v1/security/safe-mode/enter', { method: 'POST', body: { reason: reason ?? 'The owner pressed Stop everything' } });
   }
 
+  /** The user's Stop / Pause / Resume keys for operator and desktop calls (host token: a model or tool cannot call this). */
+  async operatorControl(op: 'stop' | 'pause' | 'resume'): Promise<{ paused: boolean; stopEpoch: number; needsFreshRead: boolean }> {
+    return this.requestAsHost('/v1/operator/control', { method: 'POST', body: { op } });
+  }
+
   /** Resumes what stop-all paused; timed work continues from its normal schedule. */
   async resumeEverything(): Promise<{ active: boolean }> {
     return this.requestAsHost('/v1/security/safe-mode/exit', { method: 'POST', body: { reason: 'The owner pressed Resume' } });

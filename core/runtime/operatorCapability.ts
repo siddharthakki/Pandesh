@@ -29,6 +29,7 @@ import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
 import type { ImageInspector } from './localVisionInspector';
 import { changedFraction, checkLooksLike, decodePng, locateTarget } from './visualTarget';
+import { CONSEQUENTIAL_CONTROL, OperatorControl, PASSWORD_REFUSAL, PAUSED_BY_USER, STOPPED_BY_USER, chordRefusal, consequenceRefusal, operatorControl, systemBoundaryAppRefusal, systemBoundaryWindowRefusal, targetIsPassword, type TreeElementLite } from './operatorControl';
 
 const CALL_TIMEOUT_MS = 30_000;
 const DRIVER_SESSION = 'pandesh';
@@ -197,8 +198,13 @@ export function explorerRequestRefusal(toolName: string, args: Record<string, un
 }
 
 /** Why a step may not run through operate_act (null when it may). Sending is only through operate_send. */
-export function routineStepRefusal(step: OperatorStep): string | null {
+export function routineStepRefusal(step: OperatorStep, windowTitle?: string): string | null {
   const name = String(step.name ?? '').trim();
+  // D-CU-09: Don't save / Discard / Overwrite / Replace / Delete, and Yes in a replace-file dialog, need the user's card.
+  if (step.action === 'click') {
+    const why = consequenceRefusal(name, windowTitle) ?? (!name && step.look && CONSEQUENTIAL_CONTROL.test(step.look) ? `"${step.look}" may discard, overwrite or delete the user's work` : null);
+    if (why) return `${why}: call operate_send with these same steps now; Pandesh shows the user a card and waits for their OK (do not ask in your reply)`;
+  }
   const keys = [...(step.keys ?? []), step.key ?? ''].map((k) => String(k).toLowerCase()).filter(Boolean);
   const look = String(step.look ?? '').trim();
   if (step.action === 'click' && !name && look && SENDING_TARGET.test(look)) return `"${look}" may send, buy, delete or sign in: call operate_send with these same steps now; Pandesh shows the user a card and waits for their OK (do not ask in your reply)`;
@@ -218,6 +224,9 @@ export function forbiddenStepReason(step: OperatorStep): string | null {
   if (!['click', 'type', 'set_value', 'key', 'hotkey', 'scroll', 'save_as', 'open_file', 'select', 'rename', 'open_folder'].includes(step.action)) return `unknown action "${step.action}" (use click, type, set_value, key, hotkey, scroll, save_as, open_file, or in File Explorer select, rename and open_folder; to draw, use operate_draw)`;
   if (step.action === 'key' || step.action === 'hotkey') {
     const names = step.keys?.length ? step.keys : step.key !== undefined && /^[\^+%]./.test(step.key.trim()) ? shortcutKeys(step.key) : [String(step.key ?? step.text ?? '')];
+    // The user's own Stop / Pause keys and the Windows launchers are never pressed by the model (checked first: a chord given as one string).
+    const chords = step.keys?.length ? keySequence(step.keys) : [keyChord(String(step.key ?? step.text ?? ''))];
+    for (const chord of chords) { const reserved = chordRefusal(chord); if (reserved) return reserved; }
     const bad = names.find((k) => !KEY_NAME.test(String(k).trim().replace(/^\{|\}$/g, '')));
     if (bad !== undefined) return `"${bad}" is not a key name (use one key per step, such as "enter", "tab", "backspace", or a shortcut such as ["ctrl","s"]; text goes in a type step)`;
   }
@@ -556,6 +565,8 @@ export interface OperatorCapabilityOptions {
   driverBin?: string | null;
   /** Injected in tests; defaults to Pandesh's private cua-driver. */
   driver?: Pick<CuaDriverClient, 'call' | 'stop'>;
+  /** Stop / pause / resume (the user's global hotkeys); tests inject their own, production shares one per process. */
+  control?: OperatorControl;
   now?: () => number;
   /** The local vision model (the turn's own model when it can see): finds controls and canvas spots UI Automation does not name. */
   inspectImage?: ImageInspector;
@@ -759,6 +770,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   const bin = options.driverBin === undefined ? resolveCuaDriverBin() : options.driverBin;
   const driver = options.driver ?? (bin ? new CuaDriverClient(bin) : null);
   const now = options.now ?? Date.now;
+  const control = options.control ?? operatorControl;
   const sandbox = path.join(options.dataDir ?? process.cwd(), 'operator-files');
   const visionDir = path.join(sandbox, 'vision');
   /** The window pictures the vision loop keeps as evidence are app data: kept 7 days, then removed when the folder is next used. */
@@ -796,7 +808,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (rows.length === 0) return `${g.app} is no longer running (or has no window); open it again with operate_open_app`;
     if (rows.some((w) => appKey(String(w.app_name ?? '')) !== appKey(g.exe))) return `the process of ${g.app} changed; open it again with operate_open_app`;
     if (rows.some((w) => /^\s*Pandesh\b/.test(String(w.title ?? '')))) return 'that is a Pandesh window; Pandesh never operates its own windows';
-    return [...rows].sort((a, b) => Number(b.z_index ?? -1) - Number(a.z_index ?? -1))[0];
+    const front = [...rows].sort((a, b) => Number(b.z_index ?? -1) - Number(a.z_index ?? -1))[0];
+    // D-CU-06: elevated windows, Windows Settings, the administrator-permission prompt and credential prompts are the user's.
+    const boundary = systemBoundaryWindowRefusal(front);
+    if (boundary) return boundary;
+    return front;
   }
 
   /** The grant for an app, by the name it was opened with or by its program ("charmap" for the Character Map opened as "Character Map", run v1 2026-12-14). */
@@ -821,6 +837,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const app = String((call.arguments as Record<string, unknown>)?.app ?? '').trim();
     if (!app) return failure('name the app to open, e.g. notepad or calculator', 'invalid_arguments');
     if (NEVER_OPERATED_APP.test(appKey(app))) return failure(`${app} is never operated by Pandesh (its own windows, shells, the registry and password managers stay with the user)`, 'operator_app_forbidden');
+    const systemApp = systemBoundaryAppRefusal(app);
+    if (systemApp) return failure(systemApp, 'operator_system_boundary');
     // Word, Excel and PowerPoint files are changed through office_app_edit (COM, on the named file, checked), which can leave the
     // result open on the screen (round 2, 2026-12-13: operate_open_app "excel" met Excel's restored documents and the edit stopped).
     if (/^(?:microsoft\s+)?(?:word|winword|excel|powerpoint|powerpnt)$/.test(appKey(app))) return failure(`${app} files are opened and changed with office_app_edit {app: "${/excel/i.test(app) ? 'excel' : /power/i.test(app) ? 'powerpoint' : 'word'}", source, output, operations}; add show: true when the person wants to see the result on the screen (it stays open there)`, 'operator_use_office');
@@ -898,6 +916,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (ownPids.has(pid) || NEVER_OPERATED_APP.test(appKey(exe)) || /^\s*Pandesh\b/.test(String(main.title ?? ''))) {
       return failure(`${exe} is never operated by Pandesh`, 'operator_app_forbidden');
     }
+    // The launched window may turn out to be elevated or a system prompt (when the driver reports it): refuse it by name and reason.
+    const systemWin = systemBoundaryWindowRefusal(main);
+    if (systemWin) return failure(systemWin, 'operator_system_boundary');
     // 2026-12-09: "open notepad and type how are you" gave up here every time Notepad restored earlier tabs. The launched
     // window is new with this launch, so a new blank tab in it (ctrl+N) is a fresh document; the user's restored tabs are
     // never touched. Only when the window then shows an untitled document is it operated.
@@ -979,6 +1000,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (typeof g === 'string') return failure(g, 'operator_not_granted');
     const win = await liveWindow(g, ctx?.signal);
     if (typeof win === 'string') return failure(win, 'operator_window_gone');
+    // A read is the fresh observation a resume asks for.
+    control.markFreshRead();
     if (isExplorerWindow(g)) await showIfMinimized(g.pid, Number(win.window_id), ctx?.signal);
     const query = String((call.arguments as Record<string, unknown>)?.query ?? '').trim();
     const look = String((call.arguments as Record<string, unknown>)?.look ?? '').trim();
@@ -1166,7 +1189,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     checks.push({ name: `found by its look: ${target}`, ok: loc.ok, detail: `${loc.passes.join('; ')}${model ? ` (vision model ${model})` : ''}` });
     if (!loc.ok) return fail(`${loc.reason}${model ? ` (vision model ${model})` : ''}`, model);
     // What the model sees there decides the card, as a name would (operate_act never sends, buys, deletes or signs in).
-    if (!sending && SENDING_TARGET.test(loc.what)) return fail(`the vision model sees "${loc.what}" there, which may send, buy, delete or sign in: call operate_send with this step; Pandesh shows the user a card. Nothing was clicked`, model);
+    if (!sending && (SENDING_TARGET.test(loc.what) || CONSEQUENTIAL_CONTROL.test(loc.what))) return fail(`the vision model sees "${loc.what}" there, which may send, buy, delete or sign in: call operate_send with this step; Pandesh shows the user a card. Nothing was clicked`, model);
     // Bound to the authorized window: inside its own capture, and not under another window on the screen.
     if (loc.x < 0 || loc.y < 0 || loc.x >= W || loc.y >= H) return fail(`the chosen point (${loc.x}, ${loc.y}) is outside ${g.app}'s window; nothing was clicked`, model);
     const bw = Number(bounds.width ?? W); const bh = Number(bounds.height ?? H);
@@ -1256,7 +1279,41 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     return `\nA NEW WINDOW IS IN FRONT: "${title}" (it came up during these steps; later steps go to it). It shows:\n${untrusted(tree)}${seen}\nRead what it asks and answer it with operate_act (its button by name, or {action: "click", look: "<how the button looks>"}), or operate_send when the answer sends, deletes or discards something.`;
   }
 
+  /** Key-ups for what a stop left held: only modifiers of a chord that was being sent (Ctrl/Alt/Shift; a lone Win press would open Start). */
+  async function releaseHeldKeys(mods: string[]): Promise<void> {
+    const held = [...new Set(mods.map((m) => m.toLowerCase()))].filter((m) => /^(?:ctrl|control|alt|shift)$/.test(m));
+    if (!held.length) return;
+    try {
+      // The driver was restarted by the abort: end its session (cleanup hooks), then release each modifier with a press-and-release.
+      await driver!.call('end_session', {}, undefined, 5_000).catch(() => undefined);
+      for (const m of held) await driver!.call('press_key', { key: m === 'control' ? 'ctrl' : m, scope: 'desktop' }, undefined, 5_000).catch(() => undefined);
+    } catch { /* best effort */ }
+  }
+
+  /**
+   * One operate_act / operate_send call under the user's Stop / Pause control: the stop signal joins the call's own signal, and
+   * a stop that lands in the middle of a driver call ends the call with a plain result (and releases held modifier keys).
+   */
   async function act(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean): Promise<ToolExecutionResult> {
+    const startEpoch = control.currentEpoch;
+    const linked = control.linkSignal(ctx?.signal);
+    const held = { mods: [] as string[] };
+    try {
+      return await actCore(call, { ...(ctx ?? {}), signal: linked } as ToolExecutionContext, sending, startEpoch, held);
+    } catch (err) {
+      if (control.currentEpoch === startEpoch) throw err;
+      await releaseHeldKeys(held.mods);
+      return failure(STOPPED_BY_USER, 'operator_stopped');
+    }
+  }
+
+  /** The driver's read of a window, parsed for the password check. */
+  async function passwordAt(g: Grant, win: WindowRow, name: string | undefined, signal?: AbortSignal): Promise<boolean> {
+    const r = await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_screenshot: false, ...(name ? { query: name } : {}), max_elements: 400, timeout_ms: 4000 }, signal);
+    return targetIsPassword(String(r.structured.tree_markdown ?? ''), (r.structured.elements ?? undefined) as TreeElementLite[] | undefined, name);
+  }
+
+  async function actCore(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean, startEpoch: number, held: { mods: string[] }): Promise<ToolExecutionResult> {
     const g = grantOf(call, ctx);
     if (typeof g === 'string') return failure(g, 'operator_not_granted');
     // A draw step written into operate_act (Paint retest paintR4, 2026-12-14: refused as an unknown action, and the model then
@@ -1336,9 +1393,34 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     let observed = '';
     let ok = true;
     let justSaved = false;
+    // null until a Tab / Enter step reads where the focus went; a typed step with no control named uses it.
+    let focusPassword: boolean | null = null;
     for (let i = 0; i < steps.length; i++) {
+      // The user's Stop and Pause keys: checked before every step, so a stop ends the call within one step.
+      const cp = await control.checkpoint(startEpoch, ctx?.signal);
+      if (cp.kind === 'stopped') { lines.push(`STOPPED: ${STOPPED_BY_USER}`); ok = false; break; }
+      if (cp.kind === 'pause_timeout') { lines.push(`FAILED: ${PAUSED_BY_USER}`); ok = false; break; }
       let win = await liveWindow(g, ctx?.signal);
       if (typeof win === 'string') { lines.push(`FAILED: ${describeStep(steps[i])} — ${win}`); ok = false; break; }
+      // After a pause the screen may have changed: read the window again before acting, so nothing stale is used.
+      if (cp.resumed) {
+        await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_screenshot: false, max_elements: 120, timeout_ms: 6000 }, ctx?.signal);
+        control.markFreshRead();
+        focusPassword = null;
+        lines.push('note: resumed after a pause; the window was read again before acting');
+      }
+      // D-CU-09: a Don't save / Overwrite / Yes-to-replace control seen in the window as it is now needs the user's card.
+      if (!sending) {
+        const consequential = routineStepRefusal(steps[i], String(win.title ?? ''));
+        if (consequential) { lines.push(`FAILED: ${describeStep(steps[i])} — ${consequential}`); ok = false; break; }
+      }
+      // Password fields are the user's: checked on the element the step goes to, or where the focus is now.
+      if (steps[i].action === 'type' || steps[i].action === 'set_value') {
+        const named = steps[i].name;
+        const isPw = !named && focusPassword !== null ? focusPassword : await passwordAt(g, win, named, ctx?.signal);
+        if (isPw) { lines.push(`FAILED: ${describeStep(steps[i])} — ${PASSWORD_REFUSAL}. Nothing was typed`); ok = false; break; }
+      }
+      if (steps[i].action !== 'key') focusPassword = null;
       // File Explorer: a file is selected by focusing it and pressing Space (a click or an invoke OPENS it: 2026-12-13 reference
       // run, an invoke started Excel on the CSV), and renamed through its Name field; both checked by reading the list again.
       // Enter in the file list opens the selected file, and the Address Bar is only half of going to a folder (live run
@@ -1515,7 +1597,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if (pathHere) ds = { tool: 'set_value', args: { role: 'edit', name: 'File name', value: String(steps[i].text ?? '').trim() } };
       const last = i === steps.length - 1;
       const run = (d: { tool: string; args: Record<string, unknown> }) => driver!.call('run_steps', { pid: g.pid, window_id: (win as WindowRow).window_id, steps: [d], ...(last ? { observe: { include_screenshot: false, max_elements: 120 } } : {}) }, ctx?.signal, 60_000);
+      // A chord being sent: if Stop lands in the middle, its modifiers are released afterwards.
+      held.mods = ds.tool === 'hotkey' ? ((ds.args as { keys?: string[] }).keys ?? []).map(String) : [];
       let r = await run(ds);
+      held.mods = [];
       let stepOk = !r.isError && r.structured.ok !== false;
       let message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
       if (pathHere && !stepOk) {
@@ -1601,6 +1686,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       lines.push(`${stepOk ? 'done' : 'FAILED'}: ${describeStep(steps[i])}${stepOk ? (menuAlreadyOpen ? ' (the menu was already open)' : '') : ` — ${message.slice(0, 200)}`}`);
       observed = r.structured.observation ? JSON.stringify(r.structured.observation).slice(0, 4000) : r.text.slice(-4000);
       if (!stepOk) { ok = false; break; }
+      // Tab and Enter move the focus: look where it is now, so the next typed step never goes into a password field.
+      if (ds.tool === 'press_key' && /^\{?(?:tab|enter|return)\}?$/i.test(String((ds.args as { key?: string }).key ?? '').trim())) {
+        focusPassword = await passwordAt(g, win, undefined, ctx?.signal);
+        if (focusPassword) lines.push('note: the focus is now on a password field; Pandesh will not type there (the user types it)');
+      }
       if (!last && ds.tool !== 'type_text' && ds.tool !== 'set_value') await new Promise((res) => setTimeout(res, 400));
       // A click that opens a file dialog: the next step belongs to the dialog, so wait for it (run 2026-12-13: the dialog came up
       // after the next step had already gone to the document window).

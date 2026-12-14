@@ -15,7 +15,9 @@ import {
   screen,
   shell,
   Menu,
+  globalShortcut,
 } from 'electron';
+import { OperatorHotkeys } from './host/operatorHotkeys';
 import { DesktopSession } from './host/desktopSession';
 import { DESIGN_PREVIEW_SCHEME, DesignPreviewStore, isDesignPreviewUrl } from './host/designPreview';
 import { isScenePage } from '../../../core/shared/workshop/scenePage';
@@ -277,6 +279,8 @@ let popoutWindow: BrowserWindow | undefined;
 let tray: JarvisTrayController | undefined;
 /** Stop-all (B-06): last state Core reported, mirrored in the tray. Core owns the truth; this only draws it. */
 let stopAllActive = false;
+/** The user's global Stop (Ctrl+Alt+Esc) and Pause/Resume (Ctrl+Alt+Space) keys for operator work. */
+let operatorHotkeys: OperatorHotkeys | undefined;
 let isQuitting = false;
 let isShuttingDown = false;
 let windowHidden = false;
@@ -338,6 +342,8 @@ function syncTrayFromSession(): void {
     windowHidden,
     mobileServerStatus: mobileStatus,
     stopped: stopAllActive,
+    operatorPaused: operatorHotkeys?.status().paused ?? false,
+    operatorHotkeyIssue: operatorHotkeys ? [operatorHotkeys.status().stop, operatorHotkeys.status().pause].filter((k) => !k.registered).map((k) => k.error ?? `${k.label} is not registered`).join('; ') || undefined : undefined,
   });
 }
 
@@ -539,6 +545,9 @@ async function shutdownAndQuit(): Promise<void> {
   }
 
   try { await chatgptConnector?.stop('Pandesh is quitting'); } catch (err) { hostLog(`Error stopping ChatGPT connector: ${(err as Error).message}`); }
+
+  // The global operator keys go back to whoever else wants them.
+  try { operatorHotkeys?.dispose(); } catch (err) { hostLog(`Error releasing operator hotkeys: ${(err as Error).message}`); }
 
   // 2. Dispose tray
   try {
@@ -890,6 +899,8 @@ async function createWindow(): Promise<void> {
       sendSnapshot();
       syncTrayFromSession();
     },
+    operatorStop: () => { void operatorHotkeys?.stop(); },
+    operatorTogglePause: () => { void operatorHotkeys?.togglePause(); },
     setOpenAtLogin: (enabled) => applyOpenAtLogin(enabled),
     quitJarvis: () => { void shutdownAndQuit(); },
     openMobileUrl: () => {
@@ -900,6 +911,15 @@ async function createWindow(): Promise<void> {
       }
     },
   }, hostLog);
+  // Global Stop / Pause keys. Stop goes through DesktopSession.operatorControl: the chat Stop path plus Core's operator control.
+  if (!operatorHotkeys) {
+    operatorHotkeys = new OperatorHotkeys(globalShortcut, {
+      stop: async () => { if (!session) return; await session.operatorControl('stop'); sendSnapshot(); },
+      pause: async () => { if (!session) return; await session.operatorControl('pause'); },
+      resume: async () => { if (!session) return; await session.operatorControl('resume'); },
+    }, hostLog, syncTrayFromSession);
+    operatorHotkeys.register();
+  }
   const trayInstance = tray.ensure();
   if (!trayInstance) {
     hostLog('Tray initialization failed; window close will terminate the app');
@@ -1788,6 +1808,7 @@ function registerIpc(): void {
     if (!session) throw new Error('desktop session is not started');
     return session.decideDevStoryPermission(String(storyId ?? ''), String(pendingId ?? ''), allow === true);
   });
+  ipcMain.handle(DESKTOP_CHANNELS.getOperatorHotkeys, () => operatorHotkeys?.status() ?? null);
   ipcMain.handle(DESKTOP_CHANNELS.getStopState, async () => {
     if (!session) throw new Error('desktop session is not started');
     const state = await session.getStopState();

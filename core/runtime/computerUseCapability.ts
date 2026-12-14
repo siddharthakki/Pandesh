@@ -24,6 +24,7 @@ import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
 import { runPowerShellScript } from './windowsShellExec';
 import type { ImageInspector } from './localVisionInspector';
+import { OperatorControl, PAUSED_BY_USER, STOPPED_BY_USER, operatorControl, sendKeysChordRefusal } from './operatorControl';
 
 /** Tools that read the person's whole screen or every window title: never run without their OK. */
 export const SCREEN_READING_TOOLS: ReadonlySet<string> = new Set(['desktop_screenshot', 'desktop_windows_list', 'desktop_act']);
@@ -47,6 +48,8 @@ export interface ComputerUseCapabilityOptions {
   runScript?: typeof runPowerShellScript;
   /** Reads a capture with a vision model on this PC. Absent: captures are never inspected. */
   inspectImage?: ImageInspector;
+  /** The user's Stop / Pause control; tests inject their own. */
+  control?: OperatorControl;
 }
 
 function failure(output: string, category: string): ToolExecutionResult {
@@ -134,6 +137,10 @@ if (-not $own) {
   } catch {}
 }
 if ($own -or ($win.Current.Name -match '^\s*Pandesh\b')) { Write-Output "NOT DONE: '$($win.Current.Name)' is a Pandesh window. Pandesh does not operate its own windows (its approvals, permissions and settings are for you to decide there)."; exit 3 }
+# Windows system prompts are the user's (Settings, the administrator-permission prompt, credential and security prompts).
+$wproc = ''
+try { $wproc = (Get-Process -Id $wpid -ErrorAction Stop).ProcessName } catch {}
+if ($wproc -match '^(?i)(systemsettings|consent|logonui|credentialuibroker|securityhealthui|windowsdefender)$' -or $win.Current.Name -match '^(?i)(settings|user account control|windows security|einstellungen|benutzerkontensteuerung)$') { Write-Output "NOT DONE: '$($win.Current.Name)' is a Windows system window (Settings, administrator-permission prompt, credential or security prompt). Pandesh does not operate it; the user does that themselves."; exit 3 }
 [void][KkdInput]::ShowWindow([IntPtr]$win.Current.NativeWindowHandle, 9)
 [void][KkdInput]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle)
 function Find-El($name) {
@@ -168,6 +175,7 @@ switch ($Action) {
       }
     }
     if (-not $el) { Write-Output "NOT DONE: no text control found"; exit 3 }
+    if ($el.Current.IsPassword) { Write-Output "NOT DONE: Pandesh does not type into password fields; please type it yourself"; exit 3 }
     $p = $null
     if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) {
       if ($p.Current.Value -and $p.Current.Value.Length -gt 0 -and $Replace -ne 'true') { Write-Output "NOT DONE: '$($el.Current.Name)' in '$($win.Current.Name)' already holds $($p.Current.Value.Length) characters; set replace=true only if the user asked to overwrite them"; exit 3 }
@@ -197,14 +205,22 @@ switch ($Action) {
     Write-Output ('Read from ' + $win.Current.Name + ' (nothing changed): ' + ($lines -join ' | '))
   }
   'type' {
+    $focused = $null
+    try { $focused = $UIA::FocusedElement } catch {}
+    if ($focused -and $focused.Current.IsPassword) { Write-Output "NOT DONE: Pandesh does not type into password fields; please type it yourself"; exit 3 }
     [System.Windows.Forms.SendKeys]::SendWait(($Text -replace '([+^%~(){}\[\]])', '{$1}')); Write-Output "Typed $($Text.Length) characters into '$($win.Current.Name)'"
   }
-  'key' { [System.Windows.Forms.SendKeys]::SendWait($Text); Write-Output "Sent keys $Text to '$($win.Current.Name)'" }
+  'key' {
+    $focused = $null
+    try { $focused = $UIA::FocusedElement } catch {}
+    if ($focused -and $focused.Current.IsPassword -and $Text -notmatch '^[\^%+]*\{(?i:tab|enter|esc|escape)\}$') { Write-Output "NOT DONE: Pandesh does not type into password fields; please type it yourself"; exit 3 }
+    [System.Windows.Forms.SendKeys]::SendWait($Text); Write-Output "Sent keys $Text to '$($win.Current.Name)'" }
   default { Write-Output "NOT DONE: unknown action $Action"; exit 2 }
 }
 `;
 
 export function createComputerUseCapabilityAdapter(options: ComputerUseCapabilityOptions = {}): GovernedCapabilityAdapter {
+  const control = options.control ?? operatorControl;
   const dataDir = options.dataDir ?? process.cwd();
   const run = options.runScript ?? runPowerShellScript;
 
@@ -295,6 +311,21 @@ ${SCREENSHOT_CONTENTS_NOTE}`
       return failure(`NOT DONE: Pandesh does not minimize, maximize or restore windows (asked: "${String(a.element)}" in "${windowTitle}"). Leave the person's windows as they are; to work in an app, bring it forward with operate_open_app or act on it directly.`, 'window_frame_refused');
     }
     if ((action === 'type' || action === 'key' || action === 'set_text') && typeof a.text !== 'string') return failure('NOT DONE: text is required', 'invalid_arguments');
+    // The user's own Stop / Pause keys are never pressed by the model (Win+R / Win+S / Win+Q cannot be sent by SendKeys at all).
+    if (action === 'key') {
+      const reserved = sendKeysChordRefusal(String(a.text));
+      if (reserved) return failure(`NOT DONE: ${reserved}`, 'operator_chord_refused');
+    }
+    // Stop and Pause: a stopped or paused call does not start its step (one step per call, so this is the step boundary).
+    const startEpoch = control.currentEpoch;
+    const cp = await control.checkpoint(startEpoch);
+    if (cp.kind === 'stopped') return failure(`NOT DONE: ${STOPPED_BY_USER}`, 'operator_stopped');
+    if (cp.kind === 'pause_timeout') return failure(`NOT DONE: ${PAUSED_BY_USER}`, 'operator_paused');
+    if (cp.resumed) {
+      // After a pause the screen may have changed: read the window again first so a click never lands on stale content.
+      await run(`$Action = 'read'\n$Window = ${psQuote(windowTitle)}\n$Element = ''\n$Text = ''\n$Replace = 'false'\n$OwnPids = @(${[process.pid, process.ppid].filter((p) => Number.isInteger(p) && p > 0).join(', ')})\n${DESKTOP_ACT_SCRIPT}`, { maxOutputChars: 4_000, timeoutMs: 30_000 });
+      control.markFreshRead();
+    }
     const header = [
       `$Action = ${psQuote(action)}`,
       `$Window = ${psQuote(windowTitle)}`,

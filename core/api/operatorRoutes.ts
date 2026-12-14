@@ -13,6 +13,7 @@ import { OperatorEngine } from '../runtime/operator';
 import { probeToolCatalog } from '../runtime/toolCatalog';
 import { KandevClient } from '../runtime/kandev/kandevClient';
 import type { RuntimeExecutor } from '../runtime/executor';
+import { operatorControl } from '../runtime/operatorControl';
 
 export interface OperatorRouteOptions {
   dataDir: string;
@@ -54,6 +55,15 @@ export function registerOperatorRoutes(router: Router<ApiContext, ApiResult>, op
     return e;
   };
 
+  // The user's global Stop / Pause / Resume keys (host only: a model or tool can never call this). Stop aborts the running
+  // operator call; the desktop host also cancels the attempt through the usual cancel route.
+  router.post('/v1/operator/control', (ctx) => {
+    requireHost(ctx);
+    const op = body(ctx).op;
+    if (op !== 'stop' && op !== 'pause' && op !== 'resume') throw new CoreError('invalid_request', "'op' must be 'stop', 'pause' or 'resume'");
+    return ok(200, operatorControl.apply(op));
+  });
+  router.get('/v1/operator/control', (ctx) => { requireHost(ctx); return ok(200, operatorControl.snapshot()); });
   router.get('/v1/operator/catalog', async (ctx) => {
     requireHost(ctx);
     return ok(200, await probeToolCatalog({ kandev, nativeAvailable: Boolean(options.executor) }));
