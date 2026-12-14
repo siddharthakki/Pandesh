@@ -1112,6 +1112,16 @@ export class CoreClient {
     return this.requestAsHost('/v1/models/choices');
   }
 
+  /** First-run setup readiness (GET /v1/setup/readiness, core/runtime/setup/firstRunProbe.ts). */
+  async getSetupReadiness(params: { model?: string | null; workspace?: string | null; voice?: 'ready' | 'missing' | 'unknown' } = {}): Promise<Record<string, unknown>> {
+    const q = new URLSearchParams();
+    if (params.model) q.set('model', params.model);
+    if (params.workspace) q.set('workspace', params.workspace);
+    if (params.voice) q.set('voice', params.voice);
+    const qs = q.toString();
+    return this.requestAsHost(`/v1/setup/readiness${qs ? `?${qs}` : ''}`);
+  }
+
   /** Build 249: the dashboard's one read (GET /v1/dashboard, core/runtime/dashboard.ts). */
   async getDashboard(): Promise<Record<string, unknown>> {
     return this.requestAsHost('/v1/dashboard');

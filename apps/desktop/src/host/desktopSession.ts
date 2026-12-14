@@ -1,4 +1,6 @@
 import * as fs from 'node:fs';
+import { isNewProfile, migrationStamp, shouldMigrateSetup } from './setupProfile';
+import { modelMissingMessage, noEngineMessage, noModelMessage, noVisionModelMessage } from './setupMessages';
 import * as crypto from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -326,6 +328,9 @@ export class DesktopSession {
   private modelLoadingRef: string | null = null;
   /** Voice/typed model commands over Core's one model selection service. */
   private readonly modelFlow = new ModelVoiceFlow(this.modelFlowPort());
+  /** The saved model choice as this start found it (setup wizard: a profile with none and no conversations is new). */
+  private selectedModelAtStart: string | null = null;
+  private newProfile: boolean | null = null;
   /** Build 242: Core's measured-routing mode, read once per connect. Only the Auto label follows it; no stored pick changes. */
   private autoRouting: 'off' | 'shadow' | 'on' = 'off';
   private coreState: DesktopSnapshot['coreState'] = 'starting';
@@ -480,6 +485,7 @@ export class DesktopSession {
     this.workspaceActivity = new WorkspaceActivityLog(path.join(this.dataDir, 'workspace-activity', 'activities.json'));
     this.recentWorkspaces = readRecentWorkspaces(this.dataDir);
     this.operatorSelectedModel = readSelectedModel(this.dataDir);
+    this.selectedModelAtStart = this.operatorSelectedModel;
     // A free cloud model the user picked (and consented to at pick time) stays the chat model across a restart. Before
     // this, the provider restarted as local while the stored pick remained, so the v2 menu showed the cloud model as
     // selected, chats ran locally, and choosing a local model could not clear it (owner test, 2026-11-12).
@@ -3063,7 +3069,7 @@ export class DesktopSession {
         throw new Error(this.modelServerUnreachableMessage(this.provider?.apiBase ?? defaultOllamaUrl()));
       }
       if (this.installedModels.length === 0) {
-        throw new Error('No models found in Ollama. Install a model (e.g. ollama pull gemma4:12b) before submitting.');
+        throw new Error(noModelMessage());
       }
     } else {
       await this.refreshModelAvailability();
@@ -3138,7 +3144,7 @@ export class DesktopSession {
         // C1 (Build 236): Auto uses only approved models; one outside the list is the person's to pick by hand.
         throw new Error(visionModels.length
           ? `None of the approved models that can see images is installed, so Auto did not pick one. Vision-capable models you have installed and can pick by hand: ${visionModels.join(', ')}.`
-          : 'None of your installed models can see images. Install a vision model (for example: ollama pull gemma4:12b) and try again.');
+          : noVisionModelMessage());
       }
       if (visionChoice.differsFromSelection) {
         // The person chose this model explicitly: say what it lacks and offer alternatives; never swap it silently.
@@ -3590,6 +3596,39 @@ export class DesktopSession {
     await this.requireClient().cancelAttempt(attemptId);
     this.recordEvidence({ type: 'cancel-requested', attemptId, requestId: '' });
     return { requested: true };
+  }
+
+  /** First-run setup: Core's readiness for the model, folder and speech state the app has now, plus whether setup was completed. */
+  async getSetupReadiness(): Promise<{ readiness: Record<string, unknown>; setupCompletedAt: string | null; isNewProfile: boolean }> {
+    const readiness = await this.requireClient().getSetupReadiness({
+      model: this.operatorSelectedModel ?? null,
+      workspace: this.folder,
+      voice: this.localSpeechResponse?.blocker === '' ? 'ready' : this.localSpeechResponse ? 'missing' : 'unknown',
+    });
+    // Decided once per start, from the first call (the app's own start): later choices and chats must not flip it.
+    if (this.newProfile === null) {
+      let conversationCount = 0;
+      try { conversationCount = (await this.listConversations(true)).length; } catch { conversationCount = 1; /* cannot tell: treat as existing */ }
+      this.newProfile = isNewProfile({ selectedModelAtStart: this.selectedModelAtStart, conversationCount });
+    }
+    let setupCompletedAt = readHostPreferences(this.dataDir).setupCompletedAt;
+    const usable = Boolean((readiness as { model?: { usable?: boolean } }).model?.usable);
+    if (shouldMigrateSetup({ modelUsable: usable, setupCompletedAt, newProfile: this.newProfile })) {
+      setupCompletedAt = writeHostPreferences(this.dataDir, { setupCompletedAt: migrationStamp() }).setupCompletedAt;
+    }
+    return { readiness, setupCompletedAt, isNewProfile: this.newProfile };
+  }
+
+  /** Creates `Documents\Pandesh` (a fixed path under the user's own profile; no input) and returns it, for the setup wizard. */
+  createDefaultWorkspaceFolder(): string {
+    const dir = path.join(os.homedir(), 'Documents', 'Pandesh');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  /** Records that setup was finished or skipped (`done`), or clears it so the wizard opens again. */
+  markSetupComplete(done: boolean): { setupCompletedAt: string | null } {
+    return { setupCompletedAt: writeHostPreferences(this.dataDir, { setupCompletedAt: done ? new Date().toISOString() : null }).setupCompletedAt };
   }
 
   /** Build 249: Home's System panel, read from Core as is (Core composes it; the host adds nothing). */
@@ -6200,14 +6239,14 @@ export class DesktopSession {
   }
 
   private modelServerUnreachableMessage(apiBase: string): string {
-    return `Ollama is not reachable at ${apiBase}. Start Ollama, then send again — your message was not sent.`;
+    return noEngineMessage(apiBase);
   }
 
   private localModelUnavailableMessage(): string {
     // Build 251: a model on another local engine is judged by Core, not by Ollama's list.
     if (this.provider?.model?.includes('#')) return this.coreDetail || `${this.provider.model} cannot be used right now`;
     if (this.modelServerReachable === false) return this.modelServerUnreachableMessage(this.provider?.apiBase ?? defaultOllamaUrl());
-    return `configured local model '${this.provider?.model ?? 'unset'}' is not installed in Ollama`;
+    return modelMissingMessage(this.provider?.model ?? 'unset');
   }
 
   private async refreshModelAvailability(): Promise<void> {

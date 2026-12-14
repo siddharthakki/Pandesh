@@ -172,6 +172,9 @@ export const DESKTOP_CHANNELS = {
   getTaskOverview: 'desktop:getTaskOverview',
   /** Build 249: Home's System panel (engines, GPU, recent turns, last 24 h). */
   getDashboard: 'desktop:getDashboard',
+  getSetupReadiness: 'desktop:getSetupReadiness',
+  markSetupComplete: 'desktop:markSetupComplete',
+  createDefaultWorkspaceFolder: 'desktop:createDefaultWorkspaceFolder',
   cancelTask: 'desktop:cancelTask',
   /** Pandesh: the context-aware Home brief and the Today briefing. */
   getAssistantBrief: 'desktop:getAssistantBrief',

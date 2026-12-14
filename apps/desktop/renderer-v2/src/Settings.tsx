@@ -23,6 +23,8 @@ interface Props {
   onGo: (view: GoTarget) => void;
   /** The shell's Settings tabs choose the section (through initialSection), so the section list is not drawn a second time. */
   hideNav?: boolean;
+  /** Opens the first-run wizard again ("Set up Pandesh again"). */
+  onOpenSetup?: () => void;
 }
 
 /**
@@ -31,7 +33,7 @@ interface Props {
  * reports afterwards. Secrets are not handled here: provider keys and Google sign-in stay in Connections, which keeps
  * them in write-only password fields backed by encrypted storage.
  */
-export function Settings({ snapshot, refresh, narrow, initialSection, theme, setTheme, labels, setLabels, onGo, hideNav }: Props) {
+export function Settings({ snapshot, refresh, narrow, initialSection, theme, setTheme, labels, setLabels, onGo, hideNav, onOpenSetup }: Props) {
   const [section, setSection] = useState<SettingsSection>(initialSection ?? 'models');
   useEffect(() => { if (initialSection) setSection(initialSection); }, [initialSection]);
   const [notice, setNotice] = useState<Notice>(null);
@@ -54,6 +56,13 @@ export function Settings({ snapshot, refresh, narrow, initialSection, theme, set
         {!hideNav && nav}
         <div className="settings-body">
           {notice && <div className={`notice${notice.error ? ' error' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.text}</div>}
+          {section === 'models' && onOpenSetup && (
+            <section className="card" aria-label="Set up Pandesh">
+              <span className="title" style={{ fontSize: 16 }}>Set up Pandesh</span>
+              <p className="settings-note">Look at this PC, find a model engine, choose a model and a workspace folder.</p>
+              <div className="settings-row"><button type="button" className="btn" onClick={onOpenSetup}>Set up Pandesh again</button></div>
+            </section>
+          )}
           {section === 'models' && <ModelsSection snapshot={snapshot} refresh={refresh} modelControl={controls.modelControl} cloudConfirm={controls.cloudConfirm} chooseModel={controls.chooseModel} pendingCloud={controls.pendingCloud} setNotice={setNotice} onGo={onGo} />}
           {section === 'permissions' && (
             <section className="card" aria-label="Permissions">

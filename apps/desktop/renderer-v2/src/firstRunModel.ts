@@ -1,0 +1,121 @@
+/**
+ * First-run wizard (Priority 6), as plain functions over Core's GET /v1/setup/readiness (core/runtime/setup/firstRunProbe.ts).
+ * Nothing here picks a model by itself: "Use <model> on <engine>" hands Core's own ref to the existing selectModel call.
+ * Types are mirrored (not imported) so the renderer does not pull Core code in.
+ */
+export type Verdict = 'ready' | 'partially_ready' | 'not_ready';
+export type FixAction = 'start_engine' | 'get_engine' | 'connect_engine' | 'choose_model' | 'pick_workspace' | 'free_disk' | 'set_up_computer_control' | 'set_up_voice';
+
+export interface SetupReadiness {
+  at: string;
+  verdict: Verdict;
+  hardware: {
+    gpu: { vendor: string; name: string | null; vramMb: number | null };
+    ramTotalMb: number; ramFreeMb: number; diskFreeBytes: number | null; cpuLogicalCores: number; cpuOnly: boolean;
+  };
+  engines: Array<{ id: string; label: string; baseUrl: string; reachable: boolean; timedOut: boolean; models: string[]; registered: boolean }>;
+  usableModels: Array<{ ref: string; engine: string; engineLabel: string; model: string; note?: string }>;
+  model: { selected: string | null; usable: boolean; auto: boolean };
+  workspace: { folder: string | null; exists: boolean; suggested: string };
+  computerControl: { driverFound: boolean };
+  voice: { state: 'ready' | 'missing' | 'unknown' };
+  items: Array<{ id: string; severity: 'blocker' | 'advice'; title: string; detail: string; fix: FixAction }>;
+}
+
+export type StepId = 'pc' | 'engine' | 'workspace' | 'ready';
+export const STEPS: ReadonlyArray<{ id: StepId; label: string }> = [
+  { id: 'pc', label: 'This PC' }, { id: 'engine', label: 'Model engine' }, { id: 'workspace', label: 'Workspace and privacy' }, { id: 'ready', label: 'Ready check' },
+];
+
+/** Opens on start when no usable model is chosen, or a brand-new profile has not done setup. A working existing install is never interrupted. */
+export function shouldShowWizard(r: SetupReadiness | null, setupCompletedAt: string | null, isNewProfile: boolean): boolean {
+  if (!r) return false;
+  return !r.model.usable || (setupCompletedAt === null && isNewProfile);
+}
+
+/** An existing profile whose model does not work goes straight to the engine step; everyone else starts with This PC. */
+export function initialStep(r: SetupReadiness | null, isNewProfile: boolean): StepId {
+  return r && !r.model.usable && !isNewProfile ? 'engine' : 'pc';
+}
+
+export function nextStep(step: StepId): StepId { const i = STEPS.findIndex((s) => s.id === step); return STEPS[Math.min(i + 1, STEPS.length - 1)].id; }
+export function prevStep(step: StepId): StepId { const i = STEPS.findIndex((s) => s.id === step); return STEPS[Math.max(i - 1, 0)].id; }
+
+const gb = (mb: number) => `${(mb / 1024).toFixed(mb >= 10 * 1024 ? 0 : 1)} GB`;
+const VENDOR: Record<string, string> = { nvidia: 'NVIDIA', amd: 'AMD', intel: 'Intel', apple: 'Apple', other: '' };
+
+/** The hardware lines for "This PC". Missing facts are said to be unknown, never guessed. */
+export function hardwareLines(r: SetupReadiness): string[] {
+  const h = r.hardware;
+  const lines: string[] = [];
+  if (h.gpu.name) lines.push(`Graphics: ${h.gpu.name}${h.gpu.vramMb ? `, ${gb(h.gpu.vramMb)} video memory` : ''}`);
+  else lines.push(h.gpu.vendor === 'unknown' ? 'Graphics: could not be read' : 'Graphics: no dedicated graphics card found');
+  lines.push(`Memory: ${gb(h.ramTotalMb)} (${gb(h.ramFreeMb)} free right now)`);
+  lines.push(`Processor: ${h.cpuLogicalCores} threads`);
+  lines.push(h.diskFreeBytes === null ? 'Free disk space: could not be read' : `Free disk space: ${gb(h.diskFreeBytes / 1048576)}`);
+  return lines;
+}
+
+/** An honest note on speed. A PC without a usable graphics card is a normal case, not a failure. */
+export function speedNote(r: SetupReadiness): string {
+  const h = r.hardware;
+  if (!h.cpuOnly) {
+    const v = h.gpu.vramMb ?? 0;
+    return v >= 16 * 1024 ? 'Your graphics card can run good-sized models quickly.' : 'Your graphics card helps, but its memory limits how large a model runs quickly. Smaller models will feel fast.';
+  }
+  const vendor = VENDOR[h.gpu.vendor];
+  const gpu = h.gpu.name ? `${vendor ? `${vendor} ` : ''}graphics card` : 'graphics card';
+  return `Pandesh will run the model on your processor${h.gpu.name ? `, because it cannot count on your ${gpu} for this` : ''}. That works, but it is slow: expect a reply to take from several seconds to a minute or more, and use a small model (a few billion parameters) for the best experience. Nothing is wrong with your PC.`;
+}
+
+export interface EngineSummary { text: string; tone: 'ok' | 'warn' | 'quiet' }
+export function engineSummaries(r: SetupReadiness): EngineSummary[] {
+  return r.engines.filter((e) => e.reachable).map((e) => {
+    const n = e.models.length;
+    const base = `${e.label} is running with ${n} model${n === 1 ? '' : 's'}`;
+    return e.registered ? { text: base, tone: n ? 'ok' as const : 'warn' as const } : { text: `${base}, but Pandesh is not connected to it yet`, tone: 'warn' as const };
+  });
+}
+
+export interface ModelOffer { ref: string; label: string; note?: string }
+/** "Use <model> on <engine>" buttons: Core's own refs, so the existing selection API accepts them. Largest-first is not guessed; Core's order stands. */
+export function modelOffers(r: SetupReadiness, limit = 4): ModelOffer[] {
+  return r.usableModels.slice(0, limit).map((m) => ({ ref: m.ref, label: `Use ${m.model} on ${m.engineLabel}`, ...(m.note ? { note: m.note } : {}) }));
+}
+
+/** What to show when nothing usable was found: two plain options, nothing is installed by the wizard. */
+export function noEngineHelp(r: SetupReadiness): { title: string; options: Array<{ title: string; text: string }> } | null {
+  if (r.usableModels.length > 0) return null;
+  const running = r.engines.filter((e) => e.reachable);
+  if (running.length > 0 && running.every((e) => !e.registered)) {
+    return { title: 'An engine is running, but Pandesh is not connected to it yet.', options: [{ title: 'Connect it', text: `Pandesh found ${running.map((e) => e.label).join(', ')} on this PC. Connecting an engine that is not set up yet is not part of this wizard version; the help page explains how.` }] };
+  }
+  return {
+    title: 'Pandesh did not find a model engine on this PC.',
+    options: [
+      { title: 'Option 1: use an engine you already have', text: 'If you use Ollama, LM Studio, llama.cpp, Jan or a similar program, start it and add a chat model to it, then choose "Check again".' },
+      { title: 'Option 2: get an engine', text: 'Install one engine and one small chat model. Pandesh does not install anything in this step: the help page lists the choices, including ones for PCs without a graphics card.' },
+    ],
+  };
+}
+export const SETUP_HELP_URL = 'https://pandesh.app/help/set-up-a-model-engine';
+
+export const PRIVACY_POINTS: readonly string[] = [
+  'Everything stays on this PC. Your messages and files are not sent anywhere.',
+  'Phone access is off until you turn it on in Settings.',
+  'Cloud models are off until you turn one on, and Pandesh asks first.',
+];
+
+/** The ready check: one row per problem, plus a row for what is fine. */
+export function readyRows(r: SetupReadiness): Array<{ id: string; ok: boolean; title: string; detail: string; blocker: boolean }> {
+  const rows = r.items.map((i) => ({ id: i.id, ok: false, title: i.title, detail: i.detail, blocker: i.severity === 'blocker' }));
+  if (r.model.usable) rows.unshift({ id: 'model_ok', ok: true, title: 'A model is chosen', detail: r.model.auto ? 'Auto picks a model for each task.' : `Pandesh will use ${r.model.selected}.`, blocker: false });
+  return rows;
+}
+
+export function verdictText(v: Verdict): string {
+  return v === 'ready' ? 'Everything is ready.' : v === 'partially_ready' ? 'You can start. A few extras are not set up.' : 'Pandesh cannot answer yet: a model is missing.';
+}
+
+/** Voice from the host's own check is already in `voice`; an unknown state shows nothing. */
+export function canFinish(r: SetupReadiness | null): boolean { return Boolean(r && r.model.usable); }
