@@ -300,6 +300,22 @@ describe('operate_act: capture, look, click inside the authorized window, look a
     expect(clicks(d)).toHaveLength(0);
   });
 
+  it('keeps its window pictures 7 days: older ones are removed when the folder is next used', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'visold-'));
+    const dirV = path.join(dataDir, 'operator-files', 'vision');
+    fs.mkdirSync(dirV, { recursive: true });
+    const old = path.join(dirV, 'look-1-before.png'); const fresh = path.join(dirV, 'look-2-before.png'); const other = path.join(dirV, 'notes.txt');
+    for (const p of [old, fresh, other]) fs.writeFileSync(p, 'x');
+    const eightDays = (Date.now() - 8 * 24 * 3600_000) / 1000;
+    fs.utimesSync(old, eightDays, eightDays); fs.utimesSync(other, eightDays, eightDays);
+    const a = createOperatorCapabilityAdapter({ driver: visualDriver(), dataDir, inspectImage: redFinder() });
+    await a.run(call('operate_open_app', { app: 'customapp' }), ctx);
+    await a.run(call('operate_act', { app: 'customapp', steps: [{ action: 'click', look: 'the red square' }] }), ctx);
+    expect(fs.existsSync(old)).toBe(false);
+    expect(fs.existsSync(fresh)).toBe(true);
+    expect(fs.existsSync(other)).toBe(true);
+  });
+
   it('operate_read with look answers from the vision model and names it', async () => {
     const seen: ImageInspector = async () => ({ ok: true, model: 'fake-qwen4', text: '{"answer":"one red square"}' });
     const { a } = await opened({}, seen);

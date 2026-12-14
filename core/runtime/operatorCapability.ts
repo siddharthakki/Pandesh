@@ -761,6 +761,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   const now = options.now ?? Date.now;
   const sandbox = path.join(options.dataDir ?? process.cwd(), 'operator-files');
   const visionDir = path.join(sandbox, 'vision');
+  /** The window pictures the vision loop keeps as evidence are app data: kept 7 days, then removed when the folder is next used. */
+  const prepareVisionDir = () => {
+    fs.mkdirSync(visionDir, { recursive: true });
+    const cutoff = now() - 7 * 24 * 3600_000;
+    for (const name of fs.readdirSync(visionDir)) {
+      if (!/^(?:look|read|dialog)-.*\.png$/i.test(name)) continue;
+      const p = path.join(visionDir, name);
+      try { if (fs.statSync(p).mtimeMs < cutoff) fs.rmSync(p, { force: true }); } catch { /* gone already */ }
+    }
+  };
   const grants = new Map<string, Map<string, Grant>>();
   // File Explorer answers to its usual names (explorer, File Explorer, Windows Explorer) as one app.
   const appKey = (app: string) => { const k = app.trim().toLowerCase().replace(/\.exe$/, ''); return /^(?:file explorer|windows explorer|explorer)$/.test(k) ? 'explorer' : k; };
@@ -983,7 +993,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (look) {
       if (!options.inspectImage) seen = '\nThis build has no local vision model to look at the window.';
       else {
-        fs.mkdirSync(visionDir, { recursive: true });
+        prepareVisionDir();
         const shot = path.join(visionDir, `read-${Date.now()}.png`);
         const cap = await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_accessibility_tree: false, screenshot_out_file: shot, max_image_dimension: 1600 }, ctx?.signal, 30_000);
         if (cap.isError || !fs.existsSync(shot)) seen = `\nThe window could not be captured: ${cap.text.slice(0, 160)}`;
@@ -1143,7 +1153,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const checks: Check[] = [];
     const fail = (why: string, model?: string): VisualOutcome => ({ ok: false, line: `FAILED: ${label} — ${why}`, observed: why, checks, model });
     if (!options.inspectImage) return fail('this build has no local vision model to look at the window; nothing was clicked');
-    fs.mkdirSync(visionDir, { recursive: true });
+    prepareVisionDir();
     const stamp = `${Date.now()}`;
     const before = path.join(visionDir, `look-${stamp}-before.png`);
     // Full resolution: small icons stay recognisable, and the click uses this capture's own pixels.
@@ -1235,7 +1245,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const texts = [...tree.matchAll(/\b(?:Text|Button|Document|Edit)\s+"([^"]+)"/g)].map((m) => m[1]);
     let seen = '';
     if (texts.length < 2 && options.inspectImage) {
-      fs.mkdirSync(visionDir, { recursive: true });
+      prepareVisionDir();
       const shot = path.join(visionDir, `dialog-${Date.now()}.png`);
       const cap = await driver!.call('get_window_state', { pid: g.pid, window_id: front.window_id, include_accessibility_tree: false, screenshot_out_file: shot, max_image_dimension: 0 }, signal, 30_000).catch(() => null);
       if (cap && !cap.isError && fs.existsSync(shot)) {
