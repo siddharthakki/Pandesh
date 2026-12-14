@@ -505,6 +505,10 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
 
   async function runComfyStatus(): Promise<ToolExecutionResult> {
     if (!comfyBase) return failure('the ComfyUI endpoint is not configured as loopback HTTP', 'comfyui_not_configured');
+    // Down but registered: start it and report on the running service (creative run cs10 2026-12-14: a failed status read as
+    // "ComfyUI cannot be started" and the model never tried the generation that would have started it).
+    const notReady = await comfyReady();
+    if (notReady) return failure(`${notReady}`, 'comfyui_unavailable');
     try {
       const checkpoints = await comfyCheckpoints();
       const ledger = readJobLedger(jobLedgerFile);
@@ -515,7 +519,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       return {
         status: 'succeeded',
         exitCode: 0,
-        output: JSON.stringify({ endpoint: comfyBase, models, installedNodeTypes: nodes, gpu: mem ? { freeMiB: mem.freeMiB, totalMiB: mem.totalMiB } : null, unfinishedJobs: pending }),
+        output: `${takeStartedNote() ? `${lastStartedNote}\n` : ''}${JSON.stringify({ endpoint: comfyBase, running: true, models, installedNodeTypes: nodes, gpu: mem ? { freeMiB: mem.freeMiB, totalMiB: mem.totalMiB } : null, unfinishedJobs: pending })}`,
         resultCategory: 'comfyui_status',
       };
     } catch (error) {
@@ -838,7 +842,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       },
       {
         name: 'comfyui_status',
-        description: 'Report the local ComfyUI service: whether it answers, the models installed by kind (checkpoints, diffusion models, LoRAs, VAEs, ControlNets, upscale models), how many node types it has, free GPU memory, and any unfinished Pandesh job. Read-only, no approval needed.',
+        description: 'Report the local ComfyUI service (starting it first when it is down and registered in Software & Services): whether it answers, the models installed by kind (checkpoints, diffusion models, LoRAs, VAEs, ControlNets, upscale models), how many node types it has, free GPU memory, and any unfinished Pandesh job. Read-only, no approval needed.',
         parameters: { type: 'object', properties: {}, required: [] },
       },
       {
