@@ -9131,7 +9131,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // Files the creative tools wrote and name on their own lines ("File: <path>", "Saved: <path>"): ComfyUI pictures in a
         // saveTo folder, Blender projects, renders and exports (creative run cs1 2026-12-14: cabin.png was made and checked by
         // ComfyUI, and the ledger still said "Missing: cabin.png").
-        .concat(toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:comfyui_generate_image|comfyui_run_workflow|blender_run|blender_resume_jobs)$/.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError)
+        .concat(toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:comfyui_generate_image|comfyui_run_workflow|image_generate|blender_run|blender_resume_jobs)$/.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError)
           .flatMap((t) => [...extractToolResultText(t.result).replace(/\\n/g, '\n').replace(/\\\\/g, '\\').matchAll(/(?:^|\n)(?:File|Saved): ([^\n"]+)/g)].map((m) => m[1].trim()))
           .filter((p) => path.isAbsolute(p) && fs.existsSync(p)));
       // A resumed or escalated attempt continues the SAME request: files its predecessors wrote count, and "fresh" is measured

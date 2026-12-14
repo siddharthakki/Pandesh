@@ -695,6 +695,18 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     if (call.name === 'comfyui_generate_image') return runComfyGenerate(call, ctx);
     if (call.name === 'comfyui_resume_jobs') return runComfyResume(call, ctx);
     if (call.name === 'comfyui_run_workflow') return runComfyWorkflow(call, ctx);
+    // image_generate needs the Image Studio app. Without it (not running and none registered to start), the same request runs
+    // directly on ComfyUI (creative run cs1b 2026-12-14: Studio's start-up matched the ComfyUI service, started it, and waited
+    // 180 s for a Studio that never came).
+    if (call.name === 'image_generate' && comfyBase) {
+      const studioUp = await fetcher(new URL('/api/status', baseUrl), { signal: AbortSignal.timeout(3_000) }).then((r) => r.ok, () => false);
+      const studioRegistered = options.services ? Boolean(await options.services.find(/image ?studio/i).catch(() => null)) : false;
+      if (!studioUp && !studioRegistered) {
+        const a = (call.arguments ?? {}) as Record<string, unknown>;
+        const r = await runComfyGenerate({ ...call, name: 'comfyui_generate_image', arguments: { ...a, ...(a.outputCount !== undefined && a.count === undefined ? { count: a.outputCount } : {}), ...(a.referenceArtifactId !== undefined && a.reference === undefined ? { reference: a.referenceArtifactId } : {}) } }, ctx);
+        return { ...r, output: `(The Image Studio app is not running, so this ran directly on ComfyUI.)\n${r.output}` };
+      }
+    }
     if (running) return failure('Image Studio is already generating; wait for that governed job to finish', 'image_studio_busy');
     const args = call.arguments;
     const prompt = typeof args.prompt === 'string' ? args.prompt.replace(/\s+/g, ' ').trim() : '';
@@ -735,7 +747,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     try {
       if (options.services) {
         const svc = options.services;
-        const r = await ensureLocalService('image-studio', { healthy: async () => { try { return Boolean((await json('/api/status') as { comfyui?: boolean }).comfyui); } catch { return false; } }, find: () => svc.find(/image ?studio|comfy/i), start: (id) => svc.start(id) });
+        const r = await ensureLocalService('image-studio', { healthy: async () => { try { return Boolean((await json('/api/status') as { comfyui?: boolean }).comfyui); } catch { return false; } }, find: () => svc.find(/image ?studio/i), start: (id) => svc.start(id) });
         if (!r.ok) return failure(ensureFailureText('Image Studio', r), 'image_studio_comfyui_unavailable');
       }
       const health = await json('/api/status') as { comfyui?: boolean; ollama?: boolean };
@@ -855,7 +867,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       {
         name: 'image_generate',
         description: 'Generate 1-4 still images through the configured local Image Generation Studio, optionally from a reference image artifact (edit / variations, strength via denoise). To change a picture ("make the background darker"), pass the full new prompt and referenceArtifactId of that picture (the one open in the Workshop is used when none is named; never one from another conversation), denoise 0.35-0.6: the result is the next version of that picture in the Workshop, and the whole picture is redrawn. A square image is width = height (1024). Consequential and approval-gated. checkpoint must be a name from image_list_checkpoints.',
-        parameters: { type: 'object', properties: { prompt: { type: 'string' }, negativePrompt: { type: 'string' }, checkpoint: { type: 'string' }, width: { type: 'number' }, height: { type: 'number' }, steps: { type: 'number' }, cfg: { type: 'number' }, seed: { type: 'number' }, outputCount: { type: 'number' }, referenceArtifactId: { type: 'string' }, denoise: { type: 'number' } }, required: ['prompt', 'checkpoint'] },
+        parameters: { type: 'object', properties: { prompt: { type: 'string' }, negativePrompt: { type: 'string' }, checkpoint: { type: 'string' }, width: { type: 'number' }, height: { type: 'number' }, steps: { type: 'number' }, cfg: { type: 'number' }, seed: { type: 'number' }, outputCount: { type: 'number' }, referenceArtifactId: { type: 'string' }, denoise: { type: 'number' }, saveTo: { type: 'string', description: 'Folder inside the selected folder for the files.' }, name: { type: 'string', description: 'Base file name for the files in saveTo.' } }, required: ['prompt', 'checkpoint'] },
       },
       {
         name: 'video_generate',
