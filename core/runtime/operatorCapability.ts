@@ -1084,6 +1084,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       const r = await draw({ ...call, name: 'operate_draw', arguments: { ...(call.arguments as Record<string, unknown>), strokes } }, ctx);
       return { ...r, output: `(the draw steps ran as operate_draw)\n${r.output}` };
     }
+    // Paint: a click on a shape or brush tool, or on the canvas/window, draws nothing (Paint retests paintR6/R7, 2026-12-14: the
+    // model clicked "Rectangle" and the window, was told to click by pixel, and gave up). Drawing is operate_draw's.
+    if (/paint/i.test(g.app) && rawSteps.some((x) => /^click$/i.test(String(x?.action ?? '')) && /^(?:rectangle|triangle|line|curve|oval|ellipse|circle|polygon|pencil|brush(?:es)?|shapes?|fill|canvas|untitled - paint|.* - paint|scrollviewer)$/i.test(String(x?.name ?? x?.element ?? '').trim()))) {
+      return failure(`a click on a Paint tool or on the canvas draws nothing. Draw with operate_draw {app: "${g.app}", strokes: [[[30,60],[70,60],[70,90],[30,90],[30,60]], [[25,60],[50,35],[75,60]]]} (each stroke a list of [x, y] points in percent of the canvas, drawn as connected lines with the pencil), then save with operate_act {action: "save_as", text: "<full path>.png"}. Nothing in this call ran`, 'invalid_arguments');
+    }
     const parsed = collapseSaveShortcuts(stepsOf((call.arguments as Record<string, unknown>)?.steps));
     // In File Explorer, copy / cut / paste are its toolbar buttons (chat run 2026-12-13: {action: "paste"} was refused as unknown).
     const steps = isExplorerWindow(g) ? parsed.map((st) => (/^(?:copy|cut|paste)$/i.test(st.action) ? { ...st, action: 'click', role: 'button', name: st.action[0].toUpperCase() + st.action.slice(1).toLowerCase() } as OperatorStep : st)) : parsed;
