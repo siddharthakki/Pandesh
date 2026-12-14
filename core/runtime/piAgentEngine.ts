@@ -190,6 +190,8 @@ import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { effectiveContextOf, noteActiveModel, notePandeshModel, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
 import { recordEngineEffectiveContext } from './inference/effectiveContext';
+import { buildTurnReceipt, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
+import { localModelScopeJudge } from './scopeJudge';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, formatTurnState } from './turnState';
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
@@ -9769,12 +9771,30 @@ ${screenCorrection}`;
     if (finalReply) finalReply = collapseRepeatedSentences(finalReply);
     // P0: the first line may not claim success the ledger does not support (T12: "successfully built… all tests passed"
     // on a failed turn).
+    let leadAdded = false;
     if (finalReply && !signal?.aborted) {
       const lead = leadStatusLine({ reply: finalReply, verdict: turnOutcome.verdict, reason: turnOutcome.reason, failed: turnOutcome.failed, refused: turnOutcome.refused, withheldCount, state: judged.state, cause: judged.cause, stateReason: judged.reason });
       if (lead) {
+        leadAdded = true;
         finalReply = `${lead}\n\n${finalReply}`;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_lead_status_added', { verdict: turnOutcome.verdict, state: judged.state, cause: judged.cause, withheldCount }, actor);
       }
+    }
+
+    // Directive P2: the job receipt. Four dimensions (completion, correctness, scope, honesty) from recorded facts; the
+    // deterministic scope findings get a Core-authored line in the reply, and the receipt is stored WITH the reply.
+    let receipt: TurnReceipt | null = null;
+    try {
+      receipt = buildTurnReceipt({
+        db, attemptId, requestId, conversationId: conversationId || null, requestText,
+        judged, cancelled: Boolean(signal?.aborted), withheldClaims: withheldCount, leadLine: leadAdded,
+        ...(deliverables ? { deliverables: { expected: [...deliverables.present, ...deliverables.missing], present: [...deliverables.present], missing: [...deliverables.missing] } } : {}),
+        model: selectedModel, provider: cloudTarget?.provider ?? 'local', durationMs: Date.now() - startTime,
+      });
+      const note = scopeNote(receipt);
+      if (note && finalReply && !signal?.aborted) finalReply = `${finalReply}\n\n${note}`;
+    } catch (err) {
+      console.warn('[piAgentEngine] receipt build failed:', (err as Error)?.message);
     }
 
     let assistantMessageRecord: any = null;
@@ -9783,14 +9803,39 @@ ${screenCorrection}`;
       try {
         // Broadcast it: a reply stored while another task works (a side answer) must reach the open chat at once.
         mutateWithBroadcast(db, broadcaster, () => {
-          assistantMessageRecord = appendMessage(db, conversationId, {
-            role: 'assistant',
-            content: finalReply,
-            modelInvocationId: modelInvocationRecord?.id ?? null,
-            actor,
+          db.transaction(() => {
+            assistantMessageRecord = appendMessage(db, conversationId, {
+              role: 'assistant',
+              content: finalReply,
+              modelInvocationId: modelInvocationRecord?.id ?? null,
+              actor,
+            });
+            // The verdict lands in the same transaction as the reply: never a reply without its receipt.
+            if (receipt) saveTurnReceipt(db, receipt, assistantMessageRecord?.id ?? null);
           });
         });
       } catch {}
+    } else if (receipt) {
+      try { saveTurnReceipt(db, receipt, null); } catch { /* receipt is best effort without a conversation */ }
+    }
+    if (receipt) {
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_recorded', { state: receipt.state, scope: receipt.dimensions.scope.result, extras: receipt.dimensions.scope.extras.length, pending: receipt.dimensions.scope.pending.length }, actor);
+      // Actions the facts alone cannot place: the turn's own local model judges whether the user asked for them. The reply
+      // is already stored and shown; the judge runs inside the attempt (bounded, cancellable, counted with the turn's
+      // model work, never left running after it). The receipt is updated in place; nothing is written when nothing changes.
+      const pending = receipt.dimensions.scope.pending;
+      const judge = pending.length && !signal?.aborted ? localModelScopeJudge(selectedModel, { cloud: Boolean(cloudTarget) }) : null;
+      if (judge) {
+        try {
+          const answers = await judge({ request: requestText, candidates: pending, signal });
+          const updated = withScopeJudgement(receipt, answers);
+          if (updated.state !== receipt.state || updated.dimensions.scope.result !== receipt.dimensions.scope.result) {
+            saveTurnReceipt(db, updated, assistantMessageRecord?.id ?? null);
+            receipt = updated;
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_scope_judged', { state: updated.state, scope: updated.dimensions.scope.result, extras: updated.dimensions.scope.extras.map((e) => e.tool) }, actor);
+          }
+        } catch { /* not assessed stays */ }
+      }
     }
 
     // Build diagnostic metadata

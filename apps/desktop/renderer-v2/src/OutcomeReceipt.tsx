@@ -102,8 +102,9 @@ export function OutcomeReceipt({ receipt, onReviewDiff, onUndo, onShare, onNext 
       <div className="muted" style={{ fontSize: '13px', marginBottom: '10px' }}>{receipt.nextAction ?? 'No further action recorded.'}</div>
 
       <div className="actions">
-        <button className="btn btn-ghost" disabled={!onReviewDiff} onClick={onReviewDiff} title={!onReviewDiff ? 'Not available yet' : undefined}>Review diff</button>
-        {receipt.undoAvailable && <button className="btn btn-ghost" disabled={!onUndo} onClick={onUndo} title={!onUndo ? 'Not available yet' : undefined}>{receipt.undoHint ?? 'Undo'}</button>}
+        {/* Directive P7: no control without a working action. Review diff and Undo appear only when their handler exists. */}
+        {onReviewDiff && <button className="btn btn-ghost" onClick={onReviewDiff}>Review diff</button>}
+        {receipt.undoAvailable && onUndo && <button className="btn btn-ghost" onClick={onUndo}>{receipt.undoHint ?? 'Undo'}</button>}
         {!confirmShare
           ? <button className="btn btn-ghost" onClick={() => setConfirmShare(true)}>Share (sanitized)</button>
           : <span style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>

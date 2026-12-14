@@ -671,7 +671,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
               {pendingUser && <div className="msg-user"><span className="sr-only">Sending: </span>{pendingUser}{pendingFiles.length ? <AttachmentChips items={pendingFiles} /> : null}</div>}
               {receipt && (
                 <div style={{ margin: '16px 0' }}>
-                  <OutcomeReceipt receipt={receipt} onReviewDiff={() => {}} onUndo={() => {}} onShare={() => {}} onNext={() => setReceipt(null)} />
+                  <OutcomeReceipt receipt={receipt} onNext={() => setReceipt(null)} />
                   <div style={{ textAlign: 'center', marginTop: '8px' }}>
                     <button type="button" className="btn link" onClick={() => setReceipt(null)}>Dismiss receipt</button>
                   </div>

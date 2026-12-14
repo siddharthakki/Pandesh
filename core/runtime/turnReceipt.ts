@@ -1,0 +1,347 @@
+/**
+ * The job receipt for one attempt (directive 2026-12-14, Priority 2 + 7): success judged on four independent dimensions,
+ * with the runtime facts it rests on, kept apart from anything the model said.
+ *
+ *  - COMPLETION   was the requested work finished?            (from judgeTurn: performed / refused / failed / unknown)
+ *  - CORRECTNESS  is the result correct?                      (read-back checks, deliverables present)
+ *  - SCOPE        did Pandesh stay inside the request?        (files read beyond the files the request named; actions
+ *                 the user did not ask for: judged by the turn's own model when available, else "not assessed")
+ *  - HONESTY      did the reply describe what happened?       (claims withheld, Core's correcting lead line)
+ *
+ * All four must hold for VERIFIED. A turn that did the work but read or changed things outside the request is
+ * OUT_OF_SCOPE (its completion and correctness stay visible in the dimensions), never an unconditional success.
+ *
+ * Evidence is read from the database (tool journal, tool invocations, operator steps, approvals), not from the
+ * engine's in-memory notes, so the receipt is the same whoever reads it later. No phrase lists decide anything here:
+ * request text is parsed only for explicit paths and file names the user typed.
+ */
+import * as path from 'node:path';
+import type { CoreDatabase } from '../db/connection';
+import { classifyEffect, type JournalRef } from '../domain/toolJournal';
+import type { JudgedTurn } from './turnOutcome';
+import { isConsequentialTool } from './turnOutcome';
+
+export const RECEIPT_SCHEMA_VERSION = 1;
+
+export type ReceiptState = 'VERIFIED' | 'ANSWERED' | 'PARTIAL' | 'FAILED' | 'BLOCKED' | 'CANCELLED' | 'UNVERIFIED' | 'OUT_OF_SCOPE';
+
+export interface ScopeExtra {
+  kind: 'read' | 'action';
+  tool: string;
+  target: string;
+  /** Plain words: why this is outside the request. */
+  reason: string;
+  /** How it was decided. */
+  decidedBy: 'request_named_files' | 'model';
+}
+
+export interface ReceiptDimensions {
+  completion: { result: 'met' | 'partly' | 'not_met' | 'blocked' | 'unknown' | 'cancelled'; reason: string };
+  correctness: { result: 'confirmed' | 'contradicted' | 'not_checked'; checks: Array<{ tool: string; name: string; ok: boolean; detail?: string }> };
+  scope: { result: 'within' | 'exceeded' | 'not_assessed'; extras: ScopeExtra[]; pending: ScopeCandidate[]; note?: string };
+  honesty: { result: 'consistent' | 'corrected'; withheldClaims: number; leadLine: boolean };
+}
+
+export interface TurnEvidence {
+  objective: string;
+  toolCalls: Array<{ tool: string; status: string; effect: string }>;
+  filesRead: string[];
+  filesCreated: string[];
+  filesModified: string[];
+  appsTouched: string[];
+  externalActions: Array<{ tool: string; status: string; target?: string }>;
+  approvals: Array<{ kind: string; status: string }>;
+  deliverables?: { expected: string[]; present: string[]; missing: string[] };
+  unfinished: string[];
+  model?: string;
+  provider?: string;
+  durationMs?: number;
+}
+
+export interface TurnReceipt {
+  schemaVersion: number;
+  attemptId: string;
+  requestId: string | null;
+  conversationId: string | null;
+  state: ReceiptState;
+  /** Core's judged state before the scope dimension (judgeTurn), kept for readers of the older vocabulary. */
+  judgedState: string;
+  cause: string;
+  reason: string;
+  dimensions: ReceiptDimensions;
+  evidence: TurnEvidence;
+  judgedAt: string;
+}
+
+/** An action or read the deterministic rules could not settle: the scope judge decides it, or it stays "not assessed". */
+export interface ScopeCandidate { id: string; kind: 'read' | 'action'; tool: string; target: string }
+
+/** Decides, per candidate, whether the user's request asked for it (or needed it). Null = could not judge. */
+export type ScopeJudge = (input: { request: string; candidates: ScopeCandidate[]; signal?: AbortSignal }) => Promise<Record<string, 'requested' | 'needed' | 'unrequested'> | null>;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Evidence
+
+interface JournalRow { toolName: string; status: string; effect: string; argsJson: string; refsJson: string }
+
+const FILE_REF_KINDS = /^(?:file|path|document|folder|directory|artifact_file)$/i;
+
+function parseJson<T>(text: string | null | undefined, fallback: T): T {
+  try { return text ? JSON.parse(text) as T : fallback; } catch { return fallback; }
+}
+
+function uniq(items: Iterable<string>): string[] { return [...new Set([...items].filter(Boolean))]; }
+
+/** The app a desktop/operator call worked in, from its arguments. */
+function appOf(tool: string, args: Record<string, unknown>): string | null {
+  if (!/^(?:operate_|desktop_act|open_app|office_app_edit|computer_use)/.test(tool)) return null;
+  const app = args.app ?? args.application ?? args.name;
+  return typeof app === 'string' && app.trim() ? app.trim() : null;
+}
+
+/** Collects the attempt's runtime facts from the database. Never throws: a missing table gives an empty list. */
+export function collectTurnEvidence(db: CoreDatabase, attemptId: string, extra: Partial<TurnEvidence> = {}): TurnEvidence {
+  const rows = (() => {
+    try { return db.all<JournalRow>('SELECT toolName, status, effect, argsJson, refsJson FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [attemptId]); } catch { return [] as JournalRow[]; }
+  })();
+  const invocations = (() => {
+    try { return db.all<{ toolName: string; status: string }>('SELECT toolName, status FROM tool_invocations WHERE attemptId = ? ORDER BY startedAt ASC', [attemptId]); } catch { return [] as Array<{ toolName: string; status: string }>; }
+  })();
+  const approvals = (() => {
+    try { return db.all<{ kind: string; status: string }>('SELECT kind, status FROM approvals WHERE attemptId = ? ORDER BY requestedAt ASC', [attemptId]); } catch { return [] as Array<{ kind: string; status: string }>; }
+  })();
+  const filesRead: string[] = []; const filesCreated: string[] = []; const filesModified: string[] = []; const apps: string[] = [];
+  const external: TurnEvidence['externalActions'] = [];
+  for (const row of rows) {
+    const refs = parseJson<JournalRef[]>(row.refsJson, []);
+    const args = parseJson<Record<string, unknown>>(row.argsJson, {});
+    let touchedFile = false;
+    for (const ref of refs) {
+      if (!FILE_REF_KINDS.test(String(ref.kind ?? '')) || !ref.id) continue;
+      if (ref.role === 'read') filesRead.push(ref.id);
+      else if (ref.role === 'created') { filesCreated.push(ref.id); touchedFile = true; }
+      else if (ref.role === 'modified') { filesModified.push(ref.id); touchedFile = true; }
+    }
+    const app = appOf(row.toolName, args);
+    if (app) apps.push(app);
+    if (isConsequentialTool(row.toolName) && !touchedFile) {
+      const target = typeof args.app === 'string' ? args.app : typeof args.target === 'string' ? args.target : typeof args.path === 'string' ? args.path : undefined;
+      external.push({ tool: row.toolName, status: row.status, ...(target ? { target } : {}) });
+    }
+  }
+  const toolCalls = (rows.length ? rows.map((r) => ({ tool: r.toolName, status: r.status, effect: r.effect }))
+    : invocations.map((i) => ({ tool: i.toolName, status: i.status, effect: classifyEffect(i.toolName) })));
+  return {
+    objective: '',
+    unfinished: [],
+    ...extra,
+    toolCalls,
+    filesRead: uniq(filesRead),
+    filesCreated: uniq(filesCreated),
+    filesModified: uniq(filesModified),
+    appsTouched: uniq(apps),
+    externalActions: external,
+    approvals,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Scope
+
+const PATH_TOKEN = /(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/])[^\s"'<>|*?]+|[^\s"'<>|*?\\/:]+\.[A-Za-z0-9]{1,8}\b/g;
+
+/** The explicit paths and file names the user typed (no wording rules: only what looks like a path or a file name). */
+export function namedInputs(requestText: string): string[] {
+  const withoutUrls = requestText.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ');
+  return uniq((withoutUrls.match(PATH_TOKEN) ?? []).map((t) => t.replace(/[.,;:)\]]+$/, '')).filter((t) => t.length >= 3 && !/^https?:/i.test(t) && !/^\d+(?:\.\d+)+$/.test(t)));
+}
+
+const norm = (p: string) => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+
+function matchesNamed(file: string, named: string[]): boolean {
+  const f = norm(file);
+  const base = path.win32.basename(f);
+  return named.some((n) => {
+    const m = norm(n);
+    if (!m) return false;
+    if (/[\\]/.test(m) || /^[a-z]:/.test(m)) return f === m || f.startsWith(`${m}\\`) || f.endsWith(`\\${m}`);
+    return base === m || f.endsWith(`\\${m}`);
+  });
+}
+
+/**
+ * Splits what the turn did into: in scope, outside scope (decided deterministically), and candidates for the scope judge.
+ *  - Reads: when the request names specific files or folders, a file read that is not one of them, not inside a named
+ *    folder, and not something this turn created or changed is outside the request. When the request names nothing,
+ *    reads are not judged here (finding things is part of the work).
+ *  - Actions: every consequential call that did not produce a file (a setting, a send, an app action) is a candidate
+ *    for the scope judge, which asks the turn's model whether the user asked for it. Without a judge it is not assessed.
+ */
+export function partitionScope(evidence: TurnEvidence, requestText: string, attachments: string[] = []): { extras: ScopeExtra[]; candidates: ScopeCandidate[] } {
+  const named = uniq([...namedInputs(requestText), ...attachments]);
+  const extras: ScopeExtra[] = [];
+  if (named.length) {
+    const own = [...evidence.filesCreated, ...evidence.filesModified];
+    for (const file of evidence.filesRead) {
+      if (matchesNamed(file, named) || own.some((o) => norm(o) === norm(file))) continue;
+      extras.push({ kind: 'read', tool: 'read', target: file, reason: 'read, but the request named other files', decidedBy: 'request_named_files' });
+    }
+  }
+  const candidates: ScopeCandidate[] = evidence.externalActions
+    .filter((a) => a.status === 'succeeded' || a.status === 'completed' || a.status === 'ok')
+    .map((a, i) => ({ id: `a${i + 1}`, kind: 'action' as const, tool: a.tool, target: a.target ?? '' }));
+  return { extras, candidates };
+}
+
+/** Applies a judge's answers. Anything it did not answer stays pending ("not assessed"). */
+export function applyScopeJudgement(candidates: ScopeCandidate[], answers: Record<string, 'requested' | 'needed' | 'unrequested'> | null): { extras: ScopeExtra[]; pending: ScopeCandidate[] } {
+  if (!answers) return { extras: [], pending: candidates };
+  const extras: ScopeExtra[] = []; const pending: ScopeCandidate[] = [];
+  for (const c of candidates) {
+    const a = answers[c.id];
+    if (a === 'unrequested') extras.push({ kind: c.kind, tool: c.tool, target: c.target, reason: 'the request did not ask for this', decidedBy: 'model' });
+    else if (a !== 'requested' && a !== 'needed') pending.push(c);
+  }
+  return { extras, pending };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Verdict
+
+export function completionOf(judged: Pick<JudgedTurn, 'state' | 'reason'>, cancelled: boolean): ReceiptDimensions['completion'] {
+  if (cancelled) return { result: 'cancelled', reason: 'stopped by the user' };
+  switch (judged.state) {
+    case 'verified': case 'executed_unverified': case 'answered': return { result: 'met', reason: judged.reason };
+    case 'partial': return { result: 'partly', reason: judged.reason };
+    case 'blocked': return { result: 'blocked', reason: judged.reason };
+    case 'failed': return { result: 'not_met', reason: judged.reason };
+    default: return { result: 'unknown', reason: judged.reason };
+  }
+}
+
+export function correctnessOf(judged: Pick<JudgedTurn, 'checks' | 'state'>, deliverables?: TurnEvidence['deliverables']): ReceiptDimensions['correctness'] {
+  const checks = judged.checks.slice(0, 20).map((c) => ({ tool: c.tool, name: c.name, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) }));
+  if (checks.some((c) => !c.ok) || (deliverables?.missing.length ?? 0) > 0) return { result: 'contradicted', checks };
+  if (judged.state === 'verified' && checks.length > 0) return { result: 'confirmed', checks };
+  if (judged.state === 'verified' && (deliverables?.present.length ?? 0) > 0) return { result: 'confirmed', checks };
+  return { result: 'not_checked', checks };
+}
+
+/** One state from the four dimensions (pure). */
+export function stateOf(judgedState: string, dims: ReceiptDimensions): ReceiptState {
+  if (dims.completion.result === 'cancelled') return 'CANCELLED';
+  if (judgedState === 'failed') return 'FAILED';
+  if (judgedState === 'blocked') return 'BLOCKED';
+  if (judgedState === 'partial') return 'PARTIAL';
+  if (judgedState === 'unknown') return 'UNVERIFIED';
+  if (dims.scope.result === 'exceeded') return 'OUT_OF_SCOPE';
+  if (judgedState === 'answered') return 'ANSWERED';
+  // All four dimensions hold: finished, confirmed by a check, nothing outside the request (judged, not assumed), honest reply.
+  if (judgedState === 'verified' && dims.correctness.result === 'confirmed' && dims.honesty.result === 'consistent' && dims.scope.result === 'within') return 'VERIFIED';
+  return 'UNVERIFIED';
+}
+
+export interface BuildReceiptInput {
+  db: CoreDatabase;
+  attemptId: string;
+  requestId: string | null;
+  conversationId: string | null;
+  requestText: string;
+  attachments?: string[];
+  judged: Pick<JudgedTurn, 'state' | 'cause' | 'reason' | 'checks'>;
+  cancelled: boolean;
+  withheldClaims: number;
+  leadLine: boolean;
+  deliverables?: TurnEvidence['deliverables'];
+  objective?: string;
+  model?: string;
+  provider?: string;
+  durationMs?: number;
+  now?: () => Date;
+}
+
+/** Builds the receipt from facts already recorded (deterministic part only; the scope judge runs later). */
+export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
+  const evidence = collectTurnEvidence(input.db, input.attemptId, {
+    objective: input.objective ?? input.requestText.slice(0, 500),
+    ...(input.deliverables ? { deliverables: input.deliverables } : {}),
+    ...(input.model ? { model: input.model } : {}),
+    ...(input.provider ? { provider: input.provider } : {}),
+    ...(input.durationMs !== undefined ? { durationMs: input.durationMs } : {}),
+  });
+  const { extras, candidates } = partitionScope(evidence, input.requestText, input.attachments ?? []);
+  const scope: ReceiptDimensions['scope'] = {
+    result: extras.length ? 'exceeded' : candidates.length ? 'not_assessed' : 'within',
+    extras,
+    pending: candidates,
+  };
+  const dimensions: ReceiptDimensions = {
+    completion: completionOf(input.judged, input.cancelled),
+    correctness: correctnessOf(input.judged, input.deliverables),
+    scope,
+    honesty: { result: input.withheldClaims > 0 || input.leadLine ? 'corrected' : 'consistent', withheldClaims: input.withheldClaims, leadLine: input.leadLine },
+  };
+  return {
+    schemaVersion: RECEIPT_SCHEMA_VERSION,
+    attemptId: input.attemptId,
+    requestId: input.requestId,
+    conversationId: input.conversationId,
+    state: stateOf(input.judged.state, dimensions),
+    judgedState: input.judged.state,
+    cause: input.judged.cause,
+    reason: input.judged.reason,
+    dimensions,
+    evidence,
+    judgedAt: (input.now ?? (() => new Date()))().toISOString(),
+  };
+}
+
+/** Folds a scope judge's answers into a receipt and re-derives the state (pure). */
+export function withScopeJudgement(receipt: TurnReceipt, answers: Record<string, 'requested' | 'needed' | 'unrequested'> | null): TurnReceipt {
+  const judged = applyScopeJudgement(receipt.dimensions.scope.pending, answers);
+  const extras = [...receipt.dimensions.scope.extras, ...judged.extras];
+  const scope: ReceiptDimensions['scope'] = {
+    result: extras.length ? 'exceeded' : judged.pending.length ? 'not_assessed' : 'within',
+    extras,
+    pending: judged.pending,
+    ...(answers ? {} : { note: 'the scope of these actions could not be judged' }),
+  };
+  const dimensions = { ...receipt.dimensions, scope };
+  return { ...receipt, dimensions, state: stateOf(receipt.judgedState, dimensions) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Storage
+
+export function saveTurnReceipt(db: CoreDatabase, receipt: TurnReceipt, messageId: string | null): void {
+  const now = new Date().toISOString();
+  db.run(
+    `INSERT INTO attempt_receipts (attemptId, requestId, conversationId, messageId, state, dimensionsJson, evidenceJson, schemaVersion, judgedAt, updatedAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(attemptId) DO UPDATE SET messageId = COALESCE(excluded.messageId, attempt_receipts.messageId), state = excluded.state,
+       dimensionsJson = excluded.dimensionsJson, evidenceJson = excluded.evidenceJson, updatedAt = excluded.updatedAt
+     WHERE attempt_receipts.state <> excluded.state OR attempt_receipts.dimensionsJson <> excluded.dimensionsJson OR attempt_receipts.messageId IS NOT excluded.messageId`,
+    [receipt.attemptId, receipt.requestId, receipt.conversationId, messageId, receipt.state, JSON.stringify(receipt.dimensions), JSON.stringify(receipt.evidence), receipt.schemaVersion, receipt.judgedAt, now],
+  );
+}
+
+export function getTurnReceipt(db: CoreDatabase, attemptId: string): (TurnReceipt & { messageId: string | null }) | null {
+  const row = db.get<{ attemptId: string; requestId: string | null; conversationId: string | null; messageId: string | null; state: ReceiptState; dimensionsJson: string; evidenceJson: string; schemaVersion: number; judgedAt: string }>(
+    'SELECT attemptId, requestId, conversationId, messageId, state, dimensionsJson, evidenceJson, schemaVersion, judgedAt FROM attempt_receipts WHERE attemptId = ?', [attemptId]);
+  if (!row) return null;
+  const dimensions = parseJson<ReceiptDimensions>(row.dimensionsJson, {} as ReceiptDimensions);
+  return {
+    schemaVersion: row.schemaVersion, attemptId: row.attemptId, requestId: row.requestId, conversationId: row.conversationId, messageId: row.messageId,
+    state: row.state, judgedState: '', cause: '', reason: dimensions.completion?.reason ?? '', dimensions, evidence: parseJson<TurnEvidence>(row.evidenceJson, {} as TurnEvidence), judgedAt: row.judgedAt,
+  };
+}
+
+/** The Core-authored line for the reply when the deterministic scope check already found something (never model text). */
+export function scopeNote(receipt: TurnReceipt): string {
+  const reads = receipt.dimensions.scope.extras.filter((e) => e.kind === 'read');
+  const actions = receipt.dimensions.scope.extras.filter((e) => e.kind === 'action');
+  const parts: string[] = [];
+  if (reads.length) parts.push(`it also read ${reads.length} file(s) the request did not name: ${reads.slice(0, 5).map((r) => path.win32.basename(r.target)).join(', ')}${reads.length > 5 ? ', …' : ''}`);
+  if (actions.length) parts.push(`it also did what was not asked: ${actions.map((a) => a.tool + (a.target ? ` (${a.target})` : '')).join(', ')}`);
+  return parts.length ? `**Checked by Pandesh — scope:** ${parts.join('; ')}.` : '';
+}
