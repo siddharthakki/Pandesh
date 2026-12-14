@@ -22,6 +22,8 @@ import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { parseLocalModelRef } from './inference/engineRegistry';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import type { RuntimeEventRecord } from '../shared/wireTypes';
+import * as os from 'node:os';
+import { detectGpuAsync } from './hardwareCapacity';
 
 export type SelectionScope = 'default' | 'conversation' | 'task';
 export type SelectionSource = 'voice' | 'header' | 'tray' | 'chat' | 'settings' | 'palette' | 'mobile' | 'api';
@@ -30,8 +32,14 @@ export const AUTO_REF = 'auto';
 const normRef = (ref: string): string => (ref === '__auto__' ? AUTO_REF : ref);
 export type SelectionEventType = 'model.selection.changed' | 'model.loading' | 'model.ready' | 'model.failed';
 
-export interface ResolveCandidate { ref: string; engine: string; model: string; label: string; loaded?: boolean }
+export interface ResolveCandidate { ref: string; engine: string; model: string; label: string; loaded?: boolean; /** How long its last measured load took (ms), when one was recorded. */ loadEstimateMs?: number }
 const norm = (x: string): string => x.toLowerCase();
+/** Mirror of the chat engine's PI_CONTEXT_WINDOW: what Pandesh asks local engines for. */
+const DEFAULT_CONFIGURED_CONTEXT = 32_768;
+async function defaultHardware(): Promise<{ gpu: { name: string; totalVramMb: number; freeVramMb: number } | null; ramTotalMiB: number; ramFreeMiB: number }> {
+  const gpu = await detectGpuAsync().catch(() => null);
+  return { gpu, ramTotalMiB: Math.round(os.totalmem() / 1048576), ramFreeMiB: Math.round(os.freemem() / 1048576) };
+}
 export type ResolveResult =
   | { kind: 'exact'; spoken: string; pick: ResolveCandidate; matches: ResolveCandidate[] }
   | { kind: 'ambiguous'; spoken: string; matches: ResolveCandidate[] }
@@ -63,9 +71,19 @@ export interface SelectionStatus {
   executing: string[];
   /** What switch-back would restore. */
   previous: string | null;
+  /** The context the model really runs with when known (loaded llama.cpp /props), else the configured one. */
   effectiveContext?: number;
+  /** True when effectiveContext is only what Pandesh asks for (not read from the engine). */
+  contextIsConfigured?: boolean;
   contextNote?: string;
   vision?: boolean;
+  engine?: string;
+  engineLabel?: string;
+  /** The last measured load time of the selected model (ms), when recorded. */
+  loadEstimateMs?: number;
+  /** NVIDIA GPU memory now; null = this PC has no NVIDIA GPU (not an error); absent = not read. */
+  gpu?: { name: string; totalMiB: number; usedMiB: number; freeMiB: number } | null;
+  ram?: { totalMiB: number; freeMiB: number };
 }
 
 export type SelectResult =
@@ -83,6 +101,10 @@ export interface ModelSelectionDeps {
   publish?: (event: RuntimeEventRecord) => void;
   /** The context a loaded model really runs with (DR-13, lands with the GPU authority PR); absent until then. */
   contextOf?: (ref: string) => { effective: number; note?: string } | undefined;
+  /** Hardware reading for status (async GPU probe, cached; no spawnSync). Tests inject a fake. */
+  hardware?: () => Promise<{ gpu: { name: string; totalVramMb: number; freeVramMb: number } | null; ramTotalMiB: number; ramFreeMiB: number }>;
+  /** What Pandesh asks local engines for (mirror of PI_CONTEXT_WINDOW). */
+  configuredContext?: number;
   now?: () => number;
   choicesCacheMs?: number;
   warmUpTimeoutMs?: number;
@@ -184,7 +206,7 @@ export class ModelSelectionService {
   async resolve(spoken: string): Promise<ResolveResult> {
     const c = await this.choices();
     const label = (m: ModelChoiceEntry) => `${m.model} on ${c.engines.find((e) => e.id === m.engine)?.label ?? m.engine}`;
-    const cand = (m: ModelChoiceEntry): ResolveCandidate => ({ ref: m.ref, engine: m.engine, model: m.model, label: label(m), ...(m.loaded !== undefined ? { loaded: m.loaded } : {}) });
+    const cand = (m: ModelChoiceEntry): ResolveCandidate => ({ ref: m.ref, engine: m.engine, model: m.model, label: label(m), ...(m.loaded !== undefined ? { loaded: m.loaded } : {}), ...(this.loadEstimate(m.ref) ? { loadEstimateMs: this.loadEstimate(m.ref) } : {}) });
     const raw = norm(spoken).replace(/llama[\s-]?swap/g, 'llamaswap');
     let tokens = modelQueryTokens(raw);
     // "gemma on ollama", "strata qwen four": an engine name (or its natural alias) narrows the engine and is not a model word.
@@ -214,6 +236,18 @@ export class ModelSelectionService {
     return { kind: 'none', spoken, matches: [], ...(matched.length ? { unavailable: matched.slice(0, 5).map((m) => ({ ...cand(m), reason: m.reason })) } : {}) };
   }
 
+  /** The last measured warm-up time of a model (ms), kept in the one-time-facts table; undefined when never measured. */
+  loadEstimate(ref: string): number | undefined {
+    const v = Number(this.deps.db.get<{ value: string }>('SELECT value FROM model_selection_meta WHERE key = ?', [`loadms:${ref}`])?.value);
+    return Number.isFinite(v) && v > 0 ? v : undefined;
+  }
+
+  private recordLoadTime(ref: string, ms: number): void {
+    // Only a real load (not a model that was already resident) says how long loading takes.
+    if (ms < 1_000) return;
+    this.deps.db.run('INSERT INTO model_selection_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [`loadms:${ref}`, String(Math.round(ms))]);
+  }
+
   // ---- status -----------------------------------------------------------------------------------------------------
 
   async status(ctx: { conversationId?: string; taskId?: string } = {}): Promise<SelectionStatus> {
@@ -224,13 +258,22 @@ export class ModelSelectionService {
     const verdict = ref === AUTO_REF ? c.auto : entry ?? { selectable: false, reason: `${ref} is not listed by any engine` };
     const loaded = c.choices.filter((m) => m.loaded).map((m) => m.ref);
     const ctxInfo = this.deps.contextOf?.(ref);
+    const hw = await (this.deps.hardware ?? defaultHardware)().catch(() => undefined);
+    const engineId = entry?.engine;
+    const configured = this.deps.configuredContext ?? DEFAULT_CONFIGURED_CONTEXT;
     const prevScope: [SelectionScope, string] = e ? [e.scope, e.scope === 'task' ? ctx.taskId! : e.scope === 'conversation' ? ctx.conversationId! : ''] : ['default', ''];
     return {
       selected: ref, scope: e?.scope ?? 'auto', loading: this.loadingRef, loaded,
       available: verdict.selectable, ...(verdict.selectable ? {} : { unavailableReason: verdict.reason }),
       executing: this.executingRefs(), previous: this.previousOf(...prevScope),
-      ...(ctxInfo ? { effectiveContext: ctxInfo.effective, ...(ctxInfo.note ? { contextNote: ctxInfo.note } : {}) } : {}),
+      ...(ctxInfo ? { effectiveContext: ctxInfo.effective, ...(ctxInfo.note ? { contextNote: ctxInfo.note } : {}) } : ref !== AUTO_REF ? { effectiveContext: configured, contextIsConfigured: true } : {}),
       ...(entry?.canSee !== undefined ? { vision: entry.canSee } : {}),
+      ...(engineId ? { engine: engineId, engineLabel: c.engines.find((x) => x.id === engineId)?.label ?? engineId } : {}),
+      ...(this.loadEstimate(ref) ? { loadEstimateMs: this.loadEstimate(ref) } : {}),
+      ...(hw ? {
+        gpu: hw.gpu ? { name: hw.gpu.name, totalMiB: hw.gpu.totalVramMb, usedMiB: hw.gpu.totalVramMb - hw.gpu.freeVramMb, freeMiB: hw.gpu.freeVramMb } : null,
+        ram: { totalMiB: hw.ramTotalMiB, freeMiB: hw.ramFreeMiB },
+      } : {}),
     };
   }
 
@@ -289,6 +332,7 @@ export class ModelSelectionService {
     this.emit('model.loading', ref, { ref, scope, scopeId, source: input.source });
     let verified: Awaited<ReturnType<ModelSelectionService['verify']>>;
     try { verified = await this.verify(ref, { deferWarmUp: running }); } finally { this.loadingRef = null; }
+    if (verified.ok && verified.verified === 'warmed' && verified.ms !== undefined) this.recordLoadTime(ref, verified.ms);
     if (!verified.ok) {
       this.emit('model.failed', ref, { ref, scope, code: verified.code, reason: verified.reason, source: input.source });
       return { ...(await fail(verified.code, verified.reason)) };

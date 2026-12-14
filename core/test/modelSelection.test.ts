@@ -32,9 +32,11 @@ function choices(extra: ModelChoiceEntry[] = [], list: string[] = [QWEN4, QWEN3,
 let dir: string; let db: CoreDatabase;
 let list: string[]; let warm: WarmUpResult; let warmCalls: string[]; let verdictFor: Record<string, { selectable: boolean; code?: string; reason?: string }>;
 let events: string[];
+let hardware: { gpu: { name: string; totalVramMb: number; freeVramMb: number } | null; ramTotalMiB: number; ramFreeMiB: number };
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'model-selection-'));
   db = openCoreDatabase(path.join(dir, 'core.db')).db;
+  hardware = { gpu: { name: 'RTX 3090', totalVramMb: 24_576, freeVramMb: 4_000 }, ramTotalMiB: 65_536, ramFreeMiB: 30_000 };
   list = [QWEN4, QWEN3, GEMMA]; warm = { ok: true, ms: 5 }; warmCalls = []; verdictFor = {}; events = [];
 });
 afterEach(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -43,7 +45,7 @@ function service(opts: { legacy?: string | null; now?: () => number } = {}): Mod
   return new ModelSelectionService({
     db, listChoices: async () => choices([], list), check: async (ref) => verdictFor[ref] ?? { selectable: true },
     warmUp: async (ref) => { warmCalls.push(ref); return warm; },
-    legacyDefault: () => opts.legacy ?? null, publish: (e) => events.push(e.eventType), now: opts.now, choicesCacheMs: 0,
+    hardware: async () => hardware, legacyDefault: () => opts.legacy ?? null, publish: (e) => events.push(e.eventType), now: opts.now, choicesCacheMs: 0,
   });
 }
 const rows = (): number => db.get<{ n: number }>('SELECT (SELECT COUNT(*) FROM model_selection) + (SELECT COUNT(*) FROM model_selection_history) + (SELECT COUNT(*) FROM runtime_events) AS n')!.n;
@@ -175,5 +177,47 @@ describe('one-time import and idle reads', () => {
     const before = rows();
     for (let i = 0; i < 200; i++) await svc.status({ conversationId: 'c1' });
     expect(rows()).toBe(before);
+  });
+});
+
+describe('phase 2: status facts, load estimate, restart', () => {
+  it('status carries engine, vision, context and GPU/RAM; context is marked configured unless the engine said', async () => {
+    const svc = service();
+    await svc.select({ ref: QWEN4, source: 'api' });
+    const s = await svc.status();
+    expect(s).toMatchObject({ selected: QWEN4, engine: 'llama-swap', engineLabel: 'Strata', vision: true, effectiveContext: 32_768, contextIsConfigured: true,
+      gpu: { name: 'RTX 3090', totalMiB: 24_576, freeMiB: 4_000, usedMiB: 20_576 }, ram: { totalMiB: 65_536, freeMiB: 30_000 } });
+    const measured = new ModelSelectionService({ db, choicesCacheMs: 0, listChoices: async () => choices(), hardware: async () => hardware, contextOf: () => ({ effective: 65_536, note: 'differs' }) });
+    expect(await measured.status()).toMatchObject({ effectiveContext: 65_536, contextNote: 'differs' });
+    expect((await measured.status()).contextIsConfigured).toBeUndefined();
+  });
+  it('a CPU-only PC reports no GPU without an error, and an unreadable probe just omits the figures', async () => {
+    hardware = { gpu: null, ramTotalMiB: 16_384, ramFreeMiB: 9_000 };
+    const s = await service().status();
+    expect(s.gpu).toBeNull();
+    expect(s.ram).toEqual({ totalMiB: 16_384, freeMiB: 9_000 });
+    const broken = new ModelSelectionService({ db, choicesCacheMs: 0, listChoices: async () => choices(), hardware: async () => { throw new Error('probe failed'); } });
+    const b = await broken.status();
+    expect(b.gpu).toBeUndefined();
+  });
+  it('a measured load time is kept (only real loads) and offered to the next resolve', async () => {
+    const svc = service();
+    warm = { ok: true, ms: 400 };
+    await svc.select({ ref: GEMMA, source: 'api' });
+    expect(svc.loadEstimate(GEMMA)).toBeUndefined(); // a quick answer is not a load
+    warm = { ok: true, ms: 24_800 };
+    await svc.select({ ref: QWEN4, source: 'api' });
+    expect(svc.loadEstimate(QWEN4)).toBe(24_800);
+    const r = await svc.resolve('qwen four');
+    expect(r.kind === 'exact' && r.pick.loadEstimateMs).toBe(24_800);
+    expect((await svc.status()).loadEstimateMs).toBe(24_800);
+  });
+  it('the selection survives a Core restart (a new service over the same database)', async () => {
+    await service().select({ ref: QWEN4, source: 'voice' });
+    await service().select({ ref: GEMMA, scope: 'conversation', conversationId: 'c1', source: 'voice' });
+    const after = service();
+    expect(after.effectiveRef()).toBe(QWEN4);
+    expect(after.effectiveRef({ conversationId: 'c1' })).toBe(GEMMA);
+    expect((await after.status()).selected).toBe(QWEN4);
   });
 });

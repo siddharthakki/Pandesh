@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useDialogFocus } from './dialogFocus';
+import { modelPaletteEntries } from './composerModel';
 import { api, errorText, onDesktopEvent, useSnapshot, type ConversationEntry } from './bridge';
 import { parseV2Target } from './navigationTargets';
 import { Icon, useNarrow, type IconName } from './ui';
@@ -223,12 +224,13 @@ export function App() {
     { group: 'SETTINGS', label: 'Diagnostics: Processes', run: () => go('processes') },
     { group: 'SETTINGS', label: 'Diagnostics: Software & Services', run: () => go('software') },
     { group: 'SETTINGS', label: 'Diagnostics: Project Ports', run: () => go('projectPorts') },
+    ...modelPaletteEntries(snapshot).map((m) => ({ group: m.group, label: m.label, words: m.words, run: () => { if (m.action.kind === 'select') void api.selectModel(m.action.value).then(refresh).catch(() => refresh()); else { void api.submitTask(m.action.text).then(refresh).catch(() => refresh()); go('chat'); } } })),
     { group: 'ACTIONS', label: 'New chat', run: () => { void api.newConversation().then(refresh); setOpenConversationId(null); go('chat'); } },
     { group: 'ACTIONS', label: 'Feedback: note something that was hard to find', run: () => openPop('feedback') },
     { group: 'ACTIONS', label: 'Change theme', run: cycleTheme },
     { group: 'ACTIONS', label: labels ? 'Hide navigation labels' : 'Show navigation labels', run: toggleLabels },
     ...conversations.filter((c) => !isInternalConversation(c.title)).slice(0, 12).map((c) => ({ group: 'RECENT CHATS', label: c.title || c.preview || 'Untitled chat', run: () => { setOpenConversationId(c.id); go('chat'); } })),
-  ], [conversations, theme, labels]);
+  ], [conversations, theme, labels, snapshot]);
 
   const navButtons = rail.map((r) => (
     <button key={r.id} type="button" className="rail-btn" title={r.label} aria-label={r.label} aria-current={r.current ? 'page' : undefined} onClick={r.onClick}>

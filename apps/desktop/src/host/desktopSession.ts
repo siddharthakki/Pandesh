@@ -125,7 +125,8 @@ import { listVoiceStudioVoices, probeVoiceStudio, synthesizeVoiceStudio, voiceSt
 import { VoiceStudioService } from './voiceStudioService';
 import { KOKORO_BRITISH_VOICES, KokoroTtsEngine, kokoroPaths, parseKokoroVoice, probeKokoro, type KokoroPaths } from './kokoroTts';
 import { jarvisReply, parseJarvisCommand, resolveVoiceName, type JarvisCommand } from './jarvisCommands';
-import { ModelVoiceFlow, type ModelFlowPort } from './modelVoiceFlow';
+import { ModelVoiceFlow, adoptedHostSelection, type ModelFlowPort } from './modelVoiceFlow';
+import type { PhoneModelPort } from './mobileModel';
 import type { ModelSelectResultWire } from '../../../../src/core-client/CoreClient';
 import {
   probeDesktopLocalSpeechResponse,
@@ -319,6 +320,7 @@ export class DesktopSession {
   /** Build 249: Core's model choices; the menu and the pick check use them. */
   private modelChoices: DesktopModelChoices | null = null;
   private operatorSelectedModel: string | null = null;
+  private coreSelectionAdopted = false;
   /** The model Core is verifying/loading for a switch right now (shown in the menu as "loading"). */
   private modelLoadingRef: string | null = null;
   /** Voice/typed model commands over Core's one model selection service. */
@@ -2222,6 +2224,50 @@ export class DesktopSession {
       // An older Core without the route, or Core busy: the Ollama list stands, as before.
       this.modelChoices = null;
     }
+    await this.adoptCoreSelection();
+  }
+
+  /**
+   * Once per connect: the selection Core stored (its database survives a restart) is the truth; the host's own record follows it.
+   * selected-model.json stays as a mirror, and still serves an older Core that has no selection service.
+   */
+  private async adoptCoreSelection(): Promise<void> {
+    if (this.coreSelectionAdopted || !this.client) return;
+    try {
+      const core = await this.client.getModelSelection();
+      this.coreSelectionAdopted = true;
+      const next = adoptedHostSelection(core, this.operatorSelectedModel, AUTO_MODEL);
+      if (!next) return;
+      this.operatorSelectedModel = next;
+      writeSelectedModel(this.dataDir, next);
+      this.refreshProviderSoft();
+    } catch { /* an older Core, or Core busy: the mirror stands and the next refresh asks again */ }
+  }
+
+  /** The phone's model control: the same service, with the cloud rule (a phone never makes the first cloud choice). */
+  phoneModelPort(): PhoneModelPort {
+    const need = () => { if (!this.client) throw new Error('Pandesh Core is not connected'); return this.client; };
+    const convId = () => this.selectedConversationId ?? undefined;
+    return {
+      overview: async () => {
+        const [status, list] = await Promise.all([need().getModelSelection({ conversationId: convId() }), need().listModelSelection({ conversationId: convId() })]);
+        const loading = list.loading ?? this.modelLoadingRef;
+        return { status, selected: list.selected, loading, auto: list.auto.selectable, choices: list.choices.filter((c) => c.selectable && !c.advanced).map((c) => ({ ref: c.ref, label: this.modelLabelFrom(list, c.ref), loaded: c.loaded ?? false })) };
+      },
+      resolve: async (spoken) => ({ result: await need().resolveModel(spoken) }),
+      select: async (ref) => {
+        const r = await this.selectModelRaw(ref, 'mobile');
+        return { selected: ref, appliesTo: r && r.ok ? r.appliesTo : 'now', label: this.modelLabel(ref) };
+      },
+      restore: async () => ({ message: await this.modelFlow.restorePrevious() }),
+      cloudAllowed: (ref) => loadCloudSettings(this.dataDir).selectedModel === ref,
+    };
+  }
+
+  private modelLabelFrom(list: { choices: Array<{ ref: string; engine: string; model: string }>; engines: Array<{ id: string; label: string }> }, ref: string): string {
+    const c = list.choices.find((m) => m.ref === ref);
+    if (!c) return ref;
+    return `${c.model} on ${list.engines.find((e) => e.id === c.engine)?.label ?? c.engine}`;
   }
 
   /** Build 249: Core refuses this pick with a reason (null = Core accepts it, or Core could not say). */
@@ -2286,6 +2332,8 @@ export class DesktopSession {
         return { ...s, selectedLabel: this.modelLabel(s.selected) };
       },
       currentLabel: async () => this.modelLabel(this.operatorSelectedModel ?? AUTO_MODEL),
+      // The progress line reaches the screen as a status event (the final confirmation is the spoken result).
+      say: (line) => this.emit({ kind: 'status', at: nowIso(), summary: line, text: line }),
     };
   }
 
@@ -5912,6 +5960,7 @@ export class DesktopSession {
     }
     // Model: one service (Core), across every engine. Confirmed only after Core says the model is ready.
     if (command.kind === 'model_status') return this.modelFlow.describe();
+    if (command.kind === 'resource_status') return this.modelFlow.describeResources();
     if (command.kind === 'model_restore') { const said = await this.modelFlow.restorePrevious(); return jarvisReply(this.replyPersona(), said, said); }
     if (command.kind === 'model_answer') {
       const spoken = await this.modelFlow.answer(command.text);
