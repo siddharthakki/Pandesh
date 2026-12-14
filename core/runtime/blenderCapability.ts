@@ -114,6 +114,8 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
     if (op in OP_ALIASES) op = OP_ALIASES[op];
     if (o.op === 'save' || (op === '' && Object.keys(o).every((k) => k === 'new'))) { if (o.new === true) fresh = true; if (o.op === 'save' || o.new !== undefined) continue; }
     delete o.action;
+    // The object an op acts on, under other names (creative run cs8b: {op: "transform", target: "all"}).
+    if (o.object === undefined) for (const k of ['target', 'obj', 'object_name', 'objectName']) if (typeof o[k] === 'string' && o[k]) { o.object = o[k]; delete o[k]; break; }
     // Vectors and colours written as a string ("[0.4, 0.25, 0.15]", creative run cs6e) are the list they spell.
     for (const k of ['color', 'emission', 'location', 'rotation', 'scale', 'look_at', 'offset', 'center']) {
       const v = o[k];
