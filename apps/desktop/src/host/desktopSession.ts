@@ -2325,7 +2325,7 @@ export class DesktopSession {
         try {
           const r = await this.selectModelRaw(ref, 'voice');
           // "Loaded" only on proof: Core's warm-up answered, or the engines report the selected model loaded now.
-          const loaded = Boolean(r && r.ok && (r.verified === 'warmed' || r.verified === 'resident' || r.status.loaded.includes(r.status.selected)));
+          const loaded = Boolean(r && r.ok && (r.verified === 'warmed' || r.status.loaded.includes(r.status.selected)));
           return { ok: true as const, appliesTo: r && r.ok ? r.appliesTo : 'now', label: this.modelLabel(ref), loaded, cloud: !r };
         } catch (err) { return { ok: false as const, reason: err instanceof Error ? err.message : String(err) }; }
       },

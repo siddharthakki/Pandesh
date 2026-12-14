@@ -87,7 +87,7 @@ export interface SelectionStatus {
 }
 
 export type SelectResult =
-  | { ok: true; phase: 'ready' | 'stored'; verified: 'warmed' | 'resident' | 'listed' | 'deferred'; appliesTo: 'now' | 'next_turn'; changed: boolean; status: SelectionStatus; warmUpMs?: number }
+  | { ok: true; phase: 'ready' | 'stored'; verified: 'warmed' | 'listed' | 'deferred'; appliesTo: 'now' | 'next_turn'; changed: boolean; status: SelectionStatus; warmUpMs?: number }
   | { ok: false; phase: 'failed'; code: string; reason: string; status: SelectionStatus };
 
 export interface ModelSelectionDeps {
@@ -285,7 +285,7 @@ export class ModelSelectionService {
   }
 
   /** The verdict plus, when safe, a bounded 1-token warm-up through the engine adapter. Never writes state. */
-  async verify(ref: string, opts: { deferWarmUp?: boolean } = {}): Promise<{ ok: true; verified: 'warmed' | 'resident' | 'listed' | 'deferred'; ms?: number } | { ok: false; code: string; reason: string }> {
+  async verify(ref: string, opts: { deferWarmUp?: boolean } = {}): Promise<{ ok: true; verified: 'warmed' | 'listed' | 'deferred'; ms?: number } | { ok: false; code: string; reason: string }> {
     if (ref === AUTO_REF) {
       const c = await this.choices(true);
       return c.auto.selectable ? { ok: true, verified: 'listed' } : { ok: false, code: c.auto.code ?? 'auto_unavailable', reason: c.auto.reason ?? 'Auto has no model to choose' };
@@ -293,10 +293,6 @@ export class ModelSelectionService {
     const verdict = await (this.deps.check ?? ((r) => checkModelChoice(r)))(ref);
     if (!verdict.selectable) return { ok: false, code: verdict.code ?? 'not_selectable', reason: verdict.reason ?? `${ref} cannot be used` };
     if (opts.deferWarmUp) return { ok: true, verified: 'deferred' };
-    // Build 324 acceptance: a model its engine already reports loaded needed no 10 s warm-up. The engine's own loaded list is
-    // the proof ("resident"), the same evidence the status uses; anything else still answers one token first.
-    const listedNow = (await this.choices(true).catch(() => null))?.choices.find((m) => m.ref === ref);
-    if (listedNow?.loaded === true) return { ok: true, verified: 'resident' };
     const warm = this.deps.warmUp ? this.deps.warmUp : (r: string) => this.coordinatorWarmUp(r);
     let timer: NodeJS.Timeout | undefined;
     const bound = new Promise<WarmUpResult>((resolve) => { timer = setTimeout(() => resolve({ ok: false, code: 'load_timeout', reason: `${ref} did not answer within ${Math.round((this.deps.warmUpTimeoutMs ?? 180_000) / 1000)} s`, ms: this.deps.warmUpTimeoutMs ?? 180_000 }), this.deps.warmUpTimeoutMs ?? 180_000); timer.unref?.(); });
@@ -356,7 +352,7 @@ export class ModelSelectionService {
     if (changed) this.emit('model.selection.changed', ref, { ref, scope, scopeId, source: input.source, appliesTo: running ? 'next_turn' : 'now' });
     // "ready" means loaded: only a warm-up that answered proves it (Build 324, independent review). A model that is only
     // listed by its engine is selected, not loaded; the status reports loading/loaded from the engines themselves.
-    if (verified.verified === 'warmed' || verified.verified === 'resident') this.emit('model.ready', ref, { ref, scope, verified: verified.verified, ms: 'ms' in verified ? verified.ms : undefined });
+    if (verified.verified === 'warmed') this.emit('model.ready', ref, { ref, scope, verified: verified.verified, ms: 'ms' in verified ? verified.ms : undefined });
     return {
       ok: true, phase: running ? 'stored' : 'ready', verified: verified.verified, appliesTo: running ? 'next_turn' : 'now', changed,
       ...('ms' in verified && verified.ms !== undefined ? { warmUpMs: verified.ms } : {}), status: await this.status(ctx),

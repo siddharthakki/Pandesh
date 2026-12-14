@@ -15,7 +15,7 @@ const GEMMA = 'gemma4:26b-a4b-it-qat';
 
 function choices(extra: ModelChoiceEntry[] = [], list: string[] = [QWEN4, QWEN3, GEMMA]): ModelChoices {
   const all: Record<string, ModelChoiceEntry> = {
-    [QWEN4]: { ref: QWEN4, engine: 'llama-swap', model: 'strata-qwen4-35b-a3b-iq3xxs', selectable: true, loaded: residentQwen4, canSee: true },
+    [QWEN4]: { ref: QWEN4, engine: 'llama-swap', model: 'strata-qwen4-35b-a3b-iq3xxs', selectable: true, loaded: true, canSee: true },
     [QWEN3]: { ref: QWEN3, engine: 'ollama', model: QWEN3, selectable: true, loaded: false },
     [GEMMA]: { ref: GEMMA, engine: 'ollama', model: GEMMA, selectable: true, loaded: false },
   };
@@ -32,13 +32,12 @@ function choices(extra: ModelChoiceEntry[] = [], list: string[] = [QWEN4, QWEN3,
 let dir: string; let db: CoreDatabase;
 let list: string[]; let warm: WarmUpResult; let warmCalls: string[]; let verdictFor: Record<string, { selectable: boolean; code?: string; reason?: string }>;
 let events: string[];
-let residentQwen4 = false;
 let hardware: { gpu: { name: string; totalVramMb: number; freeVramMb: number } | null; ramTotalMiB: number; ramFreeMiB: number };
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'model-selection-'));
   db = openCoreDatabase(path.join(dir, 'core.db')).db;
   hardware = { gpu: { name: 'RTX 3090', totalVramMb: 24_576, freeVramMb: 4_000 }, ramTotalMiB: 65_536, ramFreeMiB: 30_000 };
-  residentQwen4 = false; list = [QWEN4, QWEN3, GEMMA]; warm = { ok: true, ms: 5 }; warmCalls = []; verdictFor = {}; events = [];
+  list = [QWEN4, QWEN3, GEMMA]; warm = { ok: true, ms: 5 }; warmCalls = []; verdictFor = {}; events = [];
 });
 afterEach(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -113,14 +112,6 @@ describe('select, verify, restore', () => {
     const s = await svc.status();
     expect(s.selected).toBe(GEMMA);
     expect(s.loaded).not.toContain(GEMMA);
-  });
-  it('ACCEPTANCE b324: a model its engine already reports loaded is selected without a warm-up (resident), and is ready', async () => {
-    residentQwen4 = true;
-    const svc = service();
-    const r = await svc.select({ ref: QWEN4, source: 'voice' });
-    expect(r).toMatchObject({ ok: true, verified: 'resident', changed: true });
-    expect(warmCalls).toEqual([]);
-    expect(events).toContain('model.ready');
   });
   it('precedence: task > conversation > default > Auto', async () => {
     const svc = service();
