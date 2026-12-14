@@ -486,6 +486,12 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
     const also = performed.length ? ` (${performed.join(', ')} did complete)` : '';
     return out('unknown', 'started_not_finished', `${unknownInv.length} call${unknownInv.length === 1 ? '' : 's'} of ${unknown.join(', ')} started and never reported back${also}, so it is not known whether ${unknownInv.length === 1 ? 'it' : 'they'} happened; check before repeating it`);
   }
+  // ProgressGuard (or the step ceiling) ended this turn: never success, whatever else ran. The engine records it as one pseudo-call.
+  const guardStop = calls.find((c) => c.tool === 'progress_guard');
+  if (guardStop) {
+    const info = (guardStop.args ?? {}) as { cause?: string; reason?: string };
+    return out(performed.length ? 'partial' : 'failed', String(info.cause ?? 'progress_guard_stopped'), `Pandesh stopped this turn: ${String(info.reason ?? 'it was not making progress')}`);
+  }
   if (input.unanswered) return out('failed', 'no_reply', legacy.reason);
   // Build 306 (live, Build 305): the file to summarise did not exist, the model wrote a note saying so, and the attempt ended
   // "completed". A requested input that was not found means the requested work was not done; a note about it is not the work.
