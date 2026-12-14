@@ -152,6 +152,11 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
       else if (ref && typeof ref === 'object') Object.assign(o, ref as Record<string, unknown>);
       delete o.material;
     }
+    // Outputs named by the op's name when no file was given (creative run cs6f: {op: "render_still", name: "chest_preview"}).
+    const stem = String(o.name ?? '').replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_');
+    if (op === 'render_still' && !o.output) o.output = `${stem || 'render'}.png`;
+    if (op === 'render_animation' && !o.output_dir) o.output_dir = `${stem || 'frames'}`;
+    if (op === 'export' && !o.path) o.path = `${stem || 'export'}.${String(o.format ?? 'glb').toLowerCase()}`;
     out.push({ ...o, op } as Op);
   }
   const orphan = [...defs.keys()].filter((n) => !used.has(n));
@@ -371,12 +376,7 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     const project = path.resolve(cwd, rawProject);
     if (resolveOpPaths([{ op: 'export', path: project }], cwd, [cwd], [])) return failure(`project ${project} is outside the selected folder ${cwd}`, 'blender_path');
     const norm = normalizeBlenderOps(Array.isArray(a.ops) ? a.ops : []);
-    if ('error' in norm) {
-      // What this refused call asked for stays wanted for the same project (each op with its own "op").
-      const asked = (Array.isArray(a.ops) ? a.ops : []).filter((o): o is Op => !!o && typeof o === 'object' && typeof (o as Op).op === 'string' && CARRIED_OPS.has(String((o as Op).op)));
-      if (asked.length && rawProject && cwd) { const k = `${ctx?.correlationId ?? 'default'}|${path.resolve(cwd, rawProject).toLowerCase()}`; const prev = carried.get(k) ?? []; carried.set(k, [...asked, ...prev.filter((p) => !asked.some((x) => opKey(x) === opKey(p)))]); }
-      return failure(`NOT DONE: ${norm.error}. Nothing ran in Blender.`, 'invalid_arguments');
-    }
+    if ('error' in norm) return failure(`NOT DONE: ${norm.error}. Nothing ran in Blender.`, 'invalid_arguments');
     const ops = norm.ops;
     if (norm.fresh) a.new = true;
     if (!ops.length || ops.length > MAX_OPS) return failure(`give 1 to ${MAX_OPS} operations (each an object with "op")`, 'invalid_arguments');
