@@ -1114,6 +1114,12 @@ export class CoreClient {
     return this.requestAsHost('/v1/models/choices', { query: { ref } });
   }
 
+  /** P7 job receipt: the receipt of an attempt, the receipts a chat shows, re-run checks, and the one sanitized report. */
+  async getAttemptReceipt(attemptId: string): Promise<Record<string, any>> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt`); }
+  async listConversationReceipts(conversationId: string): Promise<{ receipts: Array<Record<string, any>> }> { return this.requestAsHost(`/v1/conversations/${encodeURIComponent(conversationId)}/receipts`); }
+  async recheckAttemptReceipt(attemptId: string): Promise<Record<string, any>> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt/recheck`, { method: 'POST', body: {} }); }
+  async getAttemptReceiptReport(attemptId: string): Promise<{ state: string; markdown: string; retry: { eligible: boolean; summary?: string } }> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt/report`); }
+
   async getTaskOverview(limit = 20): Promise<{ tasks: TaskOverviewRow[] }> {
     return this.request('/v1/tasks/overview', { query: { limit } });
   }

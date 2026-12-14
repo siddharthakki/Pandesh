@@ -3528,6 +3528,11 @@ export class DesktopSession {
   async household(action: string, args: Record<string, unknown> = {}): Promise<unknown> {
     if (action === 'roomLead') return this.setRoomLead(args.connected !== false);
     const client = this.requireClient();
+    // P7 job receipts (core/runtime/turnReceipt.ts): read, re-run checks, and the one sanitized report.
+    if (action === 'receiptList') return client.listConversationReceipts(String(args.id ?? ''));
+    if (action === 'receiptGet') return client.getAttemptReceipt(String(args.id ?? ''));
+    if (action === 'receiptRecheck') return client.recheckAttemptReceipt(String(args.id ?? ''));
+    if (action === 'receiptReport') return client.getAttemptReceiptReport(String(args.id ?? ''));
     const id = encodeURIComponent(String(args.id ?? ''));
     const routes: Record<string, { path: string; method?: 'POST'; body?: Record<string, unknown> }> = {
       overview: { path: '/v1/household/overview' },
