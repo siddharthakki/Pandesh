@@ -7839,6 +7839,19 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // A cancelled turn is settled as cancelled (not failed): a failed Baat/Saath attempt is
     // eligible for Auto reroute, which would silently restart work the user stopped.
     const settleCancelled = () => {
+      // Directive P2 (Build 324 acceptance C1): a stopped turn gets its receipt too. CANCELLED, with whatever the turn
+      // had already done (read, written, changed) as evidence, so the person sees what happened before the stop.
+      try {
+        const cancelledReceipt = buildTurnReceipt({
+          db, attemptId, requestId, conversationId: conversationId || null, requestText: String(ctx.currentMessage ?? prompt ?? ''),
+          judged: { state: 'unknown', cause: 'cancelled', reason: 'stopped by the user', checks: [] }, cancelled: true, withheldClaims: 0, leadLine: false,
+          model: selectedModel, provider: cloudTarget?.provider ?? 'local', durationMs: Date.now() - startTime,
+        });
+        saveTurnReceipt(db, cancelledReceipt, null);
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_recorded', { state: cancelledReceipt.state, scope: cancelledReceipt.dimensions.scope.result, extras: cancelledReceipt.dimensions.scope.extras.length, pending: 0 }, actor);
+      } catch (err) {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_save_failed', { error: String((err as Error)?.message ?? err).slice(0, 300), stage: 'cancel' }, actor);
+      }
       try {
         mutateWithBroadcast(db, broadcaster, () => {
           settleCancelledAttempt(db, attemptId, { actor, fenceToken });
@@ -9824,9 +9837,13 @@ ${screenCorrection}`;
             if (receipt) saveTurnReceipt(db, receipt, assistantMessageRecord?.id ?? null);
           });
         });
-      } catch {}
+      } catch (err) {
+        // Review R.147: never silent. The reply and its receipt failed together; the event says so, and learning below
+        // reads the STORED receipt, so nothing is learned from a verdict that was not saved.
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_save_failed', { error: String((err as Error)?.message ?? err).slice(0, 300), stage: 'reply' }, actor);
+      }
     } else if (receipt) {
-      try { saveTurnReceipt(db, receipt, null); } catch { /* receipt is best effort without a conversation */ }
+      try { saveTurnReceipt(db, receipt, null); } catch (err) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_save_failed', { error: String((err as Error)?.message ?? err).slice(0, 300), stage: 'no_conversation' }, actor); }
     }
     if (receipt) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_recorded', { state: receipt.state, scope: receipt.dimensions.scope.result, extras: receipt.dimensions.scope.extras.length, pending: receipt.dimensions.scope.pending.length }, actor);
