@@ -31,6 +31,7 @@ describe('desktop host preferences', () => {
       kokoroVoice: 'bm_lewis',
       speechRate: 1,
       mobileAccess: 'lan',
+      setupCompletedAt: null,
     });
     const next = writeHostPreferences(dir, {
       firstCloseExplained: true,
