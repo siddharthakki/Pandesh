@@ -356,9 +356,18 @@ export function missingWanted(wanted: readonly WantedValue[], tabId: string, fie
     if (w.tabId !== tabId) continue;
     const hit = [...fields].find(([, f]) => squash(f.name) === squash(w.field));
     if (!hit) continue;
-    if (!squash(hit[1].value).includes(squash(w.text))) out.push({ ...w, ref: hit[0], holds: hit[1].value });
+    // Exactly the value: a field that holds it twice (mission-pkg23: "Test BuyerTest Buyer" after a retried type) is not as asked.
+    if (squash(hit[1].value) !== squash(w.text)) out.push({ ...w, ref: hit[0], holds: hit[1].value });
   }
   return out;
+}
+
+/** The value as a whole on the page: not inside a longer word or a repeat ("Test BuyerTest Buyer", "Test Buyers"). */
+function showsWhole(page: string, value: string): boolean {
+  const v = squash(value);
+  if (!v) return true;
+  const esc = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{N}])${esc}(?![\\p{L}\\p{N}])`, 'iu').test(page);
 }
 
 /**
@@ -369,9 +378,9 @@ export function missingWanted(wanted: readonly WantedValue[], tabId: string, fie
  */
 export function receiptVerification(sent: ReadonlyArray<{ field: string; text: string }>, files: readonly string[], pageText: string): { ok: boolean; coversObjective: boolean; checks: Array<{ name: string; ok: boolean; detail?: string }>; detail?: string } {
   const page = squash(pageText);
-  const checks = sent.map((s) => ({ name: `the page after sending shows ${s.field} "${s.text}"`, ok: page.includes(squash(s.text)) }));
-  for (const f of files) checks.push({ name: `the page after sending names the file ${f}`, ok: page.includes(squash(f)) });
-  const missing = sent.filter((s) => !page.includes(squash(s.text)));
+  const checks = sent.map((s) => ({ name: `the page after sending shows ${s.field} "${s.text}"`, ok: showsWhole(page, s.text) }));
+  for (const f of files) checks.push({ name: `the page after sending names the file ${f}`, ok: showsWhole(page, f) });
+  const missing = sent.filter((s) => !showsWhole(page, s.text));
   return missing.length
     ? { ok: true, coversObjective: false, checks, detail: `SENT, BUT NOT AS ASKED: the page after sending does not show ${missing.map((m) => `${m.field} "${m.text}"`).join(', ')}` }
     : { ok: true, coversObjective: true, checks };
@@ -1846,7 +1855,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         }
       }
       const send = () => (action === 'navigate' ? driver!.call('browser_navigate', { ...args, url: String(s.url) }, ctx?.signal)
-        : action === 'type' ? driver!.call('browser_type', { ...args, ref: String(s.ref ?? ''), text: String(s.text ?? ''), replace: s.replace === true }, ctx?.signal)
+        : action === 'type' ? driver!.call('browser_type', { ...args, ref: String(s.ref ?? ''), text: String(s.text ?? ''), replace: s.append !== true && s.replace !== false }, ctx?.signal)
           : driver!.call('browser_click', { ...args, ref: String(s.ref ?? ''), ...(testProfile() ? {} : { delivery_mode: 'foreground' }) }, ctx?.signal));
       let r = await send();
       if (action !== 'navigate' && isStale(r)) { const again = await freshRef(args, String(s.ref ?? '')); if (again) { s.ref = again; r = await send(); } }
@@ -1890,7 +1899,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
 
   const browserStepSchema = {
     type: 'array',
-    description: 'Steps in order. Each: {action: click|type|navigate|switch_tab|download|upload, ref: the element ref from operate_browser_read (e.g. "p3:12"; required for click, type, download and upload), name?: its visible name, text?: for type, replace?: true to replace the field, url?: for navigate (same site only), tab?: for switch_tab (the number or title from the tab list), file?: for upload (full path of a file in the selected folder; operate_browser_send only)}. download saves the linked file into the selected folder\'s "downloads" folder under its own name and reports path, size and SHA-256. To search a site, navigate straight to its results address (e.g. https://www.google.com/search?q=best+laptop) instead of typing and pressing Enter.',
+    description: 'Steps in order. Each: {action: click|type|navigate|switch_tab|download|upload, ref: the element ref from operate_browser_read (e.g. "p3:12"; required for click, type, download and upload), name?: its visible name, text?: for type, append?: true to add to the text already in the field (type otherwise replaces it), url?: for navigate (same site only), tab?: for switch_tab (the number or title from the tab list), file?: for upload (full path of a file in the selected folder; operate_browser_send only)}. download saves the linked file into the selected folder\'s "downloads" folder under its own name and reports path, size and SHA-256. To search a site, navigate straight to its results address (e.g. https://www.google.com/search?q=best+laptop) instead of typing and pressing Enter.',
     items: { type: 'object' },
   };
 

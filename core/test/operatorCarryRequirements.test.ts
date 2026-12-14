@@ -27,6 +27,14 @@ describe('values asked for, kept across a tool switch (mission-pkg16)', () => {
     expect(missingWanted(w, 'T1', fields)).toEqual([{ tabId: 'T1', field: 'Uploader name', text: 'Test Buyer', ref: 'p2:5', holds: '' }]);
     expect(missingWanted(w, 'T1', new Map([['p2:5', { name: 'Uploader name', value: 'Test  Buyer' }]]))).toEqual([]);
     expect(missingWanted(w, 'T2', fields)).toEqual([]);
+    // mission-pkg23: a retried type left the value twice in the field.
+    expect(missingWanted(w, 'T1', new Map([['p2:5', { name: 'Uploader name', value: 'Test BuyerTest Buyer' }]]))).toHaveLength(1);
+  });
+
+  it('a receipt that shows the value twice or inside a longer word does not show it as asked (mission-pkg23)', () => {
+    expect(receiptVerification([{ field: 'Uploader name', text: 'Test Buyer' }], [], 'Uploader: Test BuyerTest Buyer').coversObjective).toBe(false);
+    expect(receiptVerification([{ field: 'Uploader name', text: 'Test Buyer' }], [], 'Uploader: Test Buyers').coversObjective).toBe(false);
+    expect(receiptVerification([{ field: 'Uploader name', text: 'Test Buyer' }], [], 'Uploader: Test Buyer.').coversObjective).toBe(true);
   });
 
   it('checks the page after sending for every value that went in', () => {
@@ -128,6 +136,17 @@ describe.skipIf(!chromeInstalled || !!process.env.PANDESH_OPERATOR_CHROME_PROFIL
     expect(driver.posts).toEqual([{ uploader: 'Test Buyer', file: 'q4-2026-final.csv' }]);
     expect(sent.output).toContain('checked: the page after sending shows Uploader name "Test Buyer"');
     expect(sent.verification?.coversObjective).toBe(true);
+  });
+
+  it('a send retried after it stopped at the click types the value once, not twice (mission-pkg23)', async () => {
+    const { driver, file, run } = await setup();
+    const first = await run('operate_browser_send', { steps: [{ action: 'type', locator: { name: 'Uploader name', role: 'textbox' }, value: 'Test Buyer' }, { action: 'click', locator: { name: 'Upload report', role: 'button' } }], summary: 'Upload as Test Buyer' });
+    expect(first.status).toBe('failed');
+    expect(first.output).toMatch(/NOT sent: no file is chosen/);
+    const again = await run('operate_browser_send', { steps: [{ action: 'type', locator: { name: 'Uploader name', role: 'textbox' }, value: 'Test Buyer' }, { action: 'upload', file, locator: { name: 'Report file', role: 'button' } }, { action: 'click', locator: { name: 'Upload report', role: 'button' } }], summary: 'Upload as Test Buyer' });
+    expect(again.status, again.output).toBe('succeeded');
+    expect(driver.posts).toEqual([{ uploader: 'Test Buyer', file: 'q4-2026-final.csv' }]);
+    expect(again.verification?.coversObjective).toBe(true);
   });
 
   it('a receipt that does not show the sent value keeps the turn from counting as done, and says not to send again', async () => {
