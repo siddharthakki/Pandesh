@@ -217,8 +217,24 @@ export async function locateTarget(o: LocateOptions): Promise<LocateResult> {
     const whole = shrink > 1 ? write('whole', shrinkImage(img, shrink)) : o.shot;
     const first = await ask(whole, askPoint(o.target, 'This is a screenshot of one application window.'));
     if (typeof first === 'string') return { ok: false, reason: first, model, passes };
-    const p1 = point(first, img.width, img.height);
+    let p1 = point(first, img.width, img.height);
     passes.push(`whole window: ${p1 ? `(${Math.round(p1.x)}, ${Math.round(p1.y)})` : 'not found'} "${String(first.what ?? '').slice(0, 80)}"`);
+    // Shrunk, a small icon can vanish (measured 2026-12-14: Paint's unnamed Layers button was "not visible" in the 1018 px view
+    // of a 3056 px window). The window is then searched in overlapping full-resolution tiles, one look each, first hit wins.
+    if (!p1 && shrink > 1) {
+      const nx = Math.ceil(img.width / 1100); const ny = Math.ceil(img.height / 900);
+      const tw = Math.min(img.width, Math.ceil((img.width / nx) * 1.2)); const th = Math.min(img.height, Math.ceil((img.height / ny) * 1.2));
+      for (let ty = 0; ty < ny && !p1; ty++) for (let tx = 0; tx < nx && !p1; tx++) {
+        const x0 = Math.max(0, Math.min(img.width - tw, Math.round((tx * img.width) / nx - (tw - img.width / nx) / 2)));
+        const y0 = Math.max(0, Math.min(img.height - th, Math.round((ty * img.height) / ny - (th - img.height / ny) / 2)));
+        const tile = cropImage(img, x0, y0, tw, th);
+        const hit = await ask(write(`tile${tx}-${ty}`, tile), askPoint(o.target, 'This is a part of one application window.'));
+        if (typeof hit === 'string') return { ok: false, reason: hit, model, passes };
+        const q = point(hit, tile.width, tile.height);
+        passes.push(`tile ${tx + 1},${ty + 1}: ${q ? `(${Math.round(x0 + q.x)}, ${Math.round(y0 + q.y)})` : 'not found'}`);
+        if (q) p1 = { x: x0 + q.x, y: y0 + q.y };
+      }
+    }
     if (!p1) return { ok: false, reason: `the vision model does not see ${o.target} in the window (it sees: "${String(first.what ?? '').slice(0, 160)}")`, model, passes };
     // 2. A closer crop at full resolution around that answer; a wider one when the target is not in it.
     let p = p1;

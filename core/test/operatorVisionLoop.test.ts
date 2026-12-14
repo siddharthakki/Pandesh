@@ -71,6 +71,18 @@ describe('finding a target by its look', () => {
     expect(r.passes).toHaveLength(3);
     expect(fs.readdirSync(dir).filter((f) => f.startsWith('look-t1'))).toEqual(['look-t1-mark.png']);
   });
+  it('a small target lost in the shrunk whole-window view is found tile by tile (Paint Layers button, 2026-12-14)', async () => {
+    const big = path.join(dir, 'big.png');
+    // 2 px: shrunk by 3 it blurs to pink, which the fake model does not see as red.
+    fs.writeFileSync(big, encodePng(picture(3000, 1300, [[2100, 1000, 2, RED]])));
+    const r = await locateTarget({ shot: big, target: 'the tiny red dot', inspect: redFinder(), workDir: dir });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.passes[0]).toMatch(/whole window: not found/);
+    expect(r.passes.some((p) => /^tile /.test(p))).toBe(true);
+    expect(Math.abs(r.x - 2101)).toBeLessThanOrEqual(3);
+    expect(Math.abs(r.y - 1001)).toBeLessThanOrEqual(3);
+  });
   it('refuses when the target is not visible', async () => {
     const empty = path.join(dir, 'e.png');
     fs.writeFileSync(empty, encodePng(picture(600, 400, [[10, 10, 20, BLUE]])));
