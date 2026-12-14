@@ -267,6 +267,8 @@ export interface ResolveContext {
   budgetTokens?: number;
   /** Minimum relevance for a skill to be selected (default 0.6, any shared word). */
   minScore?: number;
+  /** Adjusts a skill's relevance score before the threshold (e.g. by how its earlier uses ended). Must stay small: it ranks, it never makes an unrelated skill relevant. */
+  adjustScore?: (skill: SkillManifest, score: number) => number;
 }
 
 export type SkillDecision =
@@ -338,7 +340,7 @@ export function resolveSkills(registry: SkillRegistry, ctx: ResolveContext): Res
     score += skill.taskClasses.filter(c => taskClasses.includes(c)).length * 2;
     if (skill.intents.some(i => ctx.intent.toLowerCase().includes(i.toLowerCase()))) score += 4;
     score += { builtin: 0.5, user: 0.3, workspace: 0.2, untrusted: 0 }[skill.trust];
-    if (score > (ctx.minScore ?? 0.6)) scored.push({ skill, score });
+    if (score > (ctx.minScore ?? 0.6)) scored.push({ skill, score: ctx.adjustScore ? ctx.adjustScore(skill, score) : score });
   }
 
   scored.sort((a, b) => b.score - a.score || a.skill.id.localeCompare(b.skill.id));

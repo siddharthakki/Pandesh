@@ -19,6 +19,8 @@ import { CoreDatabaseFailedError } from '../db/preflight';
 
 let dir: string;
 const latest = MIGRATIONS[MIGRATIONS.length - 1].version;
+/** The schema before the last migration (version numbers may have gaps). */
+const previous = MIGRATIONS[MIGRATIONS.length - 2].version;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'migration-safety-')); });
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -48,8 +50,8 @@ describe('schema upgrade safety', () => {
     const backups = fs.readdirSync(path.join(dir, 'migration-backups')).filter((f) => f.endsWith('.db'));
     expect(backups).toHaveLength(1);
     const backup = path.join(dir, 'migration-backups', backups[0]);
-    expect(backups[0]).toContain(`schema${latest - 1}`);
-    expect(schemaOf(backup)).toBe(latest - 1);
+    expect(backups[0]).toContain(`schema${previous}`);
+    expect(schemaOf(backup)).toBe(previous);
     const copy = new DatabaseSync(backup, { readOnly: true });
     expect(copy.prepare("SELECT title FROM conversations WHERE id = 'conv_keep'").get()).toEqual({ title: 'keep me' });
     expect(Object.values(copy.prepare('PRAGMA quick_check').get() as object)[0]).toBe('ok');
@@ -73,7 +75,7 @@ describe('schema upgrade safety', () => {
     openCoreDatabase(file, { keepBackups: 2 }).db.close();
     const left = fs.readdirSync(backups).sort();
     expect(left).toHaveLength(2);
-    expect(left.some((n) => n.startsWith(`core-schema${latest - 1}-`))).toBe(true);
+    expect(left.some((n) => n.startsWith(`core-schema${previous}-`))).toBe(true);
     expect(left).toContain('core-schema100-2026-01-01T00-00-00-000Z.db');
   });
 
@@ -84,7 +86,7 @@ describe('schema upgrade safety', () => {
     const before = fs.readFileSync(file);
     expect(() => openCoreDatabase(file)).toThrow(CoreDatabaseFailedError);
     expect(() => openCoreDatabase(file)).toThrow(/could not take a verified backup.*Nothing was migrated/);
-    expect(schemaOf(file)).toBe(latest - 1);
+    expect(schemaOf(file)).toBe(previous);
     expect(fs.readFileSync(file).equals(before)).toBe(true);
   });
 
@@ -105,7 +107,7 @@ describe('schema upgrade safety', () => {
     // Rollback in place: the upgraded database is replaced by the backup, which an older build reads as its own.
     for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${file}${suffix}`, { force: true });
     fs.copyFileSync(preMigrationBackup!, file);
-    expect(schemaOf(file)).toBe(latest - 1);
+    expect(schemaOf(file)).toBe(previous);
     const rolledBack = new DatabaseSync(file, { readOnly: true });
     expect(rolledBack.prepare("SELECT title FROM conversations WHERE id = 'conv_keep'").get()).toEqual({ title: 'keep me' });
     rolledBack.close();

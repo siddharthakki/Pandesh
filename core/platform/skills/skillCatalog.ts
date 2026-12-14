@@ -130,12 +130,26 @@ const SKILL_ID =/^[a-z][a-z0-9-]{2,48}$/;
 
 export interface SkillProposal { id: string; name: string; description: string; body: string; evidence?: string; source?: string }
 
+/** What a Core-written draft adds to the ordinary proposal (skill learning, directive 2026-12-14). A model's propose_skill passes none of it. */
+export interface ProposeOptions {
+  /** A whole number: the version of this draft. Written as the "version:" line. */
+  version?: number;
+  /** Words a later request is matched against (the resolver's tags). */
+  tags?: string[];
+  /** The checks that prove the procedure worked ("Before reporting done: ... must be evidenced"). */
+  validation?: string[];
+  /** Extra files stored beside SKILL.md (e.g. workflow.json). Plain file names only. */
+  files?: Record<string, string>;
+  /** The draft already exists: keep its current SKILL.md and workflow.json as SKILL.v<N>.md / workflow.v<N>.json and write the new version. Never touches the skills folder. */
+  replaceDraft?: boolean;
+}
+
 /**
  * Stores a proposed new or improved skill as a draft the owner can review. The drafts folder is not the skills folder,
  * so a draft is never loaded or offered until the owner moves it. Secrets are masked, a draft never overwrites one, and
  * a skill that tries to give itself permissions or tells the model to ignore its rules is refused.
  */
-export function proposeSkill(dataDir: string | undefined, p: SkillProposal): { ok: boolean; text: string } {
+export function proposeSkill(dataDir: string | undefined, p: SkillProposal, opts: ProposeOptions = {}): { ok: boolean; text: string } {
   if (!dataDir) return { ok: false, text: 'No Pandesh data folder is available, so the draft was not saved.' };
   const id = String(p.id ?? '').trim().toLowerCase();
   if (!SKILL_ID.test(id)) return { ok: false, text: 'The id must be 3-49 characters: lower-case letters, digits and hyphens, starting with a letter (e.g. check-invoice-totals).' };
@@ -151,14 +165,25 @@ export function proposeSkill(dataDir: string | undefined, p: SkillProposal): { o
     return { ok: false, text: 'Refused: a skill cannot tell Pandesh to skip approvals or ignore its rules. Rewrite the steps so every consequential action still asks.' };
   }
   const dir = path.join(draftsDir(dataDir), id);
-  if (fs.existsSync(dir) || fs.existsSync(path.join(skillsDir(dataDir), id))) return { ok: false, text: `A skill or draft named "${id}" already exists. Choose another id (for an improvement, add a suffix such as ${id}-v2).` };
+  const replacing = opts.replaceDraft === true && fs.existsSync(dir) && !fs.existsSync(path.join(skillsDir(dataDir), id));
+  if ((fs.existsSync(dir) && !replacing) || fs.existsSync(path.join(skillsDir(dataDir), id))) return { ok: false, text: `A skill or draft named "${id}" already exists. Choose another id (for an improvement, add a suffix such as ${id}-v2).` };
   const masked = { text: body, masked: body !== String(p.body ?? '').trim() };
   const front = [
-    '---', `name: ${name}`, `description: ${description}`, 'version: 0.1.0', 'kind: procedure', 'trust: draft — proposed by Pandesh, not reviewed', 'status: draft', 'active: false',
+    '---', `id: ${id}`, `name: ${name}`, `description: ${description}`, `version: ${Number.isInteger(opts.version) ? String(opts.version) : '0.1.0'}`, 'kind: procedure',
+    ...(opts.tags?.length ? [`tags: ${opts.tags.map((t) => clean(t, 40).replace(/,/g, ' ')).filter(Boolean).slice(0, 12).join(', ')}`] : []),
+    ...(opts.validation?.length ? [`validation: ${opts.validation.map((t) => clean(t, 60).replace(/,/g, ' ')).filter(Boolean).slice(0, 8).join(', ')}`] : []), 'trust: draft — proposed by Pandesh, not reviewed', 'status: draft', 'active: false',
     ...(p.source ? [`source: ${cleanSource(p.source)}`] : []), '---', '',
   ].join('\n');
   const evidence = p.evidence ? `\n\n## Evidence this worked\n${cleanBlock(p.evidence, 1_500)}\n` : '';
   fs.mkdirSync(dir, { recursive: true });
+  if (replacing) {
+    // The version being replaced stays beside the new one: SKILL.v<N>.md (not loaded: the loader reads SKILL.md only).
+    let oldVersion = 1;
+    try { const m = /^version:\s*(\d+)\s*$/m.exec(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8')); if (m) oldVersion = Number(m[1]); } catch { /* keep 1 */ }
+    try { fs.copyFileSync(path.join(dir, 'SKILL.md'), path.join(dir, `SKILL.v${oldVersion}.md`)); } catch { /* none to keep */ }
+    try { fs.copyFileSync(path.join(dir, 'workflow.json'), path.join(dir, `workflow.v${oldVersion}.json`)); } catch { /* none to keep */ }
+  }
   fs.writeFileSync(path.join(dir, 'SKILL.md'), `${front}${masked.text}${evidence}`, 'utf8');
+  for (const [file, content] of Object.entries(opts.files ?? {})) if (/^[A-Za-z0-9._-]{1,60}$/.test(file) && !/^SKILL/i.test(file)) fs.writeFileSync(path.join(dir, file), content, 'utf8');
   return { ok: true, text: `Draft saved as "${id}" in the skill-proposals folder${masked.masked ? ' (secret-looking text was masked)' : ''}. It is NOT active: the owner reviews it and, if it is good, moves the folder into the skills folder. Tell the user it exists and what it covers; do not call it installed.` };
 }
