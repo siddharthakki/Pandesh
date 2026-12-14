@@ -27,10 +27,15 @@ export const STEPS: ReadonlyArray<{ id: StepId; label: string }> = [
   { id: 'pc', label: 'This PC' }, { id: 'engine', label: 'Model engine' }, { id: 'workspace', label: 'Workspace and privacy' }, { id: 'ready', label: 'Ready check' },
 ];
 
-/** Opens on start when no usable model is chosen, or the person never finished (or skipped) setup. */
-export function shouldShowWizard(r: SetupReadiness | null, setupCompletedAt: string | null): boolean {
+/** Opens on start when no usable model is chosen, or a brand-new profile has not done setup. A working existing install is never interrupted. */
+export function shouldShowWizard(r: SetupReadiness | null, setupCompletedAt: string | null, isNewProfile: boolean): boolean {
   if (!r) return false;
-  return !r.model.usable || !setupCompletedAt;
+  return !r.model.usable || (setupCompletedAt === null && isNewProfile);
+}
+
+/** An existing profile whose model does not work goes straight to the engine step; everyone else starts with This PC. */
+export function initialStep(r: SetupReadiness | null, isNewProfile: boolean): StepId {
+  return r && !r.model.usable && !isNewProfile ? 'engine' : 'pc';
 }
 
 export function nextStep(step: StepId): StepId { const i = STEPS.findIndex((s) => s.id === step); return STEPS[Math.min(i + 1, STEPS.length - 1)].id; }

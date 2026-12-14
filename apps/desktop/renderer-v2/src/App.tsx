@@ -19,7 +19,7 @@ import { Workspace, type SpaceId } from './Workspaces';
 import { Connections } from './Connections';
 import { Settings } from './Settings';
 import { FirstRun } from './FirstRun';
-import { shouldShowWizard, type SetupReadiness } from './firstRunModel';
+import { initialStep, shouldShowWizard, type SetupReadiness, type StepId } from './firstRunModel';
 import { Bots } from './Bots';
 import { Room } from './Room';
 import { StopAll } from './StopAll';
@@ -59,12 +59,12 @@ export function App() {
   // Build 265: Pandesh opens on the Stage (its home). Chat, Work and Settings are one click away from its menu.
   const [stageOpen, setStageOpen] = useState(true);
   // First-run setup: opens once per start when no usable model is chosen or setup was never finished; Settings reopens it.
-  const [firstRun, setFirstRun] = useState<{ readiness: SetupReadiness | null } | null>(null);
+  const [firstRun, setFirstRun] = useState<{ readiness: SetupReadiness | null; step?: StepId } | null>(null);
   const firstRunChecked = useRef(false);
   useEffect(() => {
     if (snapshot?.coreState !== 'connected' || firstRunChecked.current) return;
     firstRunChecked.current = true;
-    Promise.resolve().then(() => api.getSetupReadiness()).then(({ readiness, setupCompletedAt }) => { if (shouldShowWizard(readiness, setupCompletedAt)) setFirstRun({ readiness }); }).catch(() => undefined);
+    Promise.resolve().then(() => api.getSetupReadiness()).then(({ readiness, setupCompletedAt, isNewProfile }) => { if (shouldShowWizard(readiness, setupCompletedAt, isNewProfile)) setFirstRun({ readiness, step: initialStep(readiness, isNewProfile) }); }).catch(() => undefined);
   }, [snapshot?.coreState]);
   const [stageWake, setStageWake] = useState<{ id: number } | null>(null);
   const stageOpenRef = useRef(false); stageOpenRef.current = stageOpen;
@@ -330,7 +330,7 @@ export function App() {
         )}
 
         {!stageOpen && pops}
-        {firstRun && <FirstRun initial={firstRun.readiness} onClose={() => { setFirstRun(null); refresh(); }} />}
+        {firstRun && <FirstRun initial={firstRun.readiness} startStep={firstRun.step} onClose={() => { setFirstRun(null); refresh(); }} />}
       </div>
 
       {stageOpen && <LiveStage snapshot={snapshot} refresh={refresh} overview={overview} wakeTurn={stageWake} onVoiceBusy={setVoiceBusy} needs={needs}

@@ -267,7 +267,7 @@ export interface DesktopApi {
   /** Build 249: Home's System panel (systemModel.ts reads it). */
   getDashboard(): Promise<import('./systemModel').DashboardData>;
   /** First-run setup (firstRunModel.ts reads it): Core's readiness plus whether the person finished setup. */
-  getSetupReadiness(): Promise<{ readiness: import('./firstRunModel').SetupReadiness; setupCompletedAt: string | null }>;
+  getSetupReadiness(): Promise<{ readiness: import('./firstRunModel').SetupReadiness; setupCompletedAt: string | null; isNewProfile: boolean }>;
   markSetupComplete(done: boolean): Promise<{ setupCompletedAt: string | null }>;
   /** Creates Documents\Pandesh and returns its path (the wizard's suggested workspace). */
   createDefaultWorkspaceFolder(): Promise<string>;

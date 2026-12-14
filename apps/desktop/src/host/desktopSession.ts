@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { isNewProfile, migrationStamp, shouldMigrateSetup } from './setupProfile';
 import { modelMissingMessage, noEngineMessage, noModelMessage, noVisionModelMessage } from './setupMessages';
 import * as crypto from 'node:crypto';
 import * as os from 'node:os';
@@ -318,6 +319,9 @@ export class DesktopSession {
   /** Build 249: Core's model choices; the menu and the pick check use them. */
   private modelChoices: DesktopModelChoices | null = null;
   private operatorSelectedModel: string | null = null;
+  /** The saved model choice as this start found it (setup wizard: a profile with none and no conversations is new). */
+  private selectedModelAtStart: string | null = null;
+  private newProfile: boolean | null = null;
   /** Build 242: Core's measured-routing mode, read once per connect. Only the Auto label follows it; no stored pick changes. */
   private autoRouting: 'off' | 'shadow' | 'on' = 'off';
   private coreState: DesktopSnapshot['coreState'] = 'starting';
@@ -472,6 +476,7 @@ export class DesktopSession {
     this.workspaceActivity = new WorkspaceActivityLog(path.join(this.dataDir, 'workspace-activity', 'activities.json'));
     this.recentWorkspaces = readRecentWorkspaces(this.dataDir);
     this.operatorSelectedModel = readSelectedModel(this.dataDir);
+    this.selectedModelAtStart = this.operatorSelectedModel;
     // A free cloud model the user picked (and consented to at pick time) stays the chat model across a restart. Before
     // this, the provider restarted as local while the stored pick remained, so the v2 menu showed the cloud model as
     // selected, chats ran locally, and choosing a local model could not clear it (owner test, 2026-11-12).
@@ -3465,13 +3470,24 @@ export class DesktopSession {
   }
 
   /** First-run setup: Core's readiness for the model, folder and speech state the app has now, plus whether setup was completed. */
-  async getSetupReadiness(): Promise<{ readiness: Record<string, unknown>; setupCompletedAt: string | null }> {
+  async getSetupReadiness(): Promise<{ readiness: Record<string, unknown>; setupCompletedAt: string | null; isNewProfile: boolean }> {
     const readiness = await this.requireClient().getSetupReadiness({
       model: this.operatorSelectedModel ?? null,
       workspace: this.folder,
       voice: this.localSpeechResponse?.blocker === '' ? 'ready' : this.localSpeechResponse ? 'missing' : 'unknown',
     });
-    return { readiness, setupCompletedAt: readHostPreferences(this.dataDir).setupCompletedAt };
+    // Decided once per start, from the first call (the app's own start): later choices and chats must not flip it.
+    if (this.newProfile === null) {
+      let conversationCount = 0;
+      try { conversationCount = (await this.listConversations(true)).length; } catch { conversationCount = 1; /* cannot tell: treat as existing */ }
+      this.newProfile = isNewProfile({ selectedModelAtStart: this.selectedModelAtStart, conversationCount });
+    }
+    let setupCompletedAt = readHostPreferences(this.dataDir).setupCompletedAt;
+    const usable = Boolean((readiness as { model?: { usable?: boolean } }).model?.usable);
+    if (shouldMigrateSetup({ modelUsable: usable, setupCompletedAt, newProfile: this.newProfile })) {
+      setupCompletedAt = writeHostPreferences(this.dataDir, { setupCompletedAt: migrationStamp() }).setupCompletedAt;
+    }
+    return { readiness, setupCompletedAt, isNewProfile: this.newProfile };
   }
 
   /** Creates `Documents\Pandesh` (a fixed path under the user's own profile; no input) and returns it, for the setup wizard. */

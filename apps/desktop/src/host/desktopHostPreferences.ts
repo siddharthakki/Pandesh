@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseKokoroVoice } from './kokoroTts';
+import { parseSetupCompletedAt } from './setupProfile';
 
 export interface DesktopHostPreferences {
   /** Explained that closing the window keeps reminders running in the tray. */
@@ -124,7 +125,7 @@ export function readHostPreferences(dataDir: string): DesktopHostPreferences {
       kokoroVoice: parseKokoroVoice(raw.kokoroVoice),
       speechRate: raw.speechRate === undefined ? 1 : parseSpeechRate(raw.speechRate),
       mobileAccess: raw.mobileAccess === 'off' || raw.mobileAccess === 'tailscale' ? raw.mobileAccess : 'lan',
-      setupCompletedAt: typeof raw.setupCompletedAt === 'string' && !Number.isNaN(Date.parse(raw.setupCompletedAt)) ? raw.setupCompletedAt : null,
+      setupCompletedAt: parseSetupCompletedAt(raw.setupCompletedAt),
     };
   } catch {
     return { ...DEFAULTS };

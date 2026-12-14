@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { PRIVACY_POINTS, STEPS, canFinish, engineSummaries, hardwareLines, modelOffers, nextStep, noEngineHelp, prevStep, readyRows, shouldShowWizard, speedNote, type SetupReadiness } from '../renderer-v2/src/firstRunModel';
+import { initialStep, PRIVACY_POINTS, STEPS, canFinish, engineSummaries, hardwareLines, modelOffers, nextStep, noEngineHelp, prevStep, readyRows, shouldShowWizard, speedNote, type SetupReadiness } from '../renderer-v2/src/firstRunModel';
 
 const base = (over: Partial<SetupReadiness> = {}): SetupReadiness => ({
   at: '', verdict: 'not_ready',
@@ -15,12 +15,22 @@ describe('first-run wizard model', () => {
     expect(prevStep('ready')).toBe('workspace'); expect(prevStep('pc')).toBe('pc');
   });
 
-  it('opens when no usable model is chosen or setup was never finished, not otherwise', () => {
+  it('opens for an unusable model or a new profile; a working existing install is never interrupted', () => {
     const usable = base({ model: { selected: 'qwen3:4b', usable: true, auto: false } });
-    expect(shouldShowWizard(null, null)).toBe(false);
-    expect(shouldShowWizard(base(), '2026-12-14T00:00:00Z')).toBe(true);
-    expect(shouldShowWizard(usable, null)).toBe(true);
-    expect(shouldShowWizard(usable, '2026-12-14T00:00:00Z')).toBe(false);
+    expect(shouldShowWizard(null, null, true)).toBe(false);
+    expect(shouldShowWizard(base(), '2026-12-14T00:00:00Z', false)).toBe(true);
+    expect(shouldShowWizard(usable, null, true)).toBe(true); // new profile
+    expect(shouldShowWizard(usable, null, false)).toBe(false); // existing, working, no record yet
+    expect(shouldShowWizard(usable, '2026-12-14T00:00:00Z', true)).toBe(false);
+    expect(shouldShowWizard(base(), null, false)).toBe(true); // existing, model not usable
+  });
+
+  it('an existing profile with an unusable model starts at the engine step; others at This PC', () => {
+    const usable = base({ model: { selected: 'x', usable: true, auto: false } });
+    expect(initialStep(base(), false)).toBe('engine');
+    expect(initialStep(base(), true)).toBe('pc');
+    expect(initialStep(usable, true)).toBe('pc');
+    expect(initialStep(null, false)).toBe('pc');
   });
 
   it('"use existing" offers Core\'s own ref, so the existing selection API accepts it', () => {

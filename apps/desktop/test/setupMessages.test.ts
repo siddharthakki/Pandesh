@@ -38,3 +38,35 @@ describe('setupCompletedAt preference', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+import { isNewProfile, migrationStamp, shouldMigrateSetup } from '../src/host/setupProfile';
+
+describe('setup wizard profile decisions', () => {
+  it('a profile is new only with no saved model choice and no conversation', () => {
+    expect(isNewProfile({ selectedModelAtStart: null, conversationCount: 0 })).toBe(true);
+    expect(isNewProfile({ selectedModelAtStart: 'qwen3:4b', conversationCount: 0 })).toBe(false);
+    expect(isNewProfile({ selectedModelAtStart: null, conversationCount: 3 })).toBe(false);
+  });
+
+  it('existing profile + usable model + no record: migrated once, a second start writes nothing', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-setup-mig-'));
+    try {
+      const start = () => {
+        const cur = readHostPreferences(dir).setupCompletedAt;
+        if (shouldMigrateSetup({ modelUsable: true, setupCompletedAt: cur, newProfile: false })) writeHostPreferences(dir, { setupCompletedAt: migrationStamp() });
+        return readHostPreferences(dir).setupCompletedAt;
+      };
+      const first = start();
+      expect(first).toMatch(/^migrated:\d{4}-\d\d-\d\dT/);
+      const mtime = fs.statSync(path.join(dir, 'host-preferences.json')).mtimeMs;
+      expect(start()).toBe(first);
+      expect(fs.statSync(path.join(dir, 'host-preferences.json')).mtimeMs).toBe(mtime);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('never migrates a new profile, an unusable model or an existing record', () => {
+    expect(shouldMigrateSetup({ modelUsable: true, setupCompletedAt: null, newProfile: true })).toBe(false);
+    expect(shouldMigrateSetup({ modelUsable: false, setupCompletedAt: null, newProfile: false })).toBe(false);
+    expect(shouldMigrateSetup({ modelUsable: true, setupCompletedAt: 'migrated:2026-12-14T00:00:00.000Z', newProfile: false })).toBe(false);
+  });
+});

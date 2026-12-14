@@ -10,9 +10,9 @@ import {
  * First-run wizard: This PC, Model engine, Workspace and privacy, Ready check. Reads Core's readiness, picks a model
  * through the existing selectModel call and the workspace through the existing folder calls. It installs nothing.
  */
-export function FirstRun({ initial, onClose }: { initial: SetupReadiness | null; onClose: (completed: boolean) => void }) {
+export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: SetupReadiness | null; startStep?: StepId; onClose: (completed: boolean) => void }) {
   const panel = useRef<HTMLDivElement | null>(null);
-  const [step, setStep] = useState<StepId>('pc');
+  const [step, setStep] = useState<StepId>(startStep);
   const [r, setR] = useState<SetupReadiness | null>(initial);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
