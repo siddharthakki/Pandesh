@@ -1315,6 +1315,15 @@ export class CoreClient {
     return this.requestAsHost(`/v1/scheduled-tasks/${encodeURIComponent(taskId)}/write-grant`, { method: 'DELETE' });
   }
 
+  /** Skills (host-only): the catalog, one skill's detail, its actions, the learning mode and the voice commands' Core side. */
+  async skillsCatalog(): Promise<unknown> { return this.requestAsHost('/v1/skills/catalog'); }
+  async skillInspect(id: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/item/${encodeURIComponent(id)}/inspect`); }
+  async skillAction(id: string, action: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/item/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, { method: 'POST', body: { confirm: true } }); }
+  async skillRestore(recycleId: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/recycle/${encodeURIComponent(recycleId)}/restore`, { method: 'POST', body: {} }); }
+  async skillsSetMode(mode: string): Promise<unknown> { return this.requestAsHost('/v1/skills/learning/mode', { method: 'PATCH', body: { mode } }); }
+  async skillsNextTurn(body: { skillId?: string; useLast?: boolean; conversationId?: string | null }): Promise<{ ok: boolean; skillId?: string; name?: string; reason?: string }> { return this.requestAsHost('/v1/skills/next-turn', { method: 'POST', body }); }
+  async skillsLearnLast(conversationId: string | null): Promise<{ ok: boolean; id?: string; name?: string; steps?: number; version?: number; message: string }> { return this.requestAsHost('/v1/skills/learn-last', { method: 'POST', body: { conversationId } }); }
+
   /** The user-configured daily brief routine, or null when it was never set up. */
   async getDailyBriefRoutine(): Promise<{ routine: DailyBriefRoutine | null }> {
     return this.request('/v1/assistant/routine/daily-brief');

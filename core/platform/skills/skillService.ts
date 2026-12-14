@@ -9,7 +9,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { SkillRegistry, resolveSkills, MAX_SKILL_FILE_CHARS, type ResolvedSkills } from './skillRuntime';
+import { SkillRegistry, compileSkills, resolveSkills, MAX_SKILL_FILE_CHARS, type ResolvedSkills } from './skillRuntime';
 import { loadSkillDirectory, registerBuiltinSkills, type SkillLoadReport } from './skillSources';
 import type { CoreDatabase } from '../../db/connection';
 import { allSkillRecords, successRate } from './skillLedger';
@@ -62,7 +62,7 @@ export function resetSkillCache(): void { cache.clear(); }
 export interface SkillSelection { resolved: ResolvedSkills; ids: string[]; guidance: string }
 
 /** The skills that fit this request, as text for the turn. Null when none fit (the common case costs nothing). */
-export async function selectSkillsForTurn(dataDir: string | undefined, request: string, opts: { workspaceOpen?: boolean; browserAvailable?: boolean; db?: CoreDatabase } = {}): Promise<SkillSelection | null> {
+export async function selectSkillsForTurn(dataDir: string | undefined, request: string, opts: { workspaceOpen?: boolean; browserAvailable?: boolean; db?: CoreDatabase; forceId?: string | null } = {}): Promise<SkillSelection | null> {
   const loaded = await loadUserSkills(dataDir);
   // The built-in procedures (not the behaviours that run by themselves) compete with the owner's and the learned skills.
   const registry = new SkillRegistry();
@@ -83,6 +83,16 @@ export async function selectSkillsForTurn(dataDir: string | undefined, request: 
     maxSkills: 2,
     budgetTokens: 900,
   });
+  // The owner said "use the skill X" for this turn: it goes first, whatever its score. A skill that asks for a capability still never loads (nothing is granted here).
+  const forced = opts.forceId ? registry.get(opts.forceId) : undefined;
+  if (forced && forced.kind !== 'host-hook' && forced.requires.capabilities.length === 0 && !resolved.selected.some((s) => s.id === forced.id)) {
+    resolved.selected.unshift(forced);
+    resolved.compiled = compileSkills(resolved.selected, 900);
+    resolved.compiledTokens = Math.ceil(resolved.compiled.length / 3.5);
+  } else if (forced && resolved.selected.some((s) => s.id === forced.id)) {
+    resolved.selected.sort((a, b) => (a.id === forced.id ? -1 : b.id === forced.id ? 1 : 0));
+    resolved.compiled = compileSkills(resolved.selected, 900);
+  }
   if (resolved.selected.length === 0) return null;
   const list = resolved.selected.map((s) => `- ${s.id}: ${s.description.replace(/\s+/g, ' ').slice(0, 160)}`).join('\n');
   const steps = resolved.selected.map((s) => (s.trust === 'user' ? workflowGuidanceFrom(path.join(skillsDir(dataDir ?? ''), s.id), s.id) : null)).filter(Boolean).join('\n\n');

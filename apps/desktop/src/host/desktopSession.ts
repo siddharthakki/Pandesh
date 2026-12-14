@@ -125,6 +125,7 @@ import { listVoiceStudioVoices, probeVoiceStudio, synthesizeVoiceStudio, voiceSt
 import { VoiceStudioService } from './voiceStudioService';
 import { KOKORO_BRITISH_VOICES, KokoroTtsEngine, kokoroPaths, parseKokoroVoice, probeKokoro, type KokoroPaths } from './kokoroTts';
 import { jarvisReply, parseJarvisCommand, resolveModelQuery, resolveVoiceName, type JarvisCommand } from './jarvisCommands';
+import { SkillCommandRunner, type SkillClient } from './skillCommandRunner';
 import {
   probeDesktopLocalSpeechResponse,
   synthesizeDesktopSpeech,
@@ -2832,7 +2833,7 @@ export class DesktopSession {
     this.modelNote = null;
     // Build 260: "switch to Qwen", "switch your voice to Butler", "turn on Jarvis mode": fixed patterns, decided here, never
     // by the model. They change a setting the person could change in the menus, so Plan only does not hold them back.
-    const jarvis = staged.length === 0 ? parseJarvisCommand(text) : null;
+    const jarvis = staged.length === 0 ? (this.skillAnswer(text) ?? parseJarvisCommand(text)) : null;
     if (jarvis) return this.handleJarvisCommand(text, jarvis, clientOrigin);
     // Attachments change what the message means: skip the keyword shortcuts (reminders, weather) that would drop them.
     const shortcut = staged.length === 0 ? parseEverydayIntent(text) : null;
@@ -3685,6 +3686,41 @@ export class DesktopSession {
     if (connected && r.token) fs.writeFileSync(file, JSON.stringify({ pairingToken: r.token, createdAt: new Date().toISOString() }), { mode: 0o600 });
     if (!connected) fs.rmSync(file, { force: true });
     return { lead: r.lead };
+  }
+
+  /**
+   * The Skills section's allowlisted actions (host-only Core routes; nothing here grants a permission).
+   * catalog | inspect {id} | action {id, action: enable|disable|promote|demote|delete|export} | restore {recycleId} | setMode {mode}
+   */
+  async skills(action: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    const client = this.requireClient();
+    const id = String(args.id ?? '');
+    switch (action) {
+      case 'catalog': return client.skillsCatalog();
+      case 'inspect': return client.skillInspect(id);
+      case 'action': {
+        const what = String(args.action ?? '');
+        if (!['enable', 'disable', 'promote', 'demote', 'delete', 'export'].includes(what)) throw new Error(`unknown skill action "${what}"`);
+        return client.skillAction(id, what);
+      }
+      case 'restore': return client.skillRestore(String(args.recycleId ?? ''));
+      case 'setMode': return client.skillsSetMode(String(args.mode ?? ''));
+      default: throw new Error(`unknown skills action "${action}"`);
+    }
+  }
+
+  // ---- skill commands (spoken or typed; see skillCommands.ts and skillCommandRunner.ts) ----------------------------------
+
+  private readonly skillRunner = new SkillCommandRunner({
+    client: () => this.requireClient() as unknown as SkillClient,
+    conversationId: () => this.selectedConversationId ?? this.voiceConversationId ?? null,
+    openSkills: (filter) => this.emit({ kind: 'open_skills', at: nowIso(), summary: filter === 'today' ? 'Opening Skills: learned today' : 'Opening Skills', skillsFilter: filter }),
+  });
+
+  /** While a skill question is open (2 minutes), "yes", "no" or a pick from the list answers it; anything else drops the question. */
+  private skillAnswer(text: string): JarvisCommand | null {
+    const answer = this.skillRunner.answerFor(text);
+    return answer ? { kind: 'skill', command: answer } : null;
   }
 
   /** Standing write permission: folder routines and their grant state (host-only Core routes). */
@@ -5775,6 +5811,7 @@ export class DesktopSession {
   }
 
   private async runJarvisCommand(command: JarvisCommand): Promise<string> {
+    if (command.kind === 'skill') return this.skillRunner.run(command.command);
     if (command.kind === 'persona') {
       this.setVoiceSettings({ persona: command.on ? 'butler' : 'standard' });
       const now = this.replyPersona();

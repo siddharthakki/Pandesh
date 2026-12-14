@@ -120,6 +120,8 @@ export interface ActivityEvent {
   kind: string; at: string; conversationId?: string; messageRole?: string; attemptId?: string; eventType?: string; toolName?: string; summary: string; text?: string;
   /** For `navigate`: the place the assistant asked this window to open (navigate_to). */
   navigation?: { id: string; destination: string; target: string; label: string; surface: 'v2' | 'classic' };
+  /** For `open_skills`: the filter the host asked the Skills section to show ("today"). */
+  skillsFilter?: string;
   /** For `workshop_command`: a view command Core asked the Workshop to carry out (confirm with confirmWorkshopCommand). */
   workshopCommand?: WorkshopCommandEvent;
   /** For `workshop_changed` / `workshop_progress`: which workshop, and the real stage reported. */
@@ -270,6 +272,8 @@ export interface DesktopApi {
   getAssistantBrief(options?: { external?: boolean }): Promise<Brief>;
   retryCoreConnection(): Promise<Snapshot | null>;
   household(action: string, args?: Record<string, unknown>): Promise<unknown>;
+  /** The Skills section: catalog, inspect, enable/disable, promote/demote, delete/restore, export, learning mode. */
+  skills(action: string, args?: Record<string, unknown>): Promise<unknown>;
   openExternalUrl(url: string): Promise<{ opened: boolean }>;
   /** Writes text to the clipboard from the host. The app window grants pages no clipboard permission, so
    *  `navigator.clipboard` is refused there. */

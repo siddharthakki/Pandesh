@@ -42,6 +42,8 @@ export interface SkillWorkflow {
   /** The active skill this draft would replace. */
   supersedes?: string;
   promotion: { offers: number };
+  /** Set when the ledger sent an active skill back to a draft because it kept failing; cleared when it is turned on again. */
+  needsRepair?: { at: string; reason: string };
 }
 
 export type SkillLocation = 'draft' | 'skill';
@@ -225,18 +227,18 @@ export interface MoveResult { ok: boolean; detail: string }
 export async function promoteLearned(dataDir: string, id: string): Promise<MoveResult> {
   const from = path.join(draftsDir(dataDir), id);
   const w = readWorkflowFile(from);
-  if (!w) return { ok: false, detail: `"${id}" is not a learned draft` };
+  if (!fs.existsSync(path.join(from, 'SKILL.md'))) return { ok: false, detail: `"${id}" is not a draft` };
   let text = '';
   try { text = fs.readFileSync(path.join(from, 'SKILL.md'), 'utf8'); } catch { return { ok: false, detail: 'the draft has no SKILL.md' }; }
   const parsed = await parseSkillMarkdown(text, { source: 'user', origin: from, trust: 'user' });
   if (!parsed.ok) return { ok: false, detail: parsed.reason };
-  if (parsed.skill.requires.capabilities.length || w.requires.length) return { ok: false, detail: 'a learned skill must not ask for capabilities' };
+  if (parsed.skill.requires.capabilities.length || (w?.requires.length ?? 0)) return { ok: false, detail: 'a learned skill must not ask for capabilities' };
   if (parsed.skill.flags.some((f) => f.severity === 'block')) return { ok: false, detail: 'the draft was blocked by the directive scanner' };
   const to = path.join(skillsDir(dataDir), id);
   if (fs.existsSync(to)) return { ok: false, detail: `a skill named "${id}" is already active` };
   fs.mkdirSync(skillsDir(dataDir), { recursive: true });
   // A draft that replaces an active learned skill takes its old files along as versions and removes the old folder.
-  if (w.supersedes) {
+  if (w?.supersedes) {
     const old = path.join(skillsDir(dataDir), w.supersedes);
     const oldWorkflow = readWorkflowFile(old);
     if (oldWorkflow) {
@@ -245,19 +247,22 @@ export async function promoteLearned(dataDir: string, id: string): Promise<MoveR
     }
   }
   fs.renameSync(from, to);
+  if (w?.needsRepair) { const { needsRepair: _cleared, ...rest } = w; writeJson(path.join(to, WORKFLOW_FILE), rest); }
   resetSkillCache();
   return { ok: true, detail: `"${id}" is now an active skill` };
 }
 
 /** Active → draft, for a learned skill that keeps failing. The owner's own skills (no workflow.json) are never touched. */
-export function demoteLearned(dataDir: string, id: string): MoveResult {
+export function demoteLearned(dataDir: string, id: string, why: 'manual' | 'ledger' = 'manual'): MoveResult {
   const from = path.join(skillsDir(dataDir), id);
-  if (!readWorkflowFile(from)) return { ok: false, detail: `"${id}" is not a learned skill` };
+  const w = readWorkflowFile(from);
+  if (!w) return { ok: false, detail: `"${id}" is not a learned skill` };
   let to = path.join(draftsDir(dataDir), id);
   for (let n = 2; fs.existsSync(to) && n < 50; n++) to = path.join(draftsDir(dataDir), `${id}-demoted${n}`);
   if (fs.existsSync(to)) return { ok: false, detail: 'no free draft name' };
   fs.mkdirSync(draftsDir(dataDir), { recursive: true });
   fs.renameSync(from, to);
+  if (why === 'ledger') writeJson(path.join(to, WORKFLOW_FILE), { ...w, needsRepair: { at: new Date().toISOString(), reason: 'it failed more often than it worked' } });
   resetSkillCache();
   return { ok: true, detail: `"${id}" went back to a draft` };
 }
