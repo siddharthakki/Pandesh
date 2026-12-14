@@ -130,7 +130,7 @@ describe('steps described by their look', () => {
  * A fake cua-driver for one app window (pid 5150, window 88, 800x600 at screen 100,50). Its captures are real PNG files: a red
  * square at (400, 300) before the click; after a click the square turns blue (or, with opts.dialog, a dialog window opens).
  */
-function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: boolean } = {}) {
+function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: boolean; ignoresBackground?: boolean } = {}) {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const win = { window_id: 88, pid: 5150, app_name: 'CustomApp.exe', title: 'Untitled - CustomApp', z_index: 3, bounds: { x: 100, y: 50, width: 800, height: 600 } };
   const dlg = { window_id: 99, pid: 5150, app_name: 'CustomApp.exe', title: 'CustomApp', z_index: 5, bounds: { x: 300, y: 200, width: 300, height: 150 } };
@@ -158,7 +158,7 @@ function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: 
       if (name === 'run_steps') {
         const step = (args.steps as Array<{ tool: string; args: Record<string, unknown> }>)[0];
         if (step.tool === 'click' && step.args.name && opts.noSuchName) return { text: '', structured: { ok: false, steps: [{ index: 0, ok: false, message: `no element "${String(step.args.name)}" in window 88` }] }, isError: false };
-        if (step.tool === 'click' && step.args.x !== undefined) clicked = true;
+        if (step.tool === 'click' && step.args.x !== undefined && (!opts.ignoresBackground || step.args.delivery_mode === 'foreground')) clicked = true;
         return { text: '', structured: { ok: true, steps: [{ index: 0, ok: true }] }, isError: false };
       }
       return { text: '', structured: {}, isError: false };
@@ -192,6 +192,16 @@ describe('operate_act: capture, look, click inside the authorized window, look a
     expect(r.verification?.coversObjective).toBe(true);
     const names = r.verification!.checks.map((x) => x.name);
     expect(names).toEqual(expect.arrayContaining(['the point is inside the authorized window', 'the click was delivered', 'the window changed after the click', 'the window shows: the square is selected']));
+    expect(r.verification!.checks.find((x) => x.name === 'the window changed after the click')).toMatchObject({ ok: true });
+  });
+
+  it('a background click that changed nothing is sent once more in the foreground (Paint Layers, run v2 2026-12-14)', async () => {
+    const { a, d } = await opened({ ignoresBackground: true });
+    const r = await a.run(call('operate_act', { app: 'customapp', steps: [{ action: 'click', look: 'the red square' }] }), ctx);
+    expect(r.status).toBe('succeeded');
+    const sent = clicks(d).map((c) => (c.args.steps as Array<{ args: Record<string, unknown> }>)[0].args.delivery_mode ?? 'background');
+    expect(sent).toEqual(['background', 'foreground']);
+    expect(r.output).toMatch(/clicked again in the foreground/);
     expect(r.verification!.checks.find((x) => x.name === 'the window changed after the click')).toMatchObject({ ok: true });
   });
 

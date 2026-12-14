@@ -1156,29 +1156,39 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       && sx >= w.bounds.x && sx < w.bounds.x + w.bounds.width && sy >= w.bounds.y && sy < w.bounds.y + w.bounds.height);
     if (covering) return fail(`that point of ${g.app}'s window is covered by another window ("${String(covering.title ?? '').slice(0, 60)}"), so a click could land there; nothing was clicked`, model);
     checks.push({ name: 'the point is inside the authorized window', ok: true, detail: `(${loc.x}, ${loc.y}) of ${W}x${H} in "${String(win.title ?? '')}" (pid ${g.pid}, window ${win.window_id})` });
-    const r = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, foreground_fallback: true, steps: [{ tool: 'click', args: { x: loc.x, y: loc.y, ...(cap.structured.capture_id ? { capture_id: cap.structured.capture_id } : {}) } }] }, signal, 60_000);
-    const report = ((r.structured.steps ?? []) as Array<{ ok?: boolean; message?: string }>)[0];
-    const delivered = !r.isError && r.structured.ok !== false && report?.ok !== false;
-    checks.push({ name: 'the click was delivered', ok: delivered, ...(delivered ? {} : { detail: String(report?.message ?? r.text).slice(0, 200) }) });
-    if (!delivered) return fail(`the click was not delivered: ${String(report?.message ?? r.text).slice(0, 200)}`, model);
-    // A fresh observation: which window is in front now, what changed in the pixels, and (when asked) what it shows.
-    await new Promise((res) => setTimeout(res, 800));
-    const front = await liveWindow(g, signal);
-    const newFront = typeof front !== 'string' && Number(front.window_id) !== Number(win.window_id) ? front : null;
+    // The click, then a fresh observation: which window is in front, what changed in the pixels. A background click that
+    // changed nothing at all is a verified no-op (run v2 2026-12-14: Paint's Layers toggle ignored it five times while the
+    // driver said ok): it is sent once more in the foreground, the driver's own escalation, and observed again.
     const after = path.join(visionDir, `look-${stamp}-after.png`);
-    const shotOf = newFront ?? win;
-    const ac = await driver!.call('get_window_state', { pid: g.pid, window_id: shotOf.window_id, include_accessibility_tree: false, screenshot_out_file: after, max_image_dimension: 0 }, signal, 30_000).catch(() => null);
     let changeText = 'the window could not be captured again';
-    let changed = Boolean(newFront);
-    if (ac && !ac.isError && fs.existsSync(after)) {
-      try {
-        const a = decodePng(fs.readFileSync(before)); const b = decodePng(fs.readFileSync(after));
-        const whole = newFront ? null : changedFraction(a, b);
-        const near = newFront ? null : changedFraction(a, b, { x: loc.x - 80, y: loc.y - 80, w: 160, h: 160 });
-        if (whole !== null) { changed = whole > 0; changeText = `${(whole * 100).toFixed(2)} % of the window and ${((near ?? 0) * 100).toFixed(1)} % around the point changed`; }
-      } catch { changeText = 'the captures could not be compared'; }
+    let changed = false;
+    let newFront: WindowRow | null = null;
+    for (const mode of ['background', 'foreground'] as const) {
+      const args = { x: loc.x, y: loc.y, ...(mode === 'background' && cap.structured.capture_id ? { capture_id: cap.structured.capture_id } : {}), ...(mode === 'foreground' ? { delivery_mode: 'foreground' } : {}) };
+      const r = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, ...(mode === 'background' ? { foreground_fallback: true } : {}), steps: [{ tool: 'click', args }] }, signal, 60_000);
+      const report = ((r.structured.steps ?? []) as Array<{ ok?: boolean; message?: string }>)[0];
+      const delivered = !r.isError && r.structured.ok !== false && report?.ok !== false;
+      checks.push({ name: mode === 'background' ? 'the click was delivered' : 'the click was sent again in the foreground', ok: delivered, ...(delivered ? {} : { detail: String(report?.message ?? r.text).slice(0, 200) }) });
+      if (!delivered) return fail(`the click was not delivered: ${String(report?.message ?? r.text).slice(0, 200)}`, model);
+      await new Promise((res) => setTimeout(res, 800));
+      const front = await liveWindow(g, signal);
+      newFront = typeof front !== 'string' && Number(front.window_id) !== Number(win.window_id) ? front : null;
+      const ac = await driver!.call('get_window_state', { pid: g.pid, window_id: (newFront ?? win).window_id, include_accessibility_tree: false, screenshot_out_file: after, max_image_dimension: 0 }, signal, 30_000).catch(() => null);
+      changed = Boolean(newFront);
+      changeText = 'the window could not be captured again';
+      if (ac && !ac.isError && fs.existsSync(after)) {
+        try {
+          const a = decodePng(fs.readFileSync(before)); const b = decodePng(fs.readFileSync(after));
+          const whole = newFront ? null : changedFraction(a, b);
+          const near = newFront ? null : changedFraction(a, b, { x: loc.x - 80, y: loc.y - 80, w: 160, h: 160 });
+          if (whole !== null) { changed = whole > 0; changeText = `${(whole * 100).toFixed(2)} % of the window and ${((near ?? 0) * 100).toFixed(1)} % around the point changed`; }
+        } catch { changeText = 'the captures could not be compared'; }
+      }
+      if (newFront) changeText = `a new window is in front now: "${String(newFront.title ?? '')}"`;
+      if (changed || !(ac && !ac.isError)) break;
+      if (mode === 'background') checks.push({ name: 'the background click changed nothing', ok: true, detail: changeText });
     }
-    if (newFront) changeText = `a new window is in front now: "${String(newFront.title ?? '')}"`;
+    if (checks.some((c) => c.name === 'the click was sent again in the foreground')) changeText += ' (the background click changed nothing, so it was clicked again in the foreground)';
     checks.push({ name: 'the window changed after the click', ok: changed, detail: changeText });
     let expectMet: boolean | undefined;
     let expectText = '';
