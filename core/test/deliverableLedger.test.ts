@@ -205,3 +205,21 @@ describe('Build 252: a JavaScript library name is not a deliverable', () => {
     expect(namedOutputFiles('Create app.js that prints hello')).toContain('app.js');
   });
 });
+
+describe('a named file in a named folder (Notepad pass I, 2026-12-13)', () => {
+  it('expects the file in that folder, not anywhere', async () => {
+    const { namedOutputFiles, folderNamedFor } = await import('../runtime/deliverableLedger');
+    const req = "Open Notepad. Type 'How are you?', save the new tab as a new text file in D:\\Projects\\Pandesh\\.tmp\\cu-test\\passI named how-are-you-i.txt, and reopen it to check the text.";
+    expect(namedOutputFiles(req)).toEqual(['D:/Projects/Pandesh/.tmp/cu-test/passI/how-are-you-i.txt']);
+    expect(folderNamedFor('Save it as gruss.txt in D:\\x\\run19, then open it again', 'gruss.txt')).toBe('D:\\x\\run19');
+    expect(folderNamedFor('Create report.md with the totals', 'report.md')).toBeNull();
+    expect(namedOutputFiles('Write the summary to out/report.csv')).toEqual(['out/report.csv']);
+  });
+});
+
+describe('full Windows paths are named outputs (mission run 2026-12-13)', () => {
+  it('expects both files of a PDF → Excel → Word request, and not the PDF it reads', () => {
+    const req = 'Read the order list in D:\\x\\fixtures\\orders.pdf. Put its items into a new Excel workbook with an Amount column and a Total row, and save it as D:\\x\\chat\\orders-m5.xlsx. Then write a short Word report D:\\x\\chat\\orders-m5.docx that states how many items the order has. Reopen both files and check them.';
+    expect(namedOutputFiles(req)).toEqual(['D:/x/chat/orders-m5.xlsx', 'D:/x/chat/orders-m5.docx']);
+  });
+});

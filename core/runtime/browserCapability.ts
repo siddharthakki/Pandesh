@@ -134,7 +134,7 @@ export function createBrowserCapabilityAdapter(options: BrowserCapabilityOptions
     {
       name: 'inspect_page',
       description:
-        `Host-managed browser inspection of a real page. Pass either a repository-relative path such as index.html, or a live URL on this machine (http://127.0.0.1:<port>/... or http://localhost:<port>/...) to open an app that is already running. Optional viewportWidth/viewportHeight (use ~1280 desktop and ~390 mobile) and steps (click/fill/wait/focus/key). Screenshots are written under ${BROWSER_OUTPUT_DIR}. Do not install browsers or npm packages, and do not search for browser executables.`,
+        `Host-managed browser inspection of a real page. Pass either a repository-relative path such as index.html, or a live URL on this machine (http://127.0.0.1:<port>/... or http://localhost:<port>/...) to open an app that is already running. Optional viewportWidth/viewportHeight (use ~1280 desktop and ~390 mobile) and steps (click/fill/wait/focus/key). Screenshots are written under ${BROWSER_OUTPUT_DIR}. It is a private check of how a page looks and behaves (web development): it keeps no tabs and saves no downloads. When the user asks for work in Chrome or their browser (tabs, forms to submit, files to download or upload), use operate_browser_open instead, also for pages on this PC. Do not install browsers or npm packages, and do not search for browser executables.`,
       parameters: {
         type: 'object',
         properties: {

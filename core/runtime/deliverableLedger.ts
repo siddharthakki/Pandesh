@@ -18,7 +18,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const EXT = 'md|markdown|txt|csv|tsv|json|jsonl|xlsx?|docx?|pptx?|pdf|html?|xml|ya?ml|toml|ini|log|js|mjs|cjs|ts|tsx|jsx|py|ps1|bat|sh|sql|css|png|jpe?g|gif|webp|svg|zip';
-const FILE_TOKEN = new RegExp(`(?<![\\w/\\\\:.-])((?:[\\w.-]+[\\\\/])*[\\w][\\w.-]*\\.(?:${EXT}))(?![\\w/-])`, 'gi');
+// A full Windows path ("D:\\data\\out.xlsx") is one token too (mission run 2026-12-13: two requested outputs written as full paths
+// were never expected, and a turn that produced neither was recorded complete).
+const FILE_TOKEN = new RegExp(`(?<![\\w/\\\\:.-])((?:[A-Za-z]:[\\\\/])?(?:[\\w.-]+[\\\\/])*[\\w][\\w.-]*\\.(?:${EXT}))(?![\\w/-])`, 'gi');
 // A verb, not part of a file name or path: "Rename draft.txt to final.txt" has no output verb (everyday tasks 2026-11-24:
 // "draft" in draft.txt made final.txt an expected new file, and a correct rename was reported "Missing: final.txt").
 const OUTPUT_VERB = /(?<![\\/.\w-])(create|creates|created|write|writes|save|saves|produce|produces|generate|generates|make|makes|export|exports|output|store|put|build|draft|compose)\b(?![\w-]*\.\w)/i;
@@ -48,6 +50,18 @@ export interface LedgerResult {
 }
 
 /** Output files the request names. Exported for tests. */
+/** The folder a sentence puts a named file in ("in <folder> named <file>", "<file> in <folder>"), or null. */
+export function folderNamedFor(sentence: string, fileName: string): string | null {
+  const name = fileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const folder = String.raw`((?:[A-Za-z]:[\\/]|\.{0,2}[\\/])?[\w.\\/-]*[\w-])`;
+  const before = new RegExp(`\\b(?:in|into|to)\\s+(?:the\\s+)?(?:folder\\s+)?${folder}\\s+(?:folder\\s+)?(?:named|called|as)\\s+[\`"']?${name}`, 'i').exec(sentence);
+  const after = new RegExp(`${name}[\`"']?\\s+(?:in|into)\\s+(?:the\\s+)?(?:folder\\s+)?${folder}(?=[\\s,.;:!?)]|$)`, 'i').exec(sentence);
+  const hit = (before ?? after)?.[1];
+  // Only a folder written as a path ("D:\x\passI", "out/reports"); "in this", "in my" are words, not folders.
+  if (!hit || !/[\\/]/.test(hit) || /\.[A-Za-z0-9]{1,5}$/.test(hit)) return null;
+  return hit;
+}
+
 export function namedOutputFiles(requestText: string): string[] {
   const found: string[] = [];
   for (const sentence of requestText.split(/(?<=[.!?])\s+|\n+/)) {
@@ -72,11 +86,31 @@ export function namedOutputFiles(requestText: string): string[] {
         const before = part.slice(Math.max(0, (m.index ?? 0) - 40), m.index ?? 0);
         const lastOf = (re: RegExp) => { let at = -1; for (const x of before.matchAll(re)) at = x.index ?? -1; return at; };
         if (lastOf(INPUT_WORDS) > lastOf(/\b(?:into|to|as|named|called)\b/gi)) continue;
-        if (!found.includes(token)) found.push(token);
+        // "save it in D:\x\passI named y.txt" / "save y.txt in D:\x\passI": the deliverable is that folder's y.txt, not a y.txt
+        // anywhere (Notepad pass I, 2026-12-13: saved one folder up and the turn was recorded complete).
+        const withFolder = !token.includes('/') ? folderNamedFor(sentence, m[1]) : null;
+        const entry = withFolder ? `${withFolder.replace(/\\/g, '/').replace(/\/$/, '')}/${token}` : token;
+        if (!found.includes(entry)) found.push(entry);
       }
     });
   }
   return found.slice(0, 12);
+}
+
+/**
+ * The exact text the request asks one named text file to hold ("Type 'How are you?', save it ... named x.txt"), or null.
+ * Only one named .txt/.md output and one quoted text right after a typing verb: anything looser is not checked
+ * (Notepad pass Y, 2026-12-13: the file held "How are you?8How are you?8" and the turn was recorded complete).
+ */
+export function requestedFileText(requestText: string): { file: string; text: string } | null {
+  const files = namedOutputFiles(requestText);
+  if (files.length !== 1 || !/\.(?:txt|md)$/i.test(files[0])) return null;
+  const quote = /\b(?:type|types|typing|write|writes|enter|with the text|with text|containing|that says|saying)\s*:?\s*(?:"([^"\n]{1,200})"|“([^”\n]{1,200})”|'([^'\n]{1,200})'(?!\w)|‘([^’\n]{1,200})’)/gi;
+  const hits = [...requestText.matchAll(quote)].map((m) => m[1] ?? m[2] ?? m[3] ?? m[4]);
+  // Any other quoted text in the request makes "which text" ambiguous: not checked.
+  const quotedAll = requestText.match(/"[^"\n]+"|“[^”\n]+”|(?<!\w)'[^'\n]+'(?!\w)|‘[^’\n]+’/g) ?? [];
+  if (hits.length !== 1 || quotedAll.length !== 1 || !hits[0].trim()) return null;
+  return { file: files[0], text: hits[0] };
 }
 
 /** "one analysis for each file in inbox": how many outputs, and the folder that decides it. Exported for tests. */
@@ -132,6 +166,12 @@ export function deliverableLedger(input: LedgerInput): LedgerResult {
     const ok = freshAndNonEmpty(exact, turnStartMs)
       || (bare && written.some((w) => path.basename(w).toLowerCase() === token.toLowerCase() && isInside(w, workspace) && freshAndNonEmpty(w, turnStartMs)));
     mark(token, ok);
+    const want = requestedFileText(input.requestText);
+    if (ok && want && want.file === token) {
+      const file = freshAndNonEmpty(exact, turnStartMs) ? exact : written.find((w) => path.basename(w).toLowerCase() === token.toLowerCase() && isInside(w, workspace)) ?? exact;
+      let held = ''; try { held = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''); } catch { /* unreadable: counts as different */ }
+      mark(`${token} holds exactly "${want.text}"${held.trim() === want.text.trim() ? '' : ` (it holds "${held.slice(0, 80)}")`}`, held.trim() === want.text.trim());
+    }
   }
 
   // 2. One output per input file.

@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CuaDriverClient, createOperatorCapabilityAdapter, drawingArea, freshDocumentTitle, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
+import { CuaDriverClient, LINK_ACTION, explorerRequestRefusal, splitAppArguments, TEST_CHROME_FLAGS, createOperatorCapabilityAdapter, describeStep, drawingArea, forbiddenStepReason, freshDocumentTitle, newTabsSince, normalizeBrowserSteps, resolveBrowserTarget, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
 import { groupsForText } from '../runtime/chatToolSelection';
 
 describe('drawing in Paint (owner run 2026-12-03)', () => {
@@ -141,6 +141,13 @@ describe('operating Windows apps through cua-driver (task 15)', () => {
     for (const app of ['powershell', 'cmd.exe', 'regedit', 'KeePassXC', 'Pandesh']) {
       expect((await a.run(call('operate_open_app', { app }), ctx() as never)).resultCategory, app).toBe('operator_app_forbidden');
     }
+    // A browser is never opened as a desktop window (chat run 2026-12-13: a window opened in the user's own Chrome).
+    for (const app of ['excel', 'Microsoft Word', 'powerpnt.exe']) {
+      expect((await a.run(call('operate_open_app', { app }), ctx() as never)).resultCategory, app).toBe('operator_use_office');
+    }
+    for (const app of ['chrome', 'Google Chrome', 'msedge.exe', 'Firefox']) {
+      expect((await a.run(call('operate_open_app', { app }), ctx() as never)).resultCategory, app).toBe('operator_use_browser');
+    }
     const own = createOperatorCapabilityAdapter({ driver: fakeDriver({ title: 'Pandesh — approvals' }), dataDir: os.tmpdir() });
     expect((await own.run(call('operate_open_app', { app: 'notepad' }), ctx() as never)).resultCategory).toBe('operator_app_forbidden');
   });
@@ -247,5 +254,112 @@ describe('operating Windows apps through cua-driver (task 15)', () => {
     await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
     const r = await a.run(call('operate_read', { app: 'notepad' }), ctx() as never);
     expect(r.output).toMatch(/BEGIN UNTRUSTED APP CONTENT/);
+  });
+});
+
+describe('step aliases the model invents (runs 2026-12-13)', () => {
+  it('"element" names the control, so the click is not an unnamed icon', async () => {
+    const d = fakeDriver();
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: os.tmpdir() });
+    expect((await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never)).status).toBe('succeeded');
+    const r = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', element: 'File', role: 'MenuItem' }] }), ctx() as never);
+    expect(r.status).toBe('succeeded');
+    expect(JSON.stringify(d.calls.filter((c) => c.name === 'run_steps').map((c) => c.args))).toContain('"name":"File"');
+  });
+  it('a JSON array written as a string is the key list, and set_text is typing', async () => {
+    const d = fakeDriver();
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: os.tmpdir() });
+    await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
+    await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'set_text', text: 'hi' }, { action: 'key', keys: '["tab"]' }] }), ctx() as never);
+    const sent = JSON.stringify(d.calls.filter((c) => c.name === 'run_steps').map((c) => c.args));
+    expect(sent).toContain('"tool":"type_text"');
+    expect(sent).toMatch(/"keys":\["tab"\]|"key":"tab"/);
+  });
+});
+
+describe('Chrome tabs and File Explorer steps (live runs 2026-12-13)', () => {
+  it('a new tab is one no earlier address accounts for, each address counted once', () => {
+    const before = ['http://shop.test/upload?decoy=1', 'http://shop.test/'];
+    const rows = [{ url: 'http://shop.test/upload?decoy=1' }, { url: 'http://shop.test/' }, { url: 'http://shop.test/' }, { url: 'http://shop.test/files' }];
+    expect(newTabsSince(before, rows).map((r) => r.url)).toEqual(['http://shop.test/', 'http://shop.test/files']);
+    // A tab of the same site that existed before is never new, however its id was minted.
+    expect(newTabsSince(before, rows.slice(0, 2))).toEqual([]);
+    expect(newTabsSince([], [{ url: 'about:blank' }])).toHaveLength(1);
+  });
+
+  it('the test Chrome gets a local DevTools port so the driver attaches without a consent prompt', () => {
+    expect(TEST_CHROME_FLAGS).toContain('--remote-debugging-port=0');
+  });
+
+  it('open_folder, select and rename are File Explorer steps', () => {
+    expect(forbiddenStepReason({ action: 'open_folder', text: 'C:\\work\\archive' } as never)).toBeNull();
+    expect(forbiddenStepReason({ action: 'select', name: 'a.csv' } as never)).toBeNull();
+    expect(describeStep({ action: 'open_folder', text: 'C:\\work\\archive' } as never)).toBe('go to folder C:\\work\\archive');
+    expect(forbiddenStepReason({ action: 'teleport' } as never)).toMatch(/open_folder/);
+  });
+});
+
+describe('browser steps as the model writes them (chat runs 2026-12-13)', () => {
+  const last = { page: 'p2', labels: new Map([['p2:5', 'Downloads in a new tab'], ['p2:2', 'Order form'], ['p2:7', 'Home'], ['p2:8', 'Home']]), refs: new Set(['p2:2', 'p2:5', 'p2:7', 'p2:8', 'p2:9']) };
+  it('locator, bare numbers and names become the exact ref of the last read', () => {
+    expect(normalizeBrowserSteps([{ action: 'click', locator: { ref: 'p2:5' } }], last)).toEqual([{ action: 'click', ref: 'p2:5' }]);
+    expect(normalizeBrowserSteps([{ action: 'click', locator: { text: 'Downloads in a new tab' } }], last)).toEqual([{ action: 'click', name: 'Downloads in a new tab' }]);
+    expect(normalizeBrowserSteps([{ action: 'click', ref: 9 }], last)).toEqual([{ action: 'click', ref: 'p2:9' }]);
+    expect(normalizeBrowserSteps([{ action: 'fill', locator: { name: 'email', role: 'textbox' }, value: 'b@x.test' }], last)).toEqual([{ action: 'type', name: 'email', role: 'textbox', value: 'b@x.test', text: 'b@x.test' }]);
+  });
+  it('refs come from the last read even when it showed none; text goes only into a text field', () => {
+    const narrow = { page: 'p25', labels: new Map<string, string>(), refs: new Set<string>() };
+    expect(normalizeBrowserSteps([{ action: 'type', ref: 'p16:0', text: 'Test Buyer' }], narrow)).toMatch(/not from a read of this page/);
+    const form = { page: 'p52', labels: new Map([['p52:1', 'Place test order'], ['p52:0', 'Quantity']]), refs: new Set(['p52:0', 'p52:1']), roles: new Map([['p52:1', 'button'], ['p52:0', 'spinbutton']]) };
+    expect(normalizeBrowserSteps([{ action: 'type', ref: 'p52:1', text: '2' }], form)).toMatch(/is a button \("Place test order"\), not a text field/);
+    expect(normalizeBrowserSteps([{ action: 'type', ref: 'p52:0', text: '2' }], form)).toEqual([{ action: 'type', ref: 'p52:0', text: '2' }]);
+  });
+  it('a locator written as a string gives the role and name', () => {
+    expect(normalizeBrowserSteps([{ action: 'fill', locator: '{role:"textbox", name:"Uploader name"}', value: 'Test Buyer' }], last)).toEqual([{ action: 'type', name: 'Uploader name', role: 'textbox', value: 'Test Buyer', text: 'Test Buyer' }]);
+  });
+  it('the text to type may come as value or key; a type step with no text is refused', () => {
+    expect(normalizeBrowserSteps([{ action: 'type', key: '2', locator: { name: 'Quantity', role: 'spinbutton' } }], last)).toEqual([{ action: 'type', key: '2', name: 'Quantity', role: 'spinbutton', text: '2' }]);
+    expect(normalizeBrowserSteps([{ action: 'type', name: 'Quantity' }], last)).toMatch(/has no text/);
+  });
+  it('a name or role is resolved against the page as it is when the step runs', () => {
+    const page = [
+      { ref: 'p4:1', role: 'link', name: 'Order form' }, { ref: 'p4:5', role: 'textbox', name: 'Full name' }, { ref: 'p4:6', role: 'textbox', name: 'Email' },
+      { ref: 'p4:7', role: 'spinbutton', name: 'Quantity' }, { ref: 'p4:9', role: 'button', name: 'Place test order' },
+    ];
+    expect(resolveBrowserTarget(page, { name: 'name', role: 'textbox', forType: true })).toBe('p4:5');
+    expect(resolveBrowserTarget(page, { name: 'quantity', role: 'numberinput', forType: true })).toBe('p4:7');
+    expect(resolveBrowserTarget(page, { role: 'button', forType: false })).toBe('p4:9');
+    expect(resolveBrowserTarget(page, { name: 'Order form', forType: false })).toBe('p4:1');
+    expect(resolveBrowserTarget([...page, { ref: 'p4:3', role: 'heading', name: 'Order form' }], { name: 'Order form', forType: false })).toBe('p4:1');
+    expect(resolveBrowserTarget(page, { name: 'phone', forType: true })).toEqual({ error: expect.stringMatching(/nothing on the page is named "phone"/) });
+  });
+  it('switch_tab takes its number from ref; refs after it, or not in the last read, are refused with what to do', () => {
+    expect(normalizeBrowserSteps([{ action: 'switch_tab', ref: 1 }], last)).toEqual([{ action: 'switch_tab', tab: 1 }]);
+    expect(normalizeBrowserSteps([{ action: 'switch_tab', ref: 1 }, { action: 'click', ref: 'p2:6' }], last)).toMatch(/switch_tab alone, then operate_browser_read/);
+    expect(normalizeBrowserSteps([{ action: 'click', ref: 'p2:6' }], last)).toMatch(/not from a read of this page/);
+  });
+});
+
+describe('links are navigation unless their words act (chat run 2026-12-13)', () => {
+  it('"Order form" is a page; "Place order", "Delete" and "Sign out" act', () => {
+    for (const n of ['Order form', 'Downloads', 'Orders', 'Home']) expect(LINK_ACTION.test(n), n).toBe(false);
+    for (const n of ['Place order', 'Delete account', 'Sign out', 'Buy now', 'Checkout', 'Pay invoice']) expect(LINK_ACTION.test(n), n).toBe(true);
+  });
+});
+
+describe('work the user asked for in File Explorer (chat run 2026-12-13)', () => {
+  const ask = 'Use File Explorer: open the incoming folder, copy the Q4 report into archive and rename the copy.';
+  it('a plain launch or a file tool in its place is refused with the way that works', () => {
+    expect(explorerRequestRefusal('open_app', { name: 'File Explorer' }, ask, [])).toMatch(/operate_open_app \{app: "explorer"/);
+    expect(explorerRequestRefusal('copy_file', { from: 'a', to: 'b' }, ask, [])).toMatch(/asked for this to be done in File Explorer/);
+    expect(explorerRequestRefusal('copy_file', { from: 'a', to: 'b' }, 'copy the Q4 report into archive', [])).toBeNull();
+    expect(explorerRequestRefusal('open_app', { name: 'Notepad' }, ask, [])).toBeNull();
+  });
+});
+
+describe('operate_open_app arguments written into the app string (mission run 2026-12-13)', () => {
+  it('takes the app and folder apart; a plain app stays as it was', () => {
+    expect(splitAppArguments({ app: 'explorer", folder: "D:\\Projects\\Pandesh\\x\\downloads"' })).toEqual({ app: 'explorer', folder: 'D:\\Projects\\Pandesh\\x\\downloads' });
+    expect(splitAppArguments({ app: 'notepad' })).toEqual({ app: 'notepad' });
   });
 });

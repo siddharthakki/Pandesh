@@ -48,6 +48,59 @@ const FUNCS: Record<string, (xs: number[]) => number> = {
 };
 
 /**
+ * Why a formula cannot be what was meant (null when it is well-formed as far as brackets, quotes and its last character go).
+ * Mission run 2026-12-13: "SUM(D2:D4" was saved, Excel showed no total, and the file was reported verified.
+ */
+export function formulaSyntaxProblem(formula: string): string | null {
+  const src = String(formula ?? '').replace(/^=/, '').trim();
+  if (!src) return 'is empty';
+  let depth = 0; let quote = false;
+  for (const ch of src) {
+    if (ch === '"') quote = !quote;
+    else if (!quote && ch === '(') depth += 1;
+    else if (!quote && ch === ')') { depth -= 1; if (depth < 0) return 'has a ")" with no "(" before it'; }
+  }
+  if (quote) return 'has an unclosed quote';
+  if (depth !== 0) return `is missing ${depth} closing bracket(s)`;
+  if (/[+\-*/^&,(=<>]\s*$/.test(src)) return 'ends with an operator';
+  if (/[^\x20-\x7E\u00C0-\u024F]/.test(src.replace(/"[^"]*"/g, ''))) return 'contains characters a formula cannot hold';
+  return null;
+}
+
+/**
+ * Formulas that break the pattern of their column, as Excel's "inconsistent formula" warning does: in a run of at least three
+ * formulas of the same shape in one column, one whose references point at other rows or columns than the rest (mission run
+ * 2026-12-13: D2 =B2*C2, D3 =B3*C4, D4 =B4*C4, and the total came out wrong). Returns one problem per such cell.
+ */
+export function inconsistentFormulas(cells: Array<{ row: number; col: number; formula: string; addr?: string }>): string[] {
+  const refRe = /(\$?)([A-Z]{1,3})(\$?)(\d{1,7})(?![\w(])/gi;
+  const shape = (f: string) => f.replace(/^=/, '').replace(refRe, '#').replace(/\s+/g, '').toUpperCase();
+  const relative = (f: string, row: number, col: number) => f.replace(/^=/, '').replace(/\s+/g, '').toUpperCase().replace(refRe, (_m, d1: string, c: string, d2: string, r: string) => {
+    const cc = (cellRef(`${c}${r}`) ?? [0, 0])[1];
+    return `R${d2 ? `${r}` : Number(r) - row}C${d1 ? `${cc}` : cc - col}`;
+  });
+  const problems: string[] = [];
+  const byCol = new Map<number, typeof cells>();
+  for (const c of cells) { if (!/[A-Z]{1,3}\d/i.test(c.formula)) continue; byCol.set(c.col, [...(byCol.get(c.col) ?? []), c]); }
+  for (const list of byCol.values()) {
+    const groups = new Map<string, typeof cells>();
+    for (const c of list) groups.set(shape(c.formula), [...(groups.get(shape(c.formula)) ?? []), c]);
+    for (const group of groups.values()) {
+      if (group.length < 3) continue;
+      const counts = new Map<string, number>();
+      for (const c of group) { const k = relative(c.formula, c.row, c.col); counts.set(k, (counts.get(k) ?? 0) + 1); }
+      const [common, n] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+      if (n === group.length) continue;
+      // No two follow the same pattern (package mission run 2026-12-13: D2 =B2*C2, D3 =B3*C4, D4 =B4*C3): the run as a whole is wrong.
+      if (n < 2) { problems.push(`${group.map((c) => `${c.addr ?? `${colName(c.col)}${c.row}`} =${c.formula.replace(/^=/, '')}`).join(', ')} do not follow one pattern: each points at different rows or columns`); continue; }
+      const example = group.find((c) => relative(c.formula, c.row, c.col) === common)!;
+      for (const c of group) if (relative(c.formula, c.row, c.col) !== common) problems.push(`${c.addr ?? `${colName(c.col)}${c.row}`} =${c.formula.replace(/^=/, '')} breaks the pattern of its column (like ${example.addr ?? `${colName(example.col)}${example.row}`} =${example.formula.replace(/^=/, '')}): it points at another row or column`);
+    }
+  }
+  return problems;
+}
+
+/**
  * Evaluates a formula over one sheet: numbers, cell refs, ranges, + - * / ^, parentheses, SUM/AVERAGE/MIN/MAX/COUNT/
  * PRODUCT and ROUND(x, n). Anything else returns null (Excel computes it on open; Pandesh says it is unchecked).
  */
@@ -197,6 +250,9 @@ export async function writeXlsx(file: string, sheets: SheetInput[]): Promise<Off
     }));
     (s.columnWidths ?? []).forEach((w, c) => { if (Number(w) > 0) ws.getColumn(c + 1).width = Math.min(Number(w), 100); });
   }
+  // A formula that breaks its column's pattern is refused before anything is written.
+  const pattern = sheets.flatMap((s) => inconsistentFormulas(s.rows.slice(0, MAX_ROWS).flatMap((row, r) => row.map((cell, c) => (cell && typeof cell === 'object' ? { row: r + 1, col: c + 1, formula: cell.formula, addr: `${String(s.name || 'Sheet')}!${colName(c + 1)}${r + 1}` } : null)).filter((x): x is { row: number; col: number; formula: string; addr: string } => x !== null))));
+  if (pattern.length) return { file, kind: 'xlsx', bytes: 0, verified: false, problems: pattern.map((p) => `NOT SAVED (nothing was written): ${p}`), facts: [] };
   wb.calcProperties = { fullCalcOnLoad: true };
   await wb.xlsx.writeFile(file);
   // Read back from disk with a fresh workbook: every value and formula is where it was put, and each formula's stored
@@ -259,7 +315,7 @@ export async function writePptx(file: string, title: string | undefined, slides:
 
 export function formatOfficeReport(r: OfficeReport): string {
   return [
-    `${r.verified ? 'Saved and verified' : 'Saved, but the check FAILED'}: ${r.file} (${r.bytes} bytes, read back from disk by Pandesh)`,
+    r.bytes === 0 && !r.verified ? `NOT SAVED: ${r.file} was not written; fix the problem and call again` : `${r.verified ? 'Saved and verified' : 'Saved, but the check FAILED'}: ${r.file} (${r.bytes} bytes, read back from disk by Pandesh)`,
     ...r.facts.map((f) => `- ${f}`),
     ...r.problems.map((p) => `- PROBLEM: ${p}`),
   ].join('\n');

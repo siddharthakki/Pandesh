@@ -40,7 +40,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     short: 'disks, hardware, processes, screen, apps, software updates',
     purpose: 'this PC: disks and free space, hardware and GPU, processes, services and listening ports, screen and windows (screenshot, list, click and type in apps), installed software and where an app is, available software updates and what Pandesh can do',
     // Locating an app: "find/where … app|program" (not "write a program"), and a short "where is X?" question.
-    pattern: /\b(?:pc|computer|machine|laptop|hardware|specs?|disks?|drives?|free space|(?<!cloud |online )storage|ram|cpu|gpu|vram|nvidia|processes?|services?|ports?|graphics cards?|processor|cpu tempw*|usb|wi-?fi|uptime|fans?|displays?|monitors?|ssds?|nvme|network adapters?|adapters?|ip addresses?|how hot|screen(?:shot)?|desktop|windows? (?:list|open)|click(?:s|ing)?|double-click|keyboard|keystrokes?|mouse|notepad|type (?:in|into)|press (?:the )?(?:key|button)|window titled|ui automation|installed|install|software|utilit(?:y|ies)|setup|diagnos\w*|capabilit(?:y|ies)|what can you do|can you (?:see|read|hear)|vision|which tools|updates?|outdated|upgrades?|versions? (?:of|number)|(?:app|software|windows|driver|program|browser|bios|firmware) versions?|[\w-]+\.exe)\b|\b(?:where|find|locate)\b[^.?!]{0,40}\b(?:apps?|applications?|programs?)\b|^\s*(?:(?:hey|ok|so)[\s,]+)?(?:pandesh[\s,]+)?where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+)?[\w.+-]+(?:\s+[\w.+-]+)?\s*[?.!]*\s*$/i,
+    pattern: /\b(?:pc|computer|machine|laptop|hardware|specs?|disks?|drives?|free space|(?<!cloud |online )storage|ram|cpu|gpu|vram|nvidia|processes?|services?|ports?|graphics cards?|processor|cpu tempw*|usb|wi-?fi|uptime|fans?|displays?|monitors?|ssds?|nvme|network adapters?|adapters?|ip addresses?|how hot|screen(?:shot)?|desktop|windows? (?:list|open)|click(?:s|ing)?|double-click|keyboard|keystrokes?|mouse|notepad|file explorer|windows explorer|explorer window|type (?:in|into)|press (?:the )?(?:key|button)|window titled|ui automation|installed|install|software|utilit(?:y|ies)|setup|diagnos\w*|capabilit(?:y|ies)|what can you do|can you (?:see|read|hear)|vision|which tools|updates?|outdated|upgrades?|versions? (?:of|number)|(?:app|software|windows|driver|program|browser|bios|firmware) versions?|[\w-]+\.exe)\b|\b(?:where|find|locate)\b[^.?!]{0,40}\b(?:apps?|applications?|programs?)\b|^\s*(?:(?:hey|ok|so)[\s,]+)?(?:pandesh[\s,]+)?where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+)?[\w.+-]+(?:\s+[\w.+-]+)?\s*[?.!]*\s*$/i,
   },
   bots: {
     short: 'the owner\'s Bots and their routines',
@@ -62,8 +62,8 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   documents: {
     short: 'PDF, Word, Excel, OCR, Google Drive, pictures',
-    purpose: 'documents: read PDFs, Word and spreadsheets, OCR scans, search and read files in Google Drive, export a PDF report, create verified Word/Excel/PowerPoint files; download a file from a web address into a folder and measure its SHA-256 (download_file); look at a picture, audio or video file on this PC (media_inspect with a question: a local vision model reads it)',
-    pattern: /\b(?:pdfs?|docx?|word documents?|google[- ]?drive|gdrive|drive|excel|xlsx|spreadsheets?|budgets?|powerpoint|pptx|presentations?|slide ?decks?|decks?|invoices?|receipts?|statements?|contracts?|scan(?:s|ned)?|ocr|cv|report|documents?|download(?:s|ed|ing)?|checksums?|sha-?(?:1|256))\b|\b[\w-]+\.(?:png|jpe?g|gif|bmp|webp|tiff?|mp4|mov|mkv|wav|mp3|m4a|flac)\b|\b(?:pictures?|images?|photos?|screenshots?)\b[^.?!]{0,40}\b(?:show|shows|say|says|written|text|read|see|contains?)\b|\b(?:what|which)\b[^.?!]{0,30}\b(?:in|on)\s+(?:the|this|that)\s+(?:picture|image|photo|screenshot)\b/i,
+    purpose: 'documents: read PDFs, Word and spreadsheets, OCR scans, search and read files in Google Drive, export a PDF report, create verified Word/Excel/PowerPoint files; edit an existing Office file in the real Word/Excel/PowerPoint app and save a verified copy (office_app_edit); download a file from a web address into a folder and measure its SHA-256 (download_file); look at a picture, audio or video file on this PC (media_inspect with a question: a local vision model reads it)',
+    pattern: /\b(?:in|into|with|using|open)\s+(?:microsoft\s+)?word\b|\bmicrosoft\s+word\b|\b(?:pdfs?|docx?|word documents?|google[- ]?drive|gdrive|drive|excel|xlsx|spreadsheets?|budgets?|powerpoint|pptx|presentations?|slide ?decks?|decks?|invoices?|receipts?|statements?|contracts?|scan(?:s|ned)?|ocr|cv|report|documents?|download(?:s|ed|ing)?|checksums?|sha-?(?:1|256))\b|\b[\w-]+\.(?:png|jpe?g|gif|bmp|webp|tiff?|mp4|mov|mkv|wav|mp3|m4a|flac)\b|\b(?:pictures?|images?|photos?|screenshots?)\b[^.?!]{0,40}\b(?:show|shows|say|says|written|text|read|see|contains?)\b|\b(?:what|which)\b[^.?!]{0,30}\b(?:in|on)\s+(?:the|this|that)\s+(?:picture|image|photo|screenshot)\b/i,
   },
   images: {
     short: 'create or edit images',
@@ -349,6 +349,9 @@ export function groupOfTool(name: string, capability?: CapabilityMark): string |
   if (name.startsWith('gmail_')) return 'email';
   if (name.startsWith('calendar_')) return 'calendar';
   if (name.startsWith('memory_')) return 'memory';
+  // The operator's Chrome tools open tabs in the user's own browser: offered with the browser, not with every desktop-app task
+  // (Notepad pass 2026-12-13: "type How are you? in Notepad" also ran a Google search for it in the user's Chrome).
+  if (name.startsWith('operate_browser_')) return 'browser';
   if (capability?.capabilityId && CAPABILITY_GROUP[capability.capabilityId]) return CAPABILITY_GROUP[capability.capabilityId];
   return null;
 }
@@ -474,6 +477,9 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
     const group = groupOfTool(name, cap);
     if (group === null) { offered.add(name); continue; } // unknown tool: never hidden
     if (matched.has(group)) { offered.add(name); continue; }
+    // The operator's Chrome tools act in the user's own browser: only a request that points at the browser gets them, even when the
+    // bridge selected the operator for a desktop app (Notepad pass G, 2026-12-13: operate_browser_send against Notepad's Save dialog).
+    if (name.startsWith('operate_browser_')) continue;
     // A capability the bridge selected for this request stays, unless it is one of the near-always ones.
     if (cap && !cap.deferred && !(cap.capabilityId && GATED_CAPABILITIES.has(cap.capabilityId))) offered.add(name);
   }

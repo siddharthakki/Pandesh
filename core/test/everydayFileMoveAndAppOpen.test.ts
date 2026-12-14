@@ -184,3 +184,18 @@ describe('open_app: "opened" is only said after Windows shows the process', () =
     expect(result.text).toContain('access denied');
   });
 });
+
+describe('apps are started through the Windows shell, not as children of Pandesh (2026-12-13 port leak)', () => {
+  it('maps built-ins to their System32 program or URI, and a program file to itself', async () => {
+    const { builtinShellArgs, resolveAppTarget } = await import('../runtime/appLaunch');
+    const t = (n: string) => resolveAppTarget(n, null) as never;
+    const has = (...files: string[]) => (p: string) => files.includes(p);
+    expect(builtinShellArgs(t('notepad'), 'C:\\Windows', 'C:\\L', has('C:\\Windows\\System32\\notepad.exe'))).toEqual(['C:\\Windows\\System32\\notepad.exe']);
+    // Windows 11 Paint has only an app execution alias; with neither, nothing is handed to Explorer (it would open Documents).
+    expect(builtinShellArgs(t('paint'), 'C:\\Windows', 'C:\\L', has('C:\\L\\Microsoft\\WindowsApps\\mspaint.exe'))).toEqual(['C:\\L\\Microsoft\\WindowsApps\\mspaint.exe']);
+    expect(builtinShellArgs(t('paint'), 'C:\\Windows', 'C:\\L', has())).toBeNull();
+    expect(builtinShellArgs(t('settings'), 'C:\\Windows')).toEqual(['ms-settings:']);
+    expect(builtinShellArgs(t('file explorer'), 'C:\\Windows')).toEqual([]);
+    expect(builtinShellArgs({ ok: true, builtin: false, name: 'X', file: 'C:\\Apps\\x.exe', process: 'x.exe', source: 'start_menu' } as never)).toEqual(['C:\\Apps\\x.exe']);
+  });
+});

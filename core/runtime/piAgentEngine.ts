@@ -1,3 +1,5 @@
+import { withLaunchLedger, withWindowLedger } from './launchLedger';
+import { officeRebuildRefusal, officeReopenRefusal } from './officeCom';
 import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
 import { claimedOutputFiles, isInstallCommand, leadStatusLine, RUN_CHECKS_INSTALL, withholdUnsupportedActionClaims } from './actionClaims';
 import { conversationHandleRegistry, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
@@ -34,6 +36,14 @@ const HANDOFF_FACTS = new Map<string, string>();
 /** The private part of those facts (memory, reminders): the child's public web query must not repeat it. */
 const HANDOFF_PRIVATE_FACTS = new Map<string, string[]>();
 /** The mission runner's side of the same channel: what earlier mission steps produced, for the step that runs next. */
+/** A reply that ends by asking whether to go on with work ("May I proceed?", "Shall I copy it now?"). */
+export function askedToProceed(reply: string): boolean {
+  const tail = reply.trim().slice(-400);
+  // "I will proceed with those steps next." (mission run 2026-12-13) ends the turn as surely as asking.
+  if (/\bI(?:'ll| will) (?:now )?(?:proceed|continue|go on|move on|do (?:that|those|the rest))\b[^.?!]{0,80}\b(?:next|now|shortly)?[.!]?\s*(?:\*\*Plan steps[\s\S]*)?$/i.test(tail)) return true;
+  return /\b(?:may|shall|should|can) I (?:proceed|go ahead|continue|start|do (?:it|that|this)|copy|move|rename|submit|send|download|upload|save)\b[^?]*\?|\b(?:would|do) you (?:like|want) me to (?:proceed|go ahead|continue|do (?:it|that|this)|copy|move|rename|submit|download|upload|save)\b[^?]*\?|\bready to [^.?!]{0,80}\. (?:may|shall) I\b/i.test(tail);
+}
+
 export function setMissionHandoffFacts(attemptId: string, facts: { text: string; privateTexts: string[] } | null): void {
   if (!facts) { HANDOFF_FACTS.delete(attemptId); HANDOFF_PRIVATE_FACTS.delete(attemptId); return; }
   if (facts.text) HANDOFF_FACTS.set(attemptId, facts.text);
@@ -113,6 +123,7 @@ import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../dom
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
+import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
@@ -1810,6 +1821,10 @@ export class PiAgentEngine implements EngineAdapter {
 
     const failedCalls = new Map<string, string>();
     let refusedRepeats = 0;
+    /** Calls that succeeded with the same result again and again (chat run 2026-12-13: inspect_page 44 times with the same
+     *  arguments and page; the turn ran out of steps). Keyed like failedCalls; the result is compared without timestamps/ids. */
+    const sameResults = new Map<string, { result: string; count: number }>();
+    const resultShape = (text: string) => text.replace(/\d{10,}/g, '#').replace(/[a-z]+_[0-9a-f]{8}-[0-9a-f-]{27}/gi, '#').slice(0, 4000);
     const callSignature = (name: string, args: unknown) => `${name}:${JSON.stringify(args ?? {}, (_k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v))}`;
 
     /** How many times this turn wrote each file; a model stuck in a loop stops here (micro-test DRV-010: 321 writes). */
@@ -4631,7 +4646,10 @@ export class PiAgentEngine implements EngineAdapter {
             if (outcome.outcome !== 'approved') return fail(`Not opened: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was opened.`, `approval ${outcome.outcome}`);
             approvalId = outcome.approvalId ?? null;
           }
-          const result = await launchApp(target);
+          // Test runs record what this launch started (new processes, or new windows of a running one) so the scratch stop ends
+          // exactly that (2026-12-13: Excel and Word opened by open_app stayed after the run). Production records nothing.
+          const programs = [target.process ?? (target.builtin ? target.start : path.basename(target.file))].filter((p): p is string => !!p && /\.exe$|^[\w.-]+$/i.test(p));
+          const { result } = await withLaunchLedger(programs, () => launchApp(target), { source: 'open_app' });
           safeRecordRuntimeEvent(db, broadcaster, attemptId, result.opened ? 'app_opened' : 'app_open_refused', { name: target.name, builtin: target.builtin, file: target.builtin ? null : target.file, verified: result.verified, processesBefore: result.before, processesAfter: result.after, approvalId, ...(result.opened ? {} : { reason: 'no process appeared' }) }, actor);
           if (!result.opened) return { content: [{ type: 'text', text: result.text }], details: { success: false, error: 'no process appeared' }, isError: true };
           return { content: [{ type: 'text', text: result.text }], details: { success: true, verified: result.verified, activity: { kind: 'tool', title: `Opened ${target.name}` } } };
@@ -4857,9 +4875,12 @@ export class PiAgentEngine implements EngineAdapter {
           try {
             // The OS's own file association, detached: explorer (Windows) / open (macOS) / xdg-open return at once.
             const [bin, argv] = process.platform === 'win32' ? ['explorer.exe', [target.file]] : process.platform === 'darwin' ? ['open', [target.file]] : ['xdg-open', [target.file]];
-            const child = cp.spawn(bin, argv as string[], { detached: true, stdio: 'ignore', windowsHide: false });
-            child.on('error', () => { /* reported below only if spawn throws synchronously */ });
-            child.unref();
+            // A test run records a new window that shows the file, so its stop closes it (nothing is recorded otherwise).
+            await withWindowLedger(path.basename(target.file), () => {
+              const child = cp.spawn(bin, argv as string[], { detached: true, stdio: 'ignore', windowsHide: false });
+              child.on('error', () => { /* reported below only if spawn throws synchronously */ });
+              child.unref();
+            });
           } catch (err: any) {
             return { content: [{ type: 'text', text: `NOT OPENED: ${err?.message ?? String(err)}` }], details: { success: false }, isError: true };
           }
@@ -6886,6 +6907,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (!cloudTarget && /(?:click|press|type|enter|select|read)/i.test(requestText) && /(?:window|dialog|app)s+(?:titled|named|called)|(?:in|into|on)s+thes+[w .-]{1,40}s+(?:window|dialog|app)/i.test(requestText) && !/(?:open|launch|start)/i.test(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Call desktop_act directly with window set to part of its title (request_tools with group pc if it is not offered); do not list windows first unless the user asked which windows are open. Do not use open_app: it only starts apps and answers "not installed" for a window title.');
     if (!cloudTarget && !selectedWorkspace && asksToMakeOutsideChat(requestText) && ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t))) addTurnFact('ACT, DO NOT DRAW A CARD: call the tool for the step (image_generate, comfyui_generate_image, video_generate...). Pandesh itself shows the real approval card and waits for the click. Never write approval text, buttons or HTML yourself, and never say "please approve" instead of calling the tool.');
     if (selectedWorkspace && !cloudTarget && asksToMakeOutsideChat(requestText)) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, ...); Pandesh itself shows the approval card and waits for the click. Do not write "please approve this plan" or "would you like me to" instead of calling the tool, and do not say you cannot do it without approval.');
+    // Chat runs 2026-12-13 (round 2): "Open Paint, draw a house ... save as house.png" clicked shape tools for a minute and
+    // never drew; a shape tool needs a drag on the canvas, which only operate_draw does.
+    if (!cloudTarget && availableToolNames.has('operate_draw') && /\bpaint\b/i.test(requestText) && /\b(?:draw|sketch)\b/i.test(requestText)) addTurnFact('PAINT DRAWING: draw with operate_draw {app: "paint", strokes}: each stroke is a list of [x, y] points in PERCENT of the canvas, drawn as connected lines (a square = [[30,60],[70,60],[70,90],[30,90],[30,60]], a roof = [[25,60],[50,35],[75,60]]). Do not click shape tools (they need a drag on the canvas that a click does not make). Then save with one operate_act step {action: "save_as", text: "<full path>.png"}.');
+    // Chat runs 2026-12-13: "Use File Explorer: ... copy ... rename" was answered "I cannot use File Explorer" or done with file tools.
+    if (!cloudTarget && availableToolNames.has('operate_open_app') && /\b(?:file explorer|windows explorer|(?:in|use|using|with|through) (?:the )?explorer)\b/i.test(requestText)) addTurnFact('FILE EXPLORER WORK: the user wants this done in File Explorer, where they can see it, and Pandesh can: operate_open_app {app: "explorer", folder: "<full path>"} opens a File Explorer window on that folder; operate_read {app: "explorer"} lists its files; operate_act {app: "explorer"} steps: {action: "select", name: "<file>"} selects one file (a click would open it), click "Copy", {action: "open_folder", text: "<full path>"} goes to another folder, click "Paste", {action: "rename", name: "<file>", text: "<new name>"}. Do not use copy_file or move_file for it, and do not say you cannot use File Explorer.');
     if (tools.some((t) => t.name === 'update_plan') && multiStepRequest(requestText)) addTurnFact(`SEVERAL STEPS: this request has ${multiStepRequest(requestText)} distinct steps. Call update_plan FIRST with one short step per part, then advance it as each part is done. The person watches the list.`);
     if (suppliesItsOwnData(requestText)) addTurnFact("DATA IN THE MESSAGE: the items, figures or text to work on are written in the user's message itself. Use exactly those. Do not look anything up with a tool and do not replace them with the user's stored tasks, files, mail or calendar.");
     if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
@@ -6914,6 +6940,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
     if (availableToolNames.has('create_office_document')) {
       systemPrompt += '\n\nOFFICE FILES: for a Word document, an Excel spreadsheet (budget, table, tracker) or a PowerPoint deck, call create_office_document; it writes the real file and verifies it by reading it back. In Excel use real formulas for totals. Do not write CSV/HTML instead, do not click through the Office apps, and report the file only after the tool succeeds, with the facts it returned.';
+    }
+    if (availableToolNames.has('office_app_edit')) {
+      systemPrompt += '\n\nOFFICE APPS: to change an EXISTING Word, Excel or PowerPoint file (open it, edit, save a copy), for a deck with pictures, or when the user asks for Word, Excel or PowerPoint itself, call office_app_edit with the full paths: it works in the real app through COM on that exact file, saves a NEW file, reopens it and checks it. Never write_file or a script for this. When it reports NOT DONE, say so. In your answer say that COM performed the change (the tool says so) and give the facts it checked.';
     }
     // Alpha e2e T1/T2: the model reported 1 of 37 listening ports (port_list_services knows only Pandesh's own services)
     // and guessed update status without the stored check.
@@ -7404,6 +7433,50 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           return { block: true, reason: 'NOT DONE (refused by Pandesh Core): you started a mission in this turn and its specialists are doing this work in the background; doing it here too would do it twice. End your turn now: tell the user what you started, who does what, and that they can keep talking to you.' };
         }
 
+        // The user asked for the work in an app and the turn already aimed a save step at this file: no write_file in its place.
+        if (toolName === 'open_local_file') {
+          const reopen = operatorReopenRefusal(String((args as Record<string, unknown>)?.path ?? (args as Record<string, unknown>)?.filePath ?? ''), selectedWorkspace ?? null, toolCallsRecorded);
+          if (reopen) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_reopen_redirected', { toolName }, actor);
+            return { block: true, reason: reopen };
+          }
+        }
+        if (toolName === 'run_checks' || toolName === 'run_command') {
+          const shell = operatorShellBypassRefusal(String((args as Record<string, unknown>)?.command ?? ''), toolCallsRecorded, requestText);
+          if (shell) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName }, actor);
+            return { block: true, reason: shell };
+          }
+        }
+        if (toolName === 'open_app' || toolName === 'copy_file' || toolName === 'move_file') {
+          const explorer = explorerRequestRefusal(toolName, (args ?? {}) as Record<string, unknown>, requestText, toolCallsRecorded);
+          if (explorer) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName, app: 'explorer' }, actor);
+            return { block: true, reason: explorer };
+          }
+        }
+        if (toolName === 'open_app' || toolName === 'open_local_file') {
+          const reopen = officeReopenRefusal(toolName, (args ?? {}) as Record<string, unknown>, toolCallsRecorded);
+          if (reopen) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'office_reopen_redirected', { toolName }, actor);
+            return { block: true, reason: reopen };
+          }
+        }
+        if (toolName === 'create_office_document') {
+          const rebuild = officeRebuildRefusal(requestText, selectedWorkspace ?? null);
+          if (rebuild) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'office_rebuild_refused', { toolName }, actor);
+            return { block: true, reason: rebuild };
+          }
+        }
+        if (toolName === 'write_file') {
+          const bypass = operatorBypassRefusal(toolName, String((args as Record<string, unknown>)?.filePath ?? (args as Record<string, unknown>)?.path ?? ''), selectedWorkspace ?? null, toolCallsRecorded, requestText);
+          if (bypass) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName }, actor);
+            return { block: true, reason: bypass };
+          }
+        }
+
         // M3: a scheduled run IS the routine; it must do the work, never create or change schedules (live run: the stored instruction
         // still said "set that up as a scheduled routine" and the run created a duplicate schedule instead of writing the file).
         if (toolName === 'schedule_task' && scheduledRunOrigin()) {
@@ -7459,6 +7532,16 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           }
         }
 
+        const same = sameResults.get(callSignature(toolName, args));
+        if (same && same.count >= 3) {
+          refusedRepeats += 1;
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'repeated_same_result_refused', { toolName, repeats: refusedRepeats }, actor);
+          return {
+            block: true,
+            reason: `Not run: this exact ${toolName} call already returned the same result ${same.count} times in this turn; running it again changes nothing. Use that result and do the next step with another tool, or stop and tell the user plainly what is blocking you.`,
+            terminate: refusedRepeats >= 3,
+          };
+        }
         const earlierFailure = failedCalls.get(callSignature(toolName, args));
         if (earlierFailure !== undefined) {
           refusedRepeats += 1;
@@ -7561,11 +7644,17 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (toolStatus === 'failed' && !signal?.aborted && !String(output?.content?.[0]?.text ?? '').startsWith('NOT WRITTEN YET:')) {
           failedCalls.set(callSignature(toolName, afterCtx.args ?? toolArgs), String(output?.content?.[0]?.text ?? 'it failed'));
         }
+        if (toolStatus === 'completed') {
+          const sig = callSignature(toolName, afterCtx.args ?? toolArgs);
+          const shape = resultShape(String(output?.content?.[0]?.text ?? ''));
+          const prev = sameResults.get(sig);
+          sameResults.set(sig, prev && prev.result === shape ? { result: shape, count: prev.count + 1 } : { result: shape, count: 1 });
+        }
         // Challenge T11: after the fix was written, the model's re-run of the same failing test command was refused three
         // times as a "repeated failed call", and the turn ended in a synthesis that never saw the test output. A change
         // on disk means an earlier failure says nothing about the same call now.
         if (toolStatus === 'completed' && /^(?:write_file|edit_file|apply_patch|delegate_to_opencode|delegate_to_agent)$|^propose_|file_change/.test(toolName) && failedCalls.size > 0) {
-          failedCalls.clear();
+          failedCalls.clear(); sameResults.clear();
           refusedRepeats = 0;
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'failed_call_memory_cleared', { after: toolName }, actor);
         }
@@ -8985,6 +9074,20 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const again = lastAssistantTextFrom(floor);
       if (again && !isTruncationArtifact(again)) finalReply = again;
     }
+    // Asked instead of acting (chat run 2026-12-13: File Explorer was open on the folder and the right file found, then "May I
+    // proceed?" ended the turn). The user's message is the request; cards ask for whatever needs approval. One nudge, only when
+    // no card was declined this turn.
+    if (!cloudTarget && !signal?.aborted && finalReply && askedToProceed(finalReply) && toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_/.test(t.tool))
+      && !toolCallsRecorded.some((t) => /\b(?:you declined|declined by the user|the user declined|rejected by the user)\b/i.test(extractToolResultText(t.result)))) {
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'asked_instead_of_acting_nudged', {}, actor);
+      try {
+        const floor = agent.state.messages.length;
+        await promptWithinBudget('Pandesh: the user already asked for this in their message, so do not ask whether to proceed. Carry on now with the tool calls for the remaining steps; Pandesh itself shows the user a card and waits for any step that needs approval. Then report what was done, with what the tools returned.');
+        await agent.waitForIdle();
+        const again = lastAssistantTextFrom(floor);
+        if (again && !isTruncationArtifact(again)) finalReply = again;
+      } catch (err: any) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'asked_instead_of_acting_nudge_failed', { error: err?.message ?? String(err) }, actor); }
+    }
     // M1 deliverable ledger: what the request asked to exist, checked against the file system (audit S21: six files asked,
     // four written, "verified"). One "still missing" nudge, then whatever is still absent makes the turn PARTIAL.
     let deliverables: LedgerResult | null = null;
@@ -8992,7 +9095,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const writtenFilesNow = () => toolCallsRecorded
         .filter((t) => t.status === 'completed' && t.tool === 'write_file' && !(t.result as { isError?: boolean } | undefined)?.isError)
         .map((t) => String((t.args as { filePath?: string } | undefined)?.filePath ?? ''))
-        .filter(Boolean).map((p) => path.resolve(selectedWorkspace, p));
+        .filter(Boolean).map((p) => path.resolve(selectedWorkspace, p))
+        // A file an app saved through its own Save dialog (operate_act / operate_send) is this turn's output too, when it is on disk
+        // (run 2026-12-13: Notepad saved how-are-you.txt, verified on disk, and the ledger still said "Missing").
+        .concat(operatorSavePaths(toolCallsRecorded.filter((t) => t.status === 'completed'))
+          .map((p) => path.resolve(p)).filter((p) => fs.existsSync(p)))
+        // An Office file saved through the app (office_app_edit) or written by create_office_document is this turn's output too.
+        .concat(toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:office_app_edit|create_office_document)$/.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError)
+          .map((t) => String((t.args as { output?: string } | undefined)?.output ?? '').trim()).filter(Boolean)
+          .map((p) => path.resolve(selectedWorkspace, p)).filter((p) => fs.existsSync(p)));
       // A resumed or escalated attempt continues the SAME request: files its predecessors wrote count, and "fresh" is measured
       // from the first attempt of the chain (review finding: the replay guard refuses re-writes the ledger would demand).
       const chain = predecessorChain(db, attemptId);
@@ -9314,6 +9425,16 @@ ${screenCorrection}`;
       const succeeded = toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool);
       // The terminal is how chat installs things: a completed run_checks whose command is a package-manager install supports "installed".
       if (toolCallsRecorded.some((t) => t.status === 'completed' && t.tool === 'run_checks' && isInstallCommand((t.args as { command?: unknown } | undefined)?.command))) succeeded.push(RUN_CHECKS_INSTALL);
+      // An app that really reopened a file (operate_act open_file: "reopened in the app") supports "I opened the file" (run
+      // 2026-12-13: the reopen happened in Notepad and the reply was marked "no file opening was performed").
+      if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:act|send)$/.test(t.tool) && /reopened in the app/.test(extractToolResultText(t.result)))) succeeded.push('operate_open_file');
+      // An app that saved the file through its own Save dialog, checked on disk, supports "I saved the file".
+      if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:act|send)$/.test(t.tool) && /saved through the app's Save as dialog/.test(extractToolResultText(t.result)))) succeeded.push('operate_save_file');
+      // An Office file left open on the screen for the person (office_app_edit show) supports "I opened it / it is open in Word".
+      if (toolCallsRecorded.some((t) => t.status === 'completed' && t.tool === 'office_app_edit' && /is open on the screen showing/.test(extractToolResultText(t.result)))) succeeded.push('open_local_file');
+      // A file Pandesh saved from its Chrome tab (download, measured on disk) or renamed in File Explorer (checked in the list)
+      // supports "I downloaded / renamed the file" (chat run 2026-12-13: a real download was marked "no file change").
+      if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:browser_)?(?:act|send)$/.test(t.tool) && /^done: (?:download .* measured by Pandesh on disk|rename ".*" to ".*".* \(File Explorer now lists)/m.test(extractToolResultText(t.result)))) succeeded.push('operate_save_file');
       // A question about a hand-off that finished in an EARLIER turn ("what did the agent find?") is answered from that
       // turn's recorded delegate_to_agent result. It supports the attribution only when Core itself resolved this message
       // to that recorded hand-off; a claim of a new hand-off in this turn still needs one that ran now.
@@ -9379,7 +9500,7 @@ ${screenCorrection}`;
       }
       // Build 305: a reply that stops at "the file does not exist" also says what the person can do next.
       if (!signal?.aborted) {
-        const wroteAFile = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:write_file|create_office_document|export_document_pdf|download_file|move_file|copy_file)$/.test(t.tool));
+        const wroteAFile = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:write_file|create_office_document|office_app_edit|export_document_pdf|download_file|move_file|copy_file)$/.test(t.tool));
         const withNext = withBlockedNextStep(finalReply, toolCallsRecorded.map((t) => extractToolResultText(t.result)), { turnWroteAFile: wroteAFile, requestedMissing: requestedInputsNotFound(requestText, toolCallsRecorded, extractToolResultText) });
         if (withNext !== finalReply) { finalReply = withNext; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'blocked_next_step_added', {}, actor); }
       }

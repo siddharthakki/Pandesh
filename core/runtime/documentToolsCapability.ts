@@ -19,6 +19,7 @@
  * is present to approve a file; they are deliberately not a second gate on a
  * read a person already approved.
  */
+import { officeAppOf, officeJobProblem, runOfficeJob, showInOfficeApp, type OfficeJob, type OfficeOp } from './officeCom';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -34,7 +35,7 @@ import { EXPORTABLE_SOURCE_EXTENSIONS, PdfExportError, printHtmlToPdf, renderRep
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { verifyPdfExport } from './callVerifiers';
 import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownload';
-import { formatOfficeReport, officeKindOf, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
+import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
 
 const MAX_OCR_CHARS = 120_000;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
@@ -525,6 +526,15 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       args.sheets = normal.sheets;
     }
     const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+    // A deck's title (or a heading given as blocks) that no slide carries is the title slide the person asked for (round 2,
+    // 2026-12-13: "a title slide 'Q4 Review' and a second slide 'Totals'" came as title + blocks + one slide, and the deck had
+    // only the Totals slide; the title went into the file's metadata).
+    if (kind === 'pptx' && Array.isArray(args.slides)) {
+      const slides = args.slides as SlideInput[];
+      const heading = Array.isArray(args.blocks) ? (args.blocks as Array<Record<string, unknown>>).find((b) => /heading|title/i.test(String(b.type ?? '')) && typeof b.text === 'string')?.text as string | undefined : undefined;
+      const deckTitle = title ?? heading;
+      if (deckTitle && !slides.some((x) => String(x.title ?? '').trim().toLowerCase() === deckTitle.trim().toLowerCase())) args.slides = [{ title: deckTitle }, ...slides];
+    }
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const report = kind === 'docx' ? await writeDocx(file, title, args.blocks as DocBlock[])
@@ -539,9 +549,73 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     }
   }
 
+  /** office_app_edit: the job, with relative paths resolved against the selected folder, or the problem. */
+  function officeJobOf(args: Record<string, unknown>, cwd?: string): { job: OfficeJob } | { problem: string } {
+    const abs = (v: unknown) => { const raw = typeof v === 'string' ? v.trim().replace(/^"|"$/g, '') : ''; return !raw ? '' : path.isAbsolute(raw) ? path.resolve(raw) : cwd ? path.resolve(cwd, raw) : raw; };
+    const output = abs(args.output);
+    const app = officeAppOf(args.app) ?? (/\.docx$/i.test(output) ? 'word' : /\.xlsx$/i.test(output) ? 'excel' : /\.pptx$/i.test(output) ? 'powerpoint' : null);
+    if (!app) return { problem: '"app" must be word, excel or powerpoint' };
+    // Steps the tool does itself (open the source, save, reopen) are not operations; an "open" step names the source
+    // (Excel chat run 2026-12-13: {op:"open_file", text:"<the file>"} with the source as output).
+    let openStep = '';
+    const rawOps = (Array.isArray(args.operations) ? args.operations : []).filter((o) => {
+      const x = (o && typeof o === 'object' ? o : {}) as Record<string, unknown>;
+      const op = String(x.op ?? x.operation ?? x.action ?? '').trim().toLowerCase();
+      if (/^(?:open|open_file|open_document|open_workbook|load)$/.test(op)) { openStep = abs(x.path ?? x.file ?? x.text ?? x.source); return false; }
+      return !/^(?:save|save_as|saveas|reopen|close|verify|check|read)$/.test(op);
+    });
+    const ops = rawOps.map((o) => {
+      const x = (o && typeof o === 'object' ? o : {}) as Record<string, unknown>;
+      const op = String(x.op ?? x.operation ?? x.action ?? '').trim().toLowerCase();
+      // {op:"set_paragraph", type:"heading", level:1} (Word chat run 2026-12-13) names the first heading of that level's order.
+      const headingWord = /^heading/i.test(String(x.type ?? x.style ?? ''));
+      const pick = op === 'set_paragraph' && headingWord && x.match === undefined && x.index === undefined && x.heading === undefined ? { heading: 1 } : {};
+      // Excel: a value written as "=B2*C2" is a formula, and "text" is a value (Excel chat run 2026-12-13).
+      const cellFix: Record<string, unknown> = {};
+      if (op === 'set_cell') {
+        const v = x.value !== undefined ? x.value : x.text;
+        if (x.formula === undefined && typeof v === 'string' && v.trim().startsWith('=')) cellFix.formula = v.trim();
+        else if (x.value === undefined && x.text !== undefined) cellFix.value = x.text;
+        if (cellFix.formula !== undefined) cellFix.value = undefined;
+      }
+      return { ...x, op, ...pick, ...cellFix, ...(typeof x.image === 'string' ? { image: abs(x.image) } : {}) } as unknown as OfficeOp;
+    });
+    const source = abs(args.source) || (openStep && fs.existsSync(openStep) ? openStep : '');
+    // The source named as the output too: the output must be the new copy.
+    if (source && output && ops.length > 0 && path.resolve(source).toLowerCase() === path.resolve(output).toLowerCase()) return { problem: `output is the file to open (${path.basename(source)}); give the NEW file as output and the existing one as source` };
+    if (output && isProtectedDocumentPath(output)) return { problem: 'that location holds credentials or protected application data; nothing is written there' };
+    // Only a source, no changes and no new file: read it in the app (the "reopen and check" a request asks for).
+    const inspect = !!source && ops.length === 0 && (!output || path.resolve(output).toLowerCase() === path.resolve(source).toLowerCase());
+    const job: OfficeJob = { app, output: inspect ? '' : output, operations: ops, ...(source ? { source } : {}), ...(args.visible === true ? { visible: true } : {}), ...(inspect ? { inspect: true } : {}) };
+    // Chat run 2026-12-13 (round 2): "show me" on a deck that already existed came with restated operations and no output.
+    if (source && !output && ops.length > 0 && (args.show === true || args.visible === true)) return { problem: `to show ${path.basename(source)} on the screen as it is, call office_app_edit with only {app, source, show: true} and no operations; to change it, also give "output" (the new file)` };
+    const problem = officeJobProblem(job, { overwrite: args.overwrite === true });
+    return problem ? { problem } : { job };
+  }
+
+  async function runOfficeApp(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string }): Promise<ToolExecutionResult> {
+    const built = officeJobOf(call.arguments ?? {}, ctx?.cwd);
+    if ('problem' in built) return failure(`NOT DONE: ${built.problem}. Nothing was opened or saved.`, 'invalid_arguments');
+    try { fs.mkdirSync(path.dirname(built.job.output), { recursive: true }); } catch { return failure(`the folder "${path.dirname(built.job.output)}" could not be created`, 'office_app_failed'); }
+    const r = await runOfficeJob(built.job, { signal: ctx?.signal });
+    const normalizedArguments = { app: built.job.app, output: built.job.output, ...(built.job.source ? { source: built.job.source } : {}), performedBy: 'com' };
+    // "show me" / "leave it open": the checked file opened in its app for the person (show: true; visible: true on a read-only
+    // look at an existing file means the same: the person wants to see it).
+    const args = (call.arguments ?? {}) as Record<string, unknown>;
+    const showFile = built.job.output || built.job.source || '';
+    if (r.ok && showFile && (args.show === true || (built.job.inspect && args.visible === true))) {
+      const shown = await showInOfficeApp(built.job.app, showFile);
+      return { status: 'succeeded', exitCode: 0, output: `${r.output}\n${shown.text}`, resultCategory: shown.shown ? 'office_app_shown' : r.category, normalizedArguments: { ...normalizedArguments, shown: shown.shown } };
+    }
+    return r.ok
+      ? { status: 'succeeded', exitCode: 0, output: r.output, resultCategory: r.category, normalizedArguments }
+      : { status: 'failed', exitCode: 1, output: r.output, resultCategory: r.category, normalizedArguments };
+  }
+
   async function run(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string }): Promise<ToolExecutionResult> {
     const signal = ctx?.signal;
     if (call.name === 'create_office_document') return runOffice(call, ctx?.cwd);
+    if (call.name === 'office_app_edit') return runOfficeApp(call, ctx);
     if (call.name === 'document_ocr') return runOcr(call, signal);
     if (call.name === 'document_read') return runRead(call, signal);
     if (call.name === 'media_download') return runDownload(call, signal);
@@ -616,6 +690,23 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         },
       },
       {
+        name: 'office_app_edit',
+        description: 'Work in the real Word, Excel or PowerPoint app (through COM, on the exact file named, never on whatever document is in front): open an existing file READ-ONLY, change it, save the result as a NEW file, then reopen that file and check it. Use this when the person wants an existing Office file edited or copied with changes, a deck with pictures, or asks for Word/Excel/PowerPoint itself; use create_office_document for a new file written from scratch. The source is never changed, the person\'s open windows are not touched, and the app instance Pandesh starts is closed afterwards. Word operations: {op:"set_paragraph", heading:N | match:"some of its current text" | index:N, text} (keeps the paragraph\'s style), {op:"add_paragraph", text, level?:1-3 for a heading}. Excel: {op:"set_cell", cell:"D2", value? | formula:"B2*C2", sheet?}, {op:"totals_row", label?:"Total", sheet?} (a SUM under every numeric column). PowerPoint: {op:"add_slide", title, text?, image?:"full path of a picture"}; without "source" a new deck is made. Opening the source, saving and reopening are done by the tool: list only the changes. To READ a file in the app (check what it holds, e.g. one you just wrote), give only app and source, no operations and no output: nothing is saved. Example: {app:"excel", source:"D:\\data\\sales.xlsx", output:"D:\\data\\sales-copy.xlsx", operations:[{op:"set_cell", cell:"D2", formula:"B2*C2"}, {op:"totals_row", label:"Total"}]}. Consequential: the person approves the files first.',
+        parameters: {
+          type: 'object',
+          properties: {
+            app: { type: 'string', enum: ['word', 'excel', 'powerpoint'] },
+            source: { type: 'string', description: 'The existing file to start from (opened read-only, never changed). Leave out for a new PowerPoint deck or Word document.' },
+            output: { type: 'string', description: 'The NEW file to save (.docx, .xlsx or .pptx); full path or relative to the selected folder.' },
+            operations: { type: 'array', items: { type: 'object' }, description: 'The changes, in order (see the description).' },
+            visible: { type: 'boolean', description: 'Show the app window while it works (still COM). Default hidden.' },
+            show: { type: 'boolean', description: 'When the person asks to see the result or to leave the app open ("show me the edit", "leave Word open"): after the file is saved and checked, open it in the app on their screen and leave it there.' },
+            overwrite: { type: 'boolean', description: 'Replace an existing output file; only when the person asked to.' },
+          },
+          required: ['app'],
+        },
+      },
+      {
         name: 'export_document_pdf',
         description: 'Turn a report into a real PDF file on this PC. Give either "source" (a .md or .txt file, e.g. one you just wrote with write_file) or "markdown" (the report text, with headings, lists and tables) plus "output" (the .pdf path). Markdown formatting is kept; the PDF is printed locally and verified before success is reported. Use this instead of pandoc, LibreOffice or installing a converter. Consequential: the person approves the output file first.',
         parameters: {
@@ -630,7 +721,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         },
       },
     ],
-    classify: (toolName) => (toolName === 'document_read' || toolName === 'document_ocr' || toolName === 'media_download' || toolName === 'download_file' || toolName === 'export_document_pdf' || toolName === 'create_office_document' ? 'consequential' : 'read_only'),
+    classify: (toolName) => (toolName === 'document_read' || toolName === 'document_ocr' || toolName === 'media_download' || toolName === 'download_file' || toolName === 'export_document_pdf' || toolName === 'create_office_document' || toolName === 'office_app_edit' ? 'consequential' : 'read_only'),
     // Reading one document inside the folder the user selected needs no card (Core checks real paths); anywhere else it asks.
     readTarget: (toolName, args) => (toolName === 'document_read' || toolName === 'document_ocr') && typeof args.path === 'string' && args.path.trim() ? args.path.trim() : null,
     health: () => {
@@ -661,6 +752,12 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         const c = validateOffice(args ?? {});
         return 'error' in c ? `NOT DONE: ${c.error.output}.` : null;
       }
+      if (toolName === 'office_app_edit') {
+        const paths = [args?.output, args?.source].filter((v) => typeof v === 'string' && v.trim()) as string[];
+        if (paths.some((p) => !path.isAbsolute(p.trim().replace(/^"|"$/g, '')))) return null;
+        const built = officeJobOf(args ?? {});
+        return 'problem' in built ? `NOT DONE: ${built.problem}.` : null;
+      }
       if (toolName === 'download_file') {
         const out = typeof args?.output === 'string' ? args.output.trim() : '';
         if (out && !path.isAbsolute(out)) { const u = resolveMediaUrl(args?.url); return u.error ? `NOT DONE: ${u.error.output}.` : null; }
@@ -686,7 +783,15 @@ export function normalizeDocBlocks(raw: unknown): { blocks: DocBlock[] } | { pro
   if (!Array.isArray(raw)) return { problem: '"blocks" must be a list' };
   const blocks: DocBlock[] = [];
   for (let i = 0; i < raw.length; i++) {
-    const b = (raw[i] && typeof raw[i] === 'object' ? raw[i] : {}) as Record<string, unknown>;
+    const b0 = (raw[i] && typeof raw[i] === 'object' ? raw[i] : {}) as Record<string, unknown>;
+    // The block's kind as its key (mission run 2026-12-13): {"paragraph": {"text": "..."}}, {"paragraph": "..."},
+    // {"heading": 3, "text": "..."}, {"heading": "Title"}.
+    const inner = (v: unknown) => (typeof v === 'string' ? { text: v } : v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+    const b: Record<string, unknown> = b0.type !== undefined ? b0
+      : inner(b0.paragraph) ? { ...b0, ...inner(b0.paragraph), type: 'paragraph' }
+        : typeof b0.heading === 'number' ? { ...b0, type: 'heading', level: b0.level ?? b0.heading }
+          : inner(b0.heading) ? { ...b0, ...inner(b0.heading), type: 'heading' }
+            : b0;
     const type = String(b.type ?? 'paragraph') as DocBlock['type'];
     const text = [b.text, b.content, b.value].find((v) => typeof v === 'string' && v.trim().length > 0) as string | undefined;
     const items = Array.isArray(b.items) ? b.items : Array.isArray(b.content) ? b.content : undefined;
@@ -727,13 +832,16 @@ export function normalizeSheets(raw: unknown): { sheets: SheetInput[] } | { prob
         const cell = row[c] as unknown;
         const addr = `${String.fromCharCode(65 + (c % 26))}${r + 1}`;
         if (cell === null || cell === undefined || typeof cell === 'number' || typeof cell === 'boolean') { out.push((cell ?? null) as number | boolean | null); continue; }
-        if (typeof cell === 'string') { out.push(/^=\s*\S/.test(cell) ? { formula: cell.replace(/^=\s*/, '') } : cell); continue; }
+        if (typeof cell === 'string') {
+          if (/^=\s*\S/.test(cell)) { const f = cell.replace(/^=\s*/, ''); const bad = formulaSyntaxProblem(f); if (bad) return { problem: `cell ${addr} on sheet ${s + 1}: the formula =${f} ${bad}` }; out.push({ formula: f }); } else out.push(cell);
+          continue;
+        }
         if (typeof cell === 'object' && !Array.isArray(cell)) {
           const o = cell as Record<string, unknown>;
           const keys = Object.keys(o);
           const inKey = keys.length === 1 ? /^=?\s*formula\s*[:=]\s*=?\s*(\S.*)$/i.exec(keys[0]) : null;
           const formula = typeof o.formula === 'string' && o.formula.trim() ? o.formula.trim().replace(/^=\s*/, '') : inKey ? inKey[1].trim() : null;
-          if (formula) { out.push({ formula }); continue; }
+          if (formula) { const bad = formulaSyntaxProblem(formula); if (bad) return { problem: `cell ${addr} on sheet ${s + 1}: the formula =${formula} ${bad}` }; out.push({ formula }); continue; }
           const plain = [o.value, o.text].find((v) => typeof v === 'string' || typeof v === 'number');
           if (plain !== undefined) { out.push(plain as string | number); continue; }
         }
