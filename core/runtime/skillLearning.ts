@@ -173,6 +173,8 @@ export function learnFromAttempt(input: LearnInput): LearnOutcome {
   if (rows.some((r) => r.agentId && r.agentId !== 'chief')) return no('delegated work is not learned as one procedure');
   if (rows.some((r) => r.status !== 'succeeded' && (r.effect !== 'read' || isConsequentialTool(r.toolName)) && !NOT_A_STEP.has(r.toolName))) return no('a changing step failed or was declined');
   const steps = stepsOf(rows, receipt);
+  // Review 2: a procedure cut at MAX_STEPS would be learned incomplete; it is not learned at all.
+  if (steps.length >= MAX_STEPS) return no(`the procedure has more than ${MAX_STEPS - 1} steps; an incomplete copy is not kept`);
   if (input.explicit && steps.length === 0) return no('that turn used no tool, so there is no procedure to keep');
   const qualified = qualifies(steps);
   if (!input.explicit && !qualified.ok) return no(qualified.reason);

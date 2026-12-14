@@ -75,7 +75,7 @@ describe('voice flow: ambiguous -> answer -> ready', () => {
   });
   it('status speaks selected, loaded, context and vision; restore speaks the restored model', async () => {
     const flow = new ModelVoiceFlow(port());
-    expect(await flow.describe()).toBe("I'm using Qwen4 on Strata: loaded, 66 thousand tokens of context, can see images.");
+    expect(await flow.describe()).toBe("I'm using Qwen4 on Strata: the engine reports it loaded, 66 thousand tokens of context, can see images.");
     expect(await flow.restorePrevious()).toBe('Gemma on Ollama is loaded and will answer your next message.');
     await expect(new ModelVoiceFlow(port({ restore: async () => ({ ok: false as const, reason: 'there is no earlier model to go back to' }) })).restorePrevious()).rejects.toThrow('Still using Gemma on Ollama');
   });

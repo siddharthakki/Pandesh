@@ -279,6 +279,11 @@ describe('learning modes', () => {
     expect(procedureSteps([st('read_file', 'read', false), st('write_file', 'created', true), st('copy_file', 'created', true), st('read_file', 'read', false), st('list_directory', 'read', false)]).map((x) => x.tool)).toEqual(['read_file', 'write_file', 'copy_file']);
     expect(procedureSteps([st('read_file', 'read', false), st('search_files', 'read', false)]).map((x) => x.tool)).toEqual(['read_file', 'search_files']);
   });
+  it('REVIEW 2: a procedure longer than the step limit is not learned as an incomplete copy', () => {
+    const rows: Row[] = Array.from({ length: 34 }, (_, i) => [i % 2 ? 'write_file' : 'read_file', 'succeeded', i % 2 ? 'created' : 'read', { filePath: `f${i}.txt` }]);
+    const t = turn('Process every chapter file into its own summary', rows);
+    expect(learn(t.attemptId, { requestText: 'Process every chapter file into its own summary' }).reason).toMatch(/incomplete copy is not kept/);
+  });
   it('rejects an unknown mode', () => {
     expect(() => setSkillLearningMode(db, 'wild' as never, 'test')).toThrow();
   });
@@ -383,7 +388,8 @@ describe('discovery and ranking', () => {
     expect(sel?.guidance).toContain('Learned steps');
     // Build 324: Core's checks are named once and the model is told not to repeat them (no per-step re-check lines).
     expect(sel?.guidance).toMatch(/Pandesh checks each change itself \([^)]*content_as_written/);
-    expect(sel?.guidance).toMatch(/do not read results back/);
+    expect(sel?.guidance).toMatch(/do not repeat a check that Pandesh already passed/);
+    expect(sel?.guidance).toMatch(/Check more yourself when evidence is missing, a check failed/);
     expect(sel?.guidance).not.toContain('re-check:');
     const none = await selectSkillsForTurn(dir, 'What is the weather like in Lisbon tomorrow?', { db });
     expect(none?.ids ?? []).not.toContain(out.save!.id);

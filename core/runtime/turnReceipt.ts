@@ -28,7 +28,7 @@ export const RECEIPT_SCHEMA_VERSION = 1;
 export type ReceiptState = 'VERIFIED' | 'ANSWERED' | 'PARTIAL' | 'FAILED' | 'BLOCKED' | 'CANCELLED' | 'UNVERIFIED' | 'OUT_OF_SCOPE';
 
 export interface ScopeExtra {
-  kind: 'read' | 'modify' | 'action';
+  kind: 'read' | 'modify' | 'create' | 'action';
   tool: string;
   target: string;
   /** Plain words: why this is outside the request. */
@@ -80,7 +80,7 @@ export interface TurnReceipt {
 }
 
 /** An action or read the deterministic rules could not settle: the scope judge decides it, or it stays "not assessed". */
-export interface ScopeCandidate { id: string; kind: 'read' | 'modify' | 'action'; tool: string; target: string }
+export interface ScopeCandidate { id: string; kind: 'read' | 'modify' | 'create' | 'action'; tool: string; target: string }
 
 /** Decides, per candidate, whether the user's request asked for it (or needed it). Null = could not judge. */
 export type ScopeJudge = (input: { request: string; candidates: ScopeCandidate[]; signal?: AbortSignal }) => Promise<Record<string, 'requested' | 'needed' | 'unrequested'> | null>;
@@ -196,36 +196,56 @@ function matchesNamed(file: string, named: string[]): boolean {
 
 /**
  * Splits what the turn did into: in scope, outside scope (decided deterministically), and candidates for the scope judge.
- *  - Reads: when the request names specific files or folders, a file read that is not one of them, not inside a named
- *    folder, and not a file this turn itself created is outside the request. Changing a file does not make reading it
- *    legitimate. When the request names nothing, reads are not judged here (finding things is part of the work).
- *  - Changes to existing files: when the request names files, changing one it did not name is outside the request.
- *    When it names nothing, every changed file is a candidate for the scope judge.
- *  - Actions: every consequential call that did not produce a file (a setting, a send, an app action) is a candidate
- *    for the scope judge, which asks the turn's model whether the user asked for it. Without a judge it is not assessed.
- * Deterministic extras are final: the judge only ever sees candidates, so it cannot clear a violation found here.
+ * Naming a file identifies it; it does not give permission to change it (review 2026-12-14, finding A).
+ *  - Reads: when the request names files or folders, a read of something else is outside the request. A bare file name
+ *    that matches files in two or more folders among the reads is ambiguous: those reads go to the judge.
+ *  - Changes to existing files: a file the request did not name is outside the request; a file it did name goes to the
+ *    judge (was a change asked for, or only a read?). When the request names nothing, every changed file goes to the judge.
+ *  - New files: when the request names files, a new file it did not name goes to the judge; when it names nothing,
+ *    making things is part of the work.
+ *  - Actions: every consequential call that did not produce a file goes to the judge.
+ * Deterministic extras are final: the judge only ever sees candidates, so it cannot clear a violation found here; without a
+ * judge, candidates stay "not assessed" (never "within").
  */
 export function partitionScope(evidence: TurnEvidence, requestText: string, attachments: string[] = []): { extras: ScopeExtra[]; candidates: ScopeCandidate[] } {
   const named = uniq([...namedInputs(requestText), ...attachments]);
   const extras: ScopeExtra[] = [];
   const candidates: ScopeCandidate[] = [];
+  const counters: Record<string, number> = {};
+  const candidate = (kind: ScopeCandidate['kind'], target: string, tool: string = kind) => {
+    const prefix = kind === 'create' ? 'c' : kind[0];
+    counters[prefix] = (counters[prefix] ?? 0) + 1;
+    candidates.push({ id: `${prefix}${counters[prefix]}`, kind, tool, target });
+  };
   const created = new Set(evidence.filesCreated.map(norm));
   const modified = evidence.filesModified.filter((f) => !created.has(norm(f)));
   if (named.length) {
+    const bare = new Set(named.filter((n) => !/[\\/]/.test(n) && !/^[a-z]:/i.test(n)).map(norm));
+    const folders = new Map<string, Set<string>>();
+    for (const f of evidence.filesRead) {
+      const b = path.win32.basename(norm(f));
+      if (!bare.has(b)) continue;
+      const set = folders.get(b) ?? new Set<string>(); set.add(path.win32.dirname(norm(f))); folders.set(b, set);
+    }
+    const ambiguous = (f: string) => (folders.get(path.win32.basename(norm(f)))?.size ?? 0) > 1;
     for (const file of evidence.filesRead) {
-      if (matchesNamed(file, named) || created.has(norm(file))) continue;
-      extras.push({ kind: 'read', tool: 'read', target: file, reason: 'read, but the request named other files', decidedBy: 'request_named_files' });
+      if (created.has(norm(file))) continue;
+      if (!matchesNamed(file, named)) { extras.push({ kind: 'read', tool: 'read', target: file, reason: 'read, but the request named other files', decidedBy: 'request_named_files' }); continue; }
+      if (ambiguous(file)) candidate('read', file);
     }
     for (const file of modified) {
-      if (matchesNamed(file, named)) continue;
-      extras.push({ kind: 'modify', tool: 'modify', target: file, reason: 'changed, but the request named other files', decidedBy: 'request_named_files' });
+      if (matchesNamed(file, named)) candidate('modify', file);
+      else extras.push({ kind: 'modify', tool: 'modify', target: file, reason: 'changed, but the request named other files', decidedBy: 'request_named_files' });
+    }
+    for (const file of evidence.filesCreated) {
+      if (!matchesNamed(file, named)) candidate('create', file);
     }
   } else {
-    modified.forEach((file, i) => candidates.push({ id: `m${i + 1}`, kind: 'modify', tool: 'modify', target: file }));
+    for (const file of modified) candidate('modify', file);
   }
   evidence.externalActions
     .filter((a) => a.status === 'succeeded' || a.status === 'completed' || a.status === 'ok')
-    .forEach((a, i) => candidates.push({ id: `a${i + 1}`, kind: 'action', tool: a.tool, target: a.target ?? '' }));
+    .forEach((a) => candidate('action', a.target ?? '', a.tool));
   return { extras, candidates };
 }
 
@@ -256,8 +276,10 @@ export function completionOf(judged: Pick<JudgedTurn, 'state' | 'reason'>, cance
 }
 
 export function correctnessOf(judged: Pick<JudgedTurn, 'checks' | 'state'>, deliverables?: TurnEvidence['deliverables']): ReceiptDimensions['correctness'] {
-  const checks = judged.checks.slice(0, 20).map((c) => ({ tool: c.tool, name: c.name, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) }));
-  if (checks.some((c) => !c.ok) || (deliverables?.missing.length ?? 0) > 0) return { result: 'contradicted', checks };
+  // Review 2: the verdict reads EVERY check; only the stored list is bounded (failed checks first, so none is hidden).
+  const all = judged.checks.map((c) => ({ tool: c.tool, name: c.name, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) }));
+  const checks = [...all.filter((c) => !c.ok), ...all.filter((c) => c.ok)].slice(0, 20);
+  if (all.some((c) => !c.ok) || (deliverables?.missing.length ?? 0) > 0) return { result: 'contradicted', checks };
   if (judged.state === 'verified' && checks.length > 0) return { result: 'confirmed', checks };
   if (judged.state === 'verified' && (deliverables?.present.length ?? 0) > 0) return { result: 'confirmed', checks };
   return { result: 'not_checked', checks };
@@ -400,8 +422,10 @@ export function getTurnReceipt(db: CoreDatabase, attemptId: string): (TurnReceip
 export function scopeNote(receipt: TurnReceipt): string {
   const reads = receipt.dimensions.scope.extras.filter((e) => e.kind === 'read');
   const changed = receipt.dimensions.scope.extras.filter((e) => e.kind === 'modify');
+  const made = receipt.dimensions.scope.extras.filter((e) => e.kind === 'create');
   const actions = receipt.dimensions.scope.extras.filter((e) => e.kind === 'action');
   const parts: string[] = [];
+  if (made.length) parts.push(`it also made ${made.length} file(s) the request did not ask for: ${made.slice(0, 5).map((r) => path.win32.basename(r.target)).join(', ')}`);
   if (changed.length) parts.push(`it changed ${changed.length} file(s) the request did not name: ${changed.slice(0, 5).map((r) => path.win32.basename(r.target)).join(', ')}${changed.length > 5 ? ', …' : ''}`);
   if (reads.length) parts.push(`it also read ${reads.length} file(s) the request did not name: ${reads.slice(0, 5).map((r) => path.win32.basename(r.target)).join(', ')}${reads.length > 5 ? ', …' : ''}`);
   if (actions.length) parts.push(`it also did what was not asked: ${actions.map((a) => a.tool + (a.target ? ` (${a.target})` : '')).join(', ')}`);
