@@ -54,7 +54,7 @@ describe('(a) the same failing tool call, six times', () => {
     expect(cap.callsTo('fake_fail')).toHaveLength(1);
     expect(eventTypes(t).has('progress_guard_stopped')).toBe(true);
     expect(t.outcome).toMatchObject({ passed: false, state: 'failed', cause: 'progress_guard_identical_failure' });
-    expect(t.reply).toMatch(/NOT done: Pandesh stopped this turn because fake_fail failed 3 times/);
+    expect(t.reply).toMatch(/NOT done: Pandesh stopped this turn because fake_fail failed 1 time with the same arguments, and 2 more identical attempts were refused/);
   });
 });
 

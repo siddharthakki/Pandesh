@@ -25,15 +25,15 @@ export function recheckReceipt(db: CoreDatabase, attemptId: string, deps: Rechec
   });
   const earlier = current.dimensions.correctness.checks.filter((c) => c.tool !== RECHECK_TOOL);
   const checks = [...earlier, ...rechecks];
-  const hadFailure = checks.some((c) => !c.ok) || (current.evidence.deliverables?.missing.length ?? 0) > 0;
-  const result: ReceiptDimensions['correctness']['result'] = hadFailure ? 'contradicted'
-    : checks.length > 0 && current.dimensions.completion.result === 'met' ? 'confirmed' : current.dimensions.correctness.result;
+  // Build 324 (independent review): a re-check is weaker evidence than the turn's own verifiers (existence and size say
+  // nothing about formulas, contents or the request). It may CONTRADICT a result, never upgrade one: correctness only
+  // stays or becomes "contradicted", and the state only stays or gets worse (VERIFIED -> PARTIAL when a file is gone).
+  const recheckFailed = rechecks.some((c) => !c.ok);
+  const result: ReceiptDimensions['correctness']['result'] = recheckFailed ? 'contradicted' : current.dimensions.correctness.result;
   const dimensions: ReceiptDimensions = { ...current.dimensions, correctness: { result, checks } };
-  // Rechecking can only confirm what the turn claimed or contradict it; a state that was already worse stays.
-  const judgedState = current.state === 'VERIFIED' || current.state === 'UNVERIFIED' || current.state === 'OUT_OF_SCOPE'
-    ? (hadFailure ? 'partial' : current.state === 'UNVERIFIED' && result === 'confirmed' ? 'verified' : current.state === 'VERIFIED' ? 'verified' : current.state === 'OUT_OF_SCOPE' ? 'verified' : 'unknown')
-    : null;
-  const state = judgedState ? stateOf(judgedState, dimensions) : current.state;
+  const state: TurnReceipt['state'] = recheckFailed && (current.state === 'VERIFIED' || current.state === 'ANSWERED' || current.state === 'UNVERIFIED' || current.state === 'OUT_OF_SCOPE')
+    ? (current.state === 'OUT_OF_SCOPE' ? 'OUT_OF_SCOPE' : 'PARTIAL')
+    : current.state;
   const next = { ...current, dimensions, state };
   const changed = JSON.stringify(current.dimensions) !== JSON.stringify(dimensions) || current.state !== state;
   if (changed) saveTurnReceipt(db, next, current.messageId);

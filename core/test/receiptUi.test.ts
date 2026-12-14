@@ -45,6 +45,17 @@ describe('re-run checks', () => {
     expect(db.get<{ updatedAt: string }>('SELECT updatedAt FROM attempt_receipts WHERE attemptId = ?', [r.attemptId])!.updatedAt).toBe(before);
     expect(getTurnReceipt(db, r.attemptId)!.dimensions.correctness.checks.filter((c) => c.tool === 'recheck')).toHaveLength(1); // replaced, not stacked
   });
+  it('REVIEW 2026-12-14: a recheck never upgrades; an unverified 1-byte file stays UNVERIFIED and not checked', () => {
+    const file = path.join(dir, 'tiny.xlsx'); fs.writeFileSync(file, 'x');
+    const r = stored([file], { state: 'UNVERIFIED', judgedState: 'executed_unverified', dimensions: { ...stored([]).dimensions, correctness: { result: 'not_checked', checks: [] } } });
+    const out = recheckReceipt(db, r.attemptId)!;
+    expect(out.receipt.state).toBe('UNVERIFIED');
+    expect(out.receipt.dimensions.correctness.result).toBe('not_checked');
+    expect(getTurnReceipt(db, r.attemptId)!.state).toBe('UNVERIFIED');
+    // Out of scope stays out of scope even when a file then goes missing.
+    const oos = stored([path.join(dir, 'never-written.docx')], { state: 'OUT_OF_SCOPE' });
+    expect(recheckReceipt(db, oos.attemptId)!.receipt.state).toBe('OUT_OF_SCOPE');
+  });
   it('an unknown attempt has nothing to recheck', () => { expect(recheckReceipt(db, 'nope')).toBeNull(); });
 });
 

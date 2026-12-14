@@ -10,7 +10,8 @@ import { createConversation } from '../domain/conversations';
 import { createRequest } from '../domain/requests';
 import { createAttempt } from '../domain/attempts';
 import { getSkillLearningMode, setSkillLearningMode } from '../domain/skillLearningMode';
-import { DAILY_CAP, acceptPromotion, learnFromAttempt, promotionCardText, recordOffer, settleSkillUses } from '../runtime/skillLearning';
+import { DAILY_CAP, acceptPromotion, learnFromAttempt, orderedMatch, promotionCardText, recordOffer, settleSkillUses, skillLifecycle, stepsOf } from '../runtime/skillLearning';
+
 import type { TurnReceipt } from '../runtime/turnReceipt';
 import { saveTurnReceipt } from '../runtime/turnReceipt';
 import { listLearned, readWorkflowFile } from '../platform/skills/skillWorkflow';
@@ -245,6 +246,15 @@ describe('learning modes', () => {
     const noFolder = turn('Another unrelated request about spreadsheets and charts', THREE);
     expect(learn(noFolder.attemptId, { requestText: 'Another unrelated request about spreadsheets and charts', workspaceRoot: null }).promotion).toBe('card');
   });
+  it('REVIEW 2026-12-14: auto_low_risk needs positive evidence (files recorded, scope judged within)', () => {
+    setSkillLearningMode(db, 'auto_low_risk', 'test');
+    const empty = turn(REQ, THREE);
+    expect(learn(empty.attemptId).promotion).toBe('card'); // file steps but no recorded file
+    const unjudged = turn('Write the notes and copy them somewhere tidy', THREE);
+    const r = receipt(unjudged.attemptId, 'VERIFIED', { filesCreated: [path.join(ws, 'notes.txt')] });
+    r.dimensions.scope = { result: 'not_assessed', extras: [], pending: [{ id: 'a1', kind: 'action', tool: 'x', target: '' }] };
+    expect(learn(unjudged.attemptId, { requestText: 'Write the notes and copy them somewhere tidy', receipt: r }).promotion).toBe('card');
+  });
   it('rejects an unknown mode', () => {
     expect(() => setSkillLearningMode(db, 'wild' as never, 'test')).toThrow();
   });
@@ -284,6 +294,37 @@ describe('outcome ledger', () => {
     expect(fs.existsSync(path.join(dir, 'skills', id))).toBe(false);
     expect(fs.existsSync(path.join(dir, 'skill-proposals', id, 'workflow.json'))).toBe(true);
     expect(fs.existsSync(path.join(dir, 'skills', 'my-own-skill', 'SKILL.md'))).toBe(true);
+  });
+  it('REVIEW 2026-12-14: selection is not use; only a skill whose steps the turn followed is APPLIED and reaches the ledger', async () => {
+    const t0 = turn(REQ, THREE); const out = learn(t0.attemptId);
+    await acceptPromotion({ db, dataDir: dir, id: out.save!.id });
+    const id = out.save!.id;
+    fs.mkdirSync(path.join(dir, 'skills', 'owner-skill'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'skills', 'owner-skill', 'SKILL.md'), '---\nname: Owner skill\ndescription: Hand written report steps\n---\nSteps.');
+    // Shown, but the turn did something else: selected, not applied, no ledger row.
+    const ignored = turn('x y z', [['search_files', 'succeeded', 'read']]);
+    const a = skillLifecycle({ db, dataDir: dir, attemptId: ignored.attemptId, selected: [id, 'owner-skill'], read: [] });
+    expect(a).toMatchObject({ selected: [id, 'owner-skill'], applied: [], followed: { [id]: { matched: 0, of: 3 } } });
+    expect(settleSkillUses({ db, dataDir: dir, skillIds: a.applied, attemptId: ignored.attemptId, state: 'FAILED' }).written).toBe(0);
+    // Followed in order (extra steps in between are fine): applied. The owner's skill counts once it was read in full.
+    const followedTurn = turn('x y z', [['list_directory', 'succeeded', 'read'], ['search_files', 'succeeded', 'read'], ['write_file'], ['copy_file']]);
+    const b = skillLifecycle({ db, dataDir: dir, attemptId: followedTurn.attemptId, selected: [id, 'owner-skill'], read: ['owner-skill'] });
+    expect(b.applied).toEqual([id, 'owner-skill']);
+    // Out of order or too few: not applied.
+    const reversed = turn('x y z', [['copy_file'], ['list_directory', 'succeeded', 'read']]);
+    expect(skillLifecycle({ db, dataDir: dir, attemptId: reversed.attemptId, selected: [id], read: [] }).applied).toEqual([]);
+    expect(orderedMatch(['a', 'b', 'c'], ['a', 'x', 'c', 'b'])).toBe(2);
+  });
+  it('REVIEW 2026-12-14: consecutive calls of one tool with different arguments are separate steps; an exact retry is one', () => {
+    const rows = [
+      { toolName: 'write_file', status: 'succeeded', effect: 'created', argsJson: '{"filePath":"a"}', agentId: null },
+      { toolName: 'write_file', status: 'succeeded', effect: 'created', argsJson: '{"filePath":"b"}', agentId: null },
+      { toolName: 'write_file', status: 'succeeded', effect: 'created', argsJson: '{"filePath":"b"}', agentId: null },
+    ];
+    const r = receipt('x');
+    expect(stepsOf(rows, r).map((st) => st.tool)).toEqual(['write_file', 'write_file']);
+    const long = Array.from({ length: 25 }, (_, i) => ({ toolName: 'write_file', status: 'succeeded', effect: 'created', argsJson: JSON.stringify({ filePath: `f${i}` }), agentId: null }));
+    expect(stepsOf(long, r)).toHaveLength(25);
   });
   it('a skill with two failures but more successes stays', () => {
     expect(shouldDemote({ successes: 3, failures: 2, neutral: 0, uses: 5 })).toBe(false);

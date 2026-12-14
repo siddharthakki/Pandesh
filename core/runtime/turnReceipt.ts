@@ -26,7 +26,7 @@ export const RECEIPT_SCHEMA_VERSION = 1;
 export type ReceiptState = 'VERIFIED' | 'ANSWERED' | 'PARTIAL' | 'FAILED' | 'BLOCKED' | 'CANCELLED' | 'UNVERIFIED' | 'OUT_OF_SCOPE';
 
 export interface ScopeExtra {
-  kind: 'read' | 'action';
+  kind: 'read' | 'modify' | 'action';
   tool: string;
   target: string;
   /** Plain words: why this is outside the request. */
@@ -74,7 +74,7 @@ export interface TurnReceipt {
 }
 
 /** An action or read the deterministic rules could not settle: the scope judge decides it, or it stays "not assessed". */
-export interface ScopeCandidate { id: string; kind: 'read' | 'action'; tool: string; target: string }
+export interface ScopeCandidate { id: string; kind: 'read' | 'modify' | 'action'; tool: string; target: string }
 
 /** Decides, per candidate, whether the user's request asked for it (or needed it). Null = could not judge. */
 export type ScopeJudge = (input: { request: string; candidates: ScopeCandidate[]; signal?: AbortSignal }) => Promise<Record<string, 'requested' | 'needed' | 'unrequested'> | null>;
@@ -156,7 +156,12 @@ export function namedInputs(requestText: string): string[] {
   return uniq((withoutUrls.match(PATH_TOKEN) ?? []).map((t) => t.replace(/[.,;:)\]]+$/, '')).filter((t) => t.length >= 3 && !/^https?:/i.test(t) && !/^\d+(?:\.\d+)+$/.test(t)));
 }
 
-const norm = (p: string) => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+/** One spelling per file: backslashes, "." and ".." resolved, no trailing separator, case folded (Windows paths). */
+const norm = (p: string) => {
+  const slashed = p.trim().replace(/\//g, '\\');
+  const resolved = /[\\]/.test(slashed) ? path.win32.normalize(slashed) : slashed;
+  return resolved.replace(/\\+$/, '').toLowerCase();
+};
 
 function matchesNamed(file: string, named: string[]): boolean {
   const f = norm(file);
@@ -172,24 +177,35 @@ function matchesNamed(file: string, named: string[]): boolean {
 /**
  * Splits what the turn did into: in scope, outside scope (decided deterministically), and candidates for the scope judge.
  *  - Reads: when the request names specific files or folders, a file read that is not one of them, not inside a named
- *    folder, and not something this turn created or changed is outside the request. When the request names nothing,
- *    reads are not judged here (finding things is part of the work).
+ *    folder, and not a file this turn itself created is outside the request. Changing a file does not make reading it
+ *    legitimate. When the request names nothing, reads are not judged here (finding things is part of the work).
+ *  - Changes to existing files: when the request names files, changing one it did not name is outside the request.
+ *    When it names nothing, every changed file is a candidate for the scope judge.
  *  - Actions: every consequential call that did not produce a file (a setting, a send, an app action) is a candidate
  *    for the scope judge, which asks the turn's model whether the user asked for it. Without a judge it is not assessed.
+ * Deterministic extras are final: the judge only ever sees candidates, so it cannot clear a violation found here.
  */
 export function partitionScope(evidence: TurnEvidence, requestText: string, attachments: string[] = []): { extras: ScopeExtra[]; candidates: ScopeCandidate[] } {
   const named = uniq([...namedInputs(requestText), ...attachments]);
   const extras: ScopeExtra[] = [];
+  const candidates: ScopeCandidate[] = [];
+  const created = new Set(evidence.filesCreated.map(norm));
+  const modified = evidence.filesModified.filter((f) => !created.has(norm(f)));
   if (named.length) {
-    const own = [...evidence.filesCreated, ...evidence.filesModified];
     for (const file of evidence.filesRead) {
-      if (matchesNamed(file, named) || own.some((o) => norm(o) === norm(file))) continue;
+      if (matchesNamed(file, named) || created.has(norm(file))) continue;
       extras.push({ kind: 'read', tool: 'read', target: file, reason: 'read, but the request named other files', decidedBy: 'request_named_files' });
     }
+    for (const file of modified) {
+      if (matchesNamed(file, named)) continue;
+      extras.push({ kind: 'modify', tool: 'modify', target: file, reason: 'changed, but the request named other files', decidedBy: 'request_named_files' });
+    }
+  } else {
+    modified.forEach((file, i) => candidates.push({ id: `m${i + 1}`, kind: 'modify', tool: 'modify', target: file }));
   }
-  const candidates: ScopeCandidate[] = evidence.externalActions
+  evidence.externalActions
     .filter((a) => a.status === 'succeeded' || a.status === 'completed' || a.status === 'ok')
-    .map((a, i) => ({ id: `a${i + 1}`, kind: 'action' as const, tool: a.tool, target: a.target ?? '' }));
+    .forEach((a, i) => candidates.push({ id: `a${i + 1}`, kind: 'action', tool: a.tool, target: a.target ?? '' }));
   return { extras, candidates };
 }
 
@@ -339,8 +355,10 @@ export function getTurnReceipt(db: CoreDatabase, attemptId: string): (TurnReceip
 /** The Core-authored line for the reply when the deterministic scope check already found something (never model text). */
 export function scopeNote(receipt: TurnReceipt): string {
   const reads = receipt.dimensions.scope.extras.filter((e) => e.kind === 'read');
+  const changed = receipt.dimensions.scope.extras.filter((e) => e.kind === 'modify');
   const actions = receipt.dimensions.scope.extras.filter((e) => e.kind === 'action');
   const parts: string[] = [];
+  if (changed.length) parts.push(`it changed ${changed.length} file(s) the request did not name: ${changed.slice(0, 5).map((r) => path.win32.basename(r.target)).join(', ')}${changed.length > 5 ? ', …' : ''}`);
   if (reads.length) parts.push(`it also read ${reads.length} file(s) the request did not name: ${reads.slice(0, 5).map((r) => path.win32.basename(r.target)).join(', ')}${reads.length > 5 ? ', …' : ''}`);
   if (actions.length) parts.push(`it also did what was not asked: ${actions.map((a) => a.tool + (a.target ? ` (${a.target})` : '')).join(', ')}`);
   return parts.length ? `**Checked by Pandesh — scope:** ${parts.join('; ')}.` : '';

@@ -5,8 +5,10 @@
  * it runs; the guard answers with what to do. It decides from tool-call signatures and what changed (a write bumps the
  * revision), never from reply wording.
  *
- *  1. Identical failure: the same tool with the same normalized arguments failing 3 times ends the turn
- *     (a repeat Pi refused without running counts as another failure of it).
+ *  1. Identical failure: the same tool with the same normalized arguments failing 3 times ends the turn. Each executed
+ *     failure counts once. A new attempt of a failing call counts in before() as a pending attempt; if it runs, after()
+ *     replaces it with its real result, so only attempts refused without running stay counted as refusals. A success
+ *     of that call clears its count.
  *  2. No progress: calls that repeat an earlier signature with nothing changed since (same read, same command): the 3rd in a
  *     row is refused with "you are repeating; change approach or answer", the 6th ends the turn. A call with a new signature,
  *     or any write, starts the count again.
@@ -72,8 +74,10 @@ export class ProgressGuard {
   private readonly o: Required<Omit<ProgressGuardOptions, 'isReadOnly' | 'isMutation'>> & Pick<ProgressGuardOptions, 'isReadOnly' | 'isMutation'>;
   /** Signature -> times seen at the current revision. */
   private seen = new Map<string, number>();
-  /** Signature -> times it failed (or was refused as a repeat of a failure) at the current revision. */
+  /** Signature -> times it ran and failed at the current revision. */
   private failures = new Map<string, number>();
+  /** Signature -> attempts of a failing call that have not run (refused, or the one about to run). */
+  private pendingRepeats = new Map<string, number>();
   private revision = 0;
   private repeatStreak = 0;
   private nudged = false;
@@ -115,8 +119,9 @@ export class ProgressGuard {
     const sig = normalizedSignature(tool, args);
     const failed = this.failures.get(sig);
     if (failed !== undefined) {
-      const n = this.remember(this.failures, sig);
-      if (n >= this.o.identicalFailureLimit) return this.end({ cause: 'progress_guard_identical_failure', reason: `${tool} failed ${n} times with the same arguments` });
+      // This attempt counts now; if it runs, after() takes it back and counts its real result instead.
+      const pending = this.remember(this.pendingRepeats, sig);
+      if (failed + pending >= this.o.identicalFailureLimit) return this.end({ cause: 'progress_guard_identical_failure', reason: this.failureReason(tool, failed, pending) });
     }
     if (!this.seen.has(sig)) {
       this.remember(this.seen, sig);
@@ -143,18 +148,25 @@ export class ProgressGuard {
     if (PROGRESS_RECORD_TOOL.test(tool)) { this.exploration = 0; this.explorationNoted = false; return {}; }
     const sig = normalizedSignature(tool, args);
     const isNew = this.fresh.delete(sig);
+    const pending = this.pendingRepeats.get(sig) ?? 0;
+    if (pending > 0) this.pendingRepeats.set(sig, pending - 1); // this attempt ran: it is counted by its result below
     if (result.failed) {
-      const n = this.remember(this.failures, sig);
-      if (n >= this.o.identicalFailureLimit) return this.end({ cause: 'progress_guard_identical_failure', reason: `${tool} failed ${n} times with the same arguments` });
+      const failed = this.remember(this.failures, sig);
+      const refused = this.pendingRepeats.get(sig) ?? 0;
+      if (failed + refused >= this.o.identicalFailureLimit) return this.end({ cause: 'progress_guard_identical_failure', reason: this.failureReason(tool, failed, refused) });
       // A failed read adds nothing.
       return this.o.isReadOnly(tool) ? this.explored(tool) : {};
     }
+    // It worked: earlier failures of this exact call no longer predict anything.
+    this.failures.delete(sig);
+    this.pendingRepeats.delete(sig);
     if (this.o.isMutation(tool)) {
       // Something changed: what was seen or failed before says nothing about the same call now.
       this.revision += 1;
       this.seen.clear();
       this.fresh.clear();
       this.failures.clear();
+      this.pendingRepeats.clear();
       this.repeatStreak = 0;
       this.nudged = false;
       this.exploration = 0;
@@ -165,6 +177,10 @@ export class ProgressGuard {
     // A successful read of a new target is progress: it does not advance the count.
     if (isNew) return {};
     return this.explored(tool);
+  }
+
+  private failureReason(tool: string, failed: number, refused: number): string {
+    return refused ? `${tool} failed ${failed} time${failed === 1 ? '' : 's'} with the same arguments, and ${refused} more identical attempt${refused === 1 ? ' was' : 's were'} refused` : `${tool} failed ${failed} times with the same arguments`;
   }
 
   private explored(_tool: string): GuardVerdict {

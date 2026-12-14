@@ -20,7 +20,10 @@ import { getTurnReceipt, type TurnReceipt } from './turnReceipt';
 /** Tools that only help Pandesh work: never a step of a procedure. */
 export const NOT_A_STEP = new Set([...HELPER_TOOLS, 'update_plan', 'update_task_outcome', 'request_tools', 'capability_explain', 'declare_execution_plan', 'execution_plan_status', 'recall_execution', 'todo_write', 'mission_status']);
 export const MIN_DISTINCT_TOOLS = 3;
-export const MAX_STEPS = 12;
+/** Build 324 (independent review): 12 cut longer procedures short. */
+export const MAX_STEPS = 30;
+/** Share of a learned skill's steps the turn must have done, in order, for the skill to count as APPLIED (not just selected). */
+export const APPLIED_SHARE = 0.6;
 export const DAILY_CAP = 10;
 const DAILY_KEY = 'skills.learning.daily';
 /** The file tools whose result is read back from disk and stays inside the selected folder: the only changing steps auto_low_risk accepts. */
@@ -66,14 +69,19 @@ function paramsOf(argsJson: string): WorkflowStep['params'] {
     .map(([name, value]) => ({ name, kind: kindOf(value) })).slice(0, 12);
 }
 
-/** The ordered steps of the turn: successful, not a helper, immediate repeats of one tool collapsed. */
+/**
+ * The ordered steps of the turn: successful, not a helper. Only an exact repeat (same tool, same arguments: a retry) is
+ * collapsed; two consecutive calls of one tool with different arguments are two steps (Build 324, independent review).
+ */
 export function stepsOf(rows: readonly JournalRow[], receipt: Pick<TurnReceipt, 'dimensions'>): WorkflowStep[] {
   const passed = new Map<string, Set<string>>();
   for (const c of receipt.dimensions.correctness.checks) if (c.ok) { const s = passed.get(c.tool) ?? new Set<string>(); s.add(c.name); passed.set(c.tool, s); }
   const steps: WorkflowStep[] = [];
+  let lastArgs: string | null = null;
   for (const r of rows) {
     if (r.status !== 'succeeded' || NOT_A_STEP.has(r.toolName)) continue;
-    if (steps.length && steps[steps.length - 1].tool === r.toolName) continue;
+    if (steps.length && steps[steps.length - 1].tool === r.toolName && lastArgs === r.argsJson) continue;
+    lastArgs = r.argsJson;
     const effect = r.effect || classifyEffect(r.toolName);
     steps.push({ tool: r.toolName, params: paramsOf(r.argsJson), effect, consequential: isConsequentialTool(r.toolName), checks: [...(passed.get(r.toolName) ?? [])].slice(0, 6) });
     if (steps.length >= MAX_STEPS) break;
@@ -86,18 +94,25 @@ const inside = (root: string, file: string): boolean => {
   return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
 };
 
-/** Read-only, or only file tools that read their result back and touched nothing outside the selected folder; nothing external. */
+/**
+ * Read-only, or only file tools that read their result back and touched nothing outside the selected folder; nothing external.
+ * Build 324 (independent review): POSITIVE evidence is required. An empty created/modified list no longer passes (an empty
+ * array satisfies .every()), the receipt must be VERIFIED with scope judged "within" (never "not assessed"), every file step
+ * must have left at least one recorded file, and each recorded file must lie inside the selected folder.
+ */
 export function isLowRisk(steps: readonly WorkflowStep[], receipt: TurnReceipt, workspaceRoot: string | null | undefined): boolean {
+  if (receipt.state !== 'VERIFIED' || receipt.dimensions.scope.result !== 'within') return false;
   if (receipt.evidence.externalActions.length) return false;
-  let needsFolder = false;
+  let fileSteps = 0;
   for (const s of steps) {
     if (s.effect === 'read' && !isConsequentialTool(s.tool)) continue;
-    if (LOW_RISK_FILE_TOOLS.has(s.tool)) { needsFolder = true; continue; }
+    if (LOW_RISK_FILE_TOOLS.has(s.tool)) { fileSteps += 1; continue; }
     return false;
   }
-  if (!needsFolder) return true;
+  if (fileSteps === 0) return true;
   if (!workspaceRoot) return false;
   const touched = [...receipt.evidence.filesCreated, ...receipt.evidence.filesModified];
+  if (touched.length === 0) return false;
   return touched.every((f) => inside(workspaceRoot, f));
 }
 
@@ -154,8 +169,55 @@ export async function acceptPromotion(input: { db: CoreDatabase; dataDir: string
 
 export function recordOffer(dataDir: string, id: string): void { noteOffer(dataDir, id); }
 
+export interface SkillLifecycle {
+  /** Offered to the model as guidance for this request. */
+  selected: string[];
+  /** Read in full by the model (read_skill). */
+  read: string[];
+  /** Actually followed: the turn did the skill's steps (a learned skill) or read it (a skill the owner wrote). */
+  applied: string[];
+  /** Per learned skill: how many of its steps the turn did, in order. */
+  followed: Record<string, { matched: number; of: number }>;
+}
+
+/** How many of the wanted tools appear in the done list in the same order (greedy subsequence). */
+export function orderedMatch(wanted: readonly string[], done: readonly string[]): number {
+  let i = 0;
+  for (const tool of done) if (i < wanted.length && tool === wanted[i]) i += 1;
+  return i;
+}
+
 /**
- * End of turn: write one ledger row per skill used (selected or read) with the turn's final state, then demote a learned
+ * Selection is not use (Build 324, independent review). A learned skill counts as APPLIED only when the turn's own successful
+ * steps (Core's tool journal, main assistant) contain at least APPLIED_SHARE of the skill's steps in the skill's order. A skill
+ * the owner wrote has no step list: it counts as applied when the model read it in full. Only applied skills reach the ledger,
+ * so ranking and demotion never learn from a skill that was merely shown.
+ */
+export function skillLifecycle(input: { db: CoreDatabase; dataDir: string | undefined; attemptId: string; selected: Iterable<string>; read: Iterable<string> }): SkillLifecycle {
+  const selected = [...new Set(input.selected)];
+  const read = [...new Set(input.read)];
+  let rows: Array<{ toolName: string; status: string; agentId: string | null }> = [];
+  try { rows = input.db.all('SELECT toolName, status, agentId FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [input.attemptId]); } catch { rows = []; }
+  const done = rows.filter((r) => r.status === 'succeeded' && (!r.agentId || r.agentId === 'chief') && !NOT_A_STEP.has(r.toolName)).map((r) => r.toolName);
+  const learned = new Map(listLearned(input.dataDir).filter((l) => l.location === 'skill').map((l) => [l.id, l.workflow] as const));
+  const applied: string[] = [];
+  const followed: SkillLifecycle['followed'] = {};
+  for (const id of new Set([...selected, ...read])) {
+    const workflow = learned.get(id);
+    if (workflow) {
+      const wanted = workflow.steps.map((st) => st.tool);
+      const matched = orderedMatch(wanted, done);
+      followed[id] = { matched, of: wanted.length };
+      if (wanted.length && matched >= Math.max(1, Math.ceil(wanted.length * APPLIED_SHARE))) applied.push(id);
+    } else if (read.includes(id)) {
+      applied.push(id);
+    }
+  }
+  return { selected, read, applied, followed };
+}
+
+/**
+ * End of turn: write one ledger row per skill APPLIED (see skillLifecycle) with the turn's final state, then demote a learned
  * skill whose record is bad. Idempotent: a second call for the same attempt writes nothing.
  */
 export function settleSkillUses(input: { db: CoreDatabase; dataDir: string | undefined; skillIds: Iterable<string>; attemptId: string; state: string; now?: Date }): { written: number; demoted: string[] } {

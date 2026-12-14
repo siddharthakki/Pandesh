@@ -107,6 +107,46 @@ describe('four-dimension receipt', () => {
     expect(build().state).toBe('VERIFIED');
   });
 
+  it('REVIEW 2026-12-14: reading and changing a file the request did not name is OUT_OF_SCOPE (changing it does not excuse reading it)', () => {
+    const { att, build } = receiptFor('Read source.xlsx only and save report.xlsx');
+    journal(att.id, 'read_file', 'read', [{ kind: 'file', id: 'H:\\Work\\source.xlsx', role: 'read' }]);
+    journal(att.id, 'read_file', 'read', [{ kind: 'file', id: 'H:\\Work\\other.xlsx', role: 'read' }]);
+    journal(att.id, 'office_edit', 'modified', [{ kind: 'file', id: 'H:\\Work\\other.xlsx', role: 'modified' }]);
+    journal(att.id, 'create_office_document', 'created', [{ kind: 'file', id: 'H:\\Work\\report.xlsx', role: 'created' }]);
+    const r = build();
+    expect(r.state).toBe('OUT_OF_SCOPE');
+    expect(r.dimensions.scope.extras.map((e) => [e.kind, e.target])).toEqual([['read', 'H:\\Work\\other.xlsx'], ['modify', 'H:\\Work\\other.xlsx']]);
+    expect(scopeNote(r)).toMatch(/changed 1 file\(s\) the request did not name: other\.xlsx/);
+    // A judge cannot clear a deterministic violation: it only sees candidates.
+    expect(withScopeJudgement(r, {}).state).toBe('OUT_OF_SCOPE');
+  });
+
+  it('a change alone to an unnamed file is OUT_OF_SCOPE; a change to the named file is within', () => {
+    const { att, build } = receiptFor('Fix the typo in J:\\Docs\\letter.docx');
+    journal(att.id, 'office_edit', 'modified', [{ kind: 'file', id: 'j:/docs/LETTER.docx', role: 'modified' }]);
+    expect(build().state).toBe('VERIFIED');
+    const other = receiptFor('Fix the typo in J:\\Docs\\letter.docx');
+    journal(other.att.id, 'office_edit', 'modified', [{ kind: 'file', id: 'J:\\Docs\\letter.docx', role: 'modified' }]);
+    journal(other.att.id, 'office_edit', 'modified', [{ kind: 'file', id: 'J:\\Docs\\..\\Private\\diary.docx', role: 'modified' }]);
+    const r = other.build();
+    expect(r.state).toBe('OUT_OF_SCOPE');
+    expect(r.dimensions.scope.extras).toHaveLength(1);
+    expect(r.dimensions.scope.extras[0]!.kind).toBe('modify');
+  });
+
+  it('when the request names nothing, every changed existing file goes to the judge (never silently within)', () => {
+    const { att, build } = receiptFor('tidy up my budget sheet');
+    journal(att.id, 'office_edit', 'modified', [{ kind: 'file', id: 'K:\\Money\\budget.xlsx', role: 'modified' }]);
+    journal(att.id, 'office_edit', 'modified', [{ kind: 'file', id: 'K:\\Money\\savings.xlsx', role: 'modified' }]);
+    const r = build();
+    expect(r.dimensions.scope.result).toBe('not_assessed');
+    expect(r.dimensions.scope.pending.map((c) => [c.id, c.kind])).toEqual([['m1', 'modify'], ['m2', 'modify']]);
+    expect(r.state).toBe('UNVERIFIED');
+    expect(withScopeJudgement(r, { m1: 'requested', m2: 'unrequested' }).state).toBe('OUT_OF_SCOPE');
+    expect(withScopeJudgement(r, { m1: 'requested', m2: 'needed' }).state).toBe('VERIFIED');
+    expect(scopeJudgePrompt('tidy up my budget sheet', r.dimensions.scope.pending)).toContain('m2: changed the existing file "K:\\Money\\savings.xlsx"');
+  });
+
   it('states follow the worst dimension: failed, partial, blocked, unknown, cancelled; a corrected reply is not VERIFIED', () => {
     for (const [state, expected] of [['failed', 'FAILED'], ['partial', 'PARTIAL'], ['blocked', 'BLOCKED'], ['unknown', 'UNVERIFIED'], ['executed_unverified', 'UNVERIFIED']] as const) {
       const { build } = receiptFor('rename a.txt to b.txt', { state, cause: 'x', reason: 'y', checks: [] });

@@ -157,7 +157,7 @@ import { AUTHORIZE_MISSION_TOOL,buildWorkspaceWriteEnvelope, createPendingMissio
 import { NON_WORKSPACE_MARKERS } from '../domain/taskToolSurface';
 import { readAgentReachConfig, runAgentReach, validateAgentReachCall } from './agentReachTool';
 import { readSkill, selectSkillsForTurn } from '../platform/skills/skillService';
-import { acceptPromotion, learnFromAttempt, promotionCardText, recordOffer, settleSkillUses } from './skillLearning';
+import { acceptPromotion, learnFromAttempt, promotionCardText, recordOffer, settleSkillUses, skillLifecycle } from './skillLearning';
 import { takeNextTurnSkill } from '../platform/skills/skillAdmin';
 import { findSkills, proposeSkill, readBuiltinSkill } from '../platform/skills/skillCatalog';
 import { assessSkillText, formatAssessment } from '../platform/skills/skillCandidates';
@@ -192,7 +192,7 @@ import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { effectiveContextOf, noteActiveModel, notePandeshModel, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
 import { recordEngineEffectiveContext } from './inference/effectiveContext';
-import { buildTurnReceipt, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
+import { buildTurnReceipt, getTurnReceipt, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
 import { localModelScopeJudge } from './scopeJudge';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, formatTurnState } from './turnState';
@@ -6404,8 +6404,10 @@ ${memoryWriteRulesText}` : '';
     // Skills the person installed in <data dir>/skills: a short extract of the ones that fit this request travels with the
     // message, and read_skill returns the rest. Advisory text only: no tool, permission or network access comes with it.
     let skillGuidance = '';
-    // Skills selected or read this turn: the end of the turn writes one ledger row per skill with the receipt's final state.
+    // Skills selected (offered as guidance) and read this turn. The end of the turn decides which were APPLIED and writes a
+    // ledger row only for those (skillLifecycle): being shown is not being used.
     const skillsUsedThisTurn = new Set<string>();
+    const skillsReadThisTurn = new Set<string>();
     try {
       // "Use the skill X" (spoken or typed) applies to this conversation's next turn only: reading it clears it.
       const forcedSkill = !agentScope || agentScope.agentId === 'chief' ? takeNextTurnSkill(db, conversationId || null) : null;
@@ -6433,7 +6435,7 @@ ${memoryWriteRulesText}` : '';
     // also covers Ollama's own cloud-hosted models (names ending in -cloud), which pass through the local server.
     const skillsLocal = !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? ''));
     const executeReadSkill = async (args: any) => {
-      if (typeof args?.id === 'string' && args.id.trim()) skillsUsedThisTurn.add(args.id.trim());
+      if (typeof args?.id === 'string' && args.id.trim()) skillsReadThisTurn.add(args.id.trim());
       const out = skillsLocal ? await readSkill(ctx.dataDir, String(args?.id ?? ''), args?.file ? String(args.file) : undefined, Number(args?.offset ?? 0)) : { ok: false, text: 'The owner\'s own skills are not readable on a cloud model; only built-in skills are.' };
       const builtin = out.ok || args?.file ? null : readBuiltinSkill(String(args?.id ?? ''));
       if (builtin) return { content: [{ type: 'text', text: builtin }] };
@@ -9848,10 +9850,19 @@ ${screenCorrection}`;
 
     // Skills (directive 2026-12-14): once the receipt is final, record how the skills used this turn fared, then learn from the turn
     // when Core verified it. Deterministic and local only; a failure here never touches the reply that is already stored.
-    if (receipt && !signal?.aborted) {
+    // Build 324 (independent review): learning and the ledger read the receipt AS STORED. A receipt whose save failed, or
+    // whose stored state differs from the one in memory, teaches nothing: a false or unpersisted verdict must never
+    // become a reusable skill.
+    const storedReceipt = receipt ? (() => { try { return getTurnReceipt(db, attemptId); } catch { return null; } })() : null;
+    if (receipt && storedReceipt && storedReceipt.state === receipt.state && !signal?.aborted) {
+      receipt = { ...receipt, state: storedReceipt.state, dimensions: storedReceipt.dimensions };
       try {
-        const settled = settleSkillUses({ db, dataDir: ctx.dataDir, skillIds: skillsUsedThisTurn, attemptId, state: receipt.state });
-        if (settled.written) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_uses_recorded', { skills: [...skillsUsedThisTurn], state: receipt.state, demoted: settled.demoted }, actor);
+        if (skillsUsedThisTurn.size || skillsReadThisTurn.size) {
+          const lifecycle = skillLifecycle({ db, dataDir: ctx.dataDir, attemptId, selected: skillsUsedThisTurn, read: skillsReadThisTurn });
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_lifecycle', { ...lifecycle, state: receipt.state }, actor);
+          const settled = settleSkillUses({ db, dataDir: ctx.dataDir, skillIds: lifecycle.applied, attemptId, state: receipt.state });
+          if (settled.written) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_uses_recorded', { skills: lifecycle.applied, state: receipt.state, demoted: settled.demoted }, actor);
+        }
         const learned = learnFromAttempt({
           db, dataDir: ctx.dataDir, attemptId, requestText, receipt, model: String(selectedModel ?? ''), workspaceRoot: selectedWorkspace || null,
           local: !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? '')), chief: !agentScope || agentScope.agentId === 'chief',

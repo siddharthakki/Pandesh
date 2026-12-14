@@ -15,8 +15,8 @@ function port(over: Partial<ModelFlowPort> = {}): ModelFlowPort & { selected: st
       : spoken.includes('qwen') ? { kind: 'exact' as const, spoken, pick: QWEN4, matches: [] }
       : spoken.includes('gemma') ? { kind: 'exact' as const, spoken, pick: { ...QWEN4, ref: 'gemma', label: 'Gemma on Ollama' }, matches: [] }
       : { kind: 'none' as const, spoken, matches: [] as [] },
-    select: async (ref: string) => { selected.push(ref); return { ok: true as const, appliesTo: 'now' as const, label: ref === QWEN4.ref ? QWEN4.label : ref === QWEN3.ref ? QWEN3.label : 'Gemma on Ollama' }; },
-    restore: async () => ({ ok: true as const, appliesTo: 'now' as const, label: 'Gemma on Ollama' }),
+    select: async (ref: string) => { selected.push(ref); return { ok: true as const, appliesTo: 'now' as const, loaded: true, label: ref === QWEN4.ref ? QWEN4.label : ref === QWEN3.ref ? QWEN3.label : 'Gemma on Ollama' }; },
+    restore: async () => ({ ok: true as const, appliesTo: 'now' as const, loaded: true, label: 'Gemma on Ollama' }),
     status: async () => ({ selected: QWEN4.ref, selectedLabel: 'Qwen4 on Strata', scope: 'default' as const, loading: null, loaded: [QWEN4.ref], available: true, executing: [], previous: null, effectiveContext: 65_536, vision: true }),
     currentLabel: async () => 'Gemma on Ollama',
     selected,
@@ -53,7 +53,7 @@ describe('voice flow: ambiguous -> answer -> ready', () => {
   });
   it('an exact match switches and confirms only after the select returns', async () => {
     const order: string[] = [];
-    const p = port({ select: async () => { order.push('select'); return { ok: true as const, appliesTo: 'now' as const, label: 'Gemma on Ollama' }; } });
+    const p = port({ select: async () => { order.push('select'); return { ok: true as const, appliesTo: 'now' as const, loaded: true, label: 'Gemma on Ollama' }; } });
     const said = await new ModelVoiceFlow(p).switchTo('gemma');
     order.push('said');
     expect(order).toEqual(['select', 'said']);
@@ -66,6 +66,11 @@ describe('voice flow: ambiguous -> answer -> ready', () => {
   });
   it('during a task the switch is said to apply after it', async () => {
     const p = port({ select: async () => ({ ok: true as const, appliesTo: 'next_turn' as const, label: 'Qwen4 on Strata' }) });
+    // REVIEW 2026-12-14: selected but not proven loaded is never announced as loaded.
+    const listed = port({ select: async () => ({ ok: true as const, appliesTo: 'now' as const, label: 'Qwen4 on Strata', loaded: false }) });
+    expect(await new ModelVoiceFlow(listed).switchTo('qwen 4')).toBe('Qwen4 on Strata is selected. It is not loaded yet; it loads when it answers your next message.');
+    const cloud = port({ select: async () => ({ ok: true as const, appliesTo: 'now' as const, label: 'A cloud model', cloud: true }) });
+    expect(await new ModelVoiceFlow(cloud).switchTo('qwen 4')).toBe('A cloud model is selected and will answer your next message.');
     expect(await new ModelVoiceFlow(p).switchTo('qwen 4')).toBe('Qwen4 on Strata is selected and will answer your next message after the current task finishes.');
   });
   it('status speaks selected, loaded, context and vision; restore speaks the restored model', async () => {
