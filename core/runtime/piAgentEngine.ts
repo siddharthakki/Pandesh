@@ -9874,15 +9874,17 @@ ${screenCorrection}`;
     if (receipt && storedReceipt && storedReceipt.state === receipt.state && !signal?.aborted) {
       receipt = { ...receipt, state: storedReceipt.state, dimensions: storedReceipt.dimensions };
       try {
+        let appliedSkillIds: string[] = [];
         if (skillsUsedThisTurn.size || skillsReadThisTurn.size) {
           const lifecycle = skillLifecycle({ db, dataDir: ctx.dataDir, attemptId, selected: skillsUsedThisTurn, read: skillsReadThisTurn });
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_lifecycle', { ...lifecycle, state: receipt.state }, actor);
+          appliedSkillIds = lifecycle.applied;
           const settled = settleSkillUses({ db, dataDir: ctx.dataDir, skillIds: lifecycle.applied, attemptId, state: receipt.state });
           if (settled.written) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_uses_recorded', { skills: lifecycle.applied, state: receipt.state, demoted: settled.demoted }, actor);
         }
         const learned = learnFromAttempt({
           db, dataDir: ctx.dataDir, attemptId, requestText, receipt, model: String(selectedModel ?? ''), workspaceRoot: selectedWorkspace || null,
-          local: !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? '')), chief: !agentScope || agentScope.agentId === 'chief',
+          local: !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? '')), chief: !agentScope || agentScope.agentId === 'chief', appliedSkillIds,
         });
         if (learned.learned && learned.save && ctx.dataDir) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_learned', { id: learned.save.id, version: learned.save.version, action: learned.save.action, steps: learned.steps?.length ?? 0, mode: learned.mode, promotion: learned.promotion }, actor);

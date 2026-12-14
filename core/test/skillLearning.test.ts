@@ -326,6 +326,20 @@ describe('outcome ledger', () => {
     const long = Array.from({ length: 25 }, (_, i) => ({ toolName: 'write_file', status: 'succeeded', effect: 'created', argsJson: JSON.stringify({ filePath: `f${i}` }), agentId: null }));
     expect(stepsOf(long, r)).toHaveLength(25);
   });
+  it('ACCEPTANCE b324: a turn that applied a learned skill improves THAT skill, never starts a sibling family', async () => {
+    const t0 = turn(REQ, THREE); const out = learn(t0.attemptId);
+    await acceptPromotion({ db, dataDir: dir, id: out.save!.id });
+    const id = out.save!.id;
+    const other = 'Could you look at the layout and keep figures with a spare duplicate somewhere safe';
+    // Same steps, entirely different words: counted on the applied skill.
+    const same = turn(other, THREE);
+    expect(learn(same.attemptId, { requestText: other, appliedSkillIds: [id] }).save).toMatchObject({ action: 'counted', id });
+    // Different steps: an improved version of the same skill for review (supersedes it), not a new family.
+    const more = turn(other, [...THREE, ['read_file', 'succeeded', 'read', { filePath: 'x' }]]);
+    const improved = learn(more.attemptId, { requestText: other, appliedSkillIds: [id] }).save!;
+    expect(improved.id.startsWith(id.replace(/-v\d+$/, ''))).toBe(true);
+    expect(improved.location).toBe('draft');
+  });
   it('a skill with two failures but more successes stays', () => {
     expect(shouldDemote({ successes: 3, failures: 2, neutral: 0, uses: 5 })).toBe(false);
     expect(shouldDemote({ successes: 0, failures: 1, neutral: 0, uses: 1 })).toBe(false);

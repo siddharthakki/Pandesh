@@ -46,6 +46,8 @@ export interface LearnInput {
   now?: Date;
   /** The owner asked for it ("save this as a skill"): the mode may be off and one tool is enough; VERIFIED is still required and nothing is promoted. */
   explicit?: boolean;
+  /** Learned skills this turn applied (skillLifecycle). With exactly one, learning updates that skill's family. */
+  appliedSkillIds?: readonly string[];
 }
 
 export interface LearnOutcome {
@@ -142,7 +144,8 @@ export function learnFromAttempt(input: LearnInput): LearnOutcome {
   const count = day?.day === today(now) ? day.count : 0;
   if (count >= DAILY_CAP) return no(`daily limit of ${DAILY_CAP} reached`);
 
-  const save = saveLearned(input.dataDir, { steps, generalizedRequest: generalizeRequest(input.requestText), attemptId: input.attemptId, model: input.model, nowIso: now.toISOString() });
+  const appliedLearned = (input.appliedSkillIds ?? []).filter((id) => listLearned(input.dataDir).some((l) => l.id === id && l.location === 'skill'));
+  const save = saveLearned(input.dataDir, { steps, generalizedRequest: generalizeRequest(input.requestText), attemptId: input.attemptId, model: input.model, nowIso: now.toISOString(), ...(appliedLearned.length === 1 ? { familyHint: appliedLearned[0] } : {}) });
   if (!save.ok || save.action === 'counted') return { learned: false, reason: save.detail, mode, save, promotion: 'none' };
   setMetadata(input.db, DAILY_KEY, { day: today(now), count: count + 1 });
 

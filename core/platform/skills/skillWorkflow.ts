@@ -147,6 +147,8 @@ export interface LearnedCandidate {
   attemptId: string;
   model: string;
   nowIso: string;
+  /** The active learned skill this turn APPLIED (skillLifecycle). Its family wins over word matching: a reuse improves that skill, never starts a sibling. */
+  familyHint?: string;
 }
 
 export interface SaveResult { ok: boolean; action: 'created' | 'bumped' | 'counted' | 'refused'; id: string; location: SkillLocation; version: number; detail: string }
@@ -172,7 +174,8 @@ export function saveLearned(dataDir: string, c: LearnedCandidate): SaveResult {
   }
   const signature = signatureOf(c.steps);
   const tags = tagsOf(c.generalizedRequest);
-  const family = findFamily(existing, { signature, tags, steps: c.steps });
+  const hinted = c.familyHint ? existing.find((e) => e.id === c.familyHint && e.location === 'skill') ?? null : null;
+  const family = hinted ?? findFamily(existing, { signature, tags, steps: c.steps });
   const attemptIds = (prior: string[]) => [...prior, c.attemptId].slice(-MAX_ATTEMPT_IDS);
   const models = (prior: string[]) => [...new Set([...prior, c.model].filter(Boolean))].slice(-5);
 
