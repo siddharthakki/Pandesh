@@ -174,7 +174,7 @@ export interface LocateOptions {
 }
 
 const askPoint = (target: string, part: string) =>
-  `${part} Find this in it: ${target}.\nGive its centre as coordinates scaled to 0-1000 on BOTH axes of this picture (0,0 = top left corner, 1000,1000 = bottom right corner). Reply with ONLY one JSON object: {"found": true or false, "x": <0-1000>, "y": <0-1000>, "what": "<what is actually there, a few words, with any text it shows>"}. If it is not visible, reply {"found": false, "what": "<what you see instead>"}.`;
+  `${part} Find this in it: ${target}.${/part of/.test(part) ? ' (Where the description says the thing is in the whole window, that does not apply to this part: look for the thing itself.)' : ''}\nGive its centre as coordinates scaled to 0-1000 on BOTH axes of this picture (0,0 = top left corner, 1000,1000 = bottom right corner). Reply with ONLY one JSON object: {"found": true or false, "x": <0-1000>, "y": <0-1000>, "what": "<what is actually there, a few words, with any text it shows>"}. If it is not visible, reply {"found": false, "what": "<what you see instead>"}.`;
 
 /** A copy with a red ring (white-edged) around x, y: evidence of where Pandesh clicked; never shown to the model. */
 export function markPoint(img: Rgba, x: number, y: number, radius = 14): Rgba {

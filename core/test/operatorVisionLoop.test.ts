@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createOperatorCapabilityAdapter, freshDocumentTitle, routineStepRefusal, stepsOf, describeStep } from '../runtime/operatorCapability';
+import { createOperatorCapabilityAdapter, namedControlForLook, freshDocumentTitle, routineStepRefusal, stepsOf, describeStep } from '../runtime/operatorCapability';
 import { changedBox, checkLooksLike, changedFraction, cropImage, decodePng, encodePng, enlargeImage, locateTarget, parseJsonObject, shrinkImage, type Rgba } from '../runtime/visualTarget';
 import type { ImageInspector } from '../runtime/localVisionInspector';
 
@@ -127,6 +127,20 @@ describe('an app whose window shows only its own name (Character Map, run v1 202
     expect(freshDocumentTitle('notes.txt', 'charmap')).toBe(false);
     expect(freshDocumentTitle('report.docx - Word', 'charmap')).toBe(false);
     expect(freshDocumentTitle('C:\\Users\\me', 'explorer2')).toBe(false);
+  });
+});
+
+describe('UI Automation before vision (run v3 2026-12-14: a named swatch described by its look)', () => {
+  const els = [{ role: 'ListItem', label: 'Yellow' }, { role: 'ListItem', label: 'Light yellow' }, { role: 'Button', label: 'Fill' }, { role: 'Pane', label: 'scrollViewer' }, { role: 'Button' }];
+  it('uses the one control whose whole name the description mentions, the longest name first', () => {
+    expect(namedControlForLook('the pure yellow colour swatch in the palette', els)).toEqual({ name: 'Yellow', role: 'listitem' });
+    expect(namedControlForLook('the light-yellow swatch', els)).toEqual({ name: 'Light yellow', role: 'listitem' });
+  });
+  it('leaves unnamed icons, canvas spots and ties to vision', () => {
+    expect(namedControlForLook('the stacked sheets icon right of Copilot', els)).toBeNull();
+    expect(namedControlForLook('the green square on the canvas', els)).toBeNull();
+    expect(namedControlForLook('the yellowish blob', els)).toBeNull();
+    expect(namedControlForLook('Save next to File', [{ role: 'Button', label: 'Save' }, { role: 'MenuItem', label: 'File' }])).toBeNull();
   });
 });
 

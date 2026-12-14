@@ -70,6 +70,22 @@ export function nearestExactRole(message: string): string | null {
   return exact.length === 1 && exact[0][1].toLowerCase() !== miss[1].toLowerCase() ? exact[0][1].toLowerCase() : null;
 }
 
+/**
+ * UI Automation before vision: the one actionable control whose whole name the look description mentions ("the pure yellow
+ * colour swatch" → ListItem "Yellow"; run v3 2026-12-14, the model described a named swatch and the vision click missed).
+ * The longest mentioned name wins; two controls with that name, or none, leave it to vision.
+ */
+export function namedControlForLook(look: string, elements: Array<{ role?: string; label?: string }>): { name: string; role: string } | null {
+  const text = ` ${look.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
+  const hits = elements.filter((e) => ACTIONABLE_ROLE.test(String(e.role ?? '')) && String(e.label ?? '').trim().length >= 3)
+    .map((e) => ({ name: String(e.label).trim(), role: String(e.role).toLowerCase(), key: ` ${String(e.label).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} ` }))
+    .filter((e) => e.key.trim() && text.includes(e.key));
+  if (!hits.length) return null;
+  const longest = Math.max(...hits.map((h) => h.key.length));
+  const best = hits.filter((h) => h.key.length === longest);
+  return best.length === 1 ? { name: best[0].name, role: best[0].role } : null;
+}
+
 export function ambiguousActionableRole(message: string): string | null {
   if (!/\d+ elements match/.test(message)) return null;
   const roles = [...message.matchAll(/nth \d+: \[\d+\] (\w+)/g)].map((m) => m[1]);
@@ -1467,6 +1483,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       }
       // A click described by how it looks, with no control named: found by the vision model in the window, then checked.
       if (steps[i].action === 'click' && steps[i].look && !steps[i].name) {
+        const els = ((await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_screenshot: false, tree_format: 'elements', max_elements: 400, timeout_ms: 4000 }, ctx?.signal)).structured.elements ?? []) as Array<{ role?: string; label?: string }>;
+        const named = namedControlForLook(steps[i].look!, els);
+        if (named) {
+          const r = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [{ tool: 'click', args: { name: named.name, role: named.role } }] }, ctx?.signal, 60_000);
+          if (!r.isError && r.structured.ok !== false) {
+            lines.push(`done: click ${named.role} "${named.name}" (UI Automation names it; the look "${steps[i].look}" mentions it, so no vision was needed)`);
+            observed = r.structured.observation ? JSON.stringify(r.structured.observation).slice(0, 4000) : r.text.slice(-4000);
+            continue;
+          }
+        }
         const v = await visualClick(g, win, steps[i].look!, steps[i].expect, sending, ctx?.signal);
         noteVisual(v);
         lines.push(v.line);
@@ -2117,7 +2143,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
 
   const stepSchema = {
     type: 'array',
-    description: 'Steps in order. To save the document as a new file use ONE step {action: "save_as", text: "<full path>"}: Pandesh opens File > Save as, fills the File name box, saves and checks the file on disk. To reopen a file in the app and see what it shows, use ONE step {action: "open_file", text: "<full path>"}. Other steps: {action: click|type|set_value|key|hotkey|scroll|save_as, name?: the control\'s name as operate_read shows it, role?: its role (button, edit, menuitem, ...), text?: for type/set_value, key?: for key (e.g. enter, tab, escape), keys?: for hotkey (e.g. ["ctrl","s"]), direction?: for scroll}. A click on something UI Automation does not name (an icon without a name, a shape on a canvas, a custom-drawn button): {action: "click", look: "<how it looks and where, e.g. the green square on the canvas>", expect: "<what the window should show after>"}: Pandesh finds it in the window with the local vision model, clicks there, and checks a fresh picture. A named click that UI Automation cannot find is looked for the same way.',
+    description: 'Steps in order. To save the document as a new file use ONE step {action: "save_as", text: "<full path>"}: Pandesh opens File > Save as, fills the File name box, saves and checks the file on disk. To reopen a file in the app and see what it shows, use ONE step {action: "open_file", text: "<full path>"}. Other steps: {action: click|type|set_value|key|hotkey|scroll|save_as, name?: the control\'s name as operate_read shows it, role?: its role (button, edit, menuitem, ...), text?: for type/set_value, key?: for key (e.g. enter, tab, escape), keys?: for hotkey (e.g. ["ctrl","s"]), direction?: for scroll}. A click on something UI Automation does not name (an icon without a name, a shape on a canvas, a custom-drawn button; a control operate_read names is clicked by that name): {action: "click", look: "<how it looks and where, e.g. the green square on the canvas>", expect: "<what the window should show after>"}: Pandesh finds it in the window with the local vision model, clicks there, and checks a fresh picture. A named click that UI Automation cannot find is looked for the same way.',
     items: { type: 'object' },
   };
 
