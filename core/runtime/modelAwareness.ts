@@ -21,6 +21,7 @@ import { gpuBudgetBytes } from './ollamaModelInfo';
 import { localInstalledModels, type InstalledModel } from './escalation';
 import { APPROVED_LOCAL_MODELS, isApprovedLocalModel } from '../shared/approvedModels';
 import { defaultOllamaUrl } from './inference/gatewayConfig';
+import { isNonOllamaLocalRef } from './inference/engineRegistry';
 
 /** Models never chosen automatically: modified "uncensored" variants are the owner's to pick by hand. */
 const NOT_AUTO = /abliterat|uncensor|heretic|jailbr/i;
@@ -86,8 +87,11 @@ let lastActive: { name: string; kind: 'local' | 'cloud' } | null = null;
 /** Records the model a turn runs on, so a tool that explains capabilities can say which one is active. */
 export function noteActiveModel(name: string | null | undefined, provider?: string | null): void {
   if (!name) return;
-  lastActive = { name, kind: provider && provider !== 'ollama' ? 'cloud' : 'local' };
+  // A model on another local engine (llama-swap#..., Qwen4 on Strata) is local, whatever provider id it runs under.
+  lastActive = { name, kind: provider && provider !== 'ollama' && !isNonOllamaLocalRef(name) ? 'cloud' : 'local' };
 }
+/** The model the current turn runs on, as the chat engine noted it (null before any turn). */
+export function activeModel(): { name: string; kind: 'local' | 'cloud' } | null { return lastActive; }
 export function clearModelAwarenessCache(): void { cache = null; lastActive = null; }
 
 interface LoadedEntry { sizeBytes: number; vramBytes: number; contextLength?: number }

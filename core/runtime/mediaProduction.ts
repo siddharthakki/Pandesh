@@ -363,7 +363,7 @@ export function createMediaProductionAdapter(deps: MediaProductionDeps = {}): Go
             for (const [i, frame] of targets.slice(0, 3).entries()) {
               const label = r.kind === 'image' ? 'the image' : `frame ${i + 1}`;
               try {
-                const seen = await deps.inspectImage({ path: frame, question });
+                const seen = await deps.inspectImage({ kind: r.kind === 'image' ? 'image' : 'video_frame', path: frame, question });
                 readings.push(seen.ok ? `- ${label} (read by ${seen.model}, on this PC): ${seen.text.replace(/\s+/g, ' ').slice(0, 500)}` : `- ${label}: not read (${seen.reason})`);
               } catch (err) {
                 readings.push(`- ${label}: not read (${err instanceof Error ? err.message : String(err)})`);

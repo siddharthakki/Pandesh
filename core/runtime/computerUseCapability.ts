@@ -264,7 +264,7 @@ try {
     if (question) {
       if (!options.inspectImage) notInspected = 'this build has no image reader configured';
       else {
-        const read = await options.inspectImage({ path: target, question });
+        const read = await options.inspectImage({ kind: 'screenshot', path: target, question });
         if (read.ok) inspected = { model: read.model, text: read.text };
         else notInspected = read.reason;
       }
