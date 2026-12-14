@@ -131,7 +131,7 @@ import { finalizeTaskOutcome, ensureTaskOutcome, listTaskOutcomes, objectiveFrom
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { freePandeshModelsOnOtherEngines, otherLiveAttemptExists } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
-import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
+import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf } from './turnOutcome';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
@@ -4491,7 +4491,7 @@ export class PiAgentEngine implements EngineAdapter {
           const title = plan.kind === 'rename' ? `Renamed ${path.basename(plan.from)} to ${path.basename(plan.to)}` : `Moved ${plan.relFrom} to ${plan.relTo}`;
           return {
             content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${plan.caseOnly ? '' : `, ${plan.relFrom} is gone`}).` }],
-            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo } },
+            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileMove(plan, { bytes: done.bytes, sha256: shownState.split(':')[1] }) },
           };
         },
       },
@@ -4543,7 +4543,7 @@ export class PiAgentEngine implements EngineAdapter {
           const title = `Copied ${plan.relFrom} to ${plan.relTo}`;
           return {
             content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes and ${plan.relFrom} is still in place).` }],
-            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo } },
+            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileCopy(plan) },
           };
         },
       },

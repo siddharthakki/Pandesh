@@ -33,7 +33,7 @@ import { isNonPublicAddress } from './browserHostPolicy';
 import { startEgressProxy, vetHost, type EgressProxy } from './browserEgressProxy';
 import { EXPORTABLE_SOURCE_EXTENSIONS, PdfExportError, printHtmlToPdf, renderReportHtml } from './documentExport';
 import { resolveHostBrowserBin } from './hostBrowserBin';
-import { verifyPdfExport } from './callVerifiers';
+import { verifyOfficeFile, verifyPdfExport } from './callVerifiers';
 import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownload';
 import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
 
@@ -649,15 +649,42 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       : { status: 'failed', exitCode: 1, output: r.output, resultCategory: r.category, normalizedArguments };
   }
 
+  /** The texts a create_office_document call asked for (strings only: formulas and numbers are checked by the writer). */
+  function officeExpectedTexts(args: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const push = (v: unknown) => { if (typeof v === 'string' && v.trim()) out.push(v); };
+  push(args.title);
+  for (const b of Array.isArray(args.blocks) ? args.blocks as Array<Record<string, unknown>> : []) {
+    push(b?.text);
+    for (const i of Array.isArray(b?.items) ? b.items as unknown[] : []) push(i);
+    for (const row of Array.isArray(b?.rows) ? b.rows as unknown[] : []) for (const c of Array.isArray(row) ? row : []) push(c);
+  }
+  for (const sh of Array.isArray(args.sheets) ? args.sheets as Array<Record<string, unknown>> : []) for (const row of Array.isArray(sh?.rows) ? sh.rows as unknown[] : []) for (const c of Array.isArray(row) ? row : []) push(c);
+  for (const sl of Array.isArray(args.slides) ? args.slides as Array<Record<string, unknown>> : []) { push(sl?.title); for (const b of Array.isArray(sl?.bullets) ? sl.bullets as unknown[] : []) push(b); }
+  return out.slice(0, 200);
+}
+
   async function run(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string }): Promise<ToolExecutionResult> {
     const signal = ctx?.signal;
     if (call.name === 'create_office_document') {
       const r = await runOffice(call, ctx?.cwd);
       const raw = String(((call.arguments ?? {}) as Record<string, unknown>).output ?? '').trim();
       if (r.status === 'succeeded' && raw) { const full = path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : ''; if (full && fs.existsSync(full)) ownIn(ctx?.correlationId ?? 'default').set(fileKey(full), { shown: false }); }
+      // Verified completion: the saved file is opened again from disk, independently of the writer's own report.
+      if (r.status === 'succeeded' && raw) {
+        const full = path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : '';
+        if (full) return { ...r, verification: await verifyOfficeFile(full, officeExpectedTexts((call.arguments ?? {}) as Record<string, unknown>)) };
+      }
       return r;
     }
-    if (call.name === 'office_app_edit') return runOfficeApp(call, ctx);
+    if (call.name === 'office_app_edit') {
+      const r = await runOfficeApp(call, ctx);
+      const saved = (r.normalizedArguments as { output?: unknown } | undefined)?.output;
+      const edited = Array.isArray((call.arguments as { operations?: unknown } | undefined)?.operations) && ((call.arguments as { operations: unknown[] }).operations.length > 0);
+      // Only a saved file can be read back; a read-only look (no operations) saved nothing.
+      if (r.status === 'succeeded' && edited && typeof saved === 'string' && saved) return { ...r, verification: await verifyOfficeFile(saved) };
+      return r;
+    }
     if (call.name === 'document_ocr') return runOcr(call, signal);
     if (call.name === 'document_read') return runRead(call, signal);
     if (call.name === 'media_download') return runDownload(call, signal);
