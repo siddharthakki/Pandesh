@@ -10,9 +10,11 @@
  *  2. No progress: calls that repeat an earlier signature with nothing changed since (same read, same command): the 3rd in a
  *     row is refused with "you are repeating; change approach or answer", the 6th ends the turn. A call with a new signature,
  *     or any write, starts the count again.
- *  3. Exploration: read-only calls with no write, no plan update and no task record in between stop at 16 (configurable:
- *     KARKEDIKHA_EXPLORATION_LIMIT or the option); a note to the model comes halfway. Writes and bookkeeping reset it, so a
- *     long task that keeps changing something, or keeps its plan up to date, is never stopped by it.
+ *  3. Exploration: read-only calls that add nothing stop the turn at 16 (configurable: KARKEDIKHA_EXPLORATION_LIMIT or the
+ *     option); a note to the model comes halfway. A successful read of a NEW target (a path, URL, query or id not used before in
+ *     this turn, by normalized arguments) is progress and does not advance the count, so reading 30 different files is fine.
+ *     The count advances for a read of the same target again, a read that failed, and any read that adds nothing. Writes and
+ *     plan/task records reset it. Endless reading of new things is bounded by the step ceilings (30 model / 80 tool calls).
  *
  * Memory is bounded (a fixed number of signatures), there are no timers and no I/O: an idle guard writes nothing.
  */
@@ -75,6 +77,8 @@ export class ProgressGuard {
   private revision = 0;
   private repeatStreak = 0;
   private nudged = false;
+  /** Signatures first seen by before() whose result has not been reported yet: a success on one is a read of a new target. */
+  private fresh = new Set<string>();
   private exploration = 0;
   private explorationNoted = false;
   private stopped: GuardStop | null = null;
@@ -116,6 +120,8 @@ export class ProgressGuard {
     }
     if (!this.seen.has(sig)) {
       this.remember(this.seen, sig);
+      this.fresh.add(sig);
+      if (this.fresh.size > this.o.maxSignatures) this.fresh.delete(this.fresh.values().next().value as string);
       this.repeatStreak = 0;
       this.nudged = false;
       return {};
@@ -136,15 +142,18 @@ export class ProgressGuard {
     if (NEUTRAL_TOOL.test(tool)) return {};
     if (PROGRESS_RECORD_TOOL.test(tool)) { this.exploration = 0; this.explorationNoted = false; return {}; }
     const sig = normalizedSignature(tool, args);
+    const isNew = this.fresh.delete(sig);
     if (result.failed) {
       const n = this.remember(this.failures, sig);
       if (n >= this.o.identicalFailureLimit) return this.end({ cause: 'progress_guard_identical_failure', reason: `${tool} failed ${n} times with the same arguments` });
-      return {};
+      // A failed read adds nothing.
+      return this.o.isReadOnly(tool) ? this.explored(tool) : {};
     }
     if (this.o.isMutation(tool)) {
       // Something changed: what was seen or failed before says nothing about the same call now.
       this.revision += 1;
       this.seen.clear();
+      this.fresh.clear();
       this.failures.clear();
       this.repeatStreak = 0;
       this.nudged = false;
@@ -153,8 +162,14 @@ export class ProgressGuard {
       return {};
     }
     if (!this.o.isReadOnly(tool)) return {};
+    // A successful read of a new target is progress: it does not advance the count.
+    if (isNew) return {};
+    return this.explored(tool);
+  }
+
+  private explored(_tool: string): GuardVerdict {
     this.exploration += 1;
-    if (this.exploration >= this.o.explorationLimit) return this.end({ cause: 'progress_guard_exploration', reason: `${this.exploration} read-only calls ran with no change made and no plan update` });
+    if (this.exploration >= this.o.explorationLimit) return this.end({ cause: 'progress_guard_exploration', reason: `${this.exploration} read-only calls added nothing new and nothing was changed` });
     if (this.exploration >= Math.ceil(this.o.explorationLimit / 2) && !this.explorationNoted) {
       this.explorationNoted = true;
       return { note: `Pandesh: ${this.exploration} lookups have run without anything being changed or answered. Decide now: make the change, update your plan, or answer the user with what you found. The turn ends at ${this.o.explorationLimit} lookups.` };

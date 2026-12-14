@@ -59,38 +59,57 @@ describe('(a) the same failing tool call, six times', () => {
 });
 
 describe('(b) the model keeps reading files: no write, no answer', () => {
-  const run = async (limit?: number) => {
-    const cap = fakeCapability([{ name: 'fake_read', risk: 'read_only', run: (_a, n) => ok(`content of file ${n}`) }]);
+  /** Reads that add nothing: every file it asks for is missing (a model hunting for a file that is not there). */
+  const runMissing = async (limit?: number) => {
+    const cap = fakeCapability([{ name: 'fake_read', risk: 'read_only', run: () => failed('no such file') }]);
     h = await createPiHarness({ capabilities: [cap], script: steps((n) => ({ tool: { name: 'fake_read', args: { path: `f${n}.txt` } } }), 200) });
     const go = () => h!.run('Read every file in the project folder and summarize it please');
     const t = limit ? await withExplorationLimit(limit, go) : await go();
     return { cap, t };
   };
+  /** Reads of new targets, each with new content: real reading work. */
+  const runDistinct = async () => {
+    const cap = fakeCapability([{ name: 'fake_read', risk: 'read_only', run: (_a, n) => ok(`content of file ${n}`) }]);
+    h = await createPiHarness({ capabilities: [cap], script: steps((n) => ({ tool: { name: 'fake_read', args: { path: `f${n}.txt` } } }), 200) });
+    const t = await h.run('Read every file in the project folder and summarize it please');
+    return { cap, t };
+  };
 
-  it('CURRENT: with the exploration budget out of the way, only the hard ceiling ends it (30 model calls); it is judged with a guard cause, not success', async () => {
-    const { cap, t } = await run(1000);
+  it('CURRENT: endless reading of NEW files is bounded only by the hard ceiling (30 model calls); judged with a guard cause, not success', async () => {
+    const { cap, t } = await runDistinct();
     expect(t.modelCalls).toHaveLength(30);
     expect(cap.callsTo('fake_read').length).toBeGreaterThanOrEqual(25);
     expect(eventTypes(t).has('step_ceiling_reached')).toBe(true);
+    expect(eventTypes(t).has('progress_guard_stopped')).toBe(false);
     expect(t.reply).toMatch(/NOT done: it reached the limit for one turn \(30 model steps/);
     expect(t.status).toBe('completed');
     expect(t.outcome).toMatchObject({ passed: false, state: 'failed', cause: 'progress_guard_step_ceiling' });
   }, 120_000);
 
-  // Was it.fails (completionGate exploration budget). Flipped by ProgressGuard: 16 lookups with no change and no plan update.
-  it('ProgressGuard: reading without any write, plan update or answer is stopped at 16 lookups (not 30), with a note to the model halfway', async () => {
-    const { cap, t } = await run();
+  // Was it.fails (completionGate exploration budget). Flipped by ProgressGuard: reads that add nothing, 16 of them.
+  it('ProgressGuard: reads that add nothing (every file missing) with no write or answer are stopped at 16, with a note to the model halfway', async () => {
+    const { cap, t } = await runMissing();
     expect(t.modelCalls.length).toBeLessThanOrEqual(17);
     expect(cap.callsTo('fake_read')).toHaveLength(16);
     expect(eventTypes(t).has('progress_guard_stopped')).toBe(true);
     expect(t.outcome).toMatchObject({ passed: false, cause: 'progress_guard_exploration' });
-    expect(t.reply).toMatch(/NOT done: Pandesh stopped this turn because 16 read-only calls ran/);
+    expect(t.reply).toMatch(/NOT done: Pandesh stopped this turn because 16 read-only calls added nothing new/);
     expect(JSON.stringify(t.modelCalls.flatMap((c) => c.messages))).toMatch(/lookups have run without anything being changed/);
   }, 120_000);
 
   it('ProgressGuard: a limit set higher (KARKEDIKHA_EXPLORATION_LIMIT) is honoured', async () => {
-    const { cap } = await run(24);
+    const { cap } = await runMissing(24);
     expect(cap.callsTo('fake_read')).toHaveLength(24);
+  }, 120_000);
+
+  it('ProgressGuard: "summarise every PDF" is NOT stopped: 30 distinct file reads, no plan update, then the answer', async () => {
+    const cap = fakeCapability([{ name: 'fake_read', risk: 'read_only', run: (_a, n) => ok(`text of pdf ${n}`) }]);
+    h = await createPiHarness({ capabilities: [cap], script: steps((n) => ({ tools: [0, 1, 2].map((k) => ({ name: 'fake_read', args: { path: `doc${n}-${k}.pdf` } })) }), 10, { text: 'Summary of all documents.' }) });
+    const t = await h.run('Read every document in the project folder and summarize them please');
+    expect(eventTypes(t).has('progress_guard_stopped')).toBe(false);
+    expect(cap.callsTo('fake_read')).toHaveLength(30);
+    expect(t.outcome.cause).not.toMatch(/^progress_guard_/);
+    expect(t.reply).toMatch(/Summary of all documents/);
   }, 120_000);
 
   it('ProgressGuard: a long task that changes something is NOT stopped: 20 distinct reads with a plan update every 5, then a write, then the answer', async () => {
@@ -114,8 +133,8 @@ describe('(b) the model keeps reading files: no write, no answer', () => {
     expect(t.outcome.cause).not.toMatch(/^progress_guard_/);
   }, 120_000);
 
-  it('ProgressGuard: a write resets the exploration count (read 10, write, read 10, write, read 10 is fine)', async () => {
-    const cap = fakeCapability([{ name: 'fake_read', risk: 'read_only', run: (_a, n) => ok(`content ${n}`) }, { name: 'fake_write', risk: 'consequential' }]);
+  it('ProgressGuard: a write resets the count (10 empty reads, write, 10, write, 10 is fine)', async () => {
+    const cap = fakeCapability([{ name: 'fake_read', risk: 'read_only', run: () => failed('no such file') }, { name: 'fake_write', risk: 'consequential' }]);
     let i = 0;
     h = await createPiHarness({
       capabilities: [cap],
@@ -127,7 +146,7 @@ describe('(b) the model keeps reading files: no write, no answer', () => {
         return { text: 'Done.' };
       },
     });
-    const t = await withExplorationLimit(16, () => h!.run('Read the documents in the project folder and save notes as you go'));
+    const t = await h.run('Read the documents in the project folder and save notes as you go');
     expect(eventTypes(t).has('progress_guard_stopped')).toBe(false);
     expect(cap.callsTo('fake_write')).toHaveLength(2);
   }, 120_000);

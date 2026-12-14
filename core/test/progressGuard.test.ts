@@ -70,40 +70,55 @@ describe('no progress', () => {
 });
 
 describe('exploration budget', () => {
-  it('notes halfway and ends the turn at 16 read-only calls with no change', () => {
+  const failedRead = (g: ProgressGuard, i: number) => { g.before('read_file', { p: `missing${i}` }); return g.after('read_file', { p: `missing${i}` }, { failed: true }); };
+  it('reads of NEW targets are progress: 30 (or 300) distinct file reads never advance the count', () => {
+    const g = guard();
+    for (let i = 0; i < 300; i++) { g.before('read_file', { p: `f${i}.pdf` }); expect(g.after('read_file', { p: `f${i}.pdf` }, { failed: false })).toEqual({}); }
+    expect(g.stop).toBeNull();
+  });
+  it('reads that add nothing advance it: notes halfway, ends the turn at 16 (failed reads of different files)', () => {
     const g = guard();
     const notes: string[] = [];
     let stop;
-    for (let i = 0; i < 40 && !stop; i++) {
-      g.before('read_file', { p: `f${i}` });
-      const v = g.after('read_file', { p: `f${i}` }, { failed: false });
-      if (v.note) notes.push(v.note);
-      stop = v.stop;
-    }
+    for (let i = 0; i < 40 && !stop; i++) { const v = failedRead(g, i); if (v.note) notes.push(v.note); stop = v.stop; }
     expect(DEFAULT_EXPLORATION_LIMIT).toBe(16);
     expect(stop?.cause).toBe('progress_guard_exploration');
-    expect(stop?.reason).toMatch(/^16 read-only calls/);
+    expect(stop?.reason).toMatch(/^16 read-only calls added nothing new/);
     expect(notes).toHaveLength(1);
+  });
+  it('re-reading or re-listing the same target advances it (new targets in between do not reset it)', () => {
+    const g = guard();
+    g.before('list_directory', { p: '.' }); g.after('list_directory', { p: '.' }, { failed: false }); // new: progress
+    let stop;
+    for (let i = 0; i < 40 && !stop; i++) {
+      g.before('read_file', { p: `new${i}` }); g.after('read_file', { p: `new${i}` }, { failed: false }); // progress
+      stop = g.before('list_directory', { p: '.' }).stop; // the same listing again
+      if (!stop) stop = g.after('list_directory', { p: '.' }, { failed: false }).stop;
+    }
+    expect(stop?.cause).toBe('progress_guard_exploration');
   });
   it('is configurable', () => {
     const g = guard({ explorationLimit: 40 });
     let stop;
-    for (let i = 0; i < 39; i++) { g.before('read_file', { p: `f${i}` }); stop = g.after('read_file', { p: `f${i}` }, { failed: false }).stop; }
+    for (let i = 0; i < 39; i++) stop = failedRead(g, i).stop;
     expect(stop).toBeUndefined();
   });
-  it('a legitimate long task is never stopped: 20 distinct reads with plan updates, then a write, then more reads', () => {
+  it('a write or a plan update resets the count', () => {
     const g = guard();
-    for (let i = 0; i < 60; i++) {
-      if (i % 8 === 7) { g.before('update_plan', { n: i }); expect(g.after('update_plan', { n: i }, { failed: false }).stop).toBeUndefined(); continue; }
-      g.before('read_file', { p: `f${i}` });
-      expect(g.after('read_file', { p: `f${i}` }, { failed: false }).stop).toBeUndefined();
-    }
-    for (let i = 0; i < 8; i++) { g.before('search_files', { q: `q${i}` }); expect(g.after('search_files', { q: `q${i}` }, { failed: false }).stop).toBeUndefined(); }
-    g.before('write_file', { p: 'out' }); g.after('write_file', { p: 'out' }, { failed: false });
-    for (let i = 0; i < 15; i++) { g.before('read_file', { p: `g${i}` }); expect(g.after('read_file', { p: `g${i}` }, { failed: false }).stop).toBeUndefined(); }
+    for (let i = 0; i < 15; i++) failedRead(g, i);
+    g.before('update_plan', { n: 1 }); g.after('update_plan', { n: 1 }, { failed: false });
+    for (let i = 20; i < 35; i++) expect(failedRead(g, i).stop).toBeUndefined();
+    g.before('write_file', { p: 'o' }); g.after('write_file', { p: 'o' }, { failed: false });
+    for (let i = 40; i < 55; i++) expect(failedRead(g, i).stop).toBeUndefined();
     expect(g.stop).toBeNull();
   });
-  it('failed reads and asking for tools do not count as exploration', () => {
+  it('a legitimate long task is never stopped: 30 distinct reads, no plan update, then a write and an answer', () => {
+    const g = guard();
+    for (let i = 0; i < 30; i++) { g.before('read_file', { p: `doc${i}.pdf` }); expect(g.after('read_file', { p: `doc${i}.pdf` }, { failed: false }).stop).toBeUndefined(); }
+    g.before('write_file', { p: 'summary.txt' }); g.after('write_file', { p: 'summary.txt' }, { failed: false });
+    expect(g.stop).toBeNull();
+  });
+  it('asking for tools does not count as exploration', () => {
     const g = guard();
     for (let i = 0; i < 30; i++) { g.before('request_tools', { g: i }); expect(g.after('request_tools', { g: i }, { failed: false })).toEqual({}); }
     expect(g.stop).toBeNull();
