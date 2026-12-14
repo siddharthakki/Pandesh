@@ -2,6 +2,7 @@ import { MIGRATION_54_MAIL_HUB, MIGRATION_55_MAIL_COVERAGE } from './mailHubMigr
 import { MIGRATION_56_GPU_LEASES } from './gpuLeaseMigration';
 import { MIGRATION_57_ROOM } from './roomMigration';
 import { MIGRATION_58_ATTEMPT_RECEIPTS } from './attemptReceiptMigration';
+import { MIGRATION_60_SKILL_USES } from './skillUsesMigration';
 import * as crypto from 'node:crypto';
 import type { CoreDatabase } from './connection';
 
@@ -2043,6 +2044,8 @@ export const MIGRATIONS: Migration[] = [
   { version: 57, description: 'Room: shared conversation, task board and mention replies for the owner, ChatGPT and the worker agents (Core stays the source of truth)', sql: MIGRATION_57_ROOM },
   // The model selection service (branch feat/model-selection-service) takes the next number after this one when it lands.
   { version: 58, description: 'Attempt receipts: one judged record per attempt (completion, correctness, scope, honesty; VERIFIED..OUT_OF_SCOPE), written with the reply', sql: MIGRATION_58_ATTEMPT_RECEIPTS },
+  // 59 is reserved for the model selection service (branch feat/model-selection-service); 60 is the skill outcome ledger.
+  { version: 60, description: 'Skill outcome ledger: which skill was used in which attempt and how the turn ended (one row per skill and attempt)', sql: MIGRATION_60_SKILL_USES },
 ];
 
 

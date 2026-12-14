@@ -50,7 +50,17 @@ export function findPriorSuccess(db: CoreDatabase, requestText: string, opts: { 
          JOIN requests r ON r.id = a.requestId
         WHERE e.domain = 'execution_quality' AND e.eventType = 'final_verification_recorded' AND e.createdAt >= ?
         ORDER BY e.sequence DESC LIMIT 400`, [since]);
-  } catch { return null; }
+  } catch { rows = []; }
+  // The judged receipt (attempt_receipts, migration 58) is the source of truth since the receipt landed: only 1 of 2,329
+  // older final_verification events ever said "verified", so the hint almost never fired. A VERIFIED receipt counts as one.
+  try {
+    const verified = db.all<{ entityId: string; createdAt: string; requestId: string; currentMessage: string }>(
+      `SELECT a.attemptId AS entityId, a.judgedAt AS createdAt, r.id AS requestId, r.currentMessage
+         FROM attempt_receipts a JOIN requests r ON r.id = a.requestId
+        WHERE a.state = 'VERIFIED' AND a.judgedAt >= ?
+        ORDER BY a.judgedAt DESC LIMIT 400`, [since]);
+    for (const v of verified) rows.push({ ...v, metadata: '{"state":"verified"}' });
+  } catch { /* no receipts table: the older events above stand */ }
   let best: (PriorSuccess & { shared: number }) | null = null;
   for (const row of rows) {
     if (opts.excludeRequestId && row.requestId === opts.excludeRequestId) continue;

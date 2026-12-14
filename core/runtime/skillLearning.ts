@@ -1,0 +1,171 @@
+/**
+ * Learning a procedure from a verified turn (directive 2026-12-14, "autonomous skill learning and reuse").
+ *
+ * Runs once at the end of a chat turn, after the receipt is stored. Deterministic: no model call. It reads only Core's own
+ * records of the attempt (the tool journal and the receipt), never a tool's output or any web text, and keeps parameter
+ * NAMES and kinds, never values. A skill it writes is a draft (skill-proposals/), asks for no capability, and changes no
+ * permission: a step that changes something still asks the way it always did.
+ */
+import * as path from 'node:path';
+import type { CoreDatabase } from '../db/connection';
+import { getMetadata, setMetadata } from '../db/metadata';
+import { classifyEffect } from '../domain/toolJournal';
+import { getSkillLearningMode, type SkillLearningMode } from '../domain/skillLearningMode';
+import { demoteLearned, generalizeRequest, learnedAttemptIds, listLearned, MAX_OFFERS, noteOffer, promoteLearned, saveLearned, type SaveResult, type WorkflowStep } from '../platform/skills/skillWorkflow';
+import { allSkillRecords, recordSkillUses, shouldDemote } from '../platform/skills/skillLedger';
+import { HELPER_TOOLS } from './missionRunner';
+import { isConsequentialTool } from './turnOutcome';
+import type { TurnReceipt } from './turnReceipt';
+
+/** Tools that only help Pandesh work: never a step of a procedure. */
+export const NOT_A_STEP = new Set([...HELPER_TOOLS, 'update_plan', 'update_task_outcome', 'request_tools', 'capability_explain', 'declare_execution_plan', 'execution_plan_status', 'recall_execution', 'todo_write', 'mission_status']);
+export const MIN_DISTINCT_TOOLS = 3;
+export const MAX_STEPS = 12;
+export const DAILY_CAP = 10;
+const DAILY_KEY = 'skills.learning.daily';
+/** The file tools whose result is read back from disk and stays inside the selected folder: the only changing steps auto_low_risk accepts. */
+export const LOW_RISK_FILE_TOOLS = new Set(['write_file', 'move_file', 'copy_file', 'create_office_document']);
+
+interface JournalRow { toolName: string; status: string; effect: string; argsJson: string; agentId: string | null }
+
+export interface LearnInput {
+  db: CoreDatabase;
+  dataDir: string | undefined;
+  attemptId: string;
+  requestText: string;
+  receipt: TurnReceipt | null;
+  /** The turn ran on a model on this PC (not a cloud model). */
+  local: boolean;
+  /** The main assistant, not a delegated specialist. */
+  chief: boolean;
+  model: string;
+  workspaceRoot?: string | null;
+  now?: Date;
+}
+
+export interface LearnOutcome {
+  learned: boolean;
+  reason: string;
+  mode: SkillLearningMode;
+  save?: SaveResult;
+  /** What Pi should do next: ask the owner with one card, promote at once, or nothing. */
+  promotion: 'none' | 'card' | 'auto';
+  steps?: WorkflowStep[];
+}
+
+const kindOf = (v: unknown): string => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
+
+function paramsOf(argsJson: string): WorkflowStep['params'] {
+  let args: unknown;
+  try { args = JSON.parse(argsJson); } catch { return []; }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return [];
+  return Object.entries(args as Record<string, unknown>)
+    .filter(([name]) => /^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(name))
+    .map(([name, value]) => ({ name, kind: kindOf(value) })).slice(0, 12);
+}
+
+/** The ordered steps of the turn: successful, not a helper, immediate repeats of one tool collapsed. */
+export function stepsOf(rows: readonly JournalRow[], receipt: Pick<TurnReceipt, 'dimensions'>): WorkflowStep[] {
+  const passed = new Map<string, Set<string>>();
+  for (const c of receipt.dimensions.correctness.checks) if (c.ok) { const s = passed.get(c.tool) ?? new Set<string>(); s.add(c.name); passed.set(c.tool, s); }
+  const steps: WorkflowStep[] = [];
+  for (const r of rows) {
+    if (r.status !== 'succeeded' || NOT_A_STEP.has(r.toolName)) continue;
+    if (steps.length && steps[steps.length - 1].tool === r.toolName) continue;
+    const effect = r.effect || classifyEffect(r.toolName);
+    steps.push({ tool: r.toolName, params: paramsOf(r.argsJson), effect, consequential: isConsequentialTool(r.toolName), checks: [...(passed.get(r.toolName) ?? [])].slice(0, 6) });
+    if (steps.length >= MAX_STEPS) break;
+  }
+  return steps;
+}
+
+const inside = (root: string, file: string): boolean => {
+  const rel = path.relative(path.resolve(root), path.resolve(file));
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+};
+
+/** Read-only, or only file tools that read their result back and touched nothing outside the selected folder; nothing external. */
+export function isLowRisk(steps: readonly WorkflowStep[], receipt: TurnReceipt, workspaceRoot: string | null | undefined): boolean {
+  if (receipt.evidence.externalActions.length) return false;
+  let needsFolder = false;
+  for (const s of steps) {
+    if (s.effect === 'read' && !isConsequentialTool(s.tool)) continue;
+    if (LOW_RISK_FILE_TOOLS.has(s.tool)) { needsFolder = true; continue; }
+    return false;
+  }
+  if (!needsFolder) return true;
+  if (!workspaceRoot) return false;
+  const touched = [...receipt.evidence.filesCreated, ...receipt.evidence.filesModified];
+  return touched.every((f) => inside(workspaceRoot, f));
+}
+
+function today(now: Date): string { return now.toISOString().slice(0, 10); }
+
+export function learnFromAttempt(input: LearnInput): LearnOutcome {
+  const mode = getSkillLearningMode(input.db);
+  const no = (reason: string): LearnOutcome => ({ learned: false, reason, mode, promotion: 'none' });
+  if (mode === 'off') return no('learning is off');
+  if (!input.dataDir) return no('no data folder');
+  if (!input.local) return no('cloud turn');
+  if (!input.chief) return no('not the main assistant');
+  const receipt = input.receipt;
+  if (!receipt || receipt.state !== 'VERIFIED') return no(`receipt is ${receipt?.state ?? 'missing'}, not VERIFIED`);
+  if (receipt.dimensions.scope.result === 'exceeded') return no('the turn went beyond the request');
+  if (receipt.evidence.approvals.some((a) => a.status !== 'approved')) return no('an approval was declined or expired');
+  let rows: JournalRow[] = [];
+  try { rows = input.db.all<JournalRow>('SELECT toolName, status, effect, argsJson, agentId FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [input.attemptId]); } catch { return no('no journal'); }
+  if (rows.some((r) => r.agentId && r.agentId !== 'chief')) return no('delegated work is not learned as one procedure');
+  if (rows.some((r) => r.status !== 'succeeded' && (r.effect !== 'read' || isConsequentialTool(r.toolName)) && !NOT_A_STEP.has(r.toolName))) return no('a changing step failed or was declined');
+  const steps = stepsOf(rows, receipt);
+  if (new Set(steps.map((s) => s.tool)).size < MIN_DISTINCT_TOOLS) return no(`fewer than ${MIN_DISTINCT_TOOLS} distinct tools`);
+  if (learnedAttemptIds(input.dataDir).has(input.attemptId)) return no('this attempt was already learned');
+  const now = input.now ?? new Date();
+  const day = getMetadata<{ day: string; count: number }>(input.db, DAILY_KEY);
+  const count = day?.day === today(now) ? day.count : 0;
+  if (count >= DAILY_CAP) return no(`daily limit of ${DAILY_CAP} reached`);
+
+  const save = saveLearned(input.dataDir, { steps, generalizedRequest: generalizeRequest(input.requestText), attemptId: input.attemptId, model: input.model, nowIso: now.toISOString() });
+  if (!save.ok || save.action === 'counted') return { learned: false, reason: save.detail, mode, save, promotion: 'none' };
+  setMetadata(input.db, DAILY_KEY, { day: today(now), count: count + 1 });
+
+  let promotion: LearnOutcome['promotion'] = 'none';
+  if (save.location === 'draft' && (mode === 'suggest' || mode === 'auto_low_risk')) {
+    const draft = listLearned(input.dataDir).find((l) => l.id === save.id && l.location === 'draft');
+    if (mode === 'auto_low_risk' && isLowRisk(steps, receipt, input.workspaceRoot)) promotion = 'auto';
+    else if (draft && draft.workflow.promotion.offers < MAX_OFFERS) promotion = 'card';
+  }
+  return { learned: true, reason: save.detail, mode, save, promotion, steps };
+}
+
+/** The text of the one promotion card: name, steps, tools, and what a skill can never do. */
+export function promotionCardText(outcome: LearnOutcome): string {
+  const steps = (outcome.steps ?? []).map((s, i) => `${i + 1}. ${s.tool}${s.consequential ? ' (asks first)' : ''}`).join('\n');
+  const tools = [...new Set((outcome.steps ?? []).map((s) => s.tool))].join(', ');
+  return `Pandesh learned a procedure from the task it just finished and checked ("${outcome.save?.id}", version ${outcome.save?.version}).\nSteps:\n${steps}\nTools: ${tools}.\nIf you accept, Pandesh may suggest these steps for similar requests. It never skips approvals: every step that changes something still asks you, and a skill can grant no permission. You can turn it off again at any time.`;
+}
+
+/** Approve → the draft becomes an active skill. */
+export async function acceptPromotion(input: { db: CoreDatabase; dataDir: string; id: string }): Promise<{ ok: boolean; detail: string }> {
+  return promoteLearned(input.dataDir, input.id);
+}
+
+export function recordOffer(dataDir: string, id: string): void { noteOffer(dataDir, id); }
+
+/**
+ * End of turn: write one ledger row per skill used (selected or read) with the turn's final state, then demote a learned
+ * skill whose record is bad. Idempotent: a second call for the same attempt writes nothing.
+ */
+export function settleSkillUses(input: { db: CoreDatabase; dataDir: string | undefined; skillIds: Iterable<string>; attemptId: string; state: string; now?: Date }): { written: number; demoted: string[] } {
+  const ids = [...new Set(input.skillIds)];
+  const written = recordSkillUses(input.db, ids, input.attemptId, input.state, (input.now ?? new Date()).toISOString());
+  const demoted: string[] = [];
+  if (written > 0 && input.dataDir) {
+    const records = allSkillRecords(input.db);
+    for (const l of listLearned(input.dataDir)) {
+      if (l.location !== 'skill' || !ids.includes(l.id)) continue;
+      const rec = records.get(l.id);
+      if (rec && shouldDemote(rec) && demoteLearned(input.dataDir, l.id).ok) demoted.push(l.id);
+    }
+  }
+  return { written, demoted };
+}

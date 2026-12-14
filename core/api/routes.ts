@@ -25,6 +25,7 @@ import { registerWorkshopRoutes } from './workshopRoutes';
 import { registerAgentRoutes } from './agentRoutes';
 import { registerMissionRoutes } from './missionRoutes';
 import { registerRoutineGrantRoutes } from './routineGrantRoutes';
+import { registerSkillLearningRoutes } from './skillLearningRoutes';
 import { registerToolHubRoutes } from './toolHubRoutes';
 import { registerSecondBrainRoutes } from './secondBrainRoutes';
 import { registerProcessRoutes } from './processRoutes';
@@ -607,6 +608,8 @@ export function buildRouter(
   // --- Missions: background objectives with specialist steps (core/api/missionRoutes.ts) ---
   registerMissionRoutes(router, { runner: executor ? () => executor.missions() : undefined });
   registerRoutineGrantRoutes(router);
+  // --- Skill learning: mode, learned drafts and skills, promote / demote (host only) ---
+  registerSkillLearningRoutes(router, { dataDir: bridge?.dataDir ?? null });
   // --- Tools, Skills & MCP hub (core/api/toolHubRoutes.ts) ---
   registerToolHubRoutes(router, { registry: capabilities, connectors, dataDir: bridge?.dataDir ?? null });
   // --- Second Brain: search, inspector, timeline, graph, correct/forget (core/api/secondBrainRoutes.ts) ---
