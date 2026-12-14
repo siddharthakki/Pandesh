@@ -135,7 +135,7 @@ function render(w: SkillWorkflow, _generalized: string): { description: string; 
     body: [
       '## When to use', `A request about: ${w.tags.join(', ') || 'a task'}. The names, folders and values come from the new request, never from this note.`, '',
       '## Steps that worked', ...lines, '',
-      '## How to check it', `After the steps, read the real result back (the checks above) before saying it is done. Tools used: ${distinct}.`, '',
+      '## How to check it', `Pandesh checks each change itself right after it is made (the checks above); no extra read-back or folder listing is needed. Tools used: ${distinct}.`, '',
       '## When not to use', 'When the new request needs a different tool or a different outcome. A step that changes something still asks for approval each time, and this note grants no permission.',
     ].join('\n'),
   };

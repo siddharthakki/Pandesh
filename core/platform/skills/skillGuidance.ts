@@ -2,12 +2,24 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-interface GuidanceWorkflow { schema?: number; counters?: { learned?: number }; steps?: Array<{ tool: string; params?: Array<{ name: string }>; checks?: string[] }> }
+interface GuidanceWorkflow { schema?: number; counters?: { learned?: number }; steps?: Array<{ tool: string; params?: Array<{ name: string }>; checks?: string[]; effect?: string; consequential?: boolean }> }
+
+/** The procedure without the look-ups that only confirmed it at the end (Core re-checks every change itself). */
+export function procedureSteps<T extends { effect?: string; consequential?: boolean }>(steps: readonly T[]): T[] {
+  const changes = (s: T) => Boolean(s.consequential) || (s.effect !== undefined && s.effect !== 'read');
+  let last = -1;
+  steps.forEach((s, i) => { if (changes(s)) last = i; });
+  return last >= 0 ? steps.slice(0, last + 1) : [...steps];
+}
 
 export function workflowGuidanceFrom(skillDir: string, id: string): string | null {
   let w: GuidanceWorkflow;
   try { w = JSON.parse(fs.readFileSync(path.join(skillDir, 'workflow.json'), 'utf8')) as GuidanceWorkflow; } catch { return null; }
   if (!w || w.schema !== 1 || !Array.isArray(w.steps) || !w.steps.length) return null;
-  const lines = w.steps.map((s, i) => `${i + 1}. ${s.tool}${s.params?.length ? ` (${s.params.map((p) => p.name).join(', ')})` : ''}${s.checks?.length ? ` — re-check: ${s.checks.join(', ')}` : ''}`);
-  return `Learned steps for "${id}" (checked ${w.counters?.learned ?? 1}x; take names and values from the new request; a step that changes something still asks first):\n${lines.join('\n')}`;
+  // Build 324 acceptance (skill on/off comparison): "re-check" lines made the model re-read and re-list what Core already
+  // verifies after every change, so a guided turn cost MORE model calls than an unguided one. Core's checks are named once.
+  const steps = procedureSteps(w.steps);
+  const lines = steps.map((s, i) => `${i + 1}. ${s.tool}${s.params?.length ? ` (${s.params.map((p) => p.name).join(', ')})` : ''}`);
+  const checks = [...new Set(steps.flatMap((s) => s.checks ?? []))];
+  return `Learned steps for "${id}" (worked ${w.counters?.learned ?? 1}x; take names and values from the new request; a step that changes something still asks first):\n${lines.join('\n')}\nDo these steps directly, without extra look-ups. Pandesh checks each change itself${checks.length ? ` (${checks.slice(0, 6).join(', ')})` : ''}: do not read results back or list folders to confirm. When the last step is done, answer briefly.`;
 }

@@ -15,6 +15,7 @@ import { DAILY_CAP, acceptPromotion, learnFromAttempt, learningPolicy, orderedMa
 import type { TurnReceipt } from '../runtime/turnReceipt';
 import { saveTurnReceipt } from '../runtime/turnReceipt';
 import { listLearned, readWorkflowFile } from '../platform/skills/skillWorkflow';
+import { procedureSteps } from '../platform/skills/skillGuidance';
 import { allSkillRecords, outcomeKind, recordSkillUses, shouldDemote, skillRecord, successRate } from '../platform/skills/skillLedger';
 import { resetSkillCache, selectSkillsForTurn } from '../platform/skills/skillService';
 import { parseSkillMarkdown } from '../platform/skills/skillRuntime';
@@ -273,6 +274,11 @@ describe('learning modes', () => {
     expect(learningPolicy([step('run_command', 'other')], r({ filesCreated: [] }))).toMatchObject({ suggest: 'review', auto: 'no' }); // scripts
     expect(learningPolicy([step('write_file')], r({ filesCreated: [] }))).toMatchObject({ suggest: 'no', auto: 'no' }); // missing evidence
   });
+  it('ACCEPTANCE b324: guidance keeps the procedure, not the read-backs that only confirmed it at the end', () => {
+    const st = (tool: string, effect: string, consequential: boolean) => ({ tool, effect, consequential });
+    expect(procedureSteps([st('read_file', 'read', false), st('write_file', 'created', true), st('copy_file', 'created', true), st('read_file', 'read', false), st('list_directory', 'read', false)]).map((x) => x.tool)).toEqual(['read_file', 'write_file', 'copy_file']);
+    expect(procedureSteps([st('read_file', 'read', false), st('search_files', 'read', false)]).map((x) => x.tool)).toEqual(['read_file', 'search_files']);
+  });
   it('rejects an unknown mode', () => {
     expect(() => setSkillLearningMode(db, 'wild' as never, 'test')).toThrow();
   });
@@ -375,7 +381,10 @@ describe('discovery and ranking', () => {
     const sel = await selectSkillsForTurn(dir, 'Please save a backup copy of the quarterly budget.csv, then store the figures in summary.txt', { db });
     expect(sel?.ids).toContain(out.save!.id);
     expect(sel?.guidance).toContain('Learned steps');
-    expect(sel?.guidance).toContain('re-check: content_as_written');
+    // Build 324: Core's checks are named once and the model is told not to repeat them (no per-step re-check lines).
+    expect(sel?.guidance).toMatch(/Pandesh checks each change itself \([^)]*content_as_written/);
+    expect(sel?.guidance).toMatch(/do not read results back/);
+    expect(sel?.guidance).not.toContain('re-check:');
     const none = await selectSkillsForTurn(dir, 'What is the weather like in Lisbon tomorrow?', { db });
     expect(none?.ids ?? []).not.toContain(out.save!.id);
   });
