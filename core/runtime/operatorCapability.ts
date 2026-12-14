@@ -228,6 +228,9 @@ export function freshDocumentTitle(title: string, app: string): boolean {
   const t = title.replace(/^\*/, '').trim();
   const a = app.trim().toLowerCase().replace(/\.exe$/, '');
   if (t.toLowerCase() === a || t.toLowerCase().startsWith(`${a} -`) || t.toLowerCase().startsWith(`${a} –`)) return true;
+  // A title that is only the app's own name, with no document in it ("Character Map" for charmap, run v1 2026-12-14): no
+  // "document - App" separator and no file name.
+  if (t && !/\s[-–—]\s/.test(t) && !/\.[A-Za-z0-9]{1,5}\b/.test(t) && !/[\\/]/.test(t) && t.length <= 40) return true;
   return /^(?:untitled|unbenannt|new|neu|document\d*|dokument\d*|book\d*|mappe\d*|presentation\d*|pr(?:ä|ae)sentation\d*)\b/i.test(t);
 }
 
@@ -774,10 +777,18 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     return [...rows].sort((a, b) => Number(b.z_index ?? -1) - Number(a.z_index ?? -1))[0];
   }
 
+  /** The grant for an app, by the name it was opened with or by its program ("charmap" for the Character Map opened as "Character Map", run v1 2026-12-14). */
+  function findGrant(map: Map<string, Grant>, app: string): Grant | undefined {
+    const direct = map.get(appKey(app));
+    if (direct) return direct;
+    const byExe = [...map.values()].filter((g) => appKey(g.exe) === appKey(app));
+    return byExe.length === 1 ? byExe[0] : undefined;
+  }
+
   function grantOf(call: ModelToolCall, ctx: ToolExecutionContext | undefined): Grant | string {
     const app = String((call.arguments as Record<string, unknown>)?.app ?? '').trim();
     if (!app) return 'name the app (as given to operate_open_app)';
-    const g = grantsFor(ctx?.correlationId ?? 'default').get(appKey(app));
+    const g = findGrant(grantsFor(ctx?.correlationId ?? 'default'), app);
     if (!g) return `${app} is not open for Pandesh in this conversation; call operate_open_app first (the user approves it once)`;
     g.lastUsed = now();
     return g;
@@ -793,7 +804,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (/^(?:microsoft\s+)?(?:word|winword|excel|powerpoint|powerpnt)$/.test(appKey(app))) return failure(`${app} files are opened and changed with office_app_edit {app: "${/excel/i.test(app) ? 'excel' : /power/i.test(app) ? 'powerpoint' : 'word'}", source, output, operations}; add show: true when the person wants to see the result on the screen (it stays open there)`, 'operator_use_office');
     if (BROWSER_APP.test(appKey(app))) return failure(`web pages are operated in Pandesh's own browser tab, not by opening ${app}: call operate_browser_open with the page's full address (then operate_browser_read / operate_browser_act)`, 'operator_use_browser');
     // Already open for Pandesh in this conversation: reuse that window instead of launching another one.
-    const existing = grantsFor(ctx?.correlationId ?? 'default').get(appKey(app));
+    const existing = findGrant(grantsFor(ctx?.correlationId ?? 'default'), app);
     if (existing) {
       const win = await liveWindow(existing, ctx?.signal);
       // Pandesh's File Explorer window asked for another folder goes there (chat run 2026-12-13: "already open" answered with the

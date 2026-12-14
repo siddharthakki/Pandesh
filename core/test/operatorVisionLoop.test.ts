@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createOperatorCapabilityAdapter, routineStepRefusal, stepsOf, describeStep } from '../runtime/operatorCapability';
+import { createOperatorCapabilityAdapter, freshDocumentTitle, routineStepRefusal, stepsOf, describeStep } from '../runtime/operatorCapability';
 import { changedFraction, cropImage, decodePng, encodePng, enlargeImage, locateTarget, parseJsonObject, shrinkImage, type Rgba } from '../runtime/visualTarget';
 import type { ImageInspector } from '../runtime/localVisionInspector';
 
@@ -54,6 +54,8 @@ describe('picture helpers (plain zlib, no image library)', () => {
   it('reads the JSON out of a wordy answer', () => {
     expect(parseJsonObject('Here: ```json\n{"found": true, "x": 5}\n``` done')).toEqual({ found: true, x: 5 });
     expect(parseJsonObject('no json')).toBeNull();
+    // Qwen4, run v1 2026-12-14: a key missing its opening quote.
+    expect(parseJsonObject('{"found": true, "x": 156, y": 508, "what": "©"}')).toEqual({ found: true, x: 156, y: 508, what: '©' });
   });
 });
 
@@ -101,6 +103,15 @@ describe('finding a target by its look', () => {
     const down: ImageInspector = async () => ({ ok: false, reason: 'the local vision model failed: ECONNREFUSED' });
     const r = await locateTarget({ shot, target: 'x', inspect: down, workDir: dir });
     expect(r.ok).toBe(false);
+  });
+});
+
+describe('an app whose window shows only its own name (Character Map, run v1 2026-12-14)', () => {
+  it('is a fresh window; a document title is not', () => {
+    expect(freshDocumentTitle('Character Map', 'charmap')).toBe(true);
+    expect(freshDocumentTitle('notes.txt', 'charmap')).toBe(false);
+    expect(freshDocumentTitle('report.docx - Word', 'charmap')).toBe(false);
+    expect(freshDocumentTitle('C:\\Users\\me', 'explorer2')).toBe(false);
   });
 });
 

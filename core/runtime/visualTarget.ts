@@ -145,7 +145,11 @@ export function parseJsonObject(text: string): Record<string, unknown> | null {
     for (let i = start; i < s.length; i++) {
       if (s[i] === '{') depth++;
       else if (s[i] === '}' && --depth === 0) {
-        try { const v = JSON.parse(s.slice(start, i + 1)); if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>; } catch { /* try the next brace */ }
+        const body = s.slice(start, i + 1);
+        // Small slips the model makes in its JSON (run v1 2026-12-14: `"x": 156, y": 508`): a key missing a quote.
+        for (const text of [body, body.replace(/([{,]\s*)"?([A-Za-z_][A-Za-z0-9_]*)"?\s*:/g, '$1"$2":')]) {
+          try { const v = JSON.parse(text); if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>; } catch { /* try the repaired text, then the next brace */ }
+        }
         break;
       }
     }
