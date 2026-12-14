@@ -396,6 +396,14 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     if (!ops.length || ops.length > MAX_OPS) return failure(`give 1 to ${MAX_OPS} operations (each an object with "op")`, 'invalid_arguments');
     const unknown = ops.filter((o) => !(BLENDER_OPS as readonly string[]).includes(o.op));
     if (unknown.length) return failure(`unknown operation(s) ${unknown.map((o) => `"${o.op}"`).join(', ')}; use ${BLENDER_OPS.join(', ')}`, 'invalid_arguments');
+    // A bare file name sits beside the project (creative run cs8c: project "blender-s6/chest.blend" with video "preview.mp4" put
+    // the video in the folder root, not in blender-s6 as asked). A name with a folder in it stays relative to the selected folder.
+    const projectDir = path.dirname(project);
+    for (const o of ops) for (const field of PATH_FIELDS[o.op] ?? []) {
+      const v = o[field];
+      if (typeof v !== 'string' || !v.trim() || /[\\/]/.test(v) || path.isAbsolute(v)) continue;
+      o[field] = v.trim().toLowerCase() === path.basename(projectDir).toLowerCase() ? projectDir : path.join(projectDir, v.trim());
+    }
     const badPath = resolveOpPaths(ops, cwd, [cwd], [imagesRoot]);
     if (badPath) return failure(badPath, 'blender_path');
     const carryKey = `${ctx?.correlationId ?? 'default'}|${project.toLowerCase()}`;
