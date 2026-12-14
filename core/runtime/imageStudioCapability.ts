@@ -489,6 +489,8 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     const baseName = typeof args.name === 'string' && args.name.trim() ? path.basename(args.name.trim().replace(/\\/g, '/')).replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) : path.basename(file, '.json');
     const r = await executeComfy({ workflow: wf, job, want: width && height && !Object.values(wf).some((n) => /upscale|ImageScale/i.test(n.class_type)) ? { width, height } : {}, folder: folder as string | null, baseName }, ctx);
     if (!r.ok) return failure(`NOT DONE: ${r.message}`, r.category);
+    const seen = await lookAt(r.files.find((x) => /\.(?:png|jpe?g|webp)$/i.test(x)), text);
+    if (seen) r.checks.push({ name: `the local vision model sees what was asked in ${path.basename(r.files[0])}`, ok: seen.matches, detail: seen.text.slice(0, 240) });
     return comfyResult('comfyui_workflow_ran', [`Ran ${path.basename(file)} on ComfyUI (${Object.keys(wf).length} nodes).`, ...(changes.length ? [`Set: ${changes.join('; ')}`] : ['No values changed.'])], r, { workflow: file, set }, text);
   }
 

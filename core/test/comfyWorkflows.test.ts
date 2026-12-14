@@ -100,3 +100,11 @@ describe('ComfyUI failures and outputs', () => {
     expect(checks.map((c) => c.ok)).toEqual([true, true, false, false]);
   });
 });
+
+describe('set written as nested objects (creative run cs3b, 2026-12-14)', () => {
+  it('{"3": {"seed": 7}} sets 3.seed', () => {
+    const wf = parseApiWorkflow(JSON.stringify(t2i())) as never;
+    expect(applyWorkflowSettings(wf, { 3: { seed: 7 }, 5: { text: 'mutton biryani' } } as never)).toHaveLength(2);
+    expect((wf as Record<string, { inputs: Record<string, unknown> }>)['3'].inputs.seed).toBe(7);
+  });
+});

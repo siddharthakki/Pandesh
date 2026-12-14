@@ -67,7 +67,13 @@ export function parseApiWorkflow(text: string): Workflow | string {
  */
 export function applyWorkflowSettings(wf: Workflow, set: Record<string, unknown>): string[] | string {
   const done: string[] = [];
-  for (const [key, value] of Object.entries(set)) {
+  // {"3": {"seed": 7}} is "3.seed": 7 (creative run cs3b, 2026-12-14).
+  const flat: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(set)) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && !k.includes('.')) for (const [k2, v2] of Object.entries(v as Record<string, unknown>)) flat[`${k}.${k2}`] = v2;
+    else flat[k] = v;
+  }
+  for (const [key, value] of Object.entries(flat)) {
     const dot = key.lastIndexOf('.');
     if (dot <= 0) return `"${key}": use node.input, e.g. "3.steps" or "KSampler.seed"`;
     const who = key.slice(0, dot); const input = key.slice(dot + 1);
