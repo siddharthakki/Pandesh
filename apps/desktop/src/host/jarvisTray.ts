@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Menu, Tray, nativeImage, type NativeImage } from 'electron';
 import { createAppIcon } from './appIcon';
+import { trayModelItems, type TrayModelChoice } from './trayModelMenu';
 
 export interface JarvisTrayHandlers {
   openJarvis: () => void;
@@ -20,6 +21,8 @@ export interface JarvisTrayHandlers {
   /** Operator keys from the menu: Stop the running PC operation; Pause or Resume it. */
   operatorStop?: () => void;
   operatorTogglePause?: () => void;
+  /** The tray's Model submenu: one pick through the same selection service as voice and the menus. */
+  selectModel?: (ref: string) => void | Promise<void>;
 }
 
 export interface JarvisTrayState {
@@ -35,6 +38,8 @@ export interface JarvisTrayState {
   operatorPaused?: boolean;
   /** Set when a global operator key could not be registered; shown in the menu. */
   operatorHotkeyIssue?: string;
+  /** Core's model list and the current pick ("auto" or a ref), for the Model submenu. */
+  models?: { auto: boolean; choices: TrayModelChoice[]; current: string; loading?: string | null };
 }
 
 function trayIcon(): NativeImage {
@@ -102,6 +107,17 @@ export class JarvisTrayController {
     if (this.tray && !this.tray.isDestroyed()) this.rebuildMenu();
   }
 
+  private modelMenuItem(): Electron.MenuItemConstructorOptions {
+    const m = this.state.models;
+    const items = m ? trayModelItems(m) : [];
+    if (!items.length || !this.handlers.selectModel) return { label: 'Model: no list yet', enabled: false };
+    const current = items.find((i) => i.checked);
+    return {
+      label: current ? `Model: ${current.label}` : 'Model',
+      submenu: items.map((i) => ({ label: i.label, type: i.type, checked: i.checked, enabled: i.enabled, click: () => { void this.handlers.selectModel?.(i.ref); } })),
+    };
+  }
+
   private rebuildMenu(): void {
     if (!this.tray || this.tray.isDestroyed()) return;
     const s = this.state;
@@ -112,6 +128,7 @@ export class JarvisTrayController {
       { label: 'Stop PC operation (Ctrl+Alt+Esc)', click: () => this.handlers.operatorStop?.() },
       { label: s.operatorPaused ? 'Resume PC operation (Ctrl+Alt+Space)' : 'Pause PC operation (Ctrl+Alt+Space)', click: () => this.handlers.operatorTogglePause?.() },
       ...(s.operatorHotkeyIssue ? [{ label: `Keys not active: ${s.operatorHotkeyIssue}`, enabled: false }] : []),
+      this.modelMenuItem(),
       { type: 'separator' },
       {
         label: 'Open JARVIS',

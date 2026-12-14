@@ -124,8 +124,10 @@ import { PocketTtsCancelled, PocketTtsEngine, probePocketTts } from './pocketTts
 import { listVoiceStudioVoices, probeVoiceStudio, synthesizeVoiceStudio, voiceStudioConfigFromEnv, type VoiceStudioConfig } from './voiceStudioTts';
 import { VoiceStudioService } from './voiceStudioService';
 import { KOKORO_BRITISH_VOICES, KokoroTtsEngine, kokoroPaths, parseKokoroVoice, probeKokoro, type KokoroPaths } from './kokoroTts';
-import { jarvisReply, parseJarvisCommand, resolveModelQuery, resolveVoiceName, type JarvisCommand } from './jarvisCommands';
 import { SkillCommandRunner, type SkillClient } from './skillCommandRunner';
+import { jarvisReply, parseJarvisCommand, resolveVoiceName, type JarvisCommand } from './jarvisCommands';
+import { ModelVoiceFlow, type ModelFlowPort } from './modelVoiceFlow';
+import type { ModelSelectResultWire } from '../../../../src/core-client/CoreClient';
 import {
   probeDesktopLocalSpeechResponse,
   synthesizeDesktopSpeech,
@@ -318,6 +320,10 @@ export class DesktopSession {
   /** Build 249: Core's model choices; the menu and the pick check use them. */
   private modelChoices: DesktopModelChoices | null = null;
   private operatorSelectedModel: string | null = null;
+  /** The model Core is verifying/loading for a switch right now (shown in the menu as "loading"). */
+  private modelLoadingRef: string | null = null;
+  /** Voice/typed model commands over Core's one model selection service. */
+  private readonly modelFlow = new ModelVoiceFlow(this.modelFlowPort());
   /** Build 242: Core's measured-routing mode, read once per connect. Only the Auto label follows it; no stored pick changes. */
   private autoRouting: 'off' | 'shadow' | 'on' = 'off';
   private coreState: DesktopSnapshot['coreState'] = 'starting';
@@ -1194,6 +1200,7 @@ export class DesktopSession {
       modelServerReachable: displayProvider === 'openrouter' ? null : this.modelServerReachable,
       installedModels: [...this.installedModels],
       modelChoices: this.modelChoices,
+      modelLoading: this.modelLoadingRef,
       cloud: this.getCloudState(),
       selectedInferenceProvider: inference,
       provider: displayProvider,
@@ -2205,7 +2212,8 @@ export class DesktopSession {
   private async refreshModelChoices(): Promise<void> {
     if (!this.client) return;
     try {
-      const wire = await this.client.getModelChoices();
+      // The selection service's list is modelChoices plus the selected/loading state; an older Core only has the plain list.
+      const wire = await this.client.listModelSelection().catch(() => this.client!.getModelChoices());
       this.modelChoices = {
         auto: wire.auto,
         engines: wire.engines.map((e) => ({ id: e.id, label: e.label, reachable: e.reachable, modelCount: e.modelCount })),
@@ -2228,24 +2236,88 @@ export class DesktopSession {
     }
   }
 
-  async selectModel(model: string): Promise<DesktopSnapshot> {
+  /** The ref Core's service stores: the host's Auto marker is "auto" there. */
+  private coreRef(name: string): string { return name === AUTO_MODEL ? 'auto' : name; }
+
+  /**
+   * Core's model selection service decides and verifies the switch (verdict + a 1-token warm-up). A refusal throws with its
+   * reason and nothing here changes, so the previous model stays in use. Returns undefined on an older Core without the route
+   * (the host's own checks then apply, as before).
+   */
+  private async coreSelect(name: string, source: 'voice' | 'header' | 'tray' | 'chat' | 'settings' | 'palette' | 'mobile'): Promise<ModelSelectResultWire | undefined> {
+    if (!this.client) return undefined;
+    this.modelLoadingRef = name;
+    let result: ModelSelectResultWire;
+    try {
+      result = await this.client.selectModelThroughCore({ ref: this.coreRef(name), scope: 'default', source });
+    } catch { return undefined; } finally { this.modelLoadingRef = null; }
+    if (!result.ok) throw new Error(result.reason);
+    return result;
+  }
+
+  /** The plain label of a model reference for speech and menus: "Qwen4 on Strata". */
+  private modelLabel(ref: string): string {
+    if (ref === AUTO_MODEL || ref === 'auto') return 'Auto';
+    const c = this.modelChoices?.choices.find((m) => m.ref === ref);
+    if (!c) return ref;
+    const engine = this.modelChoices?.engines.find((e) => e.id === c.engine)?.label ?? c.engine;
+    return c.engine === 'ollama' ? `${c.model} on ${engine}` : `${c.model} on ${engine}`;
+  }
+
+  private modelFlowPort(): ModelFlowPort {
+    const need = () => { if (!this.client) throw new Error('Pandesh Core is not connected, so the model could not be changed'); return this.client; };
+    const convId = () => this.selectedConversationId ?? this.voiceConversationId ?? undefined;
+    return {
+      resolve: (spoken) => need().resolveModel(spoken),
+      select: async (ref) => {
+        try {
+          const r = await this.selectModelRaw(ref, 'voice');
+          return { ok: true as const, appliesTo: r && r.ok ? r.appliesTo : 'now', label: this.modelLabel(ref) };
+        } catch (err) { return { ok: false as const, reason: err instanceof Error ? err.message : String(err) }; }
+      },
+      restore: async () => {
+        const r = await need().restorePreviousModel({ source: 'voice' });
+        if (!r.ok) return { ok: false as const, reason: r.reason };
+        const back = r.status.selected === 'auto' ? AUTO_MODEL : r.status.selected;
+        await this.selectModelRaw(back, 'voice', true);
+        return { ok: true as const, appliesTo: r.appliesTo, label: this.modelLabel(back) };
+      },
+      status: async () => {
+        const s = await need().getModelSelection({ conversationId: convId() });
+        return { ...s, selectedLabel: this.modelLabel(s.selected) };
+      },
+      currentLabel: async () => this.modelLabel(this.operatorSelectedModel ?? AUTO_MODEL),
+    };
+  }
+
+  async selectModel(model: string, source: 'voice' | 'header' | 'tray' | 'chat' | 'settings' | 'palette' | 'mobile' = 'chat'): Promise<DesktopSnapshot> {
+    await this.selectModelRaw(model, source);
+    return this.snapshot();
+  }
+
+  /** selectModel's work; `alreadyInCore` when Core's service just made the change itself (restore), so only the host mirror follows. */
+  private async selectModelRaw(model: string, source: 'voice' | 'header' | 'tray' | 'chat' | 'settings' | 'palette' | 'mobile', alreadyInCore = false): Promise<ModelSelectResultWire | undefined> {
     const name = model.trim();
     if (!name) throw new Error('model name is required');
     // The one conversation dropdown carries local, Auto and free cloud models.
-    if (name.includes('::')) return this.selectCloudModel(name);
-    // Choosing Auto or a local model always ends a stored cloud pick, even one the provider state no longer reflects.
-    if (this.selectedInferenceProvider === 'cloud' || loadCloudSettings(this.dataDir).selectedModel) {
-      saveCloudSettings(this.dataDir, { selectedModel: null });
-      if (this.selectedInferenceProvider === 'cloud') this.selectedInferenceProvider = 'ollama';
-      void this.pushPreferredCloudModel(loadCloudSettings(this.dataDir).enabledProviders);
-    }
+    if (name.includes('::')) { await this.selectCloudModel(name); return undefined; }
     if (name !== AUTO_MODEL) await this.refreshInstalledModels();
     const onOtherEngine = name.includes('#');
     if (name !== AUTO_MODEL && !onOtherEngine && this.installedModels.length > 0 && !this.installedModels.includes(name)
       && !this.installedModels.some((installed) => installed === name || installed.startsWith(`${name}:`))) {
       throw new Error(`model '${name}' is not installed in Ollama`);
     }
-    if (name !== AUTO_MODEL) {
+    // Core verifies before anything here changes: a refusal throws and the previous model stays in use.
+    const coreResult = alreadyInCore ? undefined : await this.coreSelect(name, source);
+    // Choosing Auto or a local model always ends a stored cloud pick, even one the provider state no longer reflects.
+    if (this.selectedInferenceProvider === 'cloud' || loadCloudSettings(this.dataDir).selectedModel) {
+      saveCloudSettings(this.dataDir, { selectedModel: null });
+      if (this.selectedInferenceProvider === 'cloud') this.selectedInferenceProvider = 'ollama';
+      void this.pushPreferredCloudModel(loadCloudSettings(this.dataDir).enabledProviders);
+    }
+    if (coreResult || alreadyInCore) {
+      // Core's service already verified this pick.
+    } else if (name !== AUTO_MODEL) {
       const refused = await this.coreRefusesModel(name);
       if (refused) throw new Error(refused);
     } else if (this.modelChoices && !this.modelChoices.auto.selectable) {
@@ -2253,6 +2325,8 @@ export class DesktopSession {
     }
     const previousModel = this.operatorSelectedModel;
     this.operatorSelectedModel = name;
+    // selected-model.json is now only a MIRROR of Core's selection service (kept for one release so an older host or a
+    // rollback still reads the pick); Core imported it once and is the source of truth.
     writeSelectedModel(this.dataDir, name);
     if (name === AUTO_MODEL) {
       this.refreshProviderSoft();
@@ -2286,7 +2360,7 @@ export class DesktopSession {
       }
     }
 
-    return this.snapshot();
+    return coreResult;
   }
 
   // ── Free cloud providers ────────────────────────────────────────────────────────────────
@@ -2833,7 +2907,13 @@ export class DesktopSession {
     this.modelNote = null;
     // Build 260: "switch to Qwen", "switch your voice to Butler", "turn on Jarvis mode": fixed patterns, decided here, never
     // by the model. They change a setting the person could change in the menus, so Plan only does not hold them back.
-    const jarvis = staged.length === 0 ? (this.skillAnswer(text) ?? parseJarvisCommand(text)) : null;
+    // A pending "Do you mean A or B?" takes this message as its answer when it is one; otherwise it is an ordinary message.
+    let jarvis: JarvisCommand | null = null;
+    if (staged.length === 0 && this.modelFlow.hasPending()) {
+      if (this.modelFlow.isAnswer(text)) jarvis = { kind: 'model_answer', text };
+      else this.modelFlow.clear();
+    }
+    if (!jarvis) jarvis = staged.length === 0 ? (this.skillAnswer(text) ?? parseJarvisCommand(text)) : null;
     if (jarvis) return this.handleJarvisCommand(text, jarvis, clientOrigin);
     // Attachments change what the message means: skip the keyword shortcuts (reminders, weather) that would drop them.
     const shortcut = staged.length === 0 ? parseEverydayIntent(text) : null;
@@ -5884,23 +5964,21 @@ export class DesktopSession {
       const name = match ?? "Voice Studio's default voice";
       return jarvisReply(this.replyPersona(), `Voice switched to ${name} (Voice Studio).`, `Voice switched to ${name}, sir. I trust it suits.`);
     }
-    // Model.
-    let target: string;
-    if (command.target === 'local') {
-      target = AUTO_MODEL;
-    } else {
-      await this.refreshInstalledModels();
-      const found = resolveModelQuery(command.query, this.installedModels);
-      if (!found) {
-        const known = this.installedModels.length > 0 ? ` Installed: ${this.installedModels.slice(0, 12).join(', ')}.` : '';
-        throw new Error(`no installed model matches "${command.query}".${known}`);
-      }
-      target = found;
+    // Model: one service (Core), across every engine. Confirmed only after Core says the model is ready.
+    if (command.kind === 'model_status') return this.modelFlow.describe();
+    if (command.kind === 'model_restore') { const said = await this.modelFlow.restorePrevious(); return jarvisReply(this.replyPersona(), said, said); }
+    if (command.kind === 'model_answer') {
+      const spoken = await this.modelFlow.answer(command.text);
+      return spoken ?? 'Okay, I left the model as it was.';
     }
-    await this.selectModel(target);
-    if (this.operatorSelectedModel !== target) throw new Error('the model choice did not save');
-    const label = target === AUTO_MODEL ? 'my local brain (Auto: a model on this PC for each message)' : target;
-    return jarvisReply(this.replyPersona(), `Switched to ${label}.`, `Switched to ${label}, sir. Your next question goes there.`);
+    if (command.kind !== 'switch_model') throw new Error('that command is not a model command');
+    if (command.target === 'local') {
+      await this.selectModel(AUTO_MODEL, 'voice');
+      if (this.operatorSelectedModel !== AUTO_MODEL) throw new Error('the model choice did not save');
+      return jarvisReply(this.replyPersona(), 'Switched to my local brain (Auto: a model on this PC for each message).', 'Switched to my local brain, sir (Auto: a model on this PC for each message). Your next question goes there.');
+    }
+    const said = await this.modelFlow.switchTo(command.query);
+    return jarvisReply(this.replyPersona(), said, `${said}`);
   }
 
   private async handleWeatherIntent(text: string, clientOrigin: 'desktop' | 'mobile' = 'desktop'): Promise<{ requestId: string; attemptId: string; model: string }> {

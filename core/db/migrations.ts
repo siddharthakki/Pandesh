@@ -3,6 +3,7 @@ import { MIGRATION_56_GPU_LEASES } from './gpuLeaseMigration';
 import { MIGRATION_57_ROOM } from './roomMigration';
 import { MIGRATION_58_ATTEMPT_RECEIPTS } from './attemptReceiptMigration';
 import { MIGRATION_60_SKILL_USES } from './skillUsesMigration';
+import { MIGRATION_59_MODEL_SELECTION } from './modelSelectionMigration';
 import * as crypto from 'node:crypto';
 import type { CoreDatabase } from './connection';
 
@@ -2042,9 +2043,8 @@ export const MIGRATIONS: Migration[] = [
   { version: 55, description: 'Mail Hub coverage: per-account verified-back-to date and cap flag, so a limited sync continues with older mail', sql: MIGRATION_55_MAIL_COVERAGE },
   { version: 56, description: 'GPU leases: Core is the lease authority for InferenceLab GPU Lease Protocol v1.1 (external holders only; Core residency is derived from the engines)', sql: MIGRATION_56_GPU_LEASES },
   { version: 57, description: 'Room: shared conversation, task board and mention replies for the owner, ChatGPT and the worker agents (Core stays the source of truth)', sql: MIGRATION_57_ROOM },
-  // The model selection service (branch feat/model-selection-service) takes the next number after this one when it lands.
   { version: 58, description: 'Attempt receipts: one judged record per attempt (completion, correctness, scope, honesty; VERIFIED..OUT_OF_SCOPE), written with the reply', sql: MIGRATION_58_ATTEMPT_RECEIPTS },
-  // 59 is reserved for the model selection service (branch feat/model-selection-service); 60 is the skill outcome ledger.
+  { version: 59, description: 'Model selection service: default, per-conversation and per-task model rows with a previous-model history (one authority for voice, header, tray, chat, settings)', sql: MIGRATION_59_MODEL_SELECTION },
   { version: 60, description: 'Skill outcome ledger: which skill was used in which attempt and how the turn ended (one row per skill and attempt)', sql: MIGRATION_60_SKILL_USES },
 ];
 
