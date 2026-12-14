@@ -132,8 +132,8 @@ import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { freePandeshModelsOnOtherEngines, otherLiveAttemptExists } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
-import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
-import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
+import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf } from './turnOutcome';
+import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
@@ -9378,7 +9378,8 @@ ${screenCorrection}`;
     // the answer carries the real result. Core's notes are appended after the claim guard, which judges model text only.
     const coreNotes: string[] = [...buildCheckNotes];
     // Harness slice: every step of the visible plan that was not ticked off is named in the reply.
-    const planNote = signal?.aborted ? null : unfinishedPlanNote(turnPlan);
+    // A plan the model never ticked off is not unfinished work when Core verified the work itself (f12-s6).
+    const planNote = signal?.aborted || workVerifiedComplete(toolCallsRecorded, isConsequentialTool, verificationOf) ? null : unfinishedPlanNote(turnPlan);
     if (planNote) {
       coreNotes.push(`**${planNote}**`);
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'plan_unfinished', { open: turnPlan.filter((item) => item.status !== 'completed').length, total: turnPlan.length }, actor);

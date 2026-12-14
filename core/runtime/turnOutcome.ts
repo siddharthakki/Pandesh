@@ -89,6 +89,10 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   'pdf_extract_pages',
   'pdf_annotate',
   'open_app',
+  'windows_volume',
+  'windows_brightness',
+  'windows_media_key',
+  'play_media',
   'run_command',
   // Pi's own shell tool and printer: a declined deletion or print is a refused action, not a conversation.
   'run_checks',

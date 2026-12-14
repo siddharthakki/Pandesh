@@ -182,7 +182,7 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
     if (op === 'render_still' && !o.output) o.output = `${stem || 'render'}.png`;
     if (op === 'render_animation' && !o.output_dir) o.output_dir = `${stem || 'frames'}`;
     // An animation render always gives a playable preview (creative run cs8f: frames only, no video).
-    if (op === 'render_animation' && !o.video) o.video = `${stem || 'preview'}.mp4`;
+    if (op === 'render_animation' && !o.video) { o.video = `${stem || 'preview'}.mp4`; o.videoDefaulted = true; }
     if (op === 'export' && !o.path) o.path = `${stem || 'export'}.${String(o.format ?? 'glb').toLowerCase()}`;
     out.push({ ...o, op } as Op);
   }
@@ -314,6 +314,20 @@ function describeScene(s: SceneInfo | null): string {
 
 interface Job { id: string; project: string; ops: Op[]; videos: string[]; status: 'running' | 'done' | 'failed' | 'gave_up'; attempts: number; startedAt: string; finishedAt?: string; detail?: string; conversation?: string }
 
+/** What makes two ops "the same part of the request", whatever else a corrected retry changed (an "object" added, a
+ *  colour fixed). Clean replay f12-s8: a failed call's keyframes came back fixed with object "all" and were still counted
+ *  as dropped, because the comparison was on the object field. */
+const OP_IDENTITY: Record<string, string[]> = {
+  add_object: ['name'], material: ['name'], modifier: ['object', 'type'], mesh_edit: ['object', 'action'], light: ['name'],
+  keyframe: ['frame'], render_still: ['output'], export: ['format'],
+};
+const norm = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : JSON.stringify(v));
+export function sameIntent(carried: Op, candidate: Op): boolean {
+  if (carried.op !== candidate.op) return false;
+  if (carried.op === 'material' && carried.object && candidate.object && norm(carried.object) === norm(candidate.object)) return true;
+  return (OP_IDENTITY[carried.op] ?? []).every((f) => carried[f] == null || candidate[f] == null || norm(carried[f]) === norm(candidate[f]));
+}
+
 export interface BlenderCapabilityOptions {
   dataDir: string;
   blenderBin?: string | null;
@@ -397,7 +411,6 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
   const carried = new Map<string, Op[]>();
   /** Projects this capability first created in a conversation (not files that were there before). */
   const madeHere = new Set<string>();
-  const opKey = (o: Op) => `${o.op}|${String((o.op === 'material' ? o.name ?? o.object : o.object ?? o.name ?? o.kind) ?? '').toLowerCase()}`;
   const CARRIED_OPS = new Set(['add_object', 'material', 'modifier', 'mesh_edit', 'light', 'camera', 'keyframe', 'turntable', 'render_still', 'render_animation', 'export', 'timeline']);
 
   async function blenderRun(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
@@ -418,6 +431,14 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     // A bare file name sits beside the project (creative run cs8c: project "blender-s6/chest.blend" with video "preview.mp4" put
     // the video in the folder root, not in blender-s6 as asked). A name with a folder in it stays relative to the selected folder.
     const projectDir = path.dirname(project);
+    // A video nobody named goes beside the frames the person pointed at (clean replay f12-s11: frames into blender-s11/frames,
+    // the unnamed video landed in the project's folder blender-s6 and replaced the preview made there earlier).
+    for (const o of ops) {
+      if (o.op !== 'render_animation' || !o.videoDefaulted) continue;
+      delete o.videoDefaulted;
+      const dir = typeof o.output_dir === 'string' ? o.output_dir.trim() : '';
+      if (/[\\/]/.test(dir)) o.video = path.join(path.dirname(dir), String(o.video));
+    }
     for (const o of ops) for (const field of PATH_FIELDS[o.op] ?? []) {
       const v = o[field];
       if (typeof v !== 'string' || !v.trim() || /[\\/]/.test(v) || path.isAbsolute(v)) continue;
@@ -427,8 +448,7 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     if (badPath) return failure(badPath, 'blender_path');
     const carryKey = `${ctx?.correlationId ?? 'default'}|${project.toLowerCase()}`;
     const before = carried.get(carryKey) ?? [];
-    const have = new Set(ops.map(opKey));
-    const present = (o: Op) => have.has(opKey(o)) || (o.op === 'material' && ops.some((m) => m.op === 'material' && ((o.name && m.name === o.name) || (o.object && m.object === o.object))));
+    const present = (o: Op) => ops.some((n) => sameIntent(o, n));
     const dropped = before.filter((o) => !present(o));
     if (dropped.length && a.drop !== true) {
       return failure(`NOT DONE: the earlier call for ${path.basename(project)} also asked for ${dropped.map((o) => `${o.op} ${String(o.object ?? o.name ?? o.kind ?? '')}`.trim()).join(', ')}, and this call leaves ${dropped.length === 1 ? 'it' : 'them'} out. Fix what failed instead of dropping it: put ${dropped.length === 1 ? 'it' : 'them'} back (e.g. ${JSON.stringify(dropped[0]).slice(0, 200)}). If the person no longer wants ${dropped.length === 1 ? 'it' : 'them'}, pass drop: true. Nothing ran in Blender.`, 'blender_dropped_ops');

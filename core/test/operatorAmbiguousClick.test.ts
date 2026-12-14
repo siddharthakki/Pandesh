@@ -306,3 +306,13 @@ describe('save_as written as folder + name, or twice (final Notepad run 2026-12-
     expect(collapseSaveShortcuts(steps)).toEqual([{ action: 'save_as', text: path.join('D:\\x\\n5', 'a.txt') }]);
   });
 });
+
+describe('Blender and ComfyUI workflow files back their claims (clean replay f12-s9)', () => {
+  it('an export by blender_run supports "exported/saved", nothing else does', async () => {
+    const { unsupportedActionClaim } = await import('../runtime/actionClaims');
+    const reply = "I've exported the chest as chest.glb and verified that the geometry and the materials were preserved when reopening the exported file.";
+    expect(unsupportedActionClaim(reply, ['list_directory', 'blender_run'])).toBeNull();
+    expect(unsupportedActionClaim('I saved the workflow as comfy-s12/biryani-workflow.json.', ['comfyui_save_workflow'])).toBeNull();
+    expect(unsupportedActionClaim(reply, ['list_directory'])).not.toBeNull();
+  });
+});

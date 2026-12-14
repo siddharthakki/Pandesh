@@ -908,7 +908,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       {
         name: 'comfyui_run_workflow',
         description: 'Run a saved ComfyUI workflow in API format (a .json in the selected folder, e.g. one saved with saveWorkflow or exported from ComfyUI with Export (API)), with values set by node: set {"3.seed": 7, "6.text": "a red car", "KSampler.steps": 30, "10.image": "photo.png"} (a picture file named for an .image input is uploaded first). Before submitting, Pandesh checks the workflow against this ComfyUI: every node type installed, no cloud API node, required inputs present, each model file installed (a missing one is named with the installed alternatives; nothing is downloaded). Outputs (pictures or video) are recorded, copied into saveTo, and checked. Asks the user first.',
-        parameters: { type: 'object', properties: { workflow: { type: 'string', description: 'The API-format workflow .json in the selected folder.' }, set: { type: 'object', description: 'node.input values to set.' }, saveTo: { type: 'string' }, name: { type: 'string' } }, required: ['workflow'] },
+        parameters: { type: 'object', properties: { workflow: { type: 'string', description: 'The API-format workflow .json in the selected folder.' }, set: { type: 'object', description: 'node.input values to set.' }, saveTo: { type: 'string', description: 'Folder (in the selected folder) the result is copied into.' }, name: { type: 'string', description: 'File name for the result, e.g. "mutton.png" (several results get -1, -2 …). Without it the result is named after the workflow file.' } }, required: ['workflow'] },
       },
       {
         name: 'comfyui_resume_jobs',

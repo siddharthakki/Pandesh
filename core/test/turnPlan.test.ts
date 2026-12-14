@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, type PlanItem } from '../runtime/turnPlan';
+import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, type PlanItem } from '../runtime/turnPlan';
+import { verificationOf } from '../runtime/turnOutcome';
 import { BASE_TOOLS } from '../runtime/chatToolSelection';
 import { isCloudSafeTool } from '../runtime/cloudDataBoundary';
 
@@ -45,5 +46,17 @@ describe('the turn plan (harness slice)', () => {
   it('is offered on every request and is safe on a cloud turn', () => {
     expect(BASE_TOOLS.has('update_plan')).toBe(true);
     expect(isCloudSafeTool('update_plan')).toBe(true);
+  });
+});
+
+describe('a plan the model never ticked off, under work Core verified (clean replay f12-s6)', () => {
+  const v = (coversObjective: boolean) => ({ details: { verification: { ok: true, coversObjective, checks: [{ name: 'chest.blend has ChestBody', ok: true }] } } });
+  const isC = (t: string) => t === 'blender_run';
+  it('is verified complete only when the last state-changing call succeeded and its read-back covers the request', () => {
+    expect(workVerifiedComplete([{ tool: 'blender_run', status: 'failed' }, { tool: 'blender_run', status: 'completed', result: v(true) }], isC, verificationOf)).toBe(true);
+    expect(workVerifiedComplete([{ tool: 'blender_run', status: 'completed', result: v(false) }], isC, verificationOf)).toBe(false);
+    expect(workVerifiedComplete([{ tool: 'blender_run', status: 'completed', result: v(true) }, { tool: 'blender_run', status: 'failed' }], isC, verificationOf)).toBe(false);
+    expect(workVerifiedComplete([{ tool: 'blender_run', status: 'completed', result: {} }], isC, verificationOf)).toBe(false);
+    expect(workVerifiedComplete([{ tool: 'read_file', status: 'completed', result: v(true) }], isC, verificationOf)).toBe(false);
   });
 });

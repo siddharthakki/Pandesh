@@ -69,6 +69,23 @@ export function renderTurnPlan(items: PlanItem[]): string {
   return items.map((item) => `${MARK[item.status]} ${item.content}`).join('\n');
 }
 
+/**
+ * Whether Core itself verified the turn's work as complete: the last state-changing call succeeded and its own read-back
+ * says it covers what was asked. Clean replay f12-s6 (2026-12-14): the chest was made and checked, the model just never
+ * ticked its plan, and the reply ended "0 of 3 done" under a finished task.
+ */
+export function workVerifiedComplete(
+  calls: ReadonlyArray<{ tool: string; status: string; result?: unknown }>,
+  isConsequential: (tool: string) => boolean,
+  verificationOf: (result: unknown) => { ok: boolean; coversObjective?: boolean; checks: unknown[] } | undefined,
+): boolean {
+  const work = calls.filter((c) => isConsequential(c.tool) && c.status !== 'running');
+  const last = work[work.length - 1];
+  if (!last || last.status !== 'completed' || (last.result as { isError?: boolean } | undefined)?.isError) return false;
+  const v = verificationOf(last.result);
+  return !!v && v.ok && v.coversObjective === true && v.checks.length > 0;
+}
+
 /** The closing note for steps the turn did not finish; null when every step is done or there was no plan. */
 export function unfinishedPlanNote(items: PlanItem[]): string | null {
   const open = items.filter((item) => item.status !== 'completed');

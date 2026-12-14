@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { checkRun, createBlenderCapabilityAdapter, findBlender, resolveOpPaths, type WorkerResult } from '../runtime/blenderCapability';
+import { checkRun, createBlenderCapabilityAdapter, findBlender, resolveOpPaths, sameIntent, type WorkerResult } from '../runtime/blenderCapability';
 
 describe('Blender operations as data', () => {
   it('keeps every output inside the selected folder; textures may also come from Pandesh\'s generated images', () => {
@@ -229,5 +229,31 @@ describe('render settings before the render (creative run cs11b, 2026-12-14)', (
     const r = normalizeBlenderOps([{ op: 'render_animation', output_dir: 'frames', render_settings: { engine: 'eevee', width: 960 } }, { op: 'render_settings', width: 960, height: 540 }, { op: 'timeline', fps: 24, frame_end: 240 }]);
     if ('error' in r) throw new Error(r.error);
     expect(r.ops.map((o) => o.op)).toEqual(['render_settings', 'render_settings', 'timeline', 'render_animation']);
+  });
+});
+
+describe('a corrected retry keeps its parts (clean replay f12-s8)', () => {
+  it('a keyframe fixed with object "all" is the same keyframe; a different frame, object or name is not', () => {
+    expect(sameIntent({ op: 'keyframe', frame: 120, rotation: [0, 0, 360] }, { op: 'keyframe', object: 'all', frame: 120, rotation: [0, 0, 360] })).toBe(true);
+    expect(sameIntent({ op: 'keyframe', frame: 120 }, { op: 'keyframe', object: 'all', frame: 1 })).toBe(false);
+    expect(sameIntent({ op: 'add_object', kind: 'cube', name: 'Lock' }, { op: 'add_object', kind: 'cube', name: 'Lid' })).toBe(false);
+    expect(sameIntent({ op: 'add_object', kind: 'cube', name: 'Lock', size: 0.2 }, { op: 'add_object', kind: 'cube', name: 'Lock', size: 0.1 })).toBe(true);
+    expect(sameIntent({ op: 'modifier', object: 'Lid', type: 'bevel' }, { op: 'modifier', object: 'ChestBody', type: 'bevel' })).toBe(false);
+    expect(sameIntent({ op: 'render_animation', output_dir: 'frames' }, { op: 'render_animation', output_dir: 'blender-s6', video: 'preview.mp4' })).toBe(true);
+    expect(sameIntent({ op: 'material', object: 'Lid', color: 'red' }, { op: 'material', object: 'Lid', name: 'Wood', color: '#8b0000' })).toBe(true);
+  });
+});
+
+describe('an animation render with no video name (clean replay f12-s11)', () => {
+  it('puts the preview beside the frames folder the person named, not beside the project', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'blender-vid-'));
+    fs.mkdirSync(path.join(ws, 'blender-s6')); fs.writeFileSync(path.join(ws, 'blender-s6', 'chest.blend'), 'x');
+    let sent: Array<Record<string, unknown>> = [];
+    const runWorker = async (req: { ops: Array<Record<string, unknown>> }) => { sent = req.ops; return { ok: false, ops: req.ops.map((o) => ({ op: o.op, ok: false, detail: 'stop here' })), saved: null, scene: null, error: 'x', files: {} }; };
+    const a = createBlenderCapabilityAdapter({ dataDir: ws, runWorker: runWorker as never, blenderBin: 'x' });
+    await a.run({ id: 'b', name: 'blender_run', arguments: { project: 'blender-s6/chest.blend', ops: [{ op: 'render_animation', output_dir: 'blender-s11/frames' }] } } as never, { cwd: ws, correlationId: 'vid' } as never);
+    const r = sent.find((o) => o.op === 'render_animation')!;
+    expect(path.resolve(String(r.video))).toBe(path.join(ws, 'blender-s11', 'preview.mp4'));
+    expect(r.videoDefaulted).toBeUndefined();
   });
 });

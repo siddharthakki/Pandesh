@@ -187,7 +187,7 @@ const CATEGORIES: ActionClaimCategory[] = [
     // Tools that produce or change files; read-only tools (read_file, document_read, list_directory, list_printers)
     // never support it.
     // copy_file added 2026-11-30 (acceptance 73 retest): two verified copies were reported as "Not done: no file change".
-    tools: /write|^move_file$|^copy_file$|propose_|edit|create_note|export|build_|image_generate|comfyui_generate|media_|download|print_|organize_apply|pdf|file_change|delegate_to_opencode|delegate_to_coding_agent|^operate_save_file$/i,
+    tools: /write|^move_file$|^copy_file$|propose_|edit|create_note|export|build_|image_generate|comfyui_generate|media_|download|print_|organize_apply|pdf|file_change|delegate_to_opencode|delegate_to_coding_agent|^operate_save_file$|^blender_run$|^blender_resume_jobs$|^comfyui_run_workflow$|^comfyui_save_workflow$/i,
     label: 'file change',
   },
   {

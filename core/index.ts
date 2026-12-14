@@ -97,6 +97,7 @@ import { createPcOrganizerAdapter } from './runtime/pcOrganizer';
 import { createHouseholdCapabilityAdapter } from './runtime/householdCapability';
 import { createMediaProductionAdapter } from './runtime/mediaProduction';
 import { createBlenderCapabilityAdapter } from './runtime/blenderCapability';
+import { createWindowsControlsCapabilityAdapter } from './runtime/windowsControls';
 import { interruptRunningMissionsOnBoot } from './domain/missions';
 import { createWorkshopCapabilityAdapter } from './runtime/workshopCapability';
 import { activeCompanionDeviceCount } from './domain/companionSync';
@@ -421,6 +422,8 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
     .register(createMediaProductionAdapter({ inspectImage: createLocalVisionInspector() }))
     // Blender, headless through bpy: projects, renders and exports in the selected folder, each checked by reopening the files.
     .register(createBlenderCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))
+    // Volume, brightness, media keys and playing music or a video, each read back from Windows (core/runtime/windowsControls.ts).
+    .register(createWindowsControlsCapabilityAdapter({ dataDir }))
     // My Bots: Hermes profiles that read with Core's own sources and report; never an acting tool (core/runtime/bots).
     .register(createBotCapabilityAdapter({ db, dataDir, connectorRegistry: connectors, broadcaster }))
     // The Workshop: versions are Core artifacts; a view command must reach the window while the tool waits for its answer.
