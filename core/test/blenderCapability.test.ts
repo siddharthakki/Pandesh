@@ -98,3 +98,15 @@ describe.skipIf(!blender || !ffmpegOk)('Blender through Pandesh, live (real blen
     expect((await run('blender_resume_jobs', {})).output).toBe('No unfinished Blender render on record.');
   }, 240_000);
 });
+
+describe('Blender tools reach the chat (creative run cs6, 2026-12-14)', () => {
+  it('a Blender request selects the capability, and a follow-up in the same conversation keeps it', async () => {
+    const { selectCapabilitiesForIntent, recentCapabilityIds } = await import('../runtime/piCapabilityBridge');
+    expect(selectCapabilitiesForIntent('In Blender, create an original low-poly wooden treasure chest and save it as chest.blend')).toContain('blender');
+    expect(selectCapabilitiesForIntent('Make the wood dark red and bevel the lid')).not.toContain('blender');
+    const db = { all: (_sql: string, params: unknown[]) => (params[0] === 'conv_1' ? [{ toolName: 'blender_run' }, { toolName: 'read_file' }] : []) };
+    const registry = { classify: (t: string) => (t.startsWith('blender_') ? { capabilityId: 'blender' } : undefined) };
+    expect(recentCapabilityIds(db as never, 'conv_1', registry)).toEqual(['blender']);
+    expect(recentCapabilityIds(db as never, 'conv_2', registry)).toEqual([]);
+  });
+});
