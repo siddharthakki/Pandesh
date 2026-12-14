@@ -333,6 +333,11 @@ export class InferenceCoordinator implements FitOracle {
   }
 
   /** Build 249: the configured engine with this id (undefined when not configured). */
+  /** First-run setup: an engine connected while Core runs becomes usable without a restart. Ids already present are left alone. */
+  registerEngine(id: string, adapter: EngineAdapter): void {
+    if (!Object.prototype.hasOwnProperty.call(this.deps.engines, id)) this.deps.engines[id] = adapter;
+  }
+
   engine(id: string): EngineAdapter | undefined {
     return Object.prototype.hasOwnProperty.call(this.deps.engines, id) ? this.deps.engines[id] : undefined;
   }

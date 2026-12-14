@@ -46,6 +46,8 @@ export interface VoiceSettings {
   lastSpokenEngine: string | null;
 }
 
+export interface AttemptJudgement { status: string; resultStatus?: string; resultReason?: string | null; outcome?: { state: string; cause: string | null; reason: string | null } }
+
 export interface Snapshot {
   coreState: string;
   coreDetail?: string;
@@ -271,6 +273,10 @@ export interface DesktopApi {
   markSetupComplete(done: boolean): Promise<{ setupCompletedAt: string | null }>;
   /** Creates Documents\Pandesh and returns its path (the wizard's suggested workspace). */
   createDefaultWorkspaceFolder(): Promise<string>;
+  /** First-run setup calls to Core's host-only /v1/setup/* routes (connect an engine, starter models, download). */
+  setupCall(path: string, method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<unknown>;
+  /** Core's judgement of an attempt (outcome.state === 'verified' is the only "done and checked"). */
+  getAttemptJudgement(attemptId: string): Promise<AttemptJudgement>;
   getTaskOverview(): Promise<{ tasks: TaskRow[]; queued: QueuedCommand[] }>;
   getAssistantBrief(options?: { external?: boolean }): Promise<Brief>;
   retryCoreConnection(): Promise<Snapshot | null>;

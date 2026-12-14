@@ -175,6 +175,8 @@ export const DESKTOP_CHANNELS = {
   getSetupReadiness: 'desktop:getSetupReadiness',
   markSetupComplete: 'desktop:markSetupComplete',
   createDefaultWorkspaceFolder: 'desktop:createDefaultWorkspaceFolder',
+  setupCall: 'desktop:setupCall',
+  getAttemptJudgement: 'desktop:getAttemptJudgement',
   cancelTask: 'desktop:cancelTask',
   /** Pandesh: the context-aware Home brief and the Today briefing. */
   getAssistantBrief: 'desktop:getAssistantBrief',
