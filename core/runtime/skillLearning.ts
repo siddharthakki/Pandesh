@@ -15,7 +15,7 @@ import { demoteLearned, generalizeRequest, learnedAttemptIds, listLearned, MAX_O
 import { allSkillRecords, recordSkillUses, shouldDemote } from '../platform/skills/skillLedger';
 import { HELPER_TOOLS } from './missionRunner';
 import { isConsequentialTool } from './turnOutcome';
-import type { TurnReceipt } from './turnReceipt';
+import { getTurnReceipt, type TurnReceipt } from './turnReceipt';
 
 /** Tools that only help Pandesh work: never a step of a procedure. */
 export const NOT_A_STEP = new Set([...HELPER_TOOLS, 'update_plan', 'update_task_outcome', 'request_tools', 'capability_explain', 'declare_execution_plan', 'execution_plan_status', 'recall_execution', 'todo_write', 'mission_status']);
@@ -41,6 +41,8 @@ export interface LearnInput {
   model: string;
   workspaceRoot?: string | null;
   now?: Date;
+  /** The owner asked for it ("save this as a skill"): the mode may be off and one tool is enough; VERIFIED is still required and nothing is promoted. */
+  explicit?: boolean;
 }
 
 export interface LearnOutcome {
@@ -104,7 +106,7 @@ function today(now: Date): string { return now.toISOString().slice(0, 10); }
 export function learnFromAttempt(input: LearnInput): LearnOutcome {
   const mode = getSkillLearningMode(input.db);
   const no = (reason: string): LearnOutcome => ({ learned: false, reason, mode, promotion: 'none' });
-  if (mode === 'off') return no('learning is off');
+  if (mode === 'off' && !input.explicit) return no('learning is off');
   if (!input.dataDir) return no('no data folder');
   if (!input.local) return no('cloud turn');
   if (!input.chief) return no('not the main assistant');
@@ -117,7 +119,8 @@ export function learnFromAttempt(input: LearnInput): LearnOutcome {
   if (rows.some((r) => r.agentId && r.agentId !== 'chief')) return no('delegated work is not learned as one procedure');
   if (rows.some((r) => r.status !== 'succeeded' && (r.effect !== 'read' || isConsequentialTool(r.toolName)) && !NOT_A_STEP.has(r.toolName))) return no('a changing step failed or was declined');
   const steps = stepsOf(rows, receipt);
-  if (new Set(steps.map((s) => s.tool)).size < MIN_DISTINCT_TOOLS) return no(`fewer than ${MIN_DISTINCT_TOOLS} distinct tools`);
+  if (input.explicit && steps.length === 0) return no('that turn used no tool, so there is no procedure to keep');
+  if (!input.explicit && new Set(steps.map((s) => s.tool)).size < MIN_DISTINCT_TOOLS) return no(`fewer than ${MIN_DISTINCT_TOOLS} distinct tools`);
   if (learnedAttemptIds(input.dataDir).has(input.attemptId)) return no('this attempt was already learned');
   const now = input.now ?? new Date();
   const day = getMetadata<{ day: string; count: number }>(input.db, DAILY_KEY);
@@ -129,7 +132,7 @@ export function learnFromAttempt(input: LearnInput): LearnOutcome {
   setMetadata(input.db, DAILY_KEY, { day: today(now), count: count + 1 });
 
   let promotion: LearnOutcome['promotion'] = 'none';
-  if (save.location === 'draft' && (mode === 'suggest' || mode === 'auto_low_risk')) {
+  if (!input.explicit && save.location === 'draft' && (mode === 'suggest' || mode === 'auto_low_risk')) {
     const draft = listLearned(input.dataDir).find((l) => l.id === save.id && l.location === 'draft');
     if (mode === 'auto_low_risk' && isLowRisk(steps, receipt, input.workspaceRoot)) promotion = 'auto';
     else if (draft && draft.workflow.promotion.offers < MAX_OFFERS) promotion = 'card';
@@ -164,8 +167,38 @@ export function settleSkillUses(input: { db: CoreDatabase; dataDir: string | und
     for (const l of listLearned(input.dataDir)) {
       if (l.location !== 'skill' || !ids.includes(l.id)) continue;
       const rec = records.get(l.id);
-      if (rec && shouldDemote(rec) && demoteLearned(input.dataDir, l.id).ok) demoted.push(l.id);
+      if (rec && shouldDemote(rec) && demoteLearned(input.dataDir, l.id, 'ledger').ok) demoted.push(l.id);
     }
   }
   return { written, demoted };
+}
+
+export interface LearnLastResult { ok: boolean; id?: string; name?: string; steps?: number; version?: number; message: string }
+
+/**
+ * "Save this as a skill": the newest finished turn of this conversation becomes a draft, if Core verified it. Same builder as
+ * the automatic path (no argument values, no capabilities), one tool is enough, the mode does not matter, and nothing is
+ * activated here: the owner (or a spoken yes in the host) turns the draft on.
+ */
+export function learnLastVerified(input: { db: CoreDatabase; dataDir: string | undefined; conversationId: string | null; now?: Date }): LearnLastResult {
+  if (!input.dataDir) return { ok: false, message: 'I have no place to keep skills yet.' };
+  if (!input.conversationId) return { ok: false, message: 'There is no finished task in this chat yet.' };
+  let row: { attemptId: string; state: string; requestId: string | null } | undefined;
+  try { row = input.db.get<{ attemptId: string; state: string; requestId: string | null }>('SELECT attemptId, state, requestId FROM attempt_receipts WHERE conversationId = ? ORDER BY judgedAt DESC LIMIT 1', [input.conversationId]); } catch { row = undefined; }
+  if (!row) return { ok: false, message: 'There is no finished task in this chat yet, so there is nothing to save.' };
+  const receipt = getTurnReceipt(input.db, row.attemptId);
+  if (!receipt || receipt.state !== 'VERIFIED') return { ok: false, message: `I can only save a task I checked and confirmed. The last one ended as ${(receipt?.state ?? row.state).toLowerCase().replace('_', ' ')}${receipt?.reason ? `: ${receipt.reason}` : ''}.` };
+  let requestText = '';
+  try { requestText = input.db.get<{ currentMessage: string }>('SELECT currentMessage FROM requests WHERE id = ?', [row.requestId])?.currentMessage ?? ''; } catch { requestText = ''; }
+  const known = listLearned(input.dataDir).find((l) => l.workflow.provenance.attemptIds.includes(row!.attemptId));
+  if (known) return { ok: true, id: known.id, version: known.workflow.version, message: `That task is already saved as "${known.id}".` };
+  const out = learnFromAttempt({
+    db: input.db, dataDir: input.dataDir, attemptId: row.attemptId, requestText, receipt, model: receipt.evidence.model ?? '',
+    local: (receipt.evidence.provider ?? 'local') === 'local' || receipt.evidence.provider === 'ollama', chief: true, explicit: true, ...(input.now ? { now: input.now } : {}),
+  });
+  if (!out.learned || !out.save) {
+    const already = out.save && out.save.action === 'counted' ? out.save : null;
+    return already ? { ok: true, id: already.id, version: already.version, message: `That task is already saved as "${already.id}".` } : { ok: false, message: `I did not save it: ${out.reason}.` };
+  }
+  return { ok: true, id: out.save.id, version: out.save.version, steps: out.steps?.length ?? 0, message: `Saved as a draft "${out.save.id}" with ${out.steps?.length ?? 0} step${out.steps?.length === 1 ? '' : 's'}.` };
 }

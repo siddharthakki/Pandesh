@@ -182,6 +182,8 @@ export const DESKTOP_CHANNELS = {
   revokeRoutineWrite: 'desktop:revokeRoutineWrite',
   configureDailyBriefRoutine: 'desktop:configureDailyBriefRoutine',
   household: 'desktop:household',
+  /** The Skills section: one allowlisted action (see DesktopSession.skills). */
+  skills: 'desktop:skills',
   /** Answers a pending approval from a visible card (Home included). */
   resolveAssistantApproval: 'desktop:resolveAssistantApproval',
   /** Resumes a task Core says can be retried safely. */
@@ -1234,6 +1236,8 @@ export type DesktopActivityKind =
   | 'assistant_approval_changed'
   /** The assistant asked this window to open a place (navigate_to); the window confirms with confirmNavigation. */
   | 'navigate'
+  /** A spoken or typed command asked the window to show the Skills section (optionally filtered to what was learned today). */
+  | 'open_skills'
   /** Core asked the Workshop to carry out a view command; the window confirms with confirmWorkshopCommand. */
   | 'workshop_command'
   /** A workshop version was added, or real progress of long workshop work (a render stage). */
@@ -1255,6 +1259,8 @@ export interface DesktopActivityEvent {
   invocationStatus?: string;
   toolArgs?: Record<string, unknown>;
   /** For `navigate`: which registered place to open and the window's own navigation target for it. */
+  /** For `open_skills`: the filter to apply ("today"). */
+  skillsFilter?: string;
   navigation?: { id: string; destination: string; target: string; label: string; surface: 'v2' | 'classic' };
   /** For `workshop_command`: what Core asked the Workshop to do (display only; the window answers what it did). */
   workshopCommand?: import('../../../core/shared/workshop/model').WorkshopCommand & { conversationId: string | null };

@@ -22,6 +22,7 @@ import { Bots } from './Bots';
 import { Room } from './Room';
 import { StopAll } from './StopAll';
 import { Automations } from './Automations';
+import { Skills } from './Skills';
 import { MailHub } from './MailHub';
 import type { SettingsSection } from './settingsModel';
 import { useWakeWord } from './wake';
@@ -31,7 +32,7 @@ import { APPS, HISTORY_BESIDE_CHAT_MIN_WIDTH, homeCounts, isInternalConversation
 import { countVisit } from './usability';
 import { PanelEdge } from './SplitHandle';
 
-export type View = 'chat' | 'room' | 'bots' | 'automations' | 'board' | 'team' | 'space' | 'system' | 'software' | 'tools' | 'brain' | 'processes' | 'projectPorts' | 'workspace' | 'radar' | 'revenue' | 'mailhub' | 'connections' | 'settings';
+export type View = 'chat' | 'room' | 'bots' | 'automations' | 'board' | 'team' | 'space' | 'system' | 'software' | 'tools' | 'skills' | 'brain' | 'processes' | 'projectPorts' | 'workspace' | 'radar' | 'revenue' | 'mailhub' | 'connections' | 'settings';
 
 interface PaletteEntry { group: string; label: string; /** Extra words the search also matches. */ words?: string; run: () => void }
 
@@ -127,6 +128,7 @@ export function App() {
   const openSettingsTab = (tab: SettingsTab) => {
     if (tab === 'connections') go('connections');
     else if (tab === 'tools') go('tools');
+    else if (tab === 'skills') go('skills');
     else openSettings(tab);
   };
   // Work opens where it was left, so a person who lives in Scheduled or Projects gets there in one click; a waiting decision wins.
@@ -169,6 +171,14 @@ export function App() {
     setPop(null);
     setView('chat');
     void api.openConversation(id, true).then(() => setOpenConversationId(id)).catch(() => undefined);
+  }), []);
+
+  // "Show me what you learned today" (spoken or typed): the host asks this window to open the Skills section, filtered.
+  const [skillsFilter, setSkillsFilter] = useState<{ filter: 'all' | 'today'; n: number } | null>(null);
+  useEffect(() => onDesktopEvent((e) => {
+    if (e.kind !== 'open_skills') return;
+    setSkillsFilter({ filter: e.skillsFilter === 'today' ? 'today' : 'all', n: Date.now() });
+    setPop(null); setView('skills');
   }), []);
 
   // navigate_to: the assistant asked this window to open a registered place. The app's own navigation does it, and the
@@ -216,6 +226,7 @@ export function App() {
     { group: 'SETTINGS', label: 'Settings: Connections (Google, phone, provider keys)', run: () => go('connections') },
     { group: 'SETTINGS', label: 'Settings: Models and providers', run: () => openSettings('models') },
     { group: 'SETTINGS', label: 'Settings: Tools & Skills', run: () => go('tools') },
+    { group: 'SETTINGS', label: 'Settings: Skills Pandesh learned', run: () => go('skills') },
     { group: 'SETTINGS', label: 'Settings: Permissions (Ask, Auto, Plan only)', run: () => openSettings('permissions') },
     { group: 'SETTINGS', label: 'Settings: Appearance', run: () => openSettings('appearance') },
     { group: 'SETTINGS', label: 'Settings: Diagnostics', run: () => openSettings('diagnostics') },
@@ -302,6 +313,7 @@ export function App() {
         {view === 'radar' && <Radar onOpenChat={() => { setOpenConversationId(null); refresh(); go('chat'); }} />}
         {view === 'revenue' && <Revenue />}
         {view === 'mailhub' && <MailHub narrow={narrow} initial={mailScreen} onAskPandesh={(t) => { setDraft(t); go('chat'); }} onOpenBots={() => go('bots')} onOpenAutomations={() => go('automations')} />}
+        {view === 'skills' && <Skills initialFilter={skillsFilter} />}
         {view === 'tools' && <ToolsHub narrow={narrow} initialTab={toolsTab} onOpenView={go} />}
         {view === 'connections' && <Connections snapshot={snapshot} refresh={refresh} />}
         {view === 'settings' && <Settings snapshot={snapshot} refresh={refresh} narrow={narrow} initialSection={settingsSection?.id} hideNav theme={theme} setTheme={applyTheme} labels={labels} setLabels={setLabelsTo} onGo={(v) => go(v)} />}

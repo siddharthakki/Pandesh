@@ -7,11 +7,16 @@
  *   "use your normal voice"                                                 -> back to Piper
  *   "turn on Jarvis mode" / "turn off Jarvis mode"                          -> the butler persona
  *
+ *   "what skills have you learned" / "save this as a skill" / "use the skill X" / "forget the skill X" -> skillCommands.ts (a typed table)
+ *
  * A message only counts when the whole message is the command (after a wake word or "please"), so "switch to dark
  * mode in VS Code" or "can you use a deeper voice in the video" are never taken as one.
  */
 
+import { parseSkillCommand, type SkillCommand } from './skillCommands';
+
 export type JarvisCommand =
+  | { kind: 'skill'; command: SkillCommand }
   | { kind: 'switch_model'; target: 'local' }
   | { kind: 'switch_model'; target: 'named'; query: string }
   | { kind: 'switch_voice'; voice: string }
@@ -59,6 +64,10 @@ export function parseJarvisCommand(text: string): JarvisCommand | null {
   if (text.length > 120) return null;
   const s = normalizeCommandText(text);
   if (!s) return null;
+
+  // Skills: a small typed table (skillCommands.ts).
+  const skill = parseSkillCommand(s);
+  if (skill) return { kind: 'skill', command: skill };
 
   // Persona.
   if (/^(?:turn on|enable|activate|start|switch on) (?:the )?(?:jarvis|butler)(?: mode| persona| personality)?$/.test(s)

@@ -1777,6 +1777,10 @@ function registerIpc(): void {
     }
     return session.household(String(action ?? ''), args && typeof args === 'object' ? args : {});
   });
+  ipcMain.handle(DESKTOP_CHANNELS.skills, async (_event, action: string, args?: Record<string, unknown>) => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.skills(String(action ?? ''), args && typeof args === 'object' ? args : {});
+  });
   ipcMain.handle(DESKTOP_CHANNELS.listRoutineWriteGrants, async () => {
     if (!session) throw new Error('desktop session is not started');
     return session.listRoutineWriteGrants();

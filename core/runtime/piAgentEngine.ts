@@ -158,6 +158,7 @@ import { NON_WORKSPACE_MARKERS } from '../domain/taskToolSurface';
 import { readAgentReachConfig, runAgentReach, validateAgentReachCall } from './agentReachTool';
 import { readSkill, selectSkillsForTurn } from '../platform/skills/skillService';
 import { acceptPromotion, learnFromAttempt, promotionCardText, recordOffer, settleSkillUses } from './skillLearning';
+import { takeNextTurnSkill } from '../platform/skills/skillAdmin';
 import { findSkills, proposeSkill, readBuiltinSkill } from '../platform/skills/skillCatalog';
 import { assessSkillText, formatAssessment } from '../platform/skills/skillCandidates';
 import { describeProviderReadiness } from './providerReadiness';
@@ -6406,7 +6407,9 @@ ${memoryWriteRulesText}` : '';
     // Skills selected or read this turn: the end of the turn writes one ledger row per skill with the receipt's final state.
     const skillsUsedThisTurn = new Set<string>();
     try {
-      const skillSel = await selectSkillsForTurn(ctx.dataDir, requestText, { workspaceOpen: Boolean(ctx.workspaceRoot), db });
+      // "Use the skill X" (spoken or typed) applies to this conversation's next turn only: reading it clears it.
+      const forcedSkill = !agentScope || agentScope.agentId === 'chief' ? takeNextTurnSkill(db, conversationId || null) : null;
+      const skillSel = await selectSkillsForTurn(ctx.dataDir, requestText, { workspaceOpen: Boolean(ctx.workspaceRoot), db, forceId: forcedSkill });
       if (skillSel) {
         skillGuidance = skillSel.guidance;
         for (const skillId of skillSel.ids) skillsUsedThisTurn.add(skillId);

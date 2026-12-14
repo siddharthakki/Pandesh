@@ -7,6 +7,8 @@ import { CoreError } from '../domain/errors';
 import { getSkillLearningSetting, isSkillLearningMode, SKILL_LEARNING_MODES, setSkillLearningMode } from '../domain/skillLearningMode';
 import { allSkillRecords } from '../platform/skills/skillLedger';
 import { demoteLearned, listLearned, promoteLearned } from '../platform/skills/skillWorkflow';
+import { exportSkill, inspectSkill, lastUsedSkill, listCatalog, listRecycled, recycleSkill, restoreSkill, setEnabled, setNextTurnSkill } from '../platform/skills/skillAdmin';
+import { learnLastVerified } from '../runtime/skillLearning';
 import type { ApiContext, ApiResult } from './context';
 import type { Router } from './router';
 
@@ -49,5 +51,59 @@ export function registerSkillLearningRoutes(router: Router<ApiContext, ApiResult
     const done = demoteLearned(deps.dataDir, match.params.id);
     if (!done.ok) throw new CoreError('conflict', done.detail);
     return { status: 200, body: done };
+  });
+  // ---- the Skills section and the voice commands -----------------------------------------------------------------
+  router.get('/v1/skills/catalog', async (ctx) => {
+    requireHost(ctx);
+    const setting = getSkillLearningSetting(ctx.db);
+    return { status: 200, body: { mode: setting.mode, modes: SKILL_LEARNING_MODES, rows: await listCatalog(deps.dataDir ?? undefined, ctx.db), recycled: listRecycled(deps.dataDir ?? undefined) } };
+  });
+  router.get('/v1/skills/item/:id/inspect', async (ctx, match) => {
+    requireHost(ctx);
+    const detail = await inspectSkill(deps.dataDir ?? undefined, match.params.id, ctx.db);
+    if (!detail) throw new CoreError('not_found', `no skill named "${match.params.id}"`);
+    return { status: 200, body: detail };
+  });
+  router.post('/v1/skills/item/:id/:action', async (ctx, match) => {
+    requireHost(ctx);
+    if (!deps.dataDir) throw new CoreError('invalid_request', 'no data folder');
+    const { id, action } = match.params;
+    const done = action === 'enable' ? setEnabled(deps.dataDir, id, true)
+      : action === 'disable' ? setEnabled(deps.dataDir, id, false)
+      : action === 'delete' ? recycleSkill(deps.dataDir, id)
+      : action === 'export' ? exportSkill(deps.dataDir, id)
+      : action === 'promote' ? await promoteLearned(deps.dataDir, id)
+      : action === 'demote' ? demoteLearned(deps.dataDir, id)
+      : null;
+    if (!done) throw new CoreError('invalid_request', `unknown skill action "${action}"`);
+    if (!done.ok) throw new CoreError('conflict', done.detail);
+    return { status: 200, body: done };
+  });
+  router.post('/v1/skills/recycle/:rid/restore', (ctx, match) => {
+    requireHost(ctx);
+    if (!deps.dataDir) throw new CoreError('invalid_request', 'no data folder');
+    const done = restoreSkill(deps.dataDir, match.params.rid);
+    if (!done.ok) throw new CoreError('conflict', done.detail);
+    return { status: 200, body: done };
+  });
+  // "Use the skill X" / "do it the same way as last time": the next turn of that conversation gets the skill's guidance, once.
+  router.post('/v1/skills/next-turn', async (ctx) => {
+    requireHost(ctx);
+    const b = bodyOf(ctx);
+    const conversationId = typeof b.conversationId === 'string' && b.conversationId ? b.conversationId : null;
+    const rows = await listCatalog(deps.dataDir ?? undefined, ctx.db);
+    const usable = new Map(rows.filter((r) => r.status === 'learned' || r.status === 'user' || r.status === 'imported' || r.status === 'built-in').map((r) => [r.id, r]));
+    const skillId = b.useLast === true ? lastUsedSkill(ctx.db, new Set(usable.keys()))?.id : typeof b.skillId === 'string' ? b.skillId : undefined;
+    if (!skillId) return { status: 200, body: { ok: false, reason: b.useLast === true ? 'no_last_skill' : 'no_skill' } };
+    const row = usable.get(skillId);
+    if (!row) return { status: 200, body: { ok: false, reason: 'not_active', skillId } };
+    setNextTurnSkill(ctx.db, skillId, conversationId);
+    return { status: 200, body: { ok: true, skillId, name: row.name } };
+  });
+  // "Save this as a skill": the last finished turn of the conversation, if Core verified it.
+  router.post('/v1/skills/learn-last', (ctx) => {
+    requireHost(ctx);
+    const conversationId = typeof bodyOf(ctx).conversationId === 'string' ? String(bodyOf(ctx).conversationId) : null;
+    return { status: 200, body: learnLastVerified({ db: ctx.db, dataDir: deps.dataDir ?? undefined, conversationId }) };
   });
 }
