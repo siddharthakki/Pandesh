@@ -9,8 +9,9 @@ import { voiceStudioConfigFromEnv, voiceStudioSpeechBody } from '../src/host/voi
 import { parseSpeechRate, parseTtsEngine, readHostPreferences, writeHostPreferences } from '../src/host/desktopHostPreferences';
 import { kokoroVoiceLabel, voiceSummary } from '../renderer-v2/src/settingsModel';
 
-const HOME = 'D:\\AI\\InferenceLab\\engines\\voicestudio';
-const exists = (p: string) => p === path.join(HOME, 'start-voicestudio.ps1');
+// Directive P3 (2026-12-14): the folder is discovered (developer layout on any present drive), not a fixed D:\ path.
+const HOME = 'E:\\AI\\InferenceLab\\engines\\voicestudio';
+const exists = (p: string) => p === 'E:\\' || p === path.join(HOME, 'start-voicestudio.ps1');
 
 function fakeCore(opts: { registered?: boolean; startOk?: boolean } = {}) {
   const calls: string[] = [];
@@ -103,6 +104,9 @@ describe('Build 291: Pandesh starts Voice Studio when speech needs it', () => {
     expect(portOf('http://127.0.0.1:3900')).toBe(3900);
     expect(detectVoiceStudioHome({}, exists)).toBe(HOME);
     expect(detectVoiceStudioHome({}, () => false)).toBeNull();
+    // Another user's own folder, named by the setting, on a PC without the developer layout.
+    const custom = 'F:\\Tools\\VS';
+    expect(detectVoiceStudioHome({ PANDESH_VOICESTUDIO_HOME: custom }, (p) => p === path.join(custom, 'start-voicestudio.ps1'), [])).toBe(custom);
   });
 });
 

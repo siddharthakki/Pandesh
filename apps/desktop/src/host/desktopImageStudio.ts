@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { defaultOllamaUrl } from '../../../../core/runtime/inference/gatewayConfig';
+import { findIntegrationHome } from '../../../../core/shared/localIntegrations';
 
 export interface ImageStudioServiceStatus {
   studio: boolean;
@@ -26,7 +27,6 @@ export interface ImageStudioServiceOptions {
   timeoutMs?: number;
 }
 
-const DEFAULT_STUDIO_ROOT = 'C:\\Projects\\ImageGeneration';
 const DEFAULT_COMFY_ROOT = path.join(os.homedir(), 'ComfyUI-Installs', 'ComfyUI', 'ComfyUI');
 /** The standalone Studio app's own browser UI (distinct from its :8989 JSON API also used above). */
 export const IMAGE_STUDIO_APP_URL = 'http://127.0.0.1:8989/';
@@ -112,7 +112,10 @@ export function ensureImageStudioServices(options: ImageStudioServiceOptions = {
   const fetcher = options.fetchImpl ?? fetch;
   const spawnProcess = options.spawnImpl ?? spawn;
   const wait = options.delay ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const studioRoot = path.resolve(options.studioRoot ?? process.env.KARKEDIKHA_IMAGE_STUDIO_ROOT ?? DEFAULT_STUDIO_ROOT);
+  // Directive P3: the Studio folder is the caller's, the setting's (PANDESH_IMAGESTUDIO_HOME / KARKEDIKHA_IMAGE_STUDIO_ROOT /
+  // local-integrations.json) or the developer layout found on any drive; with none, "not configured" is the honest answer.
+  const discoveredStudio = options.studioRoot ?? findIntegrationHome('imagestudio', 'app.py');
+  const studioRoot = discoveredStudio ? path.resolve(discoveredStudio) : '';
   const comfyRoot = path.resolve(options.comfyRoot ?? process.env.KARKEDIKHA_COMFYUI_ROOT ?? DEFAULT_COMFY_ROOT);
   const studioPython = options.studioPython ?? process.env.KARKEDIKHA_IMAGE_STUDIO_PYTHON ?? 'python';
   const comfyPython = options.comfyPython ?? process.env.KARKEDIKHA_COMFYUI_PYTHON ?? path.join(comfyRoot, '.venv', 'Scripts', 'python.exe');
@@ -135,7 +138,7 @@ export function ensureImageStudioServices(options: ImageStudioServiceOptions = {
       start(comfyPython, ['main.py', '--listen', '127.0.0.1', '--port', '8188'], comfyRoot);
     }
     if (!status.studio) {
-      if (!fs.existsSync(path.join(studioRoot, 'app.py'))) throw new Error('Image Generation Studio is not configured');
+      if (!studioRoot || !fs.existsSync(path.join(studioRoot, 'app.py'))) throw new Error('Image Generation Studio is not configured');
       onStatus?.('Waking up Image Generation Studio…');
       start(studioPython, ['app.py'], studioRoot);
     }

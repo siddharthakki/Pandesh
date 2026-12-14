@@ -19,6 +19,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { defaultExec, type ExecRunner } from '../capabilityInventory';
 import { defaultOllamaUrl } from '../inference/gatewayConfig';
+import { commonProjectRoots } from '../../shared/localIntegrations';
 
 export type InstallMethod = 'git' | 'winget' | 'scoop' | 'choco' | 'pip' | 'uv' | 'npm' | 'docker' | 'installer' | 'ollama' | 'windows_service' | 'unknown';
 export type ItemKind = 'program' | 'python_package' | 'node_package' | 'uv_tool' | 'docker_container' | 'docker_image' | 'model' | 'git_repo' | 'python_environment';
@@ -424,8 +425,8 @@ async function collectRepositories(c: Ctx): Promise<Collected> {
 export function defaultScanRoots(env: NodeJS.ProcessEnv = process.env): string[] {
   const configured = env.PANDESH_SOFTWARE_SCAN_ROOTS?.split(';').map((s) => s.trim()).filter(Boolean);
   if (configured?.length) return configured;
-  const candidates = [env.USERPROFILE && path.join(env.USERPROFILE, 'source', 'repos'), env.USERPROFILE && path.join(env.USERPROFILE, 'Projects'), 'D:\\Projects'].filter(Boolean) as string[];
-  return candidates.filter((p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } });
+  // Directive P3: discovered on this PC (user folders + a Projects folder on any drive), not a fixed D:\Projects.
+  return commonProjectRoots({ env });
 }
 
 const COLLECTORS: Array<{ id: string; label: string; run: (c: Ctx) => Promise<Collected> }> = [

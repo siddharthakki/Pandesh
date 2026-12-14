@@ -4,11 +4,24 @@
  * lease decision refuses on unknown.
  */
 import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { findIntegrationHome } from '../../shared/localIntegrations';
 import { runPowerShellScript as runSanctionedPowerShell } from '../windowsShellExec';
 
 export const STATUS_SCHEMA = 'inferencelab-status/1';
-export const DEFAULT_STATUS_SCRIPT = 'D:\\AI\\InferenceLab\\scripts\\inferencelab-status.ps1';
+const STATUS_SCRIPT_REL = 'scripts\\inferencelab-status.ps1';
 const SCRIPT_ENV = 'PANDESH_INFERENCELAB_STATUS_SCRIPT';
+
+/**
+ * The InferenceLab status command on this PC, or '' when InferenceLab is not installed (directive P3: discovered through
+ * the local-integration settings or the developer layout on any drive, never a fixed D:\ path).
+ */
+export function defaultStatusScript(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = env[SCRIPT_ENV]?.trim();
+  if (explicit) return explicit;
+  const home = findIntegrationHome('inferencelab', STATUS_SCRIPT_REL, { env });
+  return home ? path.join(home, STATUS_SCRIPT_REL) : '';
+}
 
 export interface StatusEngine { id: string; url: string; reachable: boolean; responseMs: number }
 export interface StatusLoadedModel { id: string; engine: string; vramMiB: number; context: number }
@@ -80,7 +93,7 @@ export class InferenceLabStatusReader {
   private inFlight: Promise<StatusRead> | undefined;
 
   constructor(options: StatusReaderOptions = {}) {
-    this.script = options.script ?? process.env[SCRIPT_ENV] ?? DEFAULT_STATUS_SCRIPT;
+    this.script = options.script ?? defaultStatusScript();
     // The status command probes four engines (2 s each) plus nvidia-smi: up to ~12 s on a busy GPU.
     this.timeoutMs = options.timeoutMs ?? 12_000;
     this.cacheMs = options.cacheMs ?? 2_000;
@@ -104,6 +117,7 @@ export class InferenceLabStatusReader {
   private async readOnce(): Promise<StatusRead> {
     const started = this.now();
     const fail = (reason: string): StatusRead => ({ ok: false, reason, readAtMs: this.now(), durationMs: this.now() - started });
+    if (!this.script) return fail('InferenceLab is not installed on this PC (no status command found)');
     if (!this.exists(this.script)) return fail(`InferenceLab status command not found at ${this.script}`);
     let out: Awaited<ReturnType<RunScript>>;
     // The reader bounds itself: a runner that never settles (a kill that never completes) must not hold the read, nor

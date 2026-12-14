@@ -236,6 +236,22 @@ export function cloudConfirmation(s: ModelSnapshot | null, value: string): { tit
 }
 
 /** What the route line says about the model: "Auto" is a choice, not a missing one. */
+/**
+ * The local engine that serves the chosen model, as a person reads it (directive P3: never a hardcoded "Ollama").
+ * A ref `<engine>#<model>` names its engine; a bare ref is an Ollama model (Core's convention). Auto with no model yet,
+ * or no model, gives "a local engine".
+ */
+export function localEngineName(s: ModelSnapshot | null): string {
+  const ref = s?.model ?? '';
+  if (!ref) return 'a local engine';
+  const choice = s?.modelChoices?.choices.find((c) => c.ref === ref);
+  const hash = ref.indexOf('#');
+  const engineId = choice?.engine ?? (hash > 0 ? ref.slice(0, hash) : 'ollama');
+  const listed = s?.modelChoices?.engines.find((e) => e.id === engineId)?.label;
+  if (listed) return listed;
+  return engineId === 'ollama' ? 'Ollama' : engineId;
+}
+
 export function modelLabel(s: ModelSnapshot | null): string {
   if (!s) return 'model not chosen';
   if (s.modelIsAuto) {

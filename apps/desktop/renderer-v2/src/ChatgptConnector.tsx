@@ -92,7 +92,7 @@ export function ChatgptConnectorCard() {
             ? <span style={{ fontSize: 14 }}><strong>Gateway</strong><span style={{ color: 'var(--verified-ink)' }}> · included in this Pandesh and verified against its release manifest</span></span>
             : view.gatewaySource === 'tampered'
               ? <span role="alert" style={{ fontSize: 14, color: 'var(--danger-ink)' }}>The gateway inside this Pandesh failed its integrity check and will not run. Reinstall Pandesh.</span>
-              : field('MCP gateway script (development only, not verified)', setup.gatewayPath, (v) => setSetup({ ...setup, gatewayPath: v }), 'D:\\Projects\\Pandesh\\apps\\panda-bridge\\mcp-gateway\\server.mjs')}
+              : field('MCP gateway script (development only, not verified)', setup.gatewayPath, (v) => setSetup({ ...setup, gatewayPath: v }), '<Pandesh source>\\apps\\panda-bridge\\mcp-gateway\\server.mjs')}
           <div><button type="button" className="btn small" disabled={Boolean(busy) || !setupDirty} onClick={() => void run('setup', () => api.setChatgptConnectorSetup(setup), 'Setup saved.')}>Save setup</button></div>
 
           <label style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 14 }}>

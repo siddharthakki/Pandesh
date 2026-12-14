@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText, type AppMetadata, type Snapshot, type UpdateStatus } from './bridge';
 import { useComposerControls } from './ComposerControls';
 import { SystemPanel } from './SystemPanel';
-import { AUTO_MODEL, PERMISSION_LABELS, cloudAvailability, cloudChoices, modelLabel } from './composerModel';
+import { AUTO_MODEL, PERMISSION_LABELS, cloudAvailability, cloudChoices, localEngineName, modelLabel } from './composerModel';
 import {
   CLOUD_BOUNDARY_NOTE, SETTINGS_SECTIONS, capabilityWords, cloudSelectionLabel, updateStatusText, usingCloud, voiceSummary, kokoroVoiceLabel, type SettingsSection, type Tone,
 } from './settingsModel';
@@ -268,7 +268,7 @@ function ModelsSection({ snapshot, refresh, modelControl, cloudConfirm, chooseMo
       <section className="card" aria-label="Where answers come from">
         <span className="title" style={{ fontSize: 16 }}>Where answers come from</span>
         <dl className="settings-kv">
-          <dt>Provider</dt><dd>{cloud ? 'Free cloud' : 'This PC · Ollama'}</dd>
+          <dt>Provider</dt><dd>{cloud ? 'Free cloud' : `This PC · ${localEngineName(snapshot)}`}</dd>
           <dt>Model</dt><dd>{cloud ? cloudSelectionLabel(snapshot) : modelLabel(snapshot)}</dd>
           <dt>Model server</dt><dd>{cloud ? 'Not used while a cloud model is chosen' : snapshot?.modelServerReachable === false ? 'Not answering' : snapshot?.modelServerReachable ? 'Answering' : 'Unknown'}</dd>
           <dt>Context</dt><dd>{snapshot?.contextEnvelope ? `${Math.round(snapshot.contextEnvelope / 1024)}K tokens` : 'Not reported'}</dd>

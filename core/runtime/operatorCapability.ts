@@ -1269,12 +1269,17 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       const r = await draw({ ...call, name: 'operate_draw', arguments: { ...(call.arguments as Record<string, unknown>), strokes } }, ctx);
       return { ...r, output: `(the draw steps ran as operate_draw)\n${r.output}` };
     }
-    // Paint: a click on a shape or brush tool, or on the canvas/window, draws nothing (Paint retests paintR6/R7, 2026-12-14: the
-    // model clicked "Rectangle" and the window, was told to click by pixel, and gave up). Drawing is operate_draw's.
-    // The Fill tool, and a call that clicks on the canvas by its look (fill a shape), are not drawing: they go on (2026-12-14).
-    if (/paint/i.test(g.app) && !rawSteps.some((x) => lookOf(x)) && rawSteps.some((x) => /^click$/i.test(String(x?.action ?? '')) && /^(?:rectangle|triangle|line|curve|oval|ellipse|circle|polygon|pencil|brush(?:es)?|shapes?|canvas|untitled - paint|.* - paint|scrollviewer)$/i.test(String(x?.name ?? x?.element ?? '').trim()))) {
-      return failure(`a click on a Paint tool or on the canvas draws nothing. Draw with operate_draw {app: "${g.app}", strokes: [[[30,60],[70,60],[70,90],[30,90],[30,60]], [[25,60],[50,35],[75,60]]]} (each stroke a list of [x, y] points in percent of the canvas, drawn as connected lines with the pencil), then save with operate_act {action: "save_as", text: "<full path>.png"}. To click a spot on the canvas (e.g. fill a shape: click "Fill", click a colour, then {action: "click", look: "the green square on the canvas"}), describe it with look. Nothing in this call ran`, 'invalid_arguments');
-    }
+    // Paint: a click on a shape or brush tool, or on the canvas/window, draws nothing by itself (Paint retests paintR6/R7,
+    // 2026-12-14). Until 2026-12-14 this was refused before anything ran; the directive (P3: no app-specific refusals) makes
+    // it advice instead: the steps run as asked and the result says how drawing works, so the model decides.
+    const drawingAdvice = /paint/i.test(g.app) && !rawSteps.some((x) => lookOf(x)) && rawSteps.some((x) => /^click$/i.test(String(x?.action ?? '')) && /^(?:rectangle|triangle|line|curve|oval|ellipse|circle|polygon|pencil|brush(?:es)?|shapes?|canvas|untitled - paint|.* - paint|scrollviewer)$/i.test(String(x?.name ?? x?.element ?? '').trim()))
+      ? `\nNote: a click on a drawing tool or on the canvas draws nothing by itself. To draw, use operate_draw {app: "${g.app}", strokes: [[[x,y], ...], ...]} (points in percent of the canvas, drawn as connected lines). To click a spot on the canvas (e.g. a fill), describe it with look.`
+      : '';
+    const result = await runActSteps(call, ctx, sending, g, rawSteps);
+    return drawingAdvice ? { ...result, output: `${result.output}${drawingAdvice}` } : result;
+  }
+
+  async function runActSteps(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean, g: Exclude<ReturnType<typeof grantOf>, string>, rawSteps: Array<Record<string, unknown>>): Promise<ToolExecutionResult> {
     const parsed = collapseSaveShortcuts(stepsOf((call.arguments as Record<string, unknown>)?.steps));
     // In File Explorer, copy / cut / paste are its toolbar buttons (chat run 2026-12-13: {action: "paste"} was refused as unknown).
     const steps = isExplorerWindow(g) ? parsed.map((st) => (/^(?:copy|cut|paste)$/i.test(st.action) ? { ...st, action: 'click', role: 'button', name: st.action[0].toUpperCase() + st.action.slice(1).toLowerCase() } as OperatorStep : st)) : parsed;
