@@ -1,6 +1,6 @@
 /** Build 249: the model menu is built from Core's choices, so it never offers a model Core would refuse. */
 import { describe, expect, it } from 'vitest';
-import { AUTO_MODEL, isCloudValue, localEngineGroups, modelMenu, type ModelSnapshot } from '../renderer-v2/src/composerModel';
+import { AUTO_MODEL, isCloudValue, localEngineGroups, localEngineName, modelMenu, type ModelSnapshot } from '../renderer-v2/src/composerModel';
 
 const choices = (over: Partial<NonNullable<ModelSnapshot['modelChoices']>> = {}): NonNullable<ModelSnapshot['modelChoices']> => ({
   auto: { selectable: true },
@@ -88,5 +88,16 @@ describe('model menu from Core\'s choices', () => {
     const menu = modelMenu({ model: 'gemma4:12b', modelIsAuto: false, installedModels: ['gemma4:12b'] });
     expect(menu.options.map((o) => o.value)).toEqual([AUTO_MODEL, 'gemma4:12b']);
     expect(localEngineGroups(menu.options).map(([g]) => g)).toEqual(['Ollama']);
+  });
+});
+
+describe('the provider line names the engine that serves the model (directive P3: no hardcoded "Ollama")', () => {
+  const engines = [{ id: 'ollama', label: 'Ollama', reachable: true, modelCount: 3 }, { id: 'llama-swap', label: 'llama-swap', reachable: true, modelCount: 1 }];
+  const snap = (model: string | null): ModelSnapshot => ({ model, modelIsAuto: false, modelChoices: { auto: { selectable: true }, engines, choices: [{ ref: 'llama-swap#strata-qwen4', engine: 'llama-swap', model: 'strata-qwen4', selectable: true }] } });
+  it('Qwen4 on llama-swap is not called Ollama; a bare ref is Ollama; no model is neutral', () => {
+    expect(localEngineName(snap('llama-swap#strata-qwen4'))).toBe('llama-swap');
+    expect(localEngineName(snap('gemma4:26b'))).toBe('Ollama');
+    expect(localEngineName(snap('lmstudio#some-model'))).toBe('lmstudio');
+    expect(localEngineName(snap(null))).toBe('a local engine');
   });
 });

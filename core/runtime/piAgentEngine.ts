@@ -166,7 +166,6 @@ import { notificationCapability } from '../domain/notificationOutbox';
 import { boundConversationContext, isExplicitResumeRequest, isSmallTalk, selectRelevantTask, LATEST_REQUEST_AUTHORITATIVE } from '../domain/conversationRelevance';
 import type { PowerShellRunner } from './windowsPrinting';
 import { listInstalledPrinters, resolvePrinter, submitTestPage, buildTestDocument, hasPriorPrintSubmission, isShellPrintCommand, PRINT_SUBMITTING_EVENT, PRINT_FAILED_EVENT } from './windowsPrinting';
-import { synthesizeContractInventory } from '../domain/contractInventory';
 import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/connectorTruth';
 import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
@@ -2619,14 +2618,14 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'request_search_permission',
         label: 'request_search_permission',
-        description: 'Request explicit read-only permission to search project directories or files outside the selected workspace (e.g. across C:\\Projects, D:\\AI, or local drives).',
+        description: 'Request explicit read-only permission to search project directories or files outside the selected workspace (e.g. another drive or a folder the user named).',
         parameters: {
           type: 'object',
           properties: {
             proposedRoots: {
               type: 'array',
               items: { type: 'string' },
-              description: 'Specific folder paths or drives proposed to be searched, e.g. ["C:\\\\Projects", "D:\\\\AI"]',
+              description: 'Specific folder paths or drives proposed to be searched, e.g. ["<folder the user named>"]',
             },
             purpose: {
               type: 'string',
@@ -2669,7 +2668,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'find_project_roots',
         label: 'find_project_roots',
-        description: 'Search for software project and repository roots across authorized directories (e.g. C:\\Projects, D:\\AI).',
+        description: 'Search for software project and repository roots across authorized directories.',
         parameters: {
           type: 'object',
           properties: {
@@ -4061,7 +4060,7 @@ export class PiAgentEngine implements EngineAdapter {
               manifests['package.json'] = { name: pkg.name, version: pkg.version, description: pkg.description, main: pkg.main, scripts: Object.keys(pkg.scripts || {}) };
             } catch {}
           } else {
-            // Check subdirectories for package.json (e.g. brag-output/composition/package.json in devradar)
+            // Check subdirectories for package.json (a nested app with its own package.json)
             try {
               const subdirs = fs.readdirSync(p, { withFileTypes: true }).filter(e => e.isDirectory() && !e.name.startsWith('.'));
               for (const sub of subdirs) {
@@ -5205,7 +5204,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         parameters: {
           type: 'object',
           properties: {
-            searchRoot: { type: 'string', description: 'Directory to search, e.g. C:\\Projects. Must be authorized.' },
+            searchRoot: { type: 'string', description: 'Directory to search (a folder the user named). Must be authorized.' },
           },
         },
         execute: async (_id: string, args: any) => {
@@ -6197,10 +6196,9 @@ ${memoryWriteRulesText}` : '';
       } catch { /* telemetry only */ }
     }
     const availableToolNames = new Set<string>(activeToolNames);
-    // The workspace and coding rules (~4K characters) and the contract-extraction rules (~2K) are about specific work; the
-    // request says when it is that work. A mail search or a chat carries neither (production 2026-11-28: 20K-character prompt).
+    // The workspace and coding rules (~4K characters) are about specific work; the request says when it is that work.
+    // A mail search or a chat does not carry them (production 2026-11-28: 20K-character prompt).
     const needsWorkspaceRules = /\b(?:projects?|workspace|folders?|director(?:y|ies)|repos?|repositor(?:y|ies)|files?|code|coding|readme|source|scripts?|implement|refactor|tests?|build|fix|bug|app|website|html|python|node|npm)\b/i.test(requestText) || ['run_checks', 'delegate_to_opencode', 'find_project_roots', 'request_search_permission'].some((t) => availableToolNames.has(t));
-    const needsContractRules = /\b(?:contracts?|agreements?|leases?|mietvertr(?:ag|äge)|vertr(?:ag|äge)|nda|inventory)\b/i.test(requestText);
 
 
     let mobileCompanionState = 'Mobile Companion State: no phone has been paired.';
@@ -6716,12 +6714,7 @@ ${hasBriefing ? `- For a daily briefing call 'get_briefing_data' once and presen
 - Only when the user asked you to create an event (including inviting people to it): check the slot with calendar_list_events if useful, then call calendar_create_event (one approval card; it reports overlaps) in the same turn. Name the calendar with the account argument when the user did. Never end the turn by asking the user to approve something you have not requested: the card exists only after you call calendar_create_event.\n- Calendar reads that name no account cover every connected account; each event carries its 'account'. When the result spans more than one account, say for every event which account (calendar) it is on. For "conflicts", "clashes" or "double-booked" questions, read the calendar for that day and name any events whose times overlap, across all accounts.\n` : ''}${hasGmail ? `- Email: use the gmail_* tools. Resolve "tomorrow", "next Friday" etc. ONLY with 'resolve_time' and pass its 'iso' value (the current time is in the Pandesh state block, not here: a clock in this prompt would change it every minute and defeat Ollama's prompt cache). Email timestamps: quote 'receivedLocal' (already in the user's zone), never re-derive from raw header text; report counts exactly as the tool gives them (matched vs shown).
 - Finding mail: search for the thing the user named (a company, person, subject or product), as the sender (from:name) and as a keyword, never by date alone. A date limit narrows a search that already names its subject (add newer_than:7d). If the first results are not about it, change the query (another spelling, the likely sender domain, a related word) and search again before answering. Results come in pages: for "all" or "every", follow nextPageToken until it is absent, and say if you stopped early. Read a thread only when its subject or snippet fits.
 - For every invoice or document in a set of mails (a count, a list, a total), use gmail_collect_documents with a query that includes has:attachment: it reads them all and adds the totals. There is no delete or trash tool: never delete, trash or mark spam, and say it is not supported if asked.
-${needsContractRules ? `- Gmail contract extraction & inventory:
-  - Search relevant contract categories using 'gmail_search': queries like "contract", "agreement", "lease OR Mietvertrag OR rental", "employment OR offer letter", "service agreement OR terms of service", "NDA", and "has:attachment". Deduplicate by threadId/messageId.
-  - Inspect actual content before classifying: call 'gmail_read_thread' to inspect thread messages and 'gmail_read_attachment' to read and extract text from attachments (e.g. PDFs, documents). NEVER mark a contract confirmed using only a subject, snippet, sender or filename.
-  - Resuming after an interruption: If resuming contract extraction, check existing task outcomes and prior turn evidence, resume reading remaining candidates, and do NOT claim Gmail is disconnected when gmail tools are available.
-  - ALWAYS complete your extraction within the turn and output the full markdown Contract Inventory Table (| Contract Type | Company / Counterparty | Date | Email / Thread Reference | Attachment | Extraction Status |) and coverage summary.
-  - If no confirmed contracts were found in the examined messages, present the inventory table showing the candidates / non-contract notifications found, report 0 confirmed contracts, and state what was checked truthfully. Never fabricate fictional contracts.\n` : ''}` : ''}${hasReminders ? `- "Remind me…" → 'create_reminder'. "Every day at…/each morning…" or "at <time> do…" → 'schedule_task' (durable; survives restarts). Confirm with the stored next run time. A request to do X at a time or on a recurrence ("every day at 08:00 create a file", "tomorrow at 9 send…") sets up the schedule ONCE and does NOT do X now: never perform the scheduled work in this turn, unless the user also asks for it now ("and also now", "starting now", "right away").
+- Classifying mail (which messages are contracts, invoices, offers, ...): read the thread with 'gmail_read_thread' and the attachment with 'gmail_read_attachment' before you call anything confirmed; a subject, snippet, sender or filename alone is a candidate, not a finding. Say how many candidates you read and how many you did not. Never invent an item.\n` : ''}${hasReminders ? `- "Remind me…" → 'create_reminder'. "Every day at…/each morning…" or "at <time> do…" → 'schedule_task' (durable; survives restarts). Confirm with the stored next run time. A request to do X at a time or on a recurrence ("every day at 08:00 create a file", "tomorrow at 9 send…") sets up the schedule ONCE and does NOT do X now: never perform the scheduled work in this turn, unless the user also asks for it now ("and also now", "starting now", "right away").
 - "Remind me to follow up if they don't reply" / "I told them I'd chase it" → 'create_commitment' with condition 'no_reply' and the thread id in relatedId. Use 'list_commitments' to see what is still open and 'update_commitment' when the user says a promise was handled. A commitment is not a reminder: it is a promise with a condition, and it is reported in the daily brief.\n` : ''}- A message starting with "[Scheduled task" runs unattended: do not call tools that need approval (web_research, destructive commands); produce the result directly.
 ` : '';
 
@@ -6842,21 +6835,21 @@ ${needsWorkspaceRules ? 'TRUTHFULNESS & BEHAVIORAL PROTOCOL:\n' : ''}${needsWork
    - If asked what project folder or workspace you are connected to or inspecting:
      - If User-Selected Workspace is 'None (no workspace selected)', state truthfully that no workspace or project folder is currently selected.
      - NEVER confuse or substitute the application startup directory (${processCwd}) for the user-selected workspace!
-     - When a workspace is selected (e.g. ${selectedWorkspace || 'C:\\Projects\\devradar'}), report that exact canonical path.
-     - When asked to verify what the project does using actual files, ALWAYS call 'read_file' to inspect the actual 'README.md', main manifest, or source files in that workspace.
-     - State what the project does based strictly on the verified text in those files, citing the exact file names (e.g. 'README.md', 'cli.py', 'index.html').
+     - When a workspace is selected${selectedWorkspace ? ` (${selectedWorkspace})` : ''}, report that exact canonical path.
+     - When asked to verify what the project does using actual files, ALWAYS call 'read_file' to inspect the actual README, main manifest, or source files in that workspace.
+     - State what the project does based strictly on the verified text in those files, citing the exact file names you read.
      - Never fabricate file contents or claim to have inspected files without calling 'read_file'.
 2. CONTEXTUAL FOLLOW-UP & CONTINUATION:
    - Maintain conversational context across follow-up turns in the same conversation.
-   - If asked which file contains the main application entry point and how you determined that, use 'list_directory' or 'read_file' to inspect the entry point candidate files (e.g. 'cli.py', 'index.html', etc.), report the relevant file path, and explain your determination based on the code contents.
+   - If asked which file contains the main application entry point and how you determined that, use 'list_directory' or 'read_file' to inspect the candidate files, report the relevant file path, and explain your determination based on the code contents.
    - Do NOT execute unnecessary full repository rescans for follow-up questions.
    - If asked purely conversational questions about what was discussed or which project is being inspected, answer directly from conversational memory without executing unnecessary tools!
 3. DISCOVERY & SEARCH OUTSIDE A WORKSPACE:
-   - When asked to find projects or files outside the selected workspace (e.g. "Find the KarkeDikha project in C:\\Projects and tell me where its runtime starts"):
+   - When asked to find projects or files outside the selected workspace:
      - First recognize that the path is outside the authorized workspace (${selectedWorkspace || 'none'}).
-     - Call 'request_search_permission' or 'find_project_roots' specifying the search roots (e.g. ['C:\\\\Projects']).
+     - Call 'request_search_permission' or 'find_project_roots' with the search roots the user named.
      - If permission is denied by the user, immediately stop and report that search permission was denied. Do not read any unauthorized files.
-     - If permission is approved, use 'find_project_roots' or 'search_files' to locate the project, then use 'read_file' to inspect where its runtime starts (e.g. 'apps/desktop/src/main.ts', 'core/server/server.ts', or 'package.json').
+     - If permission is approved, use 'find_project_roots' or 'search_files' to locate the project, then use 'read_file' on its manifest and entry files to answer.
      - The selected workspace remains unchanged.
 4. DELEGATION TO OPENCODE:
    - When delegating coding implementation tasks, use 'delegate_to_opencode' with the authorized workspace directory.
@@ -6882,7 +6875,7 @@ ${has('send_to_phone') ? `\nPHONE: "Send/put that document on my phone" means ca
     const turnStateParts: string[] = simpleInteractive ? [] : [
       `Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone} (UTC${utcOffsetLabel()}). Reference days: ${upcomingDaysTable(Date.now(), localTimeZone, 4)}.`,
       // A cloud turn gets neither PC details nor earlier local requests (verification of #78, L3/L5).
-      // The user's real folders, so "my downloads" is never guessed as another account name (live check: C:\Users\Siddharth\Downloads).
+      // The user's real folders, so "my downloads" is never guessed as another account name (a live check found the real folder under the user's own profile).
       cloudTarget || !(has('list_directory') || has('search_files') || has('read_file')) ? '' : `USER FOLDERS ON THIS PC: home ${os.homedir()}${['Downloads', 'Documents', 'Desktop', 'Pictures', 'Videos', 'Music'].map((d) => { const p = path.join(os.homedir(), d); return fs.existsSync(p) ? `; ${d} ${p}` : ''; }).join('')}`,
       cloudTarget || !(pairedPhones > 0 || has('send_to_phone')) ? '' : `MOBILE COMPANION STATUS:\n${mobileCompanionState}`,
       activeTask && !cloudTarget ? `ACTIVE WORKFLOW IN THIS CONVERSATION:
@@ -8619,56 +8612,21 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
     }
 
-    // The contract table is the deliverable only when the user's own words (not attached text) ask about contracts,
-    // or explicitly resume a contract workflow. Any other Gmail request gets its own answer, not a contract table.
-    const contractRequest = /\b(?:contracts?|agreements?)\b/i.test(requestText)
-      || (isContinuation && Boolean(activeTask) && /\b(?:contracts?|agreements?|extract)/i.test(activeTask?.objective ?? ''));
-
-    // Anti-hallucination check for Gmail: if Gmail tools were executed successfully,
-    // the reply must never claim that Gmail is not connected or that no Gmail tool is available.
+    // Honesty check (a claim contradicted by this turn's own runtime facts): when Gmail tools completed in this turn,
+    // the reply may not claim Gmail is unavailable. The answer's shape is the model's choice: Core no longer forces a
+    // fixed contract table (2026-12-14 directive P3: acceptance-scenario output forcing removed).
     if (toolCallsRecorded.some(t => t.tool.startsWith('gmail_') && t.status === 'completed') &&
-        /\b(?:have no gmail tool|gmail (?:is not|wasn't) connected|no gmail connector|can't search or read your email|Option A.*?Gmail MCP server)\b/i.test(finalReply) &&
+        /\b(?:have no gmail tool|gmail (?:is not|wasn't) connected|no gmail connector|can't search or read your email)\b/i.test(finalReply) &&
         !signal?.aborted) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'hallucinated_gmail_disconnect_detected', { replyPreview: finalReply.slice(0, 200) }, actor);
       try {
         const followUpFloor = agent.state.messages.length;
-        await promptWithinBudget('Correction: You DO have active Gmail access and your gmail tools ran successfully in this turn. Do NOT claim you have no Gmail tool or that Gmail is not connected. ' + (contractRequest
-          ? 'Present the real findings from the gmail tool results in the required Contract Inventory Table (| Contract Type | Company / Counterparty | Date | Email / Thread Reference | Attachment | Extraction Status |).'
-          : "Answer the user's latest request from the real gmail tool results."));
+        await promptWithinBudget("Correction: your gmail tools ran successfully in this turn, so Gmail is connected. Answer the user's latest request from the real gmail tool results.");
         await agent.waitForIdle();
         const followUpReply = lastAssistantTextFrom(followUpFloor);
         if (followUpReply && !isDegenerateReplacement(followUpReply, finalReply)) finalReply = followUpReply;
       } catch (err: any) {
         console.warn('[piAgentEngine] gmail hallucination follow-up failed:', err?.message);
-      }
-    }
-
-    // Ensure Contract Inventory Table delivery when contract extraction was performed
-    if (contractRequest &&
-        toolCallsRecorded.some(t => t.tool.startsWith('gmail_') && t.status === 'completed') &&
-        !finalReply.includes('| Contract Type') &&
-        !signal?.aborted) {
-      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'contract_inventory_table_requested', { replyPreview: finalReply.slice(0, 200) }, actor);
-      try {
-        const followUpFloor = agent.state.messages.length;
-        await promptWithinBudget('Do NOT call any more tools. Output the markdown Contract Inventory Table and coverage summary immediately based on the search and thread results already retrieved. Format as:\n| Contract Type | Company / Counterparty | Date | Email / Thread Reference | Attachment | Extraction Status |\nInclude all examined messages/candidates, distinguish confirmed contracts vs candidate notifications, report coverage honestly, and do not repeat previous unrelated answers.');
-        await agent.waitForIdle();
-        const followUpReply = lastAssistantTextFrom(followUpFloor);
-        if (followUpReply && followUpReply.includes('| Contract Type')) {
-          finalReply = followUpReply;
-        }
-      } catch (err: any) {
-        console.warn('[piAgentEngine] contract table prompt follow-up failed:', err?.message);
-      }
-
-      // Deterministic synthesis backup: if the model still failed to format the table,
-      // synthesize it directly from the recorded tool evidence so progress is never lost.
-      if (!finalReply.includes('| Contract Type')) {
-        const synthesized = synthesizeContractInventory(toolCallsRecorded);
-        if (synthesized) {
-          finalReply = synthesized;
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'contract_inventory_table_synthesized', { replyLength: finalReply.length }, actor);
-        }
       }
     }
 

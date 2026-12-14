@@ -168,7 +168,7 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
   }
 
   // Image creation / editing / studio
-  if (/\b(?:image|photo|picture|artwork|illustration|drawing|render|generate (?:an? )?image|edit (?:the |this )?image|add people|snowy park)\b/i.test(text)) {
+  if (/\b(?:image|photo|picture|artwork|illustration|drawing|render|generate (?:an? )?image|edit (?:the |this )?image)\b/i.test(text)) {
     caps.add('image-studio');
   }
 

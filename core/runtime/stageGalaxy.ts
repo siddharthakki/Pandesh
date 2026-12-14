@@ -9,6 +9,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { commonProjectRoots } from '../shared/localIntegrations';
 
 export type GalaxyKind = 'person' | 'mail' | 'file' | 'event' | 'folder' | 'app';
 export interface GalaxyItem { id: string; kind: GalaxyKind; label: string; summary?: string; at?: string; link?: string; weight?: number; group?: string; /** Build 287: the local folder or app shortcut it opens. Kept in Core; never sent to the window. */ openPath?: string }
@@ -158,8 +159,8 @@ export async function buildGalaxy(deps: GalaxyDeps): Promise<Galaxy> {
 /** Folders shown by default: the owner's Desktop, Documents and Downloads, and project roots that exist. */
 export function defaultGalaxyRoots(): Array<{ dir: string; group: 'folder' | 'project' }> {
   const home = os.homedir();
-  const extra = (process.env.KARKEDIKHA_GALAXY_PROJECT_ROOTS ?? (process.platform === 'win32' ? 'C:\\Projects;D:\\Projects' : ''))
-    .split(';').map((s) => s.trim()).filter(Boolean);
+  const configured = process.env.KARKEDIKHA_GALAXY_PROJECT_ROOTS?.split(';').map((s) => s.trim()).filter(Boolean);
+  const extra = configured?.length ? configured : commonProjectRoots();
   return [
     ...['Desktop', 'Documents', 'Downloads'].map((n) => ({ dir: path.join(home, n), group: 'folder' as const })),
     ...extra.map((dir) => ({ dir, group: 'project' as const })),

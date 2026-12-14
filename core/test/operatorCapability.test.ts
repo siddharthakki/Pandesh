@@ -41,13 +41,19 @@ describe('drawing in Paint (owner run 2026-12-03)', () => {
     expect(mixed.output).toMatch(/drawing goes through operate_draw/);
   });
 
-  it('in Paint a click on a shape tool or the canvas is redirected to operate_draw (paintR6/R7, 2026-12-14)', async () => {
+  it('in Paint a click on a shape tool or the canvas runs, and the result explains operate_draw (directive P3: advice, not a refusal)', async () => {
     const a = createOperatorCapabilityAdapter({ driver: fakeDriver({ exe: 'mspaint.exe', title: 'Untitled - Paint' }), dataDir: os.tmpdir() });
     await a.run({ id: 'o', name: 'operate_open_app', arguments: { app: 'paint' } } as never, { correlationId: 'pt' } as never);
     for (const name of ['Rectangle', 'Untitled - Paint']) {
       const r = await a.run({ id: 'c', name: 'operate_act', arguments: { app: 'paint', steps: [{ action: 'click', name, role: 'ListItem' }] } } as never, { correlationId: 'pt' } as never);
-      expect(r.output).toMatch(/draws nothing\. Draw with operate_draw/);
+      expect(r.output).toMatch(new RegExp(`done: click "${name}"`));
+      expect(r.output).toMatch(/draws nothing by itself\. To draw, use operate_draw/);
     }
+    // Another app is not given Paint advice.
+    const n = createOperatorCapabilityAdapter({ driver: fakeDriver(), dataDir: os.tmpdir() });
+    await n.run({ id: 'o', name: 'operate_open_app', arguments: { app: 'notepad' } } as never, { correlationId: 'nt' } as never);
+    const r = await n.run({ id: 'c', name: 'operate_act', arguments: { app: 'notepad', steps: [{ action: 'click', name: 'Rectangle' }] } } as never, { correlationId: 'nt' } as never);
+    expect(r.output).not.toMatch(/operate_draw/);
   });
 
   it('rejects strokes that are not point lists', async () => {

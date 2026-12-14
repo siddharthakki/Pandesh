@@ -97,7 +97,7 @@ export function evaluateSwitchOn(input: {
     const staticModel = APPROVED_LOCAL_MODELS.find((m) => installed.includes(m)) ?? null;
     const acc = { static: [] as Array<ReturnType<typeof scorePick> & { cls: string }>, measured: [] as Array<ReturnType<typeof scorePick> & { cls: string }> };
     for (const p of input.prompts) {
-      const text = p.text.replace(/\{SANDBOX\}/g, input.sandbox ?? 'D:\\PandeshP0Dev\\routing-qual\\run\\sandbox');
+      const text = p.text.replace(/\{SANDBOX\}/g, input.sandbox ?? 'X:\\routing-qual\\run\\sandbox'); // placeholder text for offline scoring; never touched on disk
       // Profiled exactly as /v1/submit profiles a request (routes.ts: hasWorkspace defaults to true; isMemorySaveIntent).
       const profile: TaskProfile = estimateTaskProfile({ text, mode: 'baat_kar', hasWorkspace: true, memorySave: isMemorySaveIntent(text) });
       const choice = selectMeasured({ profile, installed, table: input.table, ...(sc.snapshot ? { snapshot: sc.snapshot } : {}) });

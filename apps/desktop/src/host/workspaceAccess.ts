@@ -149,7 +149,7 @@ export function checkWorkspaceFolder(folder: string, opts: { dataDir: string; en
   const resolved = path.resolve(String(folder ?? '').trim() || '.');
   const base = { folder: resolved, readable: false, writable: false };
   if (!String(folder ?? '').trim() || !path.isAbsolute(String(folder).trim())) {
-    return { ...base, state: 'missing', reason: 'a workspace needs a full folder path, such as D:\\Projects\\Site' };
+    return { ...base, state: 'missing', reason: 'a workspace needs a full folder path, such as C:\\Users\\you\\Documents\\Site' };
   }
   if (/^\\\\/.test(String(folder).trim())) {
     return { ...base, state: 'refused', reason: 'network folders (\\\\server\\share) cannot be the workspace' };

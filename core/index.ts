@@ -12,7 +12,9 @@
  *   KARKEDIKHA_OPENROUTER_API_KEY - host-injected OpenRouter key (never logged)
  */
 import { findRegisteredService, sharedProjectPortsController } from './runtime/projectPorts';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { findIntegrationHome } from './shared/localIntegrations';
 import { execFile } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -367,8 +369,11 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
   // M39: one shared memory adapter lets the HTTP route and RuntimeExecutor
   // reach one governed memory capability and approval authority.
   const memory = createMemoryCapabilityAdapter({ db });
-  const imageStudioRoot = process.env.KARKEDIKHA_IMAGE_STUDIO_ROOT
-    ?? (process.platform === 'win32' ? 'C:\\Projects\\ImageGeneration' : '/opt/ImageGeneration');
+  // Directive P3: discovered (setting, local-integrations.json, or the developer layout on any drive); the adapter
+  // reports "not configured" honestly when no Studio is installed.
+  const imageStudioRoot = findIntegrationHome('imagestudio', 'app.py')
+    ?? process.env.KARKEDIKHA_IMAGE_STUDIO_ROOT
+    ?? path.join(os.homedir(), 'ImageGeneration');
   // Another local Studio port (an isolated test profile); anything that is not loopback HTTP is ignored.
   const imageStudioUrl = (() => {
     const value = process.env.KARKEDIKHA_IMAGE_STUDIO_URL?.trim();

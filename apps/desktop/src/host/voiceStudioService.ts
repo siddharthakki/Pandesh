@@ -12,6 +12,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ensureLocalService, type EnsureResult } from '../../../../core/runtime/ensureLocalService';
+import { findIntegrationHome } from '../../../../core/shared/localIntegrations';
 import type { VoiceStudioConfig } from './voiceStudioTts';
 
 /** The project-ports calls the service needs (CoreClient implements them). */
@@ -24,12 +25,12 @@ export interface VoiceStudioCore {
 
 export const VOICE_STUDIO_MATCH = /voice ?studio|omnivoice/i;
 export const VOICE_STUDIO_LAUNCHER = 'start-voicestudio.ps1';
-const KNOWN_HOMES = ['D:\\AI\\InferenceLab\\engines\\voicestudio'];
-
-/** The Voice Studio folder on this PC (the one with start-voicestudio.ps1), or null. */
-export function detectVoiceStudioHome(env: NodeJS.ProcessEnv = process.env, exists: (p: string) => boolean = fs.existsSync): string | null {
-  const candidates = [env.PANDESH_VOICESTUDIO_HOME?.trim(), ...KNOWN_HOMES].filter((x): x is string => Boolean(x));
-  return candidates.find((dir) => exists(path.join(dir, VOICE_STUDIO_LAUNCHER))) ?? null;
+/**
+ * The Voice Studio folder on this PC (the one with start-voicestudio.ps1), or null. Found through the local-integration
+ * settings (PANDESH_VOICESTUDIO_HOME, local-integrations.json) or the developer layout on any drive; never a fixed path.
+ */
+export function detectVoiceStudioHome(env: NodeJS.ProcessEnv = process.env, exists: (p: string) => boolean = fs.existsSync, driveRoots?: string[]): string | null {
+  return findIntegrationHome('voicestudio', VOICE_STUDIO_LAUNCHER, { env, exists, driveRoots });
 }
 
 /** The command Core runs: the launcher stays in the foreground so Core owns the backend's process tree. */
