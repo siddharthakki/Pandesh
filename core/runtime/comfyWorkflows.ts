@@ -13,9 +13,9 @@ export type Workflow = Record<string, { class_type: string; inputs: Record<strin
 export type ObjectInfo = Record<string, { input?: { required?: Record<string, unknown[]>; optional?: Record<string, unknown[]> }; output_node?: boolean; category?: string; api_node?: boolean }>;
 
 /** The standard image-to-image graph: the picture (already in ComfyUI's input folder) is encoded and re-sampled at `denoise`. */
-export function buildImageToImageWorkflow(input: ImageWorkflowInput & { image: string; denoise: number }): Workflow {
+export function buildImageToImageWorkflow(input: ImageWorkflowInput & { image: string; denoise: number; controlNet?: string; controlStrength?: number }): Workflow {
   const seed = input.seed ?? Math.floor(Math.random() * 2 ** 32);
-  return {
+  const wf: Workflow = {
     '4': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: input.checkpoint } },
     '5': { class_type: 'CLIPTextEncode', inputs: { clip: ['4', 1], text: input.prompt } },
     '6': { class_type: 'CLIPTextEncode', inputs: { clip: ['4', 1], text: input.negativePrompt ?? 'blurry, low quality, watermark, text' } },
@@ -27,6 +27,21 @@ export function buildImageToImageWorkflow(input: ImageWorkflowInput & { image: s
     '8': { class_type: 'VAEDecode', inputs: { samples: ['3', 0], vae: ['4', 2] } },
     '9': { class_type: 'SaveImage', inputs: { images: ['8', 0], filename_prefix: 'pandesh' } },
   };
+  // The picture's edges (canny) steer the sampler, so the composition holds even when much of the picture changes.
+  if (input.controlNet) {
+    wf['20'] = { class_type: 'ControlNetLoader', inputs: { control_net_name: input.controlNet } };
+    wf['21'] = { class_type: 'Canny', inputs: { image: ['11', 0], low_threshold: 0.4, high_threshold: 0.8 } };
+    wf['22'] = { class_type: 'ControlNetApplyAdvanced', inputs: { positive: ['5', 0], negative: ['6', 0], control_net: ['20', 0], image: ['21', 0], strength: input.controlStrength ?? 0.6, start_percent: 0, end_percent: 0.8 } };
+    wf['3'].inputs.positive = ['22', 0]; wf['3'].inputs.negative = ['22', 1];
+  }
+  return wf;
+}
+
+/** A canny ControlNet for the checkpoint's family (SDXL or SD 1.5), from the installed list; null when none fits. */
+export function cannyControlNetFor(checkpoint: string, controlnets: string[]): string | null {
+  const sd15 = /(?:^|[^a-z])(?:sd ?1\.?5|v1-5|1\.5)(?:[^a-z]|$)/i.test(checkpoint);
+  if (/flux|sd3|z_image|hidream|qwen|ltx|hunyuan/i.test(checkpoint)) return null;
+  return controlnets.find((c) => /canny/i.test(c) && (sd15 ? !/xl/i.test(c) : /xl/i.test(c))) ?? null;
 }
 
 /** A workflow file in ComfyUI's API format ({id: {class_type, inputs}}); the editor's own format (nodes + links) is refused. */

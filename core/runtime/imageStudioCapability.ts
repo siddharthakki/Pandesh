@@ -21,7 +21,7 @@ import {
   submitComfyWorkflow,
   waitForComfyJob,
 } from './comfyUiClient';
-import { applyWorkflowSettings, buildImageToImageWorkflow, checkImageOutputs, comfyObjectInfo, diagnoseComfyFailure, freeComfyMemory, gpuMemory, modelsByKind, neededMiB, parseApiWorkflow, uploadComfyImage, validateWorkflow, type ObjectInfo } from './comfyWorkflows';
+import { applyWorkflowSettings, buildImageToImageWorkflow, cannyControlNetFor, pngSize, checkImageOutputs, comfyObjectInfo, diagnoseComfyFailure, freeComfyMemory, gpuMemory, modelsByKind, neededMiB, parseApiWorkflow, uploadComfyImage, validateWorkflow, type ObjectInfo } from './comfyWorkflows';
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:8989';
 const MAX_PROMPT_CHARS = 4_000;
@@ -367,10 +367,17 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     const ref = args.reference !== undefined || args.referenceArtifactId !== undefined ? referencePicture(args.reference ?? args.referenceArtifactId, ctx) : null;
     if (ref && typeof ref === 'object') return failure(ref.error, 'invalid_arguments');
     let workflow: Record<string, unknown>;
+    let controlNote = '';
     if (ref) {
       let uploaded: string;
       try { uploaded = await uploadComfyImage(ref, comfyBase!); } catch (error) { return failure(error instanceof Error ? error.message : String(error), 'comfyui_upload_failed'); }
-      workflow = buildImageToImageWorkflow({ prompt, negativePrompt, checkpoint, width, height, steps, cfg, seed, batchSize: count, image: uploaded, denoise });
+      // A change keeps the picture's size unless another was asked for (creative run cs2c 2026-12-14: 768x768 came back 1024x1024).
+      if (args.width === undefined && args.height === undefined) { try { const sz = pngSize(fs.readFileSync(ref)); if (sz) { width = Math.round(Math.min(2048, sz.width) / 8) * 8; height = Math.round(Math.min(2048, sz.height) / 8) * 8; } } catch { /* default size */ } }
+      // "Keep the composition": the picture's edges hold it through a canny ControlNet when one fits the checkpoint.
+      let controlNet: string | null = null;
+      if (args.keepComposition !== false) { try { controlNet = cannyControlNetFor(checkpoint, modelsByKind(await comfyObjectInfo(comfyBase!)).controlnets); } catch { controlNet = null; } }
+      if (controlNet) controlNote = `The composition is held by the ControlNet ${controlNet} (the picture's edges).`;
+      workflow = buildImageToImageWorkflow({ prompt, negativePrompt, checkpoint, width, height, steps, cfg, seed, batchSize: count, image: uploaded, denoise, ...(controlNet ? { controlNet } : {}) });
     } else {
       workflow = buildTextToImageWorkflow({ prompt, negativePrompt, checkpoint, width, height, steps, cfg, seed, batchSize: count });
     }
@@ -411,7 +418,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     if (look) r.checks.push({ name: `the local vision model sees what was asked in ${path.basename(r.files[0])}`, ok: look.matches, detail: look.text.slice(0, 240) });
     return comfyResult('comfyui_image_artifact_created', [
       `Generated ${r.files.length} image(s) with ComfyUI (${checkpoint}, ${width}x${height}, seed ${seed}${ref ? `, from ${path.basename(ref)} at denoise ${denoise}` : ''}).`, ...(retried ? [retried] : []),
-      `To make variations of the same picture, reuse seed ${seed}; to change it, pass reference with that file.`, ...(savedWorkflow ? [savedWorkflow] : []),
+      `To make variations of the same picture, reuse seed ${seed}; to change it, pass reference with that file.`, ...(controlNote ? [controlNote] : []), ...(savedWorkflow ? [savedWorkflow] : []),
     ], r, { prompt, checkpoint, width, height, steps, cfg, seed, count, ...(ref ? { reference: ref, denoise } : {}) }, prompt);
   }
 
@@ -847,6 +854,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
             count: { type: 'number', description: '1-4 pictures in one job.' },
             reference: { type: 'string', description: 'Picture to start from: an image artifact id or a file in the selected folder. The picture open in the Workshop is used when the request says "it" and none is named.' },
             denoise: { type: 'number', description: 'With reference: 0.05-1, how much may change (default 0.55).' },
+            keepComposition: { type: 'boolean', description: 'With reference: hold the picture\'s layout with an installed canny ControlNet (default true).' },
             saveTo: { type: 'string', description: 'Folder inside the selected folder for the files, e.g. "biryani-promo/instagram".' },
             name: { type: 'string', description: 'Base file name for the files in saveTo.' },
             saveWorkflow: { type: 'string', description: 'File name (.json, in the selected folder) to keep the graph for replay.' },

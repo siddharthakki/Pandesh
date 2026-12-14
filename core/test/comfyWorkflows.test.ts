@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { applyWorkflowSettings, buildImageToImageWorkflow, checkImageOutputs, diagnoseComfyFailure, modelsByKind, neededMiB, parseApiWorkflow, pngSize, validateWorkflow, type ObjectInfo } from '../runtime/comfyWorkflows';
+import { applyWorkflowSettings, buildImageToImageWorkflow, cannyControlNetFor, checkImageOutputs, diagnoseComfyFailure, modelsByKind, neededMiB, parseApiWorkflow, pngSize, validateWorkflow, type ObjectInfo } from '../runtime/comfyWorkflows';
 
 const info: ObjectInfo = {
   CheckpointLoaderSimple: { input: { required: { ckpt_name: [['realvisxlV50.safetensors', 'sd15.safetensors']] } } },
@@ -62,6 +62,17 @@ describe('saved ComfyUI workflows', () => {
     expect(wf['10'].inputs.image).toBe('in.png');
     expect(wf['3'].inputs.denoise).toBe(0.4);
     expect(wf['13'].inputs.amount).toBe(3);
+  });
+
+  it('holds the composition with a canny ControlNet of the checkpoint\'s family (creative run cs2c, 2026-12-14)', () => {
+    const cns = ['controlnet-canny-sdxl-v2.safetensors', 'controlnet-openpose-sdxl.safetensors', 'control_v11p_sd15_canny.pth'];
+    expect(cannyControlNetFor('Juggernaut-XL_v9.safetensors', cns)).toBe('controlnet-canny-sdxl-v2.safetensors');
+    expect(cannyControlNetFor('v1-5-pruned-emaonly-fp16.safetensors', cns)).toBe('control_v11p_sd15_canny.pth');
+    expect(cannyControlNetFor('flux1-dev.safetensors', cns)).toBeNull();
+    const wf = buildImageToImageWorkflow({ prompt: 'p', checkpoint: 'c', image: 'in.png', denoise: 0.8, controlNet: 'controlnet-canny-sdxl-v2.safetensors' });
+    expect(wf['21']).toMatchObject({ class_type: 'Canny', inputs: { image: ['11', 0] } });
+    expect(wf['3'].inputs.positive).toEqual(['22', 0]);
+    expect(wf['3'].inputs.negative).toEqual(['22', 1]);
   });
 });
 
