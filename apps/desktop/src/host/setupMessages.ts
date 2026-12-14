@@ -21,5 +21,5 @@ export function modelMissingMessage(model: string): string {
 }
 
 export function noVisionModelMessage(): string {
-  return `None of your models can see images. Choose a model that can, or add one to your engine, then try again. ${WHERE}`;
+  return `None of your installed models can see images. Choose one that can, or add one to your engine, then try again. ${WHERE}`;
 }
