@@ -150,6 +150,15 @@ describe('a retry keeps what the failed call asked for (creative run cs6c, 2026-
     const fixed = await run([{ op: 'add_object', kind: 'cube', name: 'body' }, { op: 'material', object: 'body', name: 'wood', color: [0.4, 0.2, 0.1] }]);
     expect(fixed.status, fixed.output).toBe('succeeded');
     const noObject = await run([{ op: 'material', name: 'gold', color: 'gold' }]);
-    expect(noObject.output).toMatch(/a material op needs the object it goes on/);
+    expect(noObject.output).toMatch(/"gold" name no object/);
+  });
+});
+
+describe('materials defined by name, then assigned (creative run cs6d, 2026-12-14)', () => {
+  it('a named material op with no object is a definition a later op assigns', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    const r = normalizeBlenderOps([{ op: 'add_object', kind: 'cube', name: 'chest_body' }, { op: 'material', kind: 'material', name: 'wood_mat', color: [0.4, 0.2, 0.1] }, { op: 'material', object: 'chest_body', material: 'wood_mat' }]);
+    if ('error' in r) throw new Error(r.error);
+    expect(r.ops).toEqual([{ op: 'add_object', kind: 'cube', name: 'chest_body' }, { op: 'material', object: 'chest_body', name: 'wood_mat', color: [0.4, 0.2, 0.1] }]);
   });
 });

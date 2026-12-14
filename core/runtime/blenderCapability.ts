@@ -130,6 +130,8 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
     if (op === 'light' && /^(?:light|lamp)$/i.test(kind)) o.kind = 'point';
     if (op === 'material' && !o.object) {
       const targets = Array.isArray(o.objects) ? (o.objects as unknown[]).map(String) : [];
+      // A named material with no object is a definition a later op assigns ({op: "material", object, material: "<name>"}).
+      if (!targets.length && typeof o.name === 'string' && o.name.trim()) { const { op: _o, kind: _k, material: _m, ...rest } = o; defs.set(String(o.name), { ...rest, name: String(o.name) }); continue; }
       if (!targets.length) return { error: `a material op needs the object it goes on: {op: "material", object: "<object name>", name: ${JSON.stringify(String(o.name ?? 'wood'))}, color, roughness, metallic} (one per object)` };
       delete o.objects;
       for (const t of targets) out.push({ ...o, object: t, op } as Op);
@@ -374,7 +376,8 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     const carryKey = `${ctx?.correlationId ?? 'default'}|${project.toLowerCase()}`;
     const before = carried.get(carryKey) ?? [];
     const have = new Set(ops.map(opKey));
-    const dropped = before.filter((o) => !have.has(opKey(o)));
+    const present = (o: Op) => have.has(opKey(o)) || (o.op === 'material' && ops.some((m) => m.op === 'material' && ((o.name && m.name === o.name) || (o.object && m.object === o.object))));
+    const dropped = before.filter((o) => !present(o));
     if (dropped.length && a.drop !== true) {
       return failure(`NOT DONE: the earlier call for ${path.basename(project)} also asked for ${dropped.map((o) => `${o.op} ${String(o.object ?? o.name ?? o.kind ?? '')}`.trim()).join(', ')}, and this call leaves ${dropped.length === 1 ? 'it' : 'them'} out. Fix what failed instead of dropping it: put ${dropped.length === 1 ? 'it' : 'them'} back (e.g. ${JSON.stringify(dropped[0]).slice(0, 200)}). If the person no longer wants ${dropped.length === 1 ? 'it' : 'them'}, pass drop: true. Nothing ran in Blender.`, 'blender_dropped_ops');
     }
@@ -392,7 +395,7 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
       return failure(msg === 'cancelled' ? `stopped by the user${jobId ? '; the frames already rendered are kept, and blender_resume_jobs finishes the render later' : ''}` : `Blender failed: ${msg}`, msg === 'cancelled' ? 'cancelled' : 'blender_failed');
     }
     if (!run.ok) {
-      carried.set(carryKey, [...ops.filter((o) => CARRIED_OPS.has(o.op)), ...before.filter((o) => !have.has(opKey(o)))]);
+      carried.set(carryKey, [...ops.filter((o) => CARRIED_OPS.has(o.op)), ...before.filter((o) => !present(o))]);
       if (jobId) updateJob(jobId, { status: 'failed', detail: run.error ?? run.ops.find((o) => !o.ok)?.detail });
       const failed = run.ops.find((o) => !o.ok);
       return failure(`NOT DONE: ${failed ? `${failed.op} failed — ${failed.detail}` : run.error}. ${run.ops.filter((o) => o.ok).length} operation(s) before it ran${run.saved ? `; the project was saved before the failing step at ${run.saved}` : '; nothing was saved'}. Fix that operation and call blender_run again.`, 'blender_op_failed');
