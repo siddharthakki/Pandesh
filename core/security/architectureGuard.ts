@@ -97,9 +97,6 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   //   volume/brightness/media keys, and rundll32 url.dll to open a validated http(s) link. Follow-up: move both onto
   //   windowsShellExec (the sanctioned runner) and drop this entry.
   'core/runtime/windowsControls.ts',
-  // - ComfyUI workflows: only the blocking nvidia-smi probe, which the GPU authority fixes (#276) delete; remove this entry
-  //   when that lands.
-  'core/runtime/comfyWorkflows.ts',
   // Reads the local GPU's name and VRAM with one fixed-argument `nvidia-smi` query (no caller-supplied input); bounds concurrent GPU workloads.
   'core/runtime/hardwareCapacity.ts',
   // Frozen-loop watchdog (worker thread): only while Core's event loop is frozen, lists THIS process's own child
