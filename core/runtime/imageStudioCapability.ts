@@ -233,7 +233,11 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
 
   /** A folder inside the selected folder for this job's files ("saveTo"), or null when none was asked for. */
   function targetFolder(args: Record<string, unknown>, ctx: ToolExecutionContext): string | { error: string } | null {
-    const raw = typeof args.saveTo === 'string' ? args.saveTo.trim() : '';
+    // A file name without saveTo is a file in the selected folder ("comfy-s1/cabin-summer.png" carries its subfolder): creative
+    // run cs2d 2026-12-14 named the picture but gave no saveTo, so it stayed in Pandesh's profile and the copy was refused.
+    const named = typeof args.name === 'string' ? args.name.trim() : '';
+    const sub = named ? path.dirname(named.replace(/\\/g, '/')) : '.';
+    const raw = typeof args.saveTo === 'string' && args.saveTo.trim() ? args.saveTo.trim() : named && ctx.cwd ? sub : '';
     if (!raw) return null;
     if (!ctx.cwd) return { error: 'saveTo needs a selected folder; select one first' };
     const root = path.resolve(ctx.cwd); const full = path.resolve(root, raw);
@@ -383,7 +387,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     }
     const conversationExists = ctx.correlationId ? options.db.get('SELECT id FROM conversations WHERE id = ?', [ctx.correlationId]) : undefined;
     const job: ComfyJobRecord = { promptId: '', prompt, checkpoint, seed, width, height, steps, cfg, startedAt: new Date().toISOString(), conversationId: conversationExists ? (ctx.correlationId ?? null) : null, artifactId: null };
-    const baseName = typeof args.name === 'string' && args.name.trim() ? args.name.trim().replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) : 'image';
+    const baseName = typeof args.name === 'string' && args.name.trim() ? path.basename(args.name.trim().replace(/\\/g, '/')).replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) : 'image';
     let r = await executeComfy({ workflow, job, want: { width, height, count }, folder: folder as string | null, baseName }, ctx);
     let retried = '';
     let look: { matches: boolean; text: string } | null = r.ok ? await lookAt(r.files[0], prompt) : null;
@@ -457,7 +461,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     const seedNode = Object.values(wf).find((n) => typeof n.inputs.seed === 'number' || typeof n.inputs.noise_seed === 'number');
     const conversationExists = ctx.correlationId ? options.db.get('SELECT id FROM conversations WHERE id = ?', [ctx.correlationId]) : undefined;
     const job: ComfyJobRecord = { promptId: '', prompt: text.slice(0, 500), checkpoint: ckpt, seed: Number(seedNode?.inputs.seed ?? seedNode?.inputs.noise_seed ?? 0), width, height, steps: 0, cfg: 0, startedAt: new Date().toISOString(), conversationId: conversationExists ? (ctx.correlationId ?? null) : null, artifactId: null };
-    const baseName = typeof args.name === 'string' && args.name.trim() ? args.name.trim().replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) : path.basename(file, '.json');
+    const baseName = typeof args.name === 'string' && args.name.trim() ? path.basename(args.name.trim().replace(/\\/g, '/')).replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) : path.basename(file, '.json');
     const r = await executeComfy({ workflow: wf, job, want: width && height && !Object.values(wf).some((n) => /upscale|ImageScale/i.test(n.class_type)) ? { width, height } : {}, folder: folder as string | null, baseName }, ctx);
     if (!r.ok) return failure(`NOT DONE: ${r.message}`, r.category);
     return comfyResult('comfyui_workflow_ran', [`Ran ${path.basename(file)} on ComfyUI (${Object.keys(wf).length} nodes).`, ...(changes.length ? [`Set: ${changes.join('; ')}`] : ['No values changed.'])], r, { workflow: file, set }, text);
