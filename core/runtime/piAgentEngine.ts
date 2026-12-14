@@ -133,6 +133,7 @@ import { freePandeshModelsOnOtherEngines, otherLiveAttemptExists } from './infer
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf } from './turnOutcome';
+import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
@@ -299,12 +300,14 @@ export function toolCallFailed(afterCtx: { isError?: unknown; result?: { isError
 }
 
 /** The honest reply when a turn hit the step ceiling: what it did, that it is not finished, and how to go on. */
-export function stepCeilingReply(partial: string, ceiling: { modelCalls: number; toolCalls: number }, toolsRun: string[]): string {
+export function stepCeilingReply(partial: string, ceiling: { modelCalls: number; toolCalls: number; guard?: { reason: string } }, toolsRun: string[]): string {
   const counts = new Map<string, number>();
-  for (const t of toolsRun) counts.set(t, (counts.get(t) ?? 0) + 1);
+  for (const t of toolsRun) if (t !== 'progress_guard') counts.set(t, (counts.get(t) ?? 0) + 1);
   const did = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([t, n]) => `${t} ×${n}`).join(', ');
   // Worded so no action-claim check mistakes it for "I stopped <a process>".
-  const head = `This task is NOT done: it reached the limit for one turn (${ceiling.modelCalls} model steps, ${ceiling.toolCalls} tool calls) before finishing.`;
+  const head = ceiling.guard
+    ? `This task is NOT done: Pandesh stopped this turn because ${ceiling.guard.reason}.`
+    : `This task is NOT done: it reached the limit for one turn (${ceiling.modelCalls} model steps, ${ceiling.toolCalls} tool calls) before finishing.`;
   const body = did ? ` What I ran: ${did}.` : '';
   const next = ' Say "continue" to carry on from here, or narrow the request (one folder, one file, one step) so it fits in one turn.';
   const kept = partial.trim() ? `${partial.trim()}\n\n` : '';
@@ -1661,11 +1664,12 @@ export class PiAgentEngine implements EngineAdapter {
     // Build 248: a hard ceiling per turn, enforced where every model call is recorded (and where tools finish). Production
     // 2026-12-01: one turn ran 221 model calls; the end-to-end test looped 2,641 times when only tool ends were checked.
     let toolExecutions = 0;
-    let stepCeiling: { modelCalls: number; toolCalls: number } | null = null;
+    let stepCeiling: { modelCalls: number; toolCalls: number; guard?: GuardStop } | null = null;
     let stopTurnForCeiling: (() => void) | null = null;
     const enforceStepCeiling = (): void => {
       if (stepCeiling || (modelCalls.length < PI_MAX_MODEL_CALLS_PER_TURN && toolExecutions < PI_MAX_TOOL_CALLS_PER_TURN)) return;
       stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions };
+      recordGuardJudgement({ cause: 'progress_guard_step_ceiling', reason: `the turn reached its limit of ${modelCalls.length} model steps / ${toolExecutions} tool calls` });
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_reached', { ...stepCeiling, maxModelCalls: PI_MAX_MODEL_CALLS_PER_TURN, maxToolCalls: PI_MAX_TOOL_CALLS_PER_TURN }, actor);
       stopTurnForCeiling?.();
     };
@@ -1830,6 +1834,12 @@ export class PiAgentEngine implements EngineAdapter {
 
     const scheduledRunOrigin = (): boolean => { if (scheduledOriginCache === null) { try { scheduledOriginCache = db.get<{ clientId: string }>('SELECT r.clientId AS clientId FROM attempts a JOIN requests r ON r.id = a.requestId WHERE a.id = ?', [attemptId])?.clientId === 'core:scheduler'; } catch { scheduledOriginCache = false; } } return scheduledOriginCache; };
 
+    // ProgressGuard (core/runtime/progressGuard.ts): ends a turn that repeats itself, keeps failing the same way or only explores.
+    const progressGuard = new ProgressGuard({ isReadOnly: (t) => LOOKUP_ONLY_TOOL.test(t), isMutation: (t) => !LOOKUP_ONLY_TOOL.test(t) && !/^(?:run_checks|run_command)$|shell|command|exec|bash|powershell/i.test(t) });
+    /** The judge reads the ledger: a guard stop (or the ceiling) is recorded there as one failed pseudo-call with its cause. */
+    function recordGuardJudgement(stop: GuardStop): void {
+      toolCallsRecorded.push({ tool: 'progress_guard', args: { cause: stop.cause, reason: stop.reason }, status: 'failed', result: { isError: true, content: [{ type: 'text', text: stop.reason }] } });
+    }
     const failedCalls = new Map<string, string>();
     let refusedRepeats = 0;
     /** Calls that succeeded with the same result again and again (chat run 2026-12-13: inspect_page 44 times with the same
@@ -7432,6 +7442,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const toolName = hookCtx.toolCall.name;
         const callId = hookCtx.toolCall.id || `${toolName}_${Date.now()}`;
         const args = hookCtx.args || {};
+        const guarded = progressGuard.before(toolName, args);
+        if (guarded.stop && !stepCeiling) {
+          stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions, guard: guarded.stop };
+          recordGuardJudgement(guarded.stop);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'progress_guard_stopped', { ...guarded.stop, toolName }, actor);
+          stopTurnForCeiling?.();
+        }
+        if (guarded.stop || guarded.refuse) return { block: true, reason: guarded.stop ? `Not run: ${guarded.stop.reason}; this turn is ending.` : guarded.refuse, terminate: Boolean(guarded.stop) };
         if (FILE_OP_TOOLS.has(toolName)) fileToolStarts.set(String(hookCtx.toolCall.id ?? callId), { at: Date.now(), waitBefore: turnTiming.permissionWaitMs });
 
         // A real tool the model was not offered (named in earlier history, or guessed right): its group joins the
@@ -7675,6 +7693,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'failed_call_memory_cleared', { after: toolName }, actor);
         }
         toolCallsRecorded.push({ tool: toolName, args: toolArgs, result: output, status: toolStatus, ...(afterCtx.toolCall.id ? { callId: String(afterCtx.toolCall.id) } : {}) });
+        const afterGuard = progressGuard.after(toolName, afterCtx.args ?? toolArgs, { failed: toolStatus === 'failed' });
+        if (afterGuard.stop && !stepCeiling) {
+          stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions, guard: afterGuard.stop };
+          recordGuardJudgement(afterGuard.stop);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'progress_guard_stopped', { ...afterGuard.stop, toolName }, actor);
+          stopTurnForCeiling?.();
+        }
         // One tool result may not flood the model's window (a 50-message Gmail search added ~25K characters). The journal
         // above and the evidence list keep the complete result; the model gets a bounded view that says it is partial.
         const modelText = extractToolResultText(output);
@@ -7683,7 +7708,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result_bounded', { toolName, chars: modelText.length, omitted: bounded.omitted }, actor);
           return { content: [{ type: 'text', text: bounded.text }] };
         }
-        return undefined;
+        return afterGuard.note ? { content: [{ type: 'text', text: `${modelText}\n\n${afterGuard.note}` }] } : undefined;
       },
     });
     stopTurnForCeiling = () => agent.abort();
@@ -9214,7 +9239,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       ceilingReply = stepCeilingReply(finalReply, ceilingNow, toolCallsRecorded.map((t) => t.tool));
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unfinished', { reason: 'step_ceiling', during: 'recovery', model: selectedModel, toolsRun: toolCallsRecorded.length, modelCalls: ceilingNow.modelCalls, toolCalls: ceilingNow.toolCalls }, actor);
     }
-    if (ceilingReply && !finalReply.includes('This task is NOT done: it reached the limit for one turn')) {
+    if (ceilingReply && !/This task is NOT done: (?:it reached the limit for one turn|Pandesh stopped this turn)/.test(finalReply)) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_reply_restored', {}, actor);
       finalReply = ceilingReply;
     }

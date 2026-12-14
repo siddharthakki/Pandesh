@@ -22,6 +22,12 @@ function steps(step: (n: number) => ScriptedReply, after: number, final: Scripte
   let i = 0;
   return () => { const n = i++; return n === 0 ? OFFER_FAKE_TOOLS : n <= after ? step(n) : final; };
 }
+/** The exploration budget (ProgressGuard) is 16 by default; cases about the hard ceilings raise it so the ceilings are what ends the turn. */
+async function withExplorationLimit<T>(limit: number, body: () => Promise<T>): Promise<T> {
+  const before = process.env.KARKEDIKHA_EXPLORATION_LIMIT;
+  process.env.KARKEDIKHA_EXPLORATION_LIMIT = String(limit);
+  try { return await body(); } finally { if (before === undefined) delete process.env.KARKEDIKHA_EXPLORATION_LIMIT; else process.env.KARKEDIKHA_EXPLORATION_LIMIT = before; }
+}
 const countOf = (rows: Array<{ toolName: string; status: string }>, tool: string, status?: string) => rows.filter((r) => r.toolName === tool && (!status || r.status === status)).length;
 const eventTypes = (t: { events: Array<{ eventType: string }> }) => new Set(t.events.map((e) => e.eventType));
 
@@ -37,54 +43,102 @@ describe('(a) the same failing tool call, six times', () => {
     const { cap, t } = await run();
     expect(cap.callsTo('fake_fail')).toHaveLength(1);
     expect(eventTypes(t).has('repeated_failed_call_refused')).toBe(true);
-    expect(t.outcome).toMatchObject({ passed: false, state: 'failed', cause: 'tool_failed' });
+    expect(t.outcome).toMatchObject({ passed: false, state: 'failed' });
     expect(t.status).toBe('completed');
   });
 
-  // identicalFailureTracker: after 3 identical failures the loop STOPS (and tells the model to change strategy). Pi refuses the
-  // repeat but keeps asking the model, so the turn still spends every scripted model call.
-  it.fails('WANTED (identicalFailureTracker): the turn stops after the third identical failure instead of spending more model calls', async () => {
-    const { t } = await run();
+  // Was it.fails (identicalFailureTracker): flipped by ProgressGuard (progressGuard.ts). The third identical attempt ends the turn.
+  it('ProgressGuard: the turn ends at the third identical failure, judged with cause progress_guard_identical_failure', async () => {
+    const { cap, t } = await run();
     expect(t.modelCalls.length).toBeLessThanOrEqual(4); // the tool request + 3 attempts
+    expect(cap.callsTo('fake_fail')).toHaveLength(1);
+    expect(eventTypes(t).has('progress_guard_stopped')).toBe(true);
+    expect(t.outcome).toMatchObject({ passed: false, state: 'failed', cause: 'progress_guard_identical_failure' });
+    expect(t.reply).toMatch(/NOT done: Pandesh stopped this turn because fake_fail failed 3 times/);
   });
 });
 
 describe('(b) the model keeps reading files: no write, no answer', () => {
-  const run = async () => {
+  const run = async (limit?: number) => {
     const cap = fakeCapability([{ name: 'fake_read', risk: 'read_only', run: (_a, n) => ok(`content of file ${n}`) }]);
     h = await createPiHarness({ capabilities: [cap], script: steps((n) => ({ tool: { name: 'fake_read', args: { path: `f${n}.txt` } } }), 200) });
-    const t = await h.run('Read every file in the project folder and summarize it please');
+    const go = () => h!.run('Read every file in the project folder and summarize it please');
+    const t = limit ? await withExplorationLimit(limit, go) : await go();
     return { cap, t };
   };
 
-  it('CURRENT: only the hard ceiling ends it (30 model calls); the reply says it is NOT done', async () => {
-    const { cap, t } = await run();
+  it('CURRENT: with the exploration budget out of the way, only the hard ceiling ends it (30 model calls); it is judged with a guard cause, not success', async () => {
+    const { cap, t } = await run(1000);
     expect(t.modelCalls).toHaveLength(30);
     expect(cap.callsTo('fake_read').length).toBeGreaterThanOrEqual(25);
     expect(eventTypes(t).has('step_ceiling_reached')).toBe(true);
     expect(t.reply).toMatch(/NOT done: it reached the limit for one turn \(30 model steps/);
     expect(t.status).toBe('completed');
+    expect(t.outcome).toMatchObject({ passed: false, state: 'failed', cause: 'progress_guard_step_ceiling' });
   }, 120_000);
 
-  // completionGate exploration budget: nudge at 4 reads, refuse at 8, hard stop at 16 with "decide or ask".
-  it.fails('WANTED (completionGate exploration budget): reading without any write or answer is stopped by 16 calls, not 30', async () => {
-    const { t } = await run();
+  // Was it.fails (completionGate exploration budget). Flipped by ProgressGuard: 16 lookups with no change and no plan update.
+  it('ProgressGuard: reading without any write, plan update or answer is stopped at 16 lookups (not 30), with a note to the model halfway', async () => {
+    const { cap, t } = await run();
     expect(t.modelCalls.length).toBeLessThanOrEqual(17);
+    expect(cap.callsTo('fake_read')).toHaveLength(16);
+    expect(eventTypes(t).has('progress_guard_stopped')).toBe(true);
+    expect(t.outcome).toMatchObject({ passed: false, cause: 'progress_guard_exploration' });
+    expect(t.reply).toMatch(/NOT done: Pandesh stopped this turn because 16 read-only calls ran/);
+    expect(JSON.stringify(t.modelCalls.flatMap((c) => c.messages))).toMatch(/lookups have run without anything being changed/);
   }, 120_000);
 
-  // Finding: at the ceiling the reply says "NOT done" but Core's judged outcome is passed:true / state 'answered'.
-  it.fails('WANTED: a turn that stopped at the ceiling is judged not passed', async () => {
-    const { t } = await run();
-    expect(t.outcome).toMatchObject({ passed: false });
+  it('ProgressGuard: a limit set higher (KARKEDIKHA_EXPLORATION_LIMIT) is honoured', async () => {
+    const { cap } = await run(24);
+    expect(cap.callsTo('fake_read')).toHaveLength(24);
   }, 120_000);
 
-  it.todo('Finding: the ceiling reply counts tool runs twice ("fake_read ×56" for 28 runs): check the tally in stepCeilingReply (piAgentEngine.ts ~302)');
+  it('ProgressGuard: a long task that changes something is NOT stopped: 20 distinct reads with a plan update every 5, then a write, then the answer', async () => {
+    const cap = fakeCapability([{ name: 'fake_read', risk: 'read_only', run: (_a, n) => ok(`content ${n}`) }, { name: 'fake_write', risk: 'consequential' }]);
+    let i = 0;
+    h = await createPiHarness({
+      capabilities: [cap],
+      script: () => {
+        const n = i++;
+        if (n === 0) return OFFER_FAKE_TOOLS;
+        if (n <= 25 && n % 6 === 0) return { tool: { name: 'update_plan', args: { steps: [{ text: `step ${n}`, status: 'in_progress' }] } } };
+        if (n <= 24) return { tool: { name: 'fake_read', args: { path: `doc${n}.txt` } } };
+        if (n === 25) return { tool: { name: 'fake_write', args: { value: 'summary' } } };
+        return { text: 'Wrote the summary.' };
+      },
+    });
+    const t = await h.run('Read every document in the project folder, then save a summary of them');
+    expect(eventTypes(t).has('progress_guard_stopped')).toBe(false);
+    expect(cap.callsTo('fake_read').length).toBeGreaterThanOrEqual(20);
+    expect(cap.callsTo('fake_write')).toHaveLength(1);
+    expect(t.outcome.cause).not.toMatch(/^progress_guard_/);
+  }, 120_000);
+
+  it('ProgressGuard: a write resets the exploration count (read 10, write, read 10, write, read 10 is fine)', async () => {
+    const cap = fakeCapability([{ name: 'fake_read', risk: 'read_only', run: (_a, n) => ok(`content ${n}`) }, { name: 'fake_write', risk: 'consequential' }]);
+    let i = 0;
+    h = await createPiHarness({
+      capabilities: [cap],
+      script: () => {
+        const n = i++;
+        if (n === 0) return OFFER_FAKE_TOOLS;
+        if (n === 11 || n === 22) return { tool: { name: 'fake_write', args: { value: `part ${n}` } } };
+        if (n <= 32) return { tool: { name: 'fake_read', args: { path: `p${n}` } } };
+        return { text: 'Done.' };
+      },
+    });
+    const t = await withExplorationLimit(16, () => h!.run('Read the documents in the project folder and save notes as you go'));
+    expect(eventTypes(t).has('progress_guard_stopped')).toBe(false);
+    expect(cap.callsTo('fake_write')).toHaveLength(2);
+  }, 120_000);
+
+  it.todo('textEditProposal (legacy-only): an anchored small edit tool for Pi is not part of the progress guard; port separately');
 });
 
 describe('(c) the same shell-like command repeated (LU #334 shape)', () => {
-  const run = async () => {
+  const run = async (repeats = 6) => {
     const cap = fakeCapability([{ name: 'fake_shell', risk: 'consequential', run: () => ok('exit 0') }]);
-    h = await createPiHarness({ capabilities: [cap], script: steps(() => ({ tool: { name: 'fake_shell', args: { command: 'npm test' } } }), 6, { text: 'ran' }) });
+    h = await createPiHarness({ capabilities: [cap], script: steps(() => ({ tool: { name: 'fake_shell', args: { command: 'npm test' } } }), repeats, { text: 'ran' }) });
     const t = await h.run('Run npm test in the project folder using fake_shell');
     return { cap, t };
   };
@@ -97,23 +151,31 @@ describe('(c) the same shell-like command repeated (LU #334 shape)', () => {
     expect(t.status).toBe('completed');
   });
 
-  it('CURRENT: the stored reply repeats the tool output once per repeat call (it is not collapsed)', async () => {
-    const { t } = await run();
-    expect(t.reply.match(/exit 0/g)?.length).toBeGreaterThanOrEqual(2);
+  // Was it.fails (loopProgress). Flipped by ProgressGuard: the 3rd repeat is refused with a message, the 6th repeat ends the turn.
+  it('ProgressGuard: the 3rd repeat is refused with "you are repeating", the 6th ends the turn with cause progress_guard_no_progress', async () => {
+    const { cap, t } = await run(20);
+    expect(cap.callsTo('fake_shell')).toHaveLength(1);
+    expect(t.modelCalls.length).toBeLessThanOrEqual(8); // the tool request + the first call + 6 repeats
+    expect(JSON.stringify(t.modelCalls.flatMap((c) => c.messages))).toMatch(/you are repeating the same fake_shell call/);
+    expect(t.outcome).toMatchObject({ passed: false, cause: 'progress_guard_no_progress' });
+    expect(t.reply).toMatch(/NOT done: Pandesh stopped this turn because the same call \(fake_shell\) was repeated 6 times/);
   });
 
-  // loopProgress: three non-progress turns in a row (no new result, no mutation) end the loop.
-  it.fails('WANTED (loopProgress): three non-progress turns in a row end the turn', async () => {
-    const { t } = await run();
-    expect(t.modelCalls.length).toBeLessThanOrEqual(5);
-  });
+  it('ProgressGuard: the same command after a change is NOT a repeat (run npm test, fix, run npm test again)', async () => {
+    const cap = fakeCapability([{ name: 'fake_shell', risk: 'consequential', run: () => ok('exit 0') }, { name: 'fake_write', risk: 'consequential' }]);
+    let i = 0;
+    h = await createPiHarness({ capabilities: [cap], script: () => { const n = i++; return n === 0 ? OFFER_FAKE_TOOLS : [1, 3, 5, 7, 9, 11, 13].includes(n) ? { tool: { name: 'fake_shell', args: { command: 'npm test' } } } : n <= 14 ? { tool: { name: 'fake_write', args: { value: `fix ${n}` } } } : { text: 'All checked.' }; } });
+    const t = await h.run('Run npm test with fake_shell, fix what fails with fake_write, and run it again');
+    expect(eventTypes(t).has('progress_guard_stopped')).toBe(false);
+    expect(cap.callsTo('fake_write').length).toBeGreaterThanOrEqual(5);
+  }, 120_000);
 });
 
 describe('(d) ceilings and the unknown-tool streak', () => {
   it('CURRENT: 30 model calls end a turn that asks for one tool at a time (29 tools ran)', async () => {
     const cap = fakeCapability([{ name: 'fake_read', risk: 'read_only' }]);
     h = await createPiHarness({ capabilities: [cap], script: steps((n) => ({ tool: { name: 'fake_read', args: { path: `g${n}` } } }), 200) });
-    const t = await h.run('Read every file in the project folder and summarize it please');
+    const t = await withExplorationLimit(1000, () => h!.run('Read every file in the project folder and summarize it please'));
     expect(t.modelCalls).toHaveLength(30);
     expect(eventTypes(t).has('step_ceiling_reached')).toBe(true);
     expect(eventTypes(t).has('tool_refused_step_ceiling')).toBe(true);
@@ -122,7 +184,7 @@ describe('(d) ceilings and the unknown-tool streak', () => {
   it('CURRENT: 80 tool calls end a turn that asks for five tools at a time (17 model calls; the 80th is refused)', async () => {
     const cap = fakeCapability([{ name: 'fake_read', risk: 'read_only' }]);
     h = await createPiHarness({ capabilities: [cap], script: steps((n) => ({ tools: [1, 2, 3, 4, 5].map((k) => ({ name: 'fake_read', args: { path: `h${n}-${k}` } })) }), 200) });
-    const t = await h.run('Read every file in the project folder and summarize it please');
+    const t = await withExplorationLimit(1000, () => h!.run('Read every file in the project folder and summarize it please'));
     expect(t.modelCalls).toHaveLength(17);
     expect(cap.callsTo('fake_read')).toHaveLength(79);
     expect(eventTypes(t).has('model_call_refused_step_ceiling')).toBe(true);
