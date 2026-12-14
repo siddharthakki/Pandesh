@@ -225,6 +225,9 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     try { await comfyCheckpoints(); return null; } catch (error) { return boundedProviderMessage(error instanceof Error ? error.message : String(error), 'ComfyUI is not reachable'); }
   }
   let comfyStartedNote = '';
+  let lastStartedNote = '';
+  /** The "Pandesh started ComfyUI" note goes into the next result that reports, once. */
+  const takeStartedNote = () => { lastStartedNote = comfyStartedNote; comfyStartedNote = ''; return Boolean(lastStartedNote); };
 
   /** A folder inside the selected folder for this job's files ("saveTo"), or null when none was asked for. */
   function targetFolder(args: Record<string, unknown>, ctx: ToolExecutionContext): string | { error: string } | null {
@@ -315,7 +318,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     const bad = r.checks.filter((c) => !c.ok);
     return {
       status: 'succeeded', exitCode: 0, resultCategory: category,
-      output: [...(comfyStartedNote ? [comfyStartedNote] : []), ...lines, ...r.files.map((f) => `File: ${f}`), ...r.checks.map((c) => `${c.ok ? 'OK' : 'NOT AS ASKED'}: ${c.name}${c.detail ? ` (${c.detail})` : ''}`), r.vram, `artifactIds: ${r.artifactIds.join(', ')}`,
+      output: [...(takeStartedNote() ? [lastStartedNote] : []), ...lines, ...r.files.map((f) => `File: ${f}`), ...r.checks.map((c) => `${c.ok ? 'OK' : 'NOT AS ASKED'}: ${c.name}${c.detail ? ` (${c.detail})` : ''}`), r.vram, `artifactIds: ${r.artifactIds.join(', ')}`,
         'NOT VERIFIED: what the pictures show (technical check only: size and not blank); look at them with media_inspect before saying they match the request.', ...(bad.length ? [`${bad.length} check(s) did not pass: say so plainly.`] : [])].join('\n'),
       normalizedArguments: normalized,
       activity: { kind: 'image', title: title.slice(0, 120), artifactIds: r.artifactIds },
@@ -324,7 +327,6 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
   }
 
   async function runComfyGenerate(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
-    comfyStartedNote = '';
     const args = call.arguments ?? {};
     const prompt = typeof args.prompt === 'string' ? args.prompt.replace(/\s+/g, ' ').trim() : '';
     if (!prompt || prompt.length > MAX_PROMPT_CHARS) return failure('prompt must be 1-4000 characters', 'invalid_arguments');
@@ -334,7 +336,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     if (checkpoints.length === 0) return failure('ComfyUI reports no checkpoints; install one before generating', 'comfyui_no_checkpoints');
     const requested = typeof args.checkpoint === 'string' ? args.checkpoint.trim() : '';
     // The checkpoint must be one ComfyUI actually has. A model-invented name would fail deep inside the graph.
-    if (requested && !checkpoints.includes(requested)) return failure(`ComfyUI has no checkpoint named "${requested}". Installed: ${checkpoints.join(', ')}. Pick one of those (nothing is downloaded).`, 'comfyui_unknown_checkpoint');
+    if (requested && !checkpoints.includes(requested)) return failure(`${takeStartedNote() ? `${lastStartedNote} ` : ''}ComfyUI has no checkpoint named "${requested}". Installed: ${checkpoints.join(', ')}. Pick one of those (nothing is downloaded).`, 'comfyui_unknown_checkpoint');
     const checkpoint = requested || checkpoints[0];
     let width: number; let height: number; let steps: number; let cfg: number; let seed: number; let count: number; let denoise: number;
     try {
@@ -388,7 +390,6 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
 
   /** A saved ComfyUI workflow (API format) from the selected folder or ComfyUI's own workflows, with values set, checked, run. */
   async function runComfyWorkflow(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
-    comfyStartedNote = '';
     const args = call.arguments ?? {};
     const raw = typeof args.workflow === 'string' ? args.workflow.trim() : '';
     if (!raw) return failure('give the workflow file (an API-format .json in the selected folder)', 'invalid_arguments');
