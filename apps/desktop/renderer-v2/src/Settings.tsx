@@ -409,7 +409,8 @@ function UpdatesSection() {
 /** The user's global keys that stop or pause Pandesh while it operates the PC; says so when a key could not be registered. Read once, no polling. */
 function OperatorKeys(): React.ReactElement | null {
   const [keys, setKeys] = useState<Awaited<ReturnType<typeof api.getOperatorHotkeys>>>(null);
-  useEffect(() => { api.getOperatorHotkeys().then(setKeys).catch(() => undefined); }, []);
+  // An older host (or a test double) may not offer the call: then the block simply shows nothing.
+  useEffect(() => { if (typeof api.getOperatorHotkeys !== 'function') return; api.getOperatorHotkeys().then(setKeys).catch(() => undefined); }, []);
   if (!keys) return null;
   const rows = [{ what: 'Stop PC operation', ...keys.stop }, { what: 'Pause / resume PC operation', ...keys.pause }];
   return (
