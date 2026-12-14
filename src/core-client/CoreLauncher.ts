@@ -2,6 +2,7 @@ import * as childProcess from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveDataDir, resolvePaths } from '../../core/env/dataDir';
+import { maintainLogs } from '../../core/platform/logRotation';
 import { readDiscoveryRecord, type DiscoveryRecord } from '../../core/discovery/record';
 import { CORE_API_VERSION, type CoreInfo } from '../../core/shared/wireTypes';
 import { hashCoreBundle } from '../../core/runtime/coreBundle';
@@ -263,6 +264,7 @@ export class CoreLauncher {
       const logDir = path.join(this.dataDir, 'logs');
       fs.mkdirSync(logDir, { recursive: true });
       const logPath = path.join(logDir, 'core.log');
+      maintainLogs([logPath]); // a Core that is about to start has no log open: rotate by size, drop logs over 7 days old
       const fd = fs.openSync(logPath, 'a');
       stdioTargets = ['ignore', fd, fd];
     } catch (err) {

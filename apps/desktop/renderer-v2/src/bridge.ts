@@ -283,6 +283,8 @@ export interface DesktopApi {
   setupCall(path: string, method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<unknown>;
   /** Core's judgement of an attempt (outcome.state === 'verified' is the only "done and checked"). */
   getAttemptJudgement(attemptId: string): Promise<AttemptJudgement>;
+  /** Writes a sanitized diagnostics zip where the person chooses (nothing is sent anywhere). */
+  saveDiagnostics(): Promise<{ saved: boolean; path?: string }>;
   getTaskOverview(): Promise<{ tasks: TaskRow[]; queued: QueuedCommand[] }>;
   getAssistantBrief(options?: { external?: boolean }): Promise<Brief>;
   retryCoreConnection(): Promise<Snapshot | null>;

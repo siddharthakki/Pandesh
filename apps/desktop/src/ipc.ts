@@ -177,6 +177,7 @@ export const DESKTOP_CHANNELS = {
   createDefaultWorkspaceFolder: 'desktop:createDefaultWorkspaceFolder',
   setupCall: 'desktop:setupCall',
   getAttemptJudgement: 'desktop:getAttemptJudgement',
+  saveDiagnostics: 'desktop:saveDiagnostics',
   cancelTask: 'desktop:cancelTask',
   /** Pandesh: the context-aware Home brief and the Today briefing. */
   getAssistantBrief: 'desktop:getAssistantBrief',

@@ -334,6 +334,10 @@ function DiagnosticsSection({ snapshot, refresh, setNotice, onGo }: { snapshot: 
     setBusy(true); setNotice(null);
     try { setReport(await api.getDiagnosticsReport()); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { setBusy(false); }
   };
+  const saveBundle = async () => {
+    setBusy(true); setNotice(null);
+    try { const r = await api.saveDiagnostics(); if (r.saved) setNotice({ text: `Diagnostics saved to ${r.path}. Nothing was sent anywhere; look through it before you share it.` }); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { setBusy(false); }
+  };
   const copy = async () => {
     if (!report) return;
     try {
@@ -367,6 +371,7 @@ function DiagnosticsSection({ snapshot, refresh, setNotice, onGo }: { snapshot: 
         <div className="actions">
           <button type="button" className="btn small" disabled={busy} onClick={() => void load()}>{report ? 'Refresh report' : 'Show report'}</button>
           {report && <button type="button" className="btn small" onClick={() => void copy()}>Copy report</button>}
+          <button type="button" className="btn small" disabled={busy} onClick={() => void saveBundle()}>Save diagnostics</button>
           <button type="button" className="btn small" onClick={() => onGo('software')}>Ports and installed tools</button>
         </div>
         {report && <pre className="settings-report" tabIndex={0} aria-label="Diagnostics report text">{report}</pre>}

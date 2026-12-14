@@ -324,7 +324,7 @@ export function planDesktopInteraction(input: {
       return {
         mode: 'chat',
         requestedMode: 'baat_kar',
-        blockReason: 'Select a repository to create this file — Jarvis cannot write files without one.',
+        blockReason: 'Select a repository to create this file — Pandesh cannot write files without one.',
         needsWorkspace: true,
       };
     }

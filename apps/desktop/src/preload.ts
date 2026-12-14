@@ -250,6 +250,7 @@ const desktopApi = {
   createDefaultWorkspaceFolder: (): Promise<string> => ipcRenderer.invoke(DESKTOP_CHANNELS.createDefaultWorkspaceFolder),
   markSetupComplete: (done: boolean): Promise<{ setupCompletedAt: string | null }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.markSetupComplete, done),
+  saveDiagnostics: (): Promise<{ saved: boolean; path?: string }> => ipcRenderer.invoke(DESKTOP_CHANNELS.saveDiagnostics),
   getDashboard: (): Promise<Record<string, unknown>> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.getDashboard),
   getTaskOverview: (): Promise<{ tasks: Array<Record<string, any>>; queued: Array<Record<string, any>> }> =>
