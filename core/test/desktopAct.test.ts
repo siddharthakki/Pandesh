@@ -34,3 +34,17 @@ describe('desktop_act', () => {
     expect(r.output).toContain('NOT DONE');
   });
 });
+
+describe('desktop_act leaves the person\'s windows as they are (Qwen4 run v3b)', () => {
+  it('refuses Minimize / Maximize / Restore on any window without running anything; a dialog\'s Close still runs', async () => {
+    const scripts: string[] = [];
+    const adapter = adapterWith('clicked', scripts);
+    for (const element of ['Minimize', 'maximise', 'Restore Down']) {
+      const r = await adapter.run({ name: 'desktop_act', arguments: { action: 'click', window: 'Claude', element } }, { cwd: '.' } as never);
+      expect(r.resultCategory, element).toBe('window_frame_refused');
+    }
+    expect(scripts).toHaveLength(0);
+    await adapter.run({ name: 'desktop_act', arguments: { action: 'click', window: 'Save As', element: 'Close' } }, { cwd: '.' } as never);
+    expect(scripts).toHaveLength(1);
+  });
+});
