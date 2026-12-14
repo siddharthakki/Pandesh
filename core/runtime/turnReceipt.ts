@@ -15,6 +15,8 @@
  * engine's in-memory notes, so the receipt is the same whoever reads it later. No phrase lists decide anything here:
  * request text is parsed only for explicit paths and file names the user typed.
  */
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { classifyEffect, type JournalRef } from '../domain/toolJournal';
@@ -52,6 +54,8 @@ export interface TurnEvidence {
   externalActions: Array<{ tool: string; status: string; target?: string }>;
   approvals: Array<{ kind: string; status: string }>;
   deliverables?: { expected: string[]; present: string[]; missing: string[] };
+  /** Content fingerprint of each file the turn created or changed, taken when the receipt was built (review R.115). */
+  fileHashes?: Record<string, { sha256: string; size: number }>;
   unfinished: string[];
   model?: string;
   provider?: string;
@@ -287,6 +291,25 @@ export interface BuildReceiptInput {
   now?: () => Date;
 }
 
+const HASH_MAX_FILES = 25;
+const HASH_MAX_BYTES = 50 * 1024 * 1024;
+/** sha256 + size of a file, or null when it cannot be read (missing, too large, a folder). Bounded: never more than 50 MB. */
+export function fileFingerprint(p: string): { sha256: string; size: number } | null {
+  try {
+    const st = fs.statSync(p);
+    if (!st.isFile() || st.size > HASH_MAX_BYTES) return null;
+    return { sha256: crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'), size: st.size };
+  } catch { return null; }
+}
+function fingerprints(evidence: TurnEvidence): Record<string, { sha256: string; size: number }> | undefined {
+  const out: Record<string, { sha256: string; size: number }> = {};
+  for (const p of uniq([...evidence.filesCreated, ...evidence.filesModified]).filter((x) => path.win32.isAbsolute(x) || path.posix.isAbsolute(x)).slice(0, HASH_MAX_FILES)) {
+    const f = fileFingerprint(p);
+    if (f) out[p] = f;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** Builds the receipt from facts already recorded (deterministic part only; the scope judge runs later). */
 export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
   const evidence = collectTurnEvidence(input.db, input.attemptId, {
@@ -296,6 +319,8 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
     ...(input.provider ? { provider: input.provider } : {}),
     ...(input.durationMs !== undefined ? { durationMs: input.durationMs } : {}),
   });
+  const hashes = fingerprints(evidence);
+  if (hashes) evidence.fileHashes = hashes;
   const { extras, candidates } = partitionScope(evidence, input.requestText, input.attachments ?? []);
   const scope: ReceiptDimensions['scope'] = {
     result: extras.length ? 'exceeded' : candidates.length ? 'not_assessed' : 'within',

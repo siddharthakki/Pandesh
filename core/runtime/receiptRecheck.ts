@@ -6,11 +6,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
-import { getTurnReceipt, saveTurnReceipt, stateOf, type ReceiptDimensions, type TurnReceipt } from './turnReceipt';
+import { fileFingerprint, getTurnReceipt, saveTurnReceipt, stateOf, type ReceiptDimensions, type TurnReceipt } from './turnReceipt';
 
 export const RECHECK_TOOL = 'recheck';
 
-export interface RecheckDeps { exists?: (p: string) => boolean; sizeOf?: (p: string) => number | null }
+export interface RecheckDeps { exists?: (p: string) => boolean; sizeOf?: (p: string) => number | null; fingerprint?: (p: string) => { sha256: string; size: number } | null }
 
 export function recheckReceipt(db: CoreDatabase, attemptId: string, deps: RecheckDeps = {}): { receipt: TurnReceipt & { messageId: string | null }; changed: boolean; checked: number } | null {
   const current = getTurnReceipt(db, attemptId);
@@ -23,8 +23,12 @@ export function recheckReceipt(db: CoreDatabase, attemptId: string, deps: Rechec
   const rechecks = files.map((p) => {
     const there = exists(p);
     const size = there ? sizeOf(p) : null;
-    const name = `${there ? 'file is there' : 'file is missing'}: ${p}`;
-    return { tool: RECHECK_TOOL, name, ok: there && (size === null || size > 0), ...(there && size !== null ? { detail: `${size} bytes` } : {}) };
+    // Review R.115: when the receipt kept the file's fingerprint, the same bytes must still be there (same size is not enough).
+    const kept = current.evidence.fileHashes?.[p];
+    const now = there && kept ? (deps.fingerprint ?? fileFingerprint)(p) : null;
+    const changed = Boolean(kept && there && (!now || now.sha256 !== kept.sha256));
+    const name = `${!there ? 'file is missing' : changed ? 'file changed since the task' : kept ? 'file is there, unchanged' : 'file is there'}: ${p}`;
+    return { tool: RECHECK_TOOL, name, ok: there && !changed && (size === null || size > 0), ...(there && size !== null ? { detail: `${size} bytes` } : {}) };
   });
   const earlier = current.dimensions.correctness.checks.filter((c) => c.tool !== RECHECK_TOOL);
   const checks = [...earlier, ...rechecks];

@@ -167,6 +167,14 @@ describe('four-dimension receipt', () => {
     expect(r.state).toBe('VERIFIED');
   });
 
+  it('REVIEW R.115: the receipt keeps a fingerprint of every file the turn made or changed', () => {
+    const file = path.join(dir, 'made.txt'); fs.writeFileSync(file, 'hello');
+    const { att, build } = receiptFor(`Write hello into ${file}`);
+    journal(att.id, 'write_file', 'created', [{ kind: 'file', id: file, role: 'created' }]);
+    const r = build();
+    expect(r.evidence.fileHashes?.[file]).toEqual({ sha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824', size: 5 });
+  });
+
   it('states follow the worst dimension: failed, partial, blocked, unknown, cancelled; a corrected reply is not VERIFIED', () => {
     for (const [state, expected] of [['failed', 'FAILED'], ['partial', 'PARTIAL'], ['blocked', 'BLOCKED'], ['unknown', 'UNVERIFIED'], ['executed_unverified', 'UNVERIFIED']] as const) {
       const { build } = receiptFor('rename a.txt to b.txt', { state, cause: 'x', reason: 'y', checks: [] });

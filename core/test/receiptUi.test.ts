@@ -7,7 +7,7 @@ import { openCoreDatabase } from '../db/openCore';
 import type { CoreDatabase } from '../db/connection';
 import { createRequest } from '../domain/requests';
 import { createAttempt } from '../domain/attempts';
-import { buildTurnReceipt, getTurnReceipt, saveTurnReceipt, type TurnReceipt } from '../runtime/turnReceipt';
+import { buildTurnReceipt, fileFingerprint, getTurnReceipt, saveTurnReceipt, type TurnReceipt } from '../runtime/turnReceipt';
 import { recheckReceipt } from '../runtime/receiptRecheck';
 import { STATE_WORDS, dimensionLines, receiptReport, retryEligible, retrySummary, sanitizeReportText, showsReceipt, summaryLine } from '../shared/receiptView';
 import { openablePathFromReceipt } from '../../apps/desktop/src/host/receiptOpen';
@@ -62,6 +62,15 @@ describe('re-run checks', () => {
     const out = recheckReceipt(db, r.attemptId)!;
     expect(out.checked).toBe(1);
     expect(out.receipt.state).toBe('VERIFIED');
+  });
+  it('REVIEW R.115: a file replaced after the task with different bytes of the same size is caught', () => {
+    const file = path.join(dir, 'total.txt'); fs.writeFileSync(file, 'Total 17.60');
+    const r = stored([file], { evidence: { fileHashes: { [file]: fileFingerprint(file)! } } as never });
+    expect(recheckReceipt(db, r.attemptId)!.receipt.state).toBe('VERIFIED');
+    fs.writeFileSync(file, 'Total 99.99'); // same length, different content
+    const out = recheckReceipt(db, r.attemptId)!;
+    expect(out.receipt.state).toBe('PARTIAL');
+    expect(out.receipt.dimensions.correctness.checks.some((c) => /changed since the task/.test(c.name) && !c.ok)).toBe(true);
   });
   it('an unknown attempt has nothing to recheck', () => { expect(recheckReceipt(db, 'nope')).toBeNull(); });
 });

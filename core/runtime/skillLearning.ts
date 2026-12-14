@@ -19,7 +19,44 @@ import { getTurnReceipt, type TurnReceipt } from './turnReceipt';
 
 /** Tools that only help Pandesh work: never a step of a procedure. */
 export const NOT_A_STEP = new Set([...HELPER_TOOLS, 'update_plan', 'update_task_outcome', 'request_tools', 'capability_explain', 'declare_execution_plan', 'execution_plan_status', 'recall_execution', 'todo_write', 'mission_status']);
-export const MIN_DISTINCT_TOOLS = 3;
+/**
+ * Qualifying a procedure (review 2026-12-14, Q3: "remove three distinct tools as a mandatory condition"). A candidate must be
+ * meaningfully complex (QUALIFY_SCORE: a look-up counts 1, a change 2, a rich tool such as an Office, ComfyUI, Blender or n8n
+ * step 4 on its own) and parameterizable (at least one step takes inputs). Verified output, no unintended effects and a stable
+ * procedure are required separately (VERIFIED receipt, scope not exceeded, no failed changing step).
+ */
+export const QUALIFY_SCORE = 4;
+const RICH_TOOL = /^(?:create_office_document|office_|excel_|word_|powerpoint_|comfyui_|blender_|n8n_|image_generate|video_generate|media_create)/;
+export function procedureScore(steps: readonly WorkflowStep[]): number {
+  return steps.reduce((n, s) => n + (RICH_TOOL.test(s.tool) ? 4 : s.consequential || s.effect !== 'read' ? 2 : 1), 0);
+}
+export function qualifies(steps: readonly WorkflowStep[]): { ok: boolean; reason: string } {
+  const score = procedureScore(steps);
+  if (score < QUALIFY_SCORE) return { ok: false, reason: `not complex enough to keep (score ${score} of ${QUALIFY_SCORE})` };
+  if (!steps.some((s) => s.params.length > 0)) return { ok: false, reason: 'no step takes inputs, so nothing could be reused with new ones' };
+  return { ok: true, reason: `score ${score}` };
+}
+
+export type PolicyAnswer = 'yes' | 'review' | 'no';
+/**
+ * The learning policy table (review 2026-12-14, Q3). Per activity: may it be suggested with a card ("yes"), only kept as a draft
+ * for the owner to look at ("review"), or not learned ("no"); and may auto_low_risk promote it without asking.
+ *   read and summarize / new file in the folder / new copy at a new destination: suggest yes, auto yes (fresh destination only)
+ *   move files, modify or overwrite existing documents: suggest yes, auto review (asks)
+ *   delete, send, submit, change settings, run scripts or anything else that acts outside files: suggest review, auto no
+ *   missing evidence: not learned
+ * Learning never widens a permission: a learned skill asks for no capability (requires: []).
+ */
+export function learningPolicy(steps: readonly WorkflowStep[], receipt: TurnReceipt): { suggest: PolicyAnswer; auto: PolicyAnswer; reason: string } {
+  const ev = receipt.evidence;
+  if (!ev || !Array.isArray(ev.filesCreated) || !Array.isArray(ev.filesModified) || !Array.isArray(ev.externalActions)) return { suggest: 'no', auto: 'no', reason: 'the receipt has no evidence' };
+  const fileSteps = steps.filter((s) => LOW_RISK_FILE_TOOLS.has(s.tool)).length;
+  if (fileSteps > 0 && ev.filesCreated.length + ev.filesModified.length === 0) return { suggest: 'no', auto: 'no', reason: 'file steps left no recorded file (missing evidence)' };
+  const actsOutside = steps.some((s) => s.consequential && !LOW_RISK_FILE_TOOLS.has(s.tool)) || ev.externalActions.length > 0;
+  if (actsOutside) return { suggest: 'review', auto: 'no', reason: 'it deletes, sends, submits, changes settings or runs something' };
+  if (steps.some((s) => s.tool === 'move_file') || ev.filesModified.length > 0) return { suggest: 'yes', auto: 'review', reason: 'it moves or changes existing files' };
+  return { suggest: 'yes', auto: 'yes', reason: 'it reads and makes new files only' };
+}
 /** Build 324 (independent review): 12 cut longer procedures short. */
 export const MAX_STEPS = 30;
 /** Share of a learned skill's steps the turn must have done, in order, for the skill to count as APPLIED (not just selected). */
@@ -137,7 +174,10 @@ export function learnFromAttempt(input: LearnInput): LearnOutcome {
   if (rows.some((r) => r.status !== 'succeeded' && (r.effect !== 'read' || isConsequentialTool(r.toolName)) && !NOT_A_STEP.has(r.toolName))) return no('a changing step failed or was declined');
   const steps = stepsOf(rows, receipt);
   if (input.explicit && steps.length === 0) return no('that turn used no tool, so there is no procedure to keep');
-  if (!input.explicit && new Set(steps.map((s) => s.tool)).size < MIN_DISTINCT_TOOLS) return no(`fewer than ${MIN_DISTINCT_TOOLS} distinct tools`);
+  const qualified = qualifies(steps);
+  if (!input.explicit && !qualified.ok) return no(qualified.reason);
+  const policy = learningPolicy(steps, receipt);
+  if (policy.suggest === 'no') return no(policy.reason);
   if (learnedAttemptIds(input.dataDir).has(input.attemptId)) return no('this attempt was already learned');
   const now = input.now ?? new Date();
   const day = getMetadata<{ day: string; count: number }>(input.db, DAILY_KEY);
@@ -152,8 +192,9 @@ export function learnFromAttempt(input: LearnInput): LearnOutcome {
   let promotion: LearnOutcome['promotion'] = 'none';
   if (!input.explicit && save.location === 'draft' && (mode === 'suggest' || mode === 'auto_low_risk')) {
     const draft = listLearned(input.dataDir).find((l) => l.id === save.id && l.location === 'draft');
-    if (mode === 'auto_low_risk' && isLowRisk(steps, receipt, input.workspaceRoot)) promotion = 'auto';
-    else if (draft && draft.workflow.promotion.offers < MAX_OFFERS) promotion = 'card';
+    if (mode === 'auto_low_risk' && policy.auto === 'yes' && isLowRisk(steps, receipt, input.workspaceRoot)) promotion = 'auto';
+    // "review" activities are kept as a draft for the Skills page; only "yes" activities get a card.
+    else if (policy.suggest === 'yes' && draft && draft.workflow.promotion.offers < MAX_OFFERS) promotion = 'card';
   }
   return { learned: true, reason: save.detail, mode, save, promotion, steps };
 }

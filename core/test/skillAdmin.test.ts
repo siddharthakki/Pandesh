@@ -24,7 +24,7 @@ function receipt(attemptId: string, conversationId: string | null, state: TurnRe
   return {
     schemaVersion: 1, attemptId, requestId: null, conversationId, state, judgedState: 'verified', cause: 'ok', reason: state === 'VERIFIED' ? 'ok' : 'it was not confirmed', judgedAt: new Date().toISOString(),
     dimensions: { completion: { result: 'met', reason: 'ok' }, correctness: { result: 'confirmed', checks }, scope: { result: 'within', extras: [], pending: [] }, honesty: { result: 'consistent', withheldClaims: 0, leadLine: false } },
-    evidence: { objective: '', toolCalls: [], filesRead: [], filesCreated: [], filesModified: [], appsTouched: [], externalActions: [], approvals: [], unfinished: [], model: 'fake-model', provider: 'local' },
+    evidence: { objective: '', toolCalls: [], filesRead: [], filesCreated: ['C:\\ws\\notes.txt', 'C:\\ws\\backup\\notes.txt'], filesModified: [], appsTouched: [], externalActions: [], approvals: [], unfinished: [], model: 'fake-model', provider: 'local' },
   };
 }
 
@@ -67,10 +67,10 @@ describe('the catalog groups every kind of skill', () => {
     const learned = await learnedSkill();
     userSkill('my-own-skill');
     userSkill('from-elsewhere', 'source: https://example.org/skills/x\n');
-    const draft = turn('Sort the photos by date into folders', [['list_directory', 'succeeded', 'read'], ['move_file', 'succeeded', 'modified'], ['create_note', 'succeeded', 'created']]);
+    const draft = turn('Sort the photos by date into folders', [['list_directory', 'succeeded', 'read', { path: 'photos' }], ['move_file', 'succeeded', 'modified'], ['create_note', 'succeeded', 'created']]);
     const suggested = learnFromAttempt({ db, dataDir: dir, attemptId: draft.attemptId, requestText: 'Sort the photos by date into folders', receipt: receipt(draft.attemptId, draft.conversationId), local: true, chief: true, model: 'm' }).save!.id;
     userSkill('switched-off'); expect(setEnabled(dir, 'switched-off', false).ok).toBe(true);
-    const bad = await learnedSkill('Convert the quarterly spreadsheet into charts and slides', [['read_file', 'succeeded', 'read'], ['create_office_document'], ['export_chart']]);
+    const bad = await learnedSkill('Convert the quarterly spreadsheet into charts and slides', [['read_file', 'succeeded', 'read', { filePath: 'q.xlsx' }], ['create_office_document'], ['export_chart']]);
     for (let i = 0; i < 2; i++) settleSkillUses({ db, dataDir: dir, skillIds: [bad], attemptId: turn('x y z', []).attemptId, state: 'FAILED' });
 
     const rows = await catalog();

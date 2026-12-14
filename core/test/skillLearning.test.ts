@@ -10,7 +10,7 @@ import { createConversation } from '../domain/conversations';
 import { createRequest } from '../domain/requests';
 import { createAttempt } from '../domain/attempts';
 import { getSkillLearningMode, setSkillLearningMode } from '../domain/skillLearningMode';
-import { DAILY_CAP, acceptPromotion, learnFromAttempt, orderedMatch, promotionCardText, recordOffer, settleSkillUses, skillLifecycle, stepsOf } from '../runtime/skillLearning';
+import { DAILY_CAP, acceptPromotion, learnFromAttempt, learningPolicy, orderedMatch, promotionCardText, recordOffer, settleSkillUses, skillLifecycle, stepsOf } from '../runtime/skillLearning';
 
 import type { TurnReceipt } from '../runtime/turnReceipt';
 import { saveTurnReceipt } from '../runtime/turnReceipt';
@@ -33,7 +33,7 @@ function receipt(attemptId: string, state: TurnReceipt['state'] = 'VERIFIED', ov
     dimensions: {
       completion: { result: 'met', reason: 'ok' }, correctness: { result: 'confirmed', checks }, scope: { result: 'within', extras: [], pending: [] }, honesty: { result: 'consistent', withheldClaims: 0, leadLine: false },
     },
-    evidence: { objective: '', toolCalls: [], filesRead: [], filesCreated: [], filesModified: [], appsTouched: [], externalActions: [], approvals: [], unfinished: [], ...over },
+    evidence: { objective: '', toolCalls: [], filesRead: [], filesCreated: ['C:\\ws\\notes.txt', 'C:\\ws\\backup\\notes.txt'], filesModified: [], appsTouched: [], externalActions: [], approvals: [], unfinished: [], ...over },
   };
 }
 
@@ -93,20 +93,24 @@ describe('learning gates', () => {
     expect(out.reason).toContain(state);
     expect(listLearned(dir)).toHaveLength(0);
   });
-  it('does not learn from fewer than three distinct tools, a cloud turn, a delegated turn or a missing receipt', () => {
+  it('REVIEW Q3: qualifies by complexity and inputs, not three distinct tools; never from a cloud, delegated or receipt-less turn', () => {
     const two = turn(REQ, THREE.slice(0, 2));
-    expect(learn(two.attemptId).reason).toMatch(/fewer than 3/);
+    expect(learn(two.attemptId).reason).toMatch(/not complex enough/); // a look-up and one write: score 3
     const same = turn(REQ, [['write_file'], ['write_file'], ['write_file'], ['write_file']]);
-    expect(learn(same.attemptId).reason).toMatch(/fewer than 3/);
+    expect(learn(same.attemptId).reason).toMatch(/not complex enough/); // exact retries collapse to one step
     const helpers = turn(REQ, [['find_skill', 'succeeded', 'read'], ['read_skill', 'succeeded', 'read'], ['memory_recall', 'succeeded', 'read'], ['write_file'], ['copy_file']]);
-    expect(learn(helpers.attemptId).reason).toMatch(/fewer than 3/);
+    expect(learn(helpers.attemptId).reason).toMatch(/no step takes inputs/);
+    // One rich step with inputs is a procedure worth keeping (one tool, one distinct tool).
+    const rich = turn('Build the quarterly workbook from the template', [['create_office_document', 'succeeded', 'created', { template: 'x', outputPath: 'y', sheets: [] }]]);
+    expect(learn(rich.attemptId, { requestText: 'Build the quarterly workbook from the template' }).learned).toBe(true);
+    const richId = listLearned(dir).map((l) => l.id);
     const t = turn(REQ, THREE);
     expect(learn(t.attemptId, { local: false }).reason).toBe('cloud turn');
     expect(learn(t.attemptId, { chief: false }).reason).toBe('not the main assistant');
     expect(learn(t.attemptId, { receipt: null }).reason).toMatch(/missing/);
     const delegated = turn(REQ, [...THREE, ['write_file', 'succeeded', 'created', {}, 'coding']]);
     expect(learn(delegated.attemptId).reason).toMatch(/delegated/);
-    expect(listLearned(dir)).toHaveLength(0);
+    expect(listLearned(dir).map((l) => l.id)).toEqual(richId); // only the rich one-step procedure
   });
   it('does not learn when a changing step failed, or an approval was declined', () => {
     const failed = turn(REQ, [...THREE, ['move_file', 'failed', 'modified']]);
@@ -126,7 +130,7 @@ describe('learning gates', () => {
   it('writes at most the daily number of skills', () => {
     for (let i = 0; i < DAILY_CAP + 2; i++) {
       const text = `Process batch number ${i} with unique words alpha${i} beta${i} gamma${i}`;
-      const t = turn(text, [[`uniq_a_${i}`], [`uniq_b_${i}`], [`uniq_c_${i}`]]);
+      const t = turn(text, [[`uniq_a_${i}`, 'succeeded', 'read', { p: 'x' }], [`uniq_b_${i}`, 'succeeded', 'read', { p: 'x' }], [`uniq_c_${i}`, 'succeeded', 'read', { p: 'x' }], [`uniq_d_${i}`, 'succeeded', 'read', { p: 'x' }]]);
       learn(t.attemptId, { requestText: text });
     }
     expect(listLearned(dir)).toHaveLength(DAILY_CAP);
@@ -183,7 +187,7 @@ describe('dedupe and versions', () => {
   });
   it('a different task is a different draft', () => {
     const a = turn(REQ, THREE); const first = learn(a.attemptId);
-    const b = turn('Summarize my open invoices', [['gmail_search', 'succeeded', 'read'], ['document_read', 'succeeded', 'read'], ['create_note', 'succeeded', 'created']]);
+    const b = turn('Summarize my open invoices', [['gmail_search', 'succeeded', 'read', { query: 'x' }], ['document_read', 'succeeded', 'read', { id: 'x' }], ['create_note', 'succeeded', 'created', { title: 'x' }]]);
     expect(learn(b.attemptId, { requestText: 'Summarize my open invoices' }).save?.id).not.toBe(first.save!.id);
     expect(listLearned(dir)).toHaveLength(2);
   });
@@ -237,12 +241,14 @@ describe('learning modes', () => {
   });
   it('auto_low_risk still asks when a step is external, consequential, or leaves the folder', () => {
     setSkillLearningMode(db, 'auto_low_risk', 'test');
-    const mail = turn('Send the weekly summary mail', [['list_directory', 'succeeded', 'read'], ['write_file'], ['gmail_send_draft', 'succeeded', 'created']]);
-    expect(learn(mail.attemptId, { requestText: 'Send the weekly summary mail' }).promotion).toBe('card');
+    const mail = turn('Send the weekly summary mail', [['list_directory', 'succeeded', 'read', { path: 'ws' }], ['write_file'], ['gmail_send_draft', 'succeeded', 'created']]);
+    // Policy table: sending is "review": kept as a draft for the Skills page, never a card, never automatic.
+    const sent = learn(mail.attemptId, { requestText: 'Send the weekly summary mail' });
+    expect({ learned: sent.learned, promotion: sent.promotion }).toEqual({ learned: true, promotion: 'none' });
     const outside = turn(REQ, THREE);
     expect(learn(outside.attemptId, { receipt: receipt(outside.attemptId, 'VERIFIED', { filesCreated: [path.join(os.tmpdir(), 'elsewhere.txt')] }) }).promotion).toBe('card');
     const external = turn('Archive the notes folder somewhere', THREE);
-    expect(learn(external.attemptId, { requestText: 'Archive the notes folder somewhere', receipt: receipt(external.attemptId, 'VERIFIED', { externalActions: [{ tool: 'x', status: 'succeeded' }] }) }).promotion).toBe('card');
+    expect(learn(external.attemptId, { requestText: 'Archive the notes folder somewhere', receipt: receipt(external.attemptId, 'VERIFIED', { externalActions: [{ tool: 'x', status: 'succeeded' }] }) }).promotion).toBe('none'); // acts outside files: draft for review only
     const noFolder = turn('Another unrelated request about spreadsheets and charts', THREE);
     expect(learn(noFolder.attemptId, { requestText: 'Another unrelated request about spreadsheets and charts', workspaceRoot: null }).promotion).toBe('card');
   });
@@ -254,6 +260,18 @@ describe('learning modes', () => {
     const r = receipt(unjudged.attemptId, 'VERIFIED', { filesCreated: [path.join(ws, 'notes.txt')] });
     r.dimensions.scope = { result: 'not_assessed', extras: [], pending: [{ id: 'a1', kind: 'action', tool: 'x', target: '' }] };
     expect(learn(unjudged.attemptId, { requestText: 'Write the notes and copy them somewhere tidy', receipt: r }).promotion).toBe('card');
+  });
+  it('REVIEW Q3: the learning policy table, row by row', () => {
+    const step = (tool: string, effect = 'created', consequential = true) => ({ tool, params: [{ name: 'p', kind: 'string' }], effect, consequential, checks: [] });
+    const r = (over: Partial<TurnReceipt['evidence']> = {}) => receipt('x', 'VERIFIED', over);
+    expect(learningPolicy([step('read_file', 'read', false)], r({ filesCreated: [] }))).toMatchObject({ suggest: 'yes', auto: 'yes' }); // read and summarize
+    expect(learningPolicy([step('read_file', 'read', false), step('write_file')], r())).toMatchObject({ suggest: 'yes', auto: 'yes' }); // new report, fresh destination
+    expect(learningPolicy([step('move_file', 'modified')], r({ filesCreated: [], filesModified: ['C:\\ws\\a.txt'] }))).toMatchObject({ suggest: 'yes', auto: 'review' }); // move
+    expect(learningPolicy([step('write_file')], r({ filesCreated: [], filesModified: ['C:\\ws\\a.docx'] }))).toMatchObject({ suggest: 'yes', auto: 'review' }); // overwrite existing
+    expect(learningPolicy([step('delete_file', 'modified')], r({ filesCreated: [] }))).toMatchObject({ suggest: 'review', auto: 'no' }); // delete
+    expect(learningPolicy([step('gmail_send_draft')], r({ filesCreated: [] }))).toMatchObject({ suggest: 'review', auto: 'no' }); // send
+    expect(learningPolicy([step('run_command', 'other')], r({ filesCreated: [] }))).toMatchObject({ suggest: 'review', auto: 'no' }); // scripts
+    expect(learningPolicy([step('write_file')], r({ filesCreated: [] }))).toMatchObject({ suggest: 'no', auto: 'no' }); // missing evidence
   });
   it('rejects an unknown mode', () => {
     expect(() => setSkillLearningMode(db, 'wild' as never, 'test')).toThrow();
