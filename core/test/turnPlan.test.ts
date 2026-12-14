@@ -58,5 +58,6 @@ describe('a plan the model never ticked off, under work Core verified (clean rep
     expect(workVerifiedComplete([{ tool: 'blender_run', status: 'completed', result: v(true) }, { tool: 'blender_run', status: 'failed' }], isC, verificationOf)).toBe(false);
     expect(workVerifiedComplete([{ tool: 'blender_run', status: 'completed', result: {} }], isC, verificationOf)).toBe(false);
     expect(workVerifiedComplete([{ tool: 'read_file', status: 'completed', result: v(true) }], isC, verificationOf)).toBe(false);
+    expect(workVerifiedComplete([{ tool: 'blender_run', status: 'completed', result: v(true) }, { tool: 'update_task_outcome', status: 'completed', result: {} }], (x) => isC(x) || x === 'update_task_outcome', verificationOf)).toBe(true);
   });
 });
