@@ -266,6 +266,29 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
    * ComfyUI's own record, outputs recorded as artifacts and copied into the folder asked for, each file checked, and
    * ComfyUI's models unloaded afterwards when nothing else is queued (the GPU goes back to the chat model).
    */
+  /** The exact graph of the last ComfyUI job in each conversation, for comfyui_save_workflow. */
+  const lastWorkflow = new Map<string, { workflow: Record<string, unknown>; title: string }>();
+
+  /**
+   * Writes the graph that really ran (creative run cs12 2026-12-14: asked to "save the workflow you used", the model wrote
+   * an invented editor-format file by hand, which comfyui_run_workflow then refused, so the replay never used it).
+   */
+  async function runComfySaveWorkflow(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
+    const last = lastWorkflow.get(ctx.correlationId ?? 'default');
+    if (!last) return failure('no ComfyUI picture was made in this conversation yet: make one first (comfyui_generate_image), then save its workflow', 'comfyui_no_workflow');
+    const raw = typeof call.arguments?.path === 'string' ? call.arguments.path.trim() : '';
+    if (!raw || !ctx.cwd) return failure('give the .json file to write, in the selected folder (path)', 'invalid_arguments');
+    const file = path.resolve(ctx.cwd, raw.replace(/(?:\.json)?$/i, '.json'));
+    if (!file.toLowerCase().startsWith(path.resolve(ctx.cwd).toLowerCase() + path.sep)) return failure(`${file} is outside the selected folder`, 'invalid_arguments');
+    // A file there that is a real API workflow is kept unless overwrite is asked; anything else there (a hand-written guess) is replaced.
+    if (fs.existsSync(file) && call.arguments?.overwrite !== true && typeof parseApiWorkflow(fs.readFileSync(file, 'utf8')) === 'object') return failure(`${path.basename(file)} already holds a ComfyUI workflow; pass overwrite: true to replace it`, 'comfyui_workflow_exists');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(last.workflow, null, 2));
+    const nodes = Object.entries(last.workflow as Record<string, { class_type?: string; inputs?: Record<string, unknown> }>);
+    const keys = nodes.flatMap(([id, n]) => Object.entries(n.inputs ?? {}).filter(([k, v]) => !Array.isArray(v) && /^(?:text|seed|steps|cfg|width|height|denoise|ckpt_name|batch_size|image)$/.test(k)).map(([k]) => `${id}.${k} (${n.class_type})`));
+    return { status: 'succeeded', exitCode: 0, resultCategory: 'comfyui_workflow_saved', output: `Saved the exact ComfyUI workflow of the last picture ("${last.title.slice(0, 80)}") as ${file} (API format, ${nodes.length} nodes).\nFile: ${file}\nReplay it with comfyui_run_workflow {workflow: "${path.relative(ctx.cwd, file).replace(/\\\\/g, '/')}", set: {...}}; values you can set: ${keys.join(', ')}.` };
+  }
+
   async function executeComfy(r: ComfyRun, ctx: ToolExecutionContext): Promise<{ ok: true; artifactIds: string[]; files: string[]; checks: Array<{ name: string; ok: boolean; detail?: string }>; vram: string } | { ok: false; message: string; category: string; kind?: string }> {
     const mem = gpuMemory();
     const need = neededMiB(r.job.checkpoint, r.job.width, r.job.height);
@@ -314,6 +337,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       } else files.push(saved);
     }
     const l2 = readJobLedger(jobLedgerFile); if (l2[promptId]) { l2[promptId].artifactId = artifactIds[0] ?? 'collected'; writeJobLedger(jobLedgerFile, l2); }
+    lastWorkflow.set(ctx.correlationId ?? 'default', { workflow: JSON.parse(JSON.stringify(r.workflow)) as Record<string, unknown>, title: job.prompt });
     const checks = checkImageOutputs(files.filter((f) => f.toLowerCase().endsWith('.png')), r.want);
     for (const f of files.filter((x) => !x.toLowerCase().endsWith('.png'))) checks.push({ name: `${path.basename(f)} is on disk`, ok: fs.existsSync(f) && fs.statSync(f).size > 1000, detail: fs.existsSync(f) ? `${fs.statSync(f).size} bytes` : 'missing' });
     const freed = await freeComfyMemory(comfyBase!);
@@ -431,6 +455,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     const args = call.arguments ?? {};
     const raw = typeof args.workflow === 'string' ? args.workflow.trim() : '';
     if (!raw) return failure('give the workflow file (an API-format .json in the selected folder)', 'invalid_arguments');
+    if (/^[{[]/.test(raw)) return failure('workflow is the PATH of a saved .json file, not the JSON itself. Save the graph of a picture made in this chat with comfyui_save_workflow, then run that file', 'invalid_arguments');
     const notReady = await comfyReady();
     if (notReady) return failure(notReady, 'comfyui_unavailable');
     const file = path.resolve(ctx.cwd ?? comfyOutputDir, raw);
@@ -710,6 +735,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     if (call.name === 'comfyui_generate_image') return runComfyGenerate(call, ctx);
     if (call.name === 'comfyui_resume_jobs') return runComfyResume(call, ctx);
     if (call.name === 'comfyui_run_workflow') return runComfyWorkflow(call, ctx);
+    if (call.name === 'comfyui_save_workflow') return runComfySaveWorkflow(call, ctx);
     // image_generate needs the Image Studio app. Without it (not running and none registered to start), the same request runs
     // directly on ComfyUI (creative run cs1b 2026-12-14: Studio's start-up matched the ComfyUI service, started it, and waited
     // 180 s for a Studio that never came).
@@ -869,6 +895,11 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
           },
           required: ['prompt'],
         },
+      },
+      {
+        name: 'comfyui_save_workflow',
+        description: 'Save the exact ComfyUI workflow (API format) of the last picture made in this conversation as a .json in the selected folder, for comfyui_run_workflow to replay with other values. Use this when the person asks to keep or reuse "the workflow"; never write a workflow file by hand. Asks the user first.',
+        parameters: { type: 'object', properties: { path: { type: 'string', description: 'The .json file to write, in the selected folder.' }, overwrite: { type: 'boolean' } }, required: ['path'] },
       },
       {
         name: 'comfyui_run_workflow',

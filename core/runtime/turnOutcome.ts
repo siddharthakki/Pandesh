@@ -132,6 +132,7 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   'blender_run',
   'blender_resume_jobs',
   'comfyui_run_workflow',
+  'comfyui_save_workflow',
   'comfyui_resume_jobs',
 ]);
 
