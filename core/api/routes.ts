@@ -26,6 +26,7 @@ import { registerAgentRoutes } from './agentRoutes';
 import { registerMissionRoutes } from './missionRoutes';
 import { registerRoutineGrantRoutes } from './routineGrantRoutes';
 import { registerToolHubRoutes } from './toolHubRoutes';
+import { registerModelSelectionRoutes, modelSelectionFor } from './modelSelectionRoutes';
 import { registerSecondBrainRoutes } from './secondBrainRoutes';
 import { registerProcessRoutes } from './processRoutes';
 import { registerProjectPortsRoutes } from './projectPortsRoutes';
@@ -608,6 +609,8 @@ export function buildRouter(
   registerRoutineGrantRoutes(router);
   // --- Tools, Skills & MCP hub (core/api/toolHubRoutes.ts) ---
   registerToolHubRoutes(router, { registry: capabilities, connectors, dataDir: bridge?.dataDir ?? null });
+  // The one model selection service (core/runtime/modelSelection.ts): voice, header, tray, chat, Settings all call it.
+  registerModelSelectionRoutes(router, { broadcaster, dataDir: bridge?.dataDir ?? null });
   // --- Second Brain: search, inspector, timeline, graph, correct/forget (core/api/secondBrainRoutes.ts) ---
   registerSecondBrainRoutes(router);
   // --- Visual Execution: processes Pandesh started, live-verified (core/api/processRoutes.ts) ---
@@ -1284,6 +1287,11 @@ export function buildRouter(
         const defaults = executor?.contextDefaults();
         // Phase 2b: an optional specialist agent; its effective scope is frozen with the request, atomically.
         const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : null;
+        // The model selection service's answer (task > conversation > default) applies only when the request names no model
+        // itself: an explicit per-request model, a selection record or Auto routing is never overridden.
+        const serviceModel = !selection && body.requestedModel == null && !wantsAutoRouting && body.autoSelectModel !== true
+          ? modelSelectionFor(ctx.db, { broadcaster, dataDir: bridge?.dataDir ?? null }).effectiveRef({ conversationId: (body.conversationId as string) ?? null })
+          : null;
         const result = ctx.db.transaction(() => { const submitted = submitRequest(ctx.db, {
           clientId: ctx.clientId,
           currentMessage: requireString(body, 'currentMessage'),
@@ -1294,10 +1302,10 @@ export function buildRouter(
           repositoryId: (body.repositoryId as string) ?? null,
           repositoryLocationId: (body.repositoryLocationId as string) ?? null,
           requestedProvider: (body.requestedProvider as string) ?? null,
-          requestedModel: (body.requestedModel as string) ?? null,
+          requestedModel: (body.requestedModel as string) ?? serviceModel,
           workspaceRoot: (body.workspaceRoot as string) ?? null,
           selectedProvider: wantsAutoRouting ? null : selection?.selectedProvider ?? (body.requestedProvider as string) ?? defaults?.selectedProvider,
-          selectedModel: wantsAutoRouting ? null : selection?.selectedModel ?? (body.requestedModel as string) ?? defaults?.selectedModel,
+          selectedModel: wantsAutoRouting ? null : selection?.selectedModel ?? (body.requestedModel as string) ?? serviceModel ?? defaults?.selectedModel,
           modelSelection: selection,
           installedModelsCatalog,
           ...(measuredRouting ? { measuredRouting } : {}),

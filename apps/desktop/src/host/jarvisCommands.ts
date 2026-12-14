@@ -11,22 +11,26 @@
  * mode in VS Code" or "can you use a deeper voice in the video" are never taken as one.
  */
 
+import { modelQueryTokens } from '../../../../core/shared/modelQueryTokens';
+export { modelQueryTokens };
+
 export type JarvisCommand =
   | { kind: 'switch_model'; target: 'local' }
   | { kind: 'switch_model'; target: 'named'; query: string }
   | { kind: 'switch_voice'; voice: string }
+  /** "which model are you using" / "model status": spoken from the model selection service. */
+  | { kind: 'model_status' }
+  /** "switch back" / "previous model". */
+  | { kind: 'model_restore' }
+  /** The answer to "Do you mean A or B?" (set by the host while a question is pending, never parsed from text). */
+  | { kind: 'model_answer'; text: string }
   | { kind: 'normal_voice' }
   | { kind: 'persona'; on: boolean }
   /** Build 291: "restart Voice Studio" (also "start Voice Studio", "voice studio isn't working, restart it"). */
   | { kind: 'restart_voice_studio'; restart: boolean };
 
 /** Model families a bare "switch to X" may name; anything else needs "model" or "brain" in the sentence. */
-const MODEL_FAMILIES = ['qwen', 'gemma', 'llama', 'mistral', 'phi', 'deepseek', 'gpt-oss', 'glm', 'granite', 'nemotron', 'olmo', 'smollm', 'hermes'];
-
-const NUMBER_WORDS: Record<string, string> = {
-  one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9', ten: '10',
-  eleven: '11', twelve: '12', thirteen: '13', fourteen: '14', fifteen: '15', sixteen: '16', twenty: '20', thirty: '30', seventy: '70',
-};
+const MODEL_FAMILIES = ['strata', 'ollama', 'qwen', 'gemma', 'llama', 'mistral', 'phi', 'deepseek', 'gpt-oss', 'glm', 'granite', 'nemotron', 'olmo', 'smollm', 'hermes'];
 
 const NORMAL_VOICE = /^(?:normal|default|usual|regular|old|own|standard|original|piper)$/;
 
@@ -86,6 +90,13 @@ export function parseJarvisCommand(text: string): JarvisCommand | null {
   m = /^(?:use|speak with|talk with|speak in|talk in) (?:the |your )?(.+?) voice$/.exec(s);
   if (m) return parseVoiceName(m[1]);
 
+  // Model: status and switch back (before the named switch: "switch back to the previous model" is not a model called previous).
+  if (/^(?:(?:which|what) (?:model|brain) (?:are you|is) (?:using|running|on|active|selected|loaded)(?: now| right now| at the moment)?|(?:what(?:'s| is)) your (?:model|brain)(?: now| right now)?|model status|(?:which|what) model(?: is this)?)$/.test(s)) return { kind: 'model_status' };
+  if (/^(?:switch|go|change|swap) back$/.test(s)
+    || /^(?:switch|go|change|swap) back to (?:the |your )?(?:previous|last|earlier|former|old)(?: one| model| brain)?$/.test(s)
+    || /^(?:use|restore) (?:the |your )?(?:previous|last|earlier|former) (?:one|model|brain)$/.test(s)
+    || /^(?:previous|last) model$/.test(s)) return { kind: 'model_restore' };
+
   // Model.
   m = /^(?:switch|change|swap|set) (?:your |the )?(?:brain|model|mind) (?:to|over to) (.+)$/.exec(s);
   const explicitModel = Boolean(m);
@@ -102,22 +113,6 @@ export function parseJarvisCommand(text: string): JarvisCommand | null {
   if (!target || (!family && !explicitModel && !saidModel)) return null;
   if (target.split(' ').length > 5) return null;
   return { kind: 'switch_model', target: 'named', query: target };
-}
-
-/** "gemma twelve b" / "Gemma 12 B" -> ["gemma", "12b"]. */
-export function modelQueryTokens(query: string): string[] {
-  const words = query.toLowerCase().replace(/[^a-z0-9.\s-]/g, ' ').split(/[\s-]+/).filter(Boolean)
-    .map((w) => NUMBER_WORDS[w] ?? w);
-  const out: string[] = [];
-  for (let i = 0; i < words.length; i += 1) {
-    const w = words[i];
-    const next = words[i + 1];
-    if (/^\d+(?:\.\d+)?$/.test(w) && next === 'b') { out.push(`${w}b`); i += 1; continue; }
-    // "twenty six" -> 26
-    if (/^[2-9]0$/.test(w) && next && /^[1-9]$/.test(next)) { words[i + 1] = String(Number(w) + Number(next)); continue; }
-    out.push(w);
-  }
-  return out;
 }
 
 /**

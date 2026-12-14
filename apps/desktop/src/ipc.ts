@@ -745,6 +745,8 @@ export interface DesktopSnapshot {
   installedModels: string[];
   /** Build 249: Core's model choices on every configured local engine (null until Core answered). The menu is built from these. */
   modelChoices?: DesktopModelChoices | null;
+  /** The model Core's selection service is verifying/loading for a switch right now (the menu shows it as loading). */
+  modelLoading?: string | null;
   /** Free cloud providers, verified free model pools and selection. Off by default. */
   cloud?: DesktopCloudState;
   /** Provider for the next submit (default ollama). Active attempt uses frozen context. */

@@ -2,6 +2,8 @@ import * as crypto from 'node:crypto';
 import { WebSocket } from 'ws';
 import type { CoreConnectionState, CoreConnectionStatus } from './ConnectionState';
 import type { TaskOverviewRow } from '../../core/domain/taskOverview';
+import type { ResolveResult as ModelResolveWire, SelectResult as ModelSelectResultWire, SelectionStatus as ModelSelectionStatusWire } from '../../core/runtime/modelSelection';
+export type { ModelResolveWire, ModelSelectResultWire, ModelSelectionStatusWire };
 import type {
   BoardSnapshot,
   CoreInfo,
@@ -1112,6 +1114,23 @@ export class CoreClient {
 
   async checkModelChoice(ref: string): Promise<{ ref: string; selectable: boolean; code?: string; reason?: string }> {
     return this.requestAsHost('/v1/models/choices', { query: { ref } });
+  }
+
+  /** The model selection service (core/runtime/modelSelection.ts): one authority for voice, header, tray, chat, Settings. */
+  async getModelSelection(ctx: { conversationId?: string; taskId?: string } = {}): Promise<ModelSelectionStatusWire> {
+    return this.requestAsHost('/v1/models/selection', { query: { ...ctx } });
+  }
+  async listModelSelection(ctx: { conversationId?: string; taskId?: string } = {}): Promise<DesktopModelChoicesWire & { selected: string; scope: string; loading: string | null }> {
+    return this.requestAsHost('/v1/models/selection/list', { query: { ...ctx } });
+  }
+  async resolveModel(spoken: string): Promise<ModelResolveWire> {
+    return this.requestAsHost('/v1/models/selection/resolve', { method: 'POST', body: { spoken } });
+  }
+  async selectModelThroughCore(input: { ref: string; scope?: 'default' | 'conversation' | 'task'; conversationId?: string; taskId?: string; source: string; restoreAfterTask?: boolean }): Promise<ModelSelectResultWire> {
+    return this.requestAsHost('/v1/models/selection/select', { method: 'POST', body: input });
+  }
+  async restorePreviousModel(input: { scope?: 'default' | 'conversation' | 'task'; conversationId?: string; taskId?: string; source: string }): Promise<ModelSelectResultWire> {
+    return this.requestAsHost('/v1/models/selection/restore', { method: 'POST', body: input });
   }
 
   async getTaskOverview(limit = 20): Promise<{ tasks: TaskOverviewRow[] }> {

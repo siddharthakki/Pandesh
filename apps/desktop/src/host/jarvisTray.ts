@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Menu, Tray, nativeImage, type NativeImage } from 'electron';
 import { createAppIcon } from './appIcon';
+import { trayModelItems, type TrayModelChoice } from './trayModelMenu';
 
 export interface JarvisTrayHandlers {
   openJarvis: () => void;
@@ -17,6 +18,8 @@ export interface JarvisTrayHandlers {
   /** Stop-all (B-06): the owner's stop and resume, both through the one Core route. */
   stopEverything: () => void | Promise<void>;
   resumeEverything: () => void | Promise<void>;
+  /** The tray's Model submenu: one pick through the same selection service as voice and the menus. */
+  selectModel?: (ref: string) => void | Promise<void>;
 }
 
 export interface JarvisTrayState {
@@ -28,6 +31,8 @@ export interface JarvisTrayState {
   mobileServerStatus?: string;
   /** True while the owner has stopped everything (Core's persisted state). */
   stopped?: boolean;
+  /** Core's model list and the current pick ("auto" or a ref), for the Model submenu. */
+  models?: { auto: boolean; choices: TrayModelChoice[]; current: string; loading?: string | null };
 }
 
 function trayIcon(): NativeImage {
@@ -95,6 +100,17 @@ export class JarvisTrayController {
     if (this.tray && !this.tray.isDestroyed()) this.rebuildMenu();
   }
 
+  private modelMenuItem(): Electron.MenuItemConstructorOptions {
+    const m = this.state.models;
+    const items = m ? trayModelItems(m) : [];
+    if (!items.length || !this.handlers.selectModel) return { label: 'Model: no list yet', enabled: false };
+    const current = items.find((i) => i.checked);
+    return {
+      label: current ? `Model: ${current.label}` : 'Model',
+      submenu: items.map((i) => ({ label: i.label, type: i.type, checked: i.checked, enabled: i.enabled, click: () => { void this.handlers.selectModel?.(i.ref); } })),
+    };
+  }
+
   private rebuildMenu(): void {
     if (!this.tray || this.tray.isDestroyed()) return;
     const s = this.state;
@@ -102,6 +118,7 @@ export class JarvisTrayController {
       s.stopped
         ? { label: 'Stopped: nothing runs until you resume. Resume', click: () => { void this.handlers.resumeEverything(); } }
         : { label: 'Stop everything', click: () => { void this.handlers.stopEverything(); } },
+      this.modelMenuItem(),
       { type: 'separator' },
       {
         label: 'Open JARVIS',

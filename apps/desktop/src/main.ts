@@ -16,7 +16,7 @@ import {
   shell,
   Menu,
 } from 'electron';
-import { DesktopSession } from './host/desktopSession';
+import { AUTO_MODEL, DesktopSession } from './host/desktopSession';
 import { DESIGN_PREVIEW_SCHEME, DesignPreviewStore, isDesignPreviewUrl } from './host/designPreview';
 import { isScenePage } from '../../../core/shared/workshop/scenePage';
 import { checkDesignHtml } from '../../../core/shared/workshop/design';
@@ -338,6 +338,12 @@ function syncTrayFromSession(): void {
     windowHidden,
     mobileServerStatus: mobileStatus,
     stopped: stopAllActive,
+    models: snap.modelChoices ? {
+      auto: snap.modelChoices.auto.selectable,
+      choices: snap.modelChoices.choices.map((c) => ({ ref: c.ref, label: `${c.model} on ${snap.modelChoices!.engines.find((e) => e.id === c.engine)?.label ?? c.engine}`, loaded: c.loaded, selectable: c.selectable && !c.advanced })),
+      current: snap.modelIsAuto ? 'auto' : (snap.model ?? ''),
+      loading: snap.modelLoading ?? null,
+    } : undefined,
   });
 }
 
@@ -883,6 +889,11 @@ async function createWindow(): Promise<void> {
       try { stopAllActive = (await session.stopEverything()).active; } catch (err) { hostLog(`stop everything failed: ${(err as Error).message}`); }
       sendSnapshot();
       syncTrayFromSession();
+    },
+    selectModel: async (ref) => {
+      if (!session) return;
+      try { await session.selectModel(ref === 'auto' ? AUTO_MODEL : ref, 'tray'); } catch (err) { hostLog(`tray model switch failed: ${(err as Error).message}`); }
+      sendSnapshot();
     },
     resumeEverything: async () => {
       if (!session) return;

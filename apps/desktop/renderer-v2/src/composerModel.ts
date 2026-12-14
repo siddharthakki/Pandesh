@@ -44,8 +44,10 @@ export interface ModelSnapshot {
   modelChoices?: {
     auto: { selectable: boolean; reason?: string };
     engines: Array<{ id: string; label: string; reachable: boolean; modelCount: number }>;
-    choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; reason?: string; note?: string; advanced?: true }>;
+    choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; reason?: string; note?: string; loaded?: boolean; advanced?: true }>;
   } | null;
+  /** The model being verified/loaded for a switch right now (Core's selection service). */
+  modelLoading?: string | null;
   running?: boolean;
   cloud?: { selectedModel?: string | null; providers?: CloudProvider[]; listings?: Record<string, CloudListing>; [k: string]: unknown } | null;
 }
@@ -106,7 +108,8 @@ export function modelMenu(s: ModelSnapshot | null): { options: ModelOption[]; se
     const engineLabel = new Map(choices.engines.map((e) => [e.id, e.label]));
     for (const c of choices.choices) {
       // A note is an estimate (fit at Pandesh's context size): a tooltip, never a label that may be wrong.
-      const label = c.selectable ? c.model : `${c.model} — ${shortReason(c.reason)}`;
+      const state = s?.modelLoading === c.ref ? ' · loading…' : c.loaded ? ' · loaded' : '';
+      const label = c.selectable ? `${c.model}${state}` : `${c.model} — ${shortReason(c.reason)}`;
       // Build 250: modified (uncensored) variants sit in their own clearly marked group, picked by hand only.
       const group = engineLabel.get(c.engine) ?? c.engine;
       options.push({ value: c.ref, label, group: 'local', engineLabel: c.advanced ? `${group} · advanced (manual pick only, never Auto)` : group, ...(c.selectable ? (c.note ? { hint: c.note } : {}) : { disabled: true, hint: c.reason }) });
