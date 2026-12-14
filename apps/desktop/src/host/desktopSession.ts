@@ -2325,7 +2325,8 @@ export class DesktopSession {
         try {
           const r = await this.selectModelRaw(ref, 'voice');
           // "Loaded" only on proof: Core's warm-up answered, or the engines report the selected model loaded now.
-          const loaded = Boolean(r && r.ok && (r.verified === 'warmed' || r.status.loaded.includes(r.status.selected)));
+          // Only a warm-up that answered proves it (packaged check: llama-swap listed Qwen4 as loaded and the next turn spent 30 s loading it).
+          const loaded = Boolean(r && r.ok && r.verified === 'warmed');
           return { ok: true as const, appliesTo: r && r.ok ? r.appliesTo : 'now', label: this.modelLabel(ref), loaded, cloud: !r };
         } catch (err) { return { ok: false as const, reason: err instanceof Error ? err.message : String(err) }; }
       },
@@ -2334,7 +2335,7 @@ export class DesktopSession {
         if (!r.ok) return { ok: false as const, reason: r.reason };
         const back = r.status.selected === 'auto' ? AUTO_MODEL : r.status.selected;
         await this.selectModelRaw(back, 'voice', true);
-        return { ok: true as const, appliesTo: r.appliesTo, label: this.modelLabel(back), loaded: r.verified === 'warmed' || r.status.loaded.includes(r.status.selected) };
+        return { ok: true as const, appliesTo: r.appliesTo, label: this.modelLabel(back), loaded: r.verified === 'warmed' };
       },
       status: async () => {
         const s = await need().getModelSelection({ conversationId: convId() });
