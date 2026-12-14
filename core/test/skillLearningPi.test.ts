@@ -172,7 +172,7 @@ describe('skill learning on the Pi chat path', () => {
     expect(fs.readFileSync(path.join(ws, 'backup', 'quarter.txt'), 'utf8')).toContain('Quarterly');
     const life = JSON.parse(events(after, 'skill_lifecycle')[0].metadata);
     expect(life.applied).toContain(id);
-    expect(life.followed[id]).toEqual({ matched: 3, of: 3 });
+    expect(life.followed[id]).toEqual({ matched: 2, of: 2 }); // the changing steps: write, copy
     expect(db.all('SELECT skillId FROM skill_uses WHERE attemptId = ?', [after])).toEqual([{ skillId: id }]);
   }, 180_000);
 

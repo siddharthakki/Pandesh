@@ -322,7 +322,7 @@ describe('outcome ledger', () => {
     // Shown, but the turn did something else: selected, not applied, no ledger row.
     const ignored = turn('x y z', [['search_files', 'succeeded', 'read']]);
     const a = skillLifecycle({ db, dataDir: dir, attemptId: ignored.attemptId, selected: [id, 'owner-skill'], read: [] });
-    expect(a).toMatchObject({ selected: [id, 'owner-skill'], applied: [], followed: { [id]: { matched: 0, of: 3 } } });
+    expect(a).toMatchObject({ selected: [id, 'owner-skill'], applied: [], followed: { [id]: { matched: 0, of: 2 } } });
     expect(settleSkillUses({ db, dataDir: dir, skillIds: a.applied, attemptId: ignored.attemptId, state: 'FAILED' }).written).toBe(0);
     // Followed in order (extra steps in between are fine): applied. The owner's skill counts once it was read in full.
     const followedTurn = turn('x y z', [['list_directory', 'succeeded', 'read'], ['search_files', 'succeeded', 'read'], ['write_file'], ['copy_file']]);
@@ -332,6 +332,9 @@ describe('outcome ledger', () => {
     const reversed = turn('x y z', [['copy_file'], ['list_directory', 'succeeded', 'read']]);
     expect(skillLifecycle({ db, dataDir: dir, attemptId: reversed.attemptId, selected: [id], read: [] }).applied).toEqual([]);
     expect(orderedMatch(['a', 'b', 'c'], ['a', 'x', 'c', 'b'])).toBe(2);
+    // Only the changing steps count: a reuse that writes and copies applies the skill even with different look-ups.
+    const changesOnly = turn('x y z', [['search_files', 'succeeded', 'read'], ['write_file'], ['read_file', 'succeeded', 'read'], ['copy_file']]);
+    expect(skillLifecycle({ db, dataDir: dir, attemptId: changesOnly.attemptId, selected: [id], read: [] })).toMatchObject({ applied: [id], followed: { [id]: { matched: 2, of: 2 } } });
   });
   it('REVIEW 2026-12-14: consecutive calls of one tool with different arguments are separate steps; an exact retry is one', () => {
     const rows = [

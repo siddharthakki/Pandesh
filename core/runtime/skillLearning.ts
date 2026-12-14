@@ -249,7 +249,10 @@ export function skillLifecycle(input: { db: CoreDatabase; dataDir: string | unde
   for (const id of new Set([...selected, ...read])) {
     const workflow = learned.get(id);
     if (workflow) {
-      const wanted = workflow.steps.map((st) => st.tool);
+      // The steps that change something are the procedure; look-ups and read-backs around them vary from run to run
+      // (Build 324 acceptance: a 7-step skill with 4 incidental reads was never "applied" although its changes were made).
+      const changing = workflow.steps.filter((st) => st.consequential || st.effect !== 'read');
+      const wanted = (changing.length ? changing : workflow.steps).map((st) => st.tool);
       const matched = orderedMatch(wanted, done);
       followed[id] = { matched, of: wanted.length };
       if (wanted.length && matched >= Math.max(1, Math.ceil(wanted.length * APPLIED_SHARE))) applied.push(id);
