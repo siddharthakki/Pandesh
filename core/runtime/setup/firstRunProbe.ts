@@ -13,7 +13,7 @@
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
-import { execFile } from 'node:child_process';
+import { runPowerShellScript } from '../windowsShellExec';
 import { detectGpuAsync, type GpuInfo } from '../hardwareCapacity';
 import { getActiveEngineConfig, localModelRef, type EngineConfigEntry } from '../inference/engineRegistry';
 import { listModelChoices, type ModelChoices } from '../modelChoices';
@@ -165,16 +165,15 @@ async function probeEngine(
 
 /** Windows display adapter names (bounded, async). Used only to name a non-NVIDIA GPU. */
 export function queryDisplayAdapters(ms: number): Promise<string[]> {
+  // Through Core's sanctioned PowerShell runner (kill switch, sanitized environment, bounded): no direct child_process here.
   return new Promise((resolve) => {
     let done = false;
     const finish = (v: string[]) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
-    const timer = setTimeout(() => finish([]), ms);
+    const timer = setTimeout(() => finish([]), ms + 250);
     timer.unref?.();
-    try {
-      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance Win32_VideoController).Name'],
-        { encoding: 'utf8', timeout: ms, windowsHide: true },
-        (err, out) => finish(err ? [] : String(out).split(/\r?\n/).map((s) => s.trim()).filter(Boolean)));
-    } catch { finish([]); }
+    runPowerShellScript('(Get-CimInstance Win32_VideoController).Name', { timeoutMs: ms, maxOutputChars: 4_000 })
+      .then((r) => finish(r.exitCode === 0 ? String(r.output).split(/\r?\n/).map((s) => s.trim()).filter((s) => s && !/^\[timed out/.test(s)) : []))
+      .catch(() => finish([]));
   });
 }
 
