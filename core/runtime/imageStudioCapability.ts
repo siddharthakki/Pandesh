@@ -41,7 +41,7 @@ export interface ImageStudioCapabilityOptions {
   /** The ComfyUI endpoint, when it is not the default loopback one. */
   comfyUrl?: string;
   /** A local vision model's look at a generated picture (quality check against the request); optional. */
-  inspectImage?: (input: { path: string; question: string }) => Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
+  inspectImage?: (input: { path: string; question: string; kind?: 'screenshot' | 'generated' | 'render' | 'document' | 'video_frame' | 'image' }) => Promise<{ ok: true; text: string; model?: string } | { ok: false; reason: string }>;
   /** Build 288: start a registered service (project-ports) whose label/folder matches, when it is down. */
   services?: { find: (match: RegExp) => Promise<{ id: string; label: string } | null>; start: (id: string) => Promise<{ started: boolean; reason?: string }> };
 }
@@ -361,10 +361,10 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
   async function lookAt(file: string | undefined, prompt: string): Promise<{ matches: boolean; text: string } | null> {
     if (!options.inspectImage || !file || !fs.existsSync(file) || !/\.(?:png|jpe?g|webp)$/i.test(file)) return null;
     try {
-      const r = await options.inspectImage({ path: file, question: `This is a generated picture, not a screenshot. Does it clearly show this: "${prompt.slice(0, 400)}"? Answer YES or NO first, then one short sentence describing what the picture actually shows (season, light, main objects).` });
+      const r = await options.inspectImage({ kind: 'generated', path: file, question: `This is a generated picture, not a screenshot. Does it clearly show this: "${prompt.slice(0, 400)}"? Answer YES or NO first, then one short sentence describing what the picture actually shows (season, light, main objects).` });
       if (!r.ok) return null;
       const t = r.text.replace(/\s+/g, ' ').trim();
-      return { matches: /^\W*yes\b/i.test(t), text: t };
+      return { matches: /^\W*yes\b/i.test(t), text: `${r.model ? `[${r.model}] ` : ""}${t}` };
     } catch { return null; }
   }
 

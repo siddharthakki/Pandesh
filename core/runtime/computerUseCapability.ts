@@ -264,7 +264,7 @@ try {
     if (question) {
       if (!options.inspectImage) notInspected = 'this build has no image reader configured';
       else {
-        const read = await options.inspectImage({ path: target, question });
+        const read = await options.inspectImage({ kind: 'screenshot', path: target, question });
         if (read.ok) inspected = { model: read.model, text: read.text };
         else notInspected = read.reason;
       }
@@ -289,6 +289,11 @@ ${SCREENSHOT_CONTENTS_NOTE}`
     if (!['click', 'set_text', 'type', 'key', 'read'].includes(action)) return failure('NOT DONE: action must be click, set_text, type, key or read', 'invalid_arguments');
     if (!windowTitle) return failure('NOT DONE: window (part of the target window title) is required', 'invalid_arguments');
     if (action === 'click' && !String(a.element ?? '').trim()) return failure('NOT DONE: click needs the element name', 'invalid_arguments');
+    // Operating an app is not rearranging the person's desktop (Qwen4 run v3b, 2026-12-14: it minimized the owner's Claude
+    // window to see Paint). The frame buttons only resize a window; a dialog's Close/Cancel stays allowed.
+    if (action === 'click' && /^\s*(?:minimi[sz]e|maximi[sz]e|restore(?:\s+down)?)\s*$/i.test(String(a.element ?? ''))) {
+      return failure(`NOT DONE: Pandesh does not minimize, maximize or restore windows (asked: "${String(a.element)}" in "${windowTitle}"). Leave the person's windows as they are; to work in an app, bring it forward with operate_open_app or act on it directly.`, 'window_frame_refused');
+    }
     if ((action === 'type' || action === 'key' || action === 'set_text') && typeof a.text !== 'string') return failure('NOT DONE: text is required', 'invalid_arguments');
     const header = [
       `$Action = ${psQuote(action)}`,

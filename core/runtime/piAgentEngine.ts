@@ -9147,9 +9147,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const ids = chain.map(() => '?').join(',');
         const first = db.get<{ createdAt: string }>(`SELECT MIN(createdAt) AS createdAt FROM attempts WHERE id IN (${ids})`, chain)?.createdAt;
         if (first && Number.isFinite(Date.parse(first))) chainStartMs = Math.min(startTime, Date.parse(first));
-        priorWrites = db.all<{ argsSummary: string }>(`SELECT argsSummary FROM tool_invocations WHERE attemptId IN (${ids}) AND toolName = 'write_file' AND status = 'succeeded'`, chain)
-          .map((r) => { try { return String((JSON.parse(r.argsSummary) as { filePath?: string }).filePath ?? ''); } catch { return ''; } })
-          .filter(Boolean).map((p) => path.resolve(selectedWorkspace, p));
+        // Any file an earlier attempt of this request made, not only write_file (restart run q-rec1, 2026-12-14: notes.docx made by
+        // create_office_document before the crash was reported "still missing" by the resumed attempt).
+        priorWrites = db.all<{ argsSummary: string }>(`SELECT argsSummary FROM tool_invocations WHERE attemptId IN (${ids}) AND status = 'succeeded'`, chain)
+          .map((r) => { try { const g = JSON.parse(r.argsSummary) as Record<string, unknown>; return String(g.filePath ?? g.output ?? g.outputPath ?? g.path ?? g.to ?? ''); } catch { return ''; } })
+          .filter((p) => /\.[a-z0-9]{1,5}$/i.test(p)).map((p) => path.resolve(selectedWorkspace, p));
       }
       const unchangedFilesNow = () => toolCallsRecorded.filter((t) => t.status === 'completed' && t.tool === 'write_file' && /^UNCHANGED:/i.test(extractToolResultText(t.result).trim())).map((t) => path.resolve(selectedWorkspace, String((t.args as { filePath?: string } | undefined)?.filePath ?? ''))).filter(Boolean);
       // A file this turn renamed or moved into place is there, checked on disk by move_file, though its date did not change:
@@ -9484,6 +9486,9 @@ ${screenCorrection}`;
         if (path.isAbsolute(clean)) return fs.existsSync(clean);
         if (!ctx.workspaceRoot) return true; // nothing to resolve against: do not guess
         if (fs.existsSync(path.resolve(ctx.workspaceRoot, clean)) || fs.existsSync(path.join(ctx.workspaceRoot, path.basename(clean)))) return true;
+        // A bare name in a folder this turn worked in (restart run q-rec2: "notes.docx" sits in recover-r2, where the turn wrote done.txt).
+        const turnDirs = new Set(toolCallsRecorded.flatMap((t) => { const g = (t.args ?? {}) as Record<string, unknown>; return [g.filePath, g.output, g.path, g.dirPath, g.to].filter((v): v is string => typeof v === 'string' && v.length > 0).map((v) => { const r = path.resolve(ctx.workspaceRoot!, v); return /\.[a-z0-9]{1,5}$/i.test(v) ? path.dirname(r) : r; }); }));
+        if ([...turnDirs].some((d) => !path.relative(ctx.workspaceRoot!, d).startsWith('..') && !path.isAbsolute(path.relative(ctx.workspaceRoot!, d)) && fs.existsSync(path.join(d, path.basename(clean))))) return true;
         // Saved somewhere else (Desktop, Documents): a succeeded tool that names the file is the evidence.
         // A hand-off (its objective names the file it is asked to make, its result is another model's text) and the
         // task record are never that evidence: alpha review, "Create dashboard.html" in the objective let three

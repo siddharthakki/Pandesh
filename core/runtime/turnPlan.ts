@@ -79,7 +79,8 @@ export function workVerifiedComplete(
   isConsequential: (tool: string) => boolean,
   verificationOf: (result: unknown) => { ok: boolean; coversObjective?: boolean; checks: unknown[] } | undefined,
 ): boolean {
-  const work = calls.filter((c) => isConsequential(c.tool) && c.status !== 'running');
+  // The model's own bookkeeping (its plan, its task record) is not the work (q12-s6: update_task_outcome came last).
+  const work = calls.filter((c) => isConsequential(c.tool) && c.status !== 'running' && !/^(?:update_plan|update_task_outcome|request_tools)$/.test(c.tool));
   const last = work[work.length - 1];
   if (!last || last.status !== 'completed' || (last.result as { isError?: boolean } | undefined)?.isError) return false;
   const v = verificationOf(last.result);

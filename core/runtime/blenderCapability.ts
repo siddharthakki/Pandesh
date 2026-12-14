@@ -113,7 +113,10 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
     let op = typeof o.op === 'string' ? o.op.trim().toLowerCase() : typeof o.action === 'string' ? String(o.action).trim().toLowerCase() : typeof o.type === 'string' && (BLENDER_OPS as readonly string[]).includes(String(o.type)) ? String(o.type) : '';
     if (op in OP_ALIASES) op = OP_ALIASES[op];
     if (o.op === 'save' || (op === '' && Object.keys(o).every((k) => k === 'new'))) { if (o.new === true) fresh = true; if (o.op === 'save' || o.new !== undefined) continue; }
-    delete o.action;
+    // "action" names the op only when op is missing; for mesh_edit it is the op's own parameter (q12-s7, Qwen4: {op: "mesh_edit",
+    // action: "bevel"} failed eleven times as "unknown mesh action ''" because the bevel was deleted here).
+    if (typeof o.op !== 'string' || op !== 'mesh_edit') delete o.action;
+    else if (typeof o.action === 'string') o.action = o.action.trim().toLowerCase();
     // The object an op acts on, under other names (creative run cs8b: {op: "transform", target: "all"}).
     if (o.object === undefined) for (const k of ['target', 'obj', 'object_name', 'objectName']) if (typeof o[k] === 'string' && o[k]) { o.object = o[k]; delete o[k]; break; }
     // Vectors and colours written as a string ("[0.4, 0.25, 0.15]", creative run cs6e) are the list they spell.
@@ -336,7 +339,7 @@ export interface BlenderCapabilityOptions {
   /** Tests replace the Blender process. */
   runWorker?: RunWorker;
   /** A local vision model's look at a render (one sentence); optional. */
-  inspectImage?: (input: { path: string; question: string }) => Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
+  inspectImage?: (input: { path: string; question: string; kind?: 'screenshot' | 'generated' | 'render' | 'document' | 'video_frame' | 'image' }) => Promise<{ ok: true; text: string; model?: string } | { ok: false; reason: string }>;
 }
 
 function failure(output: string, category: string): ToolExecutionResult { return { status: 'failed', exitCode: 1, output, resultCategory: category }; }
@@ -377,7 +380,7 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     if (!options.inspectImage) return [];
     const out: string[] = [];
     for (const f of files.slice(0, 2)) {
-      try { const r = await options.inspectImage({ path: f, question: 'Describe what this 3D render shows in one sentence: the objects, their colours and the setting.' }); if (r.ok && r.text) out.push(`${path.basename(f)}: ${r.text.replace(/\s+/g, ' ').slice(0, 300)}`); } catch { /* optional */ }
+      try { const r = await options.inspectImage({ kind: 'render', path: f, question: 'Describe what this 3D render shows in one sentence: the objects, their colours and the setting.' }); if (r.ok && r.text) out.push(`${path.basename(f)} (looked at by ${r.model ?? "the local vision model"}): ${r.text.replace(/\s+/g, ' ').slice(0, 300)}`); } catch { /* optional */ }
     }
     return out;
   }

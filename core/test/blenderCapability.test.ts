@@ -257,3 +257,14 @@ describe('an animation render with no video name (clean replay f12-s11)', () => 
     expect(r.videoDefaulted).toBeUndefined();
   });
 });
+
+describe('mesh_edit keeps its action (Qwen4 run q12-s7)', () => {
+  it('{op: "mesh_edit", action: "Bevel"} stays a bevel; a bare {action: "turntable"} still names the op', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    const r = normalizeBlenderOps([{ op: 'mesh_edit', object: 'ChestBody', action: 'Bevel', amount: 0.05, cuts: 2 }, { action: 'turntable', object: 'ChestBody' }]);
+    if ('error' in r) throw new Error(r.error);
+    expect(r.ops[0]).toMatchObject({ op: 'mesh_edit', object: 'ChestBody', action: 'bevel' });
+    expect(r.ops[1].op).toBe('turntable');
+    expect(r.ops[1].action).toBeUndefined();
+  });
+});
