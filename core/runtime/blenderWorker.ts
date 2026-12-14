@@ -84,9 +84,13 @@ def op_add_object(a):
     elif kind in PRIMS:
         PRIMS[kind](size)
         o = bpy.context.active_object
+    elif kind in ("empty", "pivot", "null"):
+        o = bpy.data.objects.new(str(a.get("name") or "Empty"), None); bpy.context.collection.objects.link(o)
     else:
-        raise ValueError(f"unknown kind {kind!r} (use {', '.join(sorted(PRIMS))} or text)")
-    if a.get("name"): o.name = str(a["name"]); o.data.name = str(a["name"])
+        raise ValueError(f"unknown kind {kind!r} (use {', '.join(sorted(PRIMS))}, text or empty)")
+    if a.get("name"):
+        o.name = str(a["name"])
+        if o.data is not None: o.data.name = str(a["name"])
     o.location = vec(a.get("location"))
     if a.get("rotation") is not None: o.rotation_euler = rad(a["rotation"])
     if a.get("scale") is not None:
@@ -121,7 +125,18 @@ def op_transform(a):
     return o.name
 
 def op_delete(a):
-    o = obj(a["object"]); bpy.data.objects.remove(o, do_unlink=True); return a["object"]
+    n = a.get("object") or a.get("name")
+    o = obj(n); bpy.data.objects.remove(o, do_unlink=True); return n
+
+def op_parent(a):
+    """Parents objects to another, keeping where they are in the world: {object: "lid" or [..] or "all", parent: "Pivot"}."""
+    p = obj(a.get("parent"))
+    n = a.get("object") or a.get("objects")
+    kids = [x for x in bpy.data.objects if x.type == "MESH" and x is not p] if (isinstance(n, str) and n.lower() in ("all", "*")) else [obj(x) for x in (n if isinstance(n, list) else [n])]
+    bpy.context.view_layer.update()
+    for k in kids:
+        mw = k.matrix_world.copy(); k.parent = p; k.matrix_parent_inverse = p.matrix_world.inverted(); k.matrix_world = mw
+    return f"{', '.join(k.name for k in kids)} under {p.name}"
 
 def op_duplicate(a):
     src = obj(a["object"])

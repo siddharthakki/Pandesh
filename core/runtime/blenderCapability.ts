@@ -38,7 +38,7 @@ export interface WorkerResult {
 }
 export type RunWorker = (request: WorkerRequest, signal?: AbortSignal, timeoutMs?: number) => Promise<WorkerResult>;
 
-export const BLENDER_OPS = ['new_scene', 'add_object', 'transform', 'delete', 'duplicate', 'modifier', 'mesh_edit', 'material', 'light', 'camera', 'world', 'timeline', 'keyframe', 'turntable', 'render_settings', 'render_still', 'render_animation', 'export', 'import'] as const;
+export const BLENDER_OPS = ['new_scene', 'add_object', 'transform', 'delete', 'duplicate', 'parent', 'modifier', 'mesh_edit', 'material', 'light', 'camera', 'world', 'timeline', 'keyframe', 'turntable', 'render_settings', 'render_still', 'render_animation', 'export', 'import'] as const;
 /** The fields of an op that name a file or folder: resolved against the selected folder and kept inside it. */
 const PATH_FIELDS: Record<string, string[]> = { render_still: ['output'], render_animation: ['output_dir', 'video'], export: ['path'], import: ['path'], material: ['image'] };
 /** Read-only inputs (a texture, a model to import) may also come from Pandesh's own generated images. */
@@ -137,6 +137,8 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
     // "Export" to .blend is the save the tool always does (creative run cs6e: {op: "export", format: "blend"} failed and was then
     // demanded back on every retry).
     if (op === 'export' && (/^blend$/i.test(String(o.format ?? '')) || /\.blend$/i.test(String(o.path ?? '')))) continue;
+    // Importing a .blend is opening the project, which the tool does (creative run cs8f: {op: "import", path: "chest.blend"}).
+    if (op === 'import' && /\.blend$/i.test(String(o.path ?? ''))) continue;
     // An "export" to a video format is the animation's preview video (creative run cs8e: {op: "export", format: "webm"}).
     if (op === 'export' && (/^(?:mp4|webm|mov|avi|mkv|gif)$/i.test(String(o.format ?? '')) || /\.(?:mp4|webm|mov|avi|mkv|gif)$/i.test(String(o.path ?? '')))) {
       const video = String(o.path ?? `${String(o.name ?? 'preview')}.mp4`).replace(/\.(?:webm|mov|avi|mkv|gif)$/i, '.mp4');
@@ -177,6 +179,8 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
     const stem = String(o.name ?? '').replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_');
     if (op === 'render_still' && !o.output) o.output = `${stem || 'render'}.png`;
     if (op === 'render_animation' && !o.output_dir) o.output_dir = `${stem || 'frames'}`;
+    // An animation render always gives a playable preview (creative run cs8f: frames only, no video).
+    if (op === 'render_animation' && !o.video) o.video = `${stem || 'preview'}.mp4`;
     if (op === 'export' && !o.path) o.path = `${stem || 'export'}.${String(o.format ?? 'glb').toLowerCase()}`;
     out.push({ ...o, op } as Op);
   }
@@ -502,7 +506,7 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     return { status: 'succeeded', exitCode: 0, resultCategory: 'blender_resumed', output: lines.join('\n'), ...(allChecks.length ? { verification: { ok: true, coversObjective: bad.length === 0, checks: allChecks, ...(bad.length ? { detail: `BLENDER, NOT AS ASKED: ${bad.map((c) => c.name).join('; ')}` } : {}) } } : {}) };
   }
 
-  const opDoc = 'Operations, in order (each an object with "op"): new_scene; add_object {kind: cube|sphere|ico_sphere|cylinder|cone|torus|plane|monkey|text, name, size, location [x,y,z], rotation [deg x,y,z], scale, text}; transform {object, location, rotation, scale}; duplicate {object, name, location}; delete {object}; modifier {object, type: bevel|subdivision|array|decimate|solidify|mirror|wireframe|smooth|displace, width, segments, levels, count, offset, ratio, thickness, apply (default true)}; mesh_edit {object, action: subdivide|bevel|extrude_top|triangulate|merge_by_distance|recalc_normals|shade_smooth|shade_flat, amount, cuts}; material {object, name, color (name, #rrggbb or [r,g,b]), roughness, metallic, emission, image (texture file: a picture in the folder or one Pandesh generated)}; light {kind: sun|point|area|spot, name, location, energy, color, look_at}; camera {location, look_at (object name or [x,y,z]), lens}; world {color, strength}; timeline {fps, seconds | frame_start, frame_end}; keyframe {object, frame, location, rotation, scale}; turntable {object, radius, height, turns} (camera circles the object over the timeline); render_settings {engine: eevee|cycles|workbench, width, height, samples}; render_still {output: "name.png", frame}; render_animation {output_dir: "frames", video: "preview.mp4"} (frame by frame; frames already on disk are kept, so a rerun resumes); export {format: glb|gltf|obj|fbx|stl, path, objects?: [names], each?: true (one file per object into the folder "path")}; import {path}.';
+  const opDoc = 'Operations, in order (each an object with "op"): new_scene; add_object {kind: cube|sphere|ico_sphere|cylinder|cone|torus|plane|monkey|text|empty, name, size, location [x,y,z], rotation [deg x,y,z], scale, text}; transform {object, location, rotation, scale} (object "all" moves the whole model); duplicate {object, name, location}; delete {object}; parent {object (or "all"), parent}; modifier {object, type: bevel|subdivision|array|decimate|solidify|mirror|wireframe|smooth|displace, width, segments, levels, count, offset, ratio, thickness, apply (default true)}; mesh_edit {object, action: subdivide|bevel|extrude_top|triangulate|merge_by_distance|recalc_normals|shade_smooth|shade_flat, amount, cuts}; material {object, name, color (name, #rrggbb or [r,g,b]), roughness, metallic, emission, image (texture file: a picture in the folder or one Pandesh generated)}; light {kind: sun|point|area|spot, name, location, energy, color, look_at}; camera {location, look_at (object name or [x,y,z]), lens}; world {color, strength}; timeline {fps, seconds | frame_start, frame_end}; keyframe {object (or "all" for the whole model), frame, location, rotation, scale} (to turn a model a full circle: keyframe "all" rotation [0,0,0] at the first frame and [0,0,360] at the last); turntable {object, radius, height, turns} (camera circles the object over the timeline); render_settings {engine: eevee|cycles|workbench, width, height, samples}; render_still {output: "name.png", frame}; render_animation {output_dir: "frames", video: "preview.mp4"} (frame by frame; frames already on disk are kept, so a rerun resumes); export {format: glb|gltf|obj|fbx|stl, path, objects?: [names], each?: true (one file per object into the folder "path")}; import {path}.';
   return {
     id: 'blender',
     definitions: () => [
