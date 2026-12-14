@@ -444,6 +444,8 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       if (wfPath.toLowerCase().startsWith(path.resolve(ctx.cwd).toLowerCase() + path.sep)) { fs.mkdirSync(path.dirname(wfPath), { recursive: true }); fs.writeFileSync(wfPath, JSON.stringify(workflow, null, 2)); savedWorkflow = `Workflow saved for reuse: ${wfPath} (replay it with comfyui_run_workflow and set, e.g. {"5.text": "a new prompt", "3.seed": 7}).`; }
     }
     if (look) r.checks.push({ name: `the local vision model sees what was asked in ${path.basename(r.files[0])}`, ok: look.matches, detail: look.text.slice(0, 240) });
+    // Every picture of a batch is looked at, not only the first (creative run cs4 2026-12-14: "check each picture").
+    if (r.ok && look) for (const f of r.files.slice(1, 4)) { const l = await lookAt(f, prompt); if (l) r.checks.push({ name: `the local vision model sees what was asked in ${path.basename(f)}`, ok: l.matches, detail: l.text.slice(0, 240) }); }
     return comfyResult('comfyui_image_artifact_created', [
       `Generated ${r.files.length} image(s) with ComfyUI (${checkpoint}, ${width}x${height}, seed ${seed}${ref ? `, from ${path.basename(ref)} at denoise ${denoise}` : ''}).`, ...(retried ? [retried] : []),
       `To make variations of the same picture, reuse seed ${seed}; to change it, pass reference with that file.`, ...(controlNote ? [controlNote] : []), ...(savedWorkflow ? [savedWorkflow] : []),
