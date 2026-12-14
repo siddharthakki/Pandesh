@@ -243,6 +243,11 @@ const desktopApi = {
   listArtifacts: (conversationId?: string): Promise<DesktopArtifactView[]> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.listArtifacts, conversationId),
   /** Build 249: Home's System panel. */
+  getSetupReadiness: (): Promise<{ readiness: Record<string, unknown>; setupCompletedAt: string | null }> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.getSetupReadiness),
+  createDefaultWorkspaceFolder: (): Promise<string> => ipcRenderer.invoke(DESKTOP_CHANNELS.createDefaultWorkspaceFolder),
+  markSetupComplete: (done: boolean): Promise<{ setupCompletedAt: string | null }> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.markSetupComplete, done),
   getDashboard: (): Promise<Record<string, unknown>> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.getDashboard),
   getTaskOverview: (): Promise<{ tasks: Array<Record<string, any>>; queued: Array<Record<string, any>> }> =>

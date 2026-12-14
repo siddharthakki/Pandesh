@@ -26,6 +26,7 @@ import { probeCapabilityInventory, type InventoryProbeDeps } from '../runtime/ca
 import { snapshotModels, skillModelContext } from '../runtime/modelAwareness';
 import { checkModelChoice, listModelChoices } from '../runtime/modelChoices';
 import { buildDashboard } from '../runtime/dashboard';
+import { probeSetupReadiness } from '../runtime/setup/firstRunProbe';
 import { loadUserSkills } from '../platform/skills/skillService';
 import { AGENT_REACH_ALLOWED, readAgentReachConfig } from '../runtime/agentReachTool';
 import { explorerAgentReach, explorerModels, explorerSkill } from '../runtime/capabilityExplorer';
@@ -100,6 +101,20 @@ export function registerToolHubRoutes(router: Router<ApiContext, ApiResult>, opt
     const ref = ctx.query.get('ref');
     if (ref) return ok({ ref, ...(await checkModelChoice(ref)) });
     return ok(await listModelChoices());
+  });
+
+  /**
+   * First-run setup (Priority 6): hardware, engines found, whether a usable model is chosen, workspace, computer control and
+   * voice, with one verdict and one plain-language fix per problem. Read-only and bounded (each probe 2 s, in parallel).
+   * `?model=` is the app's selected model, `?workspace=` its folder, `?voice=` the host's own speech check.
+   */
+  router.get('/v1/setup/readiness', async (ctx) => {
+    requireHost(ctx);
+    const voice = ctx.query.get('voice');
+    return ok(await probeSetupReadiness({
+      dataDir: options.dataDir, selectedModel: ctx.query.get('model') || null, workspaceFolder: ctx.query.get('workspace') || null,
+      voice: voice === 'ready' || voice === 'missing' ? voice : 'unknown',
+    }));
   });
 
   /** Build 249: the dashboard's one read (engines, GPU, recent turns with model x engine and outcome, last 24 h). Read-only. */

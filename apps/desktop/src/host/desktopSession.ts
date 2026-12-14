@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { modelMissingMessage, noEngineMessage, noModelMessage, noVisionModelMessage } from './setupMessages';
 import * as crypto from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -2934,7 +2935,7 @@ export class DesktopSession {
         throw new Error(this.modelServerUnreachableMessage(this.provider?.apiBase ?? defaultOllamaUrl()));
       }
       if (this.installedModels.length === 0) {
-        throw new Error('No models found in Ollama. Install a model (e.g. ollama pull gemma4:12b) before submitting.');
+        throw new Error(noModelMessage());
       }
     } else {
       await this.refreshModelAvailability();
@@ -3009,7 +3010,7 @@ export class DesktopSession {
         // C1 (Build 236): Auto uses only approved models; one outside the list is the person's to pick by hand.
         throw new Error(visionModels.length
           ? `None of the approved models that can see images is installed, so Auto did not pick one. Vision-capable models you have installed and can pick by hand: ${visionModels.join(', ')}.`
-          : 'None of your installed models can see images. Install a vision model (for example: ollama pull gemma4:12b) and try again.');
+          : noVisionModelMessage());
       }
       if (visionChoice.differsFromSelection) {
         // The person chose this model explicitly: say what it lacks and offer alternatives; never swap it silently.
@@ -3461,6 +3462,28 @@ export class DesktopSession {
     await this.requireClient().cancelAttempt(attemptId);
     this.recordEvidence({ type: 'cancel-requested', attemptId, requestId: '' });
     return { requested: true };
+  }
+
+  /** First-run setup: Core's readiness for the model, folder and speech state the app has now, plus whether setup was completed. */
+  async getSetupReadiness(): Promise<{ readiness: Record<string, unknown>; setupCompletedAt: string | null }> {
+    const readiness = await this.requireClient().getSetupReadiness({
+      model: this.operatorSelectedModel ?? null,
+      workspace: this.folder,
+      voice: this.localSpeechResponse?.blocker === '' ? 'ready' : this.localSpeechResponse ? 'missing' : 'unknown',
+    });
+    return { readiness, setupCompletedAt: readHostPreferences(this.dataDir).setupCompletedAt };
+  }
+
+  /** Creates `Documents\Pandesh` (a fixed path under the user's own profile; no input) and returns it, for the setup wizard. */
+  createDefaultWorkspaceFolder(): string {
+    const dir = path.join(os.homedir(), 'Documents', 'Pandesh');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  /** Records that setup was finished or skipped (`done`), or clears it so the wizard opens again. */
+  markSetupComplete(done: boolean): { setupCompletedAt: string | null } {
+    return { setupCompletedAt: writeHostPreferences(this.dataDir, { setupCompletedAt: done ? new Date().toISOString() : null }).setupCompletedAt };
   }
 
   /** Build 249: Home's System panel, read from Core as is (Core composes it; the host adds nothing). */
@@ -6019,14 +6042,14 @@ export class DesktopSession {
   }
 
   private modelServerUnreachableMessage(apiBase: string): string {
-    return `Ollama is not reachable at ${apiBase}. Start Ollama, then send again — your message was not sent.`;
+    return noEngineMessage(apiBase);
   }
 
   private localModelUnavailableMessage(): string {
     // Build 251: a model on another local engine is judged by Core, not by Ollama's list.
     if (this.provider?.model?.includes('#')) return this.coreDetail || `${this.provider.model} cannot be used right now`;
     if (this.modelServerReachable === false) return this.modelServerUnreachableMessage(this.provider?.apiBase ?? defaultOllamaUrl());
-    return `configured local model '${this.provider?.model ?? 'unset'}' is not installed in Ollama`;
+    return modelMissingMessage(this.provider?.model ?? 'unset');
   }
 
   private async refreshModelAvailability(): Promise<void> {

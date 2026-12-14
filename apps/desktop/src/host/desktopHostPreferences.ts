@@ -27,6 +27,8 @@ export interface DesktopHostPreferences {
   /** Who can reach Pandesh Mobile: nobody ('off'), the home network and Tailscale ('lan', the default), or only the
    * local `tailscale serve` proxy ('tailscale': the server listens on 127.0.0.1). */
   mobileAccess: 'off' | 'lan' | 'tailscale';
+  /** ISO time the person finished (or skipped) the first-run setup; null = never. "Set up Pandesh again" clears it. */
+  setupCompletedAt: string | null;
 }
 
 export type TtsEngine = 'piper' | 'pocket' | 'voicestudio' | 'kokoro';
@@ -52,6 +54,7 @@ const DEFAULTS: DesktopHostPreferences = {
   kokoroVoice: 'bm_lewis',
   speechRate: 1,
   mobileAccess: 'lan',
+  setupCompletedAt: null,
 };
 
 /**
@@ -121,6 +124,7 @@ export function readHostPreferences(dataDir: string): DesktopHostPreferences {
       kokoroVoice: parseKokoroVoice(raw.kokoroVoice),
       speechRate: raw.speechRate === undefined ? 1 : parseSpeechRate(raw.speechRate),
       mobileAccess: raw.mobileAccess === 'off' || raw.mobileAccess === 'tailscale' ? raw.mobileAccess : 'lan',
+      setupCompletedAt: typeof raw.setupCompletedAt === 'string' && !Number.isNaN(Date.parse(raw.setupCompletedAt)) ? raw.setupCompletedAt : null,
     };
   } catch {
     return { ...DEFAULTS };

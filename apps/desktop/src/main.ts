@@ -1704,6 +1704,18 @@ function registerIpc(): void {
     if (!session) throw new Error('desktop session is not started');
     return session.listArtifacts(conversationId ? String(conversationId) : undefined);
   });
+  ipcMain.handle(DESKTOP_CHANNELS.getSetupReadiness, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.getSetupReadiness();
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.createDefaultWorkspaceFolder, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.createDefaultWorkspaceFolder();
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.markSetupComplete, async (_event, done: unknown) => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.markSetupComplete(done !== false);
+  });
   ipcMain.handle(DESKTOP_CHANNELS.getDashboard, async () => {
     if (!session) throw new Error('desktop session is not started');
     return session.getDashboard();

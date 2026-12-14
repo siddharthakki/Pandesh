@@ -18,6 +18,8 @@ import { ProjectPorts } from './ProjectPorts';
 import { Workspace, type SpaceId } from './Workspaces';
 import { Connections } from './Connections';
 import { Settings } from './Settings';
+import { FirstRun } from './FirstRun';
+import { shouldShowWizard, type SetupReadiness } from './firstRunModel';
 import { Bots } from './Bots';
 import { Room } from './Room';
 import { StopAll } from './StopAll';
@@ -56,6 +58,14 @@ export function App() {
   const [wakeTurn, setWakeTurn] = useState<{ id: number } | null>(null);
   // Build 265: Pandesh opens on the Stage (its home). Chat, Work and Settings are one click away from its menu.
   const [stageOpen, setStageOpen] = useState(true);
+  // First-run setup: opens once per start when no usable model is chosen or setup was never finished; Settings reopens it.
+  const [firstRun, setFirstRun] = useState<{ readiness: SetupReadiness | null } | null>(null);
+  const firstRunChecked = useRef(false);
+  useEffect(() => {
+    if (snapshot?.coreState !== 'connected' || firstRunChecked.current) return;
+    firstRunChecked.current = true;
+    Promise.resolve().then(() => api.getSetupReadiness()).then(({ readiness, setupCompletedAt }) => { if (shouldShowWizard(readiness, setupCompletedAt)) setFirstRun({ readiness }); }).catch(() => undefined);
+  }, [snapshot?.coreState]);
   const [stageWake, setStageWake] = useState<{ id: number } | null>(null);
   const stageOpenRef = useRef(false); stageOpenRef.current = stageOpen;
   // Build 266: on the Stage, Chat, Work and Settings open as a glass panel over it (the Stage stays alive behind).
@@ -304,7 +314,7 @@ export function App() {
         {view === 'mailhub' && <MailHub narrow={narrow} initial={mailScreen} onAskPandesh={(t) => { setDraft(t); go('chat'); }} onOpenBots={() => go('bots')} onOpenAutomations={() => go('automations')} />}
         {view === 'tools' && <ToolsHub narrow={narrow} initialTab={toolsTab} onOpenView={go} />}
         {view === 'connections' && <Connections snapshot={snapshot} refresh={refresh} />}
-        {view === 'settings' && <Settings snapshot={snapshot} refresh={refresh} narrow={narrow} initialSection={settingsSection?.id} hideNav theme={theme} setTheme={applyTheme} labels={labels} setLabels={setLabelsTo} onGo={(v) => go(v)} />}
+        {view === 'settings' && <Settings snapshot={snapshot} refresh={refresh} narrow={narrow} initialSection={settingsSection?.id} hideNav theme={theme} setTheme={applyTheme} labels={labels} setLabels={setLabelsTo} onGo={(v) => go(v)} onOpenSetup={() => setFirstRun({ readiness: null })} />}
         {view === 'brain' && <SecondBrain narrow={narrow} />}
         {view === 'processes' && <Processes narrow={narrow} />}
         {view === 'projectPorts' && <ProjectPorts narrow={narrow} />}
@@ -320,6 +330,7 @@ export function App() {
         )}
 
         {!stageOpen && pops}
+        {firstRun && <FirstRun initial={firstRun.readiness} onClose={() => { setFirstRun(null); refresh(); }} />}
       </div>
 
       {stageOpen && <LiveStage snapshot={snapshot} refresh={refresh} overview={overview} wakeTurn={stageWake} onVoiceBusy={setVoiceBusy} needs={needs}
