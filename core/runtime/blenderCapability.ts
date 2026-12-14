@@ -114,6 +114,15 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
     if (op in OP_ALIASES) op = OP_ALIASES[op];
     if (o.op === 'save' || (op === '' && Object.keys(o).every((k) => k === 'new'))) { if (o.new === true) fresh = true; if (o.op === 'save' || o.new !== undefined) continue; }
     delete o.action;
+    // Vectors and colours written as a string ("[0.4, 0.25, 0.15]", creative run cs6e) are the list they spell.
+    for (const k of ['color', 'emission', 'location', 'rotation', 'scale', 'look_at', 'offset', 'center']) {
+      const v = o[k];
+      if (typeof v === 'string' && /^\s*\[[-\d.,\s]+\]\s*$/.test(v)) { try { o[k] = JSON.parse(v); } catch { /* left as written */ } }
+    }
+    if (op === 'new_scene' && o.new === true) fresh = true;
+    // "Export" to .blend is the save the tool always does (creative run cs6e: {op: "export", format: "blend"} failed and was then
+    // demanded back on every retry).
+    if (op === 'export' && (/^blend$/i.test(String(o.format ?? '')) || /\.blend$/i.test(String(o.path ?? '')))) continue;
     const kind = typeof o.kind === 'string' ? o.kind : '';
     if (!op) {
       if (kind && PRIM_KINDS.test(kind)) op = 'add_object';
@@ -348,6 +357,8 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
    * conversation and project; cleared when a call succeeds.
    */
   const carried = new Map<string, Op[]>();
+  /** Projects this capability first created in a conversation (not files that were there before). */
+  const madeHere = new Set<string>();
   const opKey = (o: Op) => `${o.op}|${String((o.op === 'material' ? o.name ?? o.object : o.object ?? o.name ?? o.kind) ?? '').toLowerCase()}`;
   const CARRIED_OPS = new Set(['add_object', 'material', 'modifier', 'mesh_edit', 'light', 'camera', 'keyframe', 'turntable', 'render_still', 'render_animation', 'export', 'timeline']);
 
@@ -381,8 +392,11 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     if (dropped.length && a.drop !== true) {
       return failure(`NOT DONE: the earlier call for ${path.basename(project)} also asked for ${dropped.map((o) => `${o.op} ${String(o.object ?? o.name ?? o.kind ?? '')}`.trim()).join(', ')}, and this call leaves ${dropped.length === 1 ? 'it' : 'them'} out. Fix what failed instead of dropping it: put ${dropped.length === 1 ? 'it' : 'them'} back (e.g. ${JSON.stringify(dropped[0]).slice(0, 200)}). If the person no longer wants ${dropped.length === 1 ? 'it' : 'them'}, pass drop: true. Nothing ran in Blender.`, 'blender_dropped_ops');
     }
-    const fresh = a.new === true || !fs.existsSync(project);
+    // A project that exists only because a failed call in this conversation saved it early may be started over (cs6e).
+    const madeHereKey = `${ctx?.correlationId ?? 'default'}|${project.toLowerCase()}`;
+    const fresh = a.new === true || !fs.existsSync(project) || (madeHere.has(madeHereKey) && ops[0]?.op === 'new_scene');
     if (!fresh && ops[0]?.op === 'new_scene') return failure(`${path.basename(project)} already exists and new_scene would empty it; use another project name, or new: true to start it over (the old file is kept as ${path.basename(project)}1)`, 'invalid_arguments');
+    if (!fs.existsSync(project)) madeHere.add(madeHereKey);
     const renders = ops.filter((o) => o.op === 'render_animation');
     const jobId = renders.length ? `bj_${Date.now().toString(36)}` : null;
     if (jobId) writeJobs([...readJobs(), { id: jobId, project, ops: ops.filter((o) => o.op === 'render_animation' || o.op === 'render_settings' || o.op === 'timeline'), videos: renders.map((o) => String(o.video ?? '')).filter(Boolean), status: 'running', attempts: 1, startedAt: new Date().toISOString() }]);

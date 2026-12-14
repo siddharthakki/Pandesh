@@ -162,3 +162,25 @@ describe('materials defined by name, then assigned (creative run cs6d, 2026-12-1
     expect(r.ops).toEqual([{ op: 'add_object', kind: 'cube', name: 'chest_body' }, { op: 'material', object: 'chest_body', name: 'wood_mat', color: [0.4, 0.2, 0.1] }]);
   });
 });
+
+describe('more shapes from creative run cs6e (2026-12-14)', () => {
+  it('parses vectors written as strings, drops an "export" to .blend, and reads new on new_scene', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    const r = normalizeBlenderOps([{ op: 'new_scene', new: true }, { op: 'add_object', kind: 'cube', name: 'A' }, { op: 'material', object: 'A', name: 'm', color: '[0.4, 0.25, 0.15]' }, { op: 'export', format: 'blend', path: 'x/chest.blend' }]);
+    if ('error' in r) throw new Error(r.error);
+    expect(r.fresh).toBe(true);
+    expect(r.ops.map((o) => o.op)).toEqual(['new_scene', 'add_object', 'material']);
+    expect(r.ops[2].color).toEqual([0.4, 0.25, 0.15]);
+  });
+  it('a project only this conversation created can be started over; a file that was there before cannot', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'blender-own-'));
+    fs.writeFileSync(path.join(ws, 'theirs.blend'), 'x');
+    const runWorker = async (req: { ops: Array<{ op: string }>; save?: string }) => { if (req.save) fs.writeFileSync(req.save, 'blend'); return { ok: false, ops: [{ op: 'add_object', ok: false, detail: 'boom' }], saved: req.save ?? null, scene: null, error: 'x', files: {} }; };
+    const a = createBlenderCapabilityAdapter({ dataDir: ws, runWorker: runWorker as never, blenderBin: 'x' });
+    const c = { cwd: ws, correlationId: 'own' } as never;
+    const run = (project: string) => a.run({ id: 'b', name: 'blender_run', arguments: { project, ops: [{ op: 'new_scene' }, { op: 'add_object', kind: 'cube', name: 'A' }] } } as never, c);
+    expect((await run('mine.blend')).resultCategory).toBe('blender_op_failed');
+    expect((await run('mine.blend')).resultCategory).toBe('blender_op_failed');
+    expect((await run('theirs.blend')).output).toMatch(/already exists and new_scene would empty it/);
+  });
+});
