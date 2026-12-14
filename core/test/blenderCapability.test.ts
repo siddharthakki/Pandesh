@@ -205,3 +205,19 @@ describe.skipIf(!blender || !ffmpegOk)('the whole model turns (creative run cs7_
     expect(seen.output).toMatch(/"name":"lock"[^}]*"parent":"ModelPivot"/);
   }, 180_000);
 });
+
+describe('creative run cs8e (2026-12-14): "open" is not "empty it"', () => {
+  it('new_scene on an existing project with nothing added is dropped; a video "export" becomes the preview video', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    const n = normalizeBlenderOps([{ op: 'keyframe', object: 'all', frame: 1, rotation: [0, 0, 0] }, { op: 'export', format: 'webm', path: 'blender-s6/preview.webm' }]);
+    if ('error' in n) throw new Error(n.error);
+    expect(n.ops[1]).toMatchObject({ op: 'render_animation', video: 'blender-s6/preview.mp4' });
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'blender-open-'));
+    fs.writeFileSync(path.join(ws, 'chest.blend'), 'x');
+    let sent: unknown = null;
+    const runWorker = async (req: { open?: string; ops: Array<{ op: string }> }) => { sent ??= req; return { ok: true, ops: req.ops.map((o) => ({ op: o.op, ok: true, detail: '' })), saved: path.join(ws, 'chest.blend'), scene: null, error: null, files: {} }; };
+    const a = createBlenderCapabilityAdapter({ dataDir: ws, runWorker: runWorker as never, blenderBin: 'x' });
+    await a.run({ id: 'b', name: 'blender_run', arguments: { project: 'chest.blend', new: true, ops: [{ op: 'new_scene' }, { op: 'keyframe', object: 'all', frame: 1, rotation: [0, 0, 0] }] } } as never, { cwd: ws, correlationId: 'o' } as never);
+    expect(sent).toMatchObject({ open: path.join(ws, 'chest.blend'), ops: [{ op: 'keyframe' }] });
+  });
+});

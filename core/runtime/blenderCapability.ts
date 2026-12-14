@@ -137,6 +137,13 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
     // "Export" to .blend is the save the tool always does (creative run cs6e: {op: "export", format: "blend"} failed and was then
     // demanded back on every retry).
     if (op === 'export' && (/^blend$/i.test(String(o.format ?? '')) || /\.blend$/i.test(String(o.path ?? '')))) continue;
+    // An "export" to a video format is the animation's preview video (creative run cs8e: {op: "export", format: "webm"}).
+    if (op === 'export' && (/^(?:mp4|webm|mov|avi|mkv|gif)$/i.test(String(o.format ?? '')) || /\.(?:mp4|webm|mov|avi|mkv|gif)$/i.test(String(o.path ?? '')))) {
+      const video = String(o.path ?? `${String(o.name ?? 'preview')}.mp4`).replace(/\.(?:webm|mov|avi|mkv|gif)$/i, '.mp4');
+      const anim = out.find((x) => x.op === 'render_animation');
+      if (anim) { if (!anim.video) anim.video = video; } else out.push({ op: 'render_animation', output_dir: 'frames', video } as Op);
+      continue;
+    }
     const kind = typeof o.kind === 'string' ? o.kind : '';
     if (!op) {
       if (kind && PRIM_KINDS.test(kind)) op = 'add_object';
@@ -416,6 +423,12 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     }
     // A project that exists only because a failed call in this conversation saved it early may be started over (cs6e).
     const madeHereKey = `${ctx?.correlationId ?? 'default'}|${project.toLowerCase()}`;
+    // "Open" written as new_scene (creative run cs8e: new_scene + new: true on chest.blend, then transforms and keyframes on
+    // its objects): on an existing project, a call that adds nothing (no add_object / import) never empties it.
+    if (fs.existsSync(project) && ops.some((o) => o.op === 'new_scene') && !ops.some((o) => o.op === 'add_object' || o.op === 'import')) {
+      for (let i = ops.length - 1; i >= 0; i--) if (ops[i].op === 'new_scene') ops.splice(i, 1);
+      a.new = false;
+    }
     const fresh = a.new === true || !fs.existsSync(project) || (madeHere.has(madeHereKey) && ops[0]?.op === 'new_scene');
     if (!fresh && ops[0]?.op === 'new_scene') return failure(`${path.basename(project)} already exists and new_scene would empty it; use another project name, or new: true to start it over (the old file is kept as ${path.basename(project)}1)`, 'invalid_arguments');
     if (!fs.existsSync(project)) madeHere.add(madeHereKey);
@@ -431,7 +444,11 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
       return failure(msg === 'cancelled' ? `stopped by the user${jobId ? '; the frames already rendered are kept, and blender_resume_jobs finishes the render later' : ''}` : `Blender failed: ${msg}`, msg === 'cancelled' ? 'cancelled' : 'blender_failed');
     }
     if (!run.ok) {
-      carried.set(carryKey, [...ops.filter((o) => CARRIED_OPS.has(o.op)), ...before.filter((o) => !present(o))]);
+      // The op that failed is not carried itself (it may be the wrong way to do it, cs8e's export to webm); the rest of the call is.
+      const sent = fresh && ops[0]?.op !== 'new_scene' ? [{ op: 'new_scene' } as Op, ...ops] : ops;
+      const failedAt = run.ops.findIndex((x) => !x.ok);
+      const failedOp = failedAt >= 0 ? sent[failedAt] : undefined;
+      carried.set(carryKey, [...ops.filter((o) => CARRIED_OPS.has(o.op) && o !== failedOp), ...before.filter((o) => !present(o))]);
       if (jobId) updateJob(jobId, { status: 'failed', detail: run.error ?? run.ops.find((o) => !o.ok)?.detail });
       const failed = run.ops.find((o) => !o.ok);
       return failure(`NOT DONE: ${failed ? `${failed.op} failed — ${failed.detail}` : run.error}. ${run.ops.filter((o) => o.ok).length} operation(s) before it ran${run.saved ? `; the project was saved before the failing step at ${run.saved}` : '; nothing was saved'}. Fix that operation and call blender_run again.`, 'blender_op_failed');
