@@ -172,10 +172,10 @@ export interface LoopbackServerHandle {
 const DEFAULT_CALLBACK_TIMEOUT_MS = 5 * 60_000;
 
 function callbackPage(input: { ok: boolean; message: string }): string {
-  const title = input.ok ? 'Jarvis: Gmail connected' : 'Jarvis: Gmail connection failed';
+  const title = input.ok ? 'Pandesh: Gmail connected' : 'Pandesh: Gmail connection failed';
   return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head>`
     + `<body style="font-family:system-ui,sans-serif;padding:2rem;max-width:32rem;margin:0 auto;">`
-    + `<h2>${title}</h2><p>${input.message}</p><p>You can close this tab and return to Jarvis.</p></body></html>`;
+    + `<h2>${title}</h2><p>${input.message}</p><p>You can close this tab and return to Pandesh.</p></body></html>`;
 }
 
 /**

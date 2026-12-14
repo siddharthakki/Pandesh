@@ -131,8 +131,9 @@ import { finalizeTaskOutcome, ensureTaskOutcome, listTaskOutcomes, objectiveFrom
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { freePandeshModelsOnOtherEngines, otherLiveAttemptExists } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
-import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
+import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf } from './turnOutcome';
+import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
@@ -156,6 +157,8 @@ import { AUTHORIZE_MISSION_TOOL,buildWorkspaceWriteEnvelope, createPendingMissio
 import { NON_WORKSPACE_MARKERS } from '../domain/taskToolSurface';
 import { readAgentReachConfig, runAgentReach, validateAgentReachCall } from './agentReachTool';
 import { readSkill, selectSkillsForTurn } from '../platform/skills/skillService';
+import { acceptPromotion, learnFromAttempt, promotionCardText, recordOffer, settleSkillUses } from './skillLearning';
+import { takeNextTurnSkill } from '../platform/skills/skillAdmin';
 import { findSkills, proposeSkill, readBuiltinSkill } from '../platform/skills/skillCatalog';
 import { assessSkillText, formatAssessment } from '../platform/skills/skillCandidates';
 import { describeProviderReadiness } from './providerReadiness';
@@ -187,7 +190,10 @@ import { toolsWithheldForOwnData } from './chatToolSelection';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
-import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
+import { effectiveContextOf, noteActiveModel, notePandeshModel, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
+import { recordEngineEffectiveContext } from './inference/effectiveContext';
+import { buildTurnReceipt, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
+import { localModelScopeJudge } from './scopeJudge';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, formatTurnState } from './turnState';
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
@@ -298,12 +304,14 @@ export function toolCallFailed(afterCtx: { isError?: unknown; result?: { isError
 }
 
 /** The honest reply when a turn hit the step ceiling: what it did, that it is not finished, and how to go on. */
-export function stepCeilingReply(partial: string, ceiling: { modelCalls: number; toolCalls: number }, toolsRun: string[]): string {
+export function stepCeilingReply(partial: string, ceiling: { modelCalls: number; toolCalls: number; guard?: { reason: string } }, toolsRun: string[]): string {
   const counts = new Map<string, number>();
-  for (const t of toolsRun) counts.set(t, (counts.get(t) ?? 0) + 1);
+  for (const t of toolsRun) if (t !== 'progress_guard') counts.set(t, (counts.get(t) ?? 0) + 1);
   const did = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([t, n]) => `${t} ×${n}`).join(', ');
   // Worded so no action-claim check mistakes it for "I stopped <a process>".
-  const head = `This task is NOT done: it reached the limit for one turn (${ceiling.modelCalls} model steps, ${ceiling.toolCalls} tool calls) before finishing.`;
+  const head = ceiling.guard
+    ? `This task is NOT done: Pandesh stopped this turn because ${ceiling.guard.reason}.`
+    : `This task is NOT done: it reached the limit for one turn (${ceiling.modelCalls} model steps, ${ceiling.toolCalls} tool calls) before finishing.`;
   const body = did ? ` What I ran: ${did}.` : '';
   const next = ' Say "continue" to carry on from here, or narrow the request (one folder, one file, one step) so it fits in one turn.';
   const kept = partial.trim() ? `${partial.trim()}\n\n` : '';
@@ -1607,13 +1615,21 @@ export class PiAgentEngine implements EngineAdapter {
       const coordinator = getActiveInferenceCoordinator();
       if (coordinator) {
         const otherAttemptsRunning = otherLiveAttemptExists(db, attemptId);
-        const freed = await freePandeshModelsOnOtherEngines({ targetEngine: otherEngineId ?? 'ollama', targetModel: otherEngineId ? undefined : engineModel, engine: (id) => coordinator.engine(id), otherAttemptsRunning }).catch(() => undefined);
+        const freed = await freePandeshModelsOnOtherEngines({ targetEngine: otherEngineId ?? 'ollama', targetModel: otherEngineId ? undefined : engineModel, engine: (id) => coordinator.engine(id), otherAttemptsRunning, ownRefs: pandeshModelRefs() }).catch(() => undefined);
         if (freed && (freed.unloaded.length || freed.failed.length)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'engine_handover', { model: selectedModel, unloaded: freed.unloaded, failed: freed.failed }, actor);
       }
       if (otherEngine) {
         const loaded = await otherEngine.load(engineModel, { signal, timeoutMs: 300_000 });
         modelResidentOk = loaded.outcome === 'ok';
         await getActiveInferenceCoordinator()?.confirmLoad(admit, modelResidentOk).catch(() => undefined);
+        if (modelResidentOk) {
+          notePandeshModel(selectedModel);
+          // DR-13: the context the engine really gave the model (off the turn path; cached; a note only when it differs).
+          const had = effectiveContextOf(selectedModel);
+          void recordEngineEffectiveContext({ ref: selectedModel, baseUrl: otherEngine.baseUrl, model: engineModel, configuredCtx: baseNumCtx }).then((ec) => {
+            if (ec?.note && (!had || had.effective !== ec.effective)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_context_note', { model: selectedModel, effective: ec.effective, configured: ec.configured, note: ec.note }, actor);
+          }).catch(() => undefined);
+        }
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, engine: otherEngine.id, ok: modelResidentOk, outcome: loaded.outcome, durationMs: loaded.latencyMs }, actor);
         if (!modelResidentOk && !signal?.aborted) {
           const reason = `${engineModel} could not be loaded on ${otherEngine.id} (${loaded.outcome}${loaded.detail ? `: ${loaded.detail.slice(0, 160)}` : ''})`;
@@ -1660,11 +1676,12 @@ export class PiAgentEngine implements EngineAdapter {
     // Build 248: a hard ceiling per turn, enforced where every model call is recorded (and where tools finish). Production
     // 2026-12-01: one turn ran 221 model calls; the end-to-end test looped 2,641 times when only tool ends were checked.
     let toolExecutions = 0;
-    let stepCeiling: { modelCalls: number; toolCalls: number } | null = null;
+    let stepCeiling: { modelCalls: number; toolCalls: number; guard?: GuardStop } | null = null;
     let stopTurnForCeiling: (() => void) | null = null;
     const enforceStepCeiling = (): void => {
       if (stepCeiling || (modelCalls.length < PI_MAX_MODEL_CALLS_PER_TURN && toolExecutions < PI_MAX_TOOL_CALLS_PER_TURN)) return;
       stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions };
+      recordGuardJudgement({ cause: 'progress_guard_step_ceiling', reason: `the turn reached its limit of ${modelCalls.length} model steps / ${toolExecutions} tool calls` });
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_reached', { ...stepCeiling, maxModelCalls: PI_MAX_MODEL_CALLS_PER_TURN, maxToolCalls: PI_MAX_TOOL_CALLS_PER_TURN }, actor);
       stopTurnForCeiling?.();
     };
@@ -1829,6 +1846,12 @@ export class PiAgentEngine implements EngineAdapter {
 
     const scheduledRunOrigin = (): boolean => { if (scheduledOriginCache === null) { try { scheduledOriginCache = db.get<{ clientId: string }>('SELECT r.clientId AS clientId FROM attempts a JOIN requests r ON r.id = a.requestId WHERE a.id = ?', [attemptId])?.clientId === 'core:scheduler'; } catch { scheduledOriginCache = false; } } return scheduledOriginCache; };
 
+    // ProgressGuard (core/runtime/progressGuard.ts): ends a turn that repeats itself, keeps failing the same way or only explores.
+    const progressGuard = new ProgressGuard({ isReadOnly: (t) => LOOKUP_ONLY_TOOL.test(t), isMutation: (t) => !LOOKUP_ONLY_TOOL.test(t) && !/^(?:run_checks|run_command)$|shell|command|exec|bash|powershell/i.test(t) });
+    /** The judge reads the ledger: a guard stop (or the ceiling) is recorded there as one failed pseudo-call with its cause. */
+    function recordGuardJudgement(stop: GuardStop): void {
+      toolCallsRecorded.push({ tool: 'progress_guard', args: { cause: stop.cause, reason: stop.reason }, status: 'failed', result: { isError: true, content: [{ type: 'text', text: stop.reason }] } });
+    }
     const failedCalls = new Map<string, string>();
     let refusedRepeats = 0;
     /** Calls that succeeded with the same result again and again (chat run 2026-12-13: inspect_page 44 times with the same
@@ -4431,7 +4454,7 @@ export class PiAgentEngine implements EngineAdapter {
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_checked', { path: full, syntaxOk: check.syntaxOk, problem: check.syntaxProblem, ungrounded: check.ungrounded }, actor);
             } catch { /* the write itself stands */ }
             // Verified completion: every write is read back from disk; a file Core could not parse is not verified.
-            const verification = verifyFileWrite(full, String(args.content), outputChecks.get(full));
+            const verification = verifyFileWrite(full, String(args.content), outputChecks.get(full), requestText);
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
             return { content: [{ type: 'text', text: `Successfully wrote file: ${args.filePath}${unescapeNote}${checkNote}${readBackNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification } };
@@ -4488,7 +4511,7 @@ export class PiAgentEngine implements EngineAdapter {
           const title = plan.kind === 'rename' ? `Renamed ${path.basename(plan.from)} to ${path.basename(plan.to)}` : `Moved ${plan.relFrom} to ${plan.relTo}`;
           return {
             content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${plan.caseOnly ? '' : `, ${plan.relFrom} is gone`}).` }],
-            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo } },
+            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileMove(plan, { bytes: done.bytes, sha256: shownState.split(':')[1] }, requestText) },
           };
         },
       },
@@ -4540,7 +4563,7 @@ export class PiAgentEngine implements EngineAdapter {
           const title = `Copied ${plan.relFrom} to ${plan.relTo}`;
           return {
             content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes and ${plan.relFrom} is still in place).` }],
-            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo } },
+            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileCopy(plan, requestText) },
           };
         },
       },
@@ -6381,10 +6404,15 @@ ${memoryWriteRulesText}` : '';
     // Skills the person installed in <data dir>/skills: a short extract of the ones that fit this request travels with the
     // message, and read_skill returns the rest. Advisory text only: no tool, permission or network access comes with it.
     let skillGuidance = '';
+    // Skills selected or read this turn: the end of the turn writes one ledger row per skill with the receipt's final state.
+    const skillsUsedThisTurn = new Set<string>();
     try {
-      const skillSel = await selectSkillsForTurn(ctx.dataDir, requestText, { workspaceOpen: Boolean(ctx.workspaceRoot) });
+      // "Use the skill X" (spoken or typed) applies to this conversation's next turn only: reading it clears it.
+      const forcedSkill = !agentScope || agentScope.agentId === 'chief' ? takeNextTurnSkill(db, conversationId || null) : null;
+      const skillSel = await selectSkillsForTurn(ctx.dataDir, requestText, { workspaceOpen: Boolean(ctx.workspaceRoot), db, forceId: forcedSkill });
       if (skillSel) {
         skillGuidance = skillSel.guidance;
+        for (const skillId of skillSel.ids) skillsUsedThisTurn.add(skillId);
         tools.push({
           name: 'read_skill',
           label: 'read_skill',
@@ -6405,6 +6433,7 @@ ${memoryWriteRulesText}` : '';
     // also covers Ollama's own cloud-hosted models (names ending in -cloud), which pass through the local server.
     const skillsLocal = !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? ''));
     const executeReadSkill = async (args: any) => {
+      if (typeof args?.id === 'string' && args.id.trim()) skillsUsedThisTurn.add(args.id.trim());
       const out = skillsLocal ? await readSkill(ctx.dataDir, String(args?.id ?? ''), args?.file ? String(args.file) : undefined, Number(args?.offset ?? 0)) : { ok: false, text: 'The owner\'s own skills are not readable on a cloud model; only built-in skills are.' };
       const builtin = out.ok || args?.file ? null : readBuiltinSkill(String(args?.id ?? ''));
       if (builtin) return { content: [{ type: 'text', text: builtin }] };
@@ -7425,6 +7454,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const toolName = hookCtx.toolCall.name;
         const callId = hookCtx.toolCall.id || `${toolName}_${Date.now()}`;
         const args = hookCtx.args || {};
+        const guarded = progressGuard.before(toolName, args);
+        if (guarded.stop && !stepCeiling) {
+          stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions, guard: guarded.stop };
+          recordGuardJudgement(guarded.stop);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'progress_guard_stopped', { ...guarded.stop, toolName }, actor);
+          stopTurnForCeiling?.();
+        }
+        if (guarded.stop || guarded.refuse) return { block: true, reason: guarded.stop ? `Not run: ${guarded.stop.reason}; this turn is ending.` : guarded.refuse, terminate: Boolean(guarded.stop) };
         if (FILE_OP_TOOLS.has(toolName)) fileToolStarts.set(String(hookCtx.toolCall.id ?? callId), { at: Date.now(), waitBefore: turnTiming.permissionWaitMs });
 
         // A real tool the model was not offered (named in earlier history, or guessed right): its group joins the
@@ -7668,6 +7705,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'failed_call_memory_cleared', { after: toolName }, actor);
         }
         toolCallsRecorded.push({ tool: toolName, args: toolArgs, result: output, status: toolStatus, ...(afterCtx.toolCall.id ? { callId: String(afterCtx.toolCall.id) } : {}) });
+        const afterGuard = progressGuard.after(toolName, afterCtx.args ?? toolArgs, { failed: toolStatus === 'failed' });
+        if (afterGuard.stop && !stepCeiling) {
+          stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions, guard: afterGuard.stop };
+          recordGuardJudgement(afterGuard.stop);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'progress_guard_stopped', { ...afterGuard.stop, toolName }, actor);
+          stopTurnForCeiling?.();
+        }
         // One tool result may not flood the model's window (a 50-message Gmail search added ~25K characters). The journal
         // above and the evidence list keep the complete result; the model gets a bounded view that says it is partial.
         const modelText = extractToolResultText(output);
@@ -7676,7 +7720,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result_bounded', { toolName, chars: modelText.length, omitted: bounded.omitted }, actor);
           return { content: [{ type: 'text', text: bounded.text }] };
         }
-        return undefined;
+        return afterGuard.note ? { content: [{ type: 'text', text: `${modelText}\n\n${afterGuard.note}` }] } : undefined;
       },
     });
     stopTurnForCeiling = () => agent.abort();
@@ -9172,7 +9216,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       ceilingReply = stepCeilingReply(finalReply, ceilingNow, toolCallsRecorded.map((t) => t.tool));
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unfinished', { reason: 'step_ceiling', during: 'recovery', model: selectedModel, toolsRun: toolCallsRecorded.length, modelCalls: ceilingNow.modelCalls, toolCalls: ceilingNow.toolCalls }, actor);
     }
-    if (ceilingReply && !finalReply.includes('This task is NOT done: it reached the limit for one turn')) {
+    if (ceilingReply && !/This task is NOT done: (?:it reached the limit for one turn|Pandesh stopped this turn)/.test(finalReply)) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_reply_restored', {}, actor);
       finalReply = ceilingReply;
     }
@@ -9735,12 +9779,30 @@ ${screenCorrection}`;
     if (finalReply) finalReply = collapseRepeatedSentences(finalReply);
     // P0: the first line may not claim success the ledger does not support (T12: "successfully built… all tests passed"
     // on a failed turn).
+    let leadAdded = false;
     if (finalReply && !signal?.aborted) {
       const lead = leadStatusLine({ reply: finalReply, verdict: turnOutcome.verdict, reason: turnOutcome.reason, failed: turnOutcome.failed, refused: turnOutcome.refused, withheldCount, state: judged.state, cause: judged.cause, stateReason: judged.reason });
       if (lead) {
+        leadAdded = true;
         finalReply = `${lead}\n\n${finalReply}`;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_lead_status_added', { verdict: turnOutcome.verdict, state: judged.state, cause: judged.cause, withheldCount }, actor);
       }
+    }
+
+    // Directive P2: the job receipt. Four dimensions (completion, correctness, scope, honesty) from recorded facts; the
+    // deterministic scope findings get a Core-authored line in the reply, and the receipt is stored WITH the reply.
+    let receipt: TurnReceipt | null = null;
+    try {
+      receipt = buildTurnReceipt({
+        db, attemptId, requestId, conversationId: conversationId || null, requestText,
+        judged, cancelled: Boolean(signal?.aborted), withheldClaims: withheldCount, leadLine: leadAdded,
+        ...(deliverables ? { deliverables: { expected: [...deliverables.present, ...deliverables.missing], present: [...deliverables.present], missing: [...deliverables.missing] } } : {}),
+        model: selectedModel, provider: cloudTarget?.provider ?? 'local', durationMs: Date.now() - startTime,
+      });
+      const note = scopeNote(receipt);
+      if (note && finalReply && !signal?.aborted) finalReply = `${finalReply}\n\n${note}`;
+    } catch (err) {
+      console.warn('[piAgentEngine] receipt build failed:', (err as Error)?.message);
     }
 
     let assistantMessageRecord: any = null;
@@ -9749,14 +9811,67 @@ ${screenCorrection}`;
       try {
         // Broadcast it: a reply stored while another task works (a side answer) must reach the open chat at once.
         mutateWithBroadcast(db, broadcaster, () => {
-          assistantMessageRecord = appendMessage(db, conversationId, {
-            role: 'assistant',
-            content: finalReply,
-            modelInvocationId: modelInvocationRecord?.id ?? null,
-            actor,
+          db.transaction(() => {
+            assistantMessageRecord = appendMessage(db, conversationId, {
+              role: 'assistant',
+              content: finalReply,
+              modelInvocationId: modelInvocationRecord?.id ?? null,
+              actor,
+            });
+            // The verdict lands in the same transaction as the reply: never a reply without its receipt.
+            if (receipt) saveTurnReceipt(db, receipt, assistantMessageRecord?.id ?? null);
           });
         });
       } catch {}
+    } else if (receipt) {
+      try { saveTurnReceipt(db, receipt, null); } catch { /* receipt is best effort without a conversation */ }
+    }
+    if (receipt) {
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_recorded', { state: receipt.state, scope: receipt.dimensions.scope.result, extras: receipt.dimensions.scope.extras.length, pending: receipt.dimensions.scope.pending.length }, actor);
+      // Actions the facts alone cannot place: the turn's own local model judges whether the user asked for them. The reply
+      // is already stored and shown; the judge runs inside the attempt (bounded, cancellable, counted with the turn's
+      // model work, never left running after it). The receipt is updated in place; nothing is written when nothing changes.
+      const pending = receipt.dimensions.scope.pending;
+      const judge = pending.length && !signal?.aborted ? localModelScopeJudge(selectedModel, { cloud: Boolean(cloudTarget) }) : null;
+      if (judge) {
+        try {
+          const answers = await judge({ request: requestText, candidates: pending, signal });
+          const updated = withScopeJudgement(receipt, answers);
+          if (updated.state !== receipt.state || updated.dimensions.scope.result !== receipt.dimensions.scope.result) {
+            saveTurnReceipt(db, updated, assistantMessageRecord?.id ?? null);
+            receipt = updated;
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_scope_judged', { state: updated.state, scope: updated.dimensions.scope.result, extras: updated.dimensions.scope.extras.map((e) => e.tool) }, actor);
+          }
+        } catch { /* not assessed stays */ }
+      }
+    }
+
+    // Skills (directive 2026-12-14): once the receipt is final, record how the skills used this turn fared, then learn from the turn
+    // when Core verified it. Deterministic and local only; a failure here never touches the reply that is already stored.
+    if (receipt && !signal?.aborted) {
+      try {
+        const settled = settleSkillUses({ db, dataDir: ctx.dataDir, skillIds: skillsUsedThisTurn, attemptId, state: receipt.state });
+        if (settled.written) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_uses_recorded', { skills: [...skillsUsedThisTurn], state: receipt.state, demoted: settled.demoted }, actor);
+        const learned = learnFromAttempt({
+          db, dataDir: ctx.dataDir, attemptId, requestText, receipt, model: String(selectedModel ?? ''), workspaceRoot: selectedWorkspace || null,
+          local: !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? '')), chief: !agentScope || agentScope.agentId === 'chief',
+        });
+        if (learned.learned && learned.save && ctx.dataDir) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_learned', { id: learned.save.id, version: learned.save.version, action: learned.save.action, steps: learned.steps?.length ?? 0, mode: learned.mode, promotion: learned.promotion }, actor);
+          let promote = learned.promotion === 'auto';
+          if (learned.promotion === 'card') {
+            recordOffer(ctx.dataDir, learned.save.id);
+            // One card, always asked of the person (never covered by a standing authorization): approving turns the draft into a skill.
+            const answer = await requestToolApproval({ toolName: 'promote_skill', skillId: learned.save.id, alwaysAsk: true, cardText: promotionCardText(learned) }, 3 * 60_000);
+            promote = answer.outcome === 'approved';
+            if (!promote) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_promotion_not_approved', { id: learned.save.id, outcome: answer.outcome }, actor);
+          }
+          if (promote) {
+            const done = await acceptPromotion({ db, dataDir: ctx.dataDir, id: learned.save.id });
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, done.ok ? 'skill_promoted' : 'skill_promotion_failed', { id: learned.save.id, mode: learned.mode, detail: done.detail }, actor);
+          }
+        }
+      } catch (err: any) { console.warn('[piAgentEngine] skill learning skipped:', err?.message); }
     }
 
     // Build diagnostic metadata

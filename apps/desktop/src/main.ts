@@ -15,8 +15,11 @@ import {
   screen,
   shell,
   Menu,
+  globalShortcut,
 } from 'electron';
-import { DesktopSession } from './host/desktopSession';
+import { OperatorHotkeys } from './host/operatorHotkeys';
+import { openablePathFromReceipt } from './host/receiptOpen';
+import { AUTO_MODEL, DesktopSession } from './host/desktopSession';
 import { DESIGN_PREVIEW_SCHEME, DesignPreviewStore, isDesignPreviewUrl } from './host/designPreview';
 import { isScenePage } from '../../../core/shared/workshop/scenePage';
 import { checkDesignHtml } from '../../../core/shared/workshop/design';
@@ -25,6 +28,9 @@ import {
   resolveBuildIdentity,
   type DesktopBuildIdentity,
 } from './host/desktopBuildIdentity';
+import { buildDiagnosticsZip } from './host/diagnosticsBundle';
+import { createRotatingAppender, maintainLogs } from '../../../core/platform/logRotation';
+import { migrateMobileAccess } from './host/mobileAccessMigration';
 import { googleConnectRefusal, isTestProfile, ownsLoginItem, realDesktopDataDirFromOs, readHostPreferences, TEST_PROFILE_GOOGLE_ENV, windowTitleForProfile, writeHostPreferences } from './host/desktopHostPreferences';
 import { DESKTOP_CHANNELS, type DesktopAppMetadata, type DesktopUpdateStartResult, type DesktopUpdateStatus, type MobilePairingView } from './ipc';
 import {
@@ -113,11 +119,14 @@ const evidenceLogPath = process.env.KARKEDIKHA_DESKTOP_EVIDENCE
 const hostLogPath = process.env.KARKEDIKHA_DESKTOP_HOST_LOG
   ?? path.join(dataDir, 'desktop-host.log');
 
+// Rotate by size (10 MB x 5) and drop logs older than 7 days, once at start; no timer.
+try { maintainLogs([hostLogPath, path.join(dataDir, 'logs', 'core.log'), path.join(dataDir, 'logs', 'chatgpt-connector.log')]); } catch { /* logs are best effort */ }
+const appendHostLog = createRotatingAppender(hostLogPath);
+
 function hostLog(message: string): void {
   const line = `[desktop ${new Date().toISOString()}] ${message}\n`;
   try {
-    fs.mkdirSync(path.dirname(hostLogPath), { recursive: true });
-    fs.appendFileSync(hostLogPath, line, 'utf8');
+    appendHostLog(line);
   } catch {
     // ignore
   }
@@ -277,9 +286,13 @@ let popoutWindow: BrowserWindow | undefined;
 let tray: JarvisTrayController | undefined;
 /** Stop-all (B-06): last state Core reported, mirrored in the tray. Core owns the truth; this only draws it. */
 let stopAllActive = false;
+/** The user's global Stop (Ctrl+Alt+Esc) and Pause/Resume (Ctrl+Alt+Space) keys for operator work. */
+let operatorHotkeys: OperatorHotkeys | undefined;
 let isQuitting = false;
 let isShuttingDown = false;
 let windowHidden = false;
+// Phone access is off for a new install; an install with a paired phone keeps its access (written once).
+try { migrateMobileAccess(dataDir); } catch { /* the default (off) applies */ }
 let prefs = readHostPreferences(dataDir);
 
 function writeWindowState(state: {
@@ -338,6 +351,14 @@ function syncTrayFromSession(): void {
     windowHidden,
     mobileServerStatus: mobileStatus,
     stopped: stopAllActive,
+    operatorPaused: operatorHotkeys?.status().paused ?? false,
+    operatorHotkeyIssue: operatorHotkeys ? [operatorHotkeys.status().stop, operatorHotkeys.status().pause].filter((k) => !k.registered).map((k) => k.error ?? `${k.label} is not registered`).join('; ') || undefined : undefined,
+    models: snap.modelChoices ? {
+      auto: snap.modelChoices.auto.selectable,
+      choices: snap.modelChoices.choices.map((c) => ({ ref: c.ref, label: `${c.model} on ${snap.modelChoices!.engines.find((e) => e.id === c.engine)?.label ?? c.engine}`, loaded: c.loaded, selectable: c.selectable && !c.advanced })),
+      current: snap.modelIsAuto ? 'auto' : (snap.model ?? ''),
+      loading: snap.modelLoading ?? null,
+    } : undefined,
   });
 }
 
@@ -540,6 +561,9 @@ async function shutdownAndQuit(): Promise<void> {
 
   try { await chatgptConnector?.stop('Pandesh is quitting'); } catch (err) { hostLog(`Error stopping ChatGPT connector: ${(err as Error).message}`); }
 
+  // The global operator keys go back to whoever else wants them.
+  try { operatorHotkeys?.dispose(); } catch (err) { hostLog(`Error releasing operator hotkeys: ${(err as Error).message}`); }
+
   // 2. Dispose tray
   try {
     if (tray) {
@@ -692,7 +716,7 @@ function showDesktopQueueConfirmNotification(input: {  id: string;
   }
   const notification = new Notification({
     title: 'Confirm queued command',
-    body: `${input.title}\nOpen KarkeDikha to Run, Edit, Skip, or Postpone. Silence leaves it waiting.`,
+    body: `${input.title}\nOpen Pandesh to Run, Edit, Skip, or Postpone. Silence leaves it waiting.`,
     silent: false,
   });
   notification.on('click', () => showQueueConfirmFromNotification(input.id));
@@ -734,6 +758,28 @@ function deliverOutboxNotification(input: { id: string; title: string; body: str
   });
 }
 
+/**
+ * Second layer for a window that loads only the bundled page: a link or window.open goes to the system browser (http and
+ * https only, no credentials) and the window itself never navigates away. The main window has its own copy of this with
+ * extra frame rules; this one covers every other window.
+ */
+function lockWebContentsNavigation(wc: Electron.WebContents): void {
+  wc.setWindowOpenHandler(({ url }) => {
+    try { void shell.openExternal(normalizeSafeBrowserUrl(url)); } catch { /* refused links are not opened */ }
+    return { action: 'deny' };
+  });
+  wc.on('will-navigate', (event, url) => {
+    if (url === wc.getURL()) return;
+    event.preventDefault();
+    try { void shell.openExternal(normalizeSafeBrowserUrl(url)); } catch { /* the window never navigates away */ }
+  });
+}
+
+// No <webview> anywhere, whatever a page asks for.
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-attach-webview', (event) => event.preventDefault());
+});
+
 async function ensureMainWindow(): Promise<BrowserWindow> {
   if (window && !window.isDestroyed()) return window;
   const windowTitle = windowTitleForProfile(dataDir, realDesktopDataDirFromOs());
@@ -749,6 +795,9 @@ async function ensureMainWindow(): Promise<BrowserWindow> {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: !packageSmokeMode,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      webviewTag: false,
       spellcheck: false,
       backgroundThrottling: false,
     },
@@ -884,12 +933,19 @@ async function createWindow(): Promise<void> {
       sendSnapshot();
       syncTrayFromSession();
     },
+    selectModel: async (ref) => {
+      if (!session) return;
+      try { await session.selectModel(ref === 'auto' ? AUTO_MODEL : ref, 'tray'); } catch (err) { hostLog(`tray model switch failed: ${(err as Error).message}`); }
+      sendSnapshot();
+    },
     resumeEverything: async () => {
       if (!session) return;
       try { stopAllActive = (await session.resumeEverything()).active; } catch (err) { hostLog(`resume failed: ${(err as Error).message}`); }
       sendSnapshot();
       syncTrayFromSession();
     },
+    operatorStop: () => { void operatorHotkeys?.stop(); },
+    operatorTogglePause: () => { void operatorHotkeys?.togglePause(); },
     setOpenAtLogin: (enabled) => applyOpenAtLogin(enabled),
     quitJarvis: () => { void shutdownAndQuit(); },
     openMobileUrl: () => {
@@ -900,6 +956,15 @@ async function createWindow(): Promise<void> {
       }
     },
   }, hostLog);
+  // Global Stop / Pause keys. Stop goes through DesktopSession.operatorControl: the chat Stop path plus Core's operator control.
+  if (!operatorHotkeys) {
+    operatorHotkeys = new OperatorHotkeys(globalShortcut, {
+      stop: async () => { if (!session) return; await session.operatorControl('stop'); sendSnapshot(); },
+      pause: async () => { if (!session) return; await session.operatorControl('pause'); },
+      resume: async () => { if (!session) return; await session.operatorControl('resume'); },
+    }, hostLog, syncTrayFromSession);
+    operatorHotkeys.register();
+  }
   const trayInstance = tray.ensure();
   if (!trayInstance) {
     hostLog('Tray initialization failed; window close will terminate the app');
@@ -936,7 +1001,7 @@ async function createWindow(): Promise<void> {
     } else if (event.eventType === 'daily_brief_delivered') {
       showDesktopDailyBriefNotification({
         title: event.summary || 'Your daily brief is ready',
-        body: event.text || 'Open KarkeDikha to read it.',
+        body: event.text || 'Open Pandesh to read it.',
       });
     }
     if (
@@ -1014,6 +1079,29 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.getSnapshot, () => session?.snapshot() ?? null);
   ipcMain.handle(DESKTOP_CHANNELS.getAppMetadata, () => appMetadata());
   ipcMain.handle(DESKTOP_CHANNELS.getDiagnosticsReport, () => diagnosticsReport());
+  ipcMain.handle(DESKTOP_CHANNELS.saveDiagnostics, async () => {
+    if (!window) return { saved: false };
+    const stamp = new Date().toISOString().slice(0, 10);
+    const picked = await dialog.showSaveDialog(window, {
+      title: 'Save Pandesh diagnostics',
+      defaultPath: path.join(app.getPath('documents'), `Pandesh-diagnostics-${stamp}.zip`),
+      filters: [{ name: 'Zip file', extensions: ['zip'] }],
+    });
+    if (picked.canceled || !picked.filePath) return { saved: false };
+    const snap = session?.snapshot();
+    let dashboard: Record<string, unknown> | null = null;
+    try { dashboard = session ? await session.getDashboard() : null; } catch { dashboard = null; }
+    const zip = buildDiagnosticsZip({
+      report: diagnosticsReport(),
+      identity: currentBuildIdentity(),
+      coreHealth: { state: snap?.coreState ?? null, detail: snap?.coreDetail ?? null, version: liveCoreVersion(), modelServerReachable: snap?.modelServerReachable ?? null },
+      dashboard,
+      logs: [{ name: 'desktop-host.log', file: hostLogPath }, { name: 'core.log', file: path.join(dataDir, 'logs', 'core.log') }],
+    });
+    fs.writeFileSync(picked.filePath, zip);
+    hostLog('diagnostics bundle saved by the person');
+    return { saved: true, path: picked.filePath };
+  });
   ipcMain.handle(DESKTOP_CHANNELS.pickFolder, async () => {
     if (!window || !session) return null;
     const result = await dialog.showOpenDialog(window, {
@@ -1639,9 +1727,9 @@ function registerIpc(): void {
     if (!session) throw new Error('desktop session is not started');
     if (!window) throw new Error('desktop window is not available');
     const exported = await session.exportConversationMarkdown(String(conversationId ?? ''));
-    const safeTitle = exported.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').slice(0, 80) || 'Jarvis conversation';
+    const safeTitle = exported.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').slice(0, 80) || 'Pandesh conversation';
     const choice = await dialog.showSaveDialog(window, {
-      title: 'Export Jarvis conversation',
+      title: 'Export Pandesh conversation',
       defaultPath: `${safeTitle}.md`,
       filters: [{ name: 'Markdown', extensions: ['md'] }],
     });
@@ -1704,6 +1792,26 @@ function registerIpc(): void {
     if (!session) throw new Error('desktop session is not started');
     return session.listArtifacts(conversationId ? String(conversationId) : undefined);
   });
+  ipcMain.handle(DESKTOP_CHANNELS.getSetupReadiness, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.getSetupReadiness();
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.setupCall, async (_event, path: string, method: string, body?: Record<string, unknown>) => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.setupCall(String(path), method === 'POST' ? 'POST' : 'GET', body && typeof body === 'object' ? body : undefined);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.getAttemptJudgement, async (_event, attemptId: string) => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.getAttemptJudgement(String(attemptId));
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.createDefaultWorkspaceFolder, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.createDefaultWorkspaceFolder();
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.markSetupComplete, async (_event, done: unknown) => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.markSetupComplete(done !== false);
+  });
   ipcMain.handle(DESKTOP_CHANNELS.getDashboard, async () => {
     if (!session) throw new Error('desktop session is not started');
     return session.getDashboard();
@@ -1736,7 +1844,29 @@ function registerIpc(): void {
       else { const failed = await shell.openPath(wanted); if (failed) throw new Error(failed); }
       return { opened: true };
     }
+    // Open a file a turn created or changed, or its folder: only a path Core recorded in that turn's receipt is ever opened.
+    if (action === 'receiptOpen') {
+      const receipt = await session.household('receiptGet', { id: String(args?.id ?? '') }) as { evidence?: { filesCreated?: string[]; filesModified?: string[] } };
+      const wanted = openablePathFromReceipt(receipt?.evidence, typeof args?.path === 'string' ? args.path : '');
+      if (!wanted || !fs.existsSync(wanted)) throw new Error('That file is not part of this receipt, or it is no longer on disk.');
+      const failed = await shell.openPath(args?.reveal === true ? path.dirname(wanted) : wanted);
+      if (failed) throw new Error(failed);
+      return { opened: true };
+    }
+    // Export: the same sanitized report Copy uses, saved where the person picks.
+    if (action === 'receiptExport') {
+      const report = await session.household('receiptReport', { id: String(args?.id ?? '') }) as { markdown: string };
+      const options = { title: 'Save the receipt', defaultPath: path.join(app.getPath('documents'), `pandesh-receipt-${new Date().toISOString().slice(0, 10)}.md`), filters: [{ name: 'Markdown', extensions: ['md'] }] };
+      const picked = window ? await dialog.showSaveDialog(window, options) : await dialog.showSaveDialog(options);
+      if (picked.canceled || !picked.filePath) return { saved: false };
+      fs.writeFileSync(picked.filePath, report.markdown, 'utf8');
+      return { saved: true };
+    }
     return session.household(String(action ?? ''), args && typeof args === 'object' ? args : {});
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.skills, async (_event, action: string, args?: Record<string, unknown>) => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.skills(String(action ?? ''), args && typeof args === 'object' ? args : {});
   });
   ipcMain.handle(DESKTOP_CHANNELS.listRoutineWriteGrants, async () => {
     if (!session) throw new Error('desktop session is not started');
@@ -1788,6 +1918,7 @@ function registerIpc(): void {
     if (!session) throw new Error('desktop session is not started');
     return session.decideDevStoryPermission(String(storyId ?? ''), String(pendingId ?? ''), allow === true);
   });
+  ipcMain.handle(DESKTOP_CHANNELS.getOperatorHotkeys, () => operatorHotkeys?.status() ?? null);
   ipcMain.handle(DESKTOP_CHANNELS.getStopState, async () => {
     if (!session) throw new Error('desktop session is not started');
     const state = await session.getStopState();
@@ -2093,10 +2224,14 @@ function registerIpc(): void {
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: !packageSmokeMode,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        webviewTag: false,
         spellcheck: false,
       },
     });
     attachStandardContextMenu(popoutWindow);
+    lockWebContentsNavigation(popoutWindow.webContents);
     popoutWindow.on('closed', () => {
       popoutWindow = undefined;
       sendToRenderer(DESKTOP_CHANNELS.event, {

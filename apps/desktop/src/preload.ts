@@ -243,6 +243,14 @@ const desktopApi = {
   listArtifacts: (conversationId?: string): Promise<DesktopArtifactView[]> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.listArtifacts, conversationId),
   /** Build 249: Home's System panel. */
+  getSetupReadiness: (): Promise<{ readiness: Record<string, unknown>; setupCompletedAt: string | null; isNewProfile: boolean }> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.getSetupReadiness),
+  setupCall: (path: string, method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.setupCall, path, method, body),
+  getAttemptJudgement: (attemptId: string): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.getAttemptJudgement, attemptId),
+  createDefaultWorkspaceFolder: (): Promise<string> => ipcRenderer.invoke(DESKTOP_CHANNELS.createDefaultWorkspaceFolder),
+  markSetupComplete: (done: boolean): Promise<{ setupCompletedAt: string | null }> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.markSetupComplete, done),
+  saveDiagnostics: (): Promise<{ saved: boolean; path?: string }> => ipcRenderer.invoke(DESKTOP_CHANNELS.saveDiagnostics),
   getDashboard: (): Promise<Record<string, unknown>> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.getDashboard),
   getTaskOverview: (): Promise<{ tasks: Array<Record<string, any>>; queued: Array<Record<string, any>> }> =>
@@ -255,6 +263,9 @@ const desktopApi = {
   /** The Household panel: one allowlisted action (see DesktopSession.household). */
   household: (action: string, args?: Record<string, unknown>): Promise<unknown> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.household, action, args ?? {}),
+  /** The Skills section: one allowlisted action (see DesktopSession.skills). */
+  skills: (action: string, args?: Record<string, unknown>): Promise<unknown> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.skills, action, args ?? {}),
   listRoutineWriteGrants: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.listRoutineWriteGrants),
   grantRoutineWrite: (taskId: string, limits?: Record<string, number>): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.grantRoutineWrite, taskId, limits),
   revokeRoutineWrite: (taskId: string): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.revokeRoutineWrite, taskId),
@@ -273,6 +284,8 @@ const desktopApi = {
     ipcRenderer.invoke(DESKTOP_CHANNELS.getDevStories),
   decideDevStoryPermission: (storyId: string, pendingId: string, allow: boolean): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.decideDevStoryPermission, storyId, pendingId, allow),
+  getOperatorHotkeys: (): Promise<{ stop: { label: string; registered: boolean; error?: string }; pause: { label: string; registered: boolean; error?: string }; paused: boolean } | null> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.getOperatorHotkeys),
   getStopState: (): Promise<{ active: boolean; reason: string | null; activatedAt: string | null; activatedBy: string | null }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.getStopState),
   stopEverything: (): Promise<{ active: boolean; reason: string | null; activatedAt: string | null; activatedBy: string | null }> =>

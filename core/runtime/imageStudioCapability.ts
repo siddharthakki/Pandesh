@@ -21,7 +21,7 @@ import {
   submitComfyWorkflow,
   waitForComfyJob,
 } from './comfyUiClient';
-import { applyWorkflowSettings, buildImageToImageWorkflow, cannyControlNetFor, pngSize, checkImageOutputs, comfyObjectInfo, diagnoseComfyFailure, freeComfyMemory, gpuMemory, modelsByKind, neededMiB, parseApiWorkflow, uploadComfyImage, validateWorkflow, type ObjectInfo } from './comfyWorkflows';
+import { applyWorkflowSettings, buildImageToImageWorkflow, cannyControlNetFor, pngSize, checkImageOutputs, comfyObjectInfo, diagnoseComfyFailure, freeComfyMemory, modelsByKind, neededMiB, parseApiWorkflow, uploadComfyImage, validateWorkflow, type ObjectInfo } from './comfyWorkflows';
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:8989';
 const MAX_PROMPT_CHARS = 4_000;
@@ -30,6 +30,12 @@ const GENERATION_TIMEOUT_MS = 12 * 60_000;
 
 import { ensureFailureText, ensureLocalService } from './ensureLocalService';
 import { gatewayModeEnabled } from './inference/gatewayConfig';
+import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
+import { otherLiveAttemptExists } from './inference/engineHandover';
+import { makeRoomForCreative } from './inference/creativeGpuRoom';
+import type { EngineAdapter } from './inference/engineAdapters';
+import { detectGpuFresh } from './hardwareCapacity';
+import { pandeshModelRefs } from './modelAwareness';
 
 export interface ImageStudioCapabilityOptions {
   db: CoreDatabase;
@@ -43,6 +49,11 @@ export interface ImageStudioCapabilityOptions {
   /** A local vision model's look at a generated picture (quality check against the request); optional. */
   inspectImage?: (input: { path: string; question: string; kind?: 'screenshot' | 'generated' | 'render' | 'document' | 'video_frame' | 'image' }) => Promise<{ ok: true; text: string; model?: string } | { ok: false; reason: string }>;
   /** Build 288: start a registered service (project-ports) whose label/folder matches, when it is down. */
+  /** Test seams (DR-1): the async GPU probe, the engines Pandesh may unload from, the busy check and the settle sleep. */
+  gpuProbe?: () => Promise<{ name: string; totalVramMb: number; freeVramMb: number } | null>;
+  engines?: (id: string) => EngineAdapter | undefined;
+  otherAttemptsRunning?: (attemptId: string | undefined) => boolean;
+  sleep?: (ms: number) => Promise<void>;
   services?: { find: (match: RegExp) => Promise<{ id: string; label: string } | null>; start: (id: string) => Promise<{ started: boolean; reason?: string }> };
 }
 
@@ -290,9 +301,9 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
   }
 
   async function executeComfy(r: ComfyRun, ctx: ToolExecutionContext): Promise<{ ok: true; artifactIds: string[]; files: string[]; checks: Array<{ name: string; ok: boolean; detail?: string }>; vram: string } | { ok: false; message: string; category: string; kind?: string }> {
-    const mem = gpuMemory();
+    const mem = await readGpuMemory();
     const need = neededMiB(r.job.checkpoint, r.job.width, r.job.height);
-    const room = await makeRoomForComfy(need, mem);
+    const room = await makeRoomForComfy(need, mem, ctx);
     const vram = `${mem ? `GPU memory before: ${mem.freeMiB} MiB free of ${mem.totalMiB} (this job needs about ${need})` : 'GPU memory not measured'}${room ? `. ${room}` : ''}`;
     let promptId: string;
     try { promptId = await submitComfyWorkflow(r.workflow, { baseUrl: comfyBase! }); } catch (error) {
@@ -545,7 +556,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       const pending = Object.values(ledger).filter((job) => !job.artifactId).map((job) => job.promptId);
       let models: Record<string, string[]> = { checkpoints }; let nodes = 0;
       try { const info = await comfyObjectInfo(comfyBase); models = modelsByKind(info); nodes = Object.keys(info).length; } catch { /* checkpoints only */ }
-      const mem = gpuMemory();
+      const mem = await readGpuMemory();
       return {
         status: 'succeeded',
         exitCode: 0,
@@ -655,47 +666,30 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     });
   }
 
-  /** Video and SDXL do not fit beside a ~18 GB chat model in 24 GB VRAM:
-   * ask Ollama to unload idle models first. Best effort; a model that is
-   * mid-request finishes that request before unloading. */
-  async function releaseIdleChatModels(): Promise<string[]> {
-    const ollama = process.env.OLLAMA_HOST ? new URL(process.env.OLLAMA_HOST.startsWith('http') ? process.env.OLLAMA_HOST : `http://${process.env.OLLAMA_HOST}`) : new URL('http://127.0.0.1:11434');
+  /** Reads the GPU asynchronously (never spawnSync on the turn path). Null where there is no readable NVIDIA GPU. */
+  async function readGpuMemory(): Promise<{ freeMiB: number; totalMiB: number } | null> {
     try {
-      const ps = await (await fetcher(new URL('/api/ps', ollama), { signal: AbortSignal.timeout(3_000) })).json() as { models?: Array<{ name?: string }> };
-      const names = (ps.models ?? []).map((m) => String(m.name ?? '')).filter(Boolean);
-      await Promise.all(names.map((model) => fetcher(new URL('/api/generate', ollama), {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model, keep_alive: 0 }), signal: AbortSignal.timeout(10_000),
-      }).catch(() => undefined)));
-      return names;
-    } catch {
-      return [];
-    }
+      const g = await (options.gpuProbe ?? detectGpuFresh)();
+      return g ? { freeMiB: g.freeVramMb, totalMiB: g.totalVramMb } : null;
+    } catch { return null; }
   }
 
-  /** The chat model on llama-swap (Qwen4 on Strata, ~18-20 GB) leaves ComfyUI ~4 GB. Owner directive 2026-12-14: the chat
-   * model yields the GPU for a creative job and comes back on its next call (the gateway reloads it, ~25 s). During a tool
-   * call the turn's model is idle, so nothing is cut off. */
-  async function releaseLlamaSwap(): Promise<string[]> {
-    const base = (process.env.PANDESH_LLAMA_SWAP_URL || 'http://127.0.0.1:18090').replace(/\/+$/, '');
-    try {
-      const running = await (await fetcher(`${base}/running`, { signal: AbortSignal.timeout(3_000) })).json() as { running?: Array<{ model?: string }> };
-      const names = (running.running ?? []).map((m) => String(m.model ?? '')).filter(Boolean);
-      if (names.length) await fetcher(`${base}/unload`, { signal: AbortSignal.timeout(30_000) }).catch(() => undefined);
-      return names;
-    } catch {
-      return [];
-    }
-  }
-
-  /** Free the GPU for a ComfyUI job that does not fit: idle chat models on Ollama and llama-swap are unloaded, then the
-   * memory is measured again (up to ~20 s). Returns a note for the result, or '' when nothing had to move. */
-  async function makeRoomForComfy(need: number, mem: { freeMiB: number } | null): Promise<string> {
-    if (!mem || mem.freeMiB >= need + 512) return '';
-    const released = [...await releaseIdleChatModels(), ...(await releaseLlamaSwap()).map((m) => `llama-swap ${m}`)];
-    if (!released.length) return '';
-    let after = gpuMemory();
-    for (let i = 0; i < 20 && after && after.freeMiB < need + 512; i++) { await new Promise((r) => setTimeout(r, 1_000)); after = gpuMemory(); }
-    return `To make room, Pandesh unloaded the idle chat model(s) ${released.join(', ')} (they load again on their next use)${after ? `; ${after.freeMiB} MiB free now` : ''}.`;
+  /**
+   * Free the GPU for a ComfyUI job that does not fit. DR-1: only models Pandesh itself selected or loaded are unloaded
+   * (engineHandover's rule: the approved Ollama chain, Pandesh's own picks on llama-swap and other engines), one per key
+   * through each engine's own unload (never llama-swap's unload-everything, never another client's Ollama model), and
+   * nothing at all while another Pandesh task is running. Then free VRAM is read until it settles. The note says what
+   * Pandesh freed and what is still held by other programs. Returns '' when nothing had to move.
+   */
+  async function makeRoomForComfy(need: number, mem: { freeMiB: number; totalMiB: number } | null, ctx: ToolExecutionContext): Promise<string> {
+    const coordinator = getActiveInferenceCoordinator();
+    const room = await makeRoomForCreative({
+      needMiB: need, mem,
+      engine: options.engines ?? ((id: string) => coordinator?.engine(id)),
+      otherAttemptsRunning: options.otherAttemptsRunning ? options.otherAttemptsRunning(ctx.attemptId) : otherLiveAttemptExists(options.db, ctx.attemptId ?? ''),
+      ownRefs: pandeshModelRefs(), probe: options.gpuProbe, sleep: options.sleep,
+    });
+    return room.note;
   }
 
   async function runVideo(args: Record<string, unknown>, prompt: string, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
@@ -719,7 +713,9 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     try {
       const health = await json('/api/status') as { comfyui?: boolean };
       if (!health.comfyui) return failure('ComfyUI is not ready; video generation was not started', 'image_studio_comfyui_unavailable');
-      const released = await releaseIdleChatModels();
+      // Video needs about 16 GB; only Pandesh's own idle models make room (same rule as a picture).
+      const roomNote = await makeRoomForComfy(16_000, await readGpuMemory(), ctx);
+      const released = roomNote ? [roomNote] : [];
       const response = await json('/api/generate-video', {
         method: 'POST', signal: abort.signal, headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ prompt, width, height, length, fps, frame_rate: fps, ...(startImage ? { start_image: startImage } : {}) }),

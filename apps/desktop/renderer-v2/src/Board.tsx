@@ -187,6 +187,7 @@ export function Board({ overview, narrow, show, onOpenPalette, onOpenConversatio
                         ? <span className="failure">Core is not answering; status unknown until it reconnects.</span>
                         : reason(blockedReason(t)))}
                       {c.id === 'failed' && t.failureReason && reason(t.failureReason)}
+                      {t.receipt && <span className="evidence" title="The job receipt for this task">{t.receipt.line}</span>}
                       {notes[t.attemptId] && <span className="meta" role="status">{notes[t.attemptId]}</span>}
                       <div className="actions">
                         {t.conversationId && <button type="button" className="btn small" onClick={() => onOpenConversation(t.conversationId!)}>{c.id === 'needs' ? 'Review in chat' : c.id === 'failed' || c.id === 'blocked' ? 'View details' : c.id === 'completed' ? 'Open result' : 'Open chat'}</button>}

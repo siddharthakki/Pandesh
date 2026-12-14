@@ -26,6 +26,10 @@ import { probeCapabilityInventory, type InventoryProbeDeps } from '../runtime/ca
 import { snapshotModels, skillModelContext } from '../runtime/modelAwareness';
 import { checkModelChoice, listModelChoices } from '../runtime/modelChoices';
 import { buildDashboard } from '../runtime/dashboard';
+import { probeSetupReadiness } from '../runtime/setup/firstRunProbe';
+import { connectEngine } from '../runtime/setup/connectEngine';
+import { StarterDownload } from '../runtime/setup/starterDownload';
+import { pickStarterModels } from '../runtime/setup/starterCatalog';
 import { loadUserSkills } from '../platform/skills/skillService';
 import { AGENT_REACH_ALLOWED, readAgentReachConfig } from '../runtime/agentReachTool';
 import { explorerAgentReach, explorerModels, explorerSkill } from '../runtime/capabilityExplorer';
@@ -101,6 +105,47 @@ export function registerToolHubRoutes(router: Router<ApiContext, ApiResult>, opt
     if (ref) return ok({ ref, ...(await checkModelChoice(ref)) });
     return ok(await listModelChoices());
   });
+
+  /**
+   * First-run setup (Priority 6): hardware, engines found, whether a usable model is chosen, workspace, computer control and
+   * voice, with one verdict and one plain-language fix per problem. Read-only and bounded (each probe 2 s, in parallel).
+   * `?model=` is the app's selected model, `?workspace=` its folder, `?voice=` the host's own speech check.
+   */
+  router.get('/v1/setup/readiness', async (ctx) => {
+    requireHost(ctx);
+    const voice = ctx.query.get('voice');
+    return ok(await probeSetupReadiness({
+      dataDir: options.dataDir, selectedModel: ctx.query.get('model') || null, workspaceFolder: ctx.query.get('workspace') || null,
+      voice: voice === 'ready' || voice === 'missing' ? voice : 'unknown',
+    }));
+  });
+
+  const downloads = new StarterDownload(options.dataDir);
+  const body = (ctx: ApiContext): Record<string, unknown> => (ctx.body && typeof ctx.body === 'object' ? ctx.body as Record<string, unknown> : {});
+
+  /** Starter models that fit this PC (`?vramMb=&ramMb=&cpuOnly=1`), from core/runtime/setup/starterModels.json. */
+  router.get('/v1/setup/starter-models', async (ctx) => {
+    requireHost(ctx);
+    const vram = Number(ctx.query.get('vramMb'));
+    return ok({ models: pickStarterModels({ vramMb: Number.isFinite(vram) && vram > 0 ? vram : null, ramTotalMb: Number(ctx.query.get('ramMb')) || 0, cpuOnly: ctx.query.get('cpuOnly') === '1' }) });
+  });
+
+  /** Connects a local engine the probe found (loopback only; written to engines.json once, live without a restart when possible). */
+  router.post('/v1/setup/engines', async (ctx) => {
+    requireHost(ctx);
+    if (!options.dataDir) throw new CoreError('invalid_request', 'no data folder to save the engine in');
+    const b = body(ctx);
+    return ok(connectEngine(options.dataDir, { id: String(b.id ?? ''), baseUrl: String(b.baseUrl ?? ''), label: typeof b.label === 'string' ? b.label : undefined }));
+  });
+
+  /** The starter-model download: start (needs the person's approval naming the model), read progress, cancel. */
+  router.post('/v1/setup/download', async (ctx) => {
+    requireHost(ctx);
+    const b = body(ctx);
+    return ok(downloads.start({ model: String(b.model ?? ''), approved: b.approved === true }));
+  });
+  router.get('/v1/setup/download', async (ctx) => { requireHost(ctx); return ok(downloads.get()); });
+  router.post('/v1/setup/download/cancel', async (ctx) => { requireHost(ctx); return ok(downloads.cancel()); });
 
   /** Build 249: the dashboard's one read (engines, GPU, recent turns with model x engine and outcome, last 24 h). Read-only. */
   router.get('/v1/dashboard', async (ctx) => {

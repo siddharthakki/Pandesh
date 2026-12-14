@@ -7,7 +7,7 @@ import { columnOf, type BoardTask } from './boardModel';
 
 export type Place = 'home' | 'work' | 'settings' | 'app';
 export type WorkTab = 'active' | 'room' | 'completed' | 'scheduled' | 'projects';
-export type SettingsTab = 'connections' | 'models' | 'voice' | 'tools' | 'permissions' | 'appearance' | 'diagnostics';
+export type SettingsTab = 'connections' | 'models' | 'voice' | 'tools' | 'skills' | 'permissions' | 'appearance' | 'diagnostics';
 export type BoardShow = 'active' | 'completed';
 
 /** What the shell knows about what is on screen (App's own state, not a second store). */
@@ -15,7 +15,7 @@ export interface Shown { view: string; space?: string; boardShow?: BoardShow; se
 
 const WORK_VIEWS: ReadonlySet<string> = new Set(['board', 'room', 'automations', 'bots']);
 const WORK_SPACES: ReadonlySet<string> = new Set(['projects', 'wish']);
-const SETTINGS_VIEWS: ReadonlySet<string> = new Set(['settings', 'connections', 'tools', 'processes', 'software', 'projectPorts']);
+const SETTINGS_VIEWS: ReadonlySet<string> = new Set(['settings', 'connections', 'tools', 'skills', 'processes', 'software', 'projectPorts']);
 
 export function placeOf(s: Shown): Place {
   if (s.view === 'chat') return 'home';
@@ -37,6 +37,7 @@ export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; hint
   { id: 'models', label: 'Models', hint: 'Which model answers' },
   { id: 'voice', label: 'Voice', hint: 'Which voice speaks, Jarvis butler' },
   { id: 'tools', label: 'Tools', hint: 'What Pandesh can do, and what each tool may do' },
+  { id: 'skills', label: 'Skills', hint: 'What Pandesh learned, and how it learns' },
   { id: 'permissions', label: 'Permissions', hint: 'Ask, Auto or Plan only' },
   { id: 'appearance', label: 'Appearance', hint: 'Theme and labels' },
   { id: 'diagnostics', label: 'Diagnostics', hint: 'Status, updates, processes, software' },
@@ -52,6 +53,7 @@ export function workTabOf(s: Shown): WorkTab {
 export function settingsTabOf(s: Shown): SettingsTab {
   if (s.view === 'connections') return 'connections';
   if (s.view === 'tools') return 'tools';
+  if (s.view === 'skills') return 'skills';
   if (s.view === 'processes' || s.view === 'software' || s.view === 'projectPorts') return 'diagnostics';
   const sec = s.settingsSection ?? 'models';
   if (sec === 'permissions' || sec === 'appearance' || sec === 'voice') return sec;

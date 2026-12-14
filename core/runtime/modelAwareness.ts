@@ -64,6 +64,8 @@ export interface ModelSnapshot {
   /** 'cloud' when the turn runs on a cloud model the user picked: its abilities are not listed here. */
   selectedKind: 'local' | 'cloud' | 'unknown';
   models: ModelFact[];
+  /** DR-13: the context a loaded engine model really runs with (llama.cpp /props), by model reference. */
+  effectiveContexts?: Record<string, EffectiveContext>;
 }
 
 export interface SnapshotOptions {
@@ -89,10 +91,44 @@ export function noteActiveModel(name: string | null | undefined, provider?: stri
   if (!name) return;
   // A model on another local engine (llama-swap#..., Qwen4 on Strata) is local, whatever provider id it runs under.
   lastActive = { name, kind: provider && provider !== 'ollama' && !isNonOllamaLocalRef(name) ? 'cloud' : 'local' };
+  if (lastActive.kind === 'local') notePandeshModel(name);
 }
+
+/**
+ * DR-2: the local models Pandesh itself selected or loaded in this process (engine references: `llama-swap#key`, or a
+ * bare Ollama id). They are Pandesh's own, so a hand-over may unload them; a model another program loaded never is here.
+ * Bounded; the oldest entries drop out.
+ */
+const PANDESH_REF_LIMIT = 16;
+const pandeshRefs = new Map<string, number>();
+export function notePandeshModel(ref: string | null | undefined, now: number = Date.now()): void {
+  if (!ref) return;
+  pandeshRefs.delete(ref);
+  pandeshRefs.set(ref, now);
+  while (pandeshRefs.size > PANDESH_REF_LIMIT) pandeshRefs.delete(pandeshRefs.keys().next().value as string);
+}
+export function pandeshModelRefs(): string[] { return [...pandeshRefs.keys()]; }
+
+/**
+ * DR-13: the context a loaded llama.cpp-style model REALLY runs with (its /props n_ctx), by model reference. The
+ * configured value is only what Pandesh asked for; a note says when the two differ. Never a refusal.
+ */
+export interface EffectiveContext { effective: number; configured?: number; note?: string; at: number }
+const contextNotes = new Map<string, EffectiveContext>();
+export function recordEffectiveContext(ref: string, effective: number, configured?: number, now: number = Date.now()): EffectiveContext {
+  const differs = configured != null && configured > 0 && configured !== effective;
+  const entry: EffectiveContext = {
+    effective, ...(configured != null ? { configured } : {}), at: now,
+    ...(differs ? { note: `${ref} runs with a ${effective}-token context, not the configured ${configured}` } : {}),
+  };
+  contextNotes.set(ref, entry);
+  return entry;
+}
+export function effectiveContextOf(ref: string): EffectiveContext | undefined { return contextNotes.get(ref); }
+export function effectiveContexts(): Record<string, EffectiveContext> { return Object.fromEntries(contextNotes); }
 /** The model the current turn runs on, as the chat engine noted it (null before any turn). */
 export function activeModel(): { name: string; kind: 'local' | 'cloud' } | null { return lastActive; }
-export function clearModelAwarenessCache(): void { cache = null; lastActive = null; }
+export function clearModelAwarenessCache(): void { cache = null; lastActive = null; pandeshRefs.clear(); contextNotes.clear(); }
 
 interface LoadedEntry { sizeBytes: number; vramBytes: number; contextLength?: number }
 
@@ -164,6 +200,8 @@ export async function snapshotModels(options: SnapshotOptions = {}): Promise<Mod
       models: installed.map((m) => factOf(m, loaded, localSelected, budget, options.approved ?? APPROVED_LOCAL_MODELS)),
     };
   }
+  const effective = effectiveContexts();
+  if (Object.keys(effective).length) snapshot = { ...snapshot, effectiveContexts: effective };
   if (!options.installed && !options.fetchFn) cache = { key, at: now, value: snapshot };
   return snapshot;
 }

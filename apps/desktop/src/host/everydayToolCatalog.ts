@@ -44,7 +44,7 @@ export function everydayToolCatalog(connectorStatuses?: ConnectorStatus[]): Ever
       id: 'desktop-alerts',
       label: 'Desktop Alerts',
       availability: 'available',
-      detail: 'Scheduled notifications while Jarvis is running (including tray).',
+      detail: 'Scheduled notifications while Pandesh is running (including tray).',
     },
     {
       id: 'command-queue',
@@ -85,7 +85,7 @@ export function everydayToolCatalog(connectorStatuses?: ConnectorStatus[]): Ever
       label: 'Image Generation Studio',
       availability: 'available',
       detail:
-        'Jarvis → Core → Studio (:8989) → ComfyUI (:8188). Governed still-image generation with an exact pre-generation approval and a verified artifact gallery — open the Artifacts tab, or ask in chat ("generate an image of…").',
+        'Pandesh → Core → Studio (:8989) → ComfyUI (:8188). Governed still-image generation with an exact pre-generation approval and a verified artifact gallery — open the Artifacts tab, or ask in chat ("generate an image of…").',
     },
     {
       id: 'pc-health-storage',

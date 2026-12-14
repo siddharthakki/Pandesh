@@ -46,6 +46,8 @@ export interface VoiceSettings {
   lastSpokenEngine: string | null;
 }
 
+export interface AttemptJudgement { status: string; resultStatus?: string; resultReason?: string | null; outcome?: { state: string; cause: string | null; reason: string | null } }
+
 export interface Snapshot {
   coreState: string;
   coreDetail?: string;
@@ -120,6 +122,8 @@ export interface ActivityEvent {
   kind: string; at: string; conversationId?: string; messageRole?: string; attemptId?: string; eventType?: string; toolName?: string; summary: string; text?: string;
   /** For `navigate`: the place the assistant asked this window to open (navigate_to). */
   navigation?: { id: string; destination: string; target: string; label: string; surface: 'v2' | 'classic' };
+  /** For `open_skills`: the filter the host asked the Skills section to show ("today"). */
+  skillsFilter?: string;
   /** For `workshop_command`: a view command Core asked the Workshop to carry out (confirm with confirmWorkshopCommand). */
   workshopCommand?: WorkshopCommandEvent;
   /** For `workshop_changed` / `workshop_progress`: which workshop, and the real stage reported. */
@@ -131,6 +135,8 @@ export interface TaskRow {
   completedAt: string | null; elapsedMs: number; lastEventAt: string | null; lastEventType: string | null; cancelRequestedAt: string | null;
   failureReason: string | null; cancellable: boolean; live: boolean; leaseExpiresAt: string | null; interrupted: boolean;
   resultStatus?: string; resumable?: boolean;
+  /** P7: the job receipt's state and one line (chat tasks too); absent for a plain answer. */
+  receipt?: { state: string; line: string };
 }
 export interface QueuedCommand { id: string; instruction?: string; title?: string; state?: string; [k: string]: unknown }
 export interface BriefAction { kind: string; label: string; approvalId?: string; attemptId?: string; conversationId?: string; artifactId?: string }
@@ -254,6 +260,8 @@ export interface DesktopApi {
   cancelTask(attemptId: string): Promise<{ requested: boolean }>;
   /** Stop-all (B-06): Core's persisted "stopped by the owner" state, the owner's stop, and the owner's resume. */
   getStopState(): Promise<StopStateView>;
+  /** The user's global Stop / Pause keys for PC operation: whether each is registered, and why not. Null before the host is ready. */
+  getOperatorHotkeys(): Promise<{ stop: { label: string; registered: boolean; error?: string }; pause: { label: string; registered: boolean; error?: string }; paused: boolean } | null>;
   stopEverything(): Promise<StopStateView>;
   resumeEverything(): Promise<StopStateView>;
   resumeTask(attemptId: string): Promise<{ attemptId: string }>;
@@ -266,10 +274,23 @@ export interface DesktopApi {
   newConversation(): Promise<void>;
   /** Build 249: Home's System panel (systemModel.ts reads it). */
   getDashboard(): Promise<import('./systemModel').DashboardData>;
+  /** First-run setup (firstRunModel.ts reads it): Core's readiness plus whether the person finished setup. */
+  getSetupReadiness(): Promise<{ readiness: import('./firstRunModel').SetupReadiness; setupCompletedAt: string | null; isNewProfile: boolean }>;
+  markSetupComplete(done: boolean): Promise<{ setupCompletedAt: string | null }>;
+  /** Creates Documents\Pandesh and returns its path (the wizard's suggested workspace). */
+  createDefaultWorkspaceFolder(): Promise<string>;
+  /** First-run setup calls to Core's host-only /v1/setup/* routes (connect an engine, starter models, download). */
+  setupCall(path: string, method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<unknown>;
+  /** Core's judgement of an attempt (outcome.state === 'verified' is the only "done and checked"). */
+  getAttemptJudgement(attemptId: string): Promise<AttemptJudgement>;
+  /** Writes a sanitized diagnostics zip where the person chooses (nothing is sent anywhere). */
+  saveDiagnostics(): Promise<{ saved: boolean; path?: string }>;
   getTaskOverview(): Promise<{ tasks: TaskRow[]; queued: QueuedCommand[] }>;
   getAssistantBrief(options?: { external?: boolean }): Promise<Brief>;
   retryCoreConnection(): Promise<Snapshot | null>;
   household(action: string, args?: Record<string, unknown>): Promise<unknown>;
+  /** The Skills section: catalog, inspect, enable/disable, promote/demote, delete/restore, export, learning mode. */
+  skills(action: string, args?: Record<string, unknown>): Promise<unknown>;
   openExternalUrl(url: string): Promise<{ opened: boolean }>;
   /** Writes text to the clipboard from the host. The app window grants pages no clipboard permission, so
    *  `navigator.clipboard` is refused there. */

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useDialogFocus } from './dialogFocus';
+import { modelPaletteEntries } from './composerModel';
 import { api, errorText, onDesktopEvent, useSnapshot, type ConversationEntry } from './bridge';
 import { parseV2Target } from './navigationTargets';
 import { Icon, useNarrow, type IconName } from './ui';
@@ -18,10 +19,13 @@ import { ProjectPorts } from './ProjectPorts';
 import { Workspace, type SpaceId } from './Workspaces';
 import { Connections } from './Connections';
 import { Settings } from './Settings';
+import { FirstRun } from './FirstRun';
+import { initialStep, shouldShowWizard, type SetupReadiness, type StepId } from './firstRunModel';
 import { Bots } from './Bots';
 import { Room } from './Room';
 import { StopAll } from './StopAll';
 import { Automations } from './Automations';
+import { Skills } from './Skills';
 import { MailHub } from './MailHub';
 import type { SettingsSection } from './settingsModel';
 import { useWakeWord } from './wake';
@@ -31,7 +35,7 @@ import { APPS, HISTORY_BESIDE_CHAT_MIN_WIDTH, homeCounts, isInternalConversation
 import { countVisit } from './usability';
 import { PanelEdge } from './SplitHandle';
 
-export type View = 'chat' | 'room' | 'bots' | 'automations' | 'board' | 'team' | 'space' | 'system' | 'software' | 'tools' | 'brain' | 'processes' | 'projectPorts' | 'workspace' | 'radar' | 'revenue' | 'mailhub' | 'connections' | 'settings';
+export type View = 'chat' | 'room' | 'bots' | 'automations' | 'board' | 'team' | 'space' | 'system' | 'software' | 'tools' | 'skills' | 'brain' | 'processes' | 'projectPorts' | 'workspace' | 'radar' | 'revenue' | 'mailhub' | 'connections' | 'settings';
 
 interface PaletteEntry { group: string; label: string; /** Extra words the search also matches. */ words?: string; run: () => void }
 
@@ -56,6 +60,14 @@ export function App() {
   const [wakeTurn, setWakeTurn] = useState<{ id: number } | null>(null);
   // Build 265: Pandesh opens on the Stage (its home). Chat, Work and Settings are one click away from its menu.
   const [stageOpen, setStageOpen] = useState(true);
+  // First-run setup: opens once per start when no usable model is chosen or setup was never finished; Settings reopens it.
+  const [firstRun, setFirstRun] = useState<{ readiness: SetupReadiness | null; step?: StepId } | null>(null);
+  const firstRunChecked = useRef(false);
+  useEffect(() => {
+    if (snapshot?.coreState !== 'connected' || firstRunChecked.current) return;
+    firstRunChecked.current = true;
+    Promise.resolve().then(() => api.getSetupReadiness()).then(({ readiness, setupCompletedAt, isNewProfile }) => { if (shouldShowWizard(readiness, setupCompletedAt, isNewProfile)) setFirstRun({ readiness, step: initialStep(readiness, isNewProfile) }); }).catch(() => undefined);
+  }, [snapshot?.coreState]);
   const [stageWake, setStageWake] = useState<{ id: number } | null>(null);
   const stageOpenRef = useRef(false); stageOpenRef.current = stageOpen;
   // Build 266: on the Stage, Chat, Work and Settings open as a glass panel over it (the Stage stays alive behind).
@@ -127,6 +139,7 @@ export function App() {
   const openSettingsTab = (tab: SettingsTab) => {
     if (tab === 'connections') go('connections');
     else if (tab === 'tools') go('tools');
+    else if (tab === 'skills') go('skills');
     else openSettings(tab);
   };
   // Work opens where it was left, so a person who lives in Scheduled or Projects gets there in one click; a waiting decision wins.
@@ -169,6 +182,14 @@ export function App() {
     setPop(null);
     setView('chat');
     void api.openConversation(id, true).then(() => setOpenConversationId(id)).catch(() => undefined);
+  }), []);
+
+  // "Show me what you learned today" (spoken or typed): the host asks this window to open the Skills section, filtered.
+  const [skillsFilter, setSkillsFilter] = useState<{ filter: 'all' | 'today'; n: number } | null>(null);
+  useEffect(() => onDesktopEvent((e) => {
+    if (e.kind !== 'open_skills') return;
+    setSkillsFilter({ filter: e.skillsFilter === 'today' ? 'today' : 'all', n: Date.now() });
+    setPop(null); setView('skills');
   }), []);
 
   // navigate_to: the assistant asked this window to open a registered place. The app's own navigation does it, and the
@@ -216,6 +237,7 @@ export function App() {
     { group: 'SETTINGS', label: 'Settings: Connections (Google, phone, provider keys)', run: () => go('connections') },
     { group: 'SETTINGS', label: 'Settings: Models and providers', run: () => openSettings('models') },
     { group: 'SETTINGS', label: 'Settings: Tools & Skills', run: () => go('tools') },
+    { group: 'SETTINGS', label: 'Settings: Skills Pandesh learned', run: () => go('skills') },
     { group: 'SETTINGS', label: 'Settings: Permissions (Ask, Auto, Plan only)', run: () => openSettings('permissions') },
     { group: 'SETTINGS', label: 'Settings: Appearance', run: () => openSettings('appearance') },
     { group: 'SETTINGS', label: 'Settings: Diagnostics', run: () => openSettings('diagnostics') },
@@ -223,12 +245,13 @@ export function App() {
     { group: 'SETTINGS', label: 'Diagnostics: Processes', run: () => go('processes') },
     { group: 'SETTINGS', label: 'Diagnostics: Software & Services', run: () => go('software') },
     { group: 'SETTINGS', label: 'Diagnostics: Project Ports', run: () => go('projectPorts') },
+    ...modelPaletteEntries(snapshot).map((m) => ({ group: m.group, label: m.label, words: m.words, run: () => { if (m.action.kind === 'select') void api.selectModel(m.action.value).then(refresh).catch(() => refresh()); else { void api.submitTask(m.action.text).then(refresh).catch(() => refresh()); go('chat'); } } })),
     { group: 'ACTIONS', label: 'New chat', run: () => { void api.newConversation().then(refresh); setOpenConversationId(null); go('chat'); } },
     { group: 'ACTIONS', label: 'Feedback: note something that was hard to find', run: () => openPop('feedback') },
     { group: 'ACTIONS', label: 'Change theme', run: cycleTheme },
     { group: 'ACTIONS', label: labels ? 'Hide navigation labels' : 'Show navigation labels', run: toggleLabels },
     ...conversations.filter((c) => !isInternalConversation(c.title)).slice(0, 12).map((c) => ({ group: 'RECENT CHATS', label: c.title || c.preview || 'Untitled chat', run: () => { setOpenConversationId(c.id); go('chat'); } })),
-  ], [conversations, theme, labels]);
+  ], [conversations, theme, labels, snapshot]);
 
   const navButtons = rail.map((r) => (
     <button key={r.id} type="button" className="rail-btn" title={r.label} aria-label={r.label} aria-current={r.current ? 'page' : undefined} onClick={r.onClick}>
@@ -302,9 +325,10 @@ export function App() {
         {view === 'radar' && <Radar onOpenChat={() => { setOpenConversationId(null); refresh(); go('chat'); }} />}
         {view === 'revenue' && <Revenue />}
         {view === 'mailhub' && <MailHub narrow={narrow} initial={mailScreen} onAskPandesh={(t) => { setDraft(t); go('chat'); }} onOpenBots={() => go('bots')} onOpenAutomations={() => go('automations')} />}
+        {view === 'skills' && <Skills initialFilter={skillsFilter} />}
         {view === 'tools' && <ToolsHub narrow={narrow} initialTab={toolsTab} onOpenView={go} />}
         {view === 'connections' && <Connections snapshot={snapshot} refresh={refresh} />}
-        {view === 'settings' && <Settings snapshot={snapshot} refresh={refresh} narrow={narrow} initialSection={settingsSection?.id} hideNav theme={theme} setTheme={applyTheme} labels={labels} setLabels={setLabelsTo} onGo={(v) => go(v)} />}
+        {view === 'settings' && <Settings snapshot={snapshot} refresh={refresh} narrow={narrow} initialSection={settingsSection?.id} hideNav theme={theme} setTheme={applyTheme} labels={labels} setLabels={setLabelsTo} onGo={(v) => go(v)} onOpenSetup={() => setFirstRun({ readiness: null })} />}
         {view === 'brain' && <SecondBrain narrow={narrow} />}
         {view === 'processes' && <Processes narrow={narrow} />}
         {view === 'projectPorts' && <ProjectPorts narrow={narrow} />}
@@ -320,6 +344,7 @@ export function App() {
         )}
 
         {!stageOpen && pops}
+        {firstRun && <FirstRun initial={firstRun.readiness} startStep={firstRun.step} onClose={() => { setFirstRun(null); refresh(); }} />}
       </div>
 
       {stageOpen && <LiveStage snapshot={snapshot} refresh={refresh} overview={overview} wakeTurn={stageWake} onVoiceBusy={setVoiceBusy} needs={needs}

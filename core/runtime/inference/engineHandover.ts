@@ -5,7 +5,8 @@
  *
  * Narrow on purpose:
  *  - only when no other Core attempt is running (a model another turn is using is never pulled away);
- *  - only Pandesh's own models: the approved Ollama chain, and engine models in the capability table. Anything else
+ *  - only Pandesh's own models: the approved Ollama chain, models Pandesh itself selected or loaded (ownRefs, from model
+ *    awareness; DR-2: Qwen4 on llama-swap is in no table), and engine models in the capability table. Anything else
  *    resident (the owner's experiments, ComfyUI, another app) is never touched;
  *  - bounded: each engine call has a deadline, failures are reported and ignored (the load then proceeds as before).
  *
@@ -30,6 +31,8 @@ export async function freePandeshModelsOnOtherEngines(input: {
   /** True when another Core attempt is running: then nothing is unloaded. */
   otherAttemptsRunning: boolean;
   table?: readonly ModelCapabilityEntry[];
+  /** Model references (`llama-swap#key`, or a bare Ollama id) Pandesh selected or loaded in this process: also its own. */
+  ownRefs?: readonly string[];
   deadlineMs?: number;
 }): Promise<{ unloaded: string[]; failed: string[] }> {
   const out = { unloaded: [] as string[], failed: [] as string[] };
@@ -37,14 +40,18 @@ export async function freePandeshModelsOnOtherEngines(input: {
   const table = input.table ?? MODEL_CAPABILITIES;
   const deadline = input.deadlineMs ?? HANDOVER_DEADLINE_MS;
   // Pandesh's own models per engine.
+  const ownModels = new Map<string, Set<string>>();
+  const addOwn = (ref: string) => {
+    const { engine, model } = parseLocalModelRef(ref);
+    if (!ownModels.has(engine)) ownModels.set(engine, new Set());
+    ownModels.get(engine)!.add(model);
+  };
+  for (const e of table) if (isNonOllamaLocalRef(e.model)) addOwn(e.model);
+  for (const ref of input.ownRefs ?? []) addOwn(ref);
   const own = new Map<string, (model: string) => boolean>();
-  own.set('ollama', (m) => isApprovedLocalModel(m));
-  for (const e of table) {
-    if (!isNonOllamaLocalRef(e.model)) continue;
-    const { engine } = parseLocalModelRef(e.model);
-    const refs = new Set(table.filter((t) => isNonOllamaLocalRef(t.model) && parseLocalModelRef(t.model).engine === engine).map((t) => parseLocalModelRef(t.model).model));
-    own.set(engine, (m) => refs.has(m));
-  }
+  for (const [engine, models] of ownModels) own.set(engine, (m) => models.has(m));
+  const ownOllama = ownModels.get('ollama');
+  own.set('ollama', (m) => isApprovedLocalModel(m) || Boolean(ownOllama?.has(m)));
   for (const [engineId, isOwn] of own) {
     const sameEngine = engineId === input.targetEngine;
     if (sameEngine && !(engineId === 'ollama' && input.targetModel)) continue;

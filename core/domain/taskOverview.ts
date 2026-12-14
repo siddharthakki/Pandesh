@@ -7,6 +7,8 @@ import type { CoreDatabase } from '../db/connection';
 import { isTerminalAttemptStatus } from './attemptTransitions';
 import type { AttemptStatus } from '../shared/wireTypes';
 import { deriveResultStatus } from './resultStatus';
+import { getTurnReceipt } from '../runtime/turnReceipt';
+import { STATE_WORDS, showsReceipt, summaryLine } from '../shared/receiptView';
 import { judgedOutcomeOf, type JudgedOutcome } from './taskOutcomes';
 
 export interface TaskOverviewRow {
@@ -51,6 +53,8 @@ export interface TaskOverviewRow {
   resumable: boolean;
   /** Core's judged outcome (verified completion), separate from the lifecycle and resultStatus; present only when one was recorded. */
   outcome?: JudgedOutcome;
+  /** P7: the job receipt's state and one-line summary, for chat tasks too (absent when the turn recorded none or was a plain answer). */
+  receipt?: { state: string; line: string };
 }
 
 const WORKER_LABELS: Array<[string, string]> = [
@@ -178,8 +182,14 @@ export function listTaskOverview(db: CoreDatabase, limit = 20, nowMs: number = D
     } catch { /* the overview never fails on one odd row */ }
     let outcome: JudgedOutcome | null = null;
     try { outcome = terminal ? judgedOutcomeOf(db, attemptId) : null; } catch { /* the overview never fails on one odd row */ }
+    let receiptSummary: { state: string; line: string } | null = null;
+    try {
+      const rc = terminal ? getTurnReceipt(db, attemptId) : null;
+      if (rc && showsReceipt(rc.state)) receiptSummary = { state: rc.state, line: `${STATE_WORDS[rc.state]} · ${summaryLine(rc)}` };
+    } catch { /* the overview never fails on one odd row */ }
     return {
       ...(outcome ? { outcome } : {}),
+      ...(receiptSummary ? { receipt: receiptSummary } : {}),
       attemptId,
       requestId: String(row.requestId),
       conversationId: (row.conversationId as string | null) ?? null,

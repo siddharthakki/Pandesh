@@ -2,6 +2,8 @@ import * as crypto from 'node:crypto';
 import { WebSocket } from 'ws';
 import type { CoreConnectionState, CoreConnectionStatus } from './ConnectionState';
 import type { TaskOverviewRow } from '../../core/domain/taskOverview';
+import type { ResolveResult as ModelResolveWire, SelectResult as ModelSelectResultWire, SelectionStatus as ModelSelectionStatusWire } from '../../core/runtime/modelSelection';
+export type { ModelResolveWire, ModelSelectResultWire, ModelSelectionStatusWire };
 import type {
   BoardSnapshot,
   CoreInfo,
@@ -525,6 +527,11 @@ export class CoreClient {
   /** Stops everything and keeps it stopped until the owner resumes. Host token: a model or tool cannot call this. */
   async stopEverything(reason?: string): Promise<{ active: boolean; cancelledAttemptIds: string[] }> {
     return this.requestAsHost('/v1/security/safe-mode/enter', { method: 'POST', body: { reason: reason ?? 'The owner pressed Stop everything' } });
+  }
+
+  /** The user's Stop / Pause / Resume keys for operator and desktop calls (host token: a model or tool cannot call this). */
+  async operatorControl(op: 'stop' | 'pause' | 'resume'): Promise<{ paused: boolean; stopEpoch: number; needsFreshRead: boolean }> {
+    return this.requestAsHost('/v1/operator/control', { method: 'POST', body: { op } });
   }
 
   /** Resumes what stop-all paused; timed work continues from its normal schedule. */
@@ -1105,6 +1112,26 @@ export class CoreClient {
     return this.requestAsHost('/v1/models/choices');
   }
 
+  /** First-run setup readiness (GET /v1/setup/readiness, core/runtime/setup/firstRunProbe.ts). */
+  async getSetupReadiness(params: { model?: string | null; workspace?: string | null; voice?: 'ready' | 'missing' | 'unknown' } = {}): Promise<Record<string, unknown>> {
+    const q = new URLSearchParams();
+    if (params.model) q.set('model', params.model);
+    if (params.workspace) q.set('workspace', params.workspace);
+    if (params.voice) q.set('voice', params.voice);
+    const qs = q.toString();
+    return this.requestAsHost(`/v1/setup/readiness${qs ? `?${qs}` : ''}`);
+  }
+
+  /** First-run setup calls (core/api/toolHubRoutes.ts). */
+  async setupCall<T>(path: string, method: 'GET' | 'POST' = 'GET', body?: Record<string, unknown>): Promise<T> {
+    return this.requestAsHost<T>(path, method === 'POST' ? { method, body: body ?? {} } : {});
+  }
+
+  /** The attempt as Core judged it: lifecycle status, result status and the judged outcome (verified, executed_unverified, ...). */
+  async getAttemptJudgement(attemptId: string): Promise<{ status: string; resultStatus?: string; resultReason?: string | null; outcome?: { state: string; cause: string | null; reason: string | null } }> {
+    return this.request(`/v1/attempts/${encodeURIComponent(attemptId)}`);
+  }
+
   /** Build 249: the dashboard's one read (GET /v1/dashboard, core/runtime/dashboard.ts). */
   async getDashboard(): Promise<Record<string, unknown>> {
     return this.requestAsHost('/v1/dashboard');
@@ -1112,6 +1139,28 @@ export class CoreClient {
 
   async checkModelChoice(ref: string): Promise<{ ref: string; selectable: boolean; code?: string; reason?: string }> {
     return this.requestAsHost('/v1/models/choices', { query: { ref } });
+  }
+
+  /** P7 job receipt: the receipt of an attempt, the receipts a chat shows, re-run checks, and the one sanitized report. */
+  async getAttemptReceipt(attemptId: string): Promise<Record<string, any>> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt`); }
+  async listConversationReceipts(conversationId: string): Promise<{ receipts: Array<Record<string, any>> }> { return this.requestAsHost(`/v1/conversations/${encodeURIComponent(conversationId)}/receipts`); }
+  async recheckAttemptReceipt(attemptId: string): Promise<Record<string, any>> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt/recheck`, { method: 'POST', body: {} }); }
+  async getAttemptReceiptReport(attemptId: string): Promise<{ state: string; markdown: string; retry: { eligible: boolean; summary?: string } }> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt/report`); }
+  /** The model selection service (core/runtime/modelSelection.ts): one authority for voice, header, tray, chat, Settings. */
+  async getModelSelection(ctx: { conversationId?: string; taskId?: string } = {}): Promise<ModelSelectionStatusWire> {
+    return this.requestAsHost('/v1/models/selection', { query: { ...ctx } });
+  }
+  async listModelSelection(ctx: { conversationId?: string; taskId?: string } = {}): Promise<DesktopModelChoicesWire & { selected: string; scope: string; loading: string | null }> {
+    return this.requestAsHost('/v1/models/selection/list', { query: { ...ctx } });
+  }
+  async resolveModel(spoken: string): Promise<ModelResolveWire> {
+    return this.requestAsHost('/v1/models/selection/resolve', { method: 'POST', body: { spoken } });
+  }
+  async selectModelThroughCore(input: { ref: string; scope?: 'default' | 'conversation' | 'task'; conversationId?: string; taskId?: string; source: string; restoreAfterTask?: boolean }): Promise<ModelSelectResultWire> {
+    return this.requestAsHost('/v1/models/selection/select', { method: 'POST', body: input });
+  }
+  async restorePreviousModel(input: { scope?: 'default' | 'conversation' | 'task'; conversationId?: string; taskId?: string; source: string }): Promise<ModelSelectResultWire> {
+    return this.requestAsHost('/v1/models/selection/restore', { method: 'POST', body: input });
   }
 
   async getTaskOverview(limit = 20): Promise<{ tasks: TaskOverviewRow[] }> {
@@ -1314,6 +1363,15 @@ export class CoreClient {
   async revokeRoutineWrite(taskId: string): Promise<{ revoked: number }> {
     return this.requestAsHost(`/v1/scheduled-tasks/${encodeURIComponent(taskId)}/write-grant`, { method: 'DELETE' });
   }
+
+  /** Skills (host-only): the catalog, one skill's detail, its actions, the learning mode and the voice commands' Core side. */
+  async skillsCatalog(): Promise<unknown> { return this.requestAsHost('/v1/skills/catalog'); }
+  async skillInspect(id: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/item/${encodeURIComponent(id)}/inspect`); }
+  async skillAction(id: string, action: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/item/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, { method: 'POST', body: { confirm: true } }); }
+  async skillRestore(recycleId: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/recycle/${encodeURIComponent(recycleId)}/restore`, { method: 'POST', body: {} }); }
+  async skillsSetMode(mode: string): Promise<unknown> { return this.requestAsHost('/v1/skills/learning/mode', { method: 'PATCH', body: { mode } }); }
+  async skillsNextTurn(body: { skillId?: string; useLast?: boolean; conversationId?: string | null }): Promise<{ ok: boolean; skillId?: string; name?: string; reason?: string }> { return this.requestAsHost('/v1/skills/next-turn', { method: 'POST', body }); }
+  async skillsLearnLast(conversationId: string | null): Promise<{ ok: boolean; id?: string; name?: string; steps?: number; version?: number; message: string }> { return this.requestAsHost('/v1/skills/learn-last', { method: 'POST', body: { conversationId } }); }
 
   /** The user-configured daily brief routine, or null when it was never set up. */
   async getDailyBriefRoutine(): Promise<{ routine: DailyBriefRoutine | null }> {

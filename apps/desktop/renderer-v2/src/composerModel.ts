@@ -44,8 +44,10 @@ export interface ModelSnapshot {
   modelChoices?: {
     auto: { selectable: boolean; reason?: string };
     engines: Array<{ id: string; label: string; reachable: boolean; modelCount: number }>;
-    choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; reason?: string; note?: string; advanced?: true }>;
+    choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; reason?: string; note?: string; loaded?: boolean; advanced?: true }>;
   } | null;
+  /** The model being verified/loaded for a switch right now (Core's selection service). */
+  modelLoading?: string | null;
   running?: boolean;
   cloud?: { selectedModel?: string | null; providers?: CloudProvider[]; listings?: Record<string, CloudListing>; [k: string]: unknown } | null;
 }
@@ -106,7 +108,8 @@ export function modelMenu(s: ModelSnapshot | null): { options: ModelOption[]; se
     const engineLabel = new Map(choices.engines.map((e) => [e.id, e.label]));
     for (const c of choices.choices) {
       // A note is an estimate (fit at Pandesh's context size): a tooltip, never a label that may be wrong.
-      const label = c.selectable ? c.model : `${c.model} — ${shortReason(c.reason)}`;
+      const state = s?.modelLoading === c.ref ? ' · loading…' : c.loaded ? ' · loaded' : '';
+      const label = c.selectable ? `${c.model}${state}` : `${c.model} — ${shortReason(c.reason)}`;
       // Build 250: modified (uncensored) variants sit in their own clearly marked group, picked by hand only.
       const group = engineLabel.get(c.engine) ?? c.engine;
       options.push({ value: c.ref, label, group: 'local', engineLabel: c.advanced ? `${group} · advanced (manual pick only, never Auto)` : group, ...(c.selectable ? (c.note ? { hint: c.note } : {}) : { disabled: true, hint: c.reason }) });
@@ -358,4 +361,25 @@ export function localEngineGroups(options: ModelOption[]): Array<[string, ModelO
   // Ollama first, then the other engines, and every advanced (manual-only) group last.
   const rank = (g: string) => (g.includes('· advanced') ? 2 : g === 'Ollama' ? 0 : 1);
   return [...groups.entries()].sort(([a], [b]) => rank(a) - rank(b));
+}
+
+/**
+ * The command palette's "Model" group: one entry per model the menu offers (Auto, each selectable model with its engine and
+ * loaded/loading mark), then "Switch back" and "Model status". A pick runs the same selection service as the menu, voice and
+ * tray; switch back and status are the spoken commands, so the palette and voice say the same thing.
+ */
+export interface ModelPaletteEntry { group: 'MODEL'; label: string; words: string; action: { kind: 'select'; value: string } | { kind: 'say'; text: string } }
+
+export function modelPaletteEntries(s: ModelSnapshot | null): ModelPaletteEntry[] {
+  if (!s) return [];
+  const { options, selected } = modelMenu(s);
+  const out: ModelPaletteEntry[] = [];
+  for (const o of options) {
+    if (o.group === 'cloud' || o.disabled || !o.value) continue;
+    const engine = o.group === 'auto' ? '' : ` · ${o.engineLabel ?? 'local'}`;
+    out.push({ group: 'MODEL', label: `Model: ${o.label}${engine}${o.value === selected ? ' (current)' : ''}`, words: `switch use brain ${o.value}`, action: { kind: 'select', value: o.value } });
+  }
+  out.push({ group: 'MODEL', label: 'Model: switch back to the previous model', words: 'previous undo restore last', action: { kind: 'say', text: 'switch back to the previous model' } });
+  out.push({ group: 'MODEL', label: 'Model: status (which model, memory)', words: 'which what using loaded gpu memory ram', action: { kind: 'say', text: 'model status' } });
+  return out;
 }

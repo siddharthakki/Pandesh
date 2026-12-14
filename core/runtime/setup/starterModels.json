@@ -1,0 +1,11 @@
+{
+  "_comment": "Starter models offered by the first-run wizard, smallest tier first. sizeBytes is approximate (the real size is checked again when the pull starts). There is deliberately no checksum field: Ollama verifies every layer's sha256 digest itself while it pulls, so Pandesh does not invent a second one. minVramMb applies to a GPU, minRamMb to the processor-only case.",
+  "models": [
+    { "name": "qwen3:1.7b", "engine": "ollama", "sizeBytes": 1400000000, "minVramMb": 0, "minRamMb": 4096, "tier": "cpu", "note": "Tiny and quick on any PC. Good for simple notes and questions." },
+    { "name": "llama3.2:3b", "engine": "ollama", "sizeBytes": 2000000000, "minVramMb": 0, "minRamMb": 8192, "tier": "cpu", "note": "Small and capable. The best choice for a PC without a graphics card." },
+    { "name": "qwen3:4b", "engine": "ollama", "sizeBytes": 2600000000, "minVramMb": 4096, "minRamMb": 8192, "tier": "small_gpu", "note": "Fast on a modest graphics card." },
+    { "name": "qwen3:8b", "engine": "ollama", "sizeBytes": 5200000000, "minVramMb": 8192, "minRamMb": 16384, "tier": "small_gpu", "note": "A good everyday model for an 8 GB graphics card." },
+    { "name": "qwen3:14b", "engine": "ollama", "sizeBytes": 9300000000, "minVramMb": 16384, "minRamMb": 16384, "tier": "large_gpu", "note": "Stronger reasoning; needs a 16 GB graphics card." },
+    { "name": "qwen3:30b", "engine": "ollama", "sizeBytes": 19000000000, "minVramMb": 24576, "minRamMb": 32768, "tier": "large_gpu", "note": "The most capable choice here; needs a 24 GB graphics card." }
+  ]
+}

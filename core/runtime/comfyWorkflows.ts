@@ -3,7 +3,6 @@
  * with parameters, model discovery by type, output checks, VRAM and failure diagnosis. Pure helpers plus the few HTTP
  * calls ComfyUI's own API offers (/object_info, /upload/image, /free, /queue). Loopback only, never a cloud node.
  */
-import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { comfyUiBaseUrl, comfyUrl, type ImageWorkflowInput } from './comfyUiClient';
@@ -167,15 +166,6 @@ export async function freeComfyMemory(baseUrl?: string, fetchFn: Fetch = fetch):
     const r = await fetchFn(comfyUrl('/free', comfyUiBaseUrl(baseUrl)), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }), signal: AbortSignal.timeout(15_000) });
     return r.ok;
   } catch { return false; }
-}
-
-/** Free and total GPU memory (MiB) from nvidia-smi, or null where there is none. */
-export function gpuMemory(run: typeof spawnSync = spawnSync): { freeMiB: number; totalMiB: number } | null {
-  try {
-    const r = run('nvidia-smi', ['--query-gpu=memory.free,memory.total', '--format=csv,noheader,nounits'], { windowsHide: true, encoding: 'utf8', timeout: 10_000 });
-    const [free, total] = String(r.stdout ?? '').split('\n')[0].split(',').map((x) => Number(x.trim()));
-    return Number.isFinite(free) && Number.isFinite(total) && total > 0 ? { freeMiB: free, totalMiB: total } : null;
-  } catch { return null; }
 }
 
 /** Rough VRAM a checkpoint family needs at a size (SDXL-class ~7 GB at 1024², SD1.5-class ~4 GB). */

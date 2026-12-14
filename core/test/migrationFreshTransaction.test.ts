@@ -52,7 +52,8 @@ describe('migrations on a new and on an existing database', () => {
     expect(created.length).toBeGreaterThan(0);
     for (const t of created) db.exec(`DROP TABLE IF EXISTS ${t};`);
     db.run('DELETE FROM schema_migrations WHERE version = ?', [last.version]);
-    expect(appliedSchemaVersion(db)).toBe(last.version - 1);
+    // Version numbers may have gaps (59 belongs to another branch): the previous schema is the migration before the last one.
+    expect(appliedSchemaVersion(db)).toBe(MIGRATIONS[MIGRATIONS.length - 2].version);
     expect(runMigrations(db).applied).toEqual([last.version]);
     expect(tables(db)).toEqual(full);
   });

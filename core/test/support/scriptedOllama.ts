@@ -13,11 +13,26 @@ export interface ScriptedModelCall {
   tools: string[];
 }
 
-export type ScriptedReply = { text: string } | { tool: { name: string; args: Record<string, unknown> } } | { tools: Array<{ name: string; args: Record<string, unknown> }> };
+/**
+ * What the script answers one model call with. Besides plain text and tool calls (args may be a raw string, which is how a
+ * model's malformed arguments arrive), it can fail the HTTP call (`status`: 500, 429, ...), stall (`stall`: headers sent,
+ * then silence until the client gives up or the server closes) or send an arbitrary message frame (`raw`).
+ */
+export type ScriptedReply =
+  | { text: string }
+  | { tool: { name: string; args: unknown } }
+  | { tools: Array<{ name: string; args: unknown }> }
+  | { status: number; body?: string }
+  | { stall: true }
+  | { raw: Record<string, unknown> };
 
 export interface ScriptedOllama {
   url: string;
   calls: ScriptedModelCall[];
+  /** Calls the client dropped before the server finished (a stalled call the engine cancelled counts here). */
+  aborted: number;
+  /** Forget the recorded calls and aborts (a shared server serves several tests). */
+  reset(): void;
   close(): Promise<void>;
 }
 
@@ -40,6 +55,7 @@ export function afterToolResult(call: ScriptedModelCall): string | null {
 
 export async function startScriptedOllama(script: (call: ScriptedModelCall) => ScriptedReply): Promise<ScriptedOllama> {
   const calls: ScriptedModelCall[] = [];
+  const state = { aborted: 0 };
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
@@ -55,7 +71,10 @@ export async function startScriptedOllama(script: (call: ScriptedModelCall) => S
       };
       calls.push(call);
       const reply = script(call);
+      if ('status' in reply) { res.writeHead(reply.status, { 'content-type': 'application/json' }); res.end(reply.body ?? JSON.stringify({ error: `scripted ${reply.status}` })); return; }
       res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      if ('stall' in reply) { res.on('close', () => { if (!res.writableEnded) state.aborted += 1; }); res.write(''); return; }
+      if ('raw' in reply) { frame(res, reply.raw, false); frame(res, {}, true); res.end(); return; }
       if ('tool' in reply) frame(res, { tool_calls: [{ function: { name: reply.tool.name, arguments: reply.tool.args } }] }, false);
       else if ('tools' in reply) frame(res, { tool_calls: reply.tools.map((t) => ({ function: { name: t.name, arguments: t.args } })) }, false);
       else frame(res, { content: reply.text }, false);
@@ -64,9 +83,12 @@ export async function startScriptedOllama(script: (call: ScriptedModelCall) => S
     });
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  server.unref();
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     calls,
-    close: () => new Promise<void>((r) => server.close(() => r())),
+    get aborted() { return state.aborted; },
+    reset: () => { calls.length = 0; state.aborted = 0; },
+    close: () => new Promise<void>((r) => { server.close(() => r()); server.closeAllConnections?.(); }),
   };
 }

@@ -1,4 +1,6 @@
 import * as fs from 'node:fs';
+import { isNewProfile, migrationStamp, shouldMigrateSetup } from './setupProfile';
+import { modelMissingMessage, noEngineMessage, noModelMessage, noVisionModelMessage } from './setupMessages';
 import * as crypto from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -124,7 +126,11 @@ import { PocketTtsCancelled, PocketTtsEngine, probePocketTts } from './pocketTts
 import { listVoiceStudioVoices, probeVoiceStudio, synthesizeVoiceStudio, voiceStudioConfigFromEnv, type VoiceStudioConfig } from './voiceStudioTts';
 import { VoiceStudioService } from './voiceStudioService';
 import { KOKORO_BRITISH_VOICES, KokoroTtsEngine, kokoroPaths, parseKokoroVoice, probeKokoro, type KokoroPaths } from './kokoroTts';
-import { jarvisReply, parseJarvisCommand, resolveModelQuery, resolveVoiceName, type JarvisCommand } from './jarvisCommands';
+import { SkillCommandRunner, type SkillClient } from './skillCommandRunner';
+import { jarvisReply, parseJarvisCommand, resolveVoiceName, type JarvisCommand } from './jarvisCommands';
+import { ModelVoiceFlow, adoptedHostSelection, type ModelFlowPort } from './modelVoiceFlow';
+import type { PhoneModelPort } from './mobileModel';
+import type { ModelSelectResultWire } from '../../../../src/core-client/CoreClient';
 import {
   probeDesktopLocalSpeechResponse,
   synthesizeDesktopSpeech,
@@ -317,6 +323,14 @@ export class DesktopSession {
   /** Build 249: Core's model choices; the menu and the pick check use them. */
   private modelChoices: DesktopModelChoices | null = null;
   private operatorSelectedModel: string | null = null;
+  private coreSelectionAdopted = false;
+  /** The model Core is verifying/loading for a switch right now (shown in the menu as "loading"). */
+  private modelLoadingRef: string | null = null;
+  /** Voice/typed model commands over Core's one model selection service. */
+  private readonly modelFlow = new ModelVoiceFlow(this.modelFlowPort());
+  /** The saved model choice as this start found it (setup wizard: a profile with none and no conversations is new). */
+  private selectedModelAtStart: string | null = null;
+  private newProfile: boolean | null = null;
   /** Build 242: Core's measured-routing mode, read once per connect. Only the Auto label follows it; no stored pick changes. */
   private autoRouting: 'off' | 'shadow' | 'on' = 'off';
   private coreState: DesktopSnapshot['coreState'] = 'starting';
@@ -471,6 +485,7 @@ export class DesktopSession {
     this.workspaceActivity = new WorkspaceActivityLog(path.join(this.dataDir, 'workspace-activity', 'activities.json'));
     this.recentWorkspaces = readRecentWorkspaces(this.dataDir);
     this.operatorSelectedModel = readSelectedModel(this.dataDir);
+    this.selectedModelAtStart = this.operatorSelectedModel;
     // A free cloud model the user picked (and consented to at pick time) stays the chat model across a restart. Before
     // this, the provider restarted as local while the stored pick remained, so the v2 menu showed the cloud model as
     // selected, chats ran locally, and choosing a local model could not clear it (owner test, 2026-11-12).
@@ -1193,6 +1208,7 @@ export class DesktopSession {
       modelServerReachable: displayProvider === 'openrouter' ? null : this.modelServerReachable,
       installedModels: [...this.installedModels],
       modelChoices: this.modelChoices,
+      modelLoading: this.modelLoadingRef,
       cloud: this.getCloudState(),
       selectedInferenceProvider: inference,
       provider: displayProvider,
@@ -2204,7 +2220,8 @@ export class DesktopSession {
   private async refreshModelChoices(): Promise<void> {
     if (!this.client) return;
     try {
-      const wire = await this.client.getModelChoices();
+      // The selection service's list is modelChoices plus the selected/loading state; an older Core only has the plain list.
+      const wire = await this.client.listModelSelection().catch(() => this.client!.getModelChoices());
       this.modelChoices = {
         auto: wire.auto,
         engines: wire.engines.map((e) => ({ id: e.id, label: e.label, reachable: e.reachable, modelCount: e.modelCount })),
@@ -2214,6 +2231,50 @@ export class DesktopSession {
       // An older Core without the route, or Core busy: the Ollama list stands, as before.
       this.modelChoices = null;
     }
+    await this.adoptCoreSelection();
+  }
+
+  /**
+   * Once per connect: the selection Core stored (its database survives a restart) is the truth; the host's own record follows it.
+   * selected-model.json stays as a mirror, and still serves an older Core that has no selection service.
+   */
+  private async adoptCoreSelection(): Promise<void> {
+    if (this.coreSelectionAdopted || !this.client) return;
+    try {
+      const core = await this.client.getModelSelection();
+      this.coreSelectionAdopted = true;
+      const next = adoptedHostSelection(core, this.operatorSelectedModel, AUTO_MODEL);
+      if (!next) return;
+      this.operatorSelectedModel = next;
+      writeSelectedModel(this.dataDir, next);
+      this.refreshProviderSoft();
+    } catch { /* an older Core, or Core busy: the mirror stands and the next refresh asks again */ }
+  }
+
+  /** The phone's model control: the same service, with the cloud rule (a phone never makes the first cloud choice). */
+  phoneModelPort(): PhoneModelPort {
+    const need = () => { if (!this.client) throw new Error('Pandesh Core is not connected'); return this.client; };
+    const convId = () => this.selectedConversationId ?? undefined;
+    return {
+      overview: async () => {
+        const [status, list] = await Promise.all([need().getModelSelection({ conversationId: convId() }), need().listModelSelection({ conversationId: convId() })]);
+        const loading = list.loading ?? this.modelLoadingRef;
+        return { status, selected: list.selected, loading, auto: list.auto.selectable, choices: list.choices.filter((c) => c.selectable && !c.advanced).map((c) => ({ ref: c.ref, label: this.modelLabelFrom(list, c.ref), loaded: c.loaded ?? false })) };
+      },
+      resolve: async (spoken) => ({ result: await need().resolveModel(spoken) }),
+      select: async (ref) => {
+        const r = await this.selectModelRaw(ref, 'mobile');
+        return { selected: ref, appliesTo: r && r.ok ? r.appliesTo : 'now', label: this.modelLabel(ref) };
+      },
+      restore: async () => ({ message: await this.modelFlow.restorePrevious() }),
+      cloudAllowed: (ref) => loadCloudSettings(this.dataDir).selectedModel === ref,
+    };
+  }
+
+  private modelLabelFrom(list: { choices: Array<{ ref: string; engine: string; model: string }>; engines: Array<{ id: string; label: string }> }, ref: string): string {
+    const c = list.choices.find((m) => m.ref === ref);
+    if (!c) return ref;
+    return `${c.model} on ${list.engines.find((e) => e.id === c.engine)?.label ?? c.engine}`;
   }
 
   /** Build 249: Core refuses this pick with a reason (null = Core accepts it, or Core could not say). */
@@ -2227,24 +2288,90 @@ export class DesktopSession {
     }
   }
 
-  async selectModel(model: string): Promise<DesktopSnapshot> {
+  /** The ref Core's service stores: the host's Auto marker is "auto" there. */
+  private coreRef(name: string): string { return name === AUTO_MODEL ? 'auto' : name; }
+
+  /**
+   * Core's model selection service decides and verifies the switch (verdict + a 1-token warm-up). A refusal throws with its
+   * reason and nothing here changes, so the previous model stays in use. Returns undefined on an older Core without the route
+   * (the host's own checks then apply, as before).
+   */
+  private async coreSelect(name: string, source: 'voice' | 'header' | 'tray' | 'chat' | 'settings' | 'palette' | 'mobile'): Promise<ModelSelectResultWire | undefined> {
+    if (!this.client) return undefined;
+    this.modelLoadingRef = name;
+    let result: ModelSelectResultWire;
+    try {
+      result = await this.client.selectModelThroughCore({ ref: this.coreRef(name), scope: 'default', source });
+    } catch { return undefined; } finally { this.modelLoadingRef = null; }
+    if (!result.ok) throw new Error(result.reason);
+    return result;
+  }
+
+  /** The plain label of a model reference for speech and menus: "Qwen4 on Strata". */
+  private modelLabel(ref: string): string {
+    if (ref === AUTO_MODEL || ref === 'auto') return 'Auto';
+    const c = this.modelChoices?.choices.find((m) => m.ref === ref);
+    if (!c) return ref;
+    const engine = this.modelChoices?.engines.find((e) => e.id === c.engine)?.label ?? c.engine;
+    return c.engine === 'ollama' ? `${c.model} on ${engine}` : `${c.model} on ${engine}`;
+  }
+
+  private modelFlowPort(): ModelFlowPort {
+    const need = () => { if (!this.client) throw new Error('Pandesh Core is not connected, so the model could not be changed'); return this.client; };
+    const convId = () => this.selectedConversationId ?? this.voiceConversationId ?? undefined;
+    return {
+      resolve: (spoken) => need().resolveModel(spoken),
+      select: async (ref) => {
+        try {
+          const r = await this.selectModelRaw(ref, 'voice');
+          return { ok: true as const, appliesTo: r && r.ok ? r.appliesTo : 'now', label: this.modelLabel(ref) };
+        } catch (err) { return { ok: false as const, reason: err instanceof Error ? err.message : String(err) }; }
+      },
+      restore: async () => {
+        const r = await need().restorePreviousModel({ source: 'voice' });
+        if (!r.ok) return { ok: false as const, reason: r.reason };
+        const back = r.status.selected === 'auto' ? AUTO_MODEL : r.status.selected;
+        await this.selectModelRaw(back, 'voice', true);
+        return { ok: true as const, appliesTo: r.appliesTo, label: this.modelLabel(back) };
+      },
+      status: async () => {
+        const s = await need().getModelSelection({ conversationId: convId() });
+        return { ...s, selectedLabel: this.modelLabel(s.selected) };
+      },
+      currentLabel: async () => this.modelLabel(this.operatorSelectedModel ?? AUTO_MODEL),
+      // The progress line reaches the screen as a status event (the final confirmation is the spoken result).
+      say: (line) => this.emit({ kind: 'status', at: nowIso(), summary: line, text: line }),
+    };
+  }
+
+  async selectModel(model: string, source: 'voice' | 'header' | 'tray' | 'chat' | 'settings' | 'palette' | 'mobile' = 'chat'): Promise<DesktopSnapshot> {
+    await this.selectModelRaw(model, source);
+    return this.snapshot();
+  }
+
+  /** selectModel's work; `alreadyInCore` when Core's service just made the change itself (restore), so only the host mirror follows. */
+  private async selectModelRaw(model: string, source: 'voice' | 'header' | 'tray' | 'chat' | 'settings' | 'palette' | 'mobile', alreadyInCore = false): Promise<ModelSelectResultWire | undefined> {
     const name = model.trim();
     if (!name) throw new Error('model name is required');
     // The one conversation dropdown carries local, Auto and free cloud models.
-    if (name.includes('::')) return this.selectCloudModel(name);
-    // Choosing Auto or a local model always ends a stored cloud pick, even one the provider state no longer reflects.
-    if (this.selectedInferenceProvider === 'cloud' || loadCloudSettings(this.dataDir).selectedModel) {
-      saveCloudSettings(this.dataDir, { selectedModel: null });
-      if (this.selectedInferenceProvider === 'cloud') this.selectedInferenceProvider = 'ollama';
-      void this.pushPreferredCloudModel(loadCloudSettings(this.dataDir).enabledProviders);
-    }
+    if (name.includes('::')) { await this.selectCloudModel(name); return undefined; }
     if (name !== AUTO_MODEL) await this.refreshInstalledModels();
     const onOtherEngine = name.includes('#');
     if (name !== AUTO_MODEL && !onOtherEngine && this.installedModels.length > 0 && !this.installedModels.includes(name)
       && !this.installedModels.some((installed) => installed === name || installed.startsWith(`${name}:`))) {
       throw new Error(`model '${name}' is not installed in Ollama`);
     }
-    if (name !== AUTO_MODEL) {
+    // Core verifies before anything here changes: a refusal throws and the previous model stays in use.
+    const coreResult = alreadyInCore ? undefined : await this.coreSelect(name, source);
+    // Choosing Auto or a local model always ends a stored cloud pick, even one the provider state no longer reflects.
+    if (this.selectedInferenceProvider === 'cloud' || loadCloudSettings(this.dataDir).selectedModel) {
+      saveCloudSettings(this.dataDir, { selectedModel: null });
+      if (this.selectedInferenceProvider === 'cloud') this.selectedInferenceProvider = 'ollama';
+      void this.pushPreferredCloudModel(loadCloudSettings(this.dataDir).enabledProviders);
+    }
+    if (coreResult || alreadyInCore) {
+      // Core's service already verified this pick.
+    } else if (name !== AUTO_MODEL) {
       const refused = await this.coreRefusesModel(name);
       if (refused) throw new Error(refused);
     } else if (this.modelChoices && !this.modelChoices.auto.selectable) {
@@ -2252,6 +2379,8 @@ export class DesktopSession {
     }
     const previousModel = this.operatorSelectedModel;
     this.operatorSelectedModel = name;
+    // selected-model.json is now only a MIRROR of Core's selection service (kept for one release so an older host or a
+    // rollback still reads the pick); Core imported it once and is the source of truth.
     writeSelectedModel(this.dataDir, name);
     if (name === AUTO_MODEL) {
       this.refreshProviderSoft();
@@ -2285,7 +2414,7 @@ export class DesktopSession {
       }
     }
 
-    return this.snapshot();
+    return coreResult;
   }
 
   // ── Free cloud providers ────────────────────────────────────────────────────────────────
@@ -2832,7 +2961,13 @@ export class DesktopSession {
     this.modelNote = null;
     // Build 260: "switch to Qwen", "switch your voice to Butler", "turn on Jarvis mode": fixed patterns, decided here, never
     // by the model. They change a setting the person could change in the menus, so Plan only does not hold them back.
-    const jarvis = staged.length === 0 ? parseJarvisCommand(text) : null;
+    // A pending "Do you mean A or B?" takes this message as its answer when it is one; otherwise it is an ordinary message.
+    let jarvis: JarvisCommand | null = null;
+    if (staged.length === 0 && this.modelFlow.hasPending()) {
+      if (this.modelFlow.isAnswer(text)) jarvis = { kind: 'model_answer', text };
+      else this.modelFlow.clear();
+    }
+    if (!jarvis) jarvis = staged.length === 0 ? (this.skillAnswer(text) ?? parseJarvisCommand(text)) : null;
     if (jarvis) return this.handleJarvisCommand(text, jarvis, clientOrigin);
     // Attachments change what the message means: skip the keyword shortcuts (reminders, weather) that would drop them.
     const shortcut = staged.length === 0 ? parseEverydayIntent(text) : null;
@@ -2934,7 +3069,7 @@ export class DesktopSession {
         throw new Error(this.modelServerUnreachableMessage(this.provider?.apiBase ?? defaultOllamaUrl()));
       }
       if (this.installedModels.length === 0) {
-        throw new Error('No models found in Ollama. Install a model (e.g. ollama pull gemma4:12b) before submitting.');
+        throw new Error(noModelMessage());
       }
     } else {
       await this.refreshModelAvailability();
@@ -3009,7 +3144,7 @@ export class DesktopSession {
         // C1 (Build 236): Auto uses only approved models; one outside the list is the person's to pick by hand.
         throw new Error(visionModels.length
           ? `None of the approved models that can see images is installed, so Auto did not pick one. Vision-capable models you have installed and can pick by hand: ${visionModels.join(', ')}.`
-          : 'None of your installed models can see images. Install a vision model (for example: ollama pull gemma4:12b) and try again.');
+          : noVisionModelMessage());
       }
       if (visionChoice.differsFromSelection) {
         // The person chose this model explicitly: say what it lacks and offer alternatives; never swap it silently.
@@ -3463,6 +3598,47 @@ export class DesktopSession {
     return { requested: true };
   }
 
+  /** First-run setup: Core's readiness for the model, folder and speech state the app has now, plus whether setup was completed. */
+  async getSetupReadiness(): Promise<{ readiness: Record<string, unknown>; setupCompletedAt: string | null; isNewProfile: boolean }> {
+    const readiness = await this.requireClient().getSetupReadiness({
+      model: this.operatorSelectedModel ?? null,
+      workspace: this.folder,
+      voice: this.localSpeechResponse?.blocker === '' ? 'ready' : this.localSpeechResponse ? 'missing' : 'unknown',
+    });
+    // Decided once per start, from the first call (the app's own start): later choices and chats must not flip it.
+    if (this.newProfile === null) {
+      let conversationCount = 0;
+      try { conversationCount = (await this.listConversations(true)).length; } catch { conversationCount = 1; /* cannot tell: treat as existing */ }
+      this.newProfile = isNewProfile({ selectedModelAtStart: this.selectedModelAtStart, conversationCount });
+    }
+    let setupCompletedAt = readHostPreferences(this.dataDir).setupCompletedAt;
+    const usable = Boolean((readiness as { model?: { usable?: boolean } }).model?.usable);
+    if (shouldMigrateSetup({ modelUsable: usable, setupCompletedAt, newProfile: this.newProfile })) {
+      setupCompletedAt = writeHostPreferences(this.dataDir, { setupCompletedAt: migrationStamp() }).setupCompletedAt;
+    }
+    return { readiness, setupCompletedAt, isNewProfile: this.newProfile };
+  }
+
+  /** First-run setup: engine connection, starter models and download, through Core's host-only routes. */
+  async setupCall(path: string, method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<unknown> {
+    if (!/^\/v1\/setup\/[a-z/-]+(\?[A-Za-z0-9=&.]*)?$/.test(path)) throw new Error('not a setup call');
+    return this.requireClient().setupCall(path, method, body);
+  }
+
+  async getAttemptJudgement(attemptId: string): Promise<unknown> { return this.requireClient().getAttemptJudgement(String(attemptId)); }
+
+  /** Creates `Documents\Pandesh` (a fixed path under the user's own profile; no input) and returns it, for the setup wizard. */
+  createDefaultWorkspaceFolder(): string {
+    const dir = path.join(os.homedir(), 'Documents', 'Pandesh');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  /** Records that setup was finished or skipped (`done`), or clears it so the wizard opens again. */
+  markSetupComplete(done: boolean): { setupCompletedAt: string | null } {
+    return { setupCompletedAt: writeHostPreferences(this.dataDir, { setupCompletedAt: done ? new Date().toISOString() : null }).setupCompletedAt };
+  }
+
   /** Build 249: Home's System panel, read from Core as is (Core composes it; the host adds nothing). */
   async getDashboard(): Promise<Record<string, unknown>> {
     return this.requireClient().getDashboard();
@@ -3528,6 +3704,11 @@ export class DesktopSession {
   async household(action: string, args: Record<string, unknown> = {}): Promise<unknown> {
     if (action === 'roomLead') return this.setRoomLead(args.connected !== false);
     const client = this.requireClient();
+    // P7 job receipts (core/runtime/turnReceipt.ts): read, re-run checks, and the one sanitized report.
+    if (action === 'receiptList') return client.listConversationReceipts(String(args.id ?? ''));
+    if (action === 'receiptGet') return client.getAttemptReceipt(String(args.id ?? ''));
+    if (action === 'receiptRecheck') return client.recheckAttemptReceipt(String(args.id ?? ''));
+    if (action === 'receiptReport') return client.getAttemptReceiptReport(String(args.id ?? ''));
     const id = encodeURIComponent(String(args.id ?? ''));
     const routes: Record<string, { path: string; method?: 'POST'; body?: Record<string, unknown> }> = {
       overview: { path: '/v1/household/overview' },
@@ -3685,6 +3866,41 @@ export class DesktopSession {
     if (connected && r.token) fs.writeFileSync(file, JSON.stringify({ pairingToken: r.token, createdAt: new Date().toISOString() }), { mode: 0o600 });
     if (!connected) fs.rmSync(file, { force: true });
     return { lead: r.lead };
+  }
+
+  /**
+   * The Skills section's allowlisted actions (host-only Core routes; nothing here grants a permission).
+   * catalog | inspect {id} | action {id, action: enable|disable|promote|demote|delete|export} | restore {recycleId} | setMode {mode}
+   */
+  async skills(action: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    const client = this.requireClient();
+    const id = String(args.id ?? '');
+    switch (action) {
+      case 'catalog': return client.skillsCatalog();
+      case 'inspect': return client.skillInspect(id);
+      case 'action': {
+        const what = String(args.action ?? '');
+        if (!['enable', 'disable', 'promote', 'demote', 'delete', 'export'].includes(what)) throw new Error(`unknown skill action "${what}"`);
+        return client.skillAction(id, what);
+      }
+      case 'restore': return client.skillRestore(String(args.recycleId ?? ''));
+      case 'setMode': return client.skillsSetMode(String(args.mode ?? ''));
+      default: throw new Error(`unknown skills action "${action}"`);
+    }
+  }
+
+  // ---- skill commands (spoken or typed; see skillCommands.ts and skillCommandRunner.ts) ----------------------------------
+
+  private readonly skillRunner = new SkillCommandRunner({
+    client: () => this.requireClient() as unknown as SkillClient,
+    conversationId: () => this.selectedConversationId ?? this.voiceConversationId ?? null,
+    openSkills: (filter) => this.emit({ kind: 'open_skills', at: nowIso(), summary: filter === 'today' ? 'Opening Skills: learned today' : 'Opening Skills', skillsFilter: filter }),
+  });
+
+  /** While a skill question is open (2 minutes), "yes", "no" or a pick from the list answers it; anything else drops the question. */
+  private skillAnswer(text: string): JarvisCommand | null {
+    const answer = this.skillRunner.answerFor(text);
+    return answer ? { kind: 'skill', command: answer } : null;
   }
 
   /** Standing write permission: folder routines and their grant state (host-only Core routes). */
@@ -4670,6 +4886,18 @@ export class DesktopSession {
     try { if (this.active && !this.active.terminal) await this.cancel(); } catch { /* Core already cancelled it */ }
     try { await client.stopAllDevStories(); } catch { /* the development workers are optional */ }
     return client.getStopState();
+  }
+
+  /**
+   * The user's global hotkeys. Stop reuses the chat Stop path (cancel() -> Core cancel route -> the call's AbortSignal) and
+   * first tells Core's operator control, which ends a running operate_* / desktop_act call at its step and releases held
+   * modifier keys. It stops only Pandesh's own work. Pause/Resume change Core's pause state.
+   */
+  async operatorControl(op: 'stop' | 'pause' | 'resume'): Promise<{ paused: boolean }> {
+    const client = this.requireClient();
+    const state = await client.operatorControl(op);
+    if (op === 'stop') { try { if (this.active && !this.active.terminal) await this.cancel(); } catch { /* nothing running, or Core already cancelled it */ } }
+    return { paused: state.paused };
   }
 
   async resumeEverything(): Promise<StopState> {
@@ -5775,6 +6003,7 @@ export class DesktopSession {
   }
 
   private async runJarvisCommand(command: JarvisCommand): Promise<string> {
+    if (command.kind === 'skill') return this.skillRunner.run(command.command);
     if (command.kind === 'persona') {
       this.setVoiceSettings({ persona: command.on ? 'butler' : 'standard' });
       const now = this.replyPersona();
@@ -5830,23 +6059,22 @@ export class DesktopSession {
       const name = match ?? "Voice Studio's default voice";
       return jarvisReply(this.replyPersona(), `Voice switched to ${name} (Voice Studio).`, `Voice switched to ${name}, sir. I trust it suits.`);
     }
-    // Model.
-    let target: string;
-    if (command.target === 'local') {
-      target = AUTO_MODEL;
-    } else {
-      await this.refreshInstalledModels();
-      const found = resolveModelQuery(command.query, this.installedModels);
-      if (!found) {
-        const known = this.installedModels.length > 0 ? ` Installed: ${this.installedModels.slice(0, 12).join(', ')}.` : '';
-        throw new Error(`no installed model matches "${command.query}".${known}`);
-      }
-      target = found;
+    // Model: one service (Core), across every engine. Confirmed only after Core says the model is ready.
+    if (command.kind === 'model_status') return this.modelFlow.describe();
+    if (command.kind === 'resource_status') return this.modelFlow.describeResources();
+    if (command.kind === 'model_restore') { const said = await this.modelFlow.restorePrevious(); return jarvisReply(this.replyPersona(), said, said); }
+    if (command.kind === 'model_answer') {
+      const spoken = await this.modelFlow.answer(command.text);
+      return spoken ?? 'Okay, I left the model as it was.';
     }
-    await this.selectModel(target);
-    if (this.operatorSelectedModel !== target) throw new Error('the model choice did not save');
-    const label = target === AUTO_MODEL ? 'my local brain (Auto: a model on this PC for each message)' : target;
-    return jarvisReply(this.replyPersona(), `Switched to ${label}.`, `Switched to ${label}, sir. Your next question goes there.`);
+    if (command.kind !== 'switch_model') throw new Error('that command is not a model command');
+    if (command.target === 'local') {
+      await this.selectModel(AUTO_MODEL, 'voice');
+      if (this.operatorSelectedModel !== AUTO_MODEL) throw new Error('the model choice did not save');
+      return jarvisReply(this.replyPersona(), 'Switched to my local brain (Auto: a model on this PC for each message).', 'Switched to my local brain, sir (Auto: a model on this PC for each message). Your next question goes there.');
+    }
+    const said = await this.modelFlow.switchTo(command.query);
+    return jarvisReply(this.replyPersona(), said, `${said}`);
   }
 
   private async handleWeatherIntent(text: string, clientOrigin: 'desktop' | 'mobile' = 'desktop'): Promise<{ requestId: string; attemptId: string; model: string }> {
@@ -6019,14 +6247,14 @@ export class DesktopSession {
   }
 
   private modelServerUnreachableMessage(apiBase: string): string {
-    return `Ollama is not reachable at ${apiBase}. Start Ollama, then send again — your message was not sent.`;
+    return noEngineMessage(apiBase);
   }
 
   private localModelUnavailableMessage(): string {
     // Build 251: a model on another local engine is judged by Core, not by Ollama's list.
     if (this.provider?.model?.includes('#')) return this.coreDetail || `${this.provider.model} cannot be used right now`;
     if (this.modelServerReachable === false) return this.modelServerUnreachableMessage(this.provider?.apiBase ?? defaultOllamaUrl());
-    return `configured local model '${this.provider?.model ?? 'unset'}' is not installed in Ollama`;
+    return modelMissingMessage(this.provider?.model ?? 'unset');
   }
 
   private async refreshModelAvailability(): Promise<void> {

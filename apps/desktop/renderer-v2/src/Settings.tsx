@@ -23,6 +23,8 @@ interface Props {
   onGo: (view: GoTarget) => void;
   /** The shell's Settings tabs choose the section (through initialSection), so the section list is not drawn a second time. */
   hideNav?: boolean;
+  /** Opens the first-run wizard again ("Set up Pandesh again"). */
+  onOpenSetup?: () => void;
 }
 
 /**
@@ -31,7 +33,7 @@ interface Props {
  * reports afterwards. Secrets are not handled here: provider keys and Google sign-in stay in Connections, which keeps
  * them in write-only password fields backed by encrypted storage.
  */
-export function Settings({ snapshot, refresh, narrow, initialSection, theme, setTheme, labels, setLabels, onGo, hideNav }: Props) {
+export function Settings({ snapshot, refresh, narrow, initialSection, theme, setTheme, labels, setLabels, onGo, hideNav, onOpenSetup }: Props) {
   const [section, setSection] = useState<SettingsSection>(initialSection ?? 'models');
   useEffect(() => { if (initialSection) setSection(initialSection); }, [initialSection]);
   const [notice, setNotice] = useState<Notice>(null);
@@ -54,6 +56,13 @@ export function Settings({ snapshot, refresh, narrow, initialSection, theme, set
         {!hideNav && nav}
         <div className="settings-body">
           {notice && <div className={`notice${notice.error ? ' error' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.text}</div>}
+          {section === 'models' && onOpenSetup && (
+            <section className="card" aria-label="Set up Pandesh">
+              <span className="title" style={{ fontSize: 16 }}>Set up Pandesh</span>
+              <p className="settings-note">Look at this PC, find a model engine, choose a model and a workspace folder.</p>
+              <div className="settings-row"><button type="button" className="btn" onClick={onOpenSetup}>Set up Pandesh again</button></div>
+            </section>
+          )}
           {section === 'models' && <ModelsSection snapshot={snapshot} refresh={refresh} modelControl={controls.modelControl} cloudConfirm={controls.cloudConfirm} chooseModel={controls.chooseModel} pendingCloud={controls.pendingCloud} setNotice={setNotice} onGo={onGo} />}
           {section === 'permissions' && (
             <section className="card" aria-label="Permissions">
@@ -66,6 +75,7 @@ export function Settings({ snapshot, refresh, narrow, initialSection, theme, set
                 <li><strong>{PERMISSION_LABELS.plan}.</strong> Pandesh researches and plans. Nothing is created, changed, sent or run.</li>
               </ul>
               {controls.panel}
+              <OperatorKeys />
               <FolderGrants grants={snapshot?.permission?.folderGrants ?? []} refresh={refresh} setNotice={setNotice} />
               <ScopedGrants autoFolders={snapshot?.permission?.autoFolders ?? []} readPc={Boolean(snapshot?.permission?.readPc)} refresh={refresh} setNotice={setNotice} />
             </section>
@@ -324,6 +334,10 @@ function DiagnosticsSection({ snapshot, refresh, setNotice, onGo }: { snapshot: 
     setBusy(true); setNotice(null);
     try { setReport(await api.getDiagnosticsReport()); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { setBusy(false); }
   };
+  const saveBundle = async () => {
+    setBusy(true); setNotice(null);
+    try { const r = await api.saveDiagnostics(); if (r.saved) setNotice({ text: `Diagnostics saved to ${r.path}. Nothing was sent anywhere; look through it before you share it.` }); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { setBusy(false); }
+  };
   const copy = async () => {
     if (!report) return;
     try {
@@ -357,6 +371,7 @@ function DiagnosticsSection({ snapshot, refresh, setNotice, onGo }: { snapshot: 
         <div className="actions">
           <button type="button" className="btn small" disabled={busy} onClick={() => void load()}>{report ? 'Refresh report' : 'Show report'}</button>
           {report && <button type="button" className="btn small" onClick={() => void copy()}>Copy report</button>}
+          <button type="button" className="btn small" disabled={busy} onClick={() => void saveBundle()}>Save diagnostics</button>
           <button type="button" className="btn small" onClick={() => onGo('software')}>Ports and installed tools</button>
         </div>
         {report && <pre className="settings-report" tabIndex={0} aria-label="Diagnostics report text">{report}</pre>}
@@ -388,5 +403,23 @@ function UpdatesSection() {
       <div className="actions"><button type="button" className="btn primary small" disabled={busy || !status?.available} onClick={() => void start()}>Choose an update package…</button></div>
       {msg && <p className="settings-note" role="status">{msg}</p>}
     </section>
+  );
+}
+
+/** The user's global keys that stop or pause Pandesh while it operates the PC; says so when a key could not be registered. Read once, no polling. */
+function OperatorKeys(): React.ReactElement | null {
+  const [keys, setKeys] = useState<Awaited<ReturnType<typeof api.getOperatorHotkeys>>>(null);
+  // An older host (or a test double) may not offer the call: then the block simply shows nothing.
+  useEffect(() => { if (typeof api.getOperatorHotkeys !== 'function') return; api.getOperatorHotkeys().then(setKeys).catch(() => undefined); }, []);
+  if (!keys) return null;
+  const rows = [{ what: 'Stop PC operation', ...keys.stop }, { what: 'Pause / resume PC operation', ...keys.pause }];
+  return (
+    <div className="settings-row" aria-label="PC operation keys">
+      <ul className="settings-modes">
+        {rows.map((r) => (
+          <li key={r.what}><strong>{r.what}: {r.label}.</strong> {r.registered ? 'Works from any app.' : `Not active: ${r.error ?? 'the key could not be registered'}. Use the tray menu instead.`}</li>
+        ))}
+      </ul>
+    </div>
   );
 }

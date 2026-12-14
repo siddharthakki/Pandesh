@@ -44,7 +44,7 @@ import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, t
 
 const ACTOR = 'core:mission';
 /** Tools that help an agent work but inspect nothing: never evidence for a step by themselves. */
-const HELPER_TOOLS = new Set(['find_skill', 'read_skill', 'assess_skill_candidate', 'propose_skill', 'provider_readiness', 'memory_recall', 'memory_remember', 'get_system_info', 'calculate', 'resolve_time', 'hermes_list_skills', 'pc_capability_inventory']);
+export const HELPER_TOOLS = new Set(['find_skill', 'read_skill', 'assess_skill_candidate', 'propose_skill', 'provider_readiness', 'memory_recall', 'memory_remember', 'get_system_info', 'calculate', 'resolve_time', 'hermes_list_skills', 'pc_capability_inventory']);
 /** Longest one step may take, approvals included. The specialist's own limits (steps, tool calls) apply inside. */
 const STEP_WALL_MS = 45 * 60_000;
 const RESULT_FOR_NEXT_STEP_CHARS = 2_500;

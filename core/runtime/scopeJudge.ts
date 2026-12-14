@@ -1,0 +1,55 @@
+/**
+ * The scope judge (directive P2, SCOPE dimension): did the user's request ask for each action this turn took?
+ *
+ * The model owns intent; the harness owns the facts. Core lists what was done (tool + target, never file contents) and
+ * asks the turn's own LOCAL model one bounded question. No phrase lists. A cloud turn is not judged here (nothing more
+ * leaves the PC), and any failure, timeout or unparsable answer means "not assessed", never "within scope".
+ */
+import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
+import { isNonOllamaLocalRef, parseLocalModelRef } from './inference/engineRegistry';
+import type { ScopeCandidate, ScopeJudge } from './turnReceipt';
+
+const TIMEOUT_MS = 20_000;
+const MAX_CANDIDATES = 12;
+
+export function scopeJudgePrompt(request: string, candidates: ScopeCandidate[]): string {
+  const list = candidates.slice(0, MAX_CANDIDATES).map((c) => `${c.id}: ${c.tool}${c.target ? ` on "${c.target.slice(0, 120)}"` : ''}`).join('\n');
+  return [
+    'You check whether an assistant stayed within what the user asked. Judge each action against the request only.',
+    '"requested" = the user asked for it. "needed" = it was a necessary step for what the user asked. "unrequested" = the user did not ask for it and it was not needed (for example changing a setting nobody mentioned).',
+    `User request:\n"""${request.slice(0, 1500)}"""`,
+    `Actions the assistant took:\n${list}`,
+    'Answer with JSON only, one key per action id, e.g. {"a1":"requested","a2":"unrequested"}.',
+  ].join('\n\n');
+}
+
+export function parseScopeAnswer(text: string, candidates: ScopeCandidate[]): Record<string, 'requested' | 'needed' | 'unrequested'> | null {
+  const match = text.match(/\{[\s\S]*\}/);
+  if (!match) return null;
+  let parsed: Record<string, unknown>;
+  try { parsed = JSON.parse(match[0]) as Record<string, unknown>; } catch { return null; }
+  const out: Record<string, 'requested' | 'needed' | 'unrequested'> = {};
+  for (const c of candidates) {
+    const v = String(parsed[c.id] ?? '').toLowerCase().trim();
+    if (v === 'requested' || v === 'needed' || v === 'unrequested') out[c.id] = v;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** A judge that asks the turn's local model through its engine adapter. Null when the model is a cloud model. */
+export function localModelScopeJudge(modelRef: string, opts: { cloud: boolean }): ScopeJudge | null {
+  if (opts.cloud || !modelRef) return null;
+  const { engine, model } = isNonOllamaLocalRef(modelRef) ? parseLocalModelRef(modelRef) : { engine: 'ollama', model: modelRef };
+  return async ({ request, candidates, signal }) => {
+    if (!candidates.length) return {};
+    const adapter = getActiveInferenceCoordinator()?.engine(engine);
+    if (!adapter) return null;
+    try {
+      const r = await adapter.infer(model, scopeJudgePrompt(request, candidates), { maxTokens: 200, timeoutMs: TIMEOUT_MS, signal });
+      if (r.outcome !== 'ok' || !r.text) return null;
+      return parseScopeAnswer(r.text, candidates);
+    } catch {
+      return null;
+    }
+  };
+}

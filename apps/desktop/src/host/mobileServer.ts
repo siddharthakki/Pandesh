@@ -17,6 +17,7 @@ import {
   originAllowed,
 } from './mobileHttpGuards';
 import { MobileAssets, defaultMobileAssetsDir } from './mobileAssets';
+import { phoneModelGet, phoneModelPost } from './mobileModel';
 import { detectSecureLink, pickLanAddress, type SecureLinkStatus } from './mobileTailscale';
 import { phoneEvent, phoneState } from './mobileState';
 
@@ -72,18 +73,18 @@ export function defaultMobileHost(
   env: NodeJS.ProcessEnv,
   dataDir: string,
   realDesktopDataDir: string,
-  access: MobileAccessMode = 'lan',
+  access: MobileAccessMode = 'off',
 ): string {
   if (env.KARKEDIKHA_MOBILE_HOST?.trim()) return env.KARKEDIKHA_MOBILE_HOST.trim();
   if (env.KARKEDIKHA_DESKTOP_SMOKE_MODE === '1') return '127.0.0.1';
   const norm = (p: string) => path.resolve(p).replace(/[\\/]+$/, '').toLowerCase();
   if (norm(dataDir) !== norm(realDesktopDataDir)) return '127.0.0.1';
-  return access === 'tailscale' ? '127.0.0.1' : '0.0.0.0';
+  return access === 'lan' ? '0.0.0.0' : '127.0.0.1';
 }
 
 /** The saved access mode, or the default when the preference holds something else. */
 export function parseMobileAccess(value: unknown): MobileAccessMode {
-  return value === 'off' || value === 'tailscale' ? value : 'lan';
+  return value === 'lan' || value === 'tailscale' ? value : 'off';
 }
 
 const COOKIE = 'kkd_session';
@@ -128,7 +129,7 @@ export class MobileServer {
   constructor(options: MobileServerOptions) {
     this.options = options;
     this.port = options.port ?? 3030;
-    this.host = options.host ?? '0.0.0.0';
+    this.host = options.host ?? '127.0.0.1';
     this.session = options.session;
     this.now = options.now ?? Date.now;
     this.pairing = new PairingStore(PairingStore.fileIn(options.dataDir), this.now);
@@ -714,6 +715,14 @@ export class MobileServer {
     // What the phone shows: connection to Core, model, running work, the decision waiting, the workspace name.
     if (pathname === '/api/state' && req.method === 'GET') {
       this.json(res, 200, phoneState(this.session.snapshot()));
+      return;
+    }
+
+    // The phone's model control: the same selection service as the PC (voice, menus, tray), behind the same pairing check.
+    if (pathname === '/api/model' && (req.method === 'GET' || req.method === 'POST')) {
+      const port = this.session.phoneModelPort();
+      const result = req.method === 'GET' ? await phoneModelGet(port) : await phoneModelPost(await this.readJson(req), port);
+      this.json(res, result.status, result.body);
       return;
     }
 

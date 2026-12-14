@@ -7,6 +7,8 @@
  * Never deletes or undoes anything: a reminder stored at the wrong time is reported, not removed.
  */
 import * as fs from 'node:fs';
+import * as nodeCrypto from 'node:crypto';
+import JSZip from 'jszip';
 import type { CoreDatabase } from '../db/connection';
 import { getNote } from '../domain/everydayTools';
 import { getMemoryFact, normalizeMemoryText } from '../domain/memory';
@@ -187,7 +189,13 @@ export function verifyNote(db: CoreDatabase, noteId: string, written: { title: s
  * Reads a written file back from disk: it exists and holds exactly the text the call wrote; Core's own parse check of it
  * (syntaxOk) must not have failed. Whether the file is what the person asked for is not judged here (executed_unverified).
  */
-export function verifyFileWrite(filePath: string, written: string, check?: { syntaxOk?: boolean | null; syntaxProblem?: string | null }): CallVerification {
+/** True when the request names this file (its full name, with the extension, case-insensitive). The only objective check files get: the right artifact, not the quality of its content. */
+export function requestNamesFile(requestText: string | undefined, file: string): boolean {
+  const base = file.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? '';
+  return base.length >= 3 && String(requestText ?? '').toLowerCase().includes(base);
+}
+
+export function verifyFileWrite(filePath: string, written: string, check?: { syntaxOk?: boolean | null; syntaxProblem?: string | null }, requestText?: string): CallVerification {
   const checks: VerificationCheck[] = [];
   let text: string | null = null;
   try { text = fs.readFileSync(filePath, 'utf8'); } catch { text = null; }
@@ -200,6 +208,8 @@ export function verifyFileWrite(filePath: string, written: string, check?: { syn
     return { ok: false, checks, detail: `${filePath} was written but does not parse${check.syntaxProblem ? `: ${check.syntaxProblem}` : ''}` };
   }
   if (check && check.syntaxOk === true) checks.push({ name: 'parses', ok: true });
+  // Verified (not just executed) when the request named this very file and its content was read back exactly as written.
+  if (requestText !== undefined && requestNamesFile(requestText, filePath)) { checks.push({ name: 'file_named_in_request', ok: true }); return { ok: true, coversObjective: true, checks }; }
   return { ok: true, checks };
 }
 
@@ -366,4 +376,98 @@ export function verifyReminder(db: CoreDatabase, reminderId: string, stored: { t
   if (about === false) wrong.push(`the reminder says "${row.title.slice(0, 120)}", which is not what the request asked to be reminded of`);
   if (wrong.length) return { ok: false, coversObjective: false, checks, detail: `STORED, BUT NOT AS ASKED: ${wrong.join('; ')}; the reminder was not removed` };
   return { ok: true, ...(timeOk === true && about === true ? { coversObjective: true } : {}), checks };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// File move / copy and Office documents (skill-learning directive, step 1): a tool's own "done" is not the evidence; the
+// file system is. Each verifier re-reads the real result on disk and says so. A tool that cannot be read back stays
+// unverified (the caller attaches no verification at all).
+
+function sha256File(file: string): string | null {
+  try { return nodeCrypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); } catch { return null; }
+}
+
+/** The request names the file that was moved or copied and either its new name or a folder on its new path: the read-back is then also what was asked for. */
+function withPlaceNamed(v: CallVerification, plan: { from: string; to: string }, requestText: string | undefined): CallVerification {
+  if (requestText === undefined || !requestNamesFile(requestText, plan.from)) return v;
+  const text = requestText.toLowerCase();
+  const segments = plan.to.replace(/\\/g, '/').split('/').slice(0, -1).filter((p) => p.length >= 3).map((p) => p.toLowerCase());
+  if (!requestNamesFile(requestText, plan.to) && !segments.some((p) => text.includes(p))) return v;
+  return { ...v, coversObjective: true, checks: [...v.checks, { name: 'named_in_request', ok: true }] };
+}
+
+/** After a rename or move: the destination is a regular file with the expected bytes, and the source is gone (a case-only rename keeps the folder entry). */
+export function verifyFileMove(plan: { from: string; to: string; caseOnly?: boolean }, expected: { bytes: number; sha256?: string }, requestText?: string): CallVerification {
+  const checks: VerificationCheck[] = [];
+  let size: number | null = null;
+  try { const st = fs.statSync(plan.to); size = st.isFile() ? st.size : null; } catch { size = null; }
+  checks.push({ name: 'destination_exists', ok: size !== null, detail: plan.to });
+  if (size === null) return { ok: false, checks, detail: `${plan.to} was reported moved, but reading it back found no file` };
+  checks.push({ name: 'same_size', ok: size === expected.bytes });
+  if (size !== expected.bytes) return { ok: false, checks, detail: `${plan.to} holds ${size} bytes, the file had ${expected.bytes}` };
+  if (expected.sha256) {
+    const hash = sha256File(plan.to);
+    checks.push({ name: 'same_content', ok: hash === expected.sha256 });
+    if (hash !== expected.sha256) return { ok: false, checks, detail: `${plan.to} does not hold the content the file had before the move` };
+  }
+  if (!plan.caseOnly) {
+    const gone = !fs.existsSync(plan.from);
+    checks.push({ name: 'source_gone', ok: gone, detail: plan.from });
+    if (!gone) return { ok: false, checks, detail: `${plan.from} is still there after the move` };
+  }
+  return withPlaceNamed({ ok: true, checks }, plan, requestText);
+}
+
+/** After a copy: the destination holds byte-for-byte what the source holds, and the source is still in place. */
+export function verifyFileCopy(plan: { from: string; to: string }, requestText?: string): CallVerification {
+  const checks: VerificationCheck[] = [];
+  const dest = sha256File(plan.to);
+  checks.push({ name: 'destination_exists', ok: dest !== null, detail: plan.to });
+  if (dest === null) return { ok: false, checks, detail: `${plan.to} was reported copied, but reading it back found no file` };
+  const source = sha256File(plan.from);
+  checks.push({ name: 'source_still_there', ok: source !== null, detail: plan.from });
+  if (source === null) return { ok: false, checks, detail: `${plan.from} is gone after a copy` };
+  checks.push({ name: 'same_content', ok: dest === source });
+  if (dest !== source) return { ok: false, checks, detail: `${plan.to} does not hold the same content as ${plan.from}` };
+  return withPlaceNamed({ ok: true, checks }, plan, requestText);
+}
+
+const OFFICE_MAIN_PART: Record<string, { part: string; label: string }> = {
+  docx: { part: 'word/document.xml', label: 'document body' },
+  xlsx: { part: 'xl/workbook.xml', label: 'workbook' },
+  pptx: { part: 'ppt/presentation.xml', label: 'presentation' },
+};
+
+/**
+ * After an Office file was saved: open it again as a zip, require the package manifest and the main part, and (when the
+ * caller names texts it wrote) require each of them in the saved text. Does not judge whether the file is what the user
+ * asked for; that stays executed_unverified unless the caller passes the texts.
+ */
+export async function verifyOfficeFile(file: string, expectedTexts: readonly string[] = []): Promise<CallVerification> {
+  const checks: VerificationCheck[] = [];
+  const kind = file.toLowerCase().split('.').pop() ?? '';
+  const main = OFFICE_MAIN_PART[kind];
+  if (!main) return { ok: false, checks, detail: `${file} is not a .docx, .xlsx or .pptx file` };
+  let buffer: Buffer | null = null;
+  try { buffer = fs.readFileSync(file); } catch { buffer = null; }
+  checks.push({ name: 'file_exists', ok: buffer !== null && buffer.length > 0, detail: file });
+  if (!buffer || buffer.length === 0) return { ok: false, checks, detail: `${file} was reported saved, but reading it back found ${buffer ? 'an empty file' : 'no file'}` };
+  let zip: Awaited<ReturnType<typeof JSZip.loadAsync>>;
+  try { zip = await JSZip.loadAsync(buffer); } catch { checks.push({ name: 'opens_as_package', ok: false }); return { ok: false, checks, detail: `${file} is not a valid Office package` }; }
+  checks.push({ name: 'opens_as_package', ok: true });
+  const hasManifest = zip.file('[Content_Types].xml') !== null;
+  const mainXml = await zip.file(main.part)?.async('string');
+  checks.push({ name: 'has_main_part', ok: hasManifest && Boolean(mainXml), detail: main.part });
+  if (!hasManifest || !mainXml) return { ok: false, checks, detail: `${file} has no ${main.label} (${main.part}) when read back` };
+  if (expectedTexts.length) {
+    const parts = kind === 'docx' ? ['word/document.xml'] : kind === 'pptx' ? Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)) : ['xl/sharedStrings.xml', ...Object.keys(zip.files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))];
+    let saved = '';
+    for (const p of parts) { const x = await zip.file(p)?.async('string'); if (x) saved += ` ${x.replace(/<[^>]+>/g, ' ')}`; }
+    const key = (s: string) => s.normalize('NFKC').toLowerCase().replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/\s+/g, ' ').trim();
+    const haystack = key(saved);
+    const missing = expectedTexts.filter((t) => t.trim() && !haystack.includes(key(t)));
+    checks.push({ name: 'texts_saved', ok: missing.length === 0, ...(missing.length ? { detail: `${missing.length} missing` } : {}) });
+    if (missing.length) return { ok: false, checks, detail: `${file} was saved, but ${missing.length} of the texts it should hold are not in it when read back` };
+  }
+  return { ok: true, checks };
 }

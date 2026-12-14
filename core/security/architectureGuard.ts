@@ -88,6 +88,15 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   // argv (no shell, no model-supplied input), a 5-hour limit and a verified process-tree kill past it. The checkout path
   // comes from the authenticated watchdog schedule the operator created, never from a model.
   'core/runtime/watchdogRoutine.ts',
+  // Build 322 (#272) added these without registering them, so the Reality J guard failed on main from then on:
+  // - Blender: starts the configured blender.exe with a fixed argv (--background --factory-startup --python <Pandesh's own
+  //   worker>), a sanitized environment and a verified process-tree kill (taskkill /T on its own pid); ffprobe/ffmpeg with
+  //   fixed argv to measure and assemble its own rendered frames. No model-supplied text reaches an argv as a flag.
+  'core/runtime/blenderCapability.ts',
+  // - Windows controls: runs Pandesh's own bundled PowerShell script (-File, fixed parameter names, numeric values) for
+  //   volume/brightness/media keys, and rundll32 url.dll to open a validated http(s) link. Follow-up: move both onto
+  //   windowsShellExec (the sanctioned runner) and drop this entry.
+  'core/runtime/windowsControls.ts',
   // Reads the local GPU's name and VRAM with one fixed-argument `nvidia-smi` query (no caller-supplied input); bounds concurrent GPU workloads.
   'core/runtime/hardwareCapacity.ts',
   // Frozen-loop watchdog (worker thread): only while Core's event loop is frozen, lists THIS process's own child

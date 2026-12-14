@@ -25,7 +25,9 @@ import { registerWorkshopRoutes } from './workshopRoutes';
 import { registerAgentRoutes } from './agentRoutes';
 import { registerMissionRoutes } from './missionRoutes';
 import { registerRoutineGrantRoutes } from './routineGrantRoutes';
+import { registerSkillLearningRoutes } from './skillLearningRoutes';
 import { registerToolHubRoutes } from './toolHubRoutes';
+import { registerModelSelectionRoutes, modelSelectionFor } from './modelSelectionRoutes';
 import { registerSecondBrainRoutes } from './secondBrainRoutes';
 import { registerProcessRoutes } from './processRoutes';
 import { registerProjectPortsRoutes } from './projectPortsRoutes';
@@ -93,6 +95,10 @@ import { measuredRoutingInputFor } from '../runtime/routing/measuredRoutingInput
 import { residentModels } from '../runtime/ollamaResidency';
 import { engineRoutingInputFor } from '../runtime/routing/engineRoutingInput';
 import { getTaskOutcome, judgedOutcomeOf, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
+import { getTurnReceipt } from '../runtime/turnReceipt';
+import { recheckReceipt } from '../runtime/receiptRecheck';
+import { receiptReport, retryEligible, retrySummary, showsReceipt } from '../shared/receiptView';
+import * as osModule from 'node:os';
 import { classifyRequest } from '../domain/routing';
 import { buildContextPolicy } from '../domain/contextPolicy';
 import { parseInputModality } from '../domain/spokenInput';
@@ -606,8 +612,12 @@ export function buildRouter(
   // --- Missions: background objectives with specialist steps (core/api/missionRoutes.ts) ---
   registerMissionRoutes(router, { runner: executor ? () => executor.missions() : undefined });
   registerRoutineGrantRoutes(router);
+  // --- Skill learning: mode, learned drafts and skills, promote / demote (host only) ---
+  registerSkillLearningRoutes(router, { dataDir: bridge?.dataDir ?? null });
   // --- Tools, Skills & MCP hub (core/api/toolHubRoutes.ts) ---
   registerToolHubRoutes(router, { registry: capabilities, connectors, dataDir: bridge?.dataDir ?? null });
+  // The one model selection service (core/runtime/modelSelection.ts): voice, header, tray, chat, Settings all call it.
+  registerModelSelectionRoutes(router, { broadcaster, dataDir: bridge?.dataDir ?? null });
   // --- Second Brain: search, inspector, timeline, graph, correct/forget (core/api/secondBrainRoutes.ts) ---
   registerSecondBrainRoutes(router);
   // --- Visual Execution: processes Pandesh started, live-verified (core/api/processRoutes.ts) ---
@@ -1284,6 +1294,11 @@ export function buildRouter(
         const defaults = executor?.contextDefaults();
         // Phase 2b: an optional specialist agent; its effective scope is frozen with the request, atomically.
         const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : null;
+        // The model selection service's answer (task > conversation > default) applies only when the request names no model
+        // itself: an explicit per-request model, a selection record or Auto routing is never overridden.
+        const serviceModel = !selection && body.requestedModel == null && !wantsAutoRouting && body.autoSelectModel !== true
+          ? modelSelectionFor(ctx.db, { broadcaster, dataDir: bridge?.dataDir ?? null }).effectiveRef({ conversationId: (body.conversationId as string) ?? null })
+          : null;
         const result = ctx.db.transaction(() => { const submitted = submitRequest(ctx.db, {
           clientId: ctx.clientId,
           currentMessage: requireString(body, 'currentMessage'),
@@ -1294,10 +1309,10 @@ export function buildRouter(
           repositoryId: (body.repositoryId as string) ?? null,
           repositoryLocationId: (body.repositoryLocationId as string) ?? null,
           requestedProvider: (body.requestedProvider as string) ?? null,
-          requestedModel: (body.requestedModel as string) ?? null,
+          requestedModel: (body.requestedModel as string) ?? serviceModel,
           workspaceRoot: (body.workspaceRoot as string) ?? null,
           selectedProvider: wantsAutoRouting ? null : selection?.selectedProvider ?? (body.requestedProvider as string) ?? defaults?.selectedProvider,
-          selectedModel: wantsAutoRouting ? null : selection?.selectedModel ?? (body.requestedModel as string) ?? defaults?.selectedModel,
+          selectedModel: wantsAutoRouting ? null : selection?.selectedModel ?? (body.requestedModel as string) ?? serviceModel ?? defaults?.selectedModel,
           modelSelection: selection,
           installedModelsCatalog,
           ...(measuredRouting ? { measuredRouting } : {}),
@@ -1413,7 +1428,36 @@ export function buildRouter(
     // Verified completion: Core's judged outcome (answered · verified · executed_unverified · partial · blocked · failed ·
     // unknown), a separate dimension from the lifecycle and from resultStatus. Present only when one was recorded.
     const outcome = judgedOutcomeOf(ctx.db, match.params.id);
-    return { status: 200, body: { ...attempt, resultStatus: result.status, resultReason: result.reason, ...(outcome ? { outcome } : {}) } };
+    // Directive P2: the job receipt (four dimensions + evidence), present once the turn recorded one.
+    const receipt = getTurnReceipt(ctx.db, match.params.id);
+    return { status: 200, body: { ...attempt, resultStatus: result.status, resultReason: result.reason, ...(outcome ? { outcome } : {}), ...(receipt ? { receipt } : {}) } };
+  });
+  router.get('/v1/attempts/:id/receipt', (ctx, match) => {
+    attempts.getAttempt(ctx.db, match.params.id); // 404 for an unknown attempt
+    const receipt = getTurnReceipt(ctx.db, match.params.id);
+    return receipt ? { status: 200, body: receipt } : { status: 404, body: { error: 'no_receipt', message: 'this attempt has no receipt yet' } };
+  });
+  // P7: re-read the files the turn recorded (host only; idempotent) and fold the answers into correctness.
+  router.post('/v1/attempts/:id/receipt/recheck', (ctx, match) => {
+    if (!isTrustedHostCaller(ctx)) throw new CoreError('forbidden', 'only the Pandesh app can re-run a receipt check');
+    attempts.getAttempt(ctx.db, match.params.id);
+    const r = recheckReceipt(ctx.db, match.params.id);
+    return r ? { status: 200, body: { ...r.receipt, changed: r.changed, checked: r.checked } } : { status: 404, body: { error: 'no_receipt', message: 'this attempt has no receipt yet' } };
+  });
+  // P7: the one sanitized report (Copy and Export), and the Core-written follow-up for unfinished work.
+  router.get('/v1/attempts/:id/receipt/report', (ctx, match) => {
+    if (!isTrustedHostCaller(ctx)) throw new CoreError('forbidden', 'only the Pandesh app can read a receipt report');
+    attempts.getAttempt(ctx.db, match.params.id);
+    const receipt = getTurnReceipt(ctx.db, match.params.id);
+    if (!receipt) return { status: 404, body: { error: 'no_receipt', message: 'this attempt has no receipt yet' } };
+    const eligible = retryEligible(receipt.state);
+    return { status: 200, body: { state: receipt.state, markdown: receiptReport(receipt, { home: osModule.homedir() }), retry: { eligible, ...(eligible ? { summary: retrySummary(receipt) } : {}) } } };
+  });
+  // P7: the receipts a chat shows under its replies (every turn that is not a plain answer).
+  router.get('/v1/conversations/:id/receipts', (ctx, match) => {
+    const rows = ctx.db.all<{ attemptId: string }>('SELECT attemptId FROM attempt_receipts WHERE conversationId = ? AND state <> ? ORDER BY judgedAt DESC LIMIT 200', [match.params.id, 'ANSWERED']);
+    const receipts = rows.map((r) => getTurnReceipt(ctx.db, r.attemptId)).filter((r): r is NonNullable<typeof r> => r !== null && showsReceipt(r.state));
+    return { status: 200, body: { receipts } };
   });
   router.get('/v1/attempts/:id/context', (ctx, match) => ({ status: 200, body: getAttemptContext(ctx.db, match.params.id) }));
 
