@@ -975,8 +975,17 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         const ext = path.extname(target).toLowerCase();
         const fmt = ext === '.png' ? /^png\b/i : /^jpe?g$/.test(ext.slice(1)) ? /^jpe?g\b/i : ext === '.bmp' ? /^bmp\b/i : ext === '.gif' ? /^gif\b/i : /^other format$/i;
         // The format submenu may already be open (Save as expanded through the main window's tree); else open it from the popup.
-        let picked = await clickInPopups(fmt, none);
-        if (!picked && (await clickInPopups('Save as', none))) { await wait(600); picked = await clickInPopups(fmt, none); }
+        // The popups take their time (Paint retest paintR2, 2026-12-14: one 600 ms wait missed the format submenu and nothing
+        // was saved): poll for them, and open the File menu once more if it closed.
+        let picked = false;
+        for (let attempt = 0; attempt < 3 && !picked; attempt++) {
+          if (attempt === 2) { const w2 = await documentWindow(g, signal); if (typeof w2 !== 'string') await driver!.call('run_steps', { pid: g.pid, window_id: w2.window_id, steps: [{ tool: 'click', args: { role: 'menuitem', name: 'File' } }] }, signal, 15_000); }
+          for (let k = 0; k < 6 && !picked; k++) {
+            if (k || attempt) await wait(400);
+            picked = await clickInPopups(fmt, none);
+            if (!picked && (await clickInPopups('Save as', none))) { for (let j = 0; j < 8 && !picked; j++) { await wait(400); picked = await clickInPopups(fmt, none); } }
+          }
+        }
         for (let k = 0; k < 24 && picked && !dialog; k++) { await wait(250); dialog = (await ours()).find(isDialog); }
       }
       if (!dialog) return { ok: false, note: `no Save as dialog opened (File > Save as: ${opened.isError || opened.structured.ok === false ? opened.text.slice(0, 200) : 'clicked'}); nothing was saved` };
