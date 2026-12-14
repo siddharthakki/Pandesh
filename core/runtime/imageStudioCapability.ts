@@ -292,7 +292,8 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
   async function executeComfy(r: ComfyRun, ctx: ToolExecutionContext): Promise<{ ok: true; artifactIds: string[]; files: string[]; checks: Array<{ name: string; ok: boolean; detail?: string }>; vram: string } | { ok: false; message: string; category: string; kind?: string }> {
     const mem = gpuMemory();
     const need = neededMiB(r.job.checkpoint, r.job.width, r.job.height);
-    const vram = mem ? `GPU memory before: ${mem.freeMiB} MiB free of ${mem.totalMiB} (this job needs about ${need})` : 'GPU memory not measured';
+    const room = await makeRoomForComfy(need, mem);
+    const vram = `${mem ? `GPU memory before: ${mem.freeMiB} MiB free of ${mem.totalMiB} (this job needs about ${need})` : 'GPU memory not measured'}${room ? `. ${room}` : ''}`;
     let promptId: string;
     try { promptId = await submitComfyWorkflow(r.workflow, { baseUrl: comfyBase! }); } catch (error) {
       if (error instanceof ComfyUiError) return { ok: false, message: error.message, category: `comfyui_${error.reason}` };
@@ -669,6 +670,32 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     } catch {
       return [];
     }
+  }
+
+  /** The chat model on llama-swap (Qwen4 on Strata, ~18-20 GB) leaves ComfyUI ~4 GB. Owner directive 2026-12-14: the chat
+   * model yields the GPU for a creative job and comes back on its next call (the gateway reloads it, ~25 s). During a tool
+   * call the turn's model is idle, so nothing is cut off. */
+  async function releaseLlamaSwap(): Promise<string[]> {
+    const base = (process.env.PANDESH_LLAMA_SWAP_URL || 'http://127.0.0.1:18090').replace(/\/+$/, '');
+    try {
+      const running = await (await fetcher(`${base}/running`, { signal: AbortSignal.timeout(3_000) })).json() as { running?: Array<{ model?: string }> };
+      const names = (running.running ?? []).map((m) => String(m.model ?? '')).filter(Boolean);
+      if (names.length) await fetcher(`${base}/unload`, { signal: AbortSignal.timeout(30_000) }).catch(() => undefined);
+      return names;
+    } catch {
+      return [];
+    }
+  }
+
+  /** Free the GPU for a ComfyUI job that does not fit: idle chat models on Ollama and llama-swap are unloaded, then the
+   * memory is measured again (up to ~20 s). Returns a note for the result, or '' when nothing had to move. */
+  async function makeRoomForComfy(need: number, mem: { freeMiB: number } | null): Promise<string> {
+    if (!mem || mem.freeMiB >= need + 512) return '';
+    const released = [...await releaseIdleChatModels(), ...(await releaseLlamaSwap()).map((m) => `llama-swap ${m}`)];
+    if (!released.length) return '';
+    let after = gpuMemory();
+    for (let i = 0; i < 20 && after && after.freeMiB < need + 512; i++) { await new Promise((r) => setTimeout(r, 1_000)); after = gpuMemory(); }
+    return `To make room, Pandesh unloaded the idle chat model(s) ${released.join(', ')} (they load again on their next use)${after ? `; ${after.freeMiB} MiB free now` : ''}.`;
   }
 
   async function runVideo(args: Record<string, unknown>, prompt: string, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
