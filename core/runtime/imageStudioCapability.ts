@@ -40,6 +40,8 @@ export interface ImageStudioCapabilityOptions {
   outputDir?: string;
   /** The ComfyUI endpoint, when it is not the default loopback one. */
   comfyUrl?: string;
+  /** A local vision model's look at a generated picture (quality check against the request); optional. */
+  inspectImage?: (input: { path: string; question: string }) => Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
   /** Build 288: start a registered service (project-ports) whose label/folder matches, when it is down. */
   services?: { find: (match: RegExp) => Promise<{ id: string; label: string } | null>; start: (id: string) => Promise<{ started: boolean; reason?: string }> };
 }
@@ -243,7 +245,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
   function referencePicture(value: unknown, ctx: ToolExecutionContext): string | { error: string } | null {
     const raw = typeof value === 'string' ? value.trim() : '';
     if (!raw) { const shown = imageOnScreen(ctx.correlationId ?? null); return shown ? getArtifact(options.db, shown.artifactId).absolutePath : null; }
-    if (/^art_|^[0-9a-f-]{20,}$/i.test(raw) && !/[\\/]/.test(raw)) {
+    if (/^(?:art|artifact)_|^[0-9a-f-]{20,}$/i.test(raw) && !/[\\/]/.test(raw)) {
       try { const row = getArtifact(options.db, raw); if (row.kind !== 'image') return { error: `${raw} is not an image` }; return row.absolutePath; } catch { return { error: `no image artifact ${raw}` }; }
     }
     const full = path.resolve(ctx.cwd ?? comfyOutputDir, raw);
@@ -319,11 +321,22 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     return {
       status: 'succeeded', exitCode: 0, resultCategory: category,
       output: [...(takeStartedNote() ? [lastStartedNote] : []), ...lines, ...r.files.map((f) => `File: ${f}`), ...r.checks.map((c) => `${c.ok ? 'OK' : 'NOT AS ASKED'}: ${c.name}${c.detail ? ` (${c.detail})` : ''}`), r.vram, `artifactIds: ${r.artifactIds.join(', ')}`,
-        'NOT VERIFIED: what the pictures show (technical check only: size and not blank); look at them with media_inspect before saying they match the request.', ...(bad.length ? [`${bad.length} check(s) did not pass: say so plainly.`] : [])].join('\n'),
+        ...(r.checks.some((c) => /local vision model/.test(c.name)) ? [] : ['NOT VERIFIED: what the pictures show (technical check only: size and not blank); look at them with media_inspect before saying they match the request.']), ...(bad.length ? [`${bad.length} check(s) did not pass: say so plainly.`] : [])].join('\n'),
       normalizedArguments: normalized,
       activity: { kind: 'image', title: title.slice(0, 120), artifactIds: r.artifactIds },
-      verification: { ok: true, coversObjective: bad.length === 0 ? undefined : false, checks: r.checks, ...(bad.length ? { detail: `COMFYUI, NOT AS ASKED: ${bad.map((c) => c.name).join('; ')}` } : {}) } as never,
+      verification: { ok: true, coversObjective: bad.length ? false : r.checks.some((c) => /local vision model/.test(c.name)) ? true : undefined, checks: r.checks, ...(bad.length ? { detail: `COMFYUI, NOT AS ASKED: ${bad.map((c) => c.name).join('; ')}` } : {}) } as never,
     };
+  }
+
+  /** The local vision model's YES/NO on whether the picture shows the request, with its one-sentence reason; null when it cannot look. */
+  async function lookAt(file: string | undefined, prompt: string): Promise<{ matches: boolean; text: string } | null> {
+    if (!options.inspectImage || !file || !fs.existsSync(file) || !/\.(?:png|jpe?g|webp)$/i.test(file)) return null;
+    try {
+      const r = await options.inspectImage({ path: file, question: `This is a generated picture, not a screenshot. Does it clearly show this: "${prompt.slice(0, 400)}"? Answer YES or NO first, then one short sentence describing what the picture actually shows (season, light, main objects).` });
+      if (!r.ok) return null;
+      const t = r.text.replace(/\s+/g, ' ').trim();
+      return { matches: /^\W*yes\b/i.test(t), text: t };
+    } catch { return null; }
   }
 
   async function runComfyGenerate(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
@@ -366,6 +379,19 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     const baseName = typeof args.name === 'string' && args.name.trim() ? args.name.trim().replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) : 'image';
     let r = await executeComfy({ workflow, job, want: { width, height, count }, folder: folder as string | null, baseName }, ctx);
     let retried = '';
+    let look: { matches: boolean; text: string } | null = r.ok ? await lookAt(r.files[0], prompt) : null;
+    // An image-to-image change the picture does not show (creative run cs2 2026-12-14: "make it summer" at denoise 0.5 came
+    // back still snowy and the turn read DONE): one more try with more of the picture allowed to change.
+    if (r.ok && ref && look && !look.matches && denoise < 0.85) {
+      const d2 = Math.min(0.85, Math.round((denoise + 0.25) * 100) / 100);
+      for (const f of r.files) { try { fs.rmSync(f); } catch { /* replaced below */ } }
+      const wf2 = JSON.parse(JSON.stringify(workflow)) as Record<string, { class_type: string; inputs: Record<string, unknown> }>;
+      for (const n of Object.values(wf2)) if (n.class_type === 'KSampler') n.inputs.denoise = d2;
+      retried = `The local vision model said the first result did not show the change (${look.text.slice(0, 160)}); made again at denoise ${d2} instead of ${denoise}.`;
+      workflow = wf2 as unknown as Record<string, unknown>; denoise = d2;
+      r = await executeComfy({ workflow, job, want: { width, height, count }, folder: folder as string | null, baseName }, ctx);
+      look = r.ok ? await lookAt(r.files[0], prompt) : null;
+    }
     // Out of GPU memory: one retry at three quarters of the size (the chat model and other programs share the GPU).
     if (!r.ok && r.kind === 'out_of_memory' && width * height > 512 * 512) {
       const w2 = Math.round((width * 0.75) / 8) * 8; const h2 = Math.round((height * 0.75) / 8) * 8;
@@ -382,6 +408,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       const wfPath = path.resolve(ctx.cwd, args.saveWorkflow.trim().replace(/(?:\.json)?$/i, '.json'));
       if (wfPath.toLowerCase().startsWith(path.resolve(ctx.cwd).toLowerCase() + path.sep)) { fs.mkdirSync(path.dirname(wfPath), { recursive: true }); fs.writeFileSync(wfPath, JSON.stringify(workflow, null, 2)); savedWorkflow = `Workflow saved for reuse: ${wfPath} (replay it with comfyui_run_workflow and set, e.g. {"5.text": "a new prompt", "3.seed": 7}).`; }
     }
+    if (look) r.checks.push({ name: `the local vision model sees what was asked in ${path.basename(r.files[0])}`, ok: look.matches, detail: look.text.slice(0, 240) });
     return comfyResult('comfyui_image_artifact_created', [
       `Generated ${r.files.length} image(s) with ComfyUI (${checkpoint}, ${width}x${height}, seed ${seed}${ref ? `, from ${path.basename(ref)} at denoise ${denoise}` : ''}).`, ...(retried ? [retried] : []),
       `To make variations of the same picture, reuse seed ${seed}; to change it, pass reference with that file.`, ...(savedWorkflow ? [savedWorkflow] : []),

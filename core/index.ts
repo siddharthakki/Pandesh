@@ -394,6 +394,8 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
       // directory: they are Core artifacts with durable ids, and they must
       // survive a restart of either Core or the desktop app.
       outputDir: path.join(dataDir, 'comfyui-output'),
+      // A local vision model checks each generated picture against the request (and drives one retry of a change it misses).
+      inspectImage: createLocalVisionInspector(),
     }))
     .register(createBrowserCapabilityAdapter({ browserBin: resolveHostBrowserBin(), db, previewDir: path.join(dataDir, 'activity-previews', 'browser'), dataDir }))
     .register(createComputerUseCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))

@@ -219,7 +219,7 @@ export interface BlenderCapabilityOptions {
   /** Tests replace the Blender process. */
   runWorker?: RunWorker;
   /** A local vision model's look at a render (one sentence); optional. */
-  inspectImage?: (input: { path: string; question: string }) => Promise<{ ok: boolean; answer?: string; reason?: string }>;
+  inspectImage?: (input: { path: string; question: string }) => Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
 }
 
 function failure(output: string, category: string): ToolExecutionResult { return { status: 'failed', exitCode: 1, output, resultCategory: category }; }
@@ -260,7 +260,7 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     if (!options.inspectImage) return [];
     const out: string[] = [];
     for (const f of files.slice(0, 2)) {
-      try { const r = await options.inspectImage({ path: f, question: 'Describe what this 3D render shows in one sentence: the objects, their colours and the setting.' }); if (r.ok && r.answer) out.push(`${path.basename(f)}: ${r.answer.replace(/\s+/g, ' ').slice(0, 300)}`); } catch { /* optional */ }
+      try { const r = await options.inspectImage({ path: f, question: 'Describe what this 3D render shows in one sentence: the objects, their colours and the setting.' }); if (r.ok && r.text) out.push(`${path.basename(f)}: ${r.text.replace(/\s+/g, ' ').slice(0, 300)}`); } catch { /* optional */ }
     }
     return out;
   }
