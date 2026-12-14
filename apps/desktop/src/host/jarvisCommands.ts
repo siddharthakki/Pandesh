@@ -26,6 +26,8 @@ export type JarvisCommand =
   | { kind: 'model_status' }
   /** "switch back" / "previous model". */
   | { kind: 'model_restore' }
+  /** "how much memory is free": GPU and RAM, spoken. */
+  | { kind: 'resource_status' }
   /** The answer to "Do you mean A or B?" (set by the host while a question is pending, never parsed from text). */
   | { kind: 'model_answer'; text: string }
   | { kind: 'normal_voice' }
@@ -100,6 +102,7 @@ export function parseJarvisCommand(text: string): JarvisCommand | null {
 
   // Model: status and switch back (before the named switch: "switch back to the previous model" is not a model called previous).
   if (/^(?:(?:which|what) (?:model|brain) (?:are you|is) (?:using|running|on|active|selected|loaded)(?: now| right now| at the moment)?|(?:what(?:'s| is)) your (?:model|brain)(?: now| right now)?|model status|(?:which|what) model(?: is this)?)$/.test(s)) return { kind: 'model_status' };
+  if (/^(?:how much (?:memory|ram|vram|gpu memory|graphics memory) (?:is|do you have|have you got)(?: left| free| available)?(?: free| left| available)?|how much (?:memory|ram|vram) (?:is )?(?:free|left|available)|(?:what(?:'s| is)) (?:the )?(?:gpu|memory|ram|vram)(?: status| usage| free)?|gpu status|memory status)$/.test(s)) return { kind: 'resource_status' };
   if (/^(?:switch|go|change|swap) back$/.test(s)
     || /^(?:switch|go|change|swap) back to (?:the |your )?(?:previous|last|earlier|former|old)(?: one| model| brain)?$/.test(s)
     || /^(?:use|restore) (?:the |your )?(?:previous|last|earlier|former) (?:one|model|brain)$/.test(s)

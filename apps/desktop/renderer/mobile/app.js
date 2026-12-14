@@ -1308,6 +1308,30 @@
   // Settings sheet
 
   var lastFocus = null;
+  // The model menu: the same selection service as the PC (verified by Core before it says so).
+  function loadModels() {
+    api('/api/model').then(function (r) {
+      var d = r.data || {};
+      var sel = $('model-select');
+      if (!r.ok || !d.ok) { setText('model-state', (d && d.message) || 'The model list is not available.'); return; }
+      sel.textContent = '';
+      function add(value, label) { var o = document.createElement('option'); o.value = value; o.textContent = label; sel.appendChild(o); }
+      if (d.auto) add('auto', 'Auto');
+      (d.choices || []).forEach(function (c) { add(c.ref, c.label + (c.loaded ? ' · loaded' : '')); });
+      sel.value = d.selected || 'auto';
+      setText('model-state', d.loading ? 'Loading ' + d.loading + '…' : 'Answering with ' + sel.options[sel.selectedIndex].text.replace(' · loaded', '') + '.');
+    }).catch(function () { setText('model-state', 'The model list is not available.'); });
+  }
+  $('model-select').addEventListener('change', function () {
+    var ref = $('model-select').value;
+    setText('model-state', 'Switching…');
+    api('/api/model', { method: 'POST', json: { action: 'select', ref: ref }, timeout: 200000 }).then(function (r) {
+      var d = r.data || {};
+      setText('model-state', r.ok && d.ok ? (d.label || ref) + (d.appliesTo === 'next_turn' ? ' will answer after the current task.' : ' is ready.') : (d.message || 'That model could not be selected.'));
+      if (!(r.ok && d.ok)) loadModels();
+    }).catch(function () { setText('model-state', 'Could not reach the PC.'); loadModels(); });
+  });
+
   function openSheet() {
     lastFocus = document.activeElement;
     $('sheet-backdrop').hidden = false;
@@ -1315,6 +1339,7 @@
     renderSheetConnection();
     renderReadAloud();
     renderInstall();
+    loadModels();
     $('sheet-close').focus();
   }
   function closeSheet() {

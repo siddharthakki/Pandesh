@@ -17,6 +17,7 @@ import {
   originAllowed,
 } from './mobileHttpGuards';
 import { MobileAssets, defaultMobileAssetsDir } from './mobileAssets';
+import { phoneModelGet, phoneModelPost } from './mobileModel';
 import { detectSecureLink, pickLanAddress, type SecureLinkStatus } from './mobileTailscale';
 import { phoneEvent, phoneState } from './mobileState';
 
@@ -714,6 +715,14 @@ export class MobileServer {
     // What the phone shows: connection to Core, model, running work, the decision waiting, the workspace name.
     if (pathname === '/api/state' && req.method === 'GET') {
       this.json(res, 200, phoneState(this.session.snapshot()));
+      return;
+    }
+
+    // The phone's model control: the same selection service as the PC (voice, menus, tray), behind the same pairing check.
+    if (pathname === '/api/model' && (req.method === 'GET' || req.method === 'POST')) {
+      const port = this.session.phoneModelPort();
+      const result = req.method === 'GET' ? await phoneModelGet(port) : await phoneModelPost(await this.readJson(req), port);
+      this.json(res, result.status, result.body);
       return;
     }
 
