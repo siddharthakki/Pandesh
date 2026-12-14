@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MissionDock } from './Missions';
 import { MissionControlPane } from './MissionControlPane';
-import { OutcomeReceipt } from './OutcomeReceipt';
+import { OutcomeReceipt, TurnReceiptCard } from './OutcomeReceipt';
+import { retrySummary, type ReceiptLike } from './receiptModel';
 import { RehearsalPane } from './RehearsalPane';
 import { type RehearsalPlan, type RehearsalMove } from './rehearsalModel';
 import { type Receipt } from './receiptModel';
@@ -139,6 +140,41 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const [activeMission, setActiveMission] = useState<MissionView | null>(null);
   const [rehearsalPlan, setRehearsalPlan] = useState<RehearsalPlan | null>(null);
 
+  // P7: the receipt of each turn that was not a plain answer, shown under its reply (state, four dimensions, evidence, controls).
+  const [turnReceipts, setTurnReceipts] = useState<Record<string, ReceiptLike & { attemptId: string; messageId: string | null }>>({});
+  const [receiptNote, setReceiptNote] = useState<Record<string, string>>({});
+  const loadTurnReceipts = async (conversationId: string) => {
+    try {
+      const r = await api.household('receiptList', { id: conversationId }) as { receipts?: Array<ReceiptLike & { attemptId: string; messageId: string | null }> };
+      const map: Record<string, ReceiptLike & { attemptId: string; messageId: string | null }> = {};
+      for (const x of r?.receipts ?? []) if (x.messageId) map[x.messageId] = x;
+      setTurnReceipts(map);
+    } catch { /* an older Core has no receipts: nothing is shown */ }
+  };
+  const receiptHandlers = (rc: ReceiptLike & { attemptId: string; messageId: string | null }) => ({
+    onOpen: (p: string, reveal: boolean) => { void api.household('receiptOpen', { id: rc.attemptId, path: p, reveal }).catch((err: unknown) => setReceiptNote((n) => ({ ...n, [rc.attemptId]: errorText(err) }))); },
+    onRecheck: () => { void (async () => {
+      try {
+        const next = await api.household('receiptRecheck', { id: rc.attemptId }) as ReceiptLike & { attemptId: string; messageId: string | null; changed?: boolean; checked?: number };
+        setTurnReceipts((m) => ({ ...m, [rc.messageId ?? rc.attemptId]: { ...next, messageId: rc.messageId } }));
+        setReceiptNote((n) => ({ ...n, [rc.attemptId]: next.changed ? 'Checked the files again; the result changed.' : `Checked ${next.checked ?? 0} file(s) again; nothing changed.` }));
+      } catch (err) { setReceiptNote((n) => ({ ...n, [rc.attemptId]: errorText(err) })); }
+    })(); },
+    onCopy: () => { void (async () => {
+      try { const rep = await api.household('receiptReport', { id: rc.attemptId }) as { markdown: string }; await navigator.clipboard.writeText(rep.markdown); setReceiptNote((n) => ({ ...n, [rc.attemptId]: 'Copied the sanitized report.' })); }
+      catch (err) { setReceiptNote((n) => ({ ...n, [rc.attemptId]: errorText(err) })); }
+    })(); },
+    onExport: () => { void api.household('receiptExport', { id: rc.attemptId }).then((r) => { if ((r as { saved?: boolean })?.saved) setReceiptNote((n) => ({ ...n, [rc.attemptId]: 'Saved the receipt.' })); }).catch((err: unknown) => setReceiptNote((n) => ({ ...n, [rc.attemptId]: errorText(err) }))); },
+    onRetry: () => { void (async () => {
+      try {
+        const rep = await api.household('receiptReport', { id: rc.attemptId }) as { retry?: { eligible: boolean; summary?: string } };
+        await api.submitTask(rep.retry?.summary ?? retrySummary(rc));
+        setReceiptNote((n) => ({ ...n, [rc.attemptId]: 'Asked Pandesh to finish the missing work.' }));
+        refresh();
+      } catch (err) { setReceiptNote((n) => ({ ...n, [rc.attemptId]: errorText(err) })); }
+    })(); },
+  });
+
   const fetchReceipt = async (missionId: string) => {
     try {
       const r = await api.household('missionReceipt', { id: missionId }) as { receipt: Receipt };
@@ -227,6 +263,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
       const opened = await api.openConversation(id, false);
       setMessages(opened.messages.filter((m) => m.role !== 'system'));
       setLoadedFor(id);
+      void loadTurnReceipts(id);
       loadFailed.current = false;
       // The chat is on screen now: an earlier "Could not load this chat" no longer describes anything.
       setNotice((cur) => (cur && isLoadFailure(cur.text) ? null : cur));
@@ -665,6 +702,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                             onClick={() => void askLocally()}>Ask a local model instead</button>
                         )}
                       </div>
+                      {turnReceipts[m.id] && <TurnReceiptCard receipt={turnReceipts[m.id]} handlers={receiptHandlers(turnReceipts[m.id])} note={receiptNote[turnReceipts[m.id].attemptId]} />}
                     </div>
                   </div>
                 ))}

@@ -19,6 +19,7 @@ import {
 } from 'electron';
 import { OperatorHotkeys } from './host/operatorHotkeys';
 import { DesktopSession } from './host/desktopSession';
+import { openablePathFromReceipt } from './host/receiptOpen';
 import { DESIGN_PREVIEW_SCHEME, DesignPreviewStore, isDesignPreviewUrl } from './host/designPreview';
 import { isScenePage } from '../../../core/shared/workshop/scenePage';
 import { checkDesignHtml } from '../../../core/shared/workshop/design';
@@ -1755,6 +1756,24 @@ function registerIpc(): void {
       if (args?.reveal === true || wanted === folder) { const failed = await shell.openPath(fs.statSync(wanted).isDirectory() ? wanted : path.dirname(wanted)); if (failed) throw new Error(failed); }
       else { const failed = await shell.openPath(wanted); if (failed) throw new Error(failed); }
       return { opened: true };
+    }
+    // Open a file a turn created or changed, or its folder: only a path Core recorded in that turn's receipt is ever opened.
+    if (action === 'receiptOpen') {
+      const receipt = await session.household('receiptGet', { id: String(args?.id ?? '') }) as { evidence?: { filesCreated?: string[]; filesModified?: string[] } };
+      const wanted = openablePathFromReceipt(receipt?.evidence, typeof args?.path === 'string' ? args.path : '');
+      if (!wanted || !fs.existsSync(wanted)) throw new Error('That file is not part of this receipt, or it is no longer on disk.');
+      const failed = await shell.openPath(args?.reveal === true ? path.dirname(wanted) : wanted);
+      if (failed) throw new Error(failed);
+      return { opened: true };
+    }
+    // Export: the same sanitized report Copy uses, saved where the person picks.
+    if (action === 'receiptExport') {
+      const report = await session.household('receiptReport', { id: String(args?.id ?? '') }) as { markdown: string };
+      const options = { title: 'Save the receipt', defaultPath: path.join(app.getPath('documents'), `pandesh-receipt-${new Date().toISOString().slice(0, 10)}.md`), filters: [{ name: 'Markdown', extensions: ['md'] }] };
+      const picked = window ? await dialog.showSaveDialog(window, options) : await dialog.showSaveDialog(options);
+      if (picked.canceled || !picked.filePath) return { saved: false };
+      fs.writeFileSync(picked.filePath, report.markdown, 'utf8');
+      return { saved: true };
     }
     return session.household(String(action ?? ''), args && typeof args === 'object' ? args : {});
   });

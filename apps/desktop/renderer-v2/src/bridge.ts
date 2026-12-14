@@ -131,6 +131,8 @@ export interface TaskRow {
   completedAt: string | null; elapsedMs: number; lastEventAt: string | null; lastEventType: string | null; cancelRequestedAt: string | null;
   failureReason: string | null; cancellable: boolean; live: boolean; leaseExpiresAt: string | null; interrupted: boolean;
   resultStatus?: string; resumable?: boolean;
+  /** P7: the job receipt's state and one line (chat tasks too); absent for a plain answer. */
+  receipt?: { state: string; line: string };
 }
 export interface QueuedCommand { id: string; instruction?: string; title?: string; state?: string; [k: string]: unknown }
 export interface BriefAction { kind: string; label: string; approvalId?: string; attemptId?: string; conversationId?: string; artifactId?: string }

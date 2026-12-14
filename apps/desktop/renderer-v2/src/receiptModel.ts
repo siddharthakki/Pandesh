@@ -96,6 +96,12 @@ export function hasPartial(r: Receipt): boolean {
   return r.partialOrFailed.length > 0;
 }
 
+export {
+  STATE_WORDS, dimensionLines, summaryLine, showsReceipt, retryEligible, receiptReport, retrySummary, sanitizeReportText, durationWords,
+  type ReceiptLike, type ReceiptStateName,
+} from '../../../../core/shared/receiptView';
+
+/** The ONE sanitized text of a mission receipt (Share and Copy both use it; OutcomeReceipt no longer builds its own). */
 export function shareable(r: Receipt): string {
   // Redacted summary: only structured fields. Free-text (objective, nextAction) excluded.
   const lines: string[] = [];
