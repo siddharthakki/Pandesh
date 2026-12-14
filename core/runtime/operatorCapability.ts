@@ -1332,11 +1332,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const drawingAdvice = /paint/i.test(g.app) && !rawSteps.some((x) => lookOf(x)) && rawSteps.some((x) => /^click$/i.test(String(x?.action ?? '')) && /^(?:rectangle|triangle|line|curve|oval|ellipse|circle|polygon|pencil|brush(?:es)?|shapes?|canvas|untitled - paint|.* - paint|scrollviewer)$/i.test(String(x?.name ?? x?.element ?? '').trim()))
       ? `\nNote: a click on a drawing tool or on the canvas draws nothing by itself. To draw, use operate_draw {app: "${g.app}", strokes: [[[x,y], ...], ...]} (points in percent of the canvas, drawn as connected lines). To click a spot on the canvas (e.g. a fill), describe it with look.`
       : '';
-    const result = await runActSteps(call, ctx, sending, g, rawSteps);
+    const result = await runActSteps(call, ctx, sending, g, rawSteps, startEpoch, held);
     return drawingAdvice ? { ...result, output: `${result.output}${drawingAdvice}` } : result;
   }
 
-  async function runActSteps(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean, g: Exclude<ReturnType<typeof grantOf>, string>, rawSteps: Array<Record<string, unknown>>): Promise<ToolExecutionResult> {
+  async function runActSteps(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean, g: Exclude<ReturnType<typeof grantOf>, string>, rawSteps: Array<Record<string, unknown>>, startEpoch: number, held: { mods: string[] }): Promise<ToolExecutionResult> {
     const parsed = collapseSaveShortcuts(stepsOf((call.arguments as Record<string, unknown>)?.steps));
     // In File Explorer, copy / cut / paste are its toolbar buttons (chat run 2026-12-13: {action: "paste"} was refused as unknown).
     const steps = isExplorerWindow(g) ? parsed.map((st) => (/^(?:copy|cut|paste)$/i.test(st.action) ? { ...st, action: 'click', role: 'button', name: st.action[0].toUpperCase() + st.action.slice(1).toLowerCase() } as OperatorStep : st)) : parsed;
