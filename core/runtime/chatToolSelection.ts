@@ -73,7 +73,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   '3d': {
     short: '3D in Blender: model, texture, animate, render, export',
     purpose: '3D work in Blender: create and change objects, materials and textures, lights, camera, keyframe animation, renders and preview videos, and GLB/glTF/OBJ/FBX/STL exports, each checked by reopening the saved files (blender_run, blender_inspect, blender_resume_jobs)',
-    pattern: /\b(?:blender|3d|3-d|three[- ]d|\.?blend|glb|gltf|fbx|stl|meshes|mesh|low[- ]?poly|keyframes?|turntable|flythrough|rigs?|rigging|game assets?)\b/i,
+    pattern: /\b(?:blender|3d|3-d|three[- ]d|\.?blend|glb|gltf|fbx|stl|meshes|mesh|low[- ]?poly|keyframes?|turntable|flythrough|rigs?|rigging|game assets?|animat\w*|render\w*|3d scenes?|scenes? in blender)\b/i,
   },
   web: {
     short: 'web search with sources and links',
