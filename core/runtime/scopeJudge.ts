@@ -38,18 +38,22 @@ export function parseScopeAnswer(text: string, candidates: ScopeCandidate[]): Re
 }
 
 /** A judge that asks the turn's local model through its engine adapter. Null when the model is a cloud model. */
-export function localModelScopeJudge(modelRef: string, opts: { cloud: boolean }): ScopeJudge | null {
+export function localModelScopeJudge(modelRef: string, opts: { cloud: boolean; onIssue?: (reason: string) => void }): ScopeJudge | null {
   if (opts.cloud || !modelRef) return null;
   const { engine, model } = isNonOllamaLocalRef(modelRef) ? parseLocalModelRef(modelRef) : { engine: 'ollama', model: modelRef };
   return async ({ request, candidates, signal }) => {
     if (!candidates.length) return {};
-    const adapter = getActiveInferenceCoordinator()?.engine(engine);
-    if (!adapter) return null;
+    const coordinator = getActiveInferenceCoordinator();
+    const adapter = coordinator?.engine(engine);
+    if (!adapter) { opts.onIssue?.(coordinator ? `no adapter for engine ${engine}` : 'no inference coordinator'); return null; }
     try {
       const r = await adapter.infer(model, scopeJudgePrompt(request, candidates), { maxTokens: 200, timeoutMs: TIMEOUT_MS, signal });
-      if (r.outcome !== 'ok' || !r.text) return null;
-      return parseScopeAnswer(r.text, candidates);
-    } catch {
+      if (r.outcome !== 'ok' || !r.text) { opts.onIssue?.(`engine answered ${r.outcome}${r.text ? '' : ' with no text'}${'detail' in r && r.detail ? `: ${String(r.detail).slice(0, 160)}` : ''}`); return null; }
+      const parsed = parseScopeAnswer(r.text, candidates);
+      if (!parsed) opts.onIssue?.(`unparsable answer: ${r.text.slice(0, 160)}`);
+      return parsed;
+    } catch (err) {
+      opts.onIssue?.(`judge threw: ${String((err as Error)?.message ?? err).slice(0, 160)}`);
       return null;
     }
   };

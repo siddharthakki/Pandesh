@@ -9851,7 +9851,7 @@ ${screenCorrection}`;
       // is already stored and shown; the judge runs inside the attempt (bounded, cancellable, counted with the turn's
       // model work, never left running after it). The receipt is updated in place; nothing is written when nothing changes.
       const pending = receipt.dimensions.scope.pending;
-      const judge = pending.length && !signal?.aborted ? localModelScopeJudge(selectedModel, { cloud: Boolean(cloudTarget) }) : null;
+      const judge = pending.length && !signal?.aborted ? localModelScopeJudge(selectedModel, { cloud: Boolean(cloudTarget), onIssue: (reason) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_scope_unjudged', { reason, candidates: pending.length }, actor) }) : null;
       if (judge) {
         try {
           const answers = await judge({ request: requestText, candidates: pending, signal });

@@ -85,6 +85,12 @@ export type ScopeJudge = (input: { request: string; candidates: ScopeCandidate[]
 interface JournalRow { toolName: string; status: string; effect: string; argsJson: string; refsJson: string }
 
 const FILE_REF_KINDS = /^(?:file|path|document|folder|directory|artifact_file)$/i;
+/**
+ * Pandesh's own bookkeeping: keeping its plan and task record, asking for tools, arithmetic, the clock, reading skills.
+ * Never an action on the person's world, so never a scope question (Build 324 acceptance: every plan update was sent to
+ * the scope judge and held correct file tasks at "scope not assessed").
+ */
+export const INTERNAL_BOOKKEEPING_TOOLS = new Set(['update_plan', 'update_task_outcome', 'declare_execution_plan', 'execution_plan_status', 'todo_write', 'request_tools', 'capability_explain', 'recall_execution', 'mission_status', 'find_skill', 'read_skill', 'assess_skill_candidate', 'provider_readiness', 'get_system_info', 'calculate', 'resolve_time', 'memory_recall']);
 
 function parseJson<T>(text: string | null | undefined, fallback: T): T {
   try { return text ? JSON.parse(text) as T : fallback; } catch { return fallback; }
@@ -129,7 +135,7 @@ export function collectTurnEvidence(db: CoreDatabase, attemptId: string, extra: 
     }
     const app = appOf(row.toolName, args);
     if (app) apps.push(app);
-    if (isConsequentialTool(row.toolName) && !touchedFile) {
+    if (isConsequentialTool(row.toolName) && !touchedFile && !INTERNAL_BOOKKEEPING_TOOLS.has(row.toolName)) {
       const target = typeof args.app === 'string' ? args.app : typeof args.target === 'string' ? args.target : typeof args.path === 'string' ? args.path : undefined;
       external.push({ tool: row.toolName, status: row.status, ...(target ? { target } : {}) });
     }

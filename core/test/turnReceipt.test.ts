@@ -157,6 +157,16 @@ describe('four-dimension receipt', () => {
     expect(r.state).toBe('VERIFIED');
   });
 
+  it('ACCEPTANCE b324: Pandesh keeping its own plan is not an action on the person\'s world (no scope question)', () => {
+    const { att, build } = receiptFor('Write the notes to M:\\N\\notes.txt');
+    journal(att.id, 'update_plan', 'other', [], { steps: ['a'] });
+    journal(att.id, 'write_file', 'created', [{ kind: 'file', id: 'M:\\N\\notes.txt', role: 'created' }]);
+    journal(att.id, 'update_task_outcome', 'other', [], { status: 'done' });
+    const r = build();
+    expect(r.dimensions.scope.pending).toEqual([]);
+    expect(r.state).toBe('VERIFIED');
+  });
+
   it('states follow the worst dimension: failed, partial, blocked, unknown, cancelled; a corrected reply is not VERIFIED', () => {
     for (const [state, expected] of [['failed', 'FAILED'], ['partial', 'PARTIAL'], ['blocked', 'BLOCKED'], ['unknown', 'UNVERIFIED'], ['executed_unverified', 'UNVERIFIED']] as const) {
       const { build } = receiptFor('rename a.txt to b.txt', { state, cause: 'x', reason: 'y', checks: [] });
