@@ -4435,7 +4435,7 @@ export class PiAgentEngine implements EngineAdapter {
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_checked', { path: full, syntaxOk: check.syntaxOk, problem: check.syntaxProblem, ungrounded: check.ungrounded }, actor);
             } catch { /* the write itself stands */ }
             // Verified completion: every write is read back from disk; a file Core could not parse is not verified.
-            const verification = verifyFileWrite(full, String(args.content), outputChecks.get(full));
+            const verification = verifyFileWrite(full, String(args.content), outputChecks.get(full), requestText);
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
             return { content: [{ type: 'text', text: `Successfully wrote file: ${args.filePath}${unescapeNote}${checkNote}${readBackNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification } };
@@ -4492,7 +4492,7 @@ export class PiAgentEngine implements EngineAdapter {
           const title = plan.kind === 'rename' ? `Renamed ${path.basename(plan.from)} to ${path.basename(plan.to)}` : `Moved ${plan.relFrom} to ${plan.relTo}`;
           return {
             content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${plan.caseOnly ? '' : `, ${plan.relFrom} is gone`}).` }],
-            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileMove(plan, { bytes: done.bytes, sha256: shownState.split(':')[1] }) },
+            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileMove(plan, { bytes: done.bytes, sha256: shownState.split(':')[1] }, requestText) },
           };
         },
       },
@@ -4544,7 +4544,7 @@ export class PiAgentEngine implements EngineAdapter {
           const title = `Copied ${plan.relFrom} to ${plan.relTo}`;
           return {
             content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes and ${plan.relFrom} is still in place).` }],
-            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileCopy(plan) },
+            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileCopy(plan, requestText) },
           };
         },
       },

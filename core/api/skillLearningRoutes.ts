@@ -29,7 +29,7 @@ export function registerSkillLearningRoutes(router: Router<ApiContext, ApiResult
     }));
     return { status: 200, body: { mode: setting.mode, modes: SKILL_LEARNING_MODES, updatedAt: setting.updatedAt, learned } };
   });
-  router.put('/v1/skills/learning/mode', (ctx) => {
+  router.patch('/v1/skills/learning/mode', (ctx) => {
     const who = requireHost(ctx);
     const mode = bodyOf(ctx).mode;
     if (!isSkillLearningMode(mode)) throw new CoreError('invalid_request', `mode must be one of ${SKILL_LEARNING_MODES.join(', ')}`);

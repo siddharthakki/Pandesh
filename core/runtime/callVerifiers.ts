@@ -189,7 +189,13 @@ export function verifyNote(db: CoreDatabase, noteId: string, written: { title: s
  * Reads a written file back from disk: it exists and holds exactly the text the call wrote; Core's own parse check of it
  * (syntaxOk) must not have failed. Whether the file is what the person asked for is not judged here (executed_unverified).
  */
-export function verifyFileWrite(filePath: string, written: string, check?: { syntaxOk?: boolean | null; syntaxProblem?: string | null }): CallVerification {
+/** True when the request names this file (its full name, with the extension, case-insensitive). The only objective check files get: the right artifact, not the quality of its content. */
+export function requestNamesFile(requestText: string | undefined, file: string): boolean {
+  const base = file.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? '';
+  return base.length >= 3 && String(requestText ?? '').toLowerCase().includes(base);
+}
+
+export function verifyFileWrite(filePath: string, written: string, check?: { syntaxOk?: boolean | null; syntaxProblem?: string | null }, requestText?: string): CallVerification {
   const checks: VerificationCheck[] = [];
   let text: string | null = null;
   try { text = fs.readFileSync(filePath, 'utf8'); } catch { text = null; }
@@ -202,6 +208,8 @@ export function verifyFileWrite(filePath: string, written: string, check?: { syn
     return { ok: false, checks, detail: `${filePath} was written but does not parse${check.syntaxProblem ? `: ${check.syntaxProblem}` : ''}` };
   }
   if (check && check.syntaxOk === true) checks.push({ name: 'parses', ok: true });
+  // Verified (not just executed) when the request named this very file and its content was read back exactly as written.
+  if (requestText !== undefined && requestNamesFile(requestText, filePath)) { checks.push({ name: 'file_named_in_request', ok: true }); return { ok: true, coversObjective: true, checks }; }
   return { ok: true, checks };
 }
 
@@ -379,8 +387,17 @@ function sha256File(file: string): string | null {
   try { return nodeCrypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); } catch { return null; }
 }
 
+/** The request names the file that was moved or copied and either its new name or a folder on its new path: the read-back is then also what was asked for. */
+function withPlaceNamed(v: CallVerification, plan: { from: string; to: string }, requestText: string | undefined): CallVerification {
+  if (requestText === undefined || !requestNamesFile(requestText, plan.from)) return v;
+  const text = requestText.toLowerCase();
+  const segments = plan.to.replace(/\\/g, '/').split('/').slice(0, -1).filter((p) => p.length >= 3).map((p) => p.toLowerCase());
+  if (!requestNamesFile(requestText, plan.to) && !segments.some((p) => text.includes(p))) return v;
+  return { ...v, coversObjective: true, checks: [...v.checks, { name: 'named_in_request', ok: true }] };
+}
+
 /** After a rename or move: the destination is a regular file with the expected bytes, and the source is gone (a case-only rename keeps the folder entry). */
-export function verifyFileMove(plan: { from: string; to: string; caseOnly?: boolean }, expected: { bytes: number; sha256?: string }): CallVerification {
+export function verifyFileMove(plan: { from: string; to: string; caseOnly?: boolean }, expected: { bytes: number; sha256?: string }, requestText?: string): CallVerification {
   const checks: VerificationCheck[] = [];
   let size: number | null = null;
   try { const st = fs.statSync(plan.to); size = st.isFile() ? st.size : null; } catch { size = null; }
@@ -398,11 +415,11 @@ export function verifyFileMove(plan: { from: string; to: string; caseOnly?: bool
     checks.push({ name: 'source_gone', ok: gone, detail: plan.from });
     if (!gone) return { ok: false, checks, detail: `${plan.from} is still there after the move` };
   }
-  return { ok: true, checks };
+  return withPlaceNamed({ ok: true, checks }, plan, requestText);
 }
 
 /** After a copy: the destination holds byte-for-byte what the source holds, and the source is still in place. */
-export function verifyFileCopy(plan: { from: string; to: string }): CallVerification {
+export function verifyFileCopy(plan: { from: string; to: string }, requestText?: string): CallVerification {
   const checks: VerificationCheck[] = [];
   const dest = sha256File(plan.to);
   checks.push({ name: 'destination_exists', ok: dest !== null, detail: plan.to });
@@ -412,7 +429,7 @@ export function verifyFileCopy(plan: { from: string; to: string }): CallVerifica
   if (source === null) return { ok: false, checks, detail: `${plan.from} is gone after a copy` };
   checks.push({ name: 'same_content', ok: dest === source });
   if (dest !== source) return { ok: false, checks, detail: `${plan.to} does not hold the same content as ${plan.from}` };
-  return { ok: true, checks };
+  return withPlaceNamed({ ok: true, checks }, plan, requestText);
 }
 
 const OFFICE_MAIN_PART: Record<string, { part: string; label: string }> = {

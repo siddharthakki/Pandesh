@@ -86,3 +86,23 @@ describe('verifyOfficeFile', () => {
     expect((await verifyOfficeFile(p, ['Roadmap'])).ok).toBe(true);
   });
 });
+
+describe('what the request named', () => {
+  it('a write is verified only when the request names that file and its content reads back exactly', async () => {
+    const { verifyFileWrite } = await import('../runtime/callVerifiers');
+    const f = path.join(dir, 'notes.txt'); fs.writeFileSync(f, 'hi');
+    expect(verifyFileWrite(f, 'hi', undefined, 'Write the weekly notes to notes.txt please').coversObjective).toBe(true);
+    expect(verifyFileWrite(f, 'hi', undefined, 'Write the weekly notes please').coversObjective).toBeUndefined();
+    expect(verifyFileWrite(f, 'hi').coversObjective).toBeUndefined();
+    expect(verifyFileWrite(f, 'different', undefined, 'notes.txt').ok).toBe(false);
+  });
+  it('a copy or move is verified only when the request names the source and the new name or a folder on the new path', () => {
+    const from = path.join(dir, 'a.txt'); const to = path.join(dir, 'backup', 'b.txt'); fs.mkdirSync(path.dirname(to)); fs.writeFileSync(from, 'x'); fs.writeFileSync(to, 'x');
+    expect(verifyFileCopy({ from, to }, 'Make a backup copy of a.txt in the backup folder').coversObjective).toBe(true);
+    expect(verifyFileCopy({ from, to }, 'Copy a.txt somewhere safe').coversObjective).toBeUndefined();
+    expect(verifyFileCopy({ from, to }, 'Copy the report into backup').coversObjective).toBeUndefined();
+    fs.rmSync(from);
+    expect(verifyFileMove({ from, to }, { bytes: 1 }, 'Move a.txt into the backup folder').coversObjective).toBe(true);
+    expect(verifyFileMove({ from, to }, { bytes: 1 }, 'Tidy up').coversObjective).toBeUndefined();
+  });
+});
