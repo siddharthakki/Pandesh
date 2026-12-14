@@ -44,6 +44,17 @@ export function askedToProceed(reply: string): boolean {
   return /\b(?:may|shall|should|can) I (?:proceed|go ahead|continue|start|do (?:it|that|this)|copy|move|rename|submit|send|download|upload|save)\b[^?]*\?|\b(?:would|do) you (?:like|want) me to (?:proceed|go ahead|continue|do (?:it|that|this)|copy|move|rename|submit|download|upload|save)\b[^?]*\?|\bready to [^.?!]{0,80}\. (?:may|shall) I\b/i.test(tail);
 }
 
+/**
+ * A reply that says work is still left ("I have not yet uploaded it") while the visible plan has steps open. Only an
+ * admission counts: an open step the reply already covered (the receipt was reported but not ticked off) does not.
+ */
+export function stoppedWithOpenSteps(reply: string, plan: ReadonlyArray<{ status: string }>): boolean {
+  if (!plan.some((item) => item.status !== 'completed')) return false;
+  const body = reply.replace(/\*\*Plan steps not ticked off[\s\S]*$/i, '');
+  return /\b(?:(?:have|has) not (?:yet )?|haven't (?:yet )?|not yet |still (?:need|have) to |did not get to |didn't get to )(?:been )?(?:\w+ed|done|sent|run|begun|made|written|uploaded|downloaded|submitted|started|finished|completed)\b|\bnot (?:been )?(?:done|completed|finished) yet\b/i.test(body)
+    && !/\b(?:cannot|can't|could not|couldn't|unable to|failed|refused|blocked|declined|not allowed|no permission)\b/i.test(body);
+}
+
 export function setMissionHandoffFacts(attemptId: string, facts: { text: string; privateTexts: string[] } | null): void {
   if (!facts) { HANDOFF_FACTS.delete(attemptId); HANDOFF_PRIVATE_FACTS.delete(attemptId); return; }
   if (facts.text) HANDOFF_FACTS.set(attemptId, facts.text);
@@ -9087,6 +9098,19 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const again = lastAssistantTextFrom(floor);
         if (again && !isTruncationArtifact(again)) finalReply = again;
       } catch (err: any) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'asked_instead_of_acting_nudge_failed', { error: err?.message ?? String(err) }, actor); }
+    } else if (!cloudTarget && !signal?.aborted && finalReply && stoppedWithOpenSteps(finalReply, turnPlan) && toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_/.test(t.tool))
+      && !toolCallsRecorded.some((t) => /\b(?:you declined|declined by the user|the user declined|rejected by the user)\b/i.test(extractToolResultText(t.result)))) {
+      // Stopped with work left and said so (mission-pkg20, 2026-12-14: the file was renamed, then "I have not yet uploaded
+      // it" ended the turn with two plan steps open). One nudge; steps already done are never repeated.
+      const open = turnPlan.filter((item) => item.status !== 'completed').map((item) => `"${item.content}"`).join(', ');
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'stopped_with_open_steps_nudged', { open }, actor);
+      try {
+        const floor = agent.state.messages.length;
+        await promptWithinBudget(`Pandesh: the user asked for all of this in their message, and these plan steps are not done yet: ${open}. Carry on now with the tool calls for them; Pandesh shows the user a card for any step that needs approval. Do not repeat a step that is already done (nothing is sent, uploaded or submitted twice). Then report what was done, with what the tools returned.`);
+        await agent.waitForIdle();
+        const again = lastAssistantTextFrom(floor);
+        if (again && !isTruncationArtifact(again)) finalReply = again;
+      } catch (err: any) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'stopped_with_open_steps_nudge_failed', { error: err?.message ?? String(err) }, actor); }
     }
     // M1 deliverable ledger: what the request asked to exist, checked against the file system (audit S21: six files asked,
     // four written, "verified"). One "still missing" nudge, then whatever is still absent makes the turn PARTIAL.

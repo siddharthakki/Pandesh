@@ -40,6 +40,21 @@ describe('values asked for, kept across a tool switch (mission-pkg16)', () => {
   });
 });
 
+describe('stopping with work left (mission-pkg20, 2026-12-14)', () => {
+  const plan = [{ status: 'completed' }, { status: 'completed' }, { status: 'pending' }, { status: 'pending' }];
+  it('an admission of steps not done with plan steps open is nudged once to carry on', async () => {
+    const { stoppedWithOpenSteps } = await import('../runtime/piAgentEngine');
+    expect(stoppedWithOpenSteps('I have successfully renamed the file to `q4-2026-final.csv` in your downloads folder. However, I have not yet uploaded it to the shop\'s Upload page, so I do not have the upload receipt number or the SHA-256 hash to provide to you.\n\n**Plan steps not ticked off (1 of 4 done): "Upload".**', plan)).toBe(true);
+  });
+  it('a finished report whose last step was not ticked off, a blocked step, or a finished plan is not', async () => {
+    const { stoppedWithOpenSteps } = await import('../runtime/piAgentEngine');
+    // mission-pkg16: the receipt was reported; only the "report" step was left unticked.
+    expect(stoppedWithOpenSteps('The upload was successful.\n\n**Receipt Number:** U-2001\n\n**Plan steps not ticked off (3 of 4 done): "Report receipt number and SHA-256".**', plan)).toBe(false);
+    expect(stoppedWithOpenSteps('I could not upload it: the site refused the file, so it has not been uploaded.', plan)).toBe(false);
+    expect(stoppedWithOpenSteps('I have not yet uploaded it.', [{ status: 'completed' }])).toBe(false);
+  });
+});
+
 /** A fake cua-driver showing the test shop's Upload page in one Chrome window (a decoy tab of the same page was open first). */
 function fakeShop(opts: { dropsUploader?: boolean } = {}) {
   const site = 'http://127.0.0.1:8765';
