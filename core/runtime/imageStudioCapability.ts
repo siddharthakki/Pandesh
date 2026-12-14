@@ -21,6 +21,7 @@ import {
   submitComfyWorkflow,
   waitForComfyJob,
 } from './comfyUiClient';
+import { applyWorkflowSettings, buildImageToImageWorkflow, cannyControlNetFor, pngSize, checkImageOutputs, comfyObjectInfo, diagnoseComfyFailure, freeComfyMemory, gpuMemory, modelsByKind, neededMiB, parseApiWorkflow, uploadComfyImage, validateWorkflow, type ObjectInfo } from './comfyWorkflows';
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:8989';
 const MAX_PROMPT_CHARS = 4_000;
@@ -39,6 +40,8 @@ export interface ImageStudioCapabilityOptions {
   outputDir?: string;
   /** The ComfyUI endpoint, when it is not the default loopback one. */
   comfyUrl?: string;
+  /** A local vision model's look at a generated picture (quality check against the request); optional. */
+  inspectImage?: (input: { path: string; question: string }) => Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
   /** Build 288: start a registered service (project-ports) whose label/folder matches, when it is down. */
   services?: { find: (match: RegExp) => Promise<{ id: string; label: string } | null>; start: (id: string) => Promise<{ started: boolean; reason?: string }> };
 }
@@ -212,106 +215,286 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     return artifactIds;
   }
 
-  async function runComfyGenerate(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
-    if (!comfyBase) return failure('the ComfyUI endpoint is not configured as loopback HTTP', 'comfyui_not_configured');
-    const args = call.arguments ?? {};
-    const prompt = typeof args.prompt === 'string' ? args.prompt.replace(/\s+/g, ' ').trim() : '';
-    if (!prompt || prompt.length > MAX_PROMPT_CHARS) return failure('prompt must be 1-4000 characters', 'invalid_arguments');
-    // Build 288: ComfyUI down → start the registered service, wait until it answers, then continue this same request.
+  /** ComfyUI is answering, or Pandesh started the service the owner registered and waited for it (Build 288). */
+  async function comfyReady(): Promise<string | null> {
+    if (!comfyBase) return 'the ComfyUI endpoint is not configured as loopback HTTP';
     if (options.services) {
       const svc = options.services;
       const r = await ensureLocalService('comfyui', { healthy: async () => { try { await comfyCheckpoints(); return true; } catch { return false; } }, find: () => svc.find(/comfy|image ?studio/i), start: (id) => svc.start(id) });
-      if (!r.ok) return failure(ensureFailureText('ComfyUI', r), 'comfyui_unavailable');
+      if (!r.ok) return ensureFailureText('ComfyUI', r);
+      if (r.started) comfyStartedNote = 'ComfyUI was not running; Pandesh started it (the service registered in Software & Services) and waited until it answered.';
     }
-    let checkpoints: string[];
+    try { await comfyCheckpoints(); return null; } catch (error) { return boundedProviderMessage(error instanceof Error ? error.message : String(error), 'ComfyUI is not reachable'); }
+  }
+  let comfyStartedNote = '';
+  let lastStartedNote = '';
+  /** The "Pandesh started ComfyUI" note goes into the next result that reports, once. */
+  const takeStartedNote = () => { lastStartedNote = comfyStartedNote; comfyStartedNote = ''; return Boolean(lastStartedNote); };
+
+  /** A folder inside the selected folder for this job's files ("saveTo"), or null when none was asked for. */
+  function targetFolder(args: Record<string, unknown>, ctx: ToolExecutionContext): string | { error: string } | null {
+    // A file name without saveTo is a file in the selected folder ("comfy-s1/cabin-summer.png" carries its subfolder): creative
+    // run cs2d 2026-12-14 named the picture but gave no saveTo, so it stayed in Pandesh's profile and the copy was refused.
+    const named = typeof args.name === 'string' ? args.name.trim() : '';
+    const sub = named ? path.dirname(named.replace(/\\/g, '/')) : '.';
+    const raw = typeof args.saveTo === 'string' && args.saveTo.trim() ? args.saveTo.trim() : named && ctx.cwd ? sub : '';
+    if (!raw) return null;
+    if (!ctx.cwd) return { error: 'saveTo needs a selected folder; select one first' };
+    const root = path.resolve(ctx.cwd); const full = path.resolve(root, raw);
+    if (full !== root && !full.toLowerCase().startsWith(root.toLowerCase() + path.sep)) return { error: `saveTo ${full} is outside the selected folder ${root}` };
+    return full;
+  }
+
+  /** A picture to start from: an image artifact id, or a picture file in the selected folder or among Pandesh's generated images. */
+  function referencePicture(value: unknown, ctx: ToolExecutionContext): string | { error: string } | null {
+    const raw = typeof value === 'string' ? value.trim() : '';
+    if (!raw) { const shown = imageOnScreen(ctx.correlationId ?? null); return shown ? getArtifact(options.db, shown.artifactId).absolutePath : null; }
+    if (/^(?:art|artifact)_|^[0-9a-f-]{20,}$/i.test(raw) && !/[\\/]/.test(raw)) {
+      try { const row = getArtifact(options.db, raw); if (row.kind !== 'image') return { error: `${raw} is not an image` }; return row.absolutePath; } catch { return { error: `no image artifact ${raw}` }; }
+    }
+    const full = path.resolve(ctx.cwd ?? comfyOutputDir, raw);
+    const roots = [ctx.cwd, comfyOutputDir].filter((r): r is string => Boolean(r)).map((r) => path.resolve(r).toLowerCase());
+    if (!roots.some((r) => full.toLowerCase() === r || full.toLowerCase().startsWith(r + path.sep))) return { error: `${full} is outside the selected folder and Pandesh's generated images` };
+    if (!fs.existsSync(full)) return { error: `${full} does not exist` };
+    return full;
+  }
+
+  interface ComfyRun { workflow: Record<string, unknown>; job: ComfyJobRecord; want: { width?: number; height?: number; count?: number }; folder: string | null; baseName: string }
+
+  /**
+   * One ComfyUI job, start to checked files: VRAM looked at first, the prompt id kept on disk, a failure diagnosed from
+   * ComfyUI's own record, outputs recorded as artifacts and copied into the folder asked for, each file checked, and
+   * ComfyUI's models unloaded afterwards when nothing else is queued (the GPU goes back to the chat model).
+   */
+  /** The exact graph of the last ComfyUI job in each conversation, for comfyui_save_workflow. */
+  const lastWorkflow = new Map<string, { workflow: Record<string, unknown>; title: string }>();
+
+  /**
+   * Writes the graph that really ran (creative run cs12 2026-12-14: asked to "save the workflow you used", the model wrote
+   * an invented editor-format file by hand, which comfyui_run_workflow then refused, so the replay never used it).
+   */
+  async function runComfySaveWorkflow(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
+    const last = lastWorkflow.get(ctx.correlationId ?? 'default');
+    if (!last) return failure('no ComfyUI picture was made in this conversation yet: make one first (comfyui_generate_image), then save its workflow', 'comfyui_no_workflow');
+    const raw = typeof call.arguments?.path === 'string' ? call.arguments.path.trim() : '';
+    if (!raw || !ctx.cwd) return failure('give the .json file to write, in the selected folder (path)', 'invalid_arguments');
+    const file = path.resolve(ctx.cwd, raw.replace(/(?:\.json)?$/i, '.json'));
+    if (!file.toLowerCase().startsWith(path.resolve(ctx.cwd).toLowerCase() + path.sep)) return failure(`${file} is outside the selected folder`, 'invalid_arguments');
+    // A file there that is a real API workflow is kept unless overwrite is asked; anything else there (a hand-written guess) is replaced.
+    if (fs.existsSync(file) && call.arguments?.overwrite !== true && typeof parseApiWorkflow(fs.readFileSync(file, 'utf8')) === 'object') return failure(`${path.basename(file)} already holds a ComfyUI workflow; pass overwrite: true to replace it`, 'comfyui_workflow_exists');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(last.workflow, null, 2));
+    const nodes = Object.entries(last.workflow as Record<string, { class_type?: string; inputs?: Record<string, unknown> }>);
+    const keys = nodes.flatMap(([id, n]) => Object.entries(n.inputs ?? {}).filter(([k, v]) => !Array.isArray(v) && /^(?:text|seed|steps|cfg|width|height|denoise|ckpt_name|batch_size|image)$/.test(k)).map(([k]) => `${id}.${k} (${n.class_type})`));
+    return { status: 'succeeded', exitCode: 0, resultCategory: 'comfyui_workflow_saved', output: `Saved the exact ComfyUI workflow of the last picture ("${last.title.slice(0, 80)}") as ${file} (API format, ${nodes.length} nodes).\nFile: ${file}\nReplay it with comfyui_run_workflow {workflow: "${path.relative(ctx.cwd, file).replace(/\\\\/g, '/')}", set: {...}}; values you can set: ${keys.join(', ')}.` };
+  }
+
+  async function executeComfy(r: ComfyRun, ctx: ToolExecutionContext): Promise<{ ok: true; artifactIds: string[]; files: string[]; checks: Array<{ name: string; ok: boolean; detail?: string }>; vram: string } | { ok: false; message: string; category: string; kind?: string }> {
+    const mem = gpuMemory();
+    const need = neededMiB(r.job.checkpoint, r.job.width, r.job.height);
+    const room = await makeRoomForComfy(need, mem);
+    const vram = `${mem ? `GPU memory before: ${mem.freeMiB} MiB free of ${mem.totalMiB} (this job needs about ${need})` : 'GPU memory not measured'}${room ? `. ${room}` : ''}`;
+    let promptId: string;
+    try { promptId = await submitComfyWorkflow(r.workflow, { baseUrl: comfyBase! }); } catch (error) {
+      if (error instanceof ComfyUiError) return { ok: false, message: error.message, category: `comfyui_${error.reason}` };
+      return { ok: false, message: error instanceof Error ? error.message : String(error), category: 'comfyui_submit_failed' };
+    }
+    const job = { ...r.job, promptId };
+    const ledger = readJobLedger(jobLedgerFile); ledger[promptId] = job; writeJobLedger(jobLedgerFile, ledger);
+    let state;
+    try { state = await waitForComfyJob(promptId, { baseUrl: comfyBase!, signal: ctx.signal, timeoutMs: GENERATION_TIMEOUT_MS }); } catch (error) {
+      if (error instanceof ComfyUiError) return { ok: false, message: `${error.message} (ComfyUI prompt id ${promptId}; comfyui_resume_jobs collects it if it finishes later)`, category: `comfyui_${error.reason}` };
+      return { ok: false, message: error instanceof Error ? error.message : String(error), category: 'comfyui_failed' };
+    }
+    if (state.state === 'failed') {
+      const d = diagnoseComfyFailure(state.raw);
+      const l = readJobLedger(jobLedgerFile); delete l[promptId]; writeJobLedger(jobLedgerFile, l);
+      return { ok: false, message: `${d.message}. ${vram}.`, category: `comfyui_${d.kind}`, kind: d.kind };
+    }
+    if (state.outputs.length === 0) return { ok: false, message: `ComfyUI job ${promptId} finished without an output`, category: 'comfyui_no_output' };
+    const artifactIds: string[] = []; const files: string[] = [];
+    let index = 0;
+    for (const output of state.outputs) {
+      index += 1;
+      const bytes = await fetchComfyImage(output, { baseUrl: comfyBase! });
+      const ext = (path.extname(output.filename) || '.png').toLowerCase();
+      let saved: string;
+      if (ext === '.png') {
+        const id = registerComfyArtifact({ bytes, promptId, index, title: job.prompt, prompt: job.prompt, checkpoint: job.checkpoint, seed: job.seed, width: job.width, height: job.height, steps: job.steps, cfg: job.cfg, conversationId: job.conversationId, attemptId: ctx.attemptId ?? null });
+        artifactIds.push(id); saved = getArtifact(options.db, id).absolutePath;
+      } else {
+        fs.mkdirSync(comfyOutputDir, { recursive: true });
+        saved = path.join(comfyOutputDir, `pandesh-${promptId.replace(/[^\w-]/g, '_').slice(0, 60)}-${index}${ext}`);
+        fs.writeFileSync(saved, bytes);
+        const mime = ext === '.mp4' ? 'video/mp4' : ext === '.webm' ? 'video/webm' : ext === '.gif' ? 'image/gif' : ext === '.webp' ? 'image/webp' : 'application/octet-stream';
+        try { artifactIds.push(registerArtifact(options.db, { conversationId: job.conversationId, attemptId: ctx.attemptId ?? null, kind: mime.startsWith('video/') ? 'video' : 'image', title: job.prompt.slice(0, 120), mimeType: mime, absolutePath: saved, source: 'comfyui-direct', metadata: { promptId } } as never).id); } catch { /* the file stays */ }
+      }
+      if (r.folder) {
+        fs.mkdirSync(r.folder, { recursive: true });
+        let name = `${r.baseName}${state.outputs.length > 1 ? `-${index}` : ''}${ext}`;
+        for (let k = 2; fs.existsSync(path.join(r.folder, name)); k++) name = `${r.baseName}${state.outputs.length > 1 ? `-${index}` : ''} (${k})${ext}`;
+        fs.copyFileSync(saved, path.join(r.folder, name));
+        files.push(path.join(r.folder, name));
+      } else files.push(saved);
+    }
+    const l2 = readJobLedger(jobLedgerFile); if (l2[promptId]) { l2[promptId].artifactId = artifactIds[0] ?? 'collected'; writeJobLedger(jobLedgerFile, l2); }
+    lastWorkflow.set(ctx.correlationId ?? 'default', { workflow: JSON.parse(JSON.stringify(r.workflow)) as Record<string, unknown>, title: job.prompt });
+    const checks = checkImageOutputs(files.filter((f) => f.toLowerCase().endsWith('.png')), r.want);
+    for (const f of files.filter((x) => !x.toLowerCase().endsWith('.png'))) checks.push({ name: `${path.basename(f)} is on disk`, ok: fs.existsSync(f) && fs.statSync(f).size > 1000, detail: fs.existsSync(f) ? `${fs.statSync(f).size} bytes` : 'missing' });
+    const freed = await freeComfyMemory(comfyBase!);
+    return { ok: true, artifactIds, files, checks, vram: `${vram}${freed ? '; ComfyUI unloaded its models afterwards' : ''}` };
+  }
+
+  function comfyResult(category: string, lines: string[], r: { artifactIds: string[]; files: string[]; checks: Array<{ name: string; ok: boolean; detail?: string }>; vram: string }, normalized: Record<string, unknown>, title: string): ToolExecutionResult {
+    const bad = r.checks.filter((c) => !c.ok);
+    return {
+      status: 'succeeded', exitCode: 0, resultCategory: category,
+      output: [...(takeStartedNote() ? [lastStartedNote] : []), ...lines, ...r.files.map((f) => `File: ${f}`), ...r.checks.map((c) => `${c.ok ? 'OK' : 'NOT AS ASKED'}: ${c.name}${c.detail ? ` (${c.detail})` : ''}`), r.vram, `artifactIds: ${r.artifactIds.join(', ')}`,
+        ...(r.checks.some((c) => /local vision model/.test(c.name)) ? [] : ['NOT VERIFIED: what the pictures show (technical check only: size and not blank); look at them with media_inspect before saying they match the request.']), ...(bad.length ? [`${bad.length} check(s) did not pass: say so plainly.`] : [])].join('\n'),
+      normalizedArguments: normalized,
+      activity: { kind: 'image', title: title.slice(0, 120), artifactIds: r.artifactIds },
+      verification: { ok: true, coversObjective: bad.length ? false : r.checks.some((c) => /local vision model/.test(c.name)) ? true : undefined, checks: r.checks, ...(bad.length ? { detail: `COMFYUI, NOT AS ASKED: ${bad.map((c) => c.name).join('; ')}` } : {}) } as never,
+    };
+  }
+
+  /** The local vision model's YES/NO on whether the picture shows the request, with its one-sentence reason; null when it cannot look. */
+  async function lookAt(file: string | undefined, prompt: string): Promise<{ matches: boolean; text: string } | null> {
+    if (!options.inspectImage || !file || !fs.existsSync(file) || !/\.(?:png|jpe?g|webp)$/i.test(file)) return null;
     try {
-      checkpoints = await comfyCheckpoints();
-    } catch (error) {
-      return failure(boundedProviderMessage(error instanceof Error ? error.message : String(error), 'ComfyUI is not reachable'), 'comfyui_unavailable');
-    }
+      const r = await options.inspectImage({ path: file, question: `This is a generated picture, not a screenshot. Does it clearly show this: "${prompt.slice(0, 400)}"? Answer YES or NO first, then one short sentence describing what the picture actually shows (season, light, main objects).` });
+      if (!r.ok) return null;
+      const t = r.text.replace(/\s+/g, ' ').trim();
+      return { matches: /^\W*yes\b/i.test(t), text: t };
+    } catch { return null; }
+  }
+
+  async function runComfyGenerate(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
+    const args = call.arguments ?? {};
+    const prompt = typeof args.prompt === 'string' ? args.prompt.replace(/\s+/g, ' ').trim() : '';
+    if (!prompt || prompt.length > MAX_PROMPT_CHARS) return failure('prompt must be 1-4000 characters', 'invalid_arguments');
+    const notReady = await comfyReady();
+    if (notReady) return failure(notReady, 'comfyui_unavailable');
+    const checkpoints = await comfyCheckpoints();
     if (checkpoints.length === 0) return failure('ComfyUI reports no checkpoints; install one before generating', 'comfyui_no_checkpoints');
     const requested = typeof args.checkpoint === 'string' ? args.checkpoint.trim() : '';
-    // The checkpoint must be one ComfyUI actually has. A model-invented name
-    // would fail deep inside the graph with an opaque error.
-    const checkpoint = requested && checkpoints.includes(requested) ? requested : checkpoints[0];
-    if (requested && !checkpoints.includes(requested)) {
-      return failure(`ComfyUI has no checkpoint named "${requested}". Installed: ${checkpoints.join(', ')}`, 'comfyui_unknown_checkpoint');
-    }
-    let width: number; let height: number; let steps: number; let cfg: number; let seed: number;
+    // The checkpoint must be one ComfyUI actually has. A model-invented name would fail deep inside the graph.
+    if (requested && !checkpoints.includes(requested)) return failure(`${takeStartedNote() ? `${lastStartedNote} ` : ''}ComfyUI has no checkpoint named "${requested}". Installed: ${checkpoints.join(', ')}. Pick one of those (nothing is downloaded).`, 'comfyui_unknown_checkpoint');
+    const checkpoint = requested || checkpoints[0];
+    let width: number; let height: number; let steps: number; let cfg: number; let seed: number; let count: number; let denoise: number;
     try {
       width = Math.round(numberArg(args.width, 1024, 256, 2048) / 8) * 8;
       height = Math.round(numberArg(args.height, 1024, 256, 2048) / 8) * 8;
       steps = numberArg(args.steps, 20, 1, 100);
       cfg = numberArg(args.cfg, 7, 1, 30);
       seed = numberArg(args.seed, Math.floor(Math.random() * 2 ** 32), 0, 2 ** 32 - 1);
-    } catch (error) {
-      return failure(error instanceof Error ? error.message : String(error), 'invalid_arguments');
-    }
-    const workflow = buildTextToImageWorkflow({ prompt, checkpoint, width, height, steps, cfg, seed });
-    let promptId: string;
-    try {
-      promptId = await submitComfyWorkflow(workflow, { baseUrl: comfyBase });
-    } catch (error) {
-      if (error instanceof ComfyUiError) return failure(error.message, `comfyui_${error.reason}`);
-      return failure(error instanceof Error ? error.message : String(error), 'comfyui_submit_failed');
+      count = Math.round(numberArg(args.count, 1, 1, 4));
+      denoise = numberArg(args.denoise, 0.55, 0.05, 1);
+    } catch (error) { return failure(error instanceof Error ? error.message : String(error), 'invalid_arguments'); }
+    const negativePrompt = typeof args.negativePrompt === 'string' && args.negativePrompt.trim() ? args.negativePrompt.replace(/\s+/g, ' ').trim().slice(0, 1500) : undefined;
+    const folder = targetFolder(args, ctx);
+    if (folder && typeof folder === 'object') return failure(folder.error, 'invalid_arguments');
+    const ref = args.reference !== undefined || args.referenceArtifactId !== undefined ? referencePicture(args.reference ?? args.referenceArtifactId, ctx) : null;
+    if (ref && typeof ref === 'object') return failure(ref.error, 'invalid_arguments');
+    let workflow: Record<string, unknown>;
+    let controlNote = '';
+    if (ref) {
+      let uploaded: string;
+      try { uploaded = await uploadComfyImage(ref, comfyBase!); } catch (error) { return failure(error instanceof Error ? error.message : String(error), 'comfyui_upload_failed'); }
+      // A change keeps the picture's size unless another was asked for (creative run cs2c 2026-12-14: 768x768 came back 1024x1024).
+      if (args.width === undefined && args.height === undefined) { try { const sz = pngSize(fs.readFileSync(ref)); if (sz) { width = Math.round(Math.min(2048, sz.width) / 8) * 8; height = Math.round(Math.min(2048, sz.height) / 8) * 8; } } catch { /* default size */ } }
+      // "Keep the composition": the picture's edges hold it through a canny ControlNet when one fits the checkpoint.
+      let controlNet: string | null = null;
+      if (args.keepComposition !== false) { try { controlNet = cannyControlNetFor(checkpoint, modelsByKind(await comfyObjectInfo(comfyBase!)).controlnets); } catch { controlNet = null; } }
+      if (controlNet) controlNote = `The composition is held by the ControlNet ${controlNet} (the picture's edges).`;
+      workflow = buildImageToImageWorkflow({ prompt, negativePrompt, checkpoint, width, height, steps, cfg, seed, batchSize: count, image: uploaded, denoise, ...(controlNet ? { controlNet } : {}) });
+    } else {
+      workflow = buildTextToImageWorkflow({ prompt, negativePrompt, checkpoint, width, height, steps, cfg, seed, batchSize: count });
     }
     const conversationExists = ctx.correlationId ? options.db.get('SELECT id FROM conversations WHERE id = ?', [ctx.correlationId]) : undefined;
-    const job: ComfyJobRecord = {
-      promptId,
-      prompt,
-      checkpoint,
-      seed,
-      width,
-      height,
-      steps,
-      cfg,
-      startedAt: new Date().toISOString(),
-      conversationId: conversationExists ? (ctx.correlationId ?? null) : null,
-      artifactId: null,
-    };
-    const ledger = readJobLedger(jobLedgerFile);
-    ledger[promptId] = job;
-    writeJobLedger(jobLedgerFile, ledger);
+    const job: ComfyJobRecord = { promptId: '', prompt, checkpoint, seed, width, height, steps, cfg, startedAt: new Date().toISOString(), conversationId: conversationExists ? (ctx.correlationId ?? null) : null, artifactId: null };
+    const baseName = typeof args.name === 'string' && args.name.trim() ? path.basename(args.name.trim().replace(/\\/g, '/')).replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) : 'image';
+    let r = await executeComfy({ workflow, job, want: { width, height, count }, folder: folder as string | null, baseName }, ctx);
+    let retried = '';
+    let look: { matches: boolean; text: string } | null = r.ok ? await lookAt(r.files[0], prompt) : null;
+    // An image-to-image change the picture does not show (creative run cs2 2026-12-14: "make it summer" at denoise 0.5 came
+    // back still snowy and the turn read DONE): one more try with more of the picture allowed to change.
+    if (r.ok && ref && look && !look.matches && denoise < 0.85) {
+      const d2 = Math.min(0.85, Math.round((denoise + 0.25) * 100) / 100);
+      for (const f of r.files) { try { fs.rmSync(f); } catch { /* replaced below */ } }
+      const wf2 = JSON.parse(JSON.stringify(workflow)) as Record<string, { class_type: string; inputs: Record<string, unknown> }>;
+      for (const n of Object.values(wf2)) if (n.class_type === 'KSampler') n.inputs.denoise = d2;
+      retried = `The local vision model said the first result did not show the change (${look.text.slice(0, 160)}); made again at denoise ${d2} instead of ${denoise}.`;
+      workflow = wf2 as unknown as Record<string, unknown>; denoise = d2;
+      r = await executeComfy({ workflow, job, want: { width, height, count }, folder: folder as string | null, baseName }, ctx);
+      look = r.ok ? await lookAt(r.files[0], prompt) : null;
+    }
+    // Out of GPU memory: one retry at three quarters of the size (the chat model and other programs share the GPU).
+    if (!r.ok && r.kind === 'out_of_memory' && width * height > 512 * 512) {
+      const w2 = Math.round((width * 0.75) / 8) * 8; const h2 = Math.round((height * 0.75) / 8) * 8;
+      await freeComfyMemory(comfyBase!);
+      const wf2 = JSON.parse(JSON.stringify(workflow)) as Record<string, { inputs: Record<string, unknown> }>;
+      for (const n of Object.values(wf2)) { if ('width' in n.inputs && 'height' in n.inputs && !Array.isArray(n.inputs.width)) { n.inputs.width = w2; n.inputs.height = h2; } }
+      retried = `The first try ran out of GPU memory (${r.message}); Pandesh freed ComfyUI's memory and made it again at ${w2}x${h2} instead of ${width}x${height}.`;
+      r = await executeComfy({ workflow: wf2, job: { ...job, width: w2, height: h2 }, want: { width: w2, height: h2, count }, folder: folder as string | null, baseName }, ctx);
+      width = w2; height = h2;
+    }
+    if (!r.ok) return failure(`NOT DONE: ${r.message}${r.kind === 'out_of_memory' ? ' Close other GPU programs or ask for a smaller picture.' : ''}`, r.category);
+    let savedWorkflow = '';
+    if (typeof args.saveWorkflow === 'string' && args.saveWorkflow.trim() && ctx.cwd) {
+      const wfPath = path.resolve(ctx.cwd, args.saveWorkflow.trim().replace(/(?:\.json)?$/i, '.json'));
+      if (wfPath.toLowerCase().startsWith(path.resolve(ctx.cwd).toLowerCase() + path.sep)) { fs.mkdirSync(path.dirname(wfPath), { recursive: true }); fs.writeFileSync(wfPath, JSON.stringify(workflow, null, 2)); savedWorkflow = `Workflow saved for reuse: ${wfPath} (replay it with comfyui_run_workflow and set, e.g. {"5.text": "a new prompt", "3.seed": 7}).`; }
+    }
+    if (look) r.checks.push({ name: `the local vision model sees what was asked in ${path.basename(r.files[0])}`, ok: look.matches, detail: look.text.slice(0, 240) });
+    // Every picture of a batch is looked at, not only the first (creative run cs4 2026-12-14: "check each picture").
+    if (r.ok && look) for (const f of r.files.slice(1, 4)) { const l = await lookAt(f, prompt); if (l) r.checks.push({ name: `the local vision model sees what was asked in ${path.basename(f)}`, ok: l.matches, detail: l.text.slice(0, 240) }); }
+    return comfyResult('comfyui_image_artifact_created', [
+      `Generated ${r.files.length} image(s) with ComfyUI (${checkpoint}, ${width}x${height}, seed ${seed}${ref ? `, from ${path.basename(ref)} at denoise ${denoise}` : ''}).`, ...(retried ? [retried] : []),
+      `To make variations of the same picture, reuse seed ${seed}; to change it, pass reference with that file.`, ...(controlNote ? [controlNote] : []), ...(savedWorkflow ? [savedWorkflow] : []),
+    ], r, { prompt, checkpoint, width, height, steps, cfg, seed, count, ...(ref ? { reference: ref, denoise } : {}) }, prompt);
+  }
 
-    let state;
-    try {
-      state = await waitForComfyJob(promptId, { baseUrl: comfyBase, signal: ctx.signal, timeoutMs: GENERATION_TIMEOUT_MS });
-    } catch (error) {
-      if (error instanceof ComfyUiError) return failure(`${error.message} (ComfyUI prompt id ${promptId})`, `comfyui_${error.reason}`);
-      return failure(error instanceof Error ? error.message : String(error), 'comfyui_failed');
+  /** A saved ComfyUI workflow (API format) from the selected folder or ComfyUI's own workflows, with values set, checked, run. */
+  async function runComfyWorkflow(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
+    const args = call.arguments ?? {};
+    const raw = typeof args.workflow === 'string' ? args.workflow.trim() : '';
+    if (!raw) return failure('give the workflow file (an API-format .json in the selected folder)', 'invalid_arguments');
+    if (/^[{[]/.test(raw)) return failure('workflow is the PATH of a saved .json file, not the JSON itself. Save the graph of a picture made in this chat with comfyui_save_workflow, then run that file', 'invalid_arguments');
+    const notReady = await comfyReady();
+    if (notReady) return failure(notReady, 'comfyui_unavailable');
+    const file = path.resolve(ctx.cwd ?? comfyOutputDir, raw);
+    if (!fs.existsSync(file)) return failure(`${file} does not exist`, 'invalid_arguments');
+    const wf = parseApiWorkflow(fs.readFileSync(file, 'utf8'));
+    if (typeof wf === 'string') return failure(`${path.basename(file)}: ${wf}`, 'comfyui_workflow_invalid');
+    const set = (args.set && typeof args.set === 'object' && !Array.isArray(args.set) ? args.set : {}) as Record<string, unknown>;
+    // Pictures the workflow loads: {"10.image": "photo.png"} for a file in the folder is uploaded first.
+    for (const [k, v] of Object.entries(set)) {
+      if (typeof v === 'string' && /\.(?:png|jpe?g|webp)$/i.test(v) && /\.image$/i.test(k)) {
+        const pic = referencePicture(v, ctx);
+        if (!pic || typeof pic === 'object') return failure(pic && typeof pic === 'object' ? pic.error : `${v} not found`, 'invalid_arguments');
+        try { set[k] = await uploadComfyImage(pic, comfyBase!); } catch (error) { return failure(error instanceof Error ? error.message : String(error), 'comfyui_upload_failed'); }
+      }
     }
-    if (state.state === 'failed') {
-      ledger[promptId].artifactId = null;
-      writeJobLedger(jobLedgerFile, ledger);
-      return failure(state.error ?? `ComfyUI job ${promptId} failed`, 'comfyui_job_failed');
-    }
-    if (state.outputs.length === 0) {
-      return failure(`ComfyUI job ${promptId} finished without producing an image`, 'comfyui_no_output');
-    }
-    let artifactIds: string[];
-    try {
-      artifactIds = await collectComfyJob(job, state.outputs, ctx.attemptId ?? null);
-    } catch (error) {
-      return failure(error instanceof Error ? error.message : String(error), 'comfyui_collect_failed');
-    }
-    ledger[promptId].artifactId = artifactIds[0] ?? null;
-    writeJobLedger(jobLedgerFile, ledger);
-    return {
-      status: 'succeeded',
-      exitCode: 0,
-      output: JSON.stringify({
-        artifactIds,
-        promptId,
-        checkpoint,
-        seed,
-        width,
-        height,
-        message: `Generated ${artifactIds.length} image(s) with ComfyUI (${checkpoint})`,
-      }),
-      resultCategory: 'comfyui_image_artifact_created',
-      normalizedArguments: { prompt, checkpoint, width, height, steps, cfg, seed },
-      activity: { kind: 'image', title: prompt.slice(0, 120), artifactIds },
-    };
+    const changes = applyWorkflowSettings(wf, set);
+    if (typeof changes === 'string') return failure(changes, 'invalid_arguments');
+    let info: ObjectInfo;
+    try { info = await comfyObjectInfo(comfyBase!); } catch (error) { return failure(`could not read ComfyUI's installed nodes: ${error instanceof Error ? error.message : String(error)}`, 'comfyui_unavailable'); }
+    const problems = validateWorkflow(wf, info);
+    if (problems.length) return failure(`NOT RUN: ${path.basename(file)} cannot run on this ComfyUI as it is:\n- ${problems.slice(0, 8).join('\n- ')}\nNothing was submitted or downloaded.`, 'comfyui_workflow_invalid');
+    const folder = targetFolder(args, ctx);
+    if (folder && typeof folder === 'object') return failure(folder.error, 'invalid_arguments');
+    const text = Object.values(wf).filter((n) => n.class_type === 'CLIPTextEncode').map((n) => String(n.inputs.text ?? '')).find(Boolean) ?? path.basename(file);
+    const ckpt = String(Object.values(wf).map((n) => n.inputs.ckpt_name ?? n.inputs.unet_name).find((x) => typeof x === 'string') ?? '');
+    const latent = Object.values(wf).find((n) => typeof n.inputs.width === 'number' && typeof n.inputs.height === 'number');
+    const width = latent ? Number(latent.inputs.width) : 0; const height = latent ? Number(latent.inputs.height) : 0;
+    const seedNode = Object.values(wf).find((n) => typeof n.inputs.seed === 'number' || typeof n.inputs.noise_seed === 'number');
+    const conversationExists = ctx.correlationId ? options.db.get('SELECT id FROM conversations WHERE id = ?', [ctx.correlationId]) : undefined;
+    const job: ComfyJobRecord = { promptId: '', prompt: text.slice(0, 500), checkpoint: ckpt, seed: Number(seedNode?.inputs.seed ?? seedNode?.inputs.noise_seed ?? 0), width, height, steps: 0, cfg: 0, startedAt: new Date().toISOString(), conversationId: conversationExists ? (ctx.correlationId ?? null) : null, artifactId: null };
+    const baseName = typeof args.name === 'string' && args.name.trim() ? path.basename(args.name.trim().replace(/\\/g, '/')).replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) : path.basename(file, '.json');
+    const r = await executeComfy({ workflow: wf, job, want: width && height && !Object.values(wf).some((n) => /upscale|ImageScale/i.test(n.class_type)) ? { width, height } : {}, folder: folder as string | null, baseName }, ctx);
+    if (!r.ok) return failure(`NOT DONE: ${r.message}`, r.category);
+    const seen = await lookAt(r.files.find((x) => /\.(?:png|jpe?g|webp)$/i.test(x)), text);
+    if (seen) r.checks.push({ name: `the local vision model sees what was asked in ${path.basename(r.files[0])}`, ok: seen.matches, detail: seen.text.slice(0, 240) });
+    return comfyResult('comfyui_workflow_ran', [`Ran ${path.basename(file)} on ComfyUI (${Object.keys(wf).length} nodes).`, ...(changes.length ? [`Set: ${changes.join('; ')}`] : ['No values changed.'])], r, { workflow: file, set }, text);
   }
 
   /** Picks up a job that finished while nobody was watching. */
@@ -352,18 +535,25 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
 
   async function runComfyStatus(): Promise<ToolExecutionResult> {
     if (!comfyBase) return failure('the ComfyUI endpoint is not configured as loopback HTTP', 'comfyui_not_configured');
+    // Down but registered: start it and report on the running service (creative run cs10 2026-12-14: a failed status read as
+    // "ComfyUI cannot be started" and the model never tried the generation that would have started it).
+    const notReady = await comfyReady();
+    if (notReady) return failure(`${notReady}`, 'comfyui_unavailable');
     try {
       const checkpoints = await comfyCheckpoints();
       const ledger = readJobLedger(jobLedgerFile);
       const pending = Object.values(ledger).filter((job) => !job.artifactId).map((job) => job.promptId);
+      let models: Record<string, string[]> = { checkpoints }; let nodes = 0;
+      try { const info = await comfyObjectInfo(comfyBase); models = modelsByKind(info); nodes = Object.keys(info).length; } catch { /* checkpoints only */ }
+      const mem = gpuMemory();
       return {
         status: 'succeeded',
         exitCode: 0,
-        output: JSON.stringify({ endpoint: comfyBase, checkpoints, unfinishedJobs: pending }),
+        output: `${takeStartedNote() ? `${lastStartedNote}\n` : ''}${JSON.stringify({ endpoint: comfyBase, running: true, models, installedNodeTypes: nodes, gpu: mem ? { freeMiB: mem.freeMiB, totalMiB: mem.totalMiB } : null, unfinishedJobs: pending })}`,
         resultCategory: 'comfyui_status',
       };
     } catch (error) {
-      return failure(boundedProviderMessage(error instanceof Error ? error.message : String(error), 'ComfyUI is not reachable'), 'comfyui_unavailable');
+      return failure(`${boundedProviderMessage(error instanceof Error ? error.message : String(error), 'ComfyUI is not reachable')}. ComfyUI is not running; comfyui_generate_image and comfyui_run_workflow start it when it is registered in Software & Services.`, 'comfyui_unavailable');
     }
   }
 
@@ -482,6 +672,32 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     }
   }
 
+  /** The chat model on llama-swap (Qwen4 on Strata, ~18-20 GB) leaves ComfyUI ~4 GB. Owner directive 2026-12-14: the chat
+   * model yields the GPU for a creative job and comes back on its next call (the gateway reloads it, ~25 s). During a tool
+   * call the turn's model is idle, so nothing is cut off. */
+  async function releaseLlamaSwap(): Promise<string[]> {
+    const base = (process.env.PANDESH_LLAMA_SWAP_URL || 'http://127.0.0.1:18090').replace(/\/+$/, '');
+    try {
+      const running = await (await fetcher(`${base}/running`, { signal: AbortSignal.timeout(3_000) })).json() as { running?: Array<{ model?: string }> };
+      const names = (running.running ?? []).map((m) => String(m.model ?? '')).filter(Boolean);
+      if (names.length) await fetcher(`${base}/unload`, { signal: AbortSignal.timeout(30_000) }).catch(() => undefined);
+      return names;
+    } catch {
+      return [];
+    }
+  }
+
+  /** Free the GPU for a ComfyUI job that does not fit: idle chat models on Ollama and llama-swap are unloaded, then the
+   * memory is measured again (up to ~20 s). Returns a note for the result, or '' when nothing had to move. */
+  async function makeRoomForComfy(need: number, mem: { freeMiB: number } | null): Promise<string> {
+    if (!mem || mem.freeMiB >= need + 512) return '';
+    const released = [...await releaseIdleChatModels(), ...(await releaseLlamaSwap()).map((m) => `llama-swap ${m}`)];
+    if (!released.length) return '';
+    let after = gpuMemory();
+    for (let i = 0; i < 20 && after && after.freeMiB < need + 512; i++) { await new Promise((r) => setTimeout(r, 1_000)); after = gpuMemory(); }
+    return `To make room, Pandesh unloaded the idle chat model(s) ${released.join(', ')} (they load again on their next use)${after ? `; ${after.freeMiB} MiB free now` : ''}.`;
+  }
+
   async function runVideo(args: Record<string, unknown>, prompt: string, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
     let seconds: number; let width: number; let height: number; let startImage: string | null;
     try {
@@ -549,6 +765,20 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     if (call.name === 'comfyui_status') return runComfyStatus();
     if (call.name === 'comfyui_generate_image') return runComfyGenerate(call, ctx);
     if (call.name === 'comfyui_resume_jobs') return runComfyResume(call, ctx);
+    if (call.name === 'comfyui_run_workflow') return runComfyWorkflow(call, ctx);
+    if (call.name === 'comfyui_save_workflow') return runComfySaveWorkflow(call, ctx);
+    // image_generate needs the Image Studio app. Without it (not running and none registered to start), the same request runs
+    // directly on ComfyUI (creative run cs1b 2026-12-14: Studio's start-up matched the ComfyUI service, started it, and waited
+    // 180 s for a Studio that never came).
+    if (call.name === 'image_generate' && comfyBase) {
+      const studioUp = await fetcher(new URL('/api/status', baseUrl), { signal: AbortSignal.timeout(3_000) }).then((r) => r.ok, () => false);
+      const studioRegistered = options.services ? Boolean(await options.services.find(/image ?studio/i).catch(() => null)) : false;
+      if (!studioUp && !studioRegistered) {
+        const a = (call.arguments ?? {}) as Record<string, unknown>;
+        const r = await runComfyGenerate({ ...call, name: 'comfyui_generate_image', arguments: { ...a, ...(a.outputCount !== undefined && a.count === undefined ? { count: a.outputCount } : {}), ...(a.referenceArtifactId !== undefined && a.reference === undefined ? { reference: a.referenceArtifactId } : {}) } }, ctx);
+        return { ...r, output: `(The Image Studio app is not running, so this ran directly on ComfyUI.)\n${r.output}` };
+      }
+    }
     if (running) return failure('Image Studio is already generating; wait for that governed job to finish', 'image_studio_busy');
     const args = call.arguments;
     const prompt = typeof args.prompt === 'string' ? args.prompt.replace(/\s+/g, ' ').trim() : '';
@@ -589,7 +819,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     try {
       if (options.services) {
         const svc = options.services;
-        const r = await ensureLocalService('image-studio', { healthy: async () => { try { return Boolean((await json('/api/status') as { comfyui?: boolean }).comfyui); } catch { return false; } }, find: () => svc.find(/image ?studio|comfy/i), start: (id) => svc.start(id) });
+        const r = await ensureLocalService('image-studio', { healthy: async () => { try { return Boolean((await json('/api/status') as { comfyui?: boolean }).comfyui); } catch { return false; } }, find: () => svc.find(/image ?studio/i), start: (id) => svc.start(id) });
         if (!r.ok) return failure(ensureFailureText('Image Studio', r), 'image_studio_comfyui_unavailable');
       }
       const health = await json('/api/status') as { comfyui?: boolean; ollama?: boolean };
@@ -669,25 +899,43 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       },
       {
         name: 'comfyui_status',
-        description: 'Report the local ComfyUI service: whether it answers, which image checkpoints it has on disk, and whether Pandesh still has an unfinished ComfyUI job on record. Read-only, no approval needed.',
+        description: 'Report the local ComfyUI service (starting it first when it is down and registered in Software & Services): whether it answers, the models installed by kind (checkpoints, diffusion models, LoRAs, VAEs, ControlNets, upscale models), how many node types it has, free GPU memory, and any unfinished Pandesh job. Read-only, no approval needed.',
         parameters: { type: 'object', properties: {}, required: [] },
       },
       {
         name: 'comfyui_generate_image',
-        description: 'Generate an image by driving the local ComfyUI service directly: Pandesh submits the workflow, keeps ComfyUI\'s prompt id, waits for the render, fetches the finished PNG and records it as a durable artifact. The prompt id survives a restart, so a finished render is never lost. Use comfyui_status first to get a checkpoint name that really exists. Consequential and approval-gated: it uses this PC\'s GPU.',
+        description: 'Generate pictures by driving the local ComfyUI directly (started first when it is registered in Software & Services and not running). Text to image, or image to image from a reference picture (an image artifact id or a picture file in the selected folder; denoise 0.3-0.7 keeps more or less of it). count makes 1-4 variations in one job; saveTo puts the files into a folder inside the selected folder, named after name. Pandesh keeps the prompt id (a restart never loses a finished render), checks each file (size and not blank), unloads ComfyUI\'s models afterwards so the GPU is free again, and on running out of GPU memory tries once more at a smaller size. saveWorkflow writes the exact graph as an API-format .json for comfyui_run_workflow to replay with other values. Use comfyui_status first for a checkpoint that really exists. Asks the user first: it uses this PC\'s GPU.',
         parameters: {
           type: 'object',
           properties: {
             prompt: { type: 'string' },
+            negativePrompt: { type: 'string', description: 'What the picture must not show.' },
             checkpoint: { type: 'string', description: 'A checkpoint file name from comfyui_status.' },
             width: { type: 'number' },
             height: { type: 'number' },
             steps: { type: 'number' },
             cfg: { type: 'number' },
-            seed: { type: 'number' },
+            seed: { type: 'number', description: 'Reuse a seed for consistent variations.' },
+            count: { type: 'number', description: '1-4 pictures in one job.' },
+            reference: { type: 'string', description: 'Picture to start from: an image artifact id or a file in the selected folder. The picture open in the Workshop is used when the request says "it" and none is named.' },
+            denoise: { type: 'number', description: 'With reference: 0.05-1, how much may change (default 0.55).' },
+            keepComposition: { type: 'boolean', description: 'With reference: hold the picture\'s layout with an installed canny ControlNet (default true).' },
+            saveTo: { type: 'string', description: 'Folder inside the selected folder for the files, e.g. "biryani-promo/instagram".' },
+            name: { type: 'string', description: 'Base file name for the files in saveTo.' },
+            saveWorkflow: { type: 'string', description: 'File name (.json, in the selected folder) to keep the graph for replay.' },
           },
           required: ['prompt'],
         },
+      },
+      {
+        name: 'comfyui_save_workflow',
+        description: 'Save the exact ComfyUI workflow (API format) of the last picture made in this conversation as a .json in the selected folder, for comfyui_run_workflow to replay with other values. Use this when the person asks to keep or reuse "the workflow"; never write a workflow file by hand. Asks the user first.',
+        parameters: { type: 'object', properties: { path: { type: 'string', description: 'The .json file to write, in the selected folder.' }, overwrite: { type: 'boolean' } }, required: ['path'] },
+      },
+      {
+        name: 'comfyui_run_workflow',
+        description: 'Run a saved ComfyUI workflow in API format (a .json in the selected folder, e.g. one saved with saveWorkflow or exported from ComfyUI with Export (API)), with values set by node: set {"3.seed": 7, "6.text": "a red car", "KSampler.steps": 30, "10.image": "photo.png"} (a picture file named for an .image input is uploaded first). Before submitting, Pandesh checks the workflow against this ComfyUI: every node type installed, no cloud API node, required inputs present, each model file installed (a missing one is named with the installed alternatives; nothing is downloaded). Outputs (pictures or video) are recorded, copied into saveTo, and checked. Asks the user first.',
+        parameters: { type: 'object', properties: { workflow: { type: 'string', description: 'The API-format workflow .json in the selected folder.' }, set: { type: 'object', description: 'node.input values to set.' }, saveTo: { type: 'string', description: 'Folder (in the selected folder) the result is copied into.' }, name: { type: 'string', description: 'File name for the result, e.g. "mutton.png" (several results get -1, -2 …). Without it the result is named after the workflow file.' } }, required: ['workflow'] },
       },
       {
         name: 'comfyui_resume_jobs',
@@ -697,7 +945,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       {
         name: 'image_generate',
         description: 'Generate 1-4 still images through the configured local Image Generation Studio, optionally from a reference image artifact (edit / variations, strength via denoise). To change a picture ("make the background darker"), pass the full new prompt and referenceArtifactId of that picture (the one open in the Workshop is used when none is named; never one from another conversation), denoise 0.35-0.6: the result is the next version of that picture in the Workshop, and the whole picture is redrawn. A square image is width = height (1024). Consequential and approval-gated. checkpoint must be a name from image_list_checkpoints.',
-        parameters: { type: 'object', properties: { prompt: { type: 'string' }, negativePrompt: { type: 'string' }, checkpoint: { type: 'string' }, width: { type: 'number' }, height: { type: 'number' }, steps: { type: 'number' }, cfg: { type: 'number' }, seed: { type: 'number' }, outputCount: { type: 'number' }, referenceArtifactId: { type: 'string' }, denoise: { type: 'number' } }, required: ['prompt', 'checkpoint'] },
+        parameters: { type: 'object', properties: { prompt: { type: 'string' }, negativePrompt: { type: 'string' }, checkpoint: { type: 'string' }, width: { type: 'number' }, height: { type: 'number' }, steps: { type: 'number' }, cfg: { type: 'number' }, seed: { type: 'number' }, outputCount: { type: 'number' }, referenceArtifactId: { type: 'string' }, denoise: { type: 'number' }, saveTo: { type: 'string', description: 'Folder inside the selected folder for the files.' }, name: { type: 'string', description: 'Base file name for the files in saveTo.' } }, required: ['prompt', 'checkpoint'] },
       },
       {
         name: 'video_generate',

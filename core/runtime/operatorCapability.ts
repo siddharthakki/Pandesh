@@ -197,7 +197,7 @@ export function routineStepRefusal(step: OperatorStep): string | null {
 export function forbiddenStepReason(step: OperatorStep): string | null {
   const name = String(step.name ?? '');
   if (SECRET_FIELD.test(name)) return `"${name}" asks for a password, PIN, card number or CAPTCHA: Pandesh never fills those; ask the user to do it`;
-  if (!['click', 'type', 'set_value', 'key', 'hotkey', 'scroll', 'save_as', 'open_file', 'select', 'rename', 'open_folder'].includes(step.action)) return `unknown action "${step.action}" (use click, type, set_value, key, hotkey, scroll, save_as, open_file, or in File Explorer select, rename and open_folder)`;
+  if (!['click', 'type', 'set_value', 'key', 'hotkey', 'scroll', 'save_as', 'open_file', 'select', 'rename', 'open_folder'].includes(step.action)) return `unknown action "${step.action}" (use click, type, set_value, key, hotkey, scroll, save_as, open_file, or in File Explorer select, rename and open_folder; to draw, use operate_draw)`;
   if (step.action === 'key' || step.action === 'hotkey') {
     const names = step.keys?.length ? step.keys : step.key !== undefined && /^[\^+%]./.test(step.key.trim()) ? shortcutKeys(step.key) : [String(step.key ?? step.text ?? '')];
     const bad = names.find((k) => !KEY_NAME.test(String(k).trim().replace(/^\{|\}$/g, '')));
@@ -322,6 +322,69 @@ export function normalizeBrowserSteps(raw: Array<Record<string, unknown>>, last:
 }
 
 const FIELD_ROLE = /^(?:textbox|searchbox|spinbutton|combobox|textarea|input|field|numberinput|number|text|email|edit)$/i;
+
+/**
+ * A value the model asked to put into a field, kept until a send carries it out. Mission run mission-pkg16 (2026-12-13):
+ * operate_browser_act with {type "Test Buyer" into Uploader name, upload, click Upload} was refused because uploading goes
+ * through operate_browser_send; the model sent only the upload and the click, and the receipt showed an empty uploader. A
+ * value asked for in a refused call is still part of the request when the work moves to another tool.
+ */
+export interface WantedValue { tabId: string; field: string; text: string }
+
+const squash = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+
+/** Adds or replaces (the newest ask for a field wins) the values a call asks to type. Exported for tests. */
+export function rememberWanted(list: WantedValue[], tabId: string, asked: Array<{ field: string; text: string }>): WantedValue[] {
+  const out = [...list];
+  for (const a of asked) {
+    const field = a.field.trim(); const text = a.text;
+    if (!field || !text.trim()) continue;
+    const i = out.findIndex((w) => w.tabId === tabId && squash(w.field) === squash(field));
+    if (i >= 0) out.splice(i, 1);
+    out.push({ tabId, field, text });
+  }
+  return out.slice(-40);
+}
+
+/**
+ * Right before a send: the asked-for values that the form on the page does not hold. Only fields this page has count (a
+ * value asked for on another page is not this form's). A field holds the value when its text contains it. Exported for tests.
+ */
+export function missingWanted(wanted: readonly WantedValue[], tabId: string, fields: ReadonlyMap<string, { name: string; value: string }>): Array<WantedValue & { ref: string; holds: string }> {
+  const out: Array<WantedValue & { ref: string; holds: string }> = [];
+  for (const w of wanted) {
+    if (w.tabId !== tabId) continue;
+    const hit = [...fields].find(([, f]) => squash(f.name) === squash(w.field));
+    if (!hit) continue;
+    // Exactly the value: a field that holds it twice (mission-pkg23: "Test BuyerTest Buyer" after a retried type) is not as asked.
+    if (squash(hit[1].value) !== squash(w.text)) out.push({ ...w, ref: hit[0], holds: hit[1].value });
+  }
+  return out;
+}
+
+/** The value as a whole on the page: not inside a longer word or a repeat ("Test BuyerTest Buyer", "Test Buyers"). */
+function showsWhole(page: string, value: string): boolean {
+  const v = squash(value);
+  if (!v) return true;
+  const esc = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{N}])${esc}(?![\\p{L}\\p{N}])`, 'iu').test(page);
+}
+
+/**
+ * After a send: does the page it led to (the receipt) show each value that went into the form? Field values are not page
+ * text (a form that came back unchanged still holds what was typed), so only the page's own text counts. A missing typed
+ * value means the send did not happen as asked; a chosen file's name the receipt does not repeat is reported, not judged
+ * (many receipts never name the file). Exported for tests.
+ */
+export function receiptVerification(sent: ReadonlyArray<{ field: string; text: string }>, files: readonly string[], pageText: string): { ok: boolean; coversObjective: boolean; checks: Array<{ name: string; ok: boolean; detail?: string }>; detail?: string } {
+  const page = squash(pageText);
+  const checks = sent.map((s) => ({ name: `the page after sending shows ${s.field} "${s.text}"`, ok: showsWhole(page, s.text) }));
+  for (const f of files) checks.push({ name: `the page after sending names the file ${f}`, ok: showsWhole(page, f) });
+  const missing = sent.filter((s) => !showsWhole(page, s.text));
+  return missing.length
+    ? { ok: true, coversObjective: false, checks, detail: `SENT, BUT NOT AS ASKED: the page after sending does not show ${missing.map((m) => `${m.field} "${m.text}"`).join(', ')}` }
+    : { ok: true, coversObjective: true, checks };
+}
 /**
  * The one element of a fresh read that a step names: exact name first, then a name whose words contain the asked words
  * ("name" -> "Full name"), narrowed by role (any text-field role for a typing step); a role alone picks the only element
@@ -912,8 +975,17 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         const ext = path.extname(target).toLowerCase();
         const fmt = ext === '.png' ? /^png\b/i : /^jpe?g$/.test(ext.slice(1)) ? /^jpe?g\b/i : ext === '.bmp' ? /^bmp\b/i : ext === '.gif' ? /^gif\b/i : /^other format$/i;
         // The format submenu may already be open (Save as expanded through the main window's tree); else open it from the popup.
-        let picked = await clickInPopups(fmt, none);
-        if (!picked && (await clickInPopups('Save as', none))) { await wait(600); picked = await clickInPopups(fmt, none); }
+        // The popups take their time (Paint retest paintR2, 2026-12-14: one 600 ms wait missed the format submenu and nothing
+        // was saved): poll for them, and open the File menu once more if it closed.
+        let picked = false;
+        for (let attempt = 0; attempt < 3 && !picked; attempt++) {
+          if (attempt === 2) { const w2 = await documentWindow(g, signal); if (typeof w2 !== 'string') await driver!.call('run_steps', { pid: g.pid, window_id: w2.window_id, steps: [{ tool: 'click', args: { role: 'menuitem', name: 'File' } }] }, signal, 15_000); }
+          for (let k = 0; k < 6 && !picked; k++) {
+            if (k || attempt) await wait(400);
+            picked = await clickInPopups(fmt, none);
+            if (!picked && (await clickInPopups('Save as', none))) { for (let j = 0; j < 8 && !picked; j++) { await wait(400); picked = await clickInPopups(fmt, none); } }
+          }
+        }
         for (let k = 0; k < 24 && picked && !dialog; k++) { await wait(250); dialog = (await ours()).find(isDialog); }
       }
       if (!dialog) return { ok: false, note: `no Save as dialog opened (File > Save as: ${opened.isError || opened.structured.ok === false ? opened.text.slice(0, 200) : 'clicked'}); nothing was saved` };
@@ -1002,6 +1074,21 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   async function act(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean): Promise<ToolExecutionResult> {
     const g = grantOf(call, ctx);
     if (typeof g === 'string') return failure(g, 'operator_not_granted');
+    // A draw step written into operate_act (Paint retest paintR4, 2026-12-14: refused as an unknown action, and the model then
+    // said it cannot draw at all) is the drawing tool's work: steps that are all drawing run through operate_draw here.
+    const rawSteps = Array.isArray((call.arguments as Record<string, unknown>)?.steps) ? (call.arguments as Record<string, unknown>).steps as Array<Record<string, unknown>> : [];
+    const isDraw = (x: Record<string, unknown>) => /^(?:draw|draw_strokes|strokes?|paint|line|polyline)$/i.test(String(x?.action ?? ''));
+    if (!sending && rawSteps.some(isDraw)) {
+      if (!rawSteps.every(isDraw)) return failure(`drawing goes through operate_draw {app: "${g.app}", strokes: [[[x,y], ...], ...]}: call it for the draw steps, then operate_act for the other steps. Nothing in this call ran`, 'invalid_arguments');
+      const strokes = rawSteps.flatMap((x) => (Array.isArray(x.strokes) ? x.strokes as unknown[] : Array.isArray(x.points) ? [x.points] : []));
+      const r = await draw({ ...call, name: 'operate_draw', arguments: { ...(call.arguments as Record<string, unknown>), strokes } }, ctx);
+      return { ...r, output: `(the draw steps ran as operate_draw)\n${r.output}` };
+    }
+    // Paint: a click on a shape or brush tool, or on the canvas/window, draws nothing (Paint retests paintR6/R7, 2026-12-14: the
+    // model clicked "Rectangle" and the window, was told to click by pixel, and gave up). Drawing is operate_draw's.
+    if (/paint/i.test(g.app) && rawSteps.some((x) => /^click$/i.test(String(x?.action ?? '')) && /^(?:rectangle|triangle|line|curve|oval|ellipse|circle|polygon|pencil|brush(?:es)?|shapes?|fill|canvas|untitled - paint|.* - paint|scrollviewer)$/i.test(String(x?.name ?? x?.element ?? '').trim()))) {
+      return failure(`a click on a Paint tool or on the canvas draws nothing. Draw with operate_draw {app: "${g.app}", strokes: [[[30,60],[70,60],[70,90],[30,90],[30,60]], [[25,60],[50,35],[75,60]]]} (each stroke a list of [x, y] points in percent of the canvas, drawn as connected lines with the pencil), then save with operate_act {action: "save_as", text: "<full path>.png"}. Nothing in this call ran`, 'invalid_arguments');
+    }
     const parsed = collapseSaveShortcuts(stepsOf((call.arguments as Record<string, unknown>)?.steps));
     // In File Explorer, copy / cut / paste are its toolbar buttons (chat run 2026-12-13: {action: "paste"} was refused as unknown).
     const steps = isExplorerWindow(g) ? parsed.map((st) => (/^(?:copy|cut|paste)$/i.test(st.action) ? { ...st, action: 'click', role: 'button', name: st.action[0].toUpperCase() + st.action.slice(1).toLowerCase() } as OperatorStep : st)) : parsed;
@@ -1011,7 +1098,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     for (const s of steps) {
       const forbidden = forbiddenStepReason(s);
       if (forbidden) return failure(forbidden, 'operator_step_forbidden');
-      if (!sending) { const refusal = routineStepRefusal(s); if (refusal) return failure(refusal, 'operator_use_send'); }
+      if (!sending) {
+        const refusal = routineStepRefusal(s);
+        // The same carry as in Chrome (mission-pkg16): the values this refused call would have typed go into the send.
+        const values = steps.filter((x) => (x.action === 'type' || x.action === 'set_value') && String(x.text ?? '').trim());
+        if (refusal) return failure(`${refusal}. Nothing in this call ran.${values.length ? ` Its values are still wanted: put ${values.map((x) => JSON.stringify({ action: x.action, ...(x.name ? { name: x.name } : {}), text: x.text })).join(', ')} in the operate_send call too, in the same order` : ''}`, 'operator_use_send');
+      }
       // save_as makes a NEW file (replacing one goes through operate_send). A path typed into a dialog may be an Open dialog's
       // existing file; the harness's own Save as answers No to a replace prompt, so only the folder rule applies to it. open_file
       // reads the file into the app (and its text into this turn): only inside the same folders.
@@ -1375,7 +1467,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   // each of Pandesh's tabs keeps the ids it was found with, and a new tab is told apart by comparing the window's tab list
   // with the last one (others = the addresses of the tabs that are not Pandesh's).
   interface PandeshTab { targetId: string; tabId: string; url: string; title: string }
-  interface ChromeTab { site: string; pid: number; windowId: number; tabs: PandeshTab[]; current: string; others: string[]; lastUsed: number; labels: Map<string, string>; refs: Set<string>; fields: Map<string, { name: string; value: string }>; links: Map<string, string>; roles: Map<string, string>; fileInputs: Map<string, string>; refPage?: string }
+  interface ChromeTab { site: string; pid: number; windowId: number; tabs: PandeshTab[]; current: string; others: string[]; lastUsed: number; labels: Map<string, string>; refs: Set<string>; fields: Map<string, { name: string; value: string }>; links: Map<string, string>; roles: Map<string, string>; fileInputs: Map<string, string>; refPage?: string; wanted?: WantedValue[] }
   const chromeTabs = new Map<string, ChromeTab>();
   const siteOf = (url: string): string | null => { try { const u = new URL(url); return /^https?:$/.test(u.protocol) ? u.hostname.toLowerCase().replace(/^www\./, '') : null; } catch { return null; } };
   const onSite = (url: string, site: string) => { const h = siteOf(url); return !!h && (h === site || h.endsWith(`.${site}`)); };
@@ -1617,6 +1709,13 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (steps.length === 0 || steps.length > MAX_STEPS) return failure(`give 1 to ${MAX_STEPS} steps`, 'invalid_arguments');
     const roots = [sandbox, ...(ctx?.cwd ? [ctx.cwd] : [])].map((r) => path.resolve(r).toLowerCase());
     const insideRoots = (p: string) => { const f = path.resolve(p).toLowerCase(); return roots.some((r) => f === r || f.startsWith(r + path.sep)); };
+    // What this call asks to type stays part of the request even when the call is refused below (mission-pkg16: the uploader
+    // name of a refused call was left out of the send). Never a secret field's value.
+    const tabNow = currentTab(t)?.tabId ?? '';
+    const asked = steps.filter((s) => s.action === 'type').map((s) => ({ field: t.labels.get(String(s.ref ?? '')) ?? String(s.name ?? ''), text: String(s.text ?? '') })).filter((a) => a.field.trim() && !SECRET_FIELD.test(a.field));
+    t.wanted = rememberWanted(t.wanted ?? [], tabNow, asked);
+    /** A refusal before anything ran: the call's other steps did not run either, and the send must carry its values. */
+    const useSend = (msg: string) => failure(`${msg}. Nothing in this call ran.${asked.length ? ` Its values are still wanted: put ${asked.map((a) => `{action: "type", name: ${JSON.stringify(a.field)}, text: ${JSON.stringify(a.text)}}`).join(', ')} in the operate_browser_send call too, before the click that sends` : ''}`, 'operator_use_send');
     for (const s of steps) {
       const action = String(s.action ?? '');
       const name = t.labels.get(String(s.ref ?? '')) ?? String(s.name ?? '');
@@ -1632,10 +1731,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       // A link is navigation unless its words do something (chat run 2026-12-13: the "Order form" link was refused four
       // times as if it placed an order). The page snapshot gives no address for links, so the words decide.
       const isNavigation = (t.links.has(String(s.ref ?? '')) || (!s.ref && /^link$/i.test(String(s.role ?? '')))) && !LINK_ACTION.test(name);
-      if (!sending && action === 'click' && !isNavigation) { const refusal = routineStepRefusal({ action: 'click', name }); if (refusal) return failure(refusal.replace('operate_send', 'operate_browser_send'), 'operator_use_send'); }
+      if (!sending && action === 'click' && !isNavigation) { const refusal = routineStepRefusal({ action: 'click', name }); if (refusal) return useSend(refusal.replace('operate_send', 'operate_browser_send')); }
       // A local file leaves this PC only with the user's OK, and only from the selected folder or Pandesh's operator folder.
       if (action === 'upload') {
-        if (!sending) return failure('choosing a file to upload goes through operate_browser_send, which asks the user first and shows the file', 'operator_use_send');
+        if (!sending) return useSend('choosing a file to upload goes through operate_browser_send, which asks the user first and shows the file');
         const file = String(s.file ?? s.text ?? '').trim();
         if (!path.isAbsolute(file) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return failure(`upload needs the full path of an existing file ("file"), got "${file}"`, 'invalid_arguments');
         if (!insideRoots(file)) return failure(`only files inside ${roots.join(' or ')} are uploaded`, 'operator_upload_path');
@@ -1652,6 +1751,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const typed: string[] = [];
     /** Whether a file was really chosen earlier in this call (an upload step that ran, not one listed after the click). */
     let fileChosen = false;
+    /** The names of the files chosen in this call, for the receipt check. */
+    const chosenFiles: string[] = [];
+    /** What the last checked submitting click sent: the form's asked-for values and chosen files, checked on the page after it. */
+    let formSent: { values: Array<{ field: string; text: string }>; files: string[] } | null = null;
+    let verification: ToolExecutionResult['verification'];
     /** After the driver called a ref stale: read the page again and take the same element (role and name) from that read. */
     const freshRef = async (args: { target_id: string; tab_id: string }, ref: string): Promise<string | null> => {
       const name = t.labels.get(ref); const role = t.roles.get(ref);
@@ -1739,6 +1843,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if (isStale(r)) { const again = await freshRef(args, String(s.ref)); if (again) { s.ref = again; r = await driver!.call('browser_set_input_files', { ...args, ref: again, files: [file] }, ctx?.signal); } }
         if (r.isError || String(r.structured.status ?? '') !== 'ok') return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: upload ${file} into ${label} — ${(r.text || JSON.stringify(r.structured)).slice(0, 200)}`].join('\n')}` };
         fileChosen = true;
+        chosenFiles.push(path.basename(file));
         done.push(`done: chose ${file} (${fs.statSync(file).size} bytes) for ${label}`);
         continue;
       }
@@ -1759,6 +1864,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           s.ref = again;
           const lost = typed.filter((n) => { const fv = [...fields.values()].find((x) => x.name === n); return !!fv && !fv.value; });
           if (lost.length) return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: click ${label} — NOT sent: the text typed into ${lost.join(', ')} is not in the field now. Read the tab and type it again with a ref from that read`].join('\n')}` };
+          // Every value asked for this form, in this call or an earlier one (a refused one included), is in its field before
+          // anything is sent (mission-pkg16: the uploader name was dropped when the work moved to operate_browser_send).
+          const short = missingWanted(t.wanted ?? [], cur.tabId, fields);
+          if (short.length) return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${[...done, `FAILED: click ${label} — NOT sent: ${short.map((m) => `${m.field} should hold ${JSON.stringify(m.text)} (asked for earlier in this task) but holds ${JSON.stringify(m.holds)}`).join('; ')}. Put ${short.map((m) => `{action: "type", ref: "${m.ref}", text: ${JSON.stringify(m.text)}, replace: true}`).join(', ')} before the click, in this same call`].join('\n')}` };
+          formSent = { values: (t.wanted ?? []).filter((w) => w.tabId === cur.tabId && [...fields.values()].some((f) => squash(f.name) === squash(w.field))).map((w) => ({ field: w.field, text: w.text })), files: chosenFiles.slice() };
           // A file chosen earlier in this call is the form's content (an upload form whose name field is optional). Mission run
           // 2026-12-13: the submit click came before the upload step in the same call, and an empty upload went out.
           // An upload form whose file is still not chosen (mission run 2026-12-13: two uploads went out with "no file" after the
@@ -1769,7 +1879,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         }
       }
       const send = () => (action === 'navigate' ? driver!.call('browser_navigate', { ...args, url: String(s.url) }, ctx?.signal)
-        : action === 'type' ? driver!.call('browser_type', { ...args, ref: String(s.ref ?? ''), text: String(s.text ?? ''), replace: s.replace === true }, ctx?.signal)
+        : action === 'type' ? driver!.call('browser_type', { ...args, ref: String(s.ref ?? ''), text: String(s.text ?? ''), replace: s.append !== true && s.replace !== false }, ctx?.signal)
           : driver!.call('browser_click', { ...args, ref: String(s.ref ?? ''), ...(testProfile() ? {} : { delivery_mode: 'foreground' }) }, ctx?.signal));
       let r = await send();
       if (action !== 'navigate' && isStale(r)) { const again = await freshRef(args, String(s.ref ?? '')); if (again) { s.ref = again; r = await send(); } }
@@ -1786,14 +1896,34 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if ((currentTab(t)?.url ?? urlBefore) !== urlBefore) { t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); t.fileInputs.clear(); }
         if (typeof opened === 'string') done.push(opened);
         else if (opened) { t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); t.fileInputs.clear(); t.refPage = undefined; done.push(`a new tab opened from it: "${opened.title}" ${opened.url}; Pandesh now works in that tab (switch back with {action: "switch_tab", tab: 1})`); }
+        // The page the send led to (its receipt) is compared with what was asked to go in, before anyone calls it done.
+        if (sending && formSent && (formSent.values.length || formSent.files.length)) {
+          const sentForm: { values: Array<{ field: string; text: string }>; files: string[] } = formSent; formSent = null;
+          const now = currentTab(t);
+          const after = now ? await driver!.call('get_browser_state', { target_id: now.targetId, tab_id: now.tabId, snapshot_format: 'semantic_v2' }, ctx?.signal) : null;
+          if (after && !after.isError && String(after.structured.status ?? '') !== 'refused') {
+            const fields = new Map<string, { name: string; value: string }>(); const names = new Map<string, string>();
+            const lines = outlineLines(after.structured, names, new Set<string>(), fields);
+            const fieldRefs = new Set(fields.keys());
+            const text = lines.filter((l) => !fieldRefs.has(/^\[([^\]]+)\]/.exec(l)?.[1] ?? '')).join('\n');
+            verification = receiptVerification(sentForm.values, sentForm.files, text);
+            done.push(verification.coversObjective
+              ? `checked: the page after sending shows ${sentForm.values.map((v) => `${v.field} "${v.text}"`).join(', ') || 'the sent file'}`
+              : `${verification.detail}. It WAS sent once: do not send it again. Tell the user exactly what the page shows, and that it is not as asked`);
+            t.wanted = (t.wanted ?? []).filter((w) => !(w.tabId === cur.tabId && sentForm.values.some((v) => squash(v.field) === squash(w.field))));
+          } else {
+            verification = { ok: true, coversObjective: false, checks: [{ name: 'the page after sending could be read', ok: false }], detail: 'SENT, BUT NOT CHECKED: the page after sending could not be read' };
+            done.push('NOT VERIFIED: the page after sending could not be read; read the tab before telling the user it worked. It WAS sent once: do not send it again');
+          }
+        }
       }
     }
-    return { status: 'succeeded', exitCode: 0, resultCategory: sending ? 'operator_sent' : 'operator_acted', output: `${done.join('\n')}\n${tabListText(t)}\nRead the tab again (operate_browser_read) to check the result before telling the user it worked.`, normalizedArguments: { site: t.site, steps: done } };
+    return { status: 'succeeded', exitCode: 0, resultCategory: sending ? 'operator_sent' : 'operator_acted', output: `${done.join('\n')}\n${tabListText(t)}\nRead the tab again (operate_browser_read) to check the result before telling the user it worked.`, normalizedArguments: { site: t.site, steps: done }, ...(verification ? { verification } : {}) };
   }
 
   const browserStepSchema = {
     type: 'array',
-    description: 'Steps in order. Each: {action: click|type|navigate|switch_tab|download|upload, ref: the element ref from operate_browser_read (e.g. "p3:12"; required for click, type, download and upload), name?: its visible name, text?: for type, replace?: true to replace the field, url?: for navigate (same site only), tab?: for switch_tab (the number or title from the tab list), file?: for upload (full path of a file in the selected folder; operate_browser_send only)}. download saves the linked file into the selected folder\'s "downloads" folder under its own name and reports path, size and SHA-256. To search a site, navigate straight to its results address (e.g. https://www.google.com/search?q=best+laptop) instead of typing and pressing Enter.',
+    description: 'Steps in order. Each: {action: click|type|navigate|switch_tab|download|upload, ref: the element ref from operate_browser_read (e.g. "p3:12"; required for click, type, download and upload), name?: its visible name, text?: for type, append?: true to add to the text already in the field (type otherwise replaces it), url?: for navigate (same site only), tab?: for switch_tab (the number or title from the tab list), file?: for upload (full path of a file in the selected folder; operate_browser_send only)}. download saves the linked file into the selected folder\'s "downloads" folder under its own name and reports path, size and SHA-256. To search a site, navigate straight to its results address (e.g. https://www.google.com/search?q=best+laptop) instead of typing and pressing Enter.',
     items: { type: 'object' },
   };
 

@@ -120,6 +120,16 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
     caps.add('workshop');
   }
 
+  // Blender: 3D projects, renders and exports (core/runtime/blenderCapability.ts). Creative run cs6 (2026-12-14): the "3d" tool
+  // group was chosen for "In Blender, create … chest.blend", but no rule here added the capability, so no Blender tool reached
+  // the model and it said it had none.
+  if (/\b(?:blender|\.?blend|3-?d|three[- ]d|glb|gltf|fbx|stl|low[- ]?poly|meshes|mesh|keyframes?|turntable|flythrough|rigs?|rigging|game assets?)\b/i.test(text) || groupsForText(text).has('3d')) {
+    caps.add('blender');
+  }
+
+  // Windows controls: volume, brightness, media keys, playing music or a video (core/runtime/windowsControls.ts).
+  if (groupsForText(text).has('controls')) caps.add('windows-controls');
+
   // Media production: narrated videos, slideshows, checking a media file (core/runtime/mediaProduction.ts).
   if (/\b(?:videos?|narrat\w*|voice-?overs?|subtitles?|thumbnails?|youtube|shorts?|reels?|clips?|mp4|media_\w+|faceless|bedtime stor(?:y|ies)|audio file|soundtrack)\b/i.test(text)) {
     caps.add('media-production');
@@ -242,16 +252,28 @@ export interface BuildPiCapabilityBridgeOptions {
 }
 
 /** Chat capabilities the intent selection can add beyond the bounded set. */
-export const CHAT_EXPANDABLE_CAPABILITY_IDS = [...CHAT_CAPABILITY_IDS, 'system-management', 'port-management', 'computer-use', 'operator', 'pc-organizer', 'revenue', 'workshop', 'media-production', 'bots'] as const;
+export const CHAT_EXPANDABLE_CAPABILITY_IDS = [...CHAT_CAPABILITY_IDS, 'system-management', 'port-management', 'computer-use', 'operator', 'pc-organizer', 'revenue', 'workshop', 'media-production', 'bots', 'windows-controls', 'blender'] as const;
 
 /**
  * Builds the bridge, or returns undefined when this build's registry owns none
  * of the selected capabilities. It never invents a tool the registry does not own.
  */
+/** Capabilities whose tools ran in this conversation in the last six hours (bounded; never fails the turn). Exported for tests. */
+export function recentCapabilityIds(db: CoreDatabase, conversationId: string, registry: { classify(toolName: string): { capabilityId: string } | undefined }, nowMs = Date.now()): string[] {
+  try {
+    const since = new Date(nowMs - 6 * 3600_000).toISOString();
+    const rows = db.all<{ toolName: string }>('SELECT DISTINCT t.toolName AS toolName FROM tool_invocations t JOIN attempts a ON a.id = t.attemptId JOIN requests r ON r.id = a.requestId WHERE r.conversationId = ? AND t.startedAt >= ? LIMIT 60', [conversationId, since]);
+    return [...new Set(rows.map((r) => registry.classify(r.toolName)?.capabilityId).filter((x): x is string => Boolean(x)))];
+  } catch { return []; }
+}
+
 export function buildPiCapabilityBridge(options: BuildPiCapabilityBridgeOptions): PiCapabilityBridge | undefined {
   const { registry } = options;
   const capabilityIds = options.capabilityIds ?? (options.requestText ? selectCapabilitiesForIntent(options.requestText) : CHAT_CAPABILITY_IDS);
   const allowed = new Set<string>(capabilityIds);
+  // A follow-up keeps the tools this conversation used recently ("make the wood dark red" after a Blender turn names no
+  // Blender word): capabilities whose tools ran in this conversation in the last six hours.
+  if (!options.capabilityIds && options.requestText) for (const id of recentCapabilityIds(options.db, options.correlationId, registry)) allowed.add(id);
   const deferredIds = new Set<string>(
     (options.deferredCapabilityIds ?? (options.capabilityIds || !options.requestText ? [] : CHAT_EXPANDABLE_CAPABILITY_IDS))
       .filter((id) => !allowed.has(id)),

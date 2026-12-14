@@ -73,6 +73,21 @@ export async function showInOfficeApp(app: OfficeApp, file: string, deps: { snap
     ? { shown: true, text: `${label} is open on the screen showing ${path.basename(file)} (window "${result}"); Pandesh does not touch that window again, it is the person's to look at and close.` }
     : { shown: false, text: `NOT SHOWN: ${path.basename(file)} was handed to Windows to open, but no ${label} window showing it appeared within ${Math.round((deps.waitMs ?? 20_000) / 1000)} s. Say so; do not say it is on the screen.` };
 }
+/**
+ * Closes the document Pandesh itself showed (showInOfficeApp) so it can be replaced by its next version: only the one whose
+ * full path is this file, in the running app, without saving (it was saved and checked before it was shown). Any other
+ * document and the app itself are left alone. Returns whether such a document was open and is now closed.
+ */
+export function closeShownOfficeFile(app: OfficeApp, file: string): boolean {
+  if (process.platform !== 'win32') return false;
+  const progId = app === 'word' ? 'Word.Application' : app === 'excel' ? 'Excel.Application' : 'PowerPoint.Application';
+  const coll = app === 'word' ? 'Documents' : app === 'excel' ? 'Workbooks' : 'Presentations';
+  const close = app === 'powerpoint' ? '$d.Close()' : '$d.Close($false)';
+  const ps = `$ErrorActionPreference='Stop'; $f='${path.resolve(file).replace(/'/g, "''")}'; try { $a=[Runtime.InteropServices.Marshal]::GetActiveObject('${progId}') } catch { 'none'; exit 0 }; $hit=$false; foreach ($d in @($a.${coll})) { if ($d.FullName -ieq $f) { ${close}; $hit=$true } }; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($a); if ($hit) { 'closed' } else { 'none' }`;
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true, encoding: 'utf8', timeout: 30_000 });
+  return /closed/.test(String(r.stdout ?? ''));
+}
+
 export interface OfficeOp {
   op: 'set_paragraph' | 'add_paragraph' | 'set_cell' | 'totals_row' | 'add_slide';
   text?: string; match?: string; index?: number; heading?: number; level?: number;

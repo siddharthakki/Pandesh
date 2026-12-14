@@ -41,7 +41,7 @@ export interface TurnToolCall {
  */
 export function destinationOf(call: TurnToolCall | undefined): string | null {
   const a = (call?.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>;
-  const raw = [a.filePath, a.path, a.file, a.output, a.target].find((v) => typeof v === 'string' && v.trim()) as string | undefined;
+  const raw = [a.filePath, a.path, a.file, a.output, a.target, a.project].find((v) => typeof v === 'string' && v.trim()) as string | undefined;
   if (!raw) return null;
   let full = path.resolve(raw.trim());
   try { full = fs.realpathSync.native(full); } catch { /* not there (yet): the resolved path stands */ }
@@ -89,6 +89,10 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   'pdf_extract_pages',
   'pdf_annotate',
   'open_app',
+  'windows_volume',
+  'windows_brightness',
+  'windows_media_key',
+  'play_media',
   'run_command',
   // Pi's own shell tool and printer: a declined deletion or print is a refused action, not a conversation.
   'run_checks',
@@ -128,6 +132,12 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   // Operating an app: the steps that send, buy, delete or install (operate_act's routine steps are judged by the journal).
   'operate_send',
   'operate_browser_send',
+  // Creative apps (2026-12-14, creative run cs6b: two failed blender_run calls and a stray write_file read as success).
+  'blender_run',
+  'blender_resume_jobs',
+  'comfyui_run_workflow',
+  'comfyui_save_workflow',
+  'comfyui_resume_jobs',
 ]);
 
 /**
@@ -210,7 +220,7 @@ function classifyFinishedCall(tool: string, call: TurnToolCall): 'refused' | 'fa
 }
 
 /** Producing steps: a later success of one recovers an earlier failure of one (real-world challenge T13). */
-const PRODUCING_TOOL = /^(?:write_file|propose_file_change|propose_text_edit|delegate_to_opencode|delegate_to_coding_agent|delegate_to_agent)$/;
+const PRODUCING_TOOL = /^(?:write_file|propose_file_change|propose_text_edit|delegate_to_opencode|delegate_to_coding_agent|delegate_to_agent|blender_run)$/;
 
 export function evaluateTurnOutcome(calls: readonly TurnToolCall[]): TurnOutcome {
   const performed: string[] = [];

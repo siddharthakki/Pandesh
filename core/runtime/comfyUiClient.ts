@@ -186,6 +186,8 @@ export interface ComfyJobState {
   outputs: ComfyImageOutput[];
   /** The failure ComfyUI reported, when it failed. */
   error?: string;
+  /** ComfyUI's own history record (its status messages say why a job failed). */
+  raw?: { status?: { messages?: unknown[][] } };
 }
 
 /** Reads the job state from ComfyUI's history. */
@@ -194,22 +196,27 @@ export async function readComfyJob(promptId: string, options: ComfyRequestOption
   const url = comfyUrl(`/history/${encodeURIComponent(promptId)}`, base);
   const response = await request(url, { ...options, timeoutMs: options.timeoutMs ?? 15_000 });
   const body = await response.json() as Record<string, {
-    outputs?: Record<string, { images?: Array<{ filename?: string; subfolder?: string; type?: string }> }>;
+    outputs?: Record<string, Record<string, Array<{ filename?: string; subfolder?: string; type?: string }> | unknown>>;
     status?: { status_str?: string; completed?: boolean; messages?: unknown[][] };
   }>;
   const record = body[promptId];
   if (!record) return { state: 'running', outputs: [] };
   const outputs: ComfyImageOutput[] = [];
+  // Pictures come under "images"; videos under "images" (core SaveVideo), "gifs" (VideoHelperSuite) or "videos".
   for (const node of Object.values(record.outputs ?? {})) {
-    for (const image of node.images ?? []) {
-      if (!image.filename) continue;
-      outputs.push({ filename: image.filename, subfolder: image.subfolder ?? '', type: image.type ?? 'output' });
+    for (const key of ['images', 'gifs', 'videos']) {
+      const list = (node as Record<string, unknown>)[key];
+      if (!Array.isArray(list)) continue;
+      for (const image of list as Array<{ filename?: string; subfolder?: string; type?: string }>) {
+        if (!image?.filename) continue;
+        outputs.push({ filename: image.filename, subfolder: image.subfolder ?? '', type: image.type ?? 'output' });
+      }
     }
   }
   const status = record.status?.status_str ?? '';
-  if (record.status?.completed === true) return { state: 'completed', outputs };
+  if (record.status?.completed === true) return { state: 'completed', outputs, raw: record };
   if (status === 'error' || status === 'failed') {
-    return { state: 'failed', outputs, error: `ComfyUI reported '${status}' for this job` };
+    return { state: 'failed', outputs, error: `ComfyUI reported '${status}' for this job`, raw: record };
   }
   return { state: 'running', outputs };
 }

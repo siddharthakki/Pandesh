@@ -44,6 +44,17 @@ export function askedToProceed(reply: string): boolean {
   return /\b(?:may|shall|should|can) I (?:proceed|go ahead|continue|start|do (?:it|that|this)|copy|move|rename|submit|send|download|upload|save)\b[^?]*\?|\b(?:would|do) you (?:like|want) me to (?:proceed|go ahead|continue|do (?:it|that|this)|copy|move|rename|submit|download|upload|save)\b[^?]*\?|\bready to [^.?!]{0,80}\. (?:may|shall) I\b/i.test(tail);
 }
 
+/**
+ * A reply that says work is still left ("I have not yet uploaded it") while the visible plan has steps open. Only an
+ * admission counts: an open step the reply already covered (the receipt was reported but not ticked off) does not.
+ */
+export function stoppedWithOpenSteps(reply: string, plan: ReadonlyArray<{ status: string }>): boolean {
+  if (!plan.some((item) => item.status !== 'completed')) return false;
+  const body = reply.replace(/\*\*Plan steps not ticked off[\s\S]*$/i, '');
+  return /\b(?:(?:have|has) not (?:yet )?|haven't (?:yet )?|not yet |still (?:need|have) to |did not get to |didn't get to )(?:been )?(?:\w+ed|done|sent|run|begun|made|written|uploaded|downloaded|submitted|started|finished|completed)\b|\bnot (?:been )?(?:done|completed|finished) yet\b/i.test(body)
+    && !/\b(?:cannot|can't|could not|couldn't|unable to|failed|refused|blocked|declined|not allowed|no permission)\b/i.test(body);
+}
+
 export function setMissionHandoffFacts(attemptId: string, facts: { text: string; privateTexts: string[] } | null): void {
   if (!facts) { HANDOFF_FACTS.delete(attemptId); HANDOFF_PRIVATE_FACTS.delete(attemptId); return; }
   if (facts.text) HANDOFF_FACTS.set(attemptId, facts.text);
@@ -121,8 +132,8 @@ import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { freePandeshModelsOnOtherEngines, otherLiveAttemptExists } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
-import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn } from './turnOutcome';
-import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
+import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf } from './turnOutcome';
+import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
@@ -6909,6 +6920,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (selectedWorkspace && !cloudTarget && asksToMakeOutsideChat(requestText)) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, ...); Pandesh itself shows the approval card and waits for the click. Do not write "please approve this plan" or "would you like me to" instead of calling the tool, and do not say you cannot do it without approval.');
     // Chat runs 2026-12-13 (round 2): "Open Paint, draw a house ... save as house.png" clicked shape tools for a minute and
     // never drew; a shape tool needs a drag on the canvas, which only operate_draw does.
+    // Creative run cs10b (2026-12-14): every tool was offered, and the model still said it would need write_file for a ComfyUI
+    // texture, and never made it.
+    if (!cloudTarget && availableToolNames.has('comfyui_generate_image') && /\b(?:comfy\s?ui|textures?|images?|pictures?|photos?|renders?)\b/i.test(requestText) && /\b(?:generate|make|create|render|paint)\b/i.test(requestText)) addTurnFact('PICTURES: make them with comfyui_generate_image {prompt, width, height, saveTo: "<folder in the selected folder>", name: "<file>.png"}; it starts ComfyUI when needed and checks the files. write_file cannot write a picture.');
+    if (!cloudTarget && availableToolNames.has('comfyui_save_workflow') && /\bworkflows?\b/i.test(requestText)) addTurnFact('COMFYUI WORKFLOWS: to keep the workflow of a picture, make the picture, then comfyui_save_workflow {path: "<folder>/<name>.json"} (never write a workflow file yourself). To reuse one: comfyui_run_workflow {workflow: "<that file>", set: {"<node>.text": "new prompt", "<node>.seed": 7}, saveTo, name}.');
+    if (!cloudTarget && availableToolNames.has('blender_run') && /\bblender\b|\.blend\b/i.test(requestText)) addTurnFact('BLENDER: blender_run {project: "<folder>/<name>.blend", ops: [{op: ...}, ...]} changes and saves the project; a picture becomes a texture with {op: "material", object: "<object>", name: "<material>", image: "<path of the picture>"}.');
     if (!cloudTarget && availableToolNames.has('operate_draw') && /\bpaint\b/i.test(requestText) && /\b(?:draw|sketch)\b/i.test(requestText)) addTurnFact('PAINT DRAWING: draw with operate_draw {app: "paint", strokes}: each stroke is a list of [x, y] points in PERCENT of the canvas, drawn as connected lines (a square = [[30,60],[70,60],[70,90],[30,90],[30,60]], a roof = [[25,60],[50,35],[75,60]]). Do not click shape tools (they need a drag on the canvas that a click does not make). Then save with one operate_act step {action: "save_as", text: "<full path>.png"}.');
     // Chat runs 2026-12-13: "Use File Explorer: ... copy ... rename" was answered "I cannot use File Explorer" or done with file tools.
     if (!cloudTarget && availableToolNames.has('operate_open_app') && /\b(?:file explorer|windows explorer|(?:in|use|using|with|through) (?:the )?explorer)\b/i.test(requestText)) addTurnFact('FILE EXPLORER WORK: the user wants this done in File Explorer, where they can see it, and Pandesh can: operate_open_app {app: "explorer", folder: "<full path>"} opens a File Explorer window on that folder; operate_read {app: "explorer"} lists its files; operate_act {app: "explorer"} steps: {action: "select", name: "<file>"} selects one file (a click would open it), click "Copy", {action: "open_folder", text: "<full path>"} goes to another folder, click "Paste", {action: "rename", name: "<file>", text: "<new name>"}. Do not use copy_file or move_file for it, and do not say you cannot use File Explorer.');
@@ -9087,6 +9103,19 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const again = lastAssistantTextFrom(floor);
         if (again && !isTruncationArtifact(again)) finalReply = again;
       } catch (err: any) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'asked_instead_of_acting_nudge_failed', { error: err?.message ?? String(err) }, actor); }
+    } else if (!cloudTarget && !signal?.aborted && finalReply && stoppedWithOpenSteps(finalReply, turnPlan) && toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_/.test(t.tool))
+      && !toolCallsRecorded.some((t) => /\b(?:you declined|declined by the user|the user declined|rejected by the user)\b/i.test(extractToolResultText(t.result)))) {
+      // Stopped with work left and said so (mission-pkg20, 2026-12-14: the file was renamed, then "I have not yet uploaded
+      // it" ended the turn with two plan steps open). One nudge; steps already done are never repeated.
+      const open = turnPlan.filter((item) => item.status !== 'completed').map((item) => `"${item.content}"`).join(', ');
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'stopped_with_open_steps_nudged', { open }, actor);
+      try {
+        const floor = agent.state.messages.length;
+        await promptWithinBudget(`Pandesh: the user asked for all of this in their message, and these plan steps are not done yet: ${open}. Carry on now with the tool calls for them; Pandesh shows the user a card for any step that needs approval. Do not repeat a step that is already done (nothing is sent, uploaded or submitted twice). Then report what was done, with what the tools returned.`);
+        await agent.waitForIdle();
+        const again = lastAssistantTextFrom(floor);
+        if (again && !isTruncationArtifact(again)) finalReply = again;
+      } catch (err: any) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'stopped_with_open_steps_nudge_failed', { error: err?.message ?? String(err) }, actor); }
     }
     // M1 deliverable ledger: what the request asked to exist, checked against the file system (audit S21: six files asked,
     // four written, "verified"). One "still missing" nudge, then whatever is still absent makes the turn PARTIAL.
@@ -9103,7 +9132,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // An Office file saved through the app (office_app_edit) or written by create_office_document is this turn's output too.
         .concat(toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:office_app_edit|create_office_document)$/.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError)
           .map((t) => String((t.args as { output?: string } | undefined)?.output ?? '').trim()).filter(Boolean)
-          .map((p) => path.resolve(selectedWorkspace, p)).filter((p) => fs.existsSync(p)));
+          .map((p) => path.resolve(selectedWorkspace, p)).filter((p) => fs.existsSync(p)))
+        // Files the creative tools wrote and name on their own lines ("File: <path>", "Saved: <path>"): ComfyUI pictures in a
+        // saveTo folder, Blender projects, renders and exports (creative run cs1 2026-12-14: cabin.png was made and checked by
+        // ComfyUI, and the ledger still said "Missing: cabin.png").
+        .concat(toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:comfyui_generate_image|comfyui_run_workflow|comfyui_save_workflow|image_generate|blender_run|blender_resume_jobs)$/.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError)
+          .flatMap((t) => [...extractToolResultText(t.result).replace(/\\n/g, '\n').replace(/\\\\/g, '\\').matchAll(/(?:^|\n)(?:File|Saved): ([^\n"]+)/g)].map((m) => m[1].trim()))
+          .filter((p) => path.isAbsolute(p) && fs.existsSync(p)));
       // A resumed or escalated attempt continues the SAME request: files its predecessors wrote count, and "fresh" is measured
       // from the first attempt of the chain (review finding: the replay guard refuses re-writes the ledger would demand).
       const chain = predecessorChain(db, attemptId);
@@ -9343,7 +9378,8 @@ ${screenCorrection}`;
     // the answer carries the real result. Core's notes are appended after the claim guard, which judges model text only.
     const coreNotes: string[] = [...buildCheckNotes];
     // Harness slice: every step of the visible plan that was not ticked off is named in the reply.
-    const planNote = signal?.aborted ? null : unfinishedPlanNote(turnPlan);
+    // A plan the model never ticked off is not unfinished work when Core verified the work itself (f12-s6).
+    const planNote = signal?.aborted || workVerifiedComplete(toolCallsRecorded, isConsequentialTool, verificationOf) ? null : unfinishedPlanNote(turnPlan);
     if (planNote) {
       coreNotes.push(`**${planNote}**`);
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'plan_unfinished', { open: turnPlan.filter((item) => item.status !== 'completed').length, total: turnPlan.length }, actor);

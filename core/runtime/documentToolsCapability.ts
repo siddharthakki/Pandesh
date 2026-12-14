@@ -19,7 +19,7 @@
  * is present to approve a file; they are deliberately not a second gate on a
  * read a person already approved.
  */
-import { officeAppOf, officeJobProblem, runOfficeJob, showInOfficeApp, type OfficeJob, type OfficeOp } from './officeCom';
+import { closeShownOfficeFile, officeAppOf, officeJobProblem, runOfficeJob, showInOfficeApp, type OfficeJob, type OfficeOp } from './officeCom';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -593,28 +593,70 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     return problem ? { problem } : { job };
   }
 
-  async function runOfficeApp(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string }): Promise<ToolExecutionResult> {
-    const built = officeJobOf(call.arguments ?? {}, ctx?.cwd);
-    if ('problem' in built) return failure(`NOT DONE: ${built.problem}. Nothing was opened or saved.`, 'invalid_arguments');
-    try { fs.mkdirSync(path.dirname(built.job.output), { recursive: true }); } catch { return failure(`the folder "${path.dirname(built.job.output)}" could not be created`, 'office_app_failed'); }
-    const r = await runOfficeJob(built.job, { signal: ctx?.signal });
-    const normalizedArguments = { app: built.job.app, output: built.job.output, ...(built.job.source ? { source: built.job.source } : {}), performedBy: 'com' };
-    // "show me" / "leave it open": the checked file opened in its app for the person (show: true; visible: true on a read-only
-    // look at an existing file means the same: the person wants to see it).
-    const args = (call.arguments ?? {}) as Record<string, unknown>;
-    const showFile = built.job.output || built.job.source || '';
-    if (r.ok && showFile && (args.show === true || (built.job.inspect && args.visible === true))) {
-      const shown = await showInOfficeApp(built.job.app, showFile);
-      return { status: 'succeeded', exitCode: 0, output: `${r.output}\n${shown.text}`, resultCategory: shown.shown ? 'office_app_shown' : r.category, normalizedArguments: { ...normalizedArguments, shown: shown.shown } };
+  /**
+   * Office files Pandesh made in each conversation (office_app_edit / create_office_document), and whether one was shown.
+   * PowerPoint run pptR1 (2026-12-14): a new deck was made with its title slide and shown; adding the second slide then
+   * demanded a NEW output, so the deck ended as deck-review-final.pptx (not the asked name) and was never shown again.
+   * A file Pandesh made in this chat is its own work in progress: it is continued in place, and shown again if it was shown.
+   */
+  const ownOffice = new Map<string, Map<string, { shown: boolean }>>();
+  const fileKey = (p: string) => path.resolve(p).toLowerCase();
+  const ownIn = (conv: string) => { let m = ownOffice.get(conv); if (!m) { m = new Map(); ownOffice.set(conv, m); } return m; };
+
+  async function runOfficeApp(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string }): Promise<ToolExecutionResult> {
+    const args = { ...((call.arguments ?? {}) as Record<string, unknown>) };
+    const own = ownIn(ctx?.correlationId ?? 'default');
+    const absArg = (v: unknown) => { const raw = typeof v === 'string' ? v.trim().replace(/^"|"$/g, '') : ''; return !raw ? '' : path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : raw; };
+    const src = absArg(args.source); const out = absArg(args.output);
+    const hasOps = Array.isArray(args.operations) && args.operations.length > 0;
+    const prior = src ? own.get(fileKey(src)) : undefined;
+    // Continue Pandesh's own file in place: saved to a sibling first, checked, then put in its place.
+    let inPlace: { file: string; temp: string } | null = null;
+    if (src && hasOps && prior && fs.existsSync(src) && (!out || fileKey(out) === fileKey(src))) {
+      const temp = path.join(path.dirname(src), `${path.basename(src, path.extname(src))}.pandesh-next${path.extname(src)}`);
+      try { fs.rmSync(temp, { force: true }); } catch { /* replaced below */ }
+      inPlace = { file: src, temp }; args.output = temp;
     }
+    const built = officeJobOf(args, ctx?.cwd);
+    if ('problem' in built) return failure(`NOT DONE: ${built.problem}. Nothing was opened or saved.`, 'invalid_arguments');
+    try { fs.mkdirSync(path.dirname(built.job.output || built.job.source || '.'), { recursive: true }); } catch { return failure(`the folder "${path.dirname(built.job.output)}" could not be created`, 'office_app_failed'); }
+    const r = await runOfficeJob(built.job, { signal: ctx?.signal });
+    let output = r.output;
+    let finalFile = built.job.output;
+    if (inPlace && r.ok) {
+      // The version on screen is Pandesh's own shown copy: closed (unchanged, already saved) so the new version can take its place.
+      if (prior?.shown) closeShownOfficeFile(built.job.app, inPlace.file);
+      try { fs.rmSync(inPlace.file); fs.renameSync(inPlace.temp, inPlace.file); finalFile = inPlace.file; } catch (e) {
+        return { status: 'succeeded', exitCode: 0, resultCategory: r.category, output: `${r.output}\nNOT IN PLACE: ${path.basename(inPlace.file)} could not be replaced (${e instanceof Error ? e.message : String(e)}); the changed version is ${inPlace.temp}. Say so.`, normalizedArguments: { app: built.job.app, output: inPlace.temp, source: inPlace.file, performedBy: 'com' } };
+      }
+      output = output.split(inPlace.temp).join(inPlace.file).split(path.basename(inPlace.temp)).join(path.basename(inPlace.file))
+        + `\nContinued ${path.basename(inPlace.file)} in place: it is the file Pandesh made earlier in this chat (checked as above, then put in its place).`;
+    }
+    const normalizedArguments = { app: built.job.app, output: finalFile, ...(built.job.source ? { source: built.job.source } : {}), performedBy: 'com' };
+    // "show me" / "leave it open": the checked file opened in its app for the person (show: true; visible: true on a read-only
+    // look at an existing file means the same: the person wants to see it). A later version of a file that was shown is shown too.
+    const showFile = finalFile || built.job.source || '';
+    const wantShow = args.show === true || (built.job.inspect && args.visible === true) || (!built.job.inspect && Boolean(prior?.shown));
+    if (r.ok && finalFile) own.set(fileKey(finalFile), { shown: Boolean(prior?.shown) || own.get(fileKey(finalFile))?.shown === true });
+    if (r.ok && showFile && wantShow) {
+      const shown = await showInOfficeApp(built.job.app, showFile);
+      if (shown.shown) own.set(fileKey(showFile), { shown: true });
+      return { status: 'succeeded', exitCode: 0, output: `${output}\n${shown.text}`, resultCategory: shown.shown ? 'office_app_shown' : r.category, normalizedArguments: { ...normalizedArguments, shown: shown.shown } };
+    }
+    if (r.ok) return { status: 'succeeded', exitCode: 0, output, resultCategory: r.category, normalizedArguments };
     return r.ok
       ? { status: 'succeeded', exitCode: 0, output: r.output, resultCategory: r.category, normalizedArguments }
       : { status: 'failed', exitCode: 1, output: r.output, resultCategory: r.category, normalizedArguments };
   }
 
-  async function run(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string }): Promise<ToolExecutionResult> {
+  async function run(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string }): Promise<ToolExecutionResult> {
     const signal = ctx?.signal;
-    if (call.name === 'create_office_document') return runOffice(call, ctx?.cwd);
+    if (call.name === 'create_office_document') {
+      const r = await runOffice(call, ctx?.cwd);
+      const raw = String(((call.arguments ?? {}) as Record<string, unknown>).output ?? '').trim();
+      if (r.status === 'succeeded' && raw) { const full = path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : ''; if (full && fs.existsSync(full)) ownIn(ctx?.correlationId ?? 'default').set(fileKey(full), { shown: false }); }
+      return r;
+    }
     if (call.name === 'office_app_edit') return runOfficeApp(call, ctx);
     if (call.name === 'document_ocr') return runOcr(call, signal);
     if (call.name === 'document_read') return runRead(call, signal);
@@ -691,7 +733,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       },
       {
         name: 'office_app_edit',
-        description: 'Work in the real Word, Excel or PowerPoint app (through COM, on the exact file named, never on whatever document is in front): open an existing file READ-ONLY, change it, save the result as a NEW file, then reopen that file and check it. Use this when the person wants an existing Office file edited or copied with changes, a deck with pictures, or asks for Word/Excel/PowerPoint itself; use create_office_document for a new file written from scratch. The source is never changed, the person\'s open windows are not touched, and the app instance Pandesh starts is closed afterwards. Word operations: {op:"set_paragraph", heading:N | match:"some of its current text" | index:N, text} (keeps the paragraph\'s style), {op:"add_paragraph", text, level?:1-3 for a heading}. Excel: {op:"set_cell", cell:"D2", value? | formula:"B2*C2", sheet?}, {op:"totals_row", label?:"Total", sheet?} (a SUM under every numeric column). PowerPoint: {op:"add_slide", title, text?, image?:"full path of a picture"}; without "source" a new deck is made. Opening the source, saving and reopening are done by the tool: list only the changes. To READ a file in the app (check what it holds, e.g. one you just wrote), give only app and source, no operations and no output: nothing is saved. Example: {app:"excel", source:"D:\\data\\sales.xlsx", output:"D:\\data\\sales-copy.xlsx", operations:[{op:"set_cell", cell:"D2", formula:"B2*C2"}, {op:"totals_row", label:"Total"}]}. Consequential: the person approves the files first.',
+        description: 'Work in the real Word, Excel or PowerPoint app (through COM, on the exact file named, never on whatever document is in front): open an existing file READ-ONLY, change it, save the result as a NEW file, then reopen that file and check it. Use this when the person wants an existing Office file edited or copied with changes, a deck with pictures, or asks for Word/Excel/PowerPoint itself; use create_office_document for a new file written from scratch. The source is never changed, the person\'s open windows are not touched, and the app instance Pandesh starts is closed afterwards. Word operations: {op:"set_paragraph", heading:N | match:"some of its current text" | index:N, text} (keeps the paragraph\'s style), {op:"add_paragraph", text, level?:1-3 for a heading}. Excel: {op:"set_cell", cell:"D2", value? | formula:"B2*C2", sheet?}, {op:"totals_row", label?:"Total", sheet?} (a SUM under every numeric column). PowerPoint: {op:"add_slide", title, text?, image?:"full path of a picture"}; without "source" a new deck is made. Opening the source, saving and reopening are done by the tool: list only the changes, ALL of them in ONE call (a new deck: every slide in operations). A file Pandesh made earlier in this chat is continued in place (give it as source, no output) and shown again if it was shown. To READ a file in the app (check what it holds, e.g. one you just wrote), give only app and source, no operations and no output: nothing is saved. Example: {app:"excel", source:"D:\\data\\sales.xlsx", output:"D:\\data\\sales-copy.xlsx", operations:[{op:"set_cell", cell:"D2", formula:"B2*C2"}, {op:"totals_row", label:"Total"}]}. Consequential: the person approves the files first.',
         parameters: {
           type: 'object',
           properties: {

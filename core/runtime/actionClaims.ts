@@ -187,7 +187,7 @@ const CATEGORIES: ActionClaimCategory[] = [
     // Tools that produce or change files; read-only tools (read_file, document_read, list_directory, list_printers)
     // never support it.
     // copy_file added 2026-11-30 (acceptance 73 retest): two verified copies were reported as "Not done: no file change".
-    tools: /write|^move_file$|^copy_file$|propose_|edit|create_note|export|build_|image_generate|comfyui_generate|media_|download|print_|organize_apply|pdf|file_change|delegate_to_opencode|delegate_to_coding_agent|^operate_save_file$/i,
+    tools: /write|^move_file$|^copy_file$|propose_|edit|create_note|export|build_|image_generate|comfyui_generate|media_|download|print_|organize_apply|pdf|file_change|delegate_to_opencode|delegate_to_coding_agent|^operate_save_file$|^blender_run$|^blender_resume_jobs$|^comfyui_run_workflow$|^comfyui_save_workflow$/i,
     label: 'file change',
   },
   {
@@ -197,8 +197,9 @@ const CATEGORIES: ActionClaimCategory[] = [
     verbs: 'opened|launched|displayed',
     // F13g: "I cannot confirm that the file has been opened" is the honest opposite of a claim.
     exclude: /\b(?:cannot|can't|could\s*not|couldn't|unable|not|never|wasn't|was\s+not|please\s+open)\b/i,
-    // An app Pandesh opened for the work (operate_open_app) supports "I opened Paint and saved house.png" (round 2, 2026-12-13).
-    tools: /^open_local_file$|^inspect_page$|^browser_open_site$|^operate_open_file$|^office_app_edit$|^operate_open_app$/i,
+    // An app Pandesh opened for the work (operate_open_app) supports "I opened Paint and saved house.png" (round 2, 2026-12-13),
+    // but not "I opened gruss.txt": a file named right after the verb needs a tool that opened that file (see OPENED_FILE).
+    tools: /^open_local_file$|^inspect_page$|^browser_open_site$|^operate_open_file$|^office_app_edit$/i,
     label: 'file opening',
   },
   {
@@ -360,6 +361,9 @@ const echo = (value: string): string => {
 /** "I have not created the reminder": a denial is not a claim. Only the negated verb is removed, so a real claim in the same sentence still counts. */
 const NEGATED_DONE = /\b(?:not|never|n't|no)\s+(?:(?:yet|actually|really|successfully|even|been)\s+)*(?:\w+ed|set|made|sent|run|done|built|written|saved|put|begun)\b/gi;
 
+/** "opened gruss.txt" / "opened the file report.pdf": the verb's object is a file, not an app Pandesh launched. */
+const OPENED_FILE = /\b(?:opened|launched|displayed)\s+(?:up\s+|again\s+)?(?:the\s+|your\s+)?(?:file\s+)?["'`]?[\w.-]+\.(?:pdf|md|txt|html?|png|jpe?g|svg|gif|webp|docx|xlsx|pptx)\b/i;
+
 export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {
   sentence = sentence.replace(NEGATED_DONE, ' ');
   for (const category of COMPILED) {
@@ -377,6 +381,7 @@ export function unsupportedActionClaim(sentence: string, succeededTools: readonl
       return category;
     }
     if (succeededTools.some((tool) => category.tools.test(tool))) continue;
+    if (category.kind === 'open' && succeededTools.includes('operate_open_app') && !OPENED_FILE.test(sentence)) continue;
     return category;
   }
   return null;

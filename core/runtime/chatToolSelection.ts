@@ -30,17 +30,25 @@ import { BUILD_WEB_REQUEST, asksToMakeSomething, suppliesItsOwnData } from './ma
 /** Drawing in a Windows drawing app ("open paint and draw a house", "draw it in Paint"). */
 export const DRAW_IN_APP = /\b(?:(?:open|in|using|with|into)\s+(?:ms\s*|microsoft\s+)?paint\b|paint\s*(?:app|\.exe)\b|mspaint)\b/i;
 
+/** Volume, mute, brightness, media keys and "play music / a video" (core/runtime/windowsControls.ts). */
+export const CONTROLS_PATTERN = /\b(?:volume|un-?mute|mute|louder|quieter|softer|sound (?:up|down|off|on)|turn (?:it|the sound|the music) (?:up|down)|brightness|brighter|dimmer|dim (?:the|my) (?:screen|monitor|display)|(?:play|put on|start)\s+(?:(?:me|us)\s+)?(?:some|a|an|the|my|that|this)?\s*(?:music|songs?|tracks?|playlists?|albums?|videos?|podcasts?|radio|lo-?fi|mix)|play\b[^.?!]{0,60}\bon youtube|youtube\b[^.?!]{0,60}\bplay|(?:pause|resume|stop)\s+(?:the\s+)?(?:music|song|track|video|playback|podcast)|(?:next|previous|skip(?: this)?)\s+(?:song|track))\b/i;
+
 export const TOOL_GROUPS: Record<string, ToolGroup> = {
   files_more: {
-    short: 'projects, other drives, duplicates, hashes, PDF merge',
+    short: 'other drives, duplicates, hashes, PDF merge',
     purpose: 'projects and repositories, other folders and drives, duplicate files, file checksums (SHA-256 of a file), merging PDFs and taking pages out of a PDF, permission to search outside the selected folder',
     pattern: /\b(?:(?:merge|combine|join|split|extract|take|pull|copy)\b[^?!]{0,60}pdfs?\b|pdfs?\b[^.?!]{0,60}\b(?:merge|combine|join|split)\b|(?:annotate|highlight|comment on|add (?:a )?(?:note|comment))[^?!]{0,60}pdfs?|pdfs?[^?!]{0,60}(?:annotatw*|highlightw*)|pdf pages?|pages? \d+(?:\s*(?:-|to|and)\s*\d+)? (?:of|from|out of) [^.?!]{0,40}\bpdf)|\b(?:checksums?|file hash(?:es)?|hash of (?:a |the |this )?(?:file|download|installer)|sha-?(?:1|256)|md5|verify (?:a |the |this )?(?:download|installer|file)|projects?|repos?|repositor(?:y|ies)|drives?|duplicates?|across (?:my|the)|outside|other folders?|whole (?:pc|computer|disk)|search (?:my|the) (?:pc|computer|disk|drive))\b|\b[a-z]:\\/i,
   },
   pc: {
-    short: 'disks, hardware, processes, screen, apps, software updates',
+    short: 'disks, hardware, processes, screen, apps, updates',
     purpose: 'this PC: disks and free space, hardware and GPU, processes, services and listening ports, screen and windows (screenshot, list, click and type in apps), installed software and where an app is, available software updates and what Pandesh can do',
     // Locating an app: "find/where … app|program" (not "write a program"), and a short "where is X?" question.
     pattern: /\b(?:pc|computer|machine|laptop|hardware|specs?|disks?|drives?|free space|(?<!cloud |online )storage|ram|cpu|gpu|vram|nvidia|processes?|services?|ports?|graphics cards?|processor|cpu tempw*|usb|wi-?fi|uptime|fans?|displays?|monitors?|ssds?|nvme|network adapters?|adapters?|ip addresses?|how hot|screen(?:shot)?|desktop|windows? (?:list|open)|click(?:s|ing)?|double-click|keyboard|keystrokes?|mouse|notepad|file explorer|windows explorer|explorer window|type (?:in|into)|press (?:the )?(?:key|button)|window titled|ui automation|installed|install|software|utilit(?:y|ies)|setup|diagnos\w*|capabilit(?:y|ies)|what can you do|can you (?:see|read|hear)|vision|which tools|updates?|outdated|upgrades?|versions? (?:of|number)|(?:app|software|windows|driver|program|browser|bios|firmware) versions?|[\w-]+\.exe)\b|\b(?:where|find|locate)\b[^.?!]{0,40}\b(?:apps?|applications?|programs?)\b|^\s*(?:(?:hey|ok|so)[\s,]+)?(?:pandesh[\s,]+)?where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+)?[\w.+-]+(?:\s+[\w.+-]+)?\s*[?.!]*\s*$/i,
+  },
+  controls: {
+    short: 'volume, brightness, play music or videos',
+    purpose: 'Windows controls, each read back: master volume and mute (windows_volume), screen brightness (windows_brightness), media keys play/pause/next/previous/stop (windows_media_key), and playing music or a video from a file or the first YouTube result, checked by the audio meter (play_media)',
+    pattern: CONTROLS_PATTERN,
   },
   bots: {
     short: 'the owner\'s Bots and their routines',
@@ -69,6 +77,11 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     short: 'create or edit images',
     purpose: 'create or edit images with the local image tools',
     pattern: /\b(?:images?|photos?|pictures?|pics?|artwork|illustrations?|drawings?|draw|render|wallpaper|logo|comfyui)\b/i,
+  },
+  '3d': {
+    short: 'Blender 3D: model, animate, render, export',
+    purpose: '3D work in Blender: create and change objects, materials and textures, lights, camera, keyframe animation, renders and preview videos, and GLB/glTF/OBJ/FBX/STL exports, each checked by reopening the saved files (blender_run, blender_inspect, blender_resume_jobs)',
+    pattern: /\b(?:blender|3d|3-d|three[- ]d|\.?blend|glb|gltf|fbx|stl|meshes|mesh|low[- ]?poly|keyframes?|turntable|flythrough|rigs?|rigging|game assets?|animat\w*|render\w*|3d scenes?|scenes? in blender)\b/i,
   },
   web: {
     short: 'web search with sources and links',
@@ -144,7 +157,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:plan|step[- ]by[- ]step|phases?|roadmap)\b/i,
   },
   coding: {
-    short: 'terminal commands, scripts, tests, installs, code changes',
+    short: 'commands, scripts, tests, installs, code',
     // run_checks is chat's terminal. Scratch check of PR #242 (2026-12-08): "run this command and show me its output" and
     // "install the npm package is-number" did not offer it, so the model refused or went to the browser and the app launcher.
     purpose: 'the terminal in the selected folder: run a command there and read its output (PowerShell, CMD, npm, pip, python, git, scripts, tests, builds, project-local installs); delegate a code change to OpenCode',
@@ -210,7 +223,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   // stored). Build 310: the bare pronouns i/my/me/we/our/us no longer select it: they matched ~every sentence, so arithmetic and
   // rewriting turns carried three tools (~550 tokens) and lost the plain-chat trim. A learning-on statement about oneself still gets memory (below).
   personal: {
-    short: 'the user\'s priorities, deadlines, Second Brain',
+    short: 'priorities, deadlines, Second Brain',
     purpose: "the user's own life and work as Core records it (priorities, deadlines, goals, what Pandesh finished or failed, remembered facts and their source) and their Second Brain (saved notes, documents, promises)",
     pattern: /\b(?:you did|you know|you (?:made|created|finished|did|said|promised|told)|priorit\w*|focus|deadlines?|due|overdue|neglect\w*|goals?|plans?|planned|promis\w*|commitments?|unfinished|finish\w*|complete\w*|decid\w*|decisions?|recommend\w*|saved|notes?|wrote|written|posting|documents?|second brain|remember\w*|earlier|yesterday|last (?:week|time|month)|this week|today|tomorrow)\b/i,
   },
@@ -299,6 +312,8 @@ export const NATIVE_GROUP: Record<string, string> = {
 /** Governed capability id → group. */
 export const CAPABILITY_GROUP: Record<string, string> = {
   'image-studio': 'images',
+  blender: '3d',
+  'windows-controls': 'controls',
   filesystem: 'documents',
   'document-tools': 'documents',
   household: 'household',

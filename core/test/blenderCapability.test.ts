@@ -1,0 +1,259 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { describe, expect, it } from 'vitest';
+import { checkRun, createBlenderCapabilityAdapter, findBlender, resolveOpPaths, sameIntent, type WorkerResult } from '../runtime/blenderCapability';
+
+describe('Blender operations as data', () => {
+  it('keeps every output inside the selected folder; textures may also come from Pandesh\'s generated images', () => {
+    const ws = path.resolve('D:/ws'); const gen = path.resolve('D:/data/comfyui-output');
+    const ops = [{ op: 'render_still', output: 'out/still.png' }, { op: 'material', object: 'A', image: path.join(gen, 'tex.png') }];
+    expect(resolveOpPaths(ops, ws, [ws], [gen])).toBeNull();
+    expect(ops[0].output).toBe(path.join(ws, 'out', 'still.png'));
+    expect(resolveOpPaths([{ op: 'export', path: '../elsewhere/a.glb' }], ws, [ws], [gen])).toMatch(/outside the selected folder/);
+    expect(resolveOpPaths([{ op: 'render_still', output: path.join(gen, 'x.png') }], ws, [ws], [gen])).toMatch(/outside/);
+  });
+
+  it('checks the saved project against what was asked: a missing object or keyframe is NOT AS ASKED', () => {
+    const run: WorkerResult = { ok: true, ops: [], saved: 'x.blend', scene: null, error: null, files: {} };
+    const saved = { objects: [{ name: 'Crate', type: 'MESH', vertices: 8, faces: 6, materials: [{ name: 'Crate_material', base_color: [0.8, 0.05, 0.05] }], keyframes: [1] }], camera: 'Camera', frame_start: 1, frame_end: 24, fps: 24, engine: 'BLENDER_EEVEE', resolution: [320, 180], file: 'x.blend' };
+    const checks = checkRun([{ op: 'add_object', name: 'Crate' }, { op: 'add_object', name: 'Lid' }, { op: 'material', object: 'Crate', color: 'red' }, { op: 'keyframe', object: 'Crate', frame: 24 }, { op: 'timeline', fps: 24, seconds: 1 }], run, saved, { reimports: {}, videos: {} });
+    expect(checks.filter((c) => !c.ok).map((c) => c.name)).toEqual(['Lid is in the saved project', 'Crate has a keyframe at frame 24']);
+  });
+});
+
+const blender = findBlender();
+const ffmpegOk = spawnSync('ffmpeg', ['-version'], { windowsHide: true }).status === 0;
+
+describe.skipIf(!blender || !ffmpegOk)('Blender through Pandesh, live (real blender.exe, background)', () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-blender-live-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-blender-data-'));
+  const a = createBlenderCapabilityAdapter({ dataDir });
+  const ctx = { cwd: ws, correlationId: 'b1' } as never;
+  const run = (name: string, args: Record<string, unknown>, c = ctx) => a.run({ id: name, name, arguments: args } as never, c);
+
+  it('creates a textured object, changes it on a follow-up, animates and renders a preview, exports a GLB that reopens with its texture', async () => {
+    // A texture picture in the folder (a 64x64 checker written by Blender itself).
+    const tex = path.join(ws, 'checker.png');
+    const mk = await run('blender_run', { project: 'tex.blend', ops: [{ op: 'add_object', kind: 'plane', name: 'P' }, { op: 'camera', location: [0, 0, 3], look_at: 'P' }, { op: 'world', color: 'white', strength: 1 }, { op: 'material', object: 'P', color: 'orange', emission: 'orange' }, { op: 'render_settings', engine: 'eevee', width: 64, height: 64, samples: 1 }, { op: 'render_still', output: 'checker.png' }] });
+    expect(mk.status, mk.output).toBe('succeeded');
+    expect(fs.existsSync(tex)).toBe(true);
+
+    const made = await run('blender_run', { project: 'crate.blend', ops: [
+      { op: 'add_object', kind: 'cube', name: 'Crate', size: 2 },
+      { op: 'material', object: 'Crate', name: 'Wood', color: 'brown', image: 'checker.png', roughness: 0.7 },
+      { op: 'add_object', kind: 'plane', name: 'Ground', size: 20, location: [0, 0, -1] },
+      { op: 'light', kind: 'sun', energy: 3 },
+      { op: 'camera', location: [6, -6, 4], look_at: 'Crate' },
+      { op: 'export', format: 'glb', path: 'crate.glb', objects: ['Crate'] },
+    ] });
+    expect(made.status, made.output).toBe('succeeded');
+    expect(made.verification?.coversObjective, made.output).toBe(true);
+    expect(made.output).toMatch(/OK: Crate carries the texture checker\.png, packed into the project/);
+    expect(made.output).toMatch(/OK: crate\.glb reopens with its textures/);
+
+    // Follow-up on the same project: red, bevelled, then a 1-second turntable preview.
+    const changed = await run('blender_run', { project: 'crate.blend', ops: [
+      { op: 'material', object: 'Crate', name: 'Wood', color: 'red', image: 'checker.png' },
+      { op: 'modifier', object: 'Crate', type: 'bevel', width: 0.1 },
+      { op: 'timeline', fps: 12, seconds: 1 },
+      { op: 'keyframe', object: 'Crate', frame: 1, rotation: [0, 0, 0] },
+      { op: 'keyframe', object: 'Crate', frame: 12, rotation: [0, 0, 90] },
+      { op: 'render_settings', engine: 'eevee', width: 160, height: 90, samples: 1 },
+      { op: 'render_animation', output_dir: 'frames', video: 'preview.mp4' },
+    ] });
+    expect(changed.status, changed.output).toBe('succeeded');
+    expect(changed.verification?.coversObjective, changed.output).toBe(true);
+    expect(changed.output).toMatch(/OK: 12 animation frames on disk/);
+    expect(changed.output).toMatch(/OK: preview video preview\.mp4 lasts 1\.00 s/);
+    expect(fs.existsSync(path.join(ws, 'crate.blend1'))).toBe(true);
+
+    const seen = await run('blender_inspect', { file: 'crate.blend' });
+    expect(seen.output).toMatch(/Crate \(mesh, \d+ vertices, material Wood \+ texture, keyframes 1,12\)/);
+  }, 240_000);
+
+  it('a render stopped part-way keeps its frames; blender_resume_jobs finishes it and makes the video', async () => {
+    const ctl = new AbortController();
+    const c = { cwd: ws, correlationId: 'b2', signal: ctl.signal } as never;
+    const frames = path.join(ws, 'long-frames');
+    const timer = setInterval(() => { if (fs.existsSync(frames) && fs.readdirSync(frames).filter((n) => /^frame_\d{4}\.png$/.test(n)).length >= 3) ctl.abort(); }, 200);
+    const stopped = await run('blender_run', { project: 'long.blend', ops: [
+      { op: 'add_object', kind: 'monkey', name: 'Suzanne' }, { op: 'light', kind: 'sun' }, { op: 'camera', location: [0, -5, 1], look_at: 'Suzanne' },
+      { op: 'timeline', fps: 24, seconds: 2 }, { op: 'turntable', object: 'Suzanne', radius: 5, height: 1 },
+      { op: 'render_settings', engine: 'eevee', width: 160, height: 90, samples: 1 },
+      { op: 'render_animation', output_dir: 'long-frames', video: 'long.mp4' },
+    ] }, c);
+    clearInterval(timer);
+    expect(stopped.status).toBe('failed');
+    expect(stopped.output).toMatch(/stopped by the user; the frames already rendered are kept/);
+    const before = fs.readdirSync(frames).filter((n) => /^frame_\d{4}\.png$/.test(n)).length;
+    expect(before).toBeGreaterThanOrEqual(3);
+    expect(before).toBeLessThan(48);
+
+    const next = { cwd: ws, correlationId: 'b2' } as never;
+    const resumed = await run('blender_resume_jobs', {}, next);
+    expect(resumed.status, resumed.output).toBe('succeeded');
+    expect(resumed.output).toMatch(new RegExp(`${48 - before} frames rendered now, ${before} kept from before`));
+    expect(resumed.output).toMatch(/OK: preview video long\.mp4 lasts 2\.00 s/);
+    expect((await run('blender_resume_jobs', {}, next)).output).toBe('No unfinished Blender render on record.');
+  }, 240_000);
+});
+
+describe('Blender tools reach the chat (creative run cs6, 2026-12-14)', () => {
+  it('a Blender request selects the capability, and a follow-up in the same conversation keeps it', async () => {
+    const { selectCapabilitiesForIntent, recentCapabilityIds } = await import('../runtime/piCapabilityBridge');
+    expect(selectCapabilitiesForIntent('In Blender, create an original low-poly wooden treasure chest and save it as chest.blend')).toContain('blender');
+    expect(selectCapabilitiesForIntent('Make the wood dark red and bevel the lid')).not.toContain('blender');
+    const db = { all: (_sql: string, params: unknown[]) => (params[0] === 'conv_1' ? [{ toolName: 'blender_run' }, { toolName: 'read_file' }] : []) };
+    const registry = { classify: (t: string) => (t.startsWith('blender_') ? { capabilityId: 'blender' } : undefined) };
+    expect(recentCapabilityIds(db as never, 'conv_1', registry)).toEqual(['blender']);
+    expect(recentCapabilityIds(db as never, 'conv_2', registry)).toEqual([]);
+  });
+});
+
+describe('operations as models write them (creative run cs6b, 2026-12-14)', () => {
+  it('infers the op from an unambiguous shape and assigns named materials', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    const r = normalizeBlenderOps([{ new: true }, { kind: 'cube', name: 'chest_body', scale: [1, 1, 0.8] }, { kind: 'sun', name: 'sun_light' }, { kind: 'camera', location: [4, -4, 4], look_at: [0, 0, 0.5] },
+      { material: { name: 'wood', color: [0.4, 0.2, 0.1] } }, { object: 'chest_body', material: 'wood' }, { object: 'chest_body', transform: { location: [0, 0, 1] } }]);
+    if ('error' in r) throw new Error(r.error);
+    expect(r.fresh).toBe(true);
+    expect(r.ops.map((o) => o.op)).toEqual(['add_object', 'light', 'camera', 'material', 'transform']);
+    expect(r.ops[3]).toMatchObject({ object: 'chest_body', name: 'wood', color: [0.4, 0.2, 0.1] });
+    expect(r.ops[4]).toMatchObject({ object: 'chest_body', location: [0, 0, 1] });
+  });
+  it('a material that names no object, or a shape with no op, is named in the error', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    expect(normalizeBlenderOps([{ kind: 'cube', name: 'A' }, { material: { name: 'gold', color: 'gold' } }])).toEqual({ error: expect.stringMatching(/"gold" name no object/) });
+    expect(normalizeBlenderOps([{ foo: 1 }])).toEqual({ error: expect.stringMatching(/has no "op"/) });
+  });
+});
+
+describe('a retry keeps what the failed call asked for (creative run cs6c, 2026-12-14)', () => {
+  it('a retry that drops the materials is refused; with them it runs; drop: true lets the person drop them', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'blender-carry-'));
+    let n = 0;
+    const runWorker = async (req: { ops: Array<{ op: string }> }) => {
+      n += 1;
+      const ok = n !== 1;
+      return { ok, ops: req.ops.map((o) => ({ op: o.op, ok, detail: ok ? 'done' : 'KeyError' })), saved: ok ? path.join(ws, 'chest.blend') : null, scene: null, error: ok ? null : 'failed', files: {} };
+    };
+    const a = createBlenderCapabilityAdapter({ dataDir: ws, runWorker: runWorker as never, blenderBin: 'x' });
+    const c = { cwd: ws, correlationId: 'carry' } as never;
+    const run = (ops: unknown[], extra: Record<string, unknown> = {}) => a.run({ id: 'b', name: 'blender_run', arguments: { project: 'chest.blend', ops, ...extra } } as never, c);
+    const first = await run([{ op: 'add_object', kind: 'cube', name: 'body' }, { op: 'material', object: 'body', name: 'wood', color: 'brown' }]);
+    expect(first.status).toBe('failed');
+    const dropped = await run([{ op: 'add_object', kind: 'cube', name: 'body' }]);
+    expect(dropped.resultCategory).toBe('blender_dropped_ops');
+    expect(dropped.output).toMatch(/also asked for material body/);
+    expect(n).toBe(1);
+    const fixed = await run([{ op: 'add_object', kind: 'cube', name: 'body' }, { op: 'material', object: 'body', name: 'wood', color: [0.4, 0.2, 0.1] }]);
+    expect(fixed.status, fixed.output).toBe('succeeded');
+    const noObject = await run([{ op: 'material', name: 'gold', color: 'gold' }]);
+    expect(noObject.output).toMatch(/"gold" name no object/);
+  });
+});
+
+describe('materials defined by name, then assigned (creative run cs6d, 2026-12-14)', () => {
+  it('a named material op with no object is a definition a later op assigns', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    const r = normalizeBlenderOps([{ op: 'add_object', kind: 'cube', name: 'chest_body' }, { op: 'material', kind: 'material', name: 'wood_mat', color: [0.4, 0.2, 0.1] }, { op: 'material', object: 'chest_body', material: 'wood_mat' }]);
+    if ('error' in r) throw new Error(r.error);
+    expect(r.ops).toEqual([{ op: 'add_object', kind: 'cube', name: 'chest_body' }, { op: 'material', object: 'chest_body', name: 'wood_mat', color: [0.4, 0.2, 0.1] }]);
+  });
+});
+
+describe('more shapes from creative run cs6e (2026-12-14)', () => {
+  it('parses vectors written as strings, drops an "export" to .blend, and reads new on new_scene', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    const r = normalizeBlenderOps([{ op: 'new_scene', new: true }, { op: 'add_object', kind: 'cube', name: 'A' }, { op: 'material', object: 'A', name: 'm', color: '[0.4, 0.25, 0.15]' }, { op: 'export', format: 'blend', path: 'x/chest.blend' }]);
+    if ('error' in r) throw new Error(r.error);
+    expect(r.fresh).toBe(true);
+    expect(r.ops.map((o) => o.op)).toEqual(['new_scene', 'add_object', 'material']);
+    expect(r.ops[2].color).toEqual([0.4, 0.25, 0.15]);
+  });
+  it('a project only this conversation created can be started over; a file that was there before cannot', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'blender-own-'));
+    fs.writeFileSync(path.join(ws, 'theirs.blend'), 'x');
+    const runWorker = async (req: { ops: Array<{ op: string }>; save?: string }) => { if (req.save) fs.writeFileSync(req.save, 'blend'); return { ok: false, ops: [{ op: 'add_object', ok: false, detail: 'boom' }], saved: req.save ?? null, scene: null, error: 'x', files: {} }; };
+    const a = createBlenderCapabilityAdapter({ dataDir: ws, runWorker: runWorker as never, blenderBin: 'x' });
+    const c = { cwd: ws, correlationId: 'own' } as never;
+    const run = (project: string) => a.run({ id: 'b', name: 'blender_run', arguments: { project, ops: [{ op: 'new_scene' }, { op: 'add_object', kind: 'cube', name: 'A' }] } } as never, c);
+    expect((await run('mine.blend')).resultCategory).toBe('blender_op_failed');
+    expect((await run('mine.blend')).resultCategory).toBe('blender_op_failed');
+    expect((await run('theirs.blend')).output).toMatch(/already exists and new_scene would empty it/);
+  });
+});
+
+describe.skipIf(!blender || !ffmpegOk)('the whole model turns (creative run cs7_2, 2026-12-14), live', () => {
+  it('"all" keys a pivot that carries every part; timeline names like end_frames are read', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-blender-turn-'));
+    const a = createBlenderCapabilityAdapter({ dataDir: ws });
+    const c = { cwd: ws, correlationId: 't1' } as never;
+    const r = await a.run({ id: 'b', name: 'blender_run', arguments: { project: 'chest.blend', ops: [
+      { op: 'add_object', kind: 'cube', name: 'body' }, { op: 'add_object', kind: 'cube', name: 'lock', size: 0.3, location: [0, -1.1, 0] },
+      { op: 'camera', location: [6, -6, 4], look_at: [0, 0, 0] }, { op: 'light', kind: 'sun' },
+      { op: 'timeline', fps: 12, start_frames: 1, end_frames: 12 },
+      { op: 'keyframe', object: 'all', frame: 1, rotation: [0, 0, 0] }, { op: 'keyframe', object: 'all', frame: 12, rotation: [0, 0, 360] },
+      { op: 'render_settings', engine: 'eevee', width: 160, height: 90, samples: 1 }, { op: 'render_animation', output_dir: 'frames', video: 'preview.mp4' },
+    ] } } as never, c);
+    expect(r.status, r.output).toBe('succeeded');
+    expect(r.verification?.coversObjective, r.output).toBe(true);
+    expect(r.output).toMatch(/OK: all has a keyframe at frame 12/);
+    expect(r.output).toMatch(/OK: preview video preview\.mp4 lasts 1\.00 s/);
+    const seen = await a.run({ id: 'i', name: 'blender_inspect', arguments: { file: 'chest.blend' } } as never, c);
+    expect(seen.output).toMatch(/"name":"lock"[^}]*"parent":"ModelPivot"/);
+  }, 180_000);
+});
+
+describe('creative run cs8e (2026-12-14): "open" is not "empty it"', () => {
+  it('new_scene on an existing project with nothing added is dropped; a video "export" becomes the preview video', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    const n = normalizeBlenderOps([{ op: 'keyframe', object: 'all', frame: 1, rotation: [0, 0, 0] }, { op: 'export', format: 'webm', path: 'blender-s6/preview.webm' }]);
+    if ('error' in n) throw new Error(n.error);
+    expect(n.ops[1]).toMatchObject({ op: 'render_animation', video: 'blender-s6/preview.mp4' });
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'blender-open-'));
+    fs.writeFileSync(path.join(ws, 'chest.blend'), 'x');
+    let sent: unknown = null;
+    const runWorker = async (req: { open?: string; ops: Array<{ op: string }> }) => { sent ??= req; return { ok: true, ops: req.ops.map((o) => ({ op: o.op, ok: true, detail: '' })), saved: path.join(ws, 'chest.blend'), scene: null, error: null, files: {} }; };
+    const a = createBlenderCapabilityAdapter({ dataDir: ws, runWorker: runWorker as never, blenderBin: 'x' });
+    await a.run({ id: 'b', name: 'blender_run', arguments: { project: 'chest.blend', new: true, ops: [{ op: 'new_scene' }, { op: 'keyframe', object: 'all', frame: 1, rotation: [0, 0, 0] }] } } as never, { cwd: ws, correlationId: 'o' } as never);
+    expect(sent).toMatchObject({ open: path.join(ws, 'chest.blend'), ops: [{ op: 'keyframe' }] });
+  });
+});
+
+describe('render settings before the render (creative run cs11b, 2026-12-14)', () => {
+  it('settings nested in a render op, or written after it, apply to that render', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    const r = normalizeBlenderOps([{ op: 'render_animation', output_dir: 'frames', render_settings: { engine: 'eevee', width: 960 } }, { op: 'render_settings', width: 960, height: 540 }, { op: 'timeline', fps: 24, frame_end: 240 }]);
+    if ('error' in r) throw new Error(r.error);
+    expect(r.ops.map((o) => o.op)).toEqual(['render_settings', 'render_settings', 'timeline', 'render_animation']);
+  });
+});
+
+describe('a corrected retry keeps its parts (clean replay f12-s8)', () => {
+  it('a keyframe fixed with object "all" is the same keyframe; a different frame, object or name is not', () => {
+    expect(sameIntent({ op: 'keyframe', frame: 120, rotation: [0, 0, 360] }, { op: 'keyframe', object: 'all', frame: 120, rotation: [0, 0, 360] })).toBe(true);
+    expect(sameIntent({ op: 'keyframe', frame: 120 }, { op: 'keyframe', object: 'all', frame: 1 })).toBe(false);
+    expect(sameIntent({ op: 'add_object', kind: 'cube', name: 'Lock' }, { op: 'add_object', kind: 'cube', name: 'Lid' })).toBe(false);
+    expect(sameIntent({ op: 'add_object', kind: 'cube', name: 'Lock', size: 0.2 }, { op: 'add_object', kind: 'cube', name: 'Lock', size: 0.1 })).toBe(true);
+    expect(sameIntent({ op: 'modifier', object: 'Lid', type: 'bevel' }, { op: 'modifier', object: 'ChestBody', type: 'bevel' })).toBe(false);
+    expect(sameIntent({ op: 'render_animation', output_dir: 'frames' }, { op: 'render_animation', output_dir: 'blender-s6', video: 'preview.mp4' })).toBe(true);
+    expect(sameIntent({ op: 'material', object: 'Lid', color: 'red' }, { op: 'material', object: 'Lid', name: 'Wood', color: '#8b0000' })).toBe(true);
+  });
+});
+
+describe('an animation render with no video name (clean replay f12-s11)', () => {
+  it('puts the preview beside the frames folder the person named, not beside the project', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'blender-vid-'));
+    fs.mkdirSync(path.join(ws, 'blender-s6')); fs.writeFileSync(path.join(ws, 'blender-s6', 'chest.blend'), 'x');
+    let sent: Array<Record<string, unknown>> = [];
+    const runWorker = async (req: { ops: Array<Record<string, unknown>> }) => { sent = req.ops; return { ok: false, ops: req.ops.map((o) => ({ op: o.op, ok: false, detail: 'stop here' })), saved: null, scene: null, error: 'x', files: {} }; };
+    const a = createBlenderCapabilityAdapter({ dataDir: ws, runWorker: runWorker as never, blenderBin: 'x' });
+    await a.run({ id: 'b', name: 'blender_run', arguments: { project: 'blender-s6/chest.blend', ops: [{ op: 'render_animation', output_dir: 'blender-s11/frames' }] } } as never, { cwd: ws, correlationId: 'vid' } as never);
+    const r = sent.find((o) => o.op === 'render_animation')!;
+    expect(path.resolve(String(r.video))).toBe(path.join(ws, 'blender-s11', 'preview.mp4'));
+    expect(r.videoDefaulted).toBeUndefined();
+  });
+});
