@@ -197,6 +197,7 @@ export const DESKTOP_CHANNELS = {
   decideDevStoryPermission: 'desktop:decideDevStoryPermission',
   stopAllDevStories: 'desktop:stopAllDevStories',
   getStopState: 'desktop:getStopState',
+  getOperatorHotkeys: 'desktop:getOperatorHotkeys',
   stopEverything: 'desktop:stopEverything',
   resumeEverything: 'desktop:resumeEverything',
   verifyExistingDevStory: 'desktop:verifyExistingDevStory',

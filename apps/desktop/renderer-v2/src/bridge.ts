@@ -254,6 +254,8 @@ export interface DesktopApi {
   cancelTask(attemptId: string): Promise<{ requested: boolean }>;
   /** Stop-all (B-06): Core's persisted "stopped by the owner" state, the owner's stop, and the owner's resume. */
   getStopState(): Promise<StopStateView>;
+  /** The user's global Stop / Pause keys for PC operation: whether each is registered, and why not. Null before the host is ready. */
+  getOperatorHotkeys(): Promise<{ stop: { label: string; registered: boolean; error?: string }; pause: { label: string; registered: boolean; error?: string }; paused: boolean } | null>;
   stopEverything(): Promise<StopStateView>;
   resumeEverything(): Promise<StopStateView>;
   resumeTask(attemptId: string): Promise<{ attemptId: string }>;

@@ -17,6 +17,9 @@ export interface JarvisTrayHandlers {
   /** Stop-all (B-06): the owner's stop and resume, both through the one Core route. */
   stopEverything: () => void | Promise<void>;
   resumeEverything: () => void | Promise<void>;
+  /** Operator keys from the menu: Stop the running PC operation; Pause or Resume it. */
+  operatorStop?: () => void;
+  operatorTogglePause?: () => void;
 }
 
 export interface JarvisTrayState {
@@ -28,6 +31,10 @@ export interface JarvisTrayState {
   mobileServerStatus?: string;
   /** True while the owner has stopped everything (Core's persisted state). */
   stopped?: boolean;
+  /** The operator is paused by the user (Ctrl+Alt+Space). */
+  operatorPaused?: boolean;
+  /** Set when a global operator key could not be registered; shown in the menu. */
+  operatorHotkeyIssue?: string;
 }
 
 function trayIcon(): NativeImage {
@@ -102,6 +109,9 @@ export class JarvisTrayController {
       s.stopped
         ? { label: 'Stopped: nothing runs until you resume. Resume', click: () => { void this.handlers.resumeEverything(); } }
         : { label: 'Stop everything', click: () => { void this.handlers.stopEverything(); } },
+      { label: 'Stop PC operation (Ctrl+Alt+Esc)', click: () => this.handlers.operatorStop?.() },
+      { label: s.operatorPaused ? 'Resume PC operation (Ctrl+Alt+Space)' : 'Pause PC operation (Ctrl+Alt+Space)', click: () => this.handlers.operatorTogglePause?.() },
+      ...(s.operatorHotkeyIssue ? [{ label: `Keys not active: ${s.operatorHotkeyIssue}`, enabled: false }] : []),
       { type: 'separator' },
       {
         label: 'Open JARVIS',

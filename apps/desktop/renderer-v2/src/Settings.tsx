@@ -66,6 +66,7 @@ export function Settings({ snapshot, refresh, narrow, initialSection, theme, set
                 <li><strong>{PERMISSION_LABELS.plan}.</strong> Pandesh researches and plans. Nothing is created, changed, sent or run.</li>
               </ul>
               {controls.panel}
+              <OperatorKeys />
               <FolderGrants grants={snapshot?.permission?.folderGrants ?? []} refresh={refresh} setNotice={setNotice} />
               <ScopedGrants autoFolders={snapshot?.permission?.autoFolders ?? []} readPc={Boolean(snapshot?.permission?.readPc)} refresh={refresh} setNotice={setNotice} />
             </section>
@@ -388,5 +389,22 @@ function UpdatesSection() {
       <div className="actions"><button type="button" className="btn primary small" disabled={busy || !status?.available} onClick={() => void start()}>Choose an update package…</button></div>
       {msg && <p className="settings-note" role="status">{msg}</p>}
     </section>
+  );
+}
+
+/** The user's global keys that stop or pause Pandesh while it operates the PC; says so when a key could not be registered. Read once, no polling. */
+function OperatorKeys(): React.ReactElement | null {
+  const [keys, setKeys] = useState<Awaited<ReturnType<typeof api.getOperatorHotkeys>>>(null);
+  useEffect(() => { api.getOperatorHotkeys().then(setKeys).catch(() => undefined); }, []);
+  if (!keys) return null;
+  const rows = [{ what: 'Stop PC operation', ...keys.stop }, { what: 'Pause / resume PC operation', ...keys.pause }];
+  return (
+    <div className="settings-row" aria-label="PC operation keys">
+      <ul className="settings-modes">
+        {rows.map((r) => (
+          <li key={r.what}><strong>{r.what}: {r.label}.</strong> {r.registered ? 'Works from any app.' : `Not active: ${r.error ?? 'the key could not be registered'}. Use the tray menu instead.`}</li>
+        ))}
+      </ul>
+    </div>
   );
 }

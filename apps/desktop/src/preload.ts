@@ -273,6 +273,8 @@ const desktopApi = {
     ipcRenderer.invoke(DESKTOP_CHANNELS.getDevStories),
   decideDevStoryPermission: (storyId: string, pendingId: string, allow: boolean): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.decideDevStoryPermission, storyId, pendingId, allow),
+  getOperatorHotkeys: (): Promise<{ stop: { label: string; registered: boolean; error?: string }; pause: { label: string; registered: boolean; error?: string }; paused: boolean } | null> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.getOperatorHotkeys),
   getStopState: (): Promise<{ active: boolean; reason: string | null; activatedAt: string | null; activatedBy: string | null }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.getStopState),
   stopEverything: (): Promise<{ active: boolean; reason: string | null; activatedAt: string | null; activatedBy: string | null }> =>

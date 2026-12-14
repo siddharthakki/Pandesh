@@ -382,3 +382,244 @@ describe('operate_open_app arguments written into the app string (mission run 20
     expect(splitAppArguments({ app: 'notepad' })).toEqual({ app: 'notepad' });
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Operator control layer, phase 1: Stop / Pause / Resume, reserved chords, password fields, consequence gate, boundaries.
+// ---------------------------------------------------------------------------------------------------------------------
+import { OperatorControl, chordRefusal, sendKeysChordRefusal, targetIsPassword, consequenceRefusal, systemBoundaryAppRefusal, systemBoundaryWindowRefusal } from '../runtime/operatorControl';
+import { createComputerUseCapabilityAdapter } from '../runtime/computerUseCapability';
+
+type DriverCall = { name: string; args: Record<string, unknown> };
+/** A fake driver over Notepad whose window tree and run_steps are scripted by the test. */
+function scriptedDriver(opts: { tree?: () => string; onRun?: (step: { tool: string; args: Record<string, unknown> }) => void | Promise<void>; extraWindow?: Record<string, unknown> } = {}) {
+  const base = fakeDriver();
+  const calls: DriverCall[] = [];
+  return {
+    calls,
+    stop: () => undefined,
+    call: async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      if (name === 'get_window_state') return { text: '', structured: { tree_markdown: opts.tree ? opts.tree() : '- Document "Text editor"\n- Button "Save"' }, isError: false };
+      if (name === 'run_steps') {
+        for (const s of args.steps as Array<{ tool: string; args: Record<string, unknown> }>) await opts.onRun?.(s);
+        return { text: '', structured: { ok: true, steps: (args.steps as unknown[]).map((_, i) => ({ index: i, ok: true })) }, isError: false };
+      }
+      const r = await base.call(name, args);
+      if (opts.extraWindow && (name === 'launch_app' || name === 'list_windows')) {
+        const s = r.structured as { windows?: Array<Record<string, unknown>> };
+        if (s.windows) s.windows = s.windows.map((w) => ({ ...w, ...opts.extraWindow }));
+      }
+      return r;
+    },
+  };
+}
+async function openNotepad(driver: ReturnType<typeof scriptedDriver>, control: OperatorControl, corr: string) {
+  const a = createOperatorCapabilityAdapter({ driver, dataDir: os.tmpdir(), control });
+  const c = { cwd: os.tmpdir(), correlationId: corr } as never;
+  expect((await a.run(call('operate_open_app', { app: 'notepad' }), c)).status).toBe('succeeded');
+  return { a, c };
+}
+const runSteps = (d: { calls: DriverCall[] }) => d.calls.filter((x) => x.name === 'run_steps');
+
+describe('Stop and Pause (operator control)', () => {
+  it('Stop in the middle of a chord ends the call at that step and sends key-ups for the modifiers', async () => {
+    const control = new OperatorControl();
+    const d = scriptedDriver({ onRun: (s) => { if (s.tool === 'hotkey') { control.stop(); throw new Error('cancelled'); } } });
+    const { a, c } = await openNotepad(d, control, 'stop-1');
+    const r = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'hotkey', keys: ['ctrl', 'b'] }, { action: 'type', text: 'never typed' }] }), c);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/stopped by the user/);
+    expect(runSteps(d).filter((x) => JSON.stringify(x.args.steps).includes('never typed'))).toHaveLength(0);
+    const keyUps = d.calls.filter((x) => x.name === 'press_key').map((x) => x.args.key);
+    expect(keyUps).toEqual(['ctrl']);
+    expect(d.calls.some((x) => x.name === 'end_session')).toBe(true);
+  });
+
+  it('Stop between two steps: the next step never runs (within one step), and nothing was held so no key-ups', async () => {
+    const control = new OperatorControl();
+    const d = scriptedDriver({ onRun: (s) => { if (s.tool === 'type_text') control.stop(); } });
+    const { a, c } = await openNotepad(d, control, 'stop-2');
+    const r = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'one' }, { action: 'type', text: 'two' }] }), c);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/STOPPED: stopped by the user/);
+    expect(runSteps(d)).toHaveLength(1);
+    expect(d.calls.filter((x) => x.name === 'press_key')).toHaveLength(0);
+  });
+
+  it('Pause holds the next step; Resume reads the window again before acting', async () => {
+    let polls = 0;
+    const control = new OperatorControl({ pollMs: 10, sleep: async () => { polls += 1; if (polls === 3) control.resume(); } });
+    const d = scriptedDriver();
+    const { a, c } = await openNotepad(d, control, 'pause-1');
+    control.pause();
+    const before = d.calls.length;
+    const r = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'Save' }] }), c);
+    expect(r.status).toBe('succeeded');
+    expect(polls).toBe(3);
+    const after = d.calls.slice(before);
+    const firstRun = after.findIndex((x) => x.name === 'run_steps');
+    const reads = after.slice(0, firstRun).filter((x) => x.name === 'get_window_state');
+    expect(reads.length).toBeGreaterThanOrEqual(1);
+    expect(r.output).toMatch(/resumed after a pause; the window was read again/);
+    expect(control.snapshot().needsFreshRead).toBe(false);
+  });
+
+  it('a call paused for too long reports that the user paused it, and runs nothing', async () => {
+    const control = new OperatorControl({ pauseMaxMs: 300, pollMs: 100, sleep: async () => undefined });
+    const d = scriptedDriver();
+    const { a, c } = await openNotepad(d, control, 'pause-2');
+    control.pause();
+    const r = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'x' }] }), c);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/paused by the user/);
+    expect(runSteps(d)).toHaveLength(0);
+  });
+
+  it('desktop_act honours Stop and Pause before it starts its step', async () => {
+    const control = new OperatorControl({ pauseMaxMs: 200, pollMs: 100, sleep: async () => undefined });
+    const ran: string[] = [];
+    const a = createComputerUseCapabilityAdapter({ control, runScript: (async (s: string) => { ran.push(s); return { succeeded: true, output: 'Typed 1 characters' }; }) as never });
+    control.pause();
+    const r = await a.run({ id: 'x', name: 'desktop_act', arguments: { action: 'type', window: 'Notepad', text: 'x' } } as never, {} as never);
+    expect(r.output).toMatch(/paused by the user/);
+    expect(ran).toHaveLength(0);
+  });
+
+  it('200 idle checkpoints change nothing and write nothing', async () => {
+    const control = new OperatorControl();
+    const snap = JSON.stringify(control.snapshot());
+    for (let i = 0; i < 200; i++) expect((await control.checkpoint(0)).kind).toBe('ok');
+    expect(JSON.stringify(control.snapshot())).toBe(snap);
+  });
+});
+
+describe('reserved chords (the model never presses the user\'s keys)', () => {
+  it('refuses Ctrl+Alt+Esc, Ctrl+Alt+Space, Win+R, Win+S and Win+Q in every spelling', () => {
+    for (const keys of [['ctrl', 'alt', 'esc'], ['Control', 'Alt', 'Escape'], ['alt', 'ctrl', 'space'], ['ctrl', 'alt', ' '], ['win', 'r'], ['windows', 'S'], ['meta', 'q']]) {
+      expect(chordRefusal(keys), keys.join('+')).toMatch(/Pandesh never presses/);
+    }
+    expect(chordRefusal(['ctrl', 's'])).toBeNull();
+    expect(chordRefusal(['ctrl', 'alt', 'delete'])).toBeNull();
+    expect(forbiddenStepReason({ action: 'hotkey', keys: ['ctrl', 'alt', 'esc'] })).toMatch(/Stop key/);
+    expect(forbiddenStepReason({ action: 'key', key: 'Ctrl+Alt+Space' })).toMatch(/Pause\/Resume key/);
+    expect(forbiddenStepReason({ action: 'key', key: '{win}{r}' })).toMatch(/Run box/);
+    expect(forbiddenStepReason({ action: 'hotkey', keys: ['ctrl', 's'] })).toBeNull();
+  });
+
+  it('operate_act and operate_send refuse them with a clear result and press nothing', async () => {
+    const d = scriptedDriver();
+    const { a, c } = await openNotepad(d, new OperatorControl(), 'chord-1');
+    for (const tool of ['operate_act', 'operate_send']) {
+      const r = await a.run(call(tool, { app: 'notepad', steps: [{ action: 'hotkey', keys: ['ctrl', 'alt', 'esc'] }] }), c);
+      expect(r.status).toBe('failed');
+      expect(r.output).toMatch(/Pandesh never presses Ctrl\+Alt\+Esc/);
+    }
+    expect(runSteps(d)).toHaveLength(0);
+  });
+
+  it('desktop_act refuses the SendKeys spelling of the same chords', async () => {
+    expect(sendKeysChordRefusal('^%{ESC}')).toMatch(/Stop key/);
+    expect(sendKeysChordRefusal('^% ')).toMatch(/Pause\/Resume key/);
+    expect(sendKeysChordRefusal('^s')).toBeNull();
+    const ran: string[] = [];
+    const a = createComputerUseCapabilityAdapter({ control: new OperatorControl(), runScript: (async (s: string) => { ran.push(s); return { succeeded: true, output: 'ok' }; }) as never });
+    const r = await a.run({ id: 'x', name: 'desktop_act', arguments: { action: 'key', window: 'Notepad', text: '^%{ESC}' } } as never, {} as never);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/Pandesh never presses/);
+    expect(ran).toHaveLength(0);
+  });
+});
+
+describe('password guard', () => {
+  const pwTree = '- Window "Sign in"\n- Edit "Code" [is_password=true] [focused]\n- Edit "User name"';
+  it('reads IsPassword from the tree: the named element, or the focused one', () => {
+    expect(targetIsPassword(pwTree, undefined, 'Code')).toBe(true);
+    expect(targetIsPassword(pwTree, undefined, 'User name')).toBe(false);
+    expect(targetIsPassword(pwTree, undefined, undefined)).toBe(true);
+    expect(targetIsPassword('- Edit "Name" [focused]', undefined, undefined)).toBe(false);
+    expect(targetIsPassword('', [{ label: 'Code', is_password: true, focused: true }], undefined)).toBe(true);
+  });
+
+  it('refuses typing into a password field named by the step, and types nothing', async () => {
+    const d = scriptedDriver({ tree: () => pwTree });
+    const { a, c } = await openNotepad(d, new OperatorControl(), 'pw-1');
+    const r = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', name: 'Code', text: 'hunter2' }] }), c);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/does not type into password fields; please type it yourself/);
+    expect(runSteps(d)).toHaveLength(0);
+  });
+
+  it('after a Tab moves the focus into a password field, the next typed step is refused', async () => {
+    let focusInPassword = false;
+    const d = scriptedDriver({ tree: () => (focusInPassword ? pwTree : '- Edit "User name" [focused]'), onRun: (s) => { if (s.tool === 'press_key' && s.args.key === 'tab') focusInPassword = true; } });
+    const { a, c } = await openNotepad(d, new OperatorControl(), 'pw-2');
+    const r = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'key', key: 'tab' }, { action: 'type', text: 'hunter2' }] }), c);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/focus is now on a password field/);
+    expect(r.output).toMatch(/does not type into password fields/);
+    expect(runSteps(d)).toHaveLength(1); // the Tab only
+  });
+
+  it('types normally into an ordinary field', async () => {
+    const d = scriptedDriver({ tree: () => '- Edit "User name" [focused]' });
+    const { a, c } = await openNotepad(d, new OperatorControl(), 'pw-3');
+    const r = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'hello' }] }), c);
+    expect(r.status).toBe('succeeded');
+  });
+});
+
+describe('consequence gate (D-CU-09)', () => {
+  it('Don\'t save, Discard, Close without saving, Overwrite, Replace, Delete need the card; a plain Save does not', async () => {
+    for (const name of ["Don't save", 'Don’t Save', 'Discard changes', 'Close without saving', 'Overwrite', 'Replace', 'Delete', 'Nicht speichern', 'Überschreiben', 'Verwerfen']) {
+      expect(routineStepRefusal({ action: 'click', name }), name).toMatch(/operate_send/);
+    }
+    for (const name of ['Save', 'Speichern', 'Cancel', 'Bold', 'Open']) expect(routineStepRefusal({ action: 'click', name }), name).toBeNull();
+  });
+
+  it('a Yes / OK in a replace-file dialog is the consequence; the same button elsewhere is not', () => {
+    expect(consequenceRefusal('Yes', 'Confirm Save As')).toMatch(/replaces an existing file/);
+    expect(consequenceRefusal('Yes', 'Untitled - Notepad')).toBeNull();
+    expect(routineStepRefusal({ action: 'click', name: 'Yes' }, 'Confirm Save As')).toMatch(/operate_send/);
+  });
+
+  it('operate_act refuses a Don\'t save click; operate_send is a consequential tool, so the user gets a card', async () => {
+    const d = scriptedDriver();
+    const { a, c } = await openNotepad(d, new OperatorControl(), 'cons-1');
+    const r = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: "Don't save" }] }), c);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/call operate_send/);
+    expect(runSteps(d)).toHaveLength(0);
+    expect(a.classify('operate_send')).toBe('consequential');
+    const ok = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'Save' }] }), c);
+    expect(ok.status).toBe('succeeded');
+  });
+});
+
+describe('blocklist (D-CU-06)', () => {
+  it('refuses Windows Settings, the permission prompt and credential prompts by name and by window', async () => {
+    for (const app of ['settings', 'Windows Settings', 'ms-settings:', 'SystemSettings.exe', 'consent.exe', 'user account control']) {
+      expect(systemBoundaryAppRefusal(app), app).toMatch(/Windows system window/);
+    }
+    expect(systemBoundaryAppRefusal('notepad')).toBeNull();
+    expect(systemBoundaryWindowRefusal({ app_name: 'consent.exe', title: 'User Account Control' })).toMatch(/system/);
+    expect(systemBoundaryWindowRefusal({ app_name: 'x.exe', title: 'Settings' })).toMatch(/system prompt/);
+    expect(systemBoundaryWindowRefusal({ app_name: 'Notepad.exe', title: 'Settings - notes.txt' })).toBeNull();
+    const d = scriptedDriver();
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: os.tmpdir(), control: new OperatorControl() });
+    const r = await a.run(call('operate_open_app', { app: 'settings' }), { cwd: os.tmpdir(), correlationId: 'bl-1' } as never);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/Windows system window/);
+    expect(d.calls.some((x) => x.name === 'launch_app')).toBe(false);
+  });
+
+  it('refuses a window the driver reports as elevated, and says elevation is only known when the driver reports it', async () => {
+    expect(systemBoundaryWindowRefusal({ app_name: 'notepad.exe', title: 'Untitled - Notepad', elevated: true })).toMatch(/administrator rights/);
+    expect(systemBoundaryWindowRefusal({ app_name: 'notepad.exe', title: 'Untitled - Notepad', integrity_level: 'High' })).toMatch(/administrator rights/);
+    expect(systemBoundaryWindowRefusal({ app_name: 'notepad.exe', title: 'Untitled - Notepad' })).toBeNull(); // not detectable: no verdict
+    const d = scriptedDriver({ extraWindow: { elevated: true } });
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: os.tmpdir(), control: new OperatorControl() });
+    const r = await a.run(call('operate_open_app', { app: 'notepad' }), { cwd: os.tmpdir(), correlationId: 'bl-2' } as never);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/administrator rights/);
+  });
+});

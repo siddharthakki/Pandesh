@@ -4672,6 +4672,18 @@ export class DesktopSession {
     return client.getStopState();
   }
 
+  /**
+   * The user's global hotkeys. Stop reuses the chat Stop path (cancel() -> Core cancel route -> the call's AbortSignal) and
+   * first tells Core's operator control, which ends a running operate_* / desktop_act call at its step and releases held
+   * modifier keys. It stops only Pandesh's own work. Pause/Resume change Core's pause state.
+   */
+  async operatorControl(op: 'stop' | 'pause' | 'resume'): Promise<{ paused: boolean }> {
+    const client = this.requireClient();
+    const state = await client.operatorControl(op);
+    if (op === 'stop') { try { if (this.active && !this.active.terminal) await this.cancel(); } catch { /* nothing running, or Core already cancelled it */ } }
+    return { paused: state.paused };
+  }
+
   async resumeEverything(): Promise<StopState> {
     const client = this.requireClient();
     await client.resumeEverything();
