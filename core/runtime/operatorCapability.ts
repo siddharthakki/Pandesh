@@ -197,7 +197,7 @@ export function routineStepRefusal(step: OperatorStep): string | null {
 export function forbiddenStepReason(step: OperatorStep): string | null {
   const name = String(step.name ?? '');
   if (SECRET_FIELD.test(name)) return `"${name}" asks for a password, PIN, card number or CAPTCHA: Pandesh never fills those; ask the user to do it`;
-  if (!['click', 'type', 'set_value', 'key', 'hotkey', 'scroll', 'save_as', 'open_file', 'select', 'rename', 'open_folder'].includes(step.action)) return `unknown action "${step.action}" (use click, type, set_value, key, hotkey, scroll, save_as, open_file, or in File Explorer select, rename and open_folder)`;
+  if (!['click', 'type', 'set_value', 'key', 'hotkey', 'scroll', 'save_as', 'open_file', 'select', 'rename', 'open_folder'].includes(step.action)) return `unknown action "${step.action}" (use click, type, set_value, key, hotkey, scroll, save_as, open_file, or in File Explorer select, rename and open_folder; to draw, use operate_draw)`;
   if (step.action === 'key' || step.action === 'hotkey') {
     const names = step.keys?.length ? step.keys : step.key !== undefined && /^[\^+%]./.test(step.key.trim()) ? shortcutKeys(step.key) : [String(step.key ?? step.text ?? '')];
     const bad = names.find((k) => !KEY_NAME.test(String(k).trim().replace(/^\{|\}$/g, '')));
@@ -1074,6 +1074,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   async function act(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean): Promise<ToolExecutionResult> {
     const g = grantOf(call, ctx);
     if (typeof g === 'string') return failure(g, 'operator_not_granted');
+    // A draw step written into operate_act (Paint retest paintR4, 2026-12-14: refused as an unknown action, and the model then
+    // said it cannot draw at all) is the drawing tool's work: steps that are all drawing run through operate_draw here.
+    const rawSteps = Array.isArray((call.arguments as Record<string, unknown>)?.steps) ? (call.arguments as Record<string, unknown>).steps as Array<Record<string, unknown>> : [];
+    const isDraw = (x: Record<string, unknown>) => /^(?:draw|draw_strokes|strokes?|paint|line|polyline)$/i.test(String(x?.action ?? ''));
+    if (!sending && rawSteps.some(isDraw)) {
+      if (!rawSteps.every(isDraw)) return failure(`drawing goes through operate_draw {app: "${g.app}", strokes: [[[x,y], ...], ...]}: call it for the draw steps, then operate_act for the other steps. Nothing in this call ran`, 'invalid_arguments');
+      const strokes = rawSteps.flatMap((x) => (Array.isArray(x.strokes) ? x.strokes as unknown[] : Array.isArray(x.points) ? [x.points] : []));
+      const r = await draw({ ...call, name: 'operate_draw', arguments: { ...(call.arguments as Record<string, unknown>), strokes } }, ctx);
+      return { ...r, output: `(the draw steps ran as operate_draw)\n${r.output}` };
+    }
     const parsed = collapseSaveShortcuts(stepsOf((call.arguments as Record<string, unknown>)?.steps));
     // In File Explorer, copy / cut / paste are its toolbar buttons (chat run 2026-12-13: {action: "paste"} was refused as unknown).
     const steps = isExplorerWindow(g) ? parsed.map((st) => (/^(?:copy|cut|paste)$/i.test(st.action) ? { ...st, action: 'click', role: 'button', name: st.action[0].toUpperCase() + st.action.slice(1).toLowerCase() } as OperatorStep : st)) : parsed;

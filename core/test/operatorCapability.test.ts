@@ -31,6 +31,16 @@ describe('drawing in Paint (owner run 2026-12-03)', () => {
     expect(groupsForText('generate an AI image of a mountain').has('images')).toBe(true);
   });
 
+  it('a draw step written into operate_act runs as operate_draw; mixed with other steps it names operate_draw (paintR4, 2026-12-14)', async () => {
+    const a = createOperatorCapabilityAdapter({ driver: fakeDriver(), dataDir: os.tmpdir() });
+    await a.run({ id: 'o', name: 'operate_open_app', arguments: { app: 'notepad' } } as never, { correlationId: 'dr' } as never);
+    const viaAct = await a.run({ id: 'd2', name: 'operate_act', arguments: { app: 'notepad', steps: [{ action: 'draw', strokes: [[[10, 10]], 'x'] }] } } as never, { correlationId: 'dr' } as never);
+    expect(viaAct.output).toMatch(/^\(the draw steps ran as operate_draw\)/);
+    expect(viaAct.output).toMatch(/at least two \[x, y\] points/);
+    const mixed = await a.run({ id: 'd3', name: 'operate_act', arguments: { app: 'notepad', steps: [{ action: 'draw', strokes: [] }, { action: 'click', name: 'Save' }] } } as never, { correlationId: 'dr' } as never);
+    expect(mixed.output).toMatch(/drawing goes through operate_draw/);
+  });
+
   it('rejects strokes that are not point lists', async () => {
     const a = createOperatorCapabilityAdapter({ driver: fakeDriver(), dataDir: os.tmpdir() });
     await a.run({ id: 'o', name: 'operate_open_app', arguments: { app: 'notepad' } } as never, { correlationId: 'd' } as never);
