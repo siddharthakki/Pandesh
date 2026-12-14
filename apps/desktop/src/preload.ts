@@ -245,6 +245,8 @@ const desktopApi = {
   /** Build 249: Home's System panel. */
   getSetupReadiness: (): Promise<{ readiness: Record<string, unknown>; setupCompletedAt: string | null; isNewProfile: boolean }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.getSetupReadiness),
+  setupCall: (path: string, method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.setupCall, path, method, body),
+  getAttemptJudgement: (attemptId: string): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.getAttemptJudgement, attemptId),
   createDefaultWorkspaceFolder: (): Promise<string> => ipcRenderer.invoke(DESKTOP_CHANNELS.createDefaultWorkspaceFolder),
   markSetupComplete: (done: boolean): Promise<{ setupCompletedAt: string | null }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.markSetupComplete, done),

@@ -3619,6 +3619,14 @@ export class DesktopSession {
     return { readiness, setupCompletedAt, isNewProfile: this.newProfile };
   }
 
+  /** First-run setup: engine connection, starter models and download, through Core's host-only routes. */
+  async setupCall(path: string, method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<unknown> {
+    if (!/^\/v1\/setup\/[a-z/-]+(\?[A-Za-z0-9=&.]*)?$/.test(path)) throw new Error('not a setup call');
+    return this.requireClient().setupCall(path, method, body);
+  }
+
+  async getAttemptJudgement(attemptId: string): Promise<unknown> { return this.requireClient().getAttemptJudgement(String(attemptId)); }
+
   /** Creates `Documents\Pandesh` (a fixed path under the user's own profile; no input) and returns it, for the setup wizard. */
   createDefaultWorkspaceFolder(): string {
     const dir = path.join(os.homedir(), 'Documents', 'Pandesh');

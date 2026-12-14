@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { initialStep, PRIVACY_POINTS, STEPS, canFinish, engineSummaries, hardwareLines, modelOffers, nextStep, noEngineHelp, prevStep, readyRows, shouldShowWizard, speedNote, type SetupReadiness } from '../renderer-v2/src/firstRunModel';
+import { ENGINE_INSTALLERS, canDownloadStarter, connectNotice, connectableEngines, downloadActions, downloadText, firstTaskGoal, judgeFirstTask, starterQuery, initialStep, PRIVACY_POINTS, STEPS, canFinish, engineSummaries, hardwareLines, modelOffers, nextStep, noEngineHelp, prevStep, readyRows, shouldShowWizard, speedNote, type SetupReadiness } from '../renderer-v2/src/firstRunModel';
 
 const base = (over: Partial<SetupReadiness> = {}): SetupReadiness => ({
   at: '', verdict: 'not_ready',
@@ -10,8 +10,8 @@ const base = (over: Partial<SetupReadiness> = {}): SetupReadiness => ({
 
 describe('first-run wizard model', () => {
   it('walks the four steps in order and stops at the ends', () => {
-    expect(STEPS.map((s) => s.id)).toEqual(['pc', 'engine', 'workspace', 'ready']);
-    expect(nextStep('pc')).toBe('engine'); expect(nextStep('engine')).toBe('workspace'); expect(nextStep('workspace')).toBe('ready'); expect(nextStep('ready')).toBe('ready');
+    expect(STEPS.map((s) => s.id)).toEqual(['pc', 'engine', 'starter', 'workspace', 'ready', 'try']);
+    expect(nextStep('pc')).toBe('engine'); expect(nextStep('engine')).toBe('starter'); expect(nextStep('starter')).toBe('workspace'); expect(nextStep('workspace')).toBe('ready'); expect(nextStep('ready')).toBe('try'); expect(nextStep('try')).toBe('try');
     expect(prevStep('ready')).toBe('workspace'); expect(prevStep('pc')).toBe('pc');
   });
 
@@ -88,5 +88,42 @@ describe('first-run wizard model', () => {
   it('states the privacy promises: local, phone off, cloud off', () => {
     const t = PRIVACY_POINTS.join(' ');
     expect(t).toMatch(/stays on this PC/); expect(t).toMatch(/Phone access is off/); expect(t).toMatch(/Cloud models are off/);
+  });
+});
+
+describe('first-run phase 2 model', () => {
+  const eng = (id: string, registered: boolean, reachable = true) => ({ id, label: id, baseUrl: 'http://127.0.0.1:1234', reachable, timedOut: false, models: ['m'], registered });
+  it('offers "Use this engine" only for engines that run but are not connected; the installer seam is empty', () => {
+    const r = base({ engines: [eng('ollama', true), eng('lm-studio', false), eng('jan', false, false)] });
+    expect(connectableEngines(r).map((e) => e.id)).toEqual(['lm-studio']);
+    expect(ENGINE_INSTALLERS).toEqual([]);
+  });
+  it('connect notices: success, already connected, restart needed, refusal', () => {
+    expect(connectNotice('LM Studio', { connected: true, changed: true, restartNeeded: false }).text).toMatch(/now connected/);
+    expect(connectNotice('LM Studio', { connected: true, changed: false, restartNeeded: false }).text).toMatch(/already connected/);
+    expect(connectNotice('LM Studio', { connected: true, changed: true, restartNeeded: true }).text).toMatch(/Restart Pandesh/);
+    expect(connectNotice('X', { connected: false, changed: false, restartNeeded: false, reason: 'only an engine on this PC' })).toMatchObject({ error: true });
+  });
+  it('downloads need Ollama; the query carries the hardware tier; actions follow the state', () => {
+    expect(canDownloadStarter(base()).ok).toBe(false);
+    expect(canDownloadStarter(base({ engines: [eng('ollama', true)] })).ok).toBe(true);
+    expect(starterQuery(base())).toBe('/v1/setup/starter-models?ramMb=32768&cpuOnly=0&vramMb=24576');
+    const d = { model: 'qwen3:4b', completedBytes: 1e9, totalBytes: 2e9, percent: 50, message: null };
+    expect(downloadActions({ ...d, state: 'running' })).toEqual({ cancel: true, resume: false });
+    expect(downloadActions({ ...d, state: 'cancelled' })).toEqual({ cancel: false, resume: true });
+    expect(downloadActions({ ...d, state: 'interrupted' }).resume).toBe(true);
+    expect(downloadText({ ...d, state: 'running' })).toMatch(/50%/);
+  });
+  it('the first task says "Done and checked" only when Core judged it verified', () => {
+    expect(judgeFirstTask({ status: 'completed', outcome: { state: 'verified', cause: null, reason: null } }).kind).toBe('verified');
+    for (const state of ['executed_unverified', 'answered', 'partial', 'failed', 'unknown']) {
+      const v = judgeFirstTask({ status: 'completed', outcome: { state, cause: null, reason: 'no proof the file exists' } });
+      expect(v.kind).toBe('not_verified'); expect(v.text).not.toMatch(/Done and checked/); expect(v.text).toMatch(/no proof the file exists/);
+    }
+    expect(judgeFirstTask({ status: 'completed' }).kind).toBe('running'); // completed without a judgement yet is not success
+    expect(judgeFirstTask(null).kind).toBe('running');
+    expect(judgeFirstTask({ status: 'failed' }).kind).toBe('not_verified');
+    expect(judgeFirstTask({ status: 'running', outcome: { state: 'awaiting_approval', cause: null, reason: null } }).kind).toBe('waiting_approval');
+    expect(firstTaskGoal('2026-12-14')).toMatch(/Pandesh-first-note\.md.*2026-12-14/);
   });
 });

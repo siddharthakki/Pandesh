@@ -22,9 +22,9 @@ export interface SetupReadiness {
   items: Array<{ id: string; severity: 'blocker' | 'advice'; title: string; detail: string; fix: FixAction }>;
 }
 
-export type StepId = 'pc' | 'engine' | 'workspace' | 'ready';
+export type StepId = 'pc' | 'engine' | 'starter' | 'workspace' | 'ready' | 'try';
 export const STEPS: ReadonlyArray<{ id: StepId; label: string }> = [
-  { id: 'pc', label: 'This PC' }, { id: 'engine', label: 'Model engine' }, { id: 'workspace', label: 'Workspace and privacy' }, { id: 'ready', label: 'Ready check' },
+  { id: 'pc', label: 'This PC' }, { id: 'engine', label: 'Model engine' }, { id: 'starter', label: 'Get a starter model' }, { id: 'workspace', label: 'Workspace and privacy' }, { id: 'ready', label: 'Ready check' }, { id: 'try', label: 'Try it' },
 ];
 
 /** Opens on start when no usable model is chosen, or a brand-new profile has not done setup. A working existing install is never interrupted. */
@@ -119,3 +119,72 @@ export function verdictText(v: Verdict): string {
 
 /** Voice from the host's own check is already in `voice`; an unknown state shows nothing. */
 export function canFinish(r: SetupReadiness | null): boolean { return Boolean(r && r.model.usable); }
+
+// ---- Phase 2: connect an engine, starter models, first verified task ----
+
+/**
+ * SEAM for installing an engine (owner decision pending: Ollama installer vs bundled llama.cpp). Nothing is registered here
+ * on purpose. When the decision is made, add entries (id, label, size, and a `run` that goes through a governed, approved,
+ * disk-checked, progress-reporting download like the starter models) and the engine step shows them as buttons.
+ */
+export interface EngineInstaller { id: string; label: string; description: string }
+export const ENGINE_INSTALLERS: readonly EngineInstaller[] = [];
+
+/** Engines that answer but that Pandesh is not connected to yet: each gets a "Use this engine" button. */
+export function connectableEngines(r: SetupReadiness): Array<{ id: string; label: string; baseUrl: string; models: number }> {
+  return r.engines.filter((e) => e.reachable && !e.registered).map((e) => ({ id: e.id, label: e.label, baseUrl: e.baseUrl, models: e.models.length }));
+}
+
+export interface ConnectResult { connected: boolean; changed: boolean; restartNeeded: boolean; reason?: string }
+export function connectNotice(label: string, res: ConnectResult): { text: string; error?: boolean } {
+  if (!res.connected) return { text: `Could not connect ${label}: ${res.reason ?? 'unknown reason'}.`, error: true };
+  if (res.restartNeeded) return { text: `${label} is saved. Restart Pandesh to start using it.` };
+  return { text: res.changed ? `Pandesh is now connected to ${label}.` : `Pandesh was already connected to ${label}.` };
+}
+
+export interface StarterModel { name: string; engine: string; sizeBytes: number; note: string }
+export function starterQuery(r: SetupReadiness): string {
+  const h = r.hardware;
+  return `/v1/setup/starter-models?ramMb=${h.ramTotalMb}&cpuOnly=${h.cpuOnly ? 1 : 0}${h.gpu.vramMb ? `&vramMb=${h.gpu.vramMb}` : ''}`;
+}
+const gbText = (b: number) => `${(b / 1024 ** 3).toFixed(1)} GB`;
+export function starterLabel(m: StarterModel): string { return `Download ${m.name} (${gbText(m.sizeBytes)})`; }
+
+/** Downloads are Ollama pulls: they need Ollama connected and running. */
+export function canDownloadStarter(r: SetupReadiness): { ok: boolean; why?: string } {
+  const ollama = r.engines.find((e) => e.id === 'ollama');
+  return ollama?.reachable && ollama.registered ? { ok: true } : { ok: false, why: 'Downloading a starter model needs Ollama to be running. Start it (or get it from the help page), then choose "Check again".' };
+}
+
+export interface DownloadStatus { state: 'idle' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted'; model: string | null; completedBytes: number; totalBytes: number; percent: number | null; message: string | null }
+export function downloadText(d: DownloadStatus): string {
+  switch (d.state) {
+    case 'running': return `Downloading ${d.model}: ${d.percent ?? 0}% (${gbText(d.completedBytes)} of ${gbText(d.totalBytes)})`;
+    case 'done': return `${d.model} is downloaded.`;
+    case 'cancelled': return `Stopped. ${d.message ?? ''}`.trim();
+    case 'interrupted': return `${d.message ?? 'The download was interrupted.'}`;
+    case 'failed': return d.message ?? 'The download failed.';
+    default: return '';
+  }
+}
+export function downloadActions(d: DownloadStatus): { cancel: boolean; resume: boolean } {
+  return { cancel: d.state === 'running', resume: (d.state === 'cancelled' || d.state === 'interrupted' || d.state === 'failed') && d.model !== null };
+}
+
+export const FIRST_NOTE_FILE = 'Pandesh-first-note.md';
+/** The one real request the wizard sends through the normal chat path. */
+export function firstTaskGoal(isoDate: string): string {
+  return `Create a file named ${FIRST_NOTE_FILE} in my workspace folder. It should say "Pandesh is set up" and today's date, ${isoDate}. Then confirm it exists.`;
+}
+
+export interface Judgement { status: string; resultStatus?: string; outcome?: { state: string; cause: string | null; reason: string | null } }
+export type FirstTaskView = { kind: 'running' | 'waiting_approval' | 'verified' | 'not_verified'; text: string };
+/** "Done and checked" only when Core judged the attempt verified; anything else shows Core's own reason. */
+export function judgeFirstTask(j: Judgement | null): FirstTaskView {
+  if (j?.outcome?.state === 'verified') return { kind: 'verified', text: 'Done and checked. Pandesh created the note and verified it.' };
+  if (j?.outcome?.state === 'awaiting_approval') return { kind: 'waiting_approval', text: 'Pandesh is waiting for your OK in the chat. Close this window, answer there, then open "Set up Pandesh again" to see the result.' };
+  if (j?.outcome) return { kind: 'not_verified', text: `Not checked: Pandesh judged this as "${j.outcome.state.replace(/_/g, ' ')}".${j.outcome.reason ? ` ${j.outcome.reason}` : ''}` };
+  if (j && ['failed', 'cancelled', 'blocked'].includes(j.status)) return { kind: 'not_verified', text: `The request ended as "${j.status}" without a check.` };
+  return { kind: 'running', text: 'Working on it…' };
+}
+export const FIRST_TASK_DONE_STATES = ['completed', 'failed', 'cancelled', 'blocked'];

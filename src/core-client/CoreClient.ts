@@ -1122,6 +1122,16 @@ export class CoreClient {
     return this.requestAsHost(`/v1/setup/readiness${qs ? `?${qs}` : ''}`);
   }
 
+  /** First-run setup calls (core/api/toolHubRoutes.ts). */
+  async setupCall<T>(path: string, method: 'GET' | 'POST' = 'GET', body?: Record<string, unknown>): Promise<T> {
+    return this.requestAsHost<T>(path, method === 'POST' ? { method, body: body ?? {} } : {});
+  }
+
+  /** The attempt as Core judged it: lifecycle status, result status and the judged outcome (verified, executed_unverified, ...). */
+  async getAttemptJudgement(attemptId: string): Promise<{ status: string; resultStatus?: string; resultReason?: string | null; outcome?: { state: string; cause: string | null; reason: string | null } }> {
+    return this.request(`/v1/attempts/${encodeURIComponent(attemptId)}`);
+  }
+
   /** Build 249: the dashboard's one read (GET /v1/dashboard, core/runtime/dashboard.ts). */
   async getDashboard(): Promise<Record<string, unknown>> {
     return this.requestAsHost('/v1/dashboard');
