@@ -245,21 +245,24 @@ export async function locateTarget(o: LocateOptions): Promise<LocateResult> {
     let what = String(first.what ?? '');
     let placed = false;
     for (const share of [0.3, 0.6]) {
-      const side = Math.min(Math.max(360, Math.round(Math.max(img.width, img.height) * share)), img.width, img.height);
+      // Relative to the window, and enlarged to ~720 px: a small window gets a real close-up too (run v1b 2026-12-14: in the
+      // 475 px Character Map a 360 px "closer" crop was almost the whole window and placed © one 24 px cell off).
+      const side = Math.min(Math.max(200, Math.round(Math.max(img.width, img.height) * share)), img.width, img.height);
       const cx = Math.max(0, Math.min(img.width - side, Math.round(p1.x - side / 2)));
       const cy = Math.max(0, Math.min(img.height - side, Math.round(p1.y - side / 2)));
-      const part = cropImage(img, cx, cy, side, side);
-      const second = await ask(write(`crop${share}`, part), askPoint(o.target, 'This is a part of one application window.'));
+      const k2 = Math.max(1, Math.floor(720 / side));
+      const part = enlargeImage(cropImage(img, cx, cy, side, side), k2);
+      const second = await ask(write(`crop${share}`, part), askPoint(o.target, k2 > 1 ? 'This is an enlarged part of one application window.' : 'This is a part of one application window.'));
       if (typeof second === 'string') return { ok: false, reason: second, model, passes };
       const q = point(second, part.width, part.height);
-      passes.push(`closer look (${side} px): ${q ? `(${Math.round(cx + q.x)}, ${Math.round(cy + q.y)})` : 'not found'} "${String(second.what ?? '').slice(0, 80)}"`);
-      if (q) { p = { x: cx + q.x, y: cy + q.y }; what = String(second.what ?? what); placed = true; break; }
+      passes.push(`closer look (${side} px): ${q ? `(${Math.round(cx + q.x / k2)}, ${Math.round(cy + q.y / k2)})` : 'not found'} "${String(second.what ?? '').slice(0, 80)}"`);
+      if (q) { p = { x: cx + q.x / k2, y: cy + q.y / k2 }; what = String(second.what ?? what); placed = true; break; }
     }
     if (!placed) return { ok: false, reason: `the vision model could not place ${o.target} on a closer look`, model, passes };
     // 3. The same question on a smaller crop around that point (a different view of the same place): both answers must agree
     //    (measured 2026-12-14: the crops placed every toolbar target within a few pixels; a "what is at this point?" check on an
     //    enlarged crop misread correct points, so agreement between two independent finds is the check).
-    const side3 = Math.min(Math.max(240, Math.round(Math.max(img.width, img.height) * 0.12)), img.width, img.height);
+    const side3 = Math.min(Math.max(100, Math.round(Math.max(img.width, img.height) * 0.12)), img.width, img.height);
     const c3x = Math.max(0, Math.min(img.width - side3, Math.round(p.x - side3 * 0.4)));
     const c3y = Math.max(0, Math.min(img.height - side3, Math.round(p.y - side3 * 0.6)));
     const k = Math.max(1, Math.floor(720 / side3));
