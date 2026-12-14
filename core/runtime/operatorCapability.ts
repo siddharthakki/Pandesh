@@ -1193,7 +1193,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     let expectMet: boolean | undefined;
     let expectText = '';
     if (expect && fs.existsSync(after)) {
-      const v = await checkLooksLike(options.inspectImage, after, expect);
+      // A new window in front is judged whole; the same window by the part that changed.
+      const v = await checkLooksLike(options.inspectImage, after, expect, newFront ? undefined : before);
       expectMet = v.ok === true;
       expectText = v.ok === null ? `the check of "${expect}" could not be read (${v.what})` : `${v.ok ? 'it shows' : 'it does NOT show'} "${expect}": ${v.what}`;
       checks.push({ name: `the window shows: ${expect}`, ok: expectMet, detail: `${v.what}${v.model ? ` (vision model ${v.model})` : ''}` });

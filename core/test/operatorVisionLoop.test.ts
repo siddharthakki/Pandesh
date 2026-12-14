@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createOperatorCapabilityAdapter, freshDocumentTitle, routineStepRefusal, stepsOf, describeStep } from '../runtime/operatorCapability';
-import { changedFraction, cropImage, decodePng, encodePng, enlargeImage, locateTarget, parseJsonObject, shrinkImage, type Rgba } from '../runtime/visualTarget';
+import { changedBox, checkLooksLike, changedFraction, cropImage, decodePng, encodePng, enlargeImage, locateTarget, parseJsonObject, shrinkImage, type Rgba } from '../runtime/visualTarget';
 import type { ImageInspector } from '../runtime/localVisionInspector';
 
 /** A white picture with coloured squares: [x, y, size, [r, g, b]]. */
@@ -56,6 +56,21 @@ describe('picture helpers (plain zlib, no image library)', () => {
     expect(parseJsonObject('no json')).toBeNull();
     // Qwen4, run v1 2026-12-14: a key missing its opening quote.
     expect(parseJsonObject('{"found": true, "x": 156, y": 508, "what": "©"}')).toEqual({ found: true, x: 156, y: 508, what: '©' });
+  });
+});
+
+describe('checking what the window shows after an action', () => {
+  it('shows the model only the part that changed, with a margin (Paint Layers panel, run v2b 2026-12-14)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vischeck-'));
+    const before = path.join(dir, 'b.png'); const after = path.join(dir, 'a.png');
+    fs.writeFileSync(before, encodePng(picture(3000, 1300, [])));
+    fs.writeFileSync(after, encodePng(picture(3000, 1300, [[2700, 200, 200, BLUE]])));
+    expect(changedBox(decodePng(fs.readFileSync(before)), decodePng(fs.readFileSync(after)))).toEqual({ x: 2700, y: 200, w: 200, h: 200 });
+    let seen: Rgba | null = null; let q = '';
+    const v = await checkLooksLike(async ({ path: p, question }) => { seen = decodePng(fs.readFileSync(p)); q = question; return { ok: true, model: 'm', text: '{"shows": true, "what": "a blue panel"}' }; }, after, 'a blue panel on the right', before);
+    expect(v).toMatchObject({ ok: true, model: 'm' });
+    expect(seen!.width).toBeLessThan(1000);
+    expect(q).toMatch(/part of one application window that changed/);
   });
 });
 

@@ -283,8 +283,42 @@ export async function locateTarget(o: LocateOptions): Promise<LocateResult> {
 }
 
 /** A yes/no read of a picture against what should be seen; the model and its own words come back with it. */
-export async function checkLooksLike(inspect: ImageInspector, file: string, expect: string): Promise<{ ok: boolean | null; what: string; model?: string }> {
-  const r = await inspect({ path: file, kind: 'ui_target', question: `This is a screenshot of one application window. Does it show this: ${expect}? Reply with ONLY one JSON object: {"shows": true or false, "what": "<what the window shows about it, a few words>"}.` });
+/** The box around the pixels that differ clearly between two same-size pictures, or null when none do (or sizes differ). */
+export function changedBox(a: Rgba, b: Rgba): { x: number; y: number; w: number; h: number } | null {
+  if (a.width !== b.width || a.height !== b.height) return null;
+  let x0 = Infinity; let y0 = Infinity; let x1 = -1; let y1 = -1;
+  for (let y = 0; y < a.height; y++) for (let x = 0; x < a.width; x++) {
+    const i = (y * a.width + x) * 4;
+    if (Math.max(Math.abs(a.data[i] - b.data[i]), Math.abs(a.data[i + 1] - b.data[i + 1]), Math.abs(a.data[i + 2] - b.data[i + 2])) > 24) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}
+
+/**
+ * Whether the window after an action shows what was expected. With the picture from before the action, the model is shown
+ * the part that changed (with a margin), so a small new panel is not lost in a wide window (run v2b 2026-12-14: Paint's new
+ * Layers panel, 0.66 % of a 3056 px window, was judged "not visible" on the whole picture).
+ */
+export async function checkLooksLike(inspect: ImageInspector, file: string, expect: string, beforeFile?: string): Promise<{ ok: boolean | null; what: string; model?: string }> {
+  let ask = file;
+  let part = 'This is a screenshot of one application window.';
+  let temp: string | null = null;
+  if (beforeFile) {
+    try {
+      const a = decodePng(fs.readFileSync(beforeFile)); const b = decodePng(fs.readFileSync(file));
+      const box = changedBox(a, b);
+      if (box && box.w * box.h < b.width * b.height * 0.6) {
+        const m = Math.max(120, Math.round(Math.max(box.w, box.h) * 0.25));
+        const w = Math.max(box.w + 2 * m, 480); const h = Math.max(box.h + 2 * m, 360);
+        const x = Math.max(0, Math.min(b.width - w, Math.round(box.x + box.w / 2 - w / 2))); const y = Math.max(0, Math.min(b.height - h, Math.round(box.y + box.h / 2 - h / 2)));
+        temp = file.replace(/\.png$/i, '') + '-changed.png';
+        fs.writeFileSync(temp, encodePng(cropImage(b, x, y, w, h)));
+        ask = temp;
+        part = 'This is the part of one application window that changed after an action (it is not the whole window).';
+      }
+    } catch { /* the whole picture is asked about */ }
+  }
+  const r = await inspect({ path: ask, kind: 'ui_target', question: `${part} Does it show this: ${expect}? Reply with ONLY one JSON object: {"shows": true or false, "what": "<what it shows about it, a few words>"}.` });
   if (!r.ok) return { ok: null, what: r.reason };
   const j = parseJsonObject(r.text);
   if (!j) return { ok: null, what: `unreadable answer: "${r.text.slice(0, 120)}"`, model: r.model };
