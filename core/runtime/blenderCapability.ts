@@ -177,12 +177,20 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
     }
     // Outputs named by the op's name when no file was given (creative run cs6f: {op: "render_still", name: "chest_preview"}).
     const stem = String(o.name ?? '').replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_');
+    // Settings written inside a render op (creative run cs11b: {op: "render_animation", render_settings: {...}}) are their own op.
+    if ((op === 'render_animation' || op === 'render_still') && o.render_settings && typeof o.render_settings === 'object') { out.push({ ...(o.render_settings as Record<string, unknown>), op: 'render_settings' } as Op); delete o.render_settings; }
     if (op === 'render_still' && !o.output) o.output = `${stem || 'render'}.png`;
     if (op === 'render_animation' && !o.output_dir) o.output_dir = `${stem || 'frames'}`;
     // An animation render always gives a playable preview (creative run cs8f: frames only, no video).
     if (op === 'render_animation' && !o.video) o.video = `${stem || 'preview'}.mp4`;
     if (op === 'export' && !o.path) o.path = `${stem || 'export'}.${String(o.format ?? 'glb').toLowerCase()}`;
     out.push({ ...o, op } as Op);
+  }
+  // Settings apply to the renders after them: timeline and render_settings written after a render (cs11b) move before it.
+  const firstRender = out.findIndex((x) => x.op === 'render_still' || x.op === 'render_animation');
+  if (firstRender >= 0) {
+    const late = out.filter((x, i) => i > firstRender && (x.op === 'render_settings' || x.op === 'timeline'));
+    if (late.length) { const rest = out.filter((x) => !late.includes(x)); rest.splice(rest.findIndex((x) => x.op === 'render_still' || x.op === 'render_animation'), 0, ...late); out.splice(0, out.length, ...rest); }
   }
   const orphan = [...defs.keys()].filter((n) => !used.has(n));
   if (orphan.length) return { error: `material(s) ${orphan.map((n) => `"${n}"`).join(', ')} name no object: give each as {op: "material", object: "<object name>", name: "${orphan[0]}", color, roughness, metallic}` };
@@ -304,7 +312,7 @@ function describeScene(s: SceneInfo | null): string {
   return `${objs.length} objects: ${objs.join('; ').slice(0, 1500)}. Camera ${s.camera ?? 'none'}; frames ${s.frame_start}-${s.frame_end} at ${s.fps} fps; ${s.engine} ${s.resolution.join('x')}`;
 }
 
-interface Job { id: string; project: string; ops: Op[]; videos: string[]; status: 'running' | 'done' | 'failed' | 'gave_up'; attempts: number; startedAt: string; finishedAt?: string; detail?: string }
+interface Job { id: string; project: string; ops: Op[]; videos: string[]; status: 'running' | 'done' | 'failed' | 'gave_up'; attempts: number; startedAt: string; finishedAt?: string; detail?: string; conversation?: string }
 
 export interface BlenderCapabilityOptions {
   dataDir: string;
@@ -438,7 +446,7 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     if (!fs.existsSync(project)) madeHere.add(madeHereKey);
     const renders = ops.filter((o) => o.op === 'render_animation');
     const jobId = renders.length ? `bj_${Date.now().toString(36)}` : null;
-    if (jobId) writeJobs([...readJobs(), { id: jobId, project, ops: ops.filter((o) => o.op === 'render_animation' || o.op === 'render_settings' || o.op === 'timeline'), videos: renders.map((o) => String(o.video ?? '')).filter(Boolean), status: 'running', attempts: 1, startedAt: new Date().toISOString() }]);
+    if (jobId) writeJobs([...readJobs(), { id: jobId, project, ops: ops.filter((o) => o.op === 'render_animation' || o.op === 'render_settings' || o.op === 'timeline'), videos: renders.map((o) => String(o.video ?? '')).filter(Boolean), status: 'running', attempts: 1, startedAt: new Date().toISOString(), conversation: ctx?.correlationId ?? 'default' }]);
     let run: WorkerResult;
     try {
       run = await runWorker!({ open: fresh ? null : project, ops: fresh && ops[0]?.op !== 'new_scene' ? [{ op: 'new_scene' }, ...ops] : ops, save: project, inspect: true }, ctx?.signal);
@@ -480,8 +488,13 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     } catch (e) { return failure(`Blender failed: ${e instanceof Error ? e.message : String(e)}`, 'blender_failed'); }
   }
 
+  const _ctxConv = (_c: ModelToolCall, ctx?: ToolExecutionContext) => ctx?.correlationId ?? 'default';
   async function resumeJobs(_call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
-    const open = readJobs().filter((j) => j.status === 'running' || j.status === 'failed');
+    // Only renders that were interrupted (stopped, crashed, a restart) are resumed, this conversation's when it has any (creative
+    // run cs11c: jobs that had failed on a bad op in other projects were run again too). A failed job failed for a reason.
+    const interrupted = readJobs().filter((j) => j.status === 'running');
+    const mine = interrupted.filter((j) => j.conversation === (_ctxConv(_call, ctx)));
+    const open = mine.length ? mine : interrupted.filter((j) => !j.conversation);
     if (!open.length) return { status: 'succeeded', exitCode: 0, resultCategory: 'blender_no_jobs', output: 'No unfinished Blender render on record.' };
     const lines: string[] = []; const allChecks: Check[] = [];
     for (const j of open) {

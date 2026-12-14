@@ -91,11 +91,12 @@ describe.skipIf(!blender || !ffmpegOk)('Blender through Pandesh, live (real blen
     expect(before).toBeGreaterThanOrEqual(3);
     expect(before).toBeLessThan(48);
 
-    const resumed = await run('blender_resume_jobs', {});
+    const next = { cwd: ws, correlationId: 'b2' } as never;
+    const resumed = await run('blender_resume_jobs', {}, next);
     expect(resumed.status, resumed.output).toBe('succeeded');
     expect(resumed.output).toMatch(new RegExp(`${48 - before} frames rendered now, ${before} kept from before`));
     expect(resumed.output).toMatch(/OK: preview video long\.mp4 lasts 2\.00 s/);
-    expect((await run('blender_resume_jobs', {})).output).toBe('No unfinished Blender render on record.');
+    expect((await run('blender_resume_jobs', {}, next)).output).toBe('No unfinished Blender render on record.');
   }, 240_000);
 });
 
@@ -219,5 +220,14 @@ describe('creative run cs8e (2026-12-14): "open" is not "empty it"', () => {
     const a = createBlenderCapabilityAdapter({ dataDir: ws, runWorker: runWorker as never, blenderBin: 'x' });
     await a.run({ id: 'b', name: 'blender_run', arguments: { project: 'chest.blend', new: true, ops: [{ op: 'new_scene' }, { op: 'keyframe', object: 'all', frame: 1, rotation: [0, 0, 0] }] } } as never, { cwd: ws, correlationId: 'o' } as never);
     expect(sent).toMatchObject({ open: path.join(ws, 'chest.blend'), ops: [{ op: 'keyframe' }] });
+  });
+});
+
+describe('render settings before the render (creative run cs11b, 2026-12-14)', () => {
+  it('settings nested in a render op, or written after it, apply to that render', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    const r = normalizeBlenderOps([{ op: 'render_animation', output_dir: 'frames', render_settings: { engine: 'eevee', width: 960 } }, { op: 'render_settings', width: 960, height: 540 }, { op: 'timeline', fps: 24, frame_end: 240 }]);
+    if ('error' in r) throw new Error(r.error);
+    expect(r.ops.map((o) => o.op)).toEqual(['render_settings', 'render_settings', 'timeline', 'render_animation']);
   });
 });
