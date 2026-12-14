@@ -94,6 +94,53 @@ export function blenderWorkerRunner(bin: string): RunWorker {
   });
 }
 
+const PRIM_KINDS = /^(?:cube|box|sphere|uv_sphere|ico_sphere|cylinder|cone|torus|plane|monkey|text)$/i;
+const LIGHT_KINDS = /^(?:sun|point|area|spot|light|lamp)$/i;
+const OP_ALIASES: Record<string, string> = { add: 'add_object', create: 'add_object', object: 'add_object', add_mesh: 'add_object', mesh: 'add_object', primitive: 'add_object', lamp: 'light', add_light: 'light', add_camera: 'camera', set_material: 'material', assign_material: 'material', move: 'transform', rotate: 'transform', scale: 'transform', animate: 'keyframe', render: 'render_still', render_video: 'render_animation', save: '' };
+
+/**
+ * Operations as models write them, made into the worker's form (creative run cs6b 2026-12-14: every op came without "op":
+ * {kind: "cube", name}, {kind: "sun"}, {kind: "camera", look_at}, {material: {name, color}}, {object, transform: {...}}).
+ * The op is inferred only from an unambiguous shape; anything else is named in the error. Exported for tests.
+ */
+export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean } | { error: string } {
+  const out: Op[] = []; let fresh = false;
+  const defs = new Map<string, Record<string, unknown>>();
+  const used = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return { error: `an operation is not an object: ${JSON.stringify(item).slice(0, 80)}` };
+    const o = { ...(item as Record<string, unknown>) };
+    let op = typeof o.op === 'string' ? o.op.trim().toLowerCase() : typeof o.action === 'string' ? String(o.action).trim().toLowerCase() : typeof o.type === 'string' && (BLENDER_OPS as readonly string[]).includes(String(o.type)) ? String(o.type) : '';
+    if (op in OP_ALIASES) op = OP_ALIASES[op];
+    if (o.op === 'save' || (op === '' && Object.keys(o).every((k) => k === 'new'))) { if (o.new === true) fresh = true; if (o.op === 'save' || o.new !== undefined) continue; }
+    delete o.action;
+    const kind = typeof o.kind === 'string' ? o.kind : '';
+    if (!op) {
+      if (kind && PRIM_KINDS.test(kind)) op = 'add_object';
+      else if (kind && LIGHT_KINDS.test(kind)) op = 'light';
+      else if (/^camera$/i.test(kind)) op = 'camera';
+      else if (o.material && typeof o.material === 'object' && !o.object) { const m = o.material as Record<string, unknown>; const name = String(m.name ?? `material_${defs.size + 1}`); defs.set(name, { ...m, name }); continue; }
+      else if (o.object && o.material !== undefined) op = 'material';
+      else if (o.object && o.transform && typeof o.transform === 'object') { Object.assign(o, o.transform as Record<string, unknown>); delete o.transform; op = 'transform'; }
+      else if (o.object && o.modifier) { const m = o.modifier; Object.assign(o, typeof m === 'object' ? m as Record<string, unknown> : { type: m }); delete o.modifier; op = 'modifier'; }
+      else if (o.object && o.frame !== undefined) op = 'keyframe';
+      else return { error: `operation ${JSON.stringify(item).slice(0, 120)} has no "op" (write it as {op: "add_object", kind: "cube", name: "Box"}; ops: ${BLENDER_OPS.join(', ')})` };
+    }
+    if (op === 'add_object' && /^box$/i.test(kind)) o.kind = 'cube';
+    if (op === 'light' && /^(?:light|lamp)$/i.test(kind)) o.kind = 'point';
+    if (op === 'material') {
+      const ref = o.material;
+      if (typeof ref === 'string') { const d = defs.get(ref); if (!d) return { error: `material "${ref}" for ${String(o.object)} was never defined (give its color, roughness, metallic in the material op itself)` }; Object.assign(o, d); used.add(ref); }
+      else if (ref && typeof ref === 'object') Object.assign(o, ref as Record<string, unknown>);
+      delete o.material;
+    }
+    out.push({ ...o, op } as Op);
+  }
+  const orphan = [...defs.keys()].filter((n) => !used.has(n));
+  if (orphan.length) return { error: `material(s) ${orphan.map((n) => `"${n}"`).join(', ')} name no object: give each as {op: "material", object: "<object name>", name: "${orphan[0]}", color, roughness, metallic}` };
+  return { ops: out, fresh };
+}
+
 function sha256(file: string): string { return createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
 
 /** Paths in the ops, made absolute against the selected folder and kept inside the allowed folders. Returns an error text or null. */
@@ -294,8 +341,11 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     if (!/\.blend$/i.test(rawProject)) return failure('project must be a .blend file name or path in the selected folder (e.g. "crate.blend")', 'invalid_arguments');
     const project = path.resolve(cwd, rawProject);
     if (resolveOpPaths([{ op: 'export', path: project }], cwd, [cwd], [])) return failure(`project ${project} is outside the selected folder ${cwd}`, 'blender_path');
-    const ops = (Array.isArray(a.ops) ? a.ops : []).filter((o): o is Op => !!o && typeof o === 'object' && typeof (o as Op).op === 'string').map((o) => ({ ...o }));
-    if (!ops.length || ops.length > MAX_OPS) return failure(`give 1 to ${MAX_OPS} operations`, 'invalid_arguments');
+    const norm = normalizeBlenderOps(Array.isArray(a.ops) ? a.ops : []);
+    if ('error' in norm) return failure(`NOT DONE: ${norm.error}. Nothing ran in Blender.`, 'invalid_arguments');
+    const ops = norm.ops;
+    if (norm.fresh) a.new = true;
+    if (!ops.length || ops.length > MAX_OPS) return failure(`give 1 to ${MAX_OPS} operations (each an object with "op")`, 'invalid_arguments');
     const unknown = ops.filter((o) => !(BLENDER_OPS as readonly string[]).includes(o.op));
     if (unknown.length) return failure(`unknown operation(s) ${unknown.map((o) => `"${o.op}"`).join(', ')}; use ${BLENDER_OPS.join(', ')}`, 'invalid_arguments');
     const badPath = resolveOpPaths(ops, cwd, [cwd], [imagesRoot]);

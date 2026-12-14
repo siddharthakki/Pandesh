@@ -110,3 +110,21 @@ describe('Blender tools reach the chat (creative run cs6, 2026-12-14)', () => {
     expect(recentCapabilityIds(db as never, 'conv_2', registry)).toEqual([]);
   });
 });
+
+describe('operations as models write them (creative run cs6b, 2026-12-14)', () => {
+  it('infers the op from an unambiguous shape and assigns named materials', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    const r = normalizeBlenderOps([{ new: true }, { kind: 'cube', name: 'chest_body', scale: [1, 1, 0.8] }, { kind: 'sun', name: 'sun_light' }, { kind: 'camera', location: [4, -4, 4], look_at: [0, 0, 0.5] },
+      { material: { name: 'wood', color: [0.4, 0.2, 0.1] } }, { object: 'chest_body', material: 'wood' }, { object: 'chest_body', transform: { location: [0, 0, 1] } }]);
+    if ('error' in r) throw new Error(r.error);
+    expect(r.fresh).toBe(true);
+    expect(r.ops.map((o) => o.op)).toEqual(['add_object', 'light', 'camera', 'material', 'transform']);
+    expect(r.ops[3]).toMatchObject({ object: 'chest_body', name: 'wood', color: [0.4, 0.2, 0.1] });
+    expect(r.ops[4]).toMatchObject({ object: 'chest_body', location: [0, 0, 1] });
+  });
+  it('a material that names no object, or a shape with no op, is named in the error', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    expect(normalizeBlenderOps([{ kind: 'cube', name: 'A' }, { material: { name: 'gold', color: 'gold' } }])).toEqual({ error: expect.stringMatching(/"gold" name no object/) });
+    expect(normalizeBlenderOps([{ foo: 1 }])).toEqual({ error: expect.stringMatching(/has no "op"/) });
+  });
+});
