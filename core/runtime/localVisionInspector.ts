@@ -23,7 +23,7 @@ export type InspectResult =
   | { ok: false; reason: string };
 
 /** What the picture is; it decides the instruction the model gets and what counts as a relevant answer. */
-export type VisionKind = 'screenshot' | 'generated' | 'render' | 'document' | 'video_frame' | 'image';
+export type VisionKind = 'screenshot' | 'generated' | 'render' | 'document' | 'video_frame' | 'image' | 'ui_target';
 export interface InspectArgs { path: string; question: string; kind?: VisionKind }
 export type ImageInspector = (args: InspectArgs) => Promise<InspectResult>;
 
@@ -38,6 +38,7 @@ export const VISION_INSTRUCTIONS: Record<VisionKind, string> = {
   document: `You read a page of a document (a scan, a photo or a rendered page). Copy names, numbers, dates and amounts exactly as printed. ${ONLY_VISIBLE}`,
   video_frame: `You look at one frame taken from a video file. Describe what the frame shows (people, objects, setting, any text on screen). ${ONLY_VISIBLE}`,
   image: `You look at a picture file on this PC. Describe what it shows. ${ONLY_VISIBLE}`,
+  ui_target: `You look at a screenshot of ONE application window (or a part of one) to find a control, an icon, a shape or a message in it, or to check what it shows, for the program that operates that window. Answer only with the JSON asked for. ${ONLY_VISIBLE} When the thing asked for is not visible, say so (found false) instead of pointing somewhere else.`,
 };
 
 /** Words that only fit a desktop screenshot: an answer about a generated picture or a render that uses them read the wrong thing. */
@@ -45,7 +46,7 @@ const DESKTOP_WORDS = /\b(?:taskbar|start menu|desktop (?:icons?|background|wall
 
 /** A reason the description is not about the picture it was asked about, or null when it fits. */
 export function irrelevantDescription(kind: VisionKind, text: string): string | null {
-  if (kind === 'screenshot' || kind === 'image') return null;
+  if (kind === 'screenshot' || kind === 'image' || kind === 'ui_target') return null;
   if (DESKTOP_WORDS.test(text)) return `the description talks about a desktop or windows, which does not fit a ${kind === 'video_frame' ? 'video frame' : kind === 'document' ? 'document page' : kind === 'render' ? '3D render' : 'generated picture'}, so it is not used as evidence`;
   return null;
 }
@@ -106,7 +107,10 @@ export function createLocalVisionInspector(options: VisionInspectorOptions = {})
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
-              model, stream: false, max_tokens: 700, temperature: 0.1, reasoning_effort: 'low',
+              model, stream: false, max_tokens: 700, temperature: 0.1,
+              // Pointing at a control is a quick look: with thinking on, Qwen4 took over a minute per answer and sometimes spent
+              // its whole budget thinking (empty answer); without it, 1-2 s and closer points (measured 2026-12-14).
+              reasoning_effort: kind === 'ui_target' ? 'none' : 'low',
               messages: [
                 { role: 'system', content: system },
                 { role: 'user', content: [{ type: 'text', text: question }, { type: 'image_url', image_url: { url: `data:${mime};base64,${bytes.toString('base64')}` } }] },

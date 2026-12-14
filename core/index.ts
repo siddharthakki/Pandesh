@@ -400,7 +400,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
     }))
     .register(createBrowserCapabilityAdapter({ browserBin: resolveHostBrowserBin(), db, previewDir: path.join(dataDir, 'activity-previews', 'browser'), dataDir }))
     .register(createComputerUseCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))
-    .register(createOperatorCapabilityAdapter({ dataDir }))
+    .register(createOperatorCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))
     .register(createHermesSkillCapabilityAdapter())
     .register(createWeatherCapabilityAdapter())
     .register(n8n)

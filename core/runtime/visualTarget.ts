@@ -1,0 +1,272 @@
+/**
+ * Finding a target in an app window by how it looks, with the local vision model (owner brief 2026-12-14: an
+ * accessibility-plus-vision loop for controls UI Automation does not name, custom-drawn canvases and dialogs).
+ *
+ * The window capture comes from Cua Driver (get_window_state, window-local screenshot pixels, the same space its pixel
+ * clicks use). The vision model only ever sees that window's own pixels and answers in 0-1000 coordinates of the picture
+ * it was shown (Qwen4's native convention; measured 2026-12-14: asked for pixels it mixed the two, and small toolbar icons
+ * came back ~40 % off on the first look). So the target is found in three bounded passes: the whole window, then a
+ * crop around that first answer (where small things are larger), then the chosen point is marked on the crop and the
+ * model is asked whether the mark sits on the target. Any "no" or unreadable answer is a refusal, never a guess.
+ *
+ * Everything here is local: the picture goes only to the ImageInspector (loopback endpoints only), and the PNG helpers
+ * are plain zlib code so no image library or service is involved.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as zlib from 'node:zlib';
+import type { ImageInspector } from './localVisionInspector';
+
+export interface Rgba { width: number; height: number; data: Buffer }
+
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** Decodes an 8-bit, non-interlaced PNG (grey, RGB, grey+alpha or RGBA) to RGBA. Throws on anything else. */
+export function decodePng(buf: Buffer): Rgba {
+  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIG)) throw new Error('not a PNG');
+  let off = 8; let width = 0; let height = 0; let colorType = 0; let depth = 0; let interlace = 0;
+  const idat: Buffer[] = [];
+  while (off + 8 <= buf.length) {
+    const len = buf.readUInt32BE(off); const type = buf.toString('latin1', off + 4, off + 8);
+    const body = buf.subarray(off + 8, off + 8 + len);
+    if (type === 'IHDR') { width = body.readUInt32BE(0); height = body.readUInt32BE(4); depth = body[8]; colorType = body[9]; interlace = body[12]; }
+    else if (type === 'IDAT') idat.push(body);
+    else if (type === 'IEND') break;
+    off += 12 + len;
+  }
+  const channels = ({ 0: 1, 2: 3, 4: 2, 6: 4 } as Record<number, number>)[colorType];
+  if (depth !== 8 || !channels || interlace !== 0 || !width || !height) throw new Error(`unsupported PNG (depth ${depth}, colour type ${colorType}, interlace ${interlace})`);
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  const px = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const f = raw[y * (stride + 1)];
+    const src = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    const row = px.subarray(y * stride, (y + 1) * stride);
+    const prev = y ? px.subarray((y - 1) * stride, y * stride) : null;
+    for (let i = 0; i < stride; i++) {
+      const a = i >= channels ? row[i - channels] : 0;
+      const b = prev ? prev[i] : 0;
+      const c = prev && i >= channels ? prev[i - channels] : 0;
+      let v = src[i];
+      if (f === 1) v += a;
+      else if (f === 2) v += b;
+      else if (f === 3) v += (a + b) >> 1;
+      else if (f === 4) { const p = a + b - c; const pa = Math.abs(p - a); const pb = Math.abs(p - b); const pc = Math.abs(p - c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+      row[i] = v & 0xff;
+    }
+  }
+  if (channels === 4) return { width, height, data: px };
+  const data = Buffer.alloc(width * height * 4);
+  for (let i = 0, j = 0; i < width * height; i++, j += channels) {
+    const g = px[j];
+    data[i * 4] = channels >= 3 ? px[j] : g; data[i * 4 + 1] = channels >= 3 ? px[j + 1] : g; data[i * 4 + 2] = channels >= 3 ? px[j + 2] : g;
+    data[i * 4 + 3] = channels === 4 ? px[j + 3] : channels === 2 ? px[j + 1] : 255;
+  }
+  return { width, height, data };
+}
+
+/** RGBA to a PNG file's bytes. */
+export function encodePng(img: Rgba): Buffer {
+  const stride = img.width * 4;
+  const raw = Buffer.alloc((stride + 1) * img.height);
+  for (let y = 0; y < img.height; y++) img.data.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
+  const chunk = (type: string, body: Buffer) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(body.length);
+    const tb = Buffer.concat([Buffer.from(type, 'latin1'), body]);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(tb));
+    return Buffer.concat([len, tb, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(img.width, 0); ihdr.writeUInt32BE(img.height, 4); ihdr[8] = 8; ihdr[9] = 6;
+  return Buffer.concat([PNG_SIG, chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+export function cropImage(img: Rgba, x: number, y: number, w: number, h: number): Rgba {
+  const x0 = Math.max(0, Math.min(img.width - 1, Math.round(x))); const y0 = Math.max(0, Math.min(img.height - 1, Math.round(y)));
+  const cw = Math.max(1, Math.min(img.width - x0, Math.round(w))); const ch = Math.max(1, Math.min(img.height - y0, Math.round(h)));
+  const data = Buffer.alloc(cw * ch * 4);
+  for (let r = 0; r < ch; r++) img.data.copy(data, r * cw * 4, ((y0 + r) * img.width + x0) * 4, ((y0 + r) * img.width + x0 + cw) * 4);
+  return { width: cw, height: ch, data };
+}
+
+/** Box-filter shrink by a whole factor (the first look sees the whole window at a size the model handles). */
+export function shrinkImage(img: Rgba, factor: number): Rgba {
+  const f = Math.max(1, Math.floor(factor));
+  if (f === 1) return img;
+  const w = Math.max(1, Math.floor(img.width / f)); const h = Math.max(1, Math.floor(img.height / f));
+  const data = Buffer.alloc(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const sum = [0, 0, 0, 0];
+    for (let dy = 0; dy < f; dy++) for (let dx = 0; dx < f; dx++) { const i = ((y * f + dy) * img.width + x * f + dx) * 4; for (let c = 0; c < 4; c++) sum[c] += img.data[i + c]; }
+    for (let c = 0; c < 4; c++) data[(y * w + x) * 4 + c] = Math.round(sum[c] / (f * f));
+  }
+  return { width: w, height: h, data };
+}
+
+/** Nearest-neighbour enlargement by a whole factor (small icons become large enough to recognise). */
+export function enlargeImage(img: Rgba, factor: number): Rgba {
+  const k = Math.max(1, Math.floor(factor));
+  if (k === 1) return img;
+  const w = img.width * k; const h = img.height * k;
+  const data = Buffer.alloc(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) img.data.copy(data, (y * w + x) * 4, ((Math.floor(y / k)) * img.width + Math.floor(x / k)) * 4, ((Math.floor(y / k)) * img.width + Math.floor(x / k)) * 4 + 4);
+  return { width: w, height: h, data };
+}
+
+/** Share of pixels that differ clearly between two same-size pictures (null when the sizes differ), optionally within a box. */
+export function changedFraction(a: Rgba, b: Rgba, box?: { x: number; y: number; w: number; h: number }): number | null {
+  if (a.width !== b.width || a.height !== b.height) return null;
+  const x0 = Math.max(0, Math.round(box?.x ?? 0)); const y0 = Math.max(0, Math.round(box?.y ?? 0));
+  const x1 = Math.min(a.width, Math.round(box ? box.x + box.w : a.width)); const y1 = Math.min(a.height, Math.round(box ? box.y + box.h : a.height));
+  let changed = 0; let total = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const i = (y * a.width + x) * 4; total++;
+    if (Math.max(Math.abs(a.data[i] - b.data[i]), Math.abs(a.data[i + 1] - b.data[i + 1]), Math.abs(a.data[i + 2] - b.data[i + 2])) > 24) changed++;
+  }
+  return total ? changed / total : 0;
+}
+
+/** The first JSON object in a model answer (it may wrap it in prose or a code fence). */
+export function parseJsonObject(text: string): Record<string, unknown> | null {
+  const s = text.replace(/```(?:json)?/gi, '');
+  for (let start = s.indexOf('{'); start >= 0; start = s.indexOf('{', start + 1)) {
+    let depth = 0;
+    for (let i = start; i < s.length; i++) {
+      if (s[i] === '{') depth++;
+      else if (s[i] === '}' && --depth === 0) {
+        try { const v = JSON.parse(s.slice(start, i + 1)); if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>; } catch { /* try the next brace */ }
+        break;
+      }
+    }
+  }
+  return null;
+}
+
+const truthy = (v: unknown) => v === true || (typeof v === 'string' && /^(?:true|yes)$/i.test(v.trim()));
+
+export type LocateResult =
+  | { ok: true; x: number; y: number; what: string; model: string; passes: string[]; markFile: string }
+  | { ok: false; reason: string; model?: string; passes: string[] };
+
+export interface LocateOptions {
+  /** The window capture (PNG) in the driver's window-local screenshot pixels. */
+  shot: string;
+  target: string;
+  inspect: ImageInspector;
+  /** Where the crops and the marked picture are written (crops are removed; the marked picture is kept as evidence). */
+  workDir: string;
+  stamp?: string;
+}
+
+const askPoint = (target: string, part: string) =>
+  `${part} Find this in it: ${target}.\nGive its centre as coordinates scaled to 0-1000 on BOTH axes of this picture (0,0 = top left corner, 1000,1000 = bottom right corner). Reply with ONLY one JSON object: {"found": true or false, "x": <0-1000>, "y": <0-1000>, "what": "<what is actually there, a few words, with any text it shows>"}. If it is not visible, reply {"found": false, "what": "<what you see instead>"}.`;
+
+/** A copy with a red ring (white-edged) around x, y: evidence of where Pandesh clicked; never shown to the model. */
+export function markPoint(img: Rgba, x: number, y: number, radius = 14): Rgba {
+  const out: Rgba = { width: img.width, height: img.height, data: Buffer.from(img.data) };
+  const put = (px: number, py: number, rgb: [number, number, number]) => {
+    if (px < 0 || py < 0 || px >= out.width || py >= out.height) return;
+    const i = (py * out.width + px) * 4; out.data[i] = rgb[0]; out.data[i + 1] = rgb[1]; out.data[i + 2] = rgb[2]; out.data[i + 3] = 255;
+  };
+  for (const [d, rgb] of [[-2, [255, 255, 255]], [2, [255, 255, 255]], [-1, [230, 0, 0]], [0, [230, 0, 0]], [1, [230, 0, 0]]] as Array<[number, [number, number, number]]>) {
+    for (let a = 0; a < 720; a++) { const t = (a * Math.PI) / 360; put(Math.round(x + (radius + d) * Math.cos(t)), Math.round(y + (radius + d) * Math.sin(t)), rgb); }
+  }
+  return out;
+}
+
+/** Finds `target` in the window capture: the whole window (shrunk), a closer native crop, then what is at the chosen point. */
+export async function locateTarget(o: LocateOptions): Promise<LocateResult> {
+  const passes: string[] = [];
+  let img: Rgba;
+  try { img = decodePng(fs.readFileSync(o.shot)); } catch (err) { return { ok: false, reason: `the window capture could not be read (${err instanceof Error ? err.message : String(err)})`, passes }; }
+  fs.mkdirSync(o.workDir, { recursive: true });
+  const stamp = o.stamp ?? String(Date.now());
+  const temp: string[] = [];
+  let model: string | undefined;
+  const write = (name: string, pic: Rgba) => { const file = path.join(o.workDir, `look-${stamp}-${name}.png`); fs.writeFileSync(file, encodePng(pic)); temp.push(file); return file; };
+  const ask = async (file: string, question: string): Promise<Record<string, unknown> | string> => {
+    let last = '';
+    // One more try when the model returns nothing (its whole budget went into thinking).
+    for (let i = 0; i < 2; i++) {
+      const r = await o.inspect({ path: file, question, kind: 'ui_target' });
+      if (!r.ok) { last = r.reason; if (/returned no description/.test(r.reason)) continue; return r.reason; }
+      model = r.model;
+      return parseJsonObject(r.text) ?? `the vision model's answer was not the JSON asked for: "${r.text.slice(0, 160)}"`;
+    }
+    return last;
+  };
+  const point = (j: Record<string, unknown>, w: number, h: number): { x: number; y: number } | null => {
+    const nx = Number(j.x); const ny = Number(j.y);
+    if (!truthy(j.found) || !Number.isFinite(nx) || !Number.isFinite(ny) || nx < 0 || ny < 0 || nx > 1000 || ny > 1000) return null;
+    return { x: (nx / 1000) * w, y: (ny / 1000) * h };
+  };
+  try {
+    // 1. The whole window, shrunk to at most ~1280 px on its long edge.
+    const shrink = Math.max(1, Math.ceil(Math.max(img.width, img.height) / 1280));
+    const whole = shrink > 1 ? write('whole', shrinkImage(img, shrink)) : o.shot;
+    const first = await ask(whole, askPoint(o.target, 'This is a screenshot of one application window.'));
+    if (typeof first === 'string') return { ok: false, reason: first, model, passes };
+    const p1 = point(first, img.width, img.height);
+    passes.push(`whole window: ${p1 ? `(${Math.round(p1.x)}, ${Math.round(p1.y)})` : 'not found'} "${String(first.what ?? '').slice(0, 80)}"`);
+    if (!p1) return { ok: false, reason: `the vision model does not see ${o.target} in the window (it sees: "${String(first.what ?? '').slice(0, 160)}")`, model, passes };
+    // 2. A closer crop at full resolution around that answer; a wider one when the target is not in it.
+    let p = p1;
+    let what = String(first.what ?? '');
+    let placed = false;
+    for (const share of [0.3, 0.6]) {
+      const side = Math.min(Math.max(360, Math.round(Math.max(img.width, img.height) * share)), img.width, img.height);
+      const cx = Math.max(0, Math.min(img.width - side, Math.round(p1.x - side / 2)));
+      const cy = Math.max(0, Math.min(img.height - side, Math.round(p1.y - side / 2)));
+      const part = cropImage(img, cx, cy, side, side);
+      const second = await ask(write(`crop${share}`, part), askPoint(o.target, 'This is a part of one application window.'));
+      if (typeof second === 'string') return { ok: false, reason: second, model, passes };
+      const q = point(second, part.width, part.height);
+      passes.push(`closer look (${side} px): ${q ? `(${Math.round(cx + q.x)}, ${Math.round(cy + q.y)})` : 'not found'} "${String(second.what ?? '').slice(0, 80)}"`);
+      if (q) { p = { x: cx + q.x, y: cy + q.y }; what = String(second.what ?? what); placed = true; break; }
+    }
+    if (!placed) return { ok: false, reason: `the vision model could not place ${o.target} on a closer look`, model, passes };
+    // 3. The same question on a smaller crop around that point (a different view of the same place): both answers must agree
+    //    (measured 2026-12-14: the crops placed every toolbar target within a few pixels; a "what is at this point?" check on an
+    //    enlarged crop misread correct points, so agreement between two independent finds is the check).
+    const side3 = Math.min(Math.max(240, Math.round(Math.max(img.width, img.height) * 0.12)), img.width, img.height);
+    const c3x = Math.max(0, Math.min(img.width - side3, Math.round(p.x - side3 * 0.4)));
+    const c3y = Math.max(0, Math.min(img.height - side3, Math.round(p.y - side3 * 0.6)));
+    const k = Math.max(1, Math.floor(720 / side3));
+    const near = enlargeImage(cropImage(img, c3x, c3y, side3, side3), k);
+    const third = await ask(write('near', near), askPoint(o.target, 'This is an enlarged small part of one application window.'));
+    if (typeof third === 'string') return { ok: false, reason: third, model, passes };
+    const q3 = point(third, near.width, near.height);
+    const p3 = q3 ? { x: c3x + q3.x / k, y: c3y + q3.y / k } : null;
+    const tolerance = Math.max(10, side3 * 0.08);
+    const apart = p3 ? Math.hypot(p3.x - p.x, p3.y - p.y) : Infinity;
+    passes.push(`second closer look (${side3} px): ${p3 ? `(${Math.round(p3.x)}, ${Math.round(p3.y)}), ${Math.round(apart)} px from the first` : 'not found'} "${String(third.what ?? '').slice(0, 80)}"`);
+    if (!p3) return { ok: false, reason: `on a second closer look the vision model does not see ${o.target} there (it sees "${String(third.what ?? '').slice(0, 120)}"), so nothing was clicked`, model, passes };
+    if (apart > tolerance) return { ok: false, reason: `the vision model placed ${o.target} at two different points (${Math.round(apart)} px apart), so nothing was clicked`, model, passes };
+    const markFile = path.join(o.workDir, `look-${stamp}-mark.png`);
+    const ex = Math.max(0, Math.min(img.width - 480, Math.round(p3.x - 240))); const ey = Math.max(0, Math.min(img.height - 320, Math.round(p3.y - 160)));
+    fs.writeFileSync(markFile, encodePng(markPoint(cropImage(img, ex, ey, 480, 320), p3.x - ex, p3.y - ey)));
+    return { ok: true, x: Math.round(p3.x), y: Math.round(p3.y), what: String(third.what || what).slice(0, 200), model: model ?? 'unknown', passes, markFile };
+  } finally {
+    for (const f of temp) fs.rmSync(f, { force: true });
+  }
+}
+
+/** A yes/no read of a picture against what should be seen; the model and its own words come back with it. */
+export async function checkLooksLike(inspect: ImageInspector, file: string, expect: string): Promise<{ ok: boolean | null; what: string; model?: string }> {
+  const r = await inspect({ path: file, kind: 'ui_target', question: `This is a screenshot of one application window. Does it show this: ${expect}? Reply with ONLY one JSON object: {"shows": true or false, "what": "<what the window shows about it, a few words>"}.` });
+  if (!r.ok) return { ok: null, what: r.reason };
+  const j = parseJsonObject(r.text);
+  if (!j) return { ok: null, what: `unreadable answer: "${r.text.slice(0, 120)}"`, model: r.model };
+  return { ok: truthy(j.shows), what: String(j.what ?? '').slice(0, 200), model: r.model };
+}

@@ -1,0 +1,234 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { createOperatorCapabilityAdapter, routineStepRefusal, stepsOf, describeStep } from '../runtime/operatorCapability';
+import { changedFraction, cropImage, decodePng, encodePng, enlargeImage, locateTarget, parseJsonObject, shrinkImage, type Rgba } from '../runtime/visualTarget';
+import type { ImageInspector } from '../runtime/localVisionInspector';
+
+/** A white picture with coloured squares: [x, y, size, [r, g, b]]. */
+function picture(w: number, h: number, squares: Array<[number, number, number, [number, number, number]]>): Rgba {
+  const data = Buffer.alloc(w * h * 4, 255);
+  for (const [x0, y0, size, rgb] of squares) for (let y = y0; y < y0 + size; y++) for (let x = x0; x < x0 + size; x++) {
+    if (x < 0 || y < 0 || x >= w || y >= h) continue;
+    const i = (y * w + x) * 4; data[i] = rgb[0]; data[i + 1] = rgb[1]; data[i + 2] = rgb[2];
+  }
+  return { width: w, height: h, data };
+}
+const RED: [number, number, number] = [220, 0, 0];
+const BLUE: [number, number, number] = [0, 0, 220];
+
+/** A fake vision model that really looks: it finds the red pixels in the picture it is given and answers in 0-1000. */
+function redFinder(opts: { what?: string; shows?: boolean; jitter?: number } = {}): ImageInspector & { questions: string[] } {
+  const questions: string[] = [];
+  const fn = (async ({ path: p, question }) => {
+    questions.push(question);
+    if (/Does it show this/.test(question)) return { ok: true, model: 'fake-qwen4', text: JSON.stringify({ shows: opts.shows ?? true, what: opts.shows === false ? 'still blue' : 'the square is selected' }) };
+    if (/dialog window/.test(question)) return { ok: true, model: 'fake-qwen4', text: '{"message":"Save changes?","buttons":["Save","Don\'t save","Cancel"]}' };
+    const img = decodePng(fs.readFileSync(p));
+    let sx = 0; let sy = 0; let n = 0;
+    for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) { const i = (y * img.width + x) * 4; if (img.data[i] > 180 && img.data[i + 1] < 60 && img.data[i + 2] < 60) { sx += x; sy += y; n++; } }
+    if (!n) return { ok: true, model: 'fake-qwen4', text: '{"found": false, "what": "a white area"}' };
+    const j = n % 2 === 0 ? (opts.jitter ?? 0) : 0;
+    return { ok: true, model: 'fake-qwen4', text: `Sure. {"found": true, "x": ${Math.round(((sx / n + 0.5) / img.width) * 1000) + j}, "y": ${Math.round(((sy / n + 0.5) / img.height) * 1000)}, "what": "${opts.what ?? 'a red square'}"}` };
+  }) as ImageInspector & { questions: string[] };
+  fn.questions = questions;
+  return fn;
+}
+
+describe('picture helpers (plain zlib, no image library)', () => {
+  it('round-trips, crops, shrinks, enlarges and compares', () => {
+    const a = picture(40, 30, [[10, 10, 4, RED]]);
+    const back = decodePng(encodePng(a));
+    expect(back.width).toBe(40);
+    expect(back.data.equals(a.data)).toBe(true);
+    const c = cropImage(a, 8, 8, 10, 10);
+    expect(c.width).toBe(10);
+    expect(c.data[(2 * 10 + 2) * 4]).toBe(220);
+    expect(shrinkImage(a, 2).width).toBe(20);
+    expect(enlargeImage(c, 3).width).toBe(30);
+    expect(changedFraction(a, a)).toBe(0);
+    expect(changedFraction(a, picture(40, 30, []))).toBeCloseTo(16 / 1200, 5);
+    expect(changedFraction(a, picture(20, 30, []))).toBeNull();
+  });
+  it('reads the JSON out of a wordy answer', () => {
+    expect(parseJsonObject('Here: ```json\n{"found": true, "x": 5}\n``` done')).toEqual({ found: true, x: 5 });
+    expect(parseJsonObject('no json')).toBeNull();
+  });
+});
+
+describe('finding a target by its look', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vislocate-'));
+  const shot = path.join(dir, 'w.png');
+  fs.writeFileSync(shot, encodePng(picture(1000, 700, [[600, 300, 12, RED], [100, 100, 40, BLUE]])));
+  it('places it within a few pixels over three looks, and keeps only the marked picture', async () => {
+    const r = await locateTarget({ shot, target: 'the red square', inspect: redFinder(), workDir: dir, stamp: 't1' });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(Math.abs(r.x - 606)).toBeLessThanOrEqual(3);
+    expect(Math.abs(r.y - 306)).toBeLessThanOrEqual(3);
+    expect(r.model).toBe('fake-qwen4');
+    expect(r.passes).toHaveLength(3);
+    expect(fs.readdirSync(dir).filter((f) => f.startsWith('look-t1'))).toEqual(['look-t1-mark.png']);
+  });
+  it('refuses when the target is not visible', async () => {
+    const empty = path.join(dir, 'e.png');
+    fs.writeFileSync(empty, encodePng(picture(600, 400, [[10, 10, 20, BLUE]])));
+    const r = await locateTarget({ shot: empty, target: 'the red square', inspect: redFinder(), workDir: dir });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toMatch(/does not see the red square/);
+  });
+  it('refuses when two looks disagree', async () => {
+    let n = 0;
+    const flaky: ImageInspector = async () => ({ ok: true, model: 'fake', text: JSON.stringify({ found: true, x: n++ === 2 ? 50 : 500, y: 500, what: 'x' }) });
+    const r = await locateTarget({ shot, target: 'the red square', inspect: flaky, workDir: dir });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toMatch(/two different points/);
+  });
+  it('a model failure is a refusal, never a point', async () => {
+    const down: ImageInspector = async () => ({ ok: false, reason: 'the local vision model failed: ECONNREFUSED' });
+    const r = await locateTarget({ shot, target: 'x', inspect: down, workDir: dir });
+    expect(r.ok).toBe(false);
+  });
+});
+
+describe('steps described by their look', () => {
+  it('are parsed, described and judged by what they look like', () => {
+    const [s] = stepsOf([{ action: 'click', look: 'the gear icon at the top right', expect: 'the settings page' }]);
+    expect(s).toMatchObject({ action: 'click', look: 'the gear icon at the top right', expect: 'the settings page' });
+    expect(describeStep(s)).toBe('click what looks like "the gear icon at the top right"');
+    expect(routineStepRefusal(s)).toBeNull();
+    expect(routineStepRefusal({ action: 'click', look: 'the Send button with a paper plane' })).toMatch(/operate_send/);
+    expect(routineStepRefusal({ action: 'click' })).toMatch(/look/);
+  });
+});
+
+/**
+ * A fake cua-driver for one app window (pid 5150, window 88, 800x600 at screen 100,50). Its captures are real PNG files: a red
+ * square at (400, 300) before the click; after a click the square turns blue (or, with opts.dialog, a dialog window opens).
+ */
+function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: boolean } = {}) {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const win = { window_id: 88, pid: 5150, app_name: 'CustomApp.exe', title: 'Untitled - CustomApp', z_index: 3, bounds: { x: 100, y: 50, width: 800, height: 600 } };
+  const dlg = { window_id: 99, pid: 5150, app_name: 'CustomApp.exe', title: 'CustomApp', z_index: 5, bounds: { x: 300, y: 200, width: 300, height: 150 } };
+  const cover = { window_id: 7, pid: 1, app_name: 'Other.exe', title: 'Someone else', z_index: 9, bounds: { x: 450, y: 300, width: 200, height: 200 } };
+  let launched = false; let clicked = false;
+  return {
+    calls,
+    stop: () => undefined,
+    call: async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      const mine = () => (clicked && opts.dialog ? [win, dlg] : [win]);
+      if (name === 'launch_app') { launched = true; return { text: 'ok', structured: { pid: 5150, windows: [win] }, isError: false }; }
+      if (name === 'list_windows') {
+        if (args.app || args.pid) return { text: '', structured: { windows: launched ? mine() : [] }, isError: false };
+        return { text: '', structured: { windows: [...mine(), ...(opts.covered ? [cover] : [])] }, isError: false };
+      }
+      if (name === 'get_window_state') {
+        if (typeof args.screenshot_out_file === 'string') {
+          const pic = Number(args.window_id) === 99 ? picture(300, 150, []) : picture(800, 600, [[394, 294, 12, clicked ? BLUE : RED]]);
+          fs.writeFileSync(args.screenshot_out_file, encodePng(pic));
+          return { text: '', structured: { screenshot_width: pic.width, screenshot_height: pic.height, window_bounds: Number(args.window_id) === 99 ? dlg.bounds : win.bounds, capture_id: `cap${calls.length}` }, isError: false };
+        }
+        return { text: '', structured: { tree_markdown: Number(args.window_id) === 99 ? '- Window "CustomApp"' : '- Window "Untitled - CustomApp"\n  - Pane' }, isError: false };
+      }
+      if (name === 'run_steps') {
+        const step = (args.steps as Array<{ tool: string; args: Record<string, unknown> }>)[0];
+        if (step.tool === 'click' && step.args.name && opts.noSuchName) return { text: '', structured: { ok: false, steps: [{ index: 0, ok: false, message: `no element "${String(step.args.name)}" in window 88` }] }, isError: false };
+        if (step.tool === 'click' && step.args.x !== undefined) clicked = true;
+        return { text: '', structured: { ok: true, steps: [{ index: 0, ok: true }] }, isError: false };
+      }
+      return { text: '', structured: {}, isError: false };
+    },
+  };
+}
+const ctx = { cwd: os.tmpdir(), correlationId: 'vis-1' } as never;
+const call = (name: string, args: Record<string, unknown>) => ({ id: name, name, arguments: args }) as never;
+async function opened(opts: Parameters<typeof visualDriver>[0] = {}, inspect: ImageInspector = redFinder()) {
+  const d = visualDriver(opts);
+  const a = createOperatorCapabilityAdapter({ driver: d, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'visop-')), inspectImage: inspect });
+  expect((await a.run(call('operate_open_app', { app: 'customapp' }), ctx)).status).toBe('succeeded');
+  return { a, d };
+}
+const clicks = (d: ReturnType<typeof visualDriver>) => d.calls.filter((c) => c.name === 'run_steps' && (c.args.steps as Array<{ tool: string; args: Record<string, unknown> }>)[0].tool === 'click' && (c.args.steps as Array<{ args: Record<string, unknown> }>)[0].args.x !== undefined);
+
+describe('operate_act: capture, look, click inside the authorized window, look again', () => {
+  it('clicks the spot the vision model found, in that window, and verifies it on a fresh capture', async () => {
+    const { a, d } = await opened();
+    const r = await a.run(call('operate_act', { app: 'customapp', steps: [{ action: 'click', look: 'the red square on the canvas', expect: 'the square is selected' }] }), ctx);
+    expect(r.status).toBe('succeeded');
+    const [c] = clicks(d);
+    expect(c.args).toMatchObject({ pid: 5150, window_id: 88 });
+    const at = (c.args.steps as Array<{ args: { x: number; y: number; capture_id?: string } }>)[0].args;
+    expect(Math.abs(at.x - 400)).toBeLessThanOrEqual(3);
+    expect(Math.abs(at.y - 300)).toBeLessThanOrEqual(3);
+    expect(at.capture_id).toMatch(/^cap/);
+    expect(r.output).toMatch(/the vision model fake-qwen4 saw "a red square"/);
+    expect(r.normalizedArguments).toMatchObject({ visionModel: 'fake-qwen4' });
+    expect(r.verification?.ok).toBe(true);
+    expect(r.verification?.coversObjective).toBe(true);
+    const names = r.verification!.checks.map((x) => x.name);
+    expect(names).toEqual(expect.arrayContaining(['the point is inside the authorized window', 'the click was delivered', 'the window changed after the click', 'the window shows: the square is selected']));
+    expect(r.verification!.checks.find((x) => x.name === 'the window changed after the click')).toMatchObject({ ok: true });
+  });
+
+  it('a click the fresh capture does not confirm is reported as not as expected', async () => {
+    const { a } = await opened({}, redFinder({ shows: false }));
+    const r = await a.run(call('operate_act', { app: 'customapp', steps: [{ action: 'click', look: 'the red square', expect: 'the square is green' }] }), ctx);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/CLICKED, BUT NOT AS EXPECTED/);
+    expect(r.verification?.coversObjective).toBe(false);
+  });
+
+  it('refuses a point another window covers: nothing is clicked', async () => {
+    const { a, d } = await opened({ covered: true });
+    const r = await a.run(call('operate_act', { app: 'customapp', steps: [{ action: 'click', look: 'the red square' }] }), ctx);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/covered by another window \("Someone else"\)/);
+    expect(clicks(d)).toHaveLength(0);
+  });
+
+  it('in operate_act, a target the model sees as sending is sent to operate_send, unclicked', async () => {
+    const { a, d } = await opened({}, redFinder({ what: 'a Delete button' }));
+    const r = await a.run(call('operate_act', { app: 'customapp', steps: [{ action: 'click', look: 'the red icon' }] }), ctx);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/operate_send/);
+    expect(clicks(d)).toHaveLength(0);
+  });
+
+  it('a named click UI Automation cannot find is looked for in the window', async () => {
+    const { a, d } = await opened({ noSuchName: true });
+    const r = await a.run(call('operate_act', { app: 'customapp', steps: [{ action: 'click', name: 'Red square' }] }), ctx);
+    expect(r.status).toBe('succeeded');
+    expect(r.output).toMatch(/UI Automation could not use "Red square"/);
+    expect(clicks(d)).toHaveLength(1);
+  });
+
+  it('a dialog that comes up is reported, read by the vision model when UIA shows no text', async () => {
+    const { a } = await opened({ dialog: true });
+    const r = await a.run(call('operate_act', { app: 'customapp', steps: [{ action: 'click', look: 'the red square' }] }), ctx);
+    expect(r.output).toMatch(/A NEW WINDOW IS IN FRONT: "CustomApp"/);
+    expect(r.output).toMatch(/Don't save/);
+    expect(r.output).toMatch(/a new window is in front now/);
+  });
+
+  it('without a vision model nothing is clicked', async () => {
+    const d = visualDriver();
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: os.tmpdir() });
+    await a.run(call('operate_open_app', { app: 'customapp' }), ctx);
+    const r = await a.run(call('operate_act', { app: 'customapp', steps: [{ action: 'click', look: 'the red square' }] }), ctx);
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/no local vision model/);
+    expect(clicks(d)).toHaveLength(0);
+  });
+
+  it('operate_read with look answers from the vision model and names it', async () => {
+    const seen: ImageInspector = async () => ({ ok: true, model: 'fake-qwen4', text: '{"answer":"one red square"}' });
+    const { a } = await opened({}, seen);
+    const r = await a.run(call('operate_read', { app: 'customapp', look: 'Which shapes are on the canvas?' }), ctx);
+    expect(r.output).toMatch(/What the vision model fake-qwen4 sees/);
+    expect(r.normalizedArguments).toMatchObject({ visionModel: 'fake-qwen4' });
+    const plain = await a.run(call('operate_read', { app: 'customapp' }), ctx);
+    expect(plain.output).toMatch(/names only 0 control/);
+  });
+});
