@@ -266,6 +266,8 @@ export interface DesktopApi {
   newConversation(): Promise<void>;
   /** Build 249: Home's System panel (systemModel.ts reads it). */
   getDashboard(): Promise<import('./systemModel').DashboardData>;
+  /** Writes a sanitized diagnostics zip where the person chooses (nothing is sent anywhere). */
+  saveDiagnostics(): Promise<{ saved: boolean; path?: string }>;
   getTaskOverview(): Promise<{ tasks: TaskRow[]; queued: QueuedCommand[] }>;
   getAssistantBrief(options?: { external?: boolean }): Promise<Brief>;
   retryCoreConnection(): Promise<Snapshot | null>;

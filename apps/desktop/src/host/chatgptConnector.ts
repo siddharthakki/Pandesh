@@ -22,6 +22,7 @@ import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as tls from 'node:tls';
 import * as path from 'node:path';
+import { rotateIfLarge } from '../../../../core/platform/logRotation';
 import { maskedKeyHint } from './cloudProviderSettings';
 
 export const CONNECTOR_KEY_PROVIDER = 'openai-tunnel';
@@ -273,6 +274,7 @@ export class ChatgptConnector {
     try {
       const file = path.join(this.deps.dataDir, LOG_FILE);
       fs.mkdirSync(path.dirname(file), { recursive: true });
+      rotateIfLarge(file);
       fs.appendFileSync(file, `${line}\n`);
     } catch { /* the log is best effort */ }
     this.lastLines.push(line.slice(0, 300));

@@ -9,8 +9,11 @@ const real = path.resolve('C:/Users/me/AppData/Local/KarkeDikha/desktop');
 
 describe('defaultMobileHost (firewall prompt per test build)', () => {
   it('the real install keeps listening on the LAN so a phone can pair', () => {
-    expect(defaultMobileHost({}, real, real)).toBe('0.0.0.0');
-    expect(defaultMobileHost({}, `${real.toUpperCase()}/`, real)).toBe('0.0.0.0');
+    expect(defaultMobileHost({}, real, real, 'lan')).toBe('0.0.0.0');
+    expect(defaultMobileHost({}, `${real.toUpperCase()}/`, real, 'lan')).toBe('0.0.0.0');
+    // Release hardening: with no choice (or off) nothing is exposed beyond this PC.
+    expect(defaultMobileHost({}, real, real)).toBe('127.0.0.1');
+    expect(defaultMobileHost({}, real, real, 'off')).toBe('127.0.0.1');
   });
 
   it('smoke tests and scratch profiles stay on loopback', () => {
@@ -35,18 +38,18 @@ describe('who can reach Pandesh Mobile (the owner\'s setting)', () => {
     expect(parseMobileAccess('off')).toBe('off');
     expect(parseMobileAccess('tailscale')).toBe('tailscale');
     expect(parseMobileAccess('lan')).toBe('lan');
-    expect(parseMobileAccess('public')).toBe('lan');
-    expect(parseMobileAccess(undefined)).toBe('lan');
+    expect(parseMobileAccess('public')).toBe('off');
+    expect(parseMobileAccess(undefined)).toBe('off');
   });
 
-  it('is kept in the host preferences, home network by default', () => {
+  it('is kept in the host preferences, off by default', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-prefs-'));
     try {
-      expect(readHostPreferences(dir).mobileAccess).toBe('lan');
+      expect(readHostPreferences(dir).mobileAccess).toBe('off');
       writeHostPreferences(dir, { mobileAccess: 'tailscale' });
       expect(readHostPreferences(dir).mobileAccess).toBe('tailscale');
       fs.writeFileSync(path.join(dir, 'host-preferences.json'), JSON.stringify({ mobileAccess: 'everyone' }));
-      expect(readHostPreferences(dir).mobileAccess).toBe('lan');
+      expect(readHostPreferences(dir).mobileAccess).toBe('off');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

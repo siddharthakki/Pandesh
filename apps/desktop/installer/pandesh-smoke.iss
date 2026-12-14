@@ -22,7 +22,7 @@
 #endif
 
 #define MyAppName "Pandesh Smoke"
-#define MyAppPublisher "KarkeDikha"
+#define MyAppPublisher "Pandesh"
 ; Must live next to Electron DLLs (same folder as electron.exe).
 #define MyAppExeName "electron\Pandesh.exe"
 #define MyAppParams """{app}\app"""

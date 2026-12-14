@@ -72,18 +72,18 @@ export function defaultMobileHost(
   env: NodeJS.ProcessEnv,
   dataDir: string,
   realDesktopDataDir: string,
-  access: MobileAccessMode = 'lan',
+  access: MobileAccessMode = 'off',
 ): string {
   if (env.KARKEDIKHA_MOBILE_HOST?.trim()) return env.KARKEDIKHA_MOBILE_HOST.trim();
   if (env.KARKEDIKHA_DESKTOP_SMOKE_MODE === '1') return '127.0.0.1';
   const norm = (p: string) => path.resolve(p).replace(/[\\/]+$/, '').toLowerCase();
   if (norm(dataDir) !== norm(realDesktopDataDir)) return '127.0.0.1';
-  return access === 'tailscale' ? '127.0.0.1' : '0.0.0.0';
+  return access === 'lan' ? '0.0.0.0' : '127.0.0.1';
 }
 
 /** The saved access mode, or the default when the preference holds something else. */
 export function parseMobileAccess(value: unknown): MobileAccessMode {
-  return value === 'off' || value === 'tailscale' ? value : 'lan';
+  return value === 'lan' || value === 'tailscale' ? value : 'off';
 }
 
 const COOKIE = 'kkd_session';
@@ -128,7 +128,7 @@ export class MobileServer {
   constructor(options: MobileServerOptions) {
     this.options = options;
     this.port = options.port ?? 3030;
-    this.host = options.host ?? '0.0.0.0';
+    this.host = options.host ?? '127.0.0.1';
     this.session = options.session;
     this.now = options.now ?? Date.now;
     this.pairing = new PairingStore(PairingStore.fileIn(options.dataDir), this.now);

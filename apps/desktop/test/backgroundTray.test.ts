@@ -30,7 +30,7 @@ describe('desktop host preferences', () => {
       replyPersona: 'standard',
       kokoroVoice: 'bm_lewis',
       speechRate: 1,
-      mobileAccess: 'lan',
+      mobileAccess: 'off',
     });
     const next = writeHostPreferences(dir, {
       firstCloseExplained: true,
@@ -67,7 +67,7 @@ describe('background operation honesty', () => {
     expect(main).toContain('reconcileRemindersAfterResume');
     expect(main).toContain('showDesktopQueueConfirmNotification');
     expect(main).toContain('confirmCommandRun');
-    expect(tray).toMatch(/Start (?:KarkeDikha|Jarvis) when I sign in/);
+    expect(tray).toMatch(/Start (?:KarkeDikha|Jarvis|Pandesh) when I sign in/);
   });
 
   it('re-runs task rehydration when a tray-hidden window is reopened, not only at boot', () => {
@@ -76,9 +76,9 @@ describe('background operation honesty', () => {
     expect(showFn).toContain('restoreActiveTask');
   });
 
-  it('tray menu provides Open JARVIS, Mobile Server status, and Quit', () => {
+  it('tray menu provides Open Pandesh, Mobile Server status, and Quit', () => {
     const tray = fs.readFileSync(path.join(__dirname, '../src/host/jarvisTray.ts'), 'utf8');
-    expect(tray).toContain('Open JARVIS');
+    expect(tray).toContain('Open Pandesh');
     expect(tray).toContain('Mobile Server');
     expect(tray).toContain('Quit');
     expect(tray).toContain('isAvailable');

@@ -85,7 +85,7 @@ export class EverydayReminderScheduler {
     try {
       await this.notify({
         id: reminder.id,
-        title: 'Jarvis reminder',
+        title: 'Pandesh reminder',
         body: reminder.title + (reminder.body ? `\n${reminder.body}` : ''),
       });
       await this.markNotified(reminder.id);

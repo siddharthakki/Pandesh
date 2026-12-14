@@ -25,6 +25,9 @@ import {
   resolveBuildIdentity,
   type DesktopBuildIdentity,
 } from './host/desktopBuildIdentity';
+import { buildDiagnosticsZip } from './host/diagnosticsBundle';
+import { createRotatingAppender, maintainLogs } from '../../../core/platform/logRotation';
+import { migrateMobileAccess } from './host/mobileAccessMigration';
 import { googleConnectRefusal, isTestProfile, ownsLoginItem, realDesktopDataDirFromOs, readHostPreferences, TEST_PROFILE_GOOGLE_ENV, windowTitleForProfile, writeHostPreferences } from './host/desktopHostPreferences';
 import { DESKTOP_CHANNELS, type DesktopAppMetadata, type DesktopUpdateStartResult, type DesktopUpdateStatus, type MobilePairingView } from './ipc';
 import {
@@ -113,11 +116,14 @@ const evidenceLogPath = process.env.KARKEDIKHA_DESKTOP_EVIDENCE
 const hostLogPath = process.env.KARKEDIKHA_DESKTOP_HOST_LOG
   ?? path.join(dataDir, 'desktop-host.log');
 
+// Rotate by size (10 MB x 5) and drop logs older than 7 days, once at start; no timer.
+try { maintainLogs([hostLogPath, path.join(dataDir, 'logs', 'core.log'), path.join(dataDir, 'logs', 'chatgpt-connector.log')]); } catch { /* logs are best effort */ }
+const appendHostLog = createRotatingAppender(hostLogPath);
+
 function hostLog(message: string): void {
   const line = `[desktop ${new Date().toISOString()}] ${message}\n`;
   try {
-    fs.mkdirSync(path.dirname(hostLogPath), { recursive: true });
-    fs.appendFileSync(hostLogPath, line, 'utf8');
+    appendHostLog(line);
   } catch {
     // ignore
   }
@@ -280,6 +286,8 @@ let stopAllActive = false;
 let isQuitting = false;
 let isShuttingDown = false;
 let windowHidden = false;
+// Phone access is off for a new install; an install with a paired phone keeps its access (written once).
+try { migrateMobileAccess(dataDir); } catch { /* the default (off) applies */ }
 let prefs = readHostPreferences(dataDir);
 
 function writeWindowState(state: {
@@ -692,7 +700,7 @@ function showDesktopQueueConfirmNotification(input: {  id: string;
   }
   const notification = new Notification({
     title: 'Confirm queued command',
-    body: `${input.title}\nOpen KarkeDikha to Run, Edit, Skip, or Postpone. Silence leaves it waiting.`,
+    body: `${input.title}\nOpen Pandesh to Run, Edit, Skip, or Postpone. Silence leaves it waiting.`,
     silent: false,
   });
   notification.on('click', () => showQueueConfirmFromNotification(input.id));
@@ -734,6 +742,28 @@ function deliverOutboxNotification(input: { id: string; title: string; body: str
   });
 }
 
+/**
+ * Second layer for a window that loads only the bundled page: a link or window.open goes to the system browser (http and
+ * https only, no credentials) and the window itself never navigates away. The main window has its own copy of this with
+ * extra frame rules; this one covers every other window.
+ */
+function lockWebContentsNavigation(wc: Electron.WebContents): void {
+  wc.setWindowOpenHandler(({ url }) => {
+    try { void shell.openExternal(normalizeSafeBrowserUrl(url)); } catch { /* refused links are not opened */ }
+    return { action: 'deny' };
+  });
+  wc.on('will-navigate', (event, url) => {
+    if (url === wc.getURL()) return;
+    event.preventDefault();
+    try { void shell.openExternal(normalizeSafeBrowserUrl(url)); } catch { /* the window never navigates away */ }
+  });
+}
+
+// No <webview> anywhere, whatever a page asks for.
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-attach-webview', (event) => event.preventDefault());
+});
+
 async function ensureMainWindow(): Promise<BrowserWindow> {
   if (window && !window.isDestroyed()) return window;
   const windowTitle = windowTitleForProfile(dataDir, realDesktopDataDirFromOs());
@@ -749,6 +779,9 @@ async function ensureMainWindow(): Promise<BrowserWindow> {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: !packageSmokeMode,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      webviewTag: false,
       spellcheck: false,
       backgroundThrottling: false,
     },
@@ -936,7 +969,7 @@ async function createWindow(): Promise<void> {
     } else if (event.eventType === 'daily_brief_delivered') {
       showDesktopDailyBriefNotification({
         title: event.summary || 'Your daily brief is ready',
-        body: event.text || 'Open KarkeDikha to read it.',
+        body: event.text || 'Open Pandesh to read it.',
       });
     }
     if (
@@ -1014,6 +1047,29 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.getSnapshot, () => session?.snapshot() ?? null);
   ipcMain.handle(DESKTOP_CHANNELS.getAppMetadata, () => appMetadata());
   ipcMain.handle(DESKTOP_CHANNELS.getDiagnosticsReport, () => diagnosticsReport());
+  ipcMain.handle(DESKTOP_CHANNELS.saveDiagnostics, async () => {
+    if (!window) return { saved: false };
+    const stamp = new Date().toISOString().slice(0, 10);
+    const picked = await dialog.showSaveDialog(window, {
+      title: 'Save Pandesh diagnostics',
+      defaultPath: path.join(app.getPath('documents'), `Pandesh-diagnostics-${stamp}.zip`),
+      filters: [{ name: 'Zip file', extensions: ['zip'] }],
+    });
+    if (picked.canceled || !picked.filePath) return { saved: false };
+    const snap = session?.snapshot();
+    let dashboard: Record<string, unknown> | null = null;
+    try { dashboard = session ? await session.getDashboard() : null; } catch { dashboard = null; }
+    const zip = buildDiagnosticsZip({
+      report: diagnosticsReport(),
+      identity: currentBuildIdentity(),
+      coreHealth: { state: snap?.coreState ?? null, detail: snap?.coreDetail ?? null, version: liveCoreVersion(), modelServerReachable: snap?.modelServerReachable ?? null },
+      dashboard,
+      logs: [{ name: 'desktop-host.log', file: hostLogPath }, { name: 'core.log', file: path.join(dataDir, 'logs', 'core.log') }],
+    });
+    fs.writeFileSync(picked.filePath, zip);
+    hostLog('diagnostics bundle saved by the person');
+    return { saved: true, path: picked.filePath };
+  });
   ipcMain.handle(DESKTOP_CHANNELS.pickFolder, async () => {
     if (!window || !session) return null;
     const result = await dialog.showOpenDialog(window, {
@@ -1639,9 +1695,9 @@ function registerIpc(): void {
     if (!session) throw new Error('desktop session is not started');
     if (!window) throw new Error('desktop window is not available');
     const exported = await session.exportConversationMarkdown(String(conversationId ?? ''));
-    const safeTitle = exported.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').slice(0, 80) || 'Jarvis conversation';
+    const safeTitle = exported.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').slice(0, 80) || 'Pandesh conversation';
     const choice = await dialog.showSaveDialog(window, {
-      title: 'Export Jarvis conversation',
+      title: 'Export Pandesh conversation',
       defaultPath: `${safeTitle}.md`,
       filters: [{ name: 'Markdown', extensions: ['md'] }],
     });
@@ -2093,10 +2149,14 @@ function registerIpc(): void {
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: !packageSmokeMode,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        webviewTag: false,
         spellcheck: false,
       },
     });
     attachStandardContextMenu(popoutWindow);
+    lockWebContentsNavigation(popoutWindow.webContents);
     popoutWindow.on('closed', () => {
       popoutWindow = undefined;
       sendToRenderer(DESKTOP_CHANNELS.event, {

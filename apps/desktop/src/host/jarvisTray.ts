@@ -68,7 +68,7 @@ export class JarvisTrayController {
     if (this.tray && !this.tray.isDestroyed()) return this.tray;
     try {
       this.tray = new Tray(trayIcon());
-      this.tray.setToolTip('JARVIS');
+      this.tray.setToolTip('Pandesh');
       this.tray.on('double-click', () => this.handlers.openJarvis());
       this.tray.on('click', () => this.handlers.openJarvis());
       this.rebuildMenu();
@@ -104,7 +104,7 @@ export class JarvisTrayController {
         : { label: 'Stop everything', click: () => { void this.handlers.stopEverything(); } },
       { type: 'separator' },
       {
-        label: 'Open JARVIS',
+        label: 'Open Pandesh',
         click: () => this.handlers.openJarvis(),
       },
       {
@@ -132,7 +132,7 @@ export class JarvisTrayController {
       },
       { type: 'separator' },
       {
-        label: 'Start KarkeDikha when I sign in',
+        label: 'Start Pandesh when I sign in',
         type: 'checkbox',
         checked: s.openAtLogin,
         click: (item) => this.handlers.setOpenAtLogin(item.checked),
@@ -144,7 +144,7 @@ export class JarvisTrayController {
       },
     ]);
     this.tray.setContextMenu(menu);
-    const parts = ['JARVIS'];
+    const parts = ['Pandesh'];
     if (s.stopped) parts.push('STOPPED');
     if (s.windowHidden) parts.push('running in background');
     if (s.mobileServerStatus) parts.push(s.mobileServerStatus);

@@ -51,7 +51,7 @@ const DEFAULTS: DesktopHostPreferences = {
   replyPersona: 'standard',
   kokoroVoice: 'bm_lewis',
   speechRate: 1,
-  mobileAccess: 'lan',
+  mobileAccess: 'off',
 };
 
 /**
@@ -120,7 +120,7 @@ export function readHostPreferences(dataDir: string): DesktopHostPreferences {
       replyPersona: raw.replyPersona === 'butler' ? 'butler' : 'standard',
       kokoroVoice: parseKokoroVoice(raw.kokoroVoice),
       speechRate: raw.speechRate === undefined ? 1 : parseSpeechRate(raw.speechRate),
-      mobileAccess: raw.mobileAccess === 'off' || raw.mobileAccess === 'tailscale' ? raw.mobileAccess : 'lan',
+      mobileAccess: raw.mobileAccess === 'lan' || raw.mobileAccess === 'tailscale' ? raw.mobileAccess : 'off',
     };
   } catch {
     return { ...DEFAULTS };
