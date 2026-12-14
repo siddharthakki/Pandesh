@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createOperatorCapabilityAdapter, namedControlForLook, freshDocumentTitle, routineStepRefusal, stepsOf, describeStep } from '../runtime/operatorCapability';
+import { createOperatorCapabilityAdapter, elementAtPoint, freshDocumentTitle, routineStepRefusal, stepsOf, describeStep } from '../runtime/operatorCapability';
 import { changedBox, checkLooksLike, changedFraction, cropImage, decodePng, encodePng, enlargeImage, locateTarget, parseJsonObject, shrinkImage, type Rgba } from '../runtime/visualTarget';
 import type { ImageInspector } from '../runtime/localVisionInspector';
 
@@ -130,17 +130,20 @@ describe('an app whose window shows only its own name (Character Map, run v1 202
   });
 });
 
-describe('UI Automation before vision (run v3 2026-12-14: a named swatch described by its look)', () => {
-  const els = [{ role: 'ListItem', label: 'Yellow' }, { role: 'ListItem', label: 'Light yellow' }, { role: 'Button', label: 'Fill' }, { role: 'Pane', label: 'scrollViewer' }, { role: 'Button' }];
-  it('uses the one control whose whole name the description mentions, the longest name first', () => {
-    expect(namedControlForLook('the pure yellow colour swatch in the palette', els)).toEqual({ name: 'Yellow', role: 'listitem' });
-    expect(namedControlForLook('the light-yellow swatch', els)).toEqual({ name: 'Light yellow', role: 'listitem' });
+describe('vision chooses, UI Automation clicks (runs v2/v3 2026-12-14)', () => {
+  const els = [
+    { role: 'Pane', label: 'scrollViewer', frame: { x: 0, y: 100, w: 3000, h: 1200 }, element_token: 's1:0' },
+    { role: 'List', frame: { x: 1150, y: 75, w: 250, h: 80 }, element_token: 's1:1' },
+    { role: 'ListItem', label: 'Yellow', frame: { x: 1276, y: 80, w: 24, h: 24 }, element_token: 's1:2' },
+    { role: 'Button', frame: { x: 1534, y: 96, w: 40, h: 40 }, element_token: 's1:3' },
+  ];
+  it('finds the smallest actionable control under the point, named or not', () => {
+    expect(elementAtPoint(els, 1288, 92)?.label).toBe('Yellow');
+    expect(elementAtPoint(els, 1550, 110)?.element_token).toBe('s1:3');
   });
-  it('leaves unnamed icons, canvas spots and ties to vision', () => {
-    expect(namedControlForLook('the stacked sheets icon right of Copilot', els)).toBeNull();
-    expect(namedControlForLook('the green square on the canvas', els)).toBeNull();
-    expect(namedControlForLook('the yellowish blob', els)).toBeNull();
-    expect(namedControlForLook('Save next to File', [{ role: 'Button', label: 'Save' }, { role: 'MenuItem', label: 'File' }])).toBeNull();
+  it('a canvas spot or a container is no control: pixels then', () => {
+    expect(elementAtPoint(els, 800, 600)).toBeNull();
+    expect(elementAtPoint(els, 1160, 140)).toBeNull();
   });
 });
 
@@ -159,7 +162,7 @@ describe('steps described by their look', () => {
  * A fake cua-driver for one app window (pid 5150, window 88, 800x600 at screen 100,50). Its captures are real PNG files: a red
  * square at (400, 300) before the click; after a click the square turns blue (or, with opts.dialog, a dialog window opens).
  */
-function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: boolean; ignoresBackground?: boolean } = {}) {
+function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: boolean; ignoresBackground?: boolean; uiaButton?: boolean } = {}) {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const win = { window_id: 88, pid: 5150, app_name: 'CustomApp.exe', title: 'Untitled - CustomApp', z_index: 3, bounds: { x: 100, y: 50, width: 800, height: 600 } };
   const dlg = { window_id: 99, pid: 5150, app_name: 'CustomApp.exe', title: 'CustomApp', z_index: 5, bounds: { x: 300, y: 200, width: 300, height: 150 } };
@@ -182,11 +185,13 @@ function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: 
           fs.writeFileSync(args.screenshot_out_file, encodePng(pic));
           return { text: '', structured: { screenshot_width: pic.width, screenshot_height: pic.height, window_bounds: Number(args.window_id) === 99 ? dlg.bounds : win.bounds, capture_id: `cap${calls.length}` }, isError: false };
         }
+        if (args.tree_format === 'elements' && opts.uiaButton) return { text: '', structured: { elements: [{ role: 'Button', frame: { x: 490, y: 340, w: 20, h: 20 }, element_token: 's00000009:4' }] }, isError: false };
         return { text: '', structured: { tree_markdown: Number(args.window_id) === 99 ? '- Window "CustomApp"' : '- Window "Untitled - CustomApp"\n  - Pane' }, isError: false };
       }
       if (name === 'run_steps') {
         const step = (args.steps as Array<{ tool: string; args: Record<string, unknown> }>)[0];
         if (step.tool === 'click' && step.args.name && opts.noSuchName) return { text: '', structured: { ok: false, steps: [{ index: 0, ok: false, message: `no element "${String(step.args.name)}" in window 88` }] }, isError: false };
+        if (step.tool === 'click' && step.args.element_token) clicked = true;
         if (step.tool === 'click' && step.args.x !== undefined && (!opts.ignoresBackground || step.args.delivery_mode === 'foreground')) clicked = true;
         return { text: '', structured: { ok: true, steps: [{ index: 0, ok: true }] }, isError: false };
       }
@@ -247,7 +252,18 @@ describe('operate_act: capture, look, click inside the authorized window, look a
     const r = await a.run(call('operate_act', { app: 'customapp', steps: [{ action: 'click', look: 'the red square' }] }), ctx);
     expect(r.status).toBe('failed');
     expect(r.output).toMatch(/covered by another window \("Someone else"\)/);
+    expect(r.output).toMatch(/do not move, minimize or close it/);
     expect(clicks(d)).toHaveLength(0);
+  });
+
+  it('a covered point on a UI Automation control is clicked through UIA, never by pixels', async () => {
+    const { a, d } = await opened({ covered: true, uiaButton: true });
+    const r = await a.run(call('operate_act', { app: 'customapp', steps: [{ action: 'click', look: 'the red square' }] }), ctx);
+    expect(r.status).toBe('succeeded');
+    expect(clicks(d)).toHaveLength(0);
+    const uia = d.calls.filter((c) => c.name === 'run_steps' && (c.args.steps as Array<{ args: Record<string, unknown> }>)[0].args.element_token === 's00000009:4');
+    expect(uia).toHaveLength(1);
+    expect(r.verification!.checks.find((x) => x.name === 'the point is on a UI Automation control')?.detail).toMatch(/Button \(no name\)/);
   });
 
   it('in operate_act, a target the model sees as sending is sent to operate_send, unclicked', async () => {

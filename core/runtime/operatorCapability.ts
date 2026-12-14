@@ -71,19 +71,15 @@ export function nearestExactRole(message: string): string | null {
 }
 
 /**
- * UI Automation before vision: the one actionable control whose whole name the look description mentions ("the pure yellow
- * colour swatch" → ListItem "Yellow"; run v3 2026-12-14, the model described a named swatch and the vision click missed).
- * The longest mentioned name wins; two controls with that name, or none, leave it to vision.
+ * The actionable UI Automation element under a screen point that vision chose (the smallest one), named or not. Vision picks
+ * the target; UIA then clicks it through its own invoke, bound to the window and immune to other windows on top (runs v2/v3
+ * 2026-12-14: a WinUI toggle ignored background pixel clicks; the Claude window covered Paint's canvas).
  */
-export function namedControlForLook(look: string, elements: Array<{ role?: string; label?: string }>): { name: string; role: string } | null {
-  const text = ` ${look.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
-  const hits = elements.filter((e) => ACTIONABLE_ROLE.test(String(e.role ?? '')) && String(e.label ?? '').trim().length >= 3)
-    .map((e) => ({ name: String(e.label).trim(), role: String(e.role).toLowerCase(), key: ` ${String(e.label).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} ` }))
-    .filter((e) => e.key.trim() && text.includes(e.key));
-  if (!hits.length) return null;
-  const longest = Math.max(...hits.map((h) => h.key.length));
-  const best = hits.filter((h) => h.key.length === longest);
-  return best.length === 1 ? { name: best[0].name, role: best[0].role } : null;
+export function elementAtPoint<T extends { role?: string; frame?: { x: number; y: number; w: number; h: number }; element_token?: string }>(elements: T[], sx: number, sy: number): T | null {
+  const hits = elements.filter((e) => e.element_token && e.frame && e.frame.w > 0 && e.frame.h > 0 && e.frame.w * e.frame.h <= 160 * 160
+    && /^(?:menuitem|button|splitbutton|tabitem|listitem|checkbox|radiobutton|hyperlink|link|treeitem|combobox)$/i.test(String(e.role ?? ''))
+    && sx >= e.frame.x && sx < e.frame.x + e.frame.w && sy >= e.frame.y && sy < e.frame.y + e.frame.h);
+  return hits.sort((a, b) => a.frame!.w * a.frame!.h - b.frame!.w * b.frame!.h)[0] ?? null;
 }
 
 export function ambiguousActionableRole(message: string): string | null {
@@ -1170,7 +1166,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const covering = all.find((w) => Number(w.window_id) !== Number(win.window_id) && !w.minimized && String(w.title ?? '').trim() !== '' && w.bounds
       && mine?.z_index != null && w.z_index != null && Number(w.z_index) > Number(mine.z_index)
       && sx >= w.bounds.x && sx < w.bounds.x + w.bounds.width && sy >= w.bounds.y && sy < w.bounds.y + w.bounds.height);
-    if (covering) return fail(`that point of ${g.app}'s window is covered by another window ("${String(covering.title ?? '').slice(0, 60)}"), so a click could land there; nothing was clicked`, model);
+    const els = ((await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_screenshot: false, tree_format: 'elements', max_elements: 600, timeout_ms: 5000 }, signal)).structured.elements ?? []) as Array<{ role?: string; label?: string; frame?: { x: number; y: number; w: number; h: number }; element_token?: string }>;
+    const hit = elementAtPoint(els, sx, sy);
+    if (hit) checks.push({ name: 'the point is on a UI Automation control', ok: true, detail: `${hit.role}${hit.label ? ` "${hit.label}"` : ' (no name)'}: clicked through UI Automation` });
+    // A pixel click under another window could land in it. A UI Automation control is clicked through UIA, which stays in
+    // this window. Pandesh never moves the other window (run v3b: the model minimized the user's Claude window to get past this).
+    if (covering && !hit) return fail(`that point of ${g.app}'s window is covered by another window ("${String(covering.title ?? '').slice(0, 60)}"), so a click could land there; nothing was clicked. That window is the user's: do not move, minimize or close it; ask the user to move it, then try again`, model);
     checks.push({ name: 'the point is inside the authorized window', ok: true, detail: `(${loc.x}, ${loc.y}) of ${W}x${H} in "${String(win.title ?? '')}" (pid ${g.pid}, window ${win.window_id})` });
     // The click, then a fresh observation: which window is in front, what changed in the pixels. A background click that
     // changed nothing at all is a verified no-op (run v2 2026-12-14: Paint's Layers toggle ignored it five times while the
@@ -1179,12 +1180,14 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     let changeText = 'the window could not be captured again';
     let changed = false;
     let newFront: WindowRow | null = null;
-    for (const mode of ['background', 'foreground'] as const) {
-      const args = { x: loc.x, y: loc.y, ...(mode === 'background' && cap.structured.capture_id ? { capture_id: cap.structured.capture_id } : {}), ...(mode === 'foreground' ? { delivery_mode: 'foreground' } : {}) };
-      const r = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, ...(mode === 'background' ? { foreground_fallback: true } : {}), steps: [{ tool: 'click', args }] }, signal, 60_000);
+    for (const mode of (hit ? ['element', 'foreground'] : ['background', 'foreground']) as Array<'element' | 'background' | 'foreground'>) {
+      // Under another window only the UIA click is safe: no pixel retry.
+      if (mode === 'foreground' && covering) break;
+      const args = mode === 'element' ? { element_token: hit!.element_token } : { x: loc.x, y: loc.y, ...(mode === 'background' && cap.structured.capture_id ? { capture_id: cap.structured.capture_id } : {}), ...(mode === 'foreground' ? { delivery_mode: 'foreground' } : {}) };
+      const r = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, ...(mode !== 'foreground' ? { foreground_fallback: true } : {}), steps: [{ tool: 'click', args }] }, signal, 60_000);
       const report = ((r.structured.steps ?? []) as Array<{ ok?: boolean; message?: string }>)[0];
       const delivered = !r.isError && r.structured.ok !== false && report?.ok !== false;
-      checks.push({ name: mode === 'background' ? 'the click was delivered' : 'the click was sent again in the foreground', ok: delivered, ...(delivered ? {} : { detail: String(report?.message ?? r.text).slice(0, 200) }) });
+      checks.push({ name: mode !== 'foreground' ? 'the click was delivered' : 'the click was sent again in the foreground', ok: delivered, ...(delivered ? {} : { detail: String(report?.message ?? r.text).slice(0, 200) }) });
       if (!delivered) return fail(`the click was not delivered: ${String(report?.message ?? r.text).slice(0, 200)}`, model);
       await new Promise((res) => setTimeout(res, 800));
       const front = await liveWindow(g, signal);
@@ -1202,7 +1205,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       }
       if (newFront) changeText = `a new window is in front now: "${String(newFront.title ?? '')}"`;
       if (changed || !(ac && !ac.isError)) break;
-      if (mode === 'background') checks.push({ name: 'the background click changed nothing', ok: true, detail: changeText });
+      if (mode !== 'foreground') checks.push({ name: 'the background click changed nothing', ok: true, detail: changeText });
     }
     if (checks.some((c) => c.name === 'the click was sent again in the foreground')) changeText += ' (the background click changed nothing, so it was clicked again in the foreground)';
     checks.push({ name: 'the window changed after the click', ok: changed, detail: changeText });
@@ -1483,16 +1486,6 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       }
       // A click described by how it looks, with no control named: found by the vision model in the window, then checked.
       if (steps[i].action === 'click' && steps[i].look && !steps[i].name) {
-        const els = ((await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_screenshot: false, tree_format: 'elements', max_elements: 400, timeout_ms: 4000 }, ctx?.signal)).structured.elements ?? []) as Array<{ role?: string; label?: string }>;
-        const named = namedControlForLook(steps[i].look!, els);
-        if (named) {
-          const r = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [{ tool: 'click', args: { name: named.name, role: named.role } }] }, ctx?.signal, 60_000);
-          if (!r.isError && r.structured.ok !== false) {
-            lines.push(`done: click ${named.role} "${named.name}" (UI Automation names it; the look "${steps[i].look}" mentions it, so no vision was needed)`);
-            observed = r.structured.observation ? JSON.stringify(r.structured.observation).slice(0, 4000) : r.text.slice(-4000);
-            continue;
-          }
-        }
         const v = await visualClick(g, win, steps[i].look!, steps[i].expect, sending, ctx?.signal);
         noteVisual(v);
         lines.push(v.line);
