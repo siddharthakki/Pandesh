@@ -1,0 +1,401 @@
+/**
+ * Blender, driven headless through its Python API (owner brief 2026-12-14: "complete creative application control, from
+ * understanding your idea to delivering a finished, editable artifact").
+ *
+ * blender_run       a list of operations (data, never code) on a .blend project in the selected folder: create and edit
+ *                   objects, materials and textures, lights, camera, keyframes, render settings, renders and exports. The
+ *                   project is saved before anything long runs, then Core reopens the SAVED file (and every exported file)
+ *                   in a separate Blender process and checks each requested object, material, keyframe, render and export.
+ * blender_inspect   reads a .blend / .glb / .gltf / .obj / .fbx / .stl and reports what is in it (read-only).
+ * blender_resume_jobs  finishes an animation render that was interrupted (a stop, a crash, a Core restart): frames already
+ *                   on disk are kept, the rest are rendered, the preview video is assembled and checked.
+ *
+ * Blender runs as a background process (no window). A stop ends it and its children by process id.
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { createSanitizedChildEnvironment } from '../security/childEnvironment';
+import { BLENDER_WORKER_PY } from './blenderWorker';
+import type { GovernedCapabilityAdapter } from './governedCapability';
+import type { ModelToolCall } from './modelBackend';
+import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
+
+type Op = Record<string, unknown> & { op: string };
+export interface WorkerRequest { open?: string | null; ops: Op[]; save?: string | null; inspect?: boolean }
+export interface SceneObject { name: string; type: string; location?: number[]; dimensions?: number[]; vertices?: number; faces?: number; materials?: Array<{ name: string; base_color?: number[]; textures?: Array<{ name: string; size: number[]; packed: boolean }> }>; uv?: boolean; keyframes?: number[]; constraints?: string[]; parent?: string }
+export interface SceneInfo { objects: SceneObject[]; camera: string | null; frame_start: number; frame_end: number; fps: number; engine: string; resolution: number[]; file: string | null }
+export interface WorkerResult {
+  ok: boolean;
+  ops: Array<{ op: string; ok: boolean; detail: string }>;
+  saved: string | null;
+  scene: SceneInfo | null;
+  error: string | null;
+  files: Record<string, { mean?: number; std?: number; bytes?: number }>;
+  render?: { folder: string; frame_start: number; frame_end: number; fps: number; rendered: number; kept: number };
+}
+export type RunWorker = (request: WorkerRequest, signal?: AbortSignal, timeoutMs?: number) => Promise<WorkerResult>;
+
+export const BLENDER_OPS = ['new_scene', 'add_object', 'transform', 'delete', 'duplicate', 'modifier', 'mesh_edit', 'material', 'light', 'camera', 'world', 'timeline', 'keyframe', 'turntable', 'render_settings', 'render_still', 'render_animation', 'export', 'import'] as const;
+/** The fields of an op that name a file or folder: resolved against the selected folder and kept inside it. */
+const PATH_FIELDS: Record<string, string[]> = { render_still: ['output'], render_animation: ['output_dir', 'video'], export: ['path'], import: ['path'], material: ['image'] };
+/** Read-only inputs (a texture, a model to import) may also come from Pandesh's own generated images. */
+const INPUT_FIELDS = new Set(['import.path', 'material.image']);
+const MAX_OPS = 80;
+const RUN_TIMEOUT_MS = 30 * 60_000;
+
+const CANDIDATES = ['D:\\ai_tools\\Blender\\blender.exe', 'C:\\Program Files\\Blender Foundation\\Blender\\blender.exe'];
+/** The Blender executable: KARKEDIKHA_BLENDER_BIN, a known install, or the newest under Program Files\Blender Foundation. */
+export function findBlender(env: NodeJS.ProcessEnv = process.env, exists: (p: string) => boolean = (p) => fs.existsSync(p)): string | null {
+  const set = env.KARKEDIKHA_BLENDER_BIN?.trim();
+  if (set && exists(set)) return set;
+  for (const c of CANDIDATES) if (exists(c)) return c;
+  const base = 'C:\\Program Files\\Blender Foundation';
+  try { for (const d of fs.readdirSync(base).sort().reverse()) { const p = path.join(base, d, 'blender.exe'); if (exists(p)) return p; } } catch { /* none */ }
+  return null;
+}
+
+function killTree(pid: number): void {
+  if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+  else { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+}
+
+/** Runs the worker in a fresh background Blender; the request, result and worker live in a temporary folder removed after. */
+export function blenderWorkerRunner(bin: string): RunWorker {
+  return (request, signal, timeoutMs = RUN_TIMEOUT_MS) => new Promise<WorkerResult>((resolve, reject) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-blender-'));
+    const worker = path.join(dir, 'worker.py'); const req = path.join(dir, 'request.json'); const res = path.join(dir, 'result.json');
+    fs.writeFileSync(worker, BLENDER_WORKER_PY); fs.writeFileSync(req, JSON.stringify(request));
+    const child = spawn(bin, ['--background', '--factory-startup', '--python-exit-code', '1', '--python', worker, '--', req, res], { windowsHide: true, env: createSanitizedChildEnvironment() });
+    let tail = '';
+    const keep = (d: Buffer) => { tail = (tail + d.toString('utf8')).slice(-4000); };
+    child.stdout?.on('data', keep); child.stderr?.on('data', keep);
+    const stop = (why: string) => { if (child.pid) killTree(child.pid); finish(new Error(why)); };
+    const onAbort = () => stop('cancelled');
+    const timer = setTimeout(() => stop(`Blender did not finish within ${Math.round(timeoutMs / 60_000)} minutes`), timeoutMs);
+    signal?.addEventListener('abort', onAbort);
+    let done = false;
+    function finish(err: Error | null, value?: WorkerResult) {
+      if (done) return; done = true;
+      clearTimeout(timer); signal?.removeEventListener('abort', onAbort);
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+      if (err) reject(err); else resolve(value!);
+    }
+    child.on('error', (e) => finish(e));
+    child.on('close', (code) => {
+      if (done) return;
+      let parsed: WorkerResult | null = null;
+      try { parsed = JSON.parse(fs.readFileSync(res, 'utf8')) as WorkerResult; } catch { /* no result */ }
+      if (parsed) finish(null, parsed);
+      else finish(new Error(`Blender ended (exit ${code}) without a result: ${tail.replace(/\s+/g, ' ').slice(-600)}`));
+    });
+  });
+}
+
+function sha256(file: string): string { return createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
+
+/** Paths in the ops, made absolute against the selected folder and kept inside the allowed folders. Returns an error text or null. */
+export function resolveOpPaths(ops: Op[], cwd: string, roots: string[], inputRoots: string[]): string | null {
+  const inside = (p: string, list: string[]) => { const f = path.resolve(p).toLowerCase(); return list.some((r) => { const R = path.resolve(r).toLowerCase(); return f === R || f.startsWith(R + path.sep); }); };
+  for (const o of ops) {
+    for (const field of PATH_FIELDS[o.op] ?? []) {
+      const raw = o[field];
+      if (raw === undefined || raw === null || raw === '') continue;
+      if (typeof raw !== 'string') return `${o.op}.${field} must be a path`;
+      const full = path.resolve(cwd, raw);
+      const allowed = INPUT_FIELDS.has(`${o.op}.${field}`) ? [...roots, ...inputRoots] : roots;
+      if (!inside(full, allowed)) return `${o.op}.${field} ${full} is outside the selected folder (${roots[0]})`;
+      o[field] = full;
+    }
+  }
+  return null;
+}
+
+interface Check { name: string; ok: boolean; detail?: string }
+
+export function ffprobeSeconds(ffprobe: string, file: string): number | null {
+  const r = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', file], { windowsHide: true, encoding: 'utf8', timeout: 30_000 });
+  const n = Number(String(r.stdout ?? '').trim());
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** Assembles frame_####.png into an H.264 mp4 at the scene's frame rate. Returns an error text or null. */
+export function assembleVideo(ffmpeg: string, render: NonNullable<WorkerResult['render']>, video: string, signal?: AbortSignal): string | null {
+  if (signal?.aborted) return 'cancelled';
+  fs.mkdirSync(path.dirname(video), { recursive: true });
+  const r = spawnSync(ffmpeg, ['-y', '-v', 'error', '-framerate', String(render.fps), '-start_number', String(render.frame_start), '-i', path.join(render.folder, 'frame_%04d.png'),
+    '-frames:v', String(render.frame_end - render.frame_start + 1), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', video], { windowsHide: true, encoding: 'utf8', timeout: 10 * 60_000 });
+  return r.status === 0 && fs.existsSync(video) ? null : `ffmpeg could not make ${video}: ${String(r.stderr ?? '').slice(-300)}`;
+}
+
+/**
+ * What the request asked for, checked against the project as it is on disk after the run (read back in a separate
+ * Blender process) and against the files the run wrote. Exported for tests.
+ */
+export function checkRun(ops: Op[], run: WorkerResult, saved: SceneInfo | null, extra: { reimports: Record<string, SceneInfo | string>; videos: Record<string, number | string> }): Check[] {
+  const checks: Check[] = [];
+  const objs = new Map((saved?.objects ?? []).map((o) => [o.name, o]));
+  const deleted = new Set(ops.filter((o) => o.op === 'delete').map((o) => String(o.object)));
+  for (const o of ops) {
+    if ((o.op === 'add_object' || o.op === 'duplicate') && o.name && !deleted.has(String(o.name))) {
+      const hit = objs.get(String(o.name));
+      checks.push({ name: `${String(o.name)} is in the saved project`, ok: Boolean(hit), ...(hit?.vertices !== undefined ? { detail: `${hit.vertices} vertices, ${hit.faces} faces` } : {}) });
+    }
+    if (o.op === 'delete') checks.push({ name: `${String(o.object)} is gone from the saved project`, ok: !objs.has(String(o.object)) });
+    if (o.op === 'material' && o.object) {
+      const hit = objs.get(String(o.object));
+      const mats = hit?.materials ?? [];
+      const want = String(o.name ?? `${String(o.object)}_material`);
+      const m = mats.find((x) => x.name === want);
+      checks.push({ name: `${String(o.object)} has material ${want}`, ok: Boolean(m), ...(m?.base_color ? { detail: `base colour ${m.base_color.join(', ')}` } : {}) });
+      if (o.image) checks.push({ name: `${String(o.object)} carries the texture ${path.basename(String(o.image))}, packed into the project`, ok: Boolean(m?.textures?.some((t) => t.packed && t.size[0] > 0)), ...(m?.textures?.[0] ? { detail: `${m.textures[0].size.join('x')}` } : {}) });
+    }
+    if (o.op === 'keyframe' && o.object) {
+      const hit = objs.get(String(o.object));
+      checks.push({ name: `${String(o.object)} has a keyframe at frame ${Number(o.frame)}`, ok: Boolean(hit?.keyframes?.includes(Number(o.frame))) });
+    }
+    if (o.op === 'turntable') checks.push({ name: 'the camera moves (a keyframed pivot)', ok: Boolean(saved?.objects.some((x) => x.name.startsWith('CameraPivot') && (x.keyframes?.length ?? 0) >= 2)) });
+    if (o.op === 'timeline' && saved) {
+      const fps = Number(o.fps ?? 24);
+      const okFps = saved.fps === fps;
+      const okLen = o.seconds === undefined || Math.abs((saved.frame_end - saved.frame_start + 1) / saved.fps - Number(o.seconds)) < 0.05;
+      checks.push({ name: `timeline ${o.seconds !== undefined ? `${Number(o.seconds)} s ` : ''}at ${fps} fps`, ok: okFps && okLen, detail: `frames ${saved.frame_start}-${saved.frame_end} at ${saved.fps} fps` });
+    }
+    if (o.op === 'render_still') {
+      const f = String(o.output); const st = run.files[f] ?? run.files[path.resolve(f)];
+      const exists = fs.existsSync(f);
+      checks.push({ name: `render ${path.basename(f)} is on disk and not blank`, ok: exists && (st?.std ?? 0) > 0.004, detail: exists ? `${fs.statSync(f).size} bytes, brightness spread ${st?.std ?? '?'}` : 'missing' });
+    }
+    if (o.op === 'render_animation' && run.render) {
+      const r = run.render; const want = r.frame_end - r.frame_start + 1;
+      const have = fs.existsSync(r.folder) ? fs.readdirSync(r.folder).filter((n) => /^frame_\d{4}\.png$/.test(n)).length : 0;
+      checks.push({ name: `${want} animation frames on disk`, ok: have >= want, detail: `${have} in ${r.folder} (${r.rendered} rendered now, ${r.kept} kept)` });
+      const blank = Object.entries(run.files).filter(([k, v]) => k.startsWith(r.folder) && (v.std ?? 1) <= 0.004).map(([k]) => path.basename(k));
+      checks.push({ name: 'first and last frames are not blank', ok: blank.length === 0, ...(blank.length ? { detail: `blank: ${blank.join(', ')}` } : {}) });
+      if (o.video) {
+        const v = extra.videos[String(o.video)];
+        const seconds = want / r.fps;
+        checks.push({ name: `preview video ${path.basename(String(o.video))} lasts ${seconds.toFixed(2)} s`, ok: typeof v === 'number' && Math.abs(v - seconds) < 0.2, detail: typeof v === 'number' ? `${v.toFixed(2)} s measured by ffprobe` : String(v ?? 'not made') });
+      }
+    }
+    if (o.op === 'export' && !o.each) {
+      const f = String(o.path); const back = extra.reimports[f];
+      const exists = fs.existsSync(f);
+      checks.push({ name: `${path.basename(f)} exported`, ok: exists && fs.statSync(f).size > 0, detail: exists ? `${fs.statSync(f).size} bytes, SHA-256 ${sha256(f).slice(0, 16)}…` : 'missing' });
+      if (back !== undefined) {
+        const meshes = typeof back === 'string' ? [] : back.objects.filter((x) => x.type === 'MESH');
+        const sourceMeshes = (saved?.objects ?? []).filter((x) => x.type === 'MESH' && (!Array.isArray(o.objects) || (o.objects as unknown[]).includes(x.name)));
+        checks.push({ name: `${path.basename(f)} reopens with its geometry`, ok: meshes.length > 0, detail: typeof back === 'string' ? back : `${meshes.length} mesh(es): ${meshes.map((m) => `${m.name} ${m.vertices} vertices`).join(', ').slice(0, 200)}` });
+        const wantMats = sourceMeshes.some((m) => (m.materials ?? []).length > 0) && /\.(?:glb|gltf|fbx|obj)$/i.test(f);
+        if (wantMats) checks.push({ name: `${path.basename(f)} reopens with its materials`, ok: meshes.some((m) => (m.materials ?? []).length > 0) });
+        const wantTex = sourceMeshes.some((m) => (m.materials ?? []).some((x) => (x.textures ?? []).length)) && /\.(?:glb|gltf)$/i.test(f);
+        if (wantTex) checks.push({ name: `${path.basename(f)} reopens with its textures`, ok: meshes.some((m) => (m.materials ?? []).some((x) => (x.textures ?? []).length)) });
+      }
+    }
+    if (o.op === 'export' && o.each) {
+      const folder = String(o.path);
+      const files = fs.existsSync(folder) ? fs.readdirSync(folder).filter((n) => n.toLowerCase().endsWith(`.${String(o.format ?? 'glb').toLowerCase()}`)) : [];
+      checks.push({ name: `one ${String(o.format ?? 'glb')} file per object in ${path.basename(folder)}`, ok: files.length > 0, detail: `${files.length} file(s)` });
+    }
+  }
+  return checks;
+}
+
+function describeScene(s: SceneInfo | null): string {
+  if (!s) return 'the scene could not be read';
+  const objs = s.objects.map((o) => `${o.name} (${o.type.toLowerCase()}${o.vertices !== undefined ? `, ${o.vertices} vertices` : ''}${o.materials?.length ? `, material ${o.materials.map((m) => m.name + (m.textures?.length ? ' + texture' : '')).join('/')}` : ''}${o.keyframes?.length ? `, keyframes ${o.keyframes.slice(0, 6).join(',')}` : ''})`);
+  return `${objs.length} objects: ${objs.join('; ').slice(0, 1500)}. Camera ${s.camera ?? 'none'}; frames ${s.frame_start}-${s.frame_end} at ${s.fps} fps; ${s.engine} ${s.resolution.join('x')}`;
+}
+
+interface Job { id: string; project: string; ops: Op[]; videos: string[]; status: 'running' | 'done' | 'failed' | 'gave_up'; attempts: number; startedAt: string; finishedAt?: string; detail?: string }
+
+export interface BlenderCapabilityOptions {
+  dataDir: string;
+  blenderBin?: string | null;
+  ffmpegBin?: string;
+  ffprobeBin?: string;
+  /** Tests replace the Blender process. */
+  runWorker?: RunWorker;
+  /** A local vision model's look at a render (one sentence); optional. */
+  inspectImage?: (input: { path: string; question: string }) => Promise<{ ok: boolean; answer?: string; reason?: string }>;
+}
+
+function failure(output: string, category: string): ToolExecutionResult { return { status: 'failed', exitCode: 1, output, resultCategory: category }; }
+
+export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions): GovernedCapabilityAdapter {
+  const bin = options.blenderBin === undefined ? findBlender() : options.blenderBin;
+  const runWorker = options.runWorker ?? (bin ? blenderWorkerRunner(bin) : null);
+  const ffmpeg = options.ffmpegBin ?? 'ffmpeg';
+  const ffprobe = options.ffprobeBin ?? 'ffprobe';
+  const jobsFile = path.join(options.dataDir, 'blender-jobs.json');
+  const imagesRoot = path.join(options.dataDir, 'comfyui-output');
+  const readJobs = (): Job[] => { try { return JSON.parse(fs.readFileSync(jobsFile, 'utf8')) as Job[]; } catch { return []; } };
+  const writeJobs = (jobs: Job[]) => { fs.mkdirSync(path.dirname(jobsFile), { recursive: true }); fs.writeFileSync(jobsFile, JSON.stringify(jobs.slice(-50), null, 1)); };
+  const updateJob = (id: string, patch: Partial<Job>) => writeJobs(readJobs().map((j) => (j.id === id ? { ...j, ...patch } : j)));
+
+  /** After a run: read the saved project back, reopen each export, assemble and measure each preview video. */
+  async function verify(ops: Op[], run: WorkerResult, signal?: AbortSignal): Promise<{ saved: SceneInfo | null; checks: Check[]; videos: Record<string, number | string> }> {
+    let saved: SceneInfo | null = null;
+    if (run.saved) {
+      try { saved = (await runWorker!({ open: run.saved, ops: [], inspect: true }, signal, 5 * 60_000)).scene; } catch { saved = null; }
+    }
+    const reimports: Record<string, SceneInfo | string> = {};
+    for (const o of ops.filter((x) => x.op === 'export' && !x.each).slice(0, 6)) {
+      const f = String(o.path);
+      if (!fs.existsSync(f)) continue;
+      try { const r = await runWorker!({ ops: [{ op: 'new_scene' }, { op: 'import', path: f }], inspect: true }, signal, 5 * 60_000); reimports[f] = r.ok && r.scene ? r.scene : (r.ops.find((x) => !x.ok)?.detail ?? r.error ?? 'could not reopen'); } catch (e) { reimports[f] = e instanceof Error ? e.message : String(e); }
+    }
+    const videos: Record<string, number | string> = {};
+    for (const o of ops.filter((x) => x.op === 'render_animation' && x.video)) {
+      if (!run.render) { videos[String(o.video)] = 'no frames were rendered'; continue; }
+      const err = assembleVideo(ffmpeg, run.render, String(o.video), signal);
+      videos[String(o.video)] = err ?? (ffprobeSeconds(ffprobe, String(o.video)) ?? 'ffprobe could not read it');
+    }
+    return { saved, checks: checkRun(ops, run, saved, { reimports, videos }), videos };
+  }
+
+  async function look(files: string[]): Promise<string[]> {
+    if (!options.inspectImage) return [];
+    const out: string[] = [];
+    for (const f of files.slice(0, 2)) {
+      try { const r = await options.inspectImage({ path: f, question: 'Describe what this 3D render shows in one sentence: the objects, their colours and the setting.' }); if (r.ok && r.answer) out.push(`${path.basename(f)}: ${r.answer.replace(/\s+/g, ' ').slice(0, 300)}`); } catch { /* optional */ }
+    }
+    return out;
+  }
+
+  function report(title: string, ops: Op[], run: WorkerResult, v: { saved: SceneInfo | null; checks: Check[] }, seen: string[]): ToolExecutionResult {
+    const bad = v.checks.filter((c) => !c.ok);
+    const renders = [...ops.filter((o) => o.op === 'render_still').map((o) => String(o.output)), ...(run.render ? [path.join(run.render.folder, `frame_${String(run.render.frame_end).padStart(4, '0')}.png`)] : [])];
+    const lines = [
+      `${title}: ${run.ops.length} operation(s) in Blender (Performed by: Blender, background bpy; nothing typed into a window).`,
+      ...run.ops.map((o) => `${o.ok ? 'done' : 'FAILED'}: ${o.op} — ${o.detail}`),
+      run.saved ? `Saved: ${run.saved}` : 'Not saved.',
+      `Checked by reopening the saved project in a separate Blender: ${describeScene(v.saved)}`,
+      ...v.checks.map((c) => `${c.ok ? 'OK' : 'NOT AS ASKED'}: ${c.name}${c.detail ? ` (${c.detail})` : ''}`),
+      ...Object.keys(run.files).filter((f) => !/frame_\d{4}\.png$/.test(f)).map((f) => `File: ${f}`),
+      ...(seen.length ? seen.map((s) => `Local vision model's look: ${s}`) : renders.length ? [`NOT VERIFIED: what the renders show (technical check only: brightness spread; ${renders.map((r) => path.basename(r)).join(', ')})`] : []),
+    ];
+    return {
+      status: 'succeeded', exitCode: 0, resultCategory: bad.length ? 'blender_not_as_asked' : 'blender_done',
+      output: lines.join('\n') + (bad.length ? `\n${bad.length} check(s) did not pass: say so plainly; do not report those parts as done.` : ''),
+      normalizedArguments: { project: run.saved ?? '', ops: ops.map((o) => o.op) },
+      verification: { ok: true, coversObjective: bad.length === 0, checks: v.checks, ...(bad.length ? { detail: `BLENDER, NOT AS ASKED: ${bad.map((c) => c.name).join('; ')}` } : {}) },
+      ...(run.saved ? { activity: { kind: 'document', title: path.basename(run.saved), path: run.saved, excerpt: describeScene(v.saved).slice(0, 400) } as never } : {}),
+    };
+  }
+
+  async function blenderRun(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
+    const a = (call.arguments ?? {}) as Record<string, unknown>;
+    const cwd = ctx?.cwd ? path.resolve(ctx.cwd) : null;
+    if (!cwd) return failure('select a folder first: the Blender project and its renders and exports are kept there', 'blender_no_folder');
+    const rawProject = String(a.project ?? '').trim();
+    if (!/\.blend$/i.test(rawProject)) return failure('project must be a .blend file name or path in the selected folder (e.g. "crate.blend")', 'invalid_arguments');
+    const project = path.resolve(cwd, rawProject);
+    if (resolveOpPaths([{ op: 'export', path: project }], cwd, [cwd], [])) return failure(`project ${project} is outside the selected folder ${cwd}`, 'blender_path');
+    const ops = (Array.isArray(a.ops) ? a.ops : []).filter((o): o is Op => !!o && typeof o === 'object' && typeof (o as Op).op === 'string').map((o) => ({ ...o }));
+    if (!ops.length || ops.length > MAX_OPS) return failure(`give 1 to ${MAX_OPS} operations`, 'invalid_arguments');
+    const unknown = ops.filter((o) => !(BLENDER_OPS as readonly string[]).includes(o.op));
+    if (unknown.length) return failure(`unknown operation(s) ${unknown.map((o) => `"${o.op}"`).join(', ')}; use ${BLENDER_OPS.join(', ')}`, 'invalid_arguments');
+    const badPath = resolveOpPaths(ops, cwd, [cwd], [imagesRoot]);
+    if (badPath) return failure(badPath, 'blender_path');
+    const fresh = a.new === true || !fs.existsSync(project);
+    if (!fresh && ops[0]?.op === 'new_scene') return failure(`${path.basename(project)} already exists and new_scene would empty it; use another project name, or new: true to start it over (the old file is kept as ${path.basename(project)}1)`, 'invalid_arguments');
+    const renders = ops.filter((o) => o.op === 'render_animation');
+    const jobId = renders.length ? `bj_${Date.now().toString(36)}` : null;
+    if (jobId) writeJobs([...readJobs(), { id: jobId, project, ops: ops.filter((o) => o.op === 'render_animation' || o.op === 'render_settings' || o.op === 'timeline'), videos: renders.map((o) => String(o.video ?? '')).filter(Boolean), status: 'running', attempts: 1, startedAt: new Date().toISOString() }]);
+    let run: WorkerResult;
+    try {
+      run = await runWorker!({ open: fresh ? null : project, ops: fresh && ops[0]?.op !== 'new_scene' ? [{ op: 'new_scene' }, ...ops] : ops, save: project, inspect: true }, ctx?.signal);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (jobId) updateJob(jobId, { status: msg === 'cancelled' ? 'running' : 'failed', detail: msg });
+      return failure(msg === 'cancelled' ? `stopped by the user${jobId ? '; the frames already rendered are kept, and blender_resume_jobs finishes the render later' : ''}` : `Blender failed: ${msg}`, msg === 'cancelled' ? 'cancelled' : 'blender_failed');
+    }
+    if (!run.ok) {
+      if (jobId) updateJob(jobId, { status: 'failed', detail: run.error ?? run.ops.find((o) => !o.ok)?.detail });
+      const failed = run.ops.find((o) => !o.ok);
+      return failure(`NOT DONE: ${failed ? `${failed.op} failed — ${failed.detail}` : run.error}. ${run.ops.filter((o) => o.ok).length} operation(s) before it ran${run.saved ? `; the project was saved before the failing step at ${run.saved}` : '; nothing was saved'}. Fix that operation and call blender_run again.`, 'blender_op_failed');
+    }
+    const v = await verify(ops, run, ctx?.signal);
+    if (jobId) updateJob(jobId, { status: 'done', finishedAt: new Date().toISOString() });
+    const stills = ops.filter((o) => o.op === 'render_still').map((o) => String(o.output)).filter((f) => fs.existsSync(f));
+    const lastFrame = run.render ? path.join(run.render.folder, `frame_${String(run.render.frame_end).padStart(4, '0')}.png`) : null;
+    const seen = await look([...stills, ...(lastFrame && fs.existsSync(lastFrame) ? [lastFrame] : [])]);
+    return report(fresh ? 'Created' : 'Changed', ops, run, v, seen);
+  }
+
+  async function blenderInspect(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
+    const raw = String((call.arguments as Record<string, unknown>)?.file ?? '').trim();
+    if (!raw) return failure('give the file to inspect (.blend, .glb, .gltf, .obj, .fbx or .stl)', 'invalid_arguments');
+    const file = path.resolve(ctx?.cwd ?? process.cwd(), raw);
+    if (!fs.existsSync(file)) return failure(`${file} does not exist`, 'blender_file_missing');
+    const ext = path.extname(file).toLowerCase();
+    if (!['.blend', '.glb', '.gltf', '.obj', '.fbx', '.stl'].includes(ext)) return failure(`cannot inspect ${ext} files`, 'invalid_arguments');
+    try {
+      const r = await runWorker!(ext === '.blend' ? { open: file, ops: [], inspect: true } : { ops: [{ op: 'new_scene' }, { op: 'import', path: file }], inspect: true }, ctx?.signal, 5 * 60_000);
+      if (!r.ok || !r.scene) return failure(`could not read ${file}: ${r.ops.find((o) => !o.ok)?.detail ?? r.error}`, 'blender_failed');
+      return { status: 'succeeded', exitCode: 0, resultCategory: 'blender_inspected', output: `${path.basename(file)} (${fs.statSync(file).size} bytes), read by Blender: ${describeScene(r.scene)}\n${JSON.stringify(r.scene.objects).slice(0, 3000)}` };
+    } catch (e) { return failure(`Blender failed: ${e instanceof Error ? e.message : String(e)}`, 'blender_failed'); }
+  }
+
+  async function resumeJobs(_call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
+    const open = readJobs().filter((j) => j.status === 'running' || j.status === 'failed');
+    if (!open.length) return { status: 'succeeded', exitCode: 0, resultCategory: 'blender_no_jobs', output: 'No unfinished Blender render on record.' };
+    const lines: string[] = []; const allChecks: Check[] = [];
+    for (const j of open) {
+      if (j.attempts >= 3) { updateJob(j.id, { status: 'gave_up', detail: 'three attempts' }); lines.push(`${j.id}: gave up after three attempts (${j.detail ?? ''})`); continue; }
+      if (!fs.existsSync(j.project)) { updateJob(j.id, { status: 'gave_up', detail: 'project missing' }); lines.push(`${j.id}: ${j.project} no longer exists`); continue; }
+      updateJob(j.id, { attempts: j.attempts + 1, status: 'running' });
+      try {
+        const run = await runWorker!({ open: j.project, ops: j.ops, inspect: true }, ctx?.signal);
+        if (!run.ok) { updateJob(j.id, { status: 'failed', detail: run.error ?? run.ops.find((o) => !o.ok)?.detail }); lines.push(`${j.id}: still failing — ${run.ops.find((o) => !o.ok)?.detail ?? run.error}`); continue; }
+        const v = await verify(j.ops, { ...run, saved: null }, ctx?.signal);
+        allChecks.push(...v.checks);
+        updateJob(j.id, { status: v.checks.every((c) => c.ok) ? 'done' : 'failed', finishedAt: new Date().toISOString() });
+        lines.push(`${j.id} (${path.basename(j.project)}): ${run.render ? `${run.render.rendered} frames rendered now, ${run.render.kept} kept from before` : 'rendered'}`, ...v.checks.map((c) => `${c.ok ? 'OK' : 'NOT AS ASKED'}: ${c.name}${c.detail ? ` (${c.detail})` : ''}`));
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        updateJob(j.id, { status: msg === 'cancelled' ? 'running' : 'failed', detail: msg });
+        lines.push(`${j.id}: ${msg}`);
+        if (msg === 'cancelled') break;
+      }
+    }
+    const bad = allChecks.filter((c) => !c.ok);
+    return { status: 'succeeded', exitCode: 0, resultCategory: 'blender_resumed', output: lines.join('\n'), ...(allChecks.length ? { verification: { ok: true, coversObjective: bad.length === 0, checks: allChecks, ...(bad.length ? { detail: `BLENDER, NOT AS ASKED: ${bad.map((c) => c.name).join('; ')}` } : {}) } } : {}) };
+  }
+
+  const opDoc = 'Operations, in order (each an object with "op"): new_scene; add_object {kind: cube|sphere|ico_sphere|cylinder|cone|torus|plane|monkey|text, name, size, location [x,y,z], rotation [deg x,y,z], scale, text}; transform {object, location, rotation, scale}; duplicate {object, name, location}; delete {object}; modifier {object, type: bevel|subdivision|array|decimate|solidify|mirror|wireframe|smooth|displace, width, segments, levels, count, offset, ratio, thickness, apply (default true)}; mesh_edit {object, action: subdivide|bevel|extrude_top|triangulate|merge_by_distance|recalc_normals|shade_smooth|shade_flat, amount, cuts}; material {object, name, color (name, #rrggbb or [r,g,b]), roughness, metallic, emission, image (texture file: a picture in the folder or one Pandesh generated)}; light {kind: sun|point|area|spot, name, location, energy, color, look_at}; camera {location, look_at (object name or [x,y,z]), lens}; world {color, strength}; timeline {fps, seconds | frame_start, frame_end}; keyframe {object, frame, location, rotation, scale}; turntable {object, radius, height, turns} (camera circles the object over the timeline); render_settings {engine: eevee|cycles|workbench, width, height, samples}; render_still {output: "name.png", frame}; render_animation {output_dir: "frames", video: "preview.mp4"} (frame by frame; frames already on disk are kept, so a rerun resumes); export {format: glb|gltf|obj|fbx|stl, path, objects?: [names], each?: true (one file per object into the folder "path")}; import {path}.';
+  return {
+    id: 'blender',
+    definitions: () => [
+      {
+        name: 'blender_run',
+        description: `Make or change a 3D project in Blender (headless, through its Python API) and save it in the selected folder: original objects, mesh edits, materials and image textures, lights, camera, keyframe animation, renders (still or animation + preview video) and exports (GLB, glTF, OBJ, FBX, STL). The project is saved before renders/exports run; then Pandesh reopens the saved .blend and every exported file in a separate Blender and checks each requested object, material, texture, keyframe, frame count, video length and export; the result lists those checks. An existing project is opened and changed (follow-ups like "make it red", "add a light"); Blender keeps the previous version as <name>.blend1. ${opDoc} Asks the user first.`,
+        parameters: { type: 'object', properties: { project: { type: 'string', description: 'The .blend file in the selected folder, e.g. "crate.blend". Opened when it exists.' }, ops: { type: 'array', items: { type: 'object' }, description: 'The operations, in order.' }, new: { type: 'boolean', description: 'true to start the project over even if the file exists.' } }, required: ['project', 'ops'] },
+      },
+      {
+        name: 'blender_inspect',
+        description: 'Read a 3D file with Blender and report what is in it: objects, vertex/face counts, materials and textures, keyframes, camera, frame range and render settings. .blend, .glb, .gltf, .obj, .fbx or .stl. Read-only, no card.',
+        parameters: { type: 'object', properties: { file: { type: 'string' } }, required: ['file'] },
+      },
+      {
+        name: 'blender_resume_jobs',
+        description: 'Finish Blender animation renders that were interrupted (stopped, crashed, or Pandesh restarted): frames already on disk are kept, the rest are rendered, the preview video is assembled and its length checked. Asks the user first.',
+        parameters: { type: 'object', properties: {}, required: [] },
+      },
+    ],
+    classify: (toolName) => (toolName === 'blender_inspect' ? 'read_only' : 'consequential'),
+    health: () => (runWorker ? { state: 'available', checkedAt: new Date().toISOString() } : { state: 'unavailable', reason: 'Blender is not installed (set KARKEDIKHA_BLENDER_BIN to blender.exe)', checkedAt: new Date().toISOString() }),
+    run: async (call, ctx) => {
+      if (!runWorker) return failure('Blender is not installed on this PC (set KARKEDIKHA_BLENDER_BIN to blender.exe)', 'blender_unavailable');
+      switch (call.name) {
+        case 'blender_run': return blenderRun(call, ctx);
+        case 'blender_inspect': return blenderInspect(call, ctx);
+        case 'blender_resume_jobs': return resumeJobs(call, ctx);
+        default: return failure(`unknown tool '${call.name}'`, 'invalid_arguments');
+      }
+    },
+  };
+}

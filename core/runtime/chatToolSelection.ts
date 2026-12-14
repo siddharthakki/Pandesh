@@ -70,6 +70,11 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     purpose: 'create or edit images with the local image tools',
     pattern: /\b(?:images?|photos?|pictures?|pics?|artwork|illustrations?|drawings?|draw|render|wallpaper|logo|comfyui)\b/i,
   },
+  '3d': {
+    short: '3D in Blender: model, texture, animate, render, export',
+    purpose: '3D work in Blender: create and change objects, materials and textures, lights, camera, keyframe animation, renders and preview videos, and GLB/glTF/OBJ/FBX/STL exports, each checked by reopening the saved files (blender_run, blender_inspect, blender_resume_jobs)',
+    pattern: /\b(?:blender|3d|3-d|three[- ]d|\.?blend|glb|gltf|fbx|stl|meshes|mesh|low[- ]?poly|keyframes?|turntable|flythrough|rigs?|rigging|game assets?)\b/i,
+  },
   web: {
     short: 'web search with sources and links',
     purpose: 'search the public web and official sources, with links',
@@ -299,6 +304,7 @@ export const NATIVE_GROUP: Record<string, string> = {
 /** Governed capability id → group. */
 export const CAPABILITY_GROUP: Record<string, string> = {
   'image-studio': 'images',
+  blender: '3d',
   filesystem: 'documents',
   'document-tools': 'documents',
   household: 'household',

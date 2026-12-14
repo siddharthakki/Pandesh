@@ -1,0 +1,100 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { describe, expect, it } from 'vitest';
+import { checkRun, createBlenderCapabilityAdapter, findBlender, resolveOpPaths, type WorkerResult } from '../runtime/blenderCapability';
+
+describe('Blender operations as data', () => {
+  it('keeps every output inside the selected folder; textures may also come from Pandesh\'s generated images', () => {
+    const ws = path.resolve('D:/ws'); const gen = path.resolve('D:/data/comfyui-output');
+    const ops = [{ op: 'render_still', output: 'out/still.png' }, { op: 'material', object: 'A', image: path.join(gen, 'tex.png') }];
+    expect(resolveOpPaths(ops, ws, [ws], [gen])).toBeNull();
+    expect(ops[0].output).toBe(path.join(ws, 'out', 'still.png'));
+    expect(resolveOpPaths([{ op: 'export', path: '../elsewhere/a.glb' }], ws, [ws], [gen])).toMatch(/outside the selected folder/);
+    expect(resolveOpPaths([{ op: 'render_still', output: path.join(gen, 'x.png') }], ws, [ws], [gen])).toMatch(/outside/);
+  });
+
+  it('checks the saved project against what was asked: a missing object or keyframe is NOT AS ASKED', () => {
+    const run: WorkerResult = { ok: true, ops: [], saved: 'x.blend', scene: null, error: null, files: {} };
+    const saved = { objects: [{ name: 'Crate', type: 'MESH', vertices: 8, faces: 6, materials: [{ name: 'Crate_material', base_color: [0.8, 0.05, 0.05] }], keyframes: [1] }], camera: 'Camera', frame_start: 1, frame_end: 24, fps: 24, engine: 'BLENDER_EEVEE', resolution: [320, 180], file: 'x.blend' };
+    const checks = checkRun([{ op: 'add_object', name: 'Crate' }, { op: 'add_object', name: 'Lid' }, { op: 'material', object: 'Crate', color: 'red' }, { op: 'keyframe', object: 'Crate', frame: 24 }, { op: 'timeline', fps: 24, seconds: 1 }], run, saved, { reimports: {}, videos: {} });
+    expect(checks.filter((c) => !c.ok).map((c) => c.name)).toEqual(['Lid is in the saved project', 'Crate has a keyframe at frame 24']);
+  });
+});
+
+const blender = findBlender();
+const ffmpegOk = spawnSync('ffmpeg', ['-version'], { windowsHide: true }).status === 0;
+
+describe.skipIf(!blender || !ffmpegOk)('Blender through Pandesh, live (real blender.exe, background)', () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-blender-live-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-blender-data-'));
+  const a = createBlenderCapabilityAdapter({ dataDir });
+  const ctx = { cwd: ws, correlationId: 'b1' } as never;
+  const run = (name: string, args: Record<string, unknown>, c = ctx) => a.run({ id: name, name, arguments: args } as never, c);
+
+  it('creates a textured object, changes it on a follow-up, animates and renders a preview, exports a GLB that reopens with its texture', async () => {
+    // A texture picture in the folder (a 64x64 checker written by Blender itself).
+    const tex = path.join(ws, 'checker.png');
+    const mk = await run('blender_run', { project: 'tex.blend', ops: [{ op: 'add_object', kind: 'plane', name: 'P' }, { op: 'camera', location: [0, 0, 3], look_at: 'P' }, { op: 'world', color: 'white', strength: 1 }, { op: 'material', object: 'P', color: 'orange', emission: 'orange' }, { op: 'render_settings', engine: 'eevee', width: 64, height: 64, samples: 1 }, { op: 'render_still', output: 'checker.png' }] });
+    expect(mk.status, mk.output).toBe('succeeded');
+    expect(fs.existsSync(tex)).toBe(true);
+
+    const made = await run('blender_run', { project: 'crate.blend', ops: [
+      { op: 'add_object', kind: 'cube', name: 'Crate', size: 2 },
+      { op: 'material', object: 'Crate', name: 'Wood', color: 'brown', image: 'checker.png', roughness: 0.7 },
+      { op: 'add_object', kind: 'plane', name: 'Ground', size: 20, location: [0, 0, -1] },
+      { op: 'light', kind: 'sun', energy: 3 },
+      { op: 'camera', location: [6, -6, 4], look_at: 'Crate' },
+      { op: 'export', format: 'glb', path: 'crate.glb', objects: ['Crate'] },
+    ] });
+    expect(made.status, made.output).toBe('succeeded');
+    expect(made.verification?.coversObjective, made.output).toBe(true);
+    expect(made.output).toMatch(/OK: Crate carries the texture checker\.png, packed into the project/);
+    expect(made.output).toMatch(/OK: crate\.glb reopens with its textures/);
+
+    // Follow-up on the same project: red, bevelled, then a 1-second turntable preview.
+    const changed = await run('blender_run', { project: 'crate.blend', ops: [
+      { op: 'material', object: 'Crate', name: 'Wood', color: 'red', image: 'checker.png' },
+      { op: 'modifier', object: 'Crate', type: 'bevel', width: 0.1 },
+      { op: 'timeline', fps: 12, seconds: 1 },
+      { op: 'keyframe', object: 'Crate', frame: 1, rotation: [0, 0, 0] },
+      { op: 'keyframe', object: 'Crate', frame: 12, rotation: [0, 0, 90] },
+      { op: 'render_settings', engine: 'eevee', width: 160, height: 90, samples: 1 },
+      { op: 'render_animation', output_dir: 'frames', video: 'preview.mp4' },
+    ] });
+    expect(changed.status, changed.output).toBe('succeeded');
+    expect(changed.verification?.coversObjective, changed.output).toBe(true);
+    expect(changed.output).toMatch(/OK: 12 animation frames on disk/);
+    expect(changed.output).toMatch(/OK: preview video preview\.mp4 lasts 1\.00 s/);
+    expect(fs.existsSync(path.join(ws, 'crate.blend1'))).toBe(true);
+
+    const seen = await run('blender_inspect', { file: 'crate.blend' });
+    expect(seen.output).toMatch(/Crate \(mesh, \d+ vertices, material Wood \+ texture, keyframes 1,12\)/);
+  }, 240_000);
+
+  it('a render stopped part-way keeps its frames; blender_resume_jobs finishes it and makes the video', async () => {
+    const ctl = new AbortController();
+    const c = { cwd: ws, correlationId: 'b2', signal: ctl.signal } as never;
+    const frames = path.join(ws, 'long-frames');
+    const timer = setInterval(() => { if (fs.existsSync(frames) && fs.readdirSync(frames).filter((n) => /^frame_\d{4}\.png$/.test(n)).length >= 3) ctl.abort(); }, 200);
+    const stopped = await run('blender_run', { project: 'long.blend', ops: [
+      { op: 'add_object', kind: 'monkey', name: 'Suzanne' }, { op: 'light', kind: 'sun' }, { op: 'camera', location: [0, -5, 1], look_at: 'Suzanne' },
+      { op: 'timeline', fps: 24, seconds: 2 }, { op: 'turntable', object: 'Suzanne', radius: 5, height: 1 },
+      { op: 'render_settings', engine: 'eevee', width: 160, height: 90, samples: 1 },
+      { op: 'render_animation', output_dir: 'long-frames', video: 'long.mp4' },
+    ] }, c);
+    clearInterval(timer);
+    expect(stopped.status).toBe('failed');
+    expect(stopped.output).toMatch(/stopped by the user; the frames already rendered are kept/);
+    const before = fs.readdirSync(frames).filter((n) => /^frame_\d{4}\.png$/.test(n)).length;
+    expect(before).toBeGreaterThanOrEqual(3);
+    expect(before).toBeLessThan(48);
+
+    const resumed = await run('blender_resume_jobs', {});
+    expect(resumed.status, resumed.output).toBe('succeeded');
+    expect(resumed.output).toMatch(new RegExp(`${48 - before} frames rendered now, ${before} kept from before`));
+    expect(resumed.output).toMatch(/OK: preview video long\.mp4 lasts 2\.00 s/);
+    expect((await run('blender_resume_jobs', {})).output).toBe('No unfinished Blender render on record.');
+  }, 240_000);
+});

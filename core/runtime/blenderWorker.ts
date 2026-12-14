@@ -1,0 +1,406 @@
+/**
+ * The Python worker Blender runs in background mode for blender_run / blender_inspect (blenderCapability.ts).
+ * Every operation is data from a JSON request; the worker never executes code the request carries.
+ */
+export const BLENDER_WORKER_PY = String.raw`"""Pandesh Blender worker: runs inside blender --background --factory-startup --python worker.py -- request.json result.json.
+
+Request: {"open": path|null, "ops": [...], "save": path|null, "inspect": true}
+Result: {"ok": bool, "ops": [{"op", "ok", "detail"}], "saved": path|null, "scene": {...}, "error": str|null}
+Every op is data; nothing here runs code that the request carries.
+"""
+import bpy, bmesh, json, math, os, sys, traceback
+from mathutils import Vector
+
+argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+REQ, RES = argv[0], argv[1]
+req = json.load(open(REQ, encoding="utf-8"))
+out = {"ok": True, "ops": [], "saved": None, "scene": None, "error": None, "files": {}}
+
+NAMED = {"red": (0.8, 0.05, 0.05), "green": (0.05, 0.6, 0.1), "blue": (0.05, 0.15, 0.8), "yellow": (0.9, 0.8, 0.05),
+         "orange": (0.9, 0.4, 0.02), "purple": (0.45, 0.1, 0.7), "white": (0.9, 0.9, 0.9), "black": (0.02, 0.02, 0.02),
+         "grey": (0.4, 0.4, 0.4), "gray": (0.4, 0.4, 0.4), "brown": (0.35, 0.18, 0.07), "pink": (0.9, 0.4, 0.6),
+         "gold": (0.83, 0.6, 0.15), "silver": (0.75, 0.75, 0.78), "cyan": (0.05, 0.7, 0.8), "teal": (0.0, 0.5, 0.5)}
+
+def color(v, default=(0.8, 0.8, 0.8)):
+    if v is None: return default
+    if isinstance(v, str):
+        s = v.strip().lower()
+        if s in NAMED: return NAMED[s]
+        if s.startswith("#") and len(s) == 7:
+            return tuple(((int(s[i:i+2], 16) / 255.0) ** 2.2) for i in (1, 3, 5))
+        raise ValueError(f"unknown colour {v!r} (use a name, #rrggbb or [r,g,b] 0..1)")
+    c = [float(x) for x in v][:3]
+    if any(x > 1.0 for x in c): c = [x / 255.0 for x in c]
+    return tuple(c)
+
+def vec(v, default=(0, 0, 0)):
+    if v is None: return Vector(default)
+    return Vector([float(x) for x in v][:3])
+
+def rad(v):
+    return [math.radians(float(x)) for x in v][:3]
+
+def obj(name):
+    o = bpy.data.objects.get(name)
+    if o is None:
+        names = ", ".join(sorted(x.name for x in bpy.data.objects)[:30])
+        raise ValueError(f"no object named {name!r} (objects: {names or 'none'})")
+    return o
+
+def activate(o):
+    for x in bpy.context.view_layer.objects: x.select_set(False)
+    bpy.context.view_layer.objects.active = o
+    o.select_set(True)
+
+def op_new_scene(a):
+    for o in list(bpy.data.objects): bpy.data.objects.remove(o, do_unlink=True)
+    for m in list(bpy.data.meshes):
+        if m.users == 0: bpy.data.meshes.remove(m)
+    return "empty scene"
+
+PRIMS = {
+    "cube": lambda s: bpy.ops.mesh.primitive_cube_add(size=s),
+    "sphere": lambda s: bpy.ops.mesh.primitive_uv_sphere_add(radius=s / 2, segments=48, ring_count=24),
+    "uv_sphere": lambda s: bpy.ops.mesh.primitive_uv_sphere_add(radius=s / 2, segments=48, ring_count=24),
+    "ico_sphere": lambda s: bpy.ops.mesh.primitive_ico_sphere_add(radius=s / 2, subdivisions=3),
+    "cylinder": lambda s: bpy.ops.mesh.primitive_cylinder_add(radius=s / 2, depth=s, vertices=48),
+    "cone": lambda s: bpy.ops.mesh.primitive_cone_add(radius1=s / 2, depth=s, vertices=48),
+    "torus": lambda s: bpy.ops.mesh.primitive_torus_add(major_radius=s / 2, minor_radius=s / 8),
+    "plane": lambda s: bpy.ops.mesh.primitive_plane_add(size=s),
+    "monkey": lambda s: bpy.ops.mesh.primitive_monkey_add(size=s),
+}
+
+def op_add_object(a):
+    kind = str(a.get("kind", "cube")).lower()
+    size = float(a.get("size", 2.0))
+    if kind == "text":
+        bpy.ops.object.text_add()
+        o = bpy.context.active_object
+        o.data.body = str(a.get("text", "Text"))
+        o.data.extrude = float(a.get("extrude", 0.05))
+    elif kind in PRIMS:
+        PRIMS[kind](size)
+        o = bpy.context.active_object
+    else:
+        raise ValueError(f"unknown kind {kind!r} (use {', '.join(sorted(PRIMS))} or text)")
+    if a.get("name"): o.name = str(a["name"]); o.data.name = str(a["name"])
+    o.location = vec(a.get("location"))
+    if a.get("rotation") is not None: o.rotation_euler = rad(a["rotation"])
+    if a.get("scale") is not None:
+        sc = a["scale"]; o.scale = vec([sc, sc, sc] if isinstance(sc, (int, float)) else sc, (1, 1, 1))
+    return f"{kind} {o.name}"
+
+def op_transform(a):
+    o = obj(a["object"])
+    if a.get("location") is not None: o.location = vec(a["location"])
+    if a.get("rotation") is not None: o.rotation_euler = rad(a["rotation"])
+    if a.get("scale") is not None:
+        sc = a["scale"]; o.scale = vec([sc, sc, sc] if isinstance(sc, (int, float)) else sc, (1, 1, 1))
+    return o.name
+
+def op_delete(a):
+    o = obj(a["object"]); bpy.data.objects.remove(o, do_unlink=True); return a["object"]
+
+def op_duplicate(a):
+    src = obj(a["object"])
+    o = src.copy(); o.data = src.data.copy()
+    bpy.context.collection.objects.link(o)
+    o.name = str(a.get("name") or src.name + ".copy")
+    if a.get("location") is not None: o.location = vec(a["location"])
+    return o.name
+
+MODS = {"bevel": "BEVEL", "subdivision": "SUBSURF", "subdivide": "SUBSURF", "array": "ARRAY", "decimate": "DECIMATE",
+        "solidify": "SOLIDIFY", "mirror": "MIRROR", "wireframe": "WIREFRAME", "smooth": "SMOOTH", "displace": "DISPLACE"}
+
+def op_modifier(a):
+    o = obj(a["object"])
+    t = str(a.get("type", "")).lower()
+    if t not in MODS: raise ValueError(f"unknown modifier {t!r} (use {', '.join(sorted(MODS))})")
+    m = o.modifiers.new(name=t, type=MODS[t])
+    if t == "bevel": m.width = float(a.get("width", 0.05)); m.segments = int(a.get("segments", 3))
+    if t in ("subdivision", "subdivide"): m.levels = int(a.get("levels", 2)); m.render_levels = m.levels
+    if t == "array": m.count = int(a.get("count", 3)); m.relative_offset_displace = vec(a.get("offset"), (1.1, 0, 0))
+    if t == "decimate": m.ratio = float(a.get("ratio", 0.5))
+    if t == "solidify": m.thickness = float(a.get("thickness", 0.05))
+    if t == "wireframe": m.thickness = float(a.get("thickness", 0.02))
+    if a.get("apply", True):
+        activate(o); bpy.ops.object.modifier_apply(modifier=m.name)
+        return f"{t} applied to {o.name}"
+    return f"{t} added to {o.name}"
+
+def op_mesh_edit(a):
+    o = obj(a["object"])
+    if o.type != "MESH": raise ValueError(f"{o.name} is a {o.type}, not a mesh")
+    action = str(a.get("action", "")).lower()
+    if action in ("shade_smooth", "shade_flat"):
+        for p in o.data.polygons: p.use_smooth = action == "shade_smooth"
+        return f"{action} {o.name}"
+    bm = bmesh.new(); bm.from_mesh(o.data)
+    if action == "subdivide":
+        bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=int(a.get("cuts", 1)), use_grid_fill=True)
+    elif action == "bevel":
+        bmesh.ops.bevel(bm, geom=bm.edges[:] + bm.verts[:], offset=float(a.get("amount", 0.05)), segments=int(a.get("segments", 2)), affect="EDGES")
+    elif action == "extrude_top":
+        top = max(f.calc_center_median().z for f in bm.faces)
+        faces = [f for f in bm.faces if abs(f.calc_center_median().z - top) < 1e-4]
+        r = bmesh.ops.extrude_face_region(bm, geom=faces)
+        verts = [e for e in r["geom"] if isinstance(e, bmesh.types.BMVert)]
+        bmesh.ops.translate(bm, vec=Vector((0, 0, float(a.get("amount", 0.5)))), verts=verts)
+    elif action == "triangulate":
+        bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    elif action in ("merge_by_distance", "remove_doubles"):
+        bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=float(a.get("amount", 0.0001)))
+    elif action == "recalc_normals":
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    else:
+        bm.free(); raise ValueError(f"unknown mesh action {action!r}")
+    bm.to_mesh(o.data); bm.free(); o.data.update()
+    return f"{action} {o.name}: {len(o.data.vertices)} vertices"
+
+def op_material(a):
+    o = obj(a["object"])
+    name = str(a.get("name") or f"{o.name}_material")
+    m = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None) or nt.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.inputs["Base Color"].default_value = (*color(a.get("color")), 1.0)
+    if a.get("roughness") is not None: bsdf.inputs["Roughness"].default_value = float(a["roughness"])
+    if a.get("metallic") is not None: bsdf.inputs["Metallic"].default_value = float(a["metallic"])
+    if a.get("emission") is not None:
+        bsdf.inputs["Emission Color"].default_value = (*color(a["emission"]), 1.0)
+        bsdf.inputs["Emission Strength"].default_value = float(a.get("emission_strength", 2.0))
+    detail = name
+    if a.get("image"):
+        path = os.path.abspath(str(a["image"]))
+        if not os.path.isfile(path): raise ValueError(f"texture image not found: {path}")
+        img = bpy.data.images.load(path, check_existing=True)
+        tex = next((n for n in nt.nodes if n.type == "TEX_IMAGE"), None) or nt.nodes.new("ShaderNodeTexImage")
+        tex.image = img
+        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+        if o.type == "MESH" and not o.data.uv_layers:
+            activate(o); bpy.ops.object.mode_set(mode="EDIT"); bpy.ops.mesh.select_all(action="SELECT")
+            bpy.ops.uv.smart_project(angle_limit=math.radians(66)); bpy.ops.object.mode_set(mode="OBJECT")
+        if a.get("pack", True): img.pack()
+        detail += f" with texture {os.path.basename(path)}"
+    if o.data.materials and a.get("replace", True): o.data.materials[0] = m
+    else: o.data.materials.append(m)
+    return f"{detail} on {o.name}"
+
+def op_light(a):
+    kind = str(a.get("kind", "area")).upper()
+    if kind not in ("SUN", "POINT", "AREA", "SPOT"): raise ValueError("light kind: sun, point, area or spot")
+    d = bpy.data.lights.new(name=str(a.get("name", kind.title())), type=kind)
+    d.energy = float(a.get("energy", 3.0 if kind == "SUN" else 500.0))
+    d.color = color(a.get("color"), (1, 1, 1))
+    if kind == "AREA": d.size = float(a.get("size", 3.0))
+    o = bpy.data.objects.new(d.name, d); bpy.context.collection.objects.link(o)
+    o.location = vec(a.get("location"), (4, -4, 6))
+    look_at(o, a.get("look_at", [0, 0, 0]))
+    return o.name
+
+def look_at(o, target):
+    t = obj(target).location if isinstance(target, str) else vec(target)
+    o.rotation_euler = (t - o.location).to_track_quat("-Z", "Y").to_euler()
+
+def op_camera(a):
+    name = str(a.get("name", "Camera"))
+    o = bpy.data.objects.get(name)
+    if o is None:
+        d = bpy.data.cameras.new(name); o = bpy.data.objects.new(name, d); bpy.context.collection.objects.link(o)
+    o.data.lens = float(a.get("lens", 50))
+    o.location = vec(a.get("location"), (7, -7, 5))
+    look_at(o, a.get("look_at", [0, 0, 0]))
+    bpy.context.scene.camera = o
+    return o.name
+
+def op_world(a):
+    w = bpy.context.scene.world or bpy.data.worlds.new("World"); bpy.context.scene.world = w
+    w.use_nodes = True
+    bg = next((n for n in w.node_tree.nodes if n.type == "BACKGROUND"), None)
+    if bg: bg.inputs["Color"].default_value = (*color(a.get("color"), (0.05, 0.05, 0.06)), 1); bg.inputs["Strength"].default_value = float(a.get("strength", 1.0))
+    return "world"
+
+def op_timeline(a):
+    s = bpy.context.scene
+    s.render.fps = int(a.get("fps", 24))
+    s.frame_start = int(a.get("frame_start", 1))
+    if a.get("seconds") is not None: s.frame_end = s.frame_start + int(round(float(a["seconds"]) * s.render.fps)) - 1
+    if a.get("frame_end") is not None: s.frame_end = int(a["frame_end"])
+    return f"frames {s.frame_start}-{s.frame_end} at {s.render.fps} fps"
+
+def op_keyframe(a):
+    o = obj(a["object"]); f = int(a["frame"])
+    keyed = []
+    for prop in ("location", "rotation", "scale"):
+        if a.get(prop) is None: continue
+        if prop == "location": o.location = vec(a[prop]); o.keyframe_insert("location", frame=f)
+        if prop == "rotation": o.rotation_euler = rad(a[prop]); o.keyframe_insert("rotation_euler", frame=f)
+        if prop == "scale":
+            sc = a[prop]; o.scale = vec([sc, sc, sc] if isinstance(sc, (int, float)) else sc); o.keyframe_insert("scale", frame=f)
+        keyed.append(prop)
+    if not keyed: raise ValueError("keyframe needs location, rotation or scale")
+    return f"{o.name} {'/'.join(keyed)} at frame {f}"
+
+def op_turntable(a):
+    """A camera that circles a target over the scene's frame range (one full turn unless turns says otherwise)."""
+    s = bpy.context.scene
+    target = obj(a["object"]) if a.get("object") else None
+    center = target.location.copy() if target else vec(a.get("center"))
+    radius = float(a.get("radius", 8)); height = float(a.get("height", 3)); turns = float(a.get("turns", 1))
+    pivot = bpy.data.objects.new("CameraPivot", None); bpy.context.collection.objects.link(pivot); pivot.location = center
+    cam = bpy.data.objects.get(a.get("camera", "Camera"))
+    if cam is None or cam.type != "CAMERA":
+        d = bpy.data.cameras.new("Camera"); cam = bpy.data.objects.new("Camera", d); bpy.context.collection.objects.link(cam)
+    cam.parent = pivot; cam.location = Vector((0, -radius, height))
+    c = cam.constraints.new("TRACK_TO"); c.target = target or pivot; c.track_axis = "TRACK_NEGATIVE_Z"; c.up_axis = "UP_Y"
+    s.camera = cam
+    pivot.rotation_euler = (0, 0, 0); pivot.keyframe_insert("rotation_euler", frame=s.frame_start)
+    pivot.rotation_euler = (0, 0, math.tau * turns); pivot.keyframe_insert("rotation_euler", frame=s.frame_end)
+    for fc in (pivot.animation_data.action.fcurves if pivot.animation_data and pivot.animation_data.action and hasattr(pivot.animation_data.action, "fcurves") else []):
+        for k in fc.keyframe_points: k.interpolation = "LINEAR"
+    return f"camera turntable around {target.name if target else 'center'} frames {s.frame_start}-{s.frame_end}"
+
+def op_render_settings(a):
+    s = bpy.context.scene
+    eng = str(a.get("engine", "eevee")).lower()
+    s.render.engine = {"eevee": "BLENDER_EEVEE", "cycles": "CYCLES", "workbench": "BLENDER_WORKBENCH"}.get(eng, "BLENDER_EEVEE")
+    s.render.resolution_x = int(a.get("width", 1280)); s.render.resolution_y = int(a.get("height", 720))
+    s.render.resolution_percentage = 100
+    if s.render.engine == "CYCLES": s.cycles.samples = int(a.get("samples", 32))
+    elif s.render.engine == "BLENDER_EEVEE" and a.get("samples"): s.eevee.taa_render_samples = int(a["samples"])
+    return f"{s.render.engine} {s.render.resolution_x}x{s.render.resolution_y}"
+
+def image_stats(path):
+    img = bpy.data.images.load(path, check_existing=False)
+    px = list(img.pixels[:])
+    bpy.data.images.remove(img)
+    lum = [0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2] for i in range(0, len(px), 4 * 16)]
+    n = len(lum) or 1; mean = sum(lum) / n
+    std = (sum((x - mean) ** 2 for x in lum) / n) ** 0.5
+    return {"mean": round(mean, 4), "std": round(std, 4)}
+
+def op_render_still(a):
+    s = bpy.context.scene
+    if s.camera is None: raise ValueError("the scene has no camera: add one with the camera op")
+    path = os.path.abspath(str(a["output"]))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    s.frame_set(int(a.get("frame", s.frame_start)))
+    s.render.image_settings.file_format = "PNG"; s.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    out["files"][path] = image_stats(path)
+    return path
+
+def op_render_animation(a):
+    """Frame by frame into a folder; a frame already on disk is kept, so a rerun after an interruption resumes."""
+    s = bpy.context.scene
+    if s.camera is None: raise ValueError("the scene has no camera: add one with the camera op")
+    folder = os.path.abspath(str(a["output_dir"])); os.makedirs(folder, exist_ok=True)
+    s.render.image_settings.file_format = "PNG"
+    done = skipped = 0
+    for f in range(s.frame_start, s.frame_end + 1):
+        path = os.path.join(folder, f"frame_{f:04d}.png")
+        if os.path.isfile(path) and os.path.getsize(path) > 0: skipped += 1; continue
+        s.frame_set(f); s.render.filepath = path + ".part.png"
+        bpy.ops.render.render(write_still=True)
+        os.replace(path + ".part.png", path); done += 1
+        print(f"PANDESH_FRAME {f}", flush=True)
+    first = os.path.join(folder, f"frame_{s.frame_start:04d}.png"); last = os.path.join(folder, f"frame_{s.frame_end:04d}.png")
+    out["files"][first] = image_stats(first); out["files"][last] = image_stats(last)
+    out["render"] = {"folder": folder, "frame_start": s.frame_start, "frame_end": s.frame_end, "fps": s.render.fps, "rendered": done, "kept": skipped}
+    return f"{done} frames rendered, {skipped} kept from an earlier run, in {folder}"
+
+EXPORT = {"glb": lambda p, sel: bpy.ops.export_scene.gltf(filepath=p, export_format="GLB", use_selection=sel),
+          "gltf": lambda p, sel: bpy.ops.export_scene.gltf(filepath=p, export_format="GLTF_SEPARATE", use_selection=sel),
+          "obj": lambda p, sel: bpy.ops.wm.obj_export(filepath=p, export_selected_objects=sel),
+          "fbx": lambda p, sel: bpy.ops.export_scene.fbx(filepath=p, use_selection=sel),
+          "stl": lambda p, sel: bpy.ops.wm.stl_export(filepath=p, export_selected_objects=sel)}
+
+def op_export(a):
+    fmt = str(a.get("format", "glb")).lower()
+    if fmt not in EXPORT: raise ValueError(f"export format: {', '.join(EXPORT)}")
+    names = a.get("objects") or []
+    if a.get("each"):
+        folder = os.path.abspath(str(a["path"])); os.makedirs(folder, exist_ok=True)
+        made = []
+        for o in [x for x in bpy.data.objects if x.type == "MESH" and (not names or x.name in names)]:
+            activate(o); p = os.path.join(folder, f"{o.name}.{fmt}"); EXPORT[fmt](p, True); made.append(p)
+        for p in made: out["files"][p] = {"bytes": os.path.getsize(p)}
+        return f"{len(made)} {fmt} files in {folder}"
+    path = os.path.abspath(str(a["path"])); os.makedirs(os.path.dirname(path), exist_ok=True)
+    if names:
+        for x in bpy.context.view_layer.objects: x.select_set(x.name in names)
+    EXPORT[fmt](path, bool(names))
+    out["files"][path] = {"bytes": os.path.getsize(path)}
+    return path
+
+def op_import(a):
+    path = os.path.abspath(str(a["path"])); ext = os.path.splitext(path)[1].lower()
+    before = set(bpy.data.objects.keys())
+    if ext in (".glb", ".gltf"): bpy.ops.import_scene.gltf(filepath=path)
+    elif ext == ".obj": bpy.ops.wm.obj_import(filepath=path)
+    elif ext == ".fbx": bpy.ops.import_scene.fbx(filepath=path)
+    elif ext == ".stl": bpy.ops.wm.stl_import(filepath=path)
+    else: raise ValueError(f"cannot import {ext}")
+    return f"imported {len(set(bpy.data.objects.keys()) - before)} objects from {os.path.basename(path)}"
+
+OPS = {k[3:]: v for k, v in globals().items() if k.startswith("op_")}
+
+def inspect_scene():
+    s = bpy.context.scene
+    objs = []
+    for o in bpy.data.objects:
+        e = {"name": o.name, "type": o.type, "location": [round(x, 3) for x in o.location], "dimensions": [round(x, 3) for x in o.dimensions]}
+        if o.type == "MESH":
+            e["vertices"] = len(o.data.vertices); e["faces"] = len(o.data.polygons)
+            mats = []
+            for m in o.data.materials:
+                if m is None: continue
+                info = {"name": m.name}
+                if m.use_nodes:
+                    bsdf = next((n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+                    if bsdf: info["base_color"] = [round(x, 3) for x in bsdf.inputs["Base Color"].default_value[:3]]
+                    imgs = [n.image for n in m.node_tree.nodes if n.type == "TEX_IMAGE" and n.image]
+                    if imgs: info["textures"] = [{"name": i.name, "size": list(i.size), "packed": bool(i.packed_file)} for i in imgs]
+                mats.append(info)
+            e["materials"] = mats
+            e["uv"] = bool(o.data.uv_layers)
+        ad = o.animation_data
+        if ad and ad.action:
+            act = ad.action
+            fcs = list(act.fcurves) if hasattr(act, "fcurves") else [fc for layer in act.layers for strip in layer.strips for bag in strip.channelbags for fc in bag.fcurves]
+            frames = sorted({int(k.co[0]) for fc in fcs for k in fc.keyframe_points})
+            e["keyframes"] = frames[:50]
+        if o.constraints: e["constraints"] = [c.type for c in o.constraints]
+        if o.parent: e["parent"] = o.parent.name
+        objs.append(e)
+    return {"objects": objs, "camera": s.camera.name if s.camera else None, "frame_start": s.frame_start, "frame_end": s.frame_end,
+            "fps": s.render.fps, "engine": s.render.engine, "resolution": [s.render.resolution_x, s.render.resolution_y],
+            "file": bpy.data.filepath or None}
+
+try:
+    if req.get("open"):
+        bpy.ops.wm.open_mainfile(filepath=os.path.abspath(req["open"]))
+    saved_early = False
+    for i, a in enumerate(req.get("ops") or []):
+        name = str(a.get("op", ""))
+        fn = OPS.get(name)
+        # The project is on disk before anything long runs: an interrupted render resumes from it (frames on disk are kept).
+        if name in ("render_still", "render_animation", "export") and req.get("save") and not saved_early and out["ok"]:
+            p = os.path.abspath(req["save"]); os.makedirs(os.path.dirname(p), exist_ok=True)
+            bpy.ops.wm.save_as_mainfile(filepath=p, compress=False); saved_early = True
+        if fn is None:
+            out["ops"].append({"op": name, "ok": False, "detail": f"unknown op (use {', '.join(sorted(OPS))})"}); out["ok"] = False; break
+        try:
+            out["ops"].append({"op": name, "ok": True, "detail": fn(a)})
+        except Exception as e:
+            out["ops"].append({"op": name, "ok": False, "detail": f"{type(e).__name__}: {e}"}); out["ok"] = False; break
+    if out["ok"] and req.get("save"):
+        p = os.path.abspath(req["save"]); os.makedirs(os.path.dirname(p), exist_ok=True)
+        bpy.ops.wm.save_as_mainfile(filepath=p, compress=False)
+        out["saved"] = p
+    if req.get("inspect", True): out["scene"] = inspect_scene()
+except Exception as e:
+    out["ok"] = False; out["error"] = f"{type(e).__name__}: {e}\n{traceback.format_exc()[-800:]}"
+json.dump(out, open(RES, "w", encoding="utf-8"), indent=1)
+`;
