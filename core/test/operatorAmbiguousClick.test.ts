@@ -116,6 +116,11 @@ describe('"I opened the file" after the app really reopened it (run 2026-12-13)'
     expect(unsupportedActionClaim('I opened gruss.txt in Notepad again and it shows the text.', ['operate_open_app', 'operate_act', 'operate_open_file'])).toBeNull();
     expect(unsupportedActionClaim('I opened gruss.txt in Notepad again and it shows the text.', ['operate_open_app', 'operate_act'])).not.toBeNull();
   });
+  it('an app Pandesh launched backs "I opened Paint", never "I opened <file>" (round 2, 2026-12-13)', async () => {
+    const { unsupportedActionClaim } = await import('../runtime/actionClaims');
+    expect(unsupportedActionClaim('I opened Paint and saved house.png in your folder.', ['operate_open_app', 'operate_send'])).toBeNull();
+    expect(unsupportedActionClaim('I opened the file report.pdf for you.', ['operate_open_app'])).not.toBeNull();
+  });
 });
 
 describe('"I saved the file" after the app saved it (run 2026-12-13)', () => {
