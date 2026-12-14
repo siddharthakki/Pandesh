@@ -187,7 +187,8 @@ import { toolsWithheldForOwnData } from './chatToolSelection';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
-import { noteActiveModel, renderModelSummary, snapshotModels } from './modelAwareness';
+import { effectiveContextOf, noteActiveModel, notePandeshModel, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
+import { recordEngineEffectiveContext } from './inference/effectiveContext';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, formatTurnState } from './turnState';
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
@@ -1607,13 +1608,21 @@ export class PiAgentEngine implements EngineAdapter {
       const coordinator = getActiveInferenceCoordinator();
       if (coordinator) {
         const otherAttemptsRunning = otherLiveAttemptExists(db, attemptId);
-        const freed = await freePandeshModelsOnOtherEngines({ targetEngine: otherEngineId ?? 'ollama', targetModel: otherEngineId ? undefined : engineModel, engine: (id) => coordinator.engine(id), otherAttemptsRunning }).catch(() => undefined);
+        const freed = await freePandeshModelsOnOtherEngines({ targetEngine: otherEngineId ?? 'ollama', targetModel: otherEngineId ? undefined : engineModel, engine: (id) => coordinator.engine(id), otherAttemptsRunning, ownRefs: pandeshModelRefs() }).catch(() => undefined);
         if (freed && (freed.unloaded.length || freed.failed.length)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'engine_handover', { model: selectedModel, unloaded: freed.unloaded, failed: freed.failed }, actor);
       }
       if (otherEngine) {
         const loaded = await otherEngine.load(engineModel, { signal, timeoutMs: 300_000 });
         modelResidentOk = loaded.outcome === 'ok';
         await getActiveInferenceCoordinator()?.confirmLoad(admit, modelResidentOk).catch(() => undefined);
+        if (modelResidentOk) {
+          notePandeshModel(selectedModel);
+          // DR-13: the context the engine really gave the model (off the turn path; cached; a note only when it differs).
+          const had = effectiveContextOf(selectedModel);
+          void recordEngineEffectiveContext({ ref: selectedModel, baseUrl: otherEngine.baseUrl, model: engineModel, configuredCtx: baseNumCtx }).then((ec) => {
+            if (ec?.note && (!had || had.effective !== ec.effective)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_context_note', { model: selectedModel, effective: ec.effective, configured: ec.configured, note: ec.note }, actor);
+          }).catch(() => undefined);
+        }
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, engine: otherEngine.id, ok: modelResidentOk, outcome: loaded.outcome, durationMs: loaded.latencyMs }, actor);
         if (!modelResidentOk && !signal?.aborted) {
           const reason = `${engineModel} could not be loaded on ${otherEngine.id} (${loaded.outcome}${loaded.detail ? `: ${loaded.detail.slice(0, 160)}` : ''})`;

@@ -39,6 +39,8 @@ export interface GpuView {
   externalMiB: number;
   /** Age of the measurement the view was built from. */
   statusAgeMs: number;
+  /** DR-20: no NVIDIA GPU (totals are zero). VRAM is not a constraint; RAM/commit admission decides. */
+  cpuOnly?: boolean;
 }
 
 /** A model resident in an engine that no external lease claims: Core's implicit interactive lease. */
@@ -134,15 +136,33 @@ export function decideMemory(memory: MemoryView | undefined, leases: ActiveLease
   return undefined;
 }
 
+/**
+ * DR-20: a PC with no NVIDIA GPU. The model lives in system memory, so the RAM/commit figures decide (the request's VRAM
+ * figure is then its RAM need when no RAM figure was given). Unknown memory is not an objection here: there is no GPU to
+ * protect and Core's own RAM checks stay in force. Never evicts, never refuses for the missing GPU.
+ */
+function decideCpuOnly(gpu: GpuView, core: CoreResidentModel[], leases: ActiveLease[], req: AcquireRequest, opts: DecideOptions, need: number): Decision {
+  const resident = req.modelId && core.some((m) => m.modelId === req.modelId && (!req.engine || m.engine === req.engine) && (req.numCtx == null || (m.contextLength ?? 0) >= req.numCtx));
+  if (resident) return { kind: 'grant', needMiB: 0, availableMiB: 0, evict: [], reason: `${req.modelId} is already resident at this context` };
+  const mem = opts.memory ? decideMemory(opts.memory, leases, Math.max(req.needRamMiB ?? 0, need)) : undefined;
+  if (mem) {
+    return mem.kind === 'refuse'
+      ? { kind: 'refuse', needMiB: 0, availableMiB: 0, ceilingMiB: 0, reason: mem.reason }
+      : { kind: 'wait', needMiB: 0, availableMiB: 0, ceilingMiB: 0, requestRelease: [], reason: mem.reason };
+  }
+  return { kind: 'grant', needMiB: 0, availableMiB: 0, evict: [], reason: `no NVIDIA GPU on this PC: running on the CPU (${opts.memory ? 'system memory fits' : 'system memory not reported'})` };
+}
+
 export function decideAcquire(gpu: GpuView | undefined, core: CoreResidentModel[], leases: ActiveLease[], req: AcquireRequest, opts: DecideOptions): Decision {
   const safety = opts.safetyMiB ?? SAFETY_MIB;
   const need = Math.max(0, Math.round(req.needMiB));
-  if (!gpu || !(gpu.totalMiB > 0)) {
+  if (!gpu || (!(gpu.totalMiB > 0) && !gpu.cpuOnly)) {
     return { kind: 'refuse', needMiB: need, availableMiB: 0, ceilingMiB: 0, reason: 'GPU state unknown (InferenceLab status unavailable): refusing, fail closed' };
   }
   if (gpu.statusAgeMs > (opts.maxStatusAgeMs ?? MAX_STATUS_AGE_MS)) {
     return { kind: 'refuse', needMiB: need, availableMiB: 0, ceilingMiB: 0, reason: `GPU state is stale (${Math.round(gpu.statusAgeMs / 1000)} s old): refusing, fail closed` };
   }
+  if (gpu.cpuOnly) return decideCpuOnly(gpu, core, leases, req, opts, need);
   const sameModel = (m: CoreResidentModel) => m.modelId === req.modelId && (!req.engine || m.engine === req.engine);
   const coversCtx = (m: CoreResidentModel) => req.numCtx == null || (m.contextLength ?? 0) >= req.numCtx;
   if (req.modelId && core.some((m) => sameModel(m) && coversCtx(m))) {

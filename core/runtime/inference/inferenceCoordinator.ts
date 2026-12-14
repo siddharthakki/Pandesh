@@ -131,6 +131,7 @@ export class InferenceCoordinator implements FitOracle {
       // Everything Core did not load is external: other apps, other Ollama clients, lease holders.
       externalMiB: Math.max(0, s.gpu.usedMiB - coreMiB),
       statusAgeMs: this.now() - read.readAtMs,
+      ...(s.cpuOnly ? { cpuOnly: true } : {}),
     };
     for (const [id, t] of this.tickets) if (t.expiresAtMs < this.now()) this.tickets.delete(id);
     return { read, gpu, core, memory: memoryView(s) };
@@ -425,6 +426,8 @@ export class InferenceCoordinator implements FitOracle {
   private async admitOnce(input: { model: string; engine: string; numCtx: number; attemptId: string; leaseId?: string }, started: number): Promise<AdmitResult | 'wait'> {
     // observe never acts on the answer, so a cached read is enough; enforce decides on a fresh one.
     const snap = await this.snapshot(this.mode === 'enforce', input.attemptId);
+    // DR-20: no InferenceLab on this PC means nothing to gate on; chat must not wait for or fail on a missing helper.
+    if (!snap.read.ok && snap.read.notInstalled) return { kind: 'proceed', waitedMs: this.now() - started };
     const n = this.needFor(snap, input.model, input.engine, input.numCtx, undefined);
     // A load done under a lease the caller already holds is covered by that reservation (it must not count against itself).
     const lease = input.leaseId ? this.store.get(input.leaseId) : undefined;
@@ -478,7 +481,7 @@ export class InferenceCoordinator implements FitOracle {
     const entry = resident?.find((m) => m.model === model);
     if (entry && typeof entry.vramBytes === 'number' && typeof entry.sizeBytes === 'number' && entry.vramBytes < entry.sizeBytes * 0.98) return 'partial_offload';
     const snap = await this.snapshot(true);
-    if (snap.gpu && snap.gpu.totalMiB - snap.gpu.usedMiB < 512) return 'oom';
+    if (snap.gpu && !snap.gpu.cpuOnly && snap.gpu.totalMiB - snap.gpu.usedMiB < 512) return 'oom';
     return 'load_timeout';
   }
 
@@ -490,10 +493,13 @@ export class InferenceCoordinator implements FitOracle {
   private async unloadVerifiedNow(engineId: string, model: string, expectedMiB: number): Promise<{ result: EngineOpResult; freedMiB: number }> {
     const engine = this.deps.engines[engineId];
     if (!engine) return { result: { outcome: 'unsupported', engine: engineId, model, latencyMs: 0, detail: 'unknown engine' }, freedMiB: 0 };
-    const before = (await this.snapshot(true)).gpu?.usedMiB;
+    const beforeSnap = await this.snapshot(true);
+    const before = beforeSnap.gpu?.usedMiB;
     const result = await engine.unload(model);
     if (result.outcome !== 'ok') return { result, freedMiB: 0 };
     this.coreLoaded.delete(`${engineId}:${model}`);
+    // DR-20: with no GPU there is no VRAM to watch come back; the engine's own answer is the verification.
+    if (beforeSnap.gpu?.cpuOnly) return { result, freedMiB: 0 };
     // Unknown stays unknown: without a measurement the unload is not verified, and callers do not proceed on it.
     if (before == null) {
       const unknown: EngineOpResult = { ...result, outcome: 'unload_unverified', detail: 'GPU measurement unavailable: the freed memory could not be verified' };
