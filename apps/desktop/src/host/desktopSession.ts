@@ -376,6 +376,21 @@ export class DesktopSession {
   private localSpeechResponse: DesktopLocalSpeechResponseStatus;
   private wakeWord: DesktopWakeWordStatus;
   private wakeEngine: OpenWakeWordEngine | null = null;
+  /** Raised whenever the wake engine is turned off or the session is disposed; an engine still starting then is dropped. */
+  private wakeEpoch = 0;
+
+  /**
+   * The wake engine, started if needed. Starting takes time: if the wake word was turned off or the session was
+   * disposed meanwhile, or another call's engine arrived first, the engine this call started is stopped, not kept.
+   */
+  private async ensureWakeEngine(): Promise<OpenWakeWordEngine | null> {
+    if (this.wakeEngine) return this.wakeEngine;
+    const epoch = this.wakeEpoch;
+    const engine = await OpenWakeWordEngine.create(this.options.productRoot);
+    if (epoch !== this.wakeEpoch || this.wakeEngine) { engine.dispose(); return this.wakeEngine; }
+    this.wakeEngine = engine;
+    return engine;
+  }
   private wakeEnabled = false;
   private wakeMuted = false;
   private wakeDiagnostics: DesktopWakeDiagnostics = emptyWakeDiagnostics();
@@ -633,11 +648,11 @@ export class DesktopSession {
     }
     this.wakeEnabled = enabled;
     if (!enabled) {
+      this.wakeEpoch += 1;
       this.wakeEngine?.dispose();
       this.wakeEngine = null;
       this.wakeDiagnostics = emptyWakeDiagnostics();
-    } else if (!this.wakeEngine) {
-      this.wakeEngine = await OpenWakeWordEngine.create(this.options.productRoot);
+    } else if (!this.wakeEngine && await this.ensureWakeEngine()) {
       this.wakeDiagnostics.engineReady = true;
       this.wakeDiagnostics.captureError = '';
       this.wakeDiagnostics.monitorStartedAt = nowIso();
@@ -704,10 +719,11 @@ export class DesktopSession {
     if (!this.wakeEnabled || this.wakeMuted || this.speaking) {
       return { score: 0, detected: false, diagnostics: this.getWakeDiagnostics() };
     }
-    if (!this.wakeEngine) {
-      this.wakeEngine = await OpenWakeWordEngine.create(this.options.productRoot);
-      this.wakeDiagnostics.engineReady = true;
-    }
+    const hadEngine = Boolean(this.wakeEngine);
+    const engine = await this.ensureWakeEngine();
+    // Turned off or disposed while the engine was starting: this audio is dropped.
+    if (!engine) return { score: 0, detected: false, diagnostics: this.getWakeDiagnostics() };
+    if (!hadEngine) this.wakeDiagnostics.engineReady = true;
     const buf = Buffer.from(String(pcmBase64 ?? ''), 'base64');
     if (buf.length < 2) {
       return { score: 0, detected: false, diagnostics: this.getWakeDiagnostics() };
@@ -720,7 +736,7 @@ export class DesktopSession {
       this.wakeDiagnostics.monitorStartedAt = nowIso();
     }
     const started = Date.now();
-    const result = await this.wakeEngine.pushInt16(pcm);
+    const result = await engine.pushInt16(pcm);
     const inferenceMs = typeof result.detectMs === 'number' ? result.detectMs : (Date.now() - started);
     this.wakeDiagnostics.lastInferenceMs = inferenceMs;
     this.wakeDiagnostics.lastScore = result.score;
@@ -762,7 +778,7 @@ export class DesktopSession {
         peakScore: this.wakeDiagnostics.peakScore,
         at: result.at,
       });
-      this.wakeEngine.reset();
+      engine.reset();
       this.wakeDiagnostics.framesSinceReset = 0;
       this.wakeDiagnostics.readyForDetect = false;
       this.wakeDiagnostics.recentScores = [];
@@ -4184,6 +4200,9 @@ export class DesktopSession {
     this.reminderScheduler = null;
     this.timerManager?.dispose();
     // The wake-word worker is a child process: it stops with the session, not only when the wake word is turned off.
+    // Audio still queued after this must not start a new one, and an engine still starting is dropped when it arrives.
+    this.wakeEpoch += 1;
+    this.wakeEnabled = false;
     this.wakeEngine?.dispose();
     this.wakeEngine = null;
     void this.pocketTts?.dispose();

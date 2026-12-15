@@ -695,8 +695,10 @@ async function main(): Promise<void> {
 
   // Register this Core instance as a Pandesh-managed service so launcher and
   // port tools can discover its endpoint and prove ownership (PID + start).
+  let bootPortManager: ReturnType<typeof createPortProcessManager> | null = null;
   try {
     const portManager = createPortProcessManager({ dataDir });
+    bootPortManager = portManager;
     portManager.register({
       name: 'karkeDikha-core',
       port: api.port,
@@ -785,10 +787,11 @@ async function main(): Promise<void> {
     await companion.close().catch(() => undefined);
     await closeAllBrowserSessions();
     // Session services are reported, not stopped: none of them offers a "stop if idle" operation yet, and a forced
-    // stop could end work Pandesh cannot see. The next Core of this profile takes them over at boot.
+    // stop could end work Pandesh cannot see. The next Core of this profile takes them over at boot. The manager from
+    // boot is reused: making one reconciles and writes the registry, and this is a read.
     try {
-      const left = createPortProcessManager({ dataDir }).sessionServices();
-      if (left.length > 0) redactedLog(`shutdown: ${left.length} session service(s) left running, no safe stop is available for them: ${left.map((s) => `${s.name} (port ${s.port}, pid ${s.pid})`).join(', ')}`);
+      const left = bootPortManager?.sessionServices() ?? [];
+      if (left.length > 0) redactedLog(`shutdown: ${left.length} session record(s) with a running pid left as they are, no safe stop is available for them: ${left.map((s) => `${s.name} (port ${s.port}, pid ${s.pid})`).join(', ')}`);
     } catch (err) {
       redactedLog(`shutdown: session services could not be listed: ${err instanceof Error ? err.message : String(err)}`);
     }

@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 import { createPortProcessManager, type PortProcessManagerOptions } from '../runtime/portManager';
-import type { ProcessIdentitySnapshot, ProcessLifetime } from '../runtime/processOwnership';
+import { createProcessOwnershipBoundary, createProcessOwnershipLedger, type ProcessIdentitySnapshot, type ProcessLifetime } from '../runtime/processOwnership';
 import { createProjectPortsController } from '../runtime/projectPorts';
 
 const EXE = 'C:\\Program Files\\Pandesh\\runtime\\node.exe';
@@ -130,6 +130,29 @@ describe('after a restart: the next Core takes over the session services the ear
     expect(writes).toEqual([]);
   });
 
+  it('the registry cannot be written: not reported as taken over, the earlier registrar stays, and the reason says so', async () => {
+    const dir = tmpDir();
+    start(core(dir, OLD_CORE).manager, 'voice', 41, 'session');
+    let failWrites = false;
+    const next = core(dir, NEW_CORE, { isAliveFn: oldCoreGone, writeFileFn: (file, content) => { if (failWrites && file.endsWith('port-manager-registry.json')) throw new Error('disk full'); fs.writeFileSync(file, content); } });
+    failWrites = true;
+    expect(await next.manager.reclaimSessionServices()).toEqual({ reclaimed: [], left: [{ name: 'voice', reason: 'the take-over could not be saved' }] });
+    expect(registrarOf(dir, 'voice')).toBe(OLD_CORE);
+    expect(next.manager.get('voice')?.registeredByPid).toBe(OLD_CORE);
+    failWrites = false;
+    expect((await next.manager.reclaimSessionServices()).reclaimed).toEqual(['voice']);
+  });
+
+  it('listing session services writes nothing', () => {
+    const dir = tmpDir();
+    start(core(dir, OLD_CORE).manager, 'voice', 41, 'session');
+    const writes: string[] = [];
+    const next = core(dir, NEW_CORE, { isAliveFn: oldCoreGone, writeFileFn: (file, content) => { writes.push(file); fs.writeFileSync(file, content); } });
+    writes.length = 0;
+    for (let i = 0; i < 100; i++) expect(next.manager.sessionServices()).toHaveLength(1);
+    expect(writes).toEqual([]);
+  });
+
   it('the earlier Core still runs (or cannot be confirmed gone): left alone, with the reason', async () => {
     const dir = tmpDir();
     start(core(dir, OLD_CORE).manager, 'voice', 41, 'session');
@@ -195,6 +218,72 @@ describe('after a restart: the next Core takes over the session services the ear
 });
 
 describe('orphan cleanup and lifetimes', () => {
+  /** A Core whose ledger reads go through `readFileFn`, so a test can make them fail. */
+  function coreWithLedgerReads(dir: string, readFileFn: (file: string) => string, identityProvider: (pid: number) => Promise<ProcessIdentitySnapshot>) {
+    const ownerToken = core(dir, NEW_CORE).manager.ownershipToken;
+    const ownershipBoundary = createProcessOwnershipBoundary({ dataDir: dir, ownerToken, identityProvider, ledger: createProcessOwnershipLedger({ dataDir: dir, readFileFn }) });
+    return core(dir, NEW_CORE, { isAliveFn: oldCoreGone, ownershipBoundary });
+  }
+  const real = (file: string) => fs.readFileSync(file, 'utf8');
+
+  it.each(['session', 'persistent'] as const)('a %s service is not killed when ledger reads fail now and then, whichever reads fail', async (lifetime) => {
+    // Every pattern of failing reads over the first six ledger reads of one sweep.
+    for (let pattern = 0; pattern < 64; pattern++) {
+      const dir = tmpDir();
+      start(core(dir, OLD_CORE).manager, 'svc', 42, lifetime);
+      let reads = 0;
+      const next = coreWithLedgerReads(dir, (file) => { if ((pattern >> reads++) & 1) throw new Error('read failed'); return real(file); }, async (pid) => identity(pid));
+      const cleanup = await next.manager.cleanupOrphans({ killOrphans: true });
+      expect(next.killFn, `pattern ${pattern}`).not.toHaveBeenCalled();
+      expect(cleanup.killed).toEqual([]);
+    }
+  });
+
+  it('a record with no lifetime is not killed when its launch record cannot be read at the kill', async () => {
+    const dir = tmpDir();
+    start(core(dir, OLD_CORE).manager, 'old', 43);
+    let identityReads = 0;
+    let failing = false;
+    // The entry is verified, then becomes unreadable during the second identity read, just before the kill.
+    const next = coreWithLedgerReads(dir, (file) => { if (failing) throw new Error('read failed'); return real(file); },
+      async (pid) => { if (++identityReads === 2) setTimeout(() => { failing = true; }, 0); await new Promise((r) => setTimeout(r, 5)); return identity(pid); });
+    const cleanup = await next.manager.cleanupOrphans({ killOrphans: true });
+    expect(identityReads).toBe(2);
+    expect(next.killFn).not.toHaveBeenCalled();
+    expect(cleanup.killed).toEqual([]);
+  });
+
+  it('a launch record that is removed or rewritten during the second identity read stops the kill', async () => {
+    for (const change of ['removed', 'rewritten'] as const) {
+      const dir = tmpDir();
+      const old = core(dir, OLD_CORE).manager;
+      start(old, 'old', 43);
+      const ledgerPath = path.join(dir, 'process-ownership-ledger.json');
+      let reads = 0;
+      const next = core(dir, NEW_CORE, {
+        isAliveFn: oldCoreGone,
+        identityProvider: async (pid) => {
+          if (++reads === 2) {
+            if (change === 'removed') fs.writeFileSync(ledgerPath, '{}');
+            else old.recordOwnership({ pid: 43, creationTimeMs: T, executablePath: EXE, source: 'another launch' });
+          }
+          return identity(pid);
+        },
+      });
+      const cleanup = await next.manager.cleanupOrphans({ killOrphans: true });
+      expect(next.killFn, change).not.toHaveBeenCalled();
+      expect(cleanup.killed).toEqual([]);
+    }
+  });
+
+  it('a lifetime this build does not know is kept', async () => {
+    const dir = tmpDir();
+    start(core(dir, OLD_CORE).manager, 'svc', 42, 'forever' as ProcessLifetime);
+    const next = core(dir, NEW_CORE, { isAliveFn: oldCoreGone });
+    expect((await next.manager.cleanupOrphans({ killOrphans: true })).kept).toEqual(['svc']);
+    expect(next.killFn).not.toHaveBeenCalled();
+  });
+
   it('a persistent service whose Core is gone is not an orphan: kept, not killed', async () => {
     const dir = tmpDir();
     start(core(dir, OLD_CORE).manager, 'kandev', 42, 'persistent');
