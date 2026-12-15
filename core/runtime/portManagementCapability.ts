@@ -59,6 +59,13 @@ export function createPortManagementCapabilityAdapter(options: PortManagementCap
     };
   }
 
+  /** A registered pid is a claim. Say whether it was confirmed as a process Pandesh started, instead of repeating the claim. */
+  function ownershipNote(ownership: 'verified' | 'unverified' | undefined): string {
+    if (ownership === 'verified') return ' (confirmed as the process Pandesh started)';
+    if (ownership === 'unverified') return ' (not confirmed as a process Pandesh started; the registered pid is only a claim)';
+    return '';
+  }
+
   async function health(call: ModelToolCall): Promise<ToolExecutionResult> {
     const name = nonEmptyString(call.arguments.serviceName ?? call.arguments.name);
     if (!name) return failure('serviceName is required', 'invalid_arguments');
@@ -66,7 +73,7 @@ export function createPortManagementCapabilityAdapter(options: PortManagementCap
     return {
       status: r.healthy ? 'succeeded' : 'failed',
       exitCode: r.healthy ? 0 : 1,
-      output: r.healthy ? `Service '${name}' is healthy` : `Service '${name}' is unhealthy: ${r.reason ?? 'unknown'}`,
+      output: (r.healthy ? `Service '${name}' is healthy` : `Service '${name}' is unhealthy: ${r.reason ?? 'unknown'}`) + ownershipNote(r.ownership),
       resultCategory: r.healthy ? 'port_service_healthy' : 'port_service_unhealthy',
       normalizedArguments: { serviceName: name },
     };
@@ -105,7 +112,7 @@ export function createPortManagementCapabilityAdapter(options: PortManagementCap
     const stopped: string[] = [];
     for (const s of services) {
       const h = await manager.healthCheck(s.name);
-      lines.push(`- ${s.name}: port ${s.port}, pid ${s.pid ?? 'n/a'}, owned=${s.ownedByPandesh}, ${h.healthy ? 'healthy' : 'unhealthy: ' + (h.reason ?? '')}`);
+      lines.push(`- ${s.name}: port ${s.port}, pid ${s.pid ?? 'n/a'}, ${h.healthy ? 'healthy' : 'unhealthy: ' + (h.reason ?? '')}${ownershipNote(h.ownership)}`);
       if (!h.healthy) stopped.push(s.name);
     }
     // A diagnostic must not mutate: the stale records are REPORTED here, and

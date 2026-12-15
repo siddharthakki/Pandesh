@@ -153,9 +153,14 @@ const STALE_VERDICT_CODES = new Set([
 
 function defaultNow(): number { return Date.now(); }
 
+/**
+ * Not running only when the OS says there is no such process. A probe that fails for any other reason (no permission
+ * to signal it, or anything unexpected) is not evidence that the process is gone, and "gone" is what records are
+ * dropped on and what makes a service an orphan.
+ */
 function defaultIsAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch { return false; }
+  try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code !== 'ESRCH'; }
 }
 
 /**
@@ -284,7 +289,12 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
 
   /** The same registration, not merely the same name: a service registered again while a check was awaited is a new one. */
   const sameRegistration = (a: ManagedServiceRecord, b: ManagedServiceRecord): boolean =>
-    a.name === b.name && a.pid === b.pid && a.startedAt === b.startedAt;
+    a.name === b.name && a.pid === b.pid && a.startedAt === b.startedAt && (a.registeredByPid ?? null) === (b.registeredByPid ?? null);
+  /** Orphan evidence: the process that registered the service is recorded, is not this one, and is confirmed gone. */
+  const isOrphan = (rec: ManagedServiceRecord): boolean => {
+    const registrar = rec.registeredByPid ?? null;
+    return registrar !== null && registrar !== selfPid && !isAliveFn(registrar);
+  };
 
   /** After an awaited check: re-read the registry and change the record only if it is still the one that was checked. */
   function updateIfSame(checked: ManagedServiceRecord, change: (current: ManagedServiceRecord) => void): void {
@@ -386,8 +396,11 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
         if (!info.alive) return gone('process not alive');
         if (startMismatch(rec, info)) return gone('PID reused by a different process');
         if (rec.pid === selfPid) {
-          // The process asking is the registered one: nothing to look up, and no timestamp comparison that could be off.
-          ownership = 'verified';
+          // This process is alive by definition, so there is nothing to look up. A record naming this pid is still
+          // only a claim (a registration can name any pid): it is verified by the ownership record trusted code
+          // wrote for this process at boot, never by the pid alone.
+          const provenance = ownershipBoundary.ledger.get(selfPid);
+          ownership = provenance && provenance.ownerToken === ownershipToken ? 'verified' : 'unverified';
         } else {
           const verdict = await ownershipBoundary.verify(rec.pid, expectationOf(rec));
           if (verdict.code === 'not_alive') return gone('process not alive');
@@ -480,11 +493,24 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
           result.errors.push(`refused to kill ${rec.name} (pid ${rec.pid}): ${verdict.reason}`);
           continue;
         }
-        const registrar = rec.registeredByPid ?? null;
-        if (registrar === null || registrar === selfPid || isAliveFn(registrar)) { result.notOrphans.push(rec.name); continue; }
-        // The boundary verifies once more at the moment of the kill; the check above only decided what to attempt.
-        const termination = await ownershipBoundary.terminate({ pid: rec.pid, expectation: expectationOf(rec), killFn });
+        if (!isOrphan(rec)) { result.notOrphans.push(rec.name); continue; }
+        // The boundary reads the process identity once more, which takes time: a new Core may register this same
+        // live process meanwhile. So the last word is here, in the kill callback the boundary calls synchronously
+        // after verifying: the registry is read again and the kill happens only if this is still the registration
+        // that was checked and it is still an orphan. Changed or uncertain means no kill.
+        let changed = false;
+        const termination = await ownershipBoundary.terminate({
+          pid: rec.pid,
+          expectation: expectationOf(rec),
+          killFn: (pid) => {
+            refresh();
+            const current = records.find((r) => sameRegistration(r, rec));
+            if (!current || !isOrphan(current)) { changed = true; return false; }
+            return killFn(pid);
+          },
+        });
         if (termination.terminated) { result.killed.push(rec.name); drop.push(rec); continue; }
+        if (changed) { result.notOrphans.push(rec.name); continue; }
         result.refused.push(rec.name);
         result.errors.push(`refused to kill ${rec.name} (pid ${rec.pid}): ${termination.reason}`);
       }

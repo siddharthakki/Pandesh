@@ -7,8 +7,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createPortManagementCapabilityAdapter } from '../runtime/portManagementCapability';
 import { createPortProcessManager, type PortProcessManagerOptions } from '../runtime/portManager';
-import type { ProcessIdentitySnapshot } from '../runtime/processOwnership';
+import { createWindowsProcessIdentityProvider, type ProcessIdentitySnapshot } from '../runtime/processOwnership';
 import { listLiveProcesses, type ProcessEntry } from '../runtime/processTree';
 import { createProjectPortsController, inStartedTree } from '../runtime/projectPorts';
 import type { ListeningPort } from '../runtime/software/inventory';
@@ -38,6 +39,56 @@ describe('port manager: the liveness option is used', () => {
     alive.register({ name: 'svc', port: 9000, pid: 2_000_000_001, ownedByPandesh: true });
     expect(createPortProcessManager({ dataDir: dir, isAliveFn: () => true }).list()).toHaveLength(1);
     expect(createPortProcessManager({ dataDir: dir, isAliveFn: () => false }).list()).toHaveLength(0);
+  });
+});
+
+describe('port manager: only a confirmed absence counts as not running', () => {
+  function probeFailsWith(code: string | null) {
+    return vi.spyOn(process, 'kill').mockImplementation(() => {
+      if (code === null) return true;
+      throw Object.assign(new Error(code), { code });
+    });
+  }
+
+  it.each([['EPERM', 1], ['EINVAL', 1], ['ESRCH', 0]] as const)('a liveness probe that fails with %s leaves %i record(s)', (code, kept) => {
+    const dir = tmpDir();
+    const probe = probeFailsWith(null);
+    try {
+      createPortProcessManager({ dataDir: dir }).register({ name: 'svc', port: 9000, pid: 4321, ownedByPandesh: true });
+      probe.mockRestore();
+      const failing = probeFailsWith(code);
+      try { expect(createPortProcessManager({ dataDir: dir }).list()).toHaveLength(kept); } finally { failing.mockRestore(); }
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it('a registrar whose liveness probe is refused (EPERM) is not taken for gone: its service is not an orphan', async () => {
+    const dir = tmpDir();
+    startedByPandesh(managerIn(dir, { selfPid: 500 }).manager, 'voice', 41);
+    const killFn = vi.fn(() => true);
+    const failing = probeFailsWith('EPERM');
+    try {
+      const later = createPortProcessManager({ dataDir: dir, selfPid: 600, killFn, identityProvider: async (pid) => identity(pid) });
+      const cleanup = await later.cleanupOrphans({ killOrphans: true });
+      expect(cleanup.notOrphans).toEqual(['voice']);
+      expect(killFn).not.toHaveBeenCalled();
+    } finally {
+      failing.mockRestore();
+    }
+  });
+});
+
+describe('process identity where no identity query exists', () => {
+  it('off Windows the default provider reports "alive, identity unreadable" instead of inventing a creation time and executable', async () => {
+    const real = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor;
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    try {
+      const provider = createWindowsProcessIdentityProvider(() => { throw new Error('no query may be started here'); });
+      expect(await provider(process.pid)).toEqual({ pid: process.pid, alive: true, executablePath: null, creationTimeMs: null, commandLine: null });
+    } finally {
+      Object.defineProperty(process, 'platform', real);
+    }
   });
 });
 
@@ -82,12 +133,34 @@ describe('port manager: health is what can be observed, ownership is a separate 
     expect(await manager.healthCheck('svc')).toEqual({ healthy: true, ownership: 'verified' });
   });
 
-  it('the running Core checking its own record does not look itself up: it is the registered process', async () => {
+  it('the running Core checking its own record does not look itself up; the ownership record it wrote at boot is the proof', async () => {
     const identityProvider = vi.fn(async (pid: number) => identity(pid, { creationTimeMs: T + 3_600_000 }));
     const { manager } = managerIn(tmpDir(), { selfPid: 500, identityProvider, fetchFn: async () => ({ ok: true, status: 200 }) });
     manager.register({ name: 'karkeDikha-core', port: 9000, pid: 500, ownedByPandesh: true, processStartMs: T, healthUrl: 'http://127.0.0.1:9000/v1/health' });
+    manager.recordOwnership({ pid: 500, creationTimeMs: T, executablePath: EXE, source: 'core:boot' });
     expect(await manager.healthCheck('karkeDikha-core')).toEqual({ healthy: true, ownership: 'verified' });
     expect(identityProvider).not.toHaveBeenCalled();
+  });
+
+  it('a registration that merely names the running Core pid is a claim: unverified without the boot ownership record', async () => {
+    const { manager } = managerIn(tmpDir(), { selfPid: 500 });
+    manager.register({ name: 'claims-to-be-core', port: 9000, pid: 500, ownedByPandesh: true });
+    const health = await manager.healthCheck('claims-to-be-core');
+    expect(health).toMatchObject({ healthy: false, ownership: 'unverified' });
+    expect(manager.get('claims-to-be-core')?.status).toBe('unknown');
+  });
+
+  it('the tool output says whether ownership was confirmed instead of repeating the registered claim', async () => {
+    const { manager } = managerIn(tmpDir(), { fetchFn: async () => ({ ok: true, status: 200 }) });
+    manager.register({ name: 'claimed', port: 9000, pid: 41, ownedByPandesh: true, healthUrl: 'http://127.0.0.1:9000/health' });
+    startedByPandesh(manager, 'started', 42, { healthUrl: 'http://127.0.0.1:9001/health' });
+    const adapter = createPortManagementCapabilityAdapter({ manager });
+    const call = (name: string, args: Record<string, unknown> = {}) => adapter.run({ id: "c1", name, arguments: args } as never, {} as never);
+    expect((await call('port_service_health', { serviceName: 'claimed' })).output).toMatch(/healthy \(not confirmed as a process Pandesh started/);
+    expect((await call('port_service_health', { serviceName: 'started' })).output).toMatch(/healthy \(confirmed as the process Pandesh started\)/);
+    const setup = (await call('port_check_setup')).output;
+    expect(setup).toMatch(/- claimed: .*not confirmed/);
+    expect(setup).not.toMatch(/owned=true/);
   });
 
   it('a record without a pid is still judged by its health address alone', async () => {
@@ -174,6 +247,45 @@ describe('port manager: being ours is not being orphaned', () => {
     expect(cleanup.killed).toEqual(['voice']);
     expect(later.killFn).toHaveBeenCalledWith(41);
     expect(later.manager.get('voice')).toBeUndefined();
+  });
+
+  it('the same live service registered again by a new Core while the kill was being verified is not killed', async () => {
+    const dir = tmpDir();
+    startedByPandesh(managerIn(dir, { selfPid: 500 }).manager, 'voice', 41);
+    const newCore = managerIn(dir, { selfPid: 700 });
+    let lookups = 0;
+    const later = managerIn(dir, {
+      selfPid: 600,
+      isAliveFn: (pid) => pid !== 500,
+      identityProvider: async (pid) => {
+        lookups += 1;
+        // First lookup: cleanup's own check. Second: the boundary's, just before the kill. A new Core adopts the service then.
+        if (lookups === 2) startedByPandesh(newCore.manager, 'voice', 41);
+        return identity(pid);
+      },
+    });
+    const cleanup = await later.manager.cleanupOrphans({ killOrphans: true });
+    expect(lookups).toBe(2);
+    expect(later.killFn).not.toHaveBeenCalled();
+    expect(cleanup.killed).toEqual([]);
+    expect(cleanup.notOrphans).toEqual(['voice']);
+    expect(later.manager.get('voice')).toMatchObject({ pid: 41, registeredByPid: 700 });
+  });
+
+  it('a registrar that turns out to be running at the moment of the kill stops the kill', async () => {
+    const dir = tmpDir();
+    startedByPandesh(managerIn(dir, { selfPid: 500 }).manager, 'voice', 41);
+    let registrarSeemsGone = true;
+    const later = managerIn(dir, {
+      selfPid: 600,
+      isAliveFn: (pid) => pid !== 500 || !registrarSeemsGone,
+      identityProvider: async (pid) => { registrarSeemsGone = false; return identity(pid); },
+    });
+    registrarSeemsGone = true;
+    const first = await later.manager.cleanupOrphans({ killOrphans: true });
+    expect(later.killFn).not.toHaveBeenCalled();
+    expect(first.killed).toEqual([]);
+    expect(later.manager.get('voice')?.pid).toBe(41);
   });
 
   it('an orphan is left alone unless a kill was asked for', async () => {

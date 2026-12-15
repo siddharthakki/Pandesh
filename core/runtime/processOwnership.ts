@@ -408,12 +408,9 @@ export function createWindowsProcessIdentityProvider(
       return { pid, alive: false, executablePath: null, creationTimeMs: null, commandLine: null };
     }
     if (process.platform !== 'win32') {
-      try {
-        process.kill(pid, 0);
-        return { pid, alive: true, executablePath: process.execPath, creationTimeMs: Date.now(), commandLine: null };
-      } catch {
-        return { pid, alive: false, executablePath: null, creationTimeMs: null, commandLine: null };
-      }
+      // No identity query exists here. Say so (alive or not, identity unreadable) instead of inventing a creation
+      // time and an executable: an invented "now" reads as "this pid was just created", i.e. as a different process.
+      return unreadableIdentity(pid);
     }
     const output = await new Promise<string>((resolve) => {
       let out = '';
