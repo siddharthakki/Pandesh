@@ -5,9 +5,11 @@
  *
  * Narrow on purpose:
  *  - only when no other Core attempt is running (a model another turn is using is never pulled away);
- *  - only Pandesh's own models: the approved Ollama chain, models Pandesh itself selected or loaded (ownRefs, from model
- *    awareness; DR-2: Qwen4 on llama-swap is in no table), and engine models in the capability table. Anything else
- *    resident (the owner's experiments, ComfyUI, another app) is never touched;
+ *  - only models Pandesh itself selected or loaded in this process (ownRefs, from model awareness). Build 326 (U-07): a
+ *    model is not Pandesh's because it is on the approved list or in the capability table. On 2026-12-14 the handover
+ *    unloaded gemma4:12b, which OpenCode had loaded and was using, on every Pandesh turn, because gemma4:12b is an approved
+ *    model. Anything Pandesh did not load (the owner's experiments, another app's model, ComfyUI) is never touched, even
+ *    when its name is one Pandesh could use;
  *  - bounded: each engine call has a deadline, failures are reported and ignored (the load then proceeds as before).
  *
  * Build 304: the same on Ollama itself. Ollama was trusted to drop an idle model when another needs the memory, and it does
@@ -16,9 +18,8 @@
  * when the model about to load on Ollama is not resident, Pandesh's other resident Ollama models are unloaded first.
  */
 import type { EngineAdapter } from './engineAdapters';
-import { isNonOllamaLocalRef, localModelRef, parseLocalModelRef } from './engineRegistry';
+import { localModelRef, parseLocalModelRef } from './engineRegistry';
 import { isApprovedLocalModel } from '../../shared/approvedModels';
-import { MODEL_CAPABILITIES, type ModelCapabilityEntry } from '../../shared/modelCapabilities';
 
 export const HANDOVER_DEADLINE_MS = 30_000;
 
@@ -30,14 +31,12 @@ export async function freePandeshModelsOnOtherEngines(input: {
   targetModel?: string;
   /** True when another Core attempt is running: then nothing is unloaded. */
   otherAttemptsRunning: boolean;
-  table?: readonly ModelCapabilityEntry[];
-  /** Model references (`llama-swap#key`, or a bare Ollama id) Pandesh selected or loaded in this process: also its own. */
+  /** Model references (`llama-swap#key`, or a bare Ollama id) Pandesh selected or loaded in this process: the only ones it may unload. */
   ownRefs?: readonly string[];
   deadlineMs?: number;
 }): Promise<{ unloaded: string[]; failed: string[] }> {
   const out = { unloaded: [] as string[], failed: [] as string[] };
   if (input.otherAttemptsRunning) return out;
-  const table = input.table ?? MODEL_CAPABILITIES;
   const deadline = input.deadlineMs ?? HANDOVER_DEADLINE_MS;
   // Pandesh's own models per engine.
   const ownModels = new Map<string, Set<string>>();
@@ -46,13 +45,9 @@ export async function freePandeshModelsOnOtherEngines(input: {
     if (!ownModels.has(engine)) ownModels.set(engine, new Set());
     ownModels.get(engine)!.add(model);
   };
-  for (const e of table) if (isNonOllamaLocalRef(e.model)) addOwn(e.model);
   for (const ref of input.ownRefs ?? []) addOwn(ref);
-  const own = new Map<string, (model: string) => boolean>();
-  for (const [engine, models] of ownModels) own.set(engine, (m) => models.has(m));
-  const ownOllama = ownModels.get('ollama');
-  own.set('ollama', (m) => isApprovedLocalModel(m) || Boolean(ownOllama?.has(m)));
-  for (const [engineId, isOwn] of own) {
+  for (const [engineId, models] of ownModels) {
+    const isOwn = (m: string) => models.has(m);
     const sameEngine = engineId === input.targetEngine;
     if (sameEngine && !(engineId === 'ollama' && input.targetModel)) continue;
     const adapter = input.engine(engineId);

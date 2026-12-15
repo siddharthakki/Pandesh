@@ -38,7 +38,7 @@ describe('DR-1/DR-2: Pandesh unloads only what is its own', () => {
   it("never unloads another client's Ollama model", async () => {
     const log: string[] = [];
     const ollama = fakeEngine('ollama', ['someone-elses-model:7b', AUTO_PRIMARY_MODEL], log);
-    const r = await freePandeshModelsOnOtherEngines({ targetEngine: '__creative__', engine: (id) => (id === 'ollama' ? ollama : undefined), otherAttemptsRunning: false, ownRefs: [] });
+    const r = await freePandeshModelsOnOtherEngines({ targetEngine: '__creative__', engine: (id) => (id === 'ollama' ? ollama : undefined), otherAttemptsRunning: false, ownRefs: [AUTO_PRIMARY_MODEL] });
     expect(log).toEqual([`ollama:${AUTO_PRIMARY_MODEL}`]);
     expect(r.unloaded).toEqual([AUTO_PRIMARY_MODEL]);
   });

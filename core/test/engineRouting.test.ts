@@ -142,23 +142,23 @@ describe('Build 252: engine handover (one GPU, several engines)', () => {
     return { unloaded, engine: (id: string) => map[id] };
   };
 
-  it('before an engine load, unloads only Pandesh\'s approved Ollama models (never the owner\'s own experiment)', async () => {
+  it('before an engine load, unloads only Ollama models Pandesh loaded (never the owner\'s own experiment)', async () => {
     const e = engines();
-    const r = await freePandeshModelsOnOtherEngines({ targetEngine: 'llama-swap', engine: e.engine, otherAttemptsRunning: false, table: table() });
+    const r = await freePandeshModelsOnOtherEngines({ targetEngine: 'llama-swap', engine: e.engine, otherAttemptsRunning: false, ownRefs: [AUTO_PRIMARY_MODEL] });
     expect(r.unloaded).toEqual([AUTO_PRIMARY_MODEL]);
     expect(e.unloaded).toEqual([`ollama:${AUTO_PRIMARY_MODEL}`]);
   });
 
-  it('before an Ollama load, unloads only engine models in the capability table', async () => {
+  it('before an Ollama load, unloads only engine models Pandesh loaded', async () => {
     const e = engines();
-    const r = await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', engine: e.engine, otherAttemptsRunning: false, table: table() });
+    const r = await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', engine: e.engine, otherAttemptsRunning: false, ownRefs: [REF] });
     expect(r.unloaded).toEqual([REF]);
     expect(e.unloaded).toEqual(['llama-swap:ninfer-qwen38-27b']);
   });
 
-  it('touches nothing while another attempt runs, and nothing on other engines as shipped', async () => {
+  it('touches nothing while another attempt runs, and nothing Pandesh did not load', async () => {
     const busy = engines();
-    await freePandeshModelsOnOtherEngines({ targetEngine: 'llama-swap', engine: busy.engine, otherAttemptsRunning: true, table: table() });
+    await freePandeshModelsOnOtherEngines({ targetEngine: 'llama-swap', engine: busy.engine, otherAttemptsRunning: true, ownRefs: [AUTO_PRIMARY_MODEL, REF] });
     expect(busy.unloaded).toEqual([]);
     const shipped = engines();
     await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', engine: shipped.engine, otherAttemptsRunning: false });
@@ -169,7 +169,7 @@ describe('Build 252: engine handover (one GPU, several engines)', () => {
   it('Build 304: before an Ollama load of a model that is not resident, Pandesh\'s other Ollama models are unloaded', async () => {
     const unloaded: string[] = [];
     const ollama = { id: 'ollama', resident: async () => [{ model: AUTO_RETAINED_MODEL }, { model: 'hf.co/someone/owner-experiment:Q4_K_M' }], unload: async (model: string) => { unloaded.push(model); return { outcome: 'ok', latencyMs: 1 }; } } as unknown as EngineAdapter;
-    const r = await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', targetModel: AUTO_PRIMARY_MODEL, engine: (id) => (id === 'ollama' ? ollama : undefined), otherAttemptsRunning: false, table: table() });
+    const r = await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', targetModel: AUTO_PRIMARY_MODEL, engine: (id) => (id === 'ollama' ? ollama : undefined), otherAttemptsRunning: false, ownRefs: [AUTO_RETAINED_MODEL] });
     expect(unloaded).toEqual([AUTO_RETAINED_MODEL]); // never the owner's own experiment
     expect(r.unloaded).toEqual([AUTO_RETAINED_MODEL]);
   });
@@ -178,12 +178,27 @@ describe('Build 252: engine handover (one GPU, several engines)', () => {
     const unloaded: string[] = [];
     const make = (resident: string[] | undefined) => ({ id: 'ollama', resident: async () => resident?.map((model) => ({ model })), unload: async (model: string) => { unloaded.push(model); return { outcome: 'ok', latencyMs: 1 }; } }) as unknown as EngineAdapter;
     const both = make([AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL]);
-    await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', targetModel: AUTO_PRIMARY_MODEL, engine: () => both, otherAttemptsRunning: false, table: table() });
+    await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', targetModel: AUTO_PRIMARY_MODEL, engine: () => both, otherAttemptsRunning: false, ownRefs: [AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL] });
     const other = make([AUTO_RETAINED_MODEL]);
-    await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', targetModel: AUTO_PRIMARY_MODEL, engine: () => other, otherAttemptsRunning: true, table: table() });
+    await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', targetModel: AUTO_PRIMARY_MODEL, engine: () => other, otherAttemptsRunning: true, ownRefs: [AUTO_RETAINED_MODEL] });
     const down = make(undefined);
-    await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', targetModel: AUTO_PRIMARY_MODEL, engine: () => down, otherAttemptsRunning: false, table: table() });
+    await freePandeshModelsOnOtherEngines({ targetEngine: 'ollama', targetModel: AUTO_PRIMARY_MODEL, engine: () => down, otherAttemptsRunning: false, ownRefs: [AUTO_RETAINED_MODEL] });
     expect(unloaded).toEqual([]);
+  });
+
+  // 2026-12-14: OpenCode loaded gemma4:12b on the shared Ollama; every Pandesh turn unloaded it (engine_handover
+  // "unloaded":["gemma4:12b"]) because the name is on Pandesh's approved list. A name is not ownership.
+  it('U-07: an approved or table model that another program loaded is never unloaded', async () => {
+    const unloaded: string[] = [];
+    const make = (id: string, resident: string[]) => ({ id, resident: async () => resident.map((model) => ({ model })), unload: async (model: string) => { unloaded.push(`${id}:${model}`); return { outcome: 'ok', latencyMs: 1 }; } }) as unknown as EngineAdapter;
+    const map: Record<string, EngineAdapter> = { ollama: make('ollama', [AUTO_RETAINED_MODEL, AUTO_PRIMARY_MODEL]), 'llama-swap': make('llama-swap', ['ninfer-qwen38-27b']) };
+    for (const targetEngine of ['llama-swap', 'ollama', '__creative__']) {
+      await freePandeshModelsOnOtherEngines({ targetEngine, targetModel: targetEngine === 'ollama' ? 'gemma-next:9b' : undefined, engine: (id) => map[id], otherAttemptsRunning: false, ownRefs: [] });
+    }
+    expect(unloaded).toEqual([]);
+    // Pandesh's own model next to it is still made room for; the other program's model stays.
+    await freePandeshModelsOnOtherEngines({ targetEngine: 'llama-swap', engine: (id) => map[id], otherAttemptsRunning: false, ownRefs: [AUTO_PRIMARY_MODEL] });
+    expect(unloaded).toEqual([`ollama:${AUTO_PRIMARY_MODEL}`]);
   });
 });
 
