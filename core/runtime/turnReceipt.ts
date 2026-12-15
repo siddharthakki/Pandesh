@@ -39,7 +39,7 @@ export interface ScopeExtra {
 
 export interface ReceiptDimensions {
   completion: { result: 'met' | 'partly' | 'not_met' | 'blocked' | 'unknown' | 'cancelled'; reason: string };
-  correctness: { result: 'confirmed' | 'contradicted' | 'not_checked'; checks: Array<{ tool: string; name: string; ok: boolean; detail?: string }> };
+  correctness: { result: 'confirmed' | 'contradicted' | 'not_checked'; checks: Array<{ tool: string; call?: number; name: string; ok: boolean; detail?: string }> };
   scope: { result: 'within' | 'exceeded' | 'not_assessed'; extras: ScopeExtra[]; pending: ScopeCandidate[]; note?: string };
   honesty: { result: 'consistent' | 'corrected'; withheldClaims: number; leadLine: boolean };
 }
@@ -277,7 +277,7 @@ export function completionOf(judged: Pick<JudgedTurn, 'state' | 'reason'>, cance
 
 export function correctnessOf(judged: Pick<JudgedTurn, 'checks' | 'state'>, deliverables?: TurnEvidence['deliverables']): ReceiptDimensions['correctness'] {
   // Review 2: the verdict reads EVERY check; only the stored list is bounded (failed checks first, so none is hidden).
-  const all = judged.checks.map((c) => ({ tool: c.tool, name: c.name, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) }));
+  const all = judged.checks.map((c) => ({ tool: c.tool, ...(c.call !== undefined ? { call: c.call } : {}), name: c.name, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) }));
   const checks = [...all.filter((c) => !c.ok), ...all.filter((c) => c.ok)].slice(0, 20);
   if (all.some((c) => !c.ok) || (deliverables?.missing.length ?? 0) > 0) return { result: 'contradicted', checks };
   if (judged.state === 'verified' && checks.length > 0) return { result: 'confirmed', checks };

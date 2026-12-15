@@ -401,7 +401,8 @@ export interface JudgedTurn {
   refused: string[];
   failed: string[];
   unknown: string[];
-  checks: Array<VerificationCheck & { tool: string }>;
+  /** call = which call of that tool (0-based, in order) produced the check (review R.66: checks belong to one invocation). */
+  checks: Array<VerificationCheck & { tool: string; call?: number }>;
 }
 
 /**
@@ -456,8 +457,10 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   const performedInv: typeof kinds = [];
   const verifiedInv: typeof kinds = [];
   const readBackFailedInv: typeof kinds = [];
+  const ordinal = new Map<string, number>();
   for (const k of kinds) {
-    for (const c of k.v?.checks ?? []) checks.push({ tool: k.tool, ...c });
+    const call = ordinal.get(k.tool) ?? 0; ordinal.set(k.tool, call + 1);
+    for (const c of k.v?.checks ?? []) checks.push({ tool: k.tool, call, ...c });
     if (recovered(k)) continue;
     const readBackBad = Boolean(k.v && (!k.v.ok || k.v.coversObjective === false));
     if (k.kind === 'refused') { refusedInv.push(k); continue; }

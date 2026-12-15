@@ -284,6 +284,21 @@ describe('learning modes', () => {
     const t = turn('Process every chapter file into its own summary', rows);
     expect(learn(t.attemptId, { requestText: 'Process every chapter file into its own summary' }).reason).toMatch(/incomplete copy is not kept/);
   });
+  it('REVIEW R.66: each check belongs to the call that produced it, not to every call of that tool', () => {
+    const rows = [
+      { toolName: 'write_file', status: 'succeeded', effect: 'created', argsJson: '{\"filePath\":\"a.txt\"}', agentId: null },
+      { toolName: 'write_file', status: 'succeeded', effect: 'created', argsJson: '{\"filePath\":\"b.txt\"}', agentId: null },
+    ];
+    const r = receipt('x', 'VERIFIED', {}, [
+      { tool: 'write_file', call: 0, name: 'file_exists', ok: true },
+      { tool: 'write_file', call: 0, name: 'content_as_written', ok: false },
+      { tool: 'write_file', call: 1, name: 'content_as_written', ok: true },
+    ] as never);
+    expect(stepsOf(rows, r).map((st) => st.checks)).toEqual([['file_exists'], ['content_as_written']]);
+    // An older receipt without call numbers still attaches by tool name.
+    const old = receipt('x', 'VERIFIED', {}, [{ tool: 'write_file', name: 'file_exists', ok: true }]);
+    expect(stepsOf(rows, old).map((st) => st.checks)).toEqual([['file_exists'], ['file_exists']]);
+  });
   it('rejects an unknown mode', () => {
     expect(() => setSkillLearningMode(db, 'wild' as never, 'test')).toThrow();
   });
