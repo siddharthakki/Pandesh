@@ -284,7 +284,7 @@ describe('Core process (real spawn, real HTTP)', () => {
       const token = 'last-words-secret-token';
       const preload = path.join(dataDir, 'fail-later.cjs');
       fs.writeFileSync(preload, kind === 'uncaughtException'
-        ? "setTimeout(() => { const t = process.env.KARKEDIKHA_CORE_TOKEN; throw new Error('boom ' + t + ' ' + 'x'.repeat(1960) + t); }, 4000);"
+        ? "setTimeout(() => { const t = process.env.KARKEDIKHA_CORE_TOKEN; throw new Error('boom ' + t + ' ' + 'x'.repeat(1952) + t); }, 4000);"
         : "setTimeout(() => { Promise.reject(new Error('boom ' + process.env.KARKEDIKHA_CORE_TOKEN)); }, 4000);");
       const child = spawnCore(dataDir, token, { NODE_OPTIONS: `--require "${preload.replace(/\\/g, '/')}"` });
       let out = '';
@@ -297,7 +297,9 @@ describe('Core process (real spawn, real HTTP)', () => {
       expect(lines[0]).toMatch(/^\[karkedikha-core \d{4}-\d{2}-\d{2}T/);
       expect(lines[0]).toContain('boom [token]');
       expect(out).not.toContain(token);
-      expect(out).not.toContain(token.slice(0, 8)); // a token that straddles the 2000-character cut leaves no part behind
+      // "Error: boom " (12) + token (23) + space + 1952 x: the second token starts at 1988, so cutting the raw text at
+      // 2000 before removing the token would leave its first 12 characters. No part of it may remain.
+      expect(out).not.toContain(token.slice(0, 8));
     });
   }
 });

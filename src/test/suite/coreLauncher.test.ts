@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CoreLauncher, defaultCorePath, noteCoreShutdownAnswer, noteCoreShutdownRequest } from '../../core-client/CoreLauncher';
+import { CoreLauncher, defaultCorePath, noteCoreShutdownRequest, observeCoreChild } from '../../core-client/CoreLauncher';
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const corePath = defaultCorePath(repoRoot); // repoRoot/out-core/core.js
@@ -90,6 +90,39 @@ afterEach(async () => {
   while (tempDirs.length) {
     await rmSyncWithRetry(tempDirs.pop()!);
   }
+});
+
+describe('shutdown intent belongs to one observed child', () => {
+  it('an accepted shutdown of a Core this process did not start leaves nothing for a later child with the same pid', () => {
+    noteCoreShutdownRequest(4_000_001, 'attached')(true); // attached Core: no exit listener here, nothing kept
+    const later = observeCoreChild(4_000_001);
+    expect(later.describeExit()).toContain('expected=no');
+  });
+
+  it('a late answer to an earlier child\'s request does not mark the next child that got the same pid', () => {
+    const first = observeCoreChild(4_000_002);
+    const lateAnswer = noteCoreShutdownRequest(4_000_002, undefined);
+    expect(first.describeExit()).toContain('expected=unknown'); // exited before any answer
+    const second = observeCoreChild(4_000_002);
+    lateAnswer(true);
+    expect(second.describeExit()).toContain('expected=no');
+  });
+
+  it('a request that names another instance than the child confirmed is not remembered', () => {
+    const child = observeCoreChild(4_000_003);
+    child.core.instanceId = 'mine';
+    noteCoreShutdownRequest(4_000_003, 'someone-else')(true);
+    expect(child.describeExit()).toContain('expected=no');
+  });
+
+  it('accepted and recent is expected; the same request two minutes on has expired', () => {
+    const a = observeCoreChild(4_000_004);
+    noteCoreShutdownRequest(4_000_004, undefined)(true);
+    expect(a.describeExit()).toContain('expected=yes');
+    const b = observeCoreChild(4_000_005);
+    noteCoreShutdownRequest(4_000_005, undefined)(true);
+    expect(b.describeExit(Date.now() + 121_000)).toContain('request expired');
+  });
 });
 
 describe('CoreLauncher (real spawned Core)', () => {
@@ -222,9 +255,9 @@ describe('CoreLauncher (real spawned Core)', () => {
 
   // The intent calls are the ones the launcher and the desktop host make around their shutdown request.
   for (const [name, prepare, want] of [
-    ['a shutdown the Core refused', (pid: number) => { noteCoreShutdownRequest(pid); noteCoreShutdownAnswer(pid, false); }, 'expected=no'],
-    ['a shutdown request that was never answered', (pid: number) => { noteCoreShutdownRequest(pid); }, 'expected=unknown'],
-    ['an accepted shutdown request that is long past', (pid: number) => { noteCoreShutdownRequest(pid, Date.now() - 10 * 60_000); noteCoreShutdownAnswer(pid, true); }, 'expected=unknown'],
+    ['a shutdown the Core refused', (pid: number) => { noteCoreShutdownRequest(pid, undefined)(false); }, 'expected=no'],
+    ['a shutdown request that was never answered', (pid: number) => { noteCoreShutdownRequest(pid, undefined); }, 'expected=unknown'],
+    ['an accepted shutdown request that is long past', (pid: number) => { noteCoreShutdownRequest(pid, undefined, Date.now() - 10 * 60_000)(true); }, 'request expired'],
   ] as const) {
     it(`a crash after ${name} is not recorded as expected`, async () => {
       const dataDir = makeDataDir();
