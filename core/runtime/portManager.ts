@@ -39,6 +39,8 @@ export interface ManagedServiceRecord {
   startedAt: string;
   lastHeartbeat: string | null;
   lastError: string | null;
+  /** The process that wrote this record (the Core that started or adopted the service). Absent on records from older builds. */
+  registeredByPid?: number | null;
 }
 
 export interface PortAllocation {
@@ -58,8 +60,11 @@ export interface PortProcessManagerOptions {
   dataDir: string;
   now?: () => number;
   allocatePortFn?: () => Promise<number>;
+  /** Is this pid running? Also the liveness half of the default `getProcessInfoFn`. */
   isAliveFn?: (pid: number) => boolean;
   getProcessInfoFn?: (pid: number) => ProcessInfo;
+  /** The process this manager runs in (default: this process). It is never stopped or cleaned up from here. */
+  selfPid?: number;
   killFn?: (pid: number) => boolean;
   readFileFn?: (filePath: string) => string;
   writeFileFn?: (filePath: string, content: string) => void;
@@ -78,7 +83,12 @@ export interface CleanupResult {
   errors: string[];
   /** Records that were refused because ownership could not be proven. */
   refused: string[];
+  /** Asked to kill, proven ours, but left running: nothing shows that the process which registered it is gone. */
+  notOrphans: string[];
 }
+
+/** Whether the registered pid was confirmed as the process Pandesh started. Absent when the record has no pid. */
+export type OwnershipCheck = 'verified' | 'unverified';
 
 export interface PortProcessManager {
   readonly dataDir: string;
@@ -98,7 +108,14 @@ export interface PortProcessManager {
   unregister(name: string): boolean;
   get(name: string): ManagedServiceRecord | undefined;
   list(): ManagedServiceRecord[];
-  healthCheck(name: string): Promise<{ healthy: boolean; reason?: string }>;
+  /**
+   * What can be observed about a service. Health and ownership are separate answers: a process is reported stopped
+   * only when it is confirmed gone or confirmed replaced by another process, never because its ownership could not
+   * be proven.
+   */
+  healthCheck(name: string): Promise<{ healthy: boolean; reason?: string; ownership?: OwnershipCheck }>;
+  /** Is the registered pid, right now, the process Pandesh started? Read-only; this is not permission to stop it. */
+  verifyOwned(name: string): Promise<{ verified: boolean; code: string; reason: string }>;
   /**
    * Records that Pandesh itself started a process. Only trusted internal
    * code may call this — a model-reachable registration must never be able
@@ -139,10 +156,6 @@ function defaultNow(): number { return Date.now(); }
 function defaultIsAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch { return false; }
-}
-
-function defaultGetProcessInfo(pid: number): ProcessInfo {
-  return { pid, alive: defaultIsAlive(pid), startMs: null, commandLine: null };
 }
 
 /**
@@ -197,7 +210,12 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
   const now = options.now ?? defaultNow;
   const allocatePortFn = options.allocatePortFn ?? defaultAllocatePort;
   const isAliveFn = options.isAliveFn ?? defaultIsAlive;
-  const getProcessInfoFn = options.getProcessInfoFn ?? defaultGetProcessInfo;
+  // Liveness only by default: Node cannot read a process's start time, so `startMs` is null here and the start-time
+  // comparisons below apply to injected callers. Whether a live pid is still the registered process is answered by
+  // the ownership boundary (which reads the real creation time), in the paths that can await it.
+  const getProcessInfoFn = options.getProcessInfoFn
+    ?? ((pid: number): ProcessInfo => ({ pid, alive: isAliveFn(pid), startMs: null, commandLine: null }));
+  const selfPid = options.selfPid ?? process.pid;
   const killFn = options.killFn ?? defaultKill;
   const readFileFn = options.readFileFn ?? ((p: string) => fs.readFileSync(p, 'utf8'));
   const writeFileFn = options.writeFileFn ?? ((p: string, c: string) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, c, 'utf8'); });
@@ -264,6 +282,32 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
     return records.findIndex((r) => r.name === name);
   }
 
+  /** The same registration, not merely the same name: a service registered again while a check was awaited is a new one. */
+  const sameRegistration = (a: ManagedServiceRecord, b: ManagedServiceRecord): boolean =>
+    a.name === b.name && a.pid === b.pid && a.startedAt === b.startedAt;
+
+  /** After an awaited check: re-read the registry and change the record only if it is still the one that was checked. */
+  function updateIfSame(checked: ManagedServiceRecord, change: (current: ManagedServiceRecord) => void): void {
+    refresh();
+    const current = records.find((r) => sameRegistration(r, checked));
+    if (!current) return;
+    change(current);
+    saveRegistry(records);
+  }
+
+  /** After awaited checks: drop exactly the registrations that were checked, keeping anything registered meanwhile. */
+  function removeIfSame(checked: readonly ManagedServiceRecord[]): void {
+    if (checked.length === 0) return;
+    refresh();
+    records = records.filter((r) => !checked.some((c) => sameRegistration(r, c)));
+    saveRegistry(records);
+  }
+
+  const expectationOf = (rec: ManagedServiceRecord) => ({ creationTimeMs: rec.processStartMs, executablePath: rec.executable });
+  const startMismatch = (rec: ManagedServiceRecord, info: ProcessInfo): boolean =>
+    rec.processStartMs !== null && info.startMs !== null && info.startMs !== rec.processStartMs;
+  const SELF_REASON = 'this is the running Core itself; it stops through its own shutdown, never from here';
+
   const manager: PortProcessManager = {
     dataDir,
     ownershipToken,
@@ -295,6 +339,7 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
         startedAt: nowIso,
         lastHeartbeat: null,
         lastError: null,
+        registeredByPid: selfPid,
       };
       const idx = findIndex(service.name);
       if (idx >= 0) records[idx] = record;
@@ -320,51 +365,65 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
     },
     async healthCheck(name: string) {
       refresh();
-      const rec = records.find((r) => r.name === name);
-      if (!rec) return { healthy: false, reason: 'service not registered' };
-      // Process liveness (only meaningful for owned/known PIDs).
+      const found = records.find((r) => r.name === name);
+      if (!found) return { healthy: false, reason: 'service not registered' };
+      const rec = { ...found };
+      const settle = <R extends { healthy: boolean; reason?: string; ownership?: OwnershipCheck }>(status: ServiceStatus, lastError: string | null, result: R): R => {
+        updateIfSame(rec, (current) => {
+          current.status = status;
+          current.lastError = lastError;
+          if (status === 'healthy') current.lastHeartbeat = new Date(now()).toISOString();
+        });
+        return result;
+      };
+      const gone = (reason: string) => settle('stopped', reason, { healthy: false, reason });
+
+      // The process: stopped only when confirmed gone or confirmed replaced. Ownership that cannot be proven
+      // (no provenance, another owner, identity unreadable) is reported, and says nothing about health.
+      let ownership: OwnershipCheck | undefined;
       if (rec.pid !== null) {
         const info = getProcessInfoFn(rec.pid);
-        if (!info.alive) {
-          rec.status = 'stopped';
-          rec.lastError = 'process not alive';
-          saveRegistry(records);
-          return { healthy: false, reason: 'process not alive' };
-        }
-        if (rec.processStartMs !== null && info.startMs !== null && info.startMs !== rec.processStartMs) {
-          rec.status = 'stopped';
-          rec.lastError = 'PID reused by a different process';
-          saveRegistry(records);
-          return { healthy: false, reason: 'PID reused by a different process' };
+        if (!info.alive) return gone('process not alive');
+        if (startMismatch(rec, info)) return gone('PID reused by a different process');
+        if (rec.pid === selfPid) {
+          // The process asking is the registered one: nothing to look up, and no timestamp comparison that could be off.
+          ownership = 'verified';
+        } else {
+          const verdict = await ownershipBoundary.verify(rec.pid, expectationOf(rec));
+          if (verdict.code === 'not_alive') return gone('process not alive');
+          if (verdict.code === 'pid_reused') return gone('PID reused by a different process');
+          ownership = verdict.verified ? 'verified' : 'unverified';
         }
       }
-      // Optional HTTP health probe.
+      const withOwnership = ownership ? { ownership } : {};
+
+      // The health address: it says whether something answers there, nothing about who.
       if (rec.healthUrl) {
         try {
           const r = await fetchFn(rec.healthUrl);
-          if (r.ok) {
-            rec.status = 'healthy';
-            rec.lastHeartbeat = new Date(now()).toISOString();
-            rec.lastError = null;
-            saveRegistry(records);
-            return { healthy: true };
-          }
-          rec.status = 'stalled';
-          rec.lastError = `health endpoint returned ${r.status}`;
-          saveRegistry(records);
-          return { healthy: false, reason: `health endpoint returned ${r.status}` };
+          if (r.ok) return settle('healthy', null, { healthy: true, ...withOwnership });
+          const reason = `health endpoint returned ${r.status}`;
+          return settle('stalled', reason, { healthy: false, reason, ...withOwnership });
         } catch (err) {
-          rec.status = 'stalled';
-          rec.lastError = err instanceof Error ? err.message : String(err);
-          saveRegistry(records);
-          return { healthy: false, reason: rec.lastError };
+          const reason = err instanceof Error ? err.message : String(err);
+          return settle('stalled', reason, { healthy: false, reason, ...withOwnership });
         }
       }
-      // No health URL: treat alive process (or no PID) as healthy.
-      rec.status = 'healthy';
-      rec.lastHeartbeat = new Date(now()).toISOString();
-      saveRegistry(records);
-      return { healthy: true };
+      // No health address. A record without a pid, or a pid confirmed as the registered process, counts as healthy.
+      if (rec.pid === null || ownership === 'verified') return settle('healthy', null, { healthy: true, ...withOwnership });
+      // A live pid that cannot be confirmed and nothing to probe: health is not established either way.
+      const reason = 'a process with the registered pid is running, but it could not be confirmed as the registered service and no health address is recorded';
+      return settle('unknown', reason, { healthy: false, reason, ...withOwnership });
+    },
+    async verifyOwned(name: string) {
+      refresh();
+      const rec = records.find((r) => r.name === name);
+      if (!rec) return { verified: false, code: 'not_registered', reason: 'service not registered' };
+      if (!rec.ownedByPandesh || rec.pid === null) return { verified: false, code: 'not_owned', reason: 'no process started by Pandesh is recorded for this service' };
+      // Gone is gone whatever the ledger says: the boundary looks at provenance first and would answer about that instead.
+      if (!getProcessInfoFn(rec.pid).alive) return { verified: false, code: 'not_alive', reason: `pid ${rec.pid} is not running` };
+      const verdict = await ownershipBoundary.verify(rec.pid, expectationOf(rec));
+      return { verified: verdict.verified, code: verdict.code, reason: verdict.reason };
     },
     recordOwnership(input) {
       ownershipBoundary.recordLaunch({
@@ -377,84 +436,66 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
     },
     async stopOwned(name: string) {
       refresh();
-      const rec = records.find((r) => r.name === name);
-      if (!rec) return { stopped: false, reason: 'service not registered' };
+      const found = records.find((r) => r.name === name);
+      if (!found) return { stopped: false, reason: 'service not registered' };
+      const rec = { ...found };
       if (!rec.ownedByPandesh) return { stopped: false, reason: 'service is not owned by Pandesh' };
       if (rec.pid === null) return { stopped: false, reason: 'no PID recorded' };
+      if (rec.pid === selfPid) return { stopped: false, reason: SELF_REASON };
       // The ownership boundary verifies provenance, creation time and
       // executable path before anything is killed. A stored flag is not
       // evidence and a recycled PID is refused.
-      const result = await ownershipBoundary.terminate({
-        pid: rec.pid,
-        expectation: {
-          creationTimeMs: rec.processStartMs,
-          executablePath: rec.executable,
-        },
-        killFn,
-      });
+      const result = await ownershipBoundary.terminate({ pid: rec.pid, expectation: expectationOf(rec), killFn });
       if (result.terminated) {
-        records = records.filter((r) => r.name !== name);
-        saveRegistry(records);
+        removeIfSame([rec]);
         return { stopped: true };
       }
       // A record whose target is gone, reused, or never ours is stale: drop
       // it so it can never be acted on again. A transient identity failure
       // keeps the record, because the target may still be ours.
-      if (STALE_VERDICT_CODES.has(result.verdict.code)) {
-        records = records.filter((r) => r.name !== name);
-        saveRegistry(records);
-      }
+      if (STALE_VERDICT_CODES.has(result.verdict.code)) removeIfSame([rec]);
       return { stopped: false, reason: result.reason };
     },
+    /**
+     * Removes records whose process is confirmed gone or confirmed replaced; nothing is killed for that.
+     * With `killOrphans`, a live process is ended only when all of these hold: it is not this process, its ownership
+     * is proven, and there is evidence it is an orphan: the process that registered it is recorded, is not this one,
+     * and is no longer running. Being ours is not being orphaned: a service this Core is running is ours and in use.
+     */
     async cleanupOrphans(options) {
       refresh();
       const killOrphans = options?.killOrphans === true;
-      const result: CleanupResult = { removed: [], killed: [], kept: [], errors: [], refused: [] };
-      const survivors: ManagedServiceRecord[] = [];
-      for (const rec of records) {
-        if (!rec.ownedByPandesh || rec.pid === null) {
-          survivors.push(rec);
-          result.kept.push(rec.name);
-          continue;
-        }
+      const result: CleanupResult = { removed: [], killed: [], kept: [], errors: [], refused: [], notOrphans: [] };
+      const drop: ManagedServiceRecord[] = [];
+      for (const rec of records.map((r) => ({ ...r }))) {
+        if (!rec.ownedByPandesh || rec.pid === null) { result.kept.push(rec.name); continue; }
         const info = getProcessInfoFn(rec.pid);
-        const pidAlive = info.alive;
-        const startMismatch = rec.processStartMs !== null && info.startMs !== null && info.startMs !== rec.processStartMs;
-        if (!pidAlive) {
-          result.removed.push(rec.name);
-          continue;
-        }
-        if (startMismatch) {
-          result.removed.push(rec.name);
-          continue;
-        }
-        // Live, same-start process. It is only killed when its ownership is
-        // proven; a live process we cannot prove we own is kept and reported.
-        if (killOrphans) {
-          const termination = await ownershipBoundary.terminate({
-            pid: rec.pid,
-            expectation: {
-              creationTimeMs: rec.processStartMs,
-              executablePath: rec.executable,
-            },
-            killFn,
-          });
-          if (termination.terminated) {
-            result.killed.push(rec.name);
-            continue;
-          }
+        if (!info.alive || startMismatch(rec, info)) { result.removed.push(rec.name); drop.push(rec); continue; }
+        if (rec.pid === selfPid) { result.kept.push(rec.name); continue; }
+        const verdict = await ownershipBoundary.verify(rec.pid, expectationOf(rec));
+        if (verdict.code === 'not_alive' || verdict.code === 'pid_reused') { result.removed.push(rec.name); drop.push(rec); continue; }
+        if (!killOrphans) { result.kept.push(rec.name); continue; }
+        if (!verdict.verified) {
           result.refused.push(rec.name);
-          result.errors.push(`refused to kill ${rec.name} (pid ${rec.pid}): ${termination.reason}`);
-          survivors.push(rec);
+          result.errors.push(`refused to kill ${rec.name} (pid ${rec.pid}): ${verdict.reason}`);
           continue;
         }
-        survivors.push(rec);
-        result.kept.push(rec.name);
+        const registrar = rec.registeredByPid ?? null;
+        if (registrar === null || registrar === selfPid || isAliveFn(registrar)) { result.notOrphans.push(rec.name); continue; }
+        // The boundary verifies once more at the moment of the kill; the check above only decided what to attempt.
+        const termination = await ownershipBoundary.terminate({ pid: rec.pid, expectation: expectationOf(rec), killFn });
+        if (termination.terminated) { result.killed.push(rec.name); drop.push(rec); continue; }
+        result.refused.push(rec.name);
+        result.errors.push(`refused to kill ${rec.name} (pid ${rec.pid}): ${termination.reason}`);
       }
-      records = survivors;
-      saveRegistry(records);
+      removeIfSame(drop);
       return result;
     },
+    /**
+     * Drops records whose pid is not running. Synchronous and cheap on purpose: it runs in every constructor (Core
+     * boot, the host's stop path). It cannot tell a reused pid from the registered process; healthCheck and
+     * cleanupOrphans can, because they may await the ownership boundary.
+     */
     reconcile() {
       refresh();
       const reused: string[] = [];
@@ -464,7 +505,7 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
         if (rec.pid === null) { survivors.push(rec); reused.push(rec.name); continue; }
         const info = getProcessInfoFn(rec.pid);
         if (!info.alive) { stale.push(rec.name); continue; }
-        if (rec.processStartMs !== null && info.startMs !== null && info.startMs !== rec.processStartMs) { stale.push(rec.name); continue; }
+        if (startMismatch(rec, info)) { stale.push(rec.name); continue; }
         survivors.push(rec);
         reused.push(rec.name);
       }

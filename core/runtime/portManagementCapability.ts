@@ -88,6 +88,9 @@ export function createPortManagementCapabilityAdapter(options: PortManagementCap
       `killed owned orphans: ${r.killed.join(', ') || '(none)'}`,
       `kept: ${r.kept.join(', ') || '(none)'}`,
     ];
+    if (r.notOrphans.length) {
+      lines.push(`left running (ours, but not orphaned: whatever registered them is still running): ${r.notOrphans.join(', ')}`);
+    }
     if (r.refused.length) {
       lines.push(`refused (ownership not proven): ${r.refused.join(', ')}`);
     }

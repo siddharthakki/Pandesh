@@ -251,7 +251,7 @@ describe('Project Ports controller', () => {
     expect(result).toEqual({ started: true, port: 4100 });
   });
 
-  it('start(): refuses and unregisters when the port binds as a different pid than the one Pandesh spawned', async () => {
+  it('start(): refuses when the port binds as a pid that is neither the one Pandesh spawned nor one it started', async () => {
     const dataDir = tmpDir();
     const { folder } = devFixture();
     let callCount = 0;
@@ -261,6 +261,7 @@ describe('Project Ports controller', () => {
         callCount += 1;
         return callCount <= 2 ? [] : [listener(4100, 9999, 'raced-us.exe')];
       },
+      listProcesses: async () => [{ pid: 4242, parentPid: 1, createdMs: 2000 }, { pid: 9999, parentPid: 1, createdMs: 1000 }],
       spawnFn: () => ({ pid: 4242 } as unknown as import('node:child_process').ChildProcess),
     });
     const workload = await controller.configure({
@@ -272,7 +273,7 @@ describe('Project Ports controller', () => {
     expect(result.started).toBe(false);
     expect(result.reason).toContain('pid 9999');
     const [view] = await controller.list();
-    expect(view.status).toBe('conflict'); // the registration was rolled back; the live listener is now unexplained
+    expect(view.status).toBe('conflict'); // the listener is not this workload's process (its own record is kept so it can still be stopped)
   });
 
   it('stop(): delegates to the shared managed-service registry and reports when nothing is registered', async () => {
