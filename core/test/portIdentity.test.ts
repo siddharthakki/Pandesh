@@ -79,6 +79,30 @@ describe('port manager: only a confirmed absence counts as not running', () => {
   });
 });
 
+describe('process identity when the OS query gives no answer', () => {
+  it.runIf(process.platform === 'win32')('a failed lookup plus an unexpected probe error is "alive, unreadable": the record is kept and nothing is killed', async () => {
+    const dir = tmpDir();
+    startedByPandesh(managerIn(dir, { selfPid: 500 }).manager, 'voice', 41);
+    // The identity query prints nothing (as one that failed or timed out does), so the provider falls back to a probe.
+    const silentQuery = ((_cmd: string, _args: string[], opts: object) => spawn(process.execPath, ['-e', ''], opts)) as unknown as typeof spawn;
+    const killFn = vi.fn(() => true);
+    const later = createPortProcessManager({ dataDir: dir, selfPid: 600, killFn, isAliveFn: (pid) => pid !== 500, identityProvider: createWindowsProcessIdentityProvider(silentQuery) });
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' }); });
+    try {
+      for (const killOrphans of [false, true]) {
+        const cleanup = await later.cleanupOrphans({ killOrphans });
+        expect(cleanup.removed, String(killOrphans)).toEqual([]);
+        expect(cleanup.killed, String(killOrphans)).toEqual([]);
+      }
+      expect((await later.healthCheck('voice')).ownership).toBe('unverified');
+    } finally {
+      probe.mockRestore();
+    }
+    expect(killFn).not.toHaveBeenCalled();
+    expect(later.get('voice')?.pid).toBe(41);
+  }, 30_000);
+});
+
 describe('process identity where no identity query exists', () => {
   it('off Windows the default provider reports "alive, identity unreadable" instead of inventing a creation time and executable', async () => {
     const real = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor;
@@ -136,10 +160,38 @@ describe('port manager: health is what can be observed, ownership is a separate 
   it('the running Core checking its own record does not look itself up; the ownership record it wrote at boot is the proof', async () => {
     const identityProvider = vi.fn(async (pid: number) => identity(pid, { creationTimeMs: T + 3_600_000 }));
     const { manager } = managerIn(tmpDir(), { selfPid: 500, identityProvider, fetchFn: async () => ({ ok: true, status: 200 }) });
-    manager.register({ name: 'karkeDikha-core', port: 9000, pid: 500, ownedByPandesh: true, processStartMs: T, healthUrl: 'http://127.0.0.1:9000/v1/health' });
+    manager.register({ name: 'karkeDikha-core', port: 9000, pid: 500, ownedByPandesh: true, executable: EXE, processStartMs: T, healthUrl: 'http://127.0.0.1:9000/v1/health' });
     manager.recordOwnership({ pid: 500, creationTimeMs: T, executablePath: EXE, source: 'core:boot' });
     expect(await manager.healthCheck('karkeDikha-core')).toEqual({ healthy: true, ownership: 'verified' });
     expect(identityProvider).not.toHaveBeenCalled();
+  });
+
+  it('with the real boot record present, only the Core own registration is verified; another row naming the Core pid is not', async () => {
+    const { manager } = managerIn(tmpDir(), { selfPid: 500, fetchFn: async () => ({ ok: true, status: 200 }) });
+    // What core/index.ts does at boot: register with the real start time and executable, then record ownership.
+    manager.register({ name: 'karkeDikha-core', port: 9000, pid: 500, ownedByPandesh: true, executable: EXE, processStartMs: T, healthUrl: 'http://127.0.0.1:9000/v1/health' });
+    manager.recordOwnership({ pid: 500, creationTimeMs: T, executablePath: EXE, source: 'core:boot' });
+    // What the model-reachable tool can do: another name, the same pid, no start time.
+    manager.register({ name: 'something-else', port: 9001, pid: 500, ownedByPandesh: true, executable: EXE, healthUrl: 'http://127.0.0.1:9001/health' });
+    manager.register({ name: 'wrong-start', port: 9002, pid: 500, ownedByPandesh: true, executable: EXE, processStartMs: T + 60_000, healthUrl: 'http://127.0.0.1:9002/health' });
+    manager.register({ name: 'wrong-exe', port: 9003, pid: 500, ownedByPandesh: true, executable: 'C:\\other\\tool.exe', processStartMs: T, healthUrl: 'http://127.0.0.1:9003/health' });
+    expect(await manager.healthCheck('karkeDikha-core')).toEqual({ healthy: true, ownership: 'verified' });
+    for (const name of ['something-else', 'wrong-start', 'wrong-exe']) {
+      expect(await manager.healthCheck(name), name).toEqual({ healthy: true, ownership: 'unverified' });
+      expect((await manager.stopOwned(name)).stopped, name).toBe(false);
+    }
+  });
+
+  it('a boot record copied from another profile does not verify the Core registration', async () => {
+    const dir = tmpDir();
+    const { manager } = managerIn(dir, { selfPid: 500 });
+    manager.register({ name: 'karkeDikha-core', port: 9000, pid: 500, ownedByPandesh: true, executable: EXE, processStartMs: T });
+    manager.recordOwnership({ pid: 500, creationTimeMs: T, executablePath: EXE, source: 'core:boot' });
+    const ledgerFile = path.join(dir, 'process-ownership-ledger.json');
+    const ledger = JSON.parse(fs.readFileSync(ledgerFile, 'utf8')) as Record<string, { dataDir?: string }>;
+    for (const entry of Object.values(ledger)) entry.dataDir = path.join(os.tmpdir(), 'another-profile');
+    fs.writeFileSync(ledgerFile, JSON.stringify(ledger));
+    expect((await manager.healthCheck('karkeDikha-core')).ownership).toBe('unverified');
   });
 
   it('a registration that merely names the running Core pid is a claim: unverified without the boot ownership record', async () => {

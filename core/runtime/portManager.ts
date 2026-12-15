@@ -20,9 +20,11 @@ import * as net from 'node:net';
 import * as path from 'node:path';
 import {
   createProcessOwnershipBoundary,
+  DEFAULT_CREATION_TIME_TOLERANCE_MS,
   type ProcessIdentityProvider,
   type ProcessOwnershipBoundary,
 } from './processOwnership';
+import { sameDataDir } from '../env/dataDir';
 
 export type ServiceStatus = 'starting' | 'healthy' | 'stalled' | 'stopped' | 'unknown';
 
@@ -316,6 +318,26 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
   const expectationOf = (rec: ManagedServiceRecord) => ({ creationTimeMs: rec.processStartMs, executablePath: rec.executable });
   const startMismatch = (rec: ManagedServiceRecord, info: ProcessInfo): boolean =>
     rec.processStartMs !== null && info.startMs !== null && info.startMs !== rec.processStartMs;
+  const samePath = (a: string, b: string): boolean => {
+    const norm = (value: string) => value.trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+    return norm(a) === norm(b);
+  };
+  /**
+   * Is this record the registration this process made for itself at boot? Naming this pid is not enough: any
+   * registration can name any pid. The record must agree with the ownership record trusted code wrote for this
+   * process: same owner, same profile, same pid, same start time and same executable. A registration made through
+   * the model-reachable tool carries no start time, so it cannot match.
+   */
+  function isOwnBootRegistration(rec: ManagedServiceRecord): boolean {
+    if (rec.pid !== selfPid) return false;
+    const boot = ownershipBoundary.ledger.get(selfPid);
+    if (!boot || boot.pid !== selfPid || boot.ownerToken !== ownershipToken) return false;
+    if (!boot.dataDir || !sameDataDir(boot.dataDir, dataDir)) return false;
+    if (rec.processStartMs === null || boot.creationTimeMs === null) return false;
+    if (Math.abs(rec.processStartMs - boot.creationTimeMs) > DEFAULT_CREATION_TIME_TOLERANCE_MS) return false;
+    if (!rec.executable || !boot.executablePath || !samePath(rec.executable, boot.executablePath)) return false;
+    return true;
+  }
   const SELF_REASON = 'this is the running Core itself; it stops through its own shutdown, never from here';
 
   const manager: PortProcessManager = {
@@ -396,11 +418,9 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
         if (!info.alive) return gone('process not alive');
         if (startMismatch(rec, info)) return gone('PID reused by a different process');
         if (rec.pid === selfPid) {
-          // This process is alive by definition, so there is nothing to look up. A record naming this pid is still
-          // only a claim (a registration can name any pid): it is verified by the ownership record trusted code
-          // wrote for this process at boot, never by the pid alone.
-          const provenance = ownershipBoundary.ledger.get(selfPid);
-          ownership = provenance && provenance.ownerToken === ownershipToken ? 'verified' : 'unverified';
+          // This process is alive by definition, so there is nothing to look up. Only the registration this process
+          // made for itself at boot is verified; any other record that names this pid stays a claim.
+          ownership = isOwnBootRegistration(rec) ? 'verified' : 'unverified';
         } else {
           const verdict = await ownershipBoundary.verify(rec.pid, expectationOf(rec));
           if (verdict.code === 'not_alive') return gone('process not alive');

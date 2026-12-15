@@ -333,7 +333,9 @@ function unreadableIdentity(pid: number): ProcessIdentitySnapshot {
     process.kill(pid, 0);
     alive = true;
   } catch (err) {
-    alive = (err as NodeJS.ErrnoException).code === 'EPERM';
+    // Only "no such process" establishes absence. A probe refused or failing for any other reason leaves the
+    // process "alive, identity unreadable": a refusal that keeps its record, never a "gone" that drops it.
+    alive = (err as NodeJS.ErrnoException).code !== 'ESRCH';
   }
   return { pid, alive, executablePath: null, creationTimeMs: null, commandLine: null };
 }
