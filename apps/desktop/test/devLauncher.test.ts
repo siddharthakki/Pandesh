@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error plain .mjs helper of the dev launcher, no type declarations
 import { debugPortReport, existingHostHints, hostLaunch, launchResult, requestedDebugPort } from '../launch-lib.mjs';
@@ -35,21 +36,21 @@ describe('dev launcher: the debug port is opened only when asked for', () => {
     expect(launch.env).toEqual({ PATH: 'x', KARKEDIKHA_DESKTOP_CDP_PORT: '9333' });
   });
 
-  it('reports the port as requested, and as answering only when the page answered', () => {
-    expect(debugPortReport(null, false)).toMatch(/off/);
-    expect(debugPortReport(null, true)).toMatch(/off/);
-    expect(debugPortReport('9333', false)).toMatch(/9333 requested, not answering/);
-    expect(debugPortReport('9333', true)).toMatch(/9333 requested and answering/);
+  it('reports what this launch asked for and whether an endpoint responds, never that the port is off or its own', () => {
+    expect(debugPortReport(null, false)).toMatch(/none requested by this launch/);
+    expect(debugPortReport(null, true)).toMatch(/none requested by this launch/);
+    expect(debugPortReport('9333', false)).toMatch(/9333 requested; nothing responds there/);
+    expect(debugPortReport('9333', true)).toMatch(/9333 requested; an endpoint responds there/);
   });
 });
 
 describe('dev launcher: which running hosts may answer for this data folder', () => {
-  const dataDir = 'D:\\Scratch\\profile';
+  const dataDir = path.resolve('scratch', 'profile');
 
   it('takes the pid in the folder own window state and the launch record written for the same folder', () => {
     const hints = existingHostHints({
       windowState: { mainPid: 11 },
-      launchRecord: { pid: 12, dataDir: 'D:/Scratch/profile/' },
+      launchRecord: { pid: 12, dataDir: dataDir + path.sep },
       dataDir,
       isRunning: running(11, 12),
     });
@@ -57,10 +58,15 @@ describe('dev launcher: which running hosts may answer for this data folder', ()
   });
 
   it('ignores a launch record written for another data folder, and one that names no folder', () => {
-    const other = existingHostHints({ windowState: null, launchRecord: { pid: 12, dataDir: 'D:\\Other\\profile' }, dataDir, isRunning: running(12) });
+    const other = existingHostHints({ windowState: null, launchRecord: { pid: 12, dataDir: path.resolve('other', 'profile') }, dataDir, isRunning: running(12) });
     const unnamed = existingHostHints({ windowState: null, launchRecord: { pid: 12 }, dataDir, isRunning: running(12) });
     expect(other).toEqual([]);
     expect(unnamed).toEqual([]);
+  });
+
+  it.runIf(process.platform === 'win32')('on Windows the same folder matches whatever its separators and letter case', () => {
+    const hints = existingHostHints({ windowState: null, launchRecord: { pid: 12, dataDir: 'D:/Scratch/PROFILE/' }, dataDir: 'D:\\Scratch\\profile', isRunning: running(12) });
+    expect(hints).toEqual([12]);
   });
 
   it('drops pids that are not running', () => {

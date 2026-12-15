@@ -66,10 +66,14 @@ export function launchResult({ state, sinceMs, spawnedPid, hintPids, isRunning }
   return unconfirmed;
 }
 
-/** One line for the launcher's output. "Requested" is all the launcher knows unless the page actually answered. */
+/**
+ * One line for the launcher's output, saying only what this launch knows: what it asked for, and whether an endpoint
+ * responded there. A host that was already running keeps the setting it started with, and a responding endpoint may
+ * belong to a host on another data folder.
+ */
 export function debugPortReport(port, pageAnswers) {
-  if (!port) return 'Debug port: off (set KARKEDIKHA_DESKTOP_CDP_PORT to ask for one)';
+  if (!port) return 'Debug port: none requested by this launch (set KARKEDIKHA_DESKTOP_CDP_PORT to ask for one)';
   return pageAnswers
-    ? `Debug port: ${port} requested and answering`
-    : `Debug port: ${port} requested, not answering (a host that was already running keeps the setting it started with)`;
+    ? `Debug port: ${port} requested; an endpoint responds there`
+    : `Debug port: ${port} requested; nothing responds there (a host that was already running keeps the setting it started with)`;
 }

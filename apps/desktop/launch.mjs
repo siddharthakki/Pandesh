@@ -151,9 +151,9 @@ async function main() {
       launchRecordFile,
       JSON.stringify({ pid: result.pid, logPath, dataDir, startedAt: new Date(sinceMs).toISOString() }, null, 2),
     );
-    console.log(`Pandesh launched and visible (pid=${result.pid})`);
+    console.log(`Pandesh launched, window visible (pid=${result.pid})`);
   } else {
-    console.log(`Pandesh window restored and focused (pid=${result.pid})`);
+    console.log(`Pandesh already running, window visible (pid=${result.pid})`);
   }
   console.log(`Launch command: npm run desktop:launch`);
   console.log(`Host log: ${logPath}`);
