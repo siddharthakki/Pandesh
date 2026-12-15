@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CoreLauncher, defaultCorePath } from '../../core-client/CoreLauncher';
+import { CoreLauncher, defaultCorePath, noteCoreShutdownRequest, observeCoreChild } from '../../core-client/CoreLauncher';
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const corePath = defaultCorePath(repoRoot); // repoRoot/out-core/core.js
@@ -92,6 +92,39 @@ afterEach(async () => {
   }
 });
 
+describe('shutdown intent belongs to one observed child', () => {
+  it('an accepted shutdown of a Core this process did not start leaves nothing for a later child with the same pid', () => {
+    noteCoreShutdownRequest(4_000_001, 'attached')(true); // attached Core: no exit listener here, nothing kept
+    const later = observeCoreChild(4_000_001);
+    expect(later.describeExit()).toContain('expected=no');
+  });
+
+  it('a late answer to an earlier child\'s request does not mark the next child that got the same pid', () => {
+    const first = observeCoreChild(4_000_002);
+    const lateAnswer = noteCoreShutdownRequest(4_000_002, undefined);
+    expect(first.describeExit()).toContain('expected=unknown'); // exited before any answer
+    const second = observeCoreChild(4_000_002);
+    lateAnswer(true);
+    expect(second.describeExit()).toContain('expected=no');
+  });
+
+  it('a request that names another instance than the child confirmed is not remembered', () => {
+    const child = observeCoreChild(4_000_003);
+    child.core.instanceId = 'mine';
+    noteCoreShutdownRequest(4_000_003, 'someone-else')(true);
+    expect(child.describeExit()).toContain('expected=no');
+  });
+
+  it('accepted and recent is expected; the same request two minutes on has expired', () => {
+    const a = observeCoreChild(4_000_004);
+    noteCoreShutdownRequest(4_000_004, undefined)(true);
+    expect(a.describeExit()).toContain('expected=yes');
+    const b = observeCoreChild(4_000_005);
+    noteCoreShutdownRequest(4_000_005, undefined)(true);
+    expect(b.describeExit(Date.now() + 121_000)).toContain('request expired');
+  });
+});
+
 describe('CoreLauncher (real spawned Core)', () => {
   it('spawns a fresh Core when none is running', async () => {
     const dataDir = makeDataDir();
@@ -174,6 +207,73 @@ describe('CoreLauncher (real spawned Core)', () => {
       expect(restarted.info.instanceId).not.toBe(first.info.instanceId);
     }
   }, 20000);
+
+  async function waitFor(check: () => boolean, timeoutMs = 10_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (!check() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  }
+
+  it('records the exit of a Core it started, once, and says no shutdown was requested when it was killed', async () => {
+    const dataDir = makeDataDir();
+    const lines: string[] = [];
+    const launcher = new CoreLauncher({ corePath, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir, log: (m) => lines.push(m) });
+    const outcome = await launcher.ensureCoreRunning();
+    expect(outcome.state).toBe('connected');
+    const record = JSON.parse(fs.readFileSync(path.join(dataDir, 'core.json'), 'utf8')) as { pid: number };
+    expect(lines.filter((l) => l.startsWith(`Core started: pid=${record.pid} `))).toHaveLength(1);
+
+    process.kill(record.pid); // this test's own Core, in its own temporary data folder
+    const exits = () => lines.filter((l) => l.startsWith('Core process exited:'));
+    await waitFor(() => exits().length > 0);
+    await new Promise((r) => setTimeout(r, 300)); // a second record would arrive here
+    expect(exits()).toHaveLength(1);
+    expect(exits()[0]).toContain(`pid=${record.pid} `);
+    expect(exits()[0]).toContain('expected=no');
+    expect(exits()[0]).toMatch(/code=\d+|signal=SIG/);
+  }, 20000);
+
+  it('records the exit as expected when the launcher itself asked the Core to stop, and names a Core it did not start', async () => {
+    const dataDir = makeDataDir();
+    const lines: string[] = [];
+    const launcher = new CoreLauncher({ corePath, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir, log: (m) => lines.push(m) });
+    expect((await launcher.ensureCoreRunning()).state).toBe('connected');
+    const firstPid = (JSON.parse(fs.readFileSync(path.join(dataDir, 'core.json'), 'utf8')) as { pid: number }).pid;
+
+    const other: string[] = [];
+    const second = new CoreLauncher({ corePath, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir, log: (m) => other.push(m) });
+    expect((await second.ensureCoreRunning()).state).toBe('connected');
+    expect(other.some((l) => l.startsWith(`Core in use: pid=${firstPid} `))).toBe(true);
+    expect(other.some((l) => l.startsWith('Core started:'))).toBe(false);
+
+    expect((await launcher.restartCore()).state).toBe('connected');
+    await waitFor(() => lines.some((l) => l.startsWith('Core process exited:')));
+    const exit = lines.filter((l) => l.startsWith('Core process exited:'));
+    expect(exit).toHaveLength(1);
+    expect(exit[0]).toContain(`pid=${firstPid} `);
+    expect(exit[0]).toContain('expected=yes');
+  }, 30000);
+
+  // The intent calls are the ones the launcher and the desktop host make around their shutdown request.
+  for (const [name, prepare, want] of [
+    ['a shutdown the Core refused', (pid: number) => { noteCoreShutdownRequest(pid, undefined)(false); }, 'expected=no'],
+    ['a shutdown request that was never answered', (pid: number) => { noteCoreShutdownRequest(pid, undefined); }, 'expected=unknown'],
+    ['an accepted shutdown request that is long past', (pid: number) => { noteCoreShutdownRequest(pid, undefined, Date.now() - 10 * 60_000)(true); }, 'request expired'],
+  ] as const) {
+    it(`a crash after ${name} is not recorded as expected`, async () => {
+      const dataDir = makeDataDir();
+      const lines: string[] = [];
+      const launcher = new CoreLauncher({ corePath, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir, log: (m) => lines.push(m) });
+      expect((await launcher.ensureCoreRunning()).state).toBe('connected');
+      const pid = (JSON.parse(fs.readFileSync(path.join(dataDir, 'core.json'), 'utf8')) as { pid: number }).pid;
+      prepare(pid);
+      process.kill(pid); // this test's own Core
+      const exits = () => lines.filter((l) => l.startsWith('Core process exited:'));
+      await waitFor(() => exits().length > 0);
+      expect(exits()).toHaveLength(1);
+      expect(exits()[0]).toContain(want);
+      expect(exits()[0]).not.toContain('expected=yes');
+    }, 20000);
+  }
 
   it('surfaces a spawn failure immediately instead of degrading into the generic startup timeout', async () => {
     const dataDir = makeDataDir();

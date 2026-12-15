@@ -470,6 +470,16 @@ function redactedLog(message: string): void {
   console.log(`[karkedikha-core ${new Date().toISOString()}] ${message}`);
 }
 
+// Last words. Node ends the process on an uncaught exception (and on an unhandled rejection, which it raises as one);
+// this only adds one dated, bounded line saying which of the two it was, written before Node prints its own trace.
+// It is a monitor, not a handler: it cannot keep a Core in an unknown state alive.
+process.on('uncaughtExceptionMonitor', (err, origin) => {
+  const text = err instanceof Error ? err.stack ?? err.message : String(err);
+  const token = process.env.KARKEDIKHA_CORE_TOKEN;
+  // The token is removed first and the text cut second: cutting first could leave part of a token at the end.
+  redactedLog(`fatal ${origin}, the Core is exiting: ${(token ? text.split(token).join('[token]') : text).slice(0, 2000)}`);
+});
+
 async function main(): Promise<void> {
   const token = process.env.KARKEDIKHA_CORE_TOKEN;
   if (!token) {

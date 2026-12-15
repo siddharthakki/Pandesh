@@ -300,7 +300,7 @@ set "KARKEDIKHA_DESKTOP_CORE_PATH=%ROOT%\\runtime\\core.js"
 set "KARKEDIKHA_DESKTOP_NODE=%ROOT%\\runtime\\node.exe"
 set "KARKEDIKHA_MODEL_ROUTING_POLICY=local-only"
 ${gwsStaged ? 'set "KARKEDIKHA_GWS_BIN=%ROOT%\\runtime\\gws\\gws.exe"\n' : ''}if not defined KARKEDIKHA_DESKTOP_DATA_DIR set "KARKEDIKHA_DESKTOP_DATA_DIR=%LOCALAPPDATA%\\KarkeDikha\\desktop"
-if not defined KARKEDIKHA_DESKTOP_HOST_LOG set "KARKEDIKHA_DESKTOP_HOST_LOG=%ROOT%\\.tmp\\desktop-host.log"
+rem The host log stays in the data folder (the app's default), so a deploy that replaces this folder does not remove it.
 if not exist "%ROOT%\\.tmp" mkdir "%ROOT%\\.tmp"
 rem Build 271: start Pandesh.exe (the installed copy the shortcuts and autostart use) when it exists. On 2026-12-05 the
 rem freshly written electron.exe hung inside Windows process creation while the byte-identical Pandesh.exe started at once.

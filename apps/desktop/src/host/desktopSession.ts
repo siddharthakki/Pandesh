@@ -5,7 +5,7 @@ import * as crypto from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CoreLauncher, defaultCorePath } from '../../../../src/core-client/CoreLauncher';
+import { CoreLauncher, defaultCorePath, noteCoreShutdownRequest } from '../../../../src/core-client/CoreLauncher';
 import { CoreClient, type StopState } from '../../../../src/core-client/CoreClient';
 import { callUntilCoreAnswers } from './stopRetry';
 import { discardForeignDiscoveryRecord, lifecycleAddress, probeOwnedCore } from '../../../../src/core-client/coreOwnership';
@@ -4091,6 +4091,7 @@ export class DesktopSession {
       const coreRecord = ownership.record;
       if (ownership.state === 'owned') {
         try {
+          const answered = noteCoreShutdownRequest(coreRecord.pid, ownership.info.instanceId);
           this.options.log?.(
             `Requesting authenticated Core shutdown at port ${coreRecord.port} (instance=${ownership.info.instanceId})`,
           );
@@ -4105,7 +4106,9 @@ export class DesktopSession {
             // Core refuses (409) a shutdown that names another instance or profile.
             body: JSON.stringify(lifecycleAddress(ownership.info, this.dataDir)),
           });
-          if (!res.ok && res.status !== 202) this.options.log?.(`Core refused the shutdown request (HTTP ${res.status})`);
+          const accepted = res.ok || res.status === 202;
+          answered(accepted);
+          if (!accepted) this.options.log?.(`Core refused the shutdown request (HTTP ${res.status})`);
         } catch (err) {
           this.options.log?.(`Core shutdown request error: ${(err as Error).message}`);
         }

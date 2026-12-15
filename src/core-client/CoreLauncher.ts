@@ -15,6 +15,54 @@ const PROBE_TIMEOUT_MS = 2_000;
 const POLL_INTERVAL_MS = 150;
 const SHUTDOWN_WAIT_TIMEOUT_MS = 8_000;
 
+/**
+ * The Cores this host process started and can still see exit: one entry per live child, removed when that child exits.
+ * A shutdown request is remembered ON the child's entry, so it cannot outlive the child or pass to a later process that
+ * gets the same pid. A Core this process did not start has no entry: its exit is never seen here, so nothing is kept for it.
+ */
+interface ObservedCore { instanceId?: string; intent?: { at: number; accepted: boolean } }
+const observedCores = new Map<number, ObservedCore>();
+const SHUTDOWN_INTENT_MAX_AGE_MS = 120_000;
+
+/**
+ * Registers a child this process started. Returns the entry and the function that, at the child's exit, removes the
+ * entry and says whether the exit was a requested one. Exported for tests.
+ */
+export function observeCoreChild(pid: number): { core: ObservedCore; describeExit: (now?: number) => string } {
+  const core: ObservedCore = {};
+  observedCores.set(pid, core);
+  return {
+    core,
+    describeExit: (now = Date.now()) => {
+      if (observedCores.get(pid) === core) observedCores.delete(pid);
+      const intent = core.intent;
+      if (!intent) return 'expected=no (no accepted shutdown request from this host)';
+      const age = `${Math.round((now - intent.at) / 1000)}s`;
+      if (now - intent.at > SHUTDOWN_INTENT_MAX_AGE_MS) return `expected=unknown (request expired: this host asked for a shutdown ${age} earlier)`;
+      return intent.accepted
+        ? `expected=yes (the Core accepted this host's shutdown request ${age} earlier)`
+        : `expected=unknown (this host sent a shutdown request ${age} earlier and saw no answer)`;
+    },
+  };
+}
+
+/**
+ * Call before sending the authenticated shutdown request. Returns the function to call with the Core's answer
+ * (accepted or refused); it changes only this request, on the child it was made for. For a Core this process did not
+ * start, or one whose confirmed instance is another, nothing is remembered. `at` is for tests.
+ */
+export function noteCoreShutdownRequest(pid: number, instanceId: string | undefined, at: number = Date.now()): (accepted: boolean) => void {
+  const core = observedCores.get(pid);
+  if (!core || (core.instanceId !== undefined && instanceId !== undefined && core.instanceId !== instanceId)) return () => undefined;
+  const intent = { at, accepted: false };
+  core.intent = intent;
+  return (accepted) => {
+    if (core.intent !== intent) return; // a newer request replaced this one
+    if (accepted) intent.accepted = true;
+    else core.intent = undefined;
+  };
+}
+
 export type LauncherOutcome =
   | { state: 'connected'; baseUrl: string; info: CoreInfo }
   | { state: 'incompatible'; detail: string; info: CoreInfo }
@@ -174,6 +222,7 @@ export class CoreLauncher {
         busy: probe.info.busy === true,
       });
       if (decision === 'connect') {
+        this.log(`Core in use: pid=${record.pid} port=${record.port} instance=${probe.info.instanceId}; already running, not started by this launch, so its exit will not be recorded here`);
         return { state: 'connected', baseUrl: `http://127.0.0.1:${record.port}`, info: probe.info };
       }
       if (decision === 'incompatible-api') {
@@ -222,6 +271,7 @@ export class CoreLauncher {
 
   /** Authenticated shutdown of a *confirmed* Core instance, then waits for it to actually exit. Never sends an OS signal. */
   private async authorizedReplace(record: DiscoveryRecord, info: CoreInfo): Promise<boolean> {
+    const answered = noteCoreShutdownRequest(record.pid, record.instanceId);
     try {
       const res = await fetch(`http://127.0.0.1:${record.port}/v1/core/shutdown`, {
         method: 'POST',
@@ -234,7 +284,9 @@ export class CoreLauncher {
         // The Core refuses (409) a shutdown that names another instance or profile.
         body: JSON.stringify(lifecycleAddress(info, this.dataDir)),
       });
-      if (!res.ok && res.status !== 202) return false;
+      const accepted = res.ok || res.status === 202;
+      answered(accepted);
+      if (!accepted) return false;
     } catch {
       return false;
     }
@@ -260,13 +312,14 @@ export class CoreLauncher {
     // process (which would require us to stay alive to drain it; Core is
     // meant to keep running detached after the launcher returns).
     let stdioTargets: childProcess.StdioOptions = 'ignore';
+    let logFd: number | undefined;
     try {
       const logDir = path.join(this.dataDir, 'logs');
       fs.mkdirSync(logDir, { recursive: true });
       const logPath = path.join(logDir, 'core.log');
       maintainLogs([logPath]); // a Core that is about to start has no log open: rotate by size, drop logs over 7 days old
-      const fd = fs.openSync(logPath, 'a');
-      stdioTargets = ['ignore', fd, fd];
+      logFd = fs.openSync(logPath, 'a');
+      stdioTargets = ['ignore', logFd, logFd];
     } catch (err) {
       this.log(`Failed to open Core log file, falling back to discarding Core stdio: ${(err as Error).message}`);
     }
@@ -290,15 +343,26 @@ export class CoreLauncher {
       windowsHide: true,
     });
     child.unref();
+    // The child holds its own copy of the log handle; this process's copy is no longer needed.
+    if (logFd !== undefined) { try { fs.closeSync(logFd); } catch { /* already closed */ } }
 
     const startedAt = Date.now();
     const deadline = startedAt + STARTUP_TIMEOUT_MS;
     const aliveDeadline = startedAt + STARTUP_ALIVE_TIMEOUT_MS;
     let exited = false;
-    child.once('exit', () => { exited = true; });
     let earlyExitCode: number | null = null;
-    child.once('exit', (code) => {
+    const spawnedPid = child.pid;
+    const observed = spawnedPid === undefined ? undefined : observeCoreChild(spawnedPid);
+    // One record for every exit of a Core this process started, for as long as this process lives (unref only stops
+    // the child from keeping this process alive; the event still arrives). Recovery stays with the host's connection
+    // handling: this listener records and does nothing else.
+    child.once('exit', (code, signal) => {
+      exited = true;
       earlyExitCode = code;
+      this.log(
+        `Core process exited: pid=${spawnedPid ?? 'unknown'} code=${code ?? 'none'} signal=${signal ?? 'none'} uptime=${Math.round((Date.now() - startedAt) / 1000)}s `
+        + (observed ? observed.describeExit() : 'expected=no (no accepted shutdown request from this host)'),
+      );
     });
 
     // Without this handler, a synchronous or asynchronous spawn failure (bad
@@ -333,6 +397,12 @@ export class CoreLauncher {
         // Only a Core serving THIS directory counts: a record still copied from
         // another profile is not the Core we just started.
         if (probe.ok && coreServesDataDir(probe.info, this.dataDir)) {
+          if (observed && record.pid === spawnedPid) observed.core.instanceId = probe.info.instanceId;
+          this.log(
+            record.pid === spawnedPid
+              ? `Core started: pid=${record.pid} port=${record.port} instance=${probe.info.instanceId}`
+              : `Core in use: pid=${record.pid} port=${record.port} instance=${probe.info.instanceId}; it is not the process this host started (pid=${spawnedPid ?? 'unknown'}), so its exit will not be recorded here`,
+          );
           return { state: 'connected', baseUrl: `http://127.0.0.1:${record.port}`, info: probe.info };
         }
       }

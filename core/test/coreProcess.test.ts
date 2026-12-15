@@ -277,4 +277,29 @@ describe('Core process (real spawn, real HTTP)', () => {
     const list = await listRes.json();
     expect(list.projects.some((p: { name: string }) => p.name === 'JUGAAD')).toBe(true);
   });
+  // The failure is raised inside the real Core process by a preloaded script (no test hook in the product code).
+  for (const kind of ['uncaughtException', 'unhandledRejection'] as const) {
+    it(`leaves one dated last-words line and exits non-zero on an ${kind}, without the token`, async () => {
+      const dataDir = makeDataDir();
+      const token = 'last-words-secret-token';
+      const preload = path.join(dataDir, 'fail-later.cjs');
+      fs.writeFileSync(preload, kind === 'uncaughtException'
+        ? "setTimeout(() => { const t = process.env.KARKEDIKHA_CORE_TOKEN; throw new Error('boom ' + t + ' ' + 'x'.repeat(1952) + t); }, 4000);"
+        : "setTimeout(() => { Promise.reject(new Error('boom ' + process.env.KARKEDIKHA_CORE_TOKEN)); }, 4000);");
+      const child = spawnCore(dataDir, token, { NODE_OPTIONS: `--require "${preload.replace(/\\/g, '/')}"` });
+      let out = '';
+      child.stdout?.on('data', (d) => { out += String(d); });
+      child.stderr?.on('data', () => undefined);
+      const exitCode = await new Promise<number | null>((resolve) => child.once('exit', resolve));
+      expect(exitCode).not.toBe(0);
+      const lines = out.split(/\r?\n/).filter((l) => l.includes(`fatal ${kind}, the Core is exiting`));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/^\[karkedikha-core \d{4}-\d{2}-\d{2}T/);
+      expect(lines[0]).toContain('boom [token]');
+      expect(out).not.toContain(token);
+      // "Error: boom " (12) + token (23) + space + 1952 x: the second token starts at 1988, so cutting the raw text at
+      // 2000 before removing the token would leave its first 12 characters. No part of it may remain.
+      expect(out).not.toContain(token.slice(0, 8));
+    });
+  }
 });
