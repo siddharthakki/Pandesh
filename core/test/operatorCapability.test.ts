@@ -105,6 +105,7 @@ function fakeDriver(opts: { exe?: string; title?: string; usersWindow?: boolean;
   let launched = false;
   return {
     calls,
+    win,
     stop: () => undefined,
     call: async (name: string, args: Record<string, unknown>) => {
       calls.push({ name, args });
@@ -249,7 +250,7 @@ describe('operating Windows apps through cua-driver (task 15)', () => {
   });
 
   it("refuses a launched window that reopened the user's documents (Notepad session restore, 2026-12-03)", async () => {
-    const a = createOperatorCapabilityAdapter({ driver: fakeDriver({ title: 'audit_and_wow_ui_proposal.md - Notepad' }), dataDir: os.tmpdir() });
+    const a = createOperatorCapabilityAdapter({ driver: fakeDriver({ title: 'audit_and_wow_ui_proposal.md - Notepad' }), dataDir: os.tmpdir(), openFileInApp: () => undefined });
     const r = await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
     expect(r.resultCategory).toBe('operator_user_documents');
     expect(freshDocumentTitle('Untitled - Notepad', 'notepad')).toBe(true);
@@ -267,6 +268,78 @@ describe('operating Windows apps through cua-driver (task 15)', () => {
     expect(d.calls.find((c) => c.name === 'run_steps')?.args).toMatchObject({ pid: 4242, window_id: 77, steps: [{ tool: 'hotkey', args: { keys: ['ctrl', 'n'] } }] });
     expect((await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'how are you' }] }), ctx() as never)).status).toBe('succeeded');
   });
+
+  // Computer-use evaluation 2026-12-15 (T01): the new tab did not come, so every Notepad task stopped at the user's documents.
+  // Owner directive 2026-12-15 (CU-1): when Pandesh's window is gone, no other window of the app is used in its place.
+  it("CU-1: when Pandesh's own window is closed, the app's other windows are never used (Notepad, Calculator); a dialog over Pandesh's window still is", async () => {
+    for (const app of ['notepad', 'calculator'] as const) {
+      const host = app === 'calculator' ? { exe: 'ApplicationFrameHost.exe', pid: 6000, title: 'Calculator' } : { exe: 'Notepad.exe', pid: 4242, title: 'Untitled - Notepad' };
+      let windows: Array<Record<string, unknown>> = [];
+      const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+      const d = {
+        calls, stop: () => undefined,
+        call: async (name: string, args: Record<string, unknown>) => {
+          calls.push({ name, args });
+          if (name === 'launch_app') { windows = [{ window_id: 77, pid: host.pid, app_name: host.exe, title: host.title, z_index: 1 }]; return { text: '', structured: { pid: host.pid, windows }, isError: false }; }
+          if (name === 'list_windows') return { text: '', structured: { windows: windows.filter((w) => !args.app || String(w.app_name).toLowerCase().includes(String(args.app).toLowerCase()) || String(w.title).toLowerCase().includes(String(args.app).toLowerCase())) }, isError: false };
+          if (name === 'get_window_state') return { text: '', structured: { tree_markdown: '- Button "Save"' }, isError: false };
+          if (name === 'run_steps') return { text: '', structured: { ok: true, steps: (args.steps as unknown[]).map((_, i) => ({ index: i, ok: true })) }, isError: false };
+          return { text: '', structured: {}, isError: false };
+        },
+      };
+      const a = createOperatorCapabilityAdapter({ driver: d, dataDir: os.tmpdir(), openFileInApp: () => undefined });
+      const c = { cwd: os.tmpdir(), correlationId: `cu1-${app}` } as never;
+      expect((await a.run(call('operate_open_app', { app }), c)).status, app).toBe('succeeded');
+      if (app === 'notepad') {
+        // A Save As dialog over Pandesh's window is Pandesh's to answer.
+        windows = [...windows, { window_id: 78, pid: host.pid, app_name: host.exe, title: 'Save As', z_index: 5 }];
+        expect((await a.run(call('operate_read', { app }), c)).output, app).toMatch(/Save As/);
+        // The user opens a document window in the same process: never Pandesh's, even while Pandesh's window is open.
+        windows = [windows[0], { window_id: 79, pid: host.pid, app_name: host.exe, title: 'diary.txt - Notepad', z_index: 9 }];
+        expect((await a.run(call('operate_read', { app }), c)).output, app).toMatch(/Untitled - Notepad/);
+      }
+      // Pandesh's window closes; another window of the app (the user's) is there: refused, nothing is typed.
+      windows = [{ window_id: 99, pid: host.pid, app_name: host.exe, title: app === 'notepad' ? 'diary.txt - Notepad' : 'Calculator', z_index: 3 }];
+      const before = calls.filter((x) => x.name === 'run_steps').length;
+      const r = await a.run(call('operate_act', { app, steps: [{ action: 'type', text: 'x' }] }), c);
+      expect(r.status, app).toBe('failed');
+      expect(r.output, app).toMatch(/window Pandesh opened is closed/);
+      expect(calls.filter((x) => x.name === 'run_steps').length, app).toBe(before);
+    }
+  });
+
+  it("Build 326: when no blank tab comes, Notepad opens Pandesh's own empty file in the launched window and only that is used", async () => {
+    const d = fakeDriver({ title: 'competitive-analysis.md - Notepad' });
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'op-own-'));
+    const opened: string[] = [];
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir, openFileInApp: (exe, file) => { opened.push(`${exe}|${file}`); d.win.title = `${path.basename(file)} - Notepad`; } });
+    const r = await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
+    expect(r.status).toBe('succeeded');
+    expect(opened).toHaveLength(1);
+    const [exe, file] = opened[0].split('|');
+    expect(exe).toBe('notepad.exe');
+    expect(path.dirname(file)).toBe(path.join(dataDir, 'operator-files'));
+    expect(fs.readFileSync(file, 'utf8')).toBe('');
+    expect(r.output).toMatch(/Pandesh's own empty file/);
+    expect((await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'Hello' }] }), ctx() as never)).status).toBe('succeeded');
+    // CU-6: the window also holds the user's restored tabs: never closed as a whole, with or without a card.
+    for (const tool of ['operate_act', 'operate_send']) {
+      const shut = await a.run(call(tool, { app: 'notepad', steps: [{ action: 'click', role: 'button', name: 'Close' }] }), ctx() as never);
+      expect(shut.resultCategory, tool).toBe('operator_step_forbidden');
+      expect(shut.output).toMatch(/Close tab/);
+    }
+    expect((await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', role: 'button', name: 'Close tab' }] }), ctx() as never)).status).toBe('succeeded');
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("Build 326: if Pandesh's file does not show in the launched window, the user's documents are still refused", async () => {
+    const d = fakeDriver({ title: 'competitive-analysis.md - Notepad' });
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'op-own-'));
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir, openFileInApp: () => undefined });
+    const r = await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
+    expect(r.resultCategory).toBe('operator_user_documents');
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }, 20_000);
 
   it('reads "^s" as the shortcut ctrl+s, and a send shortcut still needs operate_send', () => {
     expect(shortcutKeys('^s')).toEqual(['ctrl', 's']);
@@ -486,7 +559,7 @@ describe('Stop and Pause (operator control)', () => {
     const ran: string[] = [];
     const a = createComputerUseCapabilityAdapter({ control, runScript: (async (s: string) => { ran.push(s); return { succeeded: true, output: 'Typed 1 characters' }; }) as never });
     control.pause();
-    const r = await a.run({ id: 'x', name: 'desktop_act', arguments: { action: 'type', window: 'Notepad', text: 'x' } } as never, {} as never);
+    const r = await a.run({ id: 'x', name: 'desktop_act', arguments: { action: 'read', window: 'Notepad' } } as never, {} as never);
     expect(r.output).toMatch(/paused by the user/);
     expect(ran).toHaveLength(0);
   });
@@ -582,22 +655,106 @@ describe('consequence gate (D-CU-09)', () => {
     for (const name of ['Save', 'Speichern', 'Cancel', 'Bold', 'Open']) expect(routineStepRefusal({ action: 'click', name }), name).toBeNull();
   });
 
+  // Computer-use evaluation 2026-12-15 (T01): File > Exit in Windows 11 Notepad closed every Notepad window, the owner's
+  // documents included, and the reply said "No other windows were touched".
+  it('Build 326: app-level Exit / Quit / Close all and Ctrl+Q need the card; Exit full screen and Close do not', () => {
+    for (const name of ['Exit', 'Quit', 'Exit Notepad', 'Quit Paint', 'Close all', 'Close all windows', 'Close all tabs', 'Beenden', 'Alle schließen']) {
+      expect(routineStepRefusal({ action: 'click', name }), name).toMatch(/every window of the app.*operate_send/);
+    }
+    for (const name of ['Exit full screen', 'Exit reading view', 'Exit focus mode', 'Close', 'Close tab', 'Close window', 'Save']) {
+      expect(routineStepRefusal({ action: 'click', name }), name).toBeNull();
+    }
+    expect(routineStepRefusal({ action: 'hotkey', keys: ['ctrl', 'q'] })).toMatch(/quits the whole app/);
+    expect(routineStepRefusal({ action: 'hotkey', keys: ['ctrl', 's'] })).toBeNull();
+  });
+
   it('a Yes / OK in a replace-file dialog is the consequence; the same button elsewhere is not', () => {
     expect(consequenceRefusal('Yes', 'Confirm Save As')).toMatch(/replaces an existing file/);
     expect(consequenceRefusal('Yes', 'Untitled - Notepad')).toBeNull();
     expect(routineStepRefusal({ action: 'click', name: 'Yes' }, 'Confirm Save As')).toMatch(/operate_send/);
   });
 
-  it('operate_act refuses a Don\'t save click; operate_send is a consequential tool, so the user gets a card', async () => {
+  // Owner directive 2026-12-15 (CU-1, CU-3): a card does not override ownership or unsaved work.
+  it("Don't save, Discard, Exit, Close all, Ctrl+Q and Alt+F4 never run, not even through operate_send (approved card)", async () => {
     const d = scriptedDriver();
     const { a, c } = await openNotepad(d, new OperatorControl(), 'cons-1');
-    const r = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: "Don't save" }] }), c);
-    expect(r.status).toBe('failed');
-    expect(r.output).toMatch(/call operate_send/);
+    for (const tool of ['operate_act', 'operate_send']) {
+      for (const step of [{ action: 'click', name: "Don't save" }, { action: 'click', name: 'Discard changes' }, { action: 'click', name: 'Nicht speichern' }, { action: 'click', look: 'the Close without saving button' },
+        { action: 'click', name: 'Exit' }, { action: 'click', name: 'Close all' }, { action: 'click', name: 'Quit Paint' }, { action: 'hotkey', keys: ['ctrl', 'q'] }, { action: 'hotkey', keys: ['alt', 'f4'] }, { action: 'key', key: '{alt}' } ].slice(0, 9)) {
+        const r = await a.run(call(tool, { app: 'notepad', steps: [step] }), c);
+        expect(r.status, `${tool} ${JSON.stringify(step)}`).toBe('failed');
+        expect(r.resultCategory, `${tool} ${JSON.stringify(step)}`).toBe('operator_step_forbidden');
+        expect(r.output).toMatch(/never/);
+      }
+    }
     expect(runSteps(d)).toHaveLength(0);
+    // No card is ever shown for them: precheck refuses before the approval (capabilityDispatch calls it first).
+    expect(a.precheck!('operate_send', { app: 'notepad', steps: [{ action: 'click', name: "Don't save" }] })).toMatch(/never/);
+    expect(a.precheck!('operate_send', { app: 'notepad', steps: [{ action: 'click', name: 'Save' }, { action: 'hotkey', keys: ['ctrl', 'q'] }] })).toMatch(/Ctrl\+Q/);
+    expect(a.precheck!('operate_send', { app: 'notepad', steps: [{ action: 'click', name: 'Send' }] })).toBeNull();
+    // A card still decides what may be consequential but is the user's own: Overwrite goes to operate_send.
+    expect((await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'Overwrite' }] }), c)).output).toMatch(/operate_send/);
     expect(a.classify('operate_send')).toBe('consequential');
     const ok = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'Save' }] }), c);
     expect(ok.status).toBe('succeeded');
+  });
+});
+
+// Owner directive 2026-12-15 (CU-4): the clipboard holds the user's own content; the operator never reads or writes it.
+describe('clipboard (CU-4) and File Explorer copy_to / move_to', () => {
+  it('Copy, Cut, Paste and the copy / cut / paste shortcuts never run, through operate_act or operate_send', () => {
+    for (const step of [{ action: 'click', name: 'Copy' }, { action: 'click', name: 'Paste' }, { action: 'click', name: 'Cut' }, { action: 'click', name: 'Einfügen' }, { action: 'copy' }, { action: 'paste' },
+      { action: 'hotkey', keys: ['ctrl', 'c'] }, { action: 'hotkey', keys: ['ctrl', 'v'] }, { action: 'hotkey', keys: ['ctrl', 'x'] }, { action: 'hotkey', keys: ['shift', 'insert'] }]) {
+      expect(forbiddenStepReason(step as never), JSON.stringify(step)).toMatch(/does not use the clipboard/);
+    }
+    for (const step of [{ action: 'click', name: 'Copy path to the folder' }, { action: 'hotkey', keys: ['ctrl', 's'] }, { action: 'type', text: 'copy and paste are words' }]) {
+      expect(forbiddenStepReason(step as never), JSON.stringify(step)).toBeNull();
+    }
+  });
+
+  function explorerFake(folderTitle: string) {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    let shown = false;
+    const win = { window_id: 901, pid: 777, app_name: 'explorer.exe', title: folderTitle, z_index: 1 };
+    return {
+      calls,
+      launch: () => { shown = true; },
+      stop: () => undefined,
+      call: async (name: string, args: Record<string, unknown>) => {
+        calls.push({ name, args });
+        if (name === 'list_windows') return { text: '', structured: { windows: shown ? [win] : [] }, isError: false };
+        if (name === 'get_window_state') return { text: '', structured: { tree_markdown: '- List "Items View"', elements: [] }, isError: false };
+        return { text: '', structured: { ok: true }, isError: false };
+      },
+    };
+  }
+
+  it('move_to and copy_to go through the shell file operation, are checked on disk, and never replace a file', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'op-move-'));
+    const src = path.join(ws, 'organize'); fs.mkdirSync(path.join(src, 'text'), { recursive: true });
+    fs.writeFileSync(path.join(src, 'a.txt'), 'alpha'); fs.writeFileSync(path.join(src, 'b.txt'), 'beta');
+    fs.writeFileSync(path.join(src, 'text', 'b.txt'), 'already there');
+    const d = explorerFake('organize - File Explorer');
+    const ops: string[] = [];
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: ws, launchExplorer: d.launch,
+      shellFileOp: async (op, source, dest) => { ops.push(`${op} ${path.basename(source)}`); if (op === 'move') fs.renameSync(source, path.join(dest, path.basename(source))); else fs.copyFileSync(source, path.join(dest, path.basename(source))); return true; } });
+    const c = { cwd: ws, correlationId: 'mv-1' } as never;
+    expect((await a.run(call('operate_open_app', { app: 'explorer', folder: src }), c)).status).toBe('succeeded');
+    const moved = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'move_to', name: 'a.txt', text: path.join(src, 'text') }] }), c);
+    expect(moved.status).toBe('succeeded');
+    expect(moved.output).toMatch(/moved "a.txt".*clipboard was not used/);
+    expect(fs.readFileSync(path.join(src, 'text', 'a.txt'), 'utf8')).toBe('alpha');
+    expect(fs.existsSync(path.join(src, 'a.txt'))).toBe(false);
+    // A file of the same name in the destination is never replaced: refused before anything runs.
+    const clash = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'copy_to', name: 'b.txt', text: path.join(src, 'text') }] }), c);
+    expect(clash.status).toBe('failed');
+    expect(clash.output).toMatch(/already exists.*nothing was replaced/);
+    expect(fs.readFileSync(path.join(src, 'text', 'b.txt'), 'utf8')).toBe('already there');
+    // Outside the allowed folders: refused.
+    const out = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'copy_to', name: 'b.txt', text: os.tmpdir() }] }), c);
+    expect(out.output).toMatch(/only inside/);
+    expect(ops).toEqual(['move a.txt']);
+    fs.rmSync(ws, { recursive: true, force: true });
   });
 });
 

@@ -113,16 +113,23 @@ function paramsOf(argsJson: string): WorkflowStep['params'] {
  * collapsed; two consecutive calls of one tool with different arguments are two steps (Build 324, independent review).
  */
 export function stepsOf(rows: readonly JournalRow[], receipt: Pick<TurnReceipt, 'dimensions'>): WorkflowStep[] {
+  // Review R.66: a check belongs to ONE call. Checks that say which call of the tool they came from attach to that call's
+  // step only; checks from older receipts (no call number) fall back to the tool name.
   const passed = new Map<string, Set<string>>();
-  for (const c of receipt.dimensions.correctness.checks) if (c.ok) { const s = passed.get(c.tool) ?? new Set<string>(); s.add(c.name); passed.set(c.tool, s); }
+  const add = (key: string, name: string) => { const s = passed.get(key) ?? new Set<string>(); s.add(name); passed.set(key, s); };
+  const numbered = receipt.dimensions.correctness.checks.some((c) => c.call !== undefined);
+  for (const c of receipt.dimensions.correctness.checks) if (c.ok) add(numbered ? `${c.tool}#${c.call ?? -1}` : c.tool, c.name);
+  const callNo = new Map<string, number>();
   const steps: WorkflowStep[] = [];
   let lastArgs: string | null = null;
   for (const r of rows) {
+    const n = callNo.get(r.toolName) ?? 0;
+    if (isConsequentialTool(r.toolName)) callNo.set(r.toolName, n + 1);
     if (r.status !== 'succeeded' || NOT_A_STEP.has(r.toolName)) continue;
     if (steps.length && steps[steps.length - 1].tool === r.toolName && lastArgs === r.argsJson) continue;
     lastArgs = r.argsJson;
     const effect = r.effect || classifyEffect(r.toolName);
-    steps.push({ tool: r.toolName, params: paramsOf(r.argsJson), effect, consequential: isConsequentialTool(r.toolName), checks: [...(passed.get(r.toolName) ?? [])].slice(0, 6) });
+    steps.push({ tool: r.toolName, params: paramsOf(r.argsJson), effect, consequential: isConsequentialTool(r.toolName), checks: [...(passed.get(numbered ? `${r.toolName}#${n}` : r.toolName) ?? [])].slice(0, 6) });
     if (steps.length >= MAX_STEPS) break;
   }
   return steps;
@@ -173,6 +180,8 @@ export function learnFromAttempt(input: LearnInput): LearnOutcome {
   if (rows.some((r) => r.agentId && r.agentId !== 'chief')) return no('delegated work is not learned as one procedure');
   if (rows.some((r) => r.status !== 'succeeded' && (r.effect !== 'read' || isConsequentialTool(r.toolName)) && !NOT_A_STEP.has(r.toolName))) return no('a changing step failed or was declined');
   const steps = stepsOf(rows, receipt);
+  // Review 2: a procedure cut at MAX_STEPS would be learned incomplete; it is not learned at all.
+  if (steps.length >= MAX_STEPS) return no(`the procedure has more than ${MAX_STEPS - 1} steps; an incomplete copy is not kept`);
   if (input.explicit && steps.length === 0) return no('that turn used no tool, so there is no procedure to keep');
   const qualified = qualifies(steps);
   if (!input.explicit && !qualified.ok) return no(qualified.reason);

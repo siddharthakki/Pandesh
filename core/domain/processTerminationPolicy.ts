@@ -55,6 +55,30 @@ export const MACHINE_CONTROL_TOOLS: Readonly<Record<string, MachineControlRisk>>
   system_set_scheduled_task_enabled: 'scheduled_task_toggle',
 });
 
+/**
+ * Build 326 (computer-use evaluation 2026-12-15, T13): to close Calculator the model killed ApplicationFrameHost.exe, which
+ * hosts every Store-app window, and the owner's Settings window closed with it. Processes that hold windows or work of
+ * other apps, and the processes Windows itself runs on, are never terminated, whoever approves: a card that names
+ * "ApplicationFrameHost.exe" does not tell a person that their Settings, Calculator and Photos go with it.
+ * Windows 11 Notepad is one process for all its windows and tabs (the user's documents included).
+ */
+export const SHARED_OR_SYSTEM_PROCESS: Readonly<Record<string, string>> = Object.freeze({
+  applicationframehost: 'it hosts the windows of every Store app (Settings, Calculator, Photos and others)',
+  explorer: 'it is the Windows desktop, taskbar and every File Explorer window',
+  notepad: 'Windows 11 Notepad runs all its windows and tabs in one process, the user\'s own documents included',
+  msedgewebview2: 'it hosts web views of other apps (Widgets, Teams, Outlook and others)',
+  dwm: 'Windows draws every window with it', csrss: 'Windows needs it to run', wininit: 'Windows needs it to run',
+  winlogon: 'Windows needs it to run', services: 'Windows needs it to run', lsass: 'Windows needs it to run', smss: 'Windows needs it to run',
+  svchost: 'it hosts Windows services', sihost: 'it hosts the Windows shell', fontdrvhost: 'Windows needs it to draw text',
+  runtimebroker: 'it brokers permissions for Store apps', shellexperiencehost: 'it is part of the Windows shell',
+  startmenuexperiencehost: 'it is the Start menu', searchhost: 'it is Windows Search', textinputhost: 'it is the Windows keyboard and input host',
+  ctfmon: 'it is Windows text input', audiodg: 'it plays all audio', spoolsv: 'it prints for every app', system: 'it is Windows itself',
+});
+export function sharedOrSystemProcessReason(executablePath: string | null | undefined): string | null {
+  const base = String(executablePath ?? '').split(/[\\/]/).pop()?.toLowerCase().replace(/\.exe$/, '') ?? '';
+  return SHARED_OR_SYSTEM_PROCESS[base] ?? null;
+}
+
 export interface MachineControlAuthorizationInput {
   toolName: string;
   arguments?: Record<string, unknown>;
@@ -111,6 +135,26 @@ export function evaluateMachineControlAuthorization(
       reason:
         'the target process could not be identified, so it will not be terminated: ' +
         'a process whose identity cannot be read is never killed',
+    };
+  }
+
+  if (typeof args.targetSharedHost === 'string' && args.targetSharedHost) {
+    return {
+      decision: 'deny',
+      risk,
+      reason:
+        `${String(args.targetExecutablePath ?? 'this process')} is never terminated: ${args.targetSharedHost}, so ending it closes windows and work that are not this task's. ` +
+        'To close an app, close its own window (operate_act: click that window\'s Close button). If the user really means to end it, they can do that themselves in Task Manager.',
+    };
+  }
+
+  if (args.targetNotPandesh === true) {
+    return {
+      decision: 'deny',
+      risk,
+      reason:
+        `${String(args.targetExecutablePath ?? 'this process')} was not started by Pandesh, so it is not ended, with or without approval: it may hold the user's unsaved work. ` +
+        'Pandesh ends only processes it started itself. If the user wants it ended, they can do that in Task Manager.',
     };
   }
 

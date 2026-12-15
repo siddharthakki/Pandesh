@@ -60,6 +60,10 @@ const PANDESH_SETUP_TOPIC = /\b(?:pandesh|google|gmail|calendar|credentials?|oau
 
 const CONVERSATION_RECALL = /\b(?:i|we)\s+(?:gave|told|said|mentioned|asked|sent|shared|wrote)\b|\b(?:earlier|previously|before|a moment ago)\b[^.?!]{0,40}\b(?:in|during)\s+(?:this|our)\s+(?:conversation|chat)\b|\bin\s+(?:this|our)\s+(?:conversation|chat)\b/i;
 
+/** Build 322 (harness test 2026-12-12): "Which file in this folder mentions the code word ZEPHYR-41?" is a search of the files' contents,
+ *  not a question about the project; it was answered with a folder overview and nothing was searched. */
+const CONTENT_SEARCH = /\bmention(?:s|ed|ing)?\b|\b(?:word|text|string|phrase|term|code ?word)\s+["'\u201c]?[A-Za-z0-9][\w-]{2,}|\bsearch (?:for|through|the files)\b|\bgrep\b/i;
+
 /** True when the request asks about the selected project itself ("this project", "here", "how do I run it"). */
 export function isProjectInspectionRequest(text: string): boolean {
   const t = String(text || '').trim();
@@ -69,6 +73,7 @@ export function isProjectInspectionRequest(text: string): boolean {
   if (PANDESH_SETUP_TOPIC.test(t)) return false;
   // A question about what was said earlier in this chat ("what was the project codename I gave you earlier in this conversation") is recall, not an inspection.
   if (CONVERSATION_RECALL.test(t)) return false;
+  if (CONTENT_SEARCH.test(t)) return false;
   if (DEICTIC_PROJECT.test(t) && INSPECTION_QUESTION.test(t)) return true;
   if (ASSISTANT_TOPIC.test(t)) return false;
   return PRONOUN_FOLLOW_UP.test(t);

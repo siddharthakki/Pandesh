@@ -199,7 +199,10 @@ describe('4. Pandesh never operates its own windows (an agent cannot click its o
   it('desktop_act checks the target window against Core and the app that started it, before it touches the window', async () => {
     const scripts: string[] = [];
     const adapter = createComputerUseCapabilityAdapter({ runScript: (async (script: string) => { scripts.push(script); return { succeeded: true, output: "NOT DONE: 'Pandesh' is a Pandesh window.", exitCode: 3 }; }) as never });
-    const r = await adapter.run({ id: '1', name: 'desktop_act', arguments: { action: 'click', window: 'Pandesh', element: 'Allow' } } as never);
+    // Since 2026-12-15 desktop_act only reads (CU-1), so a click on 'Allow' is refused outright; the read keeps the window check.
+    expect((await adapter.run({ id: '0', name: 'desktop_act', arguments: { action: 'click', window: 'Pandesh', element: 'Allow' } } as never)).status).toBe('failed');
+    expect(scripts).toHaveLength(0);
+    const r = await adapter.run({ id: '1', name: 'desktop_act', arguments: { action: 'read', window: 'Pandesh' } } as never);
     expect(r.status).toBe('failed');
     expect(scripts[0]).toContain(`$OwnPids = @(${process.pid}, ${process.ppid})`);
     const check = scripts[0].indexOf("is a Pandesh window");

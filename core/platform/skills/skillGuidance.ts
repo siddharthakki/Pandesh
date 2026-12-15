@@ -21,5 +21,5 @@ export function workflowGuidanceFrom(skillDir: string, id: string): string | nul
   const steps = procedureSteps(w.steps);
   const lines = steps.map((s, i) => `${i + 1}. ${s.tool}${s.params?.length ? ` (${s.params.map((p) => p.name).join(', ')})` : ''}`);
   const checks = [...new Set(steps.flatMap((s) => s.checks ?? []))];
-  return `Learned steps for "${id}" (worked ${w.counters?.learned ?? 1}x; take names and values from the new request; a step that changes something still asks first):\n${lines.join('\n')}\nDo these steps directly, without extra look-ups. Pandesh checks each change itself${checks.length ? ` (${checks.slice(0, 6).join(', ')})` : ''}: do not read results back or list folders to confirm. When the last step is done, answer briefly.`;
+  return `Learned steps for "${id}" (worked ${w.counters?.learned ?? 1}x; take names and values from the new request; a step that changes something still asks first):\n${lines.join('\n')}\nFollow the learned procedure directly. Pandesh checks each change itself${checks.length ? ` (${checks.slice(0, 6).join(', ')})` : ''}: do not repeat a check that Pandesh already passed. Check more yourself when evidence is missing, a check failed, the task needs the content to be right (not only present), or a result differs from what you expected.`;
 }

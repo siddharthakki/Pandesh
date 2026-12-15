@@ -172,6 +172,7 @@ import { listInstalledPrinters, resolvePrinter, submitTestPage, buildTestDocumen
 import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/connectorTruth';
 import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
+import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
 import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../shared/toolActivity';
 import { googleActivity, mergeActivities } from '../shared/googleActivity';
 import { approveDevStoryReview, assertClientPlanInput, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
@@ -324,6 +325,15 @@ const cloudModelsThatThink = new Set<string>();
 /** The reply when a cloud model spent its whole output budget thinking, even after one retry with a larger budget. */
 export const THOUGHT_OUT_OF_BUDGET_REPLY = 'The model used its whole answer budget thinking and wrote no answer. Try a smaller request, or pick another model (a local model in the model menu) and send it again.';
 /** Build 250: the same failure on a local engine (LocalAI reasoning models think even with thinking off). */
+/**
+ * Build 326: a call cut off because the prompt filled the model's context window (Pi caps each answer at the window minus
+ * the prompt). Computer-use evaluation 2026-12-15: three Qwen4 tasks ended with an answer budget of 1-457 tokens at a
+ * 28-29k prompt and were reported as "thinking", which they were not.
+ */
+export const WINDOW_FULL_MAX_TOKENS = 1_024;
+export function contextWindowFullReply(model: string, windowTokens: number): string {
+  return `The conversation filled ${model}'s context window (${windowTokens.toLocaleString('en-US')} tokens), so there was no room left for an answer. Start a new chat for the next step, or pick a model with a larger context in the model menu.`;
+}
 export function thoughtOutOfBudgetLocalReply(engineId: string): string {
   return `The model on ${engineId} used its whole answer budget thinking and wrote no answer (it thinks even when thinking is turned off). Pick another model in the model menu and send it again, or ask ${engineId} to give this model a larger answer budget.`;
 }
@@ -1671,7 +1681,7 @@ export class PiAgentEngine implements EngineAdapter {
     }
     const ollamaRoot = this.defaultUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '');
     /** Every model call of this turn, local (Ollama metrics) or cloud (Build 246: counted too, so step_finish is true). */
-    const modelCalls: Array<Partial<OllamaCallMetrics> & { totalMs: number; provider?: string; textChars?: number; reasoningChars?: number }> = [];
+    const modelCalls: Array<Partial<OllamaCallMetrics> & { totalMs: number; provider?: string; textChars?: number; reasoningChars?: number; maxTokens?: number }> = [];
     const cloudModelKey = cloudTarget ? `${cloudTarget.provider}::${selectedModel}` : '';
     // Build 248: a hard ceiling per turn, enforced where every model call is recorded (and where tools finish). Production
     // 2026-12-01: one turn ran 221 model calls; the end-to-end test looped 2,641 times when only tool ends were checked.
@@ -1692,7 +1702,7 @@ export class PiAgentEngine implements EngineAdapter {
         modelCalls.push({
           provider: call.provider, model: selectedModel, totalMs: call.totalMs, status: call.status === 'error' || (typeof call.status === 'number' && call.status >= 400) ? 'error' : 'ok',
           error: call.error, finishReason: call.finishReason, promptTokens: call.promptTokens, outputTokens: call.outputTokens,
-          toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars,
+          toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars, maxTokens: call.maxTokens,
         });
         if ((call.reasoningChars ?? 0) > 0) cloudModelsThatThink.add(cloudModelKey);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, ...call }, actor);
@@ -1707,7 +1717,7 @@ export class PiAgentEngine implements EngineAdapter {
         modelCalls.push({
           provider: call.provider, model: selectedModel, totalMs: call.totalMs, status: call.status === 'error' || (typeof call.status === 'number' && call.status >= 400) ? 'error' : 'ok',
           error: call.error, finishReason: call.finishReason, promptTokens: call.promptTokens, outputTokens: call.outputTokens,
-          toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars,
+          toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars, maxTokens: call.maxTokens,
         });
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, engine: otherEngine.id, ...call }, actor);
         enforceStepCeiling();
@@ -1741,6 +1751,16 @@ export class PiAgentEngine implements EngineAdapter {
     const piApiKey = cloudTarget?.apiKey ?? 'no-key';
     const baseUrl = cloudTarget?.baseUrl ?? (otherEngine ? `${otherEngine.baseUrl}/v1` : (this.defaultUrl.endsWith('/v1') ? this.defaultUrl : `${this.defaultUrl}/v1`));
     if (cloudTarget) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_turn_started', { provider: cloudTarget.provider, model: selectedModel, why: cloudTarget.why }, actor);
+    // Build 326: a model on another engine runs with the context that engine really gives it (DR-13 /props), not the 32k
+    // Pandesh configures for Ollama. Strata gives Qwen4 65,536; Pi capped every answer at 32,768 minus the prompt, so
+    // computer-use turns stopped at a ~29k prompt with no room to answer while half the real window was unused. A smaller
+    // real window is honoured too, so a prompt never overruns the engine. Bounded (cached, 2 s) and fails soft.
+    const engineWindow = otherEngine && !cloudTarget
+      ? (effectiveContextOf(selectedModel)?.effective
+        ?? (await recordEngineEffectiveContext({ ref: selectedModel, baseUrl: otherEngine.baseUrl, model: engineModel, configuredCtx: baseNumCtx }).catch(() => undefined))?.effective)
+      : undefined;
+    const windowTokens = engineWindow && engineWindow >= 8_192 ? Math.min(engineWindow, 131_072) : (otherEngine && !cloudTarget ? baseNumCtx : PI_CONTEXT_WINDOW);
+    const fitWindowTokens = otherEngine && !cloudTarget ? windowTokens : baseNumCtx;
     const modelConfig: any = {
       id: engineModel,
       name: cloudTarget ? `${cloudTarget.label} model` : otherEngine ? `${otherEngine.id} model` : 'ollama-model',
@@ -1750,7 +1770,7 @@ export class PiAgentEngine implements EngineAdapter {
       reasoning: false,
       input: ctx.images?.length ? ['text', 'image'] : ['text'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: PI_CONTEXT_WINDOW,
+      contextWindow: windowTokens,
       // Final run F13c: a write_file call carrying a full dashboard hit the old 4096-token cap twice, was cut off mid-
       // content, and no tool ran ("Now I'll build the dashboard…"). 12288 still leaves the prompt ~20k of the 32k window.
       // Build 246: a cloud model already seen thinking starts with the reasoning budget (Pi clamps it to the window).
@@ -1882,7 +1902,7 @@ export class PiAgentEngine implements EngineAdapter {
       }
       const empty = content.trim().length === 0;
       if (empty && existing && existing.length > 0) {
-        return { reason: 'the write would erase the file', text: `NOT WRITTEN: this would erase all ${existing.length} bytes of ${name}, because write_file replaces the whole file. Nothing was changed. To change part of it, write the complete new text. To rename or move a file call move_file. write_file cannot delete a file; if that is what the user asked for, tell them Pandesh cannot do it here.` };
+        return { reason: 'the write would erase the file', text: `NOT WRITTEN: this would erase all ${existing.length} bytes of ${name}, because write_file replaces the whole file. Nothing was changed. To change part of it, call write_file with find and replace. To rename or move a file call move_file. write_file cannot delete a file; if that is what the user asked for, tell them Pandesh cannot do it here.` };
       }
       if (empty && !existing && !path.extname(name) && !name.startsWith('.')) {
         return { reason: 'an empty file named like a folder', text: `NOT WRITTEN: write_file writes a file's text; "${name}" would be an empty file with no extension, not a folder. Pandesh has no tool that makes an empty folder. To put files into a new folder, move them with move_file (it creates the destination folder, e.g. to "Sandbox/a.txt"); for a new file, write_file creates its folder by itself. Never say a folder was created unless one of those succeeded.` };
@@ -4311,14 +4331,16 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'write_file',
         label: 'write_file',
-        description: 'Write, update, or overwrite a file in the authorized workspace.',
+        description: 'Write a new file, or change an existing one, in the authorized workspace. For a new file or a complete rewrite give content (the whole text). To change part of an existing file give find (exact text from the file that occurs once) and replace (its new text) instead of content; Pandesh puts the rest of the file back unchanged.',
         parameters: {
           type: 'object',
           properties: {
             filePath: { type: 'string', description: 'Path to file (relative to workspace or absolute)' },
-            content: { type: 'string', description: 'Full text content to write to the file' },
+            content: { type: 'string', description: 'The complete text of the file (new file or whole rewrite). Leave out when you give find and replace.' },
+            find: { type: 'string', description: 'For a partial change: exact text in the existing file, occurring exactly once (copy it from read_file).' },
+            replace: { type: 'string', description: 'For a partial change: the text that takes the place of find (may be empty to remove it).' },
           },
-          required: ['filePath', 'content'],
+          required: ['filePath'],
         },
         execute: async (_id: string, args: any) => {
           const raw = String(args.filePath || '');
@@ -4332,7 +4354,19 @@ export class PiAgentEngine implements EngineAdapter {
           // Build 305 (scratch pair): write_file("analysis/") saved a 9-byte FILE named "analysis", and every later write
           // into that folder failed with EEXIST. A path that ends in a slash names a folder, never a file.
           if (/[\\/]\s*$/.test(raw)) return refuse(`NOT WRITTEN: "${raw}" is a folder, not a file. A folder is created by itself when a file is written into it: call write_file with the full file path (for example ${raw.trim()}notes.md). Nothing was written.`, 'folder path');
-          if (typeof args.content !== 'string') return refuse('Error: write_file needs the full text content to write. Nothing was written.', 'no text content');
+          // U-13/H10: an anchored change. Core computes the whole new text from find/replace, so a local model never has to
+          // regenerate (and can never truncate) the rest of the file. Everything below sees an ordinary full write.
+          if (typeof args.find === 'string') {
+            const anchored = anchoredWriteContent(full, args.find, typeof args.replace === 'string' ? args.replace : undefined, workspaceRelative(full) ?? path.basename(full));
+            if (!anchored.ok) return refuse(anchored.text, anchored.reason);
+            args.content = anchored.content;
+          } else if (typeof args.content !== 'string') {
+            return refuse('Error: write_file needs either content (the whole text) or find and replace (a change to part of an existing file). Nothing was written.', 'no text content');
+          } else {
+            // A whole rewrite that leaves out part of the file behind a placeholder ("// ... rest unchanged") would delete it.
+            const elided = elidedRewrite(full, args.content);
+            if (elided) return refuse(`NOT WRITTEN: the new text of ${path.basename(full)} has the placeholder line "${elided}" instead of the real text, so writing it would delete that part of the file. Change only the part you mean with find (exact text from the file, occurring once) and replace, or give the complete text with nothing left out. Nothing was written.`, 'placeholder instead of file text');
+          }
           // Challenge T11: the model's tool call carried every quote of a Python file escaped (\"\"\"), so a correct fix
           // was saved as a SyntaxError. Undone before authorization, so the approval covers what is really written.
           let unescapeNote = '';
@@ -6939,7 +6973,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // A requested change in a chosen folder is asked for by calling the tool: Pandesh shows its own approval card. Asking "please approve this plan" in text leaves the work undone (scratch retest 2026-11-30: 3 of 6 file-change prompts ended that way and were escalated for nothing).
     // Acceptance 403 (2026-11-30): asked for a picture, the model wrote its own HTML "approval card" with Approve buttons instead of calling the tool.
     // Acceptance 330/331 (2026-11-30): "click Press Me in the window titled X" was answered with open_app ("X is not an installed app").
-    if (!cloudTarget && /(?:click|press|type|enter|select|read)/i.test(requestText) && /(?:window|dialog|app)s+(?:titled|named|called)|(?:in|into|on)s+thes+[w .-]{1,40}s+(?:window|dialog|app)/i.test(requestText) && !/(?:open|launch|start)/i.test(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Call desktop_act directly with window set to part of its title (request_tools with group pc if it is not offered); do not list windows first unless the user asked which windows are open. Do not use open_app: it only starts apps and answers "not installed" for a window title.');
+    if (!cloudTarget && /(?:click|press|type|enter|select|read)/i.test(requestText) && /(?:window|dialog|app)s+(?:titled|named|called)|(?:in|into|on)s+thes+[w .-]{1,40}s+(?:window|dialog|app)/i.test(requestText) && !/(?:open|launch|start)/i.test(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Pandesh can READ it with desktop_act {action: "read", window: "<part of its title>"} (request_tools with group pc if it is not offered), but it never clicks, types or presses keys in a window it did not open itself (owner rule). Tell the user that plainly and leave the action in their window to them; do not use open_app for a window title.');
     if (!cloudTarget && !selectedWorkspace && asksToMakeOutsideChat(requestText) && ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t))) addTurnFact('ACT, DO NOT DRAW A CARD: call the tool for the step (image_generate, comfyui_generate_image, video_generate...). Pandesh itself shows the real approval card and waits for the click. Never write approval text, buttons or HTML yourself, and never say "please approve" instead of calling the tool.');
     if (selectedWorkspace && !cloudTarget && asksToMakeOutsideChat(requestText)) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, ...); Pandesh itself shows the approval card and waits for the click. Do not write "please approve this plan" or "would you like me to" instead of calling the tool, and do not say you cannot do it without approval.');
     // Chat runs 2026-12-13 (round 2): "Open Paint, draw a house ... save as house.png" clicked shape tools for a minute and
@@ -7439,7 +7473,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         let offeredToolChars = 0;
         try { offeredToolChars = simpleInteractive || modelWithoutTools ? 0 : JSON.stringify(tools.filter((t) => activeToolNames.has(t.name))).length; } catch { /* estimate only */ }
         const answerReserveTokens = 4_096;
-        const windowChars = Math.floor((baseNumCtx - answerReserveTokens) * charsPerToken(selectedModel));
+        const windowChars = Math.floor((fitWindowTokens - answerReserveTokens) * charsPerToken(selectedModel));
         const messageBudget = Math.max(6_000, windowChars - systemPrompt.length - offeredToolChars);
         const fit = fitMessagesToBudget(withState, messageBudget);
         if (fit.shrunk > 0 || !fit.fits) {
@@ -8703,14 +8737,28 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Build 246 (live 2026-12-01): a cloud reasoning model that stopped for length with only thinking and no text is not
     // sent the identical call again (that cost GLM another 263 s of thinking). It is retried once with the larger
     // reasoning budget; if that also ends thinking-only, the turn ends at once with the cause.
+    const lastCallWindowFull = (): boolean => {
+      const last = modelCalls[modelCalls.length - 1];
+      return Boolean(otherEngine && !cloudTarget) && last?.finishReason === 'length' && !(last.textChars ?? 0) && !(last.toolCalls ?? 0)
+        && typeof last.maxTokens === 'number' && last.maxTokens < WINDOW_FULL_MAX_TOKENS;
+    };
     const lastCallThoughtOutOfBudget = (): boolean => {
+      if (lastCallWindowFull()) return false;
       const last = modelCalls[modelCalls.length - 1];
       // Build 250: a local OpenAI-compatible engine (LocalAI reasoning models) fails the same way: every token went to
       // reasoning even with thinking off, finish_reason length, empty content.
       return Boolean(cloudTarget || otherEngine) && last?.finishReason === 'length' && !(last.textChars ?? 0) && (last.reasoningChars ?? 0) > 0 && !(last.toolCalls ?? 0);
     };
     let reasoningBudgetHandled = false;
-    if (!signal?.aborted && isIncompleteReply(finalReply, false) && lastCallThoughtOutOfBudget()) {
+    if (!signal?.aborted && isIncompleteReply(finalReply, false) && lastCallWindowFull()) {
+      // A larger answer budget cannot help: the window itself is full. Say so, once, and stop.
+      reasoningBudgetHandled = true;
+      const last = modelCalls[modelCalls.length - 1];
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_window_full', { model: selectedModel, windowTokens, promptTokens: last?.promptTokens, maxTokens: last?.maxTokens, modelCalls: modelCalls.length }, actor);
+      finalReply = contextWindowFullReply(selectedModel, windowTokens);
+      isUnanswered = true;
+    }
+    if (!reasoningBudgetHandled && !signal?.aborted && isIncompleteReply(finalReply, false) && lastCallThoughtOutOfBudget()) {
       reasoningBudgetHandled = true;
       const budgetBefore = Number(agent.state.model?.maxTokens ?? PI_MAX_OUTPUT_TOKENS);
       if (budgetBefore < PI_REASONING_MAX_OUTPUT_TOKENS) {
@@ -9729,7 +9777,9 @@ ${screenCorrection}`;
       // D8: when the last model call failed (Ollama stopped or the connection dropped), say so — the model did not
       // "complete without a reply".
       const lastCall = modelCalls[modelCalls.length - 1];
-      const reason = lastCallThoughtOutOfBudget()
+      const reason = lastCallWindowFull()
+        ? `the conversation filled ${selectedModel}'s context window (${windowTokens} tokens; the last call had ${lastCall?.promptTokens ?? '?'} prompt tokens and room for ${lastCall?.maxTokens ?? 0} answer tokens), so no answer could be written`
+        : lastCallThoughtOutOfBudget()
         ? `${selectedModel} used its whole output budget thinking (finish_reason length, ${lastCall?.reasoningChars ?? 0} reasoning characters) and wrote no answer`
         : lastCall?.status === 'error' && otherEngine
           ? `The local engine ${otherEngine.id} refused the model call before a reply was generated: ${lastCall.error ?? 'no reason given'}${/exceed|context size|context length/i.test(lastCall.error ?? '') ? `. ${engineContextHint(engineModel, otherEngine.id, lastCall.error ?? '')}` : ''}`

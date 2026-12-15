@@ -327,7 +327,7 @@ export class ModelSelectionService {
     const running = scope === 'conversation' ? this.anyAttemptLive(scopeId) : scope === 'default' ? this.anyAttemptLive() : false;
     const existing = this.row(scope, scopeId);
     // Same selection again: nothing to verify, write or announce (a retried command is a no-op).
-    if (existing?.ref === ref && !running) return { ok: true, phase: 'ready', verified: 'listed', appliesTo: 'now', changed: false, status: await this.status(ctx) };
+    if (existing?.ref === ref && !running) return { ok: true, phase: 'stored', verified: 'listed', appliesTo: 'now', changed: false, status: await this.status(ctx) };
     this.loadingRef = ref;
     this.emit('model.loading', ref, { ref, scope, scopeId, source: input.source });
     let verified: Awaited<ReturnType<ModelSelectionService['verify']>>;
@@ -354,7 +354,8 @@ export class ModelSelectionService {
     // listed by its engine is selected, not loaded; the status reports loading/loaded from the engines themselves.
     if (verified.verified === 'warmed') this.emit('model.ready', ref, { ref, scope, verified: verified.verified, ms: 'ms' in verified ? verified.ms : undefined });
     return {
-      ok: true, phase: running ? 'stored' : 'ready', verified: verified.verified, appliesTo: running ? 'next_turn' : 'now', changed,
+      // 'ready' means an inference probe answered (review 2, finding C); a stored or only-listed selection is 'stored'.
+      ok: true, phase: !running && verified.verified === 'warmed' ? 'ready' : 'stored', verified: verified.verified, appliesTo: running ? 'next_turn' : 'now', changed,
       ...('ms' in verified && verified.ms !== undefined ? { warmUpMs: verified.ms } : {}), status: await this.status(ctx),
     };
   }

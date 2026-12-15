@@ -121,10 +121,13 @@ describe('four-dimension receipt', () => {
     expect(withScopeJudgement(r, {}).state).toBe('OUT_OF_SCOPE');
   });
 
-  it('a change alone to an unnamed file is OUT_OF_SCOPE; a change to the named file is within', () => {
+  it('a change alone to an unnamed file is OUT_OF_SCOPE; a change to the named file is the judge\'s question (naming is not permission)', () => {
     const { att, build } = receiptFor('Fix the typo in J:\\Docs\\letter.docx');
     journal(att.id, 'office_edit', 'modified', [{ kind: 'file', id: 'j:/docs/LETTER.docx', role: 'modified' }]);
-    expect(build().state).toBe('VERIFIED');
+    const named = build();
+    expect(named.dimensions.scope.pending.map((c) => c.kind)).toEqual(['modify']);
+    expect(named.state).toBe('UNVERIFIED'); // not judged: never "within" by default
+    expect(withScopeJudgement(named, { m1: 'requested' }).state).toBe('VERIFIED');
     const other = receiptFor('Fix the typo in J:\\Docs\\letter.docx');
     journal(other.att.id, 'office_edit', 'modified', [{ kind: 'file', id: 'J:\\Docs\\letter.docx', role: 'modified' }]);
     journal(other.att.id, 'office_edit', 'modified', [{ kind: 'file', id: 'J:\\Docs\\..\\Private\\diary.docx', role: 'modified' }]);
@@ -185,6 +188,50 @@ describe('four-dimension receipt', () => {
     expect(r.dimensions.scope.result).toBe('not_assessed');
     expect(r.state).toBe('UNVERIFIED');
     expect(withScopeJudgement(r, {}).state).toBe('UNVERIFIED');
+  });
+
+  it('REVIEW 2 finding A: naming identifies a file, it does not authorise changing it or making others', () => {
+    // 1. "Read source.xlsx only" but it was modified: the judge decides; "unrequested" -> OUT_OF_SCOPE; unjudged -> never VERIFIED.
+    const one = receiptFor('Read source.xlsx only and tell me the total');
+    journal(one.att.id, 'read_file', 'read', [{ kind: 'file', id: 'Q:\\W\\source.xlsx', role: 'read' }]);
+    journal(one.att.id, 'office_edit', 'modified', [{ kind: 'file', id: 'Q:\\W\\source.xlsx', role: 'modified' }]);
+    const r1 = one.build();
+    expect(r1.state).not.toBe('VERIFIED');
+    expect(withScopeJudgement(r1, { m1: 'unrequested' }).state).toBe('OUT_OF_SCOPE');
+    // 2. "Read source.xlsx only" and an unrelated new file appeared: judge's question, never silently within.
+    const two = receiptFor('Read source.xlsx only and tell me the total');
+    journal(two.att.id, 'read_file', 'read', [{ kind: 'file', id: 'Q:\\W\\source.xlsx', role: 'read' }]);
+    journal(two.att.id, 'write_file', 'created', [{ kind: 'file', id: 'Q:\\W\\notes.txt', role: 'created' }]);
+    const r2 = two.build();
+    expect(r2.dimensions.scope.pending.map((c) => [c.id, c.kind])).toEqual([['c1', 'create']]);
+    expect(withScopeJudgement(r2, { c1: 'unrequested' }).state).toBe('OUT_OF_SCOPE');
+    expect(scopeNote(withScopeJudgement(r2, { c1: 'unrequested' }))).toMatch(/made 1 file\(s\) the request did not ask for: notes\.txt/);
+    // 3. A full path names one folder: the same name elsewhere is another file.
+    const three = receiptFor('Read C:\\ProjectA\\report.xlsx and summarise it');
+    journal(three.att.id, 'read_file', 'read', [{ kind: 'file', id: 'C:\\ProjectB\\report.xlsx', role: 'read' }]);
+    expect(three.build().state).toBe('OUT_OF_SCOPE');
+    // 4. A bare name that matches files in two folders is ambiguous: not assessed until judged.
+    const four = receiptFor('Summarize report.xlsx', { state: 'answered', cause: 'answer', reason: 'answered', checks: [] });
+    journal(four.att.id, 'read_file', 'read', [{ kind: 'file', id: 'C:\\A\\report.xlsx', role: 'read' }]);
+    journal(four.att.id, 'read_file', 'read', [{ kind: 'file', id: 'C:\\B\\report.xlsx', role: 'read' }]);
+    const r4 = four.build();
+    expect(r4.dimensions.scope.result).toBe('not_assessed');
+    expect(r4.dimensions.scope.pending.map((c) => c.kind)).toEqual(['read', 'read']);
+    // 5. A named template and a named new report: within.
+    const five = receiptFor('Make report.docx from template.docx');
+    journal(five.att.id, 'read_file', 'read', [{ kind: 'file', id: 'C:\\T\\template.docx', role: 'read' }]);
+    journal(five.att.id, 'create_office_document', 'created', [{ kind: 'file', id: 'C:\\T\\report.docx', role: 'created' }]);
+    expect(five.build().state).toBe('VERIFIED');
+  });
+
+  it('REVIEW 2: a failed check after the first 20 still contradicts the result and is kept in the receipt', () => {
+    const checks = Array.from({ length: 30 }, (_, i) => ({ tool: 'write_file', name: `c${i}`, ok: i !== 25 }));
+    const { build } = receiptFor('rename a.txt to b.txt', { state: 'verified', cause: 'x', reason: 'y', checks });
+    const r = build();
+    expect(r.dimensions.correctness.result).toBe('contradicted');
+    expect(r.dimensions.correctness.checks).toHaveLength(20);
+    expect(r.dimensions.correctness.checks[0]).toMatchObject({ name: 'c25', ok: false });
+    expect(r.state).not.toBe('VERIFIED');
   });
 
   it('states follow the worst dimension: failed, partial, blocked, unknown, cancelled; a corrected reply is not VERIFIED', () => {

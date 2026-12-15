@@ -68,6 +68,9 @@ describe('request detection', () => {
     'What was the project codename I gave you earlier in this conversation? One word.',
     'In this chat, which project name did I mention?',
     'What is the latest Node.js LTS version right now? Check a current source, do not answer from memory.',
+    // Build 322: content searches are not project overviews
+    'Which file in this folder mentions the code word ZEPHYR-41? Give its path.',
+    'Search for TODO in this project and list the files.',
   ])('does not treat %j as one', (text) => expect(isProjectInspectionRequest(text)).toBe(false));
 });
 

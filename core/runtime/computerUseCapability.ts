@@ -219,6 +219,9 @@ switch ($Action) {
 }
 `;
 
+/** CU-1 (owner directive 2026-12-15): desktop_act reads only. */
+export const DESKTOP_ACT_READ_ONLY = "NOT DONE: desktop_act only reads windows. Pandesh clicks, types and presses keys only in windows it opened itself for this task (owner rule 2026-12-15: an approval does not make someone else's window Pandesh's). To do this, open the app with operate_open_app and act with operate_act / operate_send in that window. If the user wants something done in a window they already have open, tell them Pandesh can read it but leaves the clicking in their own windows to them.";
+
 export function createComputerUseCapabilityAdapter(options: ComputerUseCapabilityOptions = {}): GovernedCapabilityAdapter {
   const control = options.control ?? operatorControl;
   const dataDir = options.dataDir ?? process.cwd();
@@ -302,7 +305,7 @@ ${SCREENSHOT_CONTENTS_NOTE}`
     const a = (call.arguments ?? {}) as Record<string, unknown>;
     const action = String(a.action ?? '');
     const windowTitle = String(a.window ?? '').trim();
-    if (!['click', 'set_text', 'type', 'key', 'read'].includes(action)) return failure('NOT DONE: action must be click, set_text, type, key or read', 'invalid_arguments');
+    if (!['click', 'set_text', 'type', 'key', 'read'].includes(action)) return failure('NOT DONE: action must be read', 'invalid_arguments');
     if (!windowTitle) return failure('NOT DONE: window (part of the target window title) is required', 'invalid_arguments');
     if (action === 'click' && !String(a.element ?? '').trim()) return failure('NOT DONE: click needs the element name', 'invalid_arguments');
     // Operating an app is not rearranging the person's desktop (Qwen4 run v3b, 2026-12-14: it minimized the owner's Claude
@@ -316,6 +319,10 @@ ${SCREENSHOT_CONTENTS_NOTE}`
       const reserved = sendKeysChordRefusal(String(a.text));
       if (reserved) return failure(`NOT DONE: ${reserved}`, 'operator_chord_refused');
     }
+    // Owner directive 2026-12-15 (CU-1): desktop_act targets any window by its title, so it cannot tell the user's windows from
+    // Pandesh's. It only reads; every action goes through operate_* in windows Pandesh opened (evaluation T09/T13 sent
+    // SendKeys such as "% m" and "{LEFT 2500}" into windows through it).
+    if (action !== 'read') return failure(DESKTOP_ACT_READ_ONLY, 'desktop_act_read_only');
     // Stop and Pause: a stopped or paused call does not start its step (one step per call, so this is the step boundary).
     const startEpoch = control.currentEpoch;
     const cp = await control.checkpoint(startEpoch);
@@ -356,12 +363,14 @@ ${SCREENSHOT_CONTENTS_NOTE}`
       },
       {
         name: 'desktop_act',
-        description: 'Act on a running Windows app through UI Automation: read the names and values of its controls (action read, to check the effect of a click), click a named control (button, menu item, tab), set the text of a field, type text or press keys (SendKeys syntax, e.g. ^s) in a window. `window` is part of the target window title and must match exactly one window; open the app first with open_app and list windows if unsure. A field that already holds text is refused unless replace=true. It asks the user first every time. Use it for operating apps the user asked about; never for passwords, payment details or sending messages without their approval. Cannot reach apps running as administrator.',
-        parameters: { type: 'object', properties: { action: { type: 'string', enum: ['click', 'set_text', 'type', 'key', 'read'] }, window: { type: 'string', description: 'Part of the target window title.' }, element: { type: 'string', description: 'Name or automation id of the control (click, set_text). set_text without it uses the main document/edit area.' }, text: { type: 'string', description: 'Text to type or set, or the key sequence.' }, replace: { type: 'boolean', description: 'Allow overwriting text that is already in the field. Only when the user asked for it.' } }, required: ['action', 'window'] },
+        description: 'Read a running Windows window through UI Automation: the names and values of its controls (action read). `window` is part of the window title and must match exactly one window. Read only: it never clicks, types or presses keys (Pandesh acts only in windows it opened itself, with operate_open_app and operate_act). It asks the user first every time. Cannot reach apps running as administrator.',
+        parameters: { type: 'object', properties: { action: { type: 'string', enum: ['read'] }, window: { type: 'string', description: 'Part of the target window title.' }, element: { type: 'string', description: 'Name or automation id of the control (click, set_text). set_text without it uses the main document/edit area.' }, text: { type: 'string', description: 'Text to type or set, or the key sequence.' }, replace: { type: 'boolean', description: 'Allow overwriting text that is already in the field. Only when the user asked for it.' } }, required: ['action', 'window'] },
       },
     ],
     // These tools read or drive the person's whole screen: consequential, so dispatch asks before every call and no Auto grant covers it.
     classify: () => 'consequential',
+    // CU-1: anything but a read is refused before a card is shown (a card does not override ownership).
+    precheck: (toolName: string, args: Record<string, unknown>) => (toolName === 'desktop_act' && String(args?.action ?? '') !== 'read' ? DESKTOP_ACT_READ_ONLY : null),
     // A screen read or a click describes one moment: an identical second call runs again (own card), never the stored result.
     replayable: () => false,
     health: () => ({

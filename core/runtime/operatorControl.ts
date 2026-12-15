@@ -186,11 +186,58 @@ export const CONSEQUENTIAL_CONTROL = /(?<![\p{L}\p{N}])(?:don['’]?t save|do no
 export const CONSEQUENCE_DIALOG_TITLE = /^(?:confirm save as|confirm file replace|replace file|save changes|speichern unter best(?:ä|ae)tigen|datei ersetzen|notepad|paint|wordpad)$/i;
 const AFFIRMATIVE_BUTTON = /^(?:yes|ok|replace|ja|ersetzen)$/i;
 
+/**
+ * Build 326: app-level Exit / Quit / Close all. Windows 11 Notepad (one process, many windows) closes EVERY window on
+ * File > Exit, including the user's own documents; the computer-use evaluation of 2026-12-15 saw Pandesh do it twice and
+ * then say "No other windows were touched". Not "Exit full screen" or "Exit reading view".
+ */
+export const APP_EXIT_CONTROL = /^(?:(?:exit|quit|beenden)(?:\s+(?!full\s*screen|reading|focus|presentation|slide\s*show|vollbild|lesemodus)[\p{L}\p{N} .]{1,30})?|close all(?:\s+(?:windows|tabs|documents))?|alle (?:fenster |tabs )?schlie(?:ß|ss)en)$/iu;
+
+/**
+ * Owner directive 2026-12-15 (CU-3): unsaved work is never thrown away by Pandesh, whoever approves. These controls are
+ * refused in operate_act AND operate_send; a save prompt is handed to the user.
+ */
+export const DISCARD_CONTROL = /(?<![\p{L}\p{N}])(?:don['’]?t save|do not save|close without saving|exit without saving|discard(?: changes| all)?|nicht speichern|ohne speichern (?:schlie(?:ß|ss)en|beenden)|verwerfen)(?![\p{L}\p{N}])/iu;
+
+/**
+ * Why a step is never run, whatever card the user is shown (null when it may run). Owner directive 2026-12-15 (CU-1, CU-3):
+ * a card does not override who owns a window or a document. App-level Exit / Quit / Close all, Ctrl+Q and Alt+F4 can close
+ * windows, tabs and documents that are not this task's (Windows 11 Notepad: one process for all windows, restored tabs in
+ * the launched window); "Don't save" / "Discard" throws work away.
+ */
+export function ownershipRefusal(step: { action: string; name?: string; look?: string; key?: string; keys?: string[] }): string | null {
+  const label = `${String(step.name ?? '')} ${String(step.look ?? '')}`.trim();
+  if (step.action === 'click' && label && DISCARD_CONTROL.test(label)) return `"${label}" would throw away unsaved work, which Pandesh never does, with or without a card. Stop here: tell the user that the window asks whether to save, and leave the choice to them`;
+  if (step.action === 'click' && String(step.name ?? '').trim() && APP_EXIT_CONTROL.test(String(step.name).trim())) return `"${String(step.name).trim()}" closes every window and tab of the app, including the user's own, which Pandesh never does, with or without a card. Close only Pandesh's own document: its tab's "Close tab" button, or its own window's Close button when the window holds nothing else`;
+  const keys = [...(step.keys ?? []), step.key ?? ''].map((k) => String(k).toLowerCase().replace(/^\{|\}$/g, '')).filter(Boolean);
+  const mod = (m: RegExp) => keys.some((k) => m.test(k));
+  if ((step.action === 'hotkey' || step.action === 'key') && mod(/^(?:ctrl|control)$/) && keys.includes('q')) return "Ctrl+Q quits the whole app, every window and tab including the user's own: Pandesh never presses it. Close only Pandesh's own document";
+  if ((step.action === 'hotkey' || step.action === 'key') && mod(/^alt$/) && keys.includes('f4')) return "Alt+F4 closes the whole window, with every tab in it: Pandesh never presses it. Close only Pandesh's own document (its tab's Close tab button)";
+  return null;
+}
+
+/**
+ * Owner directive 2026-12-15 (CU-4): the clipboard holds the user's own content. The operator never reads or writes it:
+ * no Copy / Cut / Paste control and no copy, cut or paste shortcut. Files move with File Explorer's copy_to / move_to
+ * (the Windows shell's own copy engine, no clipboard); text is typed.
+ */
+export const CLIPBOARD_CONTROL = /^(?:copy|cut|paste|paste special|kopieren|ausschneiden|einf(?:ü|ue)gen)$/i;
+export function clipboardRefusal(step: { action: string; name?: string; key?: string; keys?: string[] }): string | null {
+  const how = 'Pandesh does not use the clipboard, which holds the user\'s own content (no copy, cut or paste). In File Explorer use {action: "copy_to" or "move_to", name: "<file>", text: "<full path of the destination folder>"}; in a document, type the text';
+  if (step.action === 'click' && CLIPBOARD_CONTROL.test(String(step.name ?? '').trim())) return `"${String(step.name).trim()}": ${how}`;
+  if (/^(?:copy|cut|paste)$/i.test(step.action)) return `"${step.action}": ${how}`;
+  const keys = [...(step.keys ?? []), step.key ?? ''].map((k) => String(k).toLowerCase().replace(/^\{|\}$/g, '')).filter(Boolean);
+  const has = (re: RegExp) => keys.some((k) => re.test(k));
+  if ((step.action === 'hotkey' || step.action === 'key') && ((has(/^(?:ctrl|control)$/) && has(/^[cxv]$|^insert$|^ins$/)) || (has(/^shift$/) && has(/^insert$|^ins$/)))) return `${keys.join('+')}: ${how}`;
+  return null;
+}
+
 /** Why a click is consequential (null when it is not): the control's name, or an affirmative button in a replace/discard dialog. */
 export function consequenceRefusal(controlName: string, windowTitle?: string): string | null {
   const name = String(controlName ?? '').trim();
   if (!name) return null;
   if (CONSEQUENTIAL_CONTROL.test(name)) return `"${name}" may discard, overwrite or delete the user's work`;
+  if (APP_EXIT_CONTROL.test(name)) return `"${name}" closes every window of the app, including the user's own documents, not only the one Pandesh opened (to close only Pandesh's window, click that window's own Close button instead)`;
   if (windowTitle && /^(?:confirm save as|confirm file replace|replace file|speichern unter best(?:ä|ae)tigen|datei ersetzen)$/i.test(windowTitle.trim()) && AFFIRMATIVE_BUTTON.test(name)) return `"${name}" in the "${windowTitle.trim()}" dialog replaces an existing file`;
   return null;
 }

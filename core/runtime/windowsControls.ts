@@ -147,7 +147,18 @@ if ($Cmd -like 'bright-*') {
 '{"error":"unknown command"}'
 `;
 
-/** The real Windows host: one PowerShell script (written once into the data folder), the default app/browser for opening. */
+/** CU-5: Pandesh's own browser for web media: Chrome or Edge on a separate profile in the data folder, never the user's. */
+export function ownMediaBrowser(dataDir: string, exists: (p: string) => boolean = fs.existsSync): { exe: string; args: string[] } | null {
+  const candidates = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  ];
+  const exe = candidates.find((p) => exists(p));
+  if (!exe) return null;
+  return { exe, args: [`--user-data-dir=${path.join(dataDir, 'media-browser-profile')}`, '--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required'] };
+}
+
+/** The real Windows host: one PowerShell script (written once into the data folder); local media opens in its default player, web media in Pandesh's own browser. */
 export function windowsControlsHost(dataDir: string): WindowsControlsHost {
   const script = path.join(dataDir, 'windows-controls.ps1');
   const ensure = () => { try { if (!fs.existsSync(script) || fs.readFileSync(script, 'utf8') !== SCRIPT) fs.writeFileSync(script, SCRIPT, 'utf8'); } catch { /* reported by the call */ } };
@@ -164,6 +175,15 @@ export function windowsControlsHost(dataDir: string): WindowsControlsHost {
     brightness: (cmd, value = 0) => ps(cmd === 'set' ? 'bright-set' : 'bright-get', value),
     mediaKey: (key) => { ps('key', VK[key]); },
     open: (target) => {
+      // Owner directive 2026-12-15 (CU-5): a web address never goes to the default browser (the user's own browser, tabs and
+      // logins). It opens in Pandesh's own browser window, on a profile of its own in the data folder.
+      if (/^https?:\/\//i.test(target)) {
+        const own = ownMediaBrowser(dataDir);
+        if (!own) throw new Error('Pandesh opens web videos only in a browser window of its own, which needs Google Chrome or Microsoft Edge; neither was found');
+        const c = spawn(own.exe, [...own.args, target], { detached: true, stdio: 'ignore', windowsHide: false, env: createSanitizedChildEnvironment() });
+        c.on('error', () => undefined); c.unref();
+        return;
+      }
       const c = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', target], { detached: true, stdio: 'ignore', windowsHide: true, env: createSanitizedChildEnvironment() });
       c.on('error', () => undefined); c.unref();
     },
@@ -276,7 +296,7 @@ export function createWindowsControlsCapabilityAdapter(options: { dataDir: strin
     }
     const base = h().audio('peaks', 0, 1);
     const basePlaying = playingPids(base);
-    h().open(file ?? what.split(' ')[0]);
+    try { h().open(file ?? what.split(' ')[0]); } catch (e) { return failure((e as Error).message, 'media_browser_unavailable'); }
     let after = base; let fresh = new Set<number>();
     const poll = async (rounds: number) => {
       for (let i = 0; i < rounds && !fresh.size; i++) {
@@ -320,7 +340,7 @@ export function createWindowsControlsCapabilityAdapter(options: { dataDir: strin
       },
       {
         name: 'play_media',
-        description: 'Play music or a video: file = a music/video file on this PC (opens in its default player), or query = what to search on YouTube; the first video result opens in the default browser. Done only when Windows hears new sound from it (audio meter). For "play some music" with nothing named, pick a fitting query such as "relaxing instrumental music".',
+        description: 'Play music or a video: file = a music/video file on this PC (opens in its default player), or query = what to search on YouTube; the first video result opens in a browser window of Pandesh (its own profile, never the browser or logins of the user). Done only when Windows hears new sound from it (audio meter). For "play some music" with nothing named, pick a fitting query such as "relaxing instrumental music".',
         parameters: { type: 'object', properties: { query: { type: 'string' }, file: { type: 'string' } }, required: [] },
       },
     ],

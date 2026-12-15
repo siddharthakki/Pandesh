@@ -99,7 +99,7 @@ export class ModelVoiceFlow {
     const s = await this.port.status();
     const bits: string[] = [];
     if (s.engineLabel) bits.push(`on ${s.engineLabel}`);
-    bits.push(s.available ? (s.loaded.includes(s.selected) ? 'loaded' : s.loading === s.selected ? 'loading now' : 'not loaded yet, it loads on the next message') : `not available: ${s.unavailableReason ?? 'the engine does not answer'}`);
+    bits.push(s.available ? (s.loaded.includes(s.selected) ? 'the engine reports it loaded' : s.loading === s.selected ? 'loading now' : 'not loaded yet, it loads on the next message') : `not available: ${s.unavailableReason ?? 'the engine does not answer'}`);
     if (s.effectiveContext) bits.push(`${spokenNumber(s.effectiveContext)} tokens of context${s.contextIsConfigured ? ' (configured)' : ''}`);
     if (s.vision !== undefined) bits.push(s.vision ? 'can see images' : 'cannot see images');
     const using = s.scope === 'auto' ? 'Auto (a model on this PC for each message)' : s.selectedLabel;

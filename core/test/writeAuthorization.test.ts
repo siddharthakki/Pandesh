@@ -376,6 +376,31 @@ describe('write_file guards (micro-tests DRV-010, DRV-012)', () => {
     expect(refusal).not.toMatch(/no tool that creates folders/);
   }, 60_000);
 
+  // U-13/H10 (Build 326): a partial change is find/replace; Core builds the whole file, the human approves that file.
+  it('an anchored change writes the rest of the file back unchanged, through the same approval', async () => {
+    const body = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join('\r\n') + '\r\n';
+    fs.writeFileSync(path.join(ws, 'big.txt'), body);
+    human(() => 'approved');
+    steps = [{ tool: { name: 'write_file', args: { filePath: 'big.txt', find: 'line 20\nline 21', replace: 'line twenty\nline 21' } } }];
+    const { attemptId } = await turn('In big.txt change line 20 to say twenty');
+    expect(asked.length).toBeGreaterThan(0); // the task card, and the per-file card every existing file gets (DRV-010)
+    expect(fs.readFileSync(path.join(ws, 'big.txt'), 'utf8')).toBe(body.replace('line 20\r\n', 'line twenty\r\n'));
+    expect(writeEvents(attemptId)[0]).toMatchObject({ type: 'file_write_authorized' });
+  }, 60_000);
+
+  it('a whole rewrite with "rest unchanged" instead of the text is refused before anyone is asked', async () => {
+    const code = 'def a():\n    return 1\n\ndef b():\n    return 2\n';
+    fs.writeFileSync(path.join(ws, 'm.py'), code);
+    human(() => 'approved');
+    steps = [write('m.py', 'def a():\n    return 5\n\n# ... rest of the code unchanged\n')];
+    const { attemptId } = await turn('Make a() return 5 in m.py');
+    expect(asked).toEqual([]);
+    expect(fs.readFileSync(path.join(ws, 'm.py'), 'utf8')).toBe(code);
+    expect(writeEvents(attemptId)[0]).toMatchObject({ type: 'file_write_refused', reason: 'placeholder instead of file text' });
+    const refusal = model.calls.flatMap((c) => c.messages.filter((m) => m.role === 'tool').map((m) => JSON.stringify(m.content))).join(' | ');
+    expect(refusal).toMatch(/find/);
+  }, 60_000);
+
   it('an empty file with an extension (an __init__.py) is still allowed', async () => {
     human(() => 'approved');
     steps = [write('pkg/__init__.py', '')];

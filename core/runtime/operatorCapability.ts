@@ -29,7 +29,8 @@ import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
 import type { ImageInspector } from './localVisionInspector';
 import { changedFraction, checkLooksLike, decodePng, locateTarget } from './visualTarget';
-import { CONSEQUENTIAL_CONTROL, OperatorControl, PASSWORD_REFUSAL, PAUSED_BY_USER, STOPPED_BY_USER, chordRefusal, consequenceRefusal, operatorControl, systemBoundaryAppRefusal, systemBoundaryWindowRefusal, targetIsPassword, type TreeElementLite } from './operatorControl';
+import { notePandeshProcess } from './pandeshProcesses';
+import { CONSEQUENTIAL_CONTROL, clipboardRefusal, ownershipRefusal, OperatorControl, PASSWORD_REFUSAL, PAUSED_BY_USER, STOPPED_BY_USER, chordRefusal, consequenceRefusal, operatorControl, systemBoundaryAppRefusal, systemBoundaryWindowRefusal, targetIsPassword, type TreeElementLite } from './operatorControl';
 
 const CALL_TIMEOUT_MS = 30_000;
 const DRIVER_SESSION = 'pandesh';
@@ -189,7 +190,7 @@ export function operatorBypassRefusal(toolName: string, filePath: string, worksp
  */
 export function explorerRequestRefusal(toolName: string, args: Record<string, unknown>, requestText: string, calls: Array<{ tool: string; args?: unknown; status?: string }>): string | null {
   if (!/\b(?:file explorer|windows explorer|(?:in|use|using|with|through) (?:the )?explorer)\b/i.test(requestText)) return null;
-  const how = 'operate_open_app {app: "explorer", folder: "<full path of the folder>"}, then operate_act steps in that window: {action: "select", name: "<file>"}, click "Copy", {action: "open_folder", text: "<full path>"}, click "Paste", {action: "rename", name: "<file>", text: "<new name>"}';
+  const how = 'operate_open_app {app: "explorer", folder: "<full path of the folder>"}, then operate_act steps in that window: {action: "copy_to" or "move_to", name: "<file>", text: "<full path of the destination folder>"}, {action: "open_folder", text: "<full path>"}, {action: "rename", name: "<file>", text: "<new name>"}';
   if (toolName === 'open_app' && /explorer/i.test(String(args.name ?? args.app ?? ''))) return `NOT DONE (refused by Pandesh Core): open_app only launches File Explorer; Pandesh cannot work in that window. Use ${how}.`;
   if (/^(?:copy_file|move_file)$/.test(toolName) && !calls.some((c) => c.tool === 'operate_act' && c.status === 'completed' && /explorer/i.test(String((c.args as Record<string, unknown> | undefined)?.app ?? '')))) {
     return `NOT DONE (refused by Pandesh Core): the user asked for this to be done in File Explorer, where they can see it; ${toolName} is not that. Use ${how}.`;
@@ -214,14 +215,18 @@ export function routineStepRefusal(step: OperatorStep, windowTitle?: string): st
   const modifier = keys.some((k) => /^(?:ctrl|control|alt|cmd|meta|win|shift)$/.test(k)) || (step.action === 'hotkey' && keys.length > 1);
   if (modifier && keys.some((k) => /^(?:enter|return)$/.test(k))) return 'a shortcut with Enter sends in many apps: use operate_send';
   if (modifier && keys.some((k) => /^(?:delete|del)$/.test(k))) return 'a delete shortcut: use operate_send';
+  // Build 326: Ctrl+Q quits the whole app in many programs (every window, the user's too).
+  if (modifier && keys.some((k) => /^(?:ctrl|control)$/.test(k)) && keys.some((k) => k === 'q')) return "Ctrl+Q quits the whole app, every window including the user's own: to close only Pandesh's window click its Close button; to quit the app use operate_send";
   return null;
 }
 
 /** Why a step may never run at all (null when it may run, through operate_act or operate_send). */
 export function forbiddenStepReason(step: OperatorStep): string | null {
   const name = `${String(step.name ?? '')} ${String(step.look ?? '')}`.trim();
+  const owned = ownershipRefusal(step) ?? clipboardRefusal(step);
+  if (owned) return owned;
   if (SECRET_FIELD.test(name)) return `"${name}" asks for a password, PIN, card number or CAPTCHA: Pandesh never fills those; ask the user to do it`;
-  if (!['click', 'type', 'set_value', 'key', 'hotkey', 'scroll', 'save_as', 'open_file', 'select', 'rename', 'open_folder'].includes(step.action)) return `unknown action "${step.action}" (use click, type, set_value, key, hotkey, scroll, save_as, open_file, or in File Explorer select, rename and open_folder; to draw, use operate_draw)`;
+  if (!['click', 'type', 'set_value', 'key', 'hotkey', 'scroll', 'save_as', 'open_file', 'select', 'rename', 'open_folder', 'copy_to', 'move_to'].includes(step.action)) return `unknown action "${step.action}" (use click, type, set_value, key, hotkey, scroll, save_as, open_file, or in File Explorer select, rename, open_folder, copy_to and move_to; to draw, use operate_draw)`;
   if (step.action === 'key' || step.action === 'hotkey') {
     const names = step.keys?.length ? step.keys : step.key !== undefined && /^[\^+%]./.test(step.key.trim()) ? shortcutKeys(step.key) : [String(step.key ?? step.text ?? '')];
     // The user's own Stop / Pause keys and the Windows launchers are never pressed by the model (checked first: a chord given as one string).
@@ -278,9 +283,12 @@ function processStartMs(pid: number): number | null {
  */
 export function recordLaunchedProcess(entry: { pid: number; exe: string; launchStartedMs: number; role: 'app' | 'launcher' }, deps: { ledger?: string; startMs?: (pid: number) => number | null } = {}): boolean {
   const ledger = deps.ledger ?? process.env.PANDESH_APP_LAUNCH_LEDGER;
-  if (!ledger || !entry.pid) return false;
+  if (!entry.pid) return false;
   const started = (deps.startMs ?? processStartMs)(entry.pid);
   if (started === null || started < entry.launchStartedMs - 1500) return false;
+  // CU-1/CU-2 (owner directive 2026-12-15): what Pandesh started is the only thing system_kill_process may end, in every run.
+  notePandeshProcess({ pid: entry.pid, exe: entry.exe, startedMs: started });
+  if (!ledger) return false;
   try { fs.appendFileSync(ledger, `${JSON.stringify({ pid: entry.pid, exe: entry.exe, startedMs: started, role: entry.role, recordedAt: new Date().toISOString() })}\n`); return true; } catch { return false; }
 }
 
@@ -558,7 +566,7 @@ export class CuaDriverClient {
 }
 
 /** usersWindows: the app's windows that were already open before Pandesh launched it; they are never operated. */
-interface Grant { app: string; pid: number; exe: string; mainWindowId: number; usersWindows: Set<number>; hosted: boolean; lastUsed: number; folder?: string }
+interface Grant { app: string; pid: number; exe: string; mainWindowId: number; usersWindows: Set<number>; hosted: boolean; lastUsed: number; folder?: string; /** CU-6: the window also holds the user's restored tabs; only Pandesh's own tab is closed. */ sharedTabs?: boolean }
 
 export interface OperatorCapabilityOptions {
   dataDir?: string;
@@ -570,7 +578,66 @@ export interface OperatorCapabilityOptions {
   now?: () => number;
   /** The local vision model (the turn's own model when it can see): finds controls and canvas spots UI Automation does not name. */
   inspectImage?: ImageInspector;
+  /** Opens a file in an app (Build 326: Pandesh's own empty file in Notepad); injected in tests so no real app starts. */
+  openFileInApp?: (exe: string, file: string) => void;
+  /** Navigates the File Explorer window with this handle to a folder through the Windows shell (Build 326); injected in tests. */
+  navigateExplorer?: (hwnd: number, folder: string) => Promise<boolean>;
+  /** Makes the item with exactly this name the only selected one in that Explorer window (UIA Select); injected in tests. */
+  selectOnlyInExplorer?: (hwnd: number, name: string) => Promise<boolean>;
+  /** Copies or moves one file or folder into a folder through the Windows shell (no clipboard); injected in tests. */
+  shellFileOp?: (op: 'copy' | 'move', source: string, destFolder: string) => Promise<boolean>;
+  /** Starts a new File Explorer window on a folder; injected in tests so no real Explorer opens. */
+  launchExplorer?: (folder: string) => void;
+  /** Starts Pandesh's own Chrome (always with its own --user-data-dir); injected in tests so no real Chrome starts. */
+  launchChrome?: (exe: string, args: string[]) => void;
+  /** The main processes of the Chrome running on this profile; injected in tests. */
+  chromePids?: (profile: string) => number[];
 }
+
+/** CU-4: the Windows shell's own copy engine (Folder.CopyHere / MoveHere): no clipboard; the caller has ruled out name clashes. */
+async function shellCopyOrMove(op: 'copy' | 'move', source: string, destFolder: string): Promise<boolean> {
+  if (process.platform !== 'win32') return false;
+  const q = (v: string) => `'${v.replace(/'/g, "''")}'`;
+  // 4 = no progress window, 1024 = no error window (a failure is found by the check on disk), 512 = no folder-create prompt.
+  const ps = `$ErrorActionPreference='Stop'; $d = (New-Object -ComObject Shell.Application).Namespace(${q(destFolder)}); if (-not $d) { 'nodest' } else { $d.${op === 'move' ? 'MoveHere' : 'CopyHere'}(${q(source)}, 1540); 'ok' }`;
+  return /\bok\b/.test(await runPowerShell(ps, 60_000));
+}
+
+function runPowerShell(ps: string, timeoutMs = 15_000): Promise<string> {
+  return new Promise<string>((resolve) => {
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true });
+    let out = '';
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve(out); }, timeoutMs);
+    child.stdout.on('data', (d) => { out += String(d); });
+    child.on('error', () => { clearTimeout(timer); resolve(''); });
+    child.on('close', () => { clearTimeout(timer); resolve(out); });
+  });
+}
+
+/** UI Automation SelectionItem.Select on the list item named exactly `name` inside the window with this handle only. */
+async function uiaSelectOnly(hwnd: number, name: string): Promise<boolean> {
+  if (process.platform !== 'win32' || !Number.isInteger(hwnd) || hwnd <= 0) return false;
+  const ps = `$ErrorActionPreference='Stop'; Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]${hwnd})
+$cond = New-Object System.Windows.Automation.AndCondition((New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)), (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '${name.replace(/'/g, "''")}')))
+$hits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+if ($hits.Count -ne 1) { 'count ' + $hits.Count } else { $hits[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); 'ok' }`;
+  return /\bok\b/.test(await runPowerShell(ps));
+}
+
+/**
+ * Build 326 (computer-use evaluation 2026-12-15, T04): going to a folder only through the Address Bar failed again and again
+ * ("the window did not change"). The shell navigates Pandesh's own Explorer window by its handle, with no typing: the window
+ * whose HWND is exactly this one, nothing else. False when no such window or the shell does not answer.
+ */
+async function shellNavigateExplorer(hwnd: number, folder: string): Promise<boolean> {
+  if (process.platform !== 'win32' || !Number.isInteger(hwnd) || hwnd <= 0) return false;
+  const ps = `$ErrorActionPreference='Stop'; $w = @((New-Object -ComObject Shell.Application).Windows()) | Where-Object { [int64]$_.HWND -eq ${hwnd} } | Select-Object -First 1; if ($w) { $w.Navigate2('${folder.replace(/'/g, "''")}'); 'ok' } else { 'none' }`;
+  return /\bok\b/.test(await runPowerShell(ps));
+}
+
+/** Apps that open a file given on their command line in a tab or window titled with its name (Build 326). */
+const OPENS_OWN_FILE: Record<string, string> = { notepad: 'notepad.exe' };
 
 interface WindowRow { window_id: number; pid: number; app_name?: string; title?: string; z_index?: number | null; minimized?: boolean }
 type VerificationCheck = { name: string; ok: boolean; detail?: string };
@@ -758,6 +825,8 @@ export function describeStep(s: OperatorStep): string {
     case 'select': return `select "${s.name ?? s.text ?? ''}"`;
     case 'rename': return `rename "${s.name ?? ''}" to "${s.text ?? ''}"`;
     case 'open_folder': return `go to folder ${String(s.text ?? '')}`;
+    case 'copy_to': return `copy "${s.name ?? ''}" to ${String(s.text ?? '')}`;
+    case 'move_to': return `move "${s.name ?? ''}" to ${String(s.text ?? '')}`;
     case 'hotkey': return `press ${(s.keys ?? []).join('+')}`;
     case 'scroll': return `scroll ${s.direction ?? 'down'}`;
     case 'save_as': return `save as ${String(s.text ?? '')}`;
@@ -802,9 +871,14 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
 
   /** The granted app's process, still the same executable; its frontmost window (a dialog when one is open). */
   async function liveWindow(g: Grant, signal?: AbortSignal): Promise<WindowRow | string> {
-    const rows = (await windowsOf(g.pid, signal)).filter((w) => !g.usersWindows.has(Number(w.window_id))
-      // A shared host (ApplicationFrameHost) runs other apps' windows too: only this app's own window is operated.
-      && (!g.hosted || Number(w.window_id) === g.mainWindowId || String(w.title ?? '').toLowerCase().includes(appKey(g.app))));
+    const all = await windowsOf(g.pid, signal);
+    // CU-1 (owner directive 2026-12-15): the window Pandesh opened must still be there. When it is closed, no other window of the
+    // app is used in its place (Windows 11 Notepad and File Explorer run the user's windows in the same process).
+    if (!all.some((w) => Number(w.window_id) === g.mainWindowId)) return `the ${g.app} window Pandesh opened is closed; Pandesh does not use the app's other windows (they may be the user's). Open it again with operate_open_app`;
+    // Besides that window only a dialog of the app counts (Save As, a save prompt titled just "Notepad"), never another document
+    // window ("notes.txt - Notepad", "Downloads - File Explorer"), and for a Store app (ApplicationFrameHost) only its own window.
+    const documentWindow = (w: WindowRow) => /\s[-–—]\s[^-–—]+$/.test(String(w.title ?? '').trim());
+    const rows = all.filter((w) => Number(w.window_id) === g.mainWindowId || (!g.hosted && !g.usersWindows.has(Number(w.window_id)) && !documentWindow(w)));
     if (rows.length === 0) return `${g.app} is no longer running (or has no window); open it again with operate_open_app`;
     if (rows.some((w) => appKey(String(w.app_name ?? '')) !== appKey(g.exe))) return `the process of ${g.app} changed; open it again with operate_open_app`;
     if (rows.some((w) => /^\s*Pandesh\b/.test(String(w.title ?? '')))) return 'that is a Pandesh window; Pandesh never operates its own windows';
@@ -922,6 +996,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // 2026-12-09: "open notepad and type how are you" gave up here every time Notepad restored earlier tabs. The launched
     // window is new with this launch, so a new blank tab in it (ctrl+N) is a fresh document; the user's restored tabs are
     // never touched. Only when the window then shows an untitled document is it operated.
+    // CU-6 (owner directive 2026-12-15): the launched window came up showing the user's restored documents; whatever tab
+    // Pandesh then gets in it, the window is shared with the user's tabs and is never closed as a whole.
+    const restoredTabs = !freshDocumentTitle(String(main.title ?? ''), app);
     if (!freshDocumentTitle(String(main.title ?? ''), app)) {
       const tab = await driver!.call('run_steps', { pid, window_id: main.window_id, steps: [{ tool: 'hotkey', args: { keys: ['ctrl', 'n'] } }] }, ctx?.signal);
       if (!tab.isError && tab.structured.ok !== false) {
@@ -932,15 +1009,34 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         }
       }
     }
-    if (!freshDocumentTitle(String(main.title ?? ''), app)) {
+    // Build 326 (computer-use evaluation 2026-12-15, T01): with session restore on, the new tab did not come (the window kept
+    // the owner's document) and every Notepad task stopped here. Pandesh then makes an empty file of its own in its operator
+    // folder and opens it: the tab that shows THAT file is Pandesh's document. Only in this launch's own window, never in a
+    // window the user already had.
+    let ownFile: string | null = null;
+    const opener = OPENS_OWN_FILE[appKey(app)];
+    if (!freshDocumentTitle(String(main.title ?? ''), app) && opener) {
+      fs.mkdirSync(sandbox, { recursive: true });
+      const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
+      const file = path.join(sandbox, `pandesh-${stamp}.txt`);
+      if (!fs.existsSync(file)) fs.writeFileSync(file, '');
+      const base = path.basename(file).toLowerCase();
+      (options.openFileInApp ?? ((exe0, file0) => { const c = spawn(exe0, [file0], { detached: true, stdio: 'ignore', windowsHide: false, env: createSanitizedChildEnvironment() }); c.on('error', () => undefined); c.unref(); }))(opener, file);
+      for (let i = 0; i < 20 && !ownFile; i++) {
+        await new Promise((r) => setTimeout(r, 250));
+        const shown = (await windowsOf(pid, ctx?.signal)).find((w) => Number(w.window_id) === Number(main.window_id) && String(w.title ?? '').replace(/^\*/, '').trim().toLowerCase().startsWith(`${base} `));
+        if (shown) { main.title = shown.title; ownFile = file; }
+      }
+    }
+    if (!ownFile && !freshDocumentTitle(String(main.title ?? ''), app)) {
       return failure(`${app} opened with your own documents ("${String(main.title ?? '')}"), which Pandesh does not operate. Close ${app}'s restored documents (or turn off "reopen previous files" in ${app}), then ask again`, 'operator_user_documents');
     }
     const hosted = /^applicationframehost(?:\.exe)?$/i.test(exe);
-    grantsFor(ctx?.correlationId ?? 'default').set(appKey(app), { app, pid, exe, mainWindowId: Number(main.window_id), usersWindows: before, hosted, lastUsed: now() });
+    grantsFor(ctx?.correlationId ?? 'default').set(appKey(app), { app, pid, exe, mainWindowId: Number(main.window_id), usersWindows: before, hosted, lastUsed: now(), ...(restoredTabs ? { sharedTabs: true } : {}) });
     fs.mkdirSync(sandbox, { recursive: true });
     return {
       status: 'succeeded', exitCode: 0, resultCategory: 'operator_app_opened',
-      output: `Opened ${app} (${exe}, pid ${pid}, window "${String(main.title ?? '')}"). Read it with operate_read before acting. New files are saved only inside ${sandbox}${ctx?.cwd ? ` or ${ctx.cwd}` : ''}.`,
+      output: `Opened ${app} (${exe}, pid ${pid}, window "${String(main.title ?? '')}")${ownFile ? `, on Pandesh's own empty file ${ownFile} because ${app} reopened the user's documents (their tabs are not touched; save the result where the user asked with save_as)` : ''}. Read it with operate_read before acting. New files are saved only inside ${sandbox}${ctx?.cwd ? ` or ${ctx.cwd}` : ''}.`,
       normalizedArguments: { app, pid, exe },
     };
   }
@@ -958,8 +1054,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (!fs.existsSync(full) || !fs.statSync(full).isDirectory()) return failure(`"${full}" is not an existing folder`, 'invalid_arguments');
     const listExplorer = async () => ((await driver!.call('list_windows', { app: 'explorer' }, ctx?.signal)).structured.windows ?? []) as WindowRow[];
     const before = new Set((await listExplorer()).map((w) => Number(w.window_id)));
-    const child = spawn('explorer.exe', [full], { detached: true, stdio: 'ignore', windowsHide: false, env: createSanitizedChildEnvironment() });
-    child.on('error', () => undefined); child.unref();
+    if (options.launchExplorer) options.launchExplorer(full);
+    else { const child = spawn('explorer.exe', [full], { detached: true, stdio: 'ignore', windowsHide: false, env: createSanitizedChildEnvironment() }); child.on('error', () => undefined); child.unref(); }
     const want = `${path.basename(full)} - File Explorer`.toLowerCase();
     let win: WindowRow | undefined;
     for (let i = 0; i < 30 && !win; i++) { await new Promise((r) => setTimeout(r, 300)); win = (await listExplorer()).find((w) => !before.has(Number(w.window_id)) && String(w.title ?? '').toLowerCase() === want); }
@@ -969,7 +1065,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     await showIfMinimized(Number(win.pid), Number(win.window_id), ctx?.signal);
     const others = new Set((await windowsOf(Number(win.pid), ctx?.signal)).map((w) => Number(w.window_id)).filter((id) => id !== Number(win!.window_id)));
     grantsFor(ctx?.correlationId ?? 'default').set('explorer', { app: 'explorer', pid: Number(win.pid), exe: 'explorer.exe', mainWindowId: Number(win.window_id), usersWindows: new Set([...before, ...others]), hosted: false, lastUsed: now(), folder: full });
-    return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_app_opened', output: `Opened File Explorer on ${full} (window "${String(win.title ?? '')}"). Read it with operate_read {app: "explorer"}. Steps: {action: "select", name: "<file name>"} selects one file without opening it; then click "Copy", go to another folder with {action: "open_folder", text: "<full path>"} and click "Paste"; {action: "rename", name: "<file name>", text: "<new name>"} renames it. A plain click on a file would open it and is refused.`, normalizedArguments: { app: 'explorer', folder: full, pid: Number(win.pid) } };
+    return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_app_opened', output: `Opened File Explorer on ${full} (window "${String(win.title ?? '')}"). Read it with operate_read {app: "explorer"}. Steps: {action: "move_to" or "copy_to", name: "<file or folder name here>", text: "<full path of the destination folder>"} moves or copies it (no clipboard); {action: "open_folder", text: "<full path>"} shows another folder; {action: "rename", name: "<file name>", text: "<new name>"} renames it; {action: "select", name: "<file name>"} selects one file without opening it. New > Folder makes a folder (then rename "New folder"). A plain click on a file would open it and is refused. Pandesh never uses the clipboard.`, normalizedArguments: { app: 'explorer', folder: full, pid: Number(win.pid) } };
   }
 
   /** Explorer remembers a folder's last window state and may minimize the window just after it appears; a minimized window
@@ -994,6 +1090,13 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     }));
   }
   const isExplorerWindow = (g: Grant) => /^explorer(?:\.exe)?$/i.test(String(g.exe));
+  /** The in-place rename box of a File Explorer item (an edit control whose value is exactly the item's current name). */
+  async function explorerInPlaceEdit(pid: number, windowId: number, name: string, signal?: AbortSignal): Promise<string | null> {
+    const r = await driver!.call('get_window_state', { pid, window_id: windowId, include_screenshot: false, tree_format: 'elements', max_elements: 800, timeout_ms: 6000 }, signal);
+    const els = (r.structured.elements ?? []) as Array<{ element_token: string; role?: string; label?: string; value?: string }>;
+    const edits = els.filter((e) => String(e.role ?? '').toLowerCase() === 'edit' && !/address|search/i.test(String(e.label ?? '')) && String(e.value ?? '') === name);
+    return edits.length === 1 ? edits[0].element_token : null;
+  }
 
   async function readApp(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
     const g = grantOf(call, ctx);
@@ -1339,13 +1442,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   async function runActSteps(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean, g: Exclude<ReturnType<typeof grantOf>, string>, rawSteps: Array<Record<string, unknown>>, startEpoch: number, held: { mods: string[] }): Promise<ToolExecutionResult> {
     const parsed = collapseSaveShortcuts(stepsOf((call.arguments as Record<string, unknown>)?.steps));
     // In File Explorer, copy / cut / paste are its toolbar buttons (chat run 2026-12-13: {action: "paste"} was refused as unknown).
-    const steps = isExplorerWindow(g) ? parsed.map((st) => (/^(?:copy|cut|paste)$/i.test(st.action) ? { ...st, action: 'click', role: 'button', name: st.action[0].toUpperCase() + st.action.slice(1).toLowerCase() } as OperatorStep : st)) : parsed;
+    const steps = parsed;
     if (steps.length === 0) return failure('steps is empty', 'invalid_arguments');
     if (steps.length > MAX_STEPS) return failure(`at most ${MAX_STEPS} steps per call`, 'invalid_arguments');
     const roots = [sandbox, ...(ctx?.cwd ? [ctx.cwd] : [])];
     for (const s of steps) {
       const forbidden = forbiddenStepReason(s);
       if (forbidden) return failure(forbidden, 'operator_step_forbidden');
+      if (g.sharedTabs && s.action === 'click' && /^(?:close|close window|schlie(?:ß|ss)en|fenster schlie(?:ß|ss)en)$/i.test(String(s.name ?? '').trim())) {
+        return failure(`this ${g.app} window also holds the user's own restored tabs, so Pandesh never closes the whole window (with or without a card). Close only Pandesh's own document: click its tab's "Close tab" button (or press ctrl+w while Pandesh's tab is the active one)`, 'operator_step_forbidden');
+      }
       if (!sending) {
         const refusal = routineStepRefusal(s);
         // The same carry as in Chrome (mission-pkg16): the values this refused call would have typed go into the send.
@@ -1428,6 +1534,28 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if (isExplorerWindow(g) && ((steps[i].action === 'key' && /^\{?(?:enter|return)\}?$/i.test(String(steps[i].key ?? '').trim())) || ((steps[i].action === 'set_value' || steps[i].action === 'type') && /address/i.test(String(steps[i].name ?? ''))))) {
         lines.push(`FAILED: ${describeStep(steps[i])} — in File Explorer, go to another folder with ONE step {action: "open_folder", text: "<full path>"} (Enter here would open the selected file)`); ok = false; break;
       }
+      if (isExplorerWindow(g) && (steps[i].action === 'copy_to' || steps[i].action === 'move_to')) {
+        const st = steps[i];
+        const op = st.action === 'move_to' ? 'move' : 'copy';
+        const here = g.folder ? path.resolve(g.folder) : '';
+        const name = String(st.name ?? '').trim();
+        const dest = path.resolve(String(st.text ?? '').trim() || '.');
+        const roots = [sandbox, ...(ctx?.cwd ? [ctx.cwd] : [])].map((r) => path.resolve(r).toLowerCase());
+        const inside = (p: string) => roots.some((r) => p.toLowerCase() === r || p.toLowerCase().startsWith(r + path.sep));
+        const source = here && name ? path.join(here, name) : '';
+        if (!name || /[\\/]/.test(name) || !source || !fs.existsSync(source)) { lines.push(`FAILED: ${describeStep(st)} — no file or folder named "${name}" in ${here || 'this window'} (give the name as File Explorer lists it)`); ok = false; break; }
+        if (!path.isAbsolute(String(st.text ?? '').trim()) || !inside(dest) || !inside(source)) { lines.push(`FAILED: ${describeStep(st)} — files are copied or moved only inside ${roots.join(' or ')}`); ok = false; break; }
+        if (!fs.existsSync(dest) || !fs.statSync(dest).isDirectory()) { lines.push(`FAILED: ${describeStep(st)} — "${dest}" is not an existing folder`); ok = false; break; }
+        const target = path.join(dest, path.basename(source));
+        if (path.resolve(target).toLowerCase() === path.resolve(source).toLowerCase() || (fs.statSync(source).isDirectory() && (dest.toLowerCase() + path.sep).startsWith(source.toLowerCase() + path.sep))) { lines.push(`FAILED: ${describeStep(st)} — "${name}" cannot go into itself`); ok = false; break; }
+        if (fs.existsSync(target)) { lines.push(`FAILED: ${describeStep(st)} — "${path.basename(source)}" already exists in ${dest}; nothing was replaced`); ok = false; break; }
+        await (options.shellFileOp ?? shellCopyOrMove)(op, source, dest).catch(() => false);
+        let arrived = false;
+        for (let k = 0; k < 40 && !arrived; k++) { arrived = fs.existsSync(target) && (op === 'copy' || !fs.existsSync(source)); if (!arrived) await new Promise((res) => setTimeout(res, 250)); }
+        if (!arrived) { lines.push(`FAILED: ${describeStep(st)} — ${target} is not there${op === 'move' && fs.existsSync(source) ? ` and ${name} is still in ${here}` : ''}`); ok = false; break; }
+        lines.push(`done: ${op === 'move' ? 'moved' : 'copied'} "${name}" to ${dest} (checked on disk${op === 'move' ? `; it is no longer in ${here}` : ''}; the clipboard was not used)`);
+        continue;
+      }
       if (isExplorerWindow(g) && steps[i].action === 'open_folder') {
         const st = steps[i];
         const dest = path.resolve(String(st.text ?? '').trim() || '.');
@@ -1439,6 +1567,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         const want = `${path.basename(dest)} - File Explorer`.toLowerCase();
         let there = false;
         let noBar = false;
+        if (await (options.navigateExplorer ?? shellNavigateExplorer)(winId, dest).catch(() => false)) {
+          for (let k = 0; k < 16 && !there; k++) { await new Promise((res) => setTimeout(res, 300)); const w2 = await liveWindow(g, ctx?.signal); there = typeof w2 !== 'string' && String(w2.title ?? '').toLowerCase() === want; }
+        }
         // The Address Bar can open its suggestion list instead of going there (chat run 2026-12-13): close it and try once more.
         for (let attempt = 0; attempt < 2 && !there; attempt++) {
           if (attempt) { await driver!.call('run_steps', { pid: g.pid, window_id: winId, steps: [{ tool: 'press_key', args: { key: 'escape' } }] }, ctx?.signal, 15_000); await new Promise((res) => setTimeout(res, 400)); }
@@ -1466,7 +1597,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         const item = items.find((x) => x.name === wantName) ?? items.find((x) => x.name.toLowerCase() === wantName.toLowerCase());
         if (!item) { lines.push(`FAILED: ${describeStep(st)} — no file named exactly "${wantName}" here; the folder lists: ${items.map((x) => `"${x.name}"`).slice(0, 30).join(', ')}`); ok = false; break; }
         if (st.action === 'select') {
-          if (!item.selected) await driver!.call('press_key', { element_token: item.token, key: 'space' }, ctx?.signal);
+          // Build 326 (live T04 shape): Space ADDS the file to what is already selected (the folder just renamed stayed
+          // selected), so Cut would have taken both; posted Ctrl+Space does not toggle. With anything else selected, UI
+          // Automation's SelectionItem.Select replaces the selection with this one item (it never opens it).
+          const othersSelected = items.some((x) => x.selected && x.token !== item.token);
+          if (othersSelected) await (options.selectOnlyInExplorer ?? uiaSelectOnly)(Number(win.window_id), item.name).catch(() => false);
+          else if (!item.selected) await driver!.call('press_key', { element_token: item.token, key: 'space' }, ctx?.signal);
           const after = await explorerItems(g.pid, Number(win.window_id), ctx?.signal);
           const sel = after.filter((x) => x.selected).map((x) => x.name);
           if (sel.length !== 1 || sel[0] !== item.name) { lines.push(`FAILED: ${describeStep(st)} — the selection is now ${sel.length ? sel.map((n) => `"${n}"`).join(', ') : 'empty'}`); ok = false; break; }
@@ -1476,8 +1612,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         const newName = String(st.text ?? '').trim();
         if (!newName || /[\\/:*?"<>|]/.test(newName) || /^\.+$/.test(newName)) { lines.push(`FAILED: ${describeStep(st)} — give a plain new file name in "text"`); ok = false; break; }
         if (items.some((x) => x.name.toLowerCase() === newName.toLowerCase())) { lines.push(`FAILED: ${describeStep(st)} — "${newName}" already exists in this folder; nothing was renamed`); ok = false; break; }
-        if (!item.editToken) { lines.push(`FAILED: ${describeStep(st)} — File Explorer shows no Name field for it`); ok = false; break; }
-        await driver!.call('set_value', { element_token: item.editToken, value: newName }, ctx?.signal);
+        // Build 326 (evaluation T04): a folder just made with New > Folder is already being renamed in place; its edit box is
+        // not under the list item, and Enter (refused in the file list) is what commits it. The edit box that holds exactly
+        // the item's name is used, and Enter goes to that edit box only.
+        let inPlace: string | null = null;
+        if (!item.editToken) inPlace = await explorerInPlaceEdit(g.pid, Number(win.window_id), item.name, ctx?.signal);
+        if (!item.editToken && !inPlace) { lines.push(`FAILED: ${describeStep(st)} — File Explorer shows no Name field for it`); ok = false; break; }
+        if (inPlace) {
+          await driver!.call('set_value', { element_token: inPlace, value: newName }, ctx?.signal);
+          await driver!.call('press_key', { element_token: inPlace, key: 'return' }, ctx?.signal);
+        } else await driver!.call('set_value', { element_token: item.editToken!, value: newName }, ctx?.signal);
         let renamed = false;
         for (let k = 0; k < 10 && !renamed; k++) { await new Promise((res) => setTimeout(res, 300)); const now2 = await explorerItems(g.pid, Number(win.window_id), ctx?.signal); renamed = now2.some((x) => x.name === newName) && !now2.some((x) => x.name === item.name); }
         if (!renamed) { lines.push(`FAILED: ${describeStep(st)} — File Explorer does not show "${newName}" (the rename did not happen)`); ok = false; break; }
@@ -1773,8 +1917,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   }
 
   // ---- Chrome (opt-in per site): only tabs Pandesh opened, or that opened from Pandesh's own tab; never the user's other tabs. ----
-  // Test runs (PANDESH_OPERATOR_CHROME_PROFILE, set only by the scratch launcher) use a separate Chrome profile that Pandesh
-  // starts itself, so the user's own Chrome is never touched; production uses the user's running Chrome, signed in as them.
+  // Chrome runs on a separate profile that Pandesh starts itself, so the user's own Chrome (their tabs, logins and history) is
+  // never touched. Owner directive 2026-12-15 (CU-5): this holds in production too; until then production used the user's
+  // running Chrome, signed in as them. Test runs set PANDESH_OPERATOR_CHROME_PROFILE (scratch launcher); otherwise the profile
+  // is Pandesh's own, in its data folder.
   // The driver mints new target and tab ids on every bind of a window, and earlier ids stay valid (checked 2026-12-13), so
   // each of Pandesh's tabs keeps the ids it was found with, and a new tab is told apart by comparing the window's tab list
   // with the last one (others = the addresses of the tabs that are not Pandesh's).
@@ -1789,7 +1935,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     duckduckgo: 'https://duckduckgo.com/?q=',
   };
   const CHROME_EXE = ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'];
-  const testProfile = (): string | null => { const p = process.env.PANDESH_OPERATOR_CHROME_PROFILE?.trim(); return p && path.isAbsolute(p) ? p : null; };
+  const testProfile = (): string => { const p = process.env.PANDESH_OPERATOR_CHROME_PROFILE?.trim(); return p && path.isAbsolute(p) ? p : path.join(options.dataDir ?? process.cwd(), 'operator-chrome-profile'); };
 
   /** One line per element that has a name or value: `[p1:12] link "Title" -> href`. Nameless containers are skipped. */
   function outlineLines(structured: Record<string, unknown>, labels: Map<string, string>, seen = new Set<string>(), fields?: Map<string, { name: string; value: string }>, roles?: Map<string, string>, links?: Map<string, string>, fileInputs?: Map<string, string>): string[] {
@@ -1837,6 +1983,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
 
   /** The main process of the test Chrome (its command line names the test profile and it is not a child "--type=" process). */
   function testChromePids(profile: string): number[] {
+    if (options.chromePids) return options.chromePids(profile);
     if (process.platform !== 'win32') return [];
     const ps = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${profile.replace(/'/g, "''")}') -and -not $_.CommandLine.Contains('--type=') } | ForEach-Object { $_.ProcessId }`;
     const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true, encoding: 'utf8', timeout: 20_000 });
@@ -1881,7 +2028,6 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const prior = chromeTabs.get(key);
     // The windows that may show the new tab: the test Chrome's (by its main process), or the user's Chrome.
     const candidateWindows = async (): Promise<WindowRow[]> => {
-      if (!profile) return ((await driver!.call('list_windows', { app: 'chrome', on_screen_only: true }, ctx?.signal)).structured.windows ?? []) as WindowRow[];
       // The test Chrome's windows by its main process, minimized or off screen too (it may start minimized; CDP input
       // reaches it there). Only its browser windows ("<page> - Google Chrome"): a run on 2026-12-13 also listed 7 passing
       // popups and helper windows of that process, and each refused attach cost 5 s.
@@ -1890,7 +2036,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       return rows;
     };
     const beforeWins = await candidateWindows();
-    if (!profile && beforeWins.length === 0) return failure('Chrome is not open; open Chrome first (Pandesh uses your running Chrome, signed in as you)', 'operator_browser_unavailable');
+
     // Every tab that already exists is someone else's (2026-12-13: a tab of the same site opened before the run must never be
     // taken for Pandesh's new one), except Pandesh's own from earlier in this conversation.
     const before = new Map<number, string[]>();
@@ -1900,14 +2046,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     for (const w of beforeWins) { const b = await bindOnce(w); if (typeof b !== 'string') before.set(Number(w.window_id), b.tabs.map((t) => String(t.url ?? ''))); }
     const launchedAt = Date.now();
     if (profile && beforeWins.length === 0) prepareTestProfile(profile);
-    if (profile) {
-      // The driver will not start Chrome with a DevTools port (it keeps that for browser_prepare), so the test Chrome is
-      // started here; when it is already running, Chrome hands the address to it as a new tab.
-      const child = spawn(exe, [`--user-data-dir=${profile}`, ...TEST_CHROME_FLAGS, url], { detached: true, stdio: 'ignore', windowsHide: false, env: createSanitizedChildEnvironment() });
-      child.on('error', () => undefined); child.unref();
-    } else {
-      const launched = await driver!.call('launch_app', { path: exe, additional_arguments: [url] }, ctx?.signal);
-      if (launched.isError) return failure(`Chrome did not open ${url}: ${launched.text.slice(0, 200)}`, 'operator_browser_unavailable');
+    {
+      // The driver will not start Chrome with a DevTools port (it keeps that for browser_prepare), so Pandesh's Chrome is
+      // started here, always with its own --user-data-dir; when it is already running, Chrome hands the address to it.
+      const args = [`--user-data-dir=${profile}`, ...TEST_CHROME_FLAGS, url];
+      if (options.launchChrome) options.launchChrome(exe, args);
+      else { const child = spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: false, env: createSanitizedChildEnvironment() }); child.on('error', () => undefined); child.unref(); }
     }
     if (profile && beforeWins.length === 0) {
       // Pandesh started this Chrome: record its main process for the scratch stop (the test profile's processes only).
@@ -1942,7 +2086,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const others = newTabsSince([tab.url, ...keep.map((x) => x.url)], found.all).map((t) => String(t.url ?? ''));
     chromeTabs.set(key, { site: same ? prior.site : site, pid: Number(found.win.pid), windowId: Number(found.win.window_id), tabs: [...keep, tab], current: tab.tabId, others, lastUsed: now(), labels: new Map(), refs: new Set(), fields: new Map(), links: new Map(), roles: new Map(), fileInputs: new Map() });
     const sites = new Set([site, ...(keep.length ? [prior!.site] : [])]);
-    const where = profile ? "a new tab of Pandesh's test Chrome (a separate profile; your own Chrome is not used)" : 'a new tab of your Chrome (signed in as you)';
+    const where = "a new tab of Pandesh's own Chrome (a separate profile; your own Chrome, tabs and logins are not used)";
     return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_browser_opened', output: `Opened ${url} in ${where}. Pandesh works only in its own tabs and only on ${[...sites].join(', ')}. Read it with operate_browser_read.`, normalizedArguments: { url, site } };
   }
 
@@ -2275,7 +2419,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       },
       {
         name: 'operate_browser_open',
-        description: "Open a web address in a NEW tab of the user's own running Chrome, signed in as them (use when the task needs their logins or a site that blocks automated browsers; otherwise prefer browser_open_site; for a plain web search use operate_browser_search). Asks the user once per site. Pandesh then works only in that tab and only on that site.",
+        description: "Open a web address in Pandesh's own Chrome window (a separate profile, never the user's own Chrome, tabs or logins), for a site that blocks automated browsers or needs real Chrome; otherwise prefer browser_open_site; for a plain web search use operate_browser_search. Asks the user once per site. Pandesh then works only in that tab and only on that site. A site that needs the user to be signed in: they sign in there themselves.",
         parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) address.' } }, required: ['url'] },
       },
       {
@@ -2301,6 +2445,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     ],
     // Opening an app or a site in the user's Chrome, and sending, ask the user; reading and routine steps do not.
     classify: (toolName) => (['operate_open_app', 'operate_send', 'operate_browser_open', 'operate_browser_send'].includes(toolName) ? 'consequential' : 'read_only'),
+    // Owner directive 2026-12-15 (CU-1, CU-3): a step that is never run gets no card (a card cannot override ownership).
+    precheck: (toolName, args) => {
+      if (toolName !== 'operate_send' && toolName !== 'operate_act') return null;
+      for (const st of stepsOf((args as Record<string, unknown>)?.steps)) { const why = ownershipRefusal(st) ?? clipboardRefusal(st); if (why) return `NOT DONE: ${why}.`; }
+      return null;
+    },
     health: () => ({
       state: process.platform === 'win32' && driver ? 'available' : 'unavailable',
       reason: process.platform !== 'win32' ? 'Windows only' : driver ? undefined : 'cua-driver is not installed (set KARKEDIKHA_CUA_DRIVER_BIN)',
