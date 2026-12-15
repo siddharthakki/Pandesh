@@ -417,13 +417,13 @@ function connectionBanner(connection: BoardSnapshot['connection']): string {
     case 'reconnecting':
       return `<div class="banner warn">Reconnecting to KarkeDikha Core${connection.detail ? ' — ' + escapeHtml(connection.detail) : ''}…</div>`;
     case 'incompatible':
-      return `<div class="banner error">KarkeDikha Core version is incompatible with this extension. <button id="restartCore" data-testid="restart-core-button">Restart Core</button></div>`;
+      return `<div class="banner error">KarkeDikha Core version is incompatible with this extension. <button id="restartCore" data-testid="restart-core-button">Retry</button></div>`;
     case 'authentication_failed':
       return `<div class="banner error">Could not authenticate with KarkeDikha Core. ${escapeHtml(connection.detail ?? '')}</div>`;
     case 'database_failed':
       return `<div class="banner error">KarkeDikha Core database failed to start: ${escapeHtml(connection.detail ?? 'see Core logs')}</div>`;
     default:
-      return `<div class="banner error">KarkeDikha Core is unavailable. ${escapeHtml(connection.detail ?? '')} <button id="restartCore" data-testid="restart-core-button">Restart Core</button></div>`;
+      return `<div class="banner error">KarkeDikha Core is unavailable. ${escapeHtml(connection.detail ?? '')} <button id="restartCore" data-testid="restart-core-button">Start Core</button></div>`;
   }
 }
 

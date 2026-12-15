@@ -23,7 +23,6 @@ function fakeLauncher(outcomes: LauncherOutcome[]): { launcher: CoreLauncher; ca
       call += 1;
       return outcome;
     }),
-    restartCore: vi.fn(async () => outcomes[outcomes.length - 1]),
   } as unknown as CoreLauncher;
   return { launcher, calls: () => call };
 }

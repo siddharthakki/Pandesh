@@ -373,7 +373,7 @@
       },
       {
         "command": "ollama-agent.restartKarkeDikhaCore",
-        "title": "Restart KarkeDikha Core",
+        "title": "Start or Reconnect KarkeDikha Core",
         "category": "KarkeDikha"
       },
       {

@@ -7192,23 +7192,23 @@ export function describeCoreUnavailableForBaat(status: CoreConnectionStatus | un
       // No counters, no backoff figures: the operator needs to know it is
       // reconnecting and what to do if it does not come back.
       return 'KarkeDikha Core is not answering. Pandesh is reconnecting in the background; '
-        + 'if it does not come back, use "KarkeDikha: Restart KarkeDikha Core".';
+        + 'if it does not come back, use "KarkeDikha: Start or Reconnect KarkeDikha Core".';
     case 'disconnected':
       return 'KarkeDikha Core stopped answering and Pandesh stopped retrying on its own. '
-        + 'Use "KarkeDikha: Restart KarkeDikha Core" to bring it back, then try again.';
+        + 'Use "KarkeDikha: Start or Reconnect KarkeDikha Core" to bring it back, then try again.';
     case 'authentication_failed':
       return 'KarkeDikha Core is running under a different session\'s credentials and refused this one. '
         + 'This can happen when another isolated VS Code profile already started a Core on this machine. '
-        + 'Close that other session or use "KarkeDikha: Restart KarkeDikha Core", then try again.';
+        + 'Close that other session or use "KarkeDikha: Start or Reconnect KarkeDikha Core", then try again.';
     case 'incompatible':
-      return 'KarkeDikha Core is running an incompatible version. Use "KarkeDikha: Restart KarkeDikha Core" to replace it, then try again.';
+      return 'KarkeDikha Core is running an incompatible version. Use "KarkeDikha: Start or Reconnect KarkeDikha Core" to replace it, then try again.';
     case 'database_failed':
-      return `KarkeDikha Core failed to start (${status.detail ?? 'database error'}). Use "KarkeDikha: Restart KarkeDikha Core" or check the Core log, then try again.`;
+      return `KarkeDikha Core failed to start (${status.detail ?? 'database error'}). Use "KarkeDikha: Start or Reconnect KarkeDikha Core" or check the Core log, then try again.`;
     case 'unavailable':
       return `KarkeDikha Core could not be reached${status.detail ? ` (${status.detail})` : ''}. `
-        + 'Use "KarkeDikha: Restart KarkeDikha Core" to bring it back, then try again.';
+        + 'Use "KarkeDikha: Start or Reconnect KarkeDikha Core" to bring it back, then try again.';
     default:
-      return 'KarkeDikha Core is not connected yet. Try again in a moment, or use "KarkeDikha: Restart KarkeDikha Core".';
+      return 'KarkeDikha Core is not connected yet. Try again in a moment, or use "KarkeDikha: Start or Reconnect KarkeDikha Core".';
   }
 }
 
