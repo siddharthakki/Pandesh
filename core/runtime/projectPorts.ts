@@ -472,7 +472,7 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
     const pid = child.pid;
     if (!pid) return { started: false, reason: 'the launched process has no process id' };
     manager.register({ name, port: workload.assignedPort, pid, ownedByPandesh: true, executable });
-    manager.recordOwnership({ pid, spawnedAtMs: now(), source: `project-ports:${id}` });
+    manager.recordOwnership({ pid, spawnedAtMs: now(), source: `project-ports:${id}`, lifetime: 'session' });
     // Verify ownership after bind: the port must now be listening as the
     // process Pandesh just started, not something else that raced it there.
     const after = await listenersByPort();

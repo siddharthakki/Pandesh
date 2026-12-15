@@ -4183,6 +4183,9 @@ export class DesktopSession {
     this.reminderScheduler?.dispose();
     this.reminderScheduler = null;
     this.timerManager?.dispose();
+    // The wake-word worker is a child process: it stops with the session, not only when the wake word is turned off.
+    this.wakeEngine?.dispose();
+    this.wakeEngine = null;
     void this.pocketTts?.dispose();
     void this.kokoroTts?.stop();
     this.kokoroTts = null;

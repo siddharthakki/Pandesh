@@ -720,6 +720,13 @@ async function main(): Promise<void> {
       executablePath: process.execPath,
       source: 'core:boot',
     });
+    // Session services an earlier Core of this profile started and left running (a crash, or a restart for an
+    // upgrade) become this Core's services: they are in use again, not orphans. Not awaited: boot does not wait on
+    // process identity lookups. Nothing is started or stopped here.
+    void portManager.reclaimSessionServices().then((r) => {
+      if (r.reclaimed.length > 0) redactedLog(`session services: took over ${r.reclaimed.length} left running by an earlier Core (${r.reclaimed.join(', ')})`);
+      for (const l of r.left) redactedLog(`session services: ${l.name} not taken over: ${l.reason}`);
+    }).catch((err) => redactedLog(`session services: take-over check failed: ${err instanceof Error ? err.message : String(err)}`));
   } catch (err) {
     redactedLog(`port manager registration failed: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -757,10 +764,14 @@ async function main(): Promise<void> {
     `listening on 127.0.0.1:${api.port}, instance ${instanceId}, coreVersion ${coreVersion}, bundleHash ${bundleHash ?? 'unknown'}, apiVersion ${CORE_API_VERSION}, node ${process.version}, electron ${process.versions.electron ?? 'n/a'}, dataDir ${dataDir}`,
   );
 
-  let shuttingDown = false;
-  async function shutdown(): Promise<void> {
-    if (shuttingDown) return;
-    shuttingDown = true;
+  // One shutdown, one promise: a second request (a second signal, or a signal after the authenticated request) waits
+  // for the same shutdown. Returning at once let its caller exit the process while work was still being drained.
+  let shutdownPromise: Promise<void> | null = null;
+  function shutdown(): Promise<void> {
+    shutdownPromise ??= runShutdown();
+    return shutdownPromise;
+  }
+  async function runShutdown(): Promise<void> {
     // Build 236 (F3): nothing new starts; work in flight (a Gmail write included) gets a bounded grace to finish; what is
     // still running is settled as Interrupted (resumable, open tool calls unknown), missions as interrupted; then aborted.
     try {
@@ -773,6 +784,14 @@ async function main(): Promise<void> {
     wsHandle.close();
     await companion.close().catch(() => undefined);
     await closeAllBrowserSessions();
+    // Session services are reported, not stopped: none of them offers a "stop if idle" operation yet, and a forced
+    // stop could end work Pandesh cannot see. The next Core of this profile takes them over at boot.
+    try {
+      const left = createPortProcessManager({ dataDir }).sessionServices();
+      if (left.length > 0) redactedLog(`shutdown: ${left.length} session service(s) left running, no safe stop is available for them: ${left.map((s) => `${s.name} (port ${s.port}, pid ${s.pid})`).join(', ')}`);
+    } catch (err) {
+      redactedLog(`shutdown: session services could not be listed: ${err instanceof Error ? err.message : String(err)}`);
+    }
     await api.close();
     singletonHandle.release();
     removeDiscoveryRecord(paths.discoveryRecordPath);

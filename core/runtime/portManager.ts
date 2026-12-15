@@ -22,6 +22,7 @@ import {
   createProcessOwnershipBoundary,
   DEFAULT_CREATION_TIME_TOLERANCE_MS,
   type ProcessIdentityProvider,
+  type ProcessLifetime,
   type ProcessOwnershipBoundary,
 } from './processOwnership';
 import { sameDataDir } from '../env/dataDir';
@@ -129,7 +130,19 @@ export interface PortProcessManager {
     spawnedAtMs?: number | null;
     executablePath?: string | null;
     source: string;
+    lifetime?: ProcessLifetime;
   }): void;
+  /**
+   * The session services this profile has running: registered as started by Pandesh, still running, and recorded
+   * with the session lifetime. Read-only. Being listed is not proof of ownership and not permission to stop.
+   */
+  sessionServices(): Array<{ name: string; port: number; pid: number }>;
+  /**
+   * After a restart: takes over the session services an earlier Core of this profile started, so they are this
+   * Core's services and not orphans. Only when the earlier Core is confirmed gone and the running process is
+   * confirmed as the one that was started. Nothing is started or stopped.
+   */
+  reclaimSessionServices(): Promise<{ reclaimed: string[]; left: Array<{ name: string; reason: string }> }>;
   stopOwned(name: string): Promise<{ stopped: boolean; reason?: string }>;
   cleanupOrphans(options?: { killOrphans?: boolean }): Promise<CleanupResult>;
   reconcile(): { reused: string[]; stale: string[] };
@@ -338,6 +351,12 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
     if (!rec.executable || !boot.executablePath || !samePath(rec.executable, boot.executablePath)) return false;
     return true;
   }
+  /** The lifetime trusted code recorded for this pid in this profile's ledger; nothing else is evidence of one. */
+  const lifetimeOf = (pid: number): ProcessLifetime | undefined => {
+    const entry = ownershipBoundary.ledger.get(pid);
+    if (!entry || entry.ownerToken !== ownershipToken || !entry.dataDir || !sameDataDir(entry.dataDir, dataDir)) return undefined;
+    return entry.lifetime;
+  };
   const SELF_REASON = 'this is the running Core itself; it stops through its own shutdown, never from here';
 
   const manager: PortProcessManager = {
@@ -465,7 +484,41 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
         spawnedAtMs: input.spawnedAtMs ?? null,
         executablePath: input.executablePath ?? null,
         source: input.source,
+        ...(input.lifetime ? { lifetime: input.lifetime } : {}),
       });
+    },
+    sessionServices() {
+      refresh();
+      const out: Array<{ name: string; port: number; pid: number }> = [];
+      for (const rec of records) {
+        if (!rec.ownedByPandesh || rec.pid === null || rec.pid === selfPid) continue;
+        if (lifetimeOf(rec.pid) !== 'session' || !isAliveFn(rec.pid)) continue;
+        out.push({ name: rec.name, port: rec.port, pid: rec.pid });
+      }
+      return out;
+    },
+    async reclaimSessionServices() {
+      refresh();
+      const reclaimed: string[] = [];
+      const left: Array<{ name: string; reason: string }> = [];
+      for (const rec of records.map((r) => ({ ...r }))) {
+        if (!rec.ownedByPandesh || rec.pid === null || rec.pid === selfPid) continue;
+        if ((rec.registeredByPid ?? null) === selfPid || lifetimeOf(rec.pid) !== 'session') continue;
+        if (!isOrphan(rec)) { left.push({ name: rec.name, reason: 'the Core that registered it is not confirmed gone' }); continue; }
+        if (!isAliveFn(rec.pid)) continue;
+        const verdict = await ownershipBoundary.verify(rec.pid, expectationOf(rec));
+        if (!verdict.verified) { left.push({ name: rec.name, reason: verdict.reason }); continue; }
+        // The check above was awaited. The record is changed only if it is still the registration that was checked,
+        // still registered by a Core that is gone, and still recorded as a session service.
+        let done = false;
+        updateIfSame(rec, (current) => {
+          if (current.pid === null || !isOrphan(current) || lifetimeOf(current.pid) !== 'session') return;
+          current.registeredByPid = selfPid;
+          done = true;
+        });
+        if (done) reclaimed.push(rec.name); else left.push({ name: rec.name, reason: 'the registration changed while it was being checked' });
+      }
+      return { reclaimed, left };
     },
     async stopOwned(name: string) {
       refresh();
@@ -513,6 +566,8 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
           result.errors.push(`refused to kill ${rec.name} (pid ${rec.pid}): ${verdict.reason}`);
           continue;
         }
+        // A persistent service is meant to outlive the Pandesh that started it: its registrar being gone is expected.
+        if (lifetimeOf(rec.pid) === 'persistent') { result.kept.push(rec.name); continue; }
         if (!isOrphan(rec)) { result.notOrphans.push(rec.name); continue; }
         // The boundary reads the process identity once more, which takes time: a new Core may register this same
         // live process meanwhile. So the last word is here, in the kill callback the boundary calls synchronously
@@ -525,7 +580,7 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
           killFn: (pid) => {
             refresh();
             const current = records.find((r) => sameRegistration(r, rec));
-            if (!current || !isOrphan(current)) { changed = true; return false; }
+            if (!current || !isOrphan(current) || lifetimeOf(pid) === 'persistent') { changed = true; return false; }
             return killFn(pid);
           },
         });
