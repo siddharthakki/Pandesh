@@ -1,20 +1,22 @@
 /**
  * Voice/typed model commands over the ONE model selection service (Core: core/runtime/modelSelection.ts). The host only
  * speaks for it: it resolves the spoken name across every engine, asks "Do you mean A or B?" when several models fit and
- * takes the next utterance as the answer, and confirms a switch only after Core says the model is ready (loaded and
- * answered one token), never when only a setting changed. A failure says why and which model is still in use.
+ * takes the next utterance as the answer, and says "loaded" only when Core proved it (a warm-up answered, or the engine
+ * reports it loaded); a model that is only selected is called selected (Build 324, independent review). A failure says why and which model is still in use.
  */
 import { pickCandidateFromAnswer } from '../../../../core/shared/modelQueryTokens';
 import type { ModelResolveWire, ModelSelectionStatusWire } from '../../../../src/core-client/CoreClient';
 
 export type ModelCandidate = { ref: string; label: string; estimateMs?: number };
+/** loaded: Core proved the model is in memory (warm-up answered, or the engine lists it as loaded). cloud: nothing loads on this PC. */
+export type SwitchOutcome = { ok: true; appliesTo: 'now' | 'next_turn'; label: string; loaded?: boolean; cloud?: boolean } | { ok: false; reason: string };
 /** A load slower than this gets one spoken heads-up. */
 export const LOADING_NOTICE_MS = 2_000;
 export interface ModelFlowPort {
   resolve(spoken: string): Promise<ModelResolveWire>;
   /** Selects through Core and returns its verdict; a refusal comes back as ok:false with the reason (never thrown). */
-  select(ref: string): Promise<{ ok: true; appliesTo: 'now' | 'next_turn'; label: string } | { ok: false; reason: string }>;
-  restore(): Promise<{ ok: true; appliesTo: 'now' | 'next_turn'; label: string } | { ok: false; reason: string }>;
+  select(ref: string): Promise<SwitchOutcome>;
+  restore(): Promise<SwitchOutcome>;
   status(): Promise<ModelSelectionStatusWire & { selectedLabel: string; engineLabel?: string }>;
   /** What is in use, for "still using X" after a failure. */
   currentLabel(): Promise<string>;
@@ -79,7 +81,7 @@ export class ModelVoiceFlow {
   async restorePrevious(): Promise<string> {
     const r = await this.port.restore();
     if (!r.ok) throw new Error(`${r.reason} Still using ${await this.port.currentLabel()}.`);
-    return this.loadedSentence(r.label, r.appliesTo);
+    return this.loadedSentence(r.label, r.appliesTo, r);
   }
 
   /** "How much memory is free": GPU and RAM in one short sentence; no GPU is a plain fact, not an error. */
@@ -113,13 +115,14 @@ export class ModelVoiceFlow {
     try { r = await this.port.select(ref); } finally { if (timer) clearTimeout(timer); }
     void told;
     if (!r.ok) throw new Error(`I could not switch to ${label}: ${r.reason}. Still using ${await this.port.currentLabel()}.`);
-    return this.loadedSentence(r.label || label, r.appliesTo);
+    return this.loadedSentence(r.label || label, r.appliesTo, r);
   }
 
-  private loadedSentence(label: string, appliesTo: 'now' | 'next_turn'): string {
-    return appliesTo === 'next_turn'
-      ? `${label} is selected and will answer your next message after the current task finishes.`
-      : `${label} is loaded and will answer your next message.`;
+  private loadedSentence(label: string, appliesTo: 'now' | 'next_turn', r: { loaded?: boolean; cloud?: boolean }): string {
+    if (appliesTo === 'next_turn') return `${label} is selected and will answer your next message after the current task finishes.`;
+    if (r.loaded) return `${label} is loaded and will answer your next message.`;
+    if (r.cloud) return `${label} is selected and will answer your next message.`;
+    return `${label} is selected. It is not loaded yet; it loads when it answers your next message.`;
   }
 }
 

@@ -350,7 +350,9 @@ export class ModelSelectionService {
       return true;
     });
     if (changed) this.emit('model.selection.changed', ref, { ref, scope, scopeId, source: input.source, appliesTo: running ? 'next_turn' : 'now' });
-    if (!running || verified.verified === 'warmed') this.emit('model.ready', ref, { ref, scope, verified: verified.verified, ms: 'ms' in verified ? verified.ms : undefined });
+    // "ready" means loaded: only a warm-up that answered proves it (Build 324, independent review). A model that is only
+    // listed by its engine is selected, not loaded; the status reports loading/loaded from the engines themselves.
+    if (verified.verified === 'warmed') this.emit('model.ready', ref, { ref, scope, verified: verified.verified, ms: 'ms' in verified ? verified.ms : undefined });
     return {
       ok: true, phase: running ? 'stored' : 'ready', verified: verified.verified, appliesTo: running ? 'next_turn' : 'now', changed,
       ...('ms' in verified && verified.ms !== undefined ? { warmUpMs: verified.ms } : {}), status: await this.status(ctx),

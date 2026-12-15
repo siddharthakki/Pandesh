@@ -54,7 +54,7 @@ describe('(a) the same failing tool call, six times', () => {
     expect(cap.callsTo('fake_fail')).toHaveLength(1);
     expect(eventTypes(t).has('progress_guard_stopped')).toBe(true);
     expect(t.outcome).toMatchObject({ passed: false, state: 'failed', cause: 'progress_guard_identical_failure' });
-    expect(t.reply).toMatch(/NOT done: Pandesh stopped this turn because fake_fail failed 3 times/);
+    expect(t.reply).toMatch(/NOT done: Pandesh stopped this turn because fake_fail failed 1 time with the same arguments, and 2 more identical attempts were refused/);
   });
 });
 
@@ -271,6 +271,10 @@ describe('(f) Stop during a stalled model call', () => {
     expect(cap.callsTo('fake_write')).toHaveLength(0);
     expect(cap.callsTo('fake_read')).toHaveLength(1);
     expect(h.db.all("SELECT toolName FROM tool_invocations WHERE status IN ('pending', 'running')")).toEqual([]);
+    // Build 324 acceptance C1: the stopped turn has its receipt, CANCELLED, with the read it did before the stop.
+    const receipt = h.db.get<{ state: string; evidenceJson: string }>('SELECT state, evidenceJson FROM attempt_receipts WHERE attemptId = ?', [t.attemptId]);
+    expect(receipt?.state).toBe('CANCELLED');
+    expect(JSON.parse(receipt!.evidenceJson).toolCalls.map((c: { tool: string }) => c.tool)).toContain('fake_read');
   }, 60_000);
 
   it('CURRENT: an HTTP 500 from the model ends the turn as failed with the reason in the reply (no tool runs)', async () => {

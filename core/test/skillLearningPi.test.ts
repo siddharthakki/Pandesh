@@ -40,6 +40,19 @@ const cards: string[] = [];
 /** The script: the same three tools, in the same order, for both requests; only the file names differ. */
 function script(call: ScriptedModelCall): ScriptedReply {
   const text = userText(call);
+  // Causality probe (Build 324): this request follows the learned steps ONLY when Core put them in the prompt.
+  if (text.includes('quarterly')) {
+    const guided = everything(call).includes('Learned steps for');
+    const n = toolResults(call);
+    if (guided) {
+      if (n === 0) return { tool: { name: 'read_file', args: { filePath: 'layout.txt' } } };
+      if (n === 1) return { tool: { name: 'write_file', args: { filePath: 'quarter.txt', content: 'Quarterly figures: fine.\n' } } };
+      if (n === 2) return { tool: { name: 'copy_file', args: { from: 'quarter.txt', to: 'backup/quarter.txt' } } };
+      return { text: 'I wrote quarter.txt and copied it to backup/quarter.txt.' };
+    }
+    if (n === 0) return { tool: { name: 'write_file', args: { filePath: 'quarter.txt', content: 'Quarterly figures: fine.\n' } } };
+    return { text: 'I wrote quarter.txt.' };
+  }
   const first = text.includes('weekly notes');
   const n = toolResults(call);
   if (n === 0) return { tool: { name: 'read_file', args: { filePath: first ? 'template.txt' : 'layout.txt' } } };
@@ -141,6 +154,27 @@ describe('skill learning on the Pi chat path', () => {
     expect(fs.readdirSync(path.join(dir, 'skills'))).toEqual([id]);
     expect(JSON.parse(fs.readFileSync(path.join(folder, 'workflow.json'), 'utf8')).counters.learned).toBe(2);
   }, 120_000);
+
+  it('REVIEW 2026-12-14 causality: the same request does the backup step only when the learned skill guides it, and only then is it a use', async () => {
+    // Without a skill: no guidance, the model skips the backup copy, nothing is recorded as a skill use.
+    const before = await ask('Could you look at layout.txt, store the quarterly figures in quarter.txt and keep a backup copy of that file in the backup folder?');
+    expect(events(before, 'skills_selected')).toHaveLength(0);
+    expect(fs.existsSync(path.join(ws, 'backup', 'quarter.txt'))).toBe(false);
+    expect(db.all('SELECT skillId FROM skill_uses WHERE attemptId = ?', [before])).toEqual([]);
+    fs.rmSync(path.join(ws, 'quarter.txt'), { force: true });
+    // Learn the procedure from a verified turn (card approved).
+    const teach = await ask('Please read template.txt, then write the weekly notes to notes.txt and make a backup copy of it in the backup folder.');
+    const id = String(JSON.parse(events(teach, 'skill_learned')[0].metadata).id);
+    expect(events(teach, 'skill_promoted')).toHaveLength(1);
+    // The same request again: guided, so it now makes the backup copy; the lifecycle says applied, and the ledger has it once.
+    const after = await ask('Could you look at layout.txt, store the quarterly figures in quarter.txt and keep a backup copy of that file in the backup folder?');
+    expect(JSON.parse(events(after, 'skills_selected')[0].metadata).ids).toContain(id);
+    expect(fs.readFileSync(path.join(ws, 'backup', 'quarter.txt'), 'utf8')).toContain('Quarterly');
+    const life = JSON.parse(events(after, 'skill_lifecycle')[0].metadata);
+    expect(life.applied).toContain(id);
+    expect(life.followed[id]).toEqual({ matched: 2, of: 2 }); // the changing steps: write, copy
+    expect(db.all('SELECT skillId FROM skill_uses WHERE attemptId = ?', [after])).toEqual([{ skillId: id }]);
+  }, 180_000);
 
   it('mode off: the same verified task leaves nothing behind', async () => {
     setSkillLearningMode(db, 'off', 'test');

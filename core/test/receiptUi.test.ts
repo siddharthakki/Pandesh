@@ -7,7 +7,7 @@ import { openCoreDatabase } from '../db/openCore';
 import type { CoreDatabase } from '../db/connection';
 import { createRequest } from '../domain/requests';
 import { createAttempt } from '../domain/attempts';
-import { buildTurnReceipt, getTurnReceipt, saveTurnReceipt, type TurnReceipt } from '../runtime/turnReceipt';
+import { buildTurnReceipt, fileFingerprint, getTurnReceipt, saveTurnReceipt, type TurnReceipt } from '../runtime/turnReceipt';
 import { recheckReceipt } from '../runtime/receiptRecheck';
 import { STATE_WORDS, dimensionLines, receiptReport, retryEligible, retrySummary, sanitizeReportText, showsReceipt, summaryLine } from '../shared/receiptView';
 import { openablePathFromReceipt } from '../../apps/desktop/src/host/receiptOpen';
@@ -44,6 +44,33 @@ describe('re-run checks', () => {
     for (let i = 0; i < 50; i++) expect(recheckReceipt(db, r.attemptId)!.changed).toBe(false);
     expect(db.get<{ updatedAt: string }>('SELECT updatedAt FROM attempt_receipts WHERE attemptId = ?', [r.attemptId])!.updatedAt).toBe(before);
     expect(getTurnReceipt(db, r.attemptId)!.dimensions.correctness.checks.filter((c) => c.tool === 'recheck')).toHaveLength(1); // replaced, not stacked
+  });
+  it('REVIEW 2026-12-14: a recheck never upgrades; an unverified 1-byte file stays UNVERIFIED and not checked', () => {
+    const file = path.join(dir, 'tiny.xlsx'); fs.writeFileSync(file, 'x');
+    const r = stored([file], { state: 'UNVERIFIED', judgedState: 'executed_unverified', dimensions: { ...stored([]).dimensions, correctness: { result: 'not_checked', checks: [] } } });
+    const out = recheckReceipt(db, r.attemptId)!;
+    expect(out.receipt.state).toBe('UNVERIFIED');
+    expect(out.receipt.dimensions.correctness.result).toBe('not_checked');
+    expect(getTurnReceipt(db, r.attemptId)!.state).toBe('UNVERIFIED');
+    // Out of scope stays out of scope even when a file then goes missing.
+    const oos = stored([path.join(dir, 'never-written.docx')], { state: 'OUT_OF_SCOPE' });
+    expect(recheckReceipt(db, oos.attemptId)!.receipt.state).toBe('OUT_OF_SCOPE');
+  });
+  it('ACCEPTANCE b324: a recheck of a present file leaves a VERIFIED receipt unchanged, and a bare name is never "missing"', () => {
+    const file = path.join(dir, 'report.txt'); fs.writeFileSync(file, 'Total 17.60');
+    const r = stored([file, 'report.txt']);
+    const out = recheckReceipt(db, r.attemptId)!;
+    expect(out.checked).toBe(1);
+    expect(out.receipt.state).toBe('VERIFIED');
+  });
+  it('REVIEW R.115: a file replaced after the task with different bytes of the same size is caught', () => {
+    const file = path.join(dir, 'total.txt'); fs.writeFileSync(file, 'Total 17.60');
+    const r = stored([file], { evidence: { fileHashes: { [file]: fileFingerprint(file)! } } as never });
+    expect(recheckReceipt(db, r.attemptId)!.receipt.state).toBe('VERIFIED');
+    fs.writeFileSync(file, 'Total 99.99'); // same length, different content
+    const out = recheckReceipt(db, r.attemptId)!;
+    expect(out.receipt.state).toBe('PARTIAL');
+    expect(out.receipt.dimensions.correctness.checks.some((c) => /changed since the task/.test(c.name) && !c.ok)).toBe(true);
   });
   it('an unknown attempt has nothing to recheck', () => { expect(recheckReceipt(db, 'nope')).toBeNull(); });
 });

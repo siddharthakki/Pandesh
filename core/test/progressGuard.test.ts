@@ -13,20 +13,37 @@ describe('normalizedSignature', () => {
 });
 
 describe('identical failure', () => {
-  it('ends the turn at the third failure of the same call; a different argument starts again', () => {
+  it('ends the turn at the third failure of the same call; refused repeats count once each', () => {
     const g = guard();
     expect(g.before('run_checks', { command: 'x' })).toEqual({});
     expect(g.after('run_checks', { command: 'x' }, { failed: true })).toEqual({});
-    expect(g.before('run_checks', { command: 'x' }).stop).toBeUndefined(); // 2nd attempt (a repeat Pi refuses counts as a failure)
-    const third = g.before('run_checks', { command: 'x' });
+    expect(g.before('run_checks', { command: 'x' }).stop).toBeUndefined(); // 2nd attempt: another guard refuses it (no after)
+    const third = g.before('run_checks', { command: 'x' }); // 1 failure + the refused 2nd + this 3rd
     expect(third.stop).toMatchObject({ cause: 'progress_guard_identical_failure' });
-    expect(third.stop?.reason).toMatch(/failed 3 times/);
+    expect(third.stop?.reason).toBe('run_checks failed 1 time with the same arguments, and 2 more identical attempts were refused');
     expect(g.before('read_file', { path: 'other' }).refuse).toMatch(/turn was stopped/); // nothing else runs after a stop
   });
-  it('counts real executions too', () => {
+  it('REVIEW 2026-12-14: two executed failures are reported as two, never three', () => {
     const g = guard();
-    for (let i = 0; i < 2; i++) { g.before('t', { a: 1 }); g.after('t', { a: 1 }, { failed: true }); }
-    expect(g.after('t', { a: 1 }, { failed: true }).stop?.cause).toBe('progress_guard_identical_failure');
+    for (let i = 0; i < 2; i++) { expect(g.before('t', { a: 1 }).stop).toBeUndefined(); expect(g.after('t', { a: 1 }, { failed: true }).stop).toBeUndefined(); }
+    expect(g.stop).toBeNull();
+    const third = g.before('t', { a: 1 }); // a third identical attempt after two real failures is not run
+    expect(third.stop?.cause).toBe('progress_guard_identical_failure');
+    expect(third.stop?.reason).toBe('t failed 2 times with the same arguments, and 1 more identical attempt was refused');
+  });
+  it('three executed failures (a guard limit above the attempts) are reported as three', () => {
+    const g = guard({ identicalFailureLimit: 3 });
+    g.before('t', { a: 2 }); g.after('t', { a: 2 }, { failed: true });
+    g.before('t', { a: 2 }); g.after('t', { a: 2 }, { failed: true });
+    // An engine that runs the call anyway (no before) reports the third failure from after() alone.
+    expect(g.after('t', { a: 2 }, { failed: true }).stop?.reason).toBe('t failed 3 times with the same arguments');
+  });
+  it('REVIEW 2026-12-14: a failure then a success clears the streak; the call may fail again twice without a stop', () => {
+    const g = guard();
+    g.before('run_checks', { c: 1 }); g.after('run_checks', { c: 1 }, { failed: true });
+    g.before('run_checks', { c: 1 }); g.after('run_checks', { c: 1 }, { failed: false });
+    for (let i = 0; i < 2; i++) { expect(g.before('run_checks', { c: 1 }).stop).toBeUndefined(); expect(g.after('run_checks', { c: 1 }, { failed: true }).stop).toBeUndefined(); }
+    expect(g.stop).toBeNull();
   });
   it('a write clears the failure memory (the fix may make the same call work)', () => {
     const g = guard();

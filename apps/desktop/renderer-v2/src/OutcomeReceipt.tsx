@@ -160,7 +160,7 @@ export function TurnReceiptCard({ receipt, handlers, note }: { receipt: ReceiptL
             <ul style={{ fontSize: '12px' }}>{checks.slice(0, 12).map((c, i) => <li key={i}>{c.ok ? 'Passed' : 'FAILED'}: {c.name}{c.detail ? ` (${c.detail})` : ''}</li>)}</ul>
           )}
           {missing.length > 0 && <div className="not-changed"><strong>Missing</strong><ul>{missing.slice(0, 8).map((m, i) => <li key={i}>{m}</li>)}</ul></div>}
-          {extras.length > 0 && <div className="not-changed"><strong>Outside your request</strong><ul>{extras.slice(0, 8).map((x, i) => <li key={i}>{x.kind === 'read' ? 'Read' : 'Did'} {x.target ? leaf(x.target) : x.tool}: {x.reason}</li>)}</ul></div>}
+          {extras.length > 0 && <div className="not-changed"><strong>Outside your request</strong><ul>{extras.slice(0, 8).map((x, i) => <li key={i}>{x.kind === 'read' ? 'Read' : x.kind === 'modify' ? 'Changed' : 'Did'} {x.target ? leaf(x.target) : x.tool}: {x.reason}</li>)}</ul></div>}
           <div className="meta-row">
             <span>Model: {[e.model, e.provider].filter(Boolean).join(' · ') || '—'}</span>
             <span>Time: {durationWords(e.durationMs) || '—'}</span>

@@ -1,5 +1,5 @@
 /**
- * The skill outcome ledger (skill_uses, migration 60). A row says: this skill was selected or read in this attempt, and the
+ * The skill outcome ledger (skill_uses, migration 60). A row says: this skill was APPLIED in this attempt (followed, not merely selected: runtime/skillLearning.ts skillLifecycle), and the
  * attempt ended in this receipt state. Recording is idempotent (primary key skillId + attemptId) and happens in one
  * transaction. Ranking reads the success rate; a skill Pandesh learned (never one the owner wrote) is demoted back to a draft
  * after at least two failures when failures outnumber successes.

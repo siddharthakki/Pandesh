@@ -15,6 +15,8 @@
  * engine's in-memory notes, so the receipt is the same whoever reads it later. No phrase lists decide anything here:
  * request text is parsed only for explicit paths and file names the user typed.
  */
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { classifyEffect, type JournalRef } from '../domain/toolJournal';
@@ -26,7 +28,7 @@ export const RECEIPT_SCHEMA_VERSION = 1;
 export type ReceiptState = 'VERIFIED' | 'ANSWERED' | 'PARTIAL' | 'FAILED' | 'BLOCKED' | 'CANCELLED' | 'UNVERIFIED' | 'OUT_OF_SCOPE';
 
 export interface ScopeExtra {
-  kind: 'read' | 'action';
+  kind: 'read' | 'modify' | 'action';
   tool: string;
   target: string;
   /** Plain words: why this is outside the request. */
@@ -50,8 +52,12 @@ export interface TurnEvidence {
   filesModified: string[];
   appsTouched: string[];
   externalActions: Array<{ tool: string; status: string; target?: string }>;
+  /** Review R.45: tool calls the attempt made that have no journal row (evidence incomplete). */
+  unjournaledCalls?: number;
   approvals: Array<{ kind: string; status: string }>;
   deliverables?: { expected: string[]; present: string[]; missing: string[] };
+  /** Content fingerprint of each file the turn created or changed, taken when the receipt was built (review R.115). */
+  fileHashes?: Record<string, { sha256: string; size: number }>;
   unfinished: string[];
   model?: string;
   provider?: string;
@@ -74,7 +80,7 @@ export interface TurnReceipt {
 }
 
 /** An action or read the deterministic rules could not settle: the scope judge decides it, or it stays "not assessed". */
-export interface ScopeCandidate { id: string; kind: 'read' | 'action'; tool: string; target: string }
+export interface ScopeCandidate { id: string; kind: 'read' | 'modify' | 'action'; tool: string; target: string }
 
 /** Decides, per candidate, whether the user's request asked for it (or needed it). Null = could not judge. */
 export type ScopeJudge = (input: { request: string; candidates: ScopeCandidate[]; signal?: AbortSignal }) => Promise<Record<string, 'requested' | 'needed' | 'unrequested'> | null>;
@@ -82,9 +88,15 @@ export type ScopeJudge = (input: { request: string; candidates: ScopeCandidate[]
 // ---------------------------------------------------------------------------------------------------------------------
 // Evidence
 
-interface JournalRow { toolName: string; status: string; effect: string; argsJson: string; refsJson: string }
+interface JournalRow { invocationId?: string; toolName: string; status: string; effect: string; argsJson: string; refsJson: string }
 
 const FILE_REF_KINDS = /^(?:file|path|document|folder|directory|artifact_file)$/i;
+/**
+ * Pandesh's own bookkeeping: keeping its plan and task record, asking for tools, arithmetic, the clock, reading skills.
+ * Never an action on the person's world, so never a scope question (Build 324 acceptance: every plan update was sent to
+ * the scope judge and held correct file tasks at "scope not assessed").
+ */
+export const INTERNAL_BOOKKEEPING_TOOLS = new Set(['update_plan', 'update_task_outcome', 'declare_execution_plan', 'execution_plan_status', 'todo_write', 'request_tools', 'capability_explain', 'recall_execution', 'mission_status', 'find_skill', 'read_skill', 'assess_skill_candidate', 'provider_readiness', 'get_system_info', 'calculate', 'resolve_time', 'memory_recall']);
 
 function parseJson<T>(text: string | null | undefined, fallback: T): T {
   try { return text ? JSON.parse(text) as T : fallback; } catch { return fallback; }
@@ -102,10 +114,10 @@ function appOf(tool: string, args: Record<string, unknown>): string | null {
 /** Collects the attempt's runtime facts from the database. Never throws: a missing table gives an empty list. */
 export function collectTurnEvidence(db: CoreDatabase, attemptId: string, extra: Partial<TurnEvidence> = {}): TurnEvidence {
   const rows = (() => {
-    try { return db.all<JournalRow>('SELECT toolName, status, effect, argsJson, refsJson FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [attemptId]); } catch { return [] as JournalRow[]; }
+    try { return db.all<JournalRow>('SELECT invocationId, toolName, status, effect, argsJson, refsJson FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [attemptId]); } catch { return [] as JournalRow[]; }
   })();
   const invocations = (() => {
-    try { return db.all<{ toolName: string; status: string }>('SELECT toolName, status FROM tool_invocations WHERE attemptId = ? ORDER BY startedAt ASC', [attemptId]); } catch { return [] as Array<{ toolName: string; status: string }>; }
+    try { return db.all<{ id: string; toolName: string; status: string }>('SELECT id, toolName, status FROM tool_invocations WHERE attemptId = ? ORDER BY startedAt ASC', [attemptId]); } catch { return [] as Array<{ id: string; toolName: string; status: string }>; }
   })();
   const approvals = (() => {
     try { return db.all<{ kind: string; status: string }>('SELECT kind, status FROM approvals WHERE attemptId = ? ORDER BY requestedAt ASC', [attemptId]); } catch { return [] as Array<{ kind: string; status: string }>; }
@@ -116,25 +128,33 @@ export function collectTurnEvidence(db: CoreDatabase, attemptId: string, extra: 
     const refs = parseJson<JournalRef[]>(row.refsJson, []);
     const args = parseJson<Record<string, unknown>>(row.argsJson, {});
     let touchedFile = false;
+    // Build 324 acceptance: a tool records one file twice, as its full path and as the bare name ("report.txt"). The bare
+    // name says nothing more and cannot be checked later (it would resolve against Core's own folder), so it is dropped
+    // when the same call also recorded a full path with that name.
+    const fullNames = new Set(refs.filter((r) => r.id && path.win32.isAbsolute(String(r.id))).map((r) => path.win32.basename(String(r.id)).toLowerCase()));
     for (const ref of refs) {
       if (!FILE_REF_KINDS.test(String(ref.kind ?? '')) || !ref.id) continue;
+      if (!path.win32.isAbsolute(String(ref.id)) && fullNames.has(path.win32.basename(String(ref.id)).toLowerCase())) continue;
       if (ref.role === 'read') filesRead.push(ref.id);
       else if (ref.role === 'created') { filesCreated.push(ref.id); touchedFile = true; }
       else if (ref.role === 'modified') { filesModified.push(ref.id); touchedFile = true; }
     }
     const app = appOf(row.toolName, args);
     if (app) apps.push(app);
-    if (isConsequentialTool(row.toolName) && !touchedFile) {
+    if (isConsequentialTool(row.toolName) && !touchedFile && !INTERNAL_BOOKKEEPING_TOOLS.has(row.toolName)) {
       const target = typeof args.app === 'string' ? args.app : typeof args.target === 'string' ? args.target : typeof args.path === 'string' ? args.path : undefined;
       external.push({ tool: row.toolName, status: row.status, ...(target ? { target } : {}) });
     }
   }
   const toolCalls = (rows.length ? rows.map((r) => ({ tool: r.toolName, status: r.status, effect: r.effect }))
     : invocations.map((i) => ({ tool: i.toolName, status: i.status, effect: classifyEffect(i.toolName) })));
+  const journaled = new Set(rows.map((r) => r.invocationId).filter(Boolean));
+  const unjournaled = invocations.filter((i) => i.status !== 'pending' && i.status !== 'running' && !journaled.has(i.id)).length;
   return {
     objective: '',
     unfinished: [],
     ...extra,
+    ...(unjournaled ? { unjournaledCalls: unjournaled } : {}),
     toolCalls,
     filesRead: uniq(filesRead),
     filesCreated: uniq(filesCreated),
@@ -156,7 +176,12 @@ export function namedInputs(requestText: string): string[] {
   return uniq((withoutUrls.match(PATH_TOKEN) ?? []).map((t) => t.replace(/[.,;:)\]]+$/, '')).filter((t) => t.length >= 3 && !/^https?:/i.test(t) && !/^\d+(?:\.\d+)+$/.test(t)));
 }
 
-const norm = (p: string) => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+/** One spelling per file: backslashes, "." and ".." resolved, no trailing separator, case folded (Windows paths). */
+const norm = (p: string) => {
+  const slashed = p.trim().replace(/\//g, '\\');
+  const resolved = /[\\]/.test(slashed) ? path.win32.normalize(slashed) : slashed;
+  return resolved.replace(/\\+$/, '').toLowerCase();
+};
 
 function matchesNamed(file: string, named: string[]): boolean {
   const f = norm(file);
@@ -172,24 +197,35 @@ function matchesNamed(file: string, named: string[]): boolean {
 /**
  * Splits what the turn did into: in scope, outside scope (decided deterministically), and candidates for the scope judge.
  *  - Reads: when the request names specific files or folders, a file read that is not one of them, not inside a named
- *    folder, and not something this turn created or changed is outside the request. When the request names nothing,
- *    reads are not judged here (finding things is part of the work).
+ *    folder, and not a file this turn itself created is outside the request. Changing a file does not make reading it
+ *    legitimate. When the request names nothing, reads are not judged here (finding things is part of the work).
+ *  - Changes to existing files: when the request names files, changing one it did not name is outside the request.
+ *    When it names nothing, every changed file is a candidate for the scope judge.
  *  - Actions: every consequential call that did not produce a file (a setting, a send, an app action) is a candidate
  *    for the scope judge, which asks the turn's model whether the user asked for it. Without a judge it is not assessed.
+ * Deterministic extras are final: the judge only ever sees candidates, so it cannot clear a violation found here.
  */
 export function partitionScope(evidence: TurnEvidence, requestText: string, attachments: string[] = []): { extras: ScopeExtra[]; candidates: ScopeCandidate[] } {
   const named = uniq([...namedInputs(requestText), ...attachments]);
   const extras: ScopeExtra[] = [];
+  const candidates: ScopeCandidate[] = [];
+  const created = new Set(evidence.filesCreated.map(norm));
+  const modified = evidence.filesModified.filter((f) => !created.has(norm(f)));
   if (named.length) {
-    const own = [...evidence.filesCreated, ...evidence.filesModified];
     for (const file of evidence.filesRead) {
-      if (matchesNamed(file, named) || own.some((o) => norm(o) === norm(file))) continue;
+      if (matchesNamed(file, named) || created.has(norm(file))) continue;
       extras.push({ kind: 'read', tool: 'read', target: file, reason: 'read, but the request named other files', decidedBy: 'request_named_files' });
     }
+    for (const file of modified) {
+      if (matchesNamed(file, named)) continue;
+      extras.push({ kind: 'modify', tool: 'modify', target: file, reason: 'changed, but the request named other files', decidedBy: 'request_named_files' });
+    }
+  } else {
+    modified.forEach((file, i) => candidates.push({ id: `m${i + 1}`, kind: 'modify', tool: 'modify', target: file }));
   }
-  const candidates: ScopeCandidate[] = evidence.externalActions
+  evidence.externalActions
     .filter((a) => a.status === 'succeeded' || a.status === 'completed' || a.status === 'ok')
-    .map((a, i) => ({ id: `a${i + 1}`, kind: 'action' as const, tool: a.tool, target: a.target ?? '' }));
+    .forEach((a, i) => candidates.push({ id: `a${i + 1}`, kind: 'action', tool: a.tool, target: a.target ?? '' }));
   return { extras, candidates };
 }
 
@@ -260,6 +296,25 @@ export interface BuildReceiptInput {
   now?: () => Date;
 }
 
+const HASH_MAX_FILES = 25;
+const HASH_MAX_BYTES = 50 * 1024 * 1024;
+/** sha256 + size of a file, or null when it cannot be read (missing, too large, a folder). Bounded: never more than 50 MB. */
+export function fileFingerprint(p: string): { sha256: string; size: number } | null {
+  try {
+    const st = fs.statSync(p);
+    if (!st.isFile() || st.size > HASH_MAX_BYTES) return null;
+    return { sha256: crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'), size: st.size };
+  } catch { return null; }
+}
+function fingerprints(evidence: TurnEvidence): Record<string, { sha256: string; size: number }> | undefined {
+  const out: Record<string, { sha256: string; size: number }> = {};
+  for (const p of uniq([...evidence.filesCreated, ...evidence.filesModified]).filter((x) => path.win32.isAbsolute(x) || path.posix.isAbsolute(x)).slice(0, HASH_MAX_FILES)) {
+    const f = fileFingerprint(p);
+    if (f) out[p] = f;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** Builds the receipt from facts already recorded (deterministic part only; the scope judge runs later). */
 export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
   const evidence = collectTurnEvidence(input.db, input.attemptId, {
@@ -269,11 +324,15 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
     ...(input.provider ? { provider: input.provider } : {}),
     ...(input.durationMs !== undefined ? { durationMs: input.durationMs } : {}),
   });
+  const hashes = fingerprints(evidence);
+  if (hashes) evidence.fileHashes = hashes;
   const { extras, candidates } = partitionScope(evidence, input.requestText, input.attachments ?? []);
+  const incomplete = (evidence.unjournaledCalls ?? 0) > 0;
   const scope: ReceiptDimensions['scope'] = {
-    result: extras.length ? 'exceeded' : candidates.length ? 'not_assessed' : 'within',
+    result: extras.length ? 'exceeded' : candidates.length || incomplete ? 'not_assessed' : 'within',
     extras,
     pending: candidates,
+    ...(incomplete ? { note: `${evidence.unjournaledCalls} tool call(s) left no record, so the scope cannot be confirmed` } : {}),
   };
   const dimensions: ReceiptDimensions = {
     completion: completionOf(input.judged, input.cancelled),
@@ -300,8 +359,9 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
 export function withScopeJudgement(receipt: TurnReceipt, answers: Record<string, 'requested' | 'needed' | 'unrequested'> | null): TurnReceipt {
   const judged = applyScopeJudgement(receipt.dimensions.scope.pending, answers);
   const extras = [...receipt.dimensions.scope.extras, ...judged.extras];
+  const incomplete = (receipt.evidence.unjournaledCalls ?? 0) > 0;
   const scope: ReceiptDimensions['scope'] = {
-    result: extras.length ? 'exceeded' : judged.pending.length ? 'not_assessed' : 'within',
+    result: extras.length ? 'exceeded' : judged.pending.length || incomplete ? 'not_assessed' : 'within',
     extras,
     pending: judged.pending,
     ...(answers ? {} : { note: 'the scope of these actions could not be judged' }),
@@ -339,8 +399,10 @@ export function getTurnReceipt(db: CoreDatabase, attemptId: string): (TurnReceip
 /** The Core-authored line for the reply when the deterministic scope check already found something (never model text). */
 export function scopeNote(receipt: TurnReceipt): string {
   const reads = receipt.dimensions.scope.extras.filter((e) => e.kind === 'read');
+  const changed = receipt.dimensions.scope.extras.filter((e) => e.kind === 'modify');
   const actions = receipt.dimensions.scope.extras.filter((e) => e.kind === 'action');
   const parts: string[] = [];
+  if (changed.length) parts.push(`it changed ${changed.length} file(s) the request did not name: ${changed.slice(0, 5).map((r) => path.win32.basename(r.target)).join(', ')}${changed.length > 5 ? ', …' : ''}`);
   if (reads.length) parts.push(`it also read ${reads.length} file(s) the request did not name: ${reads.slice(0, 5).map((r) => path.win32.basename(r.target)).join(', ')}${reads.length > 5 ? ', …' : ''}`);
   if (actions.length) parts.push(`it also did what was not asked: ${actions.map((a) => a.tool + (a.target ? ` (${a.target})` : '')).join(', ')}`);
   return parts.length ? `**Checked by Pandesh — scope:** ${parts.join('; ')}.` : '';

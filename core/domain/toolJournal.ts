@@ -287,6 +287,17 @@ export function recordJournalEntry(db: CoreDatabase, input: RecordJournalInput):
       artifactIds = db.all<{ id: string }>('SELECT id FROM artifacts WHERE attemptId = ? AND createdAt >= ? AND createdAt <= ? ORDER BY createdAt ASC', [input.attemptId, input.startedAt, input.endedAt]).map((r) => r.id);
     } catch { /* artifacts table absent */ }
     for (const id of artifactIds) if (!refs.some((r) => r.id === id) && refs.length < MAX_REFS) refs.push({ kind: 'artifact', id, role: input.status === 'succeeded' ? 'created' : 'listed' });
+    // A tool that replaced a file which already existed reports it (details.preexistingPaths): that file was MODIFIED, not
+    // created. Build 324 acceptance: overwriting an existing, unnamed file was journaled as "created" and so escaped the
+    // receipt's scope check (created files are the turn's own).
+    const preexisting = (input.details as { preexistingPaths?: unknown } | undefined)?.preexistingPaths;
+    if (Array.isArray(preexisting) && preexisting.length) {
+      const names = new Set(preexisting.map((p) => path.basename(String(p)).toLowerCase()));
+      for (const r of refs) {
+        if (r.role !== 'created' || r.kind === 'artifact') continue;
+        if (preexisting.some((p) => sameFileId(String(p), r.id)) || (!path.isAbsolute(r.id) && names.has(path.basename(r.id).toLowerCase()))) r.role = 'modified';
+      }
+    }
     const firstLine = resultText.split('\n').find((l) => l.trim()) ?? '';
     db.run(
       `INSERT OR REPLACE INTO tool_execution_journal

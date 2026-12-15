@@ -57,6 +57,25 @@ describe('tool execution journal', () => {
     expect(file[0]).toMatchObject({ kind: 'document', id: 'C:\\w\\report.md', role: 'created' });
   });
 
+  it('ACCEPTANCE b324: overwriting a file that already existed is journaled as modified, not created', () => {
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user' });
+    const att = attemptIn(conv.id);
+    const over = run(att.id, 'write_file', { filePath: 'C:\\w\\template.txt', content: 'x' }, 'Successfully wrote file: C:\\w\\template.txt', 'succeeded', { success: true, preexistingPaths: ['C:\\w\\template.txt'] });
+    const fresh = run(att.id, 'write_file', { filePath: 'C:\\w\\new.txt', content: 'y' }, 'Successfully wrote file: C:\\w\\new.txt', 'succeeded', { success: true });
+    const roles = (id: string) => JSON.parse(db.get<{ refsJson: string }>('SELECT refsJson FROM tool_execution_journal WHERE invocationId = ?', [id])!.refsJson).filter((r: { kind: string }) => r.kind !== 'artifact').map((r: { role: string }) => r.role);
+    expect(roles(over)).not.toContain('created');
+    expect(roles(over)).toContain('modified');
+    expect(roles(fresh)).toContain('created');
+  });
+
+  it('ACCEPTANCE b324: a write given a relative path is journaled with the full path the tool wrote', () => {
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user' });
+    const att = attemptIn(conv.id);
+    const id = run(att.id, 'write_file', { filePath: 'report.txt', content: 'x' }, 'Successfully wrote file: report.txt', 'succeeded', { success: true, absolutePath: 'D:\\ws\\report.txt' });
+    const ids = JSON.parse(db.get<{ refsJson: string }>('SELECT refsJson FROM tool_execution_journal WHERE invocationId = ?', [id])!.refsJson).filter((r: { role: string; kind: string }) => r.role === 'created' && r.kind !== 'artifact').map((r: { id: string }) => r.id);
+    expect(ids).toContain('D:\\ws\\report.txt');
+  });
+
   it('records every completed invocation with its conversation, sanitized args and the full result', () => {
     const conv = createConversation(db, { mode: 'baat_kar', actor: 'user' });
     const att = attemptIn(conv.id);

@@ -100,6 +100,19 @@ describe('select, verify, restore', () => {
     expect(ok).toMatchObject({ ok: true, phase: 'ready', verified: 'warmed', appliesTo: 'now', changed: true });
     expect(events).toEqual(expect.arrayContaining(['model.loading', 'model.selection.changed', 'model.ready']));
   });
+  it('REVIEW 2026-12-14: a model only listed (no warm-up answered) is selected, never announced as ready/loaded', async () => {
+    const svc = new ModelSelectionService({
+      db, listChoices: async () => choices([], list), check: async () => ({ selectable: true }),
+      warmUp: async () => undefined, hardware: async () => hardware, legacyDefault: () => null, publish: (e) => events.push(e.eventType), choicesCacheMs: 0,
+    });
+    const r = await svc.select({ ref: GEMMA, source: 'voice' });
+    expect(r).toMatchObject({ ok: true, verified: 'listed', changed: true });
+    expect(events).toContain('model.selection.changed');
+    expect(events).not.toContain('model.ready');
+    const s = await svc.status();
+    expect(s.selected).toBe(GEMMA);
+    expect(s.loaded).not.toContain(GEMMA);
+  });
   it('precedence: task > conversation > default > Auto', async () => {
     const svc = service();
     expect((await svc.status()).selected).toBe('auto');
