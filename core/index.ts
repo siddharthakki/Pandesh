@@ -733,7 +733,7 @@ async function main(): Promise<void> {
     redactedLog(`port manager registration failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  writeDiscoveryRecord(paths.discoveryRecordPath, {
+  await writeDiscoveryRecord(paths.discoveryRecordPath, {
     pid: process.pid,
     port: api.port,
     apiVersion: CORE_API_VERSION,
