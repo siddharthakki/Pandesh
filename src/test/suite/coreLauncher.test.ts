@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -17,6 +17,17 @@ const corePath = defaultCorePath(repoRoot); // repoRoot/out-core/core.js
 beforeAll(() => {
   execFileSync(process.execPath, [path.join(repoRoot, 'esbuild.core.js')], { cwd: repoRoot, stdio: 'inherit' });
 });
+
+/**
+ * The same Core, one comment longer: a different bundle hash, which is what a newer build looks like to the launcher.
+ * It sits beside the real bundle so it loads the same way, and is removed when this file's tests end.
+ */
+const newerCorePath = path.join(path.dirname(corePath), `core.newer-build-test-${process.pid}.js`);
+function newerBuild(): string {
+  if (!fs.existsSync(newerCorePath)) fs.writeFileSync(newerCorePath, `${fs.readFileSync(corePath, 'utf8')}\n// newer build (test)\n`);
+  return newerCorePath;
+}
+afterAll(() => { fs.rmSync(newerCorePath, { force: true }); });
 
 const tempDirs: string[] = [];
 const cleanupTargets: Array<{ dataDir: string; token: string }> = [];
@@ -195,18 +206,22 @@ describe('CoreLauncher (real spawned Core)', () => {
     if (outcomeA.state === 'connected') expect(record.instanceId).toBe(outcomeA.info.instanceId);
   }, 15000);
 
-  it('restartCore() replaces a running Core with a fresh instance', async () => {
+  it('a newer build replaces a running idle Core with a fresh instance; the same build leaves it running', async () => {
     const dataDir = makeDataDir();
     const launcher = new CoreLauncher({ corePath, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir });
     const first = await launcher.ensureCoreRunning();
     expect(first.state).toBe('connected');
 
-    const restarted = await launcher.restartCore();
-    expect(restarted.state).toBe('connected');
-    if (first.state === 'connected' && restarted.state === 'connected') {
-      expect(restarted.info.instanceId).not.toBe(first.info.instanceId);
+    const again = await launcher.ensureCoreRunning();
+    expect(again.state).toBe('connected');
+    if (first.state === 'connected' && again.state === 'connected') expect(again.info.instanceId).toBe(first.info.instanceId);
+
+    const upgraded = await new CoreLauncher({ corePath: newerBuild(), token: 'test-token', bundledCoreVersion: '99.0.0', dataDir }).ensureCoreRunning();
+    expect(upgraded.state).toBe('connected');
+    if (first.state === 'connected' && upgraded.state === 'connected') {
+      expect(upgraded.info.instanceId).not.toBe(first.info.instanceId);
     }
-  }, 20000);
+  }, 30000);
 
   async function waitFor(check: () => boolean, timeoutMs = 10_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
@@ -245,7 +260,8 @@ describe('CoreLauncher (real spawned Core)', () => {
     expect(other.some((l) => l.startsWith(`Core in use: pid=${firstPid} `))).toBe(true);
     expect(other.some((l) => l.startsWith('Core started:'))).toBe(false);
 
-    expect((await launcher.restartCore()).state).toBe('connected');
+    const upgrade = new CoreLauncher({ corePath: newerBuild(), token: 'test-token', bundledCoreVersion: '99.0.0', dataDir });
+    expect((await upgrade.ensureCoreRunning()).state).toBe('connected');
     await waitFor(() => lines.some((l) => l.startsWith('Core process exited:')));
     const exit = lines.filter((l) => l.startsWith('Core process exited:'));
     expect(exit).toHaveLength(1);

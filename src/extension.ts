@@ -17,7 +17,7 @@ import {
   M22_SYNC_COMMAND,
 } from './activation/M22EngineeringOrganizationController';
 import { LocalBoardPanel, SHOW_LOCAL_BOARD_COMMAND } from './ui/LocalBoardPanel';
-import { CoreManager } from './core-client/CoreManager';
+import { CONNECTING_GRACE_MS, CoreManager } from './core-client/CoreManager';
 import { migrateLegacyBoardIfPresent } from './core-client/legacyMigration';
 import { ensureGitExclude } from './util/ensureGitExclude';
 import { OnboardingPanel, SHOW_SETUP_READINESS_COMMAND } from './onboarding/OnboardingPanel';
@@ -246,12 +246,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   ));
   context.subscriptions.push(
     vscode.commands.registerCommand(RESTART_CORE_COMMAND, async () => {
-      await coreManager!.restart();
-      const status = coreManager!.getStatus();
+      // Start if absent, retry if unreachable, replace only an idle incompatible Core. A healthy Core is left alone:
+      // the desktop app and other windows share it. (The command id keeps its historical name.)
+      await coreManager!.start();
+      const status = await coreManager!.whenSettled(CONNECTING_GRACE_MS);
       if (status.state === 'connected') {
-        vscode.window.showInformationMessage('KarkeDikha Core restarted successfully.');
+        vscode.window.showInformationMessage('KarkeDikha Core is connected.');
+      } else if (status.state === 'starting' || status.state === 'reconnecting') {
+        vscode.window.showInformationMessage('KarkeDikha Core is still connecting.');
       } else {
-        vscode.window.showErrorMessage(`KarkeDikha Core restart did not complete: ${status.detail ?? status.state}`);
+        vscode.window.showErrorMessage(`KarkeDikha Core is not connected: ${status.detail ?? status.state}`);
       }
     }),
   );

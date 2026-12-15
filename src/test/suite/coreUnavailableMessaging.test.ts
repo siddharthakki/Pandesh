@@ -21,11 +21,11 @@ describe('describeCoreUnavailableForBaat', () => {
   it('reports authentication_failed as a deliberate dead end with a concrete action, never "will reconnect"', () => {
     const message = describeCoreUnavailableForBaat({ state: 'authentication_failed', detail: 'a running Core rejected our credentials' });
     expect(message).not.toMatch(/wait for it to reconnect/i);
-    expect(message).toMatch(/Restart KarkeDikha Core/);
+    expect(message).toMatch(/Start or Reconnect KarkeDikha Core/);
   });
 
   it('reports incompatible and database_failed with an actionable restart pointer', () => {
-    expect(describeCoreUnavailableForBaat({ state: 'incompatible', detail: 'apiVersion mismatch' })).toMatch(/Restart KarkeDikha Core/);
+    expect(describeCoreUnavailableForBaat({ state: 'incompatible', detail: 'apiVersion mismatch' })).toMatch(/Start or Reconnect KarkeDikha Core/);
     expect(describeCoreUnavailableForBaat({ state: 'database_failed', detail: 'disk full' })).toMatch(/disk full/);
   });
 

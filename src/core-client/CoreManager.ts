@@ -70,6 +70,12 @@ const RECONNECT_BACKOFF_MS = [3_000, 6_000, 12_000, 24_000, 30_000];
  * unavailable. `dispose()` disconnects this window's client only — it must
  * never shut down the Core itself (other windows may still be using it).
  */
+/**
+ * How long a new client may stay "starting" (socket handshake not yet received) and still be kept by a repeated
+ * start(). The command waits this long before saying "still connecting"; a click after that is a deliberate retry.
+ */
+export const CONNECTING_GRACE_MS = 20_000;
+
 export class CoreManager implements vscode.Disposable {
   private client: CoreClient | undefined;
   private launcher: CoreLauncher | undefined;
@@ -150,6 +156,11 @@ export class CoreManager implements vscode.Disposable {
       return;
     }
     startupTelemetry.mark('core_connected');
+    // One client per window: an earlier one is closed before its replacement exists, or its socket and its event
+    // delivery would go on beside the new one.
+    this.client?.dispose();
+    this.client = undefined;
+    this.clientSince = Date.now();
     const client = new CoreClient({
       baseUrl: outcome.baseUrl,
       token: this.token!,
@@ -171,25 +182,47 @@ export class CoreManager implements vscode.Disposable {
     }
   }
 
-  async start(): Promise<void> {
-    this.cancelReconnectLoop();
-    this.setStatus({ state: 'starting' });
-    const launcher = await this.ensureLauncher();
-    const outcome = await launcher.ensureCoreRunning();
-    await this.connectFromOutcome(outcome);
-    this.scheduleReconnectIfTransient();
+  /** When the current client was made. A client still "starting" long after that is stuck, and a retry replaces it. */
+  private clientSince = 0;
+  /** The one launch-and-connect in progress, shared by start() and the background retry. */
+  private inflight: Promise<void> | undefined;
+  private exclusive(run: () => Promise<void>): Promise<void> {
+    const p: Promise<void> = run().finally(() => { if (this.inflight === p) this.inflight = undefined; });
+    this.inflight = p;
+    return p;
   }
 
-  /** Explicit user-invoked restart (the `Restart KarkeDikha Core` command): unconditional authenticated shutdown + relaunch, then reconnects this window's client. */
-  async restart(): Promise<void> {
-    this.cancelReconnectLoop();
-    this.client?.dispose();
-    this.client = undefined;
-    this.setStatus({ state: 'starting' });
-    const launcher = await this.ensureLauncher();
-    const outcome = await launcher.restartCore();
-    await this.connectFromOutcome(outcome);
-    this.scheduleReconnectIfTransient();
+  /**
+   * Start, or retry. Safe to call any number of times (it is also the "Start or Reconnect KarkeDikha Core"
+   * command): a launch already in progress is joined, a client that is connected or connecting is kept, and a
+   * healthy, compatible Core is never shut down from here.
+   */
+  start(): Promise<void> {
+    if (this.inflight) return this.inflight;
+    const connecting = this.status.state === 'starting' && Date.now() - this.clientSince < CONNECTING_GRACE_MS;
+    if (this.client && (this.status.state === 'connected' || connecting)) return Promise.resolve();
+    return this.exclusive(async () => {
+      this.cancelReconnectLoop();
+      this.setStatus({ state: 'starting' });
+      const launcher = await this.ensureLauncher();
+      const outcome = await launcher.ensureCoreRunning();
+      await this.connectFromOutcome(outcome);
+      this.scheduleReconnectIfTransient();
+    });
+  }
+
+  /**
+   * The status once it is no longer "starting" or "reconnecting", or the status at the timeout. The client reports
+   * "connected" only after its socket handshake, which is later than start() returning.
+   */
+  whenSettled(timeoutMs: number): Promise<CoreConnectionStatus> {
+    const pending = (s: CoreConnectionStatus) => s.state === 'starting' || s.state === 'reconnecting';
+    if (!pending(this.status)) return Promise.resolve(this.status);
+    return new Promise((resolve) => {
+      const finish = () => { clearTimeout(timer); subscription.dispose(); resolve(this.status); };
+      const timer = setTimeout(finish, timeoutMs);
+      const subscription = this.onStatusChange((s) => { if (!pending(s)) finish(); });
+    });
   }
 
   /**
@@ -208,7 +241,7 @@ export class CoreManager implements vscode.Disposable {
    * credentials must never trigger spawning a second one, and retrying a
    * probe against the same wrong token or an incompatible/corrupt Core
    * would never succeed anyway — those need explicit user action (the
-   * "Restart KarkeDikha Core" command), not silent retries.
+   * "Start or Reconnect KarkeDikha Core" command), not silent retries.
    */
   private scheduleReconnectIfTransient(attempt = 0): void {
     if (this.disposed || this.status.state !== 'unavailable' || attempt >= RECONNECT_BACKOFF_MS.length) {
@@ -221,12 +254,14 @@ export class CoreManager implements vscode.Disposable {
   }
 
   private async attemptReconnect(attempt: number): Promise<void> {
-    if (this.disposed || this.status.state !== 'unavailable') return;
-    this.setStatus({ state: 'reconnecting', detail: `attempting to reach KarkeDikha Core (try ${attempt + 2})` });
-    const launcher = await this.ensureLauncher();
-    const outcome = await launcher.ensureCoreRunning();
-    await this.connectFromOutcome(outcome);
-    this.scheduleReconnectIfTransient(attempt + 1);
+    if (this.disposed || this.inflight || this.status.state !== 'unavailable') return;
+    await this.exclusive(async () => {
+      this.setStatus({ state: 'reconnecting', detail: `attempting to reach KarkeDikha Core (try ${attempt + 2})` });
+      const launcher = await this.ensureLauncher();
+      const outcome = await launcher.ensureCoreRunning();
+      await this.connectFromOutcome(outcome);
+      this.scheduleReconnectIfTransient(attempt + 1);
+    });
   }
 
   private cancelReconnectLoop(): void {

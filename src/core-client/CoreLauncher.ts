@@ -113,11 +113,14 @@ export function decideExistingCoreReuse(input: {
   runningCoreVersion: string;
   bundledBundleHash?: string;
   runningBundleHash?: string;
-  busy: boolean;
+  /** What the running Core reported. Absent means it did not say, which is not the same as idle. */
+  busy: boolean | undefined;
 }): ExistingCoreDecision {
+  // A running Core is replaced only when it said it is idle. Work in flight, or no answer, means it stays.
+  const replaceIfIdle = (): ExistingCoreDecision => (input.busy === false ? 'replace' : 'incompatible-busy');
   if (input.runningApiVersion !== input.clientApiVersion) {
     return isNewerVersion(input.bundledCoreVersion, input.runningCoreVersion)
-      ? 'replace'
+      ? replaceIfIdle()
       : 'incompatible-api';
   }
   // A valid newer running Core with matching API version must never be downgraded.
@@ -126,7 +129,7 @@ export function decideExistingCoreReuse(input: {
   }
   const outdated = Boolean(input.bundledBundleHash) && input.bundledBundleHash !== input.runningBundleHash;
   if (!outdated) return 'connect';
-  return input.busy ? 'incompatible-busy' : 'replace';
+  return replaceIfIdle();
 }
 
 function isNewerVersion(candidate: string, current: string): boolean {
@@ -166,27 +169,6 @@ export class CoreLauncher {
     this.options.log?.(message);
   }
 
-  /** Explicit user-invoked restart (the "Restart KarkeDikha Core" command): unconditionally shuts down a reachable Core and relaunches, regardless of version match. */
-  async restartCore(): Promise<LauncherOutcome> {
-    const existing = readDiscoveryRecord(this.paths.discoveryRecordPath);
-    if (existing) {
-      const probe = await probeCore(existing.port, this.options.token, PROBE_TIMEOUT_MS);
-      if (probe.ok && !coreServesDataDir(probe.info, this.dataDir)) {
-        // The record was copied from another profile: that Core is not ours to restart.
-        this.forgetForeignRecord(existing, probe.info);
-      } else if (probe.ok) {
-        const replaced = await this.authorizedReplace(existing, probe.info);
-        if (!replaced) {
-          return { state: 'unavailable', detail: 'Core did not shut down in time for restart' };
-        }
-      } else if (probe.reason === 'unauthenticated') {
-        return { state: 'authentication_failed', detail: 'cannot restart: a running Core rejected our credentials' };
-      }
-      // unreachable: fall through and just spawn fresh, same as ensureCoreRunning.
-    }
-    return this.spawnAndWait();
-  }
-
   async ensureCoreRunning(): Promise<LauncherOutcome> {
     const existing = readDiscoveryRecord(this.paths.discoveryRecordPath);
     if (existing) {
@@ -219,7 +201,7 @@ export class CoreLauncher {
         runningCoreVersion: probe.info.coreVersion,
         bundledBundleHash: hashCoreBundle(this.options.corePath),
         runningBundleHash: probe.info.bundleHash,
-        busy: probe.info.busy === true,
+        busy: probe.info.busy,
       });
       if (decision === 'connect') {
         this.log(`Core in use: pid=${record.pid} port=${record.port} instance=${probe.info.instanceId}; already running, not started by this launch, so its exit will not be recorded here`);
@@ -235,7 +217,11 @@ export class CoreLauncher {
       if (decision === 'incompatible-busy') {
         return {
           state: 'incompatible',
-          detail: `running Core build ${probe.info.bundleHash ?? 'unknown'} is outdated but busy; not replacing active work`,
+          detail: `${probe.info.apiVersion !== CORE_API_VERSION
+            ? `Core apiVersion ${probe.info.apiVersion} is incompatible with this client's ${CORE_API_VERSION}`
+            : `running Core build ${probe.info.bundleHash ?? 'unknown'} is outdated`}, but ${probe.info.busy === true
+            ? 'it has work in flight'
+            : 'it did not report whether it is idle'}; not replacing it`,
           info: probe.info,
         };
       }
