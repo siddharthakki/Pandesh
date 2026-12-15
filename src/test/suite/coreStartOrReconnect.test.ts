@@ -12,7 +12,7 @@ import * as path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { createMockExtensionContext } from '../mocks/vscode';
 import { CoreLauncher, type LauncherOutcome } from '../../core-client/CoreLauncher';
-import { CoreManager } from '../../core-client/CoreManager';
+import { CONNECTING_GRACE_MS, CoreManager } from '../../core-client/CoreManager';
 import type { CoreConnectionStatus } from '../../core-client/ConnectionState';
 import { CORE_API_VERSION } from '../../../core/shared/wireTypes';
 
@@ -180,6 +180,28 @@ describe('start() is safe to call again and again in one window', () => {
     await manager.start();
     expect((await manager.whenSettled(30)).state).toBe('starting');
     manager.dispose();
+  });
+
+  it('a client still connecting after the wait is stuck: the next call replaces it, and only it', async () => {
+    const { manager, ensureCoreRunning } = managerWith(async () => connected);
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      const t0 = 1_800_000_000_000;
+      clock.mockReturnValue(t0);
+      await manager.start();
+      clock.mockReturnValue(t0 + CONNECTING_GRACE_MS - 1);
+      await manager.start(); // an ordinary second click: nothing happens
+      expect(ensureCoreRunning).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(t0 + CONNECTING_GRACE_MS);
+      await manager.start(); // a retry after the wait
+      expect(ensureCoreRunning).toHaveBeenCalledTimes(2);
+      expect(clients.made).toHaveLength(2);
+      expect(clients.made[0].disposed).toBe(1);
+      expect(clients.made[1].disposed).toBe(0);
+    } finally {
+      clock.mockRestore();
+      manager.dispose();
+    }
   });
 
   it('a terminal answer is returned at once', async () => {

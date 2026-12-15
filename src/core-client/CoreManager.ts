@@ -70,6 +70,12 @@ const RECONNECT_BACKOFF_MS = [3_000, 6_000, 12_000, 24_000, 30_000];
  * unavailable. `dispose()` disconnects this window's client only — it must
  * never shut down the Core itself (other windows may still be using it).
  */
+/**
+ * How long a new client may stay "starting" (socket handshake not yet received) and still be kept by a repeated
+ * start(). The command waits this long before saying "still connecting"; a click after that is a deliberate retry.
+ */
+export const CONNECTING_GRACE_MS = 20_000;
+
 export class CoreManager implements vscode.Disposable {
   private client: CoreClient | undefined;
   private launcher: CoreLauncher | undefined;
@@ -154,6 +160,7 @@ export class CoreManager implements vscode.Disposable {
     // delivery would go on beside the new one.
     this.client?.dispose();
     this.client = undefined;
+    this.clientSince = Date.now();
     const client = new CoreClient({
       baseUrl: outcome.baseUrl,
       token: this.token!,
@@ -175,6 +182,8 @@ export class CoreManager implements vscode.Disposable {
     }
   }
 
+  /** When the current client was made. A client still "starting" long after that is stuck, and a retry replaces it. */
+  private clientSince = 0;
   /** The one launch-and-connect in progress, shared by start() and the background retry. */
   private inflight: Promise<void> | undefined;
   private exclusive(run: () => Promise<void>): Promise<void> {
@@ -190,7 +199,8 @@ export class CoreManager implements vscode.Disposable {
    */
   start(): Promise<void> {
     if (this.inflight) return this.inflight;
-    if (this.client && (this.status.state === 'connected' || this.status.state === 'starting')) return Promise.resolve();
+    const connecting = this.status.state === 'starting' && Date.now() - this.clientSince < CONNECTING_GRACE_MS;
+    if (this.client && (this.status.state === 'connected' || connecting)) return Promise.resolve();
     return this.exclusive(async () => {
       this.cancelReconnectLoop();
       this.setStatus({ state: 'starting' });
