@@ -1,3 +1,4 @@
+import { sharedOrSystemProcessReason } from '../domain/processTerminationPolicy';
 import { readOnlyQueryProblem } from './readOnlyQuery';
 import * as os from 'node:os';
 import type { GovernedCapabilityAdapter } from './governedCapability';
@@ -147,6 +148,9 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
         'system_process_target_changed',
       );
     }
+    // Checked again at execution: the approved args may predate this rule, or come from another path.
+    const shared = sharedOrSystemProcessReason(identity.executablePath);
+    if (shared) return failure(`${identity.executablePath} is never terminated: ${shared}. Close the app's own window instead; nothing was terminated.`, 'system_process_shared_host');
     const result = await run(`Stop-Process -Id ${pid} -Force`);
     if (!result.succeeded) return failure(result.output || `Could not stop process ${pid}`, 'system_process_kill_failed');
     return {
@@ -173,10 +177,13 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
       // The policy layer refuses this before an approval is ever created.
       return { ...args, targetIdentityUnavailable: true };
     }
+    // Build 326: a shared host or a Windows process is refused by the policy before any card (T13: ApplicationFrameHost).
+    const shared = sharedOrSystemProcessReason(identity.executablePath);
     return {
       ...args,
       targetCreatedAtMs: identity.creationTimeMs,
       targetExecutablePath: identity.executablePath,
+      ...(shared ? { targetSharedHost: shared } : {}),
     };
   }
 

@@ -46,6 +46,42 @@ describe('System management governed capability', () => {
     expect(result.output).toContain('server.exe');
   });
 
+  // Computer-use evaluation 2026-12-15 (T13): killing ApplicationFrameHost to close Calculator closed the owner's Settings.
+  it('Build 326: a shared host or Windows process is refused before any card and again at execution', async () => {
+    const { evaluateMachineControlAuthorization } = await import('../domain/processTerminationPolicy');
+    for (const exe of ['C:\\Windows\\System32\\ApplicationFrameHost.exe', 'C:\\Windows\\explorer.exe', 'C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2508.38.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe', 'C:\\Windows\\System32\\svchost.exe', 'C:\\Windows\\System32\\dwm.exe']) {
+      const runScript = vi.fn(async () => ({ succeeded: true, exitCode: 0, output: '' }));
+      const adapter = createSystemManagementCapabilityAdapter({
+        runScript,
+        identityProvider: async (pid: number) => ({ pid, alive: true, executablePath: exe, creationTimeMs: 1_700_000_000_000, commandLine: null }),
+      });
+      const prepared = await adapter.prepare!('system_kill_process', { pid: 42952 });
+      expect(typeof prepared.targetSharedHost, exe).toBe('string');
+      // The policy refuses before an approval card exists, attended or not, even with machine control authorized.
+      for (const machineControlAuthorized of [false, true]) {
+        const d = evaluateMachineControlAuthorization({ toolName: 'system_kill_process', arguments: prepared, unattended: false, machineControlAuthorized });
+        expect(d.decision, exe).toBe('deny');
+        expect(d.reason).toMatch(/close its own window/);
+      }
+      // And the tool itself refuses, even with arguments approved before this rule.
+      const result = await adapter.run({ name: 'system_kill_process', arguments: { pid: 42952 } }, { cwd: process.cwd() });
+      expect(result.status, exe).toBe('failed');
+      expect(result.resultCategory).toBe('system_process_shared_host');
+      expect(runScript).not.toHaveBeenCalled();
+    }
+  });
+
+  it('Build 326: an ordinary app process is still terminated after the user approves it', async () => {
+    const { evaluateMachineControlAuthorization } = await import('../domain/processTerminationPolicy');
+    const adapter = createSystemManagementCapabilityAdapter({
+      runScript: vi.fn(async () => ({ succeeded: true, exitCode: 0, output: '' })),
+      identityProvider: async (pid: number) => ({ pid, alive: true, executablePath: 'C:\\Program Files\\Paint.NET\\paintdotnet.exe', creationTimeMs: 1, commandLine: null }),
+    });
+    const prepared = await adapter.prepare!('system_kill_process', { pid: 7 });
+    expect(prepared.targetSharedHost).toBeUndefined();
+    expect(evaluateMachineControlAuthorization({ toolName: 'system_kill_process', arguments: prepared, unattended: false }).decision).toBe('allow');
+  });
+
   it('freezes the target identity into the approved arguments', async () => {
     const adapter = createSystemManagementCapabilityAdapter({
       runScript: vi.fn(async () => ({ succeeded: true, exitCode: 0, output: '' })),
