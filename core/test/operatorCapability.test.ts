@@ -582,6 +582,19 @@ describe('consequence gate (D-CU-09)', () => {
     for (const name of ['Save', 'Speichern', 'Cancel', 'Bold', 'Open']) expect(routineStepRefusal({ action: 'click', name }), name).toBeNull();
   });
 
+  // Computer-use evaluation 2026-12-15 (T01): File > Exit in Windows 11 Notepad closed every Notepad window, the owner's
+  // documents included, and the reply said "No other windows were touched".
+  it('Build 326: app-level Exit / Quit / Close all and Ctrl+Q need the card; Exit full screen and Close do not', () => {
+    for (const name of ['Exit', 'Quit', 'Exit Notepad', 'Quit Paint', 'Close all', 'Close all windows', 'Close all tabs', 'Beenden', 'Alle schließen']) {
+      expect(routineStepRefusal({ action: 'click', name }), name).toMatch(/every window of the app.*operate_send/);
+    }
+    for (const name of ['Exit full screen', 'Exit reading view', 'Exit focus mode', 'Close', 'Close tab', 'Close window', 'Save']) {
+      expect(routineStepRefusal({ action: 'click', name }), name).toBeNull();
+    }
+    expect(routineStepRefusal({ action: 'hotkey', keys: ['ctrl', 'q'] })).toMatch(/quits the whole app/);
+    expect(routineStepRefusal({ action: 'hotkey', keys: ['ctrl', 's'] })).toBeNull();
+  });
+
   it('a Yes / OK in a replace-file dialog is the consequence; the same button elsewhere is not', () => {
     expect(consequenceRefusal('Yes', 'Confirm Save As')).toMatch(/replaces an existing file/);
     expect(consequenceRefusal('Yes', 'Untitled - Notepad')).toBeNull();

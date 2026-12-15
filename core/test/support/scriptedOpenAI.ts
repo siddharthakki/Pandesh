@@ -9,7 +9,7 @@ import type { ScriptedModelCall, ScriptedReply } from './scriptedOllama';
  */
 export interface ScriptedOpenAI {
   url: string;
-  calls: Array<ScriptedModelCall & { model: string }>;
+  calls: Array<ScriptedModelCall & { model: string; maxTokens?: number }>;
   close(): Promise<void>;
 }
 
@@ -28,15 +28,25 @@ export interface ScriptedOpenAIOptions {
   meta?: Record<string, Record<string, unknown>>;
   capabilities?: Record<string, string[] | null>;
   redirectTo?: string;
+  /** Build 326: llama.cpp /props n_ctx per model (served at /upstream/<model>/props, llama-swap style); 404 when absent. */
+  nCtx?: Record<string, number>;
 }
 
 export async function startScriptedOpenAI(models: string[], script: (call: ScriptedModelCall & { model: string }) => ScriptedReply | ScriptedHttpError | ScriptedThoughtOnly, options: ScriptedOpenAIOptions = {}): Promise<ScriptedOpenAI> {
-  const calls: Array<ScriptedModelCall & { model: string }> = [];
+  const calls: Array<ScriptedModelCall & { model: string; maxTokens?: number }> = [];
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
       if (options.redirectTo) { res.writeHead(302, { location: options.redirectTo }); res.end(); return; }
+      const propsOf = /^\/upstream\/([^/]+)\/props/.exec(req.url ?? '');
+      if (propsOf) {
+        const n = options.nCtx?.[decodeURIComponent(propsOf[1])];
+        if (!n) { res.writeHead(404); res.end(); return; }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ default_generation_settings: { n_ctx: n } }));
+        return;
+      }
       if (req.url?.startsWith('/v1/models/capabilities')) {
         if (!options.capabilities) { res.writeHead(404); res.end(); return; }
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -57,6 +67,7 @@ export async function startScriptedOpenAI(models: string[], script: (call: Scrip
         system: String(messages.find((m) => m.role === 'system' || m.role === 'developer')?.content ?? ''),
         messages: messages.filter((m) => m.role !== 'system' && m.role !== 'developer'),
         tools: (payload.tools ?? []).map((t: any) => t.function.name),
+        maxTokens: typeof payload.max_tokens === 'number' ? payload.max_tokens : typeof payload.max_completion_tokens === 'number' ? payload.max_completion_tokens : undefined,
       };
       // The engine's own load probe (1 token, not streamed) is not a model call of the turn.
       const isProbe = payload.max_tokens === 1 && !payload.stream;

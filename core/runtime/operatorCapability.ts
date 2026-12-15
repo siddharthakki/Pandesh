@@ -214,6 +214,8 @@ export function routineStepRefusal(step: OperatorStep, windowTitle?: string): st
   const modifier = keys.some((k) => /^(?:ctrl|control|alt|cmd|meta|win|shift)$/.test(k)) || (step.action === 'hotkey' && keys.length > 1);
   if (modifier && keys.some((k) => /^(?:enter|return)$/.test(k))) return 'a shortcut with Enter sends in many apps: use operate_send';
   if (modifier && keys.some((k) => /^(?:delete|del)$/.test(k))) return 'a delete shortcut: use operate_send';
+  // Build 326: Ctrl+Q quits the whole app in many programs (every window, the user's too).
+  if (modifier && keys.some((k) => /^(?:ctrl|control)$/.test(k)) && keys.some((k) => k === 'q')) return "Ctrl+Q quits the whole app, every window including the user's own: to close only Pandesh's window click its Close button; to quit the app use operate_send";
   return null;
 }
 

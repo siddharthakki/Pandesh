@@ -325,6 +325,15 @@ const cloudModelsThatThink = new Set<string>();
 /** The reply when a cloud model spent its whole output budget thinking, even after one retry with a larger budget. */
 export const THOUGHT_OUT_OF_BUDGET_REPLY = 'The model used its whole answer budget thinking and wrote no answer. Try a smaller request, or pick another model (a local model in the model menu) and send it again.';
 /** Build 250: the same failure on a local engine (LocalAI reasoning models think even with thinking off). */
+/**
+ * Build 326: a call cut off because the prompt filled the model's context window (Pi caps each answer at the window minus
+ * the prompt). Computer-use evaluation 2026-12-15: three Qwen4 tasks ended with an answer budget of 1-457 tokens at a
+ * 28-29k prompt and were reported as "thinking", which they were not.
+ */
+export const WINDOW_FULL_MAX_TOKENS = 1_024;
+export function contextWindowFullReply(model: string, windowTokens: number): string {
+  return `The conversation filled ${model}'s context window (${windowTokens.toLocaleString('en-US')} tokens), so there was no room left for an answer. Start a new chat for the next step, or pick a model with a larger context in the model menu.`;
+}
 export function thoughtOutOfBudgetLocalReply(engineId: string): string {
   return `The model on ${engineId} used its whole answer budget thinking and wrote no answer (it thinks even when thinking is turned off). Pick another model in the model menu and send it again, or ask ${engineId} to give this model a larger answer budget.`;
 }
@@ -1672,7 +1681,7 @@ export class PiAgentEngine implements EngineAdapter {
     }
     const ollamaRoot = this.defaultUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '');
     /** Every model call of this turn, local (Ollama metrics) or cloud (Build 246: counted too, so step_finish is true). */
-    const modelCalls: Array<Partial<OllamaCallMetrics> & { totalMs: number; provider?: string; textChars?: number; reasoningChars?: number }> = [];
+    const modelCalls: Array<Partial<OllamaCallMetrics> & { totalMs: number; provider?: string; textChars?: number; reasoningChars?: number; maxTokens?: number }> = [];
     const cloudModelKey = cloudTarget ? `${cloudTarget.provider}::${selectedModel}` : '';
     // Build 248: a hard ceiling per turn, enforced where every model call is recorded (and where tools finish). Production
     // 2026-12-01: one turn ran 221 model calls; the end-to-end test looped 2,641 times when only tool ends were checked.
@@ -1693,7 +1702,7 @@ export class PiAgentEngine implements EngineAdapter {
         modelCalls.push({
           provider: call.provider, model: selectedModel, totalMs: call.totalMs, status: call.status === 'error' || (typeof call.status === 'number' && call.status >= 400) ? 'error' : 'ok',
           error: call.error, finishReason: call.finishReason, promptTokens: call.promptTokens, outputTokens: call.outputTokens,
-          toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars,
+          toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars, maxTokens: call.maxTokens,
         });
         if ((call.reasoningChars ?? 0) > 0) cloudModelsThatThink.add(cloudModelKey);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, ...call }, actor);
@@ -1708,7 +1717,7 @@ export class PiAgentEngine implements EngineAdapter {
         modelCalls.push({
           provider: call.provider, model: selectedModel, totalMs: call.totalMs, status: call.status === 'error' || (typeof call.status === 'number' && call.status >= 400) ? 'error' : 'ok',
           error: call.error, finishReason: call.finishReason, promptTokens: call.promptTokens, outputTokens: call.outputTokens,
-          toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars,
+          toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars, maxTokens: call.maxTokens,
         });
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, engine: otherEngine.id, ...call }, actor);
         enforceStepCeiling();
@@ -1742,6 +1751,16 @@ export class PiAgentEngine implements EngineAdapter {
     const piApiKey = cloudTarget?.apiKey ?? 'no-key';
     const baseUrl = cloudTarget?.baseUrl ?? (otherEngine ? `${otherEngine.baseUrl}/v1` : (this.defaultUrl.endsWith('/v1') ? this.defaultUrl : `${this.defaultUrl}/v1`));
     if (cloudTarget) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_turn_started', { provider: cloudTarget.provider, model: selectedModel, why: cloudTarget.why }, actor);
+    // Build 326: a model on another engine runs with the context that engine really gives it (DR-13 /props), not the 32k
+    // Pandesh configures for Ollama. Strata gives Qwen4 65,536; Pi capped every answer at 32,768 minus the prompt, so
+    // computer-use turns stopped at a ~29k prompt with no room to answer while half the real window was unused. A smaller
+    // real window is honoured too, so a prompt never overruns the engine. Bounded (cached, 2 s) and fails soft.
+    const engineWindow = otherEngine && !cloudTarget
+      ? (effectiveContextOf(selectedModel)?.effective
+        ?? (await recordEngineEffectiveContext({ ref: selectedModel, baseUrl: otherEngine.baseUrl, model: engineModel, configuredCtx: baseNumCtx }).catch(() => undefined))?.effective)
+      : undefined;
+    const windowTokens = engineWindow && engineWindow >= 8_192 ? Math.min(engineWindow, 131_072) : (otherEngine && !cloudTarget ? baseNumCtx : PI_CONTEXT_WINDOW);
+    const fitWindowTokens = otherEngine && !cloudTarget ? windowTokens : baseNumCtx;
     const modelConfig: any = {
       id: engineModel,
       name: cloudTarget ? `${cloudTarget.label} model` : otherEngine ? `${otherEngine.id} model` : 'ollama-model',
@@ -1751,7 +1770,7 @@ export class PiAgentEngine implements EngineAdapter {
       reasoning: false,
       input: ctx.images?.length ? ['text', 'image'] : ['text'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: PI_CONTEXT_WINDOW,
+      contextWindow: windowTokens,
       // Final run F13c: a write_file call carrying a full dashboard hit the old 4096-token cap twice, was cut off mid-
       // content, and no tool ran ("Now I'll build the dashboard…"). 12288 still leaves the prompt ~20k of the 32k window.
       // Build 246: a cloud model already seen thinking starts with the reasoning budget (Pi clamps it to the window).
@@ -7454,7 +7473,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         let offeredToolChars = 0;
         try { offeredToolChars = simpleInteractive || modelWithoutTools ? 0 : JSON.stringify(tools.filter((t) => activeToolNames.has(t.name))).length; } catch { /* estimate only */ }
         const answerReserveTokens = 4_096;
-        const windowChars = Math.floor((baseNumCtx - answerReserveTokens) * charsPerToken(selectedModel));
+        const windowChars = Math.floor((fitWindowTokens - answerReserveTokens) * charsPerToken(selectedModel));
         const messageBudget = Math.max(6_000, windowChars - systemPrompt.length - offeredToolChars);
         const fit = fitMessagesToBudget(withState, messageBudget);
         if (fit.shrunk > 0 || !fit.fits) {
@@ -8718,14 +8737,28 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Build 246 (live 2026-12-01): a cloud reasoning model that stopped for length with only thinking and no text is not
     // sent the identical call again (that cost GLM another 263 s of thinking). It is retried once with the larger
     // reasoning budget; if that also ends thinking-only, the turn ends at once with the cause.
+    const lastCallWindowFull = (): boolean => {
+      const last = modelCalls[modelCalls.length - 1];
+      return Boolean(otherEngine && !cloudTarget) && last?.finishReason === 'length' && !(last.textChars ?? 0) && !(last.toolCalls ?? 0)
+        && typeof last.maxTokens === 'number' && last.maxTokens < WINDOW_FULL_MAX_TOKENS;
+    };
     const lastCallThoughtOutOfBudget = (): boolean => {
+      if (lastCallWindowFull()) return false;
       const last = modelCalls[modelCalls.length - 1];
       // Build 250: a local OpenAI-compatible engine (LocalAI reasoning models) fails the same way: every token went to
       // reasoning even with thinking off, finish_reason length, empty content.
       return Boolean(cloudTarget || otherEngine) && last?.finishReason === 'length' && !(last.textChars ?? 0) && (last.reasoningChars ?? 0) > 0 && !(last.toolCalls ?? 0);
     };
     let reasoningBudgetHandled = false;
-    if (!signal?.aborted && isIncompleteReply(finalReply, false) && lastCallThoughtOutOfBudget()) {
+    if (!signal?.aborted && isIncompleteReply(finalReply, false) && lastCallWindowFull()) {
+      // A larger answer budget cannot help: the window itself is full. Say so, once, and stop.
+      reasoningBudgetHandled = true;
+      const last = modelCalls[modelCalls.length - 1];
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_window_full', { model: selectedModel, windowTokens, promptTokens: last?.promptTokens, maxTokens: last?.maxTokens, modelCalls: modelCalls.length }, actor);
+      finalReply = contextWindowFullReply(selectedModel, windowTokens);
+      isUnanswered = true;
+    }
+    if (!reasoningBudgetHandled && !signal?.aborted && isIncompleteReply(finalReply, false) && lastCallThoughtOutOfBudget()) {
       reasoningBudgetHandled = true;
       const budgetBefore = Number(agent.state.model?.maxTokens ?? PI_MAX_OUTPUT_TOKENS);
       if (budgetBefore < PI_REASONING_MAX_OUTPUT_TOKENS) {
@@ -9744,7 +9777,9 @@ ${screenCorrection}`;
       // D8: when the last model call failed (Ollama stopped or the connection dropped), say so — the model did not
       // "complete without a reply".
       const lastCall = modelCalls[modelCalls.length - 1];
-      const reason = lastCallThoughtOutOfBudget()
+      const reason = lastCallWindowFull()
+        ? `the conversation filled ${selectedModel}'s context window (${windowTokens} tokens; the last call had ${lastCall?.promptTokens ?? '?'} prompt tokens and room for ${lastCall?.maxTokens ?? 0} answer tokens), so no answer could be written`
+        : lastCallThoughtOutOfBudget()
         ? `${selectedModel} used its whole output budget thinking (finish_reason length, ${lastCall?.reasoningChars ?? 0} reasoning characters) and wrote no answer`
         : lastCall?.status === 'error' && otherEngine
           ? `The local engine ${otherEngine.id} refused the model call before a reply was generated: ${lastCall.error ?? 'no reason given'}${/exceed|context size|context length/i.test(lastCall.error ?? '') ? `. ${engineContextHint(engineModel, otherEngine.id, lastCall.error ?? '')}` : ''}`

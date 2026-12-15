@@ -186,11 +186,19 @@ export const CONSEQUENTIAL_CONTROL = /(?<![\p{L}\p{N}])(?:don['’]?t save|do no
 export const CONSEQUENCE_DIALOG_TITLE = /^(?:confirm save as|confirm file replace|replace file|save changes|speichern unter best(?:ä|ae)tigen|datei ersetzen|notepad|paint|wordpad)$/i;
 const AFFIRMATIVE_BUTTON = /^(?:yes|ok|replace|ja|ersetzen)$/i;
 
+/**
+ * Build 326: app-level Exit / Quit / Close all. Windows 11 Notepad (one process, many windows) closes EVERY window on
+ * File > Exit, including the user's own documents; the computer-use evaluation of 2026-12-15 saw Pandesh do it twice and
+ * then say "No other windows were touched". Not "Exit full screen" or "Exit reading view".
+ */
+export const APP_EXIT_CONTROL = /^(?:(?:exit|quit|beenden)(?:\s+(?!full\s*screen|reading|focus|presentation|slide\s*show|vollbild|lesemodus)[\p{L}\p{N} .]{1,30})?|close all(?:\s+(?:windows|tabs|documents))?|alle (?:fenster |tabs )?schlie(?:ß|ss)en)$/iu;
+
 /** Why a click is consequential (null when it is not): the control's name, or an affirmative button in a replace/discard dialog. */
 export function consequenceRefusal(controlName: string, windowTitle?: string): string | null {
   const name = String(controlName ?? '').trim();
   if (!name) return null;
   if (CONSEQUENTIAL_CONTROL.test(name)) return `"${name}" may discard, overwrite or delete the user's work`;
+  if (APP_EXIT_CONTROL.test(name)) return `"${name}" closes every window of the app, including the user's own documents, not only the one Pandesh opened (to close only Pandesh's window, click that window's own Close button instead)`;
   if (windowTitle && /^(?:confirm save as|confirm file replace|replace file|speichern unter best(?:ä|ae)tigen|datei ersetzen)$/i.test(windowTitle.trim()) && AFFIRMATIVE_BUTTON.test(name)) return `"${name}" in the "${windowTitle.trim()}" dialog replaces an existing file`;
   return null;
 }
