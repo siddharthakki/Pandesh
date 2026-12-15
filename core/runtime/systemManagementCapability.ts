@@ -1,4 +1,5 @@
 import { sharedOrSystemProcessReason } from '../domain/processTerminationPolicy';
+import { isPandeshProcess } from './pandeshProcesses';
 import { readOnlyQueryProblem } from './readOnlyQuery';
 import * as os from 'node:os';
 import type { GovernedCapabilityAdapter } from './governedCapability';
@@ -18,6 +19,8 @@ export interface SystemManagementCapabilityOptions {
   fetchImpl?: typeof fetch;
   ollamaUrl?: string;
   activeModel?: string | (() => string | undefined);
+  /** Whether a live process is one Pandesh started (CU-1/CU-2); defaults to the operator's record of this run. */
+  isOwned?: (identity: { pid: number; executablePath: string | null; creationTimeMs: number | null }) => boolean;
 }
 
 const JSON_OUTPUT_CHARS = 24_000;
@@ -151,6 +154,7 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
     // Checked again at execution: the approved args may predate this rule, or come from another path.
     const shared = sharedOrSystemProcessReason(identity.executablePath);
     if (shared) return failure(`${identity.executablePath} is never terminated: ${shared}. Close the app's own window instead; nothing was terminated.`, 'system_process_shared_host');
+    if (!(options.isOwned ?? isPandeshProcess)(identity)) return failure(`${identity.executablePath} (pid ${pid}) was not started by Pandesh, so Pandesh does not end it, with or without a card: it may hold the user's unsaved work. The user can end it in Task Manager. Nothing was terminated.`, 'system_process_not_pandesh');
     const result = await run(`Stop-Process -Id ${pid} -Force`);
     if (!result.succeeded) return failure(result.output || `Could not stop process ${pid}`, 'system_process_kill_failed');
     return {
@@ -179,11 +183,14 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
     }
     // Build 326: a shared host or a Windows process is refused by the policy before any card (T13: ApplicationFrameHost).
     const shared = sharedOrSystemProcessReason(identity.executablePath);
+    // CU-1/CU-2 (owner directive 2026-12-15): only a process Pandesh started may be ended; the user's own app is refused before a card.
+    const owned = (options.isOwned ?? isPandeshProcess)(identity);
     return {
       ...args,
       targetCreatedAtMs: identity.creationTimeMs,
       targetExecutablePath: identity.executablePath,
       ...(shared ? { targetSharedHost: shared } : {}),
+      ...(!shared && !owned ? { targetNotPandesh: true } : {}),
     };
   }
 

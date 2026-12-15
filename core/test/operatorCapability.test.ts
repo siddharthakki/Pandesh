@@ -270,6 +270,44 @@ describe('operating Windows apps through cua-driver (task 15)', () => {
   });
 
   // Computer-use evaluation 2026-12-15 (T01): the new tab did not come, so every Notepad task stopped at the user's documents.
+  // Owner directive 2026-12-15 (CU-1): when Pandesh's window is gone, no other window of the app is used in its place.
+  it("CU-1: when Pandesh's own window is closed, the app's other windows are never used (Notepad, Calculator); a dialog over Pandesh's window still is", async () => {
+    for (const app of ['notepad', 'calculator'] as const) {
+      const host = app === 'calculator' ? { exe: 'ApplicationFrameHost.exe', pid: 6000, title: 'Calculator' } : { exe: 'Notepad.exe', pid: 4242, title: 'Untitled - Notepad' };
+      let windows: Array<Record<string, unknown>> = [];
+      const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+      const d = {
+        calls, stop: () => undefined,
+        call: async (name: string, args: Record<string, unknown>) => {
+          calls.push({ name, args });
+          if (name === 'launch_app') { windows = [{ window_id: 77, pid: host.pid, app_name: host.exe, title: host.title, z_index: 1 }]; return { text: '', structured: { pid: host.pid, windows }, isError: false }; }
+          if (name === 'list_windows') return { text: '', structured: { windows: windows.filter((w) => !args.app || String(w.app_name).toLowerCase().includes(String(args.app).toLowerCase()) || String(w.title).toLowerCase().includes(String(args.app).toLowerCase())) }, isError: false };
+          if (name === 'get_window_state') return { text: '', structured: { tree_markdown: '- Button "Save"' }, isError: false };
+          if (name === 'run_steps') return { text: '', structured: { ok: true, steps: (args.steps as unknown[]).map((_, i) => ({ index: i, ok: true })) }, isError: false };
+          return { text: '', structured: {}, isError: false };
+        },
+      };
+      const a = createOperatorCapabilityAdapter({ driver: d, dataDir: os.tmpdir(), openFileInApp: () => undefined });
+      const c = { cwd: os.tmpdir(), correlationId: `cu1-${app}` } as never;
+      expect((await a.run(call('operate_open_app', { app }), c)).status, app).toBe('succeeded');
+      if (app === 'notepad') {
+        // A Save As dialog over Pandesh's window is Pandesh's to answer.
+        windows = [...windows, { window_id: 78, pid: host.pid, app_name: host.exe, title: 'Save As', z_index: 5 }];
+        expect((await a.run(call('operate_read', { app }), c)).output, app).toMatch(/Save As/);
+        // The user opens a document window in the same process: never Pandesh's, even while Pandesh's window is open.
+        windows = [windows[0], { window_id: 79, pid: host.pid, app_name: host.exe, title: 'diary.txt - Notepad', z_index: 9 }];
+        expect((await a.run(call('operate_read', { app }), c)).output, app).toMatch(/Untitled - Notepad/);
+      }
+      // Pandesh's window closes; another window of the app (the user's) is there: refused, nothing is typed.
+      windows = [{ window_id: 99, pid: host.pid, app_name: host.exe, title: app === 'notepad' ? 'diary.txt - Notepad' : 'Calculator', z_index: 3 }];
+      const before = calls.filter((x) => x.name === 'run_steps').length;
+      const r = await a.run(call('operate_act', { app, steps: [{ action: 'type', text: 'x' }] }), c);
+      expect(r.status, app).toBe('failed');
+      expect(r.output, app).toMatch(/window Pandesh opened is closed/);
+      expect(calls.filter((x) => x.name === 'run_steps').length, app).toBe(before);
+    }
+  });
+
   it("Build 326: when no blank tab comes, Notepad opens Pandesh's own empty file in the launched window and only that is used", async () => {
     const d = fakeDriver({ title: 'competitive-analysis.md - Notepad' });
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'op-own-'));
@@ -521,7 +559,7 @@ describe('Stop and Pause (operator control)', () => {
     const ran: string[] = [];
     const a = createComputerUseCapabilityAdapter({ control, runScript: (async (s: string) => { ran.push(s); return { succeeded: true, output: 'Typed 1 characters' }; }) as never });
     control.pause();
-    const r = await a.run({ id: 'x', name: 'desktop_act', arguments: { action: 'type', window: 'Notepad', text: 'x' } } as never, {} as never);
+    const r = await a.run({ id: 'x', name: 'desktop_act', arguments: { action: 'read', window: 'Notepad' } } as never, {} as never);
     expect(r.output).toMatch(/paused by the user/);
     expect(ran).toHaveLength(0);
   });

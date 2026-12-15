@@ -148,6 +148,16 @@ export function evaluateMachineControlAuthorization(
     };
   }
 
+  if (args.targetNotPandesh === true) {
+    return {
+      decision: 'deny',
+      risk,
+      reason:
+        `${String(args.targetExecutablePath ?? 'this process')} was not started by Pandesh, so it is not ended, with or without approval: it may hold the user's unsaved work. ` +
+        'Pandesh ends only processes it started itself. If the user wants it ended, they can do that in Task Manager.',
+    };
+  }
+
   if (input.machineControlAuthorized === true) {
     return {
       decision: 'allow',

@@ -32,6 +32,7 @@ describe('System management governed capability', () => {
     });
     const adapter = createSystemManagementCapabilityAdapter({
       runScript,
+      isOwned: () => true, // a process Pandesh started (CU-1/CU-2)
       identityProvider: async (pid: number) => ({
         pid,
         alive: true,
@@ -71,15 +72,34 @@ describe('System management governed capability', () => {
     }
   });
 
-  it('Build 326: an ordinary app process is still terminated after the user approves it', async () => {
+  // Owner directive 2026-12-15 (CU-1/CU-2): a card does not make the user's own app Pandesh's to end.
+  it("the user's own app (not started by Pandesh) is never ended; a process Pandesh started still is, after approval", async () => {
     const { evaluateMachineControlAuthorization } = await import('../domain/processTerminationPolicy');
-    const adapter = createSystemManagementCapabilityAdapter({
-      runScript: vi.fn(async () => ({ succeeded: true, exitCode: 0, output: '' })),
-      identityProvider: async (pid: number) => ({ pid, alive: true, executablePath: 'C:\\Program Files\\Paint.NET\\paintdotnet.exe', creationTimeMs: 1, commandLine: null }),
-    });
-    const prepared = await adapter.prepare!('system_kill_process', { pid: 7 });
-    expect(prepared.targetSharedHost).toBeUndefined();
-    expect(evaluateMachineControlAuthorization({ toolName: 'system_kill_process', arguments: prepared, unattended: false }).decision).toBe('allow');
+    const { notePandeshProcess, clearPandeshProcessesForTests } = await import('../runtime/pandeshProcesses');
+    clearPandeshProcessesForTests();
+    const runScript = vi.fn(async () => ({ succeeded: true, exitCode: 0, output: '' }));
+    const ident = (pid: number) => ({ pid, alive: true, executablePath: pid === 7 ? 'C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE' : 'C:\\Program Files\\Paint.NET\\paintdotnet.exe', creationTimeMs: 1_000_000, commandLine: null });
+    const adapter = createSystemManagementCapabilityAdapter({ runScript, identityProvider: async (pid: number) => ident(pid) });
+    const users = await adapter.prepare!('system_kill_process', { pid: 7 });
+    expect(users.targetNotPandesh).toBe(true);
+    for (const machineControlAuthorized of [false, true]) {
+      const d = evaluateMachineControlAuthorization({ toolName: 'system_kill_process', arguments: users, unattended: false, machineControlAuthorized });
+      expect(d.decision).toBe('deny');
+      expect(d.reason).toMatch(/not started by Pandesh/);
+    }
+    const refused = await adapter.run({ name: 'system_kill_process', arguments: { pid: 7 } }, { cwd: process.cwd() });
+    expect(refused.resultCategory).toBe('system_process_not_pandesh');
+    expect(runScript).not.toHaveBeenCalled();
+    // A process the operator recorded launching (same program, same start time): ended after the card.
+    notePandeshProcess({ pid: 8, exe: 'paintdotnet.exe', startedMs: 1_000_000 });
+    const ours = await adapter.prepare!('system_kill_process', { pid: 8 });
+    expect(ours.targetNotPandesh).toBeUndefined();
+    expect(evaluateMachineControlAuthorization({ toolName: 'system_kill_process', arguments: ours, unattended: false }).decision).toBe('allow');
+    expect((await adapter.run({ name: 'system_kill_process', arguments: { pid: 8 } }, { cwd: process.cwd() })).status).toBe('succeeded');
+    // The same pid with another start time is a recycled pid: not Pandesh's.
+    notePandeshProcess({ pid: 7, exe: 'winword.exe', startedMs: 5_000_000 });
+    expect((await adapter.prepare!('system_kill_process', { pid: 7 })).targetNotPandesh).toBe(true);
+    clearPandeshProcessesForTests();
   });
 
   it('freezes the target identity into the approved arguments', async () => {

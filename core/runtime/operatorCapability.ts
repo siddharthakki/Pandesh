@@ -29,6 +29,7 @@ import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
 import type { ImageInspector } from './localVisionInspector';
 import { changedFraction, checkLooksLike, decodePng, locateTarget } from './visualTarget';
+import { notePandeshProcess } from './pandeshProcesses';
 import { CONSEQUENTIAL_CONTROL, clipboardRefusal, ownershipRefusal, OperatorControl, PASSWORD_REFUSAL, PAUSED_BY_USER, STOPPED_BY_USER, chordRefusal, consequenceRefusal, operatorControl, systemBoundaryAppRefusal, systemBoundaryWindowRefusal, targetIsPassword, type TreeElementLite } from './operatorControl';
 
 const CALL_TIMEOUT_MS = 30_000;
@@ -282,9 +283,12 @@ function processStartMs(pid: number): number | null {
  */
 export function recordLaunchedProcess(entry: { pid: number; exe: string; launchStartedMs: number; role: 'app' | 'launcher' }, deps: { ledger?: string; startMs?: (pid: number) => number | null } = {}): boolean {
   const ledger = deps.ledger ?? process.env.PANDESH_APP_LAUNCH_LEDGER;
-  if (!ledger || !entry.pid) return false;
+  if (!entry.pid) return false;
   const started = (deps.startMs ?? processStartMs)(entry.pid);
   if (started === null || started < entry.launchStartedMs - 1500) return false;
+  // CU-1/CU-2 (owner directive 2026-12-15): what Pandesh started is the only thing system_kill_process may end, in every run.
+  notePandeshProcess({ pid: entry.pid, exe: entry.exe, startedMs: started });
+  if (!ledger) return false;
   try { fs.appendFileSync(ledger, `${JSON.stringify({ pid: entry.pid, exe: entry.exe, startedMs: started, role: entry.role, recordedAt: new Date().toISOString() })}\n`); return true; } catch { return false; }
 }
 
@@ -867,9 +871,14 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
 
   /** The granted app's process, still the same executable; its frontmost window (a dialog when one is open). */
   async function liveWindow(g: Grant, signal?: AbortSignal): Promise<WindowRow | string> {
-    const rows = (await windowsOf(g.pid, signal)).filter((w) => !g.usersWindows.has(Number(w.window_id))
-      // A shared host (ApplicationFrameHost) runs other apps' windows too: only this app's own window is operated.
-      && (!g.hosted || Number(w.window_id) === g.mainWindowId || String(w.title ?? '').toLowerCase().includes(appKey(g.app))));
+    const all = await windowsOf(g.pid, signal);
+    // CU-1 (owner directive 2026-12-15): the window Pandesh opened must still be there. When it is closed, no other window of the
+    // app is used in its place (Windows 11 Notepad and File Explorer run the user's windows in the same process).
+    if (!all.some((w) => Number(w.window_id) === g.mainWindowId)) return `the ${g.app} window Pandesh opened is closed; Pandesh does not use the app's other windows (they may be the user's). Open it again with operate_open_app`;
+    // Besides that window only a dialog of the app counts (Save As, a save prompt titled just "Notepad"), never another document
+    // window ("notes.txt - Notepad", "Downloads - File Explorer"), and for a Store app (ApplicationFrameHost) only its own window.
+    const documentWindow = (w: WindowRow) => /\s[-–—]\s[^-–—]+$/.test(String(w.title ?? '').trim());
+    const rows = all.filter((w) => Number(w.window_id) === g.mainWindowId || (!g.hosted && !g.usersWindows.has(Number(w.window_id)) && !documentWindow(w)));
     if (rows.length === 0) return `${g.app} is no longer running (or has no window); open it again with operate_open_app`;
     if (rows.some((w) => appKey(String(w.app_name ?? '')) !== appKey(g.exe))) return `the process of ${g.app} changed; open it again with operate_open_app`;
     if (rows.some((w) => /^\s*Pandesh\b/.test(String(w.title ?? '')))) return 'that is a Pandesh window; Pandesh never operates its own windows';

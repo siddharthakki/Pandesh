@@ -378,17 +378,18 @@ describe('read-only means no state-changing capability, not merely no file write
     expect(systemScripts.some((script) => /Stop-Process/.test(script))).toBe(false);
   });
 
-  it('normal coding objective still receives the governed system capabilities and gates them behind approval', async () => {
+  // Owner directive 2026-12-15 (CU-1/CU-2): a process Pandesh did not start is never ended, so no card is shown for it.
+  it('normal coding objective still receives the governed system capabilities; a process Pandesh did not start is refused without a card', async () => {
     backend.script = (_o, turn) => turn === 0
       ? { content: 'Stopping.', toolCalls: [{ name: 'system_kill_process', arguments: { pid: 4242 } }] }
       : { content: 'Done.', toolCalls: [] };
     const conv = createConversation(db, { mode: 'saath_kar', actor: 'test' });
     const id = await submitObjective(conv.id, 'Find the runaway process 4242 and stop it.');
-    await pollAttempt(id, (a) => a.status === 'waiting_for_approval');
-    const names = (backend.requests.at(-1)!.tools ?? []).map((t) => t.name);
+    await pollAttempt(id, (a) => ['completed', 'failed', 'waiting_for_approval'].includes(a.status));
+    const names = (backend.requests[0]!.tools ?? []).map((t) => t.name);
     for (const exposed of [...SYSTEM_TOOLS, 'propose_file_change', 'propose_text_edit', 'read_file', 'run_command']) expect(names).toContain(exposed);
-    expect(events(id, 'mutation_denied_by_policy')).toHaveLength(0);
-    expect(systemScripts.some((script) => /Stop-Process/.test(script))).toBe(false); // not executed before approval
-    expect(db.all('SELECT id FROM approvals')).toHaveLength(1);
+    expect(systemScripts.some((script) => /Stop-Process/.test(script))).toBe(false);
+    // The refusal is kept for audit as a record Core's policy resolved; no card ever waited for a person.
+    expect(db.all("SELECT id FROM approvals WHERE status = 'pending'")).toHaveLength(0);
   });
 });
