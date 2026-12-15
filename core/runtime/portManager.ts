@@ -22,6 +22,8 @@ import {
   createProcessOwnershipBoundary,
   DEFAULT_CREATION_TIME_TOLERANCE_MS,
   type ProcessIdentityProvider,
+  type OwnershipProvenance,
+  type ProcessLifetime,
   type ProcessOwnershipBoundary,
 } from './processOwnership';
 import { sameDataDir } from '../env/dataDir';
@@ -129,7 +131,19 @@ export interface PortProcessManager {
     spawnedAtMs?: number | null;
     executablePath?: string | null;
     source: string;
+    lifetime?: ProcessLifetime;
   }): void;
+  /**
+   * Session records whose pid is running: registered as started by Pandesh and recorded with the session lifetime.
+   * Read-only: nothing is written. A running pid is not proof it is still that service, and not permission to stop.
+   */
+  sessionServices(): Array<{ name: string; port: number; pid: number }>;
+  /**
+   * After a restart: takes over the session services an earlier Core of this profile started, so they are this
+   * Core's services and not orphans. Only when the earlier Core is confirmed gone and the running process is
+   * confirmed as the one that was started. Nothing is started or stopped.
+   */
+  reclaimSessionServices(): Promise<{ reclaimed: string[]; left: Array<{ name: string; reason: string }> }>;
   stopOwned(name: string): Promise<{ stopped: boolean; reason?: string }>;
   cleanupOrphans(options?: { killOrphans?: boolean }): Promise<CleanupResult>;
   reconcile(): { reused: string[]; stale: string[] };
@@ -264,8 +278,8 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
     } catch { return []; }
   }
 
-  function saveRegistry(records: ManagedServiceRecord[]): void {
-    try { writeFileFn(registryPath, JSON.stringify(records, null, 2)); } catch { /* best effort */ }
+  function saveRegistry(records: ManagedServiceRecord[]): boolean {
+    try { writeFileFn(registryPath, JSON.stringify(records, null, 2)); return true; } catch { return false; }
   }
 
   let records: ManagedServiceRecord[] = loadRegistry();
@@ -299,12 +313,15 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
   };
 
   /** After an awaited check: re-read the registry and change the record only if it is still the one that was checked. */
-  function updateIfSame(checked: ManagedServiceRecord, change: (current: ManagedServiceRecord) => void): void {
+  /** Returns whether the change is on disk. A change that returns false is not made and nothing is written. */
+  function updateIfSame(checked: ManagedServiceRecord, change: (current: ManagedServiceRecord) => void | false): boolean {
     refresh();
     const current = records.find((r) => sameRegistration(r, checked));
-    if (!current) return;
-    change(current);
-    saveRegistry(records);
+    if (!current) return false;
+    if (change(current) === false) return false;
+    if (saveRegistry(records)) return true;
+    refresh();
+    return false;
   }
 
   /** After awaited checks: drop exactly the registrations that were checked, keeping anything registered meanwhile. */
@@ -338,6 +355,18 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
     if (!rec.executable || !boot.executablePath || !samePath(rec.executable, boot.executablePath)) return false;
     return true;
   }
+  /** The lifetime trusted code recorded for this pid in this profile's ledger; nothing else is evidence of one. */
+  const lifetimeOf = (pid: number): ProcessLifetime | undefined => {
+    const entry = ownershipBoundary.ledger.get(pid);
+    if (!entry || entry.ownerToken !== ownershipToken || !entry.dataDir || !sameDataDir(entry.dataDir, dataDir)) return undefined;
+    return entry.lifetime;
+  };
+  /**
+   * May the bulk orphan sweep end this launch? Only a task launch, or a launch recorded before lifetimes existed.
+   * Session, persistent and any value this build does not know are kept.
+   */
+  const sweepEligible = (launch: OwnershipProvenance): boolean => launch.lifetime === undefined || launch.lifetime === 'task';
+  const sameLaunch = (a: OwnershipProvenance, b: OwnershipProvenance): boolean => JSON.stringify(a) === JSON.stringify(b);
   const SELF_REASON = 'this is the running Core itself; it stops through its own shutdown, never from here';
 
   const manager: PortProcessManager = {
@@ -465,7 +494,42 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
         spawnedAtMs: input.spawnedAtMs ?? null,
         executablePath: input.executablePath ?? null,
         source: input.source,
+        ...(input.lifetime ? { lifetime: input.lifetime } : {}),
       });
+    },
+    sessionServices() {
+      refresh();
+      const out: Array<{ name: string; port: number; pid: number }> = [];
+      for (const rec of records) {
+        if (!rec.ownedByPandesh || rec.pid === null || rec.pid === selfPid) continue;
+        if (lifetimeOf(rec.pid) !== 'session' || !isAliveFn(rec.pid)) continue;
+        out.push({ name: rec.name, port: rec.port, pid: rec.pid });
+      }
+      return out;
+    },
+    async reclaimSessionServices() {
+      refresh();
+      const reclaimed: string[] = [];
+      const left: Array<{ name: string; reason: string }> = [];
+      for (const rec of records.map((r) => ({ ...r }))) {
+        if (!rec.ownedByPandesh || rec.pid === null || rec.pid === selfPid) continue;
+        if ((rec.registeredByPid ?? null) === selfPid || lifetimeOf(rec.pid) !== 'session') continue;
+        if (!isOrphan(rec)) { left.push({ name: rec.name, reason: 'the Core that registered it is not confirmed gone' }); continue; }
+        if (!isAliveFn(rec.pid)) continue;
+        const verdict = await ownershipBoundary.verify(rec.pid, expectationOf(rec));
+        if (!verdict.verified) { left.push({ name: rec.name, reason: verdict.reason }); continue; }
+        // The check above was awaited. The record is changed only if it is still the registration that was checked,
+        // still registered by a Core that is gone, and still recorded as a session service.
+        let attempted = false;
+        const saved = updateIfSame(rec, (current) => {
+          if (current.pid === null || !isOrphan(current) || lifetimeOf(current.pid) !== 'session') return false;
+          current.registeredByPid = selfPid;
+          attempted = true;
+        });
+        if (saved) reclaimed.push(rec.name);
+        else left.push({ name: rec.name, reason: attempted ? 'the take-over could not be saved' : 'the registration changed while it was being checked' });
+      }
+      return { reclaimed, left };
     },
     async stopOwned(name: string) {
       refresh();
@@ -513,6 +577,13 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
           result.errors.push(`refused to kill ${rec.name} (pid ${rec.pid}): ${verdict.reason}`);
           continue;
         }
+        // Not for a bulk sweep. A persistent service is meant to outlive the Pandesh that started it. A session
+        // service whose Core is gone is waiting to be taken over by the next one, and a dead Core says nothing about
+        // work the service still has queued. Each can still be stopped by name.
+        // Decided from the launch record the verification itself used, never from a separate read: a ledger read
+        // that fails looks like "no record", and "no record" must not read as "no lifetime".
+        const launch = verdict.provenance;
+        if (!launch || !sweepEligible(launch)) { result.kept.push(rec.name); continue; }
         if (!isOrphan(rec)) { result.notOrphans.push(rec.name); continue; }
         // The boundary reads the process identity once more, which takes time: a new Core may register this same
         // live process meanwhile. So the last word is here, in the kill callback the boundary calls synchronously
@@ -526,6 +597,9 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
             refresh();
             const current = records.find((r) => sameRegistration(r, rec));
             if (!current || !isOrphan(current)) { changed = true; return false; }
+            // The launch record, read once more: it must be there, readable and exactly the one that was verified.
+            const fresh = ownershipBoundary.ledger.get(pid);
+            if (!fresh || !sameLaunch(fresh, launch) || !sweepEligible(fresh)) { changed = true; return false; }
             return killFn(pid);
           },
         });

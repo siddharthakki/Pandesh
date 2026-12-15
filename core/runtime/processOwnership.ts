@@ -57,6 +57,15 @@ export interface ProcessIdentitySnapshot {
  * makes a process "owned": a stored flag or a matching executable name is not
  * evidence.
  */
+/**
+ * How long a process Pandesh started is meant to live.
+ *   task:       released when the work it was started for completes, fails or is cancelled;
+ *   session:    belongs to the running Pandesh; the default for a supporting service;
+ *   persistent: keeps running independently of Pandesh, only by explicit choice.
+ * A record without one was written by an older build: nothing is ever stopped automatically on its account.
+ */
+export type ProcessLifetime = 'task' | 'session' | 'persistent';
+
 export interface OwnershipProvenance {
   pid: number;
   /** The token of the owner that recorded this launch. */
@@ -78,6 +87,8 @@ export interface OwnershipProvenance {
    * copied from started it". Absent on records written by Build 160 and earlier.
    */
   dataDir?: string;
+  /** Absent on records written before lifetimes were recorded. */
+  lifetime?: ProcessLifetime;
 }
 
 /** What the caller believes about the process it wants to terminate. */
@@ -479,6 +490,7 @@ export interface ProcessOwnershipBoundary {
     spawnedAtMs?: number | null;
     executablePath?: string | null;
     source: string;
+    lifetime?: ProcessLifetime;
   }): OwnershipProvenance;
   /** Verifies ownership without terminating anything. */
   verify(pid: number, expectation?: Partial<OwnershipExpectation>): Promise<OwnershipVerdict>;
@@ -510,6 +522,7 @@ export function createProcessOwnershipBoundary(
         recordedAt: new Date(now()).toISOString(),
         source: input.source,
         dataDir: options.dataDir,
+        ...(input.lifetime ? { lifetime: input.lifetime } : {}),
       };
       return ledger.record(provenance);
     },

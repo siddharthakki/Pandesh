@@ -122,7 +122,8 @@ export class OpenWakeWordEngine {
       throw new Error(probe.blocker || 'wake word unavailable');
     }
     const engine = new OpenWakeWordEngine(productRoot);
-    await engine.start();
+    // The worker is spawned before it is ready: one that never becomes ready must not be left running.
+    try { await engine.start(); } catch (err) { engine.dispose(); throw err; }
     return engine;
   }
 
