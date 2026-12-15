@@ -47,7 +47,7 @@ describe('spoken status and the loading line', () => {
   });
   it('rounds long numbers for speech and says configured context as such', async () => {
     expect(spokenNumber(65_536)).toBe('66 thousand'); expect(spokenNumber(1500)).toBe('1,500');
-    expect(await new ModelVoiceFlow(base()).describe()).toBe("I'm using Qwen4 on Strata: on Strata, loaded, 33 thousand tokens of context (configured), cannot see images.");
+    expect(await new ModelVoiceFlow(base()).describe()).toBe("I'm using Qwen4 on Strata: on Strata, the engine reports it loaded, 33 thousand tokens of context (configured), cannot see images.");
   });
   it('"how much memory is free" speaks GPU and RAM; a CPU-only PC says so, no error', async () => {
     expect(parseJarvisCommand('how much memory is free')).toEqual({ kind: 'resource_status' });
