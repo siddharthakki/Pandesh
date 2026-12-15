@@ -9,7 +9,10 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { CuaDriverClient, createOperatorCapabilityAdapter, resolveCuaDriverBin } from '../runtime/operatorCapability';
 
 const bin = resolveCuaDriverBin();
-const live = process.env.PANDESH_LIVE_OPERATOR === '1' && process.platform === 'win32' && bin !== null;
+// Owner directive 2026-12-15 (CU-7): no live computer-use runs on the owner's active desktop. These run only on an
+// isolated desktop (a VM or a separate Windows session), declared with CU_ISOLATED_DESKTOP=1.
+const isolatedDesktop = process.env.CU_ISOLATED_DESKTOP === '1';
+const live = isolatedDesktop && process.env.PANDESH_LIVE_OPERATOR === '1' && process.platform === 'win32' && bin !== null;
 
 describe.skipIf(!live)('live: Calculator through the private cua-driver', () => {
   const driver = new CuaDriverClient(bin!);

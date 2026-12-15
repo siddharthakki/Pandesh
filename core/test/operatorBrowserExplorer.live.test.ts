@@ -13,7 +13,10 @@ import { CuaDriverClient, TEST_CHROME_FLAGS, createOperatorCapabilityAdapter, re
 const bin = resolveCuaDriverBin();
 const ws = process.env.PANDESH_LIVE_WORKSPACE ?? '';
 const site = process.env.PANDESH_LIVE_SITE ?? '';
-const live = process.env.PANDESH_LIVE_BROWSER_EXPLORER === '1' && process.platform === 'win32' && bin !== null && !!ws && !!site;
+// Owner directive 2026-12-15 (CU-7): no live computer-use runs on the owner's active desktop. These run only on an
+// isolated desktop (a VM or a separate Windows session), declared with CU_ISOLATED_DESKTOP=1.
+const isolatedDesktop = process.env.CU_ISOLATED_DESKTOP === '1';
+const live = isolatedDesktop && process.env.PANDESH_LIVE_BROWSER_EXPLORER === '1' && process.platform === 'win32' && bin !== null && !!ws && !!site;
 
 describe.skipIf(!live)('live: File Explorer and test-profile Chrome through the operator', () => {
   const driver = new CuaDriverClient(bin!);
@@ -37,9 +40,12 @@ describe.skipIf(!live)('live: File Explorer and test-profile Chrome through the 
     expect(opened.status).toBe('succeeded');
     const wrong = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'click', role: 'listitem', name: 'quarterly-report-2026-Q4.csv' }] }), ctx);
     expect(wrong.output).toMatch(/opens it; use \{action: "select"/);
-    const sel = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'select', name: 'quarterly-report-2026-Q4.csv' }, { action: 'click', role: 'button', name: 'Copy' }] }), ctx);
-    console.log('[live] select+copy:', sel.output.slice(0, 400));
+    const sel = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'select', name: 'quarterly-report-2026-Q4.csv' }] }), ctx);
     expect(sel.status).toBe('succeeded');
+    // CU-4: no clipboard (Copy / Paste are refused); the shell copies the file.
+    const copied = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'copy_to', name: 'quarterly-report-2026-Q4.csv', text: archive }] }), ctx);
+    console.log('[live] copy_to:', copied.output.slice(0, 400));
+    expect(copied.status).toBe('succeeded');
     // Enter after the Address Bar went to the selected file and opened it in Excel (live run 2026-12-13): refused; open_folder.
     const enter = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'set_value', role: 'edit', name: 'Address Bar', text: archive }, { action: 'key', key: 'enter' }] }), ctx);
     expect(enter.output).toMatch(/open_folder/);
@@ -48,9 +54,7 @@ describe.skipIf(!live)('live: File Explorer and test-profile Chrome through the 
     const nav = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'open_folder', text: archive }] }), ctx);
     console.log('[live] open_folder:', nav.output.slice(0, 200));
     expect(nav.status).toBe('succeeded');
-    const paste = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'click', role: 'button', name: 'Paste' }] }), ctx);
-    expect(paste.status).toBe('succeeded');
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 500));
     const ren = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'rename', name: 'quarterly-report-2026-Q4.csv', text: 'q4-2026-final.csv' }] }), ctx);
     console.log('[live] rename:', ren.output.slice(0, 300));
     expect(ren.status).toBe('succeeded');

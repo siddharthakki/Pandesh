@@ -1,7 +1,7 @@
 /**
  * Live (opt-in, PANDESH_LIVE_EXPLORER=1, Windows, cua-driver): the computer-use evaluation's T04 shape (2026-12-15) in a
  * File Explorer window Pandesh opens itself on a test folder: New > Folder, rename the new folder (it is already being
- * renamed in place), go into it with open_folder, and move a file there with Cut / Paste. Needs PANDESH_LIVE_WORKSPACE (a
+ * renamed in place), go into it with open_folder, and move a file there with move_to (no clipboard). Needs PANDESH_LIVE_WORKSPACE (a
  * test folder; this test makes and removes its own "organize" folder inside it). The window it opens is closed at the end.
  */
 import * as fs from 'node:fs';
@@ -11,7 +11,10 @@ import { CuaDriverClient, createOperatorCapabilityAdapter, resolveCuaDriverBin }
 
 const bin = resolveCuaDriverBin();
 const ws = process.env.PANDESH_LIVE_WORKSPACE ?? '';
-const live = process.env.PANDESH_LIVE_EXPLORER === '1' && process.platform === 'win32' && bin !== null && !!ws;
+// Owner directive 2026-12-15 (CU-7): no live computer-use runs on the owner's active desktop. These run only on an
+// isolated desktop (a VM or a separate Windows session), declared with CU_ISOLATED_DESKTOP=1.
+const isolatedDesktop = process.env.CU_ISOLATED_DESKTOP === '1';
+const live = isolatedDesktop && process.env.PANDESH_LIVE_EXPLORER === '1' && process.platform === 'win32' && bin !== null && !!ws;
 
 describe.skipIf(!live)('live: File Explorer folders through the operator (evaluation T04)', () => {
   const driver = new CuaDriverClient(bin!);
@@ -38,14 +41,15 @@ describe.skipIf(!live)('live: File Explorer folders through the operator (evalua
     console.log('[live] rename in place:', ren.output.split('What the window')[0]);
     expect(ren.status).toBe('succeeded');
     expect(fs.statSync(path.join(root, 'text')).isDirectory()).toBe(true);
-    const cut = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'select', name: 'a.txt' }, { action: 'click', role: 'button', name: 'Cut' }] }), ctx);
-    console.log('[live] select+cut:', cut.output.split('What the window')[0]);
-    expect(cut.status).toBe('succeeded');
+    // CU-4: no clipboard; the shell moves the file.
+    const sel = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'select', name: 'a.txt' }] }), ctx);
+    expect(sel.status).toBe('succeeded');
+    const mv = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'move_to', name: 'a.txt', text: path.join(root, 'text') }] }), ctx);
+    console.log('[live] move_to:', mv.output.split('What the window')[0]);
+    expect(mv.status).toBe('succeeded');
     const into = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'open_folder', text: path.join(root, 'text') }] }), ctx);
     console.log('[live] open_folder:', into.output.split('What the window')[0]);
     expect(into.status).toBe('succeeded');
-    const paste = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'click', role: 'button', name: 'Paste' }] }), ctx);
-    expect(paste.status).toBe('succeeded');
     for (let i = 0; i < 20 && !fs.existsSync(path.join(root, 'text', 'a.txt')); i++) await new Promise((r) => setTimeout(r, 250));
     expect(fs.readFileSync(path.join(root, 'text', 'a.txt'), 'utf8')).toBe('alpha');
     expect(fs.existsSync(path.join(root, 'a.txt'))).toBe(false);

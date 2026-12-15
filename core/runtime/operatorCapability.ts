@@ -29,7 +29,7 @@ import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
 import type { ImageInspector } from './localVisionInspector';
 import { changedFraction, checkLooksLike, decodePng, locateTarget } from './visualTarget';
-import { CONSEQUENTIAL_CONTROL, OperatorControl, PASSWORD_REFUSAL, PAUSED_BY_USER, STOPPED_BY_USER, chordRefusal, consequenceRefusal, operatorControl, systemBoundaryAppRefusal, systemBoundaryWindowRefusal, targetIsPassword, type TreeElementLite } from './operatorControl';
+import { CONSEQUENTIAL_CONTROL, clipboardRefusal, ownershipRefusal, OperatorControl, PASSWORD_REFUSAL, PAUSED_BY_USER, STOPPED_BY_USER, chordRefusal, consequenceRefusal, operatorControl, systemBoundaryAppRefusal, systemBoundaryWindowRefusal, targetIsPassword, type TreeElementLite } from './operatorControl';
 
 const CALL_TIMEOUT_MS = 30_000;
 const DRIVER_SESSION = 'pandesh';
@@ -189,7 +189,7 @@ export function operatorBypassRefusal(toolName: string, filePath: string, worksp
  */
 export function explorerRequestRefusal(toolName: string, args: Record<string, unknown>, requestText: string, calls: Array<{ tool: string; args?: unknown; status?: string }>): string | null {
   if (!/\b(?:file explorer|windows explorer|(?:in|use|using|with|through) (?:the )?explorer)\b/i.test(requestText)) return null;
-  const how = 'operate_open_app {app: "explorer", folder: "<full path of the folder>"}, then operate_act steps in that window: {action: "select", name: "<file>"}, click "Copy", {action: "open_folder", text: "<full path>"}, click "Paste", {action: "rename", name: "<file>", text: "<new name>"}';
+  const how = 'operate_open_app {app: "explorer", folder: "<full path of the folder>"}, then operate_act steps in that window: {action: "copy_to" or "move_to", name: "<file>", text: "<full path of the destination folder>"}, {action: "open_folder", text: "<full path>"}, {action: "rename", name: "<file>", text: "<new name>"}';
   if (toolName === 'open_app' && /explorer/i.test(String(args.name ?? args.app ?? ''))) return `NOT DONE (refused by Pandesh Core): open_app only launches File Explorer; Pandesh cannot work in that window. Use ${how}.`;
   if (/^(?:copy_file|move_file)$/.test(toolName) && !calls.some((c) => c.tool === 'operate_act' && c.status === 'completed' && /explorer/i.test(String((c.args as Record<string, unknown> | undefined)?.app ?? '')))) {
     return `NOT DONE (refused by Pandesh Core): the user asked for this to be done in File Explorer, where they can see it; ${toolName} is not that. Use ${how}.`;
@@ -222,8 +222,10 @@ export function routineStepRefusal(step: OperatorStep, windowTitle?: string): st
 /** Why a step may never run at all (null when it may run, through operate_act or operate_send). */
 export function forbiddenStepReason(step: OperatorStep): string | null {
   const name = `${String(step.name ?? '')} ${String(step.look ?? '')}`.trim();
+  const owned = ownershipRefusal(step) ?? clipboardRefusal(step);
+  if (owned) return owned;
   if (SECRET_FIELD.test(name)) return `"${name}" asks for a password, PIN, card number or CAPTCHA: Pandesh never fills those; ask the user to do it`;
-  if (!['click', 'type', 'set_value', 'key', 'hotkey', 'scroll', 'save_as', 'open_file', 'select', 'rename', 'open_folder'].includes(step.action)) return `unknown action "${step.action}" (use click, type, set_value, key, hotkey, scroll, save_as, open_file, or in File Explorer select, rename and open_folder; to draw, use operate_draw)`;
+  if (!['click', 'type', 'set_value', 'key', 'hotkey', 'scroll', 'save_as', 'open_file', 'select', 'rename', 'open_folder', 'copy_to', 'move_to'].includes(step.action)) return `unknown action "${step.action}" (use click, type, set_value, key, hotkey, scroll, save_as, open_file, or in File Explorer select, rename, open_folder, copy_to and move_to; to draw, use operate_draw)`;
   if (step.action === 'key' || step.action === 'hotkey') {
     const names = step.keys?.length ? step.keys : step.key !== undefined && /^[\^+%]./.test(step.key.trim()) ? shortcutKeys(step.key) : [String(step.key ?? step.text ?? '')];
     // The user's own Stop / Pause keys and the Windows launchers are never pressed by the model (checked first: a chord given as one string).
@@ -560,7 +562,7 @@ export class CuaDriverClient {
 }
 
 /** usersWindows: the app's windows that were already open before Pandesh launched it; they are never operated. */
-interface Grant { app: string; pid: number; exe: string; mainWindowId: number; usersWindows: Set<number>; hosted: boolean; lastUsed: number; folder?: string }
+interface Grant { app: string; pid: number; exe: string; mainWindowId: number; usersWindows: Set<number>; hosted: boolean; lastUsed: number; folder?: string; /** CU-6: the window also holds the user's restored tabs; only Pandesh's own tab is closed. */ sharedTabs?: boolean }
 
 export interface OperatorCapabilityOptions {
   dataDir?: string;
@@ -578,6 +580,19 @@ export interface OperatorCapabilityOptions {
   navigateExplorer?: (hwnd: number, folder: string) => Promise<boolean>;
   /** Makes the item with exactly this name the only selected one in that Explorer window (UIA Select); injected in tests. */
   selectOnlyInExplorer?: (hwnd: number, name: string) => Promise<boolean>;
+  /** Copies or moves one file or folder into a folder through the Windows shell (no clipboard); injected in tests. */
+  shellFileOp?: (op: 'copy' | 'move', source: string, destFolder: string) => Promise<boolean>;
+  /** Starts a new File Explorer window on a folder; injected in tests so no real Explorer opens. */
+  launchExplorer?: (folder: string) => void;
+}
+
+/** CU-4: the Windows shell's own copy engine (Folder.CopyHere / MoveHere): no clipboard; the caller has ruled out name clashes. */
+async function shellCopyOrMove(op: 'copy' | 'move', source: string, destFolder: string): Promise<boolean> {
+  if (process.platform !== 'win32') return false;
+  const q = (v: string) => `'${v.replace(/'/g, "''")}'`;
+  // 4 = no progress window, 1024 = no error window (a failure is found by the check on disk), 512 = no folder-create prompt.
+  const ps = `$ErrorActionPreference='Stop'; $d = (New-Object -ComObject Shell.Application).Namespace(${q(destFolder)}); if (-not $d) { 'nodest' } else { $d.${op === 'move' ? 'MoveHere' : 'CopyHere'}(${q(source)}, 1540); 'ok' }`;
+  return /\bok\b/.test(await runPowerShell(ps, 60_000));
 }
 
 function runPowerShell(ps: string, timeoutMs = 15_000): Promise<string> {
@@ -802,6 +817,8 @@ export function describeStep(s: OperatorStep): string {
     case 'select': return `select "${s.name ?? s.text ?? ''}"`;
     case 'rename': return `rename "${s.name ?? ''}" to "${s.text ?? ''}"`;
     case 'open_folder': return `go to folder ${String(s.text ?? '')}`;
+    case 'copy_to': return `copy "${s.name ?? ''}" to ${String(s.text ?? '')}`;
+    case 'move_to': return `move "${s.name ?? ''}" to ${String(s.text ?? '')}`;
     case 'hotkey': return `press ${(s.keys ?? []).join('+')}`;
     case 'scroll': return `scroll ${s.direction ?? 'down'}`;
     case 'save_as': return `save as ${String(s.text ?? '')}`;
@@ -966,6 +983,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // 2026-12-09: "open notepad and type how are you" gave up here every time Notepad restored earlier tabs. The launched
     // window is new with this launch, so a new blank tab in it (ctrl+N) is a fresh document; the user's restored tabs are
     // never touched. Only when the window then shows an untitled document is it operated.
+    // CU-6 (owner directive 2026-12-15): the launched window came up showing the user's restored documents; whatever tab
+    // Pandesh then gets in it, the window is shared with the user's tabs and is never closed as a whole.
+    const restoredTabs = !freshDocumentTitle(String(main.title ?? ''), app);
     if (!freshDocumentTitle(String(main.title ?? ''), app)) {
       const tab = await driver!.call('run_steps', { pid, window_id: main.window_id, steps: [{ tool: 'hotkey', args: { keys: ['ctrl', 'n'] } }] }, ctx?.signal);
       if (!tab.isError && tab.structured.ok !== false) {
@@ -999,7 +1019,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       return failure(`${app} opened with your own documents ("${String(main.title ?? '')}"), which Pandesh does not operate. Close ${app}'s restored documents (or turn off "reopen previous files" in ${app}), then ask again`, 'operator_user_documents');
     }
     const hosted = /^applicationframehost(?:\.exe)?$/i.test(exe);
-    grantsFor(ctx?.correlationId ?? 'default').set(appKey(app), { app, pid, exe, mainWindowId: Number(main.window_id), usersWindows: before, hosted, lastUsed: now() });
+    grantsFor(ctx?.correlationId ?? 'default').set(appKey(app), { app, pid, exe, mainWindowId: Number(main.window_id), usersWindows: before, hosted, lastUsed: now(), ...(restoredTabs ? { sharedTabs: true } : {}) });
     fs.mkdirSync(sandbox, { recursive: true });
     return {
       status: 'succeeded', exitCode: 0, resultCategory: 'operator_app_opened',
@@ -1021,8 +1041,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (!fs.existsSync(full) || !fs.statSync(full).isDirectory()) return failure(`"${full}" is not an existing folder`, 'invalid_arguments');
     const listExplorer = async () => ((await driver!.call('list_windows', { app: 'explorer' }, ctx?.signal)).structured.windows ?? []) as WindowRow[];
     const before = new Set((await listExplorer()).map((w) => Number(w.window_id)));
-    const child = spawn('explorer.exe', [full], { detached: true, stdio: 'ignore', windowsHide: false, env: createSanitizedChildEnvironment() });
-    child.on('error', () => undefined); child.unref();
+    if (options.launchExplorer) options.launchExplorer(full);
+    else { const child = spawn('explorer.exe', [full], { detached: true, stdio: 'ignore', windowsHide: false, env: createSanitizedChildEnvironment() }); child.on('error', () => undefined); child.unref(); }
     const want = `${path.basename(full)} - File Explorer`.toLowerCase();
     let win: WindowRow | undefined;
     for (let i = 0; i < 30 && !win; i++) { await new Promise((r) => setTimeout(r, 300)); win = (await listExplorer()).find((w) => !before.has(Number(w.window_id)) && String(w.title ?? '').toLowerCase() === want); }
@@ -1032,7 +1052,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     await showIfMinimized(Number(win.pid), Number(win.window_id), ctx?.signal);
     const others = new Set((await windowsOf(Number(win.pid), ctx?.signal)).map((w) => Number(w.window_id)).filter((id) => id !== Number(win!.window_id)));
     grantsFor(ctx?.correlationId ?? 'default').set('explorer', { app: 'explorer', pid: Number(win.pid), exe: 'explorer.exe', mainWindowId: Number(win.window_id), usersWindows: new Set([...before, ...others]), hosted: false, lastUsed: now(), folder: full });
-    return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_app_opened', output: `Opened File Explorer on ${full} (window "${String(win.title ?? '')}"). Read it with operate_read {app: "explorer"}. Steps: {action: "select", name: "<file name>"} selects one file without opening it; then click "Copy", go to another folder with {action: "open_folder", text: "<full path>"} and click "Paste"; {action: "rename", name: "<file name>", text: "<new name>"} renames it. A plain click on a file would open it and is refused.`, normalizedArguments: { app: 'explorer', folder: full, pid: Number(win.pid) } };
+    return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_app_opened', output: `Opened File Explorer on ${full} (window "${String(win.title ?? '')}"). Read it with operate_read {app: "explorer"}. Steps: {action: "move_to" or "copy_to", name: "<file or folder name here>", text: "<full path of the destination folder>"} moves or copies it (no clipboard); {action: "open_folder", text: "<full path>"} shows another folder; {action: "rename", name: "<file name>", text: "<new name>"} renames it; {action: "select", name: "<file name>"} selects one file without opening it. New > Folder makes a folder (then rename "New folder"). A plain click on a file would open it and is refused. Pandesh never uses the clipboard.`, normalizedArguments: { app: 'explorer', folder: full, pid: Number(win.pid) } };
   }
 
   /** Explorer remembers a folder's last window state and may minimize the window just after it appears; a minimized window
@@ -1409,13 +1429,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   async function runActSteps(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean, g: Exclude<ReturnType<typeof grantOf>, string>, rawSteps: Array<Record<string, unknown>>, startEpoch: number, held: { mods: string[] }): Promise<ToolExecutionResult> {
     const parsed = collapseSaveShortcuts(stepsOf((call.arguments as Record<string, unknown>)?.steps));
     // In File Explorer, copy / cut / paste are its toolbar buttons (chat run 2026-12-13: {action: "paste"} was refused as unknown).
-    const steps = isExplorerWindow(g) ? parsed.map((st) => (/^(?:copy|cut|paste)$/i.test(st.action) ? { ...st, action: 'click', role: 'button', name: st.action[0].toUpperCase() + st.action.slice(1).toLowerCase() } as OperatorStep : st)) : parsed;
+    const steps = parsed;
     if (steps.length === 0) return failure('steps is empty', 'invalid_arguments');
     if (steps.length > MAX_STEPS) return failure(`at most ${MAX_STEPS} steps per call`, 'invalid_arguments');
     const roots = [sandbox, ...(ctx?.cwd ? [ctx.cwd] : [])];
     for (const s of steps) {
       const forbidden = forbiddenStepReason(s);
       if (forbidden) return failure(forbidden, 'operator_step_forbidden');
+      if (g.sharedTabs && s.action === 'click' && /^(?:close|close window|schlie(?:ß|ss)en|fenster schlie(?:ß|ss)en)$/i.test(String(s.name ?? '').trim())) {
+        return failure(`this ${g.app} window also holds the user's own restored tabs, so Pandesh never closes the whole window (with or without a card). Close only Pandesh's own document: click its tab's "Close tab" button (or press ctrl+w while Pandesh's tab is the active one)`, 'operator_step_forbidden');
+      }
       if (!sending) {
         const refusal = routineStepRefusal(s);
         // The same carry as in Chrome (mission-pkg16): the values this refused call would have typed go into the send.
@@ -1497,6 +1520,28 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       // 2026-12-13: set_value on it, then Enter, opened the selected CSV in Excel): folders are changed with open_folder.
       if (isExplorerWindow(g) && ((steps[i].action === 'key' && /^\{?(?:enter|return)\}?$/i.test(String(steps[i].key ?? '').trim())) || ((steps[i].action === 'set_value' || steps[i].action === 'type') && /address/i.test(String(steps[i].name ?? ''))))) {
         lines.push(`FAILED: ${describeStep(steps[i])} — in File Explorer, go to another folder with ONE step {action: "open_folder", text: "<full path>"} (Enter here would open the selected file)`); ok = false; break;
+      }
+      if (isExplorerWindow(g) && (steps[i].action === 'copy_to' || steps[i].action === 'move_to')) {
+        const st = steps[i];
+        const op = st.action === 'move_to' ? 'move' : 'copy';
+        const here = g.folder ? path.resolve(g.folder) : '';
+        const name = String(st.name ?? '').trim();
+        const dest = path.resolve(String(st.text ?? '').trim() || '.');
+        const roots = [sandbox, ...(ctx?.cwd ? [ctx.cwd] : [])].map((r) => path.resolve(r).toLowerCase());
+        const inside = (p: string) => roots.some((r) => p.toLowerCase() === r || p.toLowerCase().startsWith(r + path.sep));
+        const source = here && name ? path.join(here, name) : '';
+        if (!name || /[\\/]/.test(name) || !source || !fs.existsSync(source)) { lines.push(`FAILED: ${describeStep(st)} — no file or folder named "${name}" in ${here || 'this window'} (give the name as File Explorer lists it)`); ok = false; break; }
+        if (!path.isAbsolute(String(st.text ?? '').trim()) || !inside(dest) || !inside(source)) { lines.push(`FAILED: ${describeStep(st)} — files are copied or moved only inside ${roots.join(' or ')}`); ok = false; break; }
+        if (!fs.existsSync(dest) || !fs.statSync(dest).isDirectory()) { lines.push(`FAILED: ${describeStep(st)} — "${dest}" is not an existing folder`); ok = false; break; }
+        const target = path.join(dest, path.basename(source));
+        if (path.resolve(target).toLowerCase() === path.resolve(source).toLowerCase() || (fs.statSync(source).isDirectory() && (dest.toLowerCase() + path.sep).startsWith(source.toLowerCase() + path.sep))) { lines.push(`FAILED: ${describeStep(st)} — "${name}" cannot go into itself`); ok = false; break; }
+        if (fs.existsSync(target)) { lines.push(`FAILED: ${describeStep(st)} — "${path.basename(source)}" already exists in ${dest}; nothing was replaced`); ok = false; break; }
+        await (options.shellFileOp ?? shellCopyOrMove)(op, source, dest).catch(() => false);
+        let arrived = false;
+        for (let k = 0; k < 40 && !arrived; k++) { arrived = fs.existsSync(target) && (op === 'copy' || !fs.existsSync(source)); if (!arrived) await new Promise((res) => setTimeout(res, 250)); }
+        if (!arrived) { lines.push(`FAILED: ${describeStep(st)} — ${target} is not there${op === 'move' && fs.existsSync(source) ? ` and ${name} is still in ${here}` : ''}`); ok = false; break; }
+        lines.push(`done: ${op === 'move' ? 'moved' : 'copied'} "${name}" to ${dest} (checked on disk${op === 'move' ? `; it is no longer in ${here}` : ''}; the clipboard was not used)`);
+        continue;
       }
       if (isExplorerWindow(g) && steps[i].action === 'open_folder') {
         const st = steps[i];
@@ -2387,6 +2432,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     ],
     // Opening an app or a site in the user's Chrome, and sending, ask the user; reading and routine steps do not.
     classify: (toolName) => (['operate_open_app', 'operate_send', 'operate_browser_open', 'operate_browser_send'].includes(toolName) ? 'consequential' : 'read_only'),
+    // Owner directive 2026-12-15 (CU-1, CU-3): a step that is never run gets no card (a card cannot override ownership).
+    precheck: (toolName, args) => {
+      if (toolName !== 'operate_send' && toolName !== 'operate_act') return null;
+      for (const st of stepsOf((args as Record<string, unknown>)?.steps)) { const why = ownershipRefusal(st) ?? clipboardRefusal(st); if (why) return `NOT DONE: ${why}.`; }
+      return null;
+    },
     health: () => ({
       state: process.platform === 'win32' && driver ? 'available' : 'unavailable',
       reason: process.platform !== 'win32' ? 'Windows only' : driver ? undefined : 'cua-driver is not installed (set KARKEDIKHA_CUA_DRIVER_BIN)',

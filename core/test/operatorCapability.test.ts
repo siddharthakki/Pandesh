@@ -284,6 +284,13 @@ describe('operating Windows apps through cua-driver (task 15)', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe('');
     expect(r.output).toMatch(/Pandesh's own empty file/);
     expect((await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'Hello' }] }), ctx() as never)).status).toBe('succeeded');
+    // CU-6: the window also holds the user's restored tabs: never closed as a whole, with or without a card.
+    for (const tool of ['operate_act', 'operate_send']) {
+      const shut = await a.run(call(tool, { app: 'notepad', steps: [{ action: 'click', role: 'button', name: 'Close' }] }), ctx() as never);
+      expect(shut.resultCategory, tool).toBe('operator_step_forbidden');
+      expect(shut.output).toMatch(/Close tab/);
+    }
+    expect((await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', role: 'button', name: 'Close tab' }] }), ctx() as never)).status).toBe('succeeded');
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
@@ -629,16 +636,87 @@ describe('consequence gate (D-CU-09)', () => {
     expect(routineStepRefusal({ action: 'click', name: 'Yes' }, 'Confirm Save As')).toMatch(/operate_send/);
   });
 
-  it('operate_act refuses a Don\'t save click; operate_send is a consequential tool, so the user gets a card', async () => {
+  // Owner directive 2026-12-15 (CU-1, CU-3): a card does not override ownership or unsaved work.
+  it("Don't save, Discard, Exit, Close all, Ctrl+Q and Alt+F4 never run, not even through operate_send (approved card)", async () => {
     const d = scriptedDriver();
     const { a, c } = await openNotepad(d, new OperatorControl(), 'cons-1');
-    const r = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: "Don't save" }] }), c);
-    expect(r.status).toBe('failed');
-    expect(r.output).toMatch(/call operate_send/);
+    for (const tool of ['operate_act', 'operate_send']) {
+      for (const step of [{ action: 'click', name: "Don't save" }, { action: 'click', name: 'Discard changes' }, { action: 'click', name: 'Nicht speichern' }, { action: 'click', look: 'the Close without saving button' },
+        { action: 'click', name: 'Exit' }, { action: 'click', name: 'Close all' }, { action: 'click', name: 'Quit Paint' }, { action: 'hotkey', keys: ['ctrl', 'q'] }, { action: 'hotkey', keys: ['alt', 'f4'] }, { action: 'key', key: '{alt}' } ].slice(0, 9)) {
+        const r = await a.run(call(tool, { app: 'notepad', steps: [step] }), c);
+        expect(r.status, `${tool} ${JSON.stringify(step)}`).toBe('failed');
+        expect(r.resultCategory, `${tool} ${JSON.stringify(step)}`).toBe('operator_step_forbidden');
+        expect(r.output).toMatch(/never/);
+      }
+    }
     expect(runSteps(d)).toHaveLength(0);
+    // No card is ever shown for them: precheck refuses before the approval (capabilityDispatch calls it first).
+    expect(a.precheck!('operate_send', { app: 'notepad', steps: [{ action: 'click', name: "Don't save" }] })).toMatch(/never/);
+    expect(a.precheck!('operate_send', { app: 'notepad', steps: [{ action: 'click', name: 'Save' }, { action: 'hotkey', keys: ['ctrl', 'q'] }] })).toMatch(/Ctrl\+Q/);
+    expect(a.precheck!('operate_send', { app: 'notepad', steps: [{ action: 'click', name: 'Send' }] })).toBeNull();
+    // A card still decides what may be consequential but is the user's own: Overwrite goes to operate_send.
+    expect((await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'Overwrite' }] }), c)).output).toMatch(/operate_send/);
     expect(a.classify('operate_send')).toBe('consequential');
     const ok = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'click', name: 'Save' }] }), c);
     expect(ok.status).toBe('succeeded');
+  });
+});
+
+// Owner directive 2026-12-15 (CU-4): the clipboard holds the user's own content; the operator never reads or writes it.
+describe('clipboard (CU-4) and File Explorer copy_to / move_to', () => {
+  it('Copy, Cut, Paste and the copy / cut / paste shortcuts never run, through operate_act or operate_send', () => {
+    for (const step of [{ action: 'click', name: 'Copy' }, { action: 'click', name: 'Paste' }, { action: 'click', name: 'Cut' }, { action: 'click', name: 'Einfügen' }, { action: 'copy' }, { action: 'paste' },
+      { action: 'hotkey', keys: ['ctrl', 'c'] }, { action: 'hotkey', keys: ['ctrl', 'v'] }, { action: 'hotkey', keys: ['ctrl', 'x'] }, { action: 'hotkey', keys: ['shift', 'insert'] }]) {
+      expect(forbiddenStepReason(step as never), JSON.stringify(step)).toMatch(/does not use the clipboard/);
+    }
+    for (const step of [{ action: 'click', name: 'Copy path to the folder' }, { action: 'hotkey', keys: ['ctrl', 's'] }, { action: 'type', text: 'copy and paste are words' }]) {
+      expect(forbiddenStepReason(step as never), JSON.stringify(step)).toBeNull();
+    }
+  });
+
+  function explorerFake(folderTitle: string) {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    let shown = false;
+    const win = { window_id: 901, pid: 777, app_name: 'explorer.exe', title: folderTitle, z_index: 1 };
+    return {
+      calls,
+      launch: () => { shown = true; },
+      stop: () => undefined,
+      call: async (name: string, args: Record<string, unknown>) => {
+        calls.push({ name, args });
+        if (name === 'list_windows') return { text: '', structured: { windows: shown ? [win] : [] }, isError: false };
+        if (name === 'get_window_state') return { text: '', structured: { tree_markdown: '- List "Items View"', elements: [] }, isError: false };
+        return { text: '', structured: { ok: true }, isError: false };
+      },
+    };
+  }
+
+  it('move_to and copy_to go through the shell file operation, are checked on disk, and never replace a file', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'op-move-'));
+    const src = path.join(ws, 'organize'); fs.mkdirSync(path.join(src, 'text'), { recursive: true });
+    fs.writeFileSync(path.join(src, 'a.txt'), 'alpha'); fs.writeFileSync(path.join(src, 'b.txt'), 'beta');
+    fs.writeFileSync(path.join(src, 'text', 'b.txt'), 'already there');
+    const d = explorerFake('organize - File Explorer');
+    const ops: string[] = [];
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: ws, launchExplorer: d.launch,
+      shellFileOp: async (op, source, dest) => { ops.push(`${op} ${path.basename(source)}`); if (op === 'move') fs.renameSync(source, path.join(dest, path.basename(source))); else fs.copyFileSync(source, path.join(dest, path.basename(source))); return true; } });
+    const c = { cwd: ws, correlationId: 'mv-1' } as never;
+    expect((await a.run(call('operate_open_app', { app: 'explorer', folder: src }), c)).status).toBe('succeeded');
+    const moved = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'move_to', name: 'a.txt', text: path.join(src, 'text') }] }), c);
+    expect(moved.status).toBe('succeeded');
+    expect(moved.output).toMatch(/moved "a.txt".*clipboard was not used/);
+    expect(fs.readFileSync(path.join(src, 'text', 'a.txt'), 'utf8')).toBe('alpha');
+    expect(fs.existsSync(path.join(src, 'a.txt'))).toBe(false);
+    // A file of the same name in the destination is never replaced: refused before anything runs.
+    const clash = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'copy_to', name: 'b.txt', text: path.join(src, 'text') }] }), c);
+    expect(clash.status).toBe('failed');
+    expect(clash.output).toMatch(/already exists.*nothing was replaced/);
+    expect(fs.readFileSync(path.join(src, 'text', 'b.txt'), 'utf8')).toBe('already there');
+    // Outside the allowed folders: refused.
+    const out = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'copy_to', name: 'b.txt', text: os.tmpdir() }] }), c);
+    expect(out.output).toMatch(/only inside/);
+    expect(ops).toEqual(['move a.txt']);
+    fs.rmSync(ws, { recursive: true, force: true });
   });
 });
 
