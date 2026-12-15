@@ -75,6 +75,8 @@ function fakeShop(opts: { dropsUploader?: boolean } = {}) {
   const ok = (structured: Record<string, unknown>, text = '') => ({ text, structured, isError: false });
   return {
     posts, calls,
+    // CU-5: Pandesh starts its own Chrome (own profile); the fake "starts" it by adding the new tab.
+    launchChrome: (_exe: string, args: string[]) => { calls.push({ name: 'launch_chrome', args: { args } }); tabs.push({ tab_id: 'T1', url: `${site}/upload`, title: 'Upload a report' }); },
     stop: () => undefined,
     call: async (name: string, args: Record<string, unknown>) => {
       calls.push({ name, args });
@@ -108,13 +110,23 @@ describe.skipIf(!chromeInstalled || !!process.env.PANDESH_OPERATOR_CHROME_PROFIL
     const file = path.join(ws, 'q4-2026-final.csv');
     fs.writeFileSync(file, 'region,total\nnorth,20000\n');
     const driver = fakeShop(opts);
-    const a = createOperatorCapabilityAdapter({ driver: driver as never, dataDir: ws });
+    const a = createOperatorCapabilityAdapter({ driver: driver as never, dataDir: ws, launchChrome: driver.launchChrome, chromePids: () => [99] });
     const ctx = { cwd: ws, correlationId: `carry-${Math.random()}` } as never;
     const run = (name: string, args: Record<string, unknown>) => a.run({ id: name, name, arguments: args } as never, ctx);
     expect((await run('operate_browser_open', { url: 'http://127.0.0.1:8765/upload' })).status).toBe('succeeded');
     expect((await run('operate_browser_read', {})).output).toContain('Uploader name');
-    return { driver, file, run };
+    return { driver, file, run, ws };
   };
+
+  // Owner directive 2026-12-15 (CU-5): browser work never happens in the user's own Chrome profile.
+  it("CU-5: Pandesh's Chrome runs only on its own profile; the user's Chrome is never launched or used", async () => {
+    const { driver, ws } = await setup();
+    const launches = driver.calls.filter((c) => c.name === 'launch_chrome').map((c) => (c.args.args as string[]));
+    expect(launches).toHaveLength(1);
+    expect(launches[0][0]).toBe(`--user-data-dir=${path.join(ws, 'operator-chrome-profile')}`);
+    expect(driver.calls.some((c) => c.name === 'launch_app')).toBe(false);
+    expect(driver.calls.some((c) => c.name === 'list_windows' && c.args.app === 'chrome')).toBe(false);
+  });
 
   it('a send that drops the refused call\'s uploader name is not sent; with it, the receipt is checked and shows it', async () => {
     const { driver, file, run } = await setup();

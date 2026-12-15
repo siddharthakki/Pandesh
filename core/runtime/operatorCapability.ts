@@ -584,6 +584,10 @@ export interface OperatorCapabilityOptions {
   shellFileOp?: (op: 'copy' | 'move', source: string, destFolder: string) => Promise<boolean>;
   /** Starts a new File Explorer window on a folder; injected in tests so no real Explorer opens. */
   launchExplorer?: (folder: string) => void;
+  /** Starts Pandesh's own Chrome (always with its own --user-data-dir); injected in tests so no real Chrome starts. */
+  launchChrome?: (exe: string, args: string[]) => void;
+  /** The main processes of the Chrome running on this profile; injected in tests. */
+  chromePids?: (profile: string) => number[];
 }
 
 /** CU-4: the Windows shell's own copy engine (Folder.CopyHere / MoveHere): no clipboard; the caller has ruled out name clashes. */
@@ -1904,8 +1908,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   }
 
   // ---- Chrome (opt-in per site): only tabs Pandesh opened, or that opened from Pandesh's own tab; never the user's other tabs. ----
-  // Test runs (PANDESH_OPERATOR_CHROME_PROFILE, set only by the scratch launcher) use a separate Chrome profile that Pandesh
-  // starts itself, so the user's own Chrome is never touched; production uses the user's running Chrome, signed in as them.
+  // Chrome runs on a separate profile that Pandesh starts itself, so the user's own Chrome (their tabs, logins and history) is
+  // never touched. Owner directive 2026-12-15 (CU-5): this holds in production too; until then production used the user's
+  // running Chrome, signed in as them. Test runs set PANDESH_OPERATOR_CHROME_PROFILE (scratch launcher); otherwise the profile
+  // is Pandesh's own, in its data folder.
   // The driver mints new target and tab ids on every bind of a window, and earlier ids stay valid (checked 2026-12-13), so
   // each of Pandesh's tabs keeps the ids it was found with, and a new tab is told apart by comparing the window's tab list
   // with the last one (others = the addresses of the tabs that are not Pandesh's).
@@ -1920,7 +1926,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     duckduckgo: 'https://duckduckgo.com/?q=',
   };
   const CHROME_EXE = ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'];
-  const testProfile = (): string | null => { const p = process.env.PANDESH_OPERATOR_CHROME_PROFILE?.trim(); return p && path.isAbsolute(p) ? p : null; };
+  const testProfile = (): string => { const p = process.env.PANDESH_OPERATOR_CHROME_PROFILE?.trim(); return p && path.isAbsolute(p) ? p : path.join(options.dataDir ?? process.cwd(), 'operator-chrome-profile'); };
 
   /** One line per element that has a name or value: `[p1:12] link "Title" -> href`. Nameless containers are skipped. */
   function outlineLines(structured: Record<string, unknown>, labels: Map<string, string>, seen = new Set<string>(), fields?: Map<string, { name: string; value: string }>, roles?: Map<string, string>, links?: Map<string, string>, fileInputs?: Map<string, string>): string[] {
@@ -1968,6 +1974,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
 
   /** The main process of the test Chrome (its command line names the test profile and it is not a child "--type=" process). */
   function testChromePids(profile: string): number[] {
+    if (options.chromePids) return options.chromePids(profile);
     if (process.platform !== 'win32') return [];
     const ps = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${profile.replace(/'/g, "''")}') -and -not $_.CommandLine.Contains('--type=') } | ForEach-Object { $_.ProcessId }`;
     const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true, encoding: 'utf8', timeout: 20_000 });
@@ -2012,7 +2019,6 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const prior = chromeTabs.get(key);
     // The windows that may show the new tab: the test Chrome's (by its main process), or the user's Chrome.
     const candidateWindows = async (): Promise<WindowRow[]> => {
-      if (!profile) return ((await driver!.call('list_windows', { app: 'chrome', on_screen_only: true }, ctx?.signal)).structured.windows ?? []) as WindowRow[];
       // The test Chrome's windows by its main process, minimized or off screen too (it may start minimized; CDP input
       // reaches it there). Only its browser windows ("<page> - Google Chrome"): a run on 2026-12-13 also listed 7 passing
       // popups and helper windows of that process, and each refused attach cost 5 s.
@@ -2021,7 +2027,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       return rows;
     };
     const beforeWins = await candidateWindows();
-    if (!profile && beforeWins.length === 0) return failure('Chrome is not open; open Chrome first (Pandesh uses your running Chrome, signed in as you)', 'operator_browser_unavailable');
+
     // Every tab that already exists is someone else's (2026-12-13: a tab of the same site opened before the run must never be
     // taken for Pandesh's new one), except Pandesh's own from earlier in this conversation.
     const before = new Map<number, string[]>();
@@ -2031,14 +2037,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     for (const w of beforeWins) { const b = await bindOnce(w); if (typeof b !== 'string') before.set(Number(w.window_id), b.tabs.map((t) => String(t.url ?? ''))); }
     const launchedAt = Date.now();
     if (profile && beforeWins.length === 0) prepareTestProfile(profile);
-    if (profile) {
-      // The driver will not start Chrome with a DevTools port (it keeps that for browser_prepare), so the test Chrome is
-      // started here; when it is already running, Chrome hands the address to it as a new tab.
-      const child = spawn(exe, [`--user-data-dir=${profile}`, ...TEST_CHROME_FLAGS, url], { detached: true, stdio: 'ignore', windowsHide: false, env: createSanitizedChildEnvironment() });
-      child.on('error', () => undefined); child.unref();
-    } else {
-      const launched = await driver!.call('launch_app', { path: exe, additional_arguments: [url] }, ctx?.signal);
-      if (launched.isError) return failure(`Chrome did not open ${url}: ${launched.text.slice(0, 200)}`, 'operator_browser_unavailable');
+    {
+      // The driver will not start Chrome with a DevTools port (it keeps that for browser_prepare), so Pandesh's Chrome is
+      // started here, always with its own --user-data-dir; when it is already running, Chrome hands the address to it.
+      const args = [`--user-data-dir=${profile}`, ...TEST_CHROME_FLAGS, url];
+      if (options.launchChrome) options.launchChrome(exe, args);
+      else { const child = spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: false, env: createSanitizedChildEnvironment() }); child.on('error', () => undefined); child.unref(); }
     }
     if (profile && beforeWins.length === 0) {
       // Pandesh started this Chrome: record its main process for the scratch stop (the test profile's processes only).
@@ -2073,7 +2077,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const others = newTabsSince([tab.url, ...keep.map((x) => x.url)], found.all).map((t) => String(t.url ?? ''));
     chromeTabs.set(key, { site: same ? prior.site : site, pid: Number(found.win.pid), windowId: Number(found.win.window_id), tabs: [...keep, tab], current: tab.tabId, others, lastUsed: now(), labels: new Map(), refs: new Set(), fields: new Map(), links: new Map(), roles: new Map(), fileInputs: new Map() });
     const sites = new Set([site, ...(keep.length ? [prior!.site] : [])]);
-    const where = profile ? "a new tab of Pandesh's test Chrome (a separate profile; your own Chrome is not used)" : 'a new tab of your Chrome (signed in as you)';
+    const where = "a new tab of Pandesh's own Chrome (a separate profile; your own Chrome, tabs and logins are not used)";
     return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_browser_opened', output: `Opened ${url} in ${where}. Pandesh works only in its own tabs and only on ${[...sites].join(', ')}. Read it with operate_browser_read.`, normalizedArguments: { url, site } };
   }
 
@@ -2406,7 +2410,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       },
       {
         name: 'operate_browser_open',
-        description: "Open a web address in a NEW tab of the user's own running Chrome, signed in as them (use when the task needs their logins or a site that blocks automated browsers; otherwise prefer browser_open_site; for a plain web search use operate_browser_search). Asks the user once per site. Pandesh then works only in that tab and only on that site.",
+        description: "Open a web address in Pandesh's own Chrome window (a separate profile, never the user's own Chrome, tabs or logins), for a site that blocks automated browsers or needs real Chrome; otherwise prefer browser_open_site; for a plain web search use operate_browser_search. Asks the user once per site. Pandesh then works only in that tab and only on that site. A site that needs the user to be signed in: they sign in there themselves.",
         parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) address.' } }, required: ['url'] },
       },
       {

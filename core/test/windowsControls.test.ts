@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createWindowsControlsCapabilityAdapter, firstYouTubeResult, windowsControlsHost, type AudioState, type BrightnessState, type WindowsControlsHost } from '../runtime/windowsControls';
+import { createWindowsControlsCapabilityAdapter, firstYouTubeResult, ownMediaBrowser, windowsControlsHost, type AudioState, type BrightnessState, type WindowsControlsHost } from '../runtime/windowsControls';
 import { groupsForText } from '../runtime/chatToolSelection';
 import * as os from 'node:os';
 
@@ -101,5 +101,18 @@ describe('windows controls', () => {
     expect(Math.abs(back.volume - orig.volume)).toBeLessThan(0.006); expect(back.mute).toBe(orig.mute);
     const b = host.brightness('get');
     expect(['ddc', 'wmi', 'none']).toContain(b.via);
+  });
+});
+
+// Owner directive 2026-12-15 (CU-5): a web video never opens in the user's default browser, tabs or logins.
+describe('CU-5: web media opens only in a browser of Pandesh', () => {
+  it('uses Chrome or Edge on a profile in the data folder, and nothing when neither is installed', () => {
+    const chrome = ownMediaBrowser('D:\\data', (p) => p.endsWith('chrome.exe'));
+    expect(chrome?.exe).toMatch(/chrome\.exe$/);
+    expect(chrome?.args[0]).toBe('--user-data-dir=D:\\data\\media-browser-profile');
+    const edge = ownMediaBrowser('D:\\data', (p) => p.endsWith('msedge.exe'));
+    expect(edge?.exe).toMatch(/msedge\.exe$/);
+    expect(edge?.args[0]).toMatch(/media-browser-profile$/);
+    expect(ownMediaBrowser('D:\\data', () => false)).toBeNull();
   });
 });
