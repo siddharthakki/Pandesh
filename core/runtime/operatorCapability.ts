@@ -574,6 +574,43 @@ export interface OperatorCapabilityOptions {
   inspectImage?: ImageInspector;
   /** Opens a file in an app (Build 326: Pandesh's own empty file in Notepad); injected in tests so no real app starts. */
   openFileInApp?: (exe: string, file: string) => void;
+  /** Navigates the File Explorer window with this handle to a folder through the Windows shell (Build 326); injected in tests. */
+  navigateExplorer?: (hwnd: number, folder: string) => Promise<boolean>;
+  /** Makes the item with exactly this name the only selected one in that Explorer window (UIA Select); injected in tests. */
+  selectOnlyInExplorer?: (hwnd: number, name: string) => Promise<boolean>;
+}
+
+function runPowerShell(ps: string, timeoutMs = 15_000): Promise<string> {
+  return new Promise<string>((resolve) => {
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true });
+    let out = '';
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve(out); }, timeoutMs);
+    child.stdout.on('data', (d) => { out += String(d); });
+    child.on('error', () => { clearTimeout(timer); resolve(''); });
+    child.on('close', () => { clearTimeout(timer); resolve(out); });
+  });
+}
+
+/** UI Automation SelectionItem.Select on the list item named exactly `name` inside the window with this handle only. */
+async function uiaSelectOnly(hwnd: number, name: string): Promise<boolean> {
+  if (process.platform !== 'win32' || !Number.isInteger(hwnd) || hwnd <= 0) return false;
+  const ps = `$ErrorActionPreference='Stop'; Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]${hwnd})
+$cond = New-Object System.Windows.Automation.AndCondition((New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)), (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '${name.replace(/'/g, "''")}')))
+$hits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+if ($hits.Count -ne 1) { 'count ' + $hits.Count } else { $hits[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); 'ok' }`;
+  return /\bok\b/.test(await runPowerShell(ps));
+}
+
+/**
+ * Build 326 (computer-use evaluation 2026-12-15, T04): going to a folder only through the Address Bar failed again and again
+ * ("the window did not change"). The shell navigates Pandesh's own Explorer window by its handle, with no typing: the window
+ * whose HWND is exactly this one, nothing else. False when no such window or the shell does not answer.
+ */
+async function shellNavigateExplorer(hwnd: number, folder: string): Promise<boolean> {
+  if (process.platform !== 'win32' || !Number.isInteger(hwnd) || hwnd <= 0) return false;
+  const ps = `$ErrorActionPreference='Stop'; $w = @((New-Object -ComObject Shell.Application).Windows()) | Where-Object { [int64]$_.HWND -eq ${hwnd} } | Select-Object -First 1; if ($w) { $w.Navigate2('${folder.replace(/'/g, "''")}'); 'ok' } else { 'none' }`;
+  return /\bok\b/.test(await runPowerShell(ps));
 }
 
 /** Apps that open a file given on their command line in a tab or window titled with its name (Build 326). */
@@ -1020,6 +1057,13 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     }));
   }
   const isExplorerWindow = (g: Grant) => /^explorer(?:\.exe)?$/i.test(String(g.exe));
+  /** The in-place rename box of a File Explorer item (an edit control whose value is exactly the item's current name). */
+  async function explorerInPlaceEdit(pid: number, windowId: number, name: string, signal?: AbortSignal): Promise<string | null> {
+    const r = await driver!.call('get_window_state', { pid, window_id: windowId, include_screenshot: false, tree_format: 'elements', max_elements: 800, timeout_ms: 6000 }, signal);
+    const els = (r.structured.elements ?? []) as Array<{ element_token: string; role?: string; label?: string; value?: string }>;
+    const edits = els.filter((e) => String(e.role ?? '').toLowerCase() === 'edit' && !/address|search/i.test(String(e.label ?? '')) && String(e.value ?? '') === name);
+    return edits.length === 1 ? edits[0].element_token : null;
+  }
 
   async function readApp(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
     const g = grantOf(call, ctx);
@@ -1465,6 +1509,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         const want = `${path.basename(dest)} - File Explorer`.toLowerCase();
         let there = false;
         let noBar = false;
+        if (await (options.navigateExplorer ?? shellNavigateExplorer)(winId, dest).catch(() => false)) {
+          for (let k = 0; k < 16 && !there; k++) { await new Promise((res) => setTimeout(res, 300)); const w2 = await liveWindow(g, ctx?.signal); there = typeof w2 !== 'string' && String(w2.title ?? '').toLowerCase() === want; }
+        }
         // The Address Bar can open its suggestion list instead of going there (chat run 2026-12-13): close it and try once more.
         for (let attempt = 0; attempt < 2 && !there; attempt++) {
           if (attempt) { await driver!.call('run_steps', { pid: g.pid, window_id: winId, steps: [{ tool: 'press_key', args: { key: 'escape' } }] }, ctx?.signal, 15_000); await new Promise((res) => setTimeout(res, 400)); }
@@ -1492,7 +1539,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         const item = items.find((x) => x.name === wantName) ?? items.find((x) => x.name.toLowerCase() === wantName.toLowerCase());
         if (!item) { lines.push(`FAILED: ${describeStep(st)} — no file named exactly "${wantName}" here; the folder lists: ${items.map((x) => `"${x.name}"`).slice(0, 30).join(', ')}`); ok = false; break; }
         if (st.action === 'select') {
-          if (!item.selected) await driver!.call('press_key', { element_token: item.token, key: 'space' }, ctx?.signal);
+          // Build 326 (live T04 shape): Space ADDS the file to what is already selected (the folder just renamed stayed
+          // selected), so Cut would have taken both; posted Ctrl+Space does not toggle. With anything else selected, UI
+          // Automation's SelectionItem.Select replaces the selection with this one item (it never opens it).
+          const othersSelected = items.some((x) => x.selected && x.token !== item.token);
+          if (othersSelected) await (options.selectOnlyInExplorer ?? uiaSelectOnly)(Number(win.window_id), item.name).catch(() => false);
+          else if (!item.selected) await driver!.call('press_key', { element_token: item.token, key: 'space' }, ctx?.signal);
           const after = await explorerItems(g.pid, Number(win.window_id), ctx?.signal);
           const sel = after.filter((x) => x.selected).map((x) => x.name);
           if (sel.length !== 1 || sel[0] !== item.name) { lines.push(`FAILED: ${describeStep(st)} — the selection is now ${sel.length ? sel.map((n) => `"${n}"`).join(', ') : 'empty'}`); ok = false; break; }
@@ -1502,8 +1554,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         const newName = String(st.text ?? '').trim();
         if (!newName || /[\\/:*?"<>|]/.test(newName) || /^\.+$/.test(newName)) { lines.push(`FAILED: ${describeStep(st)} — give a plain new file name in "text"`); ok = false; break; }
         if (items.some((x) => x.name.toLowerCase() === newName.toLowerCase())) { lines.push(`FAILED: ${describeStep(st)} — "${newName}" already exists in this folder; nothing was renamed`); ok = false; break; }
-        if (!item.editToken) { lines.push(`FAILED: ${describeStep(st)} — File Explorer shows no Name field for it`); ok = false; break; }
-        await driver!.call('set_value', { element_token: item.editToken, value: newName }, ctx?.signal);
+        // Build 326 (evaluation T04): a folder just made with New > Folder is already being renamed in place; its edit box is
+        // not under the list item, and Enter (refused in the file list) is what commits it. The edit box that holds exactly
+        // the item's name is used, and Enter goes to that edit box only.
+        let inPlace: string | null = null;
+        if (!item.editToken) inPlace = await explorerInPlaceEdit(g.pid, Number(win.window_id), item.name, ctx?.signal);
+        if (!item.editToken && !inPlace) { lines.push(`FAILED: ${describeStep(st)} — File Explorer shows no Name field for it`); ok = false; break; }
+        if (inPlace) {
+          await driver!.call('set_value', { element_token: inPlace, value: newName }, ctx?.signal);
+          await driver!.call('press_key', { element_token: inPlace, key: 'return' }, ctx?.signal);
+        } else await driver!.call('set_value', { element_token: item.editToken!, value: newName }, ctx?.signal);
         let renamed = false;
         for (let k = 0; k < 10 && !renamed; k++) { await new Promise((res) => setTimeout(res, 300)); const now2 = await explorerItems(g.pid, Number(win.window_id), ctx?.signal); renamed = now2.some((x) => x.name === newName) && !now2.some((x) => x.name === item.name); }
         if (!renamed) { lines.push(`FAILED: ${describeStep(st)} — File Explorer does not show "${newName}" (the rename did not happen)`); ok = false; break; }
