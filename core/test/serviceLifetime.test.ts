@@ -98,9 +98,20 @@ describe('after a restart: the next Core takes over the session services the ear
     const next = core(dir, NEW_CORE, { isAliveFn: oldCoreGone });
     await next.manager.reclaimSessionServices();
     const cleanup = await next.manager.cleanupOrphans({ killOrphans: true });
-    expect(cleanup.notOrphans).toEqual(['voice']);
+    expect(cleanup.kept).toEqual(['voice']);
     expect(cleanup.killed).toEqual([]);
     expect(next.killFn).not.toHaveBeenCalled();
+  });
+
+  it('cleanup with kill that runs before the take-over has finished still leaves the session service running', async () => {
+    const dir = tmpDir();
+    start(core(dir, OLD_CORE).manager, 'voice', 41, 'session');
+    const next = core(dir, NEW_CORE, { isAliveFn: oldCoreGone });
+    const cleanup = await next.manager.cleanupOrphans({ killOrphans: true });
+    expect(cleanup.kept).toEqual(['voice']);
+    expect(next.killFn).not.toHaveBeenCalled();
+    expect((await next.manager.reclaimSessionServices()).reclaimed).toEqual(['voice']);
+    expect((await next.manager.stopOwned('voice')).stopped).toBe(true);
   });
 
   it('run a hundred times and across another construction with nothing changed: one take-over, then nothing is written', async () => {
@@ -197,7 +208,7 @@ describe('orphan cleanup and lifetimes', () => {
   it('a service that becomes persistent while its identity is being read is not killed', async () => {
     const dir = tmpDir();
     const old = core(dir, OLD_CORE).manager;
-    start(old, 'svc', 42, 'session');
+    start(old, 'svc', 42, 'task');
     let reads = 0;
     const next = core(dir, NEW_CORE, {
       isAliveFn: oldCoreGone,

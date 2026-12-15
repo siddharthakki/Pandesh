@@ -357,6 +357,7 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
     if (!entry || entry.ownerToken !== ownershipToken || !entry.dataDir || !sameDataDir(entry.dataDir, dataDir)) return undefined;
     return entry.lifetime;
   };
+  const sweepExempt = (pid: number): boolean => { const l = lifetimeOf(pid); return l === 'persistent' || l === 'session'; };
   const SELF_REASON = 'this is the running Core itself; it stops through its own shutdown, never from here';
 
   const manager: PortProcessManager = {
@@ -566,8 +567,10 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
           result.errors.push(`refused to kill ${rec.name} (pid ${rec.pid}): ${verdict.reason}`);
           continue;
         }
-        // A persistent service is meant to outlive the Pandesh that started it: its registrar being gone is expected.
-        if (lifetimeOf(rec.pid) === 'persistent') { result.kept.push(rec.name); continue; }
+        // Not for a bulk sweep. A persistent service is meant to outlive the Pandesh that started it. A session
+        // service whose Core is gone is waiting to be taken over by the next one, and a dead Core says nothing about
+        // work the service still has queued. Each can still be stopped by name.
+        if (sweepExempt(rec.pid)) { result.kept.push(rec.name); continue; }
         if (!isOrphan(rec)) { result.notOrphans.push(rec.name); continue; }
         // The boundary reads the process identity once more, which takes time: a new Core may register this same
         // live process meanwhile. So the last word is here, in the kill callback the boundary calls synchronously
@@ -580,7 +583,7 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
           killFn: (pid) => {
             refresh();
             const current = records.find((r) => sameRegistration(r, rec));
-            if (!current || !isOrphan(current) || lifetimeOf(pid) === 'persistent') { changed = true; return false; }
+            if (!current || !isOrphan(current) || sweepExempt(pid)) { changed = true; return false; }
             return killFn(pid);
           },
         });
