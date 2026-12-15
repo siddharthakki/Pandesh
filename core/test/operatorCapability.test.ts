@@ -105,6 +105,7 @@ function fakeDriver(opts: { exe?: string; title?: string; usersWindow?: boolean;
   let launched = false;
   return {
     calls,
+    win,
     stop: () => undefined,
     call: async (name: string, args: Record<string, unknown>) => {
       calls.push({ name, args });
@@ -249,7 +250,7 @@ describe('operating Windows apps through cua-driver (task 15)', () => {
   });
 
   it("refuses a launched window that reopened the user's documents (Notepad session restore, 2026-12-03)", async () => {
-    const a = createOperatorCapabilityAdapter({ driver: fakeDriver({ title: 'audit_and_wow_ui_proposal.md - Notepad' }), dataDir: os.tmpdir() });
+    const a = createOperatorCapabilityAdapter({ driver: fakeDriver({ title: 'audit_and_wow_ui_proposal.md - Notepad' }), dataDir: os.tmpdir(), openFileInApp: () => undefined });
     const r = await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
     expect(r.resultCategory).toBe('operator_user_documents');
     expect(freshDocumentTitle('Untitled - Notepad', 'notepad')).toBe(true);
@@ -267,6 +268,33 @@ describe('operating Windows apps through cua-driver (task 15)', () => {
     expect(d.calls.find((c) => c.name === 'run_steps')?.args).toMatchObject({ pid: 4242, window_id: 77, steps: [{ tool: 'hotkey', args: { keys: ['ctrl', 'n'] } }] });
     expect((await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'how are you' }] }), ctx() as never)).status).toBe('succeeded');
   });
+
+  // Computer-use evaluation 2026-12-15 (T01): the new tab did not come, so every Notepad task stopped at the user's documents.
+  it("Build 326: when no blank tab comes, Notepad opens Pandesh's own empty file in the launched window and only that is used", async () => {
+    const d = fakeDriver({ title: 'competitive-analysis.md - Notepad' });
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'op-own-'));
+    const opened: string[] = [];
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir, openFileInApp: (exe, file) => { opened.push(`${exe}|${file}`); d.win.title = `${path.basename(file)} - Notepad`; } });
+    const r = await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
+    expect(r.status).toBe('succeeded');
+    expect(opened).toHaveLength(1);
+    const [exe, file] = opened[0].split('|');
+    expect(exe).toBe('notepad.exe');
+    expect(path.dirname(file)).toBe(path.join(dataDir, 'operator-files'));
+    expect(fs.readFileSync(file, 'utf8')).toBe('');
+    expect(r.output).toMatch(/Pandesh's own empty file/);
+    expect((await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'Hello' }] }), ctx() as never)).status).toBe('succeeded');
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("Build 326: if Pandesh's file does not show in the launched window, the user's documents are still refused", async () => {
+    const d = fakeDriver({ title: 'competitive-analysis.md - Notepad' });
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'op-own-'));
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir, openFileInApp: () => undefined });
+    const r = await a.run(call('operate_open_app', { app: 'notepad' }), ctx() as never);
+    expect(r.resultCategory).toBe('operator_user_documents');
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }, 20_000);
 
   it('reads "^s" as the shortcut ctrl+s, and a send shortcut still needs operate_send', () => {
     expect(shortcutKeys('^s')).toEqual(['ctrl', 's']);

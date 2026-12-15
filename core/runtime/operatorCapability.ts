@@ -572,7 +572,12 @@ export interface OperatorCapabilityOptions {
   now?: () => number;
   /** The local vision model (the turn's own model when it can see): finds controls and canvas spots UI Automation does not name. */
   inspectImage?: ImageInspector;
+  /** Opens a file in an app (Build 326: Pandesh's own empty file in Notepad); injected in tests so no real app starts. */
+  openFileInApp?: (exe: string, file: string) => void;
 }
+
+/** Apps that open a file given on their command line in a tab or window titled with its name (Build 326). */
+const OPENS_OWN_FILE: Record<string, string> = { notepad: 'notepad.exe' };
 
 interface WindowRow { window_id: number; pid: number; app_name?: string; title?: string; z_index?: number | null; minimized?: boolean }
 type VerificationCheck = { name: string; ok: boolean; detail?: string };
@@ -934,7 +939,26 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         }
       }
     }
-    if (!freshDocumentTitle(String(main.title ?? ''), app)) {
+    // Build 326 (computer-use evaluation 2026-12-15, T01): with session restore on, the new tab did not come (the window kept
+    // the owner's document) and every Notepad task stopped here. Pandesh then makes an empty file of its own in its operator
+    // folder and opens it: the tab that shows THAT file is Pandesh's document. Only in this launch's own window, never in a
+    // window the user already had.
+    let ownFile: string | null = null;
+    const opener = OPENS_OWN_FILE[appKey(app)];
+    if (!freshDocumentTitle(String(main.title ?? ''), app) && opener) {
+      fs.mkdirSync(sandbox, { recursive: true });
+      const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
+      const file = path.join(sandbox, `pandesh-${stamp}.txt`);
+      if (!fs.existsSync(file)) fs.writeFileSync(file, '');
+      const base = path.basename(file).toLowerCase();
+      (options.openFileInApp ?? ((exe0, file0) => { const c = spawn(exe0, [file0], { detached: true, stdio: 'ignore', windowsHide: false, env: createSanitizedChildEnvironment() }); c.on('error', () => undefined); c.unref(); }))(opener, file);
+      for (let i = 0; i < 20 && !ownFile; i++) {
+        await new Promise((r) => setTimeout(r, 250));
+        const shown = (await windowsOf(pid, ctx?.signal)).find((w) => Number(w.window_id) === Number(main.window_id) && String(w.title ?? '').replace(/^\*/, '').trim().toLowerCase().startsWith(`${base} `));
+        if (shown) { main.title = shown.title; ownFile = file; }
+      }
+    }
+    if (!ownFile && !freshDocumentTitle(String(main.title ?? ''), app)) {
       return failure(`${app} opened with your own documents ("${String(main.title ?? '')}"), which Pandesh does not operate. Close ${app}'s restored documents (or turn off "reopen previous files" in ${app}), then ask again`, 'operator_user_documents');
     }
     const hosted = /^applicationframehost(?:\.exe)?$/i.test(exe);
@@ -942,7 +966,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     fs.mkdirSync(sandbox, { recursive: true });
     return {
       status: 'succeeded', exitCode: 0, resultCategory: 'operator_app_opened',
-      output: `Opened ${app} (${exe}, pid ${pid}, window "${String(main.title ?? '')}"). Read it with operate_read before acting. New files are saved only inside ${sandbox}${ctx?.cwd ? ` or ${ctx.cwd}` : ''}.`,
+      output: `Opened ${app} (${exe}, pid ${pid}, window "${String(main.title ?? '')}")${ownFile ? `, on Pandesh's own empty file ${ownFile} because ${app} reopened the user's documents (their tabs are not touched; save the result where the user asked with save_as)` : ''}. Read it with operate_read before acting. New files are saved only inside ${sandbox}${ctx?.cwd ? ` or ${ctx.cwd}` : ''}.`,
       normalizedArguments: { app, pid, exe },
     };
   }
