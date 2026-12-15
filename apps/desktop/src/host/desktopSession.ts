@@ -387,7 +387,10 @@ export class DesktopSession {
     if (this.wakeEngine) return this.wakeEngine;
     const epoch = this.wakeEpoch;
     const engine = await OpenWakeWordEngine.create(this.options.productRoot);
-    if (epoch !== this.wakeEpoch || this.wakeEngine) { engine.dispose(); return this.wakeEngine; }
+    // Turned off or disposed meanwhile: this caller belongs to the earlier state and gets no engine, not even one
+    // that a later turn-on has started since.
+    if (epoch !== this.wakeEpoch) { engine.dispose(); return null; }
+    if (this.wakeEngine) { engine.dispose(); return this.wakeEngine; }
     this.wakeEngine = engine;
     return engine;
   }
