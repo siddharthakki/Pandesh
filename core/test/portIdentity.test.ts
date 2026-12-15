@@ -427,12 +427,17 @@ describe('project ports: is the listener in the tree Pandesh started', () => {
     let child: ProcessEntry | undefined;
     try {
       let rows: ProcessEntry[] = [];
-      for (let i = 0; i < 20 && !child; i++) {
+      // Bounded by time, not by attempts: one read of the process table can take seconds on a loaded machine.
+      const deadline = Date.now() + 40_000;
+      const reads: string[] = [];
+      while (!child && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 250));
+        const t0 = Date.now();
         rows = await listLiveProcesses();
+        reads.push(`${rows.length} rows in ${Date.now() - t0} ms`);
         child = rows.find((e) => e.parentPid === launcher.pid);
       }
-      expect(child, 'the launcher started a child').toBeDefined();
+      expect(child, `the launcher started a child (process table reads: ${reads.join('; ')})`).toBeDefined();
       expect(rows.find((e) => e.pid === launcher.pid)?.createdMs).toBeGreaterThan(Date.now() - 60_000);
       expect(inStartedTree(launcher.pid as number, (child as ProcessEntry).pid, rows)).toBe(true);
       expect(inStartedTree(launcher.pid as number, process.pid, rows)).toBe(false);
@@ -440,7 +445,7 @@ describe('project ports: is the listener in the tree Pandesh started', () => {
       if (child) { try { process.kill(child.pid); } catch { /* already gone */ } }
       launcher.kill();
     }
-  }, 30_000);
+  }, 60_000);
 });
 
 describe('project ports: a service started through a launcher', () => {
