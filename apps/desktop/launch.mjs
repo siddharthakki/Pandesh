@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { debugPortReport, existingHostHints, hostLaunch, launchResult, requestedDebugPort } from './launch-lib.mjs';
 
 const desktopRoot = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(desktopRoot, '..', '..');
@@ -46,9 +47,16 @@ const dataDir = process.env.KARKEDIKHA_DESKTOP_DATA_DIR
   ?? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'KarkeDikha', 'desktop');
 fs.mkdirSync(path.join(dataDir, 'electron-profile'), { recursive: true });
 
-const cdpPort = process.env.KARKEDIKHA_DESKTOP_CDP_PORT || '9333';
+let debugPort;
+try {
+  debugPort = requestedDebugPort(process.env);
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
+}
+// The host's own record of its window, in this launch's data folder. It is the only thing that confirms a launch.
 const windowStateFile = path.join(dataDir, 'window-state.json');
-const tmpWindowStateFile = path.join(logDir, 'desktop-window-state.json');
+const launchRecordFile = path.join(logDir, 'desktop-launch.json');
 
 function isProcessRunning(pid) {
   try {
@@ -59,42 +67,19 @@ function isProcessRunning(pid) {
   }
 }
 
-function getExistingMainPid() {
-  for (const f of [tmpWindowStateFile, windowStateFile, path.join(logDir, 'desktop-launch.json')]) {
-    try {
-      if (fs.existsSync(f)) {
-        const data = JSON.parse(fs.readFileSync(f, 'utf8'));
-        const pid = data.mainPid || data.pid;
-        if (typeof pid === 'number' && isProcessRunning(pid)) {
-          if (process.platform === 'win32') {
-            try {
-              const res = spawnSync('powershell.exe', [
-                '-NoProfile',
-                '-Command',
-                `(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}").CommandLine`
-              ], { encoding: 'utf8', windowsHide: true });
-              const cmd = String(res.stdout || '').toLowerCase();
-              if (cmd.includes('--type=')) {
-                // Not main process
-                continue;
-              }
-            } catch {
-              // ignore
-            }
-          }
-          return pid;
-        }
-      }
-    } catch {
-      // ignore
-    }
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
   }
-  return null;
 }
 
+// Diagnostic only: a debug page that answers does not say which data folder it serves or that a window is visible.
 async function probeCdpPage() {
+  if (!debugPort) return false;
   try {
-    const res = await fetch(`http://127.0.0.1:${cdpPort}/json`, { signal: AbortSignal.timeout(600) });
+    const res = await fetch(`http://127.0.0.1:${debugPort}/json`, { signal: AbortSignal.timeout(600) });
     if (!res.ok) return false;
     const list = await res.json();
     return Array.isArray(list) && list.some((t) => t.type === 'page' && typeof t.url === 'string' && t.url.includes('renderer/v2/index.html'));
@@ -103,36 +88,20 @@ async function probeCdpPage() {
   }
 }
 
-function readCurrentWindowState() {
-  for (const f of [tmpWindowStateFile, windowStateFile]) {
-    try {
-      if (fs.existsSync(f)) {
-        return JSON.parse(fs.readFileSync(f, 'utf8'));
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return null;
-}
-
-function spawnElectronProcess(args = []) {
-  const childEnv = { ...process.env };
-  delete childEnv.ELECTRON_RUN_AS_NODE;
+function spawnElectronProcess() {
+  const launch = hostLaunch(process.env, debugPort);
   const env = {
-    ...childEnv,
+    ...launch.env,
     KARKEDIKHA_DESKTOP_PRODUCT_ROOT: repoRoot,
     KARKEDIKHA_DESKTOP_CORE_PATH: path.join(repoRoot, 'out-core', 'core.js'),
     KARKEDIKHA_DESKTOP_NODE: process.execPath,
     KARKEDIKHA_DESKTOP_DATA_DIR: dataDir,
     KARKEDIKHA_DESKTOP_EVIDENCE: path.join(repoRoot, '.tmp', 'desktop-slice-evidence.jsonl'),
     KARKEDIKHA_DESKTOP_HOST_LOG: logPath,
-    KARKEDIKHA_DESKTOP_CDP_PORT: cdpPort,
     KARKEDIKHA_MODEL_ROUTING_POLICY: 'local-only',
   };
 
-
-  const child = spawn(electronBin, [`--remote-debugging-port=${cdpPort}`, desktopRoot, ...args], {
+  const child = spawn(electronBin, [...launch.switches, desktopRoot], {
     cwd: repoRoot,
     detached: true,
     stdio: 'ignore',
@@ -144,73 +113,54 @@ function spawnElectronProcess(args = []) {
 }
 
 async function main() {
-  const existingPid = getExistingMainPid();
-
   const isForeground = process.argv.includes('--foreground') || process.env.KARKEDIKHA_DESKTOP_FOREGROUND === '1';
 
-  if (existingPid) {
-    spawnElectronProcess();
+  // A host already running on this data folder answers a second start by showing its window; the process started
+  // here then exits. Otherwise the process started here becomes the host. Either way it is started exactly once.
+  const hintPids = existingHostHints({
+    windowState: readJson(windowStateFile),
+    launchRecord: readJson(launchRecordFile),
+    dataDir,
+    isRunning: isProcessRunning,
+  });
+  const sinceMs = Date.now();
+  const spawnedPid = spawnElectronProcess();
 
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 200));
-      const state = readCurrentWindowState();
-      if (state && state.visible && !state.minimized) {
-        console.log(`Pandesh window restored and focused (pid=${state.mainPid || existingPid})`);
-        console.log(`Launch command: npm run desktop:launch`);
-        console.log(`Host log: ${logPath}`);
-        process.exit(0);
-      }
-      const cdpOk = await probeCdpPage();
-      if (cdpOk) {
-        console.log(`Pandesh window restored and focused (pid=${existingPid})`);
-        console.log(`Launch command: npm run desktop:launch`);
-        console.log(`Host log: ${logPath}`);
-        process.exit(0);
-      }
-    }
-    if (isProcessRunning(existingPid)) {
-      console.log(`Pandesh window restored (pid=${existingPid})`);
-      console.log(`Host log: ${logPath}`);
-      process.exit(0);
-    }
-  }
-
-  const startTime = Date.now();
-  const newPid = spawnElectronProcess();
-  fs.writeFileSync(
-    path.join(logDir, 'desktop-launch.json'),
-    JSON.stringify({ pid: newPid, logPath, dataDir, startedAt: new Date().toISOString() }, null, 2),
-  );
-
-  const deadline = Date.now() + 10000;
-  let confirmed = false;
-  while (Date.now() < deadline) {
+  const deadline = sinceMs + 10000;
+  let result;
+  do {
     await new Promise((r) => setTimeout(r, 250));
-    const state = readCurrentWindowState();
-    if (state && state.visible && (!state.updatedAt || new Date(state.updatedAt).getTime() >= startTime - 500)) {
-      confirmed = true;
-      console.log(`Pandesh launched and visible (pid=${state.mainPid || newPid})`);
-      break;
-    }
-    const cdpOk = await probeCdpPage();
-    if (cdpOk) {
-      confirmed = true;
-      console.log(`Pandesh launched and visible (pid=${newPid})`);
-      break;
-    }
-  }
+    result = launchResult({
+      state: readJson(windowStateFile),
+      sinceMs,
+      spawnedPid,
+      hintPids,
+      isRunning: isProcessRunning,
+    });
+  } while (!result.confirmed && Date.now() < deadline);
+  const debug = debugPortReport(debugPort, await probeCdpPage());
 
-  if (!confirmed) {
-    console.error(`Failed to confirm visible KarkeDikha window within 10s. Check host log at: ${logPath}`);
+  if (!result.confirmed) {
+    console.error(`Failed to confirm a visible Pandesh window within 10s. Check host log at: ${logPath}`);
+    console.error(debug);
     process.exit(1);
   }
 
+  if (result.kind === 'launched') {
+    fs.writeFileSync(
+      launchRecordFile,
+      JSON.stringify({ pid: result.pid, logPath, dataDir, startedAt: new Date(sinceMs).toISOString() }, null, 2),
+    );
+    console.log(`Pandesh launched, window visible (pid=${result.pid})`);
+  } else {
+    console.log(`Pandesh already running, window visible (pid=${result.pid})`);
+  }
   console.log(`Launch command: npm run desktop:launch`);
   console.log(`Host log: ${logPath}`);
+  console.log(debug);
 
   if (isForeground) {
-    while (isProcessRunning(newPid)) {
+    while (isProcessRunning(result.pid)) {
       await new Promise((r) => setTimeout(r, 500));
     }
   }
