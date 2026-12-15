@@ -39,8 +39,8 @@ describe('dev launcher: the debug port is opened only when asked for', () => {
   it('reports what this launch asked for and whether an endpoint responds, never that the port is off or its own', () => {
     expect(debugPortReport(null, false)).toMatch(/none requested by this launch/);
     expect(debugPortReport(null, true)).toMatch(/none requested by this launch/);
-    expect(debugPortReport('9333', false)).toMatch(/9333 requested; nothing responds there/);
-    expect(debugPortReport('9333', true)).toMatch(/9333 requested; an endpoint responds there/);
+    expect(debugPortReport('9333', false)).toMatch(/9333 requested; no Pandesh page confirmed there/);
+    expect(debugPortReport('9333', true)).toMatch(/9333 requested; a Pandesh page answers there/);
   });
 });
 

@@ -74,6 +74,6 @@ export function launchResult({ state, sinceMs, spawnedPid, hintPids, isRunning }
 export function debugPortReport(port, pageAnswers) {
   if (!port) return 'Debug port: none requested by this launch (set KARKEDIKHA_DESKTOP_CDP_PORT to ask for one)';
   return pageAnswers
-    ? `Debug port: ${port} requested; an endpoint responds there`
-    : `Debug port: ${port} requested; nothing responds there (a host that was already running keeps the setting it started with)`;
+    ? `Debug port: ${port} requested; a Pandesh page answers there`
+    : `Debug port: ${port} requested; no Pandesh page confirmed there (a host that was already running keeps the setting it started with)`;
 }
