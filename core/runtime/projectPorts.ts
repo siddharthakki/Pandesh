@@ -18,7 +18,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { createPandeshSecretFreeEnvironment } from '../security/childEnvironment';
-import { createPortProcessManager, type PortProcessManager } from './portManager';
+import { createPortProcessManager, type ManagedServiceRecord, type PortProcessManager } from './portManager';
+import { listLiveProcesses, type ProcessEntry } from './processTree';
 import { collectListeningPorts, type ListeningPort } from './software/inventory';
 
 export type WorkloadKind = 'dev' | 'compose' | 'inference';
@@ -227,6 +228,42 @@ export function previewLaunchConfigEdit(spec: LaunchConfigSpec, content: string,
 }
 
 /* ------------------------------------------------------------------ */
+/* Whose listener is it                                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Is `pid` the process Pandesh started (`rootPid`) or one that process started, going by this process table?
+ *
+ * A launch command is often a launcher (powershell, uv, npm, cmd) and the listener is its child or grandchild, so
+ * comparing the listener's pid with the started pid alone calls every such service a conflict. The walk goes up from
+ * the listener and accepts a parent link only when both processes are in the table and the child was created no
+ * earlier than its parent: a pid can be reused, and a process older than its "parent" was not started by it. A table
+ * that lists a pid twice, a missing creation time or a missing root is "cannot tell", which is a no.
+ *
+ * The answer is a hint about what is on the port. It is never permission to stop anything: stopping goes through the
+ * ownership boundary, which checks the started process itself.
+ */
+export function inStartedTree(rootPid: number, pid: number, table: readonly ProcessEntry[]): boolean {
+  if (pid === rootPid) return true;
+  const byPid = new Map<number, ProcessEntry>();
+  for (const entry of table) {
+    if (byPid.has(entry.pid)) return false;
+    byPid.set(entry.pid, entry);
+  }
+  if (!byPid.has(rootPid)) return false;
+  const seen = new Set<number>();
+  let current = byPid.get(pid);
+  while (current && !seen.has(current.pid)) {
+    seen.add(current.pid);
+    const parent = byPid.get(current.parentPid);
+    if (!parent || current.createdMs === undefined || parent.createdMs === undefined || current.createdMs < parent.createdMs) return false;
+    if (parent.pid === rootPid) return true;
+    current = parent;
+  }
+  return false;
+}
+
+/* ------------------------------------------------------------------ */
 /* Controller                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -275,6 +312,8 @@ export interface ProjectPortsDeps {
   now?: () => number;
   /** Live TCP listeners right now. Defaults to the same read-only collector the Software & Services screen uses. */
   listListeners?: () => Promise<ListeningPort[]>;
+  /** The live process table (pid, parent, creation time). Read only when a listener is not the started pid itself. */
+  listProcesses?: () => Promise<ProcessEntry[]>;
   spawnFn?: (command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => ChildProcess;
   readFileFn?: (file: string) => string;
   writeFileFn?: (file: string, content: string) => void;
@@ -287,7 +326,8 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
   const now = deps.now ?? Date.now;
   const manager = deps.manager ?? createPortProcessManager({ dataDir });
   const listListeners = deps.listListeners ?? (() => collectListeningPorts({ dataDir }));
-  const spawnFn = deps.spawnFn ?? ((command, args, options) => nodeSpawn(command, args, { cwd: options.cwd, env: options.env, windowsHide: true }));
+  const listProcesses = deps.listProcesses ?? listLiveProcesses;
+  const spawnFn = deps.spawnFn ?? ((command, args, options) => nodeSpawn(command, args, { cwd: options.cwd, env: options.env, windowsHide: true, stdio: 'ignore' }));
   const readFileFn = deps.readFileFn ?? ((f: string) => fs.readFileSync(f, 'utf8'));
   const writeFileFn = deps.writeFileFn ?? ((f: string, c: string) => fs.writeFileSync(f, c, 'utf8'));
   const existsFn = deps.existsFn ?? ((f: string) => fs.existsSync(f));
@@ -307,12 +347,25 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
     return map;
   }
 
-  function viewOf(w: ConfiguredWorkload, listeners: Map<number, ListeningPort>): WorkloadView {
+  /** One process-table read per operation, and only if something asks for it. */
+  function lazyProcessTable(): () => Promise<ProcessEntry[]> {
+    let table: Promise<ProcessEntry[]> | null = null;
+    return () => (table ??= listProcesses().catch(() => []));
+  }
+
+  /** Does this listener look like the workload's own process: the one Pandesh started for it, or one that process started? */
+  async function looksLikeOurs(listener: ListeningPort, record: ManagedServiceRecord | undefined, table: () => Promise<ProcessEntry[]>): Promise<boolean> {
+    if (!record || !record.ownedByPandesh || record.pid === null) return false;
+    if (record.pid === listener.pid) return true;
+    return inStartedTree(record.pid, listener.pid, await table());
+  }
+
+  async function viewOf(w: ConfiguredWorkload, listeners: Map<number, ListeningPort>, table: () => Promise<ProcessEntry[]>): Promise<WorkloadView> {
     const listener = listeners.get(w.assignedPort) ?? null;
     const record = manager.get(serviceNameFor(w.id));
     let status: WorkloadStatus;
     if (!listener) status = 'stopped';
-    else if (record && record.ownedByPandesh && record.pid === listener.pid) status = 'running';
+    else if (await looksLikeOurs(listener, record, table)) status = 'running';
     else status = 'conflict';
     return {
       ...w,
@@ -326,7 +379,10 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
   async function list(): Promise<WorkloadView[]> {
     const cfg = load();
     const listeners = await listenersByPort();
-    return cfg.workloads.map((w) => viewOf(w, listeners));
+    const table = lazyProcessTable();
+    const views: WorkloadView[] = [];
+    for (const w of cfg.workloads) views.push(await viewOf(w, listeners, table));
+    return views;
   }
 
   async function configure(input: ConfigureWorkloadInput): Promise<ConfiguredWorkload> {
@@ -381,15 +437,27 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
     // after it is compared against who is really listening right now.
     const before = await listenersByPort();
     const existingListener = before.get(workload.assignedPort) ?? null;
-    const record = manager.get(serviceNameFor(id));
-    if (existingListener && record && record.ownedByPandesh && record.pid === existingListener.pid) {
-      return { started: true, port: workload.assignedPort, reason: 'already running' };
-    }
+    const name = serviceNameFor(id);
+    const record = manager.get(name);
     if (existingListener) {
+      // "Already running" needs both: the listener looks like this workload's process (a hint from the process
+      // table), and the process Pandesh started for it is confirmed to be that same process still.
+      if (await looksLikeOurs(existingListener, record, lazyProcessTable()) && (await manager.verifyOwned(name)).verified) {
+        return { started: true, port: workload.assignedPort, reason: 'already running' };
+      }
       return {
         started: false,
         reason: `port ${workload.assignedPort} is already in use by ${existingListener.processName ?? 'another process'} (pid ${existingListener.pid}), not one Pandesh started for this workload`,
       };
+    }
+    // Nothing listens yet, but an earlier Start may still be coming up. It is not started a second time, and its
+    // record is not overwritten: that record is the only way to stop it.
+    if (record && record.ownedByPandesh && record.pid !== null) {
+      const earlier = await manager.verifyOwned(name);
+      if (earlier.verified) return { started: true, port: workload.assignedPort, reason: 'already started; no listener observed yet' };
+      if (earlier.code !== 'not_alive' && earlier.code !== 'pid_reused') {
+        return { started: false, reason: `an earlier start of this workload is still recorded (pid ${record.pid}) and could not be confirmed: ${earlier.reason}. Stop it first.` };
+      }
     }
     let child: ChildProcess;
     const executable = resolveExecutable(launchCommand.command, env);
@@ -403,18 +471,22 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
     }
     const pid = child.pid;
     if (!pid) return { started: false, reason: 'the launched process has no process id' };
-    manager.register({ name: serviceNameFor(id), port: workload.assignedPort, pid, ownedByPandesh: true, executable });
+    manager.register({ name, port: workload.assignedPort, pid, ownedByPandesh: true, executable });
     manager.recordOwnership({ pid, spawnedAtMs: now(), source: `project-ports:${id}` });
     // Verify ownership after bind: the port must now be listening as the
     // process Pandesh just started, not something else that raced it there.
     const after = await listenersByPort();
     const listener = after.get(workload.assignedPort) ?? null;
     if (!listener) return { started: true, port: workload.assignedPort, reason: 'started; no listener observed yet' };
-    if (listener.pid !== pid) {
-      manager.unregister(serviceNameFor(id));
-      return { started: false, reason: `port ${workload.assignedPort} is listening as pid ${listener.pid}, not the process Pandesh started (pid ${pid})` };
+    if (listener.pid === pid) return { started: true, port: workload.assignedPort };
+    // A launcher's child holds the port: accepted when the process table shows it under the started process and
+    // that started process is confirmed.
+    if (inStartedTree(pid, listener.pid, await listProcesses().catch(() => [])) && (await manager.verifyOwned(name)).verified) {
+      return { started: true, port: workload.assignedPort };
     }
-    return { started: true, port: workload.assignedPort };
+    // Someone else holds the port. The process Pandesh just started is still running, so its record stays: dropping
+    // it here would leave a process Pandesh started that nothing can stop.
+    return { started: false, reason: `port ${workload.assignedPort} is listening as pid ${listener.pid}, which is not the process Pandesh started (pid ${pid}) or one started by it. The process Pandesh started is still recorded and can be stopped.` };
   }
 
   async function stop(id: string): Promise<{ stopped: boolean; reason?: string }> {

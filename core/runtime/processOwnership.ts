@@ -333,7 +333,9 @@ function unreadableIdentity(pid: number): ProcessIdentitySnapshot {
     process.kill(pid, 0);
     alive = true;
   } catch (err) {
-    alive = (err as NodeJS.ErrnoException).code === 'EPERM';
+    // Only "no such process" establishes absence. A probe refused or failing for any other reason leaves the
+    // process "alive, identity unreadable": a refusal that keeps its record, never a "gone" that drops it.
+    alive = (err as NodeJS.ErrnoException).code !== 'ESRCH';
   }
   return { pid, alive, executablePath: null, creationTimeMs: null, commandLine: null };
 }
@@ -408,12 +410,9 @@ export function createWindowsProcessIdentityProvider(
       return { pid, alive: false, executablePath: null, creationTimeMs: null, commandLine: null };
     }
     if (process.platform !== 'win32') {
-      try {
-        process.kill(pid, 0);
-        return { pid, alive: true, executablePath: process.execPath, creationTimeMs: Date.now(), commandLine: null };
-      } catch {
-        return { pid, alive: false, executablePath: null, creationTimeMs: null, commandLine: null };
-      }
+      // No identity query exists here. Say so (alive or not, identity unreadable) instead of inventing a creation
+      // time and an executable: an invented "now" reads as "this pid was just created", i.e. as a different process.
+      return unreadableIdentity(pid);
     }
     const output = await new Promise<string>((resolve) => {
       let out = '';

@@ -300,7 +300,9 @@ describe('an identity query that gives no answer', () => {
   it.runIf(process.platform === 'win32')('refuses to stop the process but keeps its service record for a later attempt', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ownership-silent-'));
     try {
-      const manager = createPortProcessManager({ dataDir: dir, identityProvider: createWindowsProcessIdentityProvider(silentQuery) });
+      // The service is this test process, as a pid that is certainly alive; the manager stands for another process
+      // (a manager never stops the process it runs in, which is a different refusal from the one tested here).
+      const manager = createPortProcessManager({ dataDir: dir, selfPid: 1, identityProvider: createWindowsProcessIdentityProvider(silentQuery) });
       manager.register({ name: 'svc', port: 0, pid: process.pid, processStartMs: Date.now(), executable: process.execPath });
       manager.recordOwnership({ pid: process.pid, creationTimeMs: Date.now(), executablePath: process.execPath, source: 'test' });
       const stop = await manager.stopOwned('svc');

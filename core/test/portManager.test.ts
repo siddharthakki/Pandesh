@@ -150,14 +150,17 @@ describe('Port process manager', () => {
   it('cleanupOrphans kills verified owned orphans when requested', async () => {
     const dir = tmpDir();
     const killFn = vi.fn(() => true);
+    // An orphan: registered by a Core (pid 500) that is no longer running. This manager is a later Core (pid 600).
+    const earlierCore = createPortProcessManager({ dataDir: dir, selfPid: 500, isAliveFn: () => true });
     const mgr = createPortProcessManager({
       dataDir: dir,
-      isAliveFn: () => true,
+      selfPid: 600,
+      isAliveFn: (pid) => pid !== 500,
       getProcessInfoFn: (pid) => ({ pid, alive: true, startMs: 1_700_000_000_000, commandLine: null }),
       killFn,
       identityProvider: async (pid) => liveIdentity(pid),
     });
-    mgr.register({ name: 'orphan', port: 9002, pid: 2, ownedByPandesh: true, processStartMs: 1_700_000_000_000, executable: 'C:\\Program Files\\Pandesh\\runtime\\node.exe' });
+    earlierCore.register({ name: 'orphan', port: 9002, pid: 2, ownedByPandesh: true, processStartMs: 1_700_000_000_000, executable: 'C:\\Program Files\\Pandesh\\runtime\\node.exe' });
     mgr.recordOwnership({
       pid: 2,
       creationTimeMs: 1_700_000_000_000,

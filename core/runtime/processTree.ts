@@ -48,6 +48,11 @@ export interface ProcessEntry {
   pid: number;
   /** The parent PID the OS reports. 0 (or a missing value) means "no parent". */
   parentPid: number;
+  /**
+   * When the process was created (epoch ms), where the OS query reports it (Windows). The parent PID alone can name
+   * a process that reused a dead parent's pid; a child older than its "parent" is not that process's child.
+   */
+  createdMs?: number;
 }
 
 /** The owned tree, captured at one moment. */
@@ -108,7 +113,7 @@ export function defaultIsProcessAlive(pid: number): boolean {
 /**
  * Enumerates every live process with its parent PID.
  *
- * Windows: one PowerShell/CIM query. The script prints `<pid> <ppid>` lines
+ * Windows: one PowerShell/CIM query. The script prints `<pid> <ppid> <created ms>` lines
  * so the parse is trivial and cannot be confused by a localised property
  * name.
  *
@@ -132,7 +137,7 @@ export function listLiveProcesses(): Promise<ProcessEntry[]> {
   return new Promise((resolve) => {
     const script = [
       'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue',
-      '  | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }',
+      '  | ForEach-Object { $c = 0; if ($_.CreationDate) { $c = ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }; "$($_.ProcessId) $($_.ParentProcessId) $c" }',
     ].join(' ');
     let out = '';
     let settled = false;
@@ -162,12 +167,13 @@ function parsePsOutput(output: string): ProcessEntry[] {
   for (const line of output.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    const match = /^(\d+)\s+(\d+)$/.exec(trimmed);
+    const match = /^(\d+)\s+(\d+)(?:\s+(\d+))?$/.exec(trimmed);
     if (!match) continue;
     const pid = Number(match[1]);
     const parentPid = Number(match[2]);
     if (!Number.isInteger(pid) || pid <= 0) continue;
-    entries.push({ pid, parentPid: Number.isInteger(parentPid) && parentPid > 0 ? parentPid : 0 });
+    const createdMs = Number(match[3] ?? 0);
+    entries.push({ pid, parentPid: Number.isInteger(parentPid) && parentPid > 0 ? parentPid : 0, ...(createdMs > 0 ? { createdMs } : {}) });
   }
   return entries;
 }
