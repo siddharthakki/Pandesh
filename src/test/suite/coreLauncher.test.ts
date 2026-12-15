@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { CoreLauncher, defaultCorePath } from '../../core-client/CoreLauncher';
+import { CoreLauncher, defaultCorePath, noteCoreShutdownAnswer, noteCoreShutdownRequest } from '../../core-client/CoreLauncher';
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const corePath = defaultCorePath(repoRoot); // repoRoot/out-core/core.js
@@ -219,6 +219,28 @@ describe('CoreLauncher (real spawned Core)', () => {
     expect(exit[0]).toContain(`pid=${firstPid} `);
     expect(exit[0]).toContain('expected=yes');
   }, 30000);
+
+  // The intent calls are the ones the launcher and the desktop host make around their shutdown request.
+  for (const [name, prepare, want] of [
+    ['a shutdown the Core refused', (pid: number) => { noteCoreShutdownRequest(pid); noteCoreShutdownAnswer(pid, false); }, 'expected=no'],
+    ['a shutdown request that was never answered', (pid: number) => { noteCoreShutdownRequest(pid); }, 'expected=unknown'],
+    ['an accepted shutdown request that is long past', (pid: number) => { noteCoreShutdownRequest(pid, Date.now() - 10 * 60_000); noteCoreShutdownAnswer(pid, true); }, 'expected=unknown'],
+  ] as const) {
+    it(`a crash after ${name} is not recorded as expected`, async () => {
+      const dataDir = makeDataDir();
+      const lines: string[] = [];
+      const launcher = new CoreLauncher({ corePath, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir, log: (m) => lines.push(m) });
+      expect((await launcher.ensureCoreRunning()).state).toBe('connected');
+      const pid = (JSON.parse(fs.readFileSync(path.join(dataDir, 'core.json'), 'utf8')) as { pid: number }).pid;
+      prepare(pid);
+      process.kill(pid); // this test's own Core
+      const exits = () => lines.filter((l) => l.startsWith('Core process exited:'));
+      await waitFor(() => exits().length > 0);
+      expect(exits()).toHaveLength(1);
+      expect(exits()[0]).toContain(want);
+      expect(exits()[0]).not.toContain('expected=yes');
+    }, 20000);
+  }
 
   it('surfaces a spawn failure immediately instead of degrading into the generic startup timeout', async () => {
     const dataDir = makeDataDir();

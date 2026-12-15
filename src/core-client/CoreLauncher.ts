@@ -15,12 +15,37 @@ const PROBE_TIMEOUT_MS = 2_000;
 const POLL_INTERVAL_MS = 150;
 const SHUTDOWN_WAIT_TIMEOUT_MS = 8_000;
 
-/** Pids of Cores this host process asked to stop. A Core's exit is logged as expected only when its pid is here. */
-const expectedCoreExits = new Set<number>();
+/**
+ * Shutdown requests this host process sent, by Core pid, so an exit record can tell a requested stop from a loss.
+ * A request the Core refused is forgotten at once. One that was never answered, or is older than
+ * SHUTDOWN_INTENT_MAX_AGE_MS, proves nothing about a later exit: that exit is recorded as "unknown", never as expected.
+ */
+const shutdownIntents = new Map<number, { at: number; accepted: boolean }>();
+const SHUTDOWN_INTENT_MAX_AGE_MS = 120_000;
 
-/** Called by whoever sends the authenticated shutdown request, so the exit record can tell a requested stop from a loss. */
-export function expectCoreExit(pid: number): void {
-  expectedCoreExits.add(pid);
+/** Call before sending the authenticated shutdown request to the Core with this pid. `at` is for tests. */
+export function noteCoreShutdownRequest(pid: number, at: number = Date.now()): void {
+  shutdownIntents.set(pid, { at, accepted: false });
+}
+
+/** Call with the Core's answer: accepted keeps the intent, refused removes it. No call (the request failed) leaves it unanswered. */
+export function noteCoreShutdownAnswer(pid: number, accepted: boolean): void {
+  const intent = shutdownIntents.get(pid);
+  if (!intent) return;
+  if (accepted) intent.accepted = true;
+  else shutdownIntents.delete(pid);
+}
+
+/** Reads and clears the intent for a Core that has exited. */
+function describeExitIntent(pid: number | undefined, now: number): string {
+  const intent = pid === undefined ? undefined : shutdownIntents.get(pid);
+  if (pid !== undefined) shutdownIntents.delete(pid);
+  if (!intent) return 'expected=no (this host requested no shutdown)';
+  const age = `${Math.round((now - intent.at) / 1000)}s`;
+  if (now - intent.at > SHUTDOWN_INTENT_MAX_AGE_MS) return `expected=unknown (a shutdown was requested ${age} earlier and never confirmed)`;
+  return intent.accepted
+    ? `expected=yes (the Core accepted this host's shutdown request ${age} earlier)`
+    : `expected=unknown (this host sent a shutdown request ${age} earlier and saw no answer)`;
 }
 
 export type LauncherOutcome =
@@ -231,7 +256,7 @@ export class CoreLauncher {
 
   /** Authenticated shutdown of a *confirmed* Core instance, then waits for it to actually exit. Never sends an OS signal. */
   private async authorizedReplace(record: DiscoveryRecord, info: CoreInfo): Promise<boolean> {
-    expectCoreExit(record.pid);
+    noteCoreShutdownRequest(record.pid);
     try {
       const res = await fetch(`http://127.0.0.1:${record.port}/v1/core/shutdown`, {
         method: 'POST',
@@ -244,7 +269,9 @@ export class CoreLauncher {
         // The Core refuses (409) a shutdown that names another instance or profile.
         body: JSON.stringify(lifecycleAddress(info, this.dataDir)),
       });
-      if (!res.ok && res.status !== 202) return false;
+      const accepted = res.ok || res.status === 202;
+      noteCoreShutdownAnswer(record.pid, accepted);
+      if (!accepted) return false;
     } catch {
       return false;
     }
@@ -316,10 +343,9 @@ export class CoreLauncher {
     child.once('exit', (code, signal) => {
       exited = true;
       earlyExitCode = code;
-      const expected = spawnedPid !== undefined && expectedCoreExits.delete(spawnedPid);
       this.log(
         `Core process exited: pid=${spawnedPid ?? 'unknown'} code=${code ?? 'none'} signal=${signal ?? 'none'} uptime=${Math.round((Date.now() - startedAt) / 1000)}s `
-        + (expected ? 'expected=yes (this host requested the shutdown)' : 'expected=no (this host requested no shutdown)'),
+        + describeExitIntent(spawnedPid, Date.now()),
       );
     });
 

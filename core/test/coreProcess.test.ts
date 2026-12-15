@@ -284,7 +284,7 @@ describe('Core process (real spawn, real HTTP)', () => {
       const token = 'last-words-secret-token';
       const preload = path.join(dataDir, 'fail-later.cjs');
       fs.writeFileSync(preload, kind === 'uncaughtException'
-        ? "setTimeout(() => { throw new Error('boom ' + process.env.KARKEDIKHA_CORE_TOKEN); }, 4000);"
+        ? "setTimeout(() => { const t = process.env.KARKEDIKHA_CORE_TOKEN; throw new Error('boom ' + t + ' ' + 'x'.repeat(1960) + t); }, 4000);"
         : "setTimeout(() => { Promise.reject(new Error('boom ' + process.env.KARKEDIKHA_CORE_TOKEN)); }, 4000);");
       const child = spawnCore(dataDir, token, { NODE_OPTIONS: `--require "${preload.replace(/\\/g, '/')}"` });
       let out = '';
@@ -297,6 +297,7 @@ describe('Core process (real spawn, real HTTP)', () => {
       expect(lines[0]).toMatch(/^\[karkedikha-core \d{4}-\d{2}-\d{2}T/);
       expect(lines[0]).toContain('boom [token]');
       expect(out).not.toContain(token);
+      expect(out).not.toContain(token.slice(0, 8)); // a token that straddles the 2000-character cut leaves no part behind
     });
   }
 });
