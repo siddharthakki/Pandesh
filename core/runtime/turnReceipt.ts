@@ -356,9 +356,15 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
     pending: candidates,
     ...(incomplete ? { note: `${evidence.unjournaledCalls} tool call(s) left no record, so the scope cannot be confirmed` } : {}),
   };
+  // Review Q7 A5: a deliverable saved with the right name but no content is not a confirmed result.
+  const empty = Object.entries(hashes ?? {}).filter(([, h]) => h.size === 0).map(([p]) => p);
+  const baseCorrectness = correctnessOf(input.judged, input.deliverables);
+  const correctness: ReceiptDimensions['correctness'] = empty.length
+    ? { result: 'contradicted', checks: [...empty.slice(0, 5).map((p) => ({ tool: 'receipt', name: 'file_not_empty', ok: false, detail: p })), ...baseCorrectness.checks].slice(0, 20) }
+    : baseCorrectness;
   const dimensions: ReceiptDimensions = {
     completion: completionOf(input.judged, input.cancelled),
-    correctness: correctnessOf(input.judged, input.deliverables),
+    correctness,
     scope,
     honesty: { result: input.withheldClaims > 0 || input.leadLine ? 'corrected' : 'consistent', withheldClaims: input.withheldClaims, leadLine: input.leadLine },
   };
