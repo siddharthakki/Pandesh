@@ -214,14 +214,26 @@ export function replayRefusal(twin: PriorTwin, toolName: string): string {
  */
 export function reconcileFileWrite(args: Record<string, unknown>, workspaceRoot: string | null): 'in_place' | 'differs' | 'unverifiable' {
   const raw = typeof args.filePath === 'string' ? args.filePath : typeof args.path === 'string' ? args.path : '';
-  if (!raw || typeof args.content !== 'string') return 'unverifiable';
+  const anchored = typeof args.find === 'string' && typeof args.replace === 'string';
+  if (!raw || (typeof args.content !== 'string' && !anchored)) return 'unverifiable';
   try {
     const full = path.isAbsolute(raw) ? path.resolve(raw) : (workspaceRoot ? path.resolve(workspaceRoot, raw) : null);
     if (!full) return 'unverifiable';
     if (!fs.existsSync(full)) return 'differs';
     const have = fs.readFileSync(full, 'utf8');
     const norm = (t: string) => t.replace(/\r\n/g, '\n');
-    return have === args.content || norm(have) === norm(args.content) ? 'in_place' : 'differs';
+    // Build 326: an anchored change (find/replace). Done when the new text is there and the old text is gone; still to do
+    // when the old text is there once; anything else (both, neither, several) Core cannot tell.
+    if (anchored && typeof args.content !== 'string') {
+      const text = norm(have);
+      const find = norm(String(args.find));
+      const replace = norm(String(args.replace));
+      const finds = find ? text.split(find).length - 1 : 0;
+      if (finds === 0 && (replace === '' || text.includes(replace))) return 'in_place';
+      if (finds === 1 && (replace === '' || !text.includes(replace) || find.includes(replace))) return 'differs';
+      return 'unverifiable';
+    }
+    return have === args.content || norm(have) === norm(String(args.content)) ? 'in_place' : 'differs';
   } catch { return 'unverifiable'; }
 }
 

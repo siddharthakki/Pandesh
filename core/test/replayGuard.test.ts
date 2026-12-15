@@ -68,6 +68,19 @@ describe('reconciling a file write against the disk', () => {
     expect(reconcileFileWrite({ filePath: 'a.txt', content: 'a\n' }, null)).toBe('unverifiable');
     expect(reconcileFileWrite({ filePath: 'a.txt' }, ws)).toBe('unverifiable');
   });
+
+  it('Build 326: an anchored change is done when the new text replaced the old, to do when the old text is there once', () => {
+    const ws = path.join(dir, 'ws2'); fs.mkdirSync(ws);
+    fs.writeFileSync(path.join(ws, 'c.py'), 'x = 1\r\ny = 2\r\n');
+    const edit = { filePath: 'c.py', find: 'y = 2', replace: 'y = 3' };
+    expect(reconcileFileWrite(edit, ws)).toBe('differs');
+    fs.writeFileSync(path.join(ws, 'c.py'), 'x = 1\r\ny = 3\r\n');
+    expect(reconcileFileWrite(edit, ws)).toBe('in_place');
+    fs.writeFileSync(path.join(ws, 'c.py'), 'x = 1\r\n');
+    expect(reconcileFileWrite(edit, ws)).toBe('unverifiable'); // neither: someone else changed it
+    fs.writeFileSync(path.join(ws, 'c.py'), 'y = 2\r\ny = 3\r\n');
+    expect(reconcileFileWrite(edit, ws)).toBe('unverifiable'); // both: cannot tell
+  });
 });
 
 describe('semantic twins: the same action in other words (M2)', () => {

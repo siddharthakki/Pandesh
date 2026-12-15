@@ -172,6 +172,7 @@ import { listInstalledPrinters, resolvePrinter, submitTestPage, buildTestDocumen
 import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/connectorTruth';
 import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
+import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
 import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../shared/toolActivity';
 import { googleActivity, mergeActivities } from '../shared/googleActivity';
 import { approveDevStoryReview, assertClientPlanInput, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
@@ -1882,7 +1883,7 @@ export class PiAgentEngine implements EngineAdapter {
       }
       const empty = content.trim().length === 0;
       if (empty && existing && existing.length > 0) {
-        return { reason: 'the write would erase the file', text: `NOT WRITTEN: this would erase all ${existing.length} bytes of ${name}, because write_file replaces the whole file. Nothing was changed. To change part of it, write the complete new text. To rename or move a file call move_file. write_file cannot delete a file; if that is what the user asked for, tell them Pandesh cannot do it here.` };
+        return { reason: 'the write would erase the file', text: `NOT WRITTEN: this would erase all ${existing.length} bytes of ${name}, because write_file replaces the whole file. Nothing was changed. To change part of it, call write_file with find and replace. To rename or move a file call move_file. write_file cannot delete a file; if that is what the user asked for, tell them Pandesh cannot do it here.` };
       }
       if (empty && !existing && !path.extname(name) && !name.startsWith('.')) {
         return { reason: 'an empty file named like a folder', text: `NOT WRITTEN: write_file writes a file's text; "${name}" would be an empty file with no extension, not a folder. Pandesh has no tool that makes an empty folder. To put files into a new folder, move them with move_file (it creates the destination folder, e.g. to "Sandbox/a.txt"); for a new file, write_file creates its folder by itself. Never say a folder was created unless one of those succeeded.` };
@@ -4311,14 +4312,16 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'write_file',
         label: 'write_file',
-        description: 'Write, update, or overwrite a file in the authorized workspace.',
+        description: 'Write a new file, or change an existing one, in the authorized workspace. For a new file or a complete rewrite give content (the whole text). To change part of an existing file give find (exact text from the file that occurs once) and replace (its new text) instead of content; Pandesh puts the rest of the file back unchanged.',
         parameters: {
           type: 'object',
           properties: {
             filePath: { type: 'string', description: 'Path to file (relative to workspace or absolute)' },
-            content: { type: 'string', description: 'Full text content to write to the file' },
+            content: { type: 'string', description: 'The complete text of the file (new file or whole rewrite). Leave out when you give find and replace.' },
+            find: { type: 'string', description: 'For a partial change: exact text in the existing file, occurring exactly once (copy it from read_file).' },
+            replace: { type: 'string', description: 'For a partial change: the text that takes the place of find (may be empty to remove it).' },
           },
-          required: ['filePath', 'content'],
+          required: ['filePath'],
         },
         execute: async (_id: string, args: any) => {
           const raw = String(args.filePath || '');
@@ -4332,7 +4335,19 @@ export class PiAgentEngine implements EngineAdapter {
           // Build 305 (scratch pair): write_file("analysis/") saved a 9-byte FILE named "analysis", and every later write
           // into that folder failed with EEXIST. A path that ends in a slash names a folder, never a file.
           if (/[\\/]\s*$/.test(raw)) return refuse(`NOT WRITTEN: "${raw}" is a folder, not a file. A folder is created by itself when a file is written into it: call write_file with the full file path (for example ${raw.trim()}notes.md). Nothing was written.`, 'folder path');
-          if (typeof args.content !== 'string') return refuse('Error: write_file needs the full text content to write. Nothing was written.', 'no text content');
+          // U-13/H10: an anchored change. Core computes the whole new text from find/replace, so a local model never has to
+          // regenerate (and can never truncate) the rest of the file. Everything below sees an ordinary full write.
+          if (typeof args.find === 'string') {
+            const anchored = anchoredWriteContent(full, args.find, typeof args.replace === 'string' ? args.replace : undefined, workspaceRelative(full) ?? path.basename(full));
+            if (!anchored.ok) return refuse(anchored.text, anchored.reason);
+            args.content = anchored.content;
+          } else if (typeof args.content !== 'string') {
+            return refuse('Error: write_file needs either content (the whole text) or find and replace (a change to part of an existing file). Nothing was written.', 'no text content');
+          } else {
+            // A whole rewrite that leaves out part of the file behind a placeholder ("// ... rest unchanged") would delete it.
+            const elided = elidedRewrite(full, args.content);
+            if (elided) return refuse(`NOT WRITTEN: the new text of ${path.basename(full)} has the placeholder line "${elided}" instead of the real text, so writing it would delete that part of the file. Change only the part you mean with find (exact text from the file, occurring once) and replace, or give the complete text with nothing left out. Nothing was written.`, 'placeholder instead of file text');
+          }
           // Challenge T11: the model's tool call carried every quote of a Python file escaped (\"\"\"), so a correct fix
           // was saved as a SyntaxError. Undone before authorization, so the approval covers what is really written.
           let unescapeNote = '';
