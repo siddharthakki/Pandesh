@@ -175,6 +175,51 @@ describe('CoreLauncher (real spawned Core)', () => {
     }
   }, 20000);
 
+  async function waitFor(check: () => boolean, timeoutMs = 10_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (!check() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  }
+
+  it('records the exit of a Core it started, once, and says no shutdown was requested when it was killed', async () => {
+    const dataDir = makeDataDir();
+    const lines: string[] = [];
+    const launcher = new CoreLauncher({ corePath, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir, log: (m) => lines.push(m) });
+    const outcome = await launcher.ensureCoreRunning();
+    expect(outcome.state).toBe('connected');
+    const record = JSON.parse(fs.readFileSync(path.join(dataDir, 'core.json'), 'utf8')) as { pid: number };
+    expect(lines.filter((l) => l.startsWith(`Core started: pid=${record.pid} `))).toHaveLength(1);
+
+    process.kill(record.pid); // this test's own Core, in its own temporary data folder
+    const exits = () => lines.filter((l) => l.startsWith('Core process exited:'));
+    await waitFor(() => exits().length > 0);
+    await new Promise((r) => setTimeout(r, 300)); // a second record would arrive here
+    expect(exits()).toHaveLength(1);
+    expect(exits()[0]).toContain(`pid=${record.pid} `);
+    expect(exits()[0]).toContain('expected=no');
+    expect(exits()[0]).toMatch(/code=\d+|signal=SIG/);
+  }, 20000);
+
+  it('records the exit as expected when the launcher itself asked the Core to stop, and names a Core it did not start', async () => {
+    const dataDir = makeDataDir();
+    const lines: string[] = [];
+    const launcher = new CoreLauncher({ corePath, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir, log: (m) => lines.push(m) });
+    expect((await launcher.ensureCoreRunning()).state).toBe('connected');
+    const firstPid = (JSON.parse(fs.readFileSync(path.join(dataDir, 'core.json'), 'utf8')) as { pid: number }).pid;
+
+    const other: string[] = [];
+    const second = new CoreLauncher({ corePath, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir, log: (m) => other.push(m) });
+    expect((await second.ensureCoreRunning()).state).toBe('connected');
+    expect(other.some((l) => l.startsWith(`Core in use: pid=${firstPid} `))).toBe(true);
+    expect(other.some((l) => l.startsWith('Core started:'))).toBe(false);
+
+    expect((await launcher.restartCore()).state).toBe('connected');
+    await waitFor(() => lines.some((l) => l.startsWith('Core process exited:')));
+    const exit = lines.filter((l) => l.startsWith('Core process exited:'));
+    expect(exit).toHaveLength(1);
+    expect(exit[0]).toContain(`pid=${firstPid} `);
+    expect(exit[0]).toContain('expected=yes');
+  }, 30000);
+
   it('surfaces a spawn failure immediately instead of degrading into the generic startup timeout', async () => {
     const dataDir = makeDataDir();
     const bogusExecutable = path.join(dataDir, 'does-not-exist-node-binary');

@@ -5,7 +5,7 @@ import * as crypto from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CoreLauncher, defaultCorePath } from '../../../../src/core-client/CoreLauncher';
+import { CoreLauncher, defaultCorePath, expectCoreExit } from '../../../../src/core-client/CoreLauncher';
 import { CoreClient, type StopState } from '../../../../src/core-client/CoreClient';
 import { callUntilCoreAnswers } from './stopRetry';
 import { discardForeignDiscoveryRecord, lifecycleAddress, probeOwnedCore } from '../../../../src/core-client/coreOwnership';
@@ -4091,6 +4091,7 @@ export class DesktopSession {
       const coreRecord = ownership.record;
       if (ownership.state === 'owned') {
         try {
+          expectCoreExit(coreRecord.pid);
           this.options.log?.(
             `Requesting authenticated Core shutdown at port ${coreRecord.port} (instance=${ownership.info.instanceId})`,
           );
