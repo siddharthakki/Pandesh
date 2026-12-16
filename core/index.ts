@@ -92,7 +92,7 @@ import { localRerouteEnvironment } from './runtime/autoRerouteRuntime';
 import { localInstalledModels } from './runtime/escalation';
 import { residentModels } from './runtime/ollamaResidency';
 import { warmChatModelOnce } from './runtime/modelWarmup';
-import { KandevClient } from './runtime/kandev/kandevClient';
+import { KandevClient, stopStartedKandev } from './runtime/kandev/kandevClient';
 import { startWorkerHost } from './runtime/kandev/workerHost';
 import { hasConnectorPermission, setConnectorPermission } from './domain/connectors';
 import { createCapabilityInventoryAdapter } from './runtime/capabilityInventory';
@@ -726,6 +726,11 @@ async function main(): Promise<void> {
       executablePath: process.execPath,
       source: 'core:boot',
     });
+    // Launch records of processes that are gone or replaced (a recycled pid) are dropped; a live one never is. Not awaited
+    // and bounded (see pruneStale): boot does not wait on process identity lookups.
+    void portManager.pruneLaunchRecords().then((r) => {
+      if (r.removed.length > 0) redactedLog(`ownership ledger: dropped ${r.removed.length} record(s) of processes that are gone, ${r.kept} kept${r.deferred ? `, ${r.deferred} not yet checked` : ''}`);
+    }).catch((err) => redactedLog(`ownership ledger: prune failed: ${err instanceof Error ? err.message : String(err)}`));
     // Session services an earlier Core of this profile started and left running (a crash, or a restart for an
     // upgrade) become this Core's services: they are in use again, not orphans. Not awaited: boot does not wait on
     // process identity lookups. Nothing is started or stopped here.
@@ -810,6 +815,14 @@ async function main(): Promise<void> {
       if (drivers.stopped > 0 || drivers.left.length > 0) redactedLog(`shutdown: operation driver: ${drivers.stopped} stopped${drivers.left.length ? `, left running: ${drivers.left.join('; ')}` : ''}`);
     } catch (err) {
       redactedLog(`shutdown: operation driver could not be stopped: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    // The Kandev this Core started (not one that was already running) goes with it, whole tree, after its identity is
+    // verified again. Otherwise it outlives Core, keeps its inherited sockets, and the next Pandesh adopts it.
+    try {
+      const line = await stopStartedKandev();
+      if (line) redactedLog(`shutdown: ${line}`);
+    } catch (err) {
+      redactedLog(`shutdown: Kandev could not be stopped: ${err instanceof Error ? err.message : String(err)}`);
     }
     // Session services are reported, not stopped: none of them offers a "stop if idle" operation yet, and a forced
     // stop could end work Pandesh cannot see. The next Core of this profile takes them over at boot. The manager from

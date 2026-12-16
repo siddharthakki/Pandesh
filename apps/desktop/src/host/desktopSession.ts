@@ -221,6 +221,11 @@ export const WORKSHOP_COMMAND_FRESH_MS = 50_000;
 /** How long the search for a folder named in a message may take before the message is simply sent as it is. */
 export const FOLDER_MENTION_TIMEOUT_MS = 1_500;
 
+/** A Core that failed to start gets ONE more try after this long (a lock file or port that is released a moment later). */
+export const FIRST_START_RETRY_DELAY_MS = 5_000;
+/** Launcher states a second try can change. 'database_failed' (Core could not open its database), a rejected token and an incompatible Core need the person. */
+const FIRST_START_RETRYABLE_STATES: ReadonlySet<string> = new Set(['start_failed', 'unavailable']);
+
 export interface DesktopSessionOptions {
   productRoot: string;
   /** The interface this host's window shows. Messages from the window carry it, so the assistant can open places there. */
@@ -228,6 +233,8 @@ export interface DesktopSessionOptions {
   dataDir?: string;
   corePath?: string;
   bundledCoreVersion?: string;
+  /** Wait before the single automatic retry of a failed first Core start (default 5 s). Tests shorten it. */
+  firstStartRetryDelayMs?: number;
   evidenceLogPath?: string;
   log?: (message: string) => void;
   /** Electron (or test) desktop notification sink. */
@@ -340,6 +347,10 @@ export class DesktopSession {
   /** True once a lost Core has been re-launched automatically, so the
    *  recovery is a single attempt and never a loop. */
   private coreRecoveryAttempted = false;
+  /** The one pending automatic retry of a failed first start. */
+  private firstStartRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** True once the services that wait for a connected Core (reminders, notification delivery, first reads) were started. */
+  private postConnectStarted = false;
   private active: ActiveTurn | undefined;
   private pending: { card: DesktopApprovalCard; envelope: DesktopApprovalEnvelope } | undefined;
   private taskScope: DesktopTaskScope | null = null;
@@ -1823,21 +1834,13 @@ export class DesktopSession {
     this.refreshProviderSoft();
     this.warmVoiceStudio('start');
 
-    const launcher = new CoreLauncher({
-      corePath: this.options.corePath ?? defaultCorePath(this.options.productRoot),
-      token: this.token,
-      bundledCoreVersion: this.options.bundledCoreVersion ?? resolveBundledCoreVersion(this.options.productRoot),
-      dataDir: this.dataDir,
-      nodeExecutable: process.env.KARKEDIKHA_DESKTOP_NODE,
-      extraEnv: this.coreExtraEnv(),
-      log: this.options.log,
-    });
-    const outcome = await launcher.ensureCoreRunning();
+    const outcome = await this.newCoreLauncher().ensureCoreRunning();
     this.options.log?.(`Core launcher outcome: ${outcome.state}${'detail' in outcome && outcome.detail ? ` ${outcome.detail}` : ''}`);
     if (outcome.state !== 'connected') {
       this.coreState = outcome.state;
       this.coreDetail = 'detail' in outcome ? outcome.detail : undefined;
       this.emit({ kind: 'error', at: nowIso(), summary: `Core ${outcome.state}${this.coreDetail ? `: ${this.coreDetail}` : ''}` });
+      this.scheduleFirstStartRetry(outcome.state);
       return;
     }
     await this.attachCoreClient(outcome.baseUrl);
@@ -1855,6 +1858,16 @@ export class DesktopSession {
     // (gmailAccessTokenStore.ts) — a fresh/restarted Core has none until
     // pushed, regardless of whether Gmail was already connected.
     void this.gmailTokenManager.onCoreReady().then(() => this.googleExtraAccounts.onCoreReady());
+    await this.startPostConnectServices();
+  }
+
+  /**
+   * What a connected Core is for: reminder alerts, notification delivery and the first reads. Started once, by whichever
+   * connection happens first (the first start, the single automatic retry, or "Try again").
+   */
+  private async startPostConnectServices(): Promise<void> {
+    if (this.postConnectStarted) return;
+    this.postConnectStarted = true;
     this.reminderScheduler = new EverydayReminderScheduler({
       notify: async (input) => {
         // Mark notified first so sleep/resume cannot double-deliver the same due item.
@@ -1967,6 +1980,37 @@ export class DesktopSession {
     this.warmChosenVoice('app start');
   }
 
+  private newCoreLauncher(): CoreLauncher {
+    return new CoreLauncher({
+      corePath: this.options.corePath ?? defaultCorePath(this.options.productRoot),
+      token: this.token,
+      bundledCoreVersion: this.options.bundledCoreVersion ?? resolveBundledCoreVersion(this.options.productRoot),
+      dataDir: this.dataDir,
+      nodeExecutable: process.env.KARKEDIKHA_DESKTOP_NODE,
+      extraEnv: this.coreExtraEnv(),
+      log: this.options.log,
+    });
+  }
+
+  /**
+   * A first start that failed gets exactly ONE more try after a short fixed wait, through the same path as "Try again"
+   * and under the same guard as the recovery of a lost Core (coreRecoveryAttempted, cleared only by a connection). Never
+   * a loop: if the retry fails too, the failed state and its reason stay for the person. A database that cannot be opened,
+   * a rejected token and an incompatible Core are not retried: a second try cannot change them.
+   */
+  private scheduleFirstStartRetry(state: string): void {
+    if (!FIRST_START_RETRYABLE_STATES.has(state) || this.coreRecoveryAttempted || this.firstStartRetryTimer) return;
+    this.coreRecoveryAttempted = true;
+    const delay = this.options.firstStartRetryDelayMs ?? FIRST_START_RETRY_DELAY_MS;
+    this.options.log?.(`Core did not start (${state}) — trying once more in ${Math.round(delay / 1000)} s`);
+    this.firstStartRetryTimer = setTimeout(() => {
+      this.firstStartRetryTimer = null;
+      if (this.coreState === 'connected') return; // the person already pressed "Try again"
+      void this.retryCoreConnection().catch((err) => this.options.log?.(`automatic retry of the first Core start failed: ${(err as Error).message}`));
+    }, delay);
+    this.firstStartRetryTimer.unref?.();
+  }
+
   /**
    * Reconnects to the local Core, on the operator's request.
    *
@@ -1977,16 +2021,7 @@ export class DesktopSession {
    * there.
    */
   async retryCoreConnection(): Promise<DesktopSnapshot> {
-    const launcher = new CoreLauncher({
-      corePath: this.options.corePath ?? defaultCorePath(this.options.productRoot),
-      token: this.token,
-      bundledCoreVersion: this.options.bundledCoreVersion ?? resolveBundledCoreVersion(this.options.productRoot),
-      dataDir: this.dataDir,
-      nodeExecutable: process.env.KARKEDIKHA_DESKTOP_NODE,
-      extraEnv: this.coreExtraEnv(),
-      log: this.options.log,
-    });
-    const outcome = await launcher.ensureCoreRunning();
+    const outcome = await this.newCoreLauncher().ensureCoreRunning();
     this.options.log?.(`Core launcher outcome on retry: ${outcome.state}${'detail' in outcome && outcome.detail ? ` ${outcome.detail}` : ''}`);
     if (outcome.state !== 'connected') {
       this.coreState = outcome.state;
@@ -2014,6 +2049,8 @@ export class DesktopSession {
     // Google token has to be pushed again — otherwise mail and calendar would
     // silently stop working after a Core restart.
     void this.gmailTokenManager.onCoreReady().then(() => this.googleExtraAccounts.onCoreReady());
+    // A first start that failed never started these; a Core that came back after a drop already has them.
+    await this.startPostConnectServices();
     this.emit({ kind: 'status', at: nowIso(), summary: 'Core reconnected.' });
     return this.snapshot();
   }
@@ -4201,6 +4238,10 @@ export class DesktopSession {
     if (this.cloudCatalogRetry) {
       clearTimeout(this.cloudCatalogRetry);
       this.cloudCatalogRetry = null;
+    }
+    if (this.firstStartRetryTimer) {
+      clearTimeout(this.firstStartRetryTimer);
+      this.firstStartRetryTimer = null;
     }
     this.reminderScheduler?.dispose();
     this.reminderScheduler = null;
