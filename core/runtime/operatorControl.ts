@@ -200,6 +200,24 @@ export const APP_EXIT_CONTROL = /^(?:(?:exit|quit|beenden)(?:\s+(?!full\s*screen
 export const DISCARD_CONTROL = /(?<![\p{L}\p{N}])(?:don['’]?t save|do not save|close without saving|exit without saving|discard(?: changes| all)?|nicht speichern|ohne speichern (?:schlie(?:ß|ss)en|beenden)|verwerfen)(?![\p{L}\p{N}])/iu;
 
 /**
+ * Build 326 (computer-use audit 2026-12-16, defect 9): the same refusal, applied to what a click would really hit instead of to
+ * the step's written text: the vision model's description of the target ("the Don't save button") or a UI Automation element's
+ * label. Both modes (operate_act and operate_send): a card never overrides ownership. Null when the found control is fine.
+ */
+export function foundControlRefusal(found: string | undefined | null): string | null {
+  const text = String(found ?? '').trim();
+  if (!text) return null;
+  // The whole description, each quoted part of it ("the \"Exit\" button"), and the description with its trailing noun removed.
+  const quoted = [...text.matchAll(/["“”'‘’`]([^"“”'‘’`]{1,40})["“”'‘’`]/g)].map((m) => m[1].trim());
+  const bare = text.replace(/^(?:the|a|an)\s+/i, '').replace(/\s+(?:button|menu ?item|menu|link|option|item|command)\s*$/i, '').replace(/^["“'‘`]+|["”'’`.]+$/g, '').trim();
+  for (const name of new Set([text, ...quoted, bare].filter(Boolean))) {
+    const why = ownershipRefusal({ action: 'click', name });
+    if (why) return why;
+  }
+  return null;
+}
+
+/**
  * Why a step is never run, whatever card the user is shown (null when it may run). Owner directive 2026-12-15 (CU-1, CU-3):
  * a card does not override who owns a window or a document. App-level Exit / Quit / Close all, Ctrl+Q and Alt+F4 can close
  * windows, tabs and documents that are not this task's (Windows 11 Notepad: one process for all windows, restored tabs in

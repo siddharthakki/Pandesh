@@ -30,7 +30,7 @@ import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
 import type { ImageInspector } from './localVisionInspector';
 import { changedFraction, checkLooksLike, decodePng, locateTarget } from './visualTarget';
 import { notePandeshProcess } from './pandeshProcesses';
-import { CONSEQUENTIAL_CONTROL, clipboardRefusal, ownershipRefusal, OperatorControl, PASSWORD_REFUSAL, PAUSED_BY_USER, STOPPED_BY_USER, chordRefusal, consequenceRefusal, operatorControl, systemBoundaryAppRefusal, systemBoundaryWindowRefusal, targetIsPassword, type TreeElementLite } from './operatorControl';
+import { CONSEQUENTIAL_CONTROL, clipboardRefusal, foundControlRefusal, ownershipRefusal, OperatorControl, PASSWORD_REFUSAL, PAUSED_BY_USER, STOPPED_BY_USER, chordRefusal, consequenceRefusal, operatorControl, systemBoundaryAppRefusal, systemBoundaryWindowRefusal, targetIsPassword, type TreeElementLite } from './operatorControl';
 import { recordStartedChild } from './serviceLaunches';
 
 const CALL_TIMEOUT_MS = 30_000;
@@ -259,6 +259,17 @@ export function freshDocumentTitle(title: string, app: string): boolean {
   // "document - App" separator and no file name.
   if (t && !/\s[-–—]\s/.test(t) && !/\.[A-Za-z0-9]{1,5}\b/.test(t) && !/[\\/]/.test(t) && t.length <= 40) return true;
   return /^(?:untitled|unbenannt|new|neu|document\d*|dokument\d*|book\d*|mappe\d*|presentation\d*|pr(?:ä|ae)sentation\d*)\b/i.test(t);
+}
+
+/**
+ * Build 326 (computer-use audit 2026-12-16, defect 1): the document part of a "document - App" window title: a leading `*`
+ * (unsaved marker) and the last " - App" segment removed, lower case. Null when the title has no such form (a dialog, an app
+ * that shows only its own name): nothing is tracked then.
+ */
+export function documentPartOf(title: string): string | null {
+  const t = String(title ?? '').replace(/^\*/, '').trim();
+  const m = /^(.*\S)\s[-–—]\s[^-–—]+$/.exec(t);
+  return m ? m[1].trim().toLowerCase() : null;
 }
 
 /** The image name Windows shows for a pid ("Notepad.exe"), or null. */
@@ -490,6 +501,14 @@ export function stopIdleDriverClients(): { stopped: number; left: string[] } {
   return { stopped, left };
 }
 
+/**
+ * Build 326 (computer-use audit 2026-12-16, defect 5): the driver did not answer in time. What the step did is UNKNOWN (it may
+ * have happened), which is not the same as "it did not happen": it is reported on its own, never as "NOT DONE".
+ */
+export class DriverTimeoutError extends Error {
+  constructor(message: string) { super(message); this.name = 'DriverTimeoutError'; }
+}
+
 /** Pandesh's private cua-driver: one embedded daemon on a private pipe and its stdio MCP proxy. */
 export class CuaDriverClient {
   private daemon?: ChildProcess;
@@ -607,7 +626,7 @@ export class CuaDriverClient {
   private rpc(method: string, params: Record<string, unknown>, signal: AbortSignal | undefined, timeoutMs: number): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
       const id = ++this.nextId;
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`the driver did not answer ${method} within ${Math.round(timeoutMs / 1000)} s`)); }, timeoutMs);
+      const timer = setTimeout(() => { this.pending.delete(id); { const message = `the driver did not answer ${method} within ${Math.round(timeoutMs / 1000)} s`; reject(method === 'tools/call' ? new DriverTimeoutError(message) : new Error(message)); } }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       // Stop: a step whose completion is unknown is never replayed; the driver is restarted for the next call.
       signal?.addEventListener('abort', () => { if (this.pending.has(id)) { clearTimeout(timer); this.pending.delete(id); this.stop(); reject(new Error('cancelled')); } }, { once: true });
@@ -617,7 +636,18 @@ export class CuaDriverClient {
 }
 
 /** usersWindows: the app's windows that were already open before Pandesh launched it; they are never operated. */
-interface Grant { app: string; pid: number; exe: string; mainWindowId: number; usersWindows: Set<number>; hosted: boolean; lastUsed: number; folder?: string; /** CU-6: the window also holds the user's restored tabs; only Pandesh's own tab is closed. */ sharedTabs?: boolean }
+interface Grant { app: string; pid: number; exe: string; mainWindowId: number; usersWindows: Set<number>; hosted: boolean; lastUsed: number; folder?: string; /** CU-6: the window also holds the user's restored tabs; only Pandesh's own tab is closed. */ sharedTabs?: boolean;
+  /** Build 326 (audit defect 1): the document part of the title of the document Pandesh opened (null: the window shows no "document - App" title, so none is tracked). */
+  docTitle?: string | null;
+  /** The title of Pandesh's own window as the last liveWindow() read it (no extra driver call). */
+  lastMainTitle?: string;
+  /**
+   * The first line of each text Pandesh typed into this window (lower case, bounded). Windows 11 Notepad names an unsaved
+   * tab after the first line of its text, so Pandesh's own typing changes the title; a title that is the start of text
+   * Pandesh typed is still Pandesh's document.
+   */
+  typedHeads?: string[];
+}
 
 export interface OperatorCapabilityOptions {
   dataDir?: string;
@@ -695,6 +725,28 @@ type VerificationCheck = { name: string; ok: boolean; detail?: string };
 
 function failure(output: string, category: string): ToolExecutionResult {
   return { status: 'failed', exitCode: 1, output: `NOT DONE: ${output}`, resultCategory: category };
+}
+
+/** What an operator call that is cut short knows about itself: the lines of the steps that completed, and the step in progress. */
+interface Held { mods: string[]; lines?: string[]; inFlight?: string }
+interface Under { startEpoch: number; held: Held }
+
+/**
+ * Build 326 (computer-use audit 2026-12-16, defects 4 and 5): an honest report for a call that was stopped, cancelled or timed
+ * out. It returns the steps that DID complete, says the step in progress may or may not have happened, and that the rest were
+ * not run. A driver timeout is "unknown", never "NOT DONE" (which invites a blind retry that could run the step twice); its
+ * wording avoids the words the turn judge reads as a refusal, so the turn is judged as a failed call, not as "nothing happened".
+ */
+function interruptedResult(kind: 'stopped' | 'stopped_between' | 'cancelled' | 'timeout', held: { lines?: string[]; inFlight?: string }, detail = ''): ToolExecutionResult {
+  const done = (held.lines ?? []).filter(Boolean);
+  const head = done.length ? `${done.join('\n')}\n` : '';
+  const completed = done.length ? 'The steps listed above were completed.' : 'No step had been completed.';
+  const inFlight = held.inFlight ? `The step in progress (${held.inFlight}) may or may not have happened` : 'A step may have been in progress and may or may not have happened';
+  if (kind === 'timeout') {
+    return { status: 'failed', exitCode: 1, resultCategory: 'operator_outcome_unknown', output: `${head}UNKNOWN OUTCOME: ${detail || 'the driver did not answer in time'}. It is unknown whether this step happened${held.inFlight ? ` (${held.inFlight})` : ''}; read the window before trying again, and do not repeat it blindly. ${completed} The remaining steps were not run.` };
+  }
+  if (kind === 'stopped_between') return { status: 'failed', exitCode: 1, resultCategory: 'operator_stopped', output: `${head}STOPPED: ${STOPPED_BY_USER}. ${completed}` };
+  return { status: 'failed', exitCode: 1, resultCategory: kind === 'cancelled' ? 'operator_cancelled' : 'operator_stopped', output: `${head}STOPPED: ${kind === 'cancelled' ? 'cancelled by the user' : 'stopped by the user (Stop key)'}. ${completed} ${inFlight}; the remaining steps were not run. Read the window before going on.` };
 }
 
 function untrusted(text: string): string {
@@ -925,7 +977,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const all = await windowsOf(g.pid, signal);
     // CU-1 (owner directive 2026-12-15): the window Pandesh opened must still be there. When it is closed, no other window of the
     // app is used in its place (Windows 11 Notepad and File Explorer run the user's windows in the same process).
-    if (!all.some((w) => Number(w.window_id) === g.mainWindowId)) return `the ${g.app} window Pandesh opened is closed; Pandesh does not use the app's other windows (they may be the user's). Open it again with operate_open_app`;
+    const mainRow = all.find((w) => Number(w.window_id) === g.mainWindowId);
+    if (!mainRow) return `the ${g.app} window Pandesh opened is closed; Pandesh does not use the app's other windows (they may be the user's). Open it again with operate_open_app`;
+    g.lastMainTitle = String(mainRow.title ?? '');
     // Besides that window only a dialog of the app counts (Save As, a save prompt titled just "Notepad"), never another document
     // window ("notes.txt - Notepad", "Downloads - File Explorer"), and for a Store app (ApplicationFrameHost) only its own window.
     const documentWindow = (w: WindowRow) => /\s[-–—]\s[^-–—]+$/.test(String(w.title ?? '').trim());
@@ -938,6 +992,43 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const boundary = systemBoundaryWindowRefusal(front);
     if (boundary) return boundary;
     return front;
+  }
+
+  /**
+   * Build 326 (audit 2026-12-16, defect 1): the window Pandesh opened is still the same window, but it may now show another
+   * document (the user switched tabs in a shared Notepad window). Before a step that types, sets a value, saves or closes, the
+   * title read by liveWindow() must still carry the document Pandesh opened. A change Pandesh itself causes (Save as, Open,
+   * a new tab, another folder) is recorded right after that step by retitle(), so it never trips this. Returns the refusal, or null.
+   */
+  const TITLE_GUARDED = (s: { action: string; name?: string }) => ['type', 'set_value', 'save_as', 'open_file', 'key', 'hotkey'].includes(s.action) || (s.action === 'click' && /(?:^|\b)(?:save|close|speichern|schlie(?:ß|ss)en)/i.test(String(s.name ?? '')));
+  function documentDrift(g: Grant, step: { action: string; name?: string }): string | null {
+    if (!g.docTitle || !TITLE_GUARDED(step)) return null;
+    const current = documentPartOf(g.lastMainTitle ?? '');
+    if (current === null || current === g.docTitle) return null;
+    // The tab was renamed after text Pandesh itself typed (Notepad shows the first line, possibly cut short): still its document.
+    const shown = current.replace(/(?:…|\.\.\.)$/, '').trim();
+    if (shown.length >= 3 && (g.typedHeads ?? []).some((head) => head.startsWith(shown))) { g.docTitle = current; return null; }
+    const typing = step.action === 'type' || step.action === 'set_value';
+    return `the window is now showing a different document ("${current}"; Pandesh opened "${g.docTitle}"); ${typing ? 'nothing was typed' : 'this step was not run'} and the remaining steps were not run. The user may have switched tabs or documents in it: read the window, and ask them to switch back or open ${g.app} again with operate_open_app`;
+  }
+
+  /**
+   * After a step of Pandesh's own that renames or replaces the document (Save as, Open, a new tab, another folder): records the
+   * new title as Pandesh's document, waiting a moment for the window to show it. With onlyFresh, only an untitled / new
+   * document's title is taken (a new tab), never another file's.
+   */
+  async function retitle(g: Grant, signal?: AbortSignal, onlyFresh = false): Promise<void> {
+    const old = g.docTitle;
+    if (!old) return;
+    for (let k = 0; k < 6; k++) {
+      const row = (await windowsOf(g.pid, signal)).find((w) => Number(w.window_id) === g.mainWindowId);
+      if (!row) return;
+      const title = String(row.title ?? '');
+      g.lastMainTitle = title;
+      const part = documentPartOf(title);
+      if (part !== null && part !== old && (!onlyFresh || freshDocumentTitle(title, g.app))) { g.docTitle = part; return; }
+      if (k < 5) await new Promise((r) => setTimeout(r, 250));
+    }
   }
 
   /** The grant for an app, by the name it was opened with or by its program ("charmap" for the Character Map opened as "Character Map", run v1 2026-12-14). */
@@ -958,6 +1049,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   }
 
   async function openApp(call0: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
+    return underControl(ctx, (linked, under) => openAppCore(call0, linked, under));
+  }
+
+  async function openAppCore(call0: ModelToolCall, ctx: ToolExecutionContext | undefined, under: Under): Promise<ToolExecutionResult> {
+    const stopped = await gate(under, ctx?.signal);
+    if (stopped) return stopped;
     const call = { ...call0, arguments: splitAppArguments((call0.arguments ?? {}) as Record<string, unknown>) };
     const app = String((call.arguments as Record<string, unknown>)?.app ?? '').trim();
     if (!app) return failure('name the app to open, e.g. notepad or calculator', 'invalid_arguments');
@@ -998,6 +1095,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     };
     if (/^(?:explorer|file explorer|windows explorer)$/.test(appKey(app))) return explorerOpen(String((call.arguments as Record<string, unknown>)?.folder ?? '').trim(), ctx);
     const before = new Set((await appWindows()).map((w) => Number(w.window_id)));
+    // Build 326: the last point before an app is started; a Stop or Pause is honoured here, nothing was launched yet.
+    const stoppedBeforeLaunch = await gate(under, ctx?.signal);
+    if (stoppedBeforeLaunch) return stoppedBeforeLaunch;
     const launchStartedMs = Date.now();
     const launched = await driver!.call('launch_app', { name: app, creates_new_application_instance: true }, ctx?.signal);
     if (launched.isError) return failure(`could not open ${app}: ${launched.text.slice(0, 300)}`, 'operator_launch_failed');
@@ -1083,7 +1183,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       return failure(`${app} opened with your own documents ("${String(main.title ?? '')}"), which Pandesh does not operate. Close ${app}'s restored documents (or turn off "reopen previous files" in ${app}), then ask again`, 'operator_user_documents');
     }
     const hosted = /^applicationframehost(?:\.exe)?$/i.test(exe);
-    grantsFor(ctx?.correlationId ?? 'default').set(appKey(app), { app, pid, exe, mainWindowId: Number(main.window_id), usersWindows: before, hosted, lastUsed: now(), ...(restoredTabs ? { sharedTabs: true } : {}) });
+    grantsFor(ctx?.correlationId ?? 'default').set(appKey(app), { app, pid, exe, mainWindowId: Number(main.window_id), usersWindows: before, hosted, lastUsed: now(), docTitle: documentPartOf(String(main.title ?? '')), lastMainTitle: String(main.title ?? ''), ...(restoredTabs ? { sharedTabs: true } : {}) });
     fs.mkdirSync(sandbox, { recursive: true });
     return {
       status: 'succeeded', exitCode: 0, resultCategory: 'operator_app_opened',
@@ -1115,7 +1215,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     await new Promise((r) => setTimeout(r, 800));
     await showIfMinimized(Number(win.pid), Number(win.window_id), ctx?.signal);
     const others = new Set((await windowsOf(Number(win.pid), ctx?.signal)).map((w) => Number(w.window_id)).filter((id) => id !== Number(win!.window_id)));
-    grantsFor(ctx?.correlationId ?? 'default').set('explorer', { app: 'explorer', pid: Number(win.pid), exe: 'explorer.exe', mainWindowId: Number(win.window_id), usersWindows: new Set([...before, ...others]), hosted: false, lastUsed: now(), folder: full });
+    grantsFor(ctx?.correlationId ?? 'default').set('explorer', { app: 'explorer', pid: Number(win.pid), exe: 'explorer.exe', mainWindowId: Number(win.window_id), usersWindows: new Set([...before, ...others]), hosted: false, lastUsed: now(), folder: full, docTitle: documentPartOf(String(win.title ?? '')), lastMainTitle: String(win.title ?? '') });
     return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_app_opened', output: `Opened File Explorer on ${full} (window "${String(win.title ?? '')}"). Read it with operate_read {app: "explorer"}. Steps: {action: "move_to" or "copy_to", name: "<file or folder name here>", text: "<full path of the destination folder>"} moves or copies it (no clipboard); {action: "open_folder", text: "<full path>"} shows another folder; {action: "rename", name: "<file name>", text: "<new name>"} renames it; {action: "select", name: "<file name>"} selects one file without opening it. New > Folder makes a folder (then rename "New folder"). A plain click on a file would open it and is refused. Pandesh never uses the clipboard.`, normalizedArguments: { app: 'explorer', folder: full, pid: Number(win.pid) } };
   }
 
@@ -1150,6 +1250,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   }
 
   async function readApp(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
+    return underControl(ctx, (linked, under) => readAppCore(call, linked, under));
+  }
+
+  async function readAppCore(call: ModelToolCall, ctx: ToolExecutionContext | undefined, under: Under): Promise<ToolExecutionResult> {
+    const stopped = await gate(under, ctx?.signal);
+    if (stopped) return stopped;
     const g = grantOf(call, ctx);
     if (typeof g === 'string') return failure(g, 'operator_not_granted');
     const win = await liveWindow(g, ctx?.signal);
@@ -1342,6 +1448,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const model = loc.model;
     checks.push({ name: `found by its look: ${target}`, ok: loc.ok, detail: `${loc.passes.join('; ')}${model ? ` (vision model ${model})` : ''}` });
     if (!loc.ok) return fail(`${loc.reason}${model ? ` (vision model ${model})` : ''}`, model);
+    // Build 326 (audit 2026-12-16, defect 9): what was FOUND gets the same discard / exit refusal as the step's written text, in
+    // operate_act and operate_send alike ("click the left button" can land on "Don't save"); a card never overrides ownership.
+    const foundWhat = foundControlRefusal(loc.what);
+    if (foundWhat) return fail(`the vision model sees "${loc.what}" there: ${foundWhat}. Nothing was clicked`, model);
     // What the model sees there decides the card, as a name would (operate_act never sends, buys, deletes or signs in).
     if (!sending && (SENDING_TARGET.test(loc.what) || CONSEQUENTIAL_CONTROL.test(loc.what))) return fail(`the vision model sees "${loc.what}" there, which may send, buy, delete or sign in: call operate_send with this step; Pandesh shows the user a card. Nothing was clicked`, model);
     // Bound to the authorized window: inside its own capture, and not under another window on the screen.
@@ -1355,6 +1465,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       && sx >= w.bounds.x && sx < w.bounds.x + w.bounds.width && sy >= w.bounds.y && sy < w.bounds.y + w.bounds.height);
     const els = ((await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_screenshot: false, tree_format: 'elements', max_elements: 600, timeout_ms: 5000 }, signal)).structured.elements ?? []) as Array<{ role?: string; label?: string; frame?: { x: number; y: number; w: number; h: number }; element_token?: string }>;
     const hit = elementAtPoint(els, sx, sy);
+    const foundLabel = foundControlRefusal(hit?.label);
+    if (foundLabel) return fail(`the control at that point is "${hit!.label}": ${foundLabel}. Nothing was clicked`, model);
     if (hit) checks.push({ name: 'the point is on a UI Automation control', ok: true, detail: `${hit.role}${hit.label ? ` "${hit.label}"` : ' (no name)'}: clicked through UI Automation` });
     // A pixel click under another window could land in it. A UI Automation control is clicked through UIA, which stays in
     // this window. Pandesh never moves the other window (run v3b: the model minimized the user's Claude window to get past this).
@@ -1449,16 +1561,35 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
    * a stop that lands in the middle of a driver call ends the call with a plain result (and releases held modifier keys).
    */
   async function act(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean): Promise<ToolExecutionResult> {
-    const startEpoch = control.currentEpoch;
+    return underControl(ctx, (linked, under) => actCore(call, linked, sending, under.startEpoch, under.held));
+  }
+
+  /**
+   * Build 326 (audit 2026-12-16, defect 3): every operator entry point (act, send, draw, open_app, read, the browser tools) runs
+   * under the user's Stop / Pause control the way operate_act always did: the stop signal joins the call's signal, a stop that
+   * lands inside a driver call ends the call with a plain result, and the report says what was completed (defects 4 and 5).
+   */
+  async function underControl(ctx: ToolExecutionContext | undefined, body: (linked: ToolExecutionContext, under: Under) => Promise<ToolExecutionResult>): Promise<ToolExecutionResult> {
+    const under: Under = { startEpoch: control.currentEpoch, held: { mods: [] } };
     const linked = control.linkSignal(ctx?.signal);
-    const held = { mods: [] as string[] };
     try {
-      return await actCore(call, { ...(ctx ?? {}), signal: linked } as ToolExecutionContext, sending, startEpoch, held);
+      return await body({ ...(ctx ?? {}), signal: linked } as ToolExecutionContext, under);
     } catch (err) {
-      if (control.currentEpoch === startEpoch) throw err;
-      await releaseHeldKeys(held.mods);
-      return failure(STOPPED_BY_USER, 'operator_stopped');
+      const stopped = control.currentEpoch !== under.startEpoch;
+      const timedOut = err instanceof DriverTimeoutError;
+      const cancelled = !stopped && err instanceof Error && err.message === 'cancelled';
+      if (!stopped && !timedOut && !cancelled) throw err;
+      if (stopped || cancelled) await releaseHeldKeys(under.held.mods);
+      return interruptedResult(stopped ? 'stopped' : cancelled ? 'cancelled' : 'timeout', under.held, err instanceof Error ? err.message : String(err));
     }
+  }
+
+  /** Before a step or batch: the user's Stop / Pause. Null when clear to go; else the result to return, naming what was done so far. */
+  async function gate(under: Under, signal: AbortSignal | undefined, lines?: string[]): Promise<ToolExecutionResult | null> {
+    const cp = await control.checkpoint(under.startEpoch, signal);
+    if (cp.kind === 'stopped') return interruptedResult('stopped_between', { lines });
+    if (cp.kind === 'pause_timeout') return { status: 'failed', exitCode: 1, resultCategory: 'operator_step_failed', output: `NOT DONE: ${lines?.length ? `${lines.join('\n')}\n` : ''}${PAUSED_BY_USER}` };
+    return null;
   }
 
   /** The driver's read of a window, parsed for the password check. */
@@ -1467,7 +1598,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     return targetIsPassword(String(r.structured.tree_markdown ?? ''), (r.structured.elements ?? undefined) as TreeElementLite[] | undefined, name);
   }
 
-  async function actCore(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean, startEpoch: number, held: { mods: string[] }): Promise<ToolExecutionResult> {
+  async function actCore(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean, startEpoch: number, held: Held): Promise<ToolExecutionResult> {
     const g = grantOf(call, ctx);
     if (typeof g === 'string') return failure(g, 'operator_not_granted');
     // A draw step written into operate_act (Paint retest paintR4, 2026-12-14: refused as an unknown action, and the model then
@@ -1490,7 +1621,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     return drawingAdvice ? { ...result, output: `${result.output}${drawingAdvice}` } : result;
   }
 
-  async function runActSteps(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean, g: Exclude<ReturnType<typeof grantOf>, string>, rawSteps: Array<Record<string, unknown>>, startEpoch: number, held: { mods: string[] }): Promise<ToolExecutionResult> {
+  async function runActSteps(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean, g: Exclude<ReturnType<typeof grantOf>, string>, rawSteps: Array<Record<string, unknown>>, startEpoch: number, held: Held): Promise<ToolExecutionResult> {
     const parsed = collapseSaveShortcuts(stepsOf((call.arguments as Record<string, unknown>)?.steps));
     // In File Explorer, copy / cut / paste are its toolbar buttons (chat run 2026-12-13: {action: "paste"} was refused as unknown).
     const steps = parsed;
@@ -1547,6 +1678,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // (its own top-level window), and the steps after it belong to the dialog, not to the window that was in front when the
     // call began (2026-12-13: the typed path and Enter went to the document, the dialog stayed open, nothing was saved).
     const lines: string[] = [];
+    held.lines = lines;
     let observed = '';
     let ok = true;
     let justSaved = false;
@@ -1557,8 +1689,17 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       const cp = await control.checkpoint(startEpoch, ctx?.signal);
       if (cp.kind === 'stopped') { lines.push(`STOPPED: ${STOPPED_BY_USER}`); ok = false; break; }
       if (cp.kind === 'pause_timeout') { lines.push(`FAILED: ${PAUSED_BY_USER}`); ok = false; break; }
+      // Build 326: if Stop (or a timeout) lands inside this step, the report names it as the step that may or may not have happened.
+      held.inFlight = describeStep(steps[i]);
       let win = await liveWindow(g, ctx?.signal);
       if (typeof win === 'string') { lines.push(`FAILED: ${describeStep(steps[i])} — ${win}`); ok = false; break; }
+      // Build 326 (audit defect 1): still the document Pandesh opened? Otherwise nothing is typed, saved or closed.
+      const drift = documentDrift(g, steps[i]);
+      if (drift) { lines.push(`FAILED: ${describeStep(steps[i])} — ${drift}`); ok = false; break; }
+      if ((steps[i].action === 'type' || steps[i].action === 'set_value') && typeof steps[i].text === 'string') {
+        const head = String(steps[i].text).split(/\r?\n/)[0].trim().toLowerCase();
+        if (head) g.typedHeads = [...(g.typedHeads ?? []), head].slice(-8);
+      }
       // After a pause the screen may have changed: read the window again before acting, so nothing stale is used.
       if (cp.resumed) {
         await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_screenshot: false, max_elements: 120, timeout_ms: 6000 }, ctx?.signal);
@@ -1635,6 +1776,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if (!there && noBar) { lines.push(`FAILED: ${describeStep(st)} — File Explorer shows no Address Bar`); ok = false; break; }
         if (!there) { lines.push(`FAILED: ${describeStep(st)} — the window did not change to ${dest}`); ok = false; break; }
         g.folder = dest;
+        await retitle(g, ctx?.signal);
         // The scratch stop closes this window by its title: record the new one.
         writeLedger([{ kind: 'window', pid: g.pid, hwnd: winId, title: `${path.basename(dest)} - File Explorer`, exe: 'explorer.exe', source: 'operate_act' }]);
         lines.push(`done: File Explorer now shows ${dest}`);
@@ -1714,6 +1856,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if (steps[i].action === 'open_file' || intoOpenDialog) {
         const res = await openFile(g, pathText, ctx?.signal);
         justSaved = res.ok;
+        if (res.ok) await retitle(g, ctx?.signal);
         lines.push(`${res.ok ? 'done' : 'FAILED'}: ${describeStep(steps[i])} — ${res.note}`);
         observed = res.note;
         if (!res.ok) { ok = false; break; }
@@ -1747,6 +1890,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         }
         const res = await saveAs(g, box, ctx?.signal, sending);
         justSaved = res.ok;
+        if (res.ok) await retitle(g, ctx?.signal);
         lines.push(`${res.ok ? 'done' : 'FAILED'}: ${describeStep(steps[i])} — ${res.note}`);
         observed = res.note;
         if (!res.ok) { ok = false; break; }
@@ -1763,6 +1907,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         // (run 2026-12-13: the model typed the path and never pressed Save, every time).
         const res = await saveAs(g, pathText, ctx?.signal, sending);
         justSaved = res.ok;
+        if (res.ok) await retitle(g, ctx?.signal);
         lines.push(`${res.ok ? 'done' : 'FAILED'}: ${describeStep(steps[i])} — ${res.note}`);
         observed = res.note;
         if (!res.ok) { ok = false; break; }
@@ -1881,6 +2026,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       lines.push(`${stepOk ? 'done' : 'FAILED'}: ${describeStep(steps[i])}${stepOk ? (menuAlreadyOpen ? ' (the menu was already open)' : '') : ` — ${message.slice(0, 200)}`}`);
       observed = r.structured.observation ? JSON.stringify(r.structured.observation).slice(0, 4000) : r.text.slice(-4000);
       if (!stepOk) { ok = false; break; }
+      // Pandesh's own new tab / new document (Ctrl+N, a "New tab" click) is Pandesh's document from now on.
+      const newDoc = ds.tool === 'hotkey' ? (() => { const k = ((ds.args as { keys?: string[] }).keys ?? []).map((x) => String(x).toLowerCase()); return k.includes('n') && k.some((x) => x === 'ctrl' || x === 'control'); })()
+        : ds.tool === 'click' && /^(?:new|new tab|new window|new document|neu|neuer tab|neues fenster)$/i.test(String(steps[i].name ?? '').trim());
+      if (newDoc) await retitle(g, ctx?.signal, true);
       // Tab and Enter move the focus: look where it is now, so the next typed step never goes into a password field.
       if (ds.tool === 'press_key' && /^\{?(?:tab|enter|return)\}?$/i.test(String((ds.args as { key?: string }).key ?? '').trim())) {
         focusPassword = await passwordAt(g, win, undefined, ctx?.signal);
@@ -1898,6 +2047,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         }
       }
     }
+    held.inFlight = undefined;
     // Independent check of a file the steps saved: what is on disk, not what the app said.
     // The steps ended with a file dialog open: say so, with the one step that finishes it (pass T, 2026-12-13: the read after the
     // last step hit the document window under the modal dialog, came back as an error, and the model gave up).
@@ -1926,6 +2076,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   // controls). Strokes come as percentages of the drawing area; Core finds that area from the window's own controls and
   // turns each stroke into mouse drags, so the model never guesses screen pixels. ----
   async function draw(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
+    return underControl(ctx, (linked, under) => drawCore(call, linked, under));
+  }
+
+  async function drawCore(call: ModelToolCall, ctx: ToolExecutionContext | undefined, under: Under): Promise<ToolExecutionResult> {
+    const stopped = await gate(under, ctx?.signal);
+    if (stopped) return stopped;
     const g = grantOf(call, ctx);
     if (typeof g === 'string') return failure(g, 'operator_not_granted');
     const raw = (call.arguments as Record<string, unknown>)?.strokes;
@@ -1951,6 +2107,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     let failed = '';
     // Canvases ignore background input: drags go to the foreground (the app's window is raised while it draws).
     for (let i = 0; i < drags.length && !failed; i += 60) {
+      // Build 326: Stop and Pause are honoured between batches of drags (each batch is up to 60 foreground drags).
+      under.held.lines = i > 0 ? [`${done} of ${drags.length} line segments were drawn in ${g.app} before the stop`] : [];
+      under.held.inFlight = `drawing line segments ${i + 1} to ${Math.min(i + 60, drags.length)} of ${drags.length}`;
+      const between = await gate(under, ctx?.signal, under.held.lines);
+      if (between) return between;
       const r = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, delivery_mode: 'foreground', steps: drags.slice(i, i + 60) }, ctx?.signal, 120_000);
       const report = (r.structured.steps ?? []) as Array<{ ok?: boolean; message?: string }>;
       done += report.filter((s) => s.ok).length;
@@ -2059,16 +2220,26 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   // Owner decision 2026-12-03: a plain search on a known engine is safe and needs no card. Pandesh opens the engine's
   // results address in its own tab; that tab stays on the engine (opening a result is another site and needs a card).
   async function browserSearch(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
+    return underControl(ctx, (linked, under) => browserSearchCore(call, linked, under));
+  }
+
+  async function browserSearchCore(call: ModelToolCall, ctx: ToolExecutionContext | undefined, under: Under): Promise<ToolExecutionResult> {
     const a = (call.arguments ?? {}) as Record<string, unknown>;
     const query = String(a.query ?? '').trim().slice(0, 300);
     if (!query) return failure('give the words to search for', 'invalid_arguments');
     const engine = String(a.engine ?? 'google').toLowerCase();
     const base = SEARCH_ENGINES[engine];
     if (!base) return failure(`engine must be one of ${Object.keys(SEARCH_ENGINES).join(', ')}`, 'invalid_arguments');
-    return browserOpen({ ...call, arguments: { url: `${base}${encodeURIComponent(query)}` } }, ctx);
+    return browserOpenCore({ ...call, arguments: { url: `${base}${encodeURIComponent(query)}` } }, ctx, under);
   }
 
   async function browserOpen(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
+    return underControl(ctx, (linked, under) => browserOpenCore(call, linked, under));
+  }
+
+  async function browserOpenCore(call: ModelToolCall, ctx: ToolExecutionContext | undefined, under: Under): Promise<ToolExecutionResult> {
+    const stopped = await gate(under, ctx?.signal);
+    if (stopped) return stopped;
     const url = String((call.arguments as Record<string, unknown>)?.url ?? '').trim();
     const site = siteOf(url);
     if (!site) return failure('give a full http(s) address', 'invalid_arguments');
@@ -2112,6 +2283,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     let found: { win: WindowRow; targetId: string; tab: TabRow; all: TabRow[] } | null = null;
     let unclear = '';
     for (let i = 0; i < 16 && !found; i++) {
+      // Build 326: Stop and Pause are honoured while Pandesh waits for the new tab (Chrome was already handed the address).
+      const between = await gate(under, ctx?.signal);
+      if (between) return between;
       await new Promise((r) => setTimeout(r, i === 0 ? 1500 : 500));
       for (const w of await candidateWindows()) {
         const b = await bindOnce(w);
@@ -2183,6 +2357,19 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   const tabListText = (t: ChromeTab) => `Pandesh's tabs: ${t.tabs.map((x, i) => `${i + 1}${x.tabId === t.current ? ' [current]' : ''} "${x.title.slice(0, 60)}" ${x.url.slice(0, 120)}`).join(' | ')}`;
   const currentTab = (t: ChromeTab) => t.tabs.find((x) => x.tabId === t.current) ?? t.tabs[t.tabs.length - 1];
 
+  /**
+   * Build 326 (audit 2026-12-16, defect 8): where the tab is NOW, read fresh from the browser: a message when it is not on the
+   * approved site (null when it is, or when the address cannot be read, as operate_browser_read treats it).
+   */
+  async function siteDrift(t: ChromeTab, cur: PandeshTab, signal?: AbortSignal): Promise<string | null> {
+    const r = await driver!.call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId }, signal);
+    if (r.isError || String(r.structured.status ?? '') === 'refused') return null;
+    const url = String(r.structured.url ?? (r.structured.page as Record<string, unknown> | undefined)?.url ?? '');
+    if (!url) return null;
+    cur.url = url;
+    return onSite(url, t.site) ? null : `the tab is now on ${siteOf(url) ?? url}, which you have not approved; ask with operate_browser_open`;
+  }
+
   async function browserRead(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
     const t = chromeTabOf(ctx);
     if (typeof t === 'string') return failure(t, 'operator_not_granted');
@@ -2208,6 +2395,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   const downloadName = (label: string): string | null => { const n = label.trim().replace(/[\\/:*?"<>|]+/g, '_'); return /^[\w .()-]{1,120}\.[A-Za-z0-9]{1,8}$/.test(n) && !/^\.+$/.test(n) ? n : null; };
 
   async function browserAct(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean): Promise<ToolExecutionResult> {
+    return underControl(ctx, (linked, under) => browserActCore(call, linked, sending, under));
+  }
+
+  async function browserActCore(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean, under: Under): Promise<ToolExecutionResult> {
     const t = chromeTabOf(ctx);
     if (typeof t === 'string') return failure(t, 'operator_not_granted');
     const normalized = normalizeBrowserSteps((Array.isArray((call.arguments as Record<string, unknown>)?.steps) ? (call.arguments as Record<string, unknown>).steps as Array<Record<string, unknown>> : []).slice(0, MAX_STEPS + 1), { page: t.refPage, labels: t.labels, refs: t.refs, roles: t.roles });
@@ -2278,8 +2469,21 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       return typeof got === 'string' ? got : null;
     };
     const isStale = (r: { text: string; structured: Record<string, unknown> }) => /browser_ref_stale/.test(`${r.text} ${JSON.stringify(r.structured)}`);
+    under.held.lines = done;
     for (const s of steps) {
       const action = String(s.action);
+      // Build 326 (audit defect 3): the user's Stop / Pause before every step, here as in operate_act.
+      const between = await gate(under, ctx?.signal, done);
+      if (between) return between;
+      under.held.inFlight = `${action} ${String(s.name ?? s.url ?? s.ref ?? '')}`.trim();
+      // Build 326 (audit defect 8): before every step, and so before a send, the current tab must still be on the approved site.
+      if (action !== 'switch_tab') {
+        const now0 = currentTab(t);
+        if (now0) {
+          const off = await siteDrift(t, now0, ctx?.signal);
+          if (off) return { status: 'failed', exitCode: 1, resultCategory: 'operator_site_not_approved', output: `NOT DONE: ${[...done, `FAILED: ${action} ${String(s.name ?? s.url ?? s.ref ?? '')} — ${off}; nothing more was clicked, typed or sent`].join('\n')}` };
+        }
+      }
       if (action === 'switch_tab') {
         await refreshTabs(t, ctx?.signal);
         const want = String(s.tab ?? s.text ?? s.name ?? '').trim();
@@ -2403,6 +2607,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if ((currentTab(t)?.url ?? urlBefore) !== urlBefore) { t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); t.fileInputs.clear(); }
         if (typeof opened === 'string') done.push(opened);
         else if (opened) { t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); t.fileInputs.clear(); t.refPage = undefined; done.push(`a new tab opened from it: "${opened.title}" ${opened.url}; Pandesh now works in that tab (switch back with {action: "switch_tab", tab: 1})`); }
+        // Build 326 (audit defect 8): a click that took the tab off the approved site ends the call. The click WAS made; no later step
+        // runs and the page it led to is not read.
+        const landed = currentTab(t);
+        if (landed && landed.url && !onSite(landed.url, t.site)) {
+          return { status: 'failed', exitCode: 1, resultCategory: 'operator_site_not_approved', output: `${done.join('\n')}\nSTOPPED: after that click the tab is on ${siteOf(landed.url) ?? landed.url}, which you have not approved, so no further step was run${sending ? ' and the page it led to was not read' : ''}. The click itself WAS made: do not repeat it. Ask with operate_browser_open before going to that site.` };
+        }
         // The page the send led to (its receipt) is compared with what was asked to go in, before anyone calls it done.
         if (sending && formSent && (formSent.values.length || formSent.files.length)) {
           const sentForm: { values: Array<{ field: string; text: string }>; files: string[] } = formSent; formSent = null;
@@ -2419,7 +2629,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
               : `${verification.detail}. It WAS sent once: do not send it again. Tell the user exactly what the page shows, and that it is not as asked`);
             t.wanted = (t.wanted ?? []).filter((w) => !(w.tabId === cur.tabId && sentForm.values.some((v) => squash(v.field) === squash(w.field))));
           } else {
-            verification = { ok: true, coversObjective: false, checks: [{ name: 'the page after sending could be read', ok: false }], detail: 'SENT, BUT NOT CHECKED: the page after sending could not be read' };
+            // Build 326 (audit defect 7): an unreadable page is "unknown", never ok (and not "stored but not as asked" either).
+            verification = { ok: false, checks: [{ name: 'the page after sending could be read', ok: false }], detail: 'SENT, BUT NOT CHECKED: the page after sending could not be read' };
             done.push('NOT VERIFIED: the page after sending could not be read; read the tab before telling the user it worked. It WAS sent once: do not send it again');
           }
         }
@@ -2475,7 +2686,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       },
       {
         name: 'operate_browser_search',
-        description: "Search Google, Bing or DuckDuckGo in a NEW tab of the user's own Chrome and keep that tab for reading the results (operate_browser_read). No card: a plain search is safe. The tab stays on the search engine; opening a result's own site needs operate_browser_open.",
+        description: "Search Google, Bing or DuckDuckGo in a NEW tab of Pandesh's own Chrome window (a separate profile, never the user's own Chrome, tabs or logins) and keep that tab for reading the results (operate_browser_read). No card: a plain search is safe. The tab stays on the search engine; opening a result's own site needs operate_browser_open.",
         parameters: { type: 'object', properties: { query: { type: 'string', description: 'The words to search for.' }, engine: { type: 'string', enum: ['google', 'bing', 'duckduckgo'], description: 'Default google.' } }, required: ['query'] },
       },
       {
@@ -2524,8 +2735,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           default: return failure(`unknown tool '${call.name}'`, 'invalid_arguments');
         }
       } catch (err) {
+        // Build 326 (audit defects 4, 5): a driver timeout is an unknown outcome, not "NOT DONE"; a cancel says what may have happened.
+        if (err instanceof DriverTimeoutError) return interruptedResult('timeout', {}, err.message);
         const message = err instanceof Error ? err.message : String(err);
-        return failure(message === 'cancelled' ? 'stopped by the user; nothing more was done' : message, message === 'cancelled' ? 'operator_cancelled' : 'operator_driver_failed');
+        return message === 'cancelled' ? interruptedResult('cancelled', {}) : failure(message, 'operator_driver_failed');
       }
     },
   };

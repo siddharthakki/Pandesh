@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { checkOfficeResult, officeAppOf, officeJobProblem, OFFICE_COM_SCRIPT, runOfficeJob, type OfficeComResult, type OfficeJob } from '../runtime/officeCom';
+import { checkOfficeResult, closeShownOfficeScript, officeAppOf, officeJobProblem, OFFICE_COM_SCRIPT, runOfficeJob, type OfficeComResult, type OfficeJob } from '../runtime/officeCom';
 import { groupsForText } from '../runtime/chatToolSelection';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'officecom-'));
@@ -25,6 +25,32 @@ describe('office_app_edit jobs are checked before anything opens', () => {
     expect(OFFICE_COM_SCRIPT).toContain("-replace '\\d', ''");
     expect(OFFICE_COM_SCRIPT).toContain('ReleaseComObject');
   });
+  // Build 326 (computer-use audit 2026-12-16, defect 11): the instance Pandesh started is never force-stopped while it holds
+  // other documents. Script text only: nothing is started.
+  it('never force-stops the instance Pandesh started while it still holds other documents', () => {
+    const lines = OFFICE_COM_SCRIPT.split('\n');
+    const kill = lines.filter((l) => l.includes('Stop-Process'));
+    expect(kill).toHaveLength(1);
+    // The kill is on an `elseif` branch, after the branch that leaves the instance open when documents are left.
+    const at = lines.findIndex((l) => l.includes('Stop-Process'));
+    expect(lines[at].trimStart()).toMatch(/^elseif \(Get-Process/);
+    expect(lines[at - 1]).toMatch(/\$left -gt 0\) \{ \$res\.steps \+= "left the instance Pandesh started/);
+    // $left exists even when the app object was never created.
+    expect(OFFICE_COM_SCRIPT).toMatch(/\$left = 0\r?\n\s+if \(\$null -ne \$app\)/);
+  });
+});
+
+// Build 326 (defect 12): the document Pandesh showed is closed only when it has no unsaved changes.
+describe('closing the shown Office document never discards unsaved changes', () => {
+  for (const app of ['word', 'excel', 'powerpoint'] as const) {
+    it(`${app}: closes only a saved document, otherwise reports it as unsaved and leaves it open`, () => {
+      const ps = closeShownOfficeScript(app, path.join(dir, 'shown.docx'));
+      // The close call sits inside the branch that is taken only when Saved is true; the other branch only records it.
+      expect(ps).toMatch(/if \(\[bool\]\$d\.Saved -eq \$true\) \{ \$d\.Close\((?:\$false)?\); \$hit=\$true \} else \{ \$unsaved=\$true \}/);
+      expect(ps).toMatch(/if \(\$unsaved\) \{ 'unsaved' \} elseif \(\$hit\) \{ 'closed' \} else \{ 'none' \}/);
+      expect(ps.match(/\.Close\(/g)).toHaveLength(1);
+    });
+  }
 });
 
 describe('the reopened copy is checked against what was asked', () => {
@@ -58,7 +84,8 @@ describe('Office requests reach the document tools', () => {
 });
 
 // Live: real Word, Excel and PowerPoint through COM. Opt-in (PANDESH_LIVE_OFFICE=1); fixtures in PANDESH_LIVE_OFFICE_DIR.
-const live = process.env.PANDESH_LIVE_OFFICE === '1' && process.platform === 'win32' ? describe : describe.skip;
+// Build 326: these drive real Office windows, so they also need the isolated desktop (CU_ISOLATED_DESKTOP=1), like the other live files.
+const live = process.env.PANDESH_LIVE_OFFICE === '1' && process.env.CU_ISOLATED_DESKTOP === '1' && process.platform === 'win32' ? describe : describe.skip;
 live('Office through COM on this PC (live)', () => {
   const fx = process.env.PANDESH_LIVE_OFFICE_DIR ?? '';
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'officecom-live-'));
@@ -176,7 +203,7 @@ describe('reading a file in the app without saving anything (mission run 2026-12
     expect(officeJobProblem({ app: 'word', source: xls, output: '', operations: [], inspect: true })).toMatch(/not a word file/);
   });
 });
-const liveRead = process.env.PANDESH_LIVE_OFFICE === '1' && process.platform === 'win32' ? describe : describe.skip;
+const liveRead = process.env.PANDESH_LIVE_OFFICE === '1' && process.env.CU_ISOLATED_DESKTOP === '1' && process.platform === 'win32' ? describe : describe.skip;
 liveRead('inspect through COM (live)', () => {
   it('reads the Excel fixture and saves nothing', async () => {
     const fx = process.env.PANDESH_LIVE_OFFICE_DIR ?? '';

@@ -211,7 +211,7 @@ export function firstYouTubeResult(html: string): { id: string; title: string } 
 const pct = (v: number) => Math.round(v * 100);
 const ok = (output: string, category: string, checks: Array<{ name: string; ok: boolean; detail?: string }>): ToolExecutionResult => {
   const bad = checks.filter((c) => !c.ok);
-  return { status: 'succeeded', exitCode: 0, output, resultCategory: category, verification: { ok: true, coversObjective: bad.length === 0, checks, ...(bad.length ? { detail: `NOT AS ASKED: ${bad.map((c) => c.name).join('; ')}` } : {}) } };
+  return { status: 'succeeded', exitCode: 0, output, resultCategory: category, verification: { ok: bad.length === 0, coversObjective: bad.length === 0, checks, ...(bad.length ? { detail: `NOT AS ASKED: ${bad.map((c) => c.name).join('; ')}` } : {}) } };
 };
 const failure = (output: string, category: string): ToolExecutionResult => ({ status: 'failed', exitCode: 1, output, resultCategory: category });
 const num = (v: unknown): number | null => { const n = typeof v === 'string' ? Number(v.replace('%', '').trim()) : typeof v === 'number' ? v : NaN; return Number.isFinite(n) ? n : null; };

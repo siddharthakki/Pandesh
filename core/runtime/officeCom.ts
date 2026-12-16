@@ -76,16 +76,26 @@ export async function showInOfficeApp(app: OfficeApp, file: string, deps: { snap
 /**
  * Closes the document Pandesh itself showed (showInOfficeApp) so it can be replaced by its next version: only the one whose
  * full path is this file, in the running app, without saving (it was saved and checked before it was shown). Any other
- * document and the app itself are left alone. Returns whether such a document was open and is now closed.
+ * document and the app itself are left alone.
+ * Build 326: a document that has unsaved changes (the person kept editing it on the screen) is never closed: closing it
+ * without saving would throw their edits away. The result says so ('unsaved'); the caller must not replace the file then.
+ * Returns 'closed' (it was open, had no unsaved changes, and is now closed), 'unsaved' (open with unsaved changes, left
+ * open) or 'none' (not open, or the app is not running).
  */
-export function closeShownOfficeFile(app: OfficeApp, file: string): boolean {
-  if (process.platform !== 'win32') return false;
+export type CloseShownResult = 'closed' | 'unsaved' | 'none';
+export function closeShownOfficeScript(app: OfficeApp, file: string): string {
   const progId = app === 'word' ? 'Word.Application' : app === 'excel' ? 'Excel.Application' : 'PowerPoint.Application';
   const coll = app === 'word' ? 'Documents' : app === 'excel' ? 'Workbooks' : 'Presentations';
   const close = app === 'powerpoint' ? '$d.Close()' : '$d.Close($false)';
-  const ps = `$ErrorActionPreference='Stop'; $f='${path.resolve(file).replace(/'/g, "''")}'; try { $a=[Runtime.InteropServices.Marshal]::GetActiveObject('${progId}') } catch { 'none'; exit 0 }; $hit=$false; foreach ($d in @($a.${coll})) { if ($d.FullName -ieq $f) { ${close}; $hit=$true } }; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($a); if ($hit) { 'closed' } else { 'none' }`;
+  // [bool] because PowerPoint's Saved is a Microsoft Office tri-state number (-1 = true), which is not -eq $true in PowerShell.
+  return `$ErrorActionPreference='Stop'; $f='${path.resolve(file).replace(/'/g, "''")}'; try { $a=[Runtime.InteropServices.Marshal]::GetActiveObject('${progId}') } catch { 'none'; exit 0 }; $hit=$false; $unsaved=$false; foreach ($d in @($a.${coll})) { if ($d.FullName -ieq $f) { if ([bool]$d.Saved -eq $true) { ${close}; $hit=$true } else { $unsaved=$true } } }; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($a); if ($unsaved) { 'unsaved' } elseif ($hit) { 'closed' } else { 'none' }`;
+}
+export function closeShownOfficeFile(app: OfficeApp, file: string): CloseShownResult {
+  if (process.platform !== 'win32') return 'none';
+  const ps = closeShownOfficeScript(app, file);
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true, encoding: 'utf8', timeout: 30_000 });
-  return /closed/.test(String(r.stdout ?? ''));
+  const out = String(r.stdout ?? '');
+  return /unsaved/.test(out) ? 'unsaved' : /closed/.test(out) ? 'closed' : 'none';
 }
 
 export interface OfficeOp {
@@ -486,9 +496,9 @@ try {
   $res.problems += $_.Exception.Message
 } finally {
   foreach ($d in @($doc, $doc2)) { if ($null -ne $d) { try { if ($job.app -eq 'word') { $d.Close(0) } elseif ($job.app -eq 'excel') { $d.Close($false) } else { $d.Close() } } catch {}; Release $d } }
+  $left = 0
   if ($null -ne $app) {
     if ($owned) {
-      $left = 0
       try { $left = if ($job.app -eq 'word') { $app.Documents.Count } elseif ($job.app -eq 'excel') { $app.Workbooks.Count } else { $app.Presentations.Count } } catch {}
       if ($left -eq 0) { try { $app.Quit() } catch {} } else { $res.problems += "the instance Pandesh started holds $left other document(s); it was left open" }
     }
@@ -497,7 +507,9 @@ try {
   [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
   if ($owned -and $ownedPid) {
     for ($k = 0; $k -lt 20; $k++) { if (-not (Get-Process -Id $ownedPid -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }
-    if (Get-Process -Id $ownedPid -ErrorAction SilentlyContinue) { Stop-Process -Id $ownedPid -Force -ErrorAction SilentlyContinue; $res.steps += "stopped the instance Pandesh started (pid $ownedPid) after Quit left it running"; for ($k = 0; $k -lt 12; $k++) { if (-not (Get-Process -Id $ownedPid -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 } }
+    # Build 326: an instance that still holds other documents is never force-killed (they may hold unsaved work); it is left open.
+    if ((Get-Process -Id $ownedPid -ErrorAction SilentlyContinue) -and $left -gt 0) { $res.steps += "left the instance Pandesh started (pid $ownedPid) open: it holds $left other document(s), so it was not force-stopped" }
+    elseif (Get-Process -Id $ownedPid -ErrorAction SilentlyContinue) { Stop-Process -Id $ownedPid -Force -ErrorAction SilentlyContinue; $res.steps += "stopped the instance Pandesh started (pid $ownedPid) after Quit left it running"; for ($k = 0; $k -lt 12; $k++) { if (-not (Get-Process -Id $ownedPid -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 } }
     $res.released = -not (Get-Process -Id $ownedPid -ErrorAction SilentlyContinue)
   } else { $res.released = $true }
   ($res | ConvertTo-Json -Depth 8 -Compress) | Set-Content -LiteralPath $job.resultPath -Encoding UTF8

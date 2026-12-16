@@ -58,8 +58,9 @@ describe('T1: run_checks output keeps the real tail and says what was cut', () =
 });
 
 describe('T2: the consequential judgement agrees with the capability registry', () => {
-  // Tools the registry flags consequential only so that each call asks first; they read or change nothing.
-  const READ_BUT_ASKS_FIRST = new Set(['desktop_screenshot', 'desktop_windows_list', 'desktop_act']);
+  // Tools the registry flags consequential only so that each call asks first; they read or change nothing. The two
+  // opens ask first as well, but opening is preparation: counted as an action it turns a failed send into "partly done".
+  const READ_BUT_ASKS_FIRST = new Set(['desktop_screenshot', 'desktop_windows_list', 'desktop_act', 'operate_open_app', 'operate_browser_open']);
   const adapters = (): GovernedCapabilityAdapter[] => [
     createN8nCapabilityAdapter(),
     createBotCapabilityAdapter({ db: null as never, dataDir: path.join(os.tmpdir(), 'pandesh-unused') }),
@@ -84,7 +85,8 @@ describe('T2: the consequential judgement agrees with the capability registry', 
     for (const name of ['bot_list', 'bot_ask', 'operate_read', 'operate_act', 'operate_draw', 'operate_browser_search', 'operate_browser_read', 'operate_browser_act', 'n8n_find_workflows', 'n8n_run_readonly_workflow', 'desktop_screenshot', 'desktop_windows_list', 'desktop_act']) {
       expect(isConsequentialTool(name), name).toBe(false);
     }
-    for (const name of ['n8n_run_workflow', 'bot_create', 'bot_schedule', 'bot_set_status', 'operate_open_app', 'operate_browser_open', 'operate_send', 'operate_browser_send']) {
+    for (const name of ['operate_open_app', 'operate_browser_open']) expect(isConsequentialTool(name), name).toBe(false);
+    for (const name of ['n8n_run_workflow', 'bot_create', 'bot_schedule', 'bot_set_status', 'operate_send', 'operate_browser_send']) {
       expect(isConsequentialTool(name), name).toBe(true);
     }
   });
@@ -106,7 +108,7 @@ describe('T5: invalid-argument results join the unknown-tool streak', () => {
 describe('T4: the journal refuses a consequential call it could not record', () => {
   it('refuses a consequential tool without a start record, lets read-only tools through', () => {
     expect(journalStartRefusal('create_reminder', false)).toMatch(/^NOT DONE .*could not record this action/);
-    expect(journalStartRefusal('operate_open_app', false)).toMatch(/^NOT DONE/);
+    expect(journalStartRefusal('operate_send', false)).toMatch(/^NOT DONE/);
     expect(journalStartRefusal('read_file', false)).toBeNull();
     expect(journalStartRefusal('web_research', false)).toBeNull();
     expect(journalStartRefusal('create_reminder', true)).toBeNull();
