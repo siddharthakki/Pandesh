@@ -5,6 +5,7 @@
  * registers the adapter in it so the engine's models appear without a restart. Idempotent: the same engine twice writes once.
  */
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../../platform/renameRetry';
 import * as path from 'node:path';
 import { assertLoopbackUrl } from '../inference/engineAdapters';
 import { buildEngineAdapters, readEngineConfig, setActiveEngineConfig } from '../inference/engineRegistry';
@@ -41,7 +42,7 @@ export function connectEngine(dataDir: string, input: ConnectEngineInput): Conne
     fs.mkdirSync(dataDir, { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, `${JSON.stringify(Array.isArray(raw) ? list : { ...(raw as object), engines: list }, null, 2)}\n`, 'utf8');
-    fs.renameSync(tmp, file);
+    renameWithRetrySync(tmp, file);
     changed = true;
   }
 

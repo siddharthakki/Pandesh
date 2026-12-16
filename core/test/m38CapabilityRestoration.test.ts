@@ -7,6 +7,7 @@ import type { CoreDatabase } from '../db/connection';
 import { dispatchCapability, resolveCapabilityApproval, listCapabilityActions } from '../domain/capabilityDispatch';
 import { GovernedCapabilityRegistry } from '../runtime/governedCapability';
 import { createGithubCapabilityAdapter, type GithubCommandExecutor } from '../runtime/githubCapability';
+import { expireApproval } from '../domain/approvals';
 import type { ApprovalRecord } from '../shared/wireTypes';
 
 let dir: string;
@@ -122,6 +123,29 @@ describe('M38 listCapabilityActions (webview/restart restoration)', () => {
     expect(second.actions).toHaveLength(1);
     expect(second.actions[0].actionable).toBe(false);
     expect(second.actions[0].outcome).toBe('rejected');
+  });
+
+  it('Build 326: an expired or superseded card is not restored as a refusal', async () => {
+    const registry = registryWithGithub(scriptedGithubExecutor({}));
+    const first = await dispatchCapability(db, registry, {
+      correlationId: 'restore-task-ended', toolName: 'github_comment_on_issue', arguments: { number: 5, body: 'First.' }, cwd: process.cwd(), actor: 'core', clientId: CLIENT,
+    });
+    if (first.outcome !== 'approval_required') throw new Error('expected approval_required');
+    // A second governed call on the same attempt replaces the first still-pending card.
+    const second = await dispatchCapability(db, registry, {
+      correlationId: 'restore-task-ended', toolName: 'github_comment_on_issue', arguments: { number: 6, body: 'Second.' }, cwd: process.cwd(), actor: 'core', clientId: CLIENT,
+    });
+    if (second.outcome !== 'approval_required') throw new Error('expected approval_required');
+    expireApproval(db, second.approval.id, { actor: 'test', reason: 'nobody answered' });
+
+    const { actions } = listCapabilityActions(db, { correlationId: 'restore-task-ended', clientId: CLIENT });
+    const byId = (id: string) => actions.find((a) => a.approvalId === id)!;
+    expect(byId(first.approval.id).status).toBe('superseded');
+    expect(byId(first.approval.id).outcome).toBe('superseded');
+    expect(byId(second.approval.id).status).toBe('expired');
+    expect(byId(second.approval.id).outcome).toBe('expired');
+    expect(byId(first.approval.id).actionable).toBe(false);
+    expect(byId(second.approval.id).actionable).toBe(false);
   });
 
   it('restores a cancelled/failed tool invocation as resolved/non-actionable with the correct outcome', async () => {

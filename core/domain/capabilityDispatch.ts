@@ -359,6 +359,11 @@ export function listCapabilityActions(
       outcome = 'pending';
     } else if (approval.status === 'approved') {
       outcome = 'approved';
+    } else if (approval.status === 'superseded') {
+      // Build 326: a card replaced by a newer request or retired unanswered was never refused by the person.
+      outcome = 'superseded';
+    } else if (approval.status === 'expired' || approval.status === 'pending') {
+      outcome = 'expired';
     } else {
       outcome = 'rejected';
     }

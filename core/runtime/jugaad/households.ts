@@ -9,6 +9,7 @@
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../../platform/renameRetry';
 import * as path from 'node:path';
 import { CoreError } from '../../domain/errors';
 
@@ -43,7 +44,7 @@ function save(dataDir: string, reg: HouseholdRegistry): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(reg, null, 2));
-  fs.renameSync(tmp, file);
+  renameWithRetrySync(tmp, file);
 }
 
 export function createHousehold(dataDir: string, name: string): Household {

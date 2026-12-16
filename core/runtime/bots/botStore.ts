@@ -8,6 +8,7 @@
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../../platform/renameRetry';
 import * as path from 'node:path';
 
 export type BotSourceId = 'gmail_inbox' | 'outlook_mail' | 'pc_software' | 'ai_radar' | 'engineering';
@@ -100,7 +101,7 @@ export class BotStore {
     fs.mkdirSync(this.dir, { recursive: true });
     const tmp = `${this.file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({ schemaVersion: 1, bots }, null, 2), 'utf8');
-    fs.renameSync(tmp, this.file);
+    renameWithRetrySync(tmp, this.file);
   }
 
   save(bot: BotRecord): BotRecord {

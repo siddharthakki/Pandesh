@@ -8,6 +8,7 @@
  * replaces good data. No API key is ever written here; keys stay in the in-memory CloudCredentialStore.
  */
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../platform/renameRetry';
 import * as path from 'node:path';
 import {
   REGISTRY_SOURCES,
@@ -79,7 +80,7 @@ function atomicWriteJson(file: string, value: unknown): void {
   if (fs.existsSync(file)) {
     try { fs.copyFileSync(file, `${file}.bak`); } catch { /* best effort */ }
   }
-  fs.renameSync(tmp, file);
+  renameWithRetrySync(tmp, file);
 }
 
 function readJson<T>(file: string): T | undefined {

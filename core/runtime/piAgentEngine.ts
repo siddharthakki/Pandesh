@@ -81,7 +81,8 @@ import { getMemoryLearningPolicy } from '../domain/memoryLearning';
 import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
-import { describeFileMove, performFileCopy, performFileMove, planFileMove } from './fileMove';
+import { describeFileMove, isInvalidWindowsFileName, performFileCopy, performFileMove, planFileMove } from './fileMove';
+import { applyExistingTextStyle, readExistingTextStyle, writeTextFileAtomic } from './fileWriteStyle';
 import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp, resolveAppTarget } from './appLaunch';
@@ -661,8 +662,35 @@ function mutateWithBroadcast<T>(
 export type PiToolApprovalOutcome =
   | { outcome: 'approved'; approvalId?: string }
   | { outcome: 'rejected' }
-  | { outcome: 'timed_out' }
+  | { outcome: 'timed_out'; ended?: ApprovalEnded }
   | { outcome: 'not_requested'; reason: string };
+
+/**
+ * Build 326: how an unanswered request really ended, when it is known. `superseded`: a newer request replaced the card;
+ * `stopped`: the turn was stopped while waiting. Neither is "no answer was recorded", and neither is a refusal.
+ */
+export type ApprovalEnded = 'superseded' | 'stopped';
+
+/** The words for an unanswered request: its true end when known, else the caller's own "no answer" wording. */
+/**
+ * Build 326: whether the person already refused a search-permission request for one of these folders (or a folder above
+ * it) in this turn. A refusal stands for the folder it was about, not for every other folder asked about later.
+ */
+export function searchRootRefusedBefore(roots: string[], approvals: ReadonlyArray<{ summary: unknown; status: string }>): boolean {
+  const rejectedRoots = approvals
+    .filter((a) => (a.summary as { toolName?: unknown } | null)?.toolName === 'request_search_permission' && a.status === 'rejected')
+    .flatMap((a) => (((a.summary as { proposedRoots?: string[] } | null)?.proposedRoots) ?? []).map((r) => path.resolve(r).toLowerCase()));
+  return roots.some((r) => {
+    const norm = path.resolve(r).toLowerCase();
+    return rejectedRoots.some((rr) => norm === rr || norm.startsWith(rr + path.sep.toLowerCase()) || norm.startsWith(rr + '/'));
+  });
+}
+
+export function unansweredEnding(ended: ApprovalEnded | undefined, noAnswer: string): string {
+  if (ended === 'superseded') return 'the request was replaced by a newer request, so nothing was done';
+  if (ended === 'stopped') return 'the turn was stopped, so nothing was done';
+  return noAnswer;
+}
 
 /**
  * The truthful wording for an approval request that did not end in a grant.
@@ -740,6 +768,9 @@ export function cutOffReplyCorrection(error: string, producedSomething: boolean)
 export function describeUnansweredApproval(outcome: PiToolApprovalOutcome): string {
   if (outcome.outcome === 'rejected') {
     return 'The user declined web access for this task. Do not claim any web findings; answer only from what you know and say it is unverified.';
+  }
+  if (outcome.outcome === 'timed_out' && outcome.ended) {
+    return `The web-access approval request ended: ${unansweredEnding(outcome.ended, '')}. Nothing was searched. The request can be made again: call web_research once more and the user will be asked again.`;
   }
   if (outcome.outcome === 'timed_out') {
     return 'No answer to the web-access approval request was recorded, so nothing was searched. The request can be made again: call web_research once more and the user will be asked again.';
@@ -2047,7 +2078,7 @@ export class PiAgentEngine implements EngineAdapter {
     type SearchPermissionOutcome =
       | { outcome: 'granted' }
       | { outcome: 'denied' }
-      | { outcome: 'unanswered' }
+      | { outcome: 'unanswered'; ended?: ApprovalEnded }
       | { outcome: 'not_requested'; reason: string };
 
     /**
@@ -2062,7 +2093,9 @@ export class PiAgentEngine implements EngineAdapter {
         return `Permission DENIED by the user for: ${roots.join(', ')}. Do not search these paths.`;
       }
       if (outcome.outcome === 'unanswered') {
-        return `No answer to the search-permission request was recorded, so nothing was searched in: ${roots.join(', ')}. The request can be made again.`;
+        return outcome.ended
+          ? `The search-permission request ended: ${unansweredEnding(outcome.ended, '')}. Nothing was searched in: ${roots.join(', ')}. The request can be made again.`
+          : `No answer to the search-permission request was recorded, so nothing was searched in: ${roots.join(', ')}. The request can be made again.`;
       }
       return `The search-permission request could not be created (${outcome.reason}), so nothing was searched in: ${roots.join(', ')}. This is a system error, not the user's decision.`;
     }
@@ -2087,8 +2120,8 @@ export class PiAgentEngine implements EngineAdapter {
           return { outcome: 'granted' };
         }
       }
-      const prevRejected = existing.find(a => (a.summary as any)?.toolName === 'request_search_permission' && a.status === 'rejected');
-      if (prevRejected) {
+      // Build 326: a refusal stands for the folder it was about (and anything inside it), not for every later folder in the turn.
+      if (searchRootRefusedBefore(unauthRoots, existing)) {
         return { outcome: 'denied' };
       }
 
@@ -2218,7 +2251,7 @@ export class PiAgentEngine implements EngineAdapter {
           });
         });
       } catch {}
-      return { outcome: 'unanswered' };
+      return currentApproval.status === 'superseded' ? { outcome: 'unanswered', ended: 'superseded' } : signal?.aborted ? { outcome: 'unanswered', ended: 'stopped' } : { outcome: 'unanswered' };
     }
 
     /** Human approval for one consequential tool action, through the same
@@ -2456,7 +2489,9 @@ export class PiAgentEngine implements EngineAdapter {
           });
         });
       } catch {}
-      return { outcome: 'timed_out' };
+      // Build 326: say how it really ended. A card replaced by a newer request, or a turn that was stopped, is not "no answer".
+      const ended: ApprovalEnded | undefined = current.status === 'superseded' ? 'superseded' : signal?.aborted ? 'stopped' : undefined;
+      return ended ? { outcome: 'timed_out', ended } : { outcome: 'timed_out' };
     }
 
     type WriteGrant =
@@ -2554,7 +2589,7 @@ export class PiAgentEngine implements EngineAdapter {
               try { mutateWithBroadcast(db, broadcaster, () => { if (getMissionAuthorization(db, attemptId)?.status === 'pending') markMissionRejected(db, attemptId, actor); }); } catch {}
               return notDone('the user declined file changes for this task', 'Not written: the user declined file changes in this workspace for this task. Nothing was changed. Ask the user how to proceed.');
             }
-            return notDone(`write authorization ${outcome.outcome}`, `Not written: ${outcome.outcome === 'timed_out' ? 'no answer to the file-change approval was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`);
+            return notDone(`write authorization ${outcome.outcome}`, `Not written: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the file-change approval was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`);
           }
           try {
             mutateWithBroadcast(db, broadcaster, () => {
@@ -2622,7 +2657,7 @@ export class PiAgentEngine implements EngineAdapter {
         return { ok: true, source: 'human_approval', reason: `the user approved writing ${full}`, approvalId: outcome.approvalId };
       }
       if (outcome.outcome === 'rejected') return notDone('the user declined this write', `Not written: the user did not approve writing ${full}. Nothing was changed. Ask the user how to proceed.`);
-      return notDone(`approval ${outcome.outcome}`, `Not written: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`);
+      return notDone(`approval ${outcome.outcome}`, `Not written: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`);
     }
 
     function getSystemDrives(): Array<{ drive: string; accessible: boolean }> {
@@ -4424,6 +4459,9 @@ export class PiAgentEngine implements EngineAdapter {
           // Build 305 (scratch pair): write_file("analysis/") saved a 9-byte FILE named "analysis", and every later write
           // into that folder failed with EEXIST. A path that ends in a slash names a folder, never a file.
           if (/[\\/]\s*$/.test(raw)) return refuse(`NOT WRITTEN: "${raw}" is a folder, not a file. A folder is created by itself when a file is written into it: call write_file with the full file path (for example ${raw.trim()}notes.md). Nothing was written.`, 'folder path');
+          // Build 326: the same name rule move_file uses (illegal character, trailing dot or space, reserved device name such as NUL or CON),
+          // checked before any card; Windows would otherwise trim or redirect the name and report the wrong file.
+          if (isInvalidWindowsFileName(path.basename(full))) return refuse(`NOT WRITTEN: "${path.basename(full)}" is not a valid file name on this PC (an illegal character, a name that ends in a dot or space, or a reserved name such as NUL or CON). Choose another name. Nothing was written.`, 'invalid file name');
           // U-13/H10: an anchored change. Core computes the whole new text from find/replace, so a local model never has to
           // regenerate (and can never truncate) the rest of the file. Everything below sees an ordinary full write.
           if (typeof args.find === 'string') {
@@ -4480,18 +4518,21 @@ export class PiAgentEngine implements EngineAdapter {
             let existedBefore = false;
             try { const st = fs.statSync(full); existedBefore = true; before = st.size <= 512 * 1024 ? fs.readFileSync(full, 'utf8') : ''; } catch { before = ''; existedBefore = false; }
             fs.mkdirSync(path.dirname(full), { recursive: true });
-            fs.writeFileSync(full, args.content, 'utf8');
+            // Build 326: a whole rewrite keeps the existing file's BOM and line endings; the text goes through a sibling temp
+            // file and a rename, so a crash mid-write cannot truncate the file. `writtenText` is what is on disk and what is checked.
+            const writtenText = existedBefore ? applyExistingTextStyle(args.content, readExistingTextStyle(full)) : String(args.content);
+            writeTextFileAtomic(full, writtenText);
             folderLedger.noteWritten(full);
             if (!existedBefore) folderLedger.noteCreated(full);
             // A write made under a standing permission is read back and checked by Core itself, and recorded per use.
             if (grant.standingGrantId) {
               const taskId = scheduledTaskOfAttempt(db, attemptId) ?? '';
               let readbackMatched = false;
-              try { readbackMatched = grantContentDigest(fs.readFileSync(full, 'utf8')) === grantContentDigest(String(args.content)); } catch { readbackMatched = false; }
+              try { readbackMatched = grantContentDigest(fs.readFileSync(full, 'utf8')) === grantContentDigest(writtenText); } catch { readbackMatched = false; }
               try { mutateWithBroadcast(db, broadcaster, () => recordGrantUse(db, { grantId: grant.standingGrantId!, taskId, attemptId, path: full, contentDigest: grantContentDigest(String(args.content)), contentBytes: Buffer.byteLength(String(args.content), 'utf8'), readbackMatched })); } catch (err) { console.error('[piAgentEngine] Failed to audit a standing-grant write:', err); }
               if (!readbackMatched) return refuse(`NOT VERIFIED: ${path.basename(full)} was written but reading it back did not return the same text. Do not report it as done.`, 'readback mismatch');
             }
-            const changeView = fileActivity(full, { diff: redactCredentialShapes(unifiedDiff(before, String(args.content ?? ''), workspaceRelative(full) ?? path.basename(full))) });
+            const changeView = fileActivity(full, { diff: redactCredentialShapes(unifiedDiff(before, writtenText, workspaceRelative(full) ?? path.basename(full))) });
             try {
               mutateWithBroadcast(db, broadcaster, () => {
                 if (grant.mission) {
@@ -4558,10 +4599,10 @@ export class PiAgentEngine implements EngineAdapter {
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_checked', { path: full, syntaxOk: check.syntaxOk, problem: check.syntaxProblem, ungrounded: check.ungrounded }, actor);
             } catch { /* the write itself stands */ }
             // Verified completion: every write is read back from disk; a file Core could not parse is not verified.
-            const verification = verifyFileWrite(full, String(args.content), outputChecks.get(full), requestText);
+            const verification = verifyFileWrite(full, writtenText, outputChecks.get(full), requestText);
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
-            return { content: [{ type: 'text', text: `Successfully wrote file: ${args.filePath}${unescapeNote}${checkNote}${readBackNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
+            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${unescapeNote}${checkNote}${readBackNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
           }
@@ -4605,7 +4646,7 @@ export class PiAgentEngine implements EngineAdapter {
             cardText: `Pandesh wants to ${what} in ${selectedWorkspace}.\nThe file's contents stay as they are and nothing is overwritten (${plan.relTo} does not exist yet).`,
           });
           if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
-          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
+          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
           if (fileFingerprint(plan.from) !== shownState) return refuse(`NOT MOVED: ${plan.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
           const done = performFileMove(plan);
           if (!done.ok) return refuse(`NOT MOVED: ${done.error}. Check the folder with list_directory before saying what happened.`, done.error);
@@ -4657,7 +4698,7 @@ export class PiAgentEngine implements EngineAdapter {
             cardText: `Pandesh wants to ${what} in ${selectedWorkspace}.\nThe original stays where it is and nothing is overwritten (${plan.relTo} does not exist yet).`,
           });
           if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
-          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
+          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
           if (fileFingerprint(plan.from) !== shownState) return refuse(`NOT COPIED: ${plan.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
           const done = performFileCopy(plan);
           if (!done.ok) return refuse(`NOT COPIED: ${done.error}. Check the folder with list_directory before saying what happened.`, done.error);
@@ -4714,7 +4755,7 @@ export class PiAgentEngine implements EngineAdapter {
             cardText: `Pandesh wants to ${what} in ${selectedWorkspace}.\nThe originals stay as they are and nothing is overwritten (${plan.relOutput} does not exist yet).`,
           });
           if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
-          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
+          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
           if (plan.inputs.map((p) => fileFingerprint(p)).join('|') !== shown) return refuse('NOT DONE: an input PDF changed while the approval card was open, so the approval no longer describes it. Nothing was changed.', 'an input changed while the approval card was open');
           // After the click: the same plan must still be valid on the real paths (no link or junction swapped in, name still free, still authorized).
           const again = makePlan();
@@ -4780,7 +4821,7 @@ export class PiAgentEngine implements EngineAdapter {
               cardText: `Pandesh wants to open ${target.name} on your screen.\nProgram: ${target.file}\nIt is started the way a double-click starts it, without any arguments. Nothing else is run.`,
             });
             if (outcome.outcome === 'rejected') return fail(`Not opened: the user did not approve opening ${target.name}. Nothing was opened.`, 'the user declined');
-            if (outcome.outcome !== 'approved') return fail(`Not opened: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was opened.`, `approval ${outcome.outcome}`);
+            if (outcome.outcome !== 'approved') return fail(`Not opened: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was opened.`, `approval ${outcome.outcome}`);
             approvalId = outcome.approvalId ?? null;
           }
           // Test runs record what this launch started (new processes, or new windows of a running one) so the scratch stop ends
@@ -5515,7 +5556,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           });
           if (decision.outcome !== 'approved') {
             printNote('print_test_page_not_approved', { printer, decision: decision.outcome });
-            return fail(decision.outcome === 'rejected' ? 'NOT DONE: the user declined to print. Nothing was printed.' : decision.outcome === 'timed_out' ? 'NOT DONE: no answer to the print approval was recorded, so nothing was printed.' : `NOT DONE: the approval request could not be created (${decision.reason}). Nothing was printed.`);
+            return fail(decision.outcome === 'rejected' ? 'NOT DONE: the user declined to print. Nothing was printed.' : decision.outcome === 'timed_out' ? `NOT DONE: ${unansweredEnding(decision.ended, 'no answer to the print approval was recorded')}. Nothing was printed.` : `NOT DONE: the approval request could not be created (${decision.reason}). Nothing was printed.`);
           }
           if (signal?.aborted) return fail('NOT DONE: the request was cancelled before printing. Nothing was printed.');
           printNote(PRINT_SUBMITTING_EVENT, { printer });
@@ -5592,7 +5633,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     });
 
     // ── Gmail + Google Calendar (governed connectors) ──
-    async function awaitConnectorApproval(approvalId: string, timeoutMs = 15 * 60_000): Promise<'approved' | 'rejected' | 'timeout'> {
+    async function awaitConnectorApproval(approvalId: string, timeoutMs = 15 * 60_000): Promise<'approved' | 'rejected' | 'timeout' | 'superseded' | 'stopped'> {
       // The approval card is found by the desktop when this attempt waits for approval.
       try {
         mutateWithBroadcast(db, broadcaster, () => {
@@ -5631,7 +5672,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         });
       } catch {}
       // Only a recorded decision is a refusal; anything else (no answer, retired) is not.
-      return current.status === 'approved' ? 'approved' : current.status === 'rejected' ? 'rejected' : 'timeout';
+      return current.status === 'approved' ? 'approved' : current.status === 'rejected' ? 'rejected' : current.status === 'superseded' ? 'superseded' : signal?.aborted ? 'stopped' : 'timeout';
     }
 
     function connectorText(text: string, isError = false, activity?: ToolActivity) {
@@ -5672,8 +5713,8 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         if (decision !== 'approved') {
           // Not done is a failed call, never a succeeded one: the workspace and
           // the step list must not show "Sent the form" for a form that was not sent.
-          return connectorText(decision === 'timeout'
-            ? 'NOT DONE: no answer to the approval request was recorded, so nothing was done. Do not claim it happened; tell the user and offer to ask again.'
+          return connectorText(decision !== 'rejected'
+            ? `NOT DONE: ${unansweredEnding(decision === 'superseded' || decision === 'stopped' ? decision : undefined, 'no answer to the approval request was recorded')}. Do not claim it happened; tell the user and offer to ask again.`
             : 'NOT DONE: the user declined this action, so nothing was done. Do not claim it happened and do not retry it unless they ask again.', true);
         }
         outcome = await bridge.dispatch(toolName, args);
@@ -5743,7 +5784,9 @@ ${String(args.objective ?? '').slice(0, 600)}`,
       if (outcome.outcome === 'approval_required') {
         const decision = await awaitConnectorApproval(outcome.approval.id);
         if (decision !== 'approved') {
-          return connectorText(decision === 'timeout'
+          return connectorText(decision === 'superseded' || decision === 'stopped'
+            ? `The memory approval ended: ${unansweredEnding(decision, '')}. NOTHING was written. Do not claim it was remembered; offer to try again.`
+            : decision === 'timeout'
             ? 'The user did not respond to the memory approval in time. NOTHING was written. Do not claim it was remembered; offer to try again.'
             : 'The user declined this memory change. NOTHING was written. Do not claim it was remembered and do not retry it unless they ask again.', true);
         }
@@ -5867,8 +5910,8 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         if (decision !== 'approved') {
           // Not done is a failed call, never a succeeded one: the workspace and
           // the step list must not show "Sent the form" for a form that was not sent.
-          return connectorText(decision === 'timeout'
-            ? 'NOT DONE: no answer to the approval request was recorded, so nothing was done. Do not claim it happened; tell the user and offer to ask again.'
+          return connectorText(decision !== 'rejected'
+            ? `NOT DONE: ${unansweredEnding(decision === 'superseded' || decision === 'stopped' ? decision : undefined, 'no answer to the approval request was recorded')}. Do not claim it happened; tell the user and offer to ask again.`
             : 'NOT DONE: the user declined this action, so nothing was done. Do not claim it happened and do not retry it unless they ask again.', true);
         }
         outcome = await bridge.dispatch(toolName, args);

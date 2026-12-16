@@ -28,6 +28,7 @@ import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
 import { nowIso } from '../domain/ids';
 import { isCredentialFilePath, redactSecrets } from '../platform/credentialStore';
+import { renameWithRetrySync } from '../platform/renameRetry';
 import { OcrError, ocrFile, resolveOcrTools, runLocalTool, type OcrTools } from './documentOcr';
 import { isNonPublicAddress } from './browserHostPolicy';
 import { startEgressProxy, vetHost, type EgressProxy } from './browserEgressProxy';
@@ -626,7 +627,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     if (inPlace && r.ok) {
       // The version on screen is Pandesh's own shown copy: closed (unchanged, already saved) so the new version can take its place.
       if (prior?.shown) closeShownOfficeFile(built.job.app, inPlace.file);
-      try { fs.rmSync(inPlace.file); fs.renameSync(inPlace.temp, inPlace.file); finalFile = inPlace.file; } catch (e) {
+      // Build 326: rename over the original (with the Windows retry); a failed rename leaves the original in place.
+      try { renameWithRetrySync(inPlace.temp, inPlace.file); finalFile = inPlace.file; } catch (e) {
         return { status: 'succeeded', exitCode: 0, resultCategory: r.category, output: `${r.output}\nNOT IN PLACE: ${path.basename(inPlace.file)} could not be replaced (${e instanceof Error ? e.message : String(e)}); the changed version is ${inPlace.temp}. Say so.`, normalizedArguments: { app: built.job.app, output: inPlace.temp, source: inPlace.file, performedBy: 'com' } };
       }
       output = output.split(inPlace.temp).join(inPlace.file).split(path.basename(inPlace.temp)).join(path.basename(inPlace.file))

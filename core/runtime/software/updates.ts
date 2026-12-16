@@ -18,6 +18,7 @@
  * known result, marked stale.
  */
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../../platform/renameRetry';
 import * as path from 'node:path';
 import { defaultExec, type ExecRunner } from '../capabilityInventory';
 import type { SoftwareInventory, SoftwareItem } from './inventory';
@@ -113,7 +114,7 @@ function writeCache(dataDir: string, c: CacheFile): void {
   fs.mkdirSync(dataDir, { recursive: true });
   const tmp = path.join(dataDir, `${CACHE}.${process.pid}.tmp`);
   fs.writeFileSync(tmp, JSON.stringify(c));
-  fs.renameSync(tmp, path.join(dataDir, CACHE));
+  renameWithRetrySync(tmp, path.join(dataDir, CACHE));
 }
 export function readUpdateSettings(dataDir: string): UpdateSettings {
   try { const s = JSON.parse(fs.readFileSync(path.join(dataDir, SETTINGS), 'utf8')) as Partial<UpdateSettings>; return { periodicEnabled: s.periodicEnabled === true, intervalHours: Math.min(168, Math.max(6, Number(s.intervalHours) || 24)) }; }

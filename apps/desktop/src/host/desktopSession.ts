@@ -6485,7 +6485,12 @@ export class DesktopSession {
       if (!this.active || this.active.terminal) return;
       // A specialist agent this turn delegated to asks inside its own task; its card belongs here, where the
       // delegating turn is waiting (Core lists delegated children's approvals under this conversation).
-      if (event.eventType === 'approval_requested' && !this.pending) void this.loadPendingApproval();
+      // Build 326: a new request also replaces a card that is no longer actionable (superseded/expired/decided
+      // elsewhere, or whose own event was missed); a card that is still pending and actionable is never replaced.
+      if (event.eventType === 'approval_requested') {
+        if (!this.pending) void this.loadPendingApproval();
+        else if (this.pending.envelope.approvalId !== event.entityId) void this.replacePendingIfStale();
+      }
     }
     // The worker that was waiting for this turn's answer is gone (Core restarted). The turn is interrupted, not
     // running: it must stop holding the active slot, or every later message would queue behind a ghost.
@@ -6621,6 +6626,20 @@ export class DesktopSession {
       return;
     }
 
+    if (event.eventType === 'approval_superseded' && this.pending?.envelope.approvalId === event.entityId) {
+      // Build 326: a newer request replaced this card. It must not stay on screen (its click would be refused
+      // and the card put back, hiding the real one); the new card loads on its own approval_requested event.
+      this.pending = undefined;
+      this.emit({
+        kind: 'status',
+        at: nowIso(),
+        attemptId: this.active.attemptId,
+        requestId: this.active.requestId,
+        summary: 'The approval request was replaced by a newer request. Nothing was approved.',
+      });
+      return;
+    }
+
     if (event.domain !== 'attempt') {
       this.emit({
         kind: 'activity',
@@ -6659,6 +6678,21 @@ export class DesktopSession {
     } else if (event.eventType === 'attempt_cancelled') {
       await this.finishTurn('cancelled');
     }
+  }
+
+  /** Build 326: drop the held card only when Core no longer lists it as pending and actionable, then load the new one. */
+  private async replacePendingIfStale(): Promise<void> {
+    const held = this.pending;
+    const active = this.active;
+    if (!held || !active || active.terminal) return;
+    try {
+      const snapshot = await this.requireClient().listCapabilityActions(active.conversationId);
+      const mine = snapshot.actions.find((action) => action.approvalId === held.envelope.approvalId);
+      if (mine && mine.actionable && mine.status === 'pending') return;
+    } catch { return; /* cannot tell: keep the held card */ }
+    if (this.pending !== held) return;
+    this.pending = undefined;
+    await this.loadPendingApproval();
   }
 
   private async loadPendingApproval(): Promise<void> {

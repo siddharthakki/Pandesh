@@ -2,7 +2,7 @@
  * Chat permission modes: Core freezes the mode per turn, Auto authorizes only what an active standing authorization
  * covers on the actual arguments and files, and Plan Only refuses every mutation.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as cp from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -386,5 +386,31 @@ describe('A read-only workspace folder', () => {
     expect(readOnlyWorkspaceRefusal('run_checks', { command: 'node build.js' }, ws)).toMatch(/not change it, so run_checks was not run/);
     expect(readOnlyWorkspaceRefusal('write_file', { filePath: 'x' }, ws)).toMatch(/folder menu/);
     expect(readOnlyWorkspaceRefusal('create_reminder', {}, ws)).toBeNull();
+  });
+});
+
+describe('Build 326: an unreadable frozen context is not "no context"', () => {
+  function breakContext(attemptId: string) {
+    db.run('DROP TRIGGER IF EXISTS attempt_contexts_no_update');
+    db.run("UPDATE attempt_contexts SET contextHash = 'tampered' WHERE attemptId = ?", [attemptId]);
+  }
+
+  it('answers read-only and Plan Only when the context exists but cannot be read, and logs one line each', () => {
+    const readWrite = submit('change', { profile: 'p', workspaceAccess: 'read_write' }).attempt.id;
+    expect(frozenWorkspaceAccess(db, [readWrite])).toBe('read_write');
+    breakContext(readWrite);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(frozenWorkspaceAccess(db, [readWrite])).toBe('read');
+    expect(frozenPermissionFor(db, [readWrite]).mode).toBe('plan');
+    expect(logged).toHaveBeenCalledTimes(2);
+    logged.mockRestore();
+  });
+
+  it('keeps today\'s answers for an identity that never had a context (capability anchors, unknown ids)', () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(frozenWorkspaceAccess(db, ['att_unknown', null])).toBe('read_write');
+    expect(frozenPermissionFor(db, ['att_unknown', undefined]).mode).toBe('ask');
+    expect(logged).not.toHaveBeenCalled();
+    logged.mockRestore();
   });
 });

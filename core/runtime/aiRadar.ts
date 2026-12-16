@@ -16,6 +16,7 @@
  * installed or upgraded here; "Prepare update" only ever prepares.
  */
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../platform/renameRetry';
 import * as path from 'node:path';
 import { compareVersions, isPrerelease, normalizeVersion } from './software/updates';
 
@@ -100,7 +101,7 @@ function writeRadarState(dataDir: string, state: RadarState): void {
   const file = path.join(dataDir, FILE);
   fs.mkdirSync(dataDir, { recursive: true });
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(state, null, 1));
-  fs.renameSync(`${file}.tmp`, file);
+  renameWithRetrySync(`${file}.tmp`, file);
 }
 
 /** Pure classification of one release against what is installed and what Pandesh does. */

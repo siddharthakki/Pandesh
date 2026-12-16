@@ -15,6 +15,7 @@
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../platform/renameRetry';
 import * as path from 'node:path';
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { createPandeshSecretFreeEnvironment } from '../security/childEnvironment';
@@ -121,7 +122,7 @@ export function writeProjectPortsConfig(dataDir: string, config: ProjectPortsCon
   const file = path.join(dataDir, CONFIG_FILE);
   const tmp = path.join(dataDir, `${CONFIG_FILE}.${process.pid}.tmp`);
   fs.writeFileSync(tmp, JSON.stringify(config, null, 2));
-  fs.renameSync(tmp, file);
+  renameWithRetrySync(tmp, file);
 }
 
 /**

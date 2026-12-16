@@ -7,6 +7,7 @@
  * Every other field is left exactly as it was. It is the person's own reversible setting, so no card is asked.
  */
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from './renameRetry';
 import * as path from 'node:path';
 
 /** The engines the desktop knows (apps/desktop/src/host/desktopHostPreferences.ts TtsEngine). */
@@ -40,7 +41,7 @@ export function setVoiceEngine(dataDir: string, engine: VoiceEngine): { before: 
   fs.mkdirSync(dataDir, { recursive: true });
   const tmp = `${prefsPath(dataDir)}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify({ ...raw, ttsEngine: engine }, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmp, prefsPath(dataDir));
+  renameWithRetrySync(tmp, prefsPath(dataDir));
   const after = currentVoiceEngine(dataDir);
   return { before, after, changed: before !== after };
 }

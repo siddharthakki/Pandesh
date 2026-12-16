@@ -13,6 +13,7 @@
  * referenced by Core artifact id, never copied here.
  */
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../../../../core/platform/renameRetry';
 import * as path from 'node:path';
 import { maskSecrets } from '../../../../core/shared/secretMask';
 import { sanitizeToolActivity, type ToolActivity, type ToolActivityKind } from '../../../../core/shared/toolActivity';
@@ -312,7 +313,7 @@ export class WorkspaceActivityLog {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const temp = `${this.file}.tmp`;
       fs.writeFileSync(temp, JSON.stringify({ version: 1, items: this.items }), 'utf8');
-      fs.renameSync(temp, this.file);
+      renameWithRetrySync(temp, this.file);
     } catch {
       // The live view still works; only the history across restarts is lost.
     }

@@ -562,3 +562,41 @@ describe('command validation pins installed dependencies', () => {
       .toMatchObject({ decision: 'review', reason: expect.stringMatching(/hooks/) });
   });
 });
+
+describe('write_file names, text style and the written file (Build 326)', () => {
+  const toolTexts = () => model.calls.flatMap((c) => c.messages.filter((m) => m.role === 'tool').map((m) => JSON.stringify(m.content))).join(' | ');
+
+  it('refuses a reserved name, an illegal character and a trailing dot before anyone is asked', async () => {
+    human(() => 'approved');
+    steps = [write('NUL', 'x'), write('what?.txt', 'x'), write('notes.', 'x'), write('docs/CON.txt', 'x')];
+    const { attemptId } = await turn('Save the notes');
+    expect(asked).toEqual([]);
+    const events = writeEvents(attemptId);
+    expect(events).toHaveLength(4);
+    expect(events.every((e) => e.type === 'file_write_refused' && e.reason === 'invalid file name')).toBe(true);
+    expect(fs.readdirSync(ws)).toEqual(['package.json']);
+    expect(toolTexts()).toMatch(/is not a valid file name on this PC/);
+  }, 60_000);
+
+  it('keeps the BOM and CRLF of an existing file on a whole rewrite, and reports the path it wrote', async () => {
+    fs.writeFileSync(path.join(ws, 'notes.txt'), '﻿first\r\nsecond\r\n', 'utf8');
+    human(() => 'approved');
+    steps = [write(path.join(ws, 'notes.txt'), 'first\nsecond\nthird\n')];
+    await turn('Add a third line to notes.txt');
+    const bytes = fs.readFileSync(path.join(ws, 'notes.txt'));
+    expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(bytes.toString('utf8')).toBe('﻿first\r\nsecond\r\nthird\r\n');
+    expect(toolTexts()).toContain('Successfully wrote file: notes.txt');
+    expect(toolTexts()).not.toMatch(/NOT VERIFIED/);
+    expect(fs.readdirSync(ws).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  }, 60_000);
+
+  it('keeps LF in an LF file, and writes a new file exactly as given', async () => {
+    fs.writeFileSync(path.join(ws, 'lf.txt'), 'a\nb\n', 'utf8');
+    human(() => 'approved');
+    steps = [write('lf.txt', 'a\r\nb\r\nc\r\n'), write('fresh.txt', 'x\r\ny\n')];
+    await turn('Update lf.txt and create fresh.txt');
+    expect(fs.readFileSync(path.join(ws, 'lf.txt'), 'utf8')).toBe('a\nb\nc\n');
+    expect(fs.readFileSync(path.join(ws, 'fresh.txt'), 'utf8')).toBe('x\r\ny\n');
+  }, 60_000);
+});

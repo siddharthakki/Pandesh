@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { RENAME_ATTEMPTS, RENAME_WAIT_MS, TRANSIENT_RENAME_CODES, renameWithRetry } from '../platform/renameRetry';
 
 /**
  * The public discovery record other VS Code windows read to find the
@@ -21,9 +22,7 @@ export interface DiscoveryRecord {
  * record is read by launchers while a Core starts, so the rename is tried a fixed number of times, a fixed wait apart.
  * (2026-12-15: one failed rename ended a Core 1 s after start, in 1 of 93 starts of a kill/restart run.)
  */
-export const RENAME_ATTEMPTS = 10;
-export const RENAME_WAIT_MS = 50;
-export const TRANSIENT_RENAME_CODES: ReadonlySet<string> = new Set(['EPERM', 'EBUSY', 'EACCES']);
+export { RENAME_ATTEMPTS, RENAME_WAIT_MS, TRANSIENT_RENAME_CODES };
 
 export interface DiscoveryRecordIo {
   /** Only Windows refuses the rename while a reader has the record open; elsewhere a failure is not retried. */
@@ -50,18 +49,11 @@ export async function writeDiscoveryRecord(discoveryRecordPath: string, record: 
   // Owner-only permissions where the platform supports POSIX mode bits (Windows ignores this and
   // relies on the per-OS-user %LOCALAPPDATA% ACL instead; see docs/m31 security notes).
   fs.writeFileSync(tmpPath, JSON.stringify(record, null, 2), { mode: 0o600 });
-  for (let attempt = 1; ; attempt++) {
-    try {
-      io.rename(tmpPath, discoveryRecordPath);
-      return;
-    } catch (err) {
-      const transient = io.retryRename && TRANSIENT_RENAME_CODES.has((err as NodeJS.ErrnoException).code ?? '');
-      if (!transient || attempt >= RENAME_ATTEMPTS) {
-        try { io.unlink(tmpPath); } catch { /* the rename's error is the one to report */ }
-        throw err;
-      }
-      await io.wait(RENAME_WAIT_MS);
-    }
+  try {
+    await renameWithRetry(tmpPath, discoveryRecordPath, io);
+  } catch (err) {
+    try { io.unlink(tmpPath); } catch { /* the rename's error is the one to report */ }
+    throw err;
   }
 }
 

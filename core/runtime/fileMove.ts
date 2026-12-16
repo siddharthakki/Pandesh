@@ -15,6 +15,11 @@ export type FileMovePlan =
 
 const RESERVED_WINDOWS_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 
+/** A file name Windows cannot keep as written: an illegal character, a trailing dot or space, or a reserved device name. Shared by move_file and write_file. */
+export function isInvalidWindowsFileName(name: string): boolean {
+  return /[<>:"|?*\u0000-\u001f]/.test(name) || /[. ]$/.test(name) || RESERVED_WINDOWS_NAME.test(name);
+}
+
 function inside(root: string, target: string): string | null {
   const rel = path.relative(root, target);
   return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.replace(/\\/g, '/') : null;
@@ -50,7 +55,7 @@ export function planFileMove(input: { from: unknown; to: unknown; workspaceRoot:
   const relTo = inside(root, to);
   if (!relTo) return no('destination outside the selected folder', `${toRaw} is outside the selected folder ${root}. Pandesh only renames or moves files inside it.`);
   const name = path.basename(to);
-  if (/[<>:"|?*\u0000-\u001f]/.test(name) || /[. ]$/.test(name) || RESERVED_WINDOWS_NAME.test(name)) return no('invalid file name', `"${name}" is not a valid file name on this PC.`);
+  if (isInvalidWindowsFileName(name)) return no('invalid file name', `"${name}" is not a valid file name on this PC.`);
 
   const sameSpelling = from === to;
   const caseOnly = !sameSpelling && process.platform === 'win32' && from.toLowerCase() === to.toLowerCase();
