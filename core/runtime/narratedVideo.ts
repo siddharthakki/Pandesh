@@ -25,6 +25,7 @@ import * as path from 'node:path';
 import { probeCapabilityInventory, workingExecutable, type InventoryProbeDeps } from './capabilityInventory';
 import { buildTextToImageWorkflow, comfyUiBaseUrl, fetchComfyImage, listComfyCheckpoints, submitComfyWorkflow, waitForComfyJob } from './comfyUiClient';
 import type { ToolStep } from './mediaProduction';
+import { recordStartedChild } from './serviceLaunches';
 
 export interface SceneInput { narration: string; visual: string }
 
@@ -96,9 +97,13 @@ export async function wakeComfyUi(signal?: AbortSignal, env: NodeJS.ProcessEnv =
   const python = env.KARKEDIKHA_COMFYUI_PYTHON ?? path.join(comfyRoot, '.venv', 'Scripts', 'python.exe');
   if (!fs.existsSync(python) || !fs.existsSync(path.join(comfyRoot, 'main.py'))) return { started: false, ready: false, detail: 'no local ComfyUI install was found to start' };
   try {
+    const spawnedAtMs = Date.now();
     const child = spawn(python, ['main.py', '--listen', '127.0.0.1', '--port', '8188'], { cwd: comfyRoot, windowsHide: true, detached: true, stdio: 'ignore', env: { ...env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } });
     child.on('error', () => { /* reported below as not ready */ });
     child.unref();
+    // The launch is recorded; ComfyUI is not listed on a port (other clients use it, and a listed service can be
+    // stopped by name).
+    recordStartedChild({ pid: child.pid, executable: python, source: 'narrated-video:comfyui', spawnedAtMs });
   } catch (err) {
     return { started: false, ready: false, detail: `ComfyUI could not be started (${err instanceof Error ? err.message : String(err)})` };
   }

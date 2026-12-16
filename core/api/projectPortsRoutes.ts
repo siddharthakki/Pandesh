@@ -42,6 +42,7 @@ export function registerProjectPortsRoutes(router: Router<ApiContext, ApiResult>
     if (typeof b.folder !== 'string' || !b.folder.trim()) throw new CoreError('invalid_request', 'folder is required');
     if (b.kind !== 'dev' && b.kind !== 'compose' && b.kind !== 'inference') throw new CoreError('invalid_request', 'kind must be dev, compose or inference');
     const kind = b.kind as WorkloadKind;
+    if (b.lifetime !== undefined && b.lifetime !== 'session' && b.lifetime !== 'persistent') throw new CoreError('invalid_request', 'lifetime must be session or persistent');
     const input: ConfigureWorkloadInput = {
       id: typeof b.id === 'string' && b.id ? b.id : undefined,
       label: b.label,
@@ -50,6 +51,7 @@ export function registerProjectPortsRoutes(router: Router<ApiContext, ApiResult>
       preferredPort: typeof b.preferredPort === 'number' ? b.preferredPort : undefined,
       launchCommand: (b.launchCommand as ConfigureWorkloadInput['launchCommand']) ?? null,
       launchConfig: (b.launchConfig as ConfigureWorkloadInput['launchConfig']) ?? null,
+      lifetime: b.lifetime as ConfigureWorkloadInput['lifetime'],
     };
     try {
       return ok(await controller.configure(input));

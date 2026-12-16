@@ -31,6 +31,7 @@ import type { ImageInspector } from './localVisionInspector';
 import { changedFraction, checkLooksLike, decodePng, locateTarget } from './visualTarget';
 import { notePandeshProcess } from './pandeshProcesses';
 import { CONSEQUENTIAL_CONTROL, clipboardRefusal, ownershipRefusal, OperatorControl, PASSWORD_REFUSAL, PAUSED_BY_USER, STOPPED_BY_USER, chordRefusal, consequenceRefusal, operatorControl, systemBoundaryAppRefusal, systemBoundaryWindowRefusal, targetIsPassword, type TreeElementLite } from './operatorControl';
+import { recordStartedChild } from './serviceLaunches';
 
 const CALL_TIMEOUT_MS = 30_000;
 const DRIVER_SESSION = 'pandesh';
@@ -524,7 +525,11 @@ export class CuaDriverClient {
     const env = createSanitizedChildEnvironment(process.env, { CUA_DRIVER_EMBEDDED: '1', CUA_DRIVER_HOST_BUNDLE_ID: 'pandesh.core' });
     // --grant existing-profile lets the driver attach to the user's signed-in Chrome; Pandesh only asks it to after the
     // user approved that site (operate_browser_open's card), and only ever acts in the tab Pandesh opened.
+    // Both children are private to this Core (a pipe named after its pid): their launches are recorded, each from
+    // its own spawn, and neither is listed on a port.
+    const daemonAtMs = Date.now();
     this.daemon = spawn(this.bin, ['serve', '--embedded', '--socket', pipe, '--grant', 'existing-profile'], { env, stdio: 'ignore', windowsHide: true });
+    recordStartedChild({ pid: this.daemon.pid, executable: this.bin, source: 'operator:cua-driver-daemon', spawnedAtMs: daemonAtMs });
     const ready = async (): Promise<boolean> => {
       for (let i = 0; i < 100; i++) {
         const ok = await new Promise<boolean>((resolve) => { const s = net.connect(pipe); s.on('connect', () => { s.destroy(); resolve(true); }); s.on('error', () => resolve(false)); });
@@ -534,7 +539,9 @@ export class CuaDriverClient {
       return false;
     };
     if (!(await ready())) throw new Error('the computer-operation driver did not start');
+    const proxyAtMs = Date.now();
     this.proxy = spawn(this.bin, ['mcp', '--embedded', '--socket', pipe], { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    recordStartedChild({ pid: this.proxy.pid, executable: this.bin, source: 'operator:cua-driver-proxy', spawnedAtMs: proxyAtMs });
     const lines = readline.createInterface({ input: this.proxy.stdout! });
     lines.on('line', (line) => {
       let m: Record<string, unknown>;
