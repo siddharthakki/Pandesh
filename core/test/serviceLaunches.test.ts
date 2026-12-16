@@ -1,7 +1,6 @@
 /**
  * Core runtime reliability, step 3b slice 2: the helper processes the Core starts outside the workload list are
- * recorded. A private helper gets a launch record and no port row. A service on a reusable port gets a port row only
- * when that port is seen held by the process that was started. Recording never decides whether a start succeeded.
+ * recorded: a launch record each, and no port row for any of them. Recording never decides whether a start succeeded.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
@@ -9,20 +8,20 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 import { createPortProcessManager, type PortProcessManagerOptions } from '../runtime/portManager';
-import type { ProcessIdentitySnapshot } from '../runtime/processOwnership';
+import { createProcessOwnershipBoundary, createProcessOwnershipLedger, type ProcessIdentitySnapshot } from '../runtime/processOwnership';
 import { createProjectPortsController } from '../runtime/projectPorts';
-import { publishStartedService, recordStartedChild, setServiceLaunchRecorder, type ServiceLaunchRecorder } from '../runtime/serviceLaunches';
+import { recordStartedChild, setServiceLaunchRecorder, type ServiceLaunchRecorder } from '../runtime/serviceLaunches';
 
 const EXE = 'C:\\Tools\\hermes\\hermes.exe';
 const T = 1_700_000_000_000;
 const CORE = 500;
 function tmpDir(): string { return fs.mkdtempSync(path.join(os.tmpdir(), 'launches-')); }
 function identity(pid: number): ProcessIdentitySnapshot { return { pid, alive: true, executablePath: EXE, creationTimeMs: T, commandLine: 'hermes gateway run' }; }
-function setup(options: { listeners?: Array<{ port: number; pid: number }>; processes?: Array<{ pid: number; parentPid: number; createdMs?: number }>; manager?: Partial<PortProcessManagerOptions> } = {}) {
+function setup(options: { manager?: Partial<PortProcessManagerOptions> } = {}) {
   const dir = tmpDir();
   const manager = createPortProcessManager({ dataDir: dir, selfPid: CORE, isAliveFn: () => true, identityProvider: async (pid) => identity(pid), killFn: vi.fn(() => true), ...options.manager });
   const lines: string[] = [];
-  const recorder: ServiceLaunchRecorder = { manager, log: (l) => lines.push(l), listeners: async () => options.listeners ?? [], processes: async () => options.processes ?? [] };
+  const recorder: ServiceLaunchRecorder = { manager, log: (l) => lines.push(l) };
   setServiceLaunchRecorder(recorder);
   const ledger = () => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'process-ownership-ledger.json'), 'utf8')) as Record<string, { source: string; lifetime?: string; spawnedAtMs: number | null; executablePath: string | null }>; } catch { return {}; } };
   return { dir, manager, lines, ledger };
@@ -60,77 +59,47 @@ describe('a private helper: launch record only', () => {
     fs.mkdirSync(path.join(dir, 'process-ownership-ledger.json')); // a directory where the ledger file belongs
     const manager = createPortProcessManager({ dataDir: dir, selfPid: CORE, isAliveFn: () => true, identityProvider: async (pid) => identity(pid) });
     const lines: string[] = [];
-    setServiceLaunchRecorder({ manager, log: (l) => lines.push(l), listeners: async () => [{ port: 8642, pid: 71 }], processes: async () => [] });
+    setServiceLaunchRecorder({ manager, log: (l) => lines.push(l) });
     expect(recordStartedChild(child(71))).toBe(false);
     expect(lines.join('\n')).toContain('could not be written');
   });
 
   it('a recorder that throws does not reach the starter', () => {
     const lines: string[] = [];
-    setServiceLaunchRecorder({ manager: { recordOwnership: () => { throw new Error('disk gone'); }, register: vi.fn(), get: vi.fn(), verifyOwned: vi.fn() } as never, log: (l) => lines.push(l) });
+    setServiceLaunchRecorder({ manager: { recordOwnership: () => { throw new Error('disk gone'); } }, log: (l) => lines.push(l) });
     expect(recordStartedChild(child(71))).toBe(false);
     expect(lines[0]).toContain('disk gone');
   });
 });
 
-describe('a service on a reusable port: listed only when the port is seen held by what was started', () => {
-  it('the started process holds the port: recorded and listed, so a later Core can take it over', async () => {
-    const { manager, ledger } = setup({ listeners: [{ port: 8642, pid: 71 }] });
-    expect(await publishStartedService(child(71), { name: 'hermes-gateway', port: 8642 })).toBe('registered');
-    expect(ledger()['71']).toMatchObject({ source: 'hermes:gateway', lifetime: 'session' });
-    expect(manager.get('hermes-gateway')).toMatchObject({ pid: 71, port: 8642, ownedByPandesh: true });
-    expect(manager.sessionServices()).toEqual([{ name: 'hermes-gateway', port: 8642, pid: 71 }]);
-  });
+describe('the built-in starters add no port rows', () => {
+  it.each(['hermes:gateway', 'narrated-video:comfyui', 'operator:cua-driver-daemon', 'operator:cua-driver-proxy', 'opencode:server'])(
+    '%s: a launch record, nothing a stop-by-name or a later Core could act on', async (source) => {
+      const { manager, ledger } = setup();
+      expect(recordStartedChild(child(71, source))).toBe(true);
+      expect(ledger()['71']).toMatchObject({ source, lifetime: 'session' });
+      expect(manager.list()).toEqual([]);
+      expect(manager.sessionServices()).toEqual([]);
+      expect((await manager.reclaimSessionServices()).reclaimed).toEqual([]);
+      expect(await manager.stopOwned(source)).toMatchObject({ stopped: false });
+    });
 
-  it('a process the started one started holds the port (a launcher and its server): listed under the started pid', async () => {
-    const { manager } = setup({ listeners: [{ port: 8642, pid: 90 }], processes: [{ pid: 71, parentPid: 1, createdMs: T }, { pid: 90, parentPid: 71, createdMs: T + 500 }] });
-    expect(await publishStartedService(child(71), { name: 'hermes-gateway', port: 8642 })).toBe('registered');
-    expect(manager.get('hermes-gateway')?.pid).toBe(71);
-  });
-
-  it('a different process won the port (found running, or a concurrent start): the launch is recorded, the port is not listed', async () => {
-    const { manager, ledger, lines } = setup({ listeners: [{ port: 8642, pid: 3333 }], processes: [{ pid: 71, parentPid: 1, createdMs: T }, { pid: 3333, parentPid: 1, createdMs: T - 60_000 }] });
-    expect(await publishStartedService(child(71), { name: 'hermes-gateway', port: 8642 })).toBe('recorded_only');
-    expect(ledger()['71']).toBeDefined();
-    expect(manager.get('hermes-gateway')).toBeUndefined();
-    expect(manager.sessionServices()).toEqual([]);
-    expect(lines.join('\n')).toContain('held by pid 3333');
-  });
-
-  it('nothing is seen listening, or the port number is unusable: recorded, not listed', async () => {
-    const { manager } = setup({ listeners: [] });
-    expect(await publishStartedService(child(71), { name: 'hermes-gateway', port: 8642 })).toBe('recorded_only');
-    expect(await publishStartedService(child(71), { name: 'hermes-gateway', port: Number('') })).toBe('recorded_only');
-    expect(manager.list()).toEqual([]);
-  });
-
-  it('a still-valid earlier registration under the same name is not replaced by a later start', async () => {
-    const { manager } = setup({ listeners: [{ port: 8188, pid: 80 }] });
-    manager.register({ name: 'comfyui', port: 8188, pid: 60, ownedByPandesh: true, processStartMs: T, executable: EXE });
-    manager.recordOwnership({ pid: 60, creationTimeMs: T, executablePath: EXE, source: 'earlier', lifetime: 'session' });
-    expect(await publishStartedService(child(80, 'narrated-video:comfyui'), { name: 'comfyui', port: 8188 })).toBe('recorded_only');
-    expect(manager.get('comfyui')?.pid).toBe(60);
-  });
-
-  it('an earlier registration whose process is gone is replaced', async () => {
-    const { manager } = setup({ listeners: [{ port: 8188, pid: 80 }], manager: { isAliveFn: (pid) => pid !== 60 } });
-    manager.register({ name: 'comfyui', port: 8188, pid: 60, ownedByPandesh: true, processStartMs: T, executable: EXE });
-    expect(await publishStartedService(child(80, 'narrated-video:comfyui'), { name: 'comfyui', port: 8188 })).toBe('registered');
-    expect(manager.get('comfyui')?.pid).toBe(80);
-  });
-
-  it('a failing listener read leaves the launch recorded and the port unlisted', async () => {
-    const { manager, ledger } = setup();
-    setServiceLaunchRecorder({ manager, log: () => undefined, listeners: async () => { throw new Error('netstat failed'); } });
-    expect(await publishStartedService(child(71), { name: 'hermes-gateway', port: 8642 })).toBe('recorded_only');
-    expect(ledger()['71']).toBeDefined();
-    expect(manager.list()).toEqual([]);
-  });
-
-  it('without a recorded launch nothing is listed', async () => {
-    const { manager } = setup({ listeners: [{ port: 8642, pid: 71 }] });
-    expect(await publishStartedService(child(undefined), { name: 'hermes-gateway', port: 8642 })).toBe('not_recorded');
-    expect(manager.list()).toEqual([]);
+  it('the record that is read back is the one that was written: a different record under the same pid is "not recorded"', () => {
+    const dir = tmpDir();
+    const ownerToken = createPortProcessManager({ dataDir: dir, selfPid: CORE }).ownershipToken;
+    // The ledger keeps what it is given, except the lifetime: what is read back is not what was written.
+    const writeFileFn = (file: string, content: string) => {
+      const parsed = JSON.parse(content) as Record<string, { lifetime?: string }>;
+      for (const entry of Object.values(parsed)) entry.lifetime = 'task';
+      fs.writeFileSync(file, JSON.stringify(parsed));
+    };
+    const ownershipBoundary = createProcessOwnershipBoundary({ dataDir: dir, ownerToken, identityProvider: async (pid) => identity(pid), ledger: createProcessOwnershipLedger({ dataDir: dir, writeFileFn }) });
+    const manager = createPortProcessManager({ dataDir: dir, selfPid: CORE, isAliveFn: () => true, ownershipBoundary });
+    expect(manager.recordOwnership({ pid: 71, spawnedAtMs: T, executablePath: EXE, source: 'hermes:gateway', lifetime: 'session' })).toBe(false);
+    const lines: string[] = [];
+    setServiceLaunchRecorder({ manager, log: (l) => lines.push(l) });
+    expect(recordStartedChild(child(72))).toBe(false);
+    expect(lines).toHaveLength(1);
   });
 });
 

@@ -497,8 +497,9 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
         source: input.source,
         ...(input.lifetime ? { lifetime: input.lifetime } : {}),
       });
+      // The whole record as it was written: pid, owner, profile, both times, executable, source and lifetime.
       const stored = ownershipBoundary.ledger.get(input.pid);
-      return stored !== null && stored.recordedAt === written.recordedAt && stored.source === written.source && stored.ownerToken === written.ownerToken;
+      return stored !== null && sameLaunch(stored, written);
     },
     sessionServices() {
       refresh();

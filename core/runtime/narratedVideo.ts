@@ -25,7 +25,7 @@ import * as path from 'node:path';
 import { probeCapabilityInventory, workingExecutable, type InventoryProbeDeps } from './capabilityInventory';
 import { buildTextToImageWorkflow, comfyUiBaseUrl, fetchComfyImage, listComfyCheckpoints, submitComfyWorkflow, waitForComfyJob } from './comfyUiClient';
 import type { ToolStep } from './mediaProduction';
-import { publishStartedService, recordStartedChild, type StartedChild } from './serviceLaunches';
+import { recordStartedChild } from './serviceLaunches';
 
 export interface SceneInput { narration: string; visual: string }
 
@@ -96,25 +96,21 @@ export async function wakeComfyUi(signal?: AbortSignal, env: NodeJS.ProcessEnv =
   const comfyRoot = path.resolve(env.KARKEDIKHA_COMFYUI_ROOT ?? path.join(os.homedir(), 'ComfyUI-Installs', 'ComfyUI', 'ComfyUI'));
   const python = env.KARKEDIKHA_COMFYUI_PYTHON ?? path.join(comfyRoot, '.venv', 'Scripts', 'python.exe');
   if (!fs.existsSync(python) || !fs.existsSync(path.join(comfyRoot, 'main.py'))) return { started: false, ready: false, detail: 'no local ComfyUI install was found to start' };
-  let started: StartedChild;
   try {
     const spawnedAtMs = Date.now();
     const child = spawn(python, ['main.py', '--listen', '127.0.0.1', '--port', '8188'], { cwd: comfyRoot, windowsHide: true, detached: true, stdio: 'ignore', env: { ...env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } });
     child.on('error', () => { /* reported below as not ready */ });
     child.unref();
-    started = { pid: child.pid, executable: python, source: 'narrated-video:comfyui', spawnedAtMs };
-    recordStartedChild(started);
+    // The launch is recorded; ComfyUI is not listed on a port (other clients use it, and a listed service can be
+    // stopped by name).
+    recordStartedChild({ pid: child.pid, executable: python, source: 'narrated-video:comfyui', spawnedAtMs });
   } catch (err) {
     return { started: false, ready: false, detail: `ComfyUI could not be started (${err instanceof Error ? err.message : String(err)})` };
   }
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
     if (signal?.aborted) return { started: true, ready: false, detail: 'cancelled while ComfyUI was starting' };
-    if (await answers()) {
-      // Listed on 8188 only if that port is seen held by the process started here; another ComfyUI may have answered.
-      await publishStartedService(started, { name: 'comfyui', port: 8188 });
-      return { started: true, ready: true, detail: 'ComfyUI was started for this video and is still running' };
-    }
+    if (await answers()) return { started: true, ready: true, detail: 'ComfyUI was started for this video and is still running' };
     await new Promise((r) => setTimeout(r, 1_500));
   }
   return { started: true, ready: false, detail: 'ComfyUI was started but did not answer within 2 minutes' };
