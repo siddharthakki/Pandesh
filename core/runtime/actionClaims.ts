@@ -53,6 +53,21 @@ const ANY_SEND_TOOLS = /^(?:gmail_send(?:_draft)?|email_send|send_(?:e-?mail|mai
 /** A stored-instruction promise ("I've noted your instruction", "noted … and will …"): judged by the standing_note rule. */
 const STANDING_NOTE_CLAIM = /\bi(?:'ve|\s+have)\s+(?:(?:now|just|already|successfully)\s+)*noted\b[^.!?]{0,140}?\b(?:won't|will\s+not|will\s+never|from\s+now\s+on|going\s+forward|in\s+(?:the\s+)?future|future\s+\w+|next\s+time|again|and\s+(?:I\s+)?will\s+\w+)\b|\bi(?:'ve|\s+have)\s+(?:(?:now|just|already)\s+)*noted\s+your\s+(?:instruction|preference|request|choice)s?\b/i;
 
+/**
+ * An offer that waits for the person ("tell me anything else worth keeping and I'll remember it", "if you want, I'll remember
+ * it") promises nothing for this turn. A sentence that also says "I've …" is a completion claim and is not excluded.
+ */
+const CONDITIONAL_OFFER = /^(?![\s\S]*\bi(?:'ve|\s+have)\b)[\s\S]*\b(?:if\s+you|tell\s+me|let\s+me\s+know|once\s+you|when\s+you)\b/;
+
+/**
+ * Build 330: whether a tool IS a memory operation (it writes or changes memory or a note). A read (memory_recall, impact,
+ * export) is not: a question answered from memory is not a memory operation, so "I'll remember it" in its answer is not
+ * a claim of one (scene 07: "What do you know about our flour supplier?" was marked PARTLY DONE).
+ */
+export function isMemoryOperationTool(tool: string): boolean {
+  return /^(?:memory_(?!recall$|impact$|export$)\w+|create_note|update_note)$/.test(tool);
+}
+
 export const CATEGORIES: ActionClaimCategory[] = [
   {
     kind: 'timer',
@@ -166,7 +181,7 @@ export const CATEGORIES: ActionClaimCategory[] = [
     verbs: '',
     claim: /\bi(?:'ll|\s+will)\s+(?:(?:definitely|always|now|certainly)\s+)?(?:remember|not\s+forget|keep\s+(?:that|this|it)\s+in\s+mind|make\s+(?:a\s+)?note\b|note\s+(?:that|it|this)\b)|\bi(?:'ve|\s+have)\s+(?:(?:now|just|already|also)\s+)*(?:noted|saved|stored|recorded|remembered)\s+(?:down\s+)?(?:that\s+)?(?:you|your)\b|\bi(?:'ve|\s+have)\s+(?:(?:now|just|already|also)\s+)*(?:made\s+a\s+note|taken\s+note|jotted\s+(?:it\s+|that\s+)?down)\b|\bgot\s+it\W{0,3}\s*(?:i(?:'ve|\s+have)\s+)?(?:saved|noted|stored)\b|\b(?:noted|saved|stored)\s+(?:it\s+|that\s+|this\s+)?for\s+(?:later|the\s+future|future\s+(?:reference|conversations)|next\s+time)\b/i,
     // A stored-instruction promise is the standing_note rule's (it is also kept by a routine or radar change).
-    exclude: STANDING_NOTE_CLAIM,
+    exclude: new RegExp(`${STANDING_NOTE_CLAIM.source}|${CONDITIONAL_OFFER.source}`, 'i'),
     tools: /^(?:memory_remember|memory_correct|create_note)$/i,
     label: 'memory change',
     needsMemoryOperation: true,
@@ -478,7 +493,8 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
   for (const line of message.split('\n')) {
     if (/^\s*```/.test(line)) { inFence = !inFence; out.push(line); continue; }
     if (inFence || !line.trim()) { out.push(line); continue; }
-    const sentences = line.split(/(?<=[.!?])\s+/);
+    // "(e.g. contact details) and I'll remember it" is one sentence: an abbreviation's full stop does not end it.
+    const sentences = line.split(/(?<!\b(?:e\.g|i\.e|etc|vs|approx)\.)(?<=[.!?])\s+/i);
     let changed = false;
     const kept = sentences.map((sentence) => {
       if (options.fileExists) {

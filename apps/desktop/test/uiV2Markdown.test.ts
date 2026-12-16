@@ -1,6 +1,8 @@
 /** @vitest-environment jsdom */
 import { describe, expect, it } from 'vitest';
-import { plainArrows } from '../renderer-v2/src/markdown';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { artifactIdOf, Markdown, plainArrows } from '../renderer-v2/src/markdown';
 
 describe('v2 Markdown', () => {
   // Seen in the live v2 test (2026-11-10): gemma4:12b wrote "System $\rightarrow$ Connections", shown raw.
@@ -8,5 +10,32 @@ describe('v2 Markdown', () => {
     expect(plainArrows('go to **System** $\\rightarrow$ **Connections**')).toBe('go to **System** → **Connections**');
     expect(plainArrows('A $\\to$ B $ \\Rightarrow $ C')).toBe('A → B ⇒ C');
     expect(plainArrows('costs $5 and $10')).toBe('costs $5 and $10');
+  });
+
+  // Scene 13 (2026-12-16): after a local picture was made the chat showed the raw `![...](artifact:...)` text.
+  it('reads the id of an artifact address and nothing else', () => {
+    expect(artifactIdOf('artifact:artifact_271a72b5-3be8-4b64-9c12-fe4e2464f1a0')).toBe('artifact_271a72b5-3be8-4b64-9c12-fe4e2464f1a0');
+    for (const bad of ['https://x.test/a.png', 'artifact:', 'artifact:a b', 'artifact:../../x', 'file:///C:/x.png']) expect(artifactIdOf(bad), bad).toBeNull();
+  });
+
+  it('an artifact picture is not shown as raw markdown, and is not turned into a web link', () => {
+    const alt = 'A cinematic close-up of a rustic bakery window at sunrise, golden hour lighting.';
+    const html = renderToStaticMarkup(React.createElement(Markdown, { text: `Here is your image (model.safetensors):\n\n![${alt}](artifact:artifact_271a72b5-3be8-4b64-9c12-fe4e2464f1a0)\n\nGenerated 1 verified image` }));
+    expect(html).not.toContain('](artifact:');
+    expect(html).not.toContain('![');
+    expect(html).toContain('Open the picture');
+    expect(html).toContain('Generated 1 verified image');
+  });
+
+  it('a link to a stored file shows its name as a button, not the raw address', () => {
+    const html = renderToStaticMarkup(React.createElement(Markdown, { text: 'Saved [report.pdf](artifact:artifact_abc-123) for you.' }));
+    expect(html).not.toContain('artifact:');
+    expect(html).toContain('report.pdf');
+    expect(html).toContain('<button');
+  });
+
+  it('a malformed artifact address stays plain text (never a button that opens something else)', () => {
+    const html = renderToStaticMarkup(React.createElement(Markdown, { text: '![x](artifact:../../secret)' }));
+    expect(html).not.toContain('<button');
   });
 });

@@ -18,7 +18,7 @@ import type { StageGraph } from '../stageTypes';
 import { approvalLine, decideAgentApproval } from '../../agentApprovals';
 import { Markdown } from '../../markdown';
 import { finishedSince, matrixNodes, runningMatrix, trackerCards, type AutomationInput, type MatrixRow, type MissionInput, type RevenueTrackInput, type WorkerItemInput } from './liveModel';
-import { buildLiveGraph, finishLine, mayUseLastReply, galaxyCounts, type GalaxyInput, familyOf, historyItems, isFiller, handsFor, latestReply, mergeGraph, needsAnswerPanel, needsCards, resultGraph, type ResultRef, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
+import { buildLiveGraph, finishLine, mayUseLastReply, answerAfterTurn, galaxyCounts, type GalaxyInput, familyOf, historyItems, isFiller, handsFor, latestReply, mergeGraph, needsAnswerPanel, needsCards, resultGraph, type ResultRef, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
 export interface LiveStageProps {
@@ -255,7 +255,8 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     const said = finishLine(text, outcome);
     d({ type: 'say', text: said });
     // Build 279: an answer longer than the caption shows opens in full in the answer panel (one canonical answer, no clipped card).
-    if (needsAnswerPanel(text)) setAnswer({ id: attemptId, text: maskSecrets(text).text });
+    const next = answerAfterTurn(attemptId, text);
+    setAnswer(next ? { id: next.id, text: maskSecrets(next.text).text } : null);
     const spokeLive = live.current?.attemptId === attemptId ? live.current : null;
     live.current = null;
     if (controller.getState().mode === 'away' || typedTurns.current.has(attemptId)) { if (spokeLive) voice.stopSpeaking(); d({ type: 'mood', mood: 'idle' }); return; }

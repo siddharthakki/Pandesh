@@ -420,6 +420,15 @@ export function voiceCommand(text: string, decisionShown: boolean): 'stop' | 'st
  * Build 279: does this reply need the answer panel? Yes when the caption could not show it whole: longer than a caption
  * (captionOf's 180 characters), or with structure (a list, a table, several lines). A short plain reply stays a caption.
  */
+/**
+ * Build 330 (scene 04): what the answer panel holds when a turn ends. A turn typed in the Chat panel never goes through the
+ * Stage's own send, so nothing cleared the panel: the previous turn's long answer ("NOT DONE ...") stayed on screen beside
+ * a newer "Done". The newest reply replaces it: it opens in the panel when it needs one, and otherwise the panel closes.
+ */
+export function answerAfterTurn(attemptId: string, text: string): { id: string; text: string } | null {
+  return needsAnswerPanel(text) ? { id: attemptId, text } : null;
+}
+
 export function needsAnswerPanel(text: string): boolean {
   const t = text.trim();
   if (!t) return false;

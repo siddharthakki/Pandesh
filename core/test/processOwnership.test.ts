@@ -221,6 +221,41 @@ describe('Process ownership boundary termination', () => {
     expect(killFn).toHaveBeenCalledWith(4242);
   });
 
+  describe('a failing kill command is judged by whether the process is still there', () => {
+    const recorded = { creationTimeMs: 1_700_000_000_000, executablePath: 'C:\\Program Files\\Pandesh\\runtime\\node.exe', source: 'test' };
+    async function run(after: ProcessIdentitySnapshot | null) {
+      const dir = tmpDir();
+      let reads = 0;
+      const boundary = createProcessOwnershipBoundary({
+        dataDir: dir,
+        ownerToken: OWNER,
+        // First read verifies ownership; later reads are the re-check after the kill command.
+        identityProvider: async () => (reads++ === 0 ? identity() : (after as ProcessIdentitySnapshot)),
+      });
+      boundary.recordLaunch({ pid: 4242, ...recorded });
+      const result = await boundary.terminate({ pid: 4242, killFn: () => false });
+      return { result, ledgered: boundary.ledger.get(4242) !== null };
+    }
+
+    it('reports stopped when the process is gone although the kill command failed', async () => {
+      const { result, ledgered } = await run(identity({ alive: false, executablePath: null, creationTimeMs: null }));
+      expect(result.terminated).toBe(true);
+      expect(ledgered).toBe(false);
+    });
+
+    it('reports stopped when the pid now belongs to another process', async () => {
+      const { result } = await run(identity({ creationTimeMs: 1_700_000_900_000 }));
+      expect(result.terminated).toBe(true);
+    });
+
+    it('reports left running when the same process (same pid and creation time) is still alive', async () => {
+      const { result, ledgered } = await run(identity());
+      expect(result.terminated).toBe(false);
+      expect(result.reason).toContain('failed');
+      expect(ledgered).toBe(true);
+    });
+  });
+
   it('never calls the kill function for a process it cannot prove it owns', async () => {
     const dir = tmpDir();
     const killFn = vi.fn(() => true);

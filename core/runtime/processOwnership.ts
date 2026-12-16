@@ -630,7 +630,16 @@ export function createProcessOwnershipBoundary(
       const killFn = request.killFn ?? ((pid: number) => {
         try { process.kill(pid); return true; } catch { return false; }
       });
-      const killed = killFn(request.pid);
+      let killed = killFn(request.pid);
+      if (!killed) {
+        // A kill command's exit code is not the outcome: `taskkill /T` fails when part of the tree is already gone or the
+        // launcher exits while its children are ended. The outcome is whether the verified process (same pid AND same
+        // creation time) is still there. An unreadable identity is not proof that it went: that stays "failed".
+        const after = await identityProvider(request.pid);
+        if (after && !after.alive) killed = true;
+        else if (after && after.alive && after.creationTimeMs !== null && identity?.creationTimeMs != null
+          && Math.abs(after.creationTimeMs - identity.creationTimeMs) > 2000) killed = true; // the pid now belongs to another process
+      }
       if (killed) ledger.remove(request.pid);
       return {
         terminated: killed,

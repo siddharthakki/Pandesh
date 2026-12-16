@@ -252,7 +252,7 @@ const SYNC_EVERY_MS = 3_000;
 export function syncRoom(rt: BridgeRuntime, opts: { force?: boolean } = {}): Promise<void> {
   if (running) return running;
   if (!opts.force && Date.now() - lastSyncAt < SYNC_EVERY_MS) return Promise.resolve();
-  running = (async () => {
+  const run = (async () => {
     try {
       for (const task of listRoomTasks(rt.db).filter(t => t.bridgeTaskId && t.status !== 'done').slice(-10)) {
         try { await syncTask(rt, task); } catch (err) { console.error(`[room] sync task ${task.id}: ${errMsg(err)}`); }
@@ -260,9 +260,14 @@ export function syncRoom(rt: BridgeRuntime, opts: { force?: boolean } = {}): Pro
       for (const reply of openReplies(rt.db)) {
         try { await syncReply(rt, reply); } catch (err) { console.error(`[room] sync reply ${reply.id}: ${errMsg(err)}`); }
       }
-    } finally { lastSyncAt = Date.now(); running = null; }
+    } finally { lastSyncAt = Date.now(); }
   })();
-  return running;
+  // Build 330: the run is cleared AFTER it is stored. A run with nothing to await (an empty room) used to finish before the
+  // assignment below, so clearing it inside the run left a settled promise in `running` for good and no later sync ran.
+  running = run;
+  const clear = () => { if (running === run) running = null; };
+  run.then(clear, clear);
+  return run;
 }
 
 /** For tests: forget the throttle. */
