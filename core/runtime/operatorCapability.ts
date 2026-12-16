@@ -470,6 +470,26 @@ export function resolveCuaDriverBin(env: NodeJS.ProcessEnv = process.env): strin
 
 interface DriverReply { text: string; structured: Record<string, unknown>; isError: boolean }
 
+/** Every driver client of this Core process that has started its children, so a shutdown can find them. */
+const liveDriverClients = new Set<CuaDriverClient>();
+
+/**
+ * At Core shutdown, after work in flight was drained: ends this Core's own driver children that are idle. They talk
+ * over a pipe only this Core process knows, so once the Core is gone nothing can use them, whatever the reason for
+ * the shutdown. A client that is still starting or still waiting for an answer is left running and reported.
+ * One pass, nothing is retried.
+ */
+export function stopIdleDriverClients(): { stopped: number; left: string[] } {
+  let stopped = 0;
+  const left: string[] = [];
+  for (const client of [...liveDriverClients]) {
+    const result = client.stopIfIdle();
+    if (result.stopped) stopped += 1;
+    else if (result.reason) left.push(result.reason);
+  }
+  return { stopped, left };
+}
+
 /** Pandesh's private cua-driver: one embedded daemon on a private pipe and its stdio MCP proxy. */
 export class CuaDriverClient {
   private daemon?: ChildProcess;
@@ -477,11 +497,14 @@ export class CuaDriverClient {
   private starting?: Promise<void>;
   private nextId = 0;
   private readonly pending = new Map<number, { resolve: (m: Record<string, unknown>) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  /** Set by stopIfIdle: this client starts nothing again. */
+  private closed = false;
 
   constructor(private readonly bin: string) {}
 
   async call(name: string, args: Record<string, unknown>, signal?: AbortSignal, timeoutMs = CALL_TIMEOUT_MS): Promise<DriverReply> {
     if (signal?.aborted) throw new Error('cancelled');
+    if (this.closed) throw new Error('Pandesh is shutting down; the computer-operation driver is not started again');
     await this.start();
     // One named session: its agent cursor (switched on at start) shows the person where Pandesh is clicking.
     const reply = await this.once(name, args, signal, timeoutMs);
@@ -502,6 +525,25 @@ export class CuaDriverClient {
     return { text, structured: result.structuredContent ?? {}, isError: result.isError === true };
   }
 
+  /**
+   * For Core shutdown. Refuses new calls first, then ends the two children this client spawned, only when no start is
+   * in progress and no call is waiting for an answer. Each child is ended through its own spawn handle (never by pid
+   * and never as a tree), and only while that handle says it is still running. Otherwise nothing is touched.
+   */
+  stopIfIdle(): { stopped: boolean; reason?: string } {
+    const running = [this.proxy, this.daemon].filter((c): c is ChildProcess => Boolean(c) && c!.exitCode === null && c!.signalCode === null);
+    if (running.length === 0) { liveDriverClients.delete(this); return { stopped: false }; }
+    this.closed = true;
+    if (this.pending.size > 0) return { stopped: false, reason: `the operation driver is waiting for ${this.pending.size} answer(s)` };
+    if (running.length < 2 && this.starting) return { stopped: false, reason: 'the operation driver is still starting' };
+    for (const child of running) { try { child.kill(); } catch { /* it ended on its own */ } }
+    this.proxy = undefined;
+    this.daemon = undefined;
+    this.starting = undefined;
+    liveDriverClients.delete(this);
+    return { stopped: true };
+  }
+
   /** Stops only Pandesh's own driver processes (by the pids it started). */
   stop(): void {
     for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error('the driver stopped')); }
@@ -512,6 +554,7 @@ export class CuaDriverClient {
     this.proxy = undefined;
     this.daemon = undefined;
     this.starting = undefined;
+    liveDriverClients.delete(this);
   }
 
   private start(): Promise<void> {
@@ -527,6 +570,7 @@ export class CuaDriverClient {
     // user approved that site (operate_browser_open's card), and only ever acts in the tab Pandesh opened.
     // Both children are private to this Core (a pipe named after its pid): their launches are recorded, each from
     // its own spawn, and neither is listed on a port.
+    liveDriverClients.add(this);
     const daemonAtMs = Date.now();
     this.daemon = spawn(this.bin, ['serve', '--embedded', '--socket', pipe, '--grant', 'existing-profile'], { env, stdio: 'ignore', windowsHide: true });
     recordStartedChild({ pid: this.daemon.pid, executable: this.bin, source: 'operator:cua-driver-daemon', spawnedAtMs: daemonAtMs });
