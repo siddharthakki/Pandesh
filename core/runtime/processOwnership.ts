@@ -500,7 +500,8 @@ export interface TerminateRequest {
   /** What the caller recorded about the target. */
   expectation?: Partial<OwnershipExpectation>;
   /** The actual kill. Only ever called after a verified ownership decision. */
-  killFn?: (pid: number) => boolean;
+  /** Returns 'declined' when it chose not to try the kill at all: then nothing is re-read and the process counts as still there. */
+  killFn?: (pid: number) => boolean | 'declined';
   /** Roots the executable must live under. */
   allowedExecutableRoots?: string[];
 }
@@ -630,7 +631,17 @@ export function createProcessOwnershipBoundary(
       const killFn = request.killFn ?? ((pid: number) => {
         try { process.kill(pid); return true; } catch { return false; }
       });
-      const killed = killFn(request.pid);
+      const attempt = killFn(request.pid);
+      let killed = attempt === true;
+      if (attempt === false) {
+        // A kill command's exit code is not the outcome: `taskkill /T` fails when part of the tree is already gone or the
+        // launcher exits while its children are ended. The outcome is whether the verified process (same pid AND same
+        // creation time) is still there. An unreadable identity is not proof that it went: that stays "failed".
+        const after = await identityProvider(request.pid);
+        if (after && !after.alive) killed = true;
+        else if (after && after.alive && after.creationTimeMs !== null && identity?.creationTimeMs != null
+          && Math.abs(after.creationTimeMs - identity.creationTimeMs) > 2000) killed = true; // the pid now belongs to another process
+      }
       if (killed) ledger.remove(request.pid);
       return {
         terminated: killed,

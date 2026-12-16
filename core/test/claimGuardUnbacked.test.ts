@@ -53,3 +53,30 @@ describe('reminder and note claims without a write', () => {
     expect(guard("I've updated notes.md with the summary.", ['write_file']).withheld).toEqual([]);
   });
 });
+
+describe('Build 330: a read of stored history is not a memory change (scene 07)', () => {
+  // The recorded answer: the offer sat after "(e.g." and was cut there, so the fragment alone read as a promise.
+  const answer = 'From what I have on record, only one thing: your flour supplier is **Hof Lindenblick**. If you want, tell me anything else worth keeping (e.g. contact details, prices, or a reorder rhythm) and I\'ll remember it.';
+
+  it('the whole offer is one sentence and is not withheld, even when the turn counts as a memory operation', () => {
+    expect(guard(answer, ['memory_recall', 'search_second_brain'], ).withheld).toEqual([]);
+    expect(withholdUnsupportedActionClaims(answer, ['memory_recall'], { memoryOperationInScope: true }).text).not.toMatch(/Not done/);
+  });
+
+  it('a memory READ does not put a memory operation in scope; a write or a note does', async () => {
+    const { isMemoryOperationTool } = await import('../runtime/actionClaims');
+    for (const t of ['memory_recall', 'memory_impact', 'memory_export', 'search_second_brain', 'read_file']) expect(isMemoryOperationTool(t), t).toBe(false);
+    for (const t of ['memory_remember', 'memory_correct', 'memory_forget', 'memory_resolve_contradiction', 'create_note']) expect(isMemoryOperationTool(t), t).toBe(true);
+  });
+
+  it('a plain promise or a completion claim is still withheld without a write', () => {
+    expect(guard("I'll remember that.").withheld.length).toBeGreaterThan(0);
+    expect(guard("I've noted that you prefer tea, and tell me if that changes.").withheld.length).toBeGreaterThan(0);
+  });
+
+  it('"e.g." does not end a sentence, but a real full stop still does', () => {
+    const r = guard("Tell me more (e.g. prices). I've saved that to your memory.");
+    expect(r.text).toContain('(e.g. prices).');
+    expect(r.withheld.map((w) => w.kind)).toContain('memory');
+  });
+});

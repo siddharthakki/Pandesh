@@ -397,6 +397,13 @@ export interface JudgeTurnInput {
   workInProgress?: boolean;
   /** Build 306: files the request named that were not found and that nothing later in the turn found or created. */
   inputsNotFound?: readonly string[];
+  /** Build 330: the request asked for tests or checks to be run (see asksToRunChecks). With it, a passing check after the last file change verifies the turn. */
+  checksAsked?: boolean;
+}
+
+/** The request asks for tests or checks to run ("run the unit tests", "make sure pytest passes"). */
+export function asksToRunChecks(text: string): boolean {
+  return /\b(?:tests?|unit[- ]?tests?|test\s+suite|pytest|vitest|jest|mocha|checks?)\b/i.test(String(text ?? ''));
 }
 
 export interface JudgedTurn {
@@ -424,6 +431,22 @@ export interface JudgedTurn {
  *  refusal, failure, missing deliverable, withheld claim or uncovered need → partial · 10 every performed call read back
  *  ok and covers its objective, every need covered → verified · 11 otherwise → executed_unverified.
  */
+function passedCheckAfterChange(
+  kinds: ReadonlyArray<{ tool: string; index: number; kind: string; call?: TurnToolCall; v?: CallVerification }>,
+  performedInv: ReadonlyArray<{ tool: string; index: number; call?: TurnToolCall; v?: CallVerification }>,
+  verifiedInv: ReadonlyArray<unknown>,
+): string | null {
+  const writes = performedInv.filter((k) => k.tool === 'write_file');
+  if (!writes.length || !writes.every((k) => k.v?.ok === true)) return null;
+  const lastWrite = Math.max(...writes.map((k) => k.index));
+  const checks = kinds.filter((k) => k.tool === 'run_checks' && k.call && !/^Not run:/.test(resultText(k.call.result)));
+  const last = checks.reduce<(typeof checks)[number] | null>((a, k) => (!a || k.index > a.index ? k : a), null);
+  if (!last || last.kind !== 'performed' || last.index <= lastWrite) return null;
+  if (!performedInv.every((k) => verifiedInv.includes(k) || k.tool === 'run_checks' || (k.tool === 'write_file' && k.v?.ok === true))) return null;
+  const command = (last.call?.args as { command?: unknown } | undefined)?.command;
+  return typeof command === 'string' && command.trim() ? command.trim().slice(0, 120) : 'the test run';
+}
+
 export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   const { calls, legacy } = input;
   // Each INVOCATION is judged on its own: a finished call of a tool never hides another call of the same tool that failed
@@ -493,6 +516,10 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   const out = (state: JudgedState, cause: string, reason: string): JudgedTurn => ({ state, cause, legacyVerdict: legacy.verdict, reason, performed, verified, refused, failed, unknown, checks });
   const readBackReason = (tool: string) => readBackFailedInv.filter((k) => k.tool === tool).map((k) => k.v?.detail ?? `${tool} could not be confirmed by reading back what it stored`).join('; ');
   const allPerformedVerified = performedInv.length > 0 && performedInv.every((k) => verifiedInv.includes(k));
+  // Build 330 (scene 03): "run the tests, fix the bug, run them again" ended "Done, but not checked" although the last test run
+  // passed after the edit and the edited file was read back. A passing check after the LAST file change is the evidence the
+  // request asked for. Everything else that ran must itself be verified; a failed last check, or a check before the edit, is not it.
+  const passingCheck = input.checksAsked && !allPerformedVerified ? passedCheckAfterChange(kinds, performedInv, verifiedInv) : null;
 
   // An action that may have happened outranks everything, including a missing reply: the person must check before repeating it.
   if (unknownInv.length) {
@@ -550,6 +577,10 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
     return out('partial', cause, `${performed.join(', ')} done, but ${gaps.join('; ')}`);
   }
   if (allPerformedVerified) return out('verified', 'read_back', `${verified.join(', ')} confirmed by reading back what was stored`);
+  if (passingCheck) {
+    checks.push({ tool: 'run_checks', name: 'check_passed_after_change', ok: true, detail: passingCheck });
+    return out('verified', 'checked_after_change', `the check ${passingCheck} passed after the last file change, and the changed file was read back`);
+  }
   return out('executed_unverified', 'not_verified', legacy.reason);
 }
 

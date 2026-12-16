@@ -32,7 +32,7 @@ describe('Build 279: one full, readable answer on the Stage', () => {
   it('the answer is no longer squeezed into a clipped card with a cut-off first-sentence title', () => {
     const live = fs.readFileSync(path.join(__dirname, '../renderer-v2/src/stage/live/LiveStage.tsx'), 'utf8');
     expect(live).not.toMatch(/id: `answer:\$\{attemptId\}`/);
-    expect(live).toMatch(/setAnswer\(\{ id: attemptId/);
+    expect(live).toMatch(/answerAfterTurn\(attemptId, text\)/);
     const stage = fs.readFileSync(path.join(__dirname, '../renderer-v2/src/stage/Stage.tsx'), 'utf8');
     // While the panel shows the answer, the caption does not repeat it.
     expect(stage).toMatch(/state\.said && !showAnswer/);

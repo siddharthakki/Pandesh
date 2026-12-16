@@ -210,6 +210,38 @@ describe('Agent replies', () => {
   });
 });
 
+describe('Build 330: the Room keeps mirroring after an empty first look', () => {
+  // Scene 09 (2026-12-16): the Room panel polled while nothing was open; a sync with nothing to await finished before its promise
+  // was stored, so `running` was left holding a settled promise and every later sync returned it without doing anything. The
+  // worker finished ("worker finished" on the Stage), the reply never reached the Room and the chip read "in the queue" for good.
+  it('a sync that found nothing does not switch off the syncs after it', async () => {
+    await syncRoom(rt); // the panel opens on an empty room: no task, no reply, nothing to await
+    const { message } = postMessage(db, OWNER, { body: '@opencode please read the files and tell me what pricing.py does.', clientRequestId: 'req-000330' });
+    const { reply } = claimReply(db, message.id, 'opencode', 1, 'running', null);
+    const bridge = submitBridgeTask(db, roomPairing(db), { clientRequestId: `room-reply-${reply.id}`, instruction: 'q', intent: 'answer', sourceRef: { kind: 'chatgpt' } }).task;
+    db.run('UPDATE room_replies SET bridgeTaskId = ? WHERE id = ?', [bridge.id, reply.id]);
+    recordBridgeStatus(db, bridge.id, 'completed', 'done', result('It applies a percentage discount to a price.'));
+    // No throttle reset in between: this is what the polling panel does.
+    await syncRoom(rt, { force: true });
+    expect(listMessages(db).messages.find(m => m.author.id === 'opencode')).toMatchObject({ body: 'It applies a percentage discount to a price.', replyTo: message.id });
+    expect(openReplies(db)).toHaveLength(0);
+    // And the tick stays idempotent: many more syncs with nothing new write nothing.
+    const before = snapshot();
+    for (let i = 0; i < 200; i++) await syncRoom(rt, { force: true });
+    expect(snapshot()).toBe(before);
+  });
+
+  it('concurrent syncs share one run, and the next one after it starts a new run', async () => {
+    const a = syncRoom(rt, { force: true });
+    const b = syncRoom(rt, { force: true });
+    expect(b).toBe(a);
+    await a;
+    const c = syncRoom(rt, { force: true });
+    expect(c).not.toBe(a);
+    await c;
+  });
+});
+
 describe('HTTP: who is speaking is proven, not claimed', () => {
   const TOKEN = generateToken(); const HOST = generateToken();
   let api: RunningApiServer; let base: string;

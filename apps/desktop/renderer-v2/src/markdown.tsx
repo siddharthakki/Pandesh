@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from './bridge';
 import { CopyButton } from './copyButton';
 
@@ -7,15 +7,46 @@ import { CopyButton } from './copyButton';
  * and numbered lists, fenced code, inline code, bold and italics. Builds React
  * elements only (no HTML injection); anything unrecognised stays plain text.
  */
+/** The artifact id in an `artifact:<id>` address (Pandesh's own pictures and files), or null for any other address. */
+export function artifactIdOf(href: string): string | null {
+  const m = /^artifact:([A-Za-z0-9_-]{1,80})$/.exec(href.trim());
+  return m ? m[1] : null;
+}
+
+const pictureCache = new Map<string, string>();
+/**
+ * A picture Pandesh made, written by the model as `![what it shows](artifact:<id>)`. The host verifies the file before it
+ * returns the bytes; until then (or if it cannot be loaded) a button opens the file instead of showing the raw markdown.
+ */
+function ArtifactPicture({ id, alt }: { id: string; alt: string }) {
+  const [src, setSrc] = useState<string | null>(pictureCache.get(id) ?? null);
+  useEffect(() => {
+    if (pictureCache.has(id)) { setSrc(pictureCache.get(id) ?? null); return; }
+    let live = true;
+    api.loadArtifactPreview(id).then((p) => { if (p.artifact.kind === 'image') { pictureCache.set(id, p.dataUrl); if (live) setSrc(p.dataUrl); } }).catch(() => undefined);
+    return () => { live = false; };
+  }, [id]);
+  const label = alt.length > 120 ? `${alt.slice(0, 117)}...` : alt;
+  if (src) return <img src={src} alt={label} style={{ display: 'block', maxWidth: '100%', borderRadius: 10 }} />;
+  return <button type="button" className="btn link" title={label} style={{ minHeight: 0, padding: 0, font: 'inherit' }} onClick={() => void api.openArtifactFile(id)}>Open the picture</button>;
+}
+
 function inline(text: string, key: string): React.ReactNode[] {
   const out: React.ReactNode[] = [];
-  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s)<>\]]+)/g;
+  const re = /(!?\[[^\]\n]*\]\(artifact:[A-Za-z0-9_-]{1,80}\)|`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s)<>\]]+)/g;
   let last = 0; let m: RegExpExecArray | null; let i = 0;
   while ((m = re.exec(text))) {
     if (m.index > last) out.push(text.slice(last, m.index));
     const t = m[0];
     if (t.startsWith('`')) out.push(<code key={`${key}-${i++}`} style={{ fontFamily: 'var(--font-mono)', fontSize: '0.9em', padding: '1px 5px', borderRadius: 5, background: 'var(--raised)' }}>{t.slice(1, -1)}</code>);
     else if (t.startsWith('**')) out.push(<strong key={`${key}-${i++}`}>{t.slice(2, -2)}</strong>);
+    else if (t.startsWith('![') || (t.startsWith('[') && /\]\(artifact:/.test(t))) {
+      const am = t.match(/^(!?)\[([^\]\n]*)\]\((.+)\)$/);
+      const id = am ? artifactIdOf(am[3]) : null;
+      if (am && id && am[1]) out.push(<ArtifactPicture key={`${key}-${i++}`} id={id} alt={am[2]} />);
+      else if (am && id) out.push(<button key={`${key}-${i++}`} type="button" className="btn link" style={{ minHeight: 0, padding: 0, font: 'inherit', overflowWrap: 'anywhere', textAlign: 'left' }} onClick={() => void api.openArtifactFile(id)}>{am[2] || 'Open the file'}</button>);
+      else out.push(t);
+    }
     else if (t.startsWith('[') || t.startsWith('http')) {
       const lm = t.match(/^\[([^\]]+)\]\((.+)\)$/);
       const label = lm ? lm[1] : t; const href = (lm ? lm[2] : t).replace(/[.,;:]+$/, '');
