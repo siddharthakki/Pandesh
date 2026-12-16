@@ -617,10 +617,10 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
           killFn: (pid) => {
             refresh();
             const current = records.find((r) => sameRegistration(r, rec));
-            if (!current || !isOrphan(current)) { changed = true; return false; }
+            if (!current || !isOrphan(current)) { changed = true; return 'declined'; }
             // The launch record, read once more: it must be there, readable and exactly the one that was verified.
             const fresh = ownershipBoundary.ledger.get(pid);
-            if (!fresh || !sameLaunch(fresh, launch) || !sweepEligible(fresh)) { changed = true; return false; }
+            if (!fresh || !sameLaunch(fresh, launch) || !sweepEligible(fresh)) { changed = true; return 'declined'; }
             return killFn(pid);
           },
         });
