@@ -22,6 +22,8 @@ export interface PriorTwin {
   kind: 'done' | 'unknown';
   /** True when the earlier call differed in wording and was matched by meaning (same reminder time, event, recipients). */
   semantic?: boolean;
+  /** True when the earlier call was made in the current attempt (the same turn), not in an interrupted predecessor. */
+  sameTurn?: boolean;
   invocationId: string;
   attemptId: string;
   at: string;
@@ -161,8 +163,26 @@ export function reconcileOwnAction(db: CoreDatabase, tool: string, args: Record<
   return { state: 'unverifiable' };
 }
 
-export function findPriorTwin(db: CoreDatabase, attemptId: string, toolName: string, args: Record<string, unknown>, workspaceRoot: string | null = null): PriorTwin | null {
+/**
+ * Record-creating tools whose identical repeat inside ONE turn is never what the person asked for (Build 326: the same
+ * reminder, note, promise, memory, phone message, routine, draft or event created up to three times in one turn). Left out
+ * on purpose, because repeating them with the same arguments can be intended: open_app, operate_* and desktop_act (a click
+ * or key press), run_checks / run_command (verification after a fix), write_file / move_file (a later edit makes the same
+ * call meaningful again), windows_* and play_media (volume or track steps), gmail_send_draft (bound to its draft digest and
+ * covered by externalActionGuard), and the update_/delete_ tools.
+ */
+export const ONCE_PER_TURN_TOOLS: ReadonlySet<string> = new Set([
+  'create_reminder', 'create_note', 'create_commitment', 'memory_remember', 'send_to_phone', 'schedule_task',
+  'gmail_create_draft', 'calendar_create_event',
+]);
+
+/**
+ * The earlier identical call, if any. `includeCurrent` also looks at THIS attempt, and then only at calls that already
+ * succeeded in it (a call still running or without an outcome is not a twin inside the same turn).
+ */
+export function findPriorTwin(db: CoreDatabase, attemptId: string, toolName: string, args: Record<string, unknown>, workspaceRoot: string | null = null, includeCurrent = false): PriorTwin | null {
   const chain = predecessorChain(db, attemptId);
+  if (includeCurrent) chain.unshift(attemptId);
   if (!chain.length) return null;
   const rows = db.all<{ id: string; attemptId: string; argsSummary: string; status: string; startedAt: string; endedAt: string | null; result: string | null }>(
     `SELECT ti.id, ti.attemptId, ti.argsSummary, ti.status, ti.startedAt, ti.endedAt, tj.resultText AS result
@@ -170,7 +190,7 @@ export function findPriorTwin(db: CoreDatabase, attemptId: string, toolName: str
       WHERE ti.attemptId IN (${chain.map(() => '?').join(',')}) AND ti.toolName = ? AND ti.status IN ('succeeded','pending','outcome_unknown')
       ORDER BY ti.startedAt DESC`,
     [...chain, toolName],
-  );
+  ).filter((r) => !(includeCurrent && r.attemptId === attemptId && r.status !== 'succeeded'));
   const wanted = canonical(normalizeArgs(args, workspaceRoot));
   const wantedRaw = argsHash(args);
   let unknown: PriorTwin | null = null;
@@ -183,7 +203,7 @@ export function findPriorTwin(db: CoreDatabase, attemptId: string, toolName: str
     else if (canonical(normalizeArgs(theirs, workspaceRoot)) !== wanted) continue;
     // A call Core or the owner REFUSED is stored 'succeeded' (no error result) but nothing happened: it is not 'done' (review finding).
     if (r.status === 'succeeded' && REFUSED_PATTERN.test(String(r.result ?? '').split('\n')[0])) continue;
-    if (r.status === 'succeeded') return { kind: 'done', invocationId: r.id, attemptId: r.attemptId, at: r.endedAt ?? r.startedAt, resultExcerpt: String(r.result ?? '').slice(0, 300) };
+    if (r.status === 'succeeded') return { kind: 'done', ...(r.attemptId === attemptId ? { sameTurn: true } : {}), invocationId: r.id, attemptId: r.attemptId, at: r.endedAt ?? r.startedAt, resultExcerpt: String(r.result ?? '').slice(0, 300) };
     unknown ??= { kind: 'unknown', invocationId: r.id, attemptId: r.attemptId, at: r.startedAt, resultExcerpt: '' };
   }
   if (unknown) return unknown;
@@ -194,13 +214,16 @@ export function findPriorTwin(db: CoreDatabase, attemptId: string, toolName: str
     if (!theirs || (theirs as { truncated?: boolean }).truncated) continue;
     if (!semanticallySame(toolName, args, new Date().toISOString(), theirs, r.startedAt)) continue;
     if (r.status === 'succeeded' && REFUSED_PATTERN.test(String(r.result ?? '').split('\n')[0])) continue;
-    if (r.status === 'succeeded') return { kind: 'done', semantic: true, invocationId: r.id, attemptId: r.attemptId, at: r.endedAt ?? r.startedAt, resultExcerpt: String(r.result ?? '').slice(0, 300) };
+    if (r.status === 'succeeded') return { kind: 'done', semantic: true, ...(r.attemptId === attemptId ? { sameTurn: true } : {}), invocationId: r.id, attemptId: r.attemptId, at: r.endedAt ?? r.startedAt, resultExcerpt: String(r.result ?? '').slice(0, 300) };
     return { kind: 'unknown', semantic: true, invocationId: r.id, attemptId: r.attemptId, at: r.startedAt, resultExcerpt: '' };
   }
   return null;
 }
 
 export function replayRefusal(twin: PriorTwin, toolName: string): string {
+  if (twin.sameTurn) {
+    return `Already done in this turn: this ${twin.semantic ? 'same ' + toolName + ' request (in other words)' : 'exact ' + toolName + ' call'} already succeeded earlier in this turn at ${twin.at}${twin.resultExcerpt ? ` (it returned: ${twin.resultExcerpt.replace(/\s+/g, ' ')})` : ''}. It was NOT repeated. Do not call it again; tell the user it is done once.`;
+  }
   return twin.kind === 'done'
     ? `Already done: this ${twin.semantic ? 'same ' + toolName + ' request (in other words)' : 'exact ' + toolName + ' call'} succeeded in the interrupted attempt ${twin.attemptId} at ${twin.at}${twin.resultExcerpt ? ` (it returned: ${twin.resultExcerpt.replace(/\s+/g, ' ')})` : ''}. It was NOT repeated. Continue with what is still missing, and do not report it as done again by doing it twice.`
     : `Not repeated: this ${twin.semantic ? 'same ' + toolName + ' request (in other words)' : 'exact ' + toolName + ' call'} was STARTED in the interrupted attempt ${twin.attemptId} at ${twin.at} but its outcome was never recorded, so Pandesh cannot tell whether it happened and will not repeat it on its own. Do NOT call it again. If a read tool can show the real state, check it and report what you find; otherwise tell the user plainly that this step may or may not have been done and ask them whether to repeat it.`

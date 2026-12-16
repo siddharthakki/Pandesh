@@ -132,6 +132,18 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   // Operating an app: the steps that send, buy, delete or install (operate_act's routine steps are judged by the journal).
   'operate_send',
   'operate_browser_send',
+  // Build 326: the rest of what the capability registry flags consequential and that really acts (opens an app or a site,
+  // runs a workflow, creates or changes a Bot). Not listed on purpose, although a registry or the model may call them
+  // risky: bot_ask, bot_list (registry: read-only), operate_act / operate_draw / operate_browser_act (routine steps, no
+  // card, registry: read-only; a repeated click is legitimate) and desktop_screenshot / desktop_windows_list / desktop_act
+  // (registry flags them consequential only so each call asks first; they read and change nothing).
+  // core/test/toolReliabilityBatch326.test.ts fails when a registry-consequential tool is neither here nor on its exempt list.
+  'operate_open_app',
+  'operate_browser_open',
+  'n8n_run_workflow',
+  'bot_create',
+  'bot_schedule',
+  'bot_set_status',
   // Creative apps (2026-12-14, creative run cs6b: two failed blender_run calls and a stray write_file read as success).
   'blender_run',
   'blender_resume_jobs',

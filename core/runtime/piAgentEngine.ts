@@ -136,7 +136,7 @@ import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, veri
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
-import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
+import { findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
@@ -304,6 +304,19 @@ export function toolCallFailed(afterCtx: { isError?: unknown; result?: { isError
   return afterCtx.isError === true || afterCtx.result?.isError === true;
 }
 
+/** Build 326: a consequential call whose start record could not be written is refused (it would run with no journal row,
+ * invisible to the replay guard and the receipt). Read-only tools keep running unrecorded. Null = go ahead. */
+export function journalStartRefusal(toolName: string, recorded: boolean): string | null {
+  if (recorded || !isConsequentialTool(toolName)) return null;
+  return 'NOT DONE (refused by Pandesh Core): could not record this action in the tool journal, so it was not run. Nothing was changed. Tell the user exactly that, and that they can ask again.';
+}
+
+/** Build 326: the journal status of a finished call. `cancelled` only for an error result while Stop is set; a call that
+ * returned success completed and is recorded as succeeded, so the replay guard can see it. */
+export function journalStatusForResult(failed: boolean, aborted: boolean): 'succeeded' | 'failed' | 'cancelled' {
+  return failed ? (aborted ? 'cancelled' : 'failed') : 'succeeded';
+}
+
 /** The honest reply when a turn hit the step ceiling: what it did, that it is not finished, and how to go on. */
 export function stepCeilingReply(partial: string, ceiling: { modelCalls: number; toolCalls: number; guard?: { reason: string } }, toolsRun: string[]): string {
   const counts = new Map<string, number>();
@@ -442,6 +455,41 @@ export function projectPythonEnvironment(cwd: string, source: NodeJS.ProcessEnv 
   return {};
 }
 
+/**
+ * Build 326: bounded capture of a command's output that keeps the START and the END. The old capture stopped growing at
+ * 200,000 characters, so for a long output the final pass/fail lines were lost. Memory stays bounded (head + about two
+ * tails); when characters were left out the text says how many, between the head and the tail.
+ */
+export function createBoundedCapture(headMax = 100_000, tailMax = 100_000) {
+  let head = '';
+  let tail = '';
+  let total = 0;
+  return {
+    push(chunk: string): void {
+      total += chunk.length;
+      let rest = chunk;
+      if (head.length < headMax) {
+        const room = headMax - head.length;
+        head += chunk.slice(0, room);
+        rest = chunk.slice(room);
+      }
+      tail += rest;
+      if (tail.length > tailMax * 2) tail = tail.slice(-tailMax);
+    },
+    text(): string {
+      const keptTail = tail.length > tailMax ? tail.slice(-tailMax) : tail;
+      const omitted = total - head.length - keptTail.length;
+      return omitted > 0 ? `${head}\n[... ${omitted} characters of output left out here ...]\n${keptTail}` : head + keptTail;
+    },
+  };
+}
+
+/** The last `max` characters of a command's output for the model, saying how many earlier characters were left out. */
+export function tailWithNotice(text: string, max = 4000): string {
+  if (text.length <= max) return text;
+  return `[output cut: the first ${text.length - max} characters are not shown; this is the end of the output]\n${text.slice(-max)}`;
+}
+
 /** Runs a shell command without blocking Core's event loop. On timeout, cancel or Stop-all the whole process tree is
  * terminated with the verified primitive (processTree.ts: owned descendants enumerated first, then killed, then re-read),
  * so no orphaned child keeps writing to the workspace after the tool has returned. With a `kernel` the child is also
@@ -450,14 +498,13 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
   return new Promise((resolve) => {
     const spawnedAtMs = Date.now();
     const child = cp.spawn(command, { cwd, shell: true, windowsHide: true, env: createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd)) });
-    let stdout = '';
-    let stderr = '';
+    const outCapture = createBoundedCapture();
+    const errCapture = createBoundedCapture();
     let timedOut = false;
     let stopped = false;
     let settled = false;
-    const cap = (s: string, add: string) => (s.length > 200_000 ? s : s + add);
-    child.stdout?.on('data', (d) => { stdout = cap(stdout, String(d)); });
-    child.stderr?.on('data', (d) => { stderr = cap(stderr, String(d)); });
+    child.stdout?.on('data', (d) => { outCapture.push(String(d)); });
+    child.stderr?.on('data', (d) => { errCapture.push(String(d)); });
     let unregister: (() => void) | undefined;
     // The tracker remembers the descendants while the shell is alive, so a command whose shell exits early still has its
     // grandchildren accounted for when the stop comes.
@@ -489,6 +536,8 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
       if (unregister) { unregister(); unregister = undefined; }
       signal?.removeEventListener('abort', onAbort);
       tree?.dispose();
+      const stdout = outCapture.text();
+      const stderr = errCapture.text();
       const note = [
         stopped ? '[stopped before it finished]' : '',
         termination && !termination.terminated ? `[${describeTermination(termination)}]` : '',
@@ -756,6 +805,12 @@ export const UNKNOWN_TOOL_STREAK_LIMIT = 6;
 /** pi-agent-core's result for a call to a tool that is not offered this turn. */
 export function isUnknownToolResult(text: string): boolean {
   return /^Tool \S+ not found$/.test(text.trim());
+}
+
+/** pi-ai's result when a call's arguments fail the tool's schema (`Validation failed for tool "x": ...`). Build 326: counted in
+ * the same streak as unknown tools, so a model that keeps sending bad arguments is stopped by the same six-in-a-row guard. */
+export function isInvalidArgumentsResult(text: string): boolean {
+  return /^Validation failed for tool "[^"\r\n]*":/.test(text.trim());
 }
 
 export function isPublicResearchTask(text: string | null | undefined): boolean {
@@ -5061,7 +5116,7 @@ export class PiAgentEngine implements EngineAdapter {
           };
           if (run.code === 0 && !run.timedOut) {
             return {
-              content: [{ type: 'text', text: `Check passed with output:\n${combined.slice(-4000)}` }],
+              content: [{ type: 'text', text: `Check passed with output:\n${tailWithNotice(combined)}` }],
               details: { success: true, output: run.stdout, activity: checkView },
             };
           }
@@ -5069,7 +5124,7 @@ export class PiAgentEngine implements EngineAdapter {
             ? `Timed out after ${timeoutMs / 1000}s; the command and all of its child processes were stopped.`
             : run.code === null ? 'Stopped before it finished (Stop-all or cancel); the command and its child processes were stopped.' : `Exit code ${run.code}.`;
           return {
-            content: [{ type: 'text', text: `Check failed. ${why}\n${combined.slice(-4000)}` }],
+            content: [{ type: 'text', text: `Check failed. ${why}\n${tailWithNotice(combined)}` }],
             details: { success: false, error: why, activity: checkView },
             isError: true,
           };
@@ -7600,7 +7655,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // run_checks is verification: after a fix it must run again, never echo an old result (review finding).
         if (isConsequentialTool(toolName) && toolName !== 'run_checks') {
           const resumed = predecessorChain(db, attemptId).length > 0;
-          let twin = findPriorTwin(db, attemptId, toolName, args, selectedWorkspace ?? null);
+          // Build 326: for record-creating tools the same call that already succeeded in THIS turn is a twin too.
+          let twin = findPriorTwin(db, attemptId, toolName, args, selectedWorkspace ?? null, ONCE_PER_TURN_TOOLS.has(toolName));
           let inPlace = false;
           if (resumed && RECONCILABLE_TOOLS.has(toolName)) {
             // The real file decides (a crash can fall between the write and the journal commit): identical content already on
@@ -7673,7 +7729,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
               actor,
             });
           });
-        } catch {}
+        } catch { invRec = undefined; }
+
+        // Build 326: a consequential call with no start record would run with no journal row, so the replay guard and the
+        // receipt could never see it. It is not run. Read-only tools keep running unrecorded.
+        const journalRefusal = journalStartRefusal(toolName, Boolean(invRec?.id));
+        if (journalRefusal) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'journal_start_failed_refused', { toolName }, actor);
+          return { block: true, reason: journalRefusal };
+        }
 
         if (invRec?.id) {
           pendingInvocations.push(invRec.id);
@@ -7710,8 +7774,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             mutateWithBroadcast(db, broadcaster, () => {
               completeToolInvocation(db, invId, {
                 actor,
-                // A call cut short by Stop was cancelled, not a failure of the tool.
-                status: signal?.aborted ? 'cancelled' : toolFailed ? 'failed' : 'succeeded',
+                // A call cut short by Stop was cancelled, not a failure of the tool. Build 326: only when its result is an error
+                // (a stopped tool reports one); a call that returned success completed, whatever the abort signal says now.
+                status: journalStatusForResult(toolFailed, Boolean(signal?.aborted)),
                 exitCode: toolFailed ? 1 : 0,
                 // The complete result feeds the tool execution journal that later turns read (P0).
                 result: { text: extractToolResultText(output), details: output?.details },
@@ -7835,7 +7900,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }
         if (event.type === 'tool_execution_end') {
           const resultText = String(event.result?.content?.[0]?.text ?? '');
-          unknownToolStreak = event.isError && isUnknownToolResult(resultText) ? unknownToolStreak + 1 : 0;
+          unknownToolStreak = event.isError && (isUnknownToolResult(resultText) || isInvalidArgumentsResult(resultText)) ? unknownToolStreak + 1 : 0;
           if (unknownToolStreak >= UNKNOWN_TOOL_STREAK_LIMIT) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_loop_stopped', { toolName: String(event.toolName ?? ''), streak: unknownToolStreak }, actor);
             agent.abort();
