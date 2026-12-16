@@ -51,7 +51,7 @@ import { startApiServer } from './api/server';
 import { attachWsServer } from './ws/server';
 import { EventBroadcaster } from './ws/broadcaster';
 import { latestSequence } from './domain/events';
-import type { CoreInfo } from './shared/wireTypes';
+import type { CoreInfo, CoreShutdownIntent } from './shared/wireTypes';
 import { CORE_API_VERSION, CORE_EXIT_DATABASE_FAILED } from './shared/wireTypes';
 import { hashCoreBundle } from './runtime/coreBundle';
 import { drainAndSettle } from './runtime/gracefulShutdown';
@@ -574,9 +574,9 @@ async function main(): Promise<void> {
       dataDir,
       bundleHash,
     }),
-    onShutdown: () => {
-      redactedLog('authenticated shutdown requested, exiting');
-      shutdown().finally(() => process.exit(0));
+    onShutdown: (intent) => {
+      redactedLog(`authenticated shutdown requested (intent: ${intent}), exiting`);
+      shutdown(intent).finally(() => process.exit(0));
     },
   });
 
@@ -774,14 +774,21 @@ async function main(): Promise<void> {
 
   // One shutdown, one promise: a second request (a second signal, or a signal after the authenticated request) waits
   // for the same shutdown. Returning at once let its caller exit the process while work was still being drained.
+  // The intent belongs to the request that started the shutdown: a later request waits for the same shutdown and
+  // cannot change it (an upgrade or a signal never becomes a quit). Nothing acts on it yet; it is recorded.
   let shutdownPromise: Promise<void> | null = null;
-  function shutdown(): Promise<void> {
-    shutdownPromise ??= runShutdown();
+  let shutdownIntent: CoreShutdownIntent = 'unknown';
+  function shutdown(intent: CoreShutdownIntent = 'unknown'): Promise<void> {
+    if (!shutdownPromise) {
+      shutdownIntent = intent;
+      shutdownPromise = runShutdown();
+    }
     return shutdownPromise;
   }
   async function runShutdown(): Promise<void> {
     // Build 236 (F3): nothing new starts; work in flight (a Gmail write included) gets a bounded grace to finish; what is
     // still running is settled as Interrupted (resumable, open tool calls unknown), missions as interrupted; then aborted.
+    redactedLog(`shutdown: started, intent ${shutdownIntent}`);
     try {
       api.beginShutdown();
       const r = await drainAndSettle({ db, executor: api.executor, graceMs: 30_000, unwindMs: 5_000 });

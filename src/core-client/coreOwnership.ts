@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import { readDiscoveryRecord, removeDiscoveryRecord, type DiscoveryRecord } from '../../core/discovery/record';
 import { sameDataDir } from '../../core/env/dataDir';
-import type { CoreInfo } from '../../core/shared/wireTypes';
+import type { CoreInfo, CoreShutdownIntent } from '../../core/shared/wireTypes';
 
 /**
  * Instance-ownership invariant (Build 161 audit, P0):
@@ -85,4 +85,9 @@ export function discardForeignDiscoveryRecord(dataDir: string, foreign: Discover
 /** The body every lifecycle call carries, so the Core itself refuses a call meant for another Core. */
 export function lifecycleAddress(info: Pick<CoreInfo, 'instanceId'>, dataDir: string): { expectedInstanceId: string; expectedDataDir: string } {
   return { expectedInstanceId: info.instanceId, expectedDataDir: dataDir };
+}
+
+/** The body of a shutdown request: the address, and why this caller is stopping the Core when it knows. */
+export function shutdownRequestBody(info: Pick<CoreInfo, 'instanceId'>, dataDir: string, intent: CoreShutdownIntent): { expectedInstanceId: string; expectedDataDir: string; intent?: 'quit' | 'upgrade' } {
+  return { ...lifecycleAddress(info, dataDir), ...(intent === 'unknown' ? {} : { intent }) };
 }

@@ -8,8 +8,8 @@ import { pathToFileURL } from 'node:url';
 import { CoreLauncher, defaultCorePath, noteCoreShutdownRequest } from '../../../../src/core-client/CoreLauncher';
 import { CoreClient, type StopState } from '../../../../src/core-client/CoreClient';
 import { callUntilCoreAnswers } from './stopRetry';
-import { discardForeignDiscoveryRecord, lifecycleAddress, probeOwnedCore } from '../../../../src/core-client/coreOwnership';
-import type { RuntimeEventRecord, RuntimeTokenFrame, ConnectorId, ConnectorStatus, ApprovalRecord, CapabilityDispatchResult } from '../../../../core/shared/wireTypes';
+import { discardForeignDiscoveryRecord, probeOwnedCore, shutdownRequestBody } from '../../../../src/core-client/coreOwnership';
+import type { RuntimeEventRecord, RuntimeTokenFrame, ConnectorId, ConnectorStatus, ApprovalRecord, CapabilityDispatchResult, CoreShutdownIntent } from '../../../../core/shared/wireTypes';
 import {
   assertLocalModelInstalled,
   buildDesktopCoreExtraEnv,
@@ -4083,7 +4083,7 @@ export class DesktopSession {
    * authenticated shutdown request to the child Core process, waiting for it
    * to terminate cleanly so installed binaries and file handles are released.
    */
-  async shutdown(options?: { timeoutMs?: number }): Promise<void> {
+  async shutdown(options?: { timeoutMs?: number; intent?: CoreShutdownIntent }): Promise<void> {
     // Core's own shutdown gives work in flight up to 30 s, settles what is left (5 s to unwind), then closes: wait longer.
     const timeoutMs = options?.timeoutMs ?? CORE_SHUTDOWN_WAIT_MS;
 
@@ -4112,7 +4112,7 @@ export class DesktopSession {
         try {
           const answered = noteCoreShutdownRequest(coreRecord.pid, ownership.info.instanceId);
           this.options.log?.(
-            `Requesting authenticated Core shutdown at port ${coreRecord.port} (instance=${ownership.info.instanceId})`,
+            `Requesting authenticated Core shutdown at port ${coreRecord.port} (instance=${ownership.info.instanceId}, intent=${options?.intent ?? 'unknown'})`,
           );
           const res = await fetch(`${ownership.baseUrl}/v1/core/shutdown`, {
             method: 'POST',
@@ -4123,7 +4123,7 @@ export class DesktopSession {
               'X-Client-Id': this.clientId,
             },
             // Core refuses (409) a shutdown that names another instance or profile.
-            body: JSON.stringify(lifecycleAddress(ownership.info, this.dataDir)),
+            body: JSON.stringify(shutdownRequestBody(ownership.info, this.dataDir, options?.intent ?? 'unknown')),
           });
           const accepted = res.ok || res.status === 202;
           answered(accepted);

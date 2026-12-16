@@ -276,6 +276,36 @@ describe('Core process (real spawn, real HTTP)', () => {
     expect(fs.existsSync(path.join(dataDir, 'core.lock'))).toBe(false);
   });
 
+  // The shutdown itself is the same for every intent; the Core records which one started it.
+  it.each([
+    ['quit, addressed to this Core', (r: { instanceId: string }, dataDir: string) => ({ expectedInstanceId: r.instanceId, expectedDataDir: dataDir, intent: 'quit' }), 'quit'],
+    ['quit without an address', () => ({ intent: 'quit' }), 'unknown'],
+    ['upgrade', () => ({ intent: 'upgrade' }), 'upgrade'],
+    ['no intent (older callers)', () => ({}), 'unknown'],
+  ] as const)('records the intent of a shutdown request: %s', async (_name, body, expected) => {
+    const dataDir = makeDataDir();
+    const token = 'integration-test-token';
+    const child = spawnCore(dataDir, token);
+    let out = '';
+    child.stdout?.on('data', (d) => { out += String(d); });
+    const record = await waitForDiscoveryRecord(dataDir);
+    const exitPromise = new Promise<number | null>((resolve) => child.once('exit', resolve));
+    const post = (payload: unknown, key: string) => fetch(`http://127.0.0.1:${record.port}/v1/core/shutdown`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': key, 'X-Client-Id': 'test' },
+      body: JSON.stringify(payload),
+    });
+    expect((await post(body(record, dataDir), 'first')).status).toBe(202);
+    // A second request while the first shutdown runs cannot turn it into a quit.
+    await post({ expectedInstanceId: record.instanceId, expectedDataDir: dataDir, intent: 'quit' }, 'second').catch(() => undefined);
+    expect(await exitPromise).toBe(0);
+    const started = out.split(/\r?\n/).filter((l) => l.includes('shutdown: started, intent'));
+    expect(started).toHaveLength(1);
+    expect(started[0]).toContain(`shutdown: started, intent ${expected}`);
+    expect(fs.existsSync(path.join(dataDir, 'core.json'))).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, 'core.lock'))).toBe(false);
+  });
+
   it('restart persists prior state (project survives process restart)', async () => {
     const dataDir = makeDataDir();
     const token = 'integration-test-token';

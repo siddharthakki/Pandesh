@@ -23,6 +23,7 @@ import { AUTO_MODEL, DesktopSession } from './host/desktopSession';
 import { DESIGN_PREVIEW_SCHEME, DesignPreviewStore, isDesignPreviewUrl } from './host/designPreview';
 import { isScenePage } from '../../../core/shared/workshop/scenePage';
 import { checkDesignHtml } from '../../../core/shared/workshop/design';
+import type { CoreShutdownIntent } from '../../../core/shared/wireTypes';
 import {
   formatDiagnosticsReport,
   resolveBuildIdentity,
@@ -542,11 +543,16 @@ async function explainFirstCloseIfNeeded(): Promise<void> {
   prefs = writeHostPreferences(dataDir, { firstCloseExplained: true });
 }
 
-async function shutdownAndQuit(): Promise<void> {
+/**
+ * `intent` is what the Core is told: "quit" only where the person chose Quit, "upgrade" only where a new build takes
+ * over. Every other way here (a closed window, the operating system, a bare --shutdown) stays "unknown". The first
+ * call decides; a later one does nothing.
+ */
+async function shutdownAndQuit(intent: CoreShutdownIntent = 'unknown'): Promise<void> {
   if (isShuttingDown) return;
   isShuttingDown = true;
   isQuitting = true;
-  hostLog('Quit JARVIS requested — initiating full shutdown');
+  hostLog(`Quit JARVIS requested (intent: ${intent}) — initiating full shutdown`);
 
   // 1. Stop mobile server on 3030 and close SSE clients
   try {
@@ -579,7 +585,7 @@ async function shutdownAndQuit(): Promise<void> {
   try {
     if (session) {
       // Build 236: Core settles work in flight before it exits (up to ~40 s); the session's own default covers that.
-      await session.shutdown();
+      await session.shutdown({ intent });
       session = undefined;
       hostLog('Session and child Core process shut down');
     }
@@ -947,7 +953,7 @@ async function createWindow(): Promise<void> {
     operatorStop: () => { void operatorHotkeys?.stop(); },
     operatorTogglePause: () => { void operatorHotkeys?.togglePause(); },
     setOpenAtLogin: (enabled) => applyOpenAtLogin(enabled),
-    quitJarvis: () => { void shutdownAndQuit(); },
+    quitJarvis: () => { void shutdownAndQuit('quit'); },
     openMobileUrl: () => {
       // The phone page on this PC, without a pairing code: a code works once, and this click must not use it up.
       if (mobileServer && mobileServer.isRunning()) {
@@ -2253,7 +2259,7 @@ function registerIpc(): void {
     return { poppedOut: false };
   });
   ipcMain.handle(DESKTOP_CHANNELS.quitApp, () => {
-    void shutdownAndQuit();
+    void shutdownAndQuit('quit');
   });
   ipcMain.handle(DESKTOP_CHANNELS.getUpdateStatus, (): DesktopUpdateStatus => {
     const identity = currentBuildIdentity();
@@ -2329,7 +2335,7 @@ async function startUpdate(testPackagePath?: string): Promise<DesktopUpdateStart
     return { status: 'blocked', message: `The updater could not be started: ${(err as Error).message}` };
   }
   hostLog(`update to b${summary.revision} verified; handing over to the updater and quitting`);
-  void shutdownAndQuit();
+  void shutdownAndQuit('upgrade');
   return { status: 'applying', message: 'Updating… Pandesh will restart in a moment.' };
 }
 
@@ -2355,8 +2361,10 @@ if (gotSingleInstanceLock) {
       (arg) => arg === '--shutdown' || arg === '--shutdown-for-upgrade' || arg === '--quit',
     );
     if (isShutdown) {
-      hostLog('graceful shutdown requested via second-instance for upgrade');
-      void shutdownAndQuit();
+      // Only the flag that says so is an upgrade; --shutdown and --quit do not say why.
+      const forUpgrade = commandLine.includes('--shutdown-for-upgrade');
+      hostLog(`graceful shutdown requested via second-instance${forUpgrade ? ' for upgrade' : ''}`);
+      void shutdownAndQuit(forUpgrade ? 'upgrade' : 'unknown');
       return;
     }
     // "Open in Pandesh" from the browser bridge: the native host relaunches the app with --panda-open=<conversation id>; the

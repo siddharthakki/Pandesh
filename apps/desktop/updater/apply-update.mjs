@@ -153,7 +153,7 @@ async function apply(args, installRoot, dataDir, p) {
     const record = readJson(coreRecordFile);
     if (!record?.pid) return;
     // The address makes Core refuse (409) when core.json names another profile's Core.
-    try { await coreCall('/v1/core/shutdown', 'POST', { expectedDataDir: dataDir }); } catch { /* fall through */ }
+    try { await coreCall('/v1/core/shutdown', 'POST', { expectedDataDir: dataDir, intent: 'upgrade' }); } catch { /* fall through */ }
     for (let i = 0; i < 50 && alive(record.pid); i += 1) await sleep(200);
     killTree(record.pid, path.join(installRoot, 'runtime', 'node.exe'), 'Core');
   };
