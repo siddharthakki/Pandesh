@@ -134,6 +134,14 @@ export interface PortProcessManager {
     source: string;
     lifetime?: ProcessLifetime;
   }): boolean;
+  /** Drops launch records of processes that are gone or replaced (see ProcessOwnershipBoundary.pruneStale). Never stops anything. */
+  pruneLaunchRecords(): Promise<{ removed: number[]; kept: number; deferred: number }>;
+  /**
+   * Ends a process this Core started and recorded with the session lifetime (a launch record, no port row), with its
+   * whole process tree. Identity (pid, creation time, executable) is verified against the record immediately before the
+   * kill; a pid with no such record of this owner and profile, or one that is not the recorded process, is refused.
+   */
+  stopLaunched(pid: number): Promise<{ stopped: boolean; reason: string }>;
   /**
    * Session records whose pid is running: registered as started by Pandesh and recorded with the session lifetime.
    * Read-only: nothing is written. A running pid is not proof it is still that service, and not permission to stop.
@@ -500,6 +508,15 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
       // The whole record as it was written: pid, owner, profile, both times, executable, source and lifetime.
       const stored = ownershipBoundary.ledger.get(input.pid);
       return stored !== null && sameLaunch(stored, written);
+    },
+    pruneLaunchRecords() {
+      return ownershipBoundary.pruneStale({ isAliveFn: isAliveFn });
+    },
+    async stopLaunched(pid: number) {
+      if (pid === selfPid) return { stopped: false, reason: SELF_REASON };
+      if (lifetimeOf(pid) !== 'session') return { stopped: false, reason: `pid ${pid} has no session launch record of this profile` };
+      const result = await ownershipBoundary.terminate({ pid, killFn });
+      return { stopped: result.terminated, reason: result.reason };
     },
     sessionServices() {
       refresh();

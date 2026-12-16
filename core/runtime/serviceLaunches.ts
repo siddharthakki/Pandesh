@@ -14,7 +14,7 @@
 import type { PortProcessManager } from './portManager';
 
 export interface ServiceLaunchRecorder {
-  manager: Pick<PortProcessManager, 'recordOwnership'>;
+  manager: Pick<PortProcessManager, 'recordOwnership'> & Partial<Pick<PortProcessManager, 'stopLaunched'>>;
   /** One line per skipped or failed recording. Starter names and pids only. */
   log(line: string): void;
 }
@@ -35,6 +35,8 @@ export interface StartedChild {
   source: string;
   /** Taken immediately before the spawn call. */
   spawnedAtMs: number;
+  /** The process's own creation time, when it was read from the OS (a process started indirectly, whose spawn time is only a lower bound). */
+  creationTimeMs?: number | null;
 }
 
 /** Records, once per launch, that this Core started `child`. True only when the record was read back as written. */
@@ -45,11 +47,24 @@ export function recordStartedChild(child: StartedChild): boolean {
     return false;
   }
   try {
-    const saved = recorder.manager.recordOwnership({ pid: child.pid, spawnedAtMs: child.spawnedAtMs, executablePath: child.executable, source: child.source, lifetime: 'session' });
+    const saved = recorder.manager.recordOwnership({ pid: child.pid, spawnedAtMs: child.spawnedAtMs, creationTimeMs: child.creationTimeMs ?? null, executablePath: child.executable, source: child.source, lifetime: 'session' });
     if (!saved) recorder.log(`service launches: ${child.source} (pid ${child.pid}) not recorded, the ownership ledger could not be written`);
     return saved;
   } catch (err) {
     recorder.log(`service launches: ${child.source} (pid ${child.pid}) not recorded: ${err instanceof Error ? err.message : String(err)}`);
     return false;
+  }
+}
+
+/**
+ * Ends a process this Core started and recorded with `recordStartedChild`, whole tree, after the ownership boundary has
+ * verified its identity again. Never throws; says why when nothing was stopped (no recorder, refused, already gone).
+ */
+export async function stopStartedChild(pid: number): Promise<{ stopped: boolean; reason: string }> {
+  if (!recorder?.manager.stopLaunched) return { stopped: false, reason: 'no launch recorder is set' };
+  try {
+    return await recorder.manager.stopLaunched(pid);
+  } catch (err) {
+    return { stopped: false, reason: err instanceof Error ? err.message : String(err) };
   }
 }

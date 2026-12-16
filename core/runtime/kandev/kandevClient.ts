@@ -13,6 +13,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createPandeshSecretFreeEnvironment } from '../../security/childEnvironment';
+import { createWindowsProcessIdentityProvider, type ProcessIdentityProvider } from '../processOwnership';
+import { recordStartedChild, stopStartedChild } from '../serviceLaunches';
 
 export interface KandevTask {
   id: string;
@@ -79,6 +81,66 @@ export function readKandevEndpoint(): string | null {
   }
 }
 
+/** The pid start-kandev.ps1 wrote to endpoint.json: the cmd.exe wrapper of kandev.cmd, the root of the whole Kandev tree. */
+export function readKandevRootPid(): number | null {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(kandevHome(), 'endpoint.json'), 'utf8')) as { pid?: unknown };
+    return typeof raw.pid === 'number' && Number.isInteger(raw.pid) && raw.pid > 0 ? raw.pid : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Kandev's creation time may be at most this much before the spawn request (clock granularity); anything older was already running. */
+const STARTED_BY_US_SLACK_MS = 2_000;
+/** The root of the Kandev tree THIS Core started (set only when its own launch created it); null when Kandev was found running. */
+let startedRootPid: number | null = null;
+
+export interface StartedKandevDeps {
+  readRootPid?: () => number | null;
+  identity?: ProcessIdentityProvider;
+  record?: typeof recordStartedChild;
+}
+
+/**
+ * After a launch this Core made: records the Kandev tree root in the ownership ledger, but only when the process is
+ * provably the one that launch created: a running kandev.cmd wrapper created after the spawn request. A launcher that
+ * answered "already running" names a process created earlier, which is somebody else's and is never recorded.
+ * Never throws. Returns the recorded pid, or null.
+ */
+export async function recordStartedKandev(spawnedAtMs: number, deps: StartedKandevDeps = {}): Promise<number | null> {
+  try {
+    const pid = (deps.readRootPid ?? readKandevRootPid)();
+    if (pid === null) return null;
+    const id = await (deps.identity ?? createWindowsProcessIdentityProvider())(pid);
+    if (!id.alive || id.creationTimeMs === null || !id.executablePath) return null;
+    if (id.creationTimeMs < spawnedAtMs - STARTED_BY_US_SLACK_MS) return null;
+    if (!/kandev\.cmd/i.test(id.commandLine ?? '')) return null;
+    const recorded = (deps.record ?? recordStartedChild)({ pid, executable: id.executablePath, source: 'kandev:launcher', spawnedAtMs, creationTimeMs: id.creationTimeMs });
+    if (!recorded) return null;
+    startedRootPid = pid;
+    return pid;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Core shutdown: ends the Kandev tree this Core started (and only that one; a Kandev that was already running is not
+ * ours). The ownership boundary verifies pid, creation time and executable once more right before the tree is ended.
+ * Returns a log line, or null when this Core started no Kandev.
+ */
+export async function stopStartedKandev(stop: typeof stopStartedChild = stopStartedChild): Promise<string | null> {
+  const pid = startedRootPid;
+  if (pid === null) return null;
+  startedRootPid = null;
+  const r = await stop(pid);
+  return r.stopped ? `kandev: stopped the Kandev this Core started (pid ${pid} and its process tree)` : `kandev: left running (pid ${pid}): ${r.reason}`;
+}
+
+/** For tests. */
+export function resetStartedKandev(): void { startedRootPid = null; }
+
 /** scripts/kandev next to the running Core bundle (out-core/core.js) or the repo checkout. */
 export function kandevScriptsDir(): string | null {
   const candidates = [
@@ -121,6 +183,7 @@ export class KandevClient {
     if (await this.healthy()) return;
     const dir = kandevScriptsDir();
     if (!dir || process.platform !== 'win32') throw new KandevUnavailableError('Kandev is not running and its launcher (scripts/kandev/start-kandev.ps1) was not found');
+    const spawnedAtMs = Date.now();
     const out = await new Promise<{ code: number | null; text: string }>((resolve) => {
       const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(dir, 'start-kandev.ps1')], { windowsHide: true, env: createPandeshSecretFreeEnvironment() });
       let text = '';
@@ -131,6 +194,7 @@ export class KandevClient {
       child.on('error', err => resolve({ code: -1, text: err.message }));
     });
     if (out.code !== 0 || !(await this.healthy())) throw new KandevUnavailableError(`Could not start Kandev: ${out.text.trim().slice(-400)}`);
+    await recordStartedKandev(spawnedAtMs);
   }
 
   /**

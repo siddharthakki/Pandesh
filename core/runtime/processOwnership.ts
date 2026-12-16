@@ -40,6 +40,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import { sameDataDir } from '../env/dataDir';
+import { renameWithRetrySync } from '../platform/renameRetry';
 
 /** What the OS can tell us about a live process. */
 export interface ProcessIdentitySnapshot {
@@ -248,6 +249,11 @@ export interface ProcessOwnershipLedger {
   get(pid: number): OwnershipProvenance | null;
   record(provenance: OwnershipProvenance): OwnershipProvenance;
   remove(pid: number): void;
+  /**
+   * Drops exactly the records that were checked, one write for all of them, and only those still stored as checked
+   * (a pid recorded again meanwhile is a new launch and stays). Writes nothing when nothing matches. Returns the pids removed.
+   */
+  removeChecked(checked: readonly OwnershipProvenance[]): number[];
 }
 
 export interface ProcessOwnershipLedgerOptions {
@@ -260,9 +266,17 @@ export interface ProcessOwnershipLedgerOptions {
 export function createProcessOwnershipLedger(options: ProcessOwnershipLedgerOptions): ProcessOwnershipLedger {
   const filePath = path.join(options.dataDir, LEDGER_FILE);
   const readFileFn = options.readFileFn ?? ((p: string) => fs.readFileSync(p, 'utf8'));
+  // Temp file, then rename: a Core killed mid-write must not leave a truncated ledger (read() would take it for "no records").
   const writeFileFn = options.writeFileFn ?? ((p: string, c: string) => {
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, c, 'utf8');
+    const tmp = `${p}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(tmp, c, 'utf8');
+      renameWithRetrySync(tmp, p);
+    } catch (err) {
+      try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
+      throw err;
+    }
   });
   const existsFn = options.existsFn ?? ((p: string) => fs.existsSync(p));
 
@@ -303,6 +317,16 @@ export function createProcessOwnershipLedger(options: ProcessOwnershipLedgerOpti
       delete records[String(pid)];
       write(records);
     },
+    removeChecked(checked) {
+      const records = read();
+      const removed: number[] = [];
+      for (const c of checked) {
+        const current = records[String(c.pid)];
+        if (current && JSON.stringify(current) === JSON.stringify(c)) { delete records[String(c.pid)]; removed.push(c.pid); }
+      }
+      if (removed.length > 0) write(records);
+      return removed;
+    },
   };
 }
 
@@ -339,16 +363,20 @@ function identityQueryScript(pid: number): string {
  * "identity unavailable": still a refusal — nothing is killed — but the record is kept for a later attempt.
  */
 function unreadableIdentity(pid: number): ProcessIdentitySnapshot {
-  let alive = false;
+  return { pid, alive: pidMayBeAlive(pid), executablePath: null, creationTimeMs: null, commandLine: null };
+}
+
+/**
+ * Only "no such process" establishes absence. A probe refused or failing for any other reason leaves the process
+ * "alive, identity unreadable": a refusal that keeps its record, never a "gone" that drops it.
+ */
+export function pidMayBeAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    alive = true;
+    return true;
   } catch (err) {
-    // Only "no such process" establishes absence. A probe refused or failing for any other reason leaves the
-    // process "alive, identity unreadable": a refusal that keeps its record, never a "gone" that drops it.
-    alive = (err as NodeJS.ErrnoException).code !== 'ESRCH';
+    return (err as NodeJS.ErrnoException).code !== 'ESRCH';
   }
-  return { pid, alive, executablePath: null, creationTimeMs: null, commandLine: null };
 }
 
 function parseIdentityOutput(pid: number, output: string): ProcessIdentitySnapshot {
@@ -455,6 +483,9 @@ export function createWindowsProcessIdentityProvider(
 /* The boundary                                                          */
 /* ------------------------------------------------------------------ */
 
+/** Live pids whose identity one prune call reads (each is a PowerShell query); the rest are left for the next call. */
+const DEFAULT_PRUNE_IDENTITY_LOOKUPS = 40;
+
 export interface ProcessOwnershipBoundaryOptions {
   dataDir: string;
   /** The owner token every provenance record must carry. */
@@ -494,6 +525,13 @@ export interface ProcessOwnershipBoundary {
   }): OwnershipProvenance;
   /** Verifies ownership without terminating anything. */
   verify(pid: number, expectation?: Partial<OwnershipExpectation>): Promise<OwnershipVerdict>;
+  /**
+   * Drops the launch records whose process is gone (no such pid) or is now a different process (the pid was reused: its
+   * creation time is not the recorded one). A live record is never dropped, and neither is one whose identity cannot be read.
+   * At most `maxIdentityLookups` live pids are looked up per call (the rest wait for the next call); a pid that is not
+   * running costs no lookup. Nothing is terminated, and nothing is written when there is nothing to drop.
+   */
+  pruneStale(options?: { isAliveFn?: (pid: number) => boolean; maxIdentityLookups?: number }): Promise<{ removed: number[]; kept: number; deferred: number }>;
   /**
    * The single force-termination entry point. It verifies first and refuses
    * closed; the kill function is never called for an unverified target.
@@ -542,6 +580,33 @@ export function createProcessOwnershipBoundary(
         currentOwnerToken: options.ownerToken,
         currentDataDir: options.dataDir,
       });
+    },
+
+    async pruneStale(pruneOptions) {
+      const isAlive = pruneOptions?.isAliveFn ?? pidMayBeAlive;
+      const maxLookups = pruneOptions?.maxIdentityLookups ?? DEFAULT_PRUNE_IDENTITY_LOOKUPS;
+      const gone: OwnershipProvenance[] = [];
+      let lookups = 0;
+      let deferred = 0;
+      let total = 0;
+      for (const rec of Object.values(ledger.read())) {
+        if (!rec || !Number.isInteger(rec.pid) || rec.pid <= 0) continue; // not a record this code can judge: left as it is
+        total++;
+        if (!isAlive(rec.pid)) { gone.push(rec); continue; }
+        if (lookups >= maxLookups) { deferred++; continue; }
+        lookups++;
+        const identity = await identityProvider(rec.pid);
+        // The owner and profile checks are not in question here (the record is read as it is stored): only whether the process is the recorded one.
+        const verdict = verifyProcessOwnership({
+          expectation: { pid: rec.pid, creationTimeMs: null, executablePath: null },
+          identity,
+          provenance: rec,
+          currentOwnerToken: rec.ownerToken,
+        });
+        if (verdict.code === 'not_alive' || verdict.code === 'pid_reused') gone.push(rec);
+      }
+      const removed = ledger.removeChecked(gone);
+      return { removed, kept: total - removed.length, deferred };
     },
 
     async terminate(request) {
