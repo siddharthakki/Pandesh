@@ -237,9 +237,10 @@ export type CoreErrorCode =
 
 /**
  * The Core's exit code when it could not open its database. Any other non-zero exit during start is a start failure
- * whose cause is in the Core log; a launcher must not call it a database failure.
+ * whose cause is in the Core log; a launcher must not call it a database failure. Node uses 1 to 14 for its own exits
+ * and 128 and up for signals, so this is outside both.
  */
-export const CORE_EXIT_DATABASE_FAILED = 3;
+export const CORE_EXIT_DATABASE_FAILED = 64;
 
 export const IDEMPOTENCY_HEADER = 'idempotency-key';
 export const AUTH_HEADER = 'authorization';

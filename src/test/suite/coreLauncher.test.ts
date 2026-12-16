@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { CoreLauncher, defaultCorePath, noteCoreShutdownRequest, observeCoreChild } from '../../core-client/CoreLauncher';
+import { CORE_EXIT_DATABASE_FAILED } from '../../../core/shared/wireTypes';
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const corePath = defaultCorePath(repoRoot); // repoRoot/out-core/core.js
@@ -335,7 +336,28 @@ describe('CoreLauncher (real spawned Core)', () => {
     const launcher = new CoreLauncher({ corePath, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir });
     const outcome = await launcher.ensureCoreRunning();
     expect(outcome.state).toBe('database_failed');
-    if (outcome.state === 'database_failed') expect(outcome.detail).toContain('database_failed');
+    if (outcome.state === 'database_failed') {
+      expect(outcome.detail).toContain('could not open its database');
+      expect(outcome.detail).not.toContain(dataDir); // nothing from the log, which names paths
+    }
+  }, 30000);
+
+  // The launcher waits 10 s for a Core that has exited and 60 s for one still alive. An exit that arrives after
+  // the first 10 s used to fall out of the loop unclassified and come back as "unavailable", which is retried.
+  it('an exit that arrives after the first ten seconds is still classified, not reported as a timeout', async () => {
+    const late = async (code: number) => {
+      const dataDir = makeDataDir();
+      const stub = path.join(dataDir, 'exits-late.js');
+      fs.writeFileSync(stub, `setTimeout(() => process.exit(${code}), 10500);\n`);
+      const startedAt = Date.now();
+      const outcome = await new CoreLauncher({ corePath: stub, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir }).ensureCoreRunning();
+      return { state: outcome.state, elapsedMs: Date.now() - startedAt };
+    };
+    const [generic, database] = await Promise.all([late(1), late(CORE_EXIT_DATABASE_FAILED)]);
+    expect(generic.state).toBe('start_failed');
+    expect(database.state).toBe('database_failed');
+    expect(generic.elapsedMs).toBeGreaterThan(10_000);
+    expect(generic.elapsedMs).toBeLessThan(20_000); // classified at the exit, not at the 60 s limit
   }, 30000);
 
   it('recovers from a stale discovery record pointing at a dead process', async () => {
