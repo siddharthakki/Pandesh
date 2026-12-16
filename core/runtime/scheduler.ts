@@ -231,7 +231,14 @@ export function startScheduledTaskLoop(
         };
         fire(false);
       } catch (err) {
-        console.error(`[karkedikha-core ${new Date().toISOString()}] scheduled task ${task.id} failed to submit:`, err instanceof Error ? err.message : err);
+        const reason = err instanceof Error ? err.message : String(err);
+        console.error(`[karkedikha-core ${new Date().toISOString()}] scheduled task ${task.id} failed to submit:`, reason);
+        // Build 326: the schedule was already advanced at claim time, so this occurrence will not come back. The owner is told,
+        // once: the source id is the task and the due time of THIS occurrence (the claimed row still holds it), so a repeated
+        // tick or a restart finds the same row in the outbox and adds nothing.
+        try {
+          enqueueNotification(db, { kind: 'task_failed', sourceId: `sched-submit:${task.id}:${task.nextRunAt}`, title: `Routine "${task.title}" did not run`, body: `Its run due at ${task.nextRunAt} could not be started (${reason.slice(0, 200)}), so nothing was done for that run.` });
+        } catch { /* the notification is best effort; the log line above stays */ }
       } finally {
         for (const event of listRuntimeEventsAfter(db, before, 200)) broadcaster.publishRuntime(event);
       }

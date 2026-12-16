@@ -30,7 +30,22 @@ export function formatTurnState(parts: Array<string | null | undefined | false>)
   return body ? `${TURN_STATE_OPEN}\n${body}\n${TURN_STATE_CLOSE}` : '';
 }
 
+/**
+ * Build 326: one short fact telling the model that earlier messages of this conversation are not in its view (cut by the
+ * history window or the history budget). It belongs in the per-turn state block, never in the stable system prompt.
+ * '' when nothing was left out.
+ */
+export function earlierMessagesNotShownFact(omittedCount: number): string {
+  if (!(omittedCount > 0)) return '';
+  return `${omittedCount} earlier message${omittedCount === 1 ? '' : 's'} of this conversation ${omittedCount === 1 ? 'is' : 'are'} not shown here. Do not assume you have seen the whole conversation; if the user refers to something you cannot see, say so and ask instead of guessing.`;
+}
+
 type Message = { role?: unknown; content?: unknown };
+
+/** Index of this turn's first user message (the request, which carries the state block), or -1. */
+export function turnFirstUserIndex<T extends Message>(messages: T[], isEarlier: (message: T) => boolean): number {
+  return messages.findIndex((message) => message?.role === 'user' && !isEarlier(message));
+}
 
 /**
  * The messages for one model call, with `state` prepended to this turn's first user message.
@@ -41,7 +56,7 @@ type Message = { role?: unknown; content?: unknown };
  */
 export function attachTurnState<T extends Message>(messages: T[], isEarlier: (message: T) => boolean, state: string): T[] {
   if (!state) return messages;
-  const index = messages.findIndex((message) => message?.role === 'user' && !isEarlier(message));
+  const index = turnFirstUserIndex(messages, isEarlier);
   if (index < 0) return messages;
   const message = messages[index];
   const block = { type: 'text', text: state };

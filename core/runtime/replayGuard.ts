@@ -169,10 +169,11 @@ export function reconcileOwnAction(db: CoreDatabase, tool: string, args: Record<
  * on purpose, because repeating them with the same arguments can be intended: open_app, operate_* and desktop_act (a click
  * or key press), run_checks / run_command (verification after a fix), write_file / move_file (a later edit makes the same
  * call meaningful again), windows_* and play_media (volume or track steps), gmail_send_draft (bound to its draft digest and
- * covered by externalActionGuard), and the update_/delete_ tools.
+ * covered by externalActionGuard), the update_/delete_ tools, and schedule_task: it has its own duplicate handling, which
+ * also catches a reworded repeat and answers "Already scheduled" (core/test/scheduleOnceNotNow.test.ts).
  */
 export const ONCE_PER_TURN_TOOLS: ReadonlySet<string> = new Set([
-  'create_reminder', 'create_note', 'create_commitment', 'memory_remember', 'send_to_phone', 'schedule_task',
+  'create_reminder', 'create_note', 'create_commitment', 'memory_remember', 'send_to_phone',
   'gmail_create_draft', 'calendar_create_event',
 ]);
 

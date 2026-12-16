@@ -70,7 +70,7 @@ import * as artifacts from '../domain/artifacts';
 import * as requests from '../domain/requests';
 import * as attempts from '../domain/attempts';
 import { deriveResultStatus } from '../domain/resultStatus';
-import { resumeInterruptedAttempt } from '../runtime/resumeAttempt';
+import { resolveResume } from '../runtime/resumeAttempt';
 import { listTaskOverview } from '../domain/taskOverview';
 import { createReadCache } from '../runtime/readCache';
 import * as modelInvocations from '../domain/modelInvocations';
@@ -1678,7 +1678,16 @@ export function buildRouter(
     const key = requireIdempotencyKey(ctx);
     return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: `attempts.resume:${match.params.id}` }, ctx.body, () =>
       withRuntimeBroadcast(ctx, broadcaster, () => {
-        const successor = resumeInterruptedAttempt(ctx.db, match.params.id, ctx.actor);
+        const resolution = resolveResume(ctx.db, match.params.id, ctx.actor);
+        // Build 326: an attempt that was already resumed resolves to the tail of its chain. A live tail, or one that ended for
+        // good, is reported as it is: no new attempt, nothing started, and never a "resumed" answer when nothing ran.
+        if (resolution.outcome === 'active' && !resolution.startable) {
+          return { status: 200, body: { attempt: resolution.attempt, resumedFrom: match.params.id, resumed: false, alreadyRunning: true, note: resolution.reason } };
+        }
+        if (resolution.outcome === 'not_resumable') {
+          return { status: 200, body: { attempt: resolution.attempt, resumedFrom: match.params.id, resumed: false, alreadyRunning: false, note: resolution.reason } };
+        }
+        const successor = resolution.attempt;
         if (!executor) throw new CoreError('internal_error', 'no runtime executor is configured on this Core');
         void executor.execute(successor.id).catch(() => { /* terminal failure is durably recorded */ });
         return { status: 202, body: { attempt: successor, resumedFrom: match.params.id } };

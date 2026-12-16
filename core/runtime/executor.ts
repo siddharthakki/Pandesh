@@ -260,6 +260,15 @@ const MAX_TEXT_ATTACHMENT_BYTES = 50 * 1024;
 const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_EXTRACTED_TEXT_APPEND_CHARS = 50 * 1024;
 
+/**
+ * Build 326: cut extracted attachment text at `limit` characters and say so, with how much is not shown, so the
+ * model cannot claim it read the whole document. Text within the limit is returned unchanged.
+ */
+export function cutAttachmentText(full: string, limit: number): string {
+  if (full.length <= limit) return full;
+  return `${full.slice(0, limit)}\n… [truncated: ${full.length - limit} more characters of this text are not shown]`;
+}
+
 const CORE_ACTOR = 'core:executor';
 /** How many gates the full validation tier runs at completion. */
 const MAX_FULL_VALIDATION_GATES = 3;
@@ -3745,10 +3754,9 @@ export class RuntimeExecutor {
         // silently-dropped attachment.
         const record = getAttachment(this.db, attachment.attachmentId);
         if (record.extraction && record.extraction.sections.length > 0) {
-          const bounded = record.extraction.sections
+          const bounded = cutAttachmentText(record.extraction.sections
             .map((section) => `${section.page !== null ? `[page ${section.page}] ` : `[section ${section.sectionOrdinal + 1}] `}${section.text}`)
-            .join('\n')
-            .slice(0, MAX_EXTRACTED_TEXT_APPEND_CHARS);
+            .join('\n'), MAX_EXTRACTED_TEXT_APPEND_CHARS);
           appendedText += `\n\n[Attached document: ${attachment.originalName} — extracted locally via ${record.extraction.engine}]\n\`\`\`\n${bounded}\n\`\`\``;
         } else {
           appendedText += `\n\n[Attached document: ${attachment.originalName} — local extraction was not available for this file (${record.localProcessingCapability}); its content could not be included]`;
@@ -3758,10 +3766,9 @@ export class RuntimeExecutor {
         // transcription, never fabricated, never re-run here.
         const record = getAttachment(this.db, attachment.attachmentId);
         if (record.transcription && record.transcription.segments.length > 0) {
-          const bounded = record.transcription.segments
+          const bounded = cutAttachmentText(record.transcription.segments
             .map((segment) => `[${segment.startSeconds.toFixed(1)}s-${segment.endSeconds.toFixed(1)}s] ${segment.text}`)
-            .join('\n')
-            .slice(0, MAX_EXTRACTED_TEXT_APPEND_CHARS);
+            .join('\n'), MAX_EXTRACTED_TEXT_APPEND_CHARS);
           appendedText += `\n\n[Attached audio: ${attachment.originalName} — transcribed locally via ${record.transcription.engine}]\n\`\`\`\n${bounded}\n\`\`\``;
         } else {
           appendedText += `\n\n[Attached audio: ${attachment.originalName} — local transcription was not available for this file (${record.localProcessingCapability}); its content could not be included]`;
@@ -3796,9 +3803,9 @@ export class RuntimeExecutor {
             continuedText += `\n\n[Earlier image in this conversation: ${earlier.originalName} — NOT visible to you in this turn; do not describe it]`;
           }
         } else if (earlier.kind === 'document' && earlier.extraction?.sections.length) {
-          continuedText += `\n\n[Earlier document in this conversation: ${earlier.originalName}]\n${fence}\n${earlier.extraction.sections.map(section => section.text).join('\n').slice(0, MAX_CONTINUATION_TEXT_BYTES)}\n${fence}`;
+          continuedText += `\n\n[Earlier document in this conversation: ${earlier.originalName}]\n${fence}\n${cutAttachmentText(earlier.extraction.sections.map(section => section.text).join('\n'), MAX_CONTINUATION_TEXT_BYTES)}\n${fence}`;
         } else if (earlier.kind === 'audio' && earlier.transcription?.segments.length) {
-          continuedText += `\n\n[Earlier audio transcript in this conversation: ${earlier.originalName}]\n${fence}\n${earlier.transcription.segments.map(segment => segment.text).join(' ').slice(0, MAX_CONTINUATION_TEXT_BYTES)}\n${fence}`;
+          continuedText += `\n\n[Earlier audio transcript in this conversation: ${earlier.originalName}]\n${fence}\n${cutAttachmentText(earlier.transcription.segments.map(segment => segment.text).join(' '), MAX_CONTINUATION_TEXT_BYTES)}\n${fence}`;
         }
       } catch {
         continuedText += `\n\n[Earlier attachment: ${earlier.originalName} — could not be read, so it was not included]`;

@@ -137,6 +137,26 @@ describe('prompt-cache layout of an assistant turn', () => {
     return { result, calls: modelCalls.slice(before), attemptId: att.id };
   }
 
+  // Build 326 (audit A1, model side): the model is told that earlier messages are not shown, in the per-turn state block,
+  // and the cached system prompt does not change because of it.
+  it('tells the model how many earlier messages are not shown, in the state block and never in the system prompt', async () => {
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'Long' });
+    for (let i = 0; i < 7; i += 1) {
+      appendMessage(db, conv.id, { role: 'user', content: `earlier question ${i}`, actor: 'user' });
+      appendMessage(db, conv.id, { role: 'assistant', content: `earlier answer ${i}`, actor: 'assistant' });
+    }
+    const first = await turn(conv.id, 'Explain in one sentence what a hash table is.');
+    const asText = (call: ModelCall) => JSON.stringify(call.messages);
+    expect(asText(first.calls[0])).toContain('4 earlier messages of this conversation are not shown here');
+    expect(first.calls[0].system).not.toContain('not shown here');
+    const second = await turn(conv.id, 'And in one sentence, what is a hash collision?');
+    expect(asText(second.calls[0])).toMatch(/6 earlier messages of this conversation are not shown here/);
+    expect(second.calls[0].system).toBe(first.calls[0].system);
+
+    const fresh = await turn(createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'Short' }).id, 'Explain in one sentence what a hash table is.');
+    expect(asText(fresh.calls[0])).not.toContain('not shown here');
+  }, 60_000);
+
   // Build 320 (E9): the notes go with a coding turn; a later chat turn in the same conversation keeps the cached prompt.
   it("puts the selected folder's AGENTS.md in the cached part of the prompt on a coding turn", async () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-notes-ws-'));

@@ -197,7 +197,7 @@ import { recordEngineEffectiveContext } from './inference/effectiveContext';
 import { buildTurnReceipt, getTurnReceipt, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
 import { localModelScopeJudge } from './scopeJudge';
 import type { CloudCredentialStore } from './cloudCredentials';
-import { TURN_STATE_PROMPT_RULE, attachTurnState, formatTurnState } from './turnState';
+import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
@@ -7309,7 +7309,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           historyChars -= keptTurns[0].content.length;
           keptTurns = keptTurns.slice(1);
         }
+        // Build 326: priorTurnsTotal - keptTurns.length is the window cut (bounded.omitted) plus the budget cut, i.e. the total.
         omittedTurnsCount = Math.max(0, priorTurnsTotal - keptTurns.length);
+        if (!simpleInteractive) addTurnFact(earlierMessagesNotShownFact(omittedTurnsCount));
         if (bounded.shortened) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_old_reply_shortened', { priorTurns: priorTurnsTotal, kept: keptTurns.length, shortened: bounded.shortened }, actor);
         for (const m of keptTurns) {
           priorMessages.push({
@@ -7588,7 +7590,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const answerReserveTokens = 4_096;
         const windowChars = Math.floor((fitWindowTokens - answerReserveTokens) * charsPerToken(selectedModel));
         const messageBudget = Math.max(6_000, windowChars - systemPrompt.length - offeredToolChars);
-        const fit = fitMessagesToBudget(withState, messageBudget);
+        const fit = fitMessagesToBudget(withState, messageBudget, turnFirstUserIndex(messages, (m: any) => earlierMessages.has(m)));
         if (fit.shrunk > 0 || !fit.fits) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_fitted', { shrunkMessages: fit.shrunk, charsBefore: fit.charsBefore, charsAfter: fit.charsAfter, budgetChars: messageBudget, fits: fit.fits }, actor);
         }

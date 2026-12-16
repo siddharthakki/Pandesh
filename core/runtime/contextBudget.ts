@@ -107,10 +107,11 @@ export interface FitResult<T> { messages: T[]; fits: boolean; shrunk: number; ch
  * Brings the conversation under `maxChars` before a model call, never breaking tool-call / tool-result pairing:
  *  1. oldest bulky tool results shrink to a short excerpt, then
  *  2. the newest tool result shrinks to what is left, then
- *  3. old user/assistant prose is excerpted (the current user message and the last assistant message are untouched).
+ *  3. old user/assistant prose is excerpted (the current user message, the turn's own request at `protectedIndex`, and
+ *     the last assistant message are untouched).
  * Nothing is dropped, so what the model sees stays internally consistent.
  */
-export function fitMessagesToBudget<T extends MessageLike>(messages: T[], maxChars: number): FitResult<T> {
+export function fitMessagesToBudget<T extends MessageLike>(messages: T[], maxChars: number, protectedIndex = -1): FitResult<T> {
   const charsBefore = messagesChars(messages);
   if (charsBefore <= maxChars) return { messages, fits: true, shrunk: 0, charsBefore, charsAfter: charsBefore };
   const out = messages.slice();
@@ -136,7 +137,9 @@ export function fitMessagesToBudget<T extends MessageLike>(messages: T[], maxCha
   const lastUser = out.map((m) => m.role).lastIndexOf('user');
   const lastAssistant = out.map((m) => m.role).lastIndexOf('assistant');
   for (let i = 0; i < out.length && total > maxChars; i += 1) {
-    if (i === lastUser || i === lastAssistant || out[i].role === 'toolResult' || out[i].role === 'tool') continue;
+    // Build 326: the turn's own request (the first user message of this turn, with its state block) is never cut, so a
+    // later correction or re-prompt cannot shrink the original request to an excerpt.
+    if (i === lastUser || i === lastAssistant || i === protectedIndex || out[i].role === 'toolResult' || out[i].role === 'tool') continue;
     apply(i, 800);
   }
   return { messages: out, fits: total <= maxChars, shrunk, charsBefore, charsAfter: total };

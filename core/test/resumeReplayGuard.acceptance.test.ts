@@ -176,3 +176,98 @@ ${PROMPT}`) as { reply: string };
     expect(() => resumeInterruptedAttempt(db, b.id, 'test')).toThrow(/cannot be resumed/);
   });
 });
+
+// Build 326 (audit 2026-12-16, B2/B3): resuming an attempt that was already resumed, and the lists in the resume guidance.
+import { recordJournalEntry } from '../domain/toolJournal';
+import { resolveResume } from '../runtime/resumeAttempt';
+
+describe('Build 326: resume resolves to the tail of the chain, and the guidance says what it cuts', () => {
+  let tempDir: string; let db: CoreDatabase;
+  beforeEach(() => { tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-resume-tail-')); db = openDatabase(path.join(tempDir, 'core.db')); runMigrations(db); });
+  afterEach(() => { try { db.close(); } catch { /* closed */ } try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best effort */ } });
+
+  const INTERRUPTED = "Interrupted: KarkeDikha restarted while this task was running. It was not replayed automatically.";
+  function interruptedAttempt() {
+    const conv = createConversation(db, { mode: 'saath_kar', actor: 'user', title: 'resume' });
+    appendMessage(db, conv.id, { role: 'user', content: 'do it', actor: 'user' });
+    const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: 'do it', requestedMode: 'saath_kar', resolvedMode: 'saath_kar', routeReason: 'user_prompt',
+      toolPermissionPolicy: { profile: 'local-core-question', worker: 'local-core', workspaceAccess: 'read_write' },
+      contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: `turn_${Math.random()}` } as any);
+    const att = createAttempt(db, { requestId: req.id, kind: 'saath_kar', actor: 'client:desktop' });
+    db.run("UPDATE attempts SET status = 'failed', failureReason = ? WHERE id = ?", [INTERRUPTED, att.id]);
+    return att;
+  }
+  const interrupt = (id: string) => db.run("UPDATE attempts SET status = 'failed', failureReason = ? WHERE id = ?", [INTERRUPTED, id]);
+  const attemptCount = () => db.get<{ n: number }>('SELECT COUNT(*) AS n FROM attempts')!.n;
+
+  it('an already-resumed attempt whose successor was interrupted again is resumed from the tail, once', () => {
+    const a = interruptedAttempt();
+    const b = resolveResume(db, a.id, 'test');
+    expect(b.outcome).toBe('created');
+    interrupt(b.attempt.id); // the resumed run was interrupted too
+    const c = resolveResume(db, a.id, 'test');
+    expect(c.outcome).toBe('created');
+    expect(c.attempt.predecessorAttemptId).toBe(b.attempt.id); // from the tail, not from A
+    expect(attemptCount()).toBe(3);
+    // asking again (same key / double click): the tail is C, which has not run yet -> no fourth attempt
+    const again = resolveResume(db, a.id, 'test');
+    expect(again.outcome).toBe('active');
+    expect(again.attempt.id).toBe(c.attempt.id);
+    expect(attemptCount()).toBe(3);
+    expect(db.all('SELECT 1 FROM attempts WHERE predecessorAttemptId = ?', [a.id])).toHaveLength(1);
+    expect(db.all('SELECT 1 FROM attempts WHERE predecessorAttemptId = ?', [b.attempt.id])).toHaveLength(1);
+  });
+
+  it('a running tail is reported as already running; nothing new is created', () => {
+    const a = interruptedAttempt();
+    const b = resolveResume(db, a.id, 'test').attempt;
+    db.run("UPDATE attempts SET status = 'running' WHERE id = ?", [b.id]);
+    const r = resolveResume(db, a.id, 'test');
+    expect(r.outcome).toBe('active');
+    expect(r.startable).toBeFalsy();
+    expect(r.attempt.id).toBe(b.id);
+    expect(attemptCount()).toBe(2);
+  });
+
+  it('a tail that finished or was stopped is an honest refusal, never "resumed"', () => {
+    const a = interruptedAttempt();
+    const b = resolveResume(db, a.id, 'test').attempt;
+    db.run("UPDATE attempts SET status = 'completed', failureReason = NULL WHERE id = ?", [b.id]);
+    const done = resolveResume(db, a.id, 'test');
+    expect(done.outcome).toBe('not_resumable');
+    expect(done.reason).toMatch(/finished|nothing to resume/);
+    db.run("UPDATE attempts SET status = 'cancelled', failureReason = NULL WHERE id = ?", [b.id]);
+    const stopped = resolveResume(db, a.id, 'test');
+    expect(stopped.outcome).toBe('not_resumable');
+    expect(stopped.reason).toMatch(/stopped/);
+    expect(attemptCount()).toBe(2);
+    expect(() => resumeInterruptedAttempt(db, a.id, 'test')).toThrow(/stopped/); // the legacy form refuses
+  });
+
+  const finishedInvocation = (tool: string, file: string): string => {
+    const inv = startToolInvocation(db, { attemptId: currentAttemptId, toolName: tool, argsSummary: { filePath: file }, actor: 'test' });
+    db.run("UPDATE tool_invocations SET status = 'succeeded' WHERE id = ?", [inv.id]);
+    return inv.id;
+  };
+  let currentAttemptId = '';
+  it('the guidance never cuts the OUTCOME UNKNOWN list and says how many done/read steps it does not list', () => {
+    const a = interruptedAttempt(); currentAttemptId = a.id;
+    for (let i = 0; i < 30; i += 1) {
+      recordJournalEntry(db, { invocationId: finishedInvocation('write_file', `f${i}.txt`), attemptId: a.id, toolName: 'write_file', args: { filePath: `f${i}.txt`, content: 'x' }, status: 'succeeded', resultText: 'ok', startedAt: new Date().toISOString(), endedAt: new Date().toISOString() });
+    }
+    for (let i = 0; i < 15; i += 1) {
+      recordJournalEntry(db, { invocationId: finishedInvocation('read_file', `r${i}.txt`), attemptId: a.id, toolName: 'read_file', args: { filePath: `r${i}.txt` }, status: 'succeeded', resultText: 'ok', startedAt: new Date().toISOString(), endedAt: new Date().toISOString() });
+    }
+    for (let i = 0; i < 14; i += 1) startToolInvocation(db, { attemptId: a.id, toolName: 'write_file', argsSummary: { content: 'u', filePath: `u${i}.txt` }, actor: 'test' });
+    const summary = summarizeForResume(db, a.id);
+    expect(summary.done).toHaveLength(25);
+    expect(summary.doneOmitted).toBe(5);
+    expect(summary.unknown).toHaveLength(14); // was cut to 10
+    expect(summary.read).toHaveLength(12);
+    expect(summary.readOmitted).toBe(3);
+    const text = resumeGuidance(summary);
+    expect(text).toMatch(/5 earlier completed steps are not listed/);
+    for (let i = 0; i < 14; i += 1) expect(text).toContain(`u${i}.txt`);
+    expect(resumeGuidance({ done: [], unknown: [], read: [] })).not.toMatch(/not listed/);
+  });
+});
