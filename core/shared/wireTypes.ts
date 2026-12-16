@@ -242,6 +242,13 @@ export type CoreErrorCode =
  */
 export const CORE_EXIT_DATABASE_FAILED = 64;
 
+/**
+ * Why a Core is asked to stop, as the caller of `POST /v1/core/shutdown` states it in the body field `intent`.
+ * "quit": the person chose Quit. "upgrade": this Core is being replaced and a new one follows. Anything else,
+ * a missing field and every operating-system signal are "unknown". The Core shuts down the same way for all three.
+ */
+export type CoreShutdownIntent = 'quit' | 'upgrade' | 'unknown';
+
 export const IDEMPOTENCY_HEADER = 'idempotency-key';
 export const AUTH_HEADER = 'authorization';
 

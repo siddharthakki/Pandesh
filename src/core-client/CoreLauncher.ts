@@ -6,7 +6,7 @@ import { maintainLogs } from '../../core/platform/logRotation';
 import { readDiscoveryRecord, type DiscoveryRecord } from '../../core/discovery/record';
 import { CORE_API_VERSION, CORE_EXIT_DATABASE_FAILED, type CoreInfo } from '../../core/shared/wireTypes';
 import { hashCoreBundle } from '../../core/runtime/coreBundle';
-import { coreServesDataDir, discardForeignDiscoveryRecord, lifecycleAddress, probeCoreInfo } from './coreOwnership';
+import { coreServesDataDir, discardForeignDiscoveryRecord, probeCoreInfo, shutdownRequestBody } from './coreOwnership';
 
 const STARTUP_TIMEOUT_MS = 10_000;
 /** D6: boot reconciliation can take longer than 10 s on a large profile; while the spawned Core is still alive the launcher keeps waiting up to this long instead of reporting "unavailable" for a Core that is about to come up. */
@@ -268,8 +268,9 @@ export class CoreLauncher {
           'Idempotency-Key': `upgrade-replace-${record.instanceId}`,
           'X-Client-Id': 'core-launcher',
         },
-        // The Core refuses (409) a shutdown that names another instance or profile.
-        body: JSON.stringify(lifecycleAddress(info, this.dataDir)),
+        // The Core refuses (409) a shutdown that names another instance or profile. This path only ever replaces a
+        // Core with the one this build ships.
+        body: JSON.stringify(shutdownRequestBody(info, this.dataDir, 'upgrade')),
       });
       const accepted = res.ok || res.status === 202;
       answered(accepted);

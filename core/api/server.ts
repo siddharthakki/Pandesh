@@ -31,7 +31,7 @@ import { buildConnectorAdapters } from '../runtime/connectors/connectorDefinitio
 import { resolveRoutingMode } from '../runtime/routing/measuredRouting';
 import { getRoutingFitOracle, setRoutingFitOracle } from '../runtime/routing/routingSnapshot';
 import type { ConnectorAdapter } from '../runtime/connectors/connectorCapability';
-import type { ConnectorId } from '../shared/wireTypes';
+import type { ConnectorId, CoreShutdownIntent } from '../shared/wireTypes';
 import type { ModelBackend } from '../runtime/modelBackend';
 import { InferenceCoordinator } from '../runtime/inference/inferenceCoordinator';
 import { InferenceLabStatusReader } from '../runtime/inference/inferenceLabStatus';
@@ -49,7 +49,7 @@ export interface StartApiServerOptions {
   hostToken?: string;
   broadcaster: EventBroadcaster;
   coreInfo: CoreInfoProvider;
-  onShutdown: () => void;
+  onShutdown: (intent: CoreShutdownIntent) => void;
   /** Core data directory root — attachment bytes are stored under
    * `<dataDir>/attachments/...`, never inside the repository. */
   dataDir: string;

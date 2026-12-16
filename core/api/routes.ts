@@ -61,7 +61,7 @@ import type {
   AttemptRetryStrategy,
   ExecutionQualityEventType,
 } from '../shared/wireTypes';
-import type { RepositoryLocationCapability } from '../shared/wireTypes';
+import type { CoreShutdownIntent, RepositoryLocationCapability } from '../shared/wireTypes';
 import * as conversations from '../domain/conversations';
 import * as conversationLedger from '../domain/conversationLedger';
 import * as conversationWorkingState from '../domain/conversationWorkingState';
@@ -219,10 +219,23 @@ export interface CoreInfoProvider {
   (): CoreInfo;
 }
 
+/**
+ * The intent a shutdown request states. "quit" is the one a later build may act on, so it counts only when the
+ * request names both this instance and this data directory; a request without them (older callers) stays "unknown".
+ */
+export function shutdownIntentOf(body: unknown, info: Pick<CoreInfo, 'instanceId' | 'dataDir'>): CoreShutdownIntent {
+  // Never throws: a request with no body, or one that is not an object, is still a shutdown request.
+  const record = (body && typeof body === 'object' ? body : {}) as { intent?: unknown; expectedInstanceId?: unknown; expectedDataDir?: unknown };
+  if (record.intent === 'upgrade') return 'upgrade';
+  const addressed = record.expectedInstanceId === info.instanceId
+    && typeof record.expectedDataDir === 'string' && sameDataDir(record.expectedDataDir, info.dataDir);
+  return record.intent === 'quit' && addressed ? 'quit' : 'unknown';
+}
+
 export function buildRouter(
   broadcaster: EventBroadcaster,
   coreInfo: CoreInfoProvider,
-  onShutdown: () => void,
+  onShutdown: (intent: CoreShutdownIntent) => void,
   executor?: RuntimeExecutor,
   researchRunner?: GovernedResearchRunner,
   capabilityRegistry?: GovernedCapabilityRegistry,
@@ -375,7 +388,8 @@ export function buildRouter(
     assertAddressedToThisCore(ctx.body);
     const key = requireIdempotencyKey(ctx);
     return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'core.shutdown' }, ctx.body, () => {
-      setImmediate(() => onShutdown());
+      const intent = shutdownIntentOf(ctx.body, coreInfo());
+      setImmediate(() => onShutdown(intent));
       return { status: 202, body: { status: 'shutting_down' } };
     });
   });
