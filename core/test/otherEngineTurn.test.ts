@@ -3,7 +3,7 @@
  * over its OpenAI-compatible API; the engine gets its own model id, the attempt records model x engine, and Ollama is
  * never contacted. A pick on an engine that is not configured is refused before anything runs.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -105,6 +105,21 @@ describe('a turn on a configured OpenAI-compatible engine', () => {
     expect(calls.every((c) => c.engine === 'fakeswap' && c.model === 'fakeswap#qwen-3b')).toBe(true);
     const loaded = events.find((e) => e.eventType === 'model_loading_finished');
     expect(JSON.parse(loaded!.metadata)).toMatchObject({ engine: 'fakeswap', ok: true });
+  }, 60_000);
+
+  it('Build 326: every engine model call prints a stage=model_call line to the Core log (counts and timings only)', async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
+    try {
+      await turn('fakeswap#qwen-3b', 'What is 2+3? Use the calculator.');
+    } finally { spy.mockRestore(); }
+    const modelCalls = lines.filter((l) => l.includes('stage=model_call'));
+    expect(modelCalls.length).toBeGreaterThanOrEqual(2);
+    for (const l of modelCalls) {
+      expect(l).toMatch(/attemptId=\S+ stage=model_call model=fakeswap#qwen-3b engine=fakeswap promptTokens=\d+ outputTokens=\d+ totalMs=\d+ textChars=\d+ reasoningChars=\d+ toolCalls=\d+ maxTokens=\S+ finishReason=\S+ status=ok httpStatus=200/);
+      expect(l).not.toContain(engine.url);
+      expect(l).not.toMatch(/2\+3|calculator/);
+    }
   }, 60_000);
 
   it('an engine refusal is reported as that engine\'s, with its own reason and the fix (scratch 2026-12-02: 4096-token llama.cpp)', async () => {

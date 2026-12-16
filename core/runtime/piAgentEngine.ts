@@ -181,11 +181,11 @@ import { ensureModelResident, isKnownResident, noteResidentNow } from './ollamaR
 import { collapseRepeatedSentences, endsInRepetition } from './replyRepetition';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
 import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, TOOL_RESULT_MODEL_CAP_CHARS } from './contextBudget';
-import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFetch';
+import { createPiOllamaFetch, describeOllamaCallFailure, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { parseLocalModelRef } from './inference/engineRegistry';
 import { checkModelChoice, type ModelChoiceVerdict } from './modelChoices';
 import { isApprovedLocalModel } from '../shared/approvedModels';
-import { createPiCloudFetch, LOCAL_ENGINE_REASONING_EFFORT, LOCAL_ENGINE_SILENCE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
+import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, LOCAL_ENGINE_REASONING_EFFORT, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
@@ -1711,9 +1711,16 @@ export class PiAgentEngine implements EngineAdapter {
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
       noRedirects: true,
+      // Build 326: the long limit is for the wait before the first output (the engine may be loading the model); once
+      // output has started the Ollama path's limits apply (120 s, 300 s when tools are offered). No automatic retry.
       silenceLimitMs: LOCAL_ENGINE_SILENCE_LIMIT_MS,
+      idleLimitMs: LOCAL_ENGINE_IDLE_LIMIT_MS,
+      toolIdleLimitMs: LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS,
       defaultReasoningEffort: LOCAL_ENGINE_REASONING_EFFORT,
+      onStall: (info) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_stalled', { waitedMs: info.waitedMs, retrying: false, engine: otherEngine.id, model: selectedModel, phase: info.phase, message: `The model did not answer for ${Math.round(info.waitedMs / 1000)} s ${info.midReply ? 'in the middle of its reply' : 'after the request was sent'}. Stop here and try again, or check ${otherEngine.id}.` }, actor),
       onCall: (call) => {
+        // Build 326: the same per-call line the Ollama path prints; counts and timings only (no message text, no error text, no URL).
+        console.log(`[karkedikha-core ${new Date().toISOString()}] attemptId=${attemptId} stage=model_call model=${selectedModel} engine=${otherEngine.id} promptTokens=${call.promptTokens ?? 0} outputTokens=${call.outputTokens ?? 0} totalMs=${call.totalMs} textChars=${call.textChars ?? 0} reasoningChars=${call.reasoningChars ?? 0} toolCalls=${call.toolCalls ?? 0} maxTokens=${call.maxTokens ?? 'n/a'} finishReason=${call.finishReason ?? 'none'} status=${call.status === 'error' || (typeof call.status === 'number' && call.status >= 400) ? 'error' : 'ok'} httpStatus=${call.status}`);
         modelCalls.push({
           provider: call.provider, model: selectedModel, totalMs: call.totalMs, status: call.status === 'error' || (typeof call.status === 'number' && call.status >= 400) ? 'error' : 'ok',
           error: call.error, finishReason: call.finishReason, promptTokens: call.promptTokens, outputTokens: call.outputTokens,
@@ -9790,7 +9797,12 @@ ${screenCorrection}`;
           ? `The local model (Ollama) stopped responding before a reply was generated: ${lastCall.error}`
           : /does not support tools/i.test(lastCall.error ?? '')
             ? `${selectedModel} cannot use tools, so Ollama refused this turn (the connection was fine): ${lastCall.error}`
-          : `Lost the connection to the local model server (Ollama) before a reply was generated: ${lastCall.error ?? 'unknown error'}`
+          : (() => {
+            const failure = describeOllamaCallFailure(lastCall.error);
+            return failure.kind === 'connection'
+              ? `Lost the connection to the local model server (Ollama) before a reply was generated: ${lastCall.error ?? 'unknown error'}`
+              : `The local model server (Ollama) returned an error before a reply was generated (${failure.reason}).`;
+          })()
         : 'The model completed the turn without generating a reply';
       turnOutcome = { verdict: 'unverified', reason, performed: [], refused: [], failed: ['reply_generation'] };
     }

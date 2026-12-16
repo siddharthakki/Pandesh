@@ -8,7 +8,9 @@ import { defaultOllamaUrl } from './gatewayConfig';
 
 export type EngineOutcome =
   | 'ok' | 'oom' | 'partial_offload' | 'load_timeout' | 'unload_unverified' | 'engine_down' | 'model_not_found'
-  | 'unsupported' | 'context_exceeded' | 'truncated' | 'refused_no_lease' | 'lease_wait';
+  | 'unsupported' | 'context_exceeded' | 'truncated' | 'refused_no_lease' | 'lease_wait'
+  /** Build 326: the engine is up and answered with an error that is none of the above (e.g. HTTP 500). */
+  | 'engine_error';
 
 export interface EngineOpResult {
   outcome: EngineOutcome;
@@ -96,6 +98,8 @@ export function classifyEngineFailure(input: { status?: number; text?: string; e
   if (CTX.test(text)) return 'context_exceeded';
   if (input.status === 400 && UNSUPPORTED.test(text)) return 'unsupported';
   if (input.status === 502 || input.status === 503) return 'engine_down';
+  // Build 326: the engine answered, with an error we do not recognise (HTTP 500 and the like): it is up, so not "down".
+  if (typeof input.status === 'number' && input.status >= 400) return 'engine_error';
   return 'engine_down';
 }
 

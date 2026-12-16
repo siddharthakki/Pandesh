@@ -28,7 +28,7 @@
 import type { FailureFingerprint } from '../../platform/autoReroute';
 
 export type EngineOutcomeWord = 'ok' | 'oom' | 'partial_offload' | 'load_timeout' | 'engine_down' | 'model_not_found' | 'unsupported'
-  | 'context_exceeded' | 'truncated' | 'refused_no_lease' | 'lease_wait' | 'unload_unverified';
+  | 'context_exceeded' | 'truncated' | 'refused_no_lease' | 'lease_wait' | 'unload_unverified' | 'engine_error';
 
 export type TurnFailureCause =
   | 'none' | 'cancelled' | 'permission_block' | 'policy_block' | 'consent_declined' | 'side_effect_applied' | 'context_exhausted'

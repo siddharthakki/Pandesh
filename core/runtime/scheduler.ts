@@ -26,8 +26,23 @@ import { HOUSEHOLD_ROUTINES, recordMissedRun, settleInterruptedRuns } from '../d
 import { runHouseholdRoutine } from './householdRoutineRunner';
 import { BOT_ROUTINE, runBot } from './bots/botRunner';
 import { BotStore } from './bots/botStore';
+import { modelSelectionFor } from '../api/modelSelectionRoutes';
 
 const ACTOR = SCHEDULER_CLIENT_ID;
+
+/**
+ * Build 326: a task that names no model of its own runs on the model the person has selected NOW (Core's model selection
+ * service: conversation > default), not on the value fixed when Core started. The runs stay on provider 'ollama',
+ * as the interactive submit does: a local engine model is carried in the ref itself (`llama-swap#...`). A cloud ref
+ * (`provider::model`) is never taken from here, because a cloud turn needs the consent path a schedule cannot give.
+ * Auto or nothing stored, or any failure, returns undefined and the caller keeps today's behaviour.
+ */
+export function currentSelectedModel(db: CoreDatabase, broadcaster: EventBroadcaster, dataDir: string | undefined, conversationId: string): string | undefined {
+  try {
+    const ref = modelSelectionFor(db, { broadcaster, dataDir: dataDir ?? null }).effectiveRef({ conversationId });
+    return ref && !ref.includes('::') ? ref : undefined;
+  } catch { return undefined; }
+}
 
 export interface ScheduledTaskLoopOptions {
   /** The connector registry, so a routine can read live calendar/email. */
@@ -148,7 +163,7 @@ export function startScheduledTaskLoop(
         }
         const conversationId = task.conversationId
           ?? createConversation(db, { mode: 'saath_kar', title: task.title, actor: ACTOR }).id;
-        const model = task.model ?? executor.contextDefaults().selectedModel;
+        const model = task.model ?? currentSelectedModel(db, broadcaster, options.cwd, conversationId) ?? executor.contextDefaults().selectedModel;
         const key = `sched:${task.id}:${Date.now()}`;
         // M3: the folder and access the routine was created with (frozen by schedule_task). A routine whose folder is gone does
         // not run blind: the owner is told.
