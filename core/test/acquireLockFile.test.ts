@@ -25,6 +25,17 @@ describe('acquireLockFile', () => {
     expect(owner()).toBe('a');
   });
 
+  it('a lock left unreadable by an unclean shutdown (zero bytes) is taken over once it is old; a fresh one is another starter writing', () => {
+    fs.writeFileSync(lockPath, Buffer.alloc(275));
+    expect(take('a')).toMatchObject({ acquired: false, reason: expect.stringMatching(/kept changing/) });
+    expect(fs.readFileSync(lockPath).length).toBe(275);
+    const old = new Date(Date.now() - 60_000); fs.utimesSync(lockPath, old, old);
+    const results = [take('a'), take('b')];
+    expect(results.filter((r) => r.acquired)).toHaveLength(1);
+    expect(owner()).toBe('a');
+    expect(fs.existsSync(`${lockPath}.takeover`)).toBe(false);
+  });
+
   it('a dead owner\'s lock is taken over by exactly one of two starters', () => {
     write({ instanceId: 'dead', pid: 2_147_000_000, dataDir: dir });
     const results = [take('a'), take('b')];

@@ -53,6 +53,17 @@ export type AcquireLockFileResult = { acquired: true; record: LockRecord } | { a
 /** A takeover marker older than this was left by a starter that died mid-takeover. */
 const TAKEOVER_STALE_MS = 30_000;
 
+/**
+ * A lock file that exists but cannot be read as a record (2026-12-16: an unclean shutdown left 275 zero bytes, and every
+ * start was refused until the file was moved by hand). A starter writes its record right after the exclusive create, so
+ * an unreadable file this old belongs to nobody and is taken over like any stale lock.
+ */
+const UNREADABLE_LOCK_STALE_MS = 30_000;
+
+function unreadableLockIsAbandoned(lockFilePath: string): boolean {
+  try { return Date.now() - fs.statSync(lockFilePath).mtimeMs > UNREADABLE_LOCK_STALE_MS; } catch { return false; }
+}
+
 function tryCreateTakeover(takeoverPath: string): boolean {
   try {
     const fd = fs.openSync(takeoverPath, 'wx', 0o600);
@@ -71,7 +82,7 @@ function tryCreateTakeover(takeoverPath: string): boolean {
  *
  * - No lock: the exclusive create decides; exactly one starter wins.
  * - A live owner of this profile: refused, nothing is touched.
- * - A stale lock (its owner is gone) or one copied from another profile (it names another directory, or a live Core
+ * - A stale lock (its owner is gone), one that has been unreadable for 30 s (damaged by an unclean shutdown), or one copied from another profile (it names another directory, or a live Core
  *   proven to serve another directory — `foreignInstanceIds`): taken over by exactly one starter. The takeover runs
  *   under a second exclusive marker (`<lock>.takeover`), so two starters that both saw the same stale lock cannot both
  *   remove it: the one without the marker stops, and a third starter that creates the lock meanwhile simply wins.
@@ -91,10 +102,13 @@ export function acquireLockFile(input: AcquireLockFileInput): AcquireLockFileRes
   for (let round = 0; round < 3; round += 1) {
     if (tryCreateLockFile(input.lockFilePath, record)) return { acquired: true, record };
     const existing = readLockFile(input.lockFilePath);
-    if (!existing) continue; // removed between our create and our read: try the exclusive create again
-    const foreign = isForeignOwner(existing, input.dataDir, { foreignInstanceIds: input.foreignInstanceIds });
-    const stale = foreign || checkStaleness({ pid: existing.pid, processStartedAtIso: existing.processStartedAtIso, heartbeatAt: existing.heartbeatAt }).stale;
-    if (!stale) return { acquired: false, reason: `lock file held by a live owner (pid ${existing.pid})` };
+    // No record: removed between our create and our read, or another starter is writing it (try the exclusive create
+    // again), unless the file has sat unreadable long enough to be nobody's.
+    if (!existing && !unreadableLockIsAbandoned(input.lockFilePath)) continue;
+    const stale = !existing
+      || isForeignOwner(existing, input.dataDir, { foreignInstanceIds: input.foreignInstanceIds })
+      || checkStaleness({ pid: existing.pid, processStartedAtIso: existing.processStartedAtIso, heartbeatAt: existing.heartbeatAt }).stale;
+    if (existing && !stale) return { acquired: false, reason: `lock file held by a live owner (pid ${existing.pid})` };
     if (!tryCreateTakeover(takeoverPath)) {
       let age = 0;
       try { age = Date.now() - fs.statSync(takeoverPath).mtimeMs; } catch { continue; } // the other takeover just ended
@@ -103,7 +117,7 @@ export function acquireLockFile(input: AcquireLockFileInput): AcquireLockFileRes
     }
     try {
       const again = readLockFile(input.lockFilePath);
-      if (again && again.instanceId !== existing.instanceId) return { acquired: false, reason: 'the lock changed hands while it was being taken over' };
+      if (again && again.instanceId !== existing?.instanceId) return { acquired: false, reason: 'the lock changed hands while it was being taken over' };
       removeLockFile(input.lockFilePath);
       if (tryCreateLockFile(input.lockFilePath, record)) return { acquired: true, record };
       return { acquired: false, reason: 'lost the lock-file creation race to another process' };
