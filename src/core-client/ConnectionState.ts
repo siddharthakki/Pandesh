@@ -6,6 +6,8 @@ export type CoreConnectionState =
   | 'incompatible'
   | 'authentication_failed'
   | 'database_failed'
+  /** The Core process ended while starting, for a reason other than its database; the cause is in the Core log. */
+  | 'start_failed'
   | 'unavailable';
 
 export interface CoreConnectionStatus {

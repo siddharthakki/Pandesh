@@ -23,7 +23,7 @@ export interface DiscoveryRecord {
  */
 export const RENAME_ATTEMPTS = 10;
 export const RENAME_WAIT_MS = 50;
-const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+export const TRANSIENT_RENAME_CODES: ReadonlySet<string> = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
 export interface DiscoveryRecordIo {
   /** Only Windows refuses the rename while a reader has the record open; elsewhere a failure is not retried. */

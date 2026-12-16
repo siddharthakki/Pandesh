@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { resolveDataDir, resolvePaths } from '../../core/env/dataDir';
 import { maintainLogs } from '../../core/platform/logRotation';
 import { readDiscoveryRecord, type DiscoveryRecord } from '../../core/discovery/record';
-import { CORE_API_VERSION, type CoreInfo } from '../../core/shared/wireTypes';
+import { CORE_API_VERSION, CORE_EXIT_DATABASE_FAILED, type CoreInfo } from '../../core/shared/wireTypes';
 import { hashCoreBundle } from '../../core/runtime/coreBundle';
 import { coreServesDataDir, discardForeignDiscoveryRecord, lifecycleAddress, probeCoreInfo } from './coreOwnership';
 
@@ -68,6 +68,7 @@ export type LauncherOutcome =
   | { state: 'incompatible'; detail: string; info: CoreInfo }
   | { state: 'authentication_failed'; detail: string }
   | { state: 'database_failed'; detail: string }
+  | { state: 'start_failed'; detail: string }
   | { state: 'unavailable'; detail: string };
 
 export interface CoreLauncherOptions {
@@ -364,6 +365,14 @@ export class CoreLauncher {
       spawnError = err as NodeJS.ErrnoException;
     });
 
+    // The Core wrote why it gave up into its own log. That text is not copied into the outcome: the log is appended
+    // to across launches and can carry paths, and the outcome is shown to the person as it is.
+    const failedStart = (code: number): LauncherOutcome => code === CORE_EXIT_DATABASE_FAILED
+      ? { state: 'database_failed', detail: 'Core could not open its database and stopped. Check the Core log if available.' }
+      // Any other exit code says nothing about the cause (2026-12-15: a failed file rename was reported as a database
+      // failure). An older Core also used 1 for a database failure, so the cause is unknown, not "not the database".
+      : { state: 'start_failed', detail: `Core process stopped while starting (exit code ${code}). Check the Core log if available.` };
+
     while (Date.now() < (exited ? deadline : aliveDeadline)) {
       if (spawnError !== null) {
         const err = spawnError as NodeJS.ErrnoException;
@@ -392,29 +401,15 @@ export class CoreLauncher {
           return { state: 'connected', baseUrl: `http://127.0.0.1:${record.port}`, info: probe.info };
         }
       }
-      if (earlyExitCode !== null && earlyExitCode !== 0) {
-        // The Core wrote WHY it gave up into its own log. Without that line
-        // the operator (and the test) only sees "exited early with code 1",
-        // which says nothing about the real cause.
-        return { state: 'database_failed', detail: `Core process exited early with code ${earlyExitCode}${this.coreLogTail() ? `: ${this.coreLogTail()}` : ' (see Core logs)'}` };
-      }
+      if (earlyExitCode !== null && earlyExitCode !== 0) return failedStart(earlyExitCode);
       await sleep(POLL_INTERVAL_MS);
     }
+    // The exit may have arrived during the last wait, after the limit for an exited Core had already passed.
+    const lateExitCode = earlyExitCode as number | null;
+    if (lateExitCode !== null && lateExitCode !== 0) return failedStart(lateExitCode);
     return { state: 'unavailable', detail: `Core did not become healthy within ${Math.round((Date.now() - startedAt) / 1000)} s` };
   }
 
-  /** The last lines of the Core's own log, for a failed start. */
-  private coreLogTail(): string {
-    try {
-      const logPath = path.join(this.dataDir, 'logs', 'core.log');
-      if (!fs.existsSync(logPath)) return '';
-      const text = fs.readFileSync(logPath, 'utf8').trim();
-      if (!text) return '';
-      return text.split(/\r?\n/).slice(-3).join(' | ').slice(0, 400);
-    } catch {
-      return '';
-    }
-  }
 }
 
 export function defaultCorePath(extensionPath: string): string {

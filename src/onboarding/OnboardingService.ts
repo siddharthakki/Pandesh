@@ -336,6 +336,7 @@ function coreRuntimeSummaryForState(state: CoreConnectionStatus['state'], detail
     case 'incompatible':
       return 'KarkeDikha Core is running an incompatible version.';
     case 'database_failed':
+    case 'start_failed':
       return `KarkeDikha Core failed to start${detail ? ` (${detail})` : ''}.`;
     case 'unavailable':
     default:

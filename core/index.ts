@@ -52,7 +52,7 @@ import { attachWsServer } from './ws/server';
 import { EventBroadcaster } from './ws/broadcaster';
 import { latestSequence } from './domain/events';
 import type { CoreInfo } from './shared/wireTypes';
-import { CORE_API_VERSION } from './shared/wireTypes';
+import { CORE_API_VERSION, CORE_EXIT_DATABASE_FAILED } from './shared/wireTypes';
 import { hashCoreBundle } from './runtime/coreBundle';
 import { drainAndSettle } from './runtime/gracefulShutdown';
 import type { CoreDatabase } from './db/connection';
@@ -521,7 +521,7 @@ async function main(): Promise<void> {
       console.error(`[karkedikha-core ${new Date().toISOString()}] database_failed: unexpected error opening database`, err);
     }
     removeLockFile(paths.lockFilePath);
-    process.exit(1);
+    process.exit(CORE_EXIT_DATABASE_FAILED);
     return;
   }
 
@@ -749,6 +749,12 @@ async function main(): Promise<void> {
     instanceId,
     latestSequence: () => latestSequence(db),
   });
+
+  // The registration above is recorded as "starting". One health check, now that the Core is published and serving,
+  // settles it; not awaited, so start never waits on it.
+  void bootPortManager?.healthCheck('karkeDikha-core')
+    .then((r) => { if (!r.healthy) redactedLog(`port manager: own health check after start: ${r.reason ?? 'not healthy'}`); })
+    .catch((err) => redactedLog(`port manager: own health check after start failed: ${err instanceof Error ? err.message : String(err)}`));
 
   // The JUGAAD phone listener: off unless the person turned phone sync on (companion-sync.json).
   const companion = companionController(db, dataDir, redactedLog);

@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { CoreLauncher, defaultCorePath, noteCoreShutdownRequest, observeCoreChild } from '../../core-client/CoreLauncher';
+import { CORE_EXIT_DATABASE_FAILED } from '../../../core/shared/wireTypes';
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const corePath = defaultCorePath(repoRoot); // repoRoot/out-core/core.js
@@ -315,6 +316,49 @@ describe('CoreLauncher (real spawned Core)', () => {
       expect(elapsedMs).toBeLessThan(8000);
     }
   }, 15000);
+
+  it('a Core that stops while starting, for a reason other than its database, is reported as a failed start without log text', async () => {
+    const dataDir = makeDataDir();
+    const stub = path.join(dataDir, 'exits-with-1.js');
+    fs.writeFileSync(stub, "console.error('fatal startup error: EPERM rename C:\\\\Users\\\\someone\\\\core.json'); process.exit(1);\n");
+    const launcher = new CoreLauncher({ corePath: stub, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir });
+    const outcome = await launcher.ensureCoreRunning();
+    expect(outcome.state).toBe('start_failed');
+    if (outcome.state === 'start_failed') {
+      expect(outcome.detail).toContain('exit code 1');
+      expect(outcome.detail).not.toMatch(/database|someone|EPERM/i);
+    }
+  }, 15000);
+
+  it('a Core that cannot open its database is still reported as a database failure, with the reason', async () => {
+    const dataDir = makeDataDir();
+    fs.writeFileSync(path.join(dataDir, 'core.db'), 'this is not a database, it only has the name of one '.repeat(200));
+    const launcher = new CoreLauncher({ corePath, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir });
+    const outcome = await launcher.ensureCoreRunning();
+    expect(outcome.state).toBe('database_failed');
+    if (outcome.state === 'database_failed') {
+      expect(outcome.detail).toContain('could not open its database');
+      expect(outcome.detail).not.toContain(dataDir); // nothing from the log, which names paths
+    }
+  }, 30000);
+
+  // The launcher waits 10 s for a Core that has exited and 60 s for one still alive. An exit that arrives after
+  // the first 10 s used to fall out of the loop unclassified and come back as "unavailable", which is retried.
+  it('an exit that arrives after the first ten seconds is still classified, not reported as a timeout', async () => {
+    const late = async (code: number) => {
+      const dataDir = makeDataDir();
+      const stub = path.join(dataDir, 'exits-late.js');
+      fs.writeFileSync(stub, `setTimeout(() => process.exit(${code}), 10500);\n`);
+      const startedAt = Date.now();
+      const outcome = await new CoreLauncher({ corePath: stub, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir }).ensureCoreRunning();
+      return { state: outcome.state, elapsedMs: Date.now() - startedAt };
+    };
+    const [generic, database] = await Promise.all([late(1), late(CORE_EXIT_DATABASE_FAILED)]);
+    expect(generic.state).toBe('start_failed');
+    expect(database.state).toBe('database_failed');
+    expect(generic.elapsedMs).toBeGreaterThan(10_000);
+    expect(generic.elapsedMs).toBeLessThan(20_000); // classified at the exit, not at the 60 s limit
+  }, 30000);
 
   it('recovers from a stale discovery record pointing at a dead process', async () => {
     const dataDir = makeDataDir();
