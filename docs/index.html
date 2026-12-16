@@ -4,22 +4,25 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#090f11">
-<title>Pandesh — Local AI Personal Assistant for Windows | Ollama &amp; Open Source</title>
-<meta name="description" content="Meet Pandesh, a local-first AI personal assistant for Windows. Chat with Ollama models, review approved actions, manage tasks, reminders, and daily workflows. Free alpha download.">
-<meta name="keywords" content="local AI assistant, personal AI assistant, Windows AI assistant, Ollama desktop assistant, self-hosted AI assistant, Jarvis-like AI, open source AI agent, desktop AI agent, Pandesh">
+<title>Pandesh — Your own AI team, running on your own PC | Local AI assistant for Windows</title>
+<meta name="description" content="Pandesh is a free, open-source, local-first AI assistant for Windows. It writes code, runs the tests, researches with sources and remembers what you tell it, on local models through Ollama. It asks before every consequential step.">
+<meta name="keywords" content="local AI assistant, personal AI assistant, Windows AI assistant, Ollama desktop assistant, self-hosted AI assistant, local AI agent, open source AI agent, desktop AI agent, AI that asks before acting, Pandesh">
 <meta name="robots" content="index,follow">
 <link rel="canonical" href="https://siddharthakki.github.io/Pandesh/">
+<link rel="icon" type="image/svg+xml" href="brand/pandesh-icon-small.svg">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Pandesh">
-<meta property="og:title" content="Pandesh — Your Local AI Personal Assistant">
-<meta property="og:description" content="A local-first, Jarvis-inspired Windows AI assistant powered by Ollama. Chat, execute governed tasks and stay in control.">
+<meta property="og:title" content="Pandesh — Your own AI team, running on your own PC">
+<meta property="og:description" content="A free, open-source, local-first AI assistant for Windows. It does real work on local models and asks you before every consequential step.">
 <meta property="og:url" content="https://siddharthakki.github.io/Pandesh/">
-<meta property="og:image" content="https://raw.githubusercontent.com/siddharthakki/Pandesh_Releases/main/assets/screenshots/01-welcome-chat.png">
-<meta property="og:image:alt" content="Dark Pandesh desktop with Panda assistant and a pinned local AI chat composer">
+<meta property="og:image" content="https://siddharthakki.github.io/Pandesh/site/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Pandesh Stage: a galaxy of stars, each one a folder, app or task Pandesh can reach, around a glowing core">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Pandesh — Local AI Assistant for Windows">
-<meta name="twitter:description" content="A self-hosted personal AI assistant powered by Ollama. Get the free Windows alpha.">
-<meta name="twitter:image" content="https://raw.githubusercontent.com/siddharthakki/Pandesh_Releases/main/assets/screenshots/01-welcome-chat.png">
+<meta name="twitter:title" content="Pandesh — Your own AI team, running on your own PC">
+<meta name="twitter:description" content="Free, open-source, local-first AI assistant for Windows. Local models, approval cards, a record of what really happened.">
+<meta name="twitter:image" content="https://siddharthakki.github.io/Pandesh/site/og.jpg">
 <script type="application/ld+json">
 {
   "@context":"https://schema.org",
@@ -28,82 +31,1101 @@
   "applicationCategory":"ProductivityApplication",
   "applicationSubCategory":"Local AI assistant",
   "operatingSystem":"Windows 10, Windows 11",
-  "softwareVersion":"0.1.1-alpha",
-  "description":"Pandesh is a local-first AI personal assistant for Windows that connects to Ollama models and supports governed task workflows.",
-  "url":"https://github.com/siddharthakki/Pandesh",
-  "downloadUrl":"https://github.com/siddharthakki/Pandesh_Releases/releases/tag/v0.1.1-pandesh-alpha",
-  "image":"https://raw.githubusercontent.com/siddharthakki/Pandesh_Releases/main/assets/screenshots/01-welcome-chat.png",
+  "softwareVersion":"Build 328",
+  "license":"https://opensource.org/licenses/MIT",
+  "description":"Pandesh is a free, open-source, local-first AI assistant for Windows. It runs local models through Ollama, does real work such as coding, research and reminders, and asks for approval before every consequential step.",
+  "url":"https://siddharthakki.github.io/Pandesh/",
+  "codeRepository":"https://github.com/siddharthakki/Pandesh",
+  "downloadUrl":"https://github.com/siddharthakki/Pandesh/releases/latest",
+  "image":"https://siddharthakki.github.io/Pandesh/site/og.jpg",
   "isAccessibleForFree":true,
   "offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},
-  "softwareRequirements":"Windows 10/11 x64; Ollama and a compatible locally installed model for local inference"
+  "softwareRequirements":"Windows 10/11; Ollama with at least one local model (for example gemma4:12b)"
 }
 </script>
 <style>
-:root{color-scheme:dark;--bg:#090f11;--panel:#121b1e;--line:#283539;--text:#f0f6f4;--muted:#a9b9b6;--accent:#35dfc1;--accent2:#8cead7}*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:radial-gradient(ellipse at 65% 0%,#17332f 0%,var(--bg) 43%);font:16px/1.62 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--text)}a{color:var(--accent2);text-decoration-thickness:1px;text-underline-offset:3px}a:hover{color:#fff}nav,main,footer{max-width:1100px;margin:auto;padding:0 24px}nav{display:flex;justify-content:space-between;gap:18px;align-items:center;padding-top:24px;padding-bottom:24px}nav .brand{display:flex;align-items:center;gap:12px;font-size:20px;font-weight:800;color:white;text-decoration:none}nav .brand span{background:var(--panel);border:1px solid var(--line);border-radius:50%;padding:3px 9px}nav .links{display:flex;gap:20px;flex-wrap:wrap}nav .links a{color:var(--muted)}.hero{padding:64px 0 18px;max-width:860px}.eyebrow{color:var(--accent);font-weight:700;letter-spacing:.12em;text-transform:uppercase;font-size:12px}h1{font-size:clamp(40px,6vw,70px);line-height:1.08;letter-spacing:-.047em;margin:18px 0}h2{font-size:clamp(28px,4vw,38px);letter-spacing:-.035em;line-height:1.2}h3{font-size:19px;line-height:1.3}.intro{font-size:20px;color:#c2d0cd;max-width:710px;margin:0 0 28px}.actions{display:flex;gap:14px;flex-wrap:wrap}.btn{display:inline-flex;align-items:center;justify-content:center;padding:12px 20px;border:1px solid var(--line);border-radius:13px;color:white;text-decoration:none;font-weight:700;background:var(--panel)}.btn.primary{background:var(--accent);border-color:var(--accent);color:#073b32}.btn:hover{background:#27403d;color:white}.btn.primary:hover{background:#87ffea;color:#0e3935}.fine{color:var(--muted);font-size:13px;margin-top:18px}.preview{margin:30px 0 74px}.preview img{display:block;width:100%;height:auto;border:1px solid #29413f;border-radius:18px;box-shadow:0 25px 65px #0009}.preview figcaption{color:var(--muted);font-size:13px;margin-top:12px}section{padding:18px 0 56px}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.card{border:1px solid var(--line);background:linear-gradient(145deg,#142020,#0e1518);border-radius:18px;padding:22px}.card p{color:var(--muted)}.tag{font-size:12px;color:var(--accent);border:1px solid #345d56;border-radius:100px;padding:4px 10px}.steps{list-style:none;counter-reset:step;display:grid;grid-template-columns:repeat(3,1fr);gap:18px;padding:0}.steps li{counter-increment:step;border-top:1px solid var(--line);padding:16px 10px 0 0;color:var(--muted)}.steps li::before{content:counter(step,decimal-leading-zero);display:block;color:var(--accent);font-size:27px;font-weight:750;margin-bottom:10px}code{background:#1b2a2a;border:1px solid var(--line);border-radius:6px;padding:2px 6px;color:#b6f5e6}.screens{display:grid;grid-template-columns:1fr 1fr;gap:18px}.screens a{display:block}.screens img{width:100%;height:auto;border:1px solid var(--line);border-radius:14px}.notice{background:#122322;border-left:3px solid var(--accent);padding:18px 22px;color:#bcd2cd;border-radius:8px}footer{padding-top:20px;padding-bottom:42px;color:var(--muted);border-top:1px solid var(--line);font-size:14px}footer p{margin:6px 0}@media(max-width:740px){.cards,.steps,.screens{grid-template-columns:1fr}nav{align-items:flex-start}nav .links{justify-content:flex-end;gap:10px}.hero{padding-top:38px}.intro{font-size:18px}}
+@property --ang{syntax:"<angle>";initial-value:0deg;inherits:false}
+:root{
+  color-scheme:dark;
+  --bg:#090f11;--bg2:#0d1719;--ink:#eaf3f1;--mute:#9db3b4;--dim:#7a9294;
+  --line:rgba(190,240,240,.11);--line2:rgba(190,240,240,.2);
+  --cyan:#5ff0ff;--teal:#0f6e6b;--deep:#12302f;--warm:#ffb26b;--bad:#ff7a7a;--good:#6ff0a8;
+  --sans:"Segoe UI Variable Display","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,"Cascadia Code","SF Mono",Consolas,monospace;
+  --wrap:1180px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.6 var(--sans);overflow-x:hidden}
+img,video,canvas{display:block;max-width:100%}
+a{color:var(--cyan);text-underline-offset:3px}
+a:hover{color:#fff}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:3px;border-radius:6px}
+.skip{position:absolute;left:12px;top:-60px;background:var(--cyan);color:#031417;padding:10px 16px;border-radius:8px;font-weight:600;z-index:200}
+.skip:focus{top:12px}
+.wrap{width:100%;max-width:var(--wrap);margin:0 auto;padding:0 24px}
+h1,h2,h3{margin:0;font-weight:640;letter-spacing:-.035em;line-height:1.05}
+h2{font-size:clamp(32px,5vw,58px);max-width:18ch;text-wrap:balance}
+h3{font-size:21px;letter-spacing:-.02em;line-height:1.25;font-weight:620}
+p{margin:0}
+code{font-family:var(--mono);font-size:.88em;background:rgba(95,240,255,.08);border:1px solid var(--line);border-radius:6px;padding:2px 7px;color:#c9fbff}
+.lede{color:var(--mute);font-size:clamp(18px,2vw,21px);max-width:56ch;line-height:1.55}
+section{padding:clamp(80px,11vw,150px) 0}
+.sec-head{display:grid;gap:22px;margin-bottom:clamp(36px,5vw,64px)}
+
+/* progress + nav */
+#prog{position:fixed;left:0;top:0;height:3px;width:100%;transform:scaleX(0);transform-origin:0 50%;background:linear-gradient(90deg,var(--teal),var(--cyan));z-index:120;box-shadow:0 0 12px var(--cyan)}
+header.nav{position:fixed;inset:0 0 auto 0;z-index:100;transition:background .3s,border-color .3s;border-bottom:1px solid transparent}
+header.nav.solid{background:rgba(9,15,17,.78);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-color:var(--line)}
+.nav .wrap{display:flex;align-items:center;justify-content:space-between;height:68px;gap:16px}
+.brand{display:flex;align-items:center;gap:11px;color:var(--ink);text-decoration:none;font-weight:700;font-size:19px;letter-spacing:-.02em}
+.brand img{width:30px;height:30px;border-radius:8px}
+.nav ul{display:flex;gap:6px;list-style:none;margin:0;padding:0}
+.nav ul a{color:var(--mute);text-decoration:none;font-size:15px;padding:8px 12px;border-radius:8px}
+.nav ul a:hover{color:#fff;background:rgba(255,255,255,.05)}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:13px 22px;border-radius:12px;font:600 16px/1 var(--sans);text-decoration:none;border:1px solid var(--line2);color:var(--ink);background:rgba(255,255,255,.04);cursor:pointer;transition:background .2s,box-shadow .2s,border-color .2s,transform .2s}
+.btn:hover{background:rgba(255,255,255,.09);color:#fff;border-color:rgba(190,240,240,.35)}
+.btn.primary{background:var(--cyan);border-color:var(--cyan);color:#031417;box-shadow:0 10px 40px -10px rgba(95,240,255,.55)}
+.btn.primary:hover{background:#9af6ff;color:#031417;box-shadow:0 10px 60px -6px rgba(95,240,255,.85)}
+.btn.sm{padding:10px 16px;font-size:14.5px;border-radius:10px}
+.btn svg{width:18px;height:18px;flex:none}
+.btn[disabled]{opacity:.45;cursor:default;pointer-events:none}
+
+/* animated conic border */
+.gb{position:relative}
+.gb::before{content:"";position:absolute;inset:-1px;border-radius:inherit;padding:1.5px;pointer-events:none;z-index:2;
+  background:conic-gradient(from var(--ang),transparent 0 52%,rgba(95,240,255,.95) 74%,#fff 79%,transparent 88%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;
+  animation:spin 6s linear infinite}
+@keyframes spin{to{--ang:360deg}}
+
+/* cursor spotlight */
+.spot{position:relative}
+.spot::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity .3s;
+  background:radial-gradient(380px circle at var(--mx,50%) var(--my,50%),rgba(95,240,255,.13),transparent 62%)}
+.spot:hover::after{opacity:1}
+.tilt{transform:perspective(1000px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));transition:transform .25s ease-out,border-color .3s;will-change:transform}
+
+/* hero: the Stage, alive */
+.hero-track{position:relative}
+.fly .hero-track{height:170svh}
+.fly .marq{margin-top:-50svh}
+.cine{padding-top:clamp(50px,6vw,90px)}
+.hero{position:relative;height:100svh;min-height:620px;overflow:hidden;isolation:isolate;display:flex;align-items:center}
+.fly .hero{position:sticky;top:0}
+#gl{position:absolute;inset:0;width:100%;height:100%;z-index:-2}
+.hero::before{content:"";position:absolute;inset:0;z-index:-3;opacity:var(--fade,1);background:
+  radial-gradient(55% 60% at 72% 45%,rgba(15,110,107,.35),transparent 70%),
+  radial-gradient(40% 40% at 20% 100%,rgba(15,110,107,.15),transparent 70%)}
+.hero::after{content:"";position:absolute;inset:auto 0 0 0;height:22%;z-index:-1;pointer-events:none;background:linear-gradient(to bottom,transparent,var(--bg));opacity:var(--fade,1)}
+.hero>.wrap{position:relative}
+.hero>.wrap::before{content:"";position:absolute;z-index:-1;left:-12vw;top:-20%;bottom:-20%;width:78%;pointer-events:none;opacity:var(--cf,1);background:radial-gradient(ellipse at 30% 50%,rgba(9,15,17,.88),rgba(9,15,17,.6) 45%,transparent 72%)}
+@media(max-width:899px){.hero>.wrap::before{width:140%;left:-20%;top:-10%;bottom:30%}}
+.stars{position:absolute;inset:0;z-index:1;pointer-events:none}
+.star{position:absolute;left:0;top:0;pointer-events:auto;background:none;border:0;padding:6px 8px;display:flex;align-items:center;gap:8px;cursor:pointer;white-space:nowrap;opacity:0;will-change:transform,opacity}
+.star .dot{width:9px;height:9px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px rgba(95,240,255,.25),0 0 18px 4px rgba(95,240,255,.7);flex:none;transition:transform .2s}
+.star .nm{font:600 13.5px/1 var(--sans);color:#d8f6f8;text-shadow:0 1px 8px #000;letter-spacing:.005em}
+.star:hover .dot,.star:focus-visible .dot{transform:scale(1.5)}
+.tip{position:absolute;left:0;bottom:calc(100% + 6px);width:max-content;max-width:250px;white-space:normal;text-align:left;font:400 13.5px/1.45 var(--sans);color:var(--ink);padding:12px 14px;border-radius:12px;background:rgba(14,28,30,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line2);box-shadow:0 18px 50px -12px #000;opacity:0;transform:translateY(6px);pointer-events:none;transition:opacity .2s,transform .2s;z-index:5}
+.star.r .tip{left:auto;right:0}
+.star:hover .tip,.star:focus-visible .tip{opacity:1;transform:none}
+.star:hover,.star:focus-visible{z-index:6}
+.hero-copy{position:relative;z-index:2;pointer-events:none;padding-top:40px;transform-origin:0 50%}
+.hero-copy a,.hero-copy button{pointer-events:auto}
+.hero h1{font-size:clamp(44px,6.6vw,100px);font-weight:660;letter-spacing:-.05em;line-height:1;max-width:16ch;text-wrap:balance}
+.hero h1 .l2{display:block;color:rgba(234,243,241,.6)}
+.hw{display:inline-block;animation:wr .9s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--i)*.085s + .1s)}
+.js .hw{opacity:0}
+.js .hw{animation-fill-mode:forwards}
+@keyframes wr{from{opacity:0;transform:translateY(.55em);filter:blur(10px)}to{opacity:1;transform:none;filter:none}}
+.sw{color:var(--cyan)}
+@supports (background-clip:text) or (-webkit-background-clip:text){
+ .sw{background:linear-gradient(100deg,#27cfe0 0 36%,#fff 50%,#27cfe0 64% 100%) 0 0/260% 100%;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;color:transparent;
+   animation:wr .9s cubic-bezier(.2,.8,.2,1) both,sweep 4.5s linear infinite;animation-delay:calc(var(--i)*.085s + .1s),calc(var(--i)*.085s + 1.4s)}
+}
+@keyframes sweep{from{background-position:130% 0}to{background-position:-130% 0}}
+.hero .lede{margin-top:28px;opacity:0;animation:fadeup .9s .8s forwards}
+.cta{display:flex;flex-wrap:wrap;gap:12px;margin-top:34px;opacity:0;animation:fadeup .9s 1s forwards}
+.fine{margin-top:20px;color:var(--dim);font-size:14.5px;opacity:0;animation:fadeup .9s 1.15s forwards}
+.fine b{color:var(--mute);font-weight:500}
+@keyframes fadeup{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+.hint{position:absolute;left:50%;bottom:26px;transform:translateX(-50%);z-index:2;display:flex;flex-direction:column;align-items:center;gap:8px;color:var(--dim);font-size:13px;transition:opacity .4s;pointer-events:none}
+.hint i{width:1px;height:34px;background:linear-gradient(var(--cyan),transparent);animation:drip 1.8s ease-in-out infinite}
+@keyframes drip{0%{transform:scaleY(0);transform-origin:top}50%{transform:scaleY(1);transform-origin:top}51%{transform-origin:bottom}100%{transform:scaleY(0);transform-origin:bottom}}
+
+/* marquee */
+.marq{overflow:hidden;border-block:1px solid var(--line);padding:22px 0;background:var(--bg);position:relative;z-index:3;-webkit-mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent);mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent)}
+.marq-in{display:flex;width:max-content;animation:mq 38s linear infinite}
+.marq:hover .marq-in{animation-play-state:paused}
+.marq-in span{font:600 clamp(24px,3.4vw,40px)/1 var(--sans);letter-spacing:-.03em;color:rgba(234,243,241,.42);padding:0 30px;white-space:nowrap;position:relative}
+.marq-in span::after{content:"";position:absolute;right:-4px;top:50%;width:7px;height:7px;border-radius:50%;background:var(--cyan);transform:translateY(-50%);box-shadow:0 0 12px var(--cyan)}
+@keyframes mq{to{transform:translateX(-50%)}}
+
+/* video */
+.cine{position:relative;background:var(--bg)}
+.cine::before{content:"";position:absolute;left:50%;top:50%;width:90%;height:70%;transform:translate(-50%,-50%);background:radial-gradient(closest-side,rgba(95,240,255,.18),transparent);filter:blur(50px);pointer-events:none}
+.vwrap{position:relative;max-width:1080px;margin:0 auto;border-radius:22px;padding:8px;background:linear-gradient(160deg,rgba(255,255,255,.14),rgba(255,255,255,.03) 40%,rgba(95,240,255,.12));box-shadow:0 50px 120px -30px #000,0 0 100px -30px rgba(95,240,255,.4)}
+.vbox{position:relative;border-radius:15px;overflow:hidden;background:#000;aspect-ratio:16/9}
+.vbox video{width:100%;height:100%;object-fit:cover}
+.vplay{display:none;position:absolute;inset:0;width:100%;height:100%;border:0;background:radial-gradient(60% 60% at 50% 50%,rgba(5,12,14,.1),rgba(5,12,14,.55));cursor:pointer;place-items:center;transition:opacity .4s}
+.js .vplay{display:grid}
+.vplay.gone{opacity:0;pointer-events:none}
+.vplay span{width:104px;height:104px;border-radius:50%;display:grid;place-items:center;background:rgba(95,240,255,.92);color:#031417;box-shadow:0 0 0 12px rgba(95,240,255,.18),0 0 70px rgba(95,240,255,.6);transition:transform .3s}
+.vplay:hover span,.vplay:focus-visible span{transform:scale(1.1)}
+.vplay span::after{content:"";position:absolute;width:104px;height:104px;border-radius:50%;border:2px solid var(--cyan);animation:ping 2.4s ease-out infinite}
+@keyframes ping{0%{transform:scale(1);opacity:.9}100%{transform:scale(1.9);opacity:0}}
+.vplay svg{width:40px;height:40px;margin-left:6px}
+.vplay em{position:absolute;bottom:22px;left:0;right:0;text-align:center;font-style:normal;font-size:15px;color:#e5f6f7;text-shadow:0 1px 10px #000}
+.cap{margin-top:18px;text-align:center;color:var(--dim);font-size:14.5px}
+
+/* try it demo */
+.try{background:linear-gradient(to bottom,var(--bg),#0b1819 30%,#0b1819 80%,var(--bg))}
+.chips{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:22px;align-items:center}
+.chip{border:1px solid var(--line2);background:rgba(255,255,255,.04);color:var(--ink);padding:11px 18px;border-radius:999px;font-weight:600;font-size:15.5px;cursor:pointer;transition:all .2s}
+.chip:hover{background:rgba(255,255,255,.09)}
+.chip[aria-pressed=true]{background:var(--cyan);border-color:var(--cyan);color:#031417;box-shadow:0 0 30px -4px rgba(95,240,255,.6)}
+.chips .replay{margin-left:auto;display:inline-flex;gap:8px;align-items:center;background:none;border:1px solid var(--line);color:var(--mute);padding:10px 16px;border-radius:999px;cursor:pointer;font-size:14.5px}
+.chips .replay:hover{color:#fff;border-color:var(--line2)}
+.chips .replay svg{width:15px;height:15px}
+.demo-js{display:none}
+.js .demo-js{display:block}
+.js .nojs{display:none}
+.nojs img{border-radius:14px;border:1px solid var(--line)}
+.nojs p{color:var(--mute);margin-top:12px}
+.app{display:flex;flex-direction:column;height:640px;border-radius:20px;background:linear-gradient(160deg,rgba(18,34,36,.94),rgba(8,14,16,.97));border:1px solid var(--line2);overflow:hidden;box-shadow:0 40px 100px -30px #000,0 0 80px -30px rgba(95,240,255,.3)}
+.tb{display:flex;align-items:center;gap:14px;padding:12px 16px;border-bottom:1px solid var(--line);background:rgba(255,255,255,.025);flex:none}
+.tb .dots{display:flex;gap:7px}.tb .dots i{width:11px;height:11px;border-radius:50%;background:rgba(255,255,255,.14)}
+.tb b{font-size:14px;font-weight:600;letter-spacing:.01em;color:var(--mute)}
+.tb .sim{margin-left:auto;font-size:12.5px;color:var(--warm);border:1px solid rgba(255,178,107,.35);background:rgba(255,178,107,.08);padding:5px 11px;border-radius:999px;text-align:right}
+.ab{flex:1;min-height:0;display:grid;grid-template-columns:64px minmax(0,1fr) 0;transition:grid-template-columns .6s cubic-bezier(.2,.8,.2,1)}
+.app.open .ab{grid-template-columns:64px minmax(0,1fr) 330px}
+.sb{border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;gap:10px;padding:16px 0}
+.sb span{width:40px;height:40px;border-radius:11px;display:grid;place-items:center;color:var(--dim)}
+.sb span.on{background:rgba(95,240,255,.1);color:var(--cyan)}
+.sb svg{width:20px;height:20px}
+.chat{display:flex;flex-direction:column;min-width:0;min-height:0}
+.msgs{flex:1;overflow-y:auto;padding:22px clamp(14px,3vw,34px);display:flex;flex-direction:column;gap:16px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.15) transparent}
+.m{display:flex;gap:12px;max-width:100%;animation:msgin .45s cubic-bezier(.2,.8,.2,1)}
+@keyframes msgin{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+.m.user{justify-content:flex-end}
+.m .bd{font-size:15.5px;line-height:1.55;min-width:0;overflow-wrap:anywhere}
+.m.user .bd{background:rgba(95,240,255,.1);border:1px solid rgba(95,240,255,.2);padding:12px 16px;border-radius:16px 16px 4px 16px;max-width:82%}
+.m.bot .av{width:28px;height:28px;border-radius:8px;flex:none;margin-top:2px}
+.m.bot .bd{flex:1;color:#dcebea}
+.m .bd b{color:#fff}
+.meta{display:block;margin-top:8px;font:12.5px var(--mono);color:var(--dim)}
+.status{display:flex;align-items:flex-start;gap:12px;animation:msgin .4s}
+.spin{width:16px;height:16px;border-radius:50%;border:2px solid rgba(95,240,255,.25);border-top-color:var(--cyan);animation:rot .8s linear infinite;flex:none;margin-top:3px}
+.status.fin .spin{animation:none;border-color:var(--cyan);background:var(--cyan);box-shadow:0 0 10px var(--cyan)}
+@keyframes rot{to{transform:rotate(360deg)}}
+.status b{font-size:15px;font-weight:600}.status small{display:block;font:12.5px var(--mono);color:var(--dim)}
+.ask{border:1px solid rgba(255,178,107,.45);background:linear-gradient(160deg,rgba(255,178,107,.07),rgba(255,255,255,.02));border-radius:14px;overflow:hidden;animation:cardin .6s cubic-bezier(.2,.9,.2,1.1);box-shadow:0 0 40px -12px rgba(255,178,107,.35)}
+@keyframes cardin{from{opacity:0;transform:translateY(30px) scale(.97)}to{opacity:1;transform:none}}
+.ask.done{border-color:var(--line2);box-shadow:none;background:rgba(255,255,255,.03)}
+.ask-h{display:flex;align-items:center;gap:10px;padding:12px 16px;font-weight:600;font-size:15px;border-bottom:1px solid rgba(255,178,107,.2)}
+.ask-h i{width:9px;height:9px;border-radius:50%;background:var(--warm);box-shadow:0 0 12px var(--warm)}
+.ask.done .ask-h{border-color:var(--line)}.ask.done .ask-h i{background:var(--dim);box-shadow:none}
+.ask dl{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;margin:0;padding:14px 16px 4px;font-size:14.5px}
+.ask dt{color:var(--dim)}.ask dd{margin:0}
+.cmd{margin:10px 16px 4px;padding:11px 14px;background:#050909;border:1px solid var(--line);border-radius:10px;font:14px/1.5 var(--mono);color:#c9fbff;overflow-x:auto;white-space:pre-wrap}
+.ask-b{display:flex;gap:10px;flex-wrap:wrap;padding:14px 16px 6px}
+.ask-f{padding:6px 16px 14px;font-size:13px;color:var(--dim)}
+.ask-b .yes{animation:nudge 2.2s ease-in-out infinite}
+@keyframes nudge{0%,100%{box-shadow:0 10px 40px -10px rgba(95,240,255,.5)}50%{box-shadow:0 0 0 6px rgba(95,240,255,.2),0 10px 50px -4px rgba(95,240,255,.8)}}
+.decided{padding:10px 16px 14px;font-size:14px;color:var(--mute)}
+.decided b{color:var(--ink)}
+.rcpt{display:inline-flex;align-items:center;gap:9px;margin-top:12px;padding:9px 15px;border-radius:999px;font-weight:600;font-size:14.5px;border:1px solid rgba(111,240,168,.4);background:rgba(111,240,168,.08);color:var(--good)}
+.rcpt.no{border-color:var(--line2);background:rgba(255,255,255,.04);color:var(--mute)}
+.rcpt svg{width:16px;height:16px}
+.srcchip{display:inline-flex;align-items:center;gap:8px;margin:12px 10px 0 0;padding:8px 14px;border-radius:999px;font-size:14px;border:1px solid var(--line2);background:rgba(255,255,255,.05);color:var(--cyan);text-decoration:none}
+.srcchip:hover{background:rgba(95,240,255,.12)}
+.rec{display:inline-block;margin-top:12px;font-size:12.5px;color:var(--warm);border:1px solid rgba(255,178,107,.35);border-radius:999px;padding:4px 10px}
+.mem{border:1px solid rgba(95,240,255,.3);background:rgba(95,240,255,.05);border-radius:14px;padding:14px 16px;transition:opacity .9s,max-height .9s .5s,padding .9s .5s,margin .9s .5s;max-height:340px}
+.mem .k{font-size:13px;color:var(--dim)}.mem .val{display:block;font-size:19px;font-weight:620;margin:2px 0 6px}
+.mem small{color:var(--dim);font-size:13px;display:block}
+.mem .hist{font-size:13.5px;color:var(--mute);margin-top:8px}.mem .hist s{color:var(--dim)}
+.mem.gone{opacity:0;max-height:0;padding-top:0;padding-bottom:0;border-width:0;overflow:hidden}
+.divd{display:flex;align-items:center;gap:14px;color:var(--dim);font-size:13px}
+.divd::before,.divd::after{content:"";flex:1;height:1px;background:var(--line)}
+.acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.edit{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+.edit input{flex:1;min-width:150px;background:#050909;border:1px solid var(--line2);border-radius:10px;color:var(--ink);padding:10px 14px;font:inherit}
+.comp{flex:none;margin:0 clamp(14px,3vw,34px) 6px;border:1px solid var(--line2);border-radius:14px;padding:13px 16px;display:flex;align-items:center;gap:12px;background:rgba(255,255,255,.03);min-height:50px;font-size:15.5px}
+.comp .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.comp .ph{color:var(--dim);flex:1}.comp .t:empty{display:none}.comp.has .ph{display:none}
+.comp.has .t::after{content:"";display:inline-block;width:2px;height:1.05em;background:var(--cyan);margin-left:2px;vertical-align:-2px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.comp svg{width:18px;height:18px;color:var(--dim);flex:none}
+.model{flex:none;text-align:center;font:12.5px var(--mono);color:var(--dim);padding:2px 0 12px}
+.model i{display:inline-block;width:7px;height:7px;border-radius:50%;background:#37c8a6;margin-right:7px}
+.act{overflow:hidden;border-left:1px solid var(--line);background:rgba(3,8,9,.5);min-width:0}
+.actin{width:330px;padding:16px;height:100%;overflow-y:auto}
+.act h4{margin:0 0 4px;font-size:15px;font-weight:600}.act .sub{font-size:12.5px;color:var(--dim);margin-bottom:12px}
+.log{font:13px/1.6 var(--mono);color:#b9d0d0;display:flex;flex-direction:column;gap:1px}
+.log div{animation:logi .3s both;overflow-wrap:anywhere}
+@keyframes logi{from{opacity:0;transform:translateX(8px)}to{opacity:1;transform:none}}
+.log .c{color:var(--cyan)}.log .bad{color:var(--bad)}.log .good{color:var(--good)}.log .dim{color:var(--dim)}
+.diff{margin:6px 0;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.diff div{padding:3px 10px;white-space:pre-wrap}.diff .f{background:rgba(255,255,255,.05);color:var(--dim)}
+.diff .rm{background:rgba(255,122,122,.14);color:#ffb0b0}.diff .ad{background:rgba(111,240,168,.13);color:#a9f5cb}
+.simnote{margin-top:16px;color:var(--dim);font-size:14px;text-align:center}
+
+/* scroll story */
+.story{padding-bottom:0}
+.sgrid{display:block}
+.sticky{display:none}
+.mshot{margin-top:18px}
+.mshot img{border-radius:12px;border:1px solid var(--line)}
+.cs{padding:34px 0;border-top:1px solid var(--line)}
+.cs h3{font-size:clamp(24px,3vw,34px);letter-spacing:-.03em;max-width:18ch}
+.cs p{margin-top:12px;color:var(--mute);max-width:40ch}
+@media(min-width:861px){
+ .js .sgrid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:clamp(30px,5vw,80px);align-items:start}
+ .js .sticky{display:block;position:sticky;top:max(80px,calc(50vh - 280px))}
+ .js .mshot{display:none}
+ .js .cs{min-height:78vh;display:flex;flex-direction:column;justify-content:center;border:0;padding:0;opacity:.35;transition:opacity .5s}
+ .js .cs.on{opacity:1}
+ .js .csrail{padding-bottom:8vh}
+}
+.sframe{position:relative;border-radius:20px;padding:8px;background:linear-gradient(160deg,rgba(255,255,255,.14),rgba(255,255,255,.03) 40%,rgba(95,240,255,.12));box-shadow:0 50px 100px -30px #000,0 0 90px -30px rgba(95,240,255,.4);transform:perspective(1800px) rotateY(calc(-11deg + var(--sp,0)*8deg)) rotateX(3deg);transform-origin:70% 50%;will-change:transform}
+.sview{position:relative;border-radius:13px;overflow:hidden;background:#fff;aspect-ratio:1280/892}
+.slide{position:absolute;inset:0;display:flex;align-items:center;opacity:0;transition:opacity .7s}
+.slide.on{opacity:1}
+.ph2{position:relative;width:100%}.ph2 img{width:100%;height:auto}
+.rg{position:absolute;left:-3%;top:-3%;width:106%;height:106%;border:3px solid var(--cyan);border-radius:12px;opacity:0;box-shadow:0 0 0 2px rgba(5,10,12,.2),0 0 30px rgba(95,240,255,.9),inset 0 0 26px rgba(95,240,255,.35);transition:all 1.1s cubic-bezier(.2,.8,.2,1) .3s}
+.slide.on .rg{left:var(--l);top:var(--t);width:var(--w);height:var(--h);opacity:1}
+
+/* stage + room */
+.two-col{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(30px,5vw,70px);align-items:center}
+.pframe{position:relative;border-radius:18px;padding:8px;background:linear-gradient(160deg,rgba(255,255,255,.14),rgba(255,255,255,.03) 40%,rgba(95,240,255,.1));box-shadow:0 40px 100px -30px #000,0 0 90px -30px rgba(95,240,255,.35)}
+.pframe .in{border-radius:11px;overflow:hidden;border:1px solid var(--line)}
+.pframe img{width:100%;height:auto}
+.facts{list-style:none;margin:30px 0 0;padding:0;display:grid;gap:16px}
+.facts li{display:grid;grid-template-columns:auto 1fr;gap:4px 16px}
+.facts .dot{grid-row:span 2;width:10px;height:10px;margin-top:9px;border-radius:50%;background:var(--cyan);box-shadow:0 0 14px var(--cyan)}
+.facts strong{font-weight:620;font-size:18px}.facts span{color:var(--mute);font-size:16px}
+.room{border:1px solid var(--line2);border-radius:20px;background:linear-gradient(160deg,rgba(18,34,36,.9),rgba(8,14,16,.95));overflow:hidden;box-shadow:0 40px 100px -30px #000}
+.rh{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line);font-weight:600;flex-wrap:wrap}
+.rh small{color:var(--dim);font-weight:400;font-size:13.5px;margin-left:auto}
+.rb{padding:20px 18px;display:flex;flex-direction:column;gap:16px;min-height:340px}
+.rm2{display:flex;gap:12px;align-items:flex-start}
+.js .rm2{display:none}.js .rm2.on{display:flex;animation:msgin .5s cubic-bezier(.2,.8,.2,1)}
+.js .typing{display:none}.js .typing.on{display:flex;animation:msgin .3s}
+.av2{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font:700 13px var(--sans);flex:none;color:#041012}
+.who{font-size:13.5px;font-weight:600;color:var(--mute);margin-bottom:3px}.who small{font-weight:400;color:var(--dim);margin-left:6px}
+.bub{background:rgba(255,255,255,.05);border:1px solid var(--line);padding:10px 15px;border-radius:4px 16px 16px 16px;font-size:15.5px}
+.dots3{display:inline-flex;gap:5px;padding:14px 16px;border-radius:4px 16px 16px 16px;background:rgba(255,255,255,.05);border:1px solid var(--line)}
+.dots3 i{width:7px;height:7px;border-radius:50%;background:var(--dim);animation:bounce 1s infinite}
+.dots3 i:nth-child(2){animation-delay:.15s}.dots3 i:nth-child(3){animation-delay:.3s}
+@keyframes bounce{0%,60%,100%{transform:none;opacity:.5}30%{transform:translateY(-5px);opacity:1}}
+.rf{border-top:1px solid var(--line);padding:14px 18px;color:var(--dim);font-size:13.5px}
+.rf div{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px;color:var(--dim);font-size:15px}
+
+/* bento */
+.bento{display:grid;grid-template-columns:repeat(12,1fr);gap:16px}
+.tile{position:relative;border:1px solid var(--line);border-radius:22px;background:linear-gradient(155deg,rgba(18,48,47,.42),rgba(13,23,25,.7) 55%);padding:28px;overflow:hidden;display:flex;flex-direction:column;gap:12px}
+.tile:hover{border-color:var(--line2)}
+.tile p{color:var(--mute);font-size:16px;max-width:46ch}
+.t7{grid-column:span 7;grid-row:span 2}.t5{grid-column:span 5}.t4{grid-column:span 4}
+.tile .shot{margin-top:auto;padding-top:14px;flex:1;display:flex;flex-direction:column;justify-content:flex-end}
+.tile .shot .in{position:relative;flex:1;min-height:clamp(240px,27vw,340px);border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.tile .shot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:left top}
+.mark{width:34px;height:34px;border-radius:10px;border:1px solid var(--line2);display:grid;place-items:center;color:var(--cyan);background:rgba(95,240,255,.06);margin-bottom:6px}
+.mark svg{width:18px;height:18px}
+.js .rvo{opacity:0;transition:opacity .8s,transform .25s ease-out,border-color .3s}.js .rvo.on{opacity:1}
+
+/* safety, local */
+.safety .cols{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:8px}
+.card3{border:1px solid var(--line);border-radius:22px;padding:28px;background:linear-gradient(155deg,rgba(18,48,47,.35),rgba(13,23,25,.7))}
+.card3 .dot{display:block;width:10px;height:10px;border-radius:50%;background:var(--cyan);box-shadow:0 0 14px var(--cyan);margin-bottom:18px}
+.card3:nth-child(2) .dot{background:var(--warm);box-shadow:0 0 14px var(--warm)}
+.card3 p{color:var(--mute);margin-top:10px;font-size:16px}
+.safety .go{margin-top:30px}
+.local{border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:var(--bg2)}
+.local-grid{display:grid;grid-template-columns:repeat(3,1fr);margin-top:56px}
+.local-grid>div{padding:8px 32px 8px 0}
+.local-grid>div+div{padding-left:32px;border-left:1px solid var(--line)}
+.local-grid p{color:var(--mute);margin-top:10px;font-size:16px}
+
+/* steps + status + final */
+.steps{list-style:none;margin:0;padding:0;counter-reset:s;display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.steps li{counter-increment:s;border:1px solid var(--line);border-radius:22px;padding:30px 28px 28px;background:rgba(13,23,25,.6);display:flex;flex-direction:column;gap:12px}
+.steps li::before{content:counter(s);width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font:600 17px var(--mono);color:#031417;background:var(--cyan);box-shadow:0 0 24px rgba(95,240,255,.4)}
+.steps p{color:var(--mute);font-size:16px}
+.steps pre{margin:6px 0 0;font:15px/1.5 var(--mono);background:#050909;border:1px solid var(--line);border-radius:10px;padding:12px 14px;color:#c9fbff;overflow-x:auto}
+.after{margin-top:24px;color:var(--dim);font-size:15px;max-width:70ch}
+.statusbox{display:grid;grid-template-columns:auto 1fr;gap:20px 28px;align-items:start;border:1px solid rgba(255,178,107,.3);background:linear-gradient(120deg,rgba(255,178,107,.07),transparent 60%);border-radius:22px;padding:30px 32px;margin-top:80px}
+.statusbox .pip{width:12px;height:12px;border-radius:50%;background:var(--warm);margin-top:9px;box-shadow:0 0 16px var(--warm)}
+.statusbox h3{font-size:22px}.statusbox p{color:var(--mute);margin-top:8px;max-width:72ch;font-size:16px}
+.final{position:relative;text-align:center;overflow:hidden;isolation:isolate;padding:clamp(100px,14vw,190px) 0}
+.final::before{content:"";position:absolute;inset:0;z-index:-1;background:radial-gradient(50% 60% at 50% 100%,rgba(15,110,107,.55),transparent 70%)}
+.final img.panda{width:96px;height:96px;margin:0 auto 32px;border-radius:24px;box-shadow:0 0 70px rgba(95,240,255,.35)}
+.final h2{margin:0 auto;max-width:15ch}.final .lede{margin:24px auto 0}
+.final .cta{justify-content:center;opacity:1;animation:none}
+footer{border-top:1px solid var(--line);padding:36px 0 48px;color:var(--dim);font-size:14.5px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-between}
+footer a{color:var(--mute)}footer p{max-width:70ch}
+
+/* reveals */
+.js .rv{opacity:0;transform:translateY(18px);transition:opacity .7s ease,transform .7s cubic-bezier(.2,.7,.2,1)}
+.js .rv.on{opacity:1;transform:none}
+.js .rvh{clip-path:inset(0 0 100% 0);transform:translateY(40%);transition:clip-path .9s cubic-bezier(.2,.8,.2,1),transform .9s cubic-bezier(.2,.8,.2,1)}
+.js .rvh.on{clip-path:inset(-10% -5% -25% -5%);transform:none}
+
+@media(max-width:980px){
+  .t7,.t5,.t4{grid-column:span 12;grid-row:auto}
+  .two-col{grid-template-columns:1fr}
+  .steps,.safety .cols{grid-template-columns:1fr}
+  .local-grid{grid-template-columns:1fr;gap:28px}
+  .local-grid>div,.local-grid>div+div{padding:0;border:0}
+}
+@media(max-width:760px){
+  .nav ul{display:none}
+  body{font-size:16.5px}
+  .tile{padding:22px;border-radius:18px}
+  .statusbox{grid-template-columns:1fr;padding:24px}
+  .app{height:auto;min-height:0}
+  .ab{display:flex;flex-direction:column;height:580px;flex:none}
+  .sb{display:none}
+  .app.open .ab{display:flex}
+  .act{border-left:0;border-top:1px solid var(--line);max-height:0;transition:max-height .6s}
+  .app.open .act{max-height:190px}
+  .actin{width:auto;padding:12px 14px}
+  .tb .sim{font-size:11.5px;padding:4px 9px}.tb b{display:none}
+  .chips .replay{margin-left:0}
+  .hero .lede{font-size:17.5px}
+}
+@media(max-width:420px){.hero .btn{width:100%}.nav .btn.sm{width:auto}}
+@media(prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+  .hw,.hero .lede,.cta,.fine{opacity:1!important;animation:none!important}
+  .sw{animation:none!important}
+  .marq-in{animation:none;flex-wrap:wrap;width:auto;justify-content:center}.marq-in span:nth-child(n+11){display:none}
+  .js .rv,.js .rvh,.js .rvo{opacity:1;transform:none;clip-path:none}
+  .gb::before{animation:none}
+  .sframe{transform:none}
+  .hint{display:none}
+}
 </style>
 </head>
 <body>
-<nav aria-label="Main navigation">
- <a class="brand" href="#top"><span aria-hidden="true">🐼</span>Pandesh</a>
- <div class="links"><a href="#features">Features</a><a href="#install">Get started</a><a href="#preview">Screenshots</a><a href="https://github.com/siddharthakki/Pandesh">GitHub</a></div>
-</nav>
-<main id="top">
- <header class="hero">
-  <div class="eyebrow">Local-first AI · Windows · Public alpha</div>
-  <h1>Meet your personal AI assistant. <span style="color:var(--accent)">On your PC.</span></h1>
-  <p class="intro">Pandesh is a Jarvis-inspired AI desktop companion powered by local Ollama models. Chat, review actions, organize tasks and build reliable everyday workflows—with you in control.</p>
-  <div class="actions">
-   <a class="btn primary" href="https://github.com/siddharthakki/Pandesh_Releases/releases/tag/v0.1.1-pandesh-alpha">Download for Windows ↗</a>
-   <a class="btn" href="https://github.com/siddharthakki/Pandesh_Releases/blob/main/docs/GETTING_STARTED.md">Getting started</a>
+<a class="skip" href="#main">Skip to content</a>
+<div id="prog" aria-hidden="true"></div>
+
+<header class="nav" id="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="brand/pandesh-icon-small.svg" width="30" height="30" alt="">Pandesh</a>
+    <nav aria-label="Main"><ul>
+      <li><a href="#try">Try it</a></li>
+      <li><a href="#story">How it works</a></li>
+      <li><a href="#stage">Stage and Room</a></li>
+      <li><a href="#start">Get started</a></li>
+      <li><a href="https://github.com/siddharthakki/Pandesh">GitHub</a></li>
+    </ul></nav>
+    <a class="btn primary sm" href="https://github.com/siddharthakki/Pandesh/releases/latest">Download</a>
   </div>
-  <p class="fine">Free public alpha v0.1.1 · Windows 10/11 x64 · Requires Ollama for local inference</p>
- </header>
- <figure class="preview">
-  <img width="1440" height="900" decoding="async" fetchpriority="high" src="https://raw.githubusercontent.com/siddharthakki/Pandesh_Releases/main/assets/screenshots/01-welcome-chat.png" alt="Pandesh dark desktop app featuring the Panda mascot, local AI status and conversation composer">
-  <figcaption>Shown: the updated Pandesh v0.1.2 Build 143 interface with conversation and Results-tab fixes. Build 142 remains the current public download.</figcaption>
- </figure>
- <section id="features">
-  <span class="tag">A practical AI companion</span>
-  <h2>More than a chatbot. Built for useful work.</h2>
-  <div class="cards">
-   <article class="card"><h3>🧠 Local AI conversations</h3><p>Connect to supported Ollama models on your Windows computer. No paid cloud subscription is required for basic local inference.</p></article>
-   <article class="card"><h3>✅ Governed tasks</h3><p>Review consequential operations, inspect visible approvals and keep task outcomes evidence-backed.</p></article>
-   <article class="card"><h3>📅 Everyday assistance</h3><p>Reminders, scheduled briefings and connector-based workflows where services are configured and authorized.</p></article>
+</header>
+
+<main id="main">
+<div class="hero-track" id="top">
+ <div class="hero" id="hero">
+  <canvas id="gl" aria-hidden="true"></canvas>
+  <div class="stars" id="stars"></div>
+  <div class="wrap">
+   <div class="hero-copy" id="hcopy">
+    <h1>
+     <span class="hw" style="--i:0">Your</span> <span class="hw" style="--i:1">own</span> <span class="hw sw" style="--i:2">AI</span> <span class="hw sw" style="--i:3">team,</span>
+     <span class="l2"><span class="hw" style="--i:4">running</span> <span class="hw" style="--i:5">on</span> <span class="hw" style="--i:6">your</span> <span class="hw" style="--i:7">own</span> <span class="hw sw" style="--i:8">PC.</span></span>
+    </h1>
+    <p class="lede">Pandesh is a free, open-source assistant for Windows. It writes the code, runs the tests, researches with sources and remembers what matters, on local models. It asks you before anything consequential happens.</p>
+    <div class="cta">
+     <a class="btn primary gb mag" href="https://github.com/siddharthakki/Pandesh/releases/latest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 20h16"/></svg>Download for Windows</a>
+     <a class="btn" href="#try">Try it in your browser</a>
+    </div>
+    <p class="fine"><b>Build 328.</b> Windows 10 and 11, MIT license, no cloud model unless you allow it.</p>
+   </div>
   </div>
- </section>
- <section id="install">
-  <h2>Get started in three steps.</h2>
+  <div class="hint" id="hint" aria-hidden="true"><span>Scroll to fly into the galaxy</span><i></i></div>
+ </div>
+</div>
+
+<div class="marq" aria-label="What Pandesh handles: code, research, memory, missions, Gmail, Calendar, Drive, voice, images, files">
+ <div class="marq-in">
+  <span>Code</span><span>Research</span><span>Memory</span><span>Missions</span><span>Gmail</span><span>Calendar</span><span>Drive</span><span>Voice</span><span>Images</span><span>Files</span>
+  <span aria-hidden="true">Code</span><span aria-hidden="true">Research</span><span aria-hidden="true">Memory</span><span aria-hidden="true">Missions</span><span aria-hidden="true">Gmail</span><span aria-hidden="true">Calendar</span><span aria-hidden="true">Drive</span><span aria-hidden="true">Voice</span><span aria-hidden="true">Images</span><span aria-hidden="true">Files</span>
+ </div>
+</div>
+
+<section class="cine" id="video">
+ <div class="wrap">
+  <div class="vwrap gb rv">
+   <div class="vbox">
+    <video id="vid" controls preload="none" playsinline poster="media/videos/pandesh-showcase-poster.jpg" width="1280" height="720">
+     <source src="media/videos/pandesh-showcase.mp4" type="video/mp4">
+     Your browser cannot play this video. <a href="media/videos/pandesh-showcase.mp4">Download the showcase video.</a>
+    </video>
+    <button class="vplay" id="vplay" type="button" aria-label="Play the Pandesh showcase video with sound"><span><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z"/></svg></span><em>Watch Pandesh work, 72 seconds, with sound</em></button>
+   </div>
+  </div>
+  <p class="cap">The narrated Pandesh showcase. Press play.</p>
+ </div>
+</section>
+
+<section class="try" id="try">
+ <div class="wrap">
+  <div class="sec-head">
+   <h2 class="rvh">Try it. Nothing runs on your PC.</h2>
+   <p class="lede rv">This is a simulation of the Pandesh chat window. Pick a task, then answer the cards yourself. Saying no is half the feature.</p>
+  </div>
+  <div class="demo-js rv">
+   <div class="chips" role="group" aria-label="Choose a scenario">
+    <button class="chip" type="button" data-s="a" aria-pressed="true">Fix my failing tests</button>
+    <button class="chip" type="button" data-s="b" aria-pressed="false">Find the latest Ollama release</button>
+    <button class="chip" type="button" data-s="c" aria-pressed="false">Remember my supplier</button>
+    <button class="replay" type="button" id="replay"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></svg>Replay</button>
+   </div>
+   <div class="app gb" id="app">
+    <div class="tb"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><b>Pandesh</b><span class="sim">Interactive simulation — nothing runs on your PC</span></div>
+    <div class="ab">
+     <div class="sb" aria-hidden="true">
+      <span class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10"/></svg></span>
+      <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/></svg></span>
+      <span style="margin-top:auto"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3.9a7 7 0 0 0-2-1.2L14 3h-4l-.6 2.6a7 7 0 0 0-2 1.2l-2.3-.9-2 3.4 2 1.5A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-.9a7 7 0 0 0 2 1.2L10 21h4l.6-2.6a7 7 0 0 0 2-1.2l2.3.9 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/></svg></span>
+     </div>
+     <div class="chat">
+      <div class="msgs" id="msgs" role="log" aria-live="polite" aria-label="Simulated conversation"></div>
+      <div class="comp" id="comp"><span class="t" id="ct"></span><span class="ph">Ask Pandesh…</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m0 0l-6 6m6-6l6 6"/></svg></div>
+      <div class="model"><i></i>Local · gemma4:12b</div>
+     </div>
+     <aside class="act" aria-label="Activity recorded by Core"><div class="actin"><h4>Activity</h4><p class="sub" id="actsub">Steps recorded by Core</p><div class="log" id="log"></div></div></aside>
+    </div>
+   </div>
+   <p class="simnote">Real screens from the Pandesh app, simulated here. Text marked “from a recorded run” comes from a real recording.</p>
+  </div>
+  <div class="nojs"><img loading="lazy" width="1280" height="800" src="media/screenshots/02-approval-card.png" alt="A Pandesh approval card: Needs your OK, run a command in this folder, with Allow and Don't allow buttons"><p>Turn on JavaScript to try the interactive simulation. This is a real screenshot: nothing runs until you choose, and Core records the decision.</p></div>
+ </div>
+</section>
+
+<section class="story" id="story">
+ <div class="wrap">
+  <div class="sec-head">
+   <h2 class="rvh">It does the work, then shows you the proof.</h2>
+   <p class="lede rv">Real screens from the running app. Scroll and watch what matters light up.</p>
+  </div>
+  <div class="sgrid">
+   <div class="sticky" aria-hidden="true">
+    <div class="sframe" id="sframe"><div class="sview">
+     <div class="slide on" data-i="0"><div class="ph2" style="--l:13%;--t:30%;--w:49%;--h:18%"><img loading="lazy" width="1280" height="800" src="media/screenshots/03-test-failure-fix-rerun.png" alt=""><i class="rg"></i></div></div>
+     <div class="slide" data-i="1"><div class="ph2" style="--l:12%;--t:46%;--w:51%;--h:40%"><img loading="lazy" width="1280" height="800" src="media/screenshots/02-approval-card.png" alt=""><i class="rg"></i></div></div>
+     <div class="slide" data-i="2"><div class="ph2" style="--l:8%;--t:57%;--w:51%;--h:27%"><img loading="lazy" width="1280" height="892" src="media/screenshots/04-research-with-citation.png" alt=""><i class="rg"></i></div></div>
+     <div class="slide" data-i="3"><div class="ph2" style="--l:71%;--t:64%;--w:26%;--h:13%"><img loading="lazy" width="1280" height="800" src="media/screenshots/05-second-brain-provenance.png" alt=""><i class="rg"></i></div></div>
+    </div></div>
+   </div>
+   <div class="csrail">
+    <article class="cs" data-i="0"><h3>It runs the tests, fixes the bug, runs them again.</h3><p>You see the real output before and after, not a summary of what it hopes happened.</p><div class="mshot"><img loading="lazy" width="1280" height="800" src="media/screenshots/03-test-failure-fix-rerun.png" alt="Pandesh showing a failing test run, the code fix, and the same tests passing on the re-run"></div></article>
+    <article class="cs" data-i="1"><h3>Every consequential step stops and asks.</h3><p>A file write, a command or a web request becomes a card. Nothing runs until you choose, and Core records the decision.</p><div class="mshot"><img loading="lazy" width="1280" height="800" src="media/screenshots/02-approval-card.png" alt="A Pandesh approval card with Allow and Don't allow buttons"></div></article>
+    <article class="cs" data-i="2"><h3>It researches with sources.</h3><p>It asks before going online, then answers with a citation you can open.</p><div class="mshot"><img loading="lazy" width="1280" height="892" src="media/screenshots/04-research-with-citation.png" alt="A Pandesh research answer with a cited source"></div></article>
+    <article class="cs" data-i="3"><h3>Its memory is yours to correct or erase.</h3><p>The Second Brain lives on your disk. Every memory shows where it came from, and you can fix it or make Pandesh forget it.</p><div class="mshot"><img loading="lazy" width="1280" height="800" src="media/screenshots/05-second-brain-provenance.png" alt="The Second Brain screen: one memory with its source, history, a correct field and a forget button"></div></article>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section id="stage">
+ <div class="wrap">
+  <div class="two-col">
+   <div>
+    <h2 class="rvh">See everything Pandesh can reach.</h2>
+    <p class="lede rv" style="margin-top:22px">The Stage is a galaxy. Every star is something real: a folder, an app, a task. Nothing is decoration, and nothing is there that Pandesh cannot actually touch.</p>
+    <ul class="facts rv"><li><i class="dot"></i><strong>Know what it knows</strong><span>Apps, folders and tasks around one core.</span></li><li><i class="dot"></i><strong>Watch it work</strong><span>Running and finished tasks, listed as they happen.</span></li></ul>
+   </div>
+   <div class="pframe spot tilt rvo"><div class="in"><img loading="lazy" decoding="async" width="1600" height="900" src="media/screenshots/25-stage-room.png" alt="The Pandesh Stage: a glowing galaxy of stars with a running-tasks list on the left and the Room chat open on the right"></div></div>
+  </div>
+ </div>
+</section>
+
+<section id="room" style="padding-top:0">
+ <div class="wrap two-col" style="grid-template-columns:minmax(0,7fr) minmax(0,5fr)">
+  <div class="room gb" id="roomc" aria-label="Example of a Room conversation">
+   <div class="rh"><span>Engineering Room</span><small>You and three agents</small></div>
+   <div class="rb" id="rb">
+    <div class="rm2"><span class="av2" style="background:#5ff0ff">Y</span><div><div class="who">You</div><div class="bub">Add a euro formatter with a test.</div></div></div>
+    <div class="rm2"><span class="av2" style="background:#ffb26b">CC</span><div><div class="who">Claude Code<small>lead</small></div><div class="bub">Done in format.py, test added.</div></div></div>
+    <div class="rm2"><span class="av2" style="background:#6ff0a8">OC</span><div><div class="who">OpenCode</div><div class="bub">Reviewed: one edge case, fixed.</div></div></div>
+    <div class="rm2"><span class="av2" style="background:#e6f1ef">CG</span><div><div class="who">ChatGPT</div><div class="bub">Checked the report against the record.</div></div></div>
+    <div class="rm2 typing" id="typing"><span class="av2" id="tav" style="background:#555">·</span><span class="dots3"><i></i><i></i><i></i></span></div>
+   </div>
+   <div class="rf"><div>Message everyone, or @mention an agent…</div>Claude Code asks for your approval before it starts.</div>
+  </div>
+  <div>
+   <h2 class="rvh">One chat. Your whole team.</h2>
+   <p class="lede rv" style="margin-top:22px">The Room puts Claude Code, OpenCode and ChatGPT in one conversation with you. You give the task, they work together, and you keep the final say.</p>
+  </div>
+ </div>
+</section>
+
+<section style="padding-top:0">
+ <div class="wrap">
+  <div class="sec-head"><h2 class="rvh">And everything around it.</h2></div>
+  <div class="bento">
+   <article class="tile t7 spot tilt rvo">
+    <h3>Work goes on while you keep chatting</h3>
+    <p>Start a background mission and carry on with something else. Reminders and your day live in one home screen.</p>
+    <div class="shot"><div class="in"><img loading="lazy" decoding="async" width="1629" height="1136" src="media/screenshots/16-home.png" alt="The Pandesh home screen with the chat composer and recent work"></div></div>
+   </article>
+   <article class="tile t5 spot tilt rvo">
+    <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg></span>
+    <h3>Your Google accounts</h3><p>Gmail, Calendar, Drive and Tasks, across several accounts, with the same ask-first rules.</p>
+   </article>
+   <article class="tile t5 spot tilt rvo">
+    <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-8 8"/></svg></span>
+    <h3>Pictures on your GPU</h3><p>Image generation through your own local ComfyUI. Nothing is uploaded.</p>
+   </article>
+   <article class="tile t4 spot tilt rvo">
+    <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>
+    <h3>Talk to it</h3><p>Say “Hey Jarvis” and speak. Voice is a regular feature, not a demo.</p>
+   </article>
+   <article class="tile t4 spot tilt rvo">
+    <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span>
+    <h3>Runs the engine you choose</h3><p>Local models through Ollama, plus other local engines such as llama-swap.</p>
+   </article>
+   <article class="tile t4 spot tilt rvo">
+    <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h6l2 3h8v13H4z"/></svg></span>
+    <h3>Reminders and files</h3><p>Set a reminder, find a file, tidy a folder. Changes go through a card first.</p>
+   </article>
+  </div>
+ </div>
+</section>
+
+<section class="safety" style="padding-top:0">
+ <div class="wrap">
+  <div class="sec-head"><h2 class="rvh">Nothing runs until you choose.</h2><p class="lede rv">Every file write, command and web request goes through Pandesh Core, a local service that stops and asks. What happens next is written down by Core, not by the model.</p></div>
+  <div class="cols">
+   <div class="card3 spot rv"><i class="dot"></i><h3>Approval cards</h3><p>A card says what will happen, with which tool and why. Allow it or don’t.</p></div>
+   <div class="card3 spot rv"><i class="dot"></i><h3>A visible correction</h3><p>If a reply claims something that did not happen, Pandesh says so in the chat.</p></div>
+   <div class="card3 spot rv"><i class="dot"></i><h3>“Verified” is earned</h3><p>Pandesh only says it when every step is backed by evidence.</p></div>
+  </div>
+  <p class="go rv"><a href="#try">Decline the card in the demo and see what happens.</a></p>
+ </div>
+</section>
+
+<section class="local">
+ <div class="wrap">
+  <h2 class="rvh">Your PC does the thinking.</h2>
+  <div class="local-grid">
+   <div class="rv"><h3>Local models</h3><p>Pandesh talks to Ollama and other local engines on your own machine. No cloud model is used unless you allow it.</p></div>
+   <div class="rv"><h3>Your data stays put</h3><p>Memory, files and history live on your disk. Business data stays local.</p></div>
+   <div class="rv"><h3>Open and free</h3><p>MIT licensed. Read the code, change it, run it. No account, no subscription.</p></div>
+  </div>
+ </div>
+</section>
+
+<section id="start">
+ <div class="wrap">
+  <div class="sec-head">
+   <h2 class="rvh">Running in three steps.</h2>
+   <p class="lede rv">You need Windows 10 or 11 and a graphics card that can run a model. About 10 GB of VRAM runs <code>gemma4:12b</code> comfortably.</p>
+  </div>
   <ol class="steps">
-   <li><strong style="color:white">Install Ollama.</strong> Get the local model runtime from <a href="https://ollama.com/download">ollama.com</a>.</li>
-   <li><strong style="color:white">Download a model.</strong> For example, run <code>ollama pull qwen2.5-coder:3b</code> in PowerShell.</li>
-   <li><strong style="color:white">Install Pandesh.</strong> Download the <a href="https://github.com/siddharthakki/Pandesh_Releases/releases/tag/v0.1.1-pandesh-alpha">official alpha</a>, verify SHA-256 and start a chat.</li>
+   <li class="spot rv"><h3>Install Ollama</h3><p>It runs the models on your PC. Get it from ollama.com.</p></li>
+   <li class="spot rv"><h3>Pull a model</h3><p>Open PowerShell and run:</p><pre>ollama pull gemma4:12b</pre></li>
+   <li class="spot rv"><h3>Run the installer</h3><p>Download <code>Pandesh-Setup.exe</code> from the latest release and start it.</p><a class="btn primary sm" style="align-self:flex-start;margin-top:6px" href="https://github.com/siddharthakki/Pandesh/releases/latest">Get Pandesh-Setup.exe</a></li>
   </ol>
-  <div class="notice"><strong>Know before you install:</strong> Pandesh is experimental and unsigned. Not all agent tools are ready on every model or PC. External services require separate permissions. Local-first does not mean connected services are offline.</div>
- </section>
- <section id="preview">
-  <h2>Explore the Panda interface.</h2>
-  <p style="color:var(--muted)">Screenshots of the updated Build 143 interface. Its on-screen diagnostic and conversation content should be verified separately when evaluating runtime capabilities.</p>
-  <div class="screens">
-   <a href="https://github.com/siddharthakki/Pandesh_Releases/blob/main/docs/SHOWCASE.md"><img loading="lazy" width="1440" height="900" src="https://raw.githubusercontent.com/siddharthakki/Pandesh_Releases/main/assets/screenshots/05-real-approval-request.png" alt="Pandesh AI assistant file edit approval dialog, development preview"></a>
-   <a href="https://github.com/siddharthakki/Pandesh_Releases/blob/main/docs/SHOWCASE.md"><img loading="lazy" width="1440" height="900" src="https://raw.githubusercontent.com/siddharthakki/Pandesh_Releases/main/assets/screenshots/06-completed-tasks-and-results.png" alt="Pandesh Tasks and Results UI preview with artifact cards"></a>
+  <p class="after rv">The installer is not code-signed yet, so Windows SmartScreen may ask you to confirm before it runs.</p>
+  <div class="statusbox rv">
+   <span class="pip" aria-hidden="true"></span>
+   <div><h3>Supervised alpha · Build 328 · December 2026</h3><p>Pandesh does real work today, and it still needs a person watching. That is why every consequential step asks first. Expect rough edges, and tell us about them on GitHub.</p></div>
   </div>
-  <p><a href="https://github.com/siddharthakki/Pandesh_Releases/blob/main/docs/SHOWCASE.md">View all screenshots →</a></p>
- </section>
- <section id="community">
-  <span class="tag">Join the community</span>
-  <h2>Help make Pandesh more useful.</h2>
-  <p style="color:var(--muted);max-width:760px">Try the Windows alpha, report one reproducible behavior, improve the setup guide, or test which Ollama models actually work. First contributions don't need access to the private development source.</p>
-  <div class="actions">
-   <a class="btn primary" href="https://github.com/siddharthakki/Pandesh/blob/main/docs/CONTRIBUTOR_START_HERE.md">Start contributing →</a>
-   <a class="btn" href="https://github.com/siddharthakki/Pandesh/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22">Good first issues</a>
-   <a class="btn" href="https://github.com/siddharthakki/Pandesh_Releases/issues/new/choose">Report a bug or model</a>
+ </div>
+</section>
+
+<section class="final">
+ <div class="wrap">
+  <img class="panda" src="brand/pandesh-icon.svg" width="96" height="96" alt="The Pandesh panda, rising into a deep-teal tile" loading="lazy">
+  <h2 class="rvh">Meet the team that lives on your PC.</h2>
+  <p class="lede rv">Free, open source and yours to run.</p>
+  <div class="cta rv">
+   <a class="btn primary gb mag" href="https://github.com/siddharthakki/Pandesh/releases/latest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 20h16"/></svg>Download for Windows</a>
+   <a class="btn" href="https://github.com/siddharthakki/Pandesh">Star it on GitHub</a>
+   <a class="btn" href="https://github.com/siddharthakki/Pandesh/tree/main/docs">Read the docs</a>
   </div>
- </section>
- <section>
-  <h2>Open-source development, with safety first.</h2>
-  <p style="color:var(--muted);max-width:760px">Pandesh is preparing a complete MIT-licensed Core and desktop source release. The current public source repository contains architecture documentation, roadmap, contribution guidelines and safety gates. The full source snapshot has not yet been published; the original development history remains private while publication checks finish.</p>
-  <p><a href="https://github.com/siddharthakki/Pandesh/blob/main/docs/ARCHITECTURE.md">Architecture diagram</a> · <a href="https://github.com/siddharthakki/Pandesh/blob/main/docs/ROADMAP.md">Roadmap</a> · <a href="https://github.com/siddharthakki/Pandesh/blob/main/docs/PRIVACY.md">Privacy & safety</a></p>
- </section>
+ </div>
+</section>
 </main>
-<footer><p>© 2026 Pandesh contributors · Independent project · <a href="https://github.com/siddharthakki/Pandesh/blob/main/LICENSE">MIT license</a> for Pandesh-owned code.</p><p>“Jarvis-inspired” describes the assistant concept and implies no affiliation with Marvel or other products. Ollama, model weights and external integrations retain their own terms.</p></footer>
-</body></html>
+
+<footer>
+ <div class="wrap">
+  <p>Pandesh is an independent open-source project under the <a href="https://github.com/siddharthakki/Pandesh/blob/main/LICENSE">MIT license</a>. Ollama, model weights and connected services keep their own terms.</p>
+  <p><a href="https://github.com/siddharthakki/Pandesh">Source</a> &nbsp; <a href="https://github.com/siddharthakki/Pandesh/releases/latest">Releases</a> &nbsp; <a href="https://github.com/siddharthakki/Pandesh/tree/main/docs">Docs</a></p>
+ </div>
+</footer>
+
+<script>
+(function(){
+'use strict';
+var d=document,root=d.documentElement;
+root.classList.add('js');
+var reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+function $(s,c){return (c||d).querySelector(s)}
+function $$(s,c){return [].slice.call((c||d).querySelectorAll(s))}
+function clamp(v,a,b){return v<a?a:v>b?b:v}
+function sstep(a,b,x){x=clamp((x-a)/(b-a),0,1);return x*x*(3-2*x)}
+var vh=innerHeight;
+
+/* ===== reveal ===== */
+var rvEls=$$('.rv,.rvh,.rvo');
+if('IntersectionObserver' in window && !reduce){
+  var rio=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('on');rio.unobserve(e.target)}})},{rootMargin:'0px 0px -8% 0px',threshold:.06});
+  rvEls.forEach(function(el){rio.observe(el)});
+}else rvEls.forEach(function(el){el.classList.add('on')});
+
+/* ===== hero: the Stage, alive ===== */
+var hero=$('#hero'),track=$('.hero-track'),glc=$('#gl'),starsBox=$('#stars'),hcopy=$('#hcopy'),hint=$('#hint');
+if(!reduce&&innerWidth>0)root.classList.add('fly');
+var SPD=.08,F=2.414;
+var ST={t:0,ta:0,ax:.8,ay:0,tx:.8,ty:0,p:0,vis:true,hover:false,ptr:[0,0],ptrOn:false,aspect:1.6,offx:.34,offy:0,W:1,H:1,dpr:1,cam:3.6,alpha:1,R:[1,0,0,0,1,0,0,0,1],mob:false};
+var STAR_DEFS=[
+ ['Documents',[-.95,.03,.35],'Reads, searches and organises your files. Asks before it changes one.'],
+ ['invoice-project',[.75,-.02,.85],'Runs its tests, fixes failures and runs them again.'],
+ ['Gmail',[1.25,.05,-.2],'Reads and drafts mail across your Google accounts. Anything consequential asks first.'],
+ ['Calendar',[.3,.04,-1.05],'Checks your day and sets events, with your OK.'],
+ ['Ollama',[.5,.02,.3],'The local model engine Pandesh thinks with. No cloud unless you allow it.'],
+ ['Reminder: 5 pm',[-1.15,.04,-.6],'A reminder Pandesh keeps while you do something else.'],
+ ['Research: Ollama release',[-.1,.05,-1.4],'A sourced answer, after you allow going online.'],
+ ['ComfyUI',[-1.45,.02,.2],'Makes pictures on your own GPU. Nothing is uploaded.'],
+ ['Second Brain',[.3,.03,1.4],'What you told it, with the source. Correct it or make it forget.'],
+ ['Drive',[-.35,.02,1.05],'Finds and reads your files in Drive, across accounts.'],
+ ['Voice',[-.65,0,-1.15],'Say “Hey Jarvis” and talk.'],
+ ['Tasks',[1.05,0,.65],'Lists and updates your Google Tasks.']
+];
+var mobile=innerWidth<760;
+var labels=[];
+(function buildLabels(){
+  var n=mobile?6:STAR_DEFS.length;
+  STAR_DEFS.slice(0,n).forEach(function(s,i){
+    var b=d.createElement('button');b.type='button';b.className='star';
+    b.innerHTML='<i class="dot"></i><span class="nm"></span><span class="tip" role="tooltip"></span>';
+    b.querySelector('.nm').textContent=s[0];b.querySelector('.tip').textContent=s[2];
+    b.setAttribute('aria-label',s[0]+'. '+s[2]);
+    b.addEventListener('pointerenter',function(){ST.hover=true;place(b)});
+    b.addEventListener('pointerleave',function(){ST.hover=false});
+    b.addEventListener('focus',function(){ST.hover=true;place(b)});
+    b.addEventListener('blur',function(){ST.hover=false});
+    starsBox.appendChild(b);
+    labels.push({el:b,p:s[1],x:0,y:0,o:0});
+  });
+  function place(b){var r=b.getBoundingClientRect();b.classList.toggle('r',r.left>innerWidth-280)}
+})();
+
+function rotM(ax,ay){
+  var cx=Math.cos(ax),sx=Math.sin(ax),cy=Math.cos(ay),sy=Math.sin(ay);
+  return [cy,0,sy, sx*sy,cx,-sx*cy, -cx*sy,sx,cx*cy];
+}
+function colMajor(R){return new Float32Array([R[0],R[3],R[6],R[1],R[4],R[7],R[2],R[5],R[8]])}
+function project(p,t){
+  var r=Math.hypot(p[0],p[2]),a=t*SPD/(.5+r),c=Math.cos(a),s=Math.sin(a);
+  var x=p[0]*c-p[2]*s,y=p[1],z=p[0]*s+p[2]*c,R=ST.R;
+  var X=R[0]*x+R[1]*y+R[2]*z,Y=R[3]*x+R[4]*y+R[5]*z,Z=R[6]*x+R[7]*y+R[8]*z,w=ST.cam-Z;
+  if(w<.25)return null;
+  return {x:(X*F/ST.aspect)/w+ST.offx,y:(Y*F)/w+ST.offy,w:w};
+}
+
+/* particles */
+function g(){return (Math.random()+Math.random()+Math.random()-1.5)/1.5}
+function makeParticles(N){
+  var pos=new Float32Array(N*3),col=new Float32Array(N*4),mi=new Float32Array(N*2),k=0;
+  function put(x,y,z,rad,size,dim){
+    var q=Math.random(),r,gg,b;
+    if(q<.07){r=1;gg=.64;b=.3}else if(q<.34){r=.88;gg=.97;b=1}else{r=.37;gg=.94;b=1}
+    var f=dim;
+    pos[k*3]=x;pos[k*3+1]=y;pos[k*3+2]=z;
+    col[k*4]=r*f;col[k*4+1]=gg*f;col[k*4+2]=b*f;col[k*4+3]=size;
+    mi[k*2]=Math.random();mi[k*2+1]=rad;k++;
+  }
+  var nArm=Math.round(N*.46),nRing=Math.round(N*.24),nCore=Math.round(N*.14),i;
+  for(i=0;i<nArm;i++){
+    var r=Math.pow(Math.random(),.72)*1.55+.1,arm=Math.floor(Math.random()*3),th=arm*2.0944+r*2.7+g()*.3*(1.3-r*.5);
+    put(r*Math.cos(th),g()*.05*(1+r),r*Math.sin(th),r,.8+Math.random()*1.8,1-r*.28);
+  }
+  var RR=[.62,.95,1.3],TT=[.38,-.3,.14];
+  for(i=0;i<nRing;i++){
+    var j=i%3,R0=RR[j],t0=Math.random()*6.2832,x0=R0*Math.cos(t0)+g()*.012,z0=R0*Math.sin(t0)+g()*.012,y0=g()*.012,cs=Math.cos(TT[j]),sn=Math.sin(TT[j]);
+    put(x0,y0*cs-z0*sn,y0*sn+z0*cs,R0,1+Math.random()*1.6,.95);
+  }
+  for(i=0;i<nCore;i++){
+    var u=g()*.14,v=g()*.1,w=g()*.14;put(u,v,w,Math.hypot(u,w),.7+Math.random()*1.2,1);
+  }
+  while(k<N){
+    var rr=.4+Math.random()*2.3,aa=Math.random()*6.2832,yy=g()*.9;
+    put(rr*Math.cos(aa),yy,rr*Math.sin(aa),rr,.6+Math.random()*1.1,.5);
+  }
+  return {pos:pos,col:col,mi:mi,n:N};
+}
+var NP=mobile?2800:(navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=4?4800:7000);
+var PART=makeParticles(NP);
+
+var VS='attribute vec3 aPos;attribute vec4 aCol;attribute vec2 aMi;uniform float uTime,uAspect,uCam,uScale,uF,uAlpha;uniform mat3 uRot;uniform vec2 uOff,uPtr;varying vec3 vCol;varying float vA;'+
+'void main(){float a=uTime*'+SPD+'/(0.5+aMi.y);float c=cos(a),s=sin(a);vec3 p=vec3(aPos.x*c-aPos.z*s,aPos.y,aPos.x*s+aPos.z*c);p=uRot*p;float w=uCam-p.z;vec4 cl=vec4(p.x*uF/uAspect,p.y*uF,0.0,w);cl.xy+=uOff*w;gl_Position=cl;'+
+'vec2 n=cl.xy/max(w,.001);vec2 dd=(n-uPtr)*vec2(uAspect,1.0);float bo=smoothstep(.42,.0,length(dd));float tw=.72+.28*sin(uTime*1.6+aMi.x*60.0);'+
+'gl_PointSize=clamp(aCol.a*uScale/w*(1.0+1.3*bo),1.0,64.0);float near=smoothstep(.2,.8,w);vA=uAlpha*tw*near*(1.05+2.2*bo);vCol=aCol.rgb;}';
+var FS='precision mediump float;varying vec3 vCol;varying float vA;void main(){vec2 q=gl_PointCoord-.5;float dd=length(q)*2.0;float gl=exp(-dd*dd*4.5);float co=smoothstep(.3,.0,dd);float I=(gl*.8+co*.9)*vA;gl_FragColor=vec4(vCol*I,min(1.0,I));}';
+var OVS='attribute vec2 aP;varying vec2 vN;void main(){vN=aP;gl_Position=vec4(aP,0.,1.);}';
+var OFS='precision mediump float;varying vec2 vN;uniform vec2 uC;uniform float uAspect,uZoom,uTime,uAlpha;void main(){vec2 uv=(vN-uC)*vec2(uAspect,1.0)/(.5*uZoom);float dd=length(uv);float pu=1.0+.05*sin(uTime*.8);'+
+'float core=exp(-dd*dd*40.0*pu);float halo=.17/(dd*dd*9.0+.5)*exp(-dd*1.1);float ring=exp(-pow((dd-.62)*20.0,2.0))*.09+exp(-pow((dd-.98)*24.0,2.0))*.055;'+
+'vec3 col=(vec3(.82,.98,1.)*core*1.7+vec3(.15,.75,.85)*halo*.85+vec3(.37,.94,1.)*ring)*uAlpha;gl_FragColor=vec4(col,min(1.,max(col.r,max(col.g,col.b))));}';
+
+var GL=null,use2d=false,ctx2=null;
+function initGL(){
+  var gl=glc.getContext('webgl',{alpha:true,antialias:false,premultipliedAlpha:true,powerPreference:'high-performance'});
+  if(!gl)return null;
+  function sh(t,s){var o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(o));return o}
+  function pr(v,f){var p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,v));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,f));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));return p}
+  var P=pr(VS,FS),O=pr(OVS,OFS);
+  var buf=gl.createBuffer(),data=new Float32Array(PART.n*9);
+  for(var i=0;i<PART.n;i++){
+    data.set(PART.pos.subarray(i*3,i*3+3),i*9);data.set(PART.col.subarray(i*4,i*4+4),i*9+3);data.set(PART.mi.subarray(i*2,i*2+2),i*9+7);
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
+  var qb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,qb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+  var U={};['uTime','uAspect','uCam','uScale','uF','uAlpha','uRot','uOff','uPtr'].forEach(function(n){U[n]=gl.getUniformLocation(P,n)});
+  var OU={};['uC','uAspect','uZoom','uTime','uAlpha'].forEach(function(n){OU[n]=gl.getUniformLocation(O,n)});
+  var aP=gl.getAttribLocation(P,'aPos'),aC=gl.getAttribLocation(P,'aCol'),aM=gl.getAttribLocation(P,'aMi'),aQ=gl.getAttribLocation(O,'aP');
+  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);gl.disable(gl.DEPTH_TEST);
+  return {gl:gl,draw:function(){
+    gl.viewport(0,0,glc.width,glc.height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+    var zoom=clamp(3.1/ST.cam,.6,9)*(ST.mob?.8:1);
+    gl.useProgram(O);gl.bindBuffer(gl.ARRAY_BUFFER,qb);gl.enableVertexAttribArray(aQ);gl.vertexAttribPointer(aQ,2,gl.FLOAT,false,0,0);
+    gl.uniform2f(OU.uC,ST.offx,ST.offy);gl.uniform1f(OU.uAspect,ST.aspect);gl.uniform1f(OU.uZoom,.9*zoom);gl.uniform1f(OU.uTime,ST.t);gl.uniform1f(OU.uAlpha,ST.alpha);
+    gl.drawArrays(gl.TRIANGLE_STRIP,0,4);gl.disableVertexAttribArray(aQ);
+    gl.useProgram(P);gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+    gl.enableVertexAttribArray(aP);gl.vertexAttribPointer(aP,3,gl.FLOAT,false,36,0);
+    gl.enableVertexAttribArray(aC);gl.vertexAttribPointer(aC,4,gl.FLOAT,false,36,12);
+    gl.enableVertexAttribArray(aM);gl.vertexAttribPointer(aM,2,gl.FLOAT,false,36,28);
+    gl.uniform1f(U.uTime,ST.t);gl.uniform1f(U.uAspect,ST.aspect);gl.uniform1f(U.uCam,ST.cam);gl.uniform1f(U.uScale,glc.height*.0085);gl.uniform1f(U.uF,F);gl.uniform1f(U.uAlpha,ST.alpha);
+    gl.uniformMatrix3fv(U.uRot,false,colMajor(ST.R));gl.uniform2f(U.uOff,ST.offx,ST.offy);gl.uniform2f(U.uPtr,ST.ptr[0],ST.ptr[1]);
+    gl.drawArrays(gl.POINTS,0,PART.n);
+  }};
+}
+function draw2d(){
+  var W=glc.width,H=glc.height,c=ctx2;c.clearRect(0,0,W,H);c.globalCompositeOperation='lighter';
+  var zoom=clamp(3.1/ST.cam,.6,9)*(ST.mob?.8:1),cx=(ST.offx*.5+.5)*W,cy=(1-(ST.offy*.5+.5))*H,rad=H*.3*zoom;
+  var gr=c.createRadialGradient(cx,cy,0,cx,cy,rad);gr.addColorStop(0,'rgba(210,250,255,'+(.8*ST.alpha)+')');gr.addColorStop(.1,'rgba(95,240,255,'+(.3*ST.alpha)+')');gr.addColorStop(1,'rgba(15,110,107,0)');
+  c.fillStyle=gr;c.fillRect(0,0,W,H);
+  var n=Math.min(PART.n,1800),R=ST.R,sc=glc.height*.0085;
+  for(var i=0;i<n;i++){
+    var x0=PART.pos[i*3],y0=PART.pos[i*3+1],z0=PART.pos[i*3+2],rd=PART.mi[i*2+1],a=ST.t*SPD/(.5+rd),cc=Math.cos(a),ss=Math.sin(a);
+    var x=x0*cc-z0*ss,z=x0*ss+z0*cc,X=R[0]*x+R[1]*y0+R[2]*z,Y=R[3]*x+R[4]*y0+R[5]*z,Z=R[6]*x+R[7]*y0+R[8]*z,w=ST.cam-Z;
+    if(w<.3)continue;
+    var sx=((X*F/ST.aspect)/w+ST.offx)*.5+.5,sy=1-(((Y*F)/w+ST.offy)*.5+.5);
+    var s=Math.max(1,PART.col[i*4+3]*sc/w*1.3);
+    c.fillStyle='rgba('+(PART.col[i*4]*255|0)+','+(PART.col[i*4+1]*255|0)+','+(PART.col[i*4+2]*255|0)+','+(.75*ST.alpha)+')';
+    c.beginPath();c.arc(sx*W,sy*H,s,0,6.283);c.fill();
+  }
+}
+try{GL=initGL()}catch(e){GL=null;var nc=glc.cloneNode(false);glc.parentNode.replaceChild(nc,glc);glc=nc}
+if(!GL){use2d=true;ctx2=glc.getContext('2d')}
+
+var contentR=null;
+function resize(){
+  var r=hero.getBoundingClientRect();ST.W=r.width;ST.H=r.height;mobile=innerWidth<760;ST.mob=mobile;
+  ST.dpr=Math.min(devicePixelRatio||1,mobile?1.5:2);
+  glc.width=Math.round(r.width*ST.dpr);glc.height=Math.round(r.height*ST.dpr);
+  ST.aspect=r.width/r.height;vh=innerHeight;
+  if(innerWidth>=900){ST.offx=ST.aspect>1.5?.34:.24;ST.offy=0}else if(innerWidth>=760){ST.offx=.2;ST.offy=-.06}else{ST.offx=0;ST.offy=-.3}
+  var cr=hcopy.getBoundingClientRect(),h1r=hcopy.querySelector('h1').getBoundingClientRect(),ld=hcopy.querySelector('.lede').getBoundingClientRect();contentR={r:Math.max(h1r.right,ld.right)-r.left+20,b:cr.bottom-r.top+10,mob:innerWidth<900};
+}
+function heroP(){
+  if(!root.classList.contains('fly'))return 0;
+  var r=track.getBoundingClientRect();return clamp(-r.top/Math.max(1,track.offsetHeight-vh),0,1);
+}
+var lastT=0,raf=0,running=false;
+function frame(now){
+  var dt=Math.min(.05,(now-lastT)/1000||.016);lastT=now;
+  ST.t+=dt;if(!ST.hover)ST.ta+=dt;
+  var p=ST.p;
+  /* tilt toward cursor */
+  if(!ST.hover&&ST.ptrOn){ST.tx=.8-ST.ptr[1]*.16;ST.ty=-ST.ptr[0]*.32}
+  else if(!ST.ptrOn){ST.tx=.8+Math.sin(ST.t*.2)*.03;ST.ty=Math.sin(ST.t*.13)*.08}
+  ST.ax+=(ST.tx-ST.ax)*.06;ST.ay+=(ST.ty-ST.ay)*.06;
+  ST.R=rotM(ST.ax-p*.25,ST.ay);
+  var e=p*p*(3-2*p);
+  ST.cam=(3.1-2.55*e)*(ST.aspect<1?1.55:1);
+  ST.alpha=1-sstep(.66,.98,p);
+  paint();
+  if(running)raf=requestAnimationFrame(frame);
+}
+function paint(){
+  if(GL)GL.draw();else if(use2d)draw2d();
+  for(var i=0;i<labels.length;i++){
+    var L=labels[i],q=project(L.p,ST.ta);
+    if(!q||ST.alpha<.05){L.el.style.opacity=0;L.el.style.pointerEvents='none';continue}
+    var x=(q.x*.5+.5)*ST.W,y=(1-(q.y*.5+.5))*ST.H;
+    var o=ST.alpha*clamp(1-ST.p*2.2,0,1)*clamp((q.w-.9)/1.2,.35,1);
+    var inText=contentR&&(contentR.mob?y<contentR.b:x<contentR.r+10&&y<contentR.b+60);
+    if(inText)o*=.16;o*=clamp((ST.W-x)/110,0,1)*clamp(x/60,0,1)*clamp((ST.H-y)/90,0,1)*clamp((y-70)/60,0,1);
+    L.el.style.opacity=o.toFixed(3);L.el.style.pointerEvents=(o<.3)?'none':'auto';
+    L.el.style.transform='translate3d('+(x-14).toFixed(1)+'px,'+(y-14).toFixed(1)+'px,0) scale('+clamp(2.6/q.w,.8,1.25).toFixed(3)+')';
+  }
+}
+function startLoop(){if(running||reduce)return;running=true;lastT=performance.now();raf=requestAnimationFrame(frame)}
+function stopLoop(){running=false;cancelAnimationFrame(raf)}
+function syncLoop(){if(ST.vis&&!d.hidden)startLoop();else stopLoop()}
+resize();
+ST.p=0;frame(performance.now());
+if(!reduce){
+  if('IntersectionObserver' in window)new IntersectionObserver(function(e){ST.vis=e[0].isIntersecting;syncLoop()},{rootMargin:'100px'}).observe(track);
+  d.addEventListener('visibilitychange',syncLoop);
+  hero.addEventListener('pointermove',function(e){var r=hero.getBoundingClientRect();ST.ptr=[(e.clientX-r.left)/r.width*2-1,-((e.clientY-r.top)/r.height*2-1)];ST.ptrOn=true},{passive:true});
+  hero.addEventListener('pointerleave',function(){ST.ptrOn=false;ST.ptr=[9,9]});
+  syncLoop();
+}else{ST.ptr=[9,9]}
+var rt;addEventListener('resize',function(){clearTimeout(rt);rt=setTimeout(function(){resize();if(!running)paint()},120)});
+if(d.fonts&&d.fonts.ready)d.fonts.ready.then(function(){resize()});
+
+/* ===== scroll: progress, hero fly-in, story tilt ===== */
+var prog=$('#prog'),nav=$('#nav'),sframe=$('#sframe'),sgrid=$('.sgrid'),tick=false;
+function onScroll(){
+  if(tick)return;tick=true;
+  requestAnimationFrame(function(){
+    tick=false;
+    var y=scrollY,docH=root.scrollHeight-innerHeight;
+    prog.style.transform='scaleX('+(docH>0?y/docH:0)+')';
+    nav.classList.toggle('solid',y>40);
+    var p=heroP();ST.p=p;
+    var f=1-sstep(.15,.7,p);
+    hcopy.style.opacity=f;hero.style.setProperty('--cf',String(f));hcopy.style.transform='translateY('+(-p*60)+'px) scale('+(1+p*.2)+')';
+    hcopy.style.visibility=f<.01?'hidden':'visible';
+    hero.style.setProperty('--fade',String(1-sstep(.6,1,p)));
+    hint.style.opacity=p>.03?0:1;
+    if(!running)paint();
+    if(sgrid&&!reduce){var r=sgrid.getBoundingClientRect();sframe.style.setProperty('--sp',clamp(-r.top/Math.max(1,r.height-vh),0,1).toFixed(3))}
+  });
+}
+addEventListener('scroll',onScroll,{passive:true});addEventListener('resize',onScroll);onScroll();
+
+/* ===== magnetic button, spotlight, tilt ===== */
+var mags=$$('.mag');
+if(!reduce)addEventListener('pointermove',function(e){
+  mags.forEach(function(m){
+    var r=m.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2,dx=e.clientX-cx,dy=e.clientY-cy,dist=Math.hypot(dx,dy);
+    if(dist<110&&r.bottom>0&&r.top<innerHeight){m.style.translate=clamp(dx*.22,-9,9)+'px '+clamp(dy*.3,-7,7)+'px'}else if(m.style.translate){m.style.translate=''}
+  });
+},{passive:true});
+d.addEventListener('pointermove',function(e){
+  var t=e.target.closest&&e.target.closest('.spot');
+  if(!t)return;
+  var r=t.getBoundingClientRect();
+  t.style.setProperty('--mx',(e.clientX-r.left)+'px');t.style.setProperty('--my',(e.clientY-r.top)+'px');
+  if(!reduce&&e.pointerType==='mouse'&&t.classList.contains('tilt')){
+    t.style.setProperty('--ry',(((e.clientX-r.left)/r.width-.5)*9).toFixed(2)+'deg');
+    t.style.setProperty('--rx',((.5-(e.clientY-r.top)/r.height)*9).toFixed(2)+'deg');
+  }
+},{passive:true});
+$$('.tilt').forEach(function(t){t.addEventListener('pointerleave',function(){t.style.setProperty('--rx','0deg');t.style.setProperty('--ry','0deg')})});
+
+/* ===== video ===== */
+var vid=$('#vid'),vplay=$('#vplay');
+if(vid&&vplay){
+  vid.controls=false;
+  vplay.addEventListener('click',function(){
+    vid.controls=true;vid.muted=false;vplay.classList.add('gone');
+    var pr=vid.play();if(pr&&pr.catch)pr.catch(function(){vplay.classList.remove('gone')});
+    vid.focus({preventScroll:true});
+  });
+  vid.addEventListener('pause',function(){if(!vid.ended&&vid.currentTime===0)vplay.classList.remove('gone')});
+}
+
+/* ===== scroll story ===== */
+(function(){
+  var steps=$$('.cs'),slides=$$('.slide');
+  if(!steps.length||!('IntersectionObserver' in window))return;
+  function set(i){steps.forEach(function(s,k){s.classList.toggle('on',k===i)});slides.forEach(function(s,k){s.classList.toggle('on',k===i)})}
+  set(0);
+  var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting)set(+e.target.getAttribute('data-i'))})},{rootMargin:'-42% 0px -42% 0px'});
+  steps.forEach(function(s){io.observe(s)});
+})();
+
+/* ===== the Room ===== */
+(function(){
+  var rb=$('#rb');if(!rb)return;
+  var msgs=$$('.rm2:not(.typing)',rb),typing=$('#typing'),tav=$('#tav'),played=false;
+  var cols=['#5ff0ff','#ffb26b','#6ff0a8','#e6f1ef'],ini=['Y','CC','OC','CG'];
+  function sleep(ms){return new Promise(function(r){setTimeout(r,reduce?0:ms)})}
+  async function play(){
+    if(played)return;played=true;
+    for(var i=0;i<msgs.length;i++){
+      if(i>0||true){tav.style.background=cols[i];tav.textContent=ini[i];rb.appendChild(typing);typing.classList.add('on');await sleep(i===0?500:1000)}
+      typing.classList.remove('on');msgs[i].classList.add('on');
+    }
+  }
+  if(reduce||!('IntersectionObserver' in window)){msgs.forEach(function(m){m.classList.add('on')});return}
+  new IntersectionObserver(function(es,o){if(es[0].isIntersecting){o.disconnect();play()}},{threshold:.4}).observe($('#roomc'));
+})();
+
+/* ===== the interactive demo ===== */
+(function(){
+  var app=$('#app');if(!app)return;
+  var msgs=$('#msgs'),log=$('#log'),comp=$('#comp'),ct=$('#ct'),actsub=$('#actsub'),token=0,current='a',started=false;
+  function El(tag,cls,html){var e=d.createElement(tag);if(cls)e.className=cls;if(html!=null)e.innerHTML=html;return e}
+  function S(ms,my){return new Promise(function(res,rej){setTimeout(function(){my===token?res():rej(0)},reduce?Math.min(ms,50):ms)})}
+  function push(n){msgs.appendChild(n);msgs.scrollTo({top:msgs.scrollHeight,behavior:reduce?'auto':'smooth'});return n}
+  function time(){return new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}
+  function reset(){
+    msgs.innerHTML='';log.innerHTML='';ct.textContent='';comp.classList.remove('has');app.classList.remove('open');actsub.textContent='Steps recorded by Core';
+  }
+  async function typeUser(text,my){
+    comp.classList.add('has');ct.textContent='';
+    for(var i=0;i<text.length;i++){ct.textContent+=text[i];if(!reduce&&i%2===0)await S(16,my)}
+    await S(260,my);
+    comp.classList.remove('has');ct.textContent='';
+    push(El('div','m user','<div class="bd"></div>')).querySelector('.bd').textContent=text;
+    await S(300,my);
+  }
+  function bot(html){var m=El('div','m bot','<img class="av" src="brand/pandesh-icon-small.svg" alt="" width="28" height="28"><div class="bd"></div>');var b=m.querySelector('.bd');b.innerHTML=html;push(m);return b}
+  async function botType(text,my){
+    var m=El('div','m bot','<img class="av" src="brand/pandesh-icon-small.svg" alt="" width="28" height="28"><div class="bd"></div>'),b=m.querySelector('.bd');push(m);
+    var words=text.split(' ');
+    for(var i=0;i<words.length;i++){b.textContent=words.slice(0,i+1).join(' ');msgs.scrollTop=msgs.scrollHeight;await S(34,my)}
+    return b;
+  }
+  function status(t,sub){var s=El('div','status','<i class="spin"></i><div><b></b><small></small></div>');s.querySelector('b').textContent=t;s.querySelector('small').textContent=sub||'';push(s);
+    return {set:function(a,b2){s.querySelector('b').textContent=a;if(b2!=null)s.querySelector('small').textContent=b2},done:function(a,b2){s.classList.add('fin');this.set(a,b2)},el:s}}
+  function ask(o){
+    var c=El('div','ask');
+    var rows=o.rows.map(function(r){return '<dt>'+r[0]+'</dt><dd>'+r[1]+'</dd>'}).join('');
+    c.innerHTML='<div class="ask-h"><i></i>'+o.head+'</div><dl>'+rows+'</dl>'+(o.cmd?'<pre class="cmd"></pre>':'')+'<div class="ask-b"><button type="button" class="btn primary sm yes"></button><button type="button" class="btn sm no"></button></div><p class="ask-f">'+o.foot+'</p>';
+    if(o.cmd)c.querySelector('.cmd').textContent=o.cmd;
+    var yes=c.querySelector('.yes'),no=c.querySelector('.no');yes.textContent=o.yes;no.textContent=o.no;
+    push(c);
+    try{setTimeout(function(){yes.focus({preventScroll:true})},700)}catch(e){}
+    return new Promise(function(res){
+      function fin(ans){
+        c.classList.add('done');
+        c.querySelector('.ask-b').remove();c.querySelector('.ask-f').remove();
+        c.appendChild(El('div','decided','<b>'+(ans?o.yesDone:o.noDone)+'</b> Core recorded the decision.'));
+        c.querySelector('.ask-h i').style.background=ans?'#6ff0a8':'#9db3b4';
+        res(ans);
+      }
+      yes.onclick=function(){fin(true)};no.onclick=function(){fin(false)};
+    });
+  }
+  function actOpen(sub){actsub.textContent=sub;app.classList.add('open')}
+  async function line(t,cls,my,ms){var l=El('div',cls||'');l.textContent=t;log.appendChild(l);log.parentNode.scrollTop=log.parentNode.scrollHeight;await S(ms||260,my)}
+  function rcpt(t,ok){return '<span class="rcpt'+(ok?'':' no')+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(ok?'<path d="M5 12.5l4.5 4.5L19 7.5"/>':'<circle cx="12" cy="12" r="8"/><path d="M8 12h8"/>')+'</svg>'+t+'</span>'}
+
+  var SC={
+   a:async function(my){
+    await typeUser('Ask the Coding specialist to run the tests in the price-tool folder, find out why they fail, fix pricing.py and re-run them until they pass.',my);
+    var st=status('Handing this to the Coding specialist','Step reported by Core · delegate_to_agent');
+    await S(1100,my);
+    st.set('Waiting for your decision','Nothing happens until you answer the card');
+    var yes=await ask({head:'Needs your OK · Run a command in this folder',rows:[['Action','Run a command in this folder'],['Tool','run_checks'],['Why it asks','It runs code in this folder']],cmd:'python -m unittest discover tests',yes:'Allow',no:"Don't allow",yesDone:'Allowed.',noDone:'Declined.',foot:'Nothing runs until you choose. Core records the decision.'});
+    if(my!==token)return;
+    if(!yes){
+      st.done('Stopped','No command was run');
+      await S(500,my);
+      var b=bot('<b>Nothing was run.</b> An unanswered or declined card means no.'+'<br>'+rcpt('No commands run · 0 files changed',false));
+      return;
+    }
+    st.set('Coding specialist is working','Step reported by Core · run_checks');
+    actOpen('Coding specialist · steps recorded by Core');
+    await line('$ python -m unittest discover tests','c',my,500);
+    await line('.F','',my);
+    await line('FAIL: test_ten_percent_discount','bad',my);
+    await line('AssertionError: 19.0 != 26.1','bad',my,700);
+    await line('Ran 2 tests · FAILED (failures=1)','bad',my,900);
+    st.set('Fixing pricing.py','The bug subtracts the percent as if it were euros');
+    await line('editing pricing.py…','dim',my,900);
+    var df=El('div','diff','<div class="f">pricing.py</div><div class="rm"></div><div class="ad"></div>');
+    df.querySelector('.rm').textContent='- total = subtotal - discount_percent';
+    df.querySelector('.ad').textContent='+ total = subtotal - subtotal * (discount_percent / 100)';
+    log.appendChild(df);await S(1100,my);
+    await line('$ python -m unittest discover tests','c',my,600);
+    await line('..','',my);
+    await line('Ran 2 tests in 0.000s','',my,400);
+    await line('OK','good',my,500);
+    st.done('Done','Step reported by Core · run_checks');
+    await S(300,my);
+    bot('<b>Fixed.</b> The tests failed because <code>pricing.py</code> subtracted the discount percent as if it were euros. It now calculates the percentage, and 2 of 2 tests pass.<br>'+rcpt('Verified · 2 commands · 1 file changed',true)+'<span class="meta">Every step above is backed by Core’s record.</span>');
+   },
+   b:async function(my){
+    await typeUser('Ask the Research specialist to find the latest stable release of Ollama from official sources, with a citation.',my);
+    var st=status('Handing this to the Research specialist','Step reported by Core · delegate_to_agent');
+    await S(1000,my);
+    st.set('Waiting for your decision','It cannot go online until you say so');
+    var yes=await ask({head:'Needs your OK · Go online',rows:[['Action','Look something up on the internet'],['Look-up','github.com/ollama/ollama/releases'],['Why it asks','It needs the web to check official sources']],yes:'Allow once',no:"Don't allow",yesDone:'Allowed once.',noDone:'Declined.',foot:'Nothing goes online until you choose. Core records the decision.'});
+    if(my!==token)return;
+    if(!yes){
+      st.done('Stopped','No web request was made');
+      await S(500,my);
+      bot('<b>Nothing went online.</b> No consent, no request.<br>'+rcpt('No web requests',false));
+      return;
+    }
+    st.set('Research specialist is working','Step reported by Core · delegate_to_agent');
+    actOpen('Research specialist · steps recorded by Core');
+    await line('Looking up github.com/ollama/ollama/releases','c',my,700);
+    await line('Reading the release list…','',my,800);
+    await line('Latest stable tag: v0.40.15','good',my,700);
+    await line('Source saved as [S1.1]','dim',my,500);
+    st.done('Done','Step reported by Core · delegate_to_agent');
+    await S(300,my);
+    bot('The latest stable release of Ollama is <b>v0.40.15</b>, released November 3, 2026, based on the GitHub release tag.<br><a class="srcchip" href="https://github.com/ollama/ollama/releases" target="_blank" rel="noopener">Source: github.com/ollama/ollama/releases</a><span class="rec">From a recorded run</span>');
+   },
+   c:async function(my){
+    await typeUser('Remember that our flour supplier is Example Mills.',my);
+    await botType('Got it. I stored that in your Second Brain.',my);
+    var T1=time();
+    var mem=El('div','mem','<span class="k">flour supplier</span><span class="val"></span><small></small><div class="hist" hidden></div>');
+    var val=mem.querySelector('.val'),hist=mem.querySelector('.hist');
+    val.textContent='Example Mills';
+    mem.querySelector('small').textContent='Source: your message just now · '+T1+' · stored on this PC';
+    push(mem);
+    await S(1500,my);
+    push(El('div','divd','<span>New chat</span>'));
+    await S(700,my);
+    await typeUser('Who is our flour supplier?',my);
+    var b=await botType('Your flour supplier is Example Mills. You told me earlier.',my);
+    var acts=El('div','acts','<button type="button" class="btn sm corr">Correct it</button><button type="button" class="btn sm forg">Forget it</button>');
+    b.appendChild(acts);msgs.scrollTop=msgs.scrollHeight;
+    var gone=false,corr=acts.querySelector('.corr'),forg=acts.querySelector('.forg');
+    corr.onclick=function(){
+      if(gone||b.querySelector('.edit'))return;
+      var ed=El('div','edit','<input type="text" aria-label="The correct supplier" value="Sample Flour Co."><button type="button" class="btn primary sm sv">Save</button>');
+      b.appendChild(ed);msgs.scrollTop=msgs.scrollHeight;
+      var inp=ed.querySelector('input');inp.focus({preventScroll:true});inp.select();
+      function save(){
+        var nv=inp.value.trim()||'Sample Flour Co.',old=val.textContent;
+        val.textContent=nv;hist.hidden=false;
+        hist.innerHTML='<s></s> replaced by <b></b> · '+time()+' · the old value stays in the history';
+        hist.querySelector('s').textContent=old;hist.querySelector('b').textContent=nv;
+        ed.remove();bot('Corrected. The memory now says <b></b>, and the old value is kept in its history.').querySelector('b').textContent=nv;
+        mem.scrollIntoView({block:'nearest',behavior:reduce?'auto':'smooth'});
+      }
+      ed.querySelector('.sv').onclick=save;inp.addEventListener('keydown',function(e){if(e.key==='Enter')save()});
+    };
+    forg.onclick=function(){
+      if(gone)return;gone=true;corr.disabled=true;forg.disabled=true;
+      var ed=b.querySelector('.edit');if(ed)ed.remove();
+      mem.classList.add('gone');
+      setTimeout(function(){bot('<b>Forgotten.</b> Nothing is kept.'+'<br>'+rcpt('Memory removed',false))},reduce?0:900);
+    };
+   }
+  };
+  async function run(name){
+    var my=++token;current=name;started=true;reset();
+    $$('.chip').forEach(function(c){c.setAttribute('aria-pressed',c.getAttribute('data-s')===name?'true':'false')});
+    try{await SC[name](my)}catch(e){if(e!==0)console.error(e)}
+  }
+  $$('.chip').forEach(function(c){c.addEventListener('click',function(){run(c.getAttribute('data-s'))})});
+  $('#replay').addEventListener('click',function(){run(current)});
+  if('IntersectionObserver' in window){
+    new IntersectionObserver(function(es,o){if(es[0].isIntersecting&&!started){o.disconnect();run('a')}},{threshold:.35}).observe(app);
+  }else run('a');
+})();
+})();
+</script>
+</body>
+</html>

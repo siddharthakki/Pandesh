@@ -18,10 +18,10 @@ and asks before it touches anything that matters. Local models. No subscription.
 ![Status: supervised alpha](https://img.shields.io/badge/status-supervised%20alpha-c27b1a.svg)
 
 <a href="https://siddharthakki.github.io/Pandesh/#video">
-  <img src="docs/media/videos/pandesh-showcase.gif" width="820" alt="Pandesh in action: the Stage galaxy, a coding task where tests fail and get fixed, an approval card, research with sources and the Second Brain">
+  <img src="docs/media/videos/pandesh-showcase.gif" width="820" alt="Pandesh in action: the Stage galaxy, then a coding task where two tests fail, get fixed and pass">
 </a>
 
-**[▶ Watch the 73-second tour with sound](https://siddharthakki.github.io/Pandesh/#video)**
+**[▶ Watch the 99-second tour with sound](https://siddharthakki.github.io/Pandesh/#video)**
 
 </div>
 
