@@ -129,7 +129,7 @@ import {
 } from '../domain/commitments';
 import { finalizeTaskOutcome, ensureTaskOutcome, listTaskOutcomes, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
-import { freePandeshModelsOnOtherEngines, otherLiveAttemptExists } from './inference/engineHandover';
+import { freePandeshModelsOnOtherEngines, noteUnloadedByPandesh, otherLiveAttemptExists, parkedReleaseDecision } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf } from './turnOutcome';
@@ -177,7 +177,7 @@ import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../sh
 import { googleActivity, mergeActivities } from '../shared/googleActivity';
 import { approveDevStoryReview, assertClientPlanInput, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
 import { KandevClient } from './kandev/kandevClient';
-import { ensureModelResident, isKnownResident, noteResidentNow } from './ollamaResidency';
+import { engineLoadLogLine, ensureModelResident, isKnownResident, noteResidentNow, residentModels } from './ollamaResidency';
 import { collapseRepeatedSentences, endsInRepetition } from './replyRepetition';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
 import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, TOOL_RESULT_MODEL_CAP_CHARS } from './contextBudget';
@@ -191,7 +191,7 @@ import { toolsWithheldForOwnData } from './chatToolSelection';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
-import { effectiveContextOf, noteActiveModel, notePandeshModel, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
+import { effectiveContextOf, noteActiveModel, noteLoadedByPandesh, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
 import { recordEngineEffectiveContext } from './inference/effectiveContext';
 import { buildTurnReceipt, getTurnReceipt, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
 import { localModelScopeJudge } from './scopeJudge';
@@ -1629,11 +1629,14 @@ export class PiAgentEngine implements EngineAdapter {
         if (freed && (freed.unloaded.length || freed.failed.length)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'engine_handover', { model: selectedModel, unloaded: freed.unloaded, failed: freed.failed }, actor);
       }
       if (otherEngine) {
+        // Build 326: the model is Pandesh's own only if the engine reported it NOT resident before this load (unreadable: not owned).
+        const residentBefore = await otherEngine.resident().then((list) => list?.map((r) => r.model), () => undefined);
         const loaded = await otherEngine.load(engineModel, { signal, timeoutMs: 300_000 });
         modelResidentOk = loaded.outcome === 'ok';
         await getActiveInferenceCoordinator()?.confirmLoad(admit, modelResidentOk).catch(() => undefined);
+        console.log(engineLoadLogLine({ attemptId, engine: otherEngine.id, model: selectedModel, ok: modelResidentOk, durationMs: loaded.latencyMs, outcome: loaded.outcome }));
         if (modelResidentOk) {
-          notePandeshModel(selectedModel);
+          noteLoadedByPandesh(selectedModel, engineModel, residentBefore);
           // DR-13: the context the engine really gave the model (off the turn path; cached; a note only when it differs).
           const had = effectiveContextOf(selectedModel);
           void recordEngineEffectiveContext({ ref: selectedModel, baseUrl: otherEngine.baseUrl, model: engineModel, configuredCtx: baseNumCtx }).then((ec) => {
@@ -1650,8 +1653,11 @@ export class PiAgentEngine implements EngineAdapter {
       }
       // Build 310: skip the empty load call when this process saw the model answer within the last minutes (unknown: make the call).
       const knownResident = isKnownResident(selectedModel, { baseUrl: this.defaultUrl, numCtx: baseNumCtx });
+      // Build 326: what Ollama holds BEFORE the load decides ownership; unreadable means "not owned".
+      const residentBefore = knownResident ? undefined : await residentModels({ baseUrl: this.defaultUrl, signal }).then((m) => (m ? [...m.keys()] : undefined), () => undefined);
       const residency = knownResident ? { ok: true, model: selectedModel, durationMs: 0 } as Awaited<ReturnType<typeof ensureModelResident>> : await ensureModelResident(selectedModel, { baseUrl: this.defaultUrl, signal, numCtx: baseNumCtx });
       modelResidentOk = residency.ok;
+      if (residency.ok && !knownResident) noteLoadedByPandesh(selectedModel, selectedModel, residentBefore);
       // Ends the GPU reservation; the model becomes Pandesh's only when the engine confirms it resident.
       await getActiveInferenceCoordinator()?.confirmLoad(admit, residency.ok).catch(() => undefined);
       // The model did not load in time (Ollama wedged evicting/reloading, or the GPU is full of something else): fail now with an
@@ -2101,18 +2107,20 @@ export class PiAgentEngine implements EngineAdapter {
         currentApproval = getApproval(db, approval.id);
         if (!releasedWhileParked && !cloudTarget && modelResidentOk && Date.now() - pollStart >= PARKED_RELEASE_AFTER_MS) {
           releasedWhileParked = true;
-          const othersRunning = (db.get<{ n: number }>("SELECT COUNT(*) AS n FROM attempts WHERE status = 'running' AND id != ?", [attemptId])?.n ?? 0) > 0;
+          // Build 326: the handover's rule: no other live attempt (the shared helper), and only a model Pandesh loaded itself.
           const coordinator = getActiveInferenceCoordinator();
-          if (!othersRunning && coordinator) {
+          const parkedRule = parkedReleaseDecision({ ref: selectedModel, ownRefs: pandeshModelRefs(), otherAttemptsRunning: otherLiveAttemptExists(db, attemptId), hasCoordinator: Boolean(coordinator) });
+          if (parkedRule.release && coordinator) {
             // Build 249 (review): the engine that actually holds the model, and that engine's own model id (a
             // `llama-swap#key` ref is unloaded as `key` on llama-swap, never as the full ref on Ollama).
             const parkedEngine = otherEngineId ?? 'ollama';
             const released = await coordinator.unloadVerified(parkedEngine, engineModel, 0).catch((err) => ({ result: { outcome: 'error', detail: String(err?.message ?? err) }, freedMiB: 0 }));
             // An engine with no unload API still holds the model: it is not reloaded on approval.
             if (released.result.outcome !== 'unsupported') modelResidentOk = false;
+            if (released.result.outcome === 'ok') noteUnloadedByPandesh(parkedEngine, engineModel);
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'parked_model_released', { model: selectedModel, engine: parkedEngine, engineModel, outcome: released.result.outcome, freedMiB: released.freedMiB, waitedMs: Date.now() - pollStart }, actor);
           } else {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'parked_model_kept', { model: selectedModel, reason: othersRunning ? 'another turn is running' : 'no inference coordinator' }, actor);
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'parked_model_kept', { model: selectedModel, reason: parkedRule.release ? 'no inference coordinator' : parkedRule.reason }, actor);
           }
         }
       }

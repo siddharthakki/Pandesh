@@ -28,7 +28,7 @@ import { settleOwnerGone } from '../domain/ownerSettlement';
 import { settleIdleCapabilityAnchorsForConversation } from '../domain/bootReconciliation';
 import { acquireFence, renewFenceLease } from '../domain/fence';
 import { getRequest } from '../domain/requests';
-import { forgetResidentModel } from './ollamaResidency';
+import { pandeshModelRefs } from './modelAwareness';
 import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { otherLiveAttemptExists, releaseEscalationModel } from './inference/engineHandover';
@@ -901,8 +901,8 @@ export class RuntimeExecutor {
       const result = await releaseEscalationModel({
         model: context.selectedModel, primary: AUTO_PRIMARY_MODEL, adapter: getActiveInferenceCoordinator()?.engine('ollama'),
         otherAttemptsRunning: otherLiveAttemptExists(this.db, attemptId),
+        ownRefs: pandeshModelRefs(), // Build 326: only a model Pandesh loaded; the residency note and the record are dropped inside
       });
-      if (result === 'unloaded') forgetResidentModel(context.selectedModel);
       if (result !== 'skipped') this.mutate(() => recordRuntimeEvent(this.db, { domain: 'attempt', entityId: attemptId, eventType: 'escalation_model_released', actor: CORE_ACTOR, metadata: { model: context.selectedModel, result } }));
     } catch { /* the turn's outcome is already durable */ }
   }

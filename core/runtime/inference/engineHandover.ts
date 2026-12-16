@@ -20,6 +20,8 @@
 import type { EngineAdapter } from './engineAdapters';
 import { localModelRef, parseLocalModelRef } from './engineRegistry';
 import { isApprovedLocalModel } from '../../shared/approvedModels';
+import { forgetResidentModel } from '../ollamaResidency';
+import { forgetPandeshModel } from '../modelAwareness';
 
 export const HANDOVER_DEADLINE_MS = 30_000;
 
@@ -59,6 +61,7 @@ export async function freePandeshModelsOnOtherEngines(input: {
       if (!isOwn(r.model)) continue;
       const ref = localModelRef(engineId, r.model);
       const done = await withDeadline(adapter.unload(r.model), deadline);
+      if (done?.outcome === 'ok') noteUnloadedByPandesh(engineId, r.model);
       (done?.outcome === 'ok' ? out.unloaded : out.failed).push(ref);
     }
   }
@@ -88,10 +91,38 @@ export function otherLiveAttemptExists(db: LiveAttemptDb, attemptId: string, now
  * turn and a simple chat does not stay on the slow warm model. Only Pandesh's approved models other than the primary, only
  * when no other live attempt exists. Bounded; a failure is reported to the caller and never thrown.
  */
-export async function releaseEscalationModel(input: { model: string; primary: string; adapter: EngineAdapter | undefined; otherAttemptsRunning: boolean; deadlineMs?: number }): Promise<'unloaded' | 'skipped' | 'failed'> {
-  if (input.otherAttemptsRunning || !input.adapter || input.model === input.primary || !isApprovedLocalModel(input.model)) return 'skipped';
+export async function releaseEscalationModel(input: { model: string; primary: string; adapter: EngineAdapter | undefined; otherAttemptsRunning: boolean; ownRefs?: readonly string[]; deadlineMs?: number }): Promise<'unloaded' | 'skipped' | 'failed'> {
+  // Build 326: the same ownership rule as the handover: only a model Pandesh loaded itself (ownRefs), never one it merely approves.
+  if (input.otherAttemptsRunning || !input.adapter || input.model === input.primary || !isApprovedLocalModel(input.model) || !isPandeshOwn(input.model, input.ownRefs)) return 'skipped';
   const done = await withDeadline(input.adapter.unload(input.model), input.deadlineMs ?? HANDOVER_DEADLINE_MS);
+  if (done?.outcome === 'ok') noteUnloadedByPandesh('ollama', input.model);
   return done?.outcome === 'ok' ? 'unloaded' : 'failed';
+}
+
+/** Build 326: is `ref` (a `llama-swap#key` reference, or a bare Ollama id) a model Pandesh itself loaded in this process? */
+export function isPandeshOwn(ref: string, ownRefs: readonly string[] | undefined): boolean {
+  return (ownRefs ?? []).includes(ref);
+}
+
+/**
+ * Build 326: whether a turn parked on a permission card may unload its model. Only a model Pandesh loaded itself, and only
+ * when no other live attempt exists (the same rule as the handover); anything else stays loaded.
+ */
+export function parkedReleaseDecision(input: { ref: string; ownRefs: readonly string[]; otherAttemptsRunning: boolean; hasCoordinator: boolean }): { release: true } | { release: false; reason: string } {
+  if (!input.hasCoordinator) return { release: false, reason: 'no inference coordinator' };
+  if (input.otherAttemptsRunning) return { release: false, reason: 'another turn is running' };
+  if (!isPandeshOwn(input.ref, input.ownRefs)) return { release: false, reason: 'the model was not loaded by Pandesh' };
+  return { release: true };
+}
+
+/**
+ * Build 326: after Pandesh itself unloads a model, the Ollama residency note ("loaded for the next 4 minutes") and the
+ * ownership record are dropped, so the next turn runs a real load (with its loading phase and timeout) and the model is
+ * owned again only if Pandesh loads it again.
+ */
+export function noteUnloadedByPandesh(engineId: string, model: string): void {
+  if (engineId === 'ollama') forgetResidentModel(model);
+  forgetPandeshModel(localModelRef(engineId, model));
 }
 
 async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T | undefined> {

@@ -17,15 +17,15 @@ function adapter(outcome: 'ok' | 'timeout'): { engine: EngineAdapter; unloaded: 
 describe('releasing the escalation model', () => {
   it('unloads the retained 27B, never the primary, never while another attempt runs', async () => {
     const a = adapter('ok');
-    expect(await releaseEscalationModel({ model: AUTO_RETAINED_MODEL, primary: AUTO_PRIMARY_MODEL, adapter: a.engine, otherAttemptsRunning: false })).toBe('unloaded');
+    expect(await releaseEscalationModel({ model: AUTO_RETAINED_MODEL, primary: AUTO_PRIMARY_MODEL, adapter: a.engine, otherAttemptsRunning: false, ownRefs: [AUTO_RETAINED_MODEL] })).toBe('unloaded');
     expect(a.unloaded).toEqual([AUTO_RETAINED_MODEL]);
-    expect(await releaseEscalationModel({ model: AUTO_PRIMARY_MODEL, primary: AUTO_PRIMARY_MODEL, adapter: a.engine, otherAttemptsRunning: false })).toBe('skipped');
-    expect(await releaseEscalationModel({ model: AUTO_RETAINED_MODEL, primary: AUTO_PRIMARY_MODEL, adapter: a.engine, otherAttemptsRunning: true })).toBe('skipped');
-    expect(await releaseEscalationModel({ model: 'someone-elses-model:7b', primary: AUTO_PRIMARY_MODEL, adapter: a.engine, otherAttemptsRunning: false })).toBe('skipped');
+    expect(await releaseEscalationModel({ model: AUTO_PRIMARY_MODEL, primary: AUTO_PRIMARY_MODEL, adapter: a.engine, otherAttemptsRunning: false, ownRefs: [AUTO_PRIMARY_MODEL] })).toBe('skipped');
+    expect(await releaseEscalationModel({ model: AUTO_RETAINED_MODEL, primary: AUTO_PRIMARY_MODEL, adapter: a.engine, otherAttemptsRunning: true, ownRefs: [AUTO_RETAINED_MODEL] })).toBe('skipped');
+    expect(await releaseEscalationModel({ model: 'someone-elses-model:7b', primary: AUTO_PRIMARY_MODEL, adapter: a.engine, otherAttemptsRunning: false, ownRefs: ['someone-elses-model:7b'] })).toBe('skipped');
     expect(a.unloaded).toEqual([AUTO_RETAINED_MODEL]);
   });
   it('reports a failed unload honestly', async () => {
-    expect(await releaseEscalationModel({ model: AUTO_RETAINED_MODEL, primary: AUTO_PRIMARY_MODEL, adapter: adapter('timeout').engine, otherAttemptsRunning: false })).toBe('failed');
+    expect(await releaseEscalationModel({ model: AUTO_RETAINED_MODEL, primary: AUTO_PRIMARY_MODEL, adapter: adapter('timeout').engine, otherAttemptsRunning: false, ownRefs: [AUTO_RETAINED_MODEL] })).toBe('failed');
   });
   it('forgets that an unloaded model is resident', () => {
     forgetResidentNotes();

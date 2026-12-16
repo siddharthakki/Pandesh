@@ -19,6 +19,7 @@ import { InferenceCoordinator } from '../runtime/inference/inferenceCoordinator'
 import { InferenceLabStatusReader } from '../runtime/inference/inferenceLabStatus';
 import { setActiveInferenceCoordinator } from '../runtime/inference/activeCoordinator';
 import { buildEngineAdapters, readEngineConfig } from '../runtime/inference/engineRegistry';
+import { clearModelAwarenessCache, pandeshModelRefs } from '../runtime/modelAwareness';
 import { afterToolResult } from './support/scriptedOllama';
 import { startScriptedOpenAI, type ScriptedOpenAI } from './support/scriptedOpenAI';
 
@@ -120,6 +121,42 @@ describe('a turn on a configured OpenAI-compatible engine', () => {
       expect(l).not.toContain(engine.url);
       expect(l).not.toMatch(/2\+3|calculator/);
     }
+  }, 60_000);
+
+  // Build 326: ownership is "Pandesh loaded it", and a load through another engine leaves one log line.
+  const withResident = (resident: () => Promise<Array<{ model: string }> | undefined>) => {
+    const config = readEngineConfig({ env: { KARKEDIKHA_OLLAMA_URL: 'http://127.0.0.1:9', PANDESH_ENGINES: JSON.stringify([{ id: 'fakeswap', kind: 'openai', baseUrl: engine.url }]) } });
+    const { engines } = buildEngineAdapters(config);
+    const wrapped = Object.create(engines.fakeswap) as { resident: typeof resident };
+    wrapped.resident = resident;
+    setActiveInferenceCoordinator(new InferenceCoordinator({ db, status: new InferenceLabStatusReader({ run: async () => { throw new Error('no InferenceLab in tests'); } }), engines: { ...engines, fakeswap: wrapped as never }, coreBusy: () => false, mode: 'off' }));
+  };
+  const logged = async (model: string) => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
+    try { await turn(model, 'What is 2+3? Use the calculator.'); } finally { spy.mockRestore(); }
+    return lines.filter((l) => l.includes('stage=model_residency'));
+  };
+
+  it('Build 326: a model absent before Pandesh loaded it becomes Pandesh\'s own, and the load leaves one log line', async () => {
+    clearModelAwarenessCache();
+    withResident(async () => []);
+    const residency = await logged('fakeswap#qwen-3b');
+    expect(residency).toHaveLength(1);
+    expect(residency[0]).toMatch(/^\[karkedikha-core \S+\] attemptId=\S+ stage=model_residency engine=fakeswap model=fakeswap#qwen-3b ok=true durationMs=\d+ outcome=ok$/);
+    expect(residency[0]).not.toContain(engine.url);
+    expect(pandeshModelRefs()).toContain('fakeswap#qwen-3b');
+  }, 60_000);
+
+  it('Build 326: a model already resident before the load, or one whose residency cannot be read, is never recorded as Pandesh\'s', async () => {
+    clearModelAwarenessCache();
+    withResident(async () => [{ model: 'qwen-3b' }]);
+    expect(await logged('fakeswap#qwen-3b')).toHaveLength(1); // the log line is written either way
+    expect(pandeshModelRefs()).toEqual([]);
+    withResident(async () => undefined);
+    await logged('fakeswap#qwen-3b');
+    expect(pandeshModelRefs()).toEqual([]);
+    clearModelAwarenessCache();
   }, 60_000);
 
   it('an engine refusal is reported as that engine\'s, with its own reason and the fix (scratch 2026-12-02: 4096-token llama.cpp)', async () => {

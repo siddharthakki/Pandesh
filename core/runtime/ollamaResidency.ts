@@ -46,6 +46,16 @@ export function forgetResidentNotes(): void { residentUntil.clear(); }
 /** Build 311: a model Pandesh just unloaded is no longer known resident, whatever context it was noted with. */
 export function forgetResidentModel(model: string): void { for (const key of [...residentUntil.keys()]) if (key.split('|')[1] === model) residentUntil.delete(key); }
 
+/**
+ * Build 326: the Core log line for a load through another engine (llama-swap), in the style of the Ollama residency line.
+ * Only the engine id, the model reference, ok, the duration and the outcome word: no message content, URL or server text.
+ */
+export function engineLoadLogLine(input: { attemptId: string; engine: string; model: string; ok: boolean; durationMs: number; outcome: string; at?: Date }): string {
+  const name = (s: string) => s.replace(/[^\w.:#/-]/g, '_').slice(0, 80);
+  const word = (s: string) => s.replace(/[^\w-]/g, '_').slice(0, 40); // the outcome is one enum word, never free text
+  return `[karkedikha-core ${(input.at ?? new Date()).toISOString()}] attemptId=${input.attemptId} stage=model_residency engine=${word(input.engine)} model=${name(input.model)} ok=${input.ok} durationMs=${Math.round(input.durationMs)} outcome=${word(input.outcome)}`;
+}
+
 export interface ResidencyResult {
   ok: boolean;
   model: string;

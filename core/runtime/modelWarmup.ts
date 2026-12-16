@@ -13,6 +13,9 @@ import type { CoreDatabase } from '../db/connection';
 import { ensureModelResident, residentModels, type ResidencyResult } from './ollamaResidency';
 import { detectGpuAsync, VRAM_PER_GPU_WORKLOAD_MB, type GpuInfo } from './hardwareCapacity';
 import { defaultOllamaUrl } from './inference/gatewayConfig';
+import { isNonOllamaLocalRef } from './inference/engineRegistry';
+import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
+import { noteLoadedByPandesh } from './modelAwareness';
 
 export const WARMUP_LOOKBACK_DAYS = 7;
 export const WARMUP_NUM_CTX = 32_768; // the chat engine's window (piAgentEngine PI_CONTEXT_WINDOW); another value would reload
@@ -48,9 +51,19 @@ export function warmupNeedMb(modelSizeMb: number | null | undefined): number {
 }
 
 /** Pure decision: whether to warm, and which model. */
-export function decideWarmup(input: { model: string | null; runningAttempts: number; resident: Map<string, unknown> | undefined; gpu: GpuInfo | null; modelSizeMb?: number | null }): WarmupDecision {
+export function decideWarmup(input: {
+  model: string | null; runningAttempts: number; resident: Map<string, unknown> | undefined; gpu: GpuInfo | null; modelSizeMb?: number | null;
+  /** Build 326: the person's currently selected model (a bare Ollama id or an engine reference); omitted = not checked. */
+  selectedModel?: string | null;
+  /** Build 326: the models llama-swap holds, [] when none or not configured, 'unreadable' when it could not be read; omitted = not checked. */
+  engineResident?: readonly string[] | 'unreadable';
+}): WarmupDecision {
   if (!input.model) return { warm: false, reason: 'no recent chat model' };
   if (input.runningAttempts > 0) return { warm: false, reason: 'a turn is running' };
+  // Build 326: when in doubt, do not load. An engine model is the person's choice, and a model another engine holds is not Pandesh's to crowd.
+  if (input.selectedModel && isNonOllamaLocalRef(input.selectedModel)) return { warm: false, reason: 'the selected model runs on another local engine' };
+  if (input.engineResident === 'unreadable') return { warm: false, reason: 'the other local engine did not say what it holds' };
+  if (input.engineResident && input.engineResident.length > 0) return { warm: false, reason: `another local engine already holds ${input.engineResident.join(', ')}` };
   if (!input.resident) return { warm: false, reason: 'Ollama did not answer' };
   if (input.resident.size > 0) return { warm: false, reason: `Ollama already holds ${[...input.resident.keys()].join(', ')}` };
   if (!input.gpu) return { warm: false, reason: 'GPU state unknown' };
@@ -65,6 +78,25 @@ export interface WarmupDeps {
   load?: (model: string) => Promise<ResidencyResult>;
   /** The model's size in MB as Ollama lists it (/api/tags); null when unknown. */
   modelSizeMb?: (model: string) => Promise<number | null>;
+  /** Build 326: the person's selected model (default selection); null when none or unknown. */
+  selectedModel?: () => Promise<string | null>;
+  /** Build 326: what llama-swap holds: [] when none or no such engine, undefined when it cannot be read. */
+  engineResident?: () => Promise<string[] | undefined>;
+}
+
+/** The default selection stored in Core (read-only; the model-selection service is not created here). */
+function storedSelectedModel(db: CoreDatabase): string | null {
+  try { return db.get<{ ref: string }>("SELECT ref FROM model_selection WHERE scope = 'default' AND scopeId = ''")?.ref ?? null; } catch { return null; }
+}
+
+/** What llama-swap holds right now. No coordinator yet or a failed read is undefined ("unknown"); no llama-swap engine is []. */
+async function llamaSwapResident(): Promise<string[] | undefined> {
+  const coordinator = getActiveInferenceCoordinator();
+  if (!coordinator) return undefined;
+  const adapter = coordinator.engine('llama-swap');
+  if (!adapter) return [];
+  const list = await adapter.resident().catch(() => undefined);
+  return list ? list.map((m) => m.model) : undefined;
 }
 
 /** The installed size of `model` from Ollama's list, in MB; null when Ollama does not answer or does not list it. */
@@ -84,14 +116,20 @@ export async function ollamaModelSizeMb(model: string, baseUrl = defaultOllamaUr
 export async function warmChatModelOnce(db: CoreDatabase, deps: WarmupDeps = {}): Promise<{ decision: WarmupDecision; result?: ResidencyResult }> {
   const runningAttempts = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM attempts WHERE status IN ('created', 'running', 'waiting_for_approval')")?.n ?? 0;
   const model = lastChatModel(db);
+  const resident = await (deps.resident ?? (() => residentModels()))().catch(() => undefined);
+  const engineResident = await (deps.engineResident ?? llamaSwapResident)().catch(() => undefined);
   const decision = decideWarmup({
+    selectedModel: await (deps.selectedModel ?? (async () => storedSelectedModel(db)))().catch(() => null),
+    engineResident: engineResident ?? 'unreadable',
     model,
     modelSizeMb: model ? await (deps.modelSizeMb ?? ((m: string) => ollamaModelSizeMb(m)))(model).catch(() => null) : null,
     runningAttempts,
-    resident: await (deps.resident ?? (() => residentModels()))().catch(() => undefined),
+    resident,
     gpu: await (deps.gpu ?? (() => detectGpuAsync()))().catch(() => null),
   });
   if (!decision.warm) return { decision };
   const result = await (deps.load ?? ((m: string) => ensureModelResident(m, { numCtx: WARMUP_NUM_CTX, timeoutMs: 120_000 })))(decision.model);
+  // Build 326: the warm-up loaded a model that was not resident (the decision required Ollama to hold nothing): it is Pandesh's own.
+  if (result.ok) noteLoadedByPandesh(decision.model, decision.model, resident ? [...resident.keys()] : undefined);
   return { decision, result };
 }

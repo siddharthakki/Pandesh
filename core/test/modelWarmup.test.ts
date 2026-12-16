@@ -50,9 +50,9 @@ describe('chat model warm-up at Core start (Build 262)', () => {
     const loads: string[] = [];
     const load = async (m: string) => { loads.push(m); return { ok: true, model: m, durationMs: 1 }; };
     turn('a1', 'gemma4:26b', 'answer');
-    const r = await warmChatModelOnce(db, { resident: async () => new Map(), gpu: async () => gpu(22_000), load, modelSizeMb: async () => null });
+    const r = await warmChatModelOnce(db, { resident: async () => new Map(), gpu: async () => gpu(22_000), load, modelSizeMb: async () => null, selectedModel: async () => null, engineResident: async () => [] });
     expect(r.result?.ok).toBe(true);
-    await warmChatModelOnce(db, { resident: async () => new Map([['gemma4:26b', {}]]), gpu: async () => gpu(2_000), load, modelSizeMb: async () => null });
+    await warmChatModelOnce(db, { resident: async () => new Map([['gemma4:26b', {}]]), gpu: async () => gpu(2_000), load, modelSizeMb: async () => null, selectedModel: async () => null, engineResident: async () => [] });
     expect(loads).toEqual(['gemma4:26b']);
   });
 });
