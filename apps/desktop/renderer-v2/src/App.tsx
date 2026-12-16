@@ -31,7 +31,7 @@ import type { SettingsSection } from './settingsModel';
 import { useWakeWord } from './wake';
 import { startWorkshopIntake } from './workshop/useWorkshop';
 import { HistoryPanel, HomeStatus, PlaceTabs, UsabilityDialog, useBrief } from './Places';
-import { APPS, HISTORY_BESIDE_CHAT_MIN_WIDTH, homeCounts, isInternalConversation, placeOf, settingsTabOf, subLinks, workTabOf, type BoardShow, type SettingsTab, type WorkTab } from './placesModel';
+import { APPS, HISTORY_BESIDE_CHAT_MIN_WIDTH, homeCounts, workBadgeCount, isInternalConversation, placeOf, settingsTabOf, subLinks, workTabOf, type BoardShow, type SettingsTab, type WorkTab } from './placesModel';
 import { countVisit } from './usability';
 import { PanelEdge } from './SplitHandle';
 
@@ -54,6 +54,8 @@ export function App() {
 
   // Build 263: a worker task waiting over a week is in Work's collapsed "Older" group, not counted as needing you.
   const needs = needsYouCount(overview.data?.tasks ?? [], snapshot) + (overview.data?.workers ?? []).filter((w) => !isStaleWorker(w, Date.now())).length + (overview.data?.approvals?.length ?? 0);
+  // Build 326: after a failed overview the count above is from an earlier read; the badge does not show it as current.
+  const needsShown = workBadgeCount(needs, Boolean(overview.error));
 
   // The wake word listens on every view. Build 265: the Stage is Pandesh's home, so a detection opens the Stage and starts a voice turn there.
   const [voiceBusy, setVoiceBusy] = useState(false);
@@ -155,7 +157,7 @@ export function App() {
   const rail: Array<{ id: string; label: string; text: string; icon: IconName; current: boolean; badge?: number; onClick: () => void }> = [
     { id: 'home', label: 'Home — talk to Pandesh (Ctrl Shift J)', text: 'Home', icon: 'orb', current: stageOpen && !panelOpen, onClick: backToStage },
     { id: 'chat', label: 'Chat — type to Pandesh and see your chats', text: 'Chat', icon: 'chat', current: !stageOpen && place === 'home', onClick: () => go('chat') },
-    { id: 'work', label: needs ? `Work — ${needs} need you` : 'Work — everything Pandesh is doing', text: 'Work', icon: 'board', current: place === 'work', badge: needs, onClick: () => openWork(needs ? 'active' : lastWorkTab()) },
+    { id: 'work', label: needsShown ? `Work — ${needsShown} need you` : 'Work — everything Pandesh is doing', text: 'Work', icon: 'board', current: place === 'work', badge: needsShown, onClick: () => openWork(needs ? 'active' : lastWorkTab()) },
     { id: 'settings', label: 'Settings — connections, models, tools, permissions, diagnostics', text: 'Settings', icon: 'gear', current: place === 'settings', onClick: () => openSettings() },
   ];
   // Daily-use counts for the navigation trial (local to this window; see usability.ts).
@@ -305,7 +307,7 @@ export function App() {
           </div>
         )}
         {onPanel && !narrow && <PanelEdge target={mainRef} />}
-        <PlaceTabs place={place} workTab={workTabOf(shown)} settingsTab={settingsTabOf(shown)} subs={subLinks(shown)} needs={needs} onWorkTab={openWork} onSettingsTab={openSettingsTab} onSub={openKey} />
+        <PlaceTabs place={place} workTab={workTabOf(shown)} settingsTab={settingsTabOf(shown)} subs={subLinks(shown)} needs={needsShown} onWorkTab={openWork} onSettingsTab={openSettingsTab} onSub={openKey} />
         {view === 'chat' && (
           <div className="home">
             {historyOpen && !tight && <HistoryPanel currentId={snapshot?.selectedConversationId ?? null} reloadKey={`${snapshot?.coreState}:${snapshot?.running}`} onOpen={(id) => openChat(id)} onClose={() => showHistory(false)} />}

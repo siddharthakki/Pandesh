@@ -3439,8 +3439,11 @@ export class DesktopSession {
       await sleep(100);
     }
     if (active.terminal) return; // Core confirmed the real terminal state (cancelled or completed).
+    // Build 326: this is a status, not a failure. An 'error' with an attempt id ends the run on screen, but the task
+    // may still stop (or finish) and report its real outcome later.
     this.emit({
-      kind: 'error',
+      kind: 'status',
+      eventType: 'stop_unconfirmed',
       at: nowIso(),
       attemptId: active.attemptId,
       requestId: active.requestId,
@@ -4020,7 +4023,7 @@ export class DesktopSession {
         const match = snap.actions.find((a) => a.approvalId === approvalId && a.actionable);
         if (match) {
           this.pending = {
-            card: toDesktopApprovalCard(match),
+            card: toDesktopApprovalCard(match, convId),
             envelope: toApprovalEnvelope(match),
           };
         }
@@ -5332,7 +5335,7 @@ export class DesktopSession {
       const selected = selectActionableApproval(snapshot.actions);
       if (selected) {
         this.pending = {
-          card: toDesktopApprovalCard(selected),
+          card: toDesktopApprovalCard(selected, conversationId),
           envelope: toApprovalEnvelope(selected),
         };
         if (!this.active || this.active.terminal) {
@@ -6288,6 +6291,17 @@ export class DesktopSession {
     return modelMissingMessage(this.provider?.model ?? 'unset');
   }
 
+  /** Build 326: the model-availability probe's own note on the health card, so a later success can take back exactly that note. */
+  private modelProbeDetail: string | undefined;
+  private setModelProbeDetail(detail: string): void {
+    this.modelProbeDetail = detail;
+    this.coreDetail = detail;
+  }
+  private clearModelProbeDetail(): void {
+    if (this.modelProbeDetail !== undefined && this.coreDetail === this.modelProbeDetail) this.coreDetail = undefined;
+    this.modelProbeDetail = undefined;
+  }
+
   private async refreshModelAvailability(): Promise<void> {
     if (this.operatorSelectedModel === AUTO_MODEL) {
       this.refreshProviderSoft();
@@ -6299,7 +6313,7 @@ export class DesktopSession {
     } catch (err) {
       this.modelAvailable = false;
       this.provider = undefined;
-      this.coreDetail = (err as Error).message;
+      this.setModelProbeDetail((err as Error).message);
       return;
     }
     if (!this.provider?.model) {
@@ -6312,22 +6326,23 @@ export class DesktopSession {
       const refused = await this.coreRefusesModel(this.provider.model);
       this.modelAvailable = !refused;
       if (refused) {
-        this.coreDetail = refused;
+        this.setModelProbeDetail(refused);
         this.emit({ kind: 'error', at: nowIso(), summary: refused });
-      }
+      } else this.clearModelProbeDetail();
       return;
     }
     try {
       await assertLocalModelInstalled(this.provider.apiBase, this.provider.model);
       this.modelAvailable = true;
       this.modelServerReachable = true;
+      this.clearModelProbeDetail();
     } catch (err) {
       this.modelAvailable = false;
       if (/Ollama is unreachable/i.test((err as Error).message)) {
         // D8: an unreachable server is not a missing model.
         this.modelServerReachable = false;
         const detail = this.modelServerUnreachableMessage(this.provider.apiBase);
-        this.coreDetail = detail;
+        this.setModelProbeDetail(detail);
         this.emit({ kind: 'error', at: nowIso(), summary: detail });
         return;
       }
@@ -6335,7 +6350,7 @@ export class DesktopSession {
       // Fail closed, never silently substitute another model — the operator's
       // explicit selection was removed from Ollama since it was chosen.
       const detail = `Selected model '${this.provider.model}' is not installed. Select an installed model.`;
-      this.coreDetail = detail;
+      this.setModelProbeDetail(detail);
       this.emit({ kind: 'error', at: nowIso(), summary: detail });
     }
   }
@@ -6725,7 +6740,7 @@ export class DesktopSession {
       return;
     }
     this.pending = {
-      card: toDesktopApprovalCard(selected),
+      card: toDesktopApprovalCard(selected, active.conversationId),
       envelope: toApprovalEnvelope(selected),
     };
     this.recordEvidence({

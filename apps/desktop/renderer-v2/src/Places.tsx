@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useDialogFocus } from './dialogFocus';
 import { api, errorText, onDesktopEvent, type BriefAction, type BriefItem, type ConversationEntry, type Snapshot } from './bridge';
 import { Icon } from './ui';
-import { SETTINGS_TABS, WORK_TABS, isInternalConversation, needsThePerson, needsYouTotal, type HomeCounts, type Place, type SettingsTab, type SubLink, type WorkTab } from './placesModel';
+import { approvalRefusalText } from './agentApprovalModel';
+import { SETTINGS_TABS, WORK_TABS, homeStatusState, isInternalConversation, needsThePerson, type HomeCounts, type Place, type SettingsTab, type SubLink, type WorkTab } from './placesModel';
 import { NOTE_ISSUES, type NoteIssue, type NoteOutcome, addNote, clearNotes, listNotes, usabilityReport, type UsabilityNote } from './usability';
 
 /** The tab bar of Work and Settings, with the few sibling pages of the current tab on a second row. */
@@ -51,7 +52,8 @@ export function PlaceTabs({ place, workTab, settingsTab, subs, needs, onWorkTab,
 export function useBrief(snapshot: Snapshot | null, refresh: () => void, onOpenWork: () => void, taskPicture = '') {
   const [items, setItems] = useState<BriefItem[] | null>(null);
   const [note, setNote] = useState('');
-  const load = async () => { try { const b = await api.getAssistantBrief({ external: false }); setItems(b.home ?? []); } catch { setItems(null); } };
+  const [failed, setFailed] = useState(false);
+  const load = async () => { try { const b = await api.getAssistantBrief({ external: false }); setItems(b.home ?? []); setFailed(false); } catch { setItems(null); setFailed(true); } };
   // Core may still be starting at mount: read again once it connects, after each turn, and when a decision appears or goes.
   useEffect(() => { if (snapshot?.coreState === 'connected') void load(); }, [snapshot?.coreState, snapshot?.lastTurnOutcome, snapshot?.running, snapshot?.pendingApproval?.approvalId,
     // ...and when the board's numbers move: a task stopped elsewhere takes its approval with it, and the row must go too.
@@ -63,8 +65,10 @@ export function useBrief(snapshot: Snapshot | null, refresh: () => void, onOpenW
     try {
       if (action.kind === 'resolve_approval' && action.approvalId) {
         const rejecting = /reject|deny|decline|don't/i.test(action.label);
-        await api.resolveAssistantApproval(action.approvalId, rejecting ? 'rejected' : 'approved');
-        setNote(`${item.title}: ${rejecting ? 'declined' : 'approved'}.`);
+        try {
+          await api.resolveAssistantApproval(action.approvalId, rejecting ? 'rejected' : 'approved');
+          setNote(`${item.title}: ${rejecting ? 'declined' : 'approved'}.`);
+        } catch (err) { setNote(`${item.title}: ${approvalRefusalText(errorText(err))}`); }
       } else if (action.kind === 'open_conversation' && action.conversationId) {
         await api.openConversation(action.conversationId, true); refresh(); setNote('');
       } else if (action.kind === 'stop_task' && action.attemptId) {
@@ -77,7 +81,7 @@ export function useBrief(snapshot: Snapshot | null, refresh: () => void, onOpenW
     } catch (err) { setNote(`${item.title}: ${errorText(err)}`); }
     await load();
   };
-  return { items, note, run };
+  return { items, note, run, failed };
 }
 
 /** Home's one line of status. Each part opens the Work tab that lists those tasks; nothing here is a second source of truth. */
@@ -88,15 +92,16 @@ export function HomeStatus({ counts, loading, error, brief, onOpen, onNote }: {
   const [open, setOpen] = useState(false);
   // Only what asks something of the person: running and finished work stays in Work (Build 263).
   const items = (brief.items ?? []).filter((i) => needsThePerson(i));
-  const total = needsYouTotal(items.map((i) => i.kind), counts?.needsYou ?? 0);
+  const { total, allClear, briefUnavailable } = homeStatusState({ briefKinds: brief.items ? items.map((i) => i.kind) : null, briefFailed: brief.failed, overviewError: error, counts });
   const timeOf = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
   return (
     <>
     <div className="home-status" role="region" aria-label="What Pandesh is doing">
       {total > 0
         ? <button type="button" className="home-chip attention" aria-expanded={open} aria-controls="v2-needs-you" onClick={() => (items.length ? setOpen(!open) : onOpen('active'))}>{part(total, 'needs you', 'need you')}{items.length ? ` · ${open ? 'Hide' : 'Show'}` : ''}</button>
-        : brief.items && <span className="home-chip quiet">All clear</span>}
+        : allClear && <span className="home-chip quiet">All clear</span>}
       {error && <span className="home-chip warn" role="status">Task status is not available: Core is not answering.</span>}
+      {!error && briefUnavailable && <span className="home-chip warn" role="status">What needs you is not available: Core is not answering.</span>}
       {!error && loading && <span className="home-chip" role="status">Reading tasks…</span>}
       {/* Build 263 "Simple Pandesh": Home says only what is happening now. Finished and failed work is in Work → Completed;
           engines, GPU and the last 24 hours are in Settings → Diagnostics. */}

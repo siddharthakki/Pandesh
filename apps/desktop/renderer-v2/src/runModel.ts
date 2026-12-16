@@ -107,6 +107,10 @@ export function applyEvent(current: RunState | null, e: LiveEvent): RunState | n
   if (e.requestId && !r.requestId) r.requestId = e.requestId;
   if (r.outcome && e.kind !== 'result' && e.kind !== 'error' && e.kind !== 'cancelled' && e.eventType !== 'attempt_resumed') return current && current.attemptId === e.attemptId ? current : r;
 
+  // Build 326: "Stop was requested but not confirmed yet" is a status, never an outcome: the task may still stop or finish,
+  // and that real event must still land. (Whatever kind it arrives as, it does not end the run.)
+  if (e.eventType === 'stop_unconfirmed') { r.lastSignalAt = at; return r; }
+
   if (e.kind === 'token') {
     r.textChunks += 1;
     r.lastSignalAt = at;
@@ -127,8 +131,8 @@ export function applyEvent(current: RunState | null, e: LiveEvent): RunState | n
     if (open && (e.summary === 'approval_resolved' || e.summary === 'approval_superseded' || e.summary === 'approval_expired')) {
       open.endedAt = at;
       const decision = e.summary === 'approval_resolved' ? e.detail?.decision : undefined;
-      // A denial or an expiry means nothing ran: the step is blocked, never a success.
-      open.state = e.summary === 'approval_expired' || decision === 'denied' ? 'blocked' : 'ok';
+      // A denial, an expiry or a replaced card means nothing was approved: the step is blocked, never a success.
+      open.state = e.summary === 'approval_expired' || e.summary === 'approval_superseded' || decision === 'denied' ? 'blocked' : 'ok';
       const who = e.toolName ?? open.toolName;
       if (who) open.toolName = who;
       if (decision === 'approved') { open.label = `You approved${who ? `: ${who.replace(/_/g, ' ')}` : ''}`; open.facts.push('approved by you'); }

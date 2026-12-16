@@ -25,7 +25,7 @@ export type WorkshopCommandEvent = WorkshopCommand & { conversationId: string | 
 export type ApprovalResolution = 'approved' | 'rejected';
 
 export interface StopStateView { active: boolean; reason: string | null; activatedAt: string | null; activatedBy: string | null }
-export interface ApprovalCard { approvalId: string; gate: string; toolName: string; scope: string; paths: string[]; detail: string }
+export interface ApprovalCard { approvalId: string; gate: string; toolName: string; scope: string; paths: string[]; detail: string; conversationId?: string }
 
 export interface ArtifactView { id: string; conversationId: string | null; kind: 'image' | 'video' | 'document' | 'file'; title: string; mimeType: string; fileName: string; byteSize: number; source: string; createdAt: string; availability: 'ready' | 'missing' | 'changed' | 'unreadable' }
 export interface ToolPreview { kind: string; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; timedOut?: boolean; durationMs?: number; tests?: { passed?: number; failed?: number; skipped?: number; total?: number; line: string }; items?: Array<{ title: string; meta?: string; ref?: { kind: 'drive' | 'mail' | 'event'; id: string; link?: string } }> }

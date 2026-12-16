@@ -551,3 +551,14 @@ export function trackerCards(input: { graph: StageGraph; revenue?: RevenueTrackI
   }
   return cards;
 }
+// ------------------------------------------------------------------ Build 326: how the Stage ends a turn
+
+/** Only a completed turn may fall back to the conversation's last reply; a failed or stopped one must not speak the previous answer. */
+export function mayUseLastReply(streamed: string, outcome: string): boolean {
+  return !streamed.trim() && outcome === 'completed';
+}
+
+/** What the Stage says at the end of a turn: the (speakable) text, else the plain word for the outcome. */
+export function finishLine(text: string, outcome: string): string {
+  return speakable(text) || (outcome === 'completed' ? 'Done.' : outcome === 'cancelled' ? 'Stopped.' : 'That did not work.');
+}

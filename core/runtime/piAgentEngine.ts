@@ -195,6 +195,7 @@ import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { effectiveContextOf, noteActiveModel, noteLoadedByPandesh, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
 import { recordEngineEffectiveContext } from './inference/effectiveContext';
+import { coreLogLine, formatTurnVerdict } from './outcomeLog';
 import { buildTurnReceipt, getTurnReceipt, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
 import { localModelScopeJudge } from './scopeJudge';
 import type { CloudCredentialStore } from './cloudCredentials';
@@ -10050,6 +10051,15 @@ ${screenCorrection}`;
         } catch { /* not assessed stays */ }
       }
     }
+
+    // Build 326: how the turn ended, countable from core.log (verdict, receipt state, counts and words only; never text, paths or arguments).
+    try {
+      console.log(coreLogLine(new Date().toISOString(), formatTurnVerdict({
+        attemptId, verdict: turnOutcome.verdict, judged: judged.state, receipt: receipt?.state ?? 'none', kind: requestKind,
+        performed: turnOutcome.performed.length, failed: turnOutcome.failed.length, refused: turnOutcome.refused.length,
+        model: selectedModel, engine: cloudTarget ? cloudTarget.provider : (otherEngineId ?? 'ollama'),
+      })));
+    } catch { /* a log line never affects the turn */ }
 
     // Skills (directive 2026-12-14): once the receipt is final, record how the skills used this turn fared, then learn from the turn
     // when Core verified it. Deterministic and local only; a failure here never touches the reply that is already stored.

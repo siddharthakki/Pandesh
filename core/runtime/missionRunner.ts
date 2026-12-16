@@ -28,6 +28,7 @@ import type { EventBroadcaster } from '../ws/broadcaster';
 import { getAgentDefinition, type Grant } from '../domain/agents';
 import { requestCancelAttempt } from '../domain/attempts';
 import { appendMessage } from '../domain/conversations';
+import { formatMissionOutcome } from './outcomeLog';
 import { delegationOutcome, isTerminalAttemptStatus, startDelegation } from '../domain/delegation';
 import {
   expireStepApprovals, getMission, missionForAttempt, updateMission, updateMissionStep, TERMINAL_MISSION_STATUSES,
@@ -435,6 +436,8 @@ ${change.lesson}` : '';
     // A mission that finished clean is a procedure that worked: leave it as an inactive draft the owner can adopt.
     if (status === 'completed') { try { this.deps.recordExperience?.(done); } catch (err) { this.deps.log?.(`mission ${mission.id}: experience not recorded: ${err instanceof Error ? err.message : String(err)}`); } }
     this.event(done, 'mission_finished', { status, reportMessageId, summary: summary.slice(0, 300) });
+    // Build 326: how the mission ended, countable from core.log (counts and words only).
+    this.deps.log?.(formatMissionOutcome({ missionId: done.id, status, steps: done.steps }));
   }
 }
 

@@ -312,6 +312,8 @@ export interface DesktopApprovalCard {
   scope: string;
   paths: string[];
   detail: string;
+  /** Build 326: the conversation this approval belongs to (absent on an older host), so a chat shows only its own card. */
+  conversationId?: string;
 }
 
 /** A worker the operator may pick. Only `selectable` ones may be submitted. */

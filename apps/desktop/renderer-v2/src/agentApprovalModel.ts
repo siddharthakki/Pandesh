@@ -21,3 +21,14 @@ export function approvalLine(a: BridgeApproval): string {
   const what = a.project ? `${a.accessLevel.startsWith('Read-only') ? 'read-only look at' : 'work in a private copy of'} ${a.project.name}` : 'answer only, no project shared';
   return `${a.agentLabel}: ${what} · ${whereItRuns(a)}`;
 }
+
+/**
+ * Build 326: Core's or the host's refusal of a decision, in plain words. A card that expired, was replaced or was decided
+ * elsewhere a moment ago is told as that; the internal wording ("no pending Core approval to resolve", "approval id does not
+ * match the pending Core gate", "… is stale for attempt …") is never shown. Anything else is returned unchanged.
+ */
+const STALE_APPROVAL = /no longer pending|not pending|no longer actionable|already resolved|no pending (?:core )?approval|does not match the pending|approval id does not match|is stale for attempt|revision mismatch|lifecycle envelope mismatch|attempt mismatch|gate mismatch|digest mismatch|frozen-context hash mismatch|no longer matches the attempt|is terminal; approval cannot|not found|expired/i;
+export function approvalRefusalText(message: string, agentLabel?: string): string {
+  if (!STALE_APPROVAL.test(message)) return `Not recorded: ${message}`;
+  return `This card is no longer waiting (it expired or was already decided). ${agentLabel ? `Nothing was sent to ${agentLabel}.` : 'Nothing was approved.'}`;
+}

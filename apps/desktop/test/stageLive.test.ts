@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildLiveGraph, familyOf, handsFor, isFiller, needsCards, NEEDS_ON_STAGE, SKILL_FAMILIES, skillNodeId, speakable, stepsToTasks, toolCard, newSentences, voiceCommand, historyItems, satellitesOf } from '../renderer-v2/src/stage/live/liveModel';
+import { buildLiveGraph, familyOf, handsFor, isFiller, needsCards, NEEDS_ON_STAGE, SKILL_FAMILIES, skillNodeId, speakable, stepsToTasks, toolCard, newSentences, voiceCommand, historyItems, satellitesOf, mayUseLastReply, finishLine } from '../renderer-v2/src/stage/live/liveModel';
 
 describe('Stage live: tool families', () => {
   it('maps real tool names to the right skill star', () => {
@@ -226,5 +226,21 @@ describe('Stage live: Build 270 history and orbit', () => {
       { attemptId: 'd', title: '', status: 'validating', live: true, interrupted: false, elapsedMs: 3_900_000 },
     ]);
     expect(sats).toEqual([{ id: 'a', label: 'Build site', sub: '2 min' }, { id: 'd', label: 'Task', sub: '1 h 5 min' }]);
+  });
+});
+describe('Stage live: how a turn ends (Build 326)', () => {
+  it('falls back to the last reply only when the turn completed and nothing streamed', () => {
+    expect(mayUseLastReply('', 'completed')).toBe(true);
+    expect(mayUseLastReply('   ', 'completed')).toBe(true);
+    expect(mayUseLastReply('', 'failed')).toBe(false);
+    expect(mayUseLastReply('', 'cancelled')).toBe(false);
+    expect(mayUseLastReply('', 'interrupted')).toBe(false);
+    expect(mayUseLastReply('hello', 'completed')).toBe(false);
+  });
+  it('a failed or stopped turn with no text uses the failure or stopped wording', () => {
+    expect(finishLine('', 'failed')).toBe('That did not work.');
+    expect(finishLine('', 'cancelled')).toBe('Stopped.');
+    expect(finishLine('', 'completed')).toBe('Done.');
+    expect(finishLine('The answer.', 'completed')).toBe('The answer.');
   });
 });

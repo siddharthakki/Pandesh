@@ -163,4 +163,21 @@ describe('interruption and resume are shown honestly (Build 170 limitations clos
     expect(labels[0]).toBe('Model pass 1: requested 1 tool call');
     expect(labels[1]).toBe('Model pass 1 (after resume): requested 1 tool call');
   });
+  // Build 326: an unconfirmed Stop is a status, not an outcome; the real outcome must still land.
+  it('an unconfirmed Stop does not end the run, and the later real outcome lands', () => {
+    const start = [ev(0, { domain: 'attempt', eventType: 'step_start' })];
+    for (const kind of ['status', 'error']) {
+      const mid = fold([...start, ev(5, { kind, eventType: 'stop_unconfirmed', summary: 'Stop was requested, but the running task has not confirmed it stopped yet.' })]);
+      expect(mid.outcome).toBeUndefined();
+      expect(mid.phase).not.toBe('failed');
+      const done = applyEvent(mid, ev(9, { kind: 'cancelled' }))!;
+      expect(done.outcome).toBe('cancelled');
+    }
+    const finished = applyEvent(fold([...start, ev(5, { kind: 'status', eventType: 'stop_unconfirmed', summary: 'x' })]), ev(8, { kind: 'result' }))!;
+    expect(finished.outcome).toBe('completed');
+  });
+  it('a superseded approval step is blocked, never ok', () => {
+    const r = fold([ev(0, { kind: 'approval', summary: 'Waiting' }), { kind: 'assistant_approval_changed', at: at(5), attemptId: A, summary: 'approval_superseded' }]);
+    expect(r.steps.find((s) => s.kind === 'approval')?.state).toBe('blocked');
+  });
 });
