@@ -42,9 +42,18 @@ export interface ConfiguredWorkload {
   launchCommand: LaunchCommand | null;
   /** Null means Change Port is not offered: Pandesh has no file it knows how to edit for this entry. */
   launchConfig: LaunchConfigSpec | null;
+  /**
+   * How long an instance Pandesh starts for this entry is meant to live: "session" (it belongs to the running
+   * Pandesh; the default, and what an entry saved before this field means) or "persistent" (it keeps running
+   * independently, by the person's explicit choice). Read when the workload is started and written into that
+   * launch's record: changing it here never changes an instance that is already running.
+   */
+  lifetime?: WorkloadLifetime;
   createdAt: string;
   updatedAt: string;
 }
+
+export type WorkloadLifetime = 'session' | 'persistent';
 
 export interface ProjectPortsRange { start: number; end: number }
 
@@ -284,6 +293,8 @@ export interface ConfigureWorkloadInput {
   preferredPort?: number;
   launchCommand?: LaunchCommand | null;
   launchConfig?: LaunchConfigSpec | null;
+  /** Left out by a caller that does not know the field: the saved choice is kept. */
+  lifetime?: WorkloadLifetime;
 }
 
 export type ChangePortPreviewResult =
@@ -414,6 +425,7 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
       assignedPort: port,
       launchCommand: input.launchCommand ?? null,
       launchConfig: input.launchConfig ?? null,
+      lifetime: input.lifetime ?? existing?.lifetime ?? 'session',
       createdAt: idx >= 0 ? cfg.workloads[idx].createdAt : nowIso,
       updatedAt: nowIso,
     };
@@ -472,7 +484,8 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
     const pid = child.pid;
     if (!pid) return { started: false, reason: 'the launched process has no process id' };
     manager.register({ name, port: workload.assignedPort, pid, ownedByPandesh: true, executable });
-    manager.recordOwnership({ pid, spawnedAtMs: now(), source: `project-ports:${id}`, lifetime: 'session' });
+    // The lifetime is the entry's choice at this moment; this launch keeps it whatever the entry says later.
+    manager.recordOwnership({ pid, spawnedAtMs: now(), source: `project-ports:${id}`, lifetime: workload.lifetime === 'persistent' ? 'persistent' : 'session' });
     // Verify ownership after bind: the port must now be listening as the
     // process Pandesh just started, not something else that raced it there.
     const after = await listenersByPort();

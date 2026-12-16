@@ -47,6 +47,7 @@ import { watchEventLoopStalls } from './runtime/eventLoopWatch';
 import { startFrozenLoopWatchdogSafely } from './runtime/frozenLoopWatchdog';
 import { warmGpuDetection } from './runtime/hardwareCapacity';
 import { writeDiscoveryRecord, removeDiscoveryRecord } from './discovery/record';
+import { setServiceLaunchRecorder } from './runtime/serviceLaunches';
 import { startApiServer } from './api/server';
 import { attachWsServer } from './ws/server';
 import { EventBroadcaster } from './ws/broadcaster';
@@ -699,6 +700,9 @@ async function main(): Promise<void> {
   try {
     const portManager = createPortProcessManager({ dataDir });
     bootPortManager = portManager;
+    // The starters outside the workload list (Hermes gateway, ComfyUI for video, the operation driver, OpenCode)
+    // record their launches through this manager.
+    setServiceLaunchRecorder({ manager: portManager, log: redactedLog });
     portManager.register({
       name: 'karkeDikha-core',
       port: api.port,

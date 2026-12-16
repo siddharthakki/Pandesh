@@ -21,6 +21,7 @@ import {
 import { sharedCloudCredentials } from './cloudCredentials';
 import { ensureModelResident } from './ollamaResidency';
 import { defaultOllamaUrl } from './inference/gatewayConfig';
+import { publishStartedService, recordStartedChild } from './serviceLaunches';
 
 export const DEFAULT_HERMES_URL = 'http://127.0.0.1:8642';
 export const DEFAULT_HERMES_MODEL = 'qwen3.8:27b-mtp-q4_K_M';
@@ -321,10 +322,16 @@ export class HermesEngine {
     if (!bin) return { available: false, error: `${first.error ?? 'Hermes is not running'}; no Hermes executable was found (looked in ${HermesEngine.hermesBinaryCandidates().join(', ')}; set HERMES_BIN to override).` };
     if (!this.startAttempt) {
       this.startAttempt = (async () => {
+        const spawnedAtMs = Date.now();
         const child = cp.spawn(bin, ['gateway', 'run'], { detached: true, stdio: 'ignore', windowsHide: true, env: createPandeshSecretFreeEnvironment() });
         child.unref();
+        const started = { pid: child.pid, executable: bin, source: 'hermes:gateway', spawnedAtMs };
+        recordStartedChild(started);
         const deadline = Date.now() + waitMs;
         while (Date.now() < deadline && !(await this.checkCapabilities()).available) await new Promise((r) => setTimeout(r, 1_000));
+        // Listed on its port only if that port is seen held by the process started here: the gateway takes its port
+        // from its own configuration, and another Hermes can be the one that answers.
+        if ((await this.checkCapabilities()).available) await publishStartedService(started, { name: 'hermes-gateway', port: Number(base.port) });
       })().finally(() => { this.startAttempt = null; });
     }
     await this.startAttempt;

@@ -123,7 +123,8 @@ export interface PortProcessManager {
   /**
    * Records that Pandesh itself started a process. Only trusted internal
    * code may call this — a model-reachable registration must never be able
-   * to manufacture ownership provenance.
+   * to manufacture ownership provenance. True only when the record was read back from the ledger: a ledger that
+   * could not be written keeps no record, and the call itself is not proof of one.
    */
   recordOwnership(input: {
     pid: number;
@@ -132,7 +133,7 @@ export interface PortProcessManager {
     executablePath?: string | null;
     source: string;
     lifetime?: ProcessLifetime;
-  }): void;
+  }): boolean;
   /**
    * Session records whose pid is running: registered as started by Pandesh and recorded with the session lifetime.
    * Read-only: nothing is written. A running pid is not proof it is still that service, and not permission to stop.
@@ -488,7 +489,7 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
       return { verified: verdict.verified, code: verdict.code, reason: verdict.reason };
     },
     recordOwnership(input) {
-      ownershipBoundary.recordLaunch({
+      const written = ownershipBoundary.recordLaunch({
         pid: input.pid,
         creationTimeMs: input.creationTimeMs ?? null,
         spawnedAtMs: input.spawnedAtMs ?? null,
@@ -496,6 +497,8 @@ export function createPortProcessManager(options: PortProcessManagerOptions): Po
         source: input.source,
         ...(input.lifetime ? { lifetime: input.lifetime } : {}),
       });
+      const stored = ownershipBoundary.ledger.get(input.pid);
+      return stored !== null && stored.recordedAt === written.recordedAt && stored.source === written.source && stored.ownerToken === written.ownerToken;
     },
     sessionServices() {
       refresh();

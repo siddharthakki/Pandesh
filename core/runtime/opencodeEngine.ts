@@ -14,6 +14,7 @@ import { appendMessage } from '../domain/conversations';
 import { registerArtifact } from '../domain/artifacts';
 import { transitionAttempt, failAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { recordExecutionQuality } from '../domain/executionQuality';
+import { recordStartedChild } from './serviceLaunches';
 
 function mutateWithBroadcast<T>(
   db: CoreDatabase,
@@ -220,6 +221,7 @@ export class OpenCodeEngine {
     const exe = findOpenCodeExe();
     const isCmd = process.platform === 'win32' && (exe.endsWith('.cmd') || exe.endsWith('.bat') || exe === 'opencode');
 
+    const spawnedAtMs = Date.now();
     const server = cp.spawn(exe, ['serve', '--hostname', '127.0.0.1', '--port', String(port)], {
       cwd: workspaceRoot,
       env: openCodeEnv(workspaceRoot, config, { OPENCODE_SERVER_PASSWORD: password, OPENCODE_PASSWORD: password }),
@@ -228,6 +230,9 @@ export class OpenCodeEngine {
       windowsHide: true,
     });
     server.on('error', () => {});
+    // Private to this Core (its password exists only in this process): the launch is recorded, the server is not
+    // listed on a port. Through a shell the pid is the shell's, not the server's, so that launch is not recorded.
+    if (!isCmd) recordStartedChild({ pid: server.pid, executable: exe, source: 'opencode:server', spawnedAtMs });
 
     let up = false;
     for (let i = 0; i < 40 && !up; i++) {
