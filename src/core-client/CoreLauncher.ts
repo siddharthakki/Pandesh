@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { resolveDataDir, resolvePaths } from '../../core/env/dataDir';
 import { maintainLogs } from '../../core/platform/logRotation';
 import { readDiscoveryRecord, type DiscoveryRecord } from '../../core/discovery/record';
-import { CORE_API_VERSION, type CoreInfo } from '../../core/shared/wireTypes';
+import { CORE_API_VERSION, CORE_EXIT_DATABASE_FAILED, type CoreInfo } from '../../core/shared/wireTypes';
 import { hashCoreBundle } from '../../core/runtime/coreBundle';
 import { coreServesDataDir, discardForeignDiscoveryRecord, lifecycleAddress, probeCoreInfo } from './coreOwnership';
 
@@ -68,6 +68,7 @@ export type LauncherOutcome =
   | { state: 'incompatible'; detail: string; info: CoreInfo }
   | { state: 'authentication_failed'; detail: string }
   | { state: 'database_failed'; detail: string }
+  | { state: 'start_failed'; detail: string }
   | { state: 'unavailable'; detail: string };
 
 export interface CoreLauncherOptions {
@@ -396,7 +397,12 @@ export class CoreLauncher {
         // The Core wrote WHY it gave up into its own log. Without that line
         // the operator (and the test) only sees "exited early with code 1",
         // which says nothing about the real cause.
-        return { state: 'database_failed', detail: `Core process exited early with code ${earlyExitCode}${this.coreLogTail() ? `: ${this.coreLogTail()}` : ' (see Core logs)'}` };
+        if (earlyExitCode === CORE_EXIT_DATABASE_FAILED) {
+          return { state: 'database_failed', detail: `Core process exited early with code ${earlyExitCode}${this.coreLogTail() ? `: ${this.coreLogTail()}` : ' (see Core logs)'}` };
+        }
+        // Any other exit code says nothing about the database (2026-12-15: a failed file rename was reported as a
+        // database failure). The log line is not copied here: it can carry paths.
+        return { state: 'start_failed', detail: `Core process stopped while starting (exit code ${earlyExitCode}). The reason is in the Core log.` };
       }
       await sleep(POLL_INTERVAL_MS);
     }

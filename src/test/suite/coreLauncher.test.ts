@@ -316,6 +316,28 @@ describe('CoreLauncher (real spawned Core)', () => {
     }
   }, 15000);
 
+  it('a Core that stops while starting, for a reason other than its database, is reported as a failed start without log text', async () => {
+    const dataDir = makeDataDir();
+    const stub = path.join(dataDir, 'exits-with-1.js');
+    fs.writeFileSync(stub, "console.error('fatal startup error: EPERM rename C:\\\\Users\\\\someone\\\\core.json'); process.exit(1);\n");
+    const launcher = new CoreLauncher({ corePath: stub, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir });
+    const outcome = await launcher.ensureCoreRunning();
+    expect(outcome.state).toBe('start_failed');
+    if (outcome.state === 'start_failed') {
+      expect(outcome.detail).toContain('exit code 1');
+      expect(outcome.detail).not.toMatch(/database|someone|EPERM/i);
+    }
+  }, 15000);
+
+  it('a Core that cannot open its database is still reported as a database failure, with the reason', async () => {
+    const dataDir = makeDataDir();
+    fs.writeFileSync(path.join(dataDir, 'core.db'), 'this is not a database, it only has the name of one '.repeat(200));
+    const launcher = new CoreLauncher({ corePath, token: 'test-token', bundledCoreVersion: '0.1.0', dataDir });
+    const outcome = await launcher.ensureCoreRunning();
+    expect(outcome.state).toBe('database_failed');
+    if (outcome.state === 'database_failed') expect(outcome.detail).toContain('database_failed');
+  }, 30000);
+
   it('recovers from a stale discovery record pointing at a dead process', async () => {
     const dataDir = makeDataDir();
     fs.writeFileSync(

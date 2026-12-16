@@ -339,7 +339,8 @@ export type DesktopCoreState =
   | 'unavailable'
   | 'authentication_failed'
   | 'incompatible'
-  | 'database_failed';
+  | 'database_failed'
+  | 'start_failed';
 
 export type CockpitPhase = 'investigation' | 'implementation' | 'repair';
 export type CockpitAuthState = 'none' | 'pending' | 'collapsed';

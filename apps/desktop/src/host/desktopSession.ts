@@ -7078,7 +7078,8 @@ function mapCoreState(state: string): DesktopSnapshot['coreState'] {  if (
     state === 'unavailable' ||
     state === 'authentication_failed' ||
     state === 'incompatible' ||
-    state === 'database_failed'
+    state === 'database_failed' ||
+    state === 'start_failed'
   ) {
     return state;
   }

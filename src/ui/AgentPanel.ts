@@ -7204,6 +7204,8 @@ export function describeCoreUnavailableForBaat(status: CoreConnectionStatus | un
       return 'KarkeDikha Core is running an incompatible version. Use "KarkeDikha: Start or Reconnect KarkeDikha Core" to replace it, then try again.';
     case 'database_failed':
       return `KarkeDikha Core failed to start (${status.detail ?? 'database error'}). Use "KarkeDikha: Start or Reconnect KarkeDikha Core" or check the Core log, then try again.`;
+    case 'start_failed':
+      return `KarkeDikha Core failed to start (${status.detail ?? 'see the Core log'}). Use "KarkeDikha: Start or Reconnect KarkeDikha Core" or check the Core log, then try again.`;
     case 'unavailable':
       return `KarkeDikha Core could not be reached${status.detail ? ` (${status.detail})` : ''}. `
         + 'Use "KarkeDikha: Start or Reconnect KarkeDikha Core" to bring it back, then try again.';

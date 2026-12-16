@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { ensureCoreBundle } from './support/coreBundle';
+import { CORE_EXIT_DATABASE_FAILED } from '../shared/wireTypes';
 // Real Core processes start slower when the whole suite runs in parallel; the assertions are unchanged.
 vi.setConfig({ testTimeout: 60_000 });
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -96,6 +97,36 @@ describe('Core process (real spawn, real HTTP)', () => {
     const info = await infoRes.json();
     expect(info.instanceId).toBe(record.instanceId);
     expect(info.apiVersion).toBe(1);
+  });
+
+  it('exits with the database exit code, and only then, when its database cannot be opened', async () => {
+    const dataDir = makeDataDir();
+    fs.writeFileSync(path.join(dataDir, 'core.db'), 'this is not a database, it only has the name of one '.repeat(200));
+    const child = spawnCore(dataDir, 'integration-test-token');
+    let err = '';
+    child.stderr?.on('data', (d) => { err += String(d); });
+    const exitCode = await new Promise<number | null>((resolve) => child.once('exit', resolve));
+    expect(exitCode).toBe(CORE_EXIT_DATABASE_FAILED);
+    expect(CORE_EXIT_DATABASE_FAILED).not.toBe(1); // 1 is every other failed start, and Node's own uncaught-error exit
+    expect(err).toContain('database_failed');
+    expect(fs.existsSync(path.join(dataDir, 'core.lock'))).toBe(false);
+  });
+
+  it('settles its own port-registry record from "starting" to "healthy" once it serves', async () => {
+    const dataDir = makeDataDir();
+    spawnCore(dataDir, 'integration-test-token');
+    const record = await waitForDiscoveryRecord(dataDir);
+    const own = () => {
+      try {
+        const rows = JSON.parse(fs.readFileSync(path.join(dataDir, 'port-manager-registry.json'), 'utf8')) as Array<{ name: string; pid: number; status: string; lastHeartbeat: string | null }>;
+        return rows.filter((r) => r.name === 'karkeDikha-core');
+      } catch { return []; }
+    };
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline && own()[0]?.status !== 'healthy') await new Promise((r) => setTimeout(r, 100));
+    expect(own()).toHaveLength(1);
+    expect(own()[0]).toMatchObject({ pid: record.pid, status: 'healthy' });
+    expect(own()[0].lastHeartbeat).not.toBeNull();
   });
 
   it('a second process pointed at the same data dir does not bind its own port (loses the singleton race)', async () => {

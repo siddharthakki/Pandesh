@@ -422,6 +422,8 @@ function connectionBanner(connection: BoardSnapshot['connection']): string {
       return `<div class="banner error">Could not authenticate with KarkeDikha Core. ${escapeHtml(connection.detail ?? '')}</div>`;
     case 'database_failed':
       return `<div class="banner error">KarkeDikha Core database failed to start: ${escapeHtml(connection.detail ?? 'see Core logs')}</div>`;
+    case 'start_failed':
+      return `<div class="banner error">KarkeDikha Core failed to start. ${escapeHtml(connection.detail ?? 'See the Core log.')} <button id="restartCore" data-testid="restart-core-button">Start Core</button></div>`;
     default:
       return `<div class="banner error">KarkeDikha Core is unavailable. ${escapeHtml(connection.detail ?? '')} <button id="restartCore" data-testid="restart-core-button">Start Core</button></div>`;
   }
@@ -441,6 +443,7 @@ function connectionStateChip(connection: BoardSnapshot['connection']): string {
     incompatible: 'Incompatible',
     authentication_failed: 'Authentication Failed',
     database_failed: 'Database Failed',
+    start_failed: 'Start Failed',
     unavailable: 'Unavailable',
   };
   const label = labels[connection.state] ?? connection.state;
@@ -472,7 +475,7 @@ function renderBoardHtml(snapshot: BoardSnapshot, cspSource: string): string {
 .toolbar button.secondary,.toolbar select{background:var(--vscode-dropdown-background);color:var(--vscode-dropdown-foreground);border:1px solid var(--vscode-dropdown-border)}
 #connectionState.chip{font-weight:600}#connectionState.conn-connected{background:var(--vscode-testing-iconPassed,#2ea043);color:#fff}
 #connectionState.conn-reconnecting,#connectionState.conn-starting{background:var(--vscode-editorWarning-foreground,#cca700);color:#000}
-#connectionState.conn-incompatible,#connectionState.conn-authentication_failed,#connectionState.conn-database_failed,#connectionState.conn-unavailable{background:var(--vscode-errorForeground,#f14c4c);color:#fff}
+#connectionState.conn-incompatible,#connectionState.conn-authentication_failed,#connectionState.conn-database_failed,#connectionState.conn-start_failed,#connectionState.conn-unavailable{background:var(--vscode-errorForeground,#f14c4c);color:#fff}
 .meta{opacity:.72;margin-bottom:12px}
 .banner{border-radius:6px;padding:8px 12px;margin-bottom:10px}
 .banner.info{background:var(--vscode-editorInfo-background,transparent);border:1px solid var(--vscode-editorInfo-border,var(--vscode-panel-border))}

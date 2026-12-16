@@ -235,6 +235,12 @@ export type CoreErrorCode =
   | 'database_failed'
   | 'internal_error';
 
+/**
+ * The Core's exit code when it could not open its database. Any other non-zero exit during start is a start failure
+ * whose cause is in the Core log; a launcher must not call it a database failure.
+ */
+export const CORE_EXIT_DATABASE_FAILED = 3;
+
 export const IDEMPOTENCY_HEADER = 'idempotency-key';
 export const AUTH_HEADER = 'authorization';
 

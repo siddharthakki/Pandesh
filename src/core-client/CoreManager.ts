@@ -236,7 +236,7 @@ export class CoreManager implements vscode.Disposable {
    *
    * Deliberately narrow: only retries on 'unavailable' — a plausibly
    * transient condition (slow cold start, a dead/stale discovery record).
-   * 'authentication_failed', 'incompatible' and 'database_failed' are left
+   * 'authentication_failed', 'incompatible', 'database_failed' and 'start_failed' are left
    * alone: per M31 §5, a live Core that simply rejects this window's
    * credentials must never trigger spawning a second one, and retrying a
    * probe against the same wrong token or an incompatible/corrupt Core
