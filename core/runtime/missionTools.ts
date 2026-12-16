@@ -314,10 +314,24 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         if (!mission) return text(`NOT DONE: there is no mission "${wanted}".`, true);
       } else {
         const here = deps.conversationId ? listMissions(db, { conversationId: deps.conversationId, limit: 5 }) : [];
-        const all = listMissions(db, { limit: 5 });
-        mission = (action === 'continue' ? [...here, ...all].find((m) => RESUMABLE_MISSION_STATUSES.has(m.status)) : null)
-          ?? here.find((m) => m.status === 'running') ?? all.find((m) => m.status === 'running') ?? here[0] ?? all[0] ?? null;
-        if (!mission) return text('There are no missions yet: nothing is running in the background and none has run.');
+        const all = listMissions(db, { limit: 20 });
+        // Build 326 (audit C2): "continue" and "cancel" without an id act on a mission of THIS conversation only. Another
+        // conversation's mission is never resumed or stopped by a guess; the reply names it and asks for its id.
+        const changes = (action === 'continue' || action === 'cancel') && Boolean(deps.conversationId);
+        if (changes) {
+          const qualifies = (m: Mission) => (action === 'continue' ? RESUMABLE_MISSION_STATUSES.has(m.status) : m.status === 'running');
+          const elsewhere = all.find((m) => m.conversationId !== deps.conversationId && qualifies(m));
+          mission = here.find(qualifies) ?? null;
+          if (!mission && elsewhere) {
+            return text(`NOT DONE: there is no mission in this conversation to ${action}, but there is one in another conversation (${describeMission(db, elsewhere, 'line')}). Nothing was changed. To ${action} that one, give its mission id (${elsewhere.id}) or open that chat.`, true);
+          }
+          mission = mission ?? here.find((m) => m.status === 'running') ?? here[0] ?? null;
+          if (!mission) return text('There are no missions in this conversation: nothing is running in the background here and none has run.');
+        } else {
+          mission = (action === 'continue' ? [...here, ...all].find((m) => RESUMABLE_MISSION_STATUSES.has(m.status)) : null)
+            ?? here.find((m) => m.status === 'running') ?? all.find((m) => m.status === 'running') ?? here[0] ?? all[0] ?? null;
+          if (!mission) return text('There are no missions yet: nothing is running in the background and none has run.');
+        }
       }
       if (action === 'cancel') {
         if (mission.status !== 'running') return text(`Nothing to cancel: ${describeMission(db, mission, 'line')}.`);

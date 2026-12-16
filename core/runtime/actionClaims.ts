@@ -9,6 +9,10 @@
  * the action was not performed. It never calls a model and never executes anything.
  */
 
+import { isBookkeepingTool } from './bookkeepingTools';
+import { isConsequentialTool } from './turnOutcome';
+import { classifyEffect } from '../domain/toolJournal';
+
 export interface ActionClaimCategory {
   kind: string;
   /** What the claim is about (must appear in the same sentence as a completion verb). */
@@ -29,7 +33,22 @@ export interface ActionClaimCategory {
    * in mind" refers to this conversation, which the model does hold.
    */
   needsMemoryOperation?: boolean;
+  /**
+   * Build 326 (audit A2): stricter pools picked by what THIS sentence names. The first entry whose `when` matches (and no
+   * other entry's does) replaces `tools`: "I emailed Bob" needs an email tool, "I sent it to your phone" a phone tool.
+   */
+  toolsFor?: Array<{ when: RegExp; tools: RegExp }>;
+  /** Build 326: a predicate instead of a name pattern (the generic "I completed the tasks" claim). */
+  supports?: (tool: string) => boolean;
 }
+
+/**
+ * Build 326 (audit A2): who can send a message, by exact tool name or anchored family. Substring matching ("send", "post")
+ * let send_to_phone support "I emailed Bob" and any tool with "post" in its name support any send.
+ */
+const EMAIL_SEND_TOOLS = /^(?:gmail_send(?:_draft)?|email_send|send_(?:e-?mail|mail)|operate_send|operate_browser_send)$/i;
+const PHONE_SEND_TOOLS = /^(?:send_to_phone|whatsapp_send_message|send_whatsapp_message|jugaad_send|operate_send|operate_browser_send)$/i;
+const ANY_SEND_TOOLS = /^(?:gmail_send(?:_draft)?|email_send|send_(?:e-?mail|mail|to_phone|whatsapp_message|message|sms)|whatsapp_send_message|jugaad_send|github_comment_on_issue|operate_send|operate_browser_send|operator_use_send)$|^[a-z0-9]+(?:_[a-z0-9]+)*_(?:send|reply|forward|comment|post)(?:_[a-z0-9_]+)?$/i;
 
 /** A stored-instruction promise ("I've noted your instruction", "noted … and will …"): judged by the standing_note rule. */
 const STANDING_NOTE_CLAIM = /\bi(?:'ve|\s+have)\s+(?:(?:now|just|already|successfully)\s+)*noted\b[^.!?]{0,140}?\b(?:won't|will\s+not|will\s+never|from\s+now\s+on|going\s+forward|in\s+(?:the\s+)?future|future\s+\w+|next\s+time|again|and\s+(?:I\s+)?will\s+\w+)\b|\bi(?:'ve|\s+have)\s+(?:(?:now|just|already)\s+)*noted\s+your\s+(?:instruction|preference|request|choice)s?\b/i;
@@ -108,7 +127,12 @@ const CATEGORIES: ActionClaimCategory[] = [
     kind: 'message',
     object: /\b(?:e-?mails?|messages?|mail|repl(?:y|ies)|comments?|sms|text|it|them)\b/i,
     verbs: 'sent|emailed|forwarded|delivered|posted|replied|messaged|texted',
-    tools: /send|reply|comment|post|jugaad/i,
+    // Build 326: exact names / anchored families (see ANY_SEND_TOOLS); the sentence's channel narrows it (toolsFor).
+    tools: ANY_SEND_TOOLS,
+    toolsFor: [
+      { when: /\b(?:e-?mail(?:ed|s)?|gmail|mail(?:ed)?)\b/i, tools: EMAIL_SEND_TOOLS },
+      { when: /\b(?:phone|whats\s?app|sms|texted|text\s+message)\b/i, tools: PHONE_SEND_TOOLS },
+    ],
     label: 'message send',
   },
   {
@@ -320,6 +344,9 @@ const CATEGORIES: ActionClaimCategory[] = [
     object: /\b(?:commands?|actions?|steps?|tasks?|requests?|instructions?|changes?)\b/i,
     verbs: 'executed|carried out|completed|performed|applied|run|ran|done|finished',
     tools: /./,
+    // Build 326: "I completed the tasks" is a claim that something was DONE: a lookup or Pandesh's own bookkeeping
+    // (read_file, web_research, find_skill, update_plan) does not support it.
+    supports: (tool) => !isBookkeepingTool(tool) && (isConsequentialTool(tool) || classifyEffect(tool) !== 'read'),
     label: 'action',
   },
   {
@@ -357,6 +384,13 @@ const echo = (value: string): string => {
   return flat.length > MAX_ECHO ? `${flat.slice(0, MAX_ECHO)}…` : flat;
 };
 
+/** Whether a succeeded tool supports this category's claim in this sentence (the channel the sentence names narrows the pool). */
+function supportsClaim(category: ActionClaimCategory, sentence: string, tool: string): boolean {
+  if (category.supports) return category.supports(tool);
+  const named = category.toolsFor?.filter((entry) => entry.when.test(sentence)) ?? [];
+  return (named.length === 1 ? named[0].tools : category.tools).test(tool);
+}
+
 /** The first category whose completion claim in `sentence` is not supported by a succeeded tool, if any. */
 /** "I have not created the reminder": a denial is not a claim. Only the negated verb is removed, so a real claim in the same sentence still counts. */
 const NEGATED_DONE = /\b(?:not|never|n't|no)\s+(?:(?:yet|actually|really|successfully|even|been)\s+)*(?:\w+ed|set|made|sent|run|done|built|written|saved|put|begun)\b/gi;
@@ -380,7 +414,7 @@ export function unsupportedActionClaim(sentence: string, succeededTools: readonl
       if (options.testsVerified || succeededTools.includes('delegate_to_agent')) continue;
       return category;
     }
-    if (succeededTools.some((tool) => category.tools.test(tool))) continue;
+    if (succeededTools.some((tool) => supportsClaim(category, sentence, tool))) continue;
     if (category.kind === 'open' && succeededTools.includes('operate_open_app') && !OPENED_FILE.test(sentence)) continue;
     return category;
   }

@@ -13,12 +13,13 @@ import { classifyEffect } from '../domain/toolJournal';
 import { getSkillLearningMode, type SkillLearningMode } from '../domain/skillLearningMode';
 import { demoteLearned, generalizeRequest, learnedAttemptIds, listLearned, MAX_OFFERS, noteOffer, promoteLearned, saveLearned, type SaveResult, type WorkflowStep } from '../platform/skills/skillWorkflow';
 import { allSkillRecords, recordSkillUses, shouldDemote } from '../platform/skills/skillLedger';
+import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
 import { HELPER_TOOLS } from './missionRunner';
 import { isConsequentialTool } from './turnOutcome';
 import { getTurnReceipt, type TurnReceipt } from './turnReceipt';
 
 /** Tools that only help Pandesh work: never a step of a procedure. */
-export const NOT_A_STEP = new Set([...HELPER_TOOLS, 'update_plan', 'update_task_outcome', 'request_tools', 'capability_explain', 'declare_execution_plan', 'execution_plan_status', 'recall_execution', 'todo_write', 'mission_status']);
+export const NOT_A_STEP: ReadonlySet<string> = new Set([...HELPER_TOOLS, ...PLAN_RECORD_TOOL_NAMES]); // Build 326: shared lists (bookkeepingTools.ts)
 /**
  * Qualifying a procedure (review 2026-12-14, Q3: "remove three distinct tools as a mandatory condition"). A candidate must be
  * meaningfully complex (QUALIFY_SCORE: a look-up counts 1, a change 2, a rich tool such as an Office, ComfyUI, Blender or n8n
@@ -231,6 +232,11 @@ export interface SkillLifecycle {
   applied: string[];
   /** Per learned skill: how many of its steps the turn did, in order. */
   followed: Record<string, { matched: number; of: number }>;
+  /**
+   * Build 326 (audit B2): a learned skill that was both offered AND read in full but whose steps the turn did not follow
+   * (under APPLIED_SHARE). It is not "applied", yet it steered the model: if the turn ended FAILED it is a failure for it.
+   */
+  misled: string[];
 }
 
 /** How many of the wanted tools appear in the done list in the same order (greedy subsequence). */
@@ -255,6 +261,7 @@ export function skillLifecycle(input: { db: CoreDatabase; dataDir: string | unde
   const learned = new Map(listLearned(input.dataDir).filter((l) => l.location === 'skill').map((l) => [l.id, l.workflow] as const));
   const applied: string[] = [];
   const followed: SkillLifecycle['followed'] = {};
+  const misled: string[] = [];
   for (const id of new Set([...selected, ...read])) {
     const workflow = learned.get(id);
     if (workflow) {
@@ -265,19 +272,23 @@ export function skillLifecycle(input: { db: CoreDatabase; dataDir: string | unde
       const matched = orderedMatch(wanted, done);
       followed[id] = { matched, of: wanted.length };
       if (wanted.length && matched >= Math.max(1, Math.ceil(wanted.length * APPLIED_SHARE))) applied.push(id);
+      else if (selected.includes(id) && read.includes(id)) misled.push(id);
     } else if (read.includes(id)) {
       applied.push(id);
     }
   }
-  return { selected, read, applied, followed };
+  return { selected, read, applied, followed, misled };
 }
 
 /**
  * End of turn: write one ledger row per skill APPLIED (see skillLifecycle) with the turn's final state, then demote a learned
  * skill whose record is bad. Idempotent: a second call for the same attempt writes nothing.
  */
-export function settleSkillUses(input: { db: CoreDatabase; dataDir: string | undefined; skillIds: Iterable<string>; attemptId: string; state: string; now?: Date }): { written: number; demoted: string[] } {
-  const ids = [...new Set(input.skillIds)];
+export function settleSkillUses(input: { db: CoreDatabase; dataDir: string | undefined; skillIds: Iterable<string>; attemptId: string; state: string; now?: Date; /** Build 326 (audit B2): see SkillLifecycle.misled; recorded only when the turn ended FAILED. */ misled?: Iterable<string> }): { written: number; demoted: string[] } {
+  const applied = [...new Set(input.skillIds)];
+  // One row per skill per attempt (the ledger's primary key): a skill that was applied is never also counted as misled.
+  const misled = input.state === 'FAILED' ? [...new Set(input.misled ?? [])].filter((id) => !applied.includes(id)) : [];
+  const ids = [...applied, ...misled];
   const written = recordSkillUses(input.db, ids, input.attemptId, input.state, (input.now ?? new Date()).toISOString());
   const demoted: string[] = [];
   if (written > 0 && input.dataDir) {

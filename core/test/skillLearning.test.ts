@@ -362,6 +362,36 @@ describe('outcome ledger', () => {
     const changesOnly = turn('x y z', [['search_files', 'succeeded', 'read'], ['write_file'], ['read_file', 'succeeded', 'read'], ['copy_file']]);
     expect(skillLifecycle({ db, dataDir: dir, attemptId: changesOnly.attemptId, selected: [id], read: [] })).toMatchObject({ applied: [id], followed: { [id]: { matched: 2, of: 2 } } });
   });
+  it('Build 326 (audit B2): a learned skill that was offered AND read but not followed, in a FAILED turn, is a recorded failure (once per attempt) and can be demoted', async () => {
+    const t0 = turn(REQ, THREE); const out = learn(t0.attemptId);
+    await acceptPromotion({ db, dataDir: dir, id: out.save!.id });
+    const id = out.save!.id;
+    const settle = (attemptId: string, state: string, lc: ReturnType<typeof skillLifecycle>) => settleSkillUses({ db, dataDir: dir, skillIds: lc.applied, attemptId, state, misled: lc.misled });
+    // Offered and read, but the turn did something else and ended FAILED.
+    const a = turn('x y z', [['search_files', 'succeeded', 'read']]);
+    const la = skillLifecycle({ db, dataDir: dir, attemptId: a.attemptId, selected: [id], read: [id] });
+    expect(la).toMatchObject({ applied: [], misled: [id] });
+    expect(settle(a.attemptId, 'FAILED', la).written).toBe(1);
+    expect(skillRecord(db, id)).toMatchObject({ failures: 1, uses: 1 });
+    // Idempotent: settling the same attempt again writes nothing.
+    expect(settle(a.attemptId, 'FAILED', la).written).toBe(0);
+    expect(skillRecord(db, id).uses).toBe(1);
+    // Only offered (never read): no row. A turn that did not end FAILED: no row. Followed in order: applied, not misled.
+    const b = turn('x y z', [['search_files', 'succeeded', 'read']]);
+    const lb = skillLifecycle({ db, dataDir: dir, attemptId: b.attemptId, selected: [id], read: [] });
+    expect(lb.misled).toEqual([]);
+    const lbRead = skillLifecycle({ db, dataDir: dir, attemptId: b.attemptId, selected: [id], read: [id] });
+    expect(settle(b.attemptId, 'UNVERIFIED', lbRead).written).toBe(0);
+    expect(settle(b.attemptId, 'VERIFIED', lbRead).written).toBe(0);
+    const followed = turn('x y z', [['write_file'], ['copy_file']]);
+    const lf = skillLifecycle({ db, dataDir: dir, attemptId: followed.attemptId, selected: [id], read: [id] });
+    expect(lf).toMatchObject({ applied: [id], misled: [] });
+    // A second misleading FAILED turn reaches the demotion rule (two failures, more than successes).
+    const c = turn('x y z', [['search_files', 'succeeded', 'read']]);
+    const lc = skillLifecycle({ db, dataDir: dir, attemptId: c.attemptId, selected: [id], read: [id] });
+    expect(settle(c.attemptId, 'FAILED', lc).demoted).toEqual([id]);
+    expect(fs.existsSync(path.join(dir, 'skills', id))).toBe(false);
+  });
   it('REVIEW 2026-12-14: consecutive calls of one tool with different arguments are separate steps; an exact retry is one', () => {
     const rows = [
       { toolName: 'write_file', status: 'succeeded', effect: 'created', argsJson: '{"filePath":"a"}', agentId: null },

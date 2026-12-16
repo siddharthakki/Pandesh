@@ -165,6 +165,21 @@ export interface OpenCodeRunContext {
   fenceToken: string;
   signal?: AbortSignal;
   manageAttemptLifecycle?: boolean;
+  /**
+   * Build 326 (audit C4): set by a caller that combined the user's signal with a time budget. When the signal aborted because
+   * the budget ended the worker (not because the user pressed Stop), the result says it TIMED OUT after N minutes.
+   */
+  budget?: { minutes: number; expired: () => boolean };
+}
+
+/** The one place the wording for a stopped worker is decided: a user's Stop and a spent time budget are different things. */
+export function stoppedWorkerReply(kept: number, budget?: { minutes: number; expired: () => boolean }): string {
+  if (budget?.expired()) {
+    return kept > 0
+      ? `TIMED OUT after ${budget.minutes} minutes (the time budget for this worker ended; you did not stop it). ${kept} file(s) written before it ended were kept.`
+      : `TIMED OUT after ${budget.minutes} minutes (the time budget for this worker ended; you did not stop it). No files had been written.`;
+  }
+  return kept > 0 ? `Stopped. ${kept} file(s) written before the stop were kept.` : 'Stopped before any files were written.';
 }
 
 export class OpenCodeEngine {
@@ -627,9 +642,7 @@ export class OpenCodeEngine {
       }, actor);
       return {
         success: false,
-        reply: modifiedFiles.length > 0
-          ? `Stopped. ${modifiedFiles.length} file(s) written before the stop were kept.`
-          : 'Stopped before any files were written.',
+        reply: stoppedWorkerReply(modifiedFiles.length, ctx.budget),
         modifiedFiles,
         toolCalls: toolCallsRecorded,
         metrics: { totalMs },

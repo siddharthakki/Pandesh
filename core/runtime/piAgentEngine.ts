@@ -133,6 +133,7 @@ import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { freePandeshModelsOnOtherEngines, noteUnloadedByPandesh, otherLiveAttemptExists, parkedReleaseDecision } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
+import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
@@ -1082,7 +1083,9 @@ export function isWebOrBrowserTask(message: string, calls: Array<{ tool: string 
 
 /** Browser steps that stay inside the page: nothing is sent anywhere (browser_submit is the step that sends). */
 export const IN_PAGE_BROWSER_STEP = /^browser_(?:fill|click|scroll|stop|decline_cookies)$/;
-export const LOOKUP_ONLY_TOOL =/^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|verify_web_artifact|calculate|resolve_time|get_system_info|update_task_outcome|update_plan|declare_execution_plan|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/;
+// Build 326 (audit A4): the shared bookkeeping predicate is part of "lookup only" (find_skill, read_skill, capability_explain,
+// provider_readiness, recall_execution, todo_write ...), so a request for action answered with only those is advice, not work.
+export const LOOKUP_ONLY_TOOL = new RegExp(`${/^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|verify_web_artifact|calculate|resolve_time|get_system_info|update_task_outcome|update_plan|declare_execution_plan|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/.source}|^(?:${[...SELF_LOOKUP_TOOL_NAMES, ...PLAN_RECORD_TOOL_NAMES].join('|')})$`);
 
 /**
  * A reply that ends by asking the user something is waiting for them, not a failure. A clarifying question also counts
@@ -5241,7 +5244,10 @@ ${String(args.objective ?? '').slice(0, 600)}`,
             fenceToken,
             signal: opencodeSignal,
             manageAttemptLifecycle: false,
+            // Build 326 (audit C4): the budget ending the worker is a timeout, not the user's Stop.
+            budget: { minutes: Math.round(OPENCODE_BUDGET_MS / 60_000), expired: () => budget.aborted && !signal?.aborted },
           });
+          const budgetEnded = budget.aborted && !signal?.aborted;
           if (budget.aborted && !signal?.aborted) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'opencode_budget_exceeded', { budgetMs: OPENCODE_BUDGET_MS }, actor);
           }
@@ -5272,7 +5278,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           // delegation did not do the work: a failed call, so neither the reply nor the claim guard can treat it as done.
           if (delegationChangedNothing(verification) && !signal?.aborted) {
             return {
-              content: [{ type: 'text', text: `NOT DONE: OpenCode finished, but no file in ${targetDir} was created, changed or deleted. Its own text below is not a result (it may describe or print a file it never wrote). Tell the user plainly that nothing was created; do not say a file exists, and do not give its path as if it existed. You may offer to try again (for example with write_file for a single file).\n\nOpenCode's text (unverified):\n${String(result.reply ?? '').slice(0, 1_500)}\n\n${report}` }],
+              content: [{ type: 'text', text: `NOT DONE: ${budgetEnded ? `OpenCode TIMED OUT after ${Math.round(OPENCODE_BUDGET_MS / 60_000)} minutes (its time budget ended it; the user did not stop it), and` : 'OpenCode finished, but'} no file in ${targetDir} was created, changed or deleted. Its own text below is not a result (it may describe or print a file it never wrote). Tell the user plainly that nothing was created; do not say a file exists, and do not give its path as if it existed. You may offer to try again (for example with write_file for a single file).\n\nOpenCode's text (unverified):\n${String(result.reply ?? '').slice(0, 1_500)}\n\n${report}` }],
               details: { ...result, success: false, activity: { kind: 'code', title: `OpenCode: ${String(args.objective).slice(0, 120)}`, excerpt: 'No file was created, changed or deleted.' } },
               isError: true,
             };
@@ -10059,7 +10065,7 @@ ${screenCorrection}`;
           const lifecycle = skillLifecycle({ db, dataDir: ctx.dataDir, attemptId, selected: skillsUsedThisTurn, read: skillsReadThisTurn });
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_lifecycle', { ...lifecycle, state: receipt.state }, actor);
           appliedSkillIds = lifecycle.applied;
-          const settled = settleSkillUses({ db, dataDir: ctx.dataDir, skillIds: lifecycle.applied, attemptId, state: receipt.state });
+          const settled = settleSkillUses({ db, dataDir: ctx.dataDir, skillIds: lifecycle.applied, attemptId, state: receipt.state, misled: lifecycle.misled });
           if (settled.written) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_uses_recorded', { skills: lifecycle.applied, state: receipt.state, demoted: settled.demoted }, actor);
         }
         const learned = learnFromAttempt({
