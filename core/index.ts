@@ -34,7 +34,7 @@ import { createPortManagementCapabilityAdapter } from './runtime/portManagementC
 import { createIntelligenceScoutCapabilityAdapter } from './runtime/intelligenceScoutCapability';
 import { createIntelligenceScout, type IntelligenceScout } from './runtime/intelligenceScout';
 import { createComputerUseCapabilityAdapter } from './runtime/computerUseCapability';
-import { createOperatorCapabilityAdapter } from './runtime/operatorCapability';
+import { createOperatorCapabilityAdapter, stopIdleDriverClients } from './runtime/operatorCapability';
 import { createLocalVisionInspector } from './runtime/localVisionInspector';
 import { createHermesSkillCapabilityAdapter } from './runtime/hermesSkillCapability';
 import { createBotCapabilityAdapter } from './runtime/bots/botCapability';
@@ -803,6 +803,14 @@ async function main(): Promise<void> {
     wsHandle.close();
     await companion.close().catch(() => undefined);
     await closeAllBrowserSessions();
+    // This Core's own operation-driver children: only this process can talk to them, so they are ended here when
+    // they are idle (work was drained above). A busy or starting one is left and named.
+    try {
+      const drivers = stopIdleDriverClients();
+      if (drivers.stopped > 0 || drivers.left.length > 0) redactedLog(`shutdown: operation driver: ${drivers.stopped} stopped${drivers.left.length ? `, left running: ${drivers.left.join('; ')}` : ''}`);
+    } catch (err) {
+      redactedLog(`shutdown: operation driver could not be stopped: ${err instanceof Error ? err.message : String(err)}`);
+    }
     // Session services are reported, not stopped: none of them offers a "stop if idle" operation yet, and a forced
     // stop could end work Pandesh cannot see. The next Core of this profile takes them over at boot. The manager from
     // boot is reused: making one reconciles and writes the registry, and this is a read.

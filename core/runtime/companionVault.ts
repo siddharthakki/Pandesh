@@ -13,6 +13,7 @@
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../platform/renameRetry';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { deviceKeyPurpose, type CompanionKeySealer } from '../domain/companionSync';
@@ -63,7 +64,7 @@ export class CompanionVault implements CompanionKeySealer {
     fs.mkdirSync(this.dataDir, { recursive: true });
     const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({ v: 1, protector: this.protector.kind, blob: blob.toString('base64'), createdAt: new Date().toISOString() }, null, 2), { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmp, file);
+    renameWithRetrySync(tmp, file);
     this.key = key;
   }
 
@@ -109,7 +110,7 @@ export class CompanionVault implements CompanionKeySealer {
     const id = createSelfSignedIdentity(commonName);
     const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({ v: 1, certPem: id.certPem, keySealed: this.seal(Buffer.from(id.keyPem, 'utf8'), 'companion-tls-key'), fingerprint: id.fingerprint, createdAt: new Date().toISOString() }, null, 2), { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmp, file);
+    renameWithRetrySync(tmp, file);
     this.tls = id;
     return id;
   }

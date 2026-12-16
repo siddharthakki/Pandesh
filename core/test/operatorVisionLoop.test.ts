@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createOperatorCapabilityAdapter, elementAtPoint, freshDocumentTitle, routineStepRefusal, stepsOf, describeStep } from '../runtime/operatorCapability';
 import { changedBox, checkLooksLike, changedFraction, cropImage, decodePng, encodePng, enlargeImage, locateTarget, parseJsonObject, shrinkImage, type Rgba } from '../runtime/visualTarget';
 import type { ImageInspector } from '../runtime/localVisionInspector';
+import { foundControlRefusal } from '../runtime/operatorControl';
 
 /** A white picture with coloured squares: [x, y, size, [r, g, b]]. */
 function picture(w: number, h: number, squares: Array<[number, number, number, [number, number, number]]>): Rgba {
@@ -162,7 +163,7 @@ describe('steps described by their look', () => {
  * A fake cua-driver for one app window (pid 5150, window 88, 800x600 at screen 100,50). Its captures are real PNG files: a red
  * square at (400, 300) before the click; after a click the square turns blue (or, with opts.dialog, a dialog window opens).
  */
-function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: boolean; ignoresBackground?: boolean; uiaButton?: boolean } = {}) {
+function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: boolean; ignoresBackground?: boolean; uiaButton?: boolean; uiaLabel?: string } = {}) {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const win = { window_id: 88, pid: 5150, app_name: 'CustomApp.exe', title: 'Untitled - CustomApp', z_index: 3, bounds: { x: 100, y: 50, width: 800, height: 600 } };
   const dlg = { window_id: 99, pid: 5150, app_name: 'CustomApp.exe', title: 'CustomApp', z_index: 5, bounds: { x: 300, y: 200, width: 300, height: 150 } };
@@ -185,7 +186,7 @@ function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: 
           fs.writeFileSync(args.screenshot_out_file, encodePng(pic));
           return { text: '', structured: { screenshot_width: pic.width, screenshot_height: pic.height, window_bounds: Number(args.window_id) === 99 ? dlg.bounds : win.bounds, capture_id: `cap${calls.length}` }, isError: false };
         }
-        if (args.tree_format === 'elements' && opts.uiaButton) return { text: '', structured: { elements: [{ role: 'Button', frame: { x: 490, y: 340, w: 20, h: 20 }, element_token: 's00000009:4' }] }, isError: false };
+        if (args.tree_format === 'elements' && (opts.uiaButton || opts.uiaLabel)) return { text: '', structured: { elements: [{ role: 'Button', ...(opts.uiaLabel ? { label: opts.uiaLabel } : {}), frame: { x: 490, y: 340, w: 20, h: 20 }, element_token: 's00000009:4' }] }, isError: false };
         return { text: '', structured: { tree_markdown: Number(args.window_id) === 99 ? '- Window "CustomApp"' : '- Window "Untitled - CustomApp"\n  - Pane' }, isError: false };
       }
       if (name === 'run_steps') {
@@ -272,6 +273,44 @@ describe('operate_act: capture, look, click inside the authorized window, look a
     expect(r.status).toBe('failed');
     expect(r.output).toMatch(/operate_send/);
     expect(clicks(d)).toHaveLength(0);
+  });
+
+  // Build 326 (computer-use audit 2026-12-16, defect 9): "click the left button" can land on "Don't save" after the card.
+  // What was FOUND (the vision model's words, the UI Automation label) gets the discard / exit refusal, in both modes.
+  it('a found "Don\'t save" / Discard / Exit / Close all is never clicked, in operate_act and in operate_send', async () => {
+    for (const what of ["the Don't save button", 'Discard changes', 'Exit', 'Close all']) {
+      for (const tool of ['operate_act', 'operate_send'] as const) {
+        const { a, d } = await opened({}, redFinder({ what }));
+        const r = await a.run(call(tool, { app: 'customapp', ...(tool === 'operate_send' ? { summary: 'x' } : {}), steps: [{ action: 'click', look: 'the left button' }] }), ctx);
+        expect(r.status, `${tool} ${what}`).toBe('failed');
+        expect(r.output, `${tool} ${what}`).toMatch(/Pandesh never does|which Pandesh never does/);
+        expect(r.output).toMatch(/Nothing was clicked/);
+        expect(clicks(d), `${tool} ${what}`).toHaveLength(0);
+        expect(d.calls.filter((c) => c.name === 'run_steps' && JSON.stringify(c.args).includes('element_token'))).toHaveLength(0);
+      }
+    }
+  });
+
+  it('a found UI Automation control labelled Discard / Exit is never clicked either (the label, not the vision text)', async () => {
+    for (const uiaLabel of ['Discard changes', 'Exit']) {
+      const { a, d } = await opened({ uiaLabel }, redFinder({ what: 'a red square' }));
+      const r = await a.run(call('operate_send', { app: 'customapp', summary: 'x', steps: [{ action: 'click', look: 'the red square' }] }), ctx);
+      expect(r.status, uiaLabel).toBe('failed');
+      expect(r.output, uiaLabel).toMatch(new RegExp(`the control at that point is "${uiaLabel}"`));
+      expect(d.calls.filter((c) => c.name === 'run_steps' && (JSON.stringify(c.args).includes('element_token') || (c.args.steps as Array<{ args: Record<string, unknown> }>)[0]?.args.x !== undefined))).toHaveLength(0);
+    }
+    // The same red square under a harmless label is still clicked.
+    const { a, d } = await opened({ uiaLabel: 'Colour 1' }, redFinder({ what: 'a red square' }));
+    expect((await a.run(call('operate_send', { app: 'customapp', summary: 'x', steps: [{ action: 'click', look: 'the red square' }] }), ctx)).status).toBe('succeeded');
+    expect(d.calls.some((c) => c.name === 'run_steps' && JSON.stringify(c.args).includes('element_token'))).toBe(true);
+  });
+
+  it('foundControlRefusal: the refusal of the written step, applied to a found description', () => {
+    expect(foundControlRefusal('the "Exit" button')).toMatch(/closes every window/);
+    expect(foundControlRefusal('Exit without saving')).toMatch(/throw away unsaved work/);
+    expect(foundControlRefusal('Exit full screen')).toBeNull();
+    expect(foundControlRefusal('a red square')).toBeNull();
+    expect(foundControlRefusal(undefined)).toBeNull();
   });
 
   it('a named click UI Automation cannot find is looked for in the window', async () => {

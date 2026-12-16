@@ -159,6 +159,10 @@ export class CoreApiError extends Error {
   }
 }
 
+/** Replay after a reconnect: events per page, and the most pages one replay may read (a bounded catch-up, not an unbounded loop). */
+export const REPLAY_PAGE_SIZE = 200;
+export const REPLAY_MAX_PAGES = 50;
+
 /**
  * Production Core client: real HTTP requests, a real authenticated
  * WebSocket connection with bounded exponential-backoff reconnect and
@@ -385,26 +389,31 @@ export class CoreClient {
     this.options.onRuntimeEvent?.(event);
   }
 
+  /**
+   * Build 326: replay pages until a page comes back with fewer events than the page size (a gap longer than one page used to
+   * be lost for good, and a missed terminal event left the run showing as running). Bounded: a hard page cap, and it stops
+   * at the first failure or when a page does not move the sequence forward.
+   */
   private async replayMissedEvents(): Promise<void> {
-    try {
-      const result = await this.request<{ events: StoryEventRecord[] }>('/v1/events', {
-        query: { after: this.lastSeenSequence, limit: 200 },
-      });
-      for (const event of result.events) this.ingestEvent(event);
-    } catch {
-      // Replay failure isn't fatal — the WS stream will keep delivering new events; a future
-      // reconnect will try replay again from wherever lastSeenSequence has advanced to.
-    }
+    await this.replayPages('/v1/events', () => this.lastSeenSequence, (events) => { for (const event of events as StoryEventRecord[]) this.ingestEvent(event); });
   }
 
   private async replayMissedRuntimeEvents(): Promise<void> {
+    await this.replayPages('/v1/runtime-events', () => this.lastSeenRuntimeSequence, (events) => { for (const event of events as RuntimeEventRecord[]) this.ingestRuntimeEvent(event); });
+  }
+
+  private async replayPages(path: string, position: () => number, ingest: (events: unknown[]) => void): Promise<void> {
     try {
-      const result = await this.request<{ events: RuntimeEventRecord[] }>('/v1/runtime-events', {
-        query: { after: this.lastSeenRuntimeSequence, limit: 200 },
-      });
-      for (const event of result.events) this.ingestRuntimeEvent(event);
+      for (let page = 0; page < REPLAY_MAX_PAGES; page++) {
+        const before = position();
+        const result = await this.request<{ events: unknown[] }>(path, { query: { after: before, limit: REPLAY_PAGE_SIZE } });
+        const events = result.events ?? [];
+        ingest(events);
+        if (events.length < REPLAY_PAGE_SIZE || position() <= before) return;
+      }
     } catch {
-      // Same non-fatal contract as replayMissedEvents.
+      // Replay failure isn't fatal — the WS stream will keep delivering new events; a future
+      // reconnect will try replay again from wherever the last seen sequence has advanced to.
     }
   }
 

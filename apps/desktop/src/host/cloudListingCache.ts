@@ -10,6 +10,7 @@
  * it, so the interface can say how old the list is.
  */
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../../../../core/platform/renameRetry';
 import * as path from 'node:path';
 import type { DesktopCloudModelListing } from '../ipc';
 import { CLOUD_PROVIDER_ID_PATTERN } from './cloudProviderSettings';
@@ -48,7 +49,7 @@ export function saveCloudListings(dataDir: string, listings: ReadonlyMap<string,
   fs.mkdirSync(dataDir, { recursive: true });
   const tmp = `${cloudListingsPath(dataDir)}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify({ schemaVersion: 1, listings: good }, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, cloudListingsPath(dataDir));
+  renameWithRetrySync(tmp, cloudListingsPath(dataDir));
 }
 
 /** True when there is no successful listing, or it was checked longer ago than `maxAgeMs`. */

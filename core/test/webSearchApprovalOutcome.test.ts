@@ -23,7 +23,7 @@ import { createRequest } from '../domain/requests';
 import { createAttempt, getAttempt, transitionAttempt } from '../domain/attempts';
 import { createApproval, expireApproval, getApproval, listApprovalsForAttempt } from '../domain/approvals';
 import { acquireFence } from '../domain/fence';
-import { describeUnansweredApproval, type PiToolApprovalOutcome } from '../runtime/piAgentEngine';
+import { describeUnansweredApproval, searchRootRefusedBefore, unansweredEnding, type PiToolApprovalOutcome } from '../runtime/piAgentEngine';
 
 let dir: string;
 let db: CoreDatabase;
@@ -169,5 +169,43 @@ describe('a refusal of web access holds for the rest of the task', () => {
     // agent_reach and the offer search behind advance_wish follow the same rule.
     expect(engine.indexOf('if (agentReachDeclined) {')).toBeLessThan(engine.indexOf('if (!agentReachApproved) {'));
     expect(engine).toContain('if (webResearchDeclined) return { approved: false, message: describeRepeatedWebAccessRequest() };');
+  });
+});
+
+describe('Build 326: how an unanswered approval really ended', () => {
+  it('a superseded request is worded as replaced, a stopped turn as stopped, never as "no answer was recorded"', () => {
+    const superseded = describeUnansweredApproval({ outcome: 'timed_out', ended: 'superseded' });
+    expect(superseded).toMatch(/replaced by a newer request/i);
+    expect(superseded).toMatch(/nothing was searched/i);
+    expect(superseded).not.toMatch(/no answer/i);
+    const stopped = describeUnansweredApproval({ outcome: 'timed_out', ended: 'stopped' });
+    expect(stopped).toMatch(/the turn was stopped/i);
+    expect(stopped).not.toMatch(/no answer/i);
+    expect(unansweredEnding(undefined, 'no answer to the approval request was recorded')).toBe('no answer to the approval request was recorded');
+  });
+
+  it('the tool-approval wait reports superseded or stopped from the card status and the abort signal', () => {
+    const engine = fs.readFileSync(path.join(__dirname, '../runtime/piAgentEngine.ts'), 'utf8');
+    expect(engine).toContain("current.status === 'superseded' ? 'superseded' : signal?.aborted ? 'stopped' : undefined");
+  });
+});
+
+describe('Build 326: a search-permission refusal stands for its own folder only', () => {
+  const rejected = (roots: string[]) => ({ status: 'rejected', summary: { toolName: 'request_search_permission', proposedRoots: roots } });
+  const root = path.resolve(os.tmpdir(), 'kkd-search-root');
+
+  it('still denies the same folder and a folder inside it', () => {
+    expect(searchRootRefusedBefore([root], [rejected([root])])).toBe(true);
+    expect(searchRootRefusedBefore([path.join(root, 'sub', 'deeper')], [rejected([root])])).toBe(true);
+  });
+
+  it('does not deny a different folder, or a sibling that only shares a name prefix', () => {
+    expect(searchRootRefusedBefore([path.resolve(os.tmpdir(), 'kkd-other-root')], [rejected([root])])).toBe(false);
+    expect(searchRootRefusedBefore([`${root}-two`], [rejected([root])])).toBe(false);
+  });
+
+  it('ignores approvals that were not refusals of a search permission', () => {
+    expect(searchRootRefusedBefore([root], [{ status: 'approved', summary: { toolName: 'request_search_permission', proposedRoots: [root] } }])).toBe(false);
+    expect(searchRootRefusedBefore([root], [{ status: 'rejected', summary: { toolName: 'write_file' } }])).toBe(false);
   });
 });

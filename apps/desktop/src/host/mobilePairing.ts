@@ -13,6 +13,7 @@
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../../../../core/platform/renameRetry';
 import * as path from 'node:path';
 
 /** No 0/O or 1/I. 32 symbols, so one random byte modulo 32 is unbiased (256 = 8 × 32). */
@@ -277,7 +278,7 @@ export class PairingStore {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-      fs.renameSync(tmp, this.file);
+      renameWithRetrySync(tmp, this.file);
     } catch {
       // A read-only profile keeps working from memory; pairing just does not survive a restart.
     }

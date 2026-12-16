@@ -867,7 +867,7 @@ export interface CapabilityActionRestoreEntry {
   /** The approval's frozen proposal-time presentation (see `ApprovalRecord`). */
   presentation: Record<string, unknown> | null;
   /** `outcome_unknown`: approved and started, but whether it ran is not known (Build 236). */
-  outcome: 'pending' | 'approved' | 'rejected' | 'succeeded' | 'failed' | 'cancelled' | 'outcome_unknown';
+  outcome: 'pending' | 'approved' | 'rejected' | 'expired' | 'superseded' | 'succeeded' | 'failed' | 'cancelled' | 'outcome_unknown';
   invocation: { id: string; status: ToolInvocationStatus; evidence: Record<string, unknown>; exitCode: number | null } | null;
   /** The specialist agent that asked, or null when Pandesh itself asked. Absent from Cores before Build 161. */
   requestedBy?: { agentId: string; agentName: string } | null;

@@ -19,6 +19,7 @@
 import { execFile } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes, scrypt as scryptCb, timingSafeEqual, createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../../../../core/platform/renameRetry';
 import * as path from 'node:path';
 import type { SecretBox } from './openRouterCredential';
 import { CLOUD_PROVIDER_ID_PATTERN, cloudProviderKeyPath, maskedKeyHint } from './cloudProviderSettings';
@@ -311,7 +312,7 @@ export async function writeEncryptedBackup(file: string, passphrase: string, ent
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(doc, null, 1), { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  renameWithRetrySync(tmp, file);
 }
 
 export async function readEncryptedBackup(file: string, passphrase: string): Promise<BackupEntry[]> {

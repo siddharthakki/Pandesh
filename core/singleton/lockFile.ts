@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { RENAME_ATTEMPTS, RENAME_WAIT_MS, TRANSIENT_RENAME_CODES } from '../discovery/record';
+import { renameWithRetrySync } from '../platform/renameRetry';
 
 export interface LockRecord {
   instanceId: string;
@@ -75,18 +75,11 @@ export function writeLockFileAtomic(lockFilePath: string, record: LockRecord, io
   const dir = path.dirname(lockFilePath);
   const tmpPath = path.join(dir, `.core.lock.${process.pid}.${Date.now()}.tmp`);
   fs.writeFileSync(tmpPath, JSON.stringify(record), { mode: 0o600 });
-  for (let attempt = 1; ; attempt++) {
-    try {
-      io.rename(tmpPath, lockFilePath);
-      return;
-    } catch (err) {
-      const transient = io.retryRename && TRANSIENT_RENAME_CODES.has((err as NodeJS.ErrnoException).code ?? '');
-      if (!transient || attempt >= RENAME_ATTEMPTS) {
-        try { io.unlink(tmpPath); } catch { /* the rename's error is the one to report */ }
-        throw err;
-      }
-      io.waitSync(RENAME_WAIT_MS);
-    }
+  try {
+    renameWithRetrySync(tmpPath, lockFilePath, io);
+  } catch (err) {
+    try { io.unlink(tmpPath); } catch { /* the rename's error is the one to report */ }
+    throw err;
   }
 }
 

@@ -22,7 +22,7 @@ export function selectActionableApproval(
   return actions.find((action) => action.actionable && action.status === 'pending') ?? null;
 }
 
-export function toDesktopApprovalCard(action: CapabilityActionRestoreEntry): DesktopApprovalCard {
+export function toDesktopApprovalCard(action: CapabilityActionRestoreEntry, conversationId?: string | null): DesktopApprovalCard {
   return {
     approvalId: action.approvalId,
     gate: action.kind,
@@ -31,6 +31,8 @@ export function toDesktopApprovalCard(action: CapabilityActionRestoreEntry): Des
     scope: `${action.requestedBy ? `${action.requestedBy.agentName} agent asks: ` : ''}${scopeSummary(action)}`,
     paths: affectedPaths(action),
     detail: scopeDetail(action),
+    // Build 326: which conversation the card belongs to (the one Core listed it under).
+    ...(conversationId ? { conversationId } : {}),
   };
 }
 

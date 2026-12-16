@@ -89,6 +89,13 @@ export interface FrozenPermission {
 }
 
 const ASK: FrozenPermission = { mode: 'ask', authorizationIds: [], conversationId: null, frozenAt: '' };
+/** Build 326: what a turn gets when its frozen context exists but cannot be read: nothing mutating runs. */
+const UNREADABLE_CONTEXT_PERMISSION: FrozenPermission = { mode: 'plan', authorizationIds: [], conversationId: null, frozenAt: '' };
+
+/** True only for "this identity has no frozen context at all" (a capability anchor, a routine); any other failure is a real fault. */
+function isContextMissing(err: unknown): boolean {
+  return err instanceof CoreError && err.code === 'context_missing';
+}
 
 // ------------------------------------------------------------------ mode per conversation
 
@@ -592,6 +599,56 @@ function withoutLocalInstalls(command: string, where: string | null | undefined)
   return kept.join(' ; ');
 }
 
+/** An optional shell wrapper (cmd /c, powershell -Command) and quote or call operator before the command's own verb. */
+const VERB_PREFIX = /^(?:(?:cmd(?:\.exe)?\s+\/[ck]|(?:powershell|pwsh)(?:\.exe)?(?:\s+-\w+)*?\s+-c(?:ommand)?)\s+)?["']?(?:&\s*)?/i;
+const ABSOLUTE_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+
+function commandTokens(segment: string): string[] {
+  return [...segment.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+}
+
+/** A path that is clearly absolute (drive or UNC) and not inside the folder the command runs in. Relative paths are never judged here. */
+function absoluteOutside(target: string, where: string | null | undefined): boolean {
+  const t = target.replace(/^["']|["']$/g, '');
+  if (!ABSOLUTE_PATH.test(t)) return false;
+  if (!where) return true;
+  return !underPath(canonicalPathSpelling(t), canonicalPathSpelling(where));
+}
+
+/**
+ * Build 326 (audit A8): command text an Auto folder must still ask about because it can destroy or move work, matched on the
+ * command's own verb (not on a word in an argument). Not a parser: the first word of each ;/&/| segment, plus a redirect or
+ * a write verb whose target is clearly an absolute path outside the folder. Deletes and git reset/clean are covered by the
+ * ordinary delete pattern in folderAutoEscalation.
+ */
+export function commandChangesOrMovesWork(command: string, where?: string | null): string | null {
+  for (const raw of command.split(/[;&|\n]+/)) {
+    const seg = raw.trim();
+    if (!seg) continue;
+    const verbText = seg.replace(VERB_PREFIX, '');
+    if (/^git\s+restore(?:\s|$)/i.test(verbText)) return 'git restore discards uncommitted changes';
+    if (/^git\s+checkout\s+(?:\.|--)(?:\s|$)/i.test(verbText)) return 'git checkout . or -- discards uncommitted changes';
+    if (/^robocopy\s/i.test(verbText) && /\s\/(?:mir|purge)(?:\s|$)/i.test(verbText)) return 'robocopy /mir or /purge deletes files in the destination';
+    if (/^(?:move-item|move|mv|mi)(?:\s|$)/i.test(verbText)) return 'moving files can displace or overwrite work';
+    for (const m of seg.matchAll(/(?<![>\d])\d?>>?\s*(?:"([^"]+)"|'([^']+)'|(\S+))/g)) {
+      if (absoluteOutside(m[1] ?? m[2] ?? m[3], where)) return 'writing to a path outside the folder';
+    }
+    const verb = /^(copy-item|copy|cp|xcopy|set-content|add-content|out-file)(?:\s|$)/i.exec(verbText)?.[1]?.toLowerCase();
+    if (!verb) continue;
+    const args = commandTokens(verbText).slice(1);
+    if (verb === 'set-content' || verb === 'add-content' || verb === 'out-file') {
+      if (args.some((a) => absoluteOutside(a, where))) return 'writing to a path outside the folder';
+      continue;
+    }
+    // copy family: only the destination counts (copying a file IN from elsewhere is fine).
+    const dest = args.findIndex((a) => /^-destination$/i.test(a));
+    const positional = args.filter((a) => (verb === 'copy' || verb === 'xcopy' ? !/^\/[A-Za-z?]+(?::\S*)?$/.test(a) : !a.startsWith('-')));
+    const target = dest >= 0 ? args[dest + 1] : positional[positional.length - 1];
+    if (target && absoluteOutside(target, where)) return 'copying to a path outside the folder';
+  }
+  return null;
+}
+
 /**
  * What an Auto folder still asks about (owner rule: installs, network, sending, money, cloud always ask; deletes are permanent here).
  * Exception (B-17): a package install that lands inside the folder's own environment is covered; where is the folder the command runs in.
@@ -607,6 +664,8 @@ export function folderAutoEscalation(args: Record<string, unknown>, where?: stri
   if (/\b(?:del|erase|rm|rmdir|rd|remove-item|ri|git\s+(?:reset|clean))\b/i.test(command)) {
     return 'permanent deletes always ask, even in an Auto folder';
   }
+  const moves = commandChangesOrMovesWork(command, where);
+  if (moves) return `${moves}: this always asks, even in an Auto folder`;
   return null;
 }
 
@@ -692,8 +751,14 @@ export function frozenPermissionFor(db: CoreDatabase, attemptIds: Array<string |
         const ids = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
         return { ...ASK, ...p, authorizationIds: ids(p.authorizationIds), folderAutoIds: ids(p.folderAutoIds), readPcIds: ids(p.readPcIds) };
       }
-    } catch {
+    } catch (err) {
       // No frozen context for this identity (e.g. a capability anchor): keep looking.
+      // Build 326: a context that exists but cannot be read (malformed, mismatched, database error) is not "no context":
+      // answer with the stricter mode (Plan Only: nothing mutating runs) instead of Ask, which would lose the Plan Only veto.
+      if (!isContextMissing(err)) {
+        console.error(`[permissionModes] frozen permission unreadable for attempt ${id}; treating it as Plan Only: ${err instanceof Error ? err.message : String(err)}`);
+        return UNREADABLE_CONTEXT_PERMISSION;
+      }
     }
   }
   return ASK;
@@ -1201,8 +1266,13 @@ export function frozenWorkspaceAccess(db: CoreDatabase, attemptIds: Array<string
     if (!id) continue;
     try {
       if ((getAttemptContext(db, id).approvalPolicy as Record<string, unknown> | undefined)?.workspaceAccess === 'read') return 'read';
-    } catch {
+    } catch (err) {
       // No frozen context for this identity (e.g. a capability anchor): keep looking.
+      // Build 326: a context that exists but cannot be read is not "no context": answer read-only so a read-only folder is never lost.
+      if (!isContextMissing(err)) {
+        console.error(`[permissionModes] workspace access unreadable for attempt ${id}; treating it as read-only: ${err instanceof Error ? err.message : String(err)}`);
+        return 'read';
+      }
     }
   }
   return 'read_write';

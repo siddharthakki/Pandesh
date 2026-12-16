@@ -4,6 +4,7 @@ import {
   messagesChars, recordPromptCalibration, resetPromptCalibration, TOOL_RESULT_MODEL_CAP_CHARS,
 } from '../runtime/contextBudget';
 import { isResearchStubReply } from '../runtime/piAgentEngine';
+import { attachTurnState, formatTurnState, turnFirstUserIndex, earlierMessagesNotShownFact } from '../runtime/turnState';
 
 describe('context budget', () => {
   beforeEach(() => resetPromptCalibration());
@@ -67,5 +68,42 @@ describe('context budget', () => {
   it('detects a call that used the whole window', () => {
     expect(contextExhausted(32_414, 1, 32_768)).toBe(true);
     expect(contextExhausted(14_000, 700, 32_768)).toBe(false);
+  });
+});
+
+// Build 326 (audit 2026-12-16, A2): a Core correction appended later must not cut the turn's own request to an excerpt.
+describe('the turn\'s own request survives a re-prompt', () => {
+  const request = 'REQUEST-START ' + 'Please compare the three quotes in detail and keep every figure. '.repeat(40) + 'REQUEST-END';
+  const earlier = [{ role: 'user', content: 'older question' }, { role: 'assistant', content: 'older answer' }];
+  const transcript = [
+    ...earlier,
+    { role: 'user', content: [{ type: 'text', text: request }] },
+    { role: 'assistant', content: 'first reply' },
+    { role: 'user', content: [{ type: 'text', text: 'Pandesh check: the reply did not name a file. Answer again.' }] },
+  ];
+  const isEarlier = (m: unknown) => earlier.includes(m as never);
+
+  it('protects the first user message of the turn (with its state block) as well as the last one', () => {
+    const state = formatTurnState(['Current local time: Monday']);
+    const withState = attachTurnState(transcript, isEarlier, state);
+    const budget = messagesChars(withState) - 500; // tight: something has to give
+    const unprotected = fitMessagesToBudget(withState, budget);
+    expect(JSON.stringify(unprotected.messages[2])).toContain('characters of this result were left out'); // the old behaviour: cut to an excerpt
+    const protectedFit = fitMessagesToBudget(withState, budget, turnFirstUserIndex(transcript, isEarlier));
+    expect(protectedFit.messages[2]).toBe(withState[2]);
+    expect(JSON.stringify(protectedFit.messages[2])).not.toContain('were left out');
+    expect(JSON.stringify(protectedFit.messages[2])).toContain('REQUEST-START');
+    expect(JSON.stringify(protectedFit.messages[2])).toContain('REQUEST-END');
+    expect(JSON.stringify(protectedFit.messages[2])).toContain('Current local time: Monday');
+    expect(turnFirstUserIndex(transcript, isEarlier)).toBe(2);
+  });
+});
+
+describe('earlierMessagesNotShownFact', () => {
+  it('names the count, and is empty when nothing was left out', () => {
+    expect(earlierMessagesNotShownFact(0)).toBe('');
+    expect(earlierMessagesNotShownFact(1)).toMatch(/^1 earlier message of this conversation is not shown here/);
+    expect(earlierMessagesNotShownFact(12)).toMatch(/^12 earlier messages of this conversation are not shown here/);
+    expect(formatTurnState([earlierMessagesNotShownFact(3)])).toContain('3 earlier messages');
   });
 });

@@ -66,6 +66,8 @@ describe('windows controls', () => {
     const silent = fakeHost({});
     r = await call(silent.adapter, 'play_media', { query: 'lofi' });
     expect(r.resultCategory).toBe('media_opened_silent'); expect(r.verification?.coversObjective).toBe(false);
+    // Build 326: a failed check is never reported as ok (the action itself stays "succeeded": it was done, not as asked).
+    expect(r.verification?.ok).toBe(false); expect(r.status).toBe('succeeded');
     const busy = fakeHost({ baseline: [{ pid: 7, name: 'spotify', peak: 0.3, state: 1 }] });
     await call(busy.adapter, 'play_media', { query: 'lofi' });
     expect(busy.s.keys).toEqual([]);

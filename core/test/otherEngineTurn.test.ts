@@ -3,7 +3,7 @@
  * over its OpenAI-compatible API; the engine gets its own model id, the attempt records model x engine, and Ollama is
  * never contacted. A pick on an engine that is not configured is refused before anything runs.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -19,6 +19,7 @@ import { InferenceCoordinator } from '../runtime/inference/inferenceCoordinator'
 import { InferenceLabStatusReader } from '../runtime/inference/inferenceLabStatus';
 import { setActiveInferenceCoordinator } from '../runtime/inference/activeCoordinator';
 import { buildEngineAdapters, readEngineConfig } from '../runtime/inference/engineRegistry';
+import { clearModelAwarenessCache, pandeshModelRefs } from '../runtime/modelAwareness';
 import { afterToolResult } from './support/scriptedOllama';
 import { startScriptedOpenAI, type ScriptedOpenAI } from './support/scriptedOpenAI';
 
@@ -105,6 +106,57 @@ describe('a turn on a configured OpenAI-compatible engine', () => {
     expect(calls.every((c) => c.engine === 'fakeswap' && c.model === 'fakeswap#qwen-3b')).toBe(true);
     const loaded = events.find((e) => e.eventType === 'model_loading_finished');
     expect(JSON.parse(loaded!.metadata)).toMatchObject({ engine: 'fakeswap', ok: true });
+  }, 60_000);
+
+  it('Build 326: every engine model call prints a stage=model_call line to the Core log (counts and timings only)', async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
+    try {
+      await turn('fakeswap#qwen-3b', 'What is 2+3? Use the calculator.');
+    } finally { spy.mockRestore(); }
+    const modelCalls = lines.filter((l) => l.includes('stage=model_call'));
+    expect(modelCalls.length).toBeGreaterThanOrEqual(2);
+    for (const l of modelCalls) {
+      expect(l).toMatch(/attemptId=\S+ stage=model_call model=fakeswap#qwen-3b engine=fakeswap promptTokens=\d+ outputTokens=\d+ totalMs=\d+ textChars=\d+ reasoningChars=\d+ toolCalls=\d+ maxTokens=\S+ finishReason=\S+ status=ok httpStatus=200/);
+      expect(l).not.toContain(engine.url);
+      expect(l).not.toMatch(/2\+3|calculator/);
+    }
+  }, 60_000);
+
+  // Build 326: ownership is "Pandesh loaded it", and a load through another engine leaves one log line.
+  const withResident = (resident: () => Promise<Array<{ model: string }> | undefined>) => {
+    const config = readEngineConfig({ env: { KARKEDIKHA_OLLAMA_URL: 'http://127.0.0.1:9', PANDESH_ENGINES: JSON.stringify([{ id: 'fakeswap', kind: 'openai', baseUrl: engine.url }]) } });
+    const { engines } = buildEngineAdapters(config);
+    const wrapped = Object.create(engines.fakeswap) as { resident: typeof resident };
+    wrapped.resident = resident;
+    setActiveInferenceCoordinator(new InferenceCoordinator({ db, status: new InferenceLabStatusReader({ run: async () => { throw new Error('no InferenceLab in tests'); } }), engines: { ...engines, fakeswap: wrapped as never }, coreBusy: () => false, mode: 'off' }));
+  };
+  const logged = async (model: string) => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
+    try { await turn(model, 'What is 2+3? Use the calculator.'); } finally { spy.mockRestore(); }
+    return lines.filter((l) => l.includes('stage=model_residency'));
+  };
+
+  it('Build 326: a model absent before Pandesh loaded it becomes Pandesh\'s own, and the load leaves one log line', async () => {
+    clearModelAwarenessCache();
+    withResident(async () => []);
+    const residency = await logged('fakeswap#qwen-3b');
+    expect(residency).toHaveLength(1);
+    expect(residency[0]).toMatch(/^\[karkedikha-core \S+\] attemptId=\S+ stage=model_residency engine=fakeswap model=fakeswap#qwen-3b ok=true durationMs=\d+ outcome=ok$/);
+    expect(residency[0]).not.toContain(engine.url);
+    expect(pandeshModelRefs()).toContain('fakeswap#qwen-3b');
+  }, 60_000);
+
+  it('Build 326: a model already resident before the load, or one whose residency cannot be read, is never recorded as Pandesh\'s', async () => {
+    clearModelAwarenessCache();
+    withResident(async () => [{ model: 'qwen-3b' }]);
+    expect(await logged('fakeswap#qwen-3b')).toHaveLength(1); // the log line is written either way
+    expect(pandeshModelRefs()).toEqual([]);
+    withResident(async () => undefined);
+    await logged('fakeswap#qwen-3b');
+    expect(pandeshModelRefs()).toEqual([]);
+    clearModelAwarenessCache();
   }, 60_000);
 
   it('an engine refusal is reported as that engine\'s, with its own reason and the fix (scratch 2026-12-02: 4096-token llama.cpp)', async () => {

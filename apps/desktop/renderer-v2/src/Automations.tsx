@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText } from './bridge';
 import { RoutineGrants } from './RoutineGrants';
-import { TONE_COLOR, automationKind, scheduleWords, sortAutomations, validDailyTime, whenWords, type Automation, type Tone } from './botsModel';
+import { TONE_COLOR, automationKind, scheduleWords, noticeAfterLoad, sortAutomations, validDailyTime, whenWords, type Automation, type Tone } from './botsModel';
 
 type Notice = { text: string; error?: boolean } | null;
 type Row = Automation & { runNow: 'bot' | 'household' | null };
@@ -20,13 +20,17 @@ export function Automations({ onOpenConversation, onOpenBot }: { onOpenConversat
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; time: string } | null>(null);
   const alive = useRef(true);
+  const loadError = useRef<string | null>(null);
 
   const load = async () => {
     try {
       const d = await call<{ automations: Row[]; scheduler: string }>('automations');
       if (!alive.current) return;
       setRows(sortAutomations(d.automations) as Row[]); setScheduler(d.scheduler);
-    } catch (err) { if (alive.current) setNotice({ text: errorText(err), error: true }); }
+      // A transient load error goes with the next successful load (other notices stay).
+      const was = loadError.current; loadError.current = null;
+      setNotice((cur) => noticeAfterLoad(cur, was));
+    } catch (err) { if (alive.current) { loadError.current = errorText(err); setNotice({ text: loadError.current, error: true }); } }
   };
   useEffect(() => { alive.current = true; void load(); const t = setInterval(() => void load(), 15_000); return () => { alive.current = false; clearInterval(t); }; }, []);
 

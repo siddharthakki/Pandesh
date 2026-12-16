@@ -120,6 +120,26 @@ export function idleAllowanceMs(plainMs: number, offersTools: boolean, toolCallM
   return offersTools ? Math.max(plainMs, toolCallMs) : plainMs;
 }
 
+const OLLAMA_CONNECTION_FAILURE = /ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|EPIPE|fetch failed|other side closed|socket|^terminated$|UND_ERR_|connect(?:ion)? (?:refused|reset|closed|error)|network/i;
+
+/**
+ * Build 326: what to tell the person when an Ollama call failed and no reply was generated. "Lost the connection" is only
+ * true of a real connection failure; any other error means the server answered with an error. The reason is a short
+ * class (HTTP status or a known kind), never the raw server text, which may carry paths or log lines.
+ */
+export function describeOllamaCallFailure(error: string | undefined): { kind: 'connection' | 'server_error'; reason: string } {
+  const text = String(error ?? '');
+  if (OLLAMA_CONNECTION_FAILURE.test(text)) return { kind: 'connection', reason: text.slice(0, 200) };
+  const status = /\bHTTP (\d{3})\b/i.exec(text)?.[1];
+  const known = /not found|no such model|pull the model/i.test(text) ? 'the model was not found'
+    : /out of memory|\boom\b|cuda|vram|failed to allocate/i.test(text) ? 'the server ran out of memory'
+    : /context|too long|exceed/i.test(text) ? 'the request was too large for the model'
+    : /unauthori[sz]ed|forbidden/i.test(text) ? 'the request was refused'
+    : undefined;
+  const parts = [status ? `HTTP ${status}` : undefined, known].filter(Boolean);
+  return { kind: 'server_error', reason: parts.length ? parts.join(', ') : 'no further detail is shown' };
+}
+
 function positiveEnv(name: string, fallback: number): number {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && value > 0 ? value : fallback;

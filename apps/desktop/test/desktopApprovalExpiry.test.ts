@@ -83,3 +83,70 @@ describe('an expired approval clears the desktop card', () => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 });
+
+function supersededEvent(approvalId: string): RuntimeEventRecord {
+  return { ...expiredEvent(approvalId), eventType: 'approval_superseded', metadata: {} } as unknown as RuntimeEventRecord;
+}
+function requestedEvent(approvalId: string): RuntimeEventRecord {
+  return { ...expiredEvent(approvalId), eventType: 'approval_requested', metadata: {} } as unknown as RuntimeEventRecord;
+}
+
+function action(approvalId: string, status: string, actionable: boolean) {
+  return {
+    approvalId, attemptId: 'att-1', kind: 'mutation', status, actionable, toolName: 'write_file', arguments: {}, requestedAt: new Date().toISOString(),
+    resolvedAt: null, resolution: null, expectedAttemptRevision: 2, expectedAttemptStatus: 'waiting_for_approval',
+    requestedActionDigest: 'd2', frozenContextHash: 'h2', revision: 1, presentation: null, outcome: 'pending', invocation: null,
+  };
+}
+
+describe('Build 326: a superseded approval clears the desktop card, and a new request replaces a stale one', () => {
+  it('drops a superseded pending card and says it was replaced, not refused', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-approval-superseded-'));
+    const { events, internal } = sessionWithPendingApproval(dataDir);
+
+    await internal.handleRuntimeEvent(supersededEvent('appr-1'));
+
+    expect(internal.pending).toBeUndefined();
+    const status = events.find((event) => event.kind === 'status');
+    expect(status?.summary).toMatch(/replaced by a newer request/i);
+    expect(status?.summary).not.toMatch(/denied|refused|expired/i);
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('leaves the card alone when a different approval was superseded', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-approval-superseded-other-'));
+    const { events, internal } = sessionWithPendingApproval(dataDir);
+
+    await internal.handleRuntimeEvent(supersededEvent('appr-other'));
+
+    expect(internal.pending).toBeDefined();
+    expect(events.filter((event) => event.kind === 'status')).toHaveLength(0);
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('a new request replaces a card Core no longer lists as pending, and loads the new one', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-approval-replace-'));
+    const { internal } = sessionWithPendingApproval(dataDir);
+    const mutable = internal as unknown as { client: unknown };
+    mutable.client = { listCapabilityActions: async () => ({ attemptId: 'att-1', actions: [action('appr-1', 'superseded', false), action('appr-2', 'pending', true)] }) };
+
+    await internal.handleRuntimeEvent(requestedEvent('appr-2'));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect((internal.pending as { envelope: { approvalId: string } }).envelope.approvalId).toBe('appr-2');
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('a new request never replaces a card that is still pending and actionable', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-approval-keep-'));
+    const { internal } = sessionWithPendingApproval(dataDir);
+    const mutable = internal as unknown as { client: unknown };
+    mutable.client = { listCapabilityActions: async () => ({ attemptId: 'att-1', actions: [action('appr-1', 'pending', true), action('appr-2', 'pending', true)] }) };
+
+    await internal.handleRuntimeEvent(requestedEvent('appr-2'));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect((internal.pending as { envelope: { approvalId: string } }).envelope.approvalId).toBe('appr-1');
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+});

@@ -141,8 +141,8 @@ if ($own -or ($win.Current.Name -match '^\s*Pandesh\b')) { Write-Output "NOT DON
 $wproc = ''
 try { $wproc = (Get-Process -Id $wpid -ErrorAction Stop).ProcessName } catch {}
 if ($wproc -match '^(?i)(systemsettings|consent|logonui|credentialuibroker|securityhealthui|windowsdefender)$' -or $win.Current.Name -match '^(?i)(settings|user account control|windows security|einstellungen|benutzerkontensteuerung)$') { Write-Output "NOT DONE: '$($win.Current.Name)' is a Windows system window (Settings, administrator-permission prompt, credential or security prompt). Pandesh does not operate it; the user does that themselves."; exit 3 }
-[void][KkdInput]::ShowWindow([IntPtr]$win.Current.NativeWindowHandle, 9)
-[void][KkdInput]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle)
+if ($Action -ne 'read') { [void][KkdInput]::ShowWindow([IntPtr]$win.Current.NativeWindowHandle, 9) }
+if ($Action -ne 'read') { [void][KkdInput]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle) }
 function Find-El($name) {
   $all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
   $exact = $null; $part = $null
@@ -202,7 +202,10 @@ switch ($Action) {
         $lines += $line
       }
     }
-    Write-Output ('Read from ' + $win.Current.Name + ' (nothing changed): ' + ($lines -join ' | '))
+    # Build 326: a read never restores or foregrounds the window (it is the user's); a minimized one is said to be minimized.
+    $minNote = ''
+    try { $wp = $null; if ($win.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$wp) -and $wp.Current.WindowVisualState -eq [System.Windows.Automation.WindowVisualState]::Minimized) { $minNote = ' [the window is minimized: some controls may not be listed; Pandesh did not restore it]' } } catch {}
+    Write-Output ('Read from ' + $win.Current.Name + ' (nothing changed)' + $minNote + ': ' + ($lines -join ' | '))
   }
   'type' {
     $focused = $null

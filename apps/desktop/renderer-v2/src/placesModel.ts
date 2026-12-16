@@ -201,3 +201,21 @@ export function needsThePerson(item: { kind: string; at?: string | null; detail?
   if (!asksThePerson(item.kind)) return false;
   return sameDay(item.at, now) && !isMissionStepTask(item.detail);
 }
+
+/**
+ * Build 326: what Home's status line may claim. "All clear" is a claim about the present, so it needs fresh data: the task
+ * overview answered (no error, counts loaded) and Core's brief was read. When either failed, the line says it cannot tell
+ * instead; and a board count kept from an earlier overview is not counted as current.
+ */
+export function homeStatusState(input: { briefKinds: string[] | null; briefFailed: boolean; overviewError: string | null; counts: { needsYou: number } | null }): { total: number; allClear: boolean; briefUnavailable: boolean } {
+  const boardNeeds = input.overviewError ? 0 : (input.counts?.needsYou ?? 0);
+  const total = needsYouTotal(input.briefKinds ?? [], boardNeeds);
+  const briefUnavailable = input.briefFailed && input.briefKinds === null;
+  const fresh = input.briefKinds !== null && !input.briefFailed && !input.overviewError && input.counts !== null;
+  return { total, allClear: total === 0 && fresh, briefUnavailable };
+}
+
+/** Build 326: the number on the Work badge. A count computed from an overview that has since failed is not shown as current. */
+export function workBadgeCount(needs: number, overviewFailed: boolean): number {
+  return overviewFailed ? 0 : needs;
+}

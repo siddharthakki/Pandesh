@@ -14,6 +14,7 @@ import { getNote } from '../domain/everydayTools';
 import { getMemoryFact, normalizeMemoryText } from '../domain/memory';
 import { getReminder } from '../domain/everydayTools';
 import { formatZoned, parseClock, resolveTimeExpression, zonedParts } from '../domain/timeResolution';
+import { namedOutputFiles } from './deliverableLedger';
 import { withoutPastedData } from './makeIntent';
 import type { CallVerification, VerificationCheck } from './turnOutcome';
 
@@ -195,6 +196,34 @@ export function requestNamesFile(requestText: string | undefined, file: string):
   return base.length >= 3 && String(requestText ?? '').toLowerCase().includes(base);
 }
 
+const MAKE_OR_CHANGE_VERB = /\b(?:create|creates|created|write|writes|save|saves|produce|produces|generate|generates|make|makes|export|exports|output|store|stores|put|build|draft|compose|update|edit|modify|change|fix|correct|rewrite|rework|revise|replace|append|extend|patch|overwrite|translate|clean\s*up|tidy)\b/i;
+const NOT_THIS_FILE = /\b(?:do\s+not|don't|never|without|unchanged|leave)\b/i;
+const INPUT_MARKER = /\b(?:of|about|from|using|reading|reads?|based\s+on|given|for|see|out\s+of|taken\s+from|in\s+the\s+file)\b/gi;
+const TARGET_MARKER = /\b(?:into|to|as|named|called)\b/gi;
+
+/**
+ * Build 326 (audit A3): the role a file has in the request. "output" = the request asks for it to be made or changed (the
+ * ledger's output-file extraction, or a making/changing verb before it in its sentence); "input" = it is only something to
+ * read from ("a summary of data.csv"); "unknown" = the words do not say. Only "output" lets a write count as the thing asked for.
+ */
+export function fileRoleInRequest(requestText: string | undefined, file: string): 'output' | 'input' | 'unknown' {
+  const text = String(requestText ?? '');
+  const base = file.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? '';
+  if (base.length < 3 || !text.toLowerCase().includes(base)) return 'unknown';
+  if (namedOutputFiles(text).some((n) => (n.replace(/\\/g, '/').split('/').pop() ?? '').toLowerCase() === base)) return 'output';
+  let sawInput = false;
+  let sawOutput = false;
+  for (const sentence of text.split(/(?<=[.!?])\s+|\n+/)) {
+    const at = sentence.toLowerCase().indexOf(base);
+    if (at < 0 || NOT_THIS_FILE.test(sentence)) continue;
+    const before = sentence.slice(Math.max(0, at - 60), at);
+    const last = (re: RegExp) => { let i = -1; for (const m of before.matchAll(re)) i = m.index ?? -1; return i; };
+    if (last(INPUT_MARKER) > last(TARGET_MARKER)) { sawInput = true; continue; }
+    if (MAKE_OR_CHANGE_VERB.test(sentence.slice(0, at))) sawOutput = true;
+  }
+  return sawOutput ? 'output' : sawInput ? 'input' : 'unknown';
+}
+
 export function verifyFileWrite(filePath: string, written: string, check?: { syntaxOk?: boolean | null; syntaxProblem?: string | null }, requestText?: string): CallVerification {
   const checks: VerificationCheck[] = [];
   let text: string | null = null;
@@ -209,7 +238,9 @@ export function verifyFileWrite(filePath: string, written: string, check?: { syn
   }
   if (check && check.syntaxOk === true) checks.push({ name: 'parses', ok: true });
   // Verified (not just executed) when the request named this very file and its content was read back exactly as written.
-  if (requestText !== undefined && requestNamesFile(requestText, filePath)) { checks.push({ name: 'file_named_in_request', ok: true }); return { ok: true, coversObjective: true, checks }; }
+  // Build 326 (audit A3): a file the request names only as an INPUT (or whose role the words do not tell) that got overwritten
+  // is not "the artifact asked for" just because its name appears in the request: coversObjective stays undefined.
+  if (requestText !== undefined && requestNamesFile(requestText, filePath) && fileRoleInRequest(requestText, filePath) === 'output') { checks.push({ name: 'file_named_in_request', ok: true }); return { ok: true, coversObjective: true, checks }; }
   return { ok: true, checks };
 }
 

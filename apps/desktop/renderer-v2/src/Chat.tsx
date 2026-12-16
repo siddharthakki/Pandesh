@@ -28,6 +28,8 @@ import { useFolderControl } from './FolderControl';
 import { AUTO_MODEL, isLoadFailure, LOAD_FAILURE, localEngineName, modelLabel as describeModel, modelMenu } from './composerModel';
 import { useDialogFocus } from './dialogFocus';
 import { replyToAnnounce } from './announce';
+import { approvalBelongsHere, cardGoneNotice, carryAcross, coreStateLine, endsVisibleTurn, notSentNotice, restoreAfterFailedSend, visibleIn, type Scoped } from './chatModel';
+import { approvalRefusalText } from './agentApprovalModel';
 
 interface Props {
   snapshot: Snapshot | null;
@@ -101,9 +103,10 @@ const TOOL_WORDS: Record<string, { title: string; allow: string; why?: string }>
 function humanize(id: string): string { const s = id.replace(/[_-]+/g, ' ').trim(); return s.charAt(0).toUpperCase() + s.slice(1); }
 
 /** Which pending approval (if any) belongs in the conversation right now. */
-export function pendingDecision(s: Snapshot | null): null | { kind: 'tool' | 'image' | 'weather'; approvalId: string; title: string; rows: Array<[string, string]>; detail: string; allowLabel: string; toolName?: string } {
+export function pendingDecision(s: Snapshot | null, convId?: string | null): null | { kind: 'tool' | 'image' | 'weather'; approvalId: string; title: string; rows: Array<[string, string]>; detail: string; allowLabel: string; toolName?: string } {
   if (!s) return null;
-  if (s.pendingApproval) {
+  // Build 326: with a conversation given (the chat), the tool card shows only in the chat it belongs to. The Stage and Home ask without one.
+  if (s.pendingApproval && (convId === undefined || approvalBelongsHere(s.pendingApproval, convId))) {
     const a: ApprovalCard = s.pendingApproval;
     const named = TOOL_WORDS[a.toolName];
     const title = named?.title ?? (a.scope || humanize(a.toolName));
@@ -127,11 +130,14 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const [messages, setMessages] = useState<TranscriptMessage[]>([]);
   const [loadedFor, setLoadedFor] = useState<string | null | undefined>(undefined);
   const [live, setLive] = useState<{ attemptId: string | null; text: string }>({ attemptId: null, text: '' });
-  const [pendingUser, setPendingUser] = useState<string | null>(null);
+  // Build 326: the pending "Sending…" bubble and the notice belong to the chat they were made in (see chatModel.carryAcross).
+  const [pendingUserS, setPendingUserS] = useState<Scoped<string> | null>(null);
   /** Files that go with the message being sent (the host clears its staging once Core has them). */
   const [pendingFiles, setPendingFiles] = useState<NonNullable<Snapshot['stagedAttachments']>>([]);
-  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [noticeS, setNoticeS] = useState<Scoped<{ text: string; error?: boolean }> | null>(null);
   const [text, setText] = useState('');
+  const textNow = useRef('');
+  textNow.current = text;
   const [busy, setBusy] = useState(false);
   const [deciding, setDeciding] = useState(false);
   const [closedFor, setClosedFor] = useState<string | null>(null);
@@ -230,6 +236,26 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
 
   useEffect(() => { if (draft) { setText(draft); onDraftUsed?.(); setTimeout(() => textarea.current?.focus(), 0); } }, [draft]);
   const convId = openConversationId ?? snapshot?.selectedConversationId ?? null;
+  type Notice = { text: string; error?: boolean };
+  const pendingUser = visibleIn(pendingUserS, convId);
+  const setPendingUser = (v: string | null) => setPendingUserS(v == null ? null : { value: v, convId });
+  const notice = visibleIn(noticeS, convId);
+  const setNotice = (v: Notice | null | ((cur: Notice | null) => Notice | null)) => setNoticeS((cur) => {
+    const was = cur?.value ?? null;
+    const next = typeof v === 'function' ? v(was) : v;
+    if (next === was) return cur;
+    return next ? { value: next, convId } : null;
+  });
+  const prevConv = useRef(convId);
+  useEffect(() => {
+    const prev = prevConv.current; prevConv.current = convId;
+    if (prev === convId) return;
+    const adopt = convId != null && snapNow.current.running && snapshot?.activeConversationId === convId;
+    setPendingUserS((cur) => carryAcross(cur, prev, convId, adopt));
+    setNoticeS((cur) => carryAcross(cur, prev, convId, adopt));
+  }, [convId]);
+  const snapNow = useRef<{ running: boolean; attemptId: string | null }>({ running: false, attemptId: null });
+  snapNow.current = { running: Boolean(snapshot?.running), attemptId: snapshot?.attemptId ?? null };
   const runningHere = Boolean(snapshot?.running) && (snapshot?.activeConversationId ?? null) === convId;
   // Build 309: the turn ends before the saved reply has loaded. The streamed text of this chat's last task stays on
   // screen until the transcript load that replaces it clears it, so the answer is swapped in place, with no blank gap.
@@ -292,7 +318,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
       setLive((cur) => (cur.attemptId === e.attemptId ? { attemptId: cur.attemptId, text: cur.text + (e.text ?? '') } : { attemptId: e.attemptId ?? null, text: e.text ?? '' }));
       return;
     }
-    if (e.kind === 'result' || e.kind === 'error' || e.kind === 'cancelled' || (e.kind === 'conversation_message' && (!e.conversationId || e.conversationId === convId))) {
+    // Build 326: an error ends the visible turn only when it is about this turn (or none is live); a launcher or model-probe error does not wipe the reply.
+    if (endsVisibleTurn(e, snapNow.current) || (e.kind === 'conversation_message' && (!e.conversationId || e.conversationId === convId))) {
       void loadTranscript(convId).then(() => { setLive({ attemptId: null, text: '' }); setPendingUser(null); });
     }
     if (e.kind === 'assistant_approval_changed') void loadBrief();
@@ -331,7 +358,15 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   useEffect(() => { if (snapshot?.coreState === 'connected') void loadBrief(); }, [snapshot?.coreState, snapshot?.lastTurnOutcome]);
 
   const idle = messages.length === 0 && !pendingUser && !runningHere && !live.text;
-  const decision = pendingDecision(snapshot);
+  const decision = pendingDecision(snapshot, convId);
+  // Build 326: a card that was on screen in this chat and is gone without the person answering it here says so, once.
+  const lastCard = useRef<{ approvalId: string; convId: string | null } | null>(null);
+  const decidedHere = useRef(new Set<string>());
+  useEffect(() => {
+    const gone = cardGoneNotice(lastCard.current, decision?.approvalId ?? null, convId, decidedHere.current);
+    if (gone) setNotice({ text: gone });
+    lastCard.current = decision ? { approvalId: decision.approvalId, convId } : null;
+  }, [decision?.approvalId, convId]);
   const showDecisionBar = narrow && Boolean(decision) && !deciding;
 
   /** The transcript last put in the composer for review, with its voice turn: sent unchanged, it is still speech. */
@@ -375,8 +410,10 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
       refresh();
     } catch (err) {
       setPendingUser(null);
-      setText(goal);
-      setNotice({ text: `Not sent: ${errorText(err)}`, error: true });
+      // Build 326: the typed text goes back only if the composer is still empty; otherwise it stays in the notice.
+      const restored = !textNow.current.trim();
+      setText((cur) => restoreAfterFailedSend(cur, goal));
+      setNotice({ text: notSentNotice(errorText(err), goal, restored), error: true });
     } finally {
       setBusy(false);
       textarea.current?.focus();
@@ -422,6 +459,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
 
   const resolve = async (resolution: 'approved' | 'rejected', rememberFolder = false) => {
     if (!decision) return;
+    decidedHere.current.add(decision.approvalId);
     setDeciding(true);
     try {
       if (decision.kind === 'tool') await api.resolveApproval(decision.approvalId, resolution, rememberFolder ? { rememberFolder: true } : undefined);
@@ -431,7 +469,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
       approvedNotice.current = resolution === 'approved';
       setNotice({ text: resolution === 'approved' ? `Approved${rememberFolder ? ' for 90 days (revoke in Permissions)' : ''}: ${decision.title}. Core runs it now.` : `Declined: ${decision.title}. Nothing was run.` });
     } catch (err) {
-      setNotice({ text: `The decision was not recorded: ${errorText(err)}`, error: true });
+      setNotice({ text: `The decision was not recorded: ${approvalRefusalText(errorText(err)).replace(/^Not recorded: /, '')}`, error: true });
     } finally {
       setDeciding(false);
       refresh();
@@ -641,7 +679,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
         <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
         {coreDown && (
           <div className="notice error" role="alert" style={{ marginBottom: 12 }}>
-            Pandesh Core is {snapshot?.coreState}{snapshot?.coreDetail ? ` — ${snapshot.coreDetail}` : ''}. <button type="button" className="btn link" onClick={() => void api.retryCoreConnection().then(refresh)}>Try again</button>
+            Pandesh Core is {coreStateLine(snapshot?.coreState, snapshot?.coreDetail)}. <button type="button" className="btn link" onClick={() => void api.retryCoreConnection().then(refresh)}>Try again</button>
           </div>
         )}
         {snapshotError && <div className="notice error" role="alert">{snapshotError}</div>}

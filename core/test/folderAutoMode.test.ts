@@ -78,6 +78,38 @@ describe('Auto per folder', () => {
     expect(decide(turn, 'run_command', { command: 'dir' }, path.join(dir)).decision).toBe('review'); // runs outside the folder
   });
 
+  it('Build 326: still asks for commands that discard or move work, or write outside the folder', () => {
+    autoOn();
+    const turn = submit();
+    const outside = path.join(dir, 'elsewhere', 'out.txt');
+    for (const command of [
+      'git restore src/a.ts', 'git restore .', 'git checkout .', 'git checkout -- a.txt', 'git clean -fd', 'git reset --hard',
+      'robocopy src dst /MIR', 'robocopy src dst /purge /e',
+      'Move-Item a.txt b.txt', 'move a.txt sub\\a.txt', 'mv a.txt b.txt',
+      'Remove-Item old.txt', 'rmdir /s old',
+      `echo hi > ${outside}`, `echo hi >> "${outside}"`, `Set-Content -Path ${outside} -Value x`, `"x" | Out-File ${outside}`,
+      `Copy-Item a.txt ${outside}`, `copy a.txt ${outside}`, `xcopy a.txt ${path.dirname(outside)}\\ /y`, `Copy-Item a.txt -Destination ${outside}`,
+      'powershell -NoProfile -Command "Move-Item a.txt b.txt"', 'cmd /c move a.txt b.txt', 'python make.py && git restore .',
+    ]) {
+      expect(decide(turn, 'run_command', { command }).decision, command).toBe('review');
+    }
+  });
+
+  it('Build 326: ordinary commands are still covered, including copies and writes inside the folder', () => {
+    autoOn();
+    const turn = submit();
+    const inside = path.join(ws, 'sub', 'out.txt');
+    for (const command of [
+      'npm test', 'git status', 'git diff', 'git checkout main', 'git checkout -b feature', 'git commit -m "restore the thing"',
+      'python make_report.py', 'echo hi > out.txt', `echo hi > ${inside}`, 'copy a.txt b.txt', `copy a.txt ${inside}`, `Copy-Item a.txt ${inside}`,
+      `Set-Content -Path ${inside} -Value x`, 'dir', 'echo move the file', 'echo robocopy x /mir',
+      // copying a file IN from elsewhere is a read of the other place
+      `copy ${path.join(dir, 'elsewhere', 'in.txt')} .`,
+    ]) {
+      expect(decide(turn, 'run_command', { command }).decision, command).toBe('auto_authorize');
+    }
+  });
+
   it('never widens a running turn, survives a chat mode change, and loses to Plan Only and a read-only folder', () => {
     const before = submit();
     autoOn();

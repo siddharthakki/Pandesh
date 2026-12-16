@@ -118,3 +118,8 @@ export function sortAutomations(list: Automation[]): Automation[] {
 export function automationKind(a: Automation): string {
   return a.kind === 'bot' ? `Bot · ${a.bot?.name ?? 'removed'}` : a.kind === 'built_in' ? 'Built into Pandesh' : 'Your instruction';
 }
+
+/** Build 326: after a successful load, the notice that was only the earlier load error goes; any other notice stays. */
+export function noticeAfterLoad(current: { text: string; error?: boolean } | null, loadError: string | null): { text: string; error?: boolean } | null {
+  return current && loadError !== null && current.error && current.text === loadError ? null : current;
+}

@@ -90,13 +90,16 @@ let lastActive: { name: string; kind: 'local' | 'cloud' } | null = null;
 export function noteActiveModel(name: string | null | undefined, provider?: string | null): void {
   if (!name) return;
   // A model on another local engine (llama-swap#..., Qwen4 on Strata) is local, whatever provider id it runs under.
+  // Build 326: this only says which model is active. Selecting a model is not owning it; ownership is recorded by
+  // noteLoadedByPandesh, only after Pandesh saw the model absent and loaded it.
   lastActive = { name, kind: provider && provider !== 'ollama' && !isNonOllamaLocalRef(name) ? 'cloud' : 'local' };
-  if (lastActive.kind === 'local') notePandeshModel(name);
 }
 
 /**
- * DR-2: the local models Pandesh itself selected or loaded in this process (engine references: `llama-swap#key`, or a
- * bare Ollama id). They are Pandesh's own, so a hand-over may unload them; a model another program loaded never is here.
+ * DR-2 (Build 326 rule): the local models Pandesh itself LOADED in this process (engine references: `llama-swap#key`, or a
+ * bare Ollama id): it saw the model not resident on its engine, then loaded it. A hand-over, an escalation release, the
+ * creative room and a parked-turn release may unload only these. A model that was already resident when Pandesh went to
+ * load it belongs to whoever loaded it, even when a turn selects it. A restart empties the record, which fails safe.
  * Bounded; the oldest entries drop out.
  */
 const PANDESH_REF_LIMIT = 16;
@@ -108,6 +111,20 @@ export function notePandeshModel(ref: string | null | undefined, now: number = D
   while (pandeshRefs.size > PANDESH_REF_LIMIT) pandeshRefs.delete(pandeshRefs.keys().next().value as string);
 }
 export function pandeshModelRefs(): string[] { return [...pandeshRefs.keys()]; }
+/** Pandesh unloaded this model: it is no longer Pandesh's to unload again (the next load decides afresh). */
+export function forgetPandeshModel(ref: string | null | undefined): void { if (ref) pandeshRefs.delete(ref); }
+
+const sameModelName = (a: string, b: string) => a === b || a === `${b}:latest` || b === `${a}:latest`;
+/**
+ * Build 326: records `ref` as Pandesh's own only when the engine's resident list, read BEFORE the load, was known and did
+ * not hold `model`. An unreadable list (undefined) or a model already resident records nothing; an existing record from an
+ * earlier Pandesh load stays. Call it after the load succeeded. Returns whether it recorded.
+ */
+export function noteLoadedByPandesh(ref: string, model: string, residentBefore: readonly string[] | undefined): boolean {
+  if (!residentBefore || residentBefore.some((r) => sameModelName(r, model))) return false;
+  notePandeshModel(ref);
+  return true;
+}
 
 /**
  * DR-13: the context a loaded llama.cpp-style model REALLY runs with (its /props n_ctx), by model reference. The

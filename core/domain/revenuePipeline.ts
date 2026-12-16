@@ -10,6 +10,7 @@
  * an approved draft is approved for the user to send themselves.
  */
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../platform/renameRetry';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 
@@ -41,7 +42,7 @@ function write(dataDir: string, p: Pipeline): void {
   fs.mkdirSync(dataDir, { recursive: true });
   const file = path.join(dataDir, FILE);
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(p, null, 1));
-  fs.renameSync(`${file}.tmp`, file);
+  renameWithRetrySync(`${file}.tmp`, file);
 }
 export function requireTrack(t: unknown): Track {
   if (t === 'catering' || t === 'digital') return t;

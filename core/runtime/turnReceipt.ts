@@ -20,6 +20,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { classifyEffect, type JournalRef } from '../domain/toolJournal';
+import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import type { JudgedTurn } from './turnOutcome';
 import { isConsequentialTool } from './turnOutcome';
 
@@ -96,7 +97,7 @@ const FILE_REF_KINDS = /^(?:file|path|document|folder|directory|artifact_file)$/
  * Never an action on the person's world, so never a scope question (Build 324 acceptance: every plan update was sent to
  * the scope judge and held correct file tasks at "scope not assessed").
  */
-export const INTERNAL_BOOKKEEPING_TOOLS = new Set(['update_plan', 'update_task_outcome', 'declare_execution_plan', 'execution_plan_status', 'todo_write', 'request_tools', 'capability_explain', 'recall_execution', 'mission_status', 'find_skill', 'read_skill', 'assess_skill_candidate', 'provider_readiness', 'get_system_info', 'calculate', 'resolve_time', 'memory_recall']);
+export const INTERNAL_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set([...SELF_LOOKUP_TOOL_NAMES, ...PLAN_RECORD_TOOL_NAMES]); // Build 326: one shared list (bookkeepingTools.ts)
 
 function parseJson<T>(text: string | null | undefined, fallback: T): T {
   try { return text ? JSON.parse(text) as T : fallback; } catch { return fallback; }
@@ -171,9 +172,22 @@ export function collectTurnEvidence(db: CoreDatabase, attemptId: string, extra: 
 const PATH_TOKEN = /(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/])[^\s"'<>|*?]+|[^\s"'<>|*?\\/:]+\.[A-Za-z0-9]{1,8}\b/g;
 
 /** The explicit paths and file names the user typed (no wording rules: only what looks like a path or a file name). */
+/**
+ * Build 326 (audit A6, safe part): an email address, a bare domain and a version number look like "name.ext" but are not
+ * files. Only top-level domains that are not also common file extensions are listed (not .ai, .py, .sh, .md, .zip, .mov ...).
+ */
+const NON_FILE_TLD = /\.(?:com|org|net|io|co|dev|app|edu|gov|info|biz|eu|us|uk|de|fr|nl|es|it|ca|au|in|jp|cn|ru|br|ch|se|no|dk|fi|pl|be|at|ie|nz|za|me|tv|xyz|online|site|tech|store|cloud)$/i;
+const VERSION_LIKE = /^v?\d+(?:\.\d+)+(?:[-+][\w.]+)?$/i;
+export function looksLikeFileName(token: string): boolean {
+  if (VERSION_LIKE.test(token)) return false;
+  // Domains, emails and addresses ("acme.com", "bob@acme.com", "www.acme.co.uk"); a path with a folder is judged as a path.
+  if (!/[\\/]/.test(token) && NON_FILE_TLD.test(token)) return false;
+  return true;
+}
+
 export function namedInputs(requestText: string): string[] {
   const withoutUrls = requestText.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ');
-  return uniq((withoutUrls.match(PATH_TOKEN) ?? []).map((t) => t.replace(/[.,;:)\]]+$/, '')).filter((t) => t.length >= 3 && !/^https?:/i.test(t) && !/^\d+(?:\.\d+)+$/.test(t)));
+  return uniq((withoutUrls.match(PATH_TOKEN) ?? []).map((t) => t.replace(/[.,;:)\]]+$/, '')).filter((t) => t.length >= 3 && !/^https?:/i.test(t) && looksLikeFileName(t)));
 }
 
 /** One spelling per file: backslashes, "." and ".." resolved, no trailing separator, case folded (Windows paths). */

@@ -18,7 +18,7 @@ import type { StageGraph } from '../stageTypes';
 import { approvalLine, decideAgentApproval } from '../../agentApprovals';
 import { Markdown } from '../../markdown';
 import { finishedSince, matrixNodes, runningMatrix, trackerCards, type AutomationInput, type MatrixRow, type MissionInput, type RevenueTrackInput, type WorkerItemInput } from './liveModel';
-import { buildLiveGraph, galaxyCounts, type GalaxyInput, familyOf, historyItems, isFiller, handsFor, latestReply, mergeGraph, needsAnswerPanel, needsCards, resultGraph, type ResultRef, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
+import { buildLiveGraph, finishLine, mayUseLastReply, galaxyCounts, type GalaxyInput, familyOf, historyItems, isFiller, handsFor, latestReply, mergeGraph, needsAnswerPanel, needsCards, resultGraph, type ResultRef, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
 export interface LiveStageProps {
@@ -245,14 +245,14 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
 
   const finish = async (attemptId: string, outcome: string) => {
     let text = streamed.current;
-    if (!text.trim() && snapshot?.activeConversationId) {
+    if (mayUseLastReply(text, outcome) && snapshot?.activeConversationId) {
       try {
         const conv = await api.openConversation(snapshot.activeConversationId, false);
         text = [...conv.messages].reverse().find((m) => m.role === 'assistant')?.content ?? '';
       } catch { /* captions stay empty */ }
     }
     if (attempt.current !== attemptId) return;
-    const said = speakable(text) || (outcome === 'completed' ? 'Done.' : outcome === 'cancelled' ? 'Stopped.' : 'That did not work.');
+    const said = finishLine(text, outcome);
     d({ type: 'say', text: said });
     // Build 279: an answer longer than the caption shows opens in full in the answer panel (one canonical answer, no clipped card).
     if (needsAnswerPanel(text)) setAnswer({ id: attemptId, text: maskSecrets(text).text });

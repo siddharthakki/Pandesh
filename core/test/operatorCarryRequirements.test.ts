@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createOperatorCapabilityAdapter, missingWanted, receiptVerification, rememberWanted } from '../runtime/operatorCapability';
 import { evaluateTurnOutcome, judgeTurn, type TurnToolCall } from '../runtime/turnOutcome';
 import { leadStatusLine } from '../runtime/actionClaims';
+import { OperatorControl } from '../runtime/operatorControl';
 
 /**
  * Mission run mission-pkg16 (packaged b321, 2026-12-13): operate_browser_act {click Uploader name, type "Test Buyer", upload,
@@ -64,7 +65,7 @@ describe('stopping with work left (mission-pkg20, 2026-12-14)', () => {
 });
 
 /** A fake cua-driver showing the test shop's Upload page in one Chrome window (a decoy tab of the same page was open first). */
-function fakeShop(opts: { dropsUploader?: boolean } = {}) {
+function fakeShop(opts: { dropsUploader?: boolean; leavesSite?: boolean; unreadableAfterSend?: boolean } = {}) {
   const site = 'http://127.0.0.1:8765';
   const tabs = [{ tab_id: 'T0', url: `${site}/upload?decoy=1`, title: 'Upload a report - decoy' }];
   const form = { uploader: '', file: '' };
@@ -74,7 +75,7 @@ function fakeShop(opts: { dropsUploader?: boolean } = {}) {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const ok = (structured: Record<string, unknown>, text = '') => ({ text, structured, isError: false });
   return {
-    posts, calls,
+    posts, calls, tabs,
     // CU-5: Pandesh starts its own Chrome (own profile); the fake "starts" it by adding the new tab.
     launchChrome: (_exe: string, args: string[]) => { calls.push({ name: 'launch_chrome', args: { args } }); tabs.push({ tab_id: 'T1', url: `${site}/upload`, title: 'Upload a report' }); },
     stop: () => undefined,
@@ -84,6 +85,7 @@ function fakeShop(opts: { dropsUploader?: boolean } = {}) {
       if (name === 'launch_app') { tabs.push({ tab_id: 'T1', url: `${site}/upload`, title: 'Upload a report' }); return ok({ pid: 99 }); }
       if (name === 'get_browser_state') {
         if (!args.snapshot_format) return ok({ target_id: 'TG', tabs, url: tabs[tabs.length - 1].url, title: tabs[tabs.length - 1].title });
+        if (opts.unreadableAfterSend && receipt) return { text: 'the page is not readable', structured: {}, isError: true };
         snap += 1;
         const p = `p${snap}`;
         const elements = receipt
@@ -94,7 +96,7 @@ function fakeShop(opts: { dropsUploader?: boolean } = {}) {
       if (name === 'browser_type') { form.uploader = args.replace ? String(args.text) : form.uploader + String(args.text); return ok({ status: 'ok' }); }
       if (name === 'browser_set_input_files') { form.file = path.basename(String((args.files as string[])[0])); return ok({ status: 'ok' }); }
       if (name === 'browser_click') {
-        if (/:7$/.test(String(args.ref))) { receipt = { uploader: opts.dropsUploader ? '' : form.uploader, file: form.file }; posts.push({ ...form }); tabs[1].title = 'Upload receipt'; }
+        if (/:7$/.test(String(args.ref))) { receipt = { uploader: opts.dropsUploader ? '' : form.uploader, file: form.file }; posts.push({ ...form }); tabs[1].title = 'Upload receipt'; if (opts.leavesSite) tabs[1].url = 'http://other.example/receipt'; }
         return ok({ status: 'ok' });
       }
       return ok({});
@@ -105,12 +107,12 @@ function fakeShop(opts: { dropsUploader?: boolean } = {}) {
 const chromeInstalled = ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'].some((p) => fs.existsSync(p));
 
 describe.skipIf(!chromeInstalled || !!process.env.PANDESH_OPERATOR_CHROME_PROFILE)('the mission-pkg16 sequence through operate_browser_act then operate_browser_send', () => {
-  const setup = async (opts: { dropsUploader?: boolean } = {}) => {
+  const setup = async (opts: { dropsUploader?: boolean; leavesSite?: boolean; unreadableAfterSend?: boolean } = {}, control?: OperatorControl) => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'carry-'));
     const file = path.join(ws, 'q4-2026-final.csv');
     fs.writeFileSync(file, 'region,total\nnorth,20000\n');
     const driver = fakeShop(opts);
-    const a = createOperatorCapabilityAdapter({ driver: driver as never, dataDir: ws, launchChrome: driver.launchChrome, chromePids: () => [99] });
+    const a = createOperatorCapabilityAdapter({ driver: driver as never, dataDir: ws, launchChrome: driver.launchChrome, chromePids: () => [99], ...(control ? { control } : {}) });
     const ctx = { cwd: ws, correlationId: `carry-${Math.random()}` } as never;
     const run = (name: string, args: Record<string, unknown>) => a.run({ id: name, name, arguments: args } as never, ctx);
     expect((await run('operate_browser_open', { url: 'http://127.0.0.1:8765/upload' })).status).toBe('succeeded');
@@ -179,5 +181,68 @@ describe.skipIf(!chromeInstalled || !!process.env.PANDESH_OPERATOR_CHROME_PROFIL
     const legacy = evaluateTurnOutcome(calls);
     const line = leadStatusLine({ reply: 'The upload was successful. Receipt U-2001.', verdict: legacy.verdict, reason: legacy.reason, failed: legacy.failed, refused: legacy.refused, withheldCount: 0, state: judged.state, cause: judged.cause, stateReason: judged.reason });
     expect(line).toMatch(/NOT DONE.*SENT, BUT NOT AS ASKED: the page after sending does not show Uploader name "Test Buyer"/);
+  });
+
+  // Build 326 (computer-use audit 2026-12-16, defect 8): the site is checked before every step and after every click.
+  it('a tab that moved to another site is not acted on, and a send approved for the first site is not sent from it', async () => {
+    const { driver, file, run } = await setup();
+    driver.tabs[1].url = 'http://other.example/phish';
+    const act = await run('operate_browser_act', { steps: [{ action: 'type', name: 'Uploader name', text: 'Test Buyer' }] });
+    expect(act.status).toBe('failed');
+    expect(act.resultCategory).toBe('operator_site_not_approved');
+    expect(act.output).toMatch(/the tab is now on other\.example, which you have not approved/);
+    const sent = await run('operate_browser_send', { steps: [{ action: 'type', name: 'Uploader name', text: 'Test Buyer' }, { action: 'upload', file, name: 'Report file' }, { action: 'click', name: 'Upload report' }], summary: 'Upload' });
+    expect(sent.status).toBe('failed');
+    expect(sent.resultCategory).toBe('operator_site_not_approved');
+    expect(driver.posts).toHaveLength(0);
+    expect(driver.calls.filter((c) => c.name === 'browser_type' || c.name === 'browser_click' || c.name === 'browser_set_input_files')).toHaveLength(0);
+  });
+
+  it('a click that takes the tab off the approved site ends the call: later steps do not run and the page it led to is not read', async () => {
+    const { driver, file, run } = await setup({ leavesSite: true });
+    const sent = await run('operate_browser_send', { steps: [{ action: 'type', name: 'Uploader name', text: 'Test Buyer' }, { action: 'upload', file, name: 'Report file' }, { action: 'click', name: 'Upload report' }, { action: 'click', name: 'Anything else' }], summary: 'Upload' });
+    expect(driver.posts).toHaveLength(1);
+    expect(sent.status).toBe('failed');
+    expect(sent.resultCategory).toBe('operator_site_not_approved');
+    expect(sent.output).toMatch(/after that click the tab is on other\.example, which you have not approved/);
+    expect(sent.output).toMatch(/The click itself WAS made: do not repeat it/);
+    expect(sent.verification).toBeUndefined();
+  });
+
+  // Build 326 (audit defect 3): Stop and Pause cover the browser steps too, between steps, as in operate_act.
+  it('Stop between two browser steps ends the call: the second step never runs and the first is reported', async () => {
+    const control: OperatorControl = new OperatorControl({ pollMs: 1, sleep: async () => { control.stop(); } });
+    const { driver, run } = await setup({}, control);
+    const call0 = driver.call;
+    driver.call = async (name: string, args: Record<string, unknown>) => { const r = await call0(name, args); if (name === 'browser_type') control.stop(); return r; };
+    const r = await run('operate_browser_act', { steps: [{ action: 'type', name: 'Uploader name', text: 'A' }, { action: 'type', name: 'Uploader name', text: 'B' }] });
+    expect(r.status).toBe('failed');
+    expect(r.resultCategory).toBe('operator_stopped');
+    expect(r.output).toMatch(/done: type "A" into Uploader name/);
+    expect(r.output).toMatch(/STOPPED: stopped by the user/);
+    expect(driver.calls.filter((c) => c.name === 'browser_type')).toHaveLength(1);
+  });
+
+  it('a Pause that is never resumed stops a browser send before its first step', async () => {
+    const control = new OperatorControl({ pauseMaxMs: 3, pollMs: 1, sleep: async () => undefined });
+    const { driver, file, run } = await setup({}, control);
+    control.pause();
+    const r = await run('operate_browser_send', { steps: [{ action: 'type', name: 'Uploader name', text: 'A' }, { action: 'upload', file, name: 'Report file' }, { action: 'click', name: 'Upload report' }], summary: 'x' });
+    expect(r.status).toBe('failed');
+    expect(r.output).toMatch(/paused by the user/);
+    expect(driver.posts).toHaveLength(0);
+    expect(driver.calls.filter((c) => c.name === 'browser_type' || c.name === 'browser_click')).toHaveLength(0);
+  });
+
+  // Build 326 (defect 7): an unreadable page after a send is "unknown": never ok, never "stored but not as asked".
+  it('an unreadable page after sending gives a verification that is not ok and does not claim "not as asked"', async () => {
+    const { driver, file, run } = await setup({ unreadableAfterSend: true });
+    const sent = await run('operate_browser_send', { steps: [{ action: 'type', name: 'Uploader name', text: 'Test Buyer' }, { action: 'upload', file, name: 'Report file' }, { action: 'click', name: 'Upload report' }], summary: 'Upload' });
+    expect(driver.posts).toHaveLength(1);
+    expect(sent.status).toBe('succeeded');
+    expect(sent.output).toMatch(/NOT VERIFIED: the page after sending could not be read/);
+    expect(sent.verification?.ok).toBe(false);
+    expect(sent.verification?.coversObjective).toBeUndefined();
+    expect(sent.verification?.detail).toMatch(/SENT, BUT NOT CHECKED/);
   });
 });

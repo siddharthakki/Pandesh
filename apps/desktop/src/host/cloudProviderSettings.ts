@@ -12,6 +12,7 @@
  * turns one on. Nothing here sends a request; the request itself is gated in Core.
  */
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../../../../core/platform/renameRetry';
 import * as path from 'node:path';
 import type { SecretBox } from './openRouterCredential';
 
@@ -68,7 +69,7 @@ export function saveCloudSettings(dataDir: string, next: Partial<CloudSettingsSt
   fs.mkdirSync(dataDir, { recursive: true });
   const tmp = `${cloudSettingsPath(dataDir)}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(merged, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, cloudSettingsPath(dataDir));
+  renameWithRetrySync(tmp, cloudSettingsPath(dataDir));
   return merged;
 }
 

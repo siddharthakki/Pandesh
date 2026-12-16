@@ -62,4 +62,19 @@ describe('desktop_act leaves the person\'s windows as they are (Qwen4 run v3b)',
     expect((await adapter.run({ name: 'desktop_act', arguments: { action: 'read', window: 'Notepad' } }, { cwd: '.' } as never)).status).toBe('succeeded');
     expect(scripts).toHaveLength(1);
   });
+
+  // Build 326 (computer-use audit 2026-12-16, defect 10): a read took the user's window to the front and restored it.
+  it('a read never restores or foregrounds the window (script text)', async () => {
+    const scripts: string[] = [];
+    const adapter = adapterWith('Read 3 controls', scripts);
+    await adapter.run({ name: 'desktop_act', arguments: { action: 'read', window: 'Notepad' } }, { cwd: '.' } as never);
+    const script = scripts[0];
+    expect(script).toContain("$Action = 'read'");
+    const calls = script.split('\n').filter((l) => /\]::(?:ShowWindow|SetForegroundWindow)\(/.test(l));
+    // Both calls exist (other actions would use them), and each one is guarded so that it is skipped when the action is read.
+    expect(calls.length).toBe(2);
+    for (const l of calls) expect(l.trimStart(), l).toMatch(/^if \(\$Action -ne 'read'\) \{ \[void\]\[KkdInput\]::/);
+    // A minimized window is reported, not restored.
+    expect(script).toMatch(/WindowVisualState -eq \[System\.Windows\.Automation\.WindowVisualState\]::Minimized/);
+  });
 });

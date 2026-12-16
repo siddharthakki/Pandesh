@@ -28,6 +28,7 @@ import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
 import { nowIso } from '../domain/ids';
 import { isCredentialFilePath, redactSecrets } from '../platform/credentialStore';
+import { renameWithRetrySync } from '../platform/renameRetry';
 import { OcrError, ocrFile, resolveOcrTools, runLocalTool, type OcrTools } from './documentOcr';
 import { isNonPublicAddress } from './browserHostPolicy';
 import { startEgressProxy, vetHost, type EgressProxy } from './browserEgressProxy';
@@ -164,6 +165,10 @@ export interface DocumentToolsOptions {
   ytdlp?: string | null;
   /** Test seam: the headless browser that prints PDFs. */
   browserBin?: string | null;
+  /** Test seams for office_app_edit: the COM job, showing a file on screen, and closing the shown copy (no Office is started in tests). */
+  officeRun?: typeof runOfficeJob;
+  officeShow?: typeof showInOfficeApp;
+  officeClose?: typeof closeShownOfficeFile;
 }
 
 export interface DocumentReadResult {
@@ -620,13 +625,17 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const built = officeJobOf(args, ctx?.cwd);
     if ('problem' in built) return failure(`NOT DONE: ${built.problem}. Nothing was opened or saved.`, 'invalid_arguments');
     try { fs.mkdirSync(path.dirname(built.job.output || built.job.source || '.'), { recursive: true }); } catch { return failure(`the folder "${path.dirname(built.job.output)}" could not be created`, 'office_app_failed'); }
-    const r = await runOfficeJob(built.job, { signal: ctx?.signal });
+    const r = await (options.officeRun ?? runOfficeJob)(built.job, { signal: ctx?.signal });
     let output = r.output;
     let finalFile = built.job.output;
     if (inPlace && r.ok) {
       // The version on screen is Pandesh's own shown copy: closed (unchanged, already saved) so the new version can take its place.
-      if (prior?.shown) closeShownOfficeFile(built.job.app, inPlace.file);
-      try { fs.rmSync(inPlace.file); fs.renameSync(inPlace.temp, inPlace.file); finalFile = inPlace.file; } catch (e) {
+      // Build 326: a copy the person has edited on the screen (unsaved changes) is left open and the file is NOT replaced.
+      if (prior?.shown && (options.officeClose ?? closeShownOfficeFile)(built.job.app, inPlace.file) === 'unsaved') {
+        return { status: 'succeeded', exitCode: 0, resultCategory: r.category, output: `${r.output}\nNOT IN PLACE: ${path.basename(inPlace.file)} is open on the screen with changes that are not saved, so Pandesh left it open and did NOT replace the file (that would have thrown the changes away). The changed version is ${inPlace.temp}. Tell the person: they can save or close ${path.basename(inPlace.file)} and ask again.`, normalizedArguments: { app: built.job.app, output: inPlace.temp, source: inPlace.file, performedBy: 'com' } };
+      }
+      // Build 326: rename over the original (with the Windows retry); a failed rename leaves the original in place.
+      try { renameWithRetrySync(inPlace.temp, inPlace.file); finalFile = inPlace.file; } catch (e) {
         return { status: 'succeeded', exitCode: 0, resultCategory: r.category, output: `${r.output}\nNOT IN PLACE: ${path.basename(inPlace.file)} could not be replaced (${e instanceof Error ? e.message : String(e)}); the changed version is ${inPlace.temp}. Say so.`, normalizedArguments: { app: built.job.app, output: inPlace.temp, source: inPlace.file, performedBy: 'com' } };
       }
       output = output.split(inPlace.temp).join(inPlace.file).split(path.basename(inPlace.temp)).join(path.basename(inPlace.file))
@@ -639,7 +648,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const wantShow = args.show === true || (built.job.inspect && args.visible === true) || (!built.job.inspect && Boolean(prior?.shown));
     if (r.ok && finalFile) own.set(fileKey(finalFile), { shown: Boolean(prior?.shown) || own.get(fileKey(finalFile))?.shown === true });
     if (r.ok && showFile && wantShow) {
-      const shown = await showInOfficeApp(built.job.app, showFile);
+      const shown = await (options.officeShow ?? showInOfficeApp)(built.job.app, showFile);
       if (shown.shown) own.set(fileKey(showFile), { shown: true });
       return { status: 'succeeded', exitCode: 0, output: `${output}\n${shown.text}`, resultCategory: shown.shown ? 'office_app_shown' : r.category, normalizedArguments: { ...normalizedArguments, shown: shown.shown } };
     }

@@ -10,6 +10,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import { renameWithRetrySync } from '../platform/renameRetry';
 import * as path from 'node:path';
 import { CoreError } from './errors';
 import { runHardenedGit } from '../security/hardenedGit';
@@ -69,7 +70,7 @@ function save(dataDir: string, projects: ProjectRecord[]): void {
   fs.mkdirSync(dataDir, { recursive: true });
   const tmp = `${file(dataDir)}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify({ version: 1, projects } satisfies ProjectRegistryFile, null, 2));
-  fs.renameSync(tmp, file(dataDir));
+  renameWithRetrySync(tmp, file(dataDir));
 }
 
 function git(args: string[], cwd: string): string | null {

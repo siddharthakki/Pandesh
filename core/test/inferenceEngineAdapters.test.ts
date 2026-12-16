@@ -34,6 +34,12 @@ describe('classifyEngineFailure', () => {
     [{ status: 400, text: 'the input length exceeds the context length' }, 'context_exceeded'],
     [{ status: 400, text: 'model does not support tools' }, 'unsupported'],
     [{ status: 502, text: 'upstream exited' }, 'engine_down'],
+    [{ status: 503, text: 'busy' }, 'engine_down'],
+    [{ text: 'fetch failed' }, 'engine_down'],
+    // Build 326: the engine answered with an error it does not describe: it is up, not down.
+    [{ status: 500, text: 'internal error' }, 'engine_error'],
+    [{ status: 500 }, 'engine_error'],
+    [{ status: 401, text: 'unauthorized' }, 'engine_error'],
   ] as const)('%j → %s', (input, outcome) => {
     expect(classifyEngineFailure(input)).toBe(outcome);
   });

@@ -58,8 +58,13 @@ export interface OutcomeReceipt {
   independentlyReviewed: boolean;
 }
 
-function headlineFor(status: Mission['status']): string {
-  if (status === 'completed') return 'Verified';
+/**
+ * Build 326 (audit C1): "Verified" is earned by evidence, not by the lifecycle ending. A mission whose status is completed
+ * reads "Verified" only when every step succeeded with at least one recorded tool call that bears on it; a clean mission
+ * with an answer-only step (research, explanation: no tool call) reads "Completed", never "Verified".
+ */
+function headlineFor(status: Mission['status'], steps: ReadonlyArray<Pick<MissionStep, 'status' | 'evidence'>> = []): string {
+  if (status === 'completed') return steps.length && steps.every((s) => s.status === 'succeeded' && (s.evidence?.verified.length ?? 0) > 0) ? 'Verified' : 'Completed';
   if (status === 'completed_with_issues') return 'Completed with issues';
   if (status === 'failed') return 'Not finished';
   if (status === 'cancelled') return 'Cancelled';
@@ -167,7 +172,7 @@ export function buildOutcomeReceipt(db: CoreDatabase, missionId: string): Outcom
     missionId: mission.id,
     objective: mission.objective,
     status: mission.status,
-    headline: headlineFor(mission.status),
+    headline: headlineFor(mission.status, mission.steps),
     startedAt: mission.createdAt,
     completedAt: mission.completedAt,
     durationMs,

@@ -16,7 +16,7 @@ import { InferenceLabStatusReader, validateStatus } from '../runtime/inference/i
 import { InferenceCoordinator } from '../runtime/inference/inferenceCoordinator';
 import { decideAcquire, type GpuView } from '../runtime/inference/gpuLeaseDecision';
 import { clearEffectiveContextFailuresForTests, recordEngineEffectiveContext } from '../runtime/inference/effectiveContext';
-import { clearModelAwarenessCache, effectiveContextOf, noteActiveModel, pandeshModelRefs } from '../runtime/modelAwareness';
+import { activeModel, clearModelAwarenessCache, effectiveContextOf, noteActiveModel, noteLoadedByPandesh, pandeshModelRefs } from '../runtime/modelAwareness';
 import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
 
 const QWEN4 = 'strata-qwen4-35b-a3b-iq3xxs';
@@ -86,10 +86,13 @@ describe('DR-1/DR-2: Pandesh unloads only what is its own', () => {
     expect(log).toEqual([`llama-swap:${QWEN4}`]);
   });
 
-  it('model awareness records the local models Pandesh selected (and not cloud ones)', () => {
+  it('Build 326: selecting a model is not owning it; only a load Pandesh saw start from absent records ownership', () => {
     clearModelAwarenessCache();
     noteActiveModel(QWEN4_REF, 'llama-swap');
     noteActiveModel('some-cloud-model', 'openrouter');
+    expect(pandeshModelRefs()).toEqual([]);
+    expect(activeModel()).toEqual({ name: 'some-cloud-model', kind: 'cloud' });
+    expect(noteLoadedByPandesh(QWEN4_REF, QWEN4, [])).toBe(true);
     expect(pandeshModelRefs()).toEqual([QWEN4_REF]);
     clearModelAwarenessCache();
   });

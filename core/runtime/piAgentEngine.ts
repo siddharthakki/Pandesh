@@ -81,7 +81,8 @@ import { getMemoryLearningPolicy } from '../domain/memoryLearning';
 import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
-import { describeFileMove, performFileCopy, performFileMove, planFileMove } from './fileMove';
+import { describeFileMove, isInvalidWindowsFileName, performFileCopy, performFileMove, planFileMove } from './fileMove';
+import { applyExistingTextStyle, readExistingTextStyle, writeTextFileAtomic } from './fileWriteStyle';
 import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp, resolveAppTarget } from './appLaunch';
@@ -129,14 +130,15 @@ import {
 } from '../domain/commitments';
 import { finalizeTaskOutcome, ensureTaskOutcome, listTaskOutcomes, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
-import { freePandeshModelsOnOtherEngines, otherLiveAttemptExists } from './inference/engineHandover';
+import { freePandeshModelsOnOtherEngines, noteUnloadedByPandesh, otherLiveAttemptExists, parkedReleaseDecision } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
+import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import { builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
-import { findPriorTwin, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
+import { findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
@@ -177,26 +179,27 @@ import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../sh
 import { googleActivity, mergeActivities } from '../shared/googleActivity';
 import { approveDevStoryReview, assertClientPlanInput, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
 import { KandevClient } from './kandev/kandevClient';
-import { ensureModelResident, isKnownResident, noteResidentNow } from './ollamaResidency';
+import { engineLoadLogLine, ensureModelResident, isKnownResident, noteResidentNow, residentModels } from './ollamaResidency';
 import { collapseRepeatedSentences, endsInRepetition } from './replyRepetition';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
 import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, TOOL_RESULT_MODEL_CAP_CHARS } from './contextBudget';
-import { createPiOllamaFetch, type OllamaCallMetrics } from './piOllamaNativeFetch';
+import { createPiOllamaFetch, describeOllamaCallFailure, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { parseLocalModelRef } from './inference/engineRegistry';
 import { checkModelChoice, type ModelChoiceVerdict } from './modelChoices';
 import { isApprovedLocalModel } from '../shared/approvedModels';
-import { createPiCloudFetch, LOCAL_ENGINE_REASONING_EFFORT, LOCAL_ENGINE_SILENCE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
+import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, LOCAL_ENGINE_REASONING_EFFORT, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
-import { effectiveContextOf, noteActiveModel, notePandeshModel, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
+import { effectiveContextOf, noteActiveModel, noteLoadedByPandesh, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
 import { recordEngineEffectiveContext } from './inference/effectiveContext';
+import { coreLogLine, formatTurnVerdict } from './outcomeLog';
 import { buildTurnReceipt, getTurnReceipt, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
 import { localModelScopeJudge } from './scopeJudge';
 import type { CloudCredentialStore } from './cloudCredentials';
-import { TURN_STATE_PROMPT_RULE, attachTurnState, formatTurnState } from './turnState';
+import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
@@ -302,6 +305,19 @@ export const PI_MAX_TOOL_CALLS_PER_TURN = 80;
  */
 export function toolCallFailed(afterCtx: { isError?: unknown; result?: { isError?: unknown } | null }): boolean {
   return afterCtx.isError === true || afterCtx.result?.isError === true;
+}
+
+/** Build 326: a consequential call whose start record could not be written is refused (it would run with no journal row,
+ * invisible to the replay guard and the receipt). Read-only tools keep running unrecorded. Null = go ahead. */
+export function journalStartRefusal(toolName: string, recorded: boolean): string | null {
+  if (recorded || !isConsequentialTool(toolName)) return null;
+  return 'NOT DONE (refused by Pandesh Core): could not record this action in the tool journal, so it was not run. Nothing was changed. Tell the user exactly that, and that they can ask again.';
+}
+
+/** Build 326: the journal status of a finished call. `cancelled` only for an error result while Stop is set; a call that
+ * returned success completed and is recorded as succeeded, so the replay guard can see it. */
+export function journalStatusForResult(failed: boolean, aborted: boolean): 'succeeded' | 'failed' | 'cancelled' {
+  return failed ? (aborted ? 'cancelled' : 'failed') : 'succeeded';
 }
 
 /** The honest reply when a turn hit the step ceiling: what it did, that it is not finished, and how to go on. */
@@ -442,6 +458,41 @@ export function projectPythonEnvironment(cwd: string, source: NodeJS.ProcessEnv 
   return {};
 }
 
+/**
+ * Build 326: bounded capture of a command's output that keeps the START and the END. The old capture stopped growing at
+ * 200,000 characters, so for a long output the final pass/fail lines were lost. Memory stays bounded (head + about two
+ * tails); when characters were left out the text says how many, between the head and the tail.
+ */
+export function createBoundedCapture(headMax = 100_000, tailMax = 100_000) {
+  let head = '';
+  let tail = '';
+  let total = 0;
+  return {
+    push(chunk: string): void {
+      total += chunk.length;
+      let rest = chunk;
+      if (head.length < headMax) {
+        const room = headMax - head.length;
+        head += chunk.slice(0, room);
+        rest = chunk.slice(room);
+      }
+      tail += rest;
+      if (tail.length > tailMax * 2) tail = tail.slice(-tailMax);
+    },
+    text(): string {
+      const keptTail = tail.length > tailMax ? tail.slice(-tailMax) : tail;
+      const omitted = total - head.length - keptTail.length;
+      return omitted > 0 ? `${head}\n[... ${omitted} characters of output left out here ...]\n${keptTail}` : head + keptTail;
+    },
+  };
+}
+
+/** The last `max` characters of a command's output for the model, saying how many earlier characters were left out. */
+export function tailWithNotice(text: string, max = 4000): string {
+  if (text.length <= max) return text;
+  return `[output cut: the first ${text.length - max} characters are not shown; this is the end of the output]\n${text.slice(-max)}`;
+}
+
 /** Runs a shell command without blocking Core's event loop. On timeout, cancel or Stop-all the whole process tree is
  * terminated with the verified primitive (processTree.ts: owned descendants enumerated first, then killed, then re-read),
  * so no orphaned child keeps writing to the workspace after the tool has returned. With a `kernel` the child is also
@@ -450,14 +501,13 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
   return new Promise((resolve) => {
     const spawnedAtMs = Date.now();
     const child = cp.spawn(command, { cwd, shell: true, windowsHide: true, env: createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd)) });
-    let stdout = '';
-    let stderr = '';
+    const outCapture = createBoundedCapture();
+    const errCapture = createBoundedCapture();
     let timedOut = false;
     let stopped = false;
     let settled = false;
-    const cap = (s: string, add: string) => (s.length > 200_000 ? s : s + add);
-    child.stdout?.on('data', (d) => { stdout = cap(stdout, String(d)); });
-    child.stderr?.on('data', (d) => { stderr = cap(stderr, String(d)); });
+    child.stdout?.on('data', (d) => { outCapture.push(String(d)); });
+    child.stderr?.on('data', (d) => { errCapture.push(String(d)); });
     let unregister: (() => void) | undefined;
     // The tracker remembers the descendants while the shell is alive, so a command whose shell exits early still has its
     // grandchildren accounted for when the stop comes.
@@ -489,6 +539,8 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
       if (unregister) { unregister(); unregister = undefined; }
       signal?.removeEventListener('abort', onAbort);
       tree?.dispose();
+      const stdout = outCapture.text();
+      const stderr = errCapture.text();
       const note = [
         stopped ? '[stopped before it finished]' : '',
         termination && !termination.terminated ? `[${describeTermination(termination)}]` : '',
@@ -612,8 +664,35 @@ function mutateWithBroadcast<T>(
 export type PiToolApprovalOutcome =
   | { outcome: 'approved'; approvalId?: string }
   | { outcome: 'rejected' }
-  | { outcome: 'timed_out' }
+  | { outcome: 'timed_out'; ended?: ApprovalEnded }
   | { outcome: 'not_requested'; reason: string };
+
+/**
+ * Build 326: how an unanswered request really ended, when it is known. `superseded`: a newer request replaced the card;
+ * `stopped`: the turn was stopped while waiting. Neither is "no answer was recorded", and neither is a refusal.
+ */
+export type ApprovalEnded = 'superseded' | 'stopped';
+
+/** The words for an unanswered request: its true end when known, else the caller's own "no answer" wording. */
+/**
+ * Build 326: whether the person already refused a search-permission request for one of these folders (or a folder above
+ * it) in this turn. A refusal stands for the folder it was about, not for every other folder asked about later.
+ */
+export function searchRootRefusedBefore(roots: string[], approvals: ReadonlyArray<{ summary: unknown; status: string }>): boolean {
+  const rejectedRoots = approvals
+    .filter((a) => (a.summary as { toolName?: unknown } | null)?.toolName === 'request_search_permission' && a.status === 'rejected')
+    .flatMap((a) => (((a.summary as { proposedRoots?: string[] } | null)?.proposedRoots) ?? []).map((r) => path.resolve(r).toLowerCase()));
+  return roots.some((r) => {
+    const norm = path.resolve(r).toLowerCase();
+    return rejectedRoots.some((rr) => norm === rr || norm.startsWith(rr + path.sep.toLowerCase()) || norm.startsWith(rr + '/'));
+  });
+}
+
+export function unansweredEnding(ended: ApprovalEnded | undefined, noAnswer: string): string {
+  if (ended === 'superseded') return 'the request was replaced by a newer request, so nothing was done';
+  if (ended === 'stopped') return 'the turn was stopped, so nothing was done';
+  return noAnswer;
+}
 
 /**
  * The truthful wording for an approval request that did not end in a grant.
@@ -692,6 +771,9 @@ export function describeUnansweredApproval(outcome: PiToolApprovalOutcome): stri
   if (outcome.outcome === 'rejected') {
     return 'The user declined web access for this task. Do not claim any web findings; answer only from what you know and say it is unverified.';
   }
+  if (outcome.outcome === 'timed_out' && outcome.ended) {
+    return `The web-access approval request ended: ${unansweredEnding(outcome.ended, '')}. Nothing was searched. The request can be made again: call web_research once more and the user will be asked again.`;
+  }
   if (outcome.outcome === 'timed_out') {
     return 'No answer to the web-access approval request was recorded, so nothing was searched. The request can be made again: call web_research once more and the user will be asked again.';
   }
@@ -756,6 +838,12 @@ export const UNKNOWN_TOOL_STREAK_LIMIT = 6;
 /** pi-agent-core's result for a call to a tool that is not offered this turn. */
 export function isUnknownToolResult(text: string): boolean {
   return /^Tool \S+ not found$/.test(text.trim());
+}
+
+/** pi-ai's result when a call's arguments fail the tool's schema (`Validation failed for tool "x": ...`). Build 326: counted in
+ * the same streak as unknown tools, so a model that keeps sending bad arguments is stopped by the same six-in-a-row guard. */
+export function isInvalidArgumentsResult(text: string): boolean {
+  return /^Validation failed for tool "[^"\r\n]*":/.test(text.trim());
 }
 
 export function isPublicResearchTask(text: string | null | undefined): boolean {
@@ -996,7 +1084,9 @@ export function isWebOrBrowserTask(message: string, calls: Array<{ tool: string 
 
 /** Browser steps that stay inside the page: nothing is sent anywhere (browser_submit is the step that sends). */
 export const IN_PAGE_BROWSER_STEP = /^browser_(?:fill|click|scroll|stop|decline_cookies)$/;
-export const LOOKUP_ONLY_TOOL =/^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|verify_web_artifact|calculate|resolve_time|get_system_info|update_task_outcome|update_plan|declare_execution_plan|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/;
+// Build 326 (audit A4): the shared bookkeeping predicate is part of "lookup only" (find_skill, read_skill, capability_explain,
+// provider_readiness, recall_execution, todo_write ...), so a request for action answered with only those is advice, not work.
+export const LOOKUP_ONLY_TOOL = new RegExp(`${/^(?:web_research|governed_research|navigate_to|read_file|list_directory|search_files|document_read|inspect_page|verify_web_artifact|calculate|resolve_time|get_system_info|update_task_outcome|update_plan|declare_execution_plan|request_tools|memory_recall|browser_(?:read|open_site|goto|back|screenshot))$|_(?:search|list|read|get|status|recall|scan|analy[sz]e|inspect|preview|describe|inventory)(?:_\w+)?$/.source}|^(?:${[...SELF_LOOKUP_TOOL_NAMES, ...PLAN_RECORD_TOOL_NAMES].join('|')})$`);
 
 /**
  * A reply that ends by asking the user something is waiting for them, not a failure. A clarifying question also counts
@@ -1629,11 +1719,14 @@ export class PiAgentEngine implements EngineAdapter {
         if (freed && (freed.unloaded.length || freed.failed.length)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'engine_handover', { model: selectedModel, unloaded: freed.unloaded, failed: freed.failed }, actor);
       }
       if (otherEngine) {
+        // Build 326: the model is Pandesh's own only if the engine reported it NOT resident before this load (unreadable: not owned).
+        const residentBefore = await otherEngine.resident().then((list) => list?.map((r) => r.model), () => undefined);
         const loaded = await otherEngine.load(engineModel, { signal, timeoutMs: 300_000 });
         modelResidentOk = loaded.outcome === 'ok';
         await getActiveInferenceCoordinator()?.confirmLoad(admit, modelResidentOk).catch(() => undefined);
+        console.log(engineLoadLogLine({ attemptId, engine: otherEngine.id, model: selectedModel, ok: modelResidentOk, durationMs: loaded.latencyMs, outcome: loaded.outcome }));
         if (modelResidentOk) {
-          notePandeshModel(selectedModel);
+          noteLoadedByPandesh(selectedModel, engineModel, residentBefore);
           // DR-13: the context the engine really gave the model (off the turn path; cached; a note only when it differs).
           const had = effectiveContextOf(selectedModel);
           void recordEngineEffectiveContext({ ref: selectedModel, baseUrl: otherEngine.baseUrl, model: engineModel, configuredCtx: baseNumCtx }).then((ec) => {
@@ -1650,8 +1743,11 @@ export class PiAgentEngine implements EngineAdapter {
       }
       // Build 310: skip the empty load call when this process saw the model answer within the last minutes (unknown: make the call).
       const knownResident = isKnownResident(selectedModel, { baseUrl: this.defaultUrl, numCtx: baseNumCtx });
+      // Build 326: what Ollama holds BEFORE the load decides ownership; unreadable means "not owned".
+      const residentBefore = knownResident ? undefined : await residentModels({ baseUrl: this.defaultUrl, signal }).then((m) => (m ? [...m.keys()] : undefined), () => undefined);
       const residency = knownResident ? { ok: true, model: selectedModel, durationMs: 0 } as Awaited<ReturnType<typeof ensureModelResident>> : await ensureModelResident(selectedModel, { baseUrl: this.defaultUrl, signal, numCtx: baseNumCtx });
       modelResidentOk = residency.ok;
+      if (residency.ok && !knownResident) noteLoadedByPandesh(selectedModel, selectedModel, residentBefore);
       // Ends the GPU reservation; the model becomes Pandesh's only when the engine confirms it resident.
       await getActiveInferenceCoordinator()?.confirmLoad(admit, residency.ok).catch(() => undefined);
       // The model did not load in time (Ollama wedged evicting/reloading, or the GPU is full of something else): fail now with an
@@ -1711,9 +1807,16 @@ export class PiAgentEngine implements EngineAdapter {
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
       noRedirects: true,
+      // Build 326: the long limit is for the wait before the first output (the engine may be loading the model); once
+      // output has started the Ollama path's limits apply (120 s, 300 s when tools are offered). No automatic retry.
       silenceLimitMs: LOCAL_ENGINE_SILENCE_LIMIT_MS,
+      idleLimitMs: LOCAL_ENGINE_IDLE_LIMIT_MS,
+      toolIdleLimitMs: LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS,
       defaultReasoningEffort: LOCAL_ENGINE_REASONING_EFFORT,
+      onStall: (info) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_stalled', { waitedMs: info.waitedMs, retrying: false, engine: otherEngine.id, model: selectedModel, phase: info.phase, message: `The model did not answer for ${Math.round(info.waitedMs / 1000)} s ${info.midReply ? 'in the middle of its reply' : 'after the request was sent'}. Stop here and try again, or check ${otherEngine.id}.` }, actor),
       onCall: (call) => {
+        // Build 326: the same per-call line the Ollama path prints; counts and timings only (no message text, no error text, no URL).
+        console.log(`[karkedikha-core ${new Date().toISOString()}] attemptId=${attemptId} stage=model_call model=${selectedModel} engine=${otherEngine.id} promptTokens=${call.promptTokens ?? 0} outputTokens=${call.outputTokens ?? 0} totalMs=${call.totalMs} textChars=${call.textChars ?? 0} reasoningChars=${call.reasoningChars ?? 0} toolCalls=${call.toolCalls ?? 0} maxTokens=${call.maxTokens ?? 'n/a'} finishReason=${call.finishReason ?? 'none'} status=${call.status === 'error' || (typeof call.status === 'number' && call.status >= 400) ? 'error' : 'ok'} httpStatus=${call.status}`);
         modelCalls.push({
           provider: call.provider, model: selectedModel, totalMs: call.totalMs, status: call.status === 'error' || (typeof call.status === 'number' && call.status >= 400) ? 'error' : 'ok',
           error: call.error, finishReason: call.finishReason, promptTokens: call.promptTokens, outputTokens: call.outputTokens,
@@ -1979,7 +2082,7 @@ export class PiAgentEngine implements EngineAdapter {
     type SearchPermissionOutcome =
       | { outcome: 'granted' }
       | { outcome: 'denied' }
-      | { outcome: 'unanswered' }
+      | { outcome: 'unanswered'; ended?: ApprovalEnded }
       | { outcome: 'not_requested'; reason: string };
 
     /**
@@ -1994,7 +2097,9 @@ export class PiAgentEngine implements EngineAdapter {
         return `Permission DENIED by the user for: ${roots.join(', ')}. Do not search these paths.`;
       }
       if (outcome.outcome === 'unanswered') {
-        return `No answer to the search-permission request was recorded, so nothing was searched in: ${roots.join(', ')}. The request can be made again.`;
+        return outcome.ended
+          ? `The search-permission request ended: ${unansweredEnding(outcome.ended, '')}. Nothing was searched in: ${roots.join(', ')}. The request can be made again.`
+          : `No answer to the search-permission request was recorded, so nothing was searched in: ${roots.join(', ')}. The request can be made again.`;
       }
       return `The search-permission request could not be created (${outcome.reason}), so nothing was searched in: ${roots.join(', ')}. This is a system error, not the user's decision.`;
     }
@@ -2019,8 +2124,8 @@ export class PiAgentEngine implements EngineAdapter {
           return { outcome: 'granted' };
         }
       }
-      const prevRejected = existing.find(a => (a.summary as any)?.toolName === 'request_search_permission' && a.status === 'rejected');
-      if (prevRejected) {
+      // Build 326: a refusal stands for the folder it was about (and anything inside it), not for every later folder in the turn.
+      if (searchRootRefusedBefore(unauthRoots, existing)) {
         return { outcome: 'denied' };
       }
 
@@ -2094,18 +2199,20 @@ export class PiAgentEngine implements EngineAdapter {
         currentApproval = getApproval(db, approval.id);
         if (!releasedWhileParked && !cloudTarget && modelResidentOk && Date.now() - pollStart >= PARKED_RELEASE_AFTER_MS) {
           releasedWhileParked = true;
-          const othersRunning = (db.get<{ n: number }>("SELECT COUNT(*) AS n FROM attempts WHERE status = 'running' AND id != ?", [attemptId])?.n ?? 0) > 0;
+          // Build 326: the handover's rule: no other live attempt (the shared helper), and only a model Pandesh loaded itself.
           const coordinator = getActiveInferenceCoordinator();
-          if (!othersRunning && coordinator) {
+          const parkedRule = parkedReleaseDecision({ ref: selectedModel, ownRefs: pandeshModelRefs(), otherAttemptsRunning: otherLiveAttemptExists(db, attemptId), hasCoordinator: Boolean(coordinator) });
+          if (parkedRule.release && coordinator) {
             // Build 249 (review): the engine that actually holds the model, and that engine's own model id (a
             // `llama-swap#key` ref is unloaded as `key` on llama-swap, never as the full ref on Ollama).
             const parkedEngine = otherEngineId ?? 'ollama';
             const released = await coordinator.unloadVerified(parkedEngine, engineModel, 0).catch((err) => ({ result: { outcome: 'error', detail: String(err?.message ?? err) }, freedMiB: 0 }));
             // An engine with no unload API still holds the model: it is not reloaded on approval.
             if (released.result.outcome !== 'unsupported') modelResidentOk = false;
+            if (released.result.outcome === 'ok') noteUnloadedByPandesh(parkedEngine, engineModel);
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'parked_model_released', { model: selectedModel, engine: parkedEngine, engineModel, outcome: released.result.outcome, freedMiB: released.freedMiB, waitedMs: Date.now() - pollStart }, actor);
           } else {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'parked_model_kept', { model: selectedModel, reason: othersRunning ? 'another turn is running' : 'no inference coordinator' }, actor);
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'parked_model_kept', { model: selectedModel, reason: parkedRule.release ? 'no inference coordinator' : parkedRule.reason }, actor);
           }
         }
       }
@@ -2148,7 +2255,7 @@ export class PiAgentEngine implements EngineAdapter {
           });
         });
       } catch {}
-      return { outcome: 'unanswered' };
+      return currentApproval.status === 'superseded' ? { outcome: 'unanswered', ended: 'superseded' } : signal?.aborted ? { outcome: 'unanswered', ended: 'stopped' } : { outcome: 'unanswered' };
     }
 
     /** Human approval for one consequential tool action, through the same
@@ -2386,7 +2493,9 @@ export class PiAgentEngine implements EngineAdapter {
           });
         });
       } catch {}
-      return { outcome: 'timed_out' };
+      // Build 326: say how it really ended. A card replaced by a newer request, or a turn that was stopped, is not "no answer".
+      const ended: ApprovalEnded | undefined = current.status === 'superseded' ? 'superseded' : signal?.aborted ? 'stopped' : undefined;
+      return ended ? { outcome: 'timed_out', ended } : { outcome: 'timed_out' };
     }
 
     type WriteGrant =
@@ -2484,7 +2593,7 @@ export class PiAgentEngine implements EngineAdapter {
               try { mutateWithBroadcast(db, broadcaster, () => { if (getMissionAuthorization(db, attemptId)?.status === 'pending') markMissionRejected(db, attemptId, actor); }); } catch {}
               return notDone('the user declined file changes for this task', 'Not written: the user declined file changes in this workspace for this task. Nothing was changed. Ask the user how to proceed.');
             }
-            return notDone(`write authorization ${outcome.outcome}`, `Not written: ${outcome.outcome === 'timed_out' ? 'no answer to the file-change approval was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`);
+            return notDone(`write authorization ${outcome.outcome}`, `Not written: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the file-change approval was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`);
           }
           try {
             mutateWithBroadcast(db, broadcaster, () => {
@@ -2552,7 +2661,7 @@ export class PiAgentEngine implements EngineAdapter {
         return { ok: true, source: 'human_approval', reason: `the user approved writing ${full}`, approvalId: outcome.approvalId };
       }
       if (outcome.outcome === 'rejected') return notDone('the user declined this write', `Not written: the user did not approve writing ${full}. Nothing was changed. Ask the user how to proceed.`);
-      return notDone(`approval ${outcome.outcome}`, `Not written: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`);
+      return notDone(`approval ${outcome.outcome}`, `Not written: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`);
     }
 
     function getSystemDrives(): Array<{ drive: string; accessible: boolean }> {
@@ -4354,6 +4463,9 @@ export class PiAgentEngine implements EngineAdapter {
           // Build 305 (scratch pair): write_file("analysis/") saved a 9-byte FILE named "analysis", and every later write
           // into that folder failed with EEXIST. A path that ends in a slash names a folder, never a file.
           if (/[\\/]\s*$/.test(raw)) return refuse(`NOT WRITTEN: "${raw}" is a folder, not a file. A folder is created by itself when a file is written into it: call write_file with the full file path (for example ${raw.trim()}notes.md). Nothing was written.`, 'folder path');
+          // Build 326: the same name rule move_file uses (illegal character, trailing dot or space, reserved device name such as NUL or CON),
+          // checked before any card; Windows would otherwise trim or redirect the name and report the wrong file.
+          if (isInvalidWindowsFileName(path.basename(full))) return refuse(`NOT WRITTEN: "${path.basename(full)}" is not a valid file name on this PC (an illegal character, a name that ends in a dot or space, or a reserved name such as NUL or CON). Choose another name. Nothing was written.`, 'invalid file name');
           // U-13/H10: an anchored change. Core computes the whole new text from find/replace, so a local model never has to
           // regenerate (and can never truncate) the rest of the file. Everything below sees an ordinary full write.
           if (typeof args.find === 'string') {
@@ -4410,18 +4522,21 @@ export class PiAgentEngine implements EngineAdapter {
             let existedBefore = false;
             try { const st = fs.statSync(full); existedBefore = true; before = st.size <= 512 * 1024 ? fs.readFileSync(full, 'utf8') : ''; } catch { before = ''; existedBefore = false; }
             fs.mkdirSync(path.dirname(full), { recursive: true });
-            fs.writeFileSync(full, args.content, 'utf8');
+            // Build 326: a whole rewrite keeps the existing file's BOM and line endings; the text goes through a sibling temp
+            // file and a rename, so a crash mid-write cannot truncate the file. `writtenText` is what is on disk and what is checked.
+            const writtenText = existedBefore ? applyExistingTextStyle(args.content, readExistingTextStyle(full)) : String(args.content);
+            writeTextFileAtomic(full, writtenText);
             folderLedger.noteWritten(full);
             if (!existedBefore) folderLedger.noteCreated(full);
             // A write made under a standing permission is read back and checked by Core itself, and recorded per use.
             if (grant.standingGrantId) {
               const taskId = scheduledTaskOfAttempt(db, attemptId) ?? '';
               let readbackMatched = false;
-              try { readbackMatched = grantContentDigest(fs.readFileSync(full, 'utf8')) === grantContentDigest(String(args.content)); } catch { readbackMatched = false; }
+              try { readbackMatched = grantContentDigest(fs.readFileSync(full, 'utf8')) === grantContentDigest(writtenText); } catch { readbackMatched = false; }
               try { mutateWithBroadcast(db, broadcaster, () => recordGrantUse(db, { grantId: grant.standingGrantId!, taskId, attemptId, path: full, contentDigest: grantContentDigest(String(args.content)), contentBytes: Buffer.byteLength(String(args.content), 'utf8'), readbackMatched })); } catch (err) { console.error('[piAgentEngine] Failed to audit a standing-grant write:', err); }
               if (!readbackMatched) return refuse(`NOT VERIFIED: ${path.basename(full)} was written but reading it back did not return the same text. Do not report it as done.`, 'readback mismatch');
             }
-            const changeView = fileActivity(full, { diff: redactCredentialShapes(unifiedDiff(before, String(args.content ?? ''), workspaceRelative(full) ?? path.basename(full))) });
+            const changeView = fileActivity(full, { diff: redactCredentialShapes(unifiedDiff(before, writtenText, workspaceRelative(full) ?? path.basename(full))) });
             try {
               mutateWithBroadcast(db, broadcaster, () => {
                 if (grant.mission) {
@@ -4488,10 +4603,10 @@ export class PiAgentEngine implements EngineAdapter {
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_checked', { path: full, syntaxOk: check.syntaxOk, problem: check.syntaxProblem, ungrounded: check.ungrounded }, actor);
             } catch { /* the write itself stands */ }
             // Verified completion: every write is read back from disk; a file Core could not parse is not verified.
-            const verification = verifyFileWrite(full, String(args.content), outputChecks.get(full), requestText);
+            const verification = verifyFileWrite(full, writtenText, outputChecks.get(full), requestText);
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
-            return { content: [{ type: 'text', text: `Successfully wrote file: ${args.filePath}${unescapeNote}${checkNote}${readBackNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
+            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${unescapeNote}${checkNote}${readBackNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
           }
@@ -4535,7 +4650,7 @@ export class PiAgentEngine implements EngineAdapter {
             cardText: `Pandesh wants to ${what} in ${selectedWorkspace}.\nThe file's contents stay as they are and nothing is overwritten (${plan.relTo} does not exist yet).`,
           });
           if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
-          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
+          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
           if (fileFingerprint(plan.from) !== shownState) return refuse(`NOT MOVED: ${plan.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
           const done = performFileMove(plan);
           if (!done.ok) return refuse(`NOT MOVED: ${done.error}. Check the folder with list_directory before saying what happened.`, done.error);
@@ -4587,7 +4702,7 @@ export class PiAgentEngine implements EngineAdapter {
             cardText: `Pandesh wants to ${what} in ${selectedWorkspace}.\nThe original stays where it is and nothing is overwritten (${plan.relTo} does not exist yet).`,
           });
           if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
-          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
+          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
           if (fileFingerprint(plan.from) !== shownState) return refuse(`NOT COPIED: ${plan.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
           const done = performFileCopy(plan);
           if (!done.ok) return refuse(`NOT COPIED: ${done.error}. Check the folder with list_directory before saying what happened.`, done.error);
@@ -4644,7 +4759,7 @@ export class PiAgentEngine implements EngineAdapter {
             cardText: `Pandesh wants to ${what} in ${selectedWorkspace}.\nThe originals stay as they are and nothing is overwritten (${plan.relOutput} does not exist yet).`,
           });
           if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
-          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
+          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
           if (plan.inputs.map((p) => fileFingerprint(p)).join('|') !== shown) return refuse('NOT DONE: an input PDF changed while the approval card was open, so the approval no longer describes it. Nothing was changed.', 'an input changed while the approval card was open');
           // After the click: the same plan must still be valid on the real paths (no link or junction swapped in, name still free, still authorized).
           const again = makePlan();
@@ -4710,7 +4825,7 @@ export class PiAgentEngine implements EngineAdapter {
               cardText: `Pandesh wants to open ${target.name} on your screen.\nProgram: ${target.file}\nIt is started the way a double-click starts it, without any arguments. Nothing else is run.`,
             });
             if (outcome.outcome === 'rejected') return fail(`Not opened: the user did not approve opening ${target.name}. Nothing was opened.`, 'the user declined');
-            if (outcome.outcome !== 'approved') return fail(`Not opened: ${outcome.outcome === 'timed_out' ? 'no answer to the approval request was recorded' : 'the approval request could not be created'}. Nothing was opened.`, `approval ${outcome.outcome}`);
+            if (outcome.outcome !== 'approved') return fail(`Not opened: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was opened.`, `approval ${outcome.outcome}`);
             approvalId = outcome.approvalId ?? null;
           }
           // Test runs record what this launch started (new processes, or new windows of a running one) so the scratch stop ends
@@ -5046,7 +5161,7 @@ export class PiAgentEngine implements EngineAdapter {
           };
           if (run.code === 0 && !run.timedOut) {
             return {
-              content: [{ type: 'text', text: `Check passed with output:\n${combined.slice(-4000)}` }],
+              content: [{ type: 'text', text: `Check passed with output:\n${tailWithNotice(combined)}` }],
               details: { success: true, output: run.stdout, activity: checkView },
             };
           }
@@ -5054,7 +5169,7 @@ export class PiAgentEngine implements EngineAdapter {
             ? `Timed out after ${timeoutMs / 1000}s; the command and all of its child processes were stopped.`
             : run.code === null ? 'Stopped before it finished (Stop-all or cancel); the command and its child processes were stopped.' : `Exit code ${run.code}.`;
           return {
-            content: [{ type: 'text', text: `Check failed. ${why}\n${combined.slice(-4000)}` }],
+            content: [{ type: 'text', text: `Check failed. ${why}\n${tailWithNotice(combined)}` }],
             details: { success: false, error: why, activity: checkView },
             isError: true,
           };
@@ -5130,7 +5245,10 @@ ${String(args.objective ?? '').slice(0, 600)}`,
             fenceToken,
             signal: opencodeSignal,
             manageAttemptLifecycle: false,
+            // Build 326 (audit C4): the budget ending the worker is a timeout, not the user's Stop.
+            budget: { minutes: Math.round(OPENCODE_BUDGET_MS / 60_000), expired: () => budget.aborted && !signal?.aborted },
           });
+          const budgetEnded = budget.aborted && !signal?.aborted;
           if (budget.aborted && !signal?.aborted) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'opencode_budget_exceeded', { budgetMs: OPENCODE_BUDGET_MS }, actor);
           }
@@ -5161,7 +5279,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           // delegation did not do the work: a failed call, so neither the reply nor the claim guard can treat it as done.
           if (delegationChangedNothing(verification) && !signal?.aborted) {
             return {
-              content: [{ type: 'text', text: `NOT DONE: OpenCode finished, but no file in ${targetDir} was created, changed or deleted. Its own text below is not a result (it may describe or print a file it never wrote). Tell the user plainly that nothing was created; do not say a file exists, and do not give its path as if it existed. You may offer to try again (for example with write_file for a single file).\n\nOpenCode's text (unverified):\n${String(result.reply ?? '').slice(0, 1_500)}\n\n${report}` }],
+              content: [{ type: 'text', text: `NOT DONE: ${budgetEnded ? `OpenCode TIMED OUT after ${Math.round(OPENCODE_BUDGET_MS / 60_000)} minutes (its time budget ended it; the user did not stop it), and` : 'OpenCode finished, but'} no file in ${targetDir} was created, changed or deleted. Its own text below is not a result (it may describe or print a file it never wrote). Tell the user plainly that nothing was created; do not say a file exists, and do not give its path as if it existed. You may offer to try again (for example with write_file for a single file).\n\nOpenCode's text (unverified):\n${String(result.reply ?? '').slice(0, 1_500)}\n\n${report}` }],
               details: { ...result, success: false, activity: { kind: 'code', title: `OpenCode: ${String(args.objective).slice(0, 120)}`, excerpt: 'No file was created, changed or deleted.' } },
               isError: true,
             };
@@ -5445,7 +5563,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           });
           if (decision.outcome !== 'approved') {
             printNote('print_test_page_not_approved', { printer, decision: decision.outcome });
-            return fail(decision.outcome === 'rejected' ? 'NOT DONE: the user declined to print. Nothing was printed.' : decision.outcome === 'timed_out' ? 'NOT DONE: no answer to the print approval was recorded, so nothing was printed.' : `NOT DONE: the approval request could not be created (${decision.reason}). Nothing was printed.`);
+            return fail(decision.outcome === 'rejected' ? 'NOT DONE: the user declined to print. Nothing was printed.' : decision.outcome === 'timed_out' ? `NOT DONE: ${unansweredEnding(decision.ended, 'no answer to the print approval was recorded')}. Nothing was printed.` : `NOT DONE: the approval request could not be created (${decision.reason}). Nothing was printed.`);
           }
           if (signal?.aborted) return fail('NOT DONE: the request was cancelled before printing. Nothing was printed.');
           printNote(PRINT_SUBMITTING_EVENT, { printer });
@@ -5522,7 +5640,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     });
 
     // ── Gmail + Google Calendar (governed connectors) ──
-    async function awaitConnectorApproval(approvalId: string, timeoutMs = 15 * 60_000): Promise<'approved' | 'rejected' | 'timeout'> {
+    async function awaitConnectorApproval(approvalId: string, timeoutMs = 15 * 60_000): Promise<'approved' | 'rejected' | 'timeout' | 'superseded' | 'stopped'> {
       // The approval card is found by the desktop when this attempt waits for approval.
       try {
         mutateWithBroadcast(db, broadcaster, () => {
@@ -5561,7 +5679,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         });
       } catch {}
       // Only a recorded decision is a refusal; anything else (no answer, retired) is not.
-      return current.status === 'approved' ? 'approved' : current.status === 'rejected' ? 'rejected' : 'timeout';
+      return current.status === 'approved' ? 'approved' : current.status === 'rejected' ? 'rejected' : current.status === 'superseded' ? 'superseded' : signal?.aborted ? 'stopped' : 'timeout';
     }
 
     function connectorText(text: string, isError = false, activity?: ToolActivity) {
@@ -5602,8 +5720,8 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         if (decision !== 'approved') {
           // Not done is a failed call, never a succeeded one: the workspace and
           // the step list must not show "Sent the form" for a form that was not sent.
-          return connectorText(decision === 'timeout'
-            ? 'NOT DONE: no answer to the approval request was recorded, so nothing was done. Do not claim it happened; tell the user and offer to ask again.'
+          return connectorText(decision !== 'rejected'
+            ? `NOT DONE: ${unansweredEnding(decision === 'superseded' || decision === 'stopped' ? decision : undefined, 'no answer to the approval request was recorded')}. Do not claim it happened; tell the user and offer to ask again.`
             : 'NOT DONE: the user declined this action, so nothing was done. Do not claim it happened and do not retry it unless they ask again.', true);
         }
         outcome = await bridge.dispatch(toolName, args);
@@ -5673,7 +5791,9 @@ ${String(args.objective ?? '').slice(0, 600)}`,
       if (outcome.outcome === 'approval_required') {
         const decision = await awaitConnectorApproval(outcome.approval.id);
         if (decision !== 'approved') {
-          return connectorText(decision === 'timeout'
+          return connectorText(decision === 'superseded' || decision === 'stopped'
+            ? `The memory approval ended: ${unansweredEnding(decision, '')}. NOTHING was written. Do not claim it was remembered; offer to try again.`
+            : decision === 'timeout'
             ? 'The user did not respond to the memory approval in time. NOTHING was written. Do not claim it was remembered; offer to try again.'
             : 'The user declined this memory change. NOTHING was written. Do not claim it was remembered and do not retry it unless they ask again.', true);
         }
@@ -5797,8 +5917,8 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         if (decision !== 'approved') {
           // Not done is a failed call, never a succeeded one: the workspace and
           // the step list must not show "Sent the form" for a form that was not sent.
-          return connectorText(decision === 'timeout'
-            ? 'NOT DONE: no answer to the approval request was recorded, so nothing was done. Do not claim it happened; tell the user and offer to ask again.'
+          return connectorText(decision !== 'rejected'
+            ? `NOT DONE: ${unansweredEnding(decision === 'superseded' || decision === 'stopped' ? decision : undefined, 'no answer to the approval request was recorded')}. Do not claim it happened; tell the user and offer to ask again.`
             : 'NOT DONE: the user declined this action, so nothing was done. Do not claim it happened and do not retry it unless they ask again.', true);
         }
         outcome = await bridge.dispatch(toolName, args);
@@ -7196,7 +7316,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           historyChars -= keptTurns[0].content.length;
           keptTurns = keptTurns.slice(1);
         }
+        // Build 326: priorTurnsTotal - keptTurns.length is the window cut (bounded.omitted) plus the budget cut, i.e. the total.
         omittedTurnsCount = Math.max(0, priorTurnsTotal - keptTurns.length);
+        if (!simpleInteractive) addTurnFact(earlierMessagesNotShownFact(omittedTurnsCount));
         if (bounded.shortened) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_old_reply_shortened', { priorTurns: priorTurnsTotal, kept: keptTurns.length, shortened: bounded.shortened }, actor);
         for (const m of keptTurns) {
           priorMessages.push({
@@ -7475,7 +7597,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const answerReserveTokens = 4_096;
         const windowChars = Math.floor((fitWindowTokens - answerReserveTokens) * charsPerToken(selectedModel));
         const messageBudget = Math.max(6_000, windowChars - systemPrompt.length - offeredToolChars);
-        const fit = fitMessagesToBudget(withState, messageBudget);
+        const fit = fitMessagesToBudget(withState, messageBudget, turnFirstUserIndex(messages, (m: any) => earlierMessages.has(m)));
         if (fit.shrunk > 0 || !fit.fits) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_fitted', { shrunkMessages: fit.shrunk, charsBefore: fit.charsBefore, charsAfter: fit.charsAfter, budgetChars: messageBudget, fits: fit.fits }, actor);
         }
@@ -7585,7 +7707,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // run_checks is verification: after a fix it must run again, never echo an old result (review finding).
         if (isConsequentialTool(toolName) && toolName !== 'run_checks') {
           const resumed = predecessorChain(db, attemptId).length > 0;
-          let twin = findPriorTwin(db, attemptId, toolName, args, selectedWorkspace ?? null);
+          // Build 326: for record-creating tools the same call that already succeeded in THIS turn is a twin too.
+          let twin = findPriorTwin(db, attemptId, toolName, args, selectedWorkspace ?? null, ONCE_PER_TURN_TOOLS.has(toolName));
           let inPlace = false;
           if (resumed && RECONCILABLE_TOOLS.has(toolName)) {
             // The real file decides (a crash can fall between the write and the journal commit): identical content already on
@@ -7658,7 +7781,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
               actor,
             });
           });
-        } catch {}
+        } catch { invRec = undefined; }
+
+        // Build 326: a consequential call with no start record would run with no journal row, so the replay guard and the
+        // receipt could never see it. It is not run. Read-only tools keep running unrecorded.
+        const journalRefusal = journalStartRefusal(toolName, Boolean(invRec?.id));
+        if (journalRefusal) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'journal_start_failed_refused', { toolName }, actor);
+          return { block: true, reason: journalRefusal };
+        }
 
         if (invRec?.id) {
           pendingInvocations.push(invRec.id);
@@ -7695,8 +7826,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             mutateWithBroadcast(db, broadcaster, () => {
               completeToolInvocation(db, invId, {
                 actor,
-                // A call cut short by Stop was cancelled, not a failure of the tool.
-                status: signal?.aborted ? 'cancelled' : toolFailed ? 'failed' : 'succeeded',
+                // A call cut short by Stop was cancelled, not a failure of the tool. Build 326: only when its result is an error
+                // (a stopped tool reports one); a call that returned success completed, whatever the abort signal says now.
+                status: journalStatusForResult(toolFailed, Boolean(signal?.aborted)),
                 exitCode: toolFailed ? 1 : 0,
                 // The complete result feeds the tool execution journal that later turns read (P0).
                 result: { text: extractToolResultText(output), details: output?.details },
@@ -7820,7 +7952,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }
         if (event.type === 'tool_execution_end') {
           const resultText = String(event.result?.content?.[0]?.text ?? '');
-          unknownToolStreak = event.isError && isUnknownToolResult(resultText) ? unknownToolStreak + 1 : 0;
+          unknownToolStreak = event.isError && (isUnknownToolResult(resultText) || isInvalidArgumentsResult(resultText)) ? unknownToolStreak + 1 : 0;
           if (unknownToolStreak >= UNKNOWN_TOOL_STREAK_LIMIT) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_loop_stopped', { toolName: String(event.toolName ?? ''), streak: unknownToolStreak }, actor);
             agent.abort();
@@ -9790,7 +9922,12 @@ ${screenCorrection}`;
           ? `The local model (Ollama) stopped responding before a reply was generated: ${lastCall.error}`
           : /does not support tools/i.test(lastCall.error ?? '')
             ? `${selectedModel} cannot use tools, so Ollama refused this turn (the connection was fine): ${lastCall.error}`
-          : `Lost the connection to the local model server (Ollama) before a reply was generated: ${lastCall.error ?? 'unknown error'}`
+          : (() => {
+            const failure = describeOllamaCallFailure(lastCall.error);
+            return failure.kind === 'connection'
+              ? `Lost the connection to the local model server (Ollama) before a reply was generated: ${lastCall.error ?? 'unknown error'}`
+              : `The local model server (Ollama) returned an error before a reply was generated (${failure.reason}).`;
+          })()
         : 'The model completed the turn without generating a reply';
       turnOutcome = { verdict: 'unverified', reason, performed: [], refused: [], failed: ['reply_generation'] };
     }
@@ -9915,6 +10052,15 @@ ${screenCorrection}`;
       }
     }
 
+    // Build 326: how the turn ended, countable from core.log (verdict, receipt state, counts and words only; never text, paths or arguments).
+    try {
+      console.log(coreLogLine(new Date().toISOString(), formatTurnVerdict({
+        attemptId, verdict: turnOutcome.verdict, judged: judged.state, receipt: receipt?.state ?? 'none', kind: requestKind,
+        performed: turnOutcome.performed.length, failed: turnOutcome.failed.length, refused: turnOutcome.refused.length,
+        model: selectedModel, engine: cloudTarget ? cloudTarget.provider : (otherEngineId ?? 'ollama'),
+      })));
+    } catch { /* a log line never affects the turn */ }
+
     // Skills (directive 2026-12-14): once the receipt is final, record how the skills used this turn fared, then learn from the turn
     // when Core verified it. Deterministic and local only; a failure here never touches the reply that is already stored.
     // Build 324 (independent review): learning and the ledger read the receipt AS STORED. A receipt whose save failed, or
@@ -9929,7 +10075,7 @@ ${screenCorrection}`;
           const lifecycle = skillLifecycle({ db, dataDir: ctx.dataDir, attemptId, selected: skillsUsedThisTurn, read: skillsReadThisTurn });
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_lifecycle', { ...lifecycle, state: receipt.state }, actor);
           appliedSkillIds = lifecycle.applied;
-          const settled = settleSkillUses({ db, dataDir: ctx.dataDir, skillIds: lifecycle.applied, attemptId, state: receipt.state });
+          const settled = settleSkillUses({ db, dataDir: ctx.dataDir, skillIds: lifecycle.applied, attemptId, state: receipt.state, misled: lifecycle.misled });
           if (settled.written) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_uses_recorded', { skills: lifecycle.applied, state: receipt.state, demoted: settled.demoted }, actor);
         }
         const learned = learnFromAttempt({

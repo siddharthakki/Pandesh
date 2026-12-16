@@ -136,10 +136,39 @@ export function withDefaultReasoningEffort(body: unknown, effort: string): unkno
   } catch { return body; }
 }
 
-export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof fetch; onCall?: (call: PiCloudCall) => void; noRedirects?: boolean; silenceLimitMs?: number; defaultReasoningEffort?: string }): typeof fetch {
+/**
+ * Local engines (Build 326): the long limit above is kept only for the wait before the first output (the engine may still be
+ * loading the model or reading a big prompt). Once output has started, silence this long is a stuck engine, as on Ollama
+ * (piOllamaNativeFetch: 120 s, 300 s when tools are offered, because a tool call arrives whole).
+ */
+export const LOCAL_ENGINE_IDLE_LIMIT_MS = 120_000;
+export const LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS = 300_000;
+
+/** True when the request body offers tools to the model. */
+function requestOffersTools(body: unknown): boolean {
+  try { const b = JSON.parse(String(body)); return Array.isArray(b?.tools) && b.tools.length > 0; } catch { return false; }
+}
+
+export interface PiCloudStallInfo { provider: string; waitedMs: number; phase: 'response' | 'stream'; midReply: boolean }
+
+export function createPiCloudFetch(options: {
+  provider: string; fetchFn?: typeof fetch; onCall?: (call: PiCloudCall) => void; noRedirects?: boolean; silenceLimitMs?: number; defaultReasoningEffort?: string;
+  /** Silence allowed once output has started (between streamed chunks); default: the same as silenceLimitMs. */
+  idleLimitMs?: number;
+  /** Same, when the request offers tools. */
+  toolIdleLimitMs?: number;
+  /** Called once when a call is stopped for silence (no retry is made). */
+  onStall?: (info: PiCloudStallInfo) => void;
+}): typeof fetch {
   const base = options.fetchFn ?? fetch;
   const envLimit = Number(process.env.PANDESH_MODEL_SILENCE_LIMIT_MS);
   const silenceMs = envLimit > 0 ? envLimit : (options.silenceLimitMs ?? CLOUD_SILENCE_LIMIT_MS);
+  const plainIdleMs = envLimit > 0 ? envLimit : (options.idleLimitMs ?? silenceMs);
+  const toolIdleMs = envLimit > 0 ? envLimit : (options.toolIdleLimitMs ?? plainIdleMs);
+  const announceStall = (error: unknown, midReply: boolean) => {
+    if (!(error instanceof ModelSilenceError)) return;
+    try { options.onStall?.({ provider: error.provider, waitedMs: error.waitedMs, phase: error.phase, midReply }); } catch { /* status only */ }
+  };
   return (async (input: any, rawInit?: any) => {
     // Build 249 (review): a local engine's calls never follow a redirect (it could lead off this PC).
     // Build 250: the call is also stopped when nothing arrives for silenceMs; the turn's own Stop still works.
@@ -181,15 +210,20 @@ export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof
         options.onCall?.({ provider: options.provider, status: response.status, totalMs: Date.now() - started, maxTokens, ...tally.counts(), ...extra });
       };
       const reader = response.body.getReader();
+      const idleMs = requestOffersTools(init?.body) ? Math.max(plainIdleMs, toolIdleMs) : plainIdleMs;
+      let sawChunk = false;
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
           let quiet: ReturnType<typeof setTimeout> | undefined;
+          // Before the first chunk the long limit applies; after it, the idle limit.
+          const limitMs = sawChunk ? idleMs : silenceMs;
           try {
             const { done, value } = await Promise.race([
               reader.read(),
-              new Promise<never>((_, reject) => { quiet = setTimeout(() => reject(new ModelSilenceError(options.provider, silenceMs, 'stream')), silenceMs); }),
+              new Promise<never>((_, reject) => { quiet = setTimeout(() => reject(new ModelSilenceError(options.provider, limitMs, 'stream')), limitMs); }),
             ]);
             clearTimeout(quiet);
+            if (!done) sawChunk = true;
             if (done) { scan(pending); pending = ''; report(); controller.close(); return; }
             controller.enqueue(value);
             pending += decoder.decode(value, { stream: true });
@@ -197,7 +231,7 @@ export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof
             while ((nl = pending.indexOf('\n')) >= 0) { scan(pending.slice(0, nl)); pending = pending.slice(nl + 1); }
           } catch (error) {
             clearTimeout(quiet);
-            if (error instanceof ModelSilenceError) { try { silence.abort(error); await reader.cancel(error.message); } catch { /* already closed */ } }
+            if (error instanceof ModelSilenceError) { announceStall(error, sawChunk); try { silence.abort(error); await reader.cancel(error.message); } catch { /* already closed */ } }
             report({ status: 'error', error: error instanceof Error ? error.message : String(error) });
             controller.error(error);
           }
@@ -211,6 +245,7 @@ export function createPiCloudFetch(options: { provider: string; fetchFn?: typeof
     } catch (error) {
       // A silence stop surfaces as the abort reason: report the cause, not "This operation was aborted".
       const cause = silence.signal.aborted && silence.signal.reason instanceof ModelSilenceError ? silence.signal.reason : error;
+      announceStall(cause, false);
       options.onCall?.({ provider: options.provider, status: 'error', totalMs: Date.now() - started, maxTokens, error: cause instanceof Error ? cause.message : String(cause) });
       throw cause;
     }

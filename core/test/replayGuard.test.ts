@@ -3,7 +3,8 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { canonicalPath, normalizeArgs, argsHash, reconcileFileWrite, reconcileOwnAction, findPriorTwin } from '../runtime/replayGuard';
+import { canonicalPath, normalizeArgs, argsHash, reconcileFileWrite, reconcileOwnAction, findPriorTwin, replayRefusal, ONCE_PER_TURN_TOOLS } from '../runtime/replayGuard';
+import { REFUSED_PATTERN } from '../runtime/turnOutcome';
 import { openDatabase } from '../db/connection';
 import { runMigrations } from '../db/migrations';
 import { createConversation, appendMessage } from '../domain/conversations';
@@ -133,5 +134,41 @@ describe('semantic twins: the same action in other words (M2)', () => {
     expect(reconcileOwnAction(db, 'create_reminder', { title: 'call keller', date: '2026-11-14', time: '09:00' }, since)).toMatchObject({ state: 'happened', id: 'r1' });
     expect(reconcileOwnAction(db, 'calendar_create_event', { title: 'x', start: '2026-11-14T09:00' }, since).state).toBe('unverifiable');
     expect(reconcileOwnAction(db, 'gmail_send_draft', { draftId: 'd1' }, since).state).toBe('unverifiable');
+  });
+});
+
+// Build 326: inside ONE turn an identical record-creating call that already succeeded is a twin of the next one.
+describe('same-turn twins (Build 326)', () => {
+  const run = (tool: string, args: Record<string, unknown>, attemptId: string, status: 'succeeded' | 'pending' | 'failed' = 'succeeded') => {
+    const inv = startToolInvocation(db, { attemptId, toolName: tool, argsSummary: args, actor: 't' });
+    if (status !== 'pending') completeToolInvocation(db, inv.id, { status, actor: 't' } as any);
+    return inv;
+  };
+
+  it('finds an identical call that already succeeded in the current attempt, only when asked to', () => {
+    const { first } = chain();
+    run('create_reminder', { title: 'Call Keller', date: '2026-11-14', time: '09:00' }, first.id);
+    expect(findPriorTwin(db, first.id, 'create_reminder', { title: 'Call Keller', date: '2026-11-14', time: '09:00' })).toBeNull();
+    const twin = findPriorTwin(db, first.id, 'create_reminder', { time: '09:00', date: '2026-11-14', title: 'Call Keller' }, null, true);
+    expect(twin).toMatchObject({ kind: 'done', sameTurn: true });
+    expect(replayRefusal(twin!, 'create_reminder')).toMatch(/^Already done in this turn/);
+    expect(replayRefusal(twin!, 'create_reminder')).not.toMatch(REFUSED_PATTERN);
+  });
+
+  it('does not block a different call, a call that failed, or one that is still running', () => {
+    const { first } = chain();
+    run('create_note', { title: 'A', body: 'first note about the parking permits' }, first.id);
+    run('create_note', { title: 'B', body: 'second note about something else entirely' }, first.id, 'failed');
+    run('create_note', { title: 'C', body: 'third note that is still running right now' }, first.id, 'pending');
+    expect(ONCE_PER_TURN_TOOLS.has('create_note')).toBe(true);
+    expect(findPriorTwin(db, first.id, 'create_note', { title: 'D', body: 'a different note about the garden hose' }, null, true)).toBeNull();
+    expect(findPriorTwin(db, first.id, 'create_note', { title: 'B', body: 'second note about something else entirely' }, null, true)).toBeNull();
+    expect(findPriorTwin(db, first.id, 'create_note', { title: 'C', body: 'third note that is still running right now' }, null, true)).toBeNull();
+  });
+
+  it('tools whose identical repeat can be intended are not in the once-per-turn set', () => {
+    for (const tool of ['open_app', 'operate_open_app', 'operate_act', 'operate_draw', 'operate_browser_act', 'desktop_act', 'run_checks', 'run_command', 'write_file', 'move_file', 'windows_volume', 'play_media', 'gmail_send_draft', 'update_note']) {
+      expect(ONCE_PER_TURN_TOOLS.has(tool), tool).toBe(false);
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { continuationApplies, selectContinuationAttachments } from '../attachments/continuation';
+import { cutAttachmentText } from '../runtime/executor';
 import type { AttachmentRecord } from '../shared/wireTypes';
 
 const att = (id: string, over: Partial<AttachmentRecord> = {}): AttachmentRecord => ({
@@ -53,5 +54,19 @@ describe('continuationApplies (the latest message decides)', () => {
   it('a newly attached file is what "this document" means', () => {
     expect(continuationApplies({ message: 'what is this document', hasFreshAttachment: true, newestEarlierCreatedAt: recent })).toBe(false);
     expect(continuationApplies({ message: 'compare it with the earlier invoice', hasFreshAttachment: true, newestEarlierCreatedAt: recent })).toBe(true);
+  });
+});
+
+// Build 326 (audit 2026-12-16, A3): cut document, audio and carried-forward text says so, with how much is not shown.
+describe('cutAttachmentText', () => {
+  it('leaves text within the limit untouched', () => {
+    expect(cutAttachmentText('short', 10)).toBe('short');
+    expect(cutAttachmentText('1234567890', 10)).toBe('1234567890');
+  });
+  it('cuts at the limit and states how many characters are not shown', () => {
+    const cut = cutAttachmentText('a'.repeat(100), 40);
+    expect(cut.startsWith('a'.repeat(40))).toBe(true);
+    expect(cut).toContain('[truncated: 60 more characters of this text are not shown]');
+    expect(cut).not.toContain('a'.repeat(41));
   });
 });

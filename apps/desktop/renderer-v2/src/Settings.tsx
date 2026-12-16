@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText, type AppMetadata, type Snapshot, type UpdateStatus } from './bridge';
+import { coreStateLine } from './chatModel';
 import { useComposerControls } from './ComposerControls';
 import { SystemPanel } from './SystemPanel';
 import { AUTO_MODEL, PERMISSION_LABELS, cloudAvailability, cloudChoices, localEngineName, modelLabel } from './composerModel';
@@ -353,7 +354,7 @@ function DiagnosticsSection({ snapshot, refresh, setNotice, onGo }: { snapshot: 
       <section className="card" aria-label="Health">
         <span className="title" style={{ fontSize: 16 }}>Health</span>
         <dl className="settings-kv">
-          <dt>Core</dt><dd style={{ color: coreOk ? 'var(--verified-ink)' : 'var(--danger-ink)' }}>{coreOk ? 'Connected' : core}{snapshot?.coreDetail ? ` — ${snapshot.coreDetail}` : ''}</dd>
+          <dt>Core</dt><dd style={{ color: coreOk ? 'var(--verified-ink)' : 'var(--danger-ink)' }}>{coreOk ? 'Connected' : coreStateLine(core)}{snapshot?.coreDetail ? ` — ${snapshot.coreDetail}` : ''}</dd>
           <dt>Model server</dt><dd>{snapshot?.modelServerReachable === false ? 'Not answering' : snapshot?.modelServerReachable ? 'Answering' : 'Unknown'}</dd>
           <dt>Build</dt><dd>{meta ? `${meta.productName} ${meta.version}${meta.buildNumber ? ` · build b${meta.buildNumber}` : ''} · ${meta.buildKind}${meta.commit ? ` · ${meta.commit.slice(0, 8)}` : ''}` : 'Not reported'}</dd>
           <dt>Core version</dt><dd>{meta?.coreVersion ?? 'Not reported'}{meta?.coreVersionMismatch ? ' — differs from this window' : ''}</dd>
