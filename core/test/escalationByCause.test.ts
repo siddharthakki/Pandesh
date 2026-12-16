@@ -153,13 +153,14 @@ describe('maybeEscalate / maybeAutoReroute by cause (Build 242)', () => {
   // Lead review of #168: shadow (the default) must change nothing; it only records what the gate would have done.
   describe('in shadow and off, today\'s ladder runs unchanged', () => {
     for (const mode of ['shadow', 'off'] as const) {
-      it(`${mode}: a load timeout still goes up the ladder as before; the gate's decision is only recorded`, async () => {
+      // 2026-12-16: the old behaviour (up to the 26B, then the 27B, 180 s each on the same stuck Ollama) is gone; see stuckEngineFailover.test.ts.
+      it(`${mode}: a load timeout no longer goes up the ladder on the engine that timed out; the gate's decision is only recorded`, async () => {
         const a = submit(`Summarise my notes (${mode})`, G26);
         event(a, 'model_loading_finished', { phase: 'loading', ok: false, timedOut: true, durationMs: 180_000 });
         fail(a, `${G26} timed out loading after 180 s: the local model server is busy or out of GPU memory`);
         const before = chat().length;
-        const next = await maybeEscalate(deps(mode), a);
-        expect(getAttemptContext(db, next!.id).selectedModel).toBe(Q27); // exactly what main does
+        expect(await maybeEscalate(deps(mode), a)).toBeUndefined(); // no other engine offered: reported, no Ollama model is tried again
+        expect(db.get('SELECT 1 AS x FROM attempts WHERE predecessorAttemptId = ?', [a])).toBeUndefined();
         expect(skipped(a)).toBeUndefined();
         const observed = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'escalation_cause_observed'", [a]);
         expect(JSON.parse(observed!.metadata)).toMatchObject({ cause: 'load_timeout', wouldDo: 'report', mode });

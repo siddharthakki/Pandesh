@@ -35,6 +35,20 @@ describe('UI v2 composer — model menu', () => {
     expect(none.options.find((o) => o.value === '')).toMatchObject({ disabled: true });
   });
 
+  it('does not claim a model on another engine is "not installed" when Core could not be asked', () => {
+    const ref = 'llama-swap#strata-qwen4-35b-a3b-iq3xxs';
+    // No Core list (Core did not start): the Ollama list cannot hold an engine model, so nothing is known about it.
+    const unchecked = modelMenu({ model: ref, modelIsAuto: false, installedModels: ['gemma4:12b'] });
+    expect(unchecked.selected).toBe(ref);
+    const opt = unchecked.options.find((o) => o.value === ref)!;
+    expect(opt.label).toBe(`${ref} (not checked)`);
+    expect(opt.label).not.toMatch(/not installed/);
+    expect(opt.disabled).toBeUndefined();
+    // With Core's list that lacks it, the old statement stands: Core answered and the model is not there.
+    const answered = modelMenu({ model: ref, modelIsAuto: false, modelChoices: { auto: { selectable: true }, engines: [{ id: 'llama-swap', label: 'llama-swap', reachable: true, modelCount: 0 }], choices: [] } });
+    expect(answered.options.find((o) => o.value === ref)?.label).toBe(`${ref} (not installed)`);
+  });
+
   it('lists every verified free model of the providers that are on and have a key, and no others', () => {
     const cloud = {
       selectedModel: 'groq::m1',

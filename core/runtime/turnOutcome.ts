@@ -109,8 +109,6 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   'calendar_delete_event',
   'create_reminder',
   'create_note',
-  'update_note',
-  'delete_note',
   'create_commitment',
   'update_commitment',
   'memory_remember',

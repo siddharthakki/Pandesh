@@ -9,6 +9,7 @@
 import type { CoreDatabase } from '../../db/connection';
 import { classifyFailureFingerprint } from '../../platform/autoReroute';
 import type { EngineOutcomeWord, TurnFailureFacts } from './failureCause';
+import { parseLocalModelRef } from '../inference/engineRegistry';
 
 const NON_ACTING = /^(?:update_task_outcome|update_plan|request_tools)$/;
 /** A tool failure that another model would hit the same way: connector, file system, network, quota, access. */
@@ -24,6 +25,22 @@ type Db = Pick<CoreDatabase, 'get' | 'all'>;
 const meta = (row: { metadata?: string } | undefined): Record<string, unknown> => {
   try { return row?.metadata ? JSON.parse(row.metadata) as Record<string, unknown> : {}; } catch { return {}; }
 };
+
+/**
+ * The local engines (`ollama`, `llama-swap`, ...) whose model did not finish loading in these attempts. An engine that
+ * timed out loading is stuck or out of memory: asking it to load a second and third model costs a full wait each time
+ * (production 2026-12-16: three 180 s waits on one stuck Ollama while another engine had a model ready).
+ */
+export function enginesThatTimedOutLoading(db: Db, attemptIds: readonly string[]): Set<string> {
+  const stuck = new Set<string>();
+  for (const id of attemptIds) {
+    const facts = turnFailureFacts(db, id, { isMutatingTool: () => false });
+    if (facts.engineOutcome !== 'load_timeout') continue;
+    const selected = db.get<{ selectedProvider: string; selectedModel: string }>('SELECT selectedProvider, selectedModel FROM attempt_contexts WHERE attemptId = ?', [id]);
+    if (selected?.selectedProvider === 'ollama') stuck.add(parseLocalModelRef(String(selected.selectedModel ?? '')).engine);
+  }
+  return stuck;
+}
 
 export function turnFailureFacts(db: Db, attemptId: string, opts: { isMutatingTool: (tool: string) => boolean; permissionBlock?: boolean }): TurnFailureFacts {
   const attempt = db.get<{ status: string; failureReason: string | null; cancelRequestedAt: string | null }>(

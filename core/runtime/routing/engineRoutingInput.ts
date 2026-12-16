@@ -43,7 +43,7 @@ export async function engineRoutingInputFor(input: {
   };
 }
 
-async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+export async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([

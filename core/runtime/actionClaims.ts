@@ -47,13 +47,13 @@ export interface ActionClaimCategory {
  * let send_to_phone support "I emailed Bob" and any tool with "post" in its name support any send.
  */
 const EMAIL_SEND_TOOLS = /^(?:gmail_send(?:_draft)?|email_send|send_(?:e-?mail|mail)|operate_send|operate_browser_send)$/i;
-const PHONE_SEND_TOOLS = /^(?:send_to_phone|whatsapp_send_message|send_whatsapp_message|jugaad_send|operate_send|operate_browser_send)$/i;
+const PHONE_SEND_TOOLS = /^(?:send_to_phone|whatsapp_send_message|jugaad_send|operate_send|operate_browser_send)$/i;
 const ANY_SEND_TOOLS = /^(?:gmail_send(?:_draft)?|email_send|send_(?:e-?mail|mail|to_phone|whatsapp_message|message|sms)|whatsapp_send_message|jugaad_send|github_comment_on_issue|operate_send|operate_browser_send|operator_use_send)$|^[a-z0-9]+(?:_[a-z0-9]+)*_(?:send|reply|forward|comment|post)(?:_[a-z0-9_]+)?$/i;
 
 /** A stored-instruction promise ("I've noted your instruction", "noted … and will …"): judged by the standing_note rule. */
 const STANDING_NOTE_CLAIM = /\bi(?:'ve|\s+have)\s+(?:(?:now|just|already|successfully)\s+)*noted\b[^.!?]{0,140}?\b(?:won't|will\s+not|will\s+never|from\s+now\s+on|going\s+forward|in\s+(?:the\s+)?future|future\s+\w+|next\s+time|again|and\s+(?:I\s+)?will\s+\w+)\b|\bi(?:'ve|\s+have)\s+(?:(?:now|just|already)\s+)*noted\s+your\s+(?:instruction|preference|request|choice)s?\b/i;
 
-const CATEGORIES: ActionClaimCategory[] = [
+export const CATEGORIES: ActionClaimCategory[] = [
   {
     kind: 'timer',
     object: /\b(?:timers?|countdowns?|alarms?)\b/i,
@@ -94,7 +94,7 @@ const CATEGORIES: ActionClaimCategory[] = [
     // The word on its own: "note-saath.txt" or "notes.md" is a file name, judged by the file rules.
     object: /(?<![\w.\\/-])notes?(?![\w.\\/-])/i,
     verbs: 'saved|created|added|written|made|taken|updated|deleted|removed',
-    tools: /^(?:create_note|update_note|delete_note|write_file|memory_remember|memory_correct)$/i,
+    tools: /^(?:create_note|write_file|memory_remember|memory_correct)$/i,
     label: 'note change',
   },
   {
@@ -167,7 +167,7 @@ const CATEGORIES: ActionClaimCategory[] = [
     claim: /\bi(?:'ll|\s+will)\s+(?:(?:definitely|always|now|certainly)\s+)?(?:remember|not\s+forget|keep\s+(?:that|this|it)\s+in\s+mind|make\s+(?:a\s+)?note\b|note\s+(?:that|it|this)\b)|\bi(?:'ve|\s+have)\s+(?:(?:now|just|already|also)\s+)*(?:noted|saved|stored|recorded|remembered)\s+(?:down\s+)?(?:that\s+)?(?:you|your)\b|\bi(?:'ve|\s+have)\s+(?:(?:now|just|already|also)\s+)*(?:made\s+a\s+note|taken\s+note|jotted\s+(?:it\s+|that\s+)?down)\b|\bgot\s+it\W{0,3}\s*(?:i(?:'ve|\s+have)\s+)?(?:saved|noted|stored)\b|\b(?:noted|saved|stored)\s+(?:it\s+|that\s+|this\s+)?for\s+(?:later|the\s+future|future\s+(?:reference|conversations)|next\s+time)\b/i,
     // A stored-instruction promise is the standing_note rule's (it is also kept by a routine or radar change).
     exclude: STANDING_NOTE_CLAIM,
-    tools: /^(?:memory_remember|memory_correct|create_note|update_note)$/i,
+    tools: /^(?:memory_remember|memory_correct|create_note)$/i,
     label: 'memory change',
     needsMemoryOperation: true,
   },

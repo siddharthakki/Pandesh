@@ -35,6 +35,11 @@ import { causeAllowsStrongerModel, classifyTurnFailure, recoveryFor, type TurnFa
 import { turnFailureFacts } from './routing/turnFailureFacts';
 import { resolveRoutingMode, type RoutingMode } from './routing/measuredRouting';
 import { defaultOllamaUrl } from './inference/gatewayConfig';
+import type { EngineAdapter } from './inference/engineAdapters';
+import { localModelRef, parseLocalModelRef } from './inference/engineRegistry';
+import { capabilityOf } from '../shared/modelCapabilities';
+import { enginesThatTimedOutLoading } from './routing/turnFailureFacts';
+import { withDeadline } from './routing/engineRoutingInput';
 
 /** The context size Pandesh runs local models at (piAgentEngine PI_CONTEXT_WINDOW). */
 const ESCALATION_NUM_CTX = 32_768;
@@ -231,6 +236,45 @@ export async function localInstalledModels(baseUrl = defaultOllamaUrl(), now = D
   }
 }
 
+/** A model on a local engine other than Ollama, as that engine lists it right now. `ready`: loaded, nothing to wait for. */
+export interface OtherEngineModel { ref: string; ready: boolean; tools?: boolean }
+
+/**
+ * Models on the configured local engines other than Ollama: the loaded ones (any), and the listed ones the engine itself
+ * says chat with tools. An engine that is down or slow offers nothing. Reads only; loads and unloads nothing.
+ */
+export async function localOtherEngineModels(
+  coordinator: { engineIds(): string[]; engine(id: string): EngineAdapter | undefined } | undefined,
+  deadlineMs = 800,
+): Promise<OtherEngineModel[]> {
+  if (!coordinator) return [];
+  const perEngine = await Promise.all(coordinator.engineIds().filter((id) => id !== OLLAMA).map(async (id): Promise<OtherEngineModel[]> => {
+    const adapter = coordinator.engine(id);
+    if (!adapter) return [];
+    const [info, loaded] = await Promise.all([
+      withDeadline(adapter.listModelInfoOrNull ? adapter.listModelInfoOrNull() : Promise.resolve(null), deadlineMs),
+      withDeadline(adapter.resident(), deadlineMs),
+    ]);
+    const kindOf = new Map((info ?? []).map((m) => [m.id, m]));
+    const ready = (loaded ?? []).filter((r) => { const k = kindOf.get(r.model)?.kind; return k !== 'embedding' && k !== 'config_only'; })
+      .map((r) => ({ ref: localModelRef(id, r.model), ready: true, tools: kindOf.get(r.model)?.tools }));
+    const readyIds = new Set((loaded ?? []).map((r) => r.model));
+    const listed = (info ?? []).filter((m) => m.kind === 'chat' && m.tools === true && !readyIds.has(m.id))
+      .map((m) => ({ ref: localModelRef(id, m.id), ready: false, tools: true }));
+    return [...ready, ...listed];
+  }));
+  return perEngine.flat();
+}
+
+/** The model on another local engine that takes over after the engine(s) in `stuck` timed out loading; loaded ones first. */
+function pickOtherEngineModel(models: readonly OtherEngineModel[], input: { used: readonly string[]; stuck: ReadonlySet<string>; needsTools: boolean; needsVision: boolean }): OtherEngineModel | undefined {
+  return models
+    .filter((m) => !input.used.includes(m.ref) && !input.stuck.has(parseLocalModelRef(m.ref).engine))
+    .filter((m) => !(input.needsTools && m.tools === false))
+    .filter((m) => !input.needsVision || capabilityOf(m.ref)?.vision === true)
+    .sort((a, b) => Number(b.ready) - Number(a.ready))[0];
+}
+
 export interface UnfinishedTurn { reason: 'nothing_built' | 'no_reply' | 'model_failure'; detail: string; toolsRun: string[] }
 
 function chainOf(db: CoreDatabase, attempt: AttemptRecord): AttemptRecord[] {
@@ -406,6 +450,11 @@ export function stepDownNotice(failedModel: string, why: UnfinishedTurn, nextMod
   return `**${failedModel} could not run here:** ${why.detail}. Continuing with **${nextModel}**, a smaller model that fits this PC's graphics memory — same request, nothing to do on your side.`;
 }
 
+/** The chat line when an engine that timed out loading hands the request to a model on another local engine. */
+export function engineSwitchNotice(failedModel: string, why: UnfinishedTurn, nextModel: string, ready: boolean): string {
+  return `**${failedModel} could not load here:** ${why.detail}. Continuing with **${nextModel}**, ${ready ? 'already loaded on' : 'on'} another local engine — same request, nothing to do on your side.`;
+}
+
 /** Causes where the model never got to work: the person is told why no other model was tried. */
 const RESOURCE_CAUSES: ReadonlySet<TurnFailureCause> = new Set<TurnFailureCause>(['oom', 'partial_offload', 'load_timeout', 'lease_refused', 'engine_down', 'model_not_found']);
 /** Causes that say the model was too big for the GPU right now: they cap the size of any later model in the chain. */
@@ -540,6 +589,8 @@ export interface EscalationDeps {
   installedModels: () => Promise<InstalledModel[] | undefined>;
   /** What Ollama has loaded right now (`/api/ps`), read fresh each time: a loaded model's measured footprint counts. */
   residentModels?: () => Promise<ReadonlyMap<string, ResidentModel> | undefined>;
+  /** Models on the local engines other than Ollama, read when an engine timed out loading. Absent: none are offered. */
+  otherEngineModels?: () => Promise<readonly OtherEngineModel[]>;
   isMutatingTool: (toolName: string) => boolean;
   /** Runs a mutation and broadcasts what it changed. */
   mutate: <T>(fn: () => T) => T;
@@ -613,7 +664,15 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
     // and no retry ran, so neither is claimed.
     const recovery = { explicitSelection, canFreeMemory: false, retriedAfterFree: false };
     let direction: 'stronger' | 'smaller' = 'stronger';
-    if (!causeAllowsStrongerModel(cause)) {
+    // An engine that timed out loading is not asked to load a second and third model; another local engine's model takes over
+    // when there is one (loaded ones first), whatever the routing mode. Never a cloud model.
+    const stuckEngines = enginesThatTimedOutLoading(db, chain.map((a) => a.id));
+    const needsTools = attempt.kind === 'saath_kar';
+    const needsVision = Boolean(context.modelSelection?.requiredCapabilities?.vision) || needsSight(request.currentMessage);
+    const otherEngine = stuckEngines.size && deps.otherEngineModels
+      ? pickOtherEngineModel(await deps.otherEngineModels().catch(() => []), { used: chain.map((a) => getAttemptContext(db, a.id).selectedModel), stuck: stuckEngines, needsTools, needsVision })
+      : undefined;
+    if (!otherEngine && !causeAllowsStrongerModel(cause)) {
       const action = recoveryFor(cause, recovery);
       if (routingMode !== 'on') {
         deps.mutate(() => recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'escalation_cause_observed', actor: deps.actor, metadata: { cause, wouldDo: action.kind, mode: routingMode, model: context.selectedModel } }));
@@ -636,15 +695,21 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
       : [];
     const usedModels = chain.map((a) => getAttemptContext(db, a.id).selectedModel);
     const escalationsSoFar = chain.filter((a) => db.get("SELECT 1 FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'attempt_escalated' LIMIT 1", [a.id])).length;
-    const installed = await deps.installedModels();
+    // Ollama timed out loading in this chain: none of its models is tried again.
+    const ollamaStuck = stuckEngines.has(OLLAMA);
+    const installed = ollamaStuck ? undefined : await deps.installedModels();
     const resident = installed ? await deps.residentModels?.().catch(() => undefined) : undefined;
-    const plan: EscalationPlan = installed
+    const plan: EscalationPlan = otherEngine
+      ? { kind: 'escalate', model: otherEngine.ref, reason: `${otherEngine.ref} is ${otherEngine.ready ? 'already loaded' : 'listed'} on another local engine; ${[...stuckEngines].join(', ')} did not finish loading a model` }
+      : ollamaStuck
+        ? { kind: 'exhausted', reason: 'the local model server (Ollama) did not finish loading a model in time, and no model on another local engine is ready to take over' }
+        : installed
       ? planEscalation({
         usedModels, installed, escalationsSoFar, requestText: request.currentMessage,
         ...(resident ? { resident } : {}),
-        needsTools: attempt.kind === 'saath_kar',
+        needsTools,
         // The routing estimate misses "what's on my screen" (owner test, 2026-11-12): a text-only model cannot answer it.
-        needsVision: Boolean(context.modelSelection?.requiredCapabilities?.vision) || needsSight(request.currentMessage),
+        needsVision,
         gpuBudgetBytes: gpuBudgetBytes((await detectGpuAsync())?.totalVramMb),
         direction,
         ...(resourceFailedModels.length ? { resourceFailedModels } : {}),
@@ -666,7 +731,7 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
     }
 
     return deps.mutate(() => {
-      if (request.conversationId) appendMessage(db, request.conversationId, { role: 'assistant', content: direction === 'smaller' ? stepDownNotice(context.selectedModel, why, plan.model) : escalationNotice(context.selectedModel, why, plan.model), actor: deps.actor });
+      if (request.conversationId) appendMessage(db, request.conversationId, { role: 'assistant', content: otherEngine ? engineSwitchNotice(context.selectedModel, why, plan.model, otherEngine.ready) : direction === 'smaller' ? stepDownNotice(context.selectedModel, why, plan.model) : escalationNotice(context.selectedModel, why, plan.model), actor: deps.actor });
       const successor = rerouteAttempt(db, {
         predecessorAttemptId: attemptId,
         actor: deps.actor,

@@ -149,6 +149,8 @@ export function modelMenu(s: ModelSnapshot | null): { options: ModelOption[]; se
     const tagged = installed.find((name) => name.startsWith(`${selected}:`));
     if (tagged) selected = tagged;
     // A configured model Ollama no longer lists is shown as such, never silently replaced by another entry.
+    // A model on another local engine (`engine#model`) is judged only by Core's list; without it (Core down or too old to answer) Pandesh has not checked it.
+    else if (!choices && selected.includes('#')) options.splice(1, 0, { value: selected, label: `${selected} (not checked)`, group: 'local', hint: 'Pandesh could not ask Core which models are available right now, so this model is shown as chosen, not checked' });
     else options.splice(1, 0, { value: selected, label: `${selected} (not installed)`, group: 'local', disabled: true, hint: 'Not installed on this PC: pick another model' });
   }
   return { options, selected };
