@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import { isNewProfile, migrationStamp, shouldMigrateSetup } from './setupProfile';
-import { modelMissingMessage, noEngineMessage, noModelMessage, noVisionModelMessage } from './setupMessages';
+import { coreDetailWithModelNote, modelMissingMessage, noEngineMessage, noModelMessage, noVisionModelMessage } from './setupMessages';
 import * as crypto from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -2228,7 +2228,7 @@ export class DesktopSession {
     } catch (err) {
       this.installedModels = [];
       this.modelServerReachable = !/unreachable|ECONNREFUSED|fetch failed/i.test((err as Error).message);
-      this.coreDetail = this.modelServerReachable ? (err as Error).message : this.modelServerUnreachableMessage(apiBase);
+      this.coreDetail = coreDetailWithModelNote(this.coreState, this.coreDetail, this.modelServerReachable ? (err as Error).message : this.modelServerUnreachableMessage(apiBase));
       this.emit({ kind: 'error', at: nowIso(), summary: (err as Error).message });
     }
     await this.refreshModelChoices();
@@ -6295,7 +6295,7 @@ export class DesktopSession {
   private modelProbeDetail: string | undefined;
   private setModelProbeDetail(detail: string): void {
     this.modelProbeDetail = detail;
-    this.coreDetail = detail;
+    this.coreDetail = coreDetailWithModelNote(this.coreState, this.coreDetail, detail);
   }
   private clearModelProbeDetail(): void {
     if (this.modelProbeDetail !== undefined && this.coreDetail === this.modelProbeDetail) this.coreDetail = undefined;

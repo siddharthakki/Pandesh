@@ -32,7 +32,7 @@ import { pandeshModelRefs } from './modelAwareness';
 import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { otherLiveAttemptExists, releaseEscalationModel } from './inference/engineHandover';
-import { maybeEscalate, nextStrongerLocalModel, startAcceptedCloudOffer, type InstalledModel, type ResidentModel } from './escalation';
+import { localOtherEngineModels, maybeEscalate, nextStrongerLocalModel, startAcceptedCloudOffer, type InstalledModel, type ResidentModel } from './escalation';
 import { classifyAttemptLane, interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
 import { getAttemptContext } from '../domain/attemptContext';
 import { MAX_EXECUTION_EPOCHS, buildEpochCheckpoint } from './executionEpoch';
@@ -881,6 +881,7 @@ export class RuntimeExecutor {
       const escalationDeps = {
         db: this.db, actor: CORE_ACTOR, installedModels: this.escalationInventory,
         ...(this.escalationResidency ? { residentModels: this.escalationResidency } : {}),
+        otherEngineModels: () => localOtherEngineModels(getActiveInferenceCoordinator()),
         isMutatingTool: (name: string) => this.isMutatingCall(name),
         mutate: <T,>(fn: () => T) => this.mutate(fn),
         cloudOffer: () => (this.cloudCredentials ?? sharedCloudCredentials).offerableModel(),

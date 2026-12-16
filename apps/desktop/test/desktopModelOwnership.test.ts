@@ -137,12 +137,32 @@ describe('Jarvis model selection ownership: fail-closed when a selected model di
 
     // The model is uninstalled from Ollama between sessions.
     stubOllamaCatalog([]);
-    const adapter = host as unknown as { refreshModelAvailability(): Promise<void> };
+    const adapter = host as unknown as { refreshModelAvailability(): Promise<void>; coreState: string };
+    adapter.coreState = 'connected'; // the engine note is shown only while Core is connected
     await adapter.refreshModelAvailability();
     expect(host.snapshot().modelAvailable).toBe(false);
     expect(host.snapshot().coreDetail).toMatch(/select an installed model/i);
     // Never silently substitutes a different model.
     expect(host.snapshot().model).toBe('my-model:7b');
+  });
+
+  it('production 2026-12-16: while Core is down, the engine note never replaces why Core did not start', async () => {
+    const dataDir = freshDataDir();
+    const productRoot = freshProductRoot();
+    stubOllamaCatalog(['my-model:7b']);
+    const host = new DesktopSession({ productRoot, dataDir });
+    await host.selectModel('my-model:7b');
+    const launcherReason = 'Core process stopped while starting (exit code 1). Check the Core log if available.';
+    const inner = host as unknown as { refreshModelAvailability(): Promise<void>; refreshInstalledModels(): Promise<string[]>; coreState: string; coreDetail: string | undefined };
+    inner.coreState = 'start_failed';
+    inner.coreDetail = launcherReason;
+    stubOllamaCatalog([]); // model gone: would say "not installed"
+    await inner.refreshModelAvailability();
+    expect(host.snapshot().coreDetail).toBe(launcherReason);
+    vi.stubGlobal('fetch', async () => { throw new TypeError('fetch failed'); }); // engine unreachable: would say "No model engine is running"
+    await inner.refreshInstalledModels();
+    expect(host.snapshot().coreDetail).toBe(launcherReason);
+    expect(host.snapshot().coreState).toBe('start_failed');
   });
 
   it('Build 251: a model on another local engine is judged by Core, never by Ollama\'s list (production: send refused)', async () => {
@@ -156,7 +176,8 @@ describe('Jarvis model selection ownership: fail-closed when a selected model di
       checkModelChoice: async (ref: string) => { verdicts.push(ref); return selectable ? { selectable: true } : { selectable: false, reason: 'the local engine "llama-swap" is not answering' }; },
     };
     await host.selectModel('llama-swap#llamacpp-gpu-inkling-2-mini');
-    const adapter = host as unknown as { refreshModelAvailability(): Promise<void>; localModelUnavailableMessage(): string };
+    const adapter = host as unknown as { refreshModelAvailability(): Promise<void>; localModelUnavailableMessage(): string; coreState: string };
+    adapter.coreState = 'connected'; // a Core that answers verdicts is connected
     await adapter.refreshModelAvailability();
     expect(host.snapshot().modelAvailable).toBe(true);
     expect(verdicts).toContain('llama-swap#llamacpp-gpu-inkling-2-mini');

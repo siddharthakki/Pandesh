@@ -23,3 +23,12 @@ export function modelMissingMessage(model: string): string {
 export function noVisionModelMessage(): string {
   return `None of your installed models can see images. Choose one that can, or add one to your engine, then try again. ${WHERE}`;
 }
+
+/**
+ * The Core line of the Health card and the chat banner. A note about the model engine (not running, model missing) may
+ * replace Core's own detail only while Core is connected: when Core did not start, its recorded reason stays, because the
+ * engine note would blame the wrong thing (production 2026-12-16: Core down, banner said "No model engine is running").
+ */
+export function coreDetailWithModelNote(coreState: string, current: string | undefined, note: string | undefined): string | undefined {
+  return coreState === 'connected' ? note : current;
+}

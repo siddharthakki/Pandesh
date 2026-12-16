@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { modelMissingMessage, noEngineMessage, noModelMessage, noVisionModelMessage } from '../src/host/setupMessages';
+import { coreDetailWithModelNote, modelMissingMessage, noEngineMessage, noModelMessage, noVisionModelMessage } from '../src/host/setupMessages';
 import { readHostPreferences, writeHostPreferences } from '../src/host/desktopHostPreferences';
 import * as os from 'node:os';
 
@@ -20,6 +20,25 @@ describe('send-time setup messages', () => {
     const src = fs.readFileSync(path.join(__dirname, '../src/host/desktopSession.ts'), 'utf8');
     expect(src).not.toMatch(/ollama pull/);
     expect(src).not.toMatch(/Start Ollama, then send again/);
+  });
+});
+
+describe('a model-engine note never replaces why Core is down (production 2026-12-16)', () => {
+  const launcher = 'Core process stopped while starting (exit code 1). Check the Core log if available.';
+  it('keeps the launcher\'s recorded reason while Core is not connected, whatever the engine probe says', () => {
+    for (const state of ['starting', 'start_failed', 'unavailable', 'disconnected', 'database_failed']) {
+      expect(coreDetailWithModelNote(state, launcher, noEngineMessage('http://127.0.0.1:11434'))).toBe(launcher);
+    }
+    expect(coreDetailWithModelNote('start_failed', undefined, noEngineMessage('x'))).toBeUndefined();
+  });
+  it('lets the note show once Core is connected, and the host routes both writers through it', () => {
+    expect(coreDetailWithModelNote('connected', undefined, noEngineMessage('x'))).toMatch(/No model engine is running/);
+    const src = fs.readFileSync(path.join(__dirname, '../src/host/desktopSession.ts'), 'utf8');
+    expect(src).toContain('coreDetailWithModelNote(this.coreState, this.coreDetail, detail)');
+    expect(src).toMatch(/this\.coreDetail = coreDetailWithModelNote\(this\.coreState, this\.coreDetail, this\.modelServerReachable/);
+    // No other write puts a model-engine message into coreDetail.
+    expect(src).not.toMatch(/this\.coreDetail = this\.modelServerReachable/);
+    expect(src).not.toMatch(/this\.coreDetail = detail;/);
   });
 });
 

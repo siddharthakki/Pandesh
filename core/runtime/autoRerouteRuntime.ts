@@ -15,7 +15,8 @@ import { ProviderCatalog } from '../platform/providerCatalog';
 import { providerDeclaresNoChat } from '../domain/empiricalRouting';
 import { fetchOllamaCatalog, getOllamaCapabilities } from './ollamaCatalog';
 import { classifyTurnFailure, type TurnFailureCause } from './routing/failureCause';
-import { turnFailureFacts } from './routing/turnFailureFacts';
+import { enginesThatTimedOutLoading, turnFailureFacts } from './routing/turnFailureFacts';
+import { parseLocalModelRef } from './inference/engineRegistry';
 import { resolveRoutingMode, type RoutingMode } from './routing/measuredRouting';
 
 /**
@@ -138,9 +139,12 @@ export async function maybeAutoReroute(deps: AutoRerouteDeps, attemptId: string)
     // one struggled.
     const routingPolicy = context.modelSelection?.routingPolicy ?? 'local-only';
     const cloudFallbackPermitted = routingPolicy === 'local-first-cloud-fallback';
+    // An engine that timed out loading a model is not asked to load another one in this chain (every model here is Ollama's).
+    const stuckEngines = enginesThatTimedOutLoading(deps.db, chain.map(a => a.id));
     const candidates = env.models
       .filter(d => modelKey(d) === failedKey || !used.has(modelKey(d)))
-      .filter(d => d.locality !== 'cloud' || cloudFallbackPermitted);
+      .filter(d => d.locality !== 'cloud' || cloudFallbackPermitted)
+      .filter(d => d.locality === 'cloud' || !stuckEngines.has(parseLocalModelRef(d.modelId).engine));
     const requirements: ModelRequirements = {
       tools: attempt.kind === 'saath_kar' ? true : undefined,
       vision: context.modelSelection?.requiredCapabilities.vision ? true : undefined,
