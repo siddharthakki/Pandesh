@@ -15,6 +15,7 @@ import { submitRequest } from '../domain/submission';
 import { createApproval, resolveApproval } from '../domain/approvals';
 import { createMission, updateMissionStep } from '../domain/missions';
 import { buildMissionTools } from '../runtime/missionTools';
+import { runChecksAlwaysAsks } from '../runtime/piAgentEngine';
 import { nowIso } from '../domain/ids';
 import {
   commandDiscardsGitChanges, confinedRunnerFact, decidePermission, folderAutoEscalation, frozenPermissionFor, setConfinedRunnerProbe,
@@ -283,5 +284,37 @@ describe('the mission start card says what the runner changes', () => {
     const text = await card();
     expect(text).toContain('running commands and installs');
     expect(text).not.toMatch(/held inside that folder/);
+  });
+});
+
+describe('a delete in chat run_checks, as run_checks itself builds the call', () => {
+  // The same arguments run_checks puts on the card: alwaysAsk only when runChecksAlwaysAsks says so for this turn's frozen runner fact.
+  const decideChat = (attemptId: string, command: string) => {
+    const confined = frozenPermissionFor(db, [attemptId]).confinedRunner === true;
+    return decide(attemptId, 'run_checks', { command, workingDirectory: ws, ...(runChecksAlwaysAsks(command, confined) ? { alwaysAsk: true } : {}) });
+  };
+
+  it('with the runner and an Auto folder, a plain delete is approved and named as confined', () => {
+    const t = autoFolderTurn();
+    for (const command of ['del x.txt', 'erase x.txt', 'rm x.txt', 'rd /s /q build', 'rmdir build', 'powershell -NoProfile -Command "Remove-Item x.txt"']) {
+      expect(decideChat(t.attemptId, command), command).toMatchObject({ decision: 'auto_authorize', confinedFolder: ws });
+    }
+  });
+
+  it('without the runner the same delete asks', () => {
+    ready = false;
+    const t = autoFolderTurn();
+    expect(frozenPermissionFor(db, [t.attemptId]).confinedRunner).toBeUndefined();
+    expect(runChecksAlwaysAsks('del x.txt', false)).toBe(true);
+    expect(decideChat(t.attemptId, 'del x.txt').decision).toBe('review');
+  });
+
+  it('with the runner, every other destructive class still asks', () => {
+    const t = autoFolderTurn();
+    for (const command of ['format d:', 'git reset --hard', 'git clean -fd', 'git push origin main', 'shutdown /s', 'taskkill /f /im x.exe', 'rimraf build', 'del x.txt & git push', 'Clear-Content notes.txt']) {
+      expect(runChecksAlwaysAsks(command, true), command).toBe(true);
+      expect(decideChat(t.attemptId, command).decision, command).toBe('review');
+    }
+    expect(runChecksAlwaysAsks('dir', true)).toBe(false);
   });
 });

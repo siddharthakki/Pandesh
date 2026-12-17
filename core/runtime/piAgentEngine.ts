@@ -648,6 +648,20 @@ export function destructiveCommandReason(command: string): string | null {
 }
 
 /**
+ * Build 334: whether a run_checks command always asks, whatever Auto folder or mission folder would otherwise cover. With the confined
+ * runner ready for this turn (a frozen fact), a command whose ONLY destructive match is a plain delete verb (del, erase, rm, rd, rmdir,
+ * Remove-Item) is held inside its folder by Windows, so it goes through the ordinary confined decision instead. Every other
+ * destructive class (format, git history, shutdown, system state, rimraf, shred, clear-content) keeps asking; without the runner nothing changes.
+ */
+export function runChecksAlwaysAsks(command: string, confinedRunner: boolean): boolean {
+  const matched = DESTRUCTIVE_COMMANDS.filter(([pattern]) => pattern.test(command));
+  if (!matched.length) return false;
+  if (!confinedRunner) return true;
+  const onlyDelete = matched.length === 1 && matched[0][1] === 'deletes files or folders' && !/\b(rimraf|shred|clear-content|clear-recyclebin)\b/i.test(command);
+  return !onlyDelete;
+}
+
+/**
  * The request options every OpenAI-compatible model is built with (Ollama, local engines, the free cloud pools).
  * Build 321: `supportsStore: false`. Pi adds `store: false` to every provider it does not list as non-standard, and
  * Google's endpoint (generativelanguage.googleapis.com/v1beta/openai) rejects the field: live acceptance 2026-12-11 on
@@ -5198,7 +5212,7 @@ export class PiAgentEngine implements EngineAdapter {
               command: String(args.command),
               workingDirectory: targetDir,
               risk,
-              ...(destructive ? { alwaysAsk: true } : {}),
+              ...(destructive && runChecksAlwaysAsks(String(args.command || ''), frozenPermissionFor(db, [attemptId]).confinedRunner === true) ? { alwaysAsk: true } : {}),
               cardText: `Pandesh wants to run a command that ${risk} in ${targetDir}:\n${String(args.command).slice(0, 600)}`,
             };
             let approved = await requestToolApproval(approvalSummary);
