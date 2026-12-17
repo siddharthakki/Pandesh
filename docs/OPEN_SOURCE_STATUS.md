@@ -6,7 +6,7 @@ Pandesh was developed in a private repository (`siddharthakki/ollama-agent`), wh
 
 ## How to build it
 
-See *Run from source* in the [README](../README.md#quick-start). CI builds and tests every change on GitHub-hosted `windows-latest` runners ([ci.yml](../.github/workflows/ci.yml)).
+See *Run from source* in the [README](https://github.com/siddharthakki/Pandesh/blob/main/README.md#quick-start). CI builds and tests every change on GitHub-hosted `windows-latest` runners ([ci.yml](https://github.com/siddharthakki/Pandesh/blob/main/.github/workflows/ci.yml)).
 
 ## Publication gates
 
@@ -34,4 +34,4 @@ Current installers are published in this repository's [releases](https://github.
 
 ## Staging aid
 
-[`scripts/prepare-public-source.ps1`](../scripts/prepare-public-source.ps1) prepared the original export: an uncommitted review directory with selected file types, no history or artifacts, and a Gitleaks run. It never pushes or changes visibility.
+[`scripts/prepare-public-source.ps1`](https://github.com/siddharthakki/Pandesh/blob/main/scripts/prepare-public-source.ps1) prepared the original export: an uncommitted review directory with selected file types, no history or artifacts, and a Gitleaks run. It never pushes or changes visibility.
