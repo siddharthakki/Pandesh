@@ -354,15 +354,22 @@ const LOCAL_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|\[?::1\]?|[\w-]+\.localhos
 
 function urlHosts(args: Record<string, unknown>): string[] {
   const hosts: string[] = [];
-  for (const k of ['url', 'href', 'link', 'site', 'address']) {
-    const v = args[k];
-    if (typeof v !== 'string' || !v.trim()) continue;
+  const add = (v: unknown) => {
+    if (typeof v !== 'string' || !v.trim()) return;
     try { hosts.push(new URL(/^[a-z]+:\/\//i.test(v.trim()) ? v.trim() : `https://${v.trim()}`).hostname.toLowerCase()); } catch { hosts.push(v.trim().toLowerCase()); }
-  }
+  };
+  for (const k of ['url', 'href', 'link', 'site', 'address']) add(args[k]);
+  // A narrated video can show a live website: its scenes carry the addresses.
+  if (Array.isArray(args.scenes)) for (const sc of args.scenes) if (sc && typeof sc === 'object') add((sc as Record<string, unknown>).url ?? (sc as Record<string, unknown>).website);
   return hosts;
 }
 
 export function isNetworkTool(toolName: string): boolean { return matches(NETWORK_TOOLS, toolName); }
+
+/** `media_produce_video` goes online only when a scene names a web page; a video of pictures and files stays offline. */
+function goesOnline(toolName: string, args: Record<string, unknown>): boolean {
+  return isNetworkTool(toolName) || (toolName === 'media_produce_video' && urlHosts(args).length > 0);
+}
 
 /**
  * True when the user's OK for this run's internet use is already recorded: a grant layer names an approval that
@@ -382,7 +389,7 @@ export function egressPreapproved(db: CoreDatabase, scope: EffectiveScope): bool
  * recorded OK for this run (the caller asks, or uses an approval already recorded for the run).
  */
 export function checkEgress(scope: EffectiveScope, toolName: string, args: Record<string, unknown>): { allowed: true; needsApproval: boolean; network: boolean } | { allowed: false; reason: string } {
-  if (!isNetworkTool(toolName)) return { allowed: true, needsApproval: false, network: false };
+  if (!goesOnline(toolName, args)) return { allowed: true, needsApproval: false, network: false };
   const hosts = urlHosts(args);
   // A page on this machine (a local preview) is not internet access.
   if (hosts.length > 0 && hosts.every((h) => LOCAL_HOST.test(h)) && (toolName.startsWith('browser_') || toolName === 'inspect_page')) return { allowed: true, needsApproval: false, network: false };

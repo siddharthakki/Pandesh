@@ -19,6 +19,8 @@ import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
 import type { ImageInspector } from './localVisionInspector';
+import { BrowserSessionManager } from './browserSession';
+import { resolveHostBrowserBin } from './hostBrowserBin';
 import { inspectMedia, produceNarratedVideo, renderNarratedVideoResult, slugify, type NarratedVideoDeps, type SceneInput } from './narratedVideo';
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
 import { probeCapabilityInventory, workingExecutable, type InventoryProbeDeps } from './capabilityInventory';
@@ -261,6 +263,10 @@ export interface MediaProductionDeps extends NarratedVideoDeps {
   inspectImage?: ImageInspector;
   /** Where video packages go when the turn has no folder of its own. */
   outputRoot?: string;
+  /** Core's data folder, where browser launches are recorded so a crash cannot leave a captured-page browser behind. */
+  dataDir?: string;
+  /** Test seam: the browser a website scene is captured with. */
+  browserBin?: () => string | null;
 }
 
 /** The folder a narrated video package is created in: the task's own folder when it has one, else Videos/Pandesh. */
@@ -274,10 +280,25 @@ export function narratedOutputDir(title: string, cwd: string | undefined, output
 
 function scenesFrom(value: unknown): SceneInput[] {
   if (!Array.isArray(value)) return [];
+  const text = (x: unknown) => (typeof x === 'string' && x.trim() ? x.trim() : undefined);
   return value.map((v) => {
     const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
-    return { narration: String(o.narration ?? o.text ?? ''), visual: String(o.visual ?? o.image ?? o.picture ?? '') };
+    const kind = text(o.kind);
+    return {
+      narration: String(o.narration ?? o.text ?? ''), visual: String(o.visual ?? o.image ?? o.picture ?? ''),
+      url: text(o.url ?? o.website), file: text(o.file ?? o.path),
+      focus: Array.isArray(o.focus) ? o.focus.map(String) : typeof o.focus === 'string' && o.focus.trim() ? [o.focus] : undefined,
+      onScreenText: text(o.onScreenText ?? o.headline), from: Number.isFinite(Number(o.from ?? o.start)) ? Number(o.from ?? o.start) : undefined,
+      ...(kind && ['auto', 'website', 'screenshot', 'clip', 'text', 'illustration'].includes(kind) ? { kind: kind as SceneInput['kind'] } : {}),
+    };
   }).filter((s) => s.narration.trim().length > 0);
+}
+
+/** The sites a production will open, shown on the approval card (only public http(s) pages are ever captured). */
+export function sitesOf(scenes: SceneInput[]): string[] {
+  const hosts = new Set<string>();
+  for (const sc of scenes) { try { if (sc.url) hosts.add(new URL(sc.url).host); } catch { hosts.add(String(sc.url).slice(0, 80)); } }
+  return [...hosts];
 }
 
 function targetFrom(a: Record<string, unknown>): [number, number] | undefined {
@@ -292,14 +313,23 @@ export function createMediaProductionAdapter(deps: MediaProductionDeps = {}): Go
     id: 'media-production',
     definitions: () => [{
       name: 'media_produce_video',
-      description: 'Produce a finished narrated video package from a script you wrote: for each scene, a local voice (Piper) speaks the narration, a picture is made from the scene\'s visual prompt (the ComfyUI installed on this PC with models already there, started if needed; otherwise a plain drawn backdrop), and FFmpeg assembles moving pictures, burned-in subtitles timed to the voice, a quiet synthesized music bed and normalised sound. Writes ONE new folder holding the MP4, the .srt, a thumbnail, the script, a YouTube upload sheet and every source asset, then checks the finished file (streams, length, audible sound, a frame, subtitle timing) and reports each tool that ran. Works for any subject: stories, explainers, promos. Speech runs at about 2.3 words per second: 150-190 words of narration give 60-90 seconds. Nothing is uploaded or published. Needs approval (it uses this PC\'s CPU/GPU and creates files).',
+      description: 'Produce a finished narrated video package from a script you wrote: for each scene, a local voice (Piper) speaks the narration one sentence at a time, and what is shown is chosen from what you give the scene: a live public website (url + focus texts: the page is captured for real and the camera zooms into each text under a spotlight), a picture or video file on this PC (file: a screenshot or product demonstration), animated words (onScreenText), or otherwise a picture made from the visual prompt (the ComfyUI installed on this PC with models already there, started if needed; otherwise a plain drawn backdrop). FFmpeg adds camera moves and transitions and assembles it with subtitles timed to each spoken sentence, a quiet synthesized music bed and normalised sound. Prefer real material (url, file) over generated pictures for anything about a real product or site. Writes ONE new folder holding the MP4, the .srt, a thumbnail, the script, a YouTube upload sheet and every source asset, then checks the finished file (streams, length, audible sound, a frame, subtitle timing) and reports each tool that ran. Works for any subject: stories, explainers, promos. Speech runs at about 2.3 words per second: 150-190 words of narration give 60-90 seconds. Nothing is uploaded or published. Needs approval (it uses this PC\'s CPU/GPU and creates files).',
       parameters: {
         type: 'object',
         properties: {
           title: { type: 'string' },
           scenes: {
             type: 'array', minItems: 1, maxItems: 16,
-            items: { type: 'object', properties: { narration: { type: 'string', description: 'What the voice says in this scene: one to three plain sentences.' }, visual: { type: 'string', description: 'What the picture shows, as an image prompt: subject, setting, light, mood.' } }, required: ['narration', 'visual'] },
+            items: { type: 'object', properties: {
+              narration: { type: 'string', description: 'What the voice says in this scene: one to three plain sentences.' },
+              visual: { type: 'string', description: 'What the picture shows, as an image prompt: subject, setting, light, mood. Used for a generated picture when the scene has no real material.' },
+              url: { type: 'string', description: 'OPTIONAL, preferred when the scene is about a real site: a public web page. It is captured for real and the camera zooms into each "focus" text.' },
+              focus: { type: 'array', items: { type: 'string' }, description: 'OPTIONAL with url: exact words visible on that page to spotlight, in the order the narration mentions them (3 or fewer per scene). Append " => short label" to choose the label shown on screen (default: the first words of the text).' },
+              file: { type: 'string', description: 'OPTIONAL: a picture (screenshot) or video (a product demonstration) already on this PC, used as the scene.' },
+              from: { type: 'number', description: 'OPTIONAL with a video file: the second to start from, so the scene shows the moment that matters.' },
+              onScreenText: { type: 'string', description: 'OPTIONAL: a few big words shown on screen (a headline, a number, the call to action), animated in.' },
+              kind: { type: 'string', enum: ['auto', 'website', 'screenshot', 'clip', 'text', 'illustration'], description: 'Leave out: the scene type is chosen from the fields above (url -> website, file -> screenshot or clip, onScreenText -> animated text, otherwise a generated picture).' },
+            }, required: ['narration', 'visual'] },
           },
           style: { type: 'string', description: 'One visual style for every picture, for example "soft watercolour children\'s book illustration, warm colours".' },
           music: { type: 'boolean', description: 'A quiet ambient bed under the voice (default true).' },
@@ -341,6 +371,7 @@ export function createMediaProductionAdapter(deps: MediaProductionDeps = {}): Go
           ...args,
           sceneCount: scenes.length, narrationWords: words, estimatedSeconds: Math.round(words / 2.3 + scenes.length * 1.2),
           writes: 'one new folder (video, subtitles, thumbnail, script, YouTube sheet, assets)', published: 'nothing is uploaded or published',
+          ...(sitesOf(scenes).length ? { opensSites: sitesOf(scenes), siteCapture: 'public pages are opened read-only in the guarded browser (nothing is clicked, typed or submitted)' } : {}),
           voice: 'Piper, on this PC', pictures: 'ComfyUI on this PC with models already installed (started if it is not running; it then stays running), otherwise drawn backdrops',
         };
       }
@@ -396,12 +427,15 @@ export function createMediaProductionAdapter(deps: MediaProductionDeps = {}): Go
         const title = String(a.title ?? '').trim() || 'Untitled';
         const target = targetFrom(a);
         const outputDir = narratedOutputDir(title, ctx?.cwd, deps.outputRoot);
+        // Website scenes are captured by the same guarded open-web browser the chat uses; it is closed when the video is done, failed or stopped.
+        const sessions = new BrowserSessionManager({ browserBin: deps.browserBin ?? (() => resolveHostBrowserBin()), dataDir: deps.dataDir, maxActions: 40 });
+        const captureWebPage = deps.captureWebPage ?? (sitesOf(scenes).length ? (url: string, texts: string[], signal?: AbortSignal) => sessions.captureStill('narrated-video', url, { width: 1280, scale: 2, maxHeight: 3600, texts }, signal) : undefined);
         try {
           const r = await produceNarratedVideo({
             title, scenes, style: typeof a.style === 'string' ? a.style : undefined, music: a.music !== false, subtitles: a.subtitles !== false,
             orientation: a.orientation === 'portrait' ? 'portrait' : 'landscape', outputDir, targetSeconds: target, signal: ctx?.signal,
             youtube: { title: typeof a.youtubeTitle === 'string' ? a.youtubeTitle : undefined, description: typeof a.youtubeDescription === 'string' ? a.youtubeDescription : undefined, tags: Array.isArray(a.youtubeTags) ? a.youtubeTags.map(String) : undefined },
-          }, deps);
+          }, { ...deps, captureWebPage });
           const ok = r.verified && r.withinTarget !== false;
           return {
             status: r.verified ? 'succeeded' : 'failed', exitCode: r.verified ? 0 : 1, output: renderNarratedVideoResult(r, target),
@@ -410,6 +444,8 @@ export function createMediaProductionAdapter(deps: MediaProductionDeps = {}): Go
           };
         } catch (err) {
           return { status: 'failed', exitCode: null, output: err instanceof Error ? err.message : String(err), resultCategory: ctx?.signal?.aborted ? 'cancelled' : 'media_failed' };
+        } finally {
+          await sessions.stopAll().catch(() => undefined);
         }
       }
       const images = resolveImages(list(a.images));

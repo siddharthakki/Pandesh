@@ -81,8 +81,8 @@ describe('the media adapter', () => {
 });
 
 describe('a technical check is not a look at the content', () => {
-  const scenes = [1, 2, 3].map((n) => ({ index: n, narration: 'x', visual: 'y', seconds: 5, narrationFile: `D:\\x\\assets\\narration-0${n}.wav`, imageFile: `D:\\x\\assets\\scene-0${n}.png`, imageSource: 'comfyui' as const }));
-  const base = { folder: 'D:\\x', video: 'D:\\x\\a.mp4', subtitles: null, thumbnail: 't', script: 's', metadata: 'm', record: 'r', durationSec: 68, width: 1920, height: 1080, bytes: 1e6, sha256: 'a'.repeat(64), scenes, voice: 'Piper', music: null, visualsBy: { comfyui: 3, backdrop_card: 0, checkpoint: 'x', note: '' }, steps: [], verified: true, verification: ['PASS length'], withinTarget: true };
+  const scenes = [1, 2, 3].map((n) => ({ index: n, narration: 'x', visual: 'y', seconds: 5, narrationFile: `D:\\x\\assets\\narration-0${n}.wav`, imageFile: `D:\\x\\assets\\scene-0${n}.png`, imageSource: 'comfyui' as const, kind: 'illustration' as const, kindWhy: 'nothing real to show' }));
+  const base = { folder: 'D:\\x', video: 'D:\\x\\a.mp4', subtitles: null, thumbnail: 't', script: 's', metadata: 'm', record: 'r', durationSec: 68, width: 1920, height: 1080, bytes: 1e6, sha256: 'a'.repeat(64), scenes, voice: 'Piper', music: null, visualsBy: { comfyui: 3, backdrop_card: 0, checkpoint: 'x', note: '', byKind: { illustration: 3 } }, degraded: false, steps: [], verified: true, verification: ['PASS length'], withinTarget: true };
   it('the production result names every picture nobody has looked at, and what is missing, at the very start', () => {
     const text = renderNarratedVideoResult({ ...base, incomplete: ['the upload sheet has no description', 'the upload sheet has no tags'] });
     const lines = text.split('\n');
