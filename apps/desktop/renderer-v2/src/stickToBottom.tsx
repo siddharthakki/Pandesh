@@ -32,18 +32,38 @@ export function useStickToBottom(ref: RefObject<HTMLElement | null>, changes: De
     settled.current = true;
   }, changes); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Only the owner's own wheel, touch, key or pointer leaves the end. Layout that shifts the view by itself (a reply's
+  // markdown settling, the panel opening, scroll anchoring) must not count as "reading earlier" (found in the P0.5 run).
+  const lastUser = useRef(0);
+  const byUser = () => { lastUser.current = Date.now(); };
+  const userRecently = () => Date.now() - lastUser.current < 600;
   const onScroll = (e: UIEvent<HTMLElement>) => {
     const el = e.currentTarget;
     const b = nearBottom(el.scrollHeight, el.scrollTop, el.clientHeight);
+    if (!b && atBottom.current && !userRecently()) { el.scrollTop = el.scrollHeight; return; } // not the owner: stay at the end
     atBottom.current = b;
     setAway(!b);
     if (b) setFresh(false);
   };
+  // Content that grows without a new message (images, code blocks, a card settling) keeps a following view at the end.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined' || typeof MutationObserver === 'undefined') return;
+    const pin = () => { if (atBottom.current && !userRecently()) el.scrollTop = el.scrollHeight; };
+    const ro = new ResizeObserver(pin);
+    const watch = () => { ro.disconnect(); ro.observe(el); for (const c of Array.from(el.children)) ro.observe(c); };
+    watch();
+    const mo = new MutationObserver(() => { watch(); pin(); });
+    mo.observe(el, { childList: true });
+    return () => { ro.disconnect(); mo.disconnect(); };
+  }); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Put these on the scrolling element: they tell the owner's own scrolling apart from layout. */
+  const bind = { onScroll, onWheel: byUser, onTouchMove: byUser, onKeyDown: byUser, onPointerDown: byUser };
   /** The owner sent something: follow it to the end. */
   const stick = () => { atBottom.current = true; };
   /** Something else placed the view (a deep link to one message): stop following until the owner scrolls back down. */
   const hold = () => { atBottom.current = false; };
-  return { onScroll, away, fresh, jump: toEnd, stick, hold };
+  return { bind, onScroll, away, fresh, jump: toEnd, stick, hold };
 }
 
 /** The floating button, placed as the last child inside the scrolling element (it sticks to the bottom edge). */

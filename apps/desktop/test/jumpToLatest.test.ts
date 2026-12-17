@@ -13,7 +13,7 @@ function Feed({ count, conv }: { count: number; conv: string }) {
   const ref = React.useRef<HTMLDivElement>(null);
   const follow = useStickToBottom(ref, [count], conv);
   (globalThis as { follow?: typeof follow }).follow = follow;
-  return h('div', { ref, 'data-testid': 'feed', onScroll: follow.onScroll },
+  return h('div', { ref, 'data-testid': 'feed', ...follow.bind },
     ...Array.from({ length: count }, (_, i) => h('p', { key: i }, `m${i}`)),
     h(JumpToLatest, { show: follow.away, fresh: follow.fresh, onJump: follow.jump }));
 }
@@ -21,7 +21,9 @@ const sized = (el: HTMLElement, scrollHeight: number) => {
   Object.defineProperty(el, 'scrollHeight', { configurable: true, value: scrollHeight });
   Object.defineProperty(el, 'clientHeight', { configurable: true, value: 300 });
 };
-const scrollTo = (el: HTMLElement, top: number) => { el.scrollTop = top; fireEvent.scroll(el); };
+/** The owner scrolls (a wheel turn, then the scroll); `layoutShift` moves the view with no input, as layout does. */
+const scrollTo = (el: HTMLElement, top: number) => { fireEvent.wheel(el); el.scrollTop = top; fireEvent.scroll(el); };
+const layoutShift = (el: HTMLElement, top: number) => { el.scrollTop = top; fireEvent.scroll(el); };
 
 afterEach(() => cleanup());
 
@@ -68,6 +70,16 @@ describe('Phase 0: jump to latest, the same in every chat surface', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
+  it('a view moved by layout alone (no wheel, touch, key or pointer) stays at the end and shows no button', () => {
+    const { rerender } = render(h(Feed, { count: 3, conv: 'a' }));
+    const feed = screen.getByTestId('feed');
+    sized(feed, 1430);
+    rerender(h(Feed, { count: 4, conv: 'a' }));
+    layoutShift(feed, 842); // P0.5 run: the panel opened and the reply settled, 130 px above the end
+    expect(feed.scrollTop).toBe(1430);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
   it('sending follows the message to the end even when the owner had scrolled up', () => {
     const { rerender } = render(h(Feed, { count: 3, conv: 'a' }));
     const feed = screen.getByTestId('feed');
@@ -82,6 +94,7 @@ describe('Phase 0: jump to latest, the same in every chat surface', () => {
     const src = (p: string) => fs.readFileSync(path.join(__dirname, '..', 'renderer-v2', 'src', p), 'utf8');
     for (const f of ['Chat.tsx', 'Room.tsx']) {
       expect(src(f)).toContain('useStickToBottom(');
+      expect(src(f)).toContain('{...follow.bind}');
       expect(src(f)).toContain('<JumpToLatest show={follow.away} fresh={follow.fresh} onJump={follow.jump} />');
     }
     expect(src('Chat.tsx')).not.toMatch(/if \(el\) el\.scrollTop = el\.scrollHeight; \}, \[messages\.length/);

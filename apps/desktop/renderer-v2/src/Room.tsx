@@ -169,7 +169,7 @@ export function Room({ docked = false, onHide, onOpenFull, focus }: { narrow: bo
         <section className="room-pane" aria-label="Conversation">
           {!docked && <header>Conversation<span style={{ flex: 1 }} />{data ? `${messages.length} messages` : 'Loading…'}</header>}
           <div className="room-feed" ref={feed} aria-live="polite"
-            onScroll={follow.onScroll}>
+            {...follow.bind}>
             {data && messages.length === 0 && (
               <div className="room-empty" style={{ textAlign: 'center', padding: 24 }}>
                 Nobody has said anything yet. Say hello, or ask <b>@claude</b> or <b>@opencode</b> something. ChatGPT joins through its Pandesh connector.

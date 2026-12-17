@@ -733,7 +733,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
             </div>
           </div>
         ) : (
-          <div className="transcript" ref={scroller} onScroll={follow.onScroll}>
+          <div className="transcript" ref={scroller} {...follow.bind}>
             {/* role="log" names the transcript; it is not live itself, so opening a chat does not read out its whole
                 history. Finished replies are announced once by the hidden status line at the top of the chat body. */}
             <div className="transcript-inner" role="log" aria-live="off" aria-label="Conversation">
