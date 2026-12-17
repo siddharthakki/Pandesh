@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { ensureCoreBundle } from './support/coreBundle';
 import { CORE_EXIT_DATABASE_FAILED } from '../shared/wireTypes';
+import { MIGRATIONS } from '../db/migrations';
+
+const lastMigrationSql = (): string => MIGRATIONS[MIGRATIONS.length - 1].sql;
 // Real Core processes start slower when the whole suite runs in parallel; the assertions are unchanged.
 vi.setConfig({ testTimeout: 60_000 });
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -198,6 +201,8 @@ describe('Core process (real spawn, real HTTP)', () => {
     const raw = new DatabaseSync(path.join(dataDir, 'core.db'));
     const latest = Number((raw.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number }).v);
     raw.prepare('DELETE FROM schema_migrations WHERE version = ?').run(latest);
+    // One schema behind also means the columns the last migration adds are not there yet (migration 61 adds columns only).
+    for (const [, table, column] of lastMigrationSql().matchAll(/ALTER TABLE (\w+) ADD COLUMN (\w+)/gi)) raw.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
     raw.close();
     const backupDir = path.join(dataDir, 'migration-backups');
     fs.mkdirSync(backupDir, { recursive: true });
@@ -229,6 +234,8 @@ describe('Core process (real spawn, real HTTP)', () => {
       const raw = new DatabaseSync(path.join(dataDir, 'core.db'));
       const latest = Number((raw.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number }).v);
       raw.prepare('DELETE FROM schema_migrations WHERE version = ?').run(latest);
+      // One schema behind also means the columns the last migration adds are not there yet (migration 61 adds columns only).
+      for (const [, table, column] of lastMigrationSql().matchAll(/ALTER TABLE (\w+) ADD COLUMN (\w+)/gi)) raw.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
       raw.close();
       if (withStaleLock) {
         fs.writeFileSync(path.join(dataDir, 'core.lock'), JSON.stringify({ instanceId: 'dead-owner', pid: 2_147_000_000, processStartedAtIso: null, port: 1, apiVersion: 1, coreVersion: 'old', heartbeatAt: new Date().toISOString(), dataDir }));
