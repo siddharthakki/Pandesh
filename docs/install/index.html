@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#090f11">
+<title>Install Pandesh on Windows: local AI assistant in about ten minutes</title>
+<meta name="description" content="Install Ollama, pull a model, run Pandesh-Setup.exe. Requirements, checking the download, SmartScreen, first steps and troubleshooting.">
+<link rel="canonical" href="https://siddharthakki.github.io/Pandesh/install/">
+<link rel="icon" type="image/svg+xml" href="../brand/pandesh-icon-small.svg">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Pandesh">
+<meta property="og:title" content="Install Pandesh on Windows: local AI assistant in about ten minutes">
+<meta property="og:description" content="Install Ollama, pull a model, run Pandesh-Setup.exe. Requirements, checking the download, SmartScreen, first steps and troubleshooting.">
+<meta property="og:url" content="https://siddharthakki.github.io/Pandesh/install/">
+<meta property="og:image" content="https://siddharthakki.github.io/Pandesh/install/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Install: Running in about ten minutes.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Install Pandesh on Windows: local AI assistant in about ten minutes">
+<meta name="twitter:description" content="Install Ollama, pull a model, run Pandesh-Setup.exe. Requirements, checking the download, SmartScreen, first steps and troubleshooting.">
+<meta name="twitter:image" content="https://siddharthakki.github.io/Pandesh/install/og.jpg">
+<link rel="stylesheet" href="../site/showcase.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Does Pandesh need an internet connection?","acceptedAnswer":{"@type":"Answer","text":"Not for local work. The model, memory and files stay on your PC. It goes online only for things like web research or your Google accounts, and it asks before it does."}},{"@type":"Question","name":"Which graphics card do I need?","acceptedAnswer":{"@type":"Answer","text":"About 10 GB of video memory runs gemma4:12b comfortably. Every run in the showcase used Qwen4 35B-A3B on an RTX 3090 with 24 GB."}},{"@type":"Question","name":"Why does Windows warn about the installer?","acceptedAnswer":{"@type":"Answer","text":"The installer is not code-signed yet, so SmartScreen does not know it. You can check the download against the SHA-256 published next to it before you run it."}},{"@type":"Question","name":"Does it cost anything?","acceptedAnswer":{"@type":"Answer","text":"No. Pandesh is free and MIT licensed. Cloud models, if you turn them on, have their own terms and limits."}}]}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="nav"><div class="wrap">
+ <a class="brand" href="../"><img src="../brand/pandesh-icon-small.svg" width="30" height="30" alt="">Pandesh</a>
+ <nav aria-label="Main"><ul><li><a href="../showcase/">Showcase</a></li><li><a href="../benchmarks/">Benchmarks</a></li><li><a href="../compare/">Compare</a></li><li><a href="../install/">Install</a></li><li><a href="https://github.com/siddharthakki/Pandesh">GitHub</a></li></ul></nav>
+ <a class="btn primary sm" href="https://github.com/siddharthakki/Pandesh/releases/latest">Download</a>
+</div></header>
+
+<main id="main" class="wrap page">
+ <nav class="crumbs" aria-label="Breadcrumb"><a href="../">Pandesh</a><span aria-hidden="true">/</span><span aria-current="page">Install</span></nav>
+ <p class="eyebrow">Install</p>
+ <h1>Running in about ten minutes.</h1>
+ <p class="lede">You need Windows 10 or 11 and a graphics card that can run a local model. Most of the time goes into downloading the model.</p>
+ <ol class="steps2">
+  <li><h3>Install Ollama</h3><p>It runs the model on your PC. Download it from <a href="https://ollama.com/download">ollama.com/download</a> and start it.</p></li>
+  <li><h3>Pull a model</h3><p>Open PowerShell and run:</p><pre class="cmd">ollama pull gemma4:12b</pre><p>About 10 GB of video memory runs it comfortably. With a 24 GB card you can use larger models; the showcase ran Qwen4 35B-A3B through llama-swap.</p></li>
+  <li><h3>Download Pandesh</h3><p><code>Pandesh-Setup.exe</code> from the <a href="https://github.com/siddharthakki/Pandesh/releases/latest">latest release</a> (Build 330, about 780 MB).</p><p>Optional, to check the download: compare this with <code>Pandesh-Setup.exe.sha256.txt</code> from the same release.</p><pre class="cmd">Get-FileHash .\Pandesh-Setup.exe -Algorithm SHA256</pre></li>
+  <li><h3>Run the installer</h3><p>The installer is not code-signed yet, so SmartScreen may stop it. Choose <b>More info</b>, then <b>Run anyway</b>.</p></li>
+  <li><h3>Try a first task</h3><p>Ask “How much free disk space do I have?”. It answers in a few seconds. When a task needs a folder, Pandesh asks which one and what it may do there; changes always come as a card you approve.</p></li>
+ </ol>
+ <section class="sec prose" aria-labelledby="more-h">
+  <h2 id="more-h">Optional, when you want more</h2>
+  <ul>
+   <li><b>Your Google accounts:</b> Settings → Connections. Gmail, Calendar, Drive and Tasks, several accounts, same ask-first rules.</li>
+   <li><b>Pictures:</b> install <a href="https://www.comfy.org/">ComfyUI</a> locally; Pandesh draws with it on your GPU.</li>
+   <li><b>Cloud models:</b> off until you turn them on in Settings; every cloud use is your choice.</li>
+   <li><b>An AI team:</b> Claude Code, OpenCode and ChatGPT can join you in the Room.</li>
+  </ul>
+ </section>
+ <section class="sec prose" aria-labelledby="trouble-h">
+  <h2 id="trouble-h">If something goes wrong</h2>
+  <ul>
+   <li><b>“Ollama is not reachable”:</b> start Ollama, then check that <code>ollama list</code> shows your model. It can also appear for a few seconds while models are swapped.</li>
+   <li><b>The first answer is slow:</b> the model is loading into video memory. A large model can take close to a minute from cold; later answers are faster.</li>
+   <li><b>Something else:</b> <a href="https://github.com/siddharthakki/Pandesh/issues">open an issue on GitHub</a>. This is an alpha, and reports help.</li>
+  </ul>
+  <p>To remove Pandesh: Windows Settings → Apps → Installed apps → Pandesh → Uninstall.</p>
+ </section>
+ <section class="sec" aria-labelledby="faq-h"><h2 id="faq-h">Questions</h2><div class="faq"><details><summary>Does Pandesh need an internet connection?</summary><p>Not for local work. The model, memory and files stay on your PC. It goes online only for things like web research or your Google accounts, and it asks before it does.</p></details><details><summary>Which graphics card do I need?</summary><p>About 10 GB of video memory runs <code>gemma4:12b</code> comfortably. Every run in the showcase used Qwen4 35B-A3B on an RTX 3090 with 24 GB.</p></details><details><summary>Why does Windows warn about the installer?</summary><p>The installer is not code-signed yet, so SmartScreen does not know it. You can check the download against the SHA-256 published next to it before you run it.</p></details><details><summary>Does it cost anything?</summary><p>No. Pandesh is free and MIT licensed. Cloud models, if you turn them on, have their own terms and limits.</p></details></div></section>
+ <section class="cta-box"><h2>Ready?</h2><p>Free, open source, and yours to run.</p><div class="cta"><a class="btn primary" href="https://github.com/siddharthakki/Pandesh/releases/latest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 20h16"/></svg>Download for Windows</a><a class="btn" href="../showcase/">Watch real runs</a><a class="btn" href="https://github.com/siddharthakki/Pandesh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8 6.6 19.7l1.1-6.1L3.2 9.4l6.1-.8z"/></svg>Star on GitHub</a></div></section>
+</main>
+<footer><div class="wrap">
+ <p>Pandesh is an independent open-source project under the <a href="https://github.com/siddharthakki/Pandesh/blob/main/LICENSE">MIT license</a>. It is not affiliated with OpenAI, Google, Anthropic or any other company named on this site. Every recording comes from <a href="https://github.com/siddharthakki/Pandesh/blob/main/docs/media/README.md">docs/media</a>, with how it was made.</p>
+ <p><a href="../">Home</a> &nbsp; <a href="../showcase/">Showcase</a> &nbsp; <a href="../benchmarks/">Benchmarks</a> &nbsp; <a href="../compare/">Compare</a> &nbsp; <a href="../install/">Install</a> &nbsp; <a href="https://github.com/siddharthakki/Pandesh">Source</a></p>
+</div></footer>
+</body>
+</html>
