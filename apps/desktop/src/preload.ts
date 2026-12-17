@@ -362,7 +362,21 @@ const desktopApi = {
     ipcRenderer.invoke(DESKTOP_CHANNELS.startUpdate, testPackagePath),
   acknowledgeUpdateResult: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.acknowledgeUpdateResult),
   listAvatars: (): Promise<Array<{ id: string; label: string; clipSet: 'allanims' | 'core20'; bytes: number }>> => ipcRenderer.invoke(DESKTOP_CHANNELS.listAvatars),
-  loadAvatar: (id: string): Promise<Uint8Array | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.loadAvatar, id),
+  loadAvatar: (id: string, purpose?: 'stage' | 'companion'): Promise<Uint8Array | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.loadAvatar, id, purpose),
+  reportVoiceState: (state: string): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.reportVoiceState, state),
+  companionGetState: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionGetState),
+  companionSetPanel: (open: boolean): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionSetPanel, open),
+  companionDrag: (dx: number, dy: number): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionDrag, dx, dy),
+  companionDrop: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionDrop),
+  companionSetIgnoreMouse: (ignore: boolean): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionSetIgnoreMouse, ignore),
+  companionSetBusy: (busy: boolean): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionSetBusy, busy),
+  companionMenu: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionMenu),
+  companionOpenMain: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionOpenMain),
+  onCompanionState: (listener: (view: unknown) => void): (() => void) => {
+    const wrapped = (_event: unknown, view: unknown) => listener(view);
+    ipcRenderer.on(DESKTOP_CHANNELS.companionState, wrapped);
+    return () => { ipcRenderer.removeListener(DESKTOP_CHANNELS.companionState, wrapped); };
+  },
   onEvent: (listener: (event: DesktopActivityEvent) => void): (() => void) => {
     const wrapped = (_event: unknown, payload: DesktopActivityEvent) => listener(payload);
     ipcRenderer.on(DESKTOP_CHANNELS.event, wrapped);

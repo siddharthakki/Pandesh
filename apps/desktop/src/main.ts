@@ -48,7 +48,8 @@ import { CredentialVault, defaultCredentialBackend } from './host/credentialVaul
 import { tryElectronSecretBox } from './host/openRouterCredential';
 import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
 import { trustedIpcSender } from './host/ipcSenderGuard';
-import { listAvatars, readAvatar } from './host/avatarLibrary';
+import { hasCompanionAvatar, listAvatars, readAvatar } from './host/avatarLibrary';
+import { DesktopCompanion } from './host/companionWindow';
 import { installGatewayFetchIfEnabled } from '../../../core/runtime/inference/gatewayOllamaCompat';
 
 /**
@@ -287,6 +288,8 @@ async function chatgptConnectorView(): Promise<import('./ipc').ChatgptConnectorV
 let window: BrowserWindow | undefined;
 let popoutWindow: BrowserWindow | undefined;
 let tray: JarvisTrayController | undefined;
+/** The desktop panda (#21): its own transparent window beside the owner's work (host/companionWindow.ts). */
+let companion: DesktopCompanion | undefined;
 /** Stop-all (B-06): last state Core reported, mirrored in the tray. Core owns the truth; this only draws it. */
 let stopAllActive = false;
 /** The user's global Stop (Ctrl+Alt+Esc) and Pause/Resume (Ctrl+Alt+Space) keys for operator work. */
@@ -333,6 +336,9 @@ function sendToRenderer(channel: string, payload: unknown): void {
   if (window && !window.isDestroyed()) {
     window.webContents.send(channel, payload);
   }
+  // The desktop panda's panel shows the same conversation, approvals and activity: it gets the same events.
+  const companionWin = companion?.window();
+  if (companionWin) companionWin.webContents.send(channel, payload);
   if (popoutWindow && !popoutWindow.isDestroyed()) {
     popoutWindow.webContents.send(channel, payload);
   }
@@ -609,6 +615,7 @@ async function shutdownAndQuit(intent: CoreShutdownIntent = 'unknown'): Promise<
   }
 
   // 5. Close all BrowserWindows
+  try { companion?.destroy(); companion = undefined; } catch {}
   try {
     if (popoutWindow && !popoutWindow.isDestroyed()) {
       popoutWindow.removeAllListeners();
@@ -912,6 +919,11 @@ function rendererEntry(): string {
   return path.join(__dirname, '..', 'renderer', 'v2', 'index.html');
 }
 
+/** The desktop panda's own document. */
+function companionEntry(): string {
+  return path.join(__dirname, '..', 'renderer', 'v2', 'companion.html');
+}
+
 /** The pop-out workbench window's own document (loaded with ?mode=popout-workbench). */
 function popoutEntry(): string {
   return path.join(__dirname, '..', 'renderer', 'index.html');
@@ -920,6 +932,7 @@ function popoutEntry(): string {
 async function createWindow(): Promise<void> {
   tray = new JarvisTrayController({
     openJarvis: () => showJarvisWindow(),
+    setCompanionShown: (shown) => { if (shown) void companion?.show(true).catch((err) => hostLog(`desktop panda: ${(err as Error).message}`)); else companion?.hide(true); },
     setWakeEnabled: async (enabled) => {
       if (!session) return;
       await session.setWakeWordEnabled(enabled);
@@ -1032,6 +1045,18 @@ async function createWindow(): Promise<void> {
 
   await ensureMainWindow();
   await session.start();
+  companion = new DesktopCompanion({
+    dataDir,
+    preloadPath: path.join(__dirname, 'preload.js'),
+    entryFile: companionEntry(),
+    sandbox: !packageSmokeMode,
+    log: hostLog,
+    hasModel: () => hasCompanionAvatar(),
+    openMain: () => showJarvisWindow(),
+    onShownChange: (shown) => tray?.update({ companionShown: shown }),
+    send: (view) => { const w = companion?.window(); if (w) w.webContents.send(DESKTOP_CHANNELS.companionState, view); },
+  });
+  void companion.start().catch((err) => hostLog(`desktop panda did not start: ${(err as Error).message}`));
 
   await startMobileServer();
 
@@ -1097,6 +1122,15 @@ function registerIpc(): void {
   const ipcMain = {
     handle: (channel: string, listener: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown): void => {
       electronIpcMain.handle(channel, (event, ...args) => {
+        // The desktop panda's window (host/companionWindow.ts), bound to its own entry document only.
+        const companionWin = companion?.window();
+        if (companionWin && event.sender === companionWin.webContents) {
+          if (!trustedIpcSender(event.senderFrame, [companionEntry()])) {
+            hostLog(`refused an IPC call on ${channel}: it did not come from the top frame of the desktop panda's page`);
+            throw new Error('not allowed from this page');
+          }
+          return listener(event, ...args);
+        }
         const entry = window && !window.isDestroyed() && event.sender === window.webContents ? rendererEntry()
           : popoutWindow && !popoutWindow.isDestroyed() && event.sender === popoutWindow.webContents ? popoutEntry() : null;
         if (!entry || !trustedIpcSender(event.senderFrame, [entry])) {
@@ -2299,7 +2333,27 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.startUpdate, (_event, testPackagePath?: string) => startUpdate(testPackagePath));
   // The panda avatars live in the owner's private folder (PANDESH_AVATAR_DIR); only lineup-named GLB files are read.
   ipcMain.handle(DESKTOP_CHANNELS.listAvatars, () => listAvatars());
-  ipcMain.handle(DESKTOP_CHANNELS.loadAvatar, (_event, id: unknown) => readAvatar(id));
+  ipcMain.handle(DESKTOP_CHANNELS.loadAvatar, (_event, id: unknown, purpose?: unknown) => readAvatar(id, undefined, purpose));
+  // A window's voice state, passed on so the desktop panda shows listening and speaking (it carries no audio or text).
+  const VOICE_STATES = new Set(['idle', 'listening', 'transcribing', 'speaking', 'interrupted', 'error']);
+  const fromCompanion = (event: Electron.IpcMainInvokeEvent): boolean => { const w = companion?.window(); return Boolean(w && event.sender === w.webContents); };
+  ipcMain.handle(DESKTOP_CHANNELS.reportVoiceState, (event, state: unknown) => {
+    if (typeof state !== 'string' || !VOICE_STATES.has(state)) return;
+    sendToRenderer(DESKTOP_CHANNELS.voiceEvent, { kind: 'renderer_voice', window: fromCompanion(event) ? 'companion' : 'main', state });
+  });
+  // The desktop panda's own controls: only its window may use them.
+  const companionOnly = <T,>(fn: (...args: any[]) => T) => (event: Electron.IpcMainInvokeEvent, ...args: any[]): T | null => {
+    if (!fromCompanion(event) || !companion) return null;
+    return fn(...args);
+  };
+  ipcMain.handle(DESKTOP_CHANNELS.companionGetState, companionOnly(() => companion!.view()));
+  ipcMain.handle(DESKTOP_CHANNELS.companionSetPanel, companionOnly((open: unknown) => companion!.setPanel(open === true)));
+  ipcMain.handle(DESKTOP_CHANNELS.companionDrag, companionOnly((dx: unknown, dy: unknown) => { if (typeof dx === 'number' && typeof dy === 'number') companion!.dragBy(dx, dy); }));
+  ipcMain.handle(DESKTOP_CHANNELS.companionDrop, companionOnly(() => companion!.drop()));
+  ipcMain.handle(DESKTOP_CHANNELS.companionSetIgnoreMouse, companionOnly((ignore: unknown) => companion!.setIgnoreMouse(ignore !== false)));
+  ipcMain.handle(DESKTOP_CHANNELS.companionSetBusy, companionOnly((busy: unknown) => companion!.setBusy(busy === true)));
+  ipcMain.handle(DESKTOP_CHANNELS.companionMenu, companionOnly(() => companion!.popupMenu()));
+  ipcMain.handle(DESKTOP_CHANNELS.companionOpenMain, companionOnly(() => showJarvisWindow()));
 }
 
 /** Test hook: an isolated test instance may skip the confirmation dialogs and name its package. Never set in production. */

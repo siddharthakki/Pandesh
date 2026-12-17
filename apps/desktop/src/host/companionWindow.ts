@@ -1,0 +1,245 @@
+/**
+ * The desktop panda (#21 as a floating companion): one transparent, always-on-top window beside the owner's work.
+ *
+ * - The window is only as big as the panda, plus the chat panel while it is open (host/companionLayout.ts).
+ * - Clicks on the transparent space pass through to the desktop: the window ignores the mouse, and its page asks the
+ *   host to take the mouse only while the pointer is over the panda itself or over the open panel.
+ * - Dragging the panda moves the window; dropping pins it there (companion.json, kept across restarts).
+ * - Roaming (off by default): now and then a short walk beside the pin and back, at the walk clip's pace.
+ * - It is a window of the same app: the same preload, its own entry document, and every IPC call passes the same sender
+ *   check (main.ts registers it per window).
+ */
+import { BrowserWindow, Menu, screen } from 'electron';
+import { clampPin, companionLayout, defaultPin, roamTarget, workAreaFor, type CompanionLayout, type Point } from './companionLayout';
+import { readCompanionSettings, writeCompanionSettings, type CompanionSettings } from './companionStore';
+
+export interface CompanionView {
+  shown: boolean;
+  open: boolean;
+  roam: boolean;
+  layout: CompanionLayout | null;
+  walking: boolean;
+  /** -1 walking left, 1 walking right, 0 standing. */
+  direction: -1 | 0 | 1;
+}
+
+export interface CompanionDeps {
+  dataDir: string;
+  preloadPath: string;
+  entryFile: string;
+  sandbox: boolean;
+  log: (line: string) => void;
+  /** Whether a companion model is in the avatar folder (no model: nothing is shown). */
+  hasModel: () => Promise<boolean>;
+  openMain: () => void;
+  /** The companion was shown or hidden (the tray mirrors it). */
+  onShownChange?: (shown: boolean) => void;
+  /** Sends the view to the companion page. */
+  send: (view: CompanionView) => void;
+}
+
+/** About the walk clip's own pace at the panda's size on screen. */
+const WALK_PX_PER_S = 95;
+const WALK_TICK_MS = 33;
+
+export class DesktopCompanion {
+  private win: BrowserWindow | undefined;
+  private settings: CompanionSettings;
+  private open = false;
+  private pin: Point | null = null;
+  /** Where the panda box is now (differs from the pin during a walk). */
+  private at: Point | null = null;
+  private walkTimer: NodeJS.Timeout | null = null;
+  private roamTimer: NodeJS.Timeout | null = null;
+  private direction: -1 | 0 | 1 = 0;
+  private busy = false;
+
+  constructor(private readonly deps: CompanionDeps) {
+    this.settings = readCompanionSettings(deps.dataDir);
+  }
+
+  window(): BrowserWindow | undefined { return this.win && !this.win.isDestroyed() ? this.win : undefined; }
+  isShown(): boolean { return Boolean(this.window()?.isVisible()); }
+
+  /** At start: shown unless the owner hid it, and only when a companion model exists. */
+  async start(): Promise<void> {
+    if (this.settings.shown === false) return;
+    if (!(await this.deps.hasModel())) { this.deps.log('desktop panda: no companion model in the avatar folder; not shown'); return; }
+    await this.show(false);
+  }
+
+  async show(persist = true): Promise<void> {
+    if (persist) this.settings = writeCompanionSettings(this.deps.dataDir, { shown: true });
+    const existing = this.window();
+    if (existing) { existing.showInactive(); this.deps.onShownChange?.(true); this.push(); return; }
+    const areas = screen.getAllDisplays().map((d) => d.workArea);
+    this.pin = clampPin(this.settings.pin ?? defaultPin(screen.getPrimaryDisplay().workArea), areas);
+    this.at = { ...this.pin };
+    const layout = this.layout();
+    const win = new BrowserWindow({
+      ...layout.window,
+      transparent: true, frame: false, hasShadow: false, thickFrame: false, resizable: false, maximizable: false, minimizable: false,
+      fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, focusable: false, show: false, backgroundColor: '#00000000',
+      title: 'Pandesh',
+      webPreferences: {
+        preload: this.deps.preloadPath, nodeIntegration: false, contextIsolation: true, sandbox: this.deps.sandbox,
+        webSecurity: true, allowRunningInsecureContent: false, webviewTag: false, spellcheck: false,
+        // Rendering pauses on its own when hidden; while visible the page caps its own frame rate.
+        backgroundThrottling: true,
+      },
+    });
+    this.win = win;
+    win.setAlwaysOnTop(true, 'floating');
+    win.setIgnoreMouseEvents(true, { forward: true });
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event) => event.preventDefault());
+    win.on('closed', () => { this.win = undefined; this.stopWalk(); this.clearRoam(); });
+    win.once('ready-to-show', () => { win.showInactive(); this.deps.onShownChange?.(true); this.push(); this.scheduleRoam(); });
+    await win.loadFile(this.deps.entryFile);
+  }
+
+  hide(persist = true): void {
+    if (persist) this.settings = writeCompanionSettings(this.deps.dataDir, { shown: false });
+    this.stopWalk(); this.clearRoam();
+    const win = this.window();
+    if (win) { this.open = false; win.hide(); }
+    this.deps.onShownChange?.(false);
+  }
+
+  destroy(): void {
+    this.stopWalk(); this.clearRoam();
+    const win = this.window();
+    if (win) { win.removeAllListeners(); win.destroy(); }
+    this.win = undefined;
+  }
+
+  view(): CompanionView {
+    return { shown: this.isShown(), open: this.open, roam: Boolean(this.settings.roam), layout: this.window() ? this.layout() : null, walking: this.walkTimer !== null, direction: this.direction };
+  }
+
+  setPanel(open: boolean): CompanionView {
+    const win = this.window();
+    if (!win) return this.view();
+    if (open) this.stopWalk();
+    this.open = open;
+    // Typing in the panel needs focus; a closed panda never takes focus from the owner's app.
+    win.setFocusable(open);
+    this.apply();
+    if (open) win.focus(); else win.blur();
+    this.scheduleRoam();
+    return this.view();
+  }
+
+  setIgnoreMouse(ignore: boolean): void {
+    this.window()?.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+  }
+
+  /** The page reports pointer movement while the panda is held (screen px since the last report). */
+  dragBy(dx: number, dy: number): void {
+    const win = this.window();
+    if (!win || !this.at || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    this.stopWalk();
+    this.at = { x: Math.round(this.at.x + dx), y: Math.round(this.at.y + dy) };
+    this.pin = { ...this.at };
+    this.apply();
+  }
+
+  /** Dropped: the panda stays here (moved fully onto a display) and the spot is remembered. */
+  drop(): CompanionView {
+    if (!this.at) return this.view();
+    const areas = screen.getAllDisplays().map((d) => d.workArea);
+    this.pin = clampPin(this.at, areas);
+    this.at = { ...this.pin };
+    this.settings = writeCompanionSettings(this.deps.dataDir, { pin: this.pin });
+    this.apply();
+    this.scheduleRoam();
+    return this.view();
+  }
+
+  setRoam(on: boolean): void {
+    this.settings = writeCompanionSettings(this.deps.dataDir, { roam: on });
+    if (!on) { this.clearRoam(); this.walkHome(); } else this.scheduleRoam();
+    this.push();
+  }
+
+  /** Core is busy or the panel is open: no walks meanwhile (the page tells the host). */
+  setBusy(busy: boolean): void { this.busy = Boolean(busy); if (busy) this.clearRoam(); else this.scheduleRoam(); }
+
+  popupMenu(): void {
+    const win = this.window();
+    if (!win) return;
+    Menu.buildFromTemplate([
+      { label: 'Open Pandesh', click: () => this.deps.openMain() },
+      { label: this.open ? 'Tuck the chat away' : 'Open the chat', click: () => { this.setPanel(!this.open); } },
+      { label: 'Short walks near the taskbar', type: 'checkbox', checked: Boolean(this.settings.roam), click: (item) => this.setRoam(item.checked) },
+      { type: 'separator' },
+      { label: 'Hide the desktop panda', click: () => this.hide(true) },
+    ]).popup({ window: win });
+  }
+
+  // ------------------------------------------------------------------ internals
+
+  private layout(): CompanionLayout {
+    const at = this.at ?? this.pin ?? defaultPin(screen.getPrimaryDisplay().workArea);
+    const area = workAreaFor(at, screen.getAllDisplays().map((d) => d.workArea));
+    return companionLayout(at, area, this.open);
+  }
+
+  private apply(): void {
+    const win = this.window();
+    if (!win) return;
+    const l = this.layout();
+    win.setBounds(l.window);
+    this.push(l);
+  }
+
+  private push(layout?: CompanionLayout): void {
+    const v = this.view();
+    this.deps.send(layout ? { ...v, layout } : v);
+  }
+
+  private clearRoam(): void { if (this.roamTimer) { clearTimeout(this.roamTimer); this.roamTimer = null; } }
+
+  private scheduleRoam(): void {
+    this.clearRoam();
+    if (!this.settings.roam || this.open || this.busy || !this.window()?.isVisible()) return;
+    const wait = 20_000 + Math.random() * 20_000;
+    this.roamTimer = setTimeout(() => {
+      this.roamTimer = null;
+      if (!this.pin || !this.at || this.open || this.busy) return;
+      const area = workAreaFor(this.pin, screen.getAllDisplays().map((d) => d.workArea));
+      this.walkTo(roamTarget(this.pin, this.at, area, Math.random));
+    }, wait);
+  }
+
+  private walkHome(): void { if (this.pin && this.at && Math.abs(this.at.x - this.pin.x) > 2) this.walkTo(this.pin); }
+
+  private walkTo(target: Point): void {
+    this.stopWalk();
+    if (!this.at) return;
+    const from = { ...this.at };
+    const dist = target.x - from.x;
+    if (Math.abs(dist) < 2) { this.scheduleRoam(); return; }
+    this.direction = dist < 0 ? -1 : 1;
+    const started = Date.now();
+    const duration = (Math.abs(dist) / WALK_PX_PER_S) * 1000;
+    this.walkTimer = setInterval(() => {
+      const t = Math.min(1, (Date.now() - started) / duration);
+      this.at = { x: Math.round(from.x + dist * t), y: from.y };
+      const win = this.window();
+      if (!win) { this.stopWalk(); return; }
+      const l = this.layout();
+      win.setPosition(l.window.x, l.window.y);
+      if (t >= 1) { this.stopWalk(); this.scheduleRoam(); }
+    }, WALK_TICK_MS);
+    this.push();
+  }
+
+  private stopWalk(): void {
+    if (!this.walkTimer) return;
+    clearInterval(this.walkTimer);
+    this.walkTimer = null;
+    this.direction = 0;
+    this.push();
+  }
+}

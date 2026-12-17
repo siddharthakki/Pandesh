@@ -8,7 +8,8 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { cueHoldMs, isCue, pickClip, type AvatarCue, type AvatarState } from '../../avatar/avatarModel';
+import { CLIP_PREFS, cueHoldMs, type AvatarCue, type AvatarState } from '../../avatar/avatarModel';
+import { pickFrom } from '../../avatar/companionModel';
 import type { StageMood } from '../stageTypes';
 
 export interface AvatarEngineOptions {
@@ -17,6 +18,12 @@ export interface AvatarEngineOptions {
   maxTextureSize?: number;
   /** Demo/debug only: puts the three.js internals on window.__pandeshAvatar. */
   debug?: boolean;
+  /** The slow idle sway (the Stage). The desktop companion turns the panda itself, so it switches this off. */
+  sway?: boolean;
+  /** Keep the drawn frame readable, so opaqueAt can tell the panda from the transparent space around it. */
+  hitTest?: boolean;
+  /** Frames per second at start (0 = paused). Default 60. */
+  maxFps?: number;
 }
 
 export interface AvatarEngine {
@@ -27,6 +34,18 @@ export interface AvatarEngine {
   cue(cue: AvatarCue): void;
   /** The clip playing now and the state it plays for. */
   playing(): { state: AvatarState; clip: string | null };
+  /** A looping state by its clip preferences (the companion's modes). During a one-off it takes effect after it. */
+  playLoop(prefs: readonly string[], label: string): void;
+  /** A one-off clip by its preferences, then back to the loop (held at most CUE_MAX_S). */
+  playOnce(prefs: readonly string[], label: string): void;
+  /** The label of what plays now (a mood, a cue, a companion mode). */
+  label(): string;
+  /** Turn the panda to face this way (radians around the vertical axis, 0 = towards the viewer). */
+  setFacing(yaw: number): void;
+  /** Frame cap; 0 pauses drawing and animation until set again. */
+  setMaxFps(fps: number): void;
+  /** Whether the canvas pixel under this point (CSS px, canvas-relative) belongs to the panda. Needs hitTest. */
+  opaqueAt(x: number, y: number): boolean;
   resize(): void;
   dispose(): void;
 }
@@ -72,7 +91,7 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
   shrinkTextures(model, options.maxTextureSize ?? 2048);
   model.traverse((o: any) => { if (o.isMesh) o.frustumCulled = false; }); // skinned bounds lag the pose
 
-  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
+  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power', preserveDrawingBuffer: Boolean(options.hitTest) });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -112,22 +131,23 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
   const names = clips.map((c) => c.name as string);
   const byName = new Map<string, any>(clips.map((c) => [c.name, c]));
 
-  let mood: StageMood = 'idle';
-  let state: AvatarState = 'idle';
+  let loopPrefs: readonly string[] = CLIP_PREFS.idle;
+  let loopLabel = 'idle';
+  let onceLabel: string | null = null;
+  let label = 'idle';
   let currentClip: string | null = null;
   let currentAction: any = null;
   let cueTimer = 0;
 
-  const play = (next: AvatarState) => {
-    const name = pickClip(next, names);
+  const start = (name: string | null, once: boolean, nextLabel: string) => {
     window.clearTimeout(cueTimer);
-    state = next;
-    canvas.dataset.state = next;
+    label = nextLabel;
+    canvas.dataset.state = nextLabel;
     if (!name) { canvas.dataset.clip = ''; return; }
-    if (name === currentClip && !isCue(next)) { canvas.dataset.clip = name; return; }
+    if (name === currentClip && !once && currentAction?.loop === THREE.LoopRepeat) { canvas.dataset.clip = name; return; }
     const action = mixer.clipAction(byName.get(name));
     action.reset();
-    if (isCue(next)) { action.setLoop(THREE.LoopOnce, 1); action.clampWhenFinished = true; }
+    if (once) { action.setLoop(THREE.LoopOnce, 1); action.clampWhenFinished = true; }
     else action.setLoop(THREE.LoopRepeat, Infinity);
     action.enabled = true;
     action.setEffectiveWeight(1);
@@ -135,33 +155,66 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
     action.play();
     currentAction = action; currentClip = name;
     canvas.dataset.clip = name;
-    // A gesture never holds the panda for long (cheer runs 12 s): back to the mood after at most CUE_MAX_S of real time.
-    if (isCue(next)) cueTimer = window.setTimeout(() => { if (isCue(state)) play(mood); }, cueHoldMs(byName.get(name).duration));
+    // A one-off never holds the panda for long (cheer runs 12 s): back to the loop after at most CUE_MAX_S of real time.
+    if (once) cueTimer = window.setTimeout(() => { if (onceLabel) backToLoop(); }, cueHoldMs(byName.get(name).duration));
   };
-  mixer.addEventListener('finished', (e: { action: unknown }) => { if (e.action === currentAction && isCue(state)) play(mood); });
-  play('idle');
+  const backToLoop = () => { onceLabel = null; start(pickFrom(loopPrefs, names), false, loopLabel); };
+  const playLoop = (prefs: readonly string[], nextLabel: string) => {
+    loopPrefs = prefs; loopLabel = nextLabel;
+    if (!onceLabel) start(pickFrom(prefs, names), false, nextLabel);
+  };
+  const playOnce = (prefs: readonly string[], nextLabel: string) => { onceLabel = nextLabel; start(pickFrom(prefs, names), true, nextLabel); };
+  mixer.addEventListener('finished', (e: { action: unknown }) => { if (e.action === currentAction && onceLabel) backToLoop(); });
+  playLoop(CLIP_PREFS.idle, 'idle');
 
   if (options.debug) (window as unknown as { __pandeshAvatar?: unknown }).__pandeshAvatar = { model, renderer, scene, camera, mixer };
 
   const clock = new THREE.Clock();
   let raf = 0; let disposed = false;
-  const tick = () => {
-    if (disposed) return;
+  let maxFps = options.maxFps ?? 60;
+  let lastDraw = 0;
+  let elapsed = 0;
+  let facing = 0;
+  const sway = options.sway !== false && !options.reducedMotion;
+  const tick = (now: number) => {
+    if (disposed || maxFps <= 0) { raf = 0; return; }
     raf = requestAnimationFrame(tick);
+    // Below the cap's interval: skip this display frame (the time still counts in the next one).
+    if (maxFps < 60 && now - lastDraw < 1000 / maxFps - 2) return;
+    lastDraw = now;
     // Clamped so a hidden window coming back does not jump, loose enough that slow frames stay near real time.
     const dt = Math.min(clock.getDelta(), 0.25);
+    elapsed += dt;
     mixer.update(dt);
-    // A slow, small sway so a resting panda still reads as alive (off with reduced motion).
-    if (!options.reducedMotion) turn.rotation.y = Math.sin(clock.elapsedTime * 0.25) * 0.18;
+    if (sway) turn.rotation.y = Math.sin(elapsed * 0.25) * 0.18;
+    else turn.rotation.y += (facing - turn.rotation.y) * Math.min(1, dt * 8); // eased turn towards the walking direction
     renderer.render(scene, camera);
   };
-  tick();
+  raf = requestAnimationFrame(tick);
 
   return {
     clips: names,
-    setMood(next) { mood = next; if (!isCue(state)) play(next); },
-    cue(c) { play(c); },
-    playing: () => ({ state, clip: currentClip }),
+    setMood(next: StageMood) { playLoop(CLIP_PREFS[next], next); },
+    cue(c: AvatarCue) { playOnce(CLIP_PREFS[c], c); },
+    playing: () => ({ state: label as AvatarState, clip: currentClip }),
+    playLoop,
+    playOnce,
+    label: () => label,
+    setFacing(yaw: number) { facing = yaw; },
+    setMaxFps(fps: number) {
+      const wasPaused = maxFps <= 0;
+      maxFps = Math.max(0, Math.min(60, fps));
+      if (wasPaused && maxFps > 0 && !disposed && !raf) { clock.getDelta(); raf = requestAnimationFrame(tick); }
+    },
+    opaqueAt(x: number, y: number) {
+      const gl = renderer.getContext();
+      const ratio = renderer.getPixelRatio();
+      const px = new Uint8Array(4);
+      const gx = Math.floor(x * ratio); const gy = Math.floor((canvas.clientHeight - 1 - y) * ratio);
+      if (gx < 0 || gy < 0 || gx >= canvas.width || gy >= canvas.height) return false;
+      gl.readPixels(gx, gy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px[3]! > 24;
+    },
     resize: frame,
     dispose() {
       disposed = true;

@@ -41,6 +41,8 @@ export function useVoice(opts: {
   onBargeIn?: () => void;
 }) {
   const [state, setState] = useState<VoiceState>('idle');
+  // The desktop panda shows listening and speaking from these reports (the host passes them to its window).
+  useEffect(() => { void api.reportVoiceState?.(state).catch(() => undefined); }, [state]);
   const [detail, setDetail] = useState('');
   const [heard, setHeard] = useState(false);
   const [source, setSource] = useState<VoiceSource | null>(null);
