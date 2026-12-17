@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { OTHER_CHAT_BUSY, planSubmit, requestedConversation } from '../src/host/workspaceRouting';
+import { followsSelection } from '../renderer-v2/src/chatWorkspace';
 
 const read = (p: string) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
 
@@ -36,12 +37,24 @@ describe('Phase 0: the main window and the panda panel are separate chat workspa
     expect(handler.indexOf('planSubmit(')).toBeLessThan(handler.indexOf('session.isBusy()')); // decided before any steering
     expect(handler).toContain('selectedBy = workspaceOf(event.sender);');
     expect(main).toContain('text: JSON.stringify({ ...session.snapshot(), selectedBy }),');
+    // P0.5 run: getSnapshot used to leave it out, so both windows read it as the main window's choice.
+    expect(main).toContain('ipcMain.handle(DESKTOP_CHANNELS.getSnapshot, () => (session ? { ...session.snapshot(), selectedBy } : null));');
+    expect(main).not.toMatch(/summary: JSON\.stringify\(session\.snapshot\(\)\)/);
     expect(read('src/preload.ts')).toContain('ipcRenderer.invoke(DESKTOP_CHANNELS.submitTask, goal, worker, voiceTurnId, cloudApproved, conversationId)');
+  });
+
+  it('a chat follows a selection only when its own window made it, said explicitly (P0.5 run: a silent snapshot moved the main chat)', () => {
+    expect(followsSelection('companion', 'companion', true)).toBe(true);
+    expect(followsSelection('companion', 'main', true)).toBe(false); // the panda started a new chat: the main chat stays
+    expect(followsSelection(undefined, 'main', true)).toBe(false); // a snapshot that does not say is not followed
+    expect(followsSelection(undefined, 'main', false)).toBe(true); // except the main window at start
+    expect(followsSelection(undefined, 'companion', false)).toBe(false);
+    expect(followsSelection('main', 'companion', false)).toBe(false);
   });
 
   it('each chat follows the selection only when its own window made it; the panda panel is its own workspace', () => {
     const chat = read('renderer-v2/src/Chat.tsx');
-    expect(chat).toContain("if ((snapshot.selectedBy ?? 'main') === workspace");
+    expect(chat).toContain('if (followsSelection(snapshot.selectedBy, workspace, own !== undefined))');
     expect(chat).toContain('await api.submitTask(goal, undefined, turnId, undefined, convId)');
     expect(read('renderer-v2/src/companion/CompanionApp.tsx')).toContain('workspace="companion"');
   });

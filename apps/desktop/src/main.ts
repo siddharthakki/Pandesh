@@ -1093,7 +1093,7 @@ async function createWindow(): Promise<void> {
   sendToRenderer(DESKTOP_CHANNELS.event, {
     kind: 'status',
     at: new Date().toISOString(),
-    summary: JSON.stringify(session.snapshot()),
+    summary: JSON.stringify({ ...session.snapshot(), selectedBy }),
   });
 
   const presetFolder = process.env.KARKEDIKHA_DESKTOP_REPO?.trim();
@@ -1158,7 +1158,8 @@ function registerIpc(): void {
       });
     },
   };
-  ipcMain.handle(DESKTOP_CHANNELS.getSnapshot, () => session?.snapshot() ?? null);
+  // Phase 0: every snapshot a page reads says which window chose the selected conversation.
+  ipcMain.handle(DESKTOP_CHANNELS.getSnapshot, () => (session ? { ...session.snapshot(), selectedBy } : null));
   ipcMain.handle(DESKTOP_CHANNELS.getAppMetadata, () => appMetadata());
   ipcMain.handle(DESKTOP_CHANNELS.getDiagnosticsReport, () => diagnosticsReport());
   ipcMain.handle(DESKTOP_CHANNELS.saveDiagnostics, async () => {

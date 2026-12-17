@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { JumpToLatest, useStickToBottom } from './stickToBottom';
+import { followsSelection } from './chatWorkspace';
 import { MissionDock } from './Missions';
 import { MissionControlPane } from './MissionControlPane';
 import { OutcomeReceipt, TurnReceiptCard } from './OutcomeReceipt';
@@ -244,7 +245,9 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const [own, setOwn] = useState<string | null | undefined>(() => { if (workspace === 'main') return undefined; try { const v = localStorage.getItem(ownKey); return v === null ? undefined : v || null; } catch { return undefined; } });
   useEffect(() => {
     if (!snapshot) return;
-    if ((snapshot.selectedBy ?? 'main') === workspace || (own === undefined && workspace === 'main')) setOwn(snapshot.selectedConversationId ?? null);
+    // Only a selection this window made (said explicitly); a snapshot that does not say is not followed, except the
+    // main window's very first one (what was selected when the app started).
+    if (followsSelection(snapshot.selectedBy, workspace, own !== undefined)) setOwn(snapshot.selectedConversationId ?? null);
   }, [snapshot?.selectedConversationId, snapshot?.selectedBy]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (own !== undefined && workspace !== 'main') { try { localStorage.setItem(ownKey, own ?? ''); } catch { /* ignore */ } } }, [own]); // eslint-disable-line react-hooks/exhaustive-deps
   const convId = openConversationId ?? (own === undefined ? snapshot?.selectedConversationId ?? null : own);
