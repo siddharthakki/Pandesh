@@ -425,7 +425,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
     .register(createDocumentToolsAdapter({ downloadsDir: path.join(dataDir, 'downloads') }))
     .register(createRevenueCapabilityAdapter({ dataDir }))
     .register(createOllamaManagementAdapter({ db }))
-    .register(createMediaProductionAdapter({ inspectImage: createLocalVisionInspector() }))
+    .register(createMediaProductionAdapter({ inspectImage: createLocalVisionInspector(), dataDir, db }))
     // Blender, headless through bpy: projects, renders and exports in the selected folder, each checked by reopening the files.
     .register(createBlenderCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))
     // Volume, brightness, media keys and playing music or a video, each read back from Windows (core/runtime/windowsControls.ts).

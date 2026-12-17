@@ -24,10 +24,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { probeCapabilityInventory, workingExecutable, type InventoryProbeDeps } from './capabilityInventory';
 import { buildTextToImageWorkflow, comfyUiBaseUrl, fetchComfyImage, listComfyCheckpoints, submitComfyWorkflow, waitForComfyJob } from './comfyUiClient';
+import { comfyObjectInfo, neededMiB, validateWorkflow } from './comfyWorkflows';
+import { LTX_NEEDED_MIB, buildLtxVideoWorkflow } from './ltxWorkflow';
 import type { ToolStep } from './mediaProduction';
 import { recordStartedChild } from './serviceLaunches';
+import type { WebStill } from './browserSession';
+import {
+  FOCUS_XFADE_SECONDS, SCENE_XFADE_SECONDS, boomerangFitFilter, chooseSceneKind, coverMoveFilter, describeKind, joinMovesGraph, parseFocus, planWebSegments, spotlightMoveFilter, textSceneFilter, transitionFor,
+  type FocusBox, type SceneKind, type SceneSpec, type WebSegment,
+} from './narratedScenes';
 
-export interface SceneInput { narration: string; visual: string }
+/** A scene: what the voice says, and what is shown. Real material (url, file, onScreenText) is used before anything is generated. */
+export interface SceneInput extends Partial<Omit<SceneSpec, 'narration' | 'visual'>> { narration: string; visual: string }
 
 export interface NarratedVideoInput {
   title: string;
@@ -48,7 +56,8 @@ export interface NarratedVideoInput {
   signal?: AbortSignal;
 }
 
-export interface NarratedScene { index: number; narration: string; visual: string; seconds: number; narrationFile: string; imageFile: string; imageSource: 'comfyui' | 'backdrop_card'; imageNote?: string }
+export type ImageSource = 'comfyui' | 'backdrop_card' | 'website_capture' | 'picture_file' | 'footage_file' | 'drawn_text' | 'generated_video';
+export interface NarratedScene { index: number; narration: string; visual: string; seconds: number; narrationFile: string; imageFile: string; imageSource: ImageSource; imageNote?: string; kind: SceneKind; kindWhy: string; focusFound?: number; focusAsked?: number }
 
 export interface NarratedVideoResult {
   folder: string;
@@ -66,7 +75,9 @@ export interface NarratedVideoResult {
   scenes: NarratedScene[];
   voice: string;
   music: string | null;
-  visualsBy: { comfyui: number; backdrop_card: number; checkpoint: string | null; note: string };
+  visualsBy: { comfyui: number; backdrop_card: number; checkpoint: string | null; note: string; byKind: Record<string, number> };
+  /** True when something asked for was replaced by a weaker substitute (a page that could not be captured, a missing file). */
+  degraded: boolean;
   steps: ToolStep[];
   verified: boolean;
   verification: string[];
@@ -80,6 +91,10 @@ export interface NarratedVideoDeps extends InventoryProbeDeps {
   piper?: { exe: string; model: string } | null;
   /** Test seam: starts the local ComfyUI and resolves true once it answers. Default: wakeComfyUi. */
   wakeComfy?: (signal?: AbortSignal) => Promise<{ started: boolean; ready: boolean; detail: string }>;
+  /** Captures a public page for a website scene through the guarded open-web browser (core/runtime/browserSession.ts). Absent: website scenes fall back to a picture and say so. */
+  captureWebPage?: (url: string, texts: string[], signal?: AbortSignal) => Promise<WebStill>;
+  /** Makes room on the GPU for a ComfyUI job of about `needMiB` (Pandesh's own idle models only; never another program's) and reports what is free now. */
+  makeGpuRoom?: (needMiB: number) => Promise<{ note: string; freeMiB: number | null }>;
 }
 
 /**
@@ -281,7 +296,16 @@ export async function produceNarratedVideo(input: NarratedVideoInput, deps: Narr
     steps.push({ tool, purpose, ok: r.ok, detail: r.detail, ms: Date.now() - t });
     return r.value;
   };
-  const scenesIn = input.scenes.map((s) => ({ narration: speakable(String(s.narration ?? '')), visual: String(s.visual ?? '').replace(/\s+/g, ' ').trim().slice(0, 400) })).filter((s) => s.narration.length > 0);
+  const scenesIn = input.scenes.map((s) => ({
+    narration: speakable(String(s.narration ?? '')),
+    visual: String(s.visual ?? '').replace(/\s+/g, ' ').trim().slice(0, 400),
+    url: s.url ? String(s.url).trim().slice(0, 500) : undefined,
+    focus: (Array.isArray(s.focus) ? s.focus : []).map((f) => String(f).replace(/\s+/g, ' ').trim().slice(0, 160)).filter(Boolean).slice(0, 6),
+    file: s.file ? String(s.file).trim() : undefined,
+    onScreenText: String(s.onScreenText ?? '').replace(/\s+/g, ' ').trim().slice(0, 120),
+    from: Number.isFinite(Number(s.from)) && Number(s.from) > 0 ? Number(s.from) : 0,
+    kind: s.kind,
+  })).filter((s) => s.narration.length > 0);
   if (scenesIn.length < 1) throw new Error('the video needs at least one scene with narration');
   if (scenesIn.length > 16) throw new Error('at most 16 scenes');
   if (fs.existsSync(input.outputDir)) throw new Error(`${input.outputDir} already exists; Pandesh never overwrites. Choose another folder.`);
@@ -308,6 +332,7 @@ export async function produceNarratedVideo(input: NarratedVideoInput, deps: Narr
   const portrait = input.orientation === 'portrait';
   const W = portrait ? 1080 : 1920;
   const H = portrait ? 1920 : 1080;
+  const frame = { w: W, h: H };
   const slug = slugify(input.title);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-narrated-'));
   const assets = path.join(input.outputDir, 'assets');
@@ -317,110 +342,241 @@ export async function produceNarratedVideo(input: NarratedVideoInput, deps: Narr
     const r = await run(ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { timeoutMs: 20_000 });
     return Number(r.stdout.trim()) || 0;
   };
+  const fontPath = findFont();
+  if (fontPath) fs.copyFileSync(fontPath, path.join(work, 'font.ttf'));
 
   try {
-    // 2. Narration: the voice decides how long each scene lasts.
-    const voiced = await stage(`piper:${path.basename(piper.model, '.onnx')}`, `narrate ${scenesIn.length} scene(s) with the local voice`, async () => {
-      const out: Array<{ file: string; seconds: number }> = [];
+    // 2. Narration: one Piper call per subtitle cue, so every caption starts and ends where its sentence is really spoken.
+    const CUE_GAP = 0.22;
+    const voiced = await stage(`piper:${path.basename(piper.model, '.onnx')}`, `narrate ${scenesIn.length} scene(s) with the local voice, one sentence at a time`, async () => {
+      const out: Array<{ file: string; seconds: number; cues: Cue[] }> = [];
       const errors: string[] = [];
       for (const [i, s] of scenesIn.entries()) {
+        const texts = cueTexts(s.narration);
+        const parts: Array<{ file: string; seconds: number; text: string }> = [];
+        for (const [j, text] of texts.entries()) {
+          const file = path.join(work, `cue-${pad2(i)}-${j}.wav`);
+          const r = await run(piper.exe, ['--model', piper.model, '--length_scale', '1.12', '--sentence_silence', '0.35', '--output_file', file], { input: `${text}\n`, timeoutMs: 120_000, signal: input.signal });
+          const seconds = fs.existsSync(file) ? await duration(file) : 0;
+          if (r.code !== 0 || seconds < 0.2) errors.push(`scene ${i + 1}, sentence ${j + 1}: ${lastLine(r.stderr) || 'no audio written'}`);
+          parts.push({ file, seconds, text });
+        }
+        let at = 0;
+        const cues: Cue[] = [];
+        for (const part of parts) { cues.push({ start: at, end: at + part.seconds, text: twoLines(part.text) }); at += part.seconds + CUE_GAP; }
         const file = path.join(assets, `narration-${pad2(i)}.wav`);
-        const r = await run(piper.exe, ['--model', piper.model, '--length_scale', '1.12', '--sentence_silence', '0.45', '--output_file', file], { input: `${s.narration}\n`, timeoutMs: 120_000, signal: input.signal });
-        const seconds = fs.existsSync(file) ? await duration(file) : 0;
-        if (r.code !== 0 || seconds < 0.3) errors.push(`scene ${i + 1}: ${lastLine(r.stderr) || 'no audio written'}`);
-        out.push({ file, seconds });
+        if (!errors.length) {
+          const filter = parts.map((part, k) => `[${k}:a]adelay=${Math.round(cues[k].start * 1000)}:all=1[a${k}]`).join(';') + `;${parts.map((_, k) => `[a${k}]`).join('')}amix=inputs=${parts.length}:normalize=0:duration=longest[o]`;
+          const j = await run(ffmpeg, ['-y', '-v', 'error', ...parts.flatMap((part) => ['-i', part.file]), '-filter_complex', filter, '-map', '[o]', '-ar', '22050', '-ac', '1', file], { timeoutMs: 60_000, signal: input.signal });
+          if (j.code !== 0 || !fs.existsSync(file)) errors.push(`scene ${i + 1}: could not join the sentences: ${lastLine(j.stderr)}`);
+        }
+        out.push({ file, seconds: Math.max(0, at - CUE_GAP), cues });
       }
       const total = out.reduce((n, o) => n + o.seconds, 0);
-      return { ok: errors.length === 0, detail: errors.length ? errors.join('; ') : `${out.length} narration file(s), ${total.toFixed(1)} s of speech`, value: { out, errors } };
+      const sentences = out.reduce((n, o) => n + o.cues.length, 0);
+      return { ok: errors.length === 0, detail: errors.length ? errors.join('; ') : `${sentences} sentence(s) in ${out.length} scene(s), ${total.toFixed(1)} s of speech, captions timed from the real audio`, value: { out, errors } };
     });
     if (voiced.errors.length) throw new Error(`Piper could not narrate: ${voiced.errors.join('; ')}`);
 
-    // 3. Pictures: ComfyUI when it answers, a drawn backdrop otherwise. Every scene says which.
+    // 3. What each scene shows: real material first (a live page, a file, words), a generated picture only when there is nothing real.
     const style = (input.style ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    const planned = scenesIn.map((s) => {
+      const fileOk = s.file ? (() => { try { return fs.statSync(s.file!).isFile(); } catch { return false; } })() : false;
+      const choice = chooseSceneKind({ ...s, file: fileOk ? s.file : undefined });
+      const why = s.file && !fileOk ? `${choice.why} (the file ${path.basename(s.file)} does not exist, so it was not used)` : choice.why;
+      return { ...s, kind: choice.kind as SceneKind, kindWhy: why };
+    });
     let checkpoint: string | null = null;
     let comfyUp = tools.comfyUp;
     let comfyNote = input.visuals === 'cards' ? 'backdrop cards were requested' : '';
-    if (!comfyUp && input.visuals !== 'cards') {
-      const woke = await stage('comfyui', 'start the local ComfyUI for the pictures', async () => {
+    const needsPictures = planned.some((s) => s.kind === 'illustration' || s.kind === 'generated_video');
+    if (needsPictures && !comfyUp && input.visuals !== 'cards') {
+      const woke = await stage('comfyui', 'start the local ComfyUI for the generated pictures', async () => {
         const w = await (deps.wakeComfy ?? ((signal) => wakeComfyUi(signal, deps.env ?? process.env)))(input.signal);
         return { ok: w.ready, detail: w.detail, value: w };
       });
       comfyUp = woke.ready;
       comfyNote = woke.ready ? woke.detail : `${woke.detail}, so FFmpeg drew plain backdrop cards`;
     }
-    const pictures = await stage(comfyUp ? 'comfyui + ffmpeg' : 'ffmpeg', `make one picture per scene (${comfyUp ? 'ComfyUI, local models' : 'drawn backdrop cards'})`, async () => {
-      const out: Array<{ file: string; source: 'comfyui' | 'backdrop_card'; note?: string }> = [];
-      if (comfyUp) {
+    type Visual = { file: string; source: ImageSource; note?: string; kind: SceneKind; kindWhy: string; boxes?: FocusBox[]; page?: { w: number; h: number }; focusFound?: number; focusAsked?: number };
+    const pictures = await stage(comfyUp && needsPictures ? 'comfyui + ffmpeg + browser' : 'ffmpeg + browser', `prepare what each of the ${planned.length} scene(s) shows (${[...new Set(planned.map((s) => s.kind))].map(describeKind).join('; ')})`, async () => {
+      const out: Visual[] = [];
+      if (comfyUp && needsPictures) {
         try {
           checkpoint = pickCheckpoint(await listComfyCheckpoints({ baseUrl: tools.comfyUrl, signal: input.signal }));
           if (!checkpoint) comfyNote = 'ComfyUI is running but lists no image checkpoint, so FFmpeg drew plain backdrop cards';
         } catch (err) { comfyNote = `ComfyUI did not list its models (${err instanceof Error ? err.message : String(err)}), so FFmpeg drew plain backdrop cards`; }
       }
       const seedBase = crypto.randomInt(1, 2 ** 31);
-      for (const [i, s] of scenesIn.entries()) {
-        const file = path.join(assets, `scene-${pad2(i)}.png`);
+      const gpuNotes: string[] = [];
+      let roomMade = false;
+      for (const [i, s] of planned.entries()) {
+        let kind = s.kind;
+        let kindWhy = s.kindWhy;
         let note: string | undefined;
+        if (kind === 'website') {
+          const file = path.join(assets, `scene-${pad2(i)}.png`);
+          try {
+            if (!deps.captureWebPage) throw new Error('website capture is not available in this build');
+            const asked = s.focus.map(parseFocus);
+            const still = await deps.captureWebPage(s.url!, asked.map((f) => f.text), input.signal);
+            fs.writeFileSync(file, still.png);
+            const found = still.boxes.filter((b) => b.box);
+            const labelOf = new Map(asked.map((f) => [f.text, f.label]));
+            const boxes: FocusBox[] = found.map((b) => ({ label: labelOf.get(b.text) ?? b.text, box: { x: b.box!.x * still.scale, y: b.box!.y * still.scale, w: b.box!.w * still.scale, h: b.box!.h * still.scale } }));
+            const missing = still.boxes.filter((b) => !b.box).map((b) => `"${b.text}"`);
+            out.push({ file, source: 'website_capture', kind, kindWhy, boxes, page: { w: Math.round(still.cssWidth * still.scale), h: Math.round(still.cssHeight * still.scale) }, focusFound: found.length, focusAsked: s.focus.length, ...(missing.length ? { note: `these texts were not found on ${s.url} and got no spotlight: ${missing.join(', ')}` } : {}) });
+            continue;
+          } catch (err) {
+            if (input.signal?.aborted) throw err;
+            note = `the page ${s.url} could not be captured (${err instanceof Error ? err.message.slice(0, 160) : String(err)}), so a generated picture or backdrop was used instead`;
+            kind = 'illustration'; kindWhy = 'fallback: the page could not be captured';
+          }
+        }
+        if (kind === 'generated_video') {
+          const file = path.join(assets, `scene-${pad2(i)}-generated.mp4`);
+          try {
+            if (!comfyUp) throw new Error(comfyNote || 'ComfyUI is not running');
+            const room = deps.makeGpuRoom ? await deps.makeGpuRoom(LTX_NEEDED_MIB) : { note: '', freeMiB: null };
+            if (room.note) gpuNotes.push(room.note);
+            if (room.freeMiB !== null && room.freeMiB < LTX_NEEDED_MIB) throw new Error(`the GPU has ${room.freeMiB} MiB free and a generated clip needs about ${LTX_NEEDED_MIB}; Pandesh does not interrupt other programs${room.note ? ` (${room.note})` : ''}`);
+            const base = comfyUiBaseUrl(tools.comfyUrl);
+            const wf = buildLtxVideoWorkflow({ prompt: [s.visual || s.narration.slice(0, 200), style].filter(Boolean).join(', '), seconds: voiced.out[i].seconds + 1.6, orientation: portrait ? 'portrait' : 'landscape', seed: seedBase + i });
+            const problems = validateWorkflow(wf, await comfyObjectInfo(base));
+            if (problems.length) throw new Error(problems[0]);
+            const id = await submitComfyWorkflow(wf, { baseUrl: base, signal: input.signal });
+            const job = await waitForComfyJob(id, { baseUrl: base, signal: input.signal, timeoutMs: 15 * 60_000 });
+            const clip = job.outputs.find((o) => /\.(?:mp4|webm|mov)$/i.test(o.filename));
+            if (job.state !== 'completed' || !clip) throw new Error(job.error ?? 'no clip returned');
+            fs.writeFileSync(file, await fetchComfyImage(clip, { baseUrl: base, signal: input.signal, timeoutMs: 120_000 }));
+            out.push({ file, source: 'generated_video', kind, kindWhy });
+            continue;
+          } catch (err) {
+            if (input.signal?.aborted) throw err;
+            note = `a generated clip could not be made (${err instanceof Error ? err.message.slice(0, 200) : String(err)}), so a picture or drawn backdrop was used instead`;
+            kind = 'illustration'; kindWhy = 'fallback: the generated clip could not be made';
+          }
+        }
+        if (kind === 'screenshot') {
+          const file = path.join(assets, `scene-${pad2(i)}${path.extname(s.file!).toLowerCase()}`);
+          fs.copyFileSync(s.file!, file);
+          out.push({ file, source: 'picture_file', kind, kindWhy });
+          continue;
+        }
+        if (kind === 'clip') {
+          out.push({ file: s.file!, source: 'footage_file', kind, kindWhy });
+          continue;
+        }
+        if (kind === 'text') {
+          out.push({ file: path.join(assets, `scene-${pad2(i)}.png`), source: 'drawn_text', kind, kindWhy });
+          continue;
+        }
+        // illustration (also the fallback for a page that could not be captured)
+        const file = path.join(assets, `scene-${pad2(i)}.png`);
         if (checkpoint) {
           try {
+            if (!roomMade && deps.makeGpuRoom) { roomMade = true; const room = await deps.makeGpuRoom(neededMiB(checkpoint, portrait ? 768 : 1344, portrait ? 1344 : 768)); if (room.note) gpuNotes.push(room.note); }
             const base = comfyUiBaseUrl(tools.comfyUrl);
             const workflow = buildTextToImageWorkflow({ prompt: [s.visual || s.narration.slice(0, 200), style].filter(Boolean).join(', '), negativePrompt: NEGATIVE_PROMPT, checkpoint, width: portrait ? 768 : 1344, height: portrait ? 1344 : 768, steps: 24, cfg: 6, seed: seedBase + i });
             const id = await submitComfyWorkflow(workflow, { baseUrl: base, signal: input.signal });
             const job = await waitForComfyJob(id, { baseUrl: base, signal: input.signal, timeoutMs: 5 * 60_000 });
             if (job.state !== 'completed' || !job.outputs[0]) throw new Error(job.error ?? 'no image returned');
             fs.writeFileSync(file, await fetchComfyImage(job.outputs[0], { baseUrl: base, signal: input.signal }));
-            out.push({ file, source: 'comfyui' });
+            out.push({ file, source: 'comfyui', kind, kindWhy, ...(note ? { note } : {}) });
             continue;
           } catch (err) {
             if (input.signal?.aborted) throw err;
-            note = `ComfyUI failed for this scene (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); a backdrop card was drawn instead`;
+            note = `${note ? `${note}; ` : ''}ComfyUI failed for this scene (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); a backdrop card was drawn instead`;
           }
         }
         const r = await run(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', `color=c=black:s=${W}x${H}:d=1`, '-frames:v', '1', '-vf', backdropFilter(`${s.visual} ${s.narration}`, W, H, i), file], { timeoutMs: 60_000, signal: input.signal });
         if (r.code !== 0 || !fs.existsSync(file)) throw new Error(`FFmpeg could not draw the backdrop for scene ${i + 1}: ${lastLine(r.stderr)}`);
-        out.push({ file, source: 'backdrop_card', ...(note ? { note } : {}) });
+        out.push({ file, source: 'backdrop_card', kind, kindWhy, ...(note ? { note } : {}) });
       }
+      const count = (k: SceneKind) => out.filter((o) => o.kind === k).length;
       const byComfy = out.filter((o) => o.source === 'comfyui').length;
-      return { ok: true, detail: `${byComfy} picture(s) generated by ComfyUI${checkpoint ? ` (${checkpoint})` : ''}, ${out.length - byComfy} drawn backdrop card(s)${comfyNote ? `; ${comfyNote}` : ''}`, value: out };
+      return { ok: true, detail: `${count('website')} website, ${count('screenshot')} picture file, ${count('clip')} footage, ${count('text')} text, ${out.length - count('website') - count('screenshot') - count('clip') - count('text')} generated/backdrop scene(s); ${byComfy} picture(s) by ComfyUI${checkpoint ? ` (${checkpoint})` : ''}${comfyNote ? `; ${comfyNote}` : ''}${gpuNotes.length ? `; ${gpuNotes.join(' ')}` : ''}`, value: out };
     });
 
-    // 4. Timing, subtitles, segments.
+    // 4. Timing. Scenes overlap by one short transition, so each scene starts SCENE_XFADE_SECONDS before the previous one ends.
     const LEAD = 0.5;
-    const GAP = 0.7;
+    const GAP = 0.9;
     const TAIL = 1.4;
-    const timeline = scenesIn.map((s, i) => {
+    const X = SCENE_XFADE_SECONDS;
+    const timeline = planned.map((s, i) => {
       const lead = i === 0 ? LEAD + 0.3 : LEAD;
-      const seconds = lead + voiced.out[i].seconds + (i === scenesIn.length - 1 ? TAIL : GAP);
-      return { ...s, lead, seconds: Math.round(seconds * 30) / 30 };
+      const seconds = Math.round((lead + voiced.out[i].seconds + (i === planned.length - 1 ? TAIL : GAP)) * 30) / 30;
+      return { ...s, lead, seconds, start: 0 };
     });
     let cursor = 0;
-    const cues: Cue[] = [];
-    for (const [i, t] of timeline.entries()) { cues.push(...sceneCues(t.narration, cursor + t.lead, voiced.out[i].seconds)); cursor += t.seconds; }
-    const total = cursor;
+    for (const t of timeline) { t.start = cursor; cursor += t.seconds - X; }
+    const total = timeline.length ? timeline[timeline.length - 1].start + timeline[timeline.length - 1].seconds : 0;
+    const cues: Cue[] = timeline.flatMap((t, i) => voiced.out[i].cues.map((c) => ({ start: t.start + t.lead + c.start, end: t.start + t.lead + c.end, text: c.text })));
     const wantSubs = input.subtitles !== false;
     fs.writeFileSync(path.join(work, 'subs.srt'), renderSrt(cues), 'utf8');
 
-    await stage('ffmpeg', `render ${timeline.length} moving segment(s) at ${W}x${H} and join them`, async () => {
+    await stage('ffmpeg', `render ${timeline.length} scene(s) at ${W}x${H} with camera moves and join them with transitions`, async () => {
       const errors: string[] = [];
-      const list: string[] = [];
+      const enc = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv420p', '-r', '30', '-an'];
       for (const [i, t] of timeline.entries()) {
-        const frames = Math.round(t.seconds * 30);
-        const zoom = i % 2 === 0 ? `1+0.07*on/${frames}` : `1.07-0.07*on/${frames}`;
-        const vf = `scale=${Math.round(W * 1.2)}:${Math.round(H * 1.2)}:force_original_aspect_ratio=increase,crop=${Math.round(W * 1.2)}:${Math.round(H * 1.2)},zoompan=z='${zoom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${W}x${H}:fps=30,format=yuv420p,fade=t=in:st=0:d=0.5,fade=t=out:st=${(t.seconds - 0.5).toFixed(2)}:d=0.5`;
+        const v = pictures[i];
+        const secs = t.seconds.toFixed(3);
         const seg = `seg${i}.mp4`;
-        const r = await run(ffmpeg, ['-y', '-v', 'error', '-loop', '1', '-framerate', '30', '-t', t.seconds.toFixed(3), '-i', pictures[i].file, '-vf', vf, '-t', t.seconds.toFixed(3), '-r', '30', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-an', seg], { cwd: work, timeoutMs: 300_000, signal: input.signal });
-        if (r.code !== 0) errors.push(`scene ${i + 1}: ${lastLine(r.stderr)}`); else list.push(`file '${seg}'`);
-        // The voice, placed inside its segment so the join stays in step with the picture.
-        const a = await run(ffmpeg, ['-y', '-v', 'error', '-i', voiced.out[i].file, '-af', `adelay=${Math.round(t.lead * 1000)}:all=1,apad=whole_dur=${t.seconds.toFixed(3)}`, '-t', t.seconds.toFixed(3), '-ar', '48000', '-ac', '2', `voice${i}.wav`], { cwd: work, timeoutMs: 60_000, signal: input.signal });
-        if (a.code !== 0) errors.push(`scene ${i + 1} audio: ${lastLine(a.stderr)}`);
+        let args: string[];
+        if (v.kind === 'website' && v.page) {
+          const segs: WebSegment[] = planWebSegments({ boxes: v.boxes ?? [], page: v.page, frame, seconds: t.seconds });
+          const filters = segs.map((sg, k) => `[${k}:v]${spotlightMoveFilter(sg, frame)}[v${k}]`);
+          const joined = joinMovesGraph(segs.length, segs[0].seconds);
+          const graph = [...filters, ...(segs.length > 1 ? [joined.graph.replace(/\[(\d+):v\]/g, '[v$1]')] : [])].join(';');
+          args = ['-y', '-v', 'error', ...segs.flatMap((sg) => ['-loop', '1', '-framerate', '30', '-t', sg.seconds.toFixed(3), '-i', v.file]), '-filter_complex', graph, '-map', segs.length > 1 ? joined.out : '[v0]', ...enc, '-t', secs, seg];
+        } else if (v.kind === 'clip') {
+          // From the chosen moment when enough footage is left; otherwise the whole clip, looped.
+          const whole = await duration(v.file);
+          const seek = t.from > 0 && whole - t.from >= t.seconds + 0.2 ? ['-ss', t.from.toFixed(2), '-t', secs] : ['-stream_loop', '-1', '-t', secs];
+          args = ['-y', '-v', 'error', ...seek, '-i', v.file, '-vf', coverMoveFilter(frame, t.seconds, i, true), ...enc, '-t', secs, seg];
+        } else if (v.kind === 'generated_video') {
+          args = ['-y', '-v', 'error', '-i', v.file, '-filter_complex', boomerangFitFilter(frame, t.seconds), '-map', '[v]', ...enc, '-t', secs, seg];
+        } else if (v.kind === 'text') {
+          const tx = textSceneFilter(t.onScreenText || t.narration.slice(0, 60), frame, t.seconds);
+          fs.writeFileSync(path.join(work, 'headline.txt'), tx.textFile, 'utf8');
+          args = ['-y', '-v', 'error', '-f', 'lavfi', '-t', secs, '-i', `color=c=black:s=${W}x${H}:r=30`, '-vf', tx.filter, ...enc, '-t', secs, seg];
+        } else {
+          const frames = Math.round(t.seconds * 30);
+          const zoom = i % 2 === 0 ? `1+0.07*on/${frames}` : `1.07-0.07*on/${frames}`;
+          const vf = `scale=${Math.round(W * 1.2)}:${Math.round(H * 1.2)}:force_original_aspect_ratio=increase,crop=${Math.round(W * 1.2)}:${Math.round(H * 1.2)},zoompan=z='${zoom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${W}x${H}:fps=30,format=yuv420p`;
+          args = ['-y', '-v', 'error', '-loop', '1', '-framerate', '30', '-t', secs, '-i', v.file, '-vf', vf, ...enc, '-t', secs, seg];
+        }
+        const r = await run(ffmpeg, args, { cwd: work, timeoutMs: 600_000, signal: input.signal });
+        if (r.code !== 0 || !fs.existsSync(path.join(work, seg))) errors.push(`scene ${i + 1} (${v.kind}): ${lastLine(r.stderr)}`);
       }
-      fs.writeFileSync(path.join(work, 'video.txt'), list.join('\n'), 'utf8');
-      fs.writeFileSync(path.join(work, 'voice.txt'), timeline.map((_, i) => `file 'voice${i}.wav'`).join('\n'), 'utf8');
-      const v = errors.length ? { code: 1, stderr: '', stdout: '' } : await run(ffmpeg, ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', 'video.txt', '-c', 'copy', 'video.mp4'], { cwd: work, signal: input.signal });
-      const n = errors.length ? { code: 1, stderr: '', stdout: '' } : await run(ffmpeg, ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', 'voice.txt', '-c', 'copy', 'voice.wav'], { cwd: work, signal: input.signal });
-      if (v.code !== 0 && !errors.length) errors.push(`join: ${lastLine(v.stderr)}`);
-      if (n.code !== 0 && !errors.length) errors.push(`voice join: ${lastLine(n.stderr)}`);
-      return { ok: errors.length === 0, detail: errors.length ? errors.join('; ') : `${timeline.length} segment(s), ${total.toFixed(1)} s`, value: errors };
+      if (!errors.length) {
+        // Join with a different transition between each pair of scenes.
+        const parts: string[] = [];
+        let prev = '[0:v]';
+        for (let i = 1; i < timeline.length; i += 1) {
+          parts.push(`${prev}[${i}:v]xfade=transition=${transitionFor(i - 1)}:duration=${X}:offset=${timeline[i].start.toFixed(3)}[x${i}]`);
+          prev = `[x${i}]`;
+        }
+        const joinArgs = timeline.length === 1
+          ? ['-y', '-v', 'error', '-i', 'seg0.mp4', '-c', 'copy', 'video.mp4']
+          : ['-y', '-v', 'error', ...timeline.flatMap((_, i) => ['-i', `seg${i}.mp4`]), '-filter_complex', parts.join(';'), '-map', prev, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', '30', '-an', 'video.mp4'];
+        const j = await run(ffmpeg, joinArgs, { cwd: work, timeoutMs: 900_000, signal: input.signal });
+        if (j.code !== 0) errors.push(`join: ${lastLine(j.stderr)}`);
+        // The voice goes where its scene really starts (the transitions overlap the scenes, so plain joining would drift).
+        const voiceFilter = timeline.map((t, i) => `[${i}:a]aresample=48000,aformat=channel_layouts=stereo,adelay=${Math.round((t.start + t.lead) * 1000)}:all=1[a${i}]`).join(';') + `;${timeline.map((_, i) => `[a${i}]`).join('')}amix=inputs=${timeline.length}:normalize=0:duration=longest[o]`;
+        const n = await run(ffmpeg, ['-y', '-v', 'error', ...timeline.flatMap((_, i) => ['-i', voiced.out[i].file]), '-filter_complex', voiceFilter, '-map', '[o]', '-t', total.toFixed(3), 'voice.wav'], { cwd: work, signal: input.signal });
+        if (n.code !== 0) errors.push(`voice placement: ${lastLine(n.stderr)}`);
+      }
+      return { ok: errors.length === 0, detail: errors.length ? errors.join('; ') : `${timeline.length} scene(s), ${total.toFixed(1)} s, ${timeline.length - 1} transition(s)`, value: errors };
     }).then((errors) => { if (errors.length) throw new Error(`FFmpeg could not render the video: ${errors.join('; ')}`); });
+
+    // A real picture of every scene that has no still yet (footage, drawn words): a frame of what was rendered.
+    for (const [i, t] of timeline.entries()) {
+      if (pictures[i].kind !== 'text' && pictures[i].kind !== 'clip' && pictures[i].kind !== 'generated_video') continue;
+      const still = path.join(assets, `scene-${pad2(i)}.png`);
+      await run(ffmpeg, ['-y', '-v', 'error', '-ss', Math.min(t.seconds * 0.6, t.seconds - 0.1).toFixed(2), '-i', path.join(work, `seg${i}.mp4`), '-frames:v', '1', still], { timeoutMs: 60_000 });
+      if (fs.existsSync(still)) pictures[i] = { ...pictures[i], file: still };
+    }
 
     // 5. Music bed (synthesized here, nothing licensed or downloaded), mix, subtitles, loudness.
     const wantMusic = input.music !== false;
@@ -440,7 +596,7 @@ export async function produceNarratedVideo(input: NarratedVideoInput, deps: Narr
     await stage('ffmpeg', `mix the voice${musicNote ? ' over the bed' : ''}${wantSubs ? ', burn in the subtitles' : ''} and normalise loudness`, async () => {
       const subs = wantSubs ? "subtitles=subs.srt:force_style='FontName=Segoe UI Semibold,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H00241A12,BorderStyle=1,Outline=2,Shadow=0,MarginV=44'" : 'null';
       const audio = musicNote ? '[1:a][2:a]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[a]' : '[1:a]loudnorm=I=-16:TP=-1.5:LRA=11[a]';
-      const r = await run(ffmpeg, ['-y', '-v', 'error', '-i', 'video.mp4', '-i', 'voice.wav', ...(musicNote ? ['-i', 'bed.wav'] : []), '-filter_complex', `[0:v]${subs}[v];${audio}`, '-map', '[v]', '-map', '[a]',
+      const r = await run(ffmpeg, ['-y', '-v', 'error', '-i', 'video.mp4', '-i', 'voice.wav', ...(musicNote ? ['-i', 'bed.wav'] : []), '-filter_complex', `[0:v]fade=t=in:st=0:d=0.5,fade=t=out:st=${Math.max(0, total - 0.7).toFixed(2)}:d=0.7,${subs}[v];${audio}`, '-map', '[v]', '-map', '[a]',
         '-c:v', 'libx264', '-preset', 'medium', '-crf', '19', '-pix_fmt', 'yuv420p', '-r', '30', '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-movflags', '+faststart', '-t', total.toFixed(3), 'final.mp4'], { cwd: work, timeoutMs: 600_000, signal: input.signal });
       const ok = r.code === 0 && fs.existsSync(path.join(work, 'final.mp4'));
       if (ok) fs.copyFileSync(path.join(work, 'final.mp4'), videoFile, fs.constants.COPYFILE_EXCL);
@@ -456,13 +612,20 @@ export async function produceNarratedVideo(input: NarratedVideoInput, deps: Narr
       if (font) fs.copyFileSync(font, path.join(work, 'font.ttf'));
       fs.writeFileSync(path.join(work, 'title.txt'), wrapTitle(input.title, 22), 'utf8');
       const text = font ? ',drawtext=fontfile=font.ttf:textfile=title.txt:fontcolor=white:fontsize=84:line_spacing=14:borderw=5:bordercolor=0x1a1430:x=(w-text_w)/2:y=h-text_h-70' : '';
-      const r = await run(ffmpeg, ['-y', '-v', 'error', '-i', pictures[0].file, '-vf', `scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720${text}`, '-frames:v', '1', 'thumb.png'], { cwd: work, timeoutMs: 60_000 });
+      // A generated picture or backdrop is the thumbnail as it is; a captured page is far taller than a thumbnail, so a frame of the finished video is used instead.
+      let thumbSource = pictures[0].file;
+      if (pictures[0].kind === 'website') {
+        const f = path.join(work, 'thumb-frame.png');
+        await run(ffmpeg, ['-y', '-v', 'error', '-ss', Math.min(2.2, Math.max(0.5, (timeline[0]?.seconds ?? 3) * 0.7)).toFixed(2), '-i', videoFile, '-frames:v', '1', f], { timeoutMs: 60_000 });
+        if (fs.existsSync(f)) thumbSource = f;
+      }
+      const r = await run(ffmpeg, ['-y', '-v', 'error', '-i', thumbSource, '-vf', `scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720${text}`, '-frames:v', '1', 'thumb.png'], { cwd: work, timeoutMs: 60_000 });
       const ok = r.code === 0 && fs.existsSync(path.join(work, 'thumb.png'));
       if (ok) fs.copyFileSync(path.join(work, 'thumb.png'), thumbnail);
       return { ok, detail: ok ? 'thumbnail.png written' : lastLine(r.stderr), value: null };
     });
     const script = path.join(input.outputDir, 'script.md');
-    fs.writeFileSync(script, [`# ${input.title}`, '', ...timeline.flatMap((t, i) => [`## Scene ${i + 1} (${t.seconds.toFixed(1)} s)`, '', t.narration, '', `*Picture:* ${t.visual || '(none given)'}`, ''])].join('\n'), 'utf8');
+    fs.writeFileSync(script, [`# ${input.title}`, '', ...timeline.flatMap((t, i) => [`## Scene ${i + 1} (${t.seconds.toFixed(1)} s)`, '', t.narration, '', `*Shows:* ${pictures[i].kind}${t.url ? ` (${t.url})` : ''}${t.file ? ` (${path.basename(t.file)})` : ''}${t.visual ? ` - ${t.visual}` : ''}`, ''])].join('\n'), 'utf8');
     const yt = input.youtube ?? {};
     const tags = (yt.tags ?? []).map((t) => String(t).replace(/[#,]/g, '').trim()).filter(Boolean).slice(0, 20);
     const metadata = path.join(input.outputDir, 'youtube-metadata.md');
@@ -502,20 +665,26 @@ export async function produceNarratedVideo(input: NarratedVideoInput, deps: Narr
 
     const bytes = fs.statSync(videoFile).size;
     const sha256 = crypto.createHash('sha256').update(fs.readFileSync(videoFile)).digest('hex');
-    const scenes: NarratedScene[] = timeline.map((t, i) => ({ index: i + 1, narration: t.narration, visual: t.visual, seconds: t.seconds, narrationFile: voiced.out[i].file, imageFile: pictures[i].file, imageSource: pictures[i].source, ...(pictures[i].note ? { imageNote: pictures[i].note } : {}) }));
+    const scenes: NarratedScene[] = timeline.map((t, i) => ({ index: i + 1, narration: t.narration, visual: t.visual, seconds: t.seconds, narrationFile: voiced.out[i].file, imageFile: pictures[i].file, imageSource: pictures[i].source, kind: pictures[i].kind, kindWhy: pictures[i].kindWhy, ...(pictures[i].note ? { imageNote: pictures[i].note } : {}), ...(pictures[i].focusAsked !== undefined ? { focusFound: pictures[i].focusFound, focusAsked: pictures[i].focusAsked } : {}) }));
     const byComfy = scenes.filter((s) => s.imageSource === 'comfyui').length;
+    const byKind: Record<string, number> = {};
+    for (const sc of scenes) byKind[sc.kind] = (byKind[sc.kind] ?? 0) + 1;
+    const substitutes = scenes.filter((sc) => sc.imageNote);
     const withinTarget = input.targetSeconds ? check.dur >= input.targetSeconds[0] && check.dur <= input.targetSeconds[1] : null;
     const record = path.join(input.outputDir, 'production-record.json');
     const result: NarratedVideoResult = {
       folder: input.outputDir, video: videoFile, subtitles: srtFile, thumbnail, script, metadata, record,
       durationSec: check.dur, width: check.v?.width ?? 0, height: check.v?.height ?? 0, bytes, sha256, scenes,
       voice: `Piper ${path.basename(piper.model, '.onnx')} (local, synthetic)`, music: musicNote,
-      visualsBy: { comfyui: byComfy, backdrop_card: scenes.length - byComfy, checkpoint, note: comfyNote },
+      visualsBy: { comfyui: byComfy, backdrop_card: scenes.filter((sc) => sc.imageSource === 'backdrop_card').length, checkpoint, note: comfyNote, byKind },
+      degraded: substitutes.length > 0,
       steps, verified: check.checks.every((c) => c.ok), verification: check.checks.map((c) => `${c.ok ? 'PASS' : 'FAIL'} ${c.text}`), withinTarget,
       incomplete: [
         ...(!(yt.description ?? '').trim() ? ['the upload sheet has no description'] : []),
         ...(!tags.length ? ['the upload sheet has no tags'] : []),
-        ...(byComfy < scenes.length ? [`${scenes.length - byComfy} of ${scenes.length} pictures are plain backdrops, not the scene`] : []),
+        ...(scenes.filter((sc) => sc.imageSource === 'backdrop_card').length ? [`${scenes.filter((sc) => sc.imageSource === 'backdrop_card').length} of ${scenes.length} scene(s) are plain backdrops, not the scene`] : []),
+        ...substitutes.map((sc) => `scene ${sc.index}: ${sc.imageNote}`),
+        ...scenes.filter((sc) => sc.focusAsked !== undefined && (sc.focusFound ?? 0) < (sc.focusAsked ?? 0)).map((sc) => `scene ${sc.index}: only ${sc.focusFound} of ${sc.focusAsked} requested highlights were found on the page`),
       ],
     };
     fs.writeFileSync(record, JSON.stringify({ title: input.title, createdAt: new Date().toISOString(), published: false, ...result }, null, 2), 'utf8');
@@ -542,6 +711,8 @@ export function renderNarratedVideoResult(r: NarratedVideoResult, target?: [numb
     `Thumbnail: ${r.thumbnail}`, `Script: ${r.script}`, `YouTube sheet (not published): ${r.metadata}`, `Production record: ${r.record}`,
     `Voice: ${r.voice}`,
     `Music: ${r.music ?? 'none'}`,
+    `Scenes by type: ${Object.entries(r.visualsBy.byKind).map(([k, n]) => `${n} ${k}`).join(', ')}${r.degraded ? ' (DEGRADED: something asked for was replaced, see INCOMPLETE above)' : ''}`,
+    ...r.scenes.map((sc) => `- scene ${sc.index}: ${sc.kind} (${sc.kindWhy})${sc.focusAsked !== undefined ? `, ${sc.focusFound}/${sc.focusAsked} highlights found` : ''}`),
     `Pictures: ${r.visualsBy.comfyui} generated by ComfyUI${r.visualsBy.checkpoint ? ` (${r.visualsBy.checkpoint})` : ''}, ${r.visualsBy.backdrop_card} drawn backdrop card(s)${r.visualsBy.note ? `. ${r.visualsBy.note}` : ''}`,
     'Tools that ran:',
     ...r.steps.map((s) => `- ${s.tool} — ${s.purpose}: ${s.ok ? 'ok' : 'FAILED'} (${(s.ms / 1000).toFixed(1)} s) — ${s.detail}`),

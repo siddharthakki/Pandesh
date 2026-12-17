@@ -81,8 +81,8 @@ describe('the media adapter', () => {
 });
 
 describe('a technical check is not a look at the content', () => {
-  const scenes = [1, 2, 3].map((n) => ({ index: n, narration: 'x', visual: 'y', seconds: 5, narrationFile: `D:\\x\\assets\\narration-0${n}.wav`, imageFile: `D:\\x\\assets\\scene-0${n}.png`, imageSource: 'comfyui' as const }));
-  const base = { folder: 'D:\\x', video: 'D:\\x\\a.mp4', subtitles: null, thumbnail: 't', script: 's', metadata: 'm', record: 'r', durationSec: 68, width: 1920, height: 1080, bytes: 1e6, sha256: 'a'.repeat(64), scenes, voice: 'Piper', music: null, visualsBy: { comfyui: 3, backdrop_card: 0, checkpoint: 'x', note: '' }, steps: [], verified: true, verification: ['PASS length'], withinTarget: true };
+  const scenes = [1, 2, 3].map((n) => ({ index: n, narration: 'x', visual: 'y', seconds: 5, narrationFile: `D:\\x\\assets\\narration-0${n}.wav`, imageFile: `D:\\x\\assets\\scene-0${n}.png`, imageSource: 'comfyui' as const, kind: 'illustration' as const, kindWhy: 'nothing real to show' }));
+  const base = { folder: 'D:\\x', video: 'D:\\x\\a.mp4', subtitles: null, thumbnail: 't', script: 's', metadata: 'm', record: 'r', durationSec: 68, width: 1920, height: 1080, bytes: 1e6, sha256: 'a'.repeat(64), scenes, voice: 'Piper', music: null, visualsBy: { comfyui: 3, backdrop_card: 0, checkpoint: 'x', note: '', byKind: { illustration: 3 } }, degraded: false, steps: [], verified: true, verification: ['PASS length'], withinTarget: true };
   it('the production result names every picture nobody has looked at, and what is missing, at the very start', () => {
     const text = renderNarratedVideoResult({ ...base, incomplete: ['the upload sheet has no description', 'the upload sheet has no tags'] });
     const lines = text.split('\n');
@@ -98,14 +98,15 @@ describe('a technical check is not a look at the content', () => {
 
 describe('who may use it', () => {
   const scope = (id: string) => deriveScope(BUILTIN_AGENTS.find((a) => a.id === id)!, 'D:\\work', chiefDelegationScope('D:\\work'));
-  it('Studio produces and inspects; the Reviewer only inspects; neither goes online', () => {
+  it('Studio produces and inspects; the Reviewer only inspects; only Studio may show a web page, and only with approval', () => {
     expect(isToolAllowed(scope('studio'), 'media_produce_video').allowed).toBe(true);
     expect(isToolAllowed(scope('studio'), 'media_inspect').allowed).toBe(true);
     expect(isToolAllowed(scope('reviewer'), 'media_inspect').allowed).toBe(true);
     expect(isToolAllowed(scope('reviewer'), 'media_produce_video').allowed).toBe(false);
     expect(isToolAllowed(scope('reviewer'), 'write_file').allowed).toBe(false);
     expect(isToolAllowed(scope('reviewer'), 'system_kill_process').allowed).toBe(false);
-    expect(BUILTIN_AGENTS.find((a) => a.id === 'studio')!.egress).toBe('none');
+    // Studio may open a page a scene names, with the user's OK for the run; it still has no web tool of its own.
+    expect(BUILTIN_AGENTS.find((a) => a.id === 'studio')!.egress).toBe('approval');
     expect(isToolAllowed(scope('studio'), 'web_research').allowed).toBe(false);
   });
 });

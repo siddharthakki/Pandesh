@@ -978,6 +978,55 @@ class BrowserSession {
     return data ? Buffer.from(data, 'base64') : null;
   }
 
+  /**
+   * A full-resolution still of the page for a video (not the small preview above): the page is laid out at `width` CSS
+   * pixels and `scale` device pixels per CSS pixel, captured from its top for at most `maxHeight` CSS pixels, and the
+   * place of each requested text on it is read back. Same guard as every other action: this only looks at the page
+   * the session already loaded, it never clicks, types or navigates.
+   */
+  async captureStill(opts: { width: number; scale: number; maxHeight: number; texts: readonly string[] }): Promise<WebStill> {
+    if (this.closed) throw new BrowserSessionError('browsing was stopped', 'browser_cancelled');
+    const { cdp, sessionId } = this;
+    const width = Math.max(640, Math.min(2560, Math.round(opts.width)));
+    const scale = Math.max(1, Math.min(3, opts.scale));
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: scale, mobile: false }, sessionId);
+    try {
+      await sleep(900); // layout and web fonts settle at the new width
+      const height = Math.max(400, Math.min(Math.round(opts.maxHeight), Number(await evaluate(cdp, sessionId, 'Math.ceil(Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0))')) || 900));
+      const found = await evaluate(cdp, sessionId, `(() => {
+        const wanted = ${JSON.stringify(opts.texts.map((t) => String(t).slice(0, 200)))};
+        const esc = (w) => w.replace(/[^\\w\\s]/g, (c) => '\\\\' + c);
+        const out = [];
+        for (const text of wanted) {
+          const words = String(text).trim().split(/\\s+/).filter(Boolean);
+          let hit = null;
+          if (words.length) {
+            const re = new RegExp(words.map(esc).join('\\\\s+'), 'i');
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+              const m = re.exec(String(node.nodeValue));
+              if (!m) continue;
+              const range = document.createRange(); range.setStart(node, m.index); range.setEnd(node, m.index + m[0].length);
+              const r = range.getBoundingClientRect();
+              if (r.width > 2 && r.height > 2) { hit = { x: r.x + window.scrollX, y: r.y + window.scrollY, w: r.width, h: r.height }; break; }
+            }
+          }
+          out.push(hit);
+        }
+        return out;
+      })()`);
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } }, sessionId);
+      const data = typeof shot?.data === 'string' ? shot.data : '';
+      if (!data) throw new BrowserSessionError('the page could not be captured', 'browser_capture_failed');
+      const boxes = Array.isArray(found) ? found as Array<{ x: number; y: number; w: number; h: number } | null> : [];
+      return { png: Buffer.from(data, 'base64'), cssWidth: width, cssHeight: height, scale, boxes: opts.texts.map((text, i) => ({ text, box: boxes[i] ?? null })) };
+    } finally {
+      // Back to the session's own viewport so the next action sees what it saw before.
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId).catch(() => undefined);
+    }
+  }
+
   get isClosed(): boolean {
     return this.closed;
   }
@@ -995,6 +1044,15 @@ class BrowserSession {
     await this.proxy.close();
     removeBrowserProfileDir(profileDir);
   }
+}
+
+/** A full-resolution capture of a page and where requested texts sit on it (CSS pixels; `scale` converts to image pixels). */
+export interface WebStill {
+  png: Buffer;
+  cssWidth: number;
+  cssHeight: number;
+  scale: number;
+  boxes: Array<{ text: string; box: { x: number; y: number; w: number; h: number } | null }>;
 }
 
 export interface BrowserSessionManagerOptions {
@@ -1160,6 +1218,23 @@ export class BrowserSessionManager {
     const session = this.sessions.get(key);
     if (!session || session.isClosed) return null;
     return session.screenshot();
+  }
+
+  /**
+   * Opens a public page (the caller has the user's approval for exactly this site) and captures it for a video.
+   * The session, its proxy and its profile are the same guarded ones as for browsing; nothing is clicked or typed.
+   */
+  async captureStill(key: string, url: string, opts: { width: number; scale: number; maxHeight: number; texts: readonly string[] }, signal?: AbortSignal): Promise<WebStill> {
+    const target = resolvePublicWebUrl(url);
+    if (!target.ok) throw new BrowserSessionError(target.reason, 'browser_navigation_blocked');
+    let still: WebStill | undefined;
+    await this.act(key, signal, true, true, async (s) => {
+      s.approvedSites.add(siteKey(target.host));
+      await s.navigate(target.url);
+      still = await s.captureStill(opts);
+    });
+    if (!still) throw new BrowserSessionError('the page could not be captured', 'browser_capture_failed');
+    return still;
   }
 
   async stop(key: string): Promise<boolean> {
