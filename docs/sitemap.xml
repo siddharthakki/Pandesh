@@ -1,2 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://siddharthakki.github.io/Pandesh/</loc><changefreq>monthly</changefreq></url></urlset>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><loc>https://siddharthakki.github.io/Pandesh/</loc><changefreq>monthly</changefreq></url>
+<url><loc>https://siddharthakki.github.io/Pandesh/showcase/</loc><changefreq>monthly</changefreq></url>
+<url><loc>https://siddharthakki.github.io/Pandesh/showcase/fix-failing-tests/</loc><changefreq>monthly</changefreq></url>
+<url><loc>https://siddharthakki.github.io/Pandesh/showcase/say-no-nothing-runs/</loc><changefreq>monthly</changefreq></url>
+<url><loc>https://siddharthakki.github.io/Pandesh/showcase/plan-only-mode/</loc><changefreq>monthly</changefreq></url>
+<url><loc>https://siddharthakki.github.io/Pandesh/showcase/research-with-sources/</loc><changefreq>monthly</changefreq></url>
+<url><loc>https://siddharthakki.github.io/Pandesh/showcase/remember-correct-forget/</loc><changefreq>monthly</changefreq></url>
+<url><loc>https://siddharthakki.github.io/Pandesh/showcase/free-space-in-5-seconds/</loc><changefreq>monthly</changefreq></url>
+<url><loc>https://siddharthakki.github.io/Pandesh/showcase/analyse-my-pc/</loc><changefreq>monthly</changefreq></url>
+<url><loc>https://siddharthakki.github.io/Pandesh/showcase/rename-with-approval/</loc><changefreq>monthly</changefreq></url>
+<url><loc>https://siddharthakki.github.io/Pandesh/showcase/create-a-picture/</loc><changefreq>monthly</changefreq></url>
+<url><loc>https://siddharthakki.github.io/Pandesh/showcase/create-a-video/</loc><changefreq>monthly</changefreq></url>
+<url><loc>https://siddharthakki.github.io/Pandesh/showcase/fill-a-web-form/</loc><changefreq>monthly</changefreq></url>
+</urlset>
