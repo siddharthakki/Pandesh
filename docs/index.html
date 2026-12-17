@@ -423,7 +423,7 @@ footer a{color:var(--mute)}footer p{max-width:70ch}
   .hero-grid{grid-template-columns:1fr;gap:0}
   .hero-copy{display:contents}
   .hero-copy>*{position:relative;z-index:2}
-  .eyebrow{order:1}.hero h1{order:2}.hero .lede{order:3}.hero .cta{order:4}.proof{order:5;margin-top:30px}.trust{order:6}.fine{order:7}
+  .eyebrow{order:1}.hero h1{order:2}.hero .lede{order:3}.hero .cta{order:4}.proof{order:5;margin-top:78px}.trust{order:6}.fine{order:7}
   .hero h1{max-width:14ch}
   .stats ul{grid-template-columns:repeat(2,1fr)}
   .eco{grid-template-columns:1fr 1fr}
@@ -466,7 +466,22 @@ footer a{color:var(--mute)}footer p{max-width:70ch}
   .gb::before{animation:none}
   .sframe{transform:none}
 }
+.proof{position:relative}
+.proof-frame{position:relative;z-index:1}
+.proof .hero-pd{position:absolute;right:38px;top:-70px;width:118px;z-index:0}
+.tb .tb-pd{width:34px;margin-left:-2px}
+.final .final-pd{display:block;width:clamp(190px,22vw,270px);margin:0 auto 26px}
+.final .pres{margin:14px auto 0;color:var(--dim);font-size:15px;max-width:52ch}
+.uv-nojs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;list-style:none;margin:0;padding:0}
+.js .uv-nojs{display:none}
+.uv-nojs a{display:block;border:1px solid var(--line);border-radius:14px;padding:14px 16px;text-decoration:none;background:rgba(13,23,25,.55)}
+.uv-nojs span{display:block;color:var(--mute);font-size:14.5px;margin-top:4px}
+.uv-note:not([hidden])~.uv-real{display:none}
+.no-js-hide{display:none}.js .no-js-hide{display:grid}
+@media(max-width:760px){.proof .hero-pd{width:92px;top:-56px;right:24px}.uv-nojs{grid-template-columns:1fr}}
 </style>
+<link rel="stylesheet" href="site/panda.css">
+<link rel="stylesheet" href="site/universe.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -512,6 +527,7 @@ footer a{color:var(--mute)}footer p{max-width:70ch}
     <p class="fine"><b>Build 330.</b> Windows 10 and 11, MIT license, supervised alpha.</p>
    </div>
    <div class="proof" id="proof">
+    <span class="pd pd-glow hero-pd" data-rise data-follow aria-hidden="true"></span>
     <div class="proof-frame gb">
      <div class="proof-tabs" role="tablist" aria-label="Real recordings">
       <button type="button" role="tab" aria-selected="true" data-slug="fix-failing-tests">Fix failing tests</button>
@@ -621,6 +637,32 @@ footer a{color:var(--mute)}footer p{max-width:70ch}
  </div>
 </section>
 
+<section class="uv" id="universe" data-base="">
+ <div class="wrap">
+  <div class="sec-head">
+   <h2 class="rvh">Explore the Pandesh universe.</h2>
+   <p class="lede rv">Eight worlds, one assistant. Pick a planet to watch what Pandesh really does there, or to see honestly what it cannot show yet.</p>
+  </div>
+  <div class="uv-wrap no-js-hide">
+   <div class="uv-stage">
+    <i class="uv-light" aria-hidden="true"></i>
+    <div class="uv-rings" aria-hidden="true"></div>
+    <div class="uv-sun"><span class="pd pd-glow" data-rise data-rise-manual data-follow aria-hidden="true"></span><small>Pandesh</small></div>
+    <p class="uv-hint">Pick a planet</p>
+   </div>
+   <aside class="uv-panel" id="uv-panel" hidden aria-live="polite">
+    <div class="uv-ph"><div><h3 class="uv-t"></h3><p class="uv-l"></p></div><button class="uv-close" type="button" aria-label="Close this planet">×</button></div>
+    <div class="uv-tabs" role="tablist" aria-label="Recordings"></div>
+    <div class="uv-media"><video muted loop playsinline preload="none" width="1280" height="720"></video></div>
+    <div class="uv-note" hidden></div>
+    <p class="uv-real">Real recordings of Build 329 on one PC with a local model.</p>
+    <div class="uv-links"><a class="uv-whole"></a><a class="uv-more"></a></div>
+   </aside>
+  </div>
+  <ul class="uv-nojs"><li><a href="local-ai-assistant/"><b>Intelligence</b><span>Local models on your GPU</span></a></li><li><a href="showcase/fill-a-web-form/"><b>Computer</b><span>Its own browser, your drives</span></a></li><li><a href="showcase/fix-failing-tests/"><b>Engineering</b><span>Tests, bugs, fixes</span></a></li><li><a href="showcase/create-a-video/"><b>Creativity</b><span>Pictures and narrated video</span></a></li><li><a href="benchmarks/#live"><b>Personal</b><span>Briefings and reminders, tested live</span></a></li><li><a href="showcase/remember-correct-forget/"><b>Memory</b><span>Remember, correct, forget</span></a></li><li><a href="#room"><b>Agent Room</b><span>Your AI team in one chat</span></a></li><li><a href="showcase/say-no-nothing-runs/"><b>Control</b><span>Nothing runs until you choose</span></a></li></ul>
+ </div>
+</section>
+
 <section class="cine" id="video">
  <div class="wrap">
   <div class="vwrap gb rv">
@@ -650,7 +692,7 @@ footer a{color:var(--mute)}footer p{max-width:70ch}
     <button class="replay" type="button" id="replay"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></svg>Replay</button>
    </div>
    <div class="app gb" id="app">
-    <div class="tb"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><b>Pandesh</b><span class="sim">Interactive simulation — nothing runs on your PC</span></div>
+    <div class="tb"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="pd tb-pd" data-watch="#msgs" aria-hidden="true"></span><b>Pandesh</b><span class="sim">Interactive simulation — nothing runs on your PC</span></div>
     <div class="ab">
      <div class="sb" aria-hidden="true">
       <span class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10"/></svg></span>
@@ -813,9 +855,10 @@ footer a{color:var(--mute)}footer p{max-width:70ch}
 
 <section class="final">
  <div class="wrap">
-  <img class="panda" src="brand/pandesh-icon.svg" width="96" height="96" alt="The Pandesh panda, rising into a deep-teal tile" loading="lazy">
+  <span class="pd pd-glow final-pd" data-rise data-follow role="img" aria-label="The Pandesh panda rising into view, its eyes lit teal"></span>
   <h2 class="rvh">Meet the team that lives on your PC.</h2>
   <p class="lede rv">Free, open source and yours to run.</p>
+  <p class="pres rv">Its eyes are the presence light: teal when Pandesh is with you, amber when it needs you.</p>
   <div class="cta rv">
    <a class="btn primary gb mag" href="https://github.com/siddharthakki/Pandesh/releases/latest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 20h16"/></svg>Download for Windows</a>
    <a class="btn" href="https://github.com/siddharthakki/Pandesh">Star it on GitHub</a>
@@ -1329,5 +1372,7 @@ if(vid&&vplay){
 })();
 })();
 </script>
+<script src="site/panda.js" defer></script>
+<script src="site/universe.js" defer></script>
 </body>
 </html>
