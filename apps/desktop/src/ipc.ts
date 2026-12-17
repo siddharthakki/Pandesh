@@ -257,6 +257,18 @@ export const DESKTOP_CHANNELS = {
   /** The panda avatars (host/avatarLibrary.ts): the list, and one panda's GLB bytes by lineup number. Never a path. */
   listAvatars: 'desktop:listAvatars',
   loadAvatar: 'desktop:loadAvatar',
+  /** A window's voice state (listening, transcribing, speaking, …): the host passes it on, so the desktop panda knows. */
+  reportVoiceState: 'desktop:reportVoiceState',
+  /** The desktop panda's window (host/companionWindow.ts); every call below is refused unless it comes from that window. */
+  companionGetState: 'desktop:companionGetState',
+  companionState: 'desktop:companionState',
+  companionSetPanel: 'desktop:companionSetPanel',
+  companionDrag: 'desktop:companionDrag',
+  companionDrop: 'desktop:companionDrop',
+  companionSetIgnoreMouse: 'desktop:companionSetIgnoreMouse',
+  companionSetBusy: 'desktop:companionSetBusy',
+  companionMenu: 'desktop:companionMenu',
+  companionOpenMain: 'desktop:companionOpenMain',
 } as const;
 
 export interface DesktopUpdateStatus {

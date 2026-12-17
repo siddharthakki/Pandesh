@@ -23,6 +23,8 @@ export interface JarvisTrayHandlers {
   operatorTogglePause?: () => void;
   /** The tray's Model submenu: one pick through the same selection service as voice and the menus. */
   selectModel?: (ref: string) => void | Promise<void>;
+  /** Shows or hides the desktop panda. */
+  setCompanionShown?: (shown: boolean) => void;
 }
 
 export interface JarvisTrayState {
@@ -38,6 +40,8 @@ export interface JarvisTrayState {
   operatorPaused?: boolean;
   /** Set when a global operator key could not be registered; shown in the menu. */
   operatorHotkeyIssue?: string;
+  /** The desktop panda is on screen. */
+  companionShown?: boolean;
   /** Core's model list and the current pick ("auto" or a ref), for the Model submenu. */
   models?: { auto: boolean; choices: TrayModelChoice[]; current: string; loading?: string | null };
 }
@@ -134,6 +138,12 @@ export class JarvisTrayController {
         label: 'Open Pandesh',
         click: () => this.handlers.openJarvis(),
       },
+      ...(this.handlers.setCompanionShown ? [{
+        label: 'Desktop panda',
+        type: 'checkbox' as const,
+        checked: Boolean(s.companionShown),
+        click: (item: { checked: boolean }) => this.handlers.setCompanionShown?.(item.checked),
+      }] : []),
       {
         label: s.mobileServerStatus ? `Mobile Server: ${s.mobileServerStatus}` : 'Mobile Server status: Running (port 3030)',
         click: () => this.handlers.openMobileUrl?.(),

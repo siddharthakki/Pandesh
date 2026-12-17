@@ -13,8 +13,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-/** `Pandesh-21-H35-rigged-allanims.glb`, `Pandesh-22-rigged-core20.glb`: lineup number, then the clip set. */
-const AVATAR_FILE = /^Pandesh-(\d{2})-(?:[A-Za-z]\d+-)?rigged-(allanims|core20)\.glb$/i;
+/**
+ * `Pandesh-21-H35-rigged-allanims.glb`, `Pandesh-22-rigged-core20.glb`: lineup number, then the clip set.
+ * `Pandesh-21-H35-companion.glb`: the desktop companion's own trimmed model (14 clips, small textures).
+ */
+const AVATAR_FILE = /^Pandesh-(\d{2})-(?:[A-Za-z]\d+-)?(?:rigged-(allanims|core20)|(companion))\.glb$/i;
 const MAX_DEPTH = 3;
 /** The biggest file read. The lineup's models are 10-25 MB (#21 with all 97 clips is about 24 MB). */
 export const MAX_AVATAR_BYTES = 64 * 1024 * 1024;
@@ -27,7 +30,7 @@ export interface AvatarEntry {
   clipSet: 'allanims' | 'core20';
   bytes: number;
 }
-interface Found extends AvatarEntry { file: string; mtimeMs: number }
+interface Found extends Omit<AvatarEntry, 'clipSet'> { clipSet: AvatarEntry['clipSet'] | 'companion'; file: string; mtimeMs: number }
 
 export function avatarRoot(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
   const configured = env.PANDESH_AVATAR_DIR?.trim();
@@ -49,7 +52,7 @@ async function scan(root: string): Promise<Found[]> {
       try {
         const st = await fs.promises.stat(full);
         if (st.size <= 0 || st.size > MAX_AVATAR_BYTES) continue;
-        const clipSet = m[2].toLowerCase() as Found['clipSet'];
+        const clipSet = (m[3] ? 'companion' : m[2]!.toLowerCase()) as Found['clipSet'];
         found.push({ id: m[1], label: `Panda #${m[1]}`, clipSet, bytes: st.size, file: full, mtimeMs: st.mtimeMs });
       } catch { /* vanished meanwhile */ }
     }
@@ -58,13 +61,21 @@ async function scan(root: string): Promise<Found[]> {
   return found;
 }
 
-/** One file per panda: the all-clips model before the core set, then the newest. */
-function best(found: Found[]): Map<string, Found> {
+/** Which model a surface wants: the Stage the richest, the desktop companion its own trimmed one. */
+export type AvatarPurpose = 'stage' | 'companion';
+const RANK: Record<AvatarPurpose, Record<Found['clipSet'], number>> = {
+  stage: { allanims: 2, core20: 1, companion: -1 },
+  companion: { companion: 3, allanims: 2, core20: 1 },
+};
+
+/** One file per panda for that purpose: the best clip set first, then the newest. A rank below 0 is never chosen. */
+function best(found: Found[], purpose: AvatarPurpose = 'stage'): Map<string, Found> {
   const byId = new Map<string, Found>();
+  const rank = (x: Found) => RANK[purpose][x.clipSet];
   for (const f of found) {
+    if (rank(f) < 0) continue;
     const cur = byId.get(f.id);
     if (!cur) { byId.set(f.id, f); continue; }
-    const rank = (x: Found) => (x.clipSet === 'allanims' ? 1 : 0);
     if (rank(f) > rank(cur) || (rank(f) === rank(cur) && f.mtimeMs > cur.mtimeMs)) byId.set(f.id, f);
   }
   return byId;
@@ -73,16 +84,21 @@ function best(found: Found[]): Map<string, Found> {
 export async function listAvatars(root = avatarRoot()): Promise<AvatarEntry[]> {
   return [...best(await scan(root)).values()]
     .sort((a, b) => a.id.localeCompare(b.id))
-    .map(({ id, label, clipSet, bytes }) => ({ id, label, clipSet, bytes }));
+    .map(({ id, label, clipSet, bytes }) => ({ id, label, clipSet: clipSet as AvatarEntry['clipSet'], bytes }));
 }
 
 /** The GLB bytes of one panda, or null when there is no such panda. The id is checked, never joined into a path. */
-export async function readAvatar(id: unknown, root = avatarRoot()): Promise<Uint8Array | null> {
+export async function readAvatar(id: unknown, root = avatarRoot(), purpose: unknown = 'stage'): Promise<Uint8Array | null> {
   if (typeof id !== 'string' || !/^\d{2}$/.test(id)) return null;
-  const hit = best(await scan(root)).get(id);
+  const hit = best(await scan(root), purpose === 'companion' ? 'companion' : 'stage').get(id);
   if (!hit) return null;
   const buf = await fs.promises.readFile(hit.file);
   // The file may have grown since the scan: the cap holds for what was actually read.
   if (buf.byteLength > MAX_AVATAR_BYTES) return null;
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
+/** Whether a model the desktop companion can use exists (its own file, or any model of #21). */
+export async function hasCompanionAvatar(root = avatarRoot()): Promise<boolean> {
+  return best(await scan(root), 'companion').has('21');
 }
