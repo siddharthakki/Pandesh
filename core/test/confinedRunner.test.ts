@@ -52,7 +52,7 @@ suite('the confined runner', () => {
     lowTemp = path.join(confinedTempDir(), `test-${process.pid}-${Date.now()}`);
     fs.mkdirSync(lowTemp, { recursive: true });
     lowTempCreated.push(lowTemp);
-    const prepared = await prepareConfinedFolder(inside);
+    const prepared = await prepareConfinedFolder(inside, { launcherPath: launcher });
     expect(prepared, prepared.reason).toMatchObject({ ok: true });
   }, 120_000);
 
@@ -72,8 +72,8 @@ suite('the confined runner', () => {
 
   it('does not walk a folder again that already carries the Low label', async () => {
     forgetLabelledFoldersForTests();
-    const again = await prepareConfinedFolder(inside);
-    expect(again).toMatchObject({ ok: true, skipped: true });
+    const again = await prepareConfinedFolder(inside, { launcherPath: launcher });
+    expect(again).toMatchObject({ ok: true, skipped: true, probed: true });
   });
 
   it('lets a command write inside the prepared folder', async () => {
@@ -119,7 +119,7 @@ suite('the confined runner', () => {
     const link = path.join(inside, 'link');
     fs.symlinkSync(target, link, 'junction');
     forgetLabelledFoldersForTests();
-    const again = await prepareConfinedFolder(inside, { force: true });
+    const again = await prepareConfinedFolder(inside, { force: true, launcherPath: launcher });
     expect(again.ok, again.reason).toBe(true);
     const r = await run(`echo x> "${path.join(link, 'through.txt')}"`);
     expect(r.code).not.toBe(0);
@@ -220,5 +220,146 @@ describe('the confined runner refuses what it must', () => {
       expect(status.reason).toMatch(/compiler was not found/);
       expect(status.launcherPath).toBeUndefined();
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+// ------------------------------------------------------------------ prepared means proven (defect from the first real run)
+
+suite('prepareConfinedFolder proves the folder with a real confined write', () => {
+  let base: string;
+  let data: string;
+  let launcher2: string;
+  let lowTemp2: string;
+  const mySid = (): string => /S-1-5-[0-9-]+/.exec(cp.execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true }))![0];
+
+  beforeAll(async () => {
+    base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-confined-prove-')));
+    data = path.join(base, 'data');
+    fs.mkdirSync(data);
+    const status = await ensureConfinedRunner({ dataDir: data });
+    expect(status, status.reason).toMatchObject({ available: true });
+    launcher2 = status.launcherPath!;
+    lowTemp2 = path.join(confinedTempDir(), `test2-${process.pid}-${Date.now()}`);
+    fs.mkdirSync(lowTemp2, { recursive: true });
+    lowTempCreated.push(lowTemp2);
+  }, 120_000);
+
+  afterAll(() => {
+    try { fs.rmSync(lowTemp2, { recursive: true, force: true }); } catch { /* best effort */ }
+    try { fs.rmSync(base, { recursive: true, force: true }); } catch { /* best effort */ }
+    // The parent built below has a hand-made ACL; if a plain delete was refused, reset only this test-created folder.
+    if (fs.existsSync(base)) { try { cp.execFileSync('icacls.exe', [base, '/reset', '/T', '/C', '/Q'], { windowsHide: true }); fs.rmSync(base, { recursive: true, force: true }); } catch { /* best effort */ } }
+  });
+
+  it('prepares a folder whose parent gives the user only Modify (owner without WRITE_OWNER), adds one entry, and a confined command writes there', async () => {
+    const parent = path.join(base, 'modify-only');
+    fs.mkdirSync(parent);
+    const sid = mySid();
+    cp.execFileSync('icacls.exe', [parent, '/inheritance:r', '/grant', `*${sid}:(OI)(CI)(M)`, '/Q'], { windowsHide: true });
+    const work = path.join(parent, 'work');
+    fs.mkdirSync(path.join(work, 'nested', 'deeper'), { recursive: true });
+    for (let i = 0; i < 40; i++) { fs.writeFileSync(path.join(work, `f${i}.txt`), 'x'); fs.writeFileSync(path.join(work, 'nested', `g${i}.txt`), 'y'); }
+    const r = await prepareConfinedFolder(work, { launcherPath: launcher2 });
+    expect(r, r.reason).toMatchObject({ ok: true, probed: true, aclEntryAdded: true });
+    const file = path.join(work, 'nested', 'written.txt');
+    const w = await new Promise<Ran>((resolve) => {
+      const child = spawnConfined({ launcherPath: launcher2, command: `echo hello> "${file}"`, cwd: work, env: { ...process.env }, tempDir: lowTemp2 });
+      let err = '';
+      child.stderr?.on('data', (d) => { err += String(d); });
+      child.on('close', (code) => resolve({ code, out: '', err, pid: child.pid }));
+    });
+    expect(w.code, w.err).toBe(0);
+    expect(fs.readFileSync(file, 'utf8').trim()).toBe('hello');
+    // Only the one WRITE_OWNER entry for the user's own SID was added; nothing was removed from the parent.
+    const acl = cp.execFileSync('icacls.exe', [work], { encoding: 'utf8', windowsHide: true });
+    expect(acl).toMatch(/\(OI\)\(CI\)\(WO\)/);
+  }, 120_000);
+
+  it('does not add an entry when labelling already works', async () => {
+    const plain = path.join(base, 'plain');
+    fs.mkdirSync(plain);
+    const r = await prepareConfinedFolder(plain, { launcherPath: launcher2 });
+    expect(r, r.reason).toMatchObject({ ok: true, probed: true });
+    expect(r.aclEntryAdded).toBeUndefined();
+  });
+
+  it('prepares a recreated folder again (the cache never vouches for a new folder)', async () => {
+    const dir2 = path.join(base, 'recreated');
+    fs.mkdirSync(dir2);
+    const first = await prepareConfinedFolder(dir2, { launcherPath: launcher2 });
+    expect(first, first.reason).toMatchObject({ ok: true, probed: true });
+    expect(await prepareConfinedFolder(dir2, { launcherPath: launcher2 })).toMatchObject({ ok: true, skipped: true });
+    fs.rmSync(dir2, { recursive: true, force: true });
+    fs.mkdirSync(dir2);
+    const second = await prepareConfinedFolder(dir2, { launcherPath: launcher2 });
+    expect(second, second.reason).toMatchObject({ ok: true, probed: true });
+    expect(second.skipped).toBeUndefined(); // labelled again, not vouched for
+    const file = path.join(dir2, 'again.txt');
+    const w = await new Promise<Ran>((resolve) => {
+      const child = spawnConfined({ launcherPath: launcher2, command: `echo again> "${file}"`, cwd: dir2, env: { ...process.env }, tempDir: lowTemp2 });
+      let err = '';
+      child.stderr?.on('data', (d) => { err += String(d); });
+      child.on('close', (code) => resolve({ code, out: '', err, pid: child.pid }));
+    });
+    expect(w.code, w.err).toBe(0);
+  }, 120_000);
+
+  it('returns ok:false when the folder cannot be labelled, whatever the icacls exit code says, and never touches an ACL it does not own', async () => {
+    const target = path.join(base, 'refused');
+    fs.mkdirSync(target);
+    const calls: string[][] = [];
+    const icacls = async (args: string[]) => {
+      calls.push(args);
+      if (args.includes('/save')) { fs.writeFileSync(args[2], Buffer.from('D:AI(A;;FA;;;BA)', 'utf16le')); return { code: 0, out: '' }; }
+      // The real failure: every item refused, in the localized wording, with exit code 0 because of /C.
+      return { code: 0, out: `${args[0]}: Zugriff verweigert\r\nFehler beim Verarbeiten von 1 Dateien\r\n` };
+    };
+    const owner = async () => ({ ownerIsMe: false });
+    const r = await prepareConfinedFolder(target, { launcherPath: launcher2, hooks: { icacls, owner } });
+    expect(r.ok).toBe(false);
+    expect(r.reason).toMatch(/another Windows account/);
+    expect(r.aclEntryAdded).toBeUndefined();
+    expect(calls.some((a) => a.includes('/grant'))).toBe(false);
+  });
+
+  it('returns ok:false when the owner entry cannot be added, and when the label does not hold after labelling', async () => {
+    const target = path.join(base, 'refused2');
+    fs.mkdirSync(target);
+    const failing = async (args: string[]) => {
+      if (args.includes('/save')) { fs.writeFileSync(args[2], Buffer.from('D:AI(A;;FA;;;BA)', 'utf16le')); return { code: 0, out: '' }; }
+      return { code: 0, out: `${args[0]}: denied\r\n` };
+    };
+    const noGrant = await prepareConfinedFolder(target, { launcherPath: launcher2, hooks: { icacls: failing, owner: async () => ({ ownerIsMe: true, mySid: 'S-1-5-21-1-2-3-1001' }) } });
+    expect(noGrant.ok).toBe(false);
+    expect(noGrant.reason).toMatch(/permission entry/);
+    // icacls says nothing and exits 0, but the read-back finds no label: still not ok.
+    const silent = async (args: string[]) => {
+      if (args.includes('/save')) { fs.writeFileSync(args[2], Buffer.from('D:AI(A;;FA;;;BA)', 'utf16le')); return { code: 0, out: '' }; }
+      return { code: 0, out: '' };
+    };
+    const noLabel = await prepareConfinedFolder(target, { launcherPath: launcher2, hooks: { icacls: silent, owner: async () => ({ ownerIsMe: false }) } });
+    expect(noLabel.ok).toBe(false);
+    expect(noLabel.reason).toMatch(/Low label|another Windows account/);
+  });
+
+  it('returns ok:false when the confined probe cannot write, and does not cache that answer', async () => {
+    const target = path.join(base, 'probe-fails');
+    fs.mkdirSync(target);
+    let probes = 0;
+    const probe = async () => { probes++; return { ok: false, reason: 'a confined command could not write in the folder' }; };
+    const a = await prepareConfinedFolder(target, { launcherPath: launcher2, hooks: { probe } });
+    const b = await prepareConfinedFolder(target, { launcherPath: launcher2, hooks: { probe } });
+    expect(a.ok).toBe(false);
+    expect(b.ok).toBe(false);
+    expect(probes).toBe(2);
+    // No launcher at all is never "prepared".
+    const none = await prepareConfinedFolder(target, { launcherPath: '' });
+    expect(none.ok).toBe(false);
+  });
+
+  it('leaves no probe file behind', async () => {
+    const target = path.join(base, 'clean');
+    fs.mkdirSync(target);
+    await prepareConfinedFolder(target, { launcherPath: launcher2 });
+    expect(fs.readdirSync(target).filter((f) => f.startsWith('.pandesh-probe'))).toEqual([]);
   });
 });

@@ -287,7 +287,9 @@ export function confinedFolderRefusal(folder: string, extra: { home?: string; pr
   return null;
 }
 
+/** Folders proven ready in this process, keyed by path AND the folder's creation time: a deleted and recreated folder is a new one. */
 const labelled = new Set<string>();
+const preparing = new Map<string, Promise<PrepareResult>>();
 
 function runIcacls(args: string[], timeoutMs: number): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
@@ -307,45 +309,167 @@ function runIcacls(args: string[], timeoutMs: number): Promise<{ code: number | 
  * Whether the folder itself already carries an inheritable Low mandatory label. Read from the saved SDDL (`ML` entry for the
  * Low SID `LW` that applies to objects and containers), not from icacls's display text, which is translated by Windows.
  */
-async function hasLowLabel(folder: string): Promise<boolean> {
+async function hasLowLabel(folder: string, run: (args: string[], timeoutMs: number) => Promise<{ code: number | null; out: string }> = runIcacls): Promise<boolean> {
   const file = path.join(os.tmpdir(), `pandesh-acl-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`);
   try {
-    const r = await runIcacls([folder, '/save', file, '/C', '/Q'], 30_000);
+    const r = await run([folder, '/save', file, '/C', '/Q'], 30_000);
     if (r.code !== 0) return false;
     const sddl = fs.readFileSync(file).toString('utf16le');
     return /\(ML;(?=[A-Z]*OI)(?=[A-Z]*CI)[A-Z]+;[^;]*;;;LW\)/.test(sddl);
   } catch { return false; } finally { try { fs.rmSync(file, { force: true }); } catch { /* best effort */ } }
 }
 
-export interface PrepareResult { ok: boolean; reason?: string; ms?: number; skipped?: boolean }
+export interface PrepareResult {
+  ok: boolean;
+  reason?: string;
+  ms?: number;
+  skipped?: boolean;
+  /** True when a confined command was run in the folder and wrote a file there (the only proof that counts). */
+  probed?: boolean;
+  /** True when Pandesh added one permission entry (WRITE_OWNER, inherited) for the owner's own account on the folder. */
+  aclEntryAdded?: boolean;
+}
+
+export interface PrepareHooks {
+  /** Tests: replaces icacls. */
+  icacls?: (args: string[], timeoutMs: number) => Promise<{ code: number | null; out: string }>;
+  /** Tests: replaces the owner lookup. */
+  owner?: (folder: string) => Promise<{ ownerIsMe: boolean; mySid?: string }>;
+  /** Tests: replaces the confined probe. */
+  probe?: (folder: string, launcherPath: string) => Promise<{ ok: boolean; reason?: string }>;
+}
+
+/** Lines icacls printed for an item it could not change: they start with the item's path (the wording after it is translated by Windows). */
+function icaclsFailureLines(root: string, out: string): string[] {
+  const r = root.toLowerCase();
+  return out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.toLowerCase().startsWith(r) && /:\s*\S/.test(l.slice(r.length)));
+}
+
+/** Whether the current Windows user owns the folder (only then may Pandesh add the one permission entry), and the user's SID. */
+function folderOwnership(folder: string): Promise<{ ownerIsMe: boolean; mySid?: string }> {
+  return new Promise((resolve) => {
+    const script = '$a=(Get-Acl -LiteralPath $env:PANDESH_ACL_FOLDER).GetOwner([System.Security.Principal.SecurityIdentifier]).Value;$m=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value;"$a|$m"';
+    let out = '';
+    let child: cp.ChildProcess;
+    try {
+      child = cp.spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, shell: false, env: { ...process.env, PANDESH_ACL_FOLDER: folder } });
+    } catch { resolve({ ownerIsMe: false }); return; }
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve({ ownerIsMe: false }); }, 30_000);
+    timer.unref?.();
+    child.stdout?.on('data', (d) => { out += String(d); });
+    child.on('error', () => { clearTimeout(timer); resolve({ ownerIsMe: false }); });
+    child.on('close', () => {
+      clearTimeout(timer);
+      const m = /(S-1-[0-9-]+)\|(S-1-[0-9-]+)/.exec(out);
+      resolve(m ? { ownerIsMe: m[1] === m[2], mySid: m[2] } : { ownerIsMe: false });
+    });
+  });
+}
+
+/**
+ * The functional proof: a tiny command, started THROUGH the confined launcher with the folder as its working directory, creates a
+ * uniquely named file there. The file is checked and removed by this (normal) process.
+ */
+async function probeConfinedWrite(folder: string, launcherPath: string): Promise<{ ok: boolean; reason?: string }> {
+  const name = `.pandesh-probe-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`;
+  const file = path.join(folder, name);
+  try {
+    const env: NodeJS.ProcessEnv = {};
+    for (const k of ['SystemRoot', 'windir', 'ComSpec', 'PATH', 'PATHEXT']) if (process.env[k]) env[k] = process.env[k];
+    const r = await new Promise<{ code: number | null; err: string }>((resolve) => {
+      let err = '';
+      let child: cp.ChildProcess;
+      try { child = spawnConfined({ launcherPath, command: `echo probe> "${file}"`, cwd: folder, env }); } catch (e) { resolve({ code: null, err: e instanceof Error ? e.message : String(e) }); return; }
+      const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve({ code: null, err: `${err}\n[probe timed out]` }); }, 30_000);
+      timer.unref?.();
+      child.stderr?.on('data', (d) => { err += String(d); });
+      child.stdout?.on('data', () => { /* ignored */ });
+      child.on('error', (e) => { clearTimeout(timer); resolve({ code: null, err: e.message }); });
+      child.on('close', (code) => { clearTimeout(timer); resolve({ code, err }); });
+    });
+    if (!fs.existsSync(file)) return { ok: false, reason: `a confined command could not write in the folder (exit ${r.code}): ${r.err.trim().slice(0, 160)}` };
+    return { ok: true };
+  } finally { try { fs.rmSync(file, { force: true }); } catch { /* best effort */ } }
+}
 
 /**
  * Gives the owner-approved folder a Low mandatory label (inherited by everything in it), so a low-integrity command can change
- * files there and nowhere else. Runs once per folder per process; a folder that already carries the label is not walked again.
- * `/L` keeps icacls from following a junction or symlink inside the folder to a target outside it.
+ * files there and nowhere else, and returns ok ONLY after a confined command really wrote a file there (the probe). The exit
+ * code of icacls proves nothing (`/C` makes it 0 even when every item was refused), so this reads the label back and looks for
+ * per-item failure lines.
+ *
+ * Labelling needs WRITE_OWNER on every item. When labelling fails and the current user owns the folder, one inherited WRITE_OWNER
+ * entry for that user's own SID is added on the root (no tree walk), then labelling is tried again. A folder owned by another
+ * account is never touched. Nothing broader is ever granted, nothing is removed or replaced.
+ *
+ * Runs once per folder per process (keyed by path and creation time; a cached folder still has its label read back, so a deleted
+ * and recreated folder is prepared again). `/L` keeps icacls from following a junction or symlink to a target outside the folder.
  * The caller decides that the folder is the owner's to label (an Auto folder or a mission folder); this only refuses folders
  * that can never be one.
  */
-export async function prepareConfinedFolder(folder: string, extra: { home?: string; protectedPaths?: string[]; force?: boolean } = {}): Promise<PrepareResult> {
+export async function prepareConfinedFolder(folder: string, extra: { home?: string; protectedPaths?: string[]; force?: boolean; launcherPath?: string; hooks?: PrepareHooks } = {}): Promise<PrepareResult> {
   if (process.platform !== 'win32') return { ok: false, reason: 'the confined runner is Windows only' };
   const refusal = confinedFolderRefusal(folder, { ...extra, protectedPaths: [...(extra.protectedPaths ?? []), ...(defaultDataDir ? [defaultDataDir] : [])] });
   if (refusal) return { ok: false, reason: refusal };
   let real: string;
+  let birth = 0;
   try {
     real = fs.realpathSync.native(folder);
-    if (!fs.statSync(real).isDirectory()) return { ok: false, reason: 'the folder is not a directory' };
+    const st = fs.statSync(real);
+    if (!st.isDirectory()) return { ok: false, reason: 'the folder is not a directory' };
+    birth = st.birthtimeMs;
   } catch { return { ok: false, reason: 'the folder does not exist' }; }
   const again = confinedFolderRefusal(real, { ...extra, protectedPaths: [...(extra.protectedPaths ?? []), ...(defaultDataDir ? [defaultDataDir] : [])] });
   if (again) return { ok: false, reason: again };
-  const key = lower(real);
-  if (labelled.has(key) && !extra.force) return { ok: true, skipped: true };
-  const started = Date.now();
-  if (!extra.force && await hasLowLabel(real)) { labelled.add(key); return { ok: true, skipped: true, ms: Date.now() - started }; }
-  const r = await runIcacls([real, '/setintegritylevel', '(OI)(CI)L', '/T', '/C', '/L', '/Q'], 10 * 60_000);
-  if (r.code !== 0) return { ok: false, reason: `could not label the folder (icacls exit ${r.code}): ${r.out.trim().slice(0, 200)}` };
-  labelled.add(key);
-  return { ok: true, ms: Date.now() - started };
+  const key = `${lower(real)}|${birth}`;
+  const run = extra.hooks?.icacls ?? runIcacls;
+  if (labelled.has(key) && !extra.force) {
+    if (await hasLowLabel(real, run)) return { ok: true, skipped: true };
+    labelled.delete(key);
+  }
+  const inflight = preparing.get(key);
+  if (inflight && !extra.force) return inflight;
+  const work = prepareOnce(real, key, extra, run);
+  preparing.set(key, work);
+  try { return await work; } finally { preparing.delete(key); }
 }
+
+async function prepareOnce(real: string, key: string, extra: { force?: boolean; launcherPath?: string; hooks?: PrepareHooks }, run: NonNullable<PrepareHooks['icacls']>): Promise<PrepareResult> {
+  const started = Date.now();
+  const done = (r: PrepareResult): PrepareResult => ({ ...r, ms: Date.now() - started });
+  const launcherPath = extra.launcherPath ?? confinedLauncherForUse();
+  if (!launcherPath) return done({ ok: false, reason: 'the confined runner is not ready, so the folder cannot be proven' });
+  let aclEntryAdded = false;
+  const fail = (reason: string): PrepareResult => done({ ok: false, reason, ...(aclEntryAdded ? { aclEntryAdded } : {}) });
+
+  let skipped = false;
+  if (!extra.force && await hasLowLabel(real, run)) skipped = true;
+  else {
+    const label = async (): Promise<string | null> => {
+      const r = await run([real, '/setintegritylevel', '(OI)(CI)L', '/T', '/C', '/L', '/Q'], 10 * 60_000);
+      const bad = icaclsFailureLines(real, r.out);
+      if (r.code !== 0 || bad.length > 0) return `could not label the folder (${bad.length} item${bad.length === 1 ? '' : 's'} refused${bad[0] ? `, first: ${bad[0].slice(0, 160)}` : `, icacls exit ${r.code}`})`;
+      if (!await hasLowLabel(real, run)) return 'the folder does not carry the Low label after labelling';
+      return null;
+    };
+    let problem = await label();
+    if (problem) {
+      const who = await (extra.hooks?.owner ?? folderOwnership)(real);
+      if (!who.ownerIsMe || !who.mySid) return fail('this folder belongs to another Windows account, so Pandesh cannot mark it (it will ask for each command instead)');
+      const g = await run([real, '/grant', `*${who.mySid}:(OI)(CI)(WO)`, '/C', '/L', '/Q'], 60_000);
+      const gbad = icaclsFailureLines(real, g.out);
+      if (g.code !== 0 || gbad.length > 0) return fail(`could not add the owner's permission entry (icacls exit ${g.code})`);
+      aclEntryAdded = true;
+      problem = await label();
+      if (problem) return fail(problem);
+    }
+  }
+  const proof = await (extra.hooks?.probe ?? probeConfinedWrite)(real, launcherPath);
+  if (!proof.ok) return fail(proof.reason ?? 'a confined command could not write in the folder');
+  labelled.add(key);
+  return done({ ok: true, probed: true, ...(skipped ? { skipped: true } : {}), ...(aclEntryAdded ? { aclEntryAdded } : {}) });
+}
+
 
 /** Test helper: forgets which folders were labelled in this process. */
 export function forgetLabelledFoldersForTests(): void { labelled.clear(); }
