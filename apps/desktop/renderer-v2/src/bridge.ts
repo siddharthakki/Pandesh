@@ -336,7 +336,7 @@ export interface DesktopApi {
   /** One panda's GLB bytes by lineup number ("21"), or null. The desktop panda asks for its own trimmed model. */
   loadAvatar?(id: string, purpose?: 'stage' | 'companion'): Promise<Uint8Array | null>;
   /** This window's voice state, so the desktop panda can show listening and speaking. */
-  reportVoiceState?(state: string): Promise<void>;
+  reportVoiceState?(state: string, source?: string): Promise<void>;
   /** The desktop panda's own window (refused from any other window). */
   companionGetState?(): Promise<CompanionView | null>;
   companionSetPanel?(open: boolean): Promise<CompanionView>;
@@ -374,7 +374,7 @@ export interface DesktopApi {
 
 /** The desktop panda's window as the host sees it (apps/desktop/src/host/companionWindow.ts). */
 export interface CompanionView {
-  shown: boolean; open: boolean; roam: boolean; walking: boolean; direction: -1 | 0 | 1;
+  shown: boolean; open: boolean; roam: boolean; walking: boolean; direction: -1 | 0 | 1; muted: boolean;
   layout: { window: { x: number; y: number; width: number; height: number }; panda: { x: number; y: number }; panel: { x: number; y: number; width: number; height: number } | null; side: 'left' | 'right' | null } | null;
 }
 

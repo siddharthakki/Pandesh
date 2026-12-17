@@ -332,6 +332,11 @@ function writeWindowState(state: {
   }
 }
 
+/** A window's page went away: every voice state it reported is void (the desktop panda drops them). */
+function voiceGone(windowName: 'main' | 'companion'): void {
+  sendToRenderer(DESKTOP_CHANNELS.voiceEvent, { kind: 'renderer_voice_gone', window: windowName });
+}
+
 function sendToRenderer(channel: string, payload: unknown): void {
   if (window && !window.isDestroyed()) {
     window.webContents.send(channel, payload);
@@ -819,6 +824,9 @@ async function ensureMainWindow(): Promise<BrowserWindow> {
   });
   window.webContents.setBackgroundThrottling(false);
   attachStandardContextMenu(window);
+  // The main page reloading or crashing ends whatever its voice was doing: the desktop panda must not stay "listening".
+  window.webContents.on('did-start-loading', () => voiceGone('main'));
+  window.webContents.on('render-process-gone', () => voiceGone('main'));
   // A test copy keeps saying so: the page's own <title> must not replace "TEST COPY" (tracker item 23).
   if (windowTitle !== 'Pandesh') window.on('page-title-updated', (event) => event.preventDefault());
   // A link in a conversation opens in the system browser, never in a second
@@ -1055,6 +1063,7 @@ async function createWindow(): Promise<void> {
     openMain: () => showJarvisWindow(),
     onShownChange: (shown) => tray?.update({ companionShown: shown }),
     send: (view) => { const w = companion?.window(); if (w) w.webContents.send(DESKTOP_CHANNELS.companionState, view); },
+    onPageGone: () => voiceGone('companion'),
   });
   void companion.start().catch((err) => hostLog(`desktop panda did not start: ${(err as Error).message}`));
 
@@ -2337,9 +2346,11 @@ function registerIpc(): void {
   // A window's voice state, passed on so the desktop panda shows listening and speaking (it carries no audio or text).
   const VOICE_STATES = new Set(['idle', 'listening', 'transcribing', 'speaking', 'interrupted', 'error']);
   const fromCompanion = (event: Electron.IpcMainInvokeEvent): boolean => { const w = companion?.window(); return Boolean(w && event.sender === w.webContents); };
-  ipcMain.handle(DESKTOP_CHANNELS.reportVoiceState, (event, state: unknown) => {
+  ipcMain.handle(DESKTOP_CHANNELS.reportVoiceState, (event, state: unknown, source?: unknown) => {
     if (typeof state !== 'string' || !VOICE_STATES.has(state)) return;
-    sendToRenderer(DESKTOP_CHANNELS.voiceEvent, { kind: 'renderer_voice', window: fromCompanion(event) ? 'companion' : 'main', state });
+    // Each voice in a page reports under its own short id, so two voices in one window do not overwrite each other.
+    const src = typeof source === 'string' && /^[a-z0-9]{1,12}$/.test(source) ? source : 'page';
+    sendToRenderer(DESKTOP_CHANNELS.voiceEvent, { kind: 'renderer_voice', window: fromCompanion(event) ? 'companion' : 'main', source: src, state });
   });
   // The desktop panda's own controls: only its window may use them.
   const companionOnly = <T,>(fn: (...args: any[]) => T) => (event: Electron.IpcMainInvokeEvent, ...args: any[]): T | null => {
