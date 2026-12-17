@@ -571,3 +571,45 @@ export function mayUseLastReply(streamed: string, outcome: string): boolean {
 export function finishLine(text: string, outcome: string): string {
   return speakable(text) || (outcome === 'completed' ? 'Done.' : outcome === 'cancelled' ? 'Stopped.' : 'That did not work.');
 }
+// ------------------------------------------------------------------ Room #395: a card or a roster row opens what it is about
+
+/** Where a click on a Stage card or a "Running" row goes. `focus` is the item's `data-focus-key` on that page. */
+export type StageTarget =
+  | { kind: 'chat'; conversationId: string }
+  | { kind: 'work'; tab: 'active' | 'completed' | 'scheduled' | 'room'; focus?: string }
+  | { kind: 'view'; view: 'mailhub' | 'revenue' };
+
+export interface TargetContext {
+  missions?: Array<{ id: string; conversationId?: string | null }>;
+  workers?: Array<{ id: string; state: string }>;
+  /** The Room message the tracker card is about (the newest for the owner today, else the newest today). */
+  roomMessageId?: string | null;
+}
+
+/**
+ * The item a card id or a matrix row id stands for, from the real ids only. A worker or a routine opens Work on that
+ * item; a mission opens its conversation (where its steps are shown); the Room tracker opens the Room at its message.
+ * Cards that already carry their own buttons (decisions, approvals) and cards with nothing behind them give null.
+ */
+export function stageTargetOf(id: string, ctx: TargetContext = {}): StageTarget | null {
+  if (id === 'tracker:room') return { kind: 'work', tab: 'room', ...(ctx.roomMessageId ? { focus: `message:${ctx.roomMessageId}` } : {}) };
+  if (id === 'tracker:mail') return { kind: 'view', view: 'mailhub' };
+  if (id === 'tracker:deals') return { kind: 'view', view: 'revenue' };
+  const m = /^(?:done:)?(worker|mission|routine):([^:]+)/.exec(id);
+  if (!m) return null;
+  const [, source, itemId] = m as unknown as [string, 'worker' | 'mission' | 'routine', string];
+  if (source === 'routine') return { kind: 'work', tab: 'scheduled', focus: `routine:${itemId}` };
+  if (source === 'mission') {
+    const mission = (ctx.missions ?? []).find((x) => x.id === itemId);
+    return mission?.conversationId ? { kind: 'chat', conversationId: mission.conversationId } : { kind: 'work', tab: 'active', focus: `mission:${itemId}` };
+  }
+  const w = (ctx.workers ?? []).find((x) => x.id === itemId);
+  const ended = w ? ['completed', 'failed', 'cancelled'].includes(w.state) : id.startsWith('done:');
+  return { kind: 'work', tab: ended ? 'completed' : 'active', focus: `worker:${itemId}` };
+}
+
+/** The Room message the tracker card points at: the newest one today that names the owner, else the newest today. */
+export function roomFocusId(today: Array<{ id: string; author: { kind: string }; mentions?: string[] }>): string | null {
+  const forYou = today.filter((m) => m.author.kind !== 'owner' && (m.mentions ?? []).includes('owner'));
+  return (forYou[forYou.length - 1] ?? today[today.length - 1])?.id ?? null;
+}

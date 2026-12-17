@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { JumpToLatest, useStickToBottom } from './stickToBottom';
+import { followsSelection } from './chatWorkspace';
 import { MissionDock } from './Missions';
 import { MissionControlPane } from './MissionControlPane';
 import { OutcomeReceipt, TurnReceiptCard } from './OutcomeReceipt';
@@ -60,6 +62,8 @@ interface Props {
   onWakeTurnTaken?: () => void;
   /** True while a voice turn captures, transcribes or speaks, or a message is being sent: the wake microphone pauses. */
   onVoiceBusy?: (busy: boolean) => void;
+  /** Phase 0 workspace isolation: which window this chat is in. Each keeps its own conversation; the panda's is remembered. */
+  workspace?: 'main' | 'companion';
 }
 
 const ROUTED: Record<string, string> = {
@@ -126,7 +130,7 @@ export function pendingDecision(s: Snapshot | null, convId?: string | null): nul
   return null;
 }
 
-export function Chat({ snapshot, snapshotError, refresh, narrow, openConversationId, onOpenPalette, onOpenBoard, openTasksByChat, onToggleHistory, historyOpen, briefInShell, onNewChat, onOpenSettings, draft, onDraftUsed, wake, wakeTurn, onWakeTurnTaken, onVoiceBusy }: Props) {
+export function Chat({ snapshot, snapshotError, refresh, narrow, openConversationId, onOpenPalette, onOpenBoard, openTasksByChat, onToggleHistory, historyOpen, briefInShell, onNewChat, onOpenSettings, draft, onDraftUsed, wake, wakeTurn, onWakeTurnTaken, onVoiceBusy, workspace = 'main' }: Props) {
   const [messages, setMessages] = useState<TranscriptMessage[]>([]);
   const [loadedFor, setLoadedFor] = useState<string | null | undefined>(undefined);
   const [live, setLive] = useState<{ attemptId: string | null; text: string }>({ attemptId: null, text: '' });
@@ -235,7 +239,18 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const awaitingReply = useRef(false);
 
   useEffect(() => { if (draft) { setText(draft); onDraftUsed?.(); setTimeout(() => textarea.current?.focus(), 0); } }, [draft]);
-  const convId = openConversationId ?? snapshot?.selectedConversationId ?? null;
+  // Phase 0: this window's own conversation. It follows the host's selection only when this window made it, so the
+  // panda's panel and the main window never switch each other's chat; each window's is remembered across restarts.
+  const ownKey = `pandesh.workspace.${workspace}.conversation`;
+  const [own, setOwn] = useState<string | null | undefined>(() => { try { const v = localStorage.getItem(ownKey); return v === null ? undefined : v || null; } catch { return undefined; } });
+  useEffect(() => {
+    if (!snapshot) return;
+    // Only a selection this window made (said explicitly); a snapshot that does not say is not followed, except the
+    // main window's very first one (what was selected when the app started).
+    if (followsSelection(snapshot.selectedBy, workspace, own !== undefined)) setOwn(snapshot.selectedConversationId ?? null);
+  }, [snapshot?.selectedConversationId, snapshot?.selectedBy]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (own !== undefined) { try { localStorage.setItem(ownKey, own ?? ''); } catch { /* ignore */ } } }, [own]); // eslint-disable-line react-hooks/exhaustive-deps
+  const convId = openConversationId ?? (own === undefined ? snapshot?.selectedConversationId ?? null : own);
   type Notice = { text: string; error?: boolean };
   const pendingUser = visibleIn(pendingUserS, convId);
   const setPendingUser = (v: string | null) => setPendingUserS(v == null ? null : { value: v, convId });
@@ -349,7 +364,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     if (pendingUser && messages.some((m) => m.role === 'user' && m.content.trim() === pendingUser.trim())) setPendingUser(null);
   }, [messages]);
 
-  useEffect(() => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }, [messages.length, live.text, pendingUser, runningHere, snapshot?.pendingApproval?.approvalId]);
+  // Phase 0: follow new text only while the owner is at the latest; reading earlier, a "Jump to latest" button instead.
+  const follow = useStickToBottom(scroller, [messages.length, live.text, pendingUser, runningHere, snapshot?.pendingApproval?.approvalId], convId);
 
   const loadBrief = async () => {
     try { const b = await api.getAssistantBrief({ external: false }); setBrief(b.home ?? []); } catch { setBrief(null); }
@@ -401,11 +417,13 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     setNotice(null);
     setDeclined(false);
     setPendingUser(goal);
+    follow.stick();
     setPendingFiles(snapshot?.stagedAttachments ?? []);
     setText('');
     if (textarea.current) textarea.current.style.height = 'auto';
     try {
-      const r = turnId ? await api.submitTask(goal, undefined, turnId) : await api.submitTask(goal);
+      // The host puts it in this window's conversation (and refuses rather than steer a task running in another chat).
+      const r = await api.submitTask(goal, undefined, turnId, undefined, convId);
       if (r?.routed && ROUTED[r.routed]) setNotice({ text: ROUTED[r.routed] });
       refresh();
     } catch (err) {
@@ -718,7 +736,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
             </div>
           </div>
         ) : (
-          <div className="transcript" ref={scroller}>
+          <div className="transcript" ref={scroller} {...follow.bind}>
             {/* role="log" names the transcript; it is not live itself, so opening a chat does not read out its whole
                 history. Finished replies are announced once by the hidden status line at the top of the chat body. */}
             <div className="transcript-inner" role="log" aria-live="off" aria-label="Conversation">
@@ -803,6 +821,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
               )}
               {notice && <div className={`notice${notice.error ? ' error' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.text}</div>}
             </div>
+            <JumpToLatest show={follow.away} fresh={follow.fresh} onJump={follow.jump} />
           </div>
         )}
 

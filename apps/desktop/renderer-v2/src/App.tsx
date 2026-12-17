@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { FocusRequest } from './focusTarget';
 import { useDialogFocus } from './dialogFocus';
 import { modelPaletteEntries } from './composerModel';
 import { api, errorText, onDesktopEvent, useSnapshot, type ConversationEntry } from './bridge';
@@ -127,6 +128,8 @@ export function App() {
   const backToStage = () => { setPop(null); setPanelOpen(false); setStageOpen(true); };
   const openSpace = (id: SpaceId) => { setSpace(id); go('workspace'); };
   const [boardShow, setBoardShow] = useState<BoardShow>('active');
+  /** Room #395: the item a Stage card or row asked to see; the page it opens scrolls to it and highlights it. */
+  const [focus, setFocus] = useState<FocusRequest | null>(null);
   const [historyOpen, setHistoryOpen] = useState<boolean>(() => { try { return localStorage.getItem('pandesh.v2.history') !== '0'; } catch { return true; } });
   const showHistory = (on: boolean) => { setHistoryOpen(on); try { localStorage.setItem('pandesh.v2.history', on ? '1' : '0'); } catch { /* ignore */ } };
   const shown = { view, space, boardShow, settingsSection: settingsSection?.id ?? 'models' };
@@ -319,10 +322,10 @@ export function App() {
             </div>
           </div>
         )}
-        {view === 'room' && <Room narrow={narrow} />}
+        {view === 'room' && <Room narrow={narrow} focus={focus} />}
         {view === 'bots' && <Bots onOpenConversation={(id) => { setOpenConversationId(id); go('chat'); }} onAskPandesh={(t) => { setDraft(t); go('chat'); }} />}
-        {view === 'automations' && <Automations onOpenConversation={(id) => { setOpenConversationId(id); go('chat'); }} onOpenBot={() => go('bots')} />}
-        {view === 'board' && <Board overview={overview} narrow={narrow} show={boardShow} onOpenPalette={() => openPop('palette')} onOpenConversation={(id) => { setOpenConversationId(id); go('chat'); }} />}
+        {view === 'automations' && <Automations focus={focus} onOpenConversation={(id) => { setOpenConversationId(id); go('chat'); }} onOpenBot={() => go('bots')} />}
+        {view === 'board' && <Board overview={overview} narrow={narrow} show={boardShow} focus={focus} onOpenPalette={() => openPop('palette')} onOpenConversation={(id) => { setOpenConversationId(id); go('chat'); }} />}
         {view === 'software' && <Software narrow={narrow} />}
         {view === 'radar' && <Radar onOpenChat={() => { setOpenConversationId(null); refresh(); go('chat'); }} />}
         {view === 'revenue' && <Revenue />}
@@ -355,6 +358,13 @@ export function App() {
           const now = onPanel ? (place === 'home' ? 'chat' : place) : null;
           if (now === where) { setPanelOpen(false); return; } // the open panel's button closes it
           if (where === 'chat') go('chat'); else if (where === 'work') openWork(needs ? 'active' : lastWorkTab()); else openSettings();
+        }}
+        onOpen={(t) => {
+          // Room #395: open the page the item lives on (in the Stage's panel), at that item. A page already open stays open.
+          if (t.kind === 'chat') { setOpenConversationId(t.conversationId); go('chat'); return; }
+          if (t.kind === 'view') { go(t.view); return; }
+          setFocus(t.focus ? { key: t.focus, n: Date.now() } : null);
+          openWork(t.tab);
         }} />}
       {stageOpen && pops ? <div className="stage-pop">{pops}</div> : null}
       {dockOn && (

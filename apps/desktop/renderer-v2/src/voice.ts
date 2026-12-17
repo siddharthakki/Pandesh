@@ -41,8 +41,11 @@ export function useVoice(opts: {
   onBargeIn?: () => void;
 }) {
   const [state, setState] = useState<VoiceState>('idle');
-  // The desktop panda shows listening and speaking from these reports (the host passes them to its window).
-  useEffect(() => { void api.reportVoiceState?.(state).catch(() => undefined); }, [state]);
+  // The desktop panda shows listening and speaking from these reports (the host passes them to its window). Each voice
+  // reports under its own id; when it unmounts (a panel closing, a view switching) it says idle, so no state is left behind.
+  const voiceId = useRef(Math.random().toString(36).slice(2, 10));
+  useEffect(() => { void api.reportVoiceState?.(state, voiceId.current).catch(() => undefined); }, [state]);
+  useEffect(() => () => { void api.reportVoiceState?.('idle', voiceId.current).catch(() => undefined); }, []);
   const [detail, setDetail] = useState('');
   const [heard, setHeard] = useState(false);
   const [source, setSource] = useState<VoiceSource | null>(null);

@@ -11,6 +11,8 @@ export interface CompanionSettings {
   shown?: boolean;
   pin?: Point;
   roam?: boolean;
+  /** The panda's spoken reactions are off. */
+  muted?: boolean;
 }
 
 const FILE = 'companion.json';
@@ -22,6 +24,7 @@ export function parseCompanionSettings(raw: unknown): CompanionSettings {
   const r = raw as Record<string, unknown>;
   if (typeof r.shown === 'boolean') out.shown = r.shown;
   if (typeof r.roam === 'boolean') out.roam = r.roam;
+  if (typeof r.muted === 'boolean') out.muted = r.muted;
   const pin = r.pin as Record<string, unknown> | undefined;
   if (pin && finite(pin.x) && finite(pin.y)) out.pin = { x: Math.round(pin.x), y: Math.round(pin.y) };
   return out;

@@ -50,6 +50,7 @@ import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
 import { trustedIpcSender } from './host/ipcSenderGuard';
 import { hasCompanionAvatar, listAvatars, readAvatar } from './host/avatarLibrary';
 import { DesktopCompanion } from './host/companionWindow';
+import { planSubmit, readSelectedBy, requestedConversation, SELECTED_BY_FILE, type Workspace } from './host/workspaceRouting';
 import { installGatewayFetchIfEnabled } from '../../../core/runtime/inference/gatewayOllamaCompat';
 
 /**
@@ -330,6 +331,11 @@ function writeWindowState(state: {
   } catch {
     // ignore
   }
+}
+
+/** A window's page went away: every voice state it reported is void (the desktop panda drops them). */
+function voiceGone(windowName: 'main' | 'companion'): void {
+  sendToRenderer(DESKTOP_CHANNELS.voiceEvent, { kind: 'renderer_voice_gone', window: windowName });
 }
 
 function sendToRenderer(channel: string, payload: unknown): void {
@@ -819,6 +825,9 @@ async function ensureMainWindow(): Promise<BrowserWindow> {
   });
   window.webContents.setBackgroundThrottling(false);
   attachStandardContextMenu(window);
+  // The main page reloading or crashing ends whatever its voice was doing: the desktop panda must not stay "listening".
+  window.webContents.on('did-start-loading', () => voiceGone('main'));
+  window.webContents.on('render-process-gone', () => voiceGone('main'));
   // A test copy keeps saying so: the page's own <title> must not replace "TEST COPY" (tracker item 23).
   if (windowTitle !== 'Pandesh') window.on('page-title-updated', (event) => event.preventDefault());
   // A link in a conversation opens in the system browser, never in a second
@@ -1055,6 +1064,7 @@ async function createWindow(): Promise<void> {
     openMain: () => showJarvisWindow(),
     onShownChange: (shown) => tray?.update({ companionShown: shown }),
     send: (view) => { const w = companion?.window(); if (w) w.webContents.send(DESKTOP_CHANNELS.companionState, view); },
+    onPageGone: () => voiceGone('companion'),
   });
   void companion.start().catch((err) => hostLog(`desktop panda did not start: ${(err as Error).message}`));
 
@@ -1083,7 +1093,7 @@ async function createWindow(): Promise<void> {
   sendToRenderer(DESKTOP_CHANNELS.event, {
     kind: 'status',
     at: new Date().toISOString(),
-    summary: JSON.stringify(session.snapshot()),
+    summary: JSON.stringify({ ...session.snapshot(), selectedBy }),
   });
 
   const presetFolder = process.env.KARKEDIKHA_DESKTOP_REPO?.trim();
@@ -1102,13 +1112,26 @@ async function createWindow(): Promise<void> {
   showJarvisWindow();
 }
 
+/** Phase 0 workspace isolation: which window last chose the selected conversation; the other window keeps its own. */
+let selectedBy: Workspace = readSelectedBy(dataDir, (file) => fs.readFileSync(file, 'utf8'));
+/** Records a window's choice; written only when it changes (nothing is written on a repeat). */
+function setSelectedBy(by: Workspace): void {
+  if (by === selectedBy) return;
+  selectedBy = by;
+  try { fs.writeFileSync(path.join(dataDir, SELECTED_BY_FILE), JSON.stringify({ by })); } catch (err) { hostLog(`could not record the chat workspace: ${(err as Error).message}`); }
+}
+function workspaceOf(sender: Electron.WebContents): Workspace {
+  const w = companion?.window();
+  return w && sender === w.webContents ? 'companion' : 'main';
+}
+
 function sendSnapshot(): void {
   if (!session) return;
   sendToRenderer(DESKTOP_CHANNELS.event, {
     kind: 'status',
     at: new Date().toISOString(),
     summary: 'snapshot',
-    text: JSON.stringify(session.snapshot()),
+    text: JSON.stringify({ ...session.snapshot(), selectedBy }),
   });
   syncTrayFromSession();
 }
@@ -1141,7 +1164,8 @@ function registerIpc(): void {
       });
     },
   };
-  ipcMain.handle(DESKTOP_CHANNELS.getSnapshot, () => session?.snapshot() ?? null);
+  // Phase 0: every snapshot a page reads says which window chose the selected conversation.
+  ipcMain.handle(DESKTOP_CHANNELS.getSnapshot, () => (session ? { ...session.snapshot(), selectedBy } : null));
   ipcMain.handle(DESKTOP_CHANNELS.getAppMetadata, () => appMetadata());
   ipcMain.handle(DESKTOP_CHANNELS.getDiagnosticsReport, () => diagnosticsReport());
   ipcMain.handle(DESKTOP_CHANNELS.saveDiagnostics, async () => {
@@ -1222,8 +1246,14 @@ function registerIpc(): void {
     if (!session) return null;
     return session.inspectFolderMention(String(text ?? ''));
   });
-  ipcMain.handle(DESKTOP_CHANNELS.submitTask, async (_event, goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean) => {
+  ipcMain.handle(DESKTOP_CHANNELS.submitTask, async (event, goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean, conversationId?: unknown) => {
     if (!session) throw new Error('desktop session is not started');
+    // Phase 0: the message goes into the conversation its window shows, and never steers a task in the other window's chat.
+    const plan = planSubmit({ requested: requestedConversation(conversationId), ...session.workspaceState() });
+    if (plan.kind === 'refuse') throw new Error(plan.message);
+    if (plan.kind === 'select') await session.openConversation(plan.conversationId, true);
+    if (plan.kind === 'new') await session.newConversation();
+    setSelectedBy(workspaceOf(event.sender));
     // Work is running: the composer stays usable. Stop wording acts now; anything else is persisted and queued.
     if (session.isBusy()) {
       const routed = await session.sendWhileRunning(String(goal ?? ''));
@@ -1753,15 +1783,17 @@ function registerIpc(): void {
     if (!session) throw new Error('desktop session is not started');
     return session.listConversations(Boolean(includeArchived));
   });
-  ipcMain.handle(DESKTOP_CHANNELS.openConversation, async (_event, conversationId: string, select?: boolean) => {
+  ipcMain.handle(DESKTOP_CHANNELS.openConversation, async (event, conversationId: string, select?: boolean) => {
     if (!session) throw new Error('desktop session is not started');
     const result = await session.openConversation(String(conversationId ?? ''), select !== false);
+    if (select !== false) setSelectedBy(workspaceOf(event.sender));
     sendSnapshot();
     return result;
   });
-  ipcMain.handle(DESKTOP_CHANNELS.newConversation, async () => {
+  ipcMain.handle(DESKTOP_CHANNELS.newConversation, async (event) => {
     if (!session) throw new Error('desktop session is not started');
     await session.newConversation();
+    setSelectedBy(workspaceOf(event.sender));
     sendSnapshot();
   });
   ipcMain.handle(DESKTOP_CHANNELS.renameConversation, async (_event, conversationId: string, title: string) => {
@@ -2337,9 +2369,11 @@ function registerIpc(): void {
   // A window's voice state, passed on so the desktop panda shows listening and speaking (it carries no audio or text).
   const VOICE_STATES = new Set(['idle', 'listening', 'transcribing', 'speaking', 'interrupted', 'error']);
   const fromCompanion = (event: Electron.IpcMainInvokeEvent): boolean => { const w = companion?.window(); return Boolean(w && event.sender === w.webContents); };
-  ipcMain.handle(DESKTOP_CHANNELS.reportVoiceState, (event, state: unknown) => {
+  ipcMain.handle(DESKTOP_CHANNELS.reportVoiceState, (event, state: unknown, source?: unknown) => {
     if (typeof state !== 'string' || !VOICE_STATES.has(state)) return;
-    sendToRenderer(DESKTOP_CHANNELS.voiceEvent, { kind: 'renderer_voice', window: fromCompanion(event) ? 'companion' : 'main', state });
+    // Each voice in a page reports under its own short id, so two voices in one window do not overwrite each other.
+    const src = typeof source === 'string' && /^[a-z0-9]{1,12}$/.test(source) ? source : 'page';
+    sendToRenderer(DESKTOP_CHANNELS.voiceEvent, { kind: 'renderer_voice', window: fromCompanion(event) ? 'companion' : 'main', source: src, state });
   });
   // The desktop panda's own controls: only its window may use them.
   const companionOnly = <T,>(fn: (...args: any[]) => T) => (event: Electron.IpcMainInvokeEvent, ...args: any[]): T | null => {

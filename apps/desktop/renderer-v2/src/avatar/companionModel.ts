@@ -81,3 +81,39 @@ export function companionFps(o: { hidden: boolean; mode: CompanionMode; cue: boo
   if (o.dragging || o.cue || o.mode === 'roaming') return 60;
   return 30;
 }
+
+/**
+ * A deliberate tap gets a short spoken reaction, picked for what Pandesh is doing and never the same line twice in a row.
+ * None while a microphone is open or Pandesh is already speaking (no talking over the owner, nothing fed into the mic).
+ */
+export const TAP_LINES = {
+  idle: ['Hehe! Need me?', 'At your service!', 'Ooh, hello!', 'My wand is ready!', 'You called?', 'Hi there!', 'What shall we do?'],
+  busy: ['On it! Just a moment.', 'Working my magic!', 'Almost there!', 'Still on it!'],
+  waiting: ['I need your OK on something.', 'Have a look when you can!', 'Waiting for you!'],
+} as const;
+export const TAP_COOLDOWN_MS = 1500;
+
+export function tapLine(mode: CompanionMode, last: string | null, random: () => number = Math.random): string | null {
+  if (mode === 'listening' || mode === 'speaking') return null;
+  const lines: readonly string[] = mode === 'waiting' ? TAP_LINES.waiting : mode === 'thinking' || mode === 'working' ? TAP_LINES.busy : TAP_LINES.idle;
+  const choices = lines.filter((l) => l !== last);
+  return choices[Math.min(choices.length - 1, Math.floor(random() * choices.length))] ?? null;
+}
+
+/** The voice state of every voice in every window, keyed `window:voice`; a window whose page went away drops all of its. */
+export type VoiceReports = Readonly<Record<string, ReportedVoice>>;
+export function reduceVoice(reports: VoiceReports, e: { kind?: unknown; window?: unknown; source?: unknown; state?: unknown }): VoiceReports {
+  if (typeof e.window !== 'string') return reports;
+  if (e.kind === 'renderer_voice_gone') {
+    const next: Record<string, ReportedVoice> = {};
+    for (const [k, v] of Object.entries(reports)) if (!k.startsWith(`${e.window}:`)) next[k] = v;
+    return next;
+  }
+  if (e.kind !== 'renderer_voice' || typeof e.state !== 'string') return reports;
+  const key = `${e.window}:${typeof e.source === 'string' ? e.source : 'page'}`;
+  if (e.state === 'idle') { if (!(key in reports)) return reports; const { [key]: _gone, ...rest } = reports; return rest; }
+  return reports[key] === e.state ? reports : { ...reports, [key]: e.state as ReportedVoice };
+}
+
+/** A real state change ends a decorative one-off at once (greeting, tap reaction, variant); idle lets it play out. */
+export const PREEMPTING_MODES: ReadonlySet<CompanionMode> = new Set<CompanionMode>(['listening', 'speaking', 'thinking', 'working', 'waiting']);

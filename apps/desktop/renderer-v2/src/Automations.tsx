@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useFocusTarget, type FocusRequest } from './focusTarget';
 import { api, errorText } from './bridge';
 import { RoutineGrants } from './RoutineGrants';
 import { TONE_COLOR, automationKind, scheduleWords, noticeAfterLoad, sortAutomations, validDailyTime, whenWords, type Automation, type Tone } from './botsModel';
@@ -13,13 +14,14 @@ const RESULT_TONE: Record<string, Tone> = { completed: 'ok', running: 'busy', sk
  * Automations: everything Pandesh does on its own, in one list. Each row is one schedule owned by Core's scheduler,
  * with when it runs next, what it last did, and the controls that really exist for it.
  */
-export function Automations({ onOpenConversation, onOpenBot }: { onOpenConversation: (id: string) => void; onOpenBot: () => void }) {
+export function Automations({ onOpenConversation, onOpenBot, focus }: { onOpenConversation: (id: string) => void; onOpenBot: () => void; /** Room #395: show this routine (a Stage card or row). */ focus?: FocusRequest | null }) {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [scheduler, setScheduler] = useState('');
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; time: string } | null>(null);
   const alive = useRef(true);
+  useFocusTarget(focus, rows !== null, () => setNotice({ text: 'That routine is no longer scheduled. Here are the ones that are.' }));
   const loadError = useRef<string | null>(null);
 
   const load = async () => {
@@ -50,7 +52,7 @@ export function Automations({ onOpenConversation, onOpenBot }: { onOpenConversat
     const isEditing = editing?.id === a.id;
     const paused = a.bot?.status === 'paused';
     return (
-      <div key={a.id} className="card" data-enabled={a.enabled}>
+      <div key={a.id} className="card" data-enabled={a.enabled} data-focus-key={`routine:${a.id}`}>
         <div style={{ display: 'flex', gap: 10, alignItems: 'baseline', flexWrap: 'wrap' }}>
           <span className="title">{a.title}</span>
           <span className="meta">{automationKind(a)}</span>
