@@ -6,8 +6,8 @@
 
 **Your own AI team, running on your own PC.**
 
-A free, open-source desktop assistant for Windows. It writes and tests code, researches with sources,<br>
-remembers what you tell it, and asks before it touches anything that matters.
+A free, open-source, local-first AI agent and personal desktop assistant for Windows.<br>
+It writes and tests code, researches with sources, remembers what you tell it, and automates tasks with your permission.
 
 [![Latest release](https://img.shields.io/github/v/release/siddharthakki/Pandesh?style=flat-square&label=release&color=2f8f7c)](https://github.com/siddharthakki/Pandesh/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/siddharthakki/Pandesh/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/siddharthakki/Pandesh/actions/workflows/ci.yml)
@@ -45,6 +45,8 @@ remembers what you tell it, and asks before it touches anything that matters.
 - [Contributing](#contributing)
 
 ## Why Pandesh
+
+Looking for a Windows alternative to OpenAI Skydive, a JARVIS-style AI assistant, or your own team of Google Gemini AI agents (bots)? Pandesh brings computer use, voice assistance, multi-agent workflows, coding, memory and desktop automation together in one local-first Windows app. Run models locally with Ollama or opt in to cloud providers such as Google Gemini; connect Claude Code, OpenCode and ChatGPT for collaborative work. Pandesh is an independent open-source project, not affiliated with OpenAI or Google, and is currently a supervised alpha rather than a feature-for-feature Skydive replacement.
 
 <table>
 <tr>
