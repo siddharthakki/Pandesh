@@ -71,7 +71,7 @@ export class DesktopCompanion {
   async show(persist = true): Promise<void> {
     if (persist) this.settings = writeCompanionSettings(this.deps.dataDir, { shown: true });
     const existing = this.window();
-    if (existing) { existing.showInactive(); this.deps.onShownChange?.(true); this.push(); return; }
+    if (existing) { existing.showInactive(); this.keepOnTop(existing); this.deps.onShownChange?.(true); this.push(); return; }
     const areas = screen.getAllDisplays().map((d) => d.workArea);
     this.pin = clampPin(this.settings.pin ?? defaultPin(screen.getPrimaryDisplay().workArea), areas);
     this.at = { ...this.pin };
@@ -89,12 +89,12 @@ export class DesktopCompanion {
       },
     });
     this.win = win;
-    win.setAlwaysOnTop(true, 'floating');
+    win.setAlwaysOnTop(true, 'pop-up-menu');
     win.setIgnoreMouseEvents(true, { forward: true });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event) => event.preventDefault());
     win.on('closed', () => { this.win = undefined; this.stopWalk(); this.clearRoam(); });
-    win.once('ready-to-show', () => { win.showInactive(); this.deps.onShownChange?.(true); this.push(); this.scheduleRoam(); });
+    win.once('ready-to-show', () => { win.showInactive(); this.keepOnTop(win); this.deps.onShownChange?.(true); this.push(); this.scheduleRoam(); });
     await win.loadFile(this.deps.entryFile);
   }
 
@@ -124,6 +124,9 @@ export class DesktopCompanion {
     this.open = open;
     // Typing in the panel needs focus; a closed panda never takes focus from the owner's app.
     win.setFocusable(open);
+    // On Windows, changing focusability rebuilds the window style and drops "always on top" (seen in the scratch run:
+    // the main window then drew over the panda). Set it again every time.
+    this.keepOnTop(win);
     this.apply();
     if (open) win.focus(); else win.blur();
     this.scheduleRoam();
@@ -178,6 +181,19 @@ export class DesktopCompanion {
   }
 
   // ------------------------------------------------------------------ internals
+
+  /**
+   * Always on top, for real. Measured in the scratch run: with Electron's default level ('floating') the window had no
+   * WS_EX_TOPMOST, and the main window drew over the panda. On Windows Electron puts 'floating' (and four other levels)
+   * just behind the taskbar window; when the taskbar is not itself topmost (a taskbar tool such as Quay), the panda lands
+   * among the normal windows. 'pop-up-menu' is not one of those levels. The panda stays inside the work area, so it
+   * never covers the taskbar. Off and on again, because Electron skips a level it believes is already set.
+   */
+  private keepOnTop(win: BrowserWindow): void {
+    win.setAlwaysOnTop(false);
+    win.setAlwaysOnTop(true, 'pop-up-menu');
+    win.moveTop();
+  }
 
   private layout(): CompanionLayout {
     const at = this.at ?? this.pin ?? defaultPin(screen.getPrimaryDisplay().workArea);

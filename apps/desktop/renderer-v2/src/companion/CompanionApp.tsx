@@ -15,6 +15,7 @@ import { COMPANION_CLIPS, COMPANION_VARIANTS, celebrateFor, companionFps, compan
 
 const PANDA_W = 180;
 const PANDA_H = 240;
+const TURN_HOLD_MS = 500;
 const STATE_WORD: Record<CompanionMode, string> = { idle: '', roaming: '', listening: 'Listening', speaking: 'Speaking', thinking: 'Thinking', working: 'Working', waiting: 'Needs you' };
 
 export function CompanionApp() {
@@ -73,7 +74,8 @@ export function CompanionApp() {
     runPhase: snapshot?.running ? run?.phase ?? null : null,
     walking: Boolean(view?.walking),
   });
-  useEffect(() => { if (status === 'ready') engine.current?.playLoop(COMPANION_CLIPS[mode], mode); }, [mode, status]);
+  // A variant (look_around while waiting, …) gives way at once; a gesture (cheer, greet) still plays out.
+  useEffect(() => { const e = engine.current; if (status === 'ready' && e) e.playLoop(COMPANION_CLIPS[mode], mode, e.label().endsWith('-variant')); }, [mode, status]);
   // A long wait or think gets its variant now and then.
   useEffect(() => {
     const variant = COMPANION_VARIANTS[mode];
@@ -99,7 +101,8 @@ export function CompanionApp() {
     const d = view?.direction ?? 0;
     const e = engine.current;
     if (!e) return;
-    if (d !== 0 && d !== lastDir.current) e.playOnce(COMPANION_CLIPS.turning, 'turning');
+    // A short turn into the new direction, then the walk itself (a full 3.8 s turn clip would hide the walk).
+    if (d !== 0 && d !== lastDir.current) e.playOnce(COMPANION_CLIPS.turning, 'turning', TURN_HOLD_MS);
     e.setFacing(d === 0 ? 0 : d * Math.PI / 2);
     lastDir.current = d;
   }, [view?.direction, status]);

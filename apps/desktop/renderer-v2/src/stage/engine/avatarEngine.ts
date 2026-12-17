@@ -34,10 +34,10 @@ export interface AvatarEngine {
   cue(cue: AvatarCue): void;
   /** The clip playing now and the state it plays for. */
   playing(): { state: AvatarState; clip: string | null };
-  /** A looping state by its clip preferences (the companion's modes). During a one-off it takes effect after it. */
-  playLoop(prefs: readonly string[], label: string): void;
-  /** A one-off clip by its preferences, then back to the loop (held at most CUE_MAX_S). */
-  playOnce(prefs: readonly string[], label: string): void;
+  /** A looping state by its clip preferences (the companion's modes). During a one-off it takes effect after it, unless interrupt. */
+  playLoop(prefs: readonly string[], label: string, interrupt?: boolean): void;
+  /** A one-off clip by its preferences, then back to the loop (held at most CUE_MAX_S, or holdMs when given). */
+  playOnce(prefs: readonly string[], label: string, holdMs?: number): void;
   /** The label of what plays now (a mood, a cue, a companion mode). */
   label(): string;
   /** Turn the panda to face this way (radians around the vertical axis, 0 = towards the viewer). */
@@ -139,7 +139,7 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
   let currentAction: any = null;
   let cueTimer = 0;
 
-  const start = (name: string | null, once: boolean, nextLabel: string) => {
+  const start = (name: string | null, once: boolean, nextLabel: string, holdMs?: number) => {
     window.clearTimeout(cueTimer);
     label = nextLabel;
     canvas.dataset.state = nextLabel;
@@ -156,14 +156,15 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
     currentAction = action; currentClip = name;
     canvas.dataset.clip = name;
     // A one-off never holds the panda for long (cheer runs 12 s): back to the loop after at most CUE_MAX_S of real time.
-    if (once) cueTimer = window.setTimeout(() => { if (onceLabel) backToLoop(); }, cueHoldMs(byName.get(name).duration));
+    if (once) cueTimer = window.setTimeout(() => { if (onceLabel) backToLoop(); }, holdMs ?? cueHoldMs(byName.get(name).duration));
   };
   const backToLoop = () => { onceLabel = null; start(pickFrom(loopPrefs, names), false, loopLabel); };
-  const playLoop = (prefs: readonly string[], nextLabel: string) => {
+  const playLoop = (prefs: readonly string[], nextLabel: string, interrupt = false) => {
     loopPrefs = prefs; loopLabel = nextLabel;
+    if (interrupt) onceLabel = null;
     if (!onceLabel) start(pickFrom(prefs, names), false, nextLabel);
   };
-  const playOnce = (prefs: readonly string[], nextLabel: string) => { onceLabel = nextLabel; start(pickFrom(prefs, names), true, nextLabel); };
+  const playOnce = (prefs: readonly string[], nextLabel: string, holdMs?: number) => { onceLabel = nextLabel; start(pickFrom(prefs, names), true, nextLabel, holdMs); };
   mixer.addEventListener('finished', (e: { action: unknown }) => { if (e.action === currentAction && onceLabel) backToLoop(); });
   playLoop(CLIP_PREFS.idle, 'idle');
 

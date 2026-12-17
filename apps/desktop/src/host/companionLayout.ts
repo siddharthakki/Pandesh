@@ -75,15 +75,15 @@ export function companionLayout(pin: Point, workArea: Rect, open: boolean): Comp
 }
 
 /** Roaming: the next spot of a short walk along the panda's own height, within ±range px of the pin, on screen. */
-export function roamTarget(pin: Point, current: Point, workArea: Rect, random: () => number, range = 160): Point {
+export function roamTarget(pin: Point, current: Point, workArea: Rect, random: () => number, range = 220): Point {
   const away = Math.abs(current.x - pin.x) > 8;
   if (away) return { x: pin.x, y: pin.y }; // walk back home
   const minX = Math.max(workArea.x, pin.x - range); const maxX = Math.min(right(workArea) - PANDA_SIZE.width, pin.x + range);
-  if (maxX - minX < 40) return { x: pin.x, y: pin.y };
+  if (maxX - minX < 100) return { x: pin.x, y: pin.y };
   let x = Math.round(minX + random() * (maxX - minX));
-  // Too small a step reads as a twitch: at least 40 px, to whichever side has the room.
-  if (Math.abs(x - pin.x) < 40) {
-    const left = pin.x - 60; const rightStep = pin.x + 60;
+  // Too small a step reads as a twitch: at least 100 px (about a second of walking), to whichever side has the room.
+  if (Math.abs(x - pin.x) < 100) {
+    const left = pin.x - 120; const rightStep = pin.x + 120;
     const preferLeft = x < pin.x;
     if (preferLeft && left >= minX) x = left;
     else if (!preferLeft && rightStep <= maxX) x = rightStep;

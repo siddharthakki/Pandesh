@@ -69,8 +69,8 @@ describe('desktop panda: layout', () => {
     for (const r of [0, 0.25, 0.5, 0.75, 0.999]) {
       const t = roamTarget(pin, pin, SCREEN, () => r);
       expect(t.y).toBe(pin.y);
-      expect(Math.abs(t.x - pin.x)).toBeLessThanOrEqual(160);
-      expect(Math.abs(t.x - pin.x)).toBeGreaterThanOrEqual(40);
+      expect(Math.abs(t.x - pin.x)).toBeLessThanOrEqual(220);
+      expect(Math.abs(t.x - pin.x)).toBeGreaterThanOrEqual(100);
       expect(t.x + PANDA_SIZE.width).toBeLessThanOrEqual(SCREEN.width);
       expect(roamTarget(pin, t, SCREEN, () => r)).toEqual(pin);
     }
