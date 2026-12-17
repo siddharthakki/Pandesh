@@ -70,7 +70,7 @@ export interface Snapshot {
   blockedReason: string | null;
   selectedConversationId: string | null;
   /** Phase 0: which window last chose the selected conversation; the other window keeps showing its own. */
-  selectedBy?: 'main' | 'companion';
+  selectedBy?: 'main' | 'companion' | `capsule:${string}`;
   selectedAgentId?: string | null;
   activeConversationId: string | null;
   contextEnvelope?: number | null;
@@ -350,6 +350,14 @@ export interface DesktopApi {
   companionMenu?(): Promise<void>;
   companionOpenMain?(): Promise<void>;
   onCompanionState?(listener: (view: CompanionView) => void): () => void;
+  /** Task Capsules (apps/desktop/src/host/capsuleWindows.ts): floating chat windows, one per conversation. capsuleOpen works from the main window, the panda and a capsule; the rest only from a capsule's own window. */
+  capsuleOpen?(conversationId: string | null): Promise<string | null>;
+  capsuleGetState?(): Promise<CapsuleView | null>;
+  capsuleMinimize?(): Promise<CapsuleView | null>;
+  capsuleExpand?(): Promise<CapsuleView | null>;
+  capsuleClose?(): Promise<void>;
+  capsuleSetConversation?(conversationId: string | null, title: string): Promise<CapsuleView | null>;
+  onCapsuleState?(listener: (view: CapsuleView) => void): () => void;
   onEvent(listener: (event: ActivityEvent) => void): () => void;
   /** Free models and provider keys: keys go in, never come back out. */
   getFreeModels(): Promise<FreeModelsState>;
@@ -374,6 +382,9 @@ export interface DesktopApi {
   pushWakeAudio(pcmBase64: string, meta?: WakeCaptureMeta): Promise<{ score: number; detected: boolean; diagnostics?: WakeDiagnostics }>;
   onVoiceEvent?(listener: (event: VoiceEvent) => void): () => void;
 }
+
+/** A task capsule as the host sees it (apps/desktop/src/host/capsuleWindows.ts). */
+export interface CapsuleView { id: string; conversationId: string | null; title: string; mode: 'open' | 'pill' }
 
 /** The desktop panda's window as the host sees it (apps/desktop/src/host/companionWindow.ts). */
 export interface CompanionView {

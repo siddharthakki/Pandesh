@@ -50,6 +50,8 @@ import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
 import { trustedIpcSender } from './host/ipcSenderGuard';
 import { hasCompanionAvatar, listAvatars, readAvatar } from './host/avatarLibrary';
 import { DesktopCompanion } from './host/companionWindow';
+import { CapsuleWindows } from './host/capsuleWindows';
+import { CAPSULE_CONVERSATION_ID } from './host/capsuleStore';
 import { planSubmit, readSelectedBy, requestedConversation, SELECTED_BY_FILE, type Workspace } from './host/workspaceRouting';
 import { installGatewayFetchIfEnabled } from '../../../core/runtime/inference/gatewayOllamaCompat';
 
@@ -290,6 +292,8 @@ let window: BrowserWindow | undefined;
 let tray: JarvisTrayController | undefined;
 /** The desktop panda (#21): its own transparent window beside the owner's work (host/companionWindow.ts). */
 let companion: DesktopCompanion | undefined;
+/** Task Capsules: floating chat windows, one per conversation (host/capsuleWindows.ts). */
+let capsules: CapsuleWindows | undefined;
 /** Stop-all (B-06): last state Core reported, mirrored in the tray. Core owns the truth; this only draws it. */
 let stopAllActive = false;
 /** The user's global Stop (Ctrl+Alt+Esc) and Pause/Resume (Ctrl+Alt+Space) keys for operator work. */
@@ -344,6 +348,8 @@ function sendToRenderer(channel: string, payload: unknown): void {
   // The desktop panda's panel shows the same conversation, approvals and activity: it gets the same events.
   const companionWin = companion?.window();
   if (companionWin) companionWin.webContents.send(channel, payload);
+  // A task capsule shows one conversation of the same Core: it gets the same events.
+  for (const w of capsules?.windows() ?? []) w.webContents.send(channel, payload);
 }
 
 function syncTrayFromSession(): void {
@@ -618,6 +624,7 @@ async function shutdownAndQuit(intent: CoreShutdownIntent = 'unknown'): Promise<
 
   // 5. Close all BrowserWindows
   try { companion?.destroy(); companion = undefined; } catch {}
+  try { capsules?.destroy(); capsules = undefined; } catch {}
   try {
     if (window && !window.isDestroyed()) {
       window.removeAllListeners();
@@ -917,6 +924,11 @@ function rendererEntry(): string {
   return path.join(__dirname, '..', 'renderer', 'v2', 'index.html');
 }
 
+/** A task capsule's own document (the capsule's id rides in the query string, which the sender check ignores). */
+function capsuleEntry(): string {
+  return path.join(__dirname, '..', 'renderer', 'v2', 'capsule.html');
+}
+
 /** The desktop panda's own document. */
 function companionEntry(): string {
   return path.join(__dirname, '..', 'renderer', 'v2', 'companion.html');
@@ -1051,6 +1063,15 @@ async function createWindow(): Promise<void> {
     onPageGone: () => voiceGone('companion'),
   });
   void companion.start().catch((err) => hostLog(`desktop panda did not start: ${(err as Error).message}`));
+  capsules = new CapsuleWindows({
+    dataDir,
+    preloadPath: path.join(__dirname, 'preload.js'),
+    entryFile: capsuleEntry(),
+    sandbox: !packageSmokeMode,
+    log: hostLog,
+    sendState: (win, view) => { if (!win.isDestroyed()) win.webContents.send(DESKTOP_CHANNELS.capsuleState, view); },
+  });
+  void capsules.restoreAll().catch((err) => hostLog(`task capsules did not restore: ${(err as Error).message}`));
 
   await startMobileServer();
 
@@ -1106,7 +1127,9 @@ function setSelectedBy(by: Workspace): void {
 }
 function workspaceOf(sender: Electron.WebContents): Workspace {
   const w = companion?.window();
-  return w && sender === w.webContents ? 'companion' : 'main';
+  if (w && sender === w.webContents) return 'companion';
+  const capsuleId = capsules?.idForSender(sender);
+  return capsuleId ? `capsule:${capsuleId}` : 'main';
 }
 
 function sendSnapshot(): void {
@@ -1134,6 +1157,14 @@ function registerIpc(): void {
         if (companionWin && event.sender === companionWin.webContents) {
           if (!trustedIpcSender(event.senderFrame, [companionEntry()])) {
             hostLog(`refused an IPC call on ${channel}: it did not come from the top frame of the desktop panda's page`);
+            throw new Error('not allowed from this page');
+          }
+          return listener(event, ...args);
+        }
+        // A task capsule (host/capsuleWindows.ts): its own entry document only.
+        if (capsules?.idForSender(event.sender)) {
+          if (!trustedIpcSender(event.senderFrame, [capsuleEntry()])) {
+            hostLog(`refused an IPC call on ${channel}: it did not come from the top frame of a task capsule's page`);
             throw new Error('not allowed from this page');
           }
           return listener(event, ...args);
@@ -2323,6 +2354,23 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.companionSetBusy, companionOnly((busy: unknown) => companion!.setBusy(busy === true)));
   ipcMain.handle(DESKTOP_CHANNELS.companionMenu, companionOnly(() => companion!.popupMenu()));
   ipcMain.handle(DESKTOP_CHANNELS.companionOpenMain, companionOnly(() => showJarvisWindow()));
+  // Task Capsules: opening one is allowed from the main window, the panda and a capsule (the sender check above already
+  // refused every other page); the controls below only from a capsule's own window, and each acts on that window alone.
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleOpen, async (_event, conversationId: unknown) => {
+    if (!capsules) return null;
+    if (conversationId !== null && (typeof conversationId !== 'string' || !CAPSULE_CONVERSATION_ID.test(conversationId))) return null;
+    try { return await capsules.open(conversationId); } catch (err) { hostLog(`task capsule: ${(err as Error).message}`); return null; }
+  });
+  const capsuleOnly = <T,>(fn: (id: string, ...args: any[]) => T) => (event: Electron.IpcMainInvokeEvent, ...args: any[]): T | null => {
+    const id = capsules?.idForSender(event.sender);
+    if (!id || !capsules) return null;
+    return fn(id, ...args);
+  };
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleGetState, capsuleOnly((id) => capsules!.view(id)));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleMinimize, capsuleOnly((id) => capsules!.minimize(id)));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleExpand, capsuleOnly((id) => capsules!.expand(id)));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleClose, capsuleOnly((id) => { capsules!.close(id); }));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleSetConversation, capsuleOnly((id, conversationId: unknown, title: unknown) => capsules!.setConversation(id, typeof conversationId === 'string' ? conversationId : null, typeof title === 'string' ? title : '')));
 }
 
 /** Test hook: an isolated test instance may skip the confirmation dialogs and name its package. Never set in production. */
@@ -2475,6 +2523,7 @@ if (gotSingleInstanceLock) {
   });
 
   app.on('before-quit', (event) => {
+    capsules?.markQuitting(); // windows closing from here on are the app quitting, not the owner closing a capsule
     if (!isShuttingDown) {
       event.preventDefault();
       void shutdownAndQuit();

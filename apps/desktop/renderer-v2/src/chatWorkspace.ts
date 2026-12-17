@@ -1,5 +1,5 @@
 /** Phase 0 workspace isolation: the chat surfaces that keep their own conversation. */
-export type ChatWorkspace = 'main' | 'companion';
+export type ChatWorkspace = 'main' | 'companion' | `capsule:${string}`;
 
 /**
  * Whether a chat in `workspace` takes the host's selected conversation from this snapshot. Only a selection its own

@@ -269,6 +269,14 @@ export const DESKTOP_CHANNELS = {
   companionSetBusy: 'desktop:companionSetBusy',
   companionMenu: 'desktop:companionMenu',
   companionOpenMain: 'desktop:companionOpenMain',
+  /** Task Capsules (host/capsuleWindows.ts): capsuleOpen from the main window, the panda or a capsule; the rest only from a capsule's own window. */
+  capsuleOpen: 'desktop:capsuleOpen',
+  capsuleGetState: 'desktop:capsuleGetState',
+  capsuleState: 'desktop:capsuleState',
+  capsuleMinimize: 'desktop:capsuleMinimize',
+  capsuleExpand: 'desktop:capsuleExpand',
+  capsuleClose: 'desktop:capsuleClose',
+  capsuleSetConversation: 'desktop:capsuleSetConversation',
 } as const;
 
 export interface DesktopUpdateStatus {

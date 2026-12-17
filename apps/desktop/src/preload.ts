@@ -375,6 +375,17 @@ const desktopApi = {
     ipcRenderer.on(DESKTOP_CHANNELS.companionState, wrapped);
     return () => { ipcRenderer.removeListener(DESKTOP_CHANNELS.companionState, wrapped); };
   },
+  capsuleOpen: (conversationId: string | null): Promise<string | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleOpen, conversationId),
+  capsuleGetState: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleGetState),
+  capsuleMinimize: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleMinimize),
+  capsuleExpand: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleExpand),
+  capsuleClose: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleClose),
+  capsuleSetConversation: (conversationId: string | null, title: string): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleSetConversation, conversationId, title),
+  onCapsuleState: (listener: (view: unknown) => void): (() => void) => {
+    const wrapped = (_event: unknown, view: unknown) => listener(view);
+    ipcRenderer.on(DESKTOP_CHANNELS.capsuleState, wrapped);
+    return () => { ipcRenderer.removeListener(DESKTOP_CHANNELS.capsuleState, wrapped); };
+  },
   onEvent: (listener: (event: DesktopActivityEvent) => void): (() => void) => {
     const wrapped = (_event: unknown, payload: DesktopActivityEvent) => listener(payload);
     ipcRenderer.on(DESKTOP_CHANNELS.event, wrapped);

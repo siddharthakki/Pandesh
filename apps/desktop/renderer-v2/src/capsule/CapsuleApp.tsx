@@ -1,0 +1,94 @@
+/**
+ * A task capsule's page: one chat conversation in its own floating window (host/capsuleWindows.ts).
+ *
+ * Shared, not copied: the body is the app's own Chat over the same snapshot, bridge, run store and Core as the main
+ * window, so the conversation, its approvals and its activity are the same ones. Expanded it is a header over the chat;
+ * minimized it is a small pill with the task's live state. Close forgets the window and never touches the task.
+ */
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, useSnapshot, type CapsuleView } from '../bridge';
+import { Chat } from '../Chat';
+import { useRuns } from '../runStore';
+import { CAPSULE_STATE_WORD, capsuleState, capsuleTitle } from './capsuleModel';
+
+const capsuleId = new URLSearchParams(location.search).get('capsule') ?? '';
+const WORKSPACE = `capsule:${capsuleId}` as const;
+const OWN_KEY = `pandesh.workspace.${WORKSPACE}.conversation`;
+
+export function CapsuleApp() {
+  const { snapshot, error, refresh } = useSnapshot();
+  useRuns();
+  const [view, setView] = useState<CapsuleView | null>(null);
+  // A new chat starts with no conversation of its own: without this the chat would show whatever the host has selected.
+  useState(() => { try { if (localStorage.getItem(OWN_KEY) === null) localStorage.setItem(OWN_KEY, ''); } catch { /* ignore */ } });
+
+  useEffect(() => {
+    void api.capsuleGetState?.().then(setView).catch(() => undefined);
+    return api.onCapsuleState?.(setView);
+  }, []);
+
+  // A capsule that began as a new chat learns its conversation once its first message made one (the host records this
+  // window as the one that chose it).
+  const adopting = useRef<string | null>(null);
+  useEffect(() => {
+    if (!view || view.conversationId !== null || !snapshot) return;
+    const id = snapshot.selectedConversationId;
+    if (!id || snapshot.selectedBy !== WORKSPACE || adopting.current === id) return;
+    adopting.current = id;
+    void (async () => {
+      let title = '';
+      try { const list = await api.listConversations(false); const hit = list.find((c) => c.id === id); title = capsuleTitle(hit?.title ?? hit?.preview ?? ''); } catch { /* the title stays empty */ }
+      await api.capsuleSetConversation?.(id, title || 'New chat').then(setView).catch(() => undefined);
+    })();
+  }, [view?.conversationId, snapshot?.selectedConversationId, snapshot?.selectedBy]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Select on focus: this window's conversation becomes the host's selected one again, so its pending approval is restored.
+  useEffect(() => {
+    const onFocus = () => { if (view?.conversationId) void api.openConversation(view.conversationId, true).then(() => refresh()).catch(() => undefined); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [view?.conversationId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const kind = capsuleState(snapshot, view?.conversationId ?? null);
+  const word = CAPSULE_STATE_WORD[kind];
+  const title = view?.title || (view?.conversationId ? 'Chat' : 'New chat');
+  const pillRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { document.title = `Pandesh — ${title}`; }, [title]);
+  useEffect(() => { if (view?.mode === 'pill') pillRef.current?.focus(); }, [view?.mode]);
+
+  const expand = () => void api.capsuleExpand?.().then(setView).catch(() => undefined);
+  const minimize = () => void api.capsuleMinimize?.().then(setView).catch(() => undefined);
+  const close = () => { try { localStorage.removeItem(OWN_KEY); } catch { /* ignore */ } void api.capsuleClose?.(); };
+  const openMainPalette = useMemo(() => () => undefined, []);
+
+  if (!view) return <div className="pcap" aria-busy="true" />;
+
+  if (view.mode === 'pill') {
+    return (
+      <div ref={pillRef} className="pcap-pill" role="button" tabIndex={0} aria-label={`${title}: ${word}. Press Enter to expand.`}
+        onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); expand(); } }}
+        onDoubleClick={expand}>
+        <span className={`pcap-dot ${kind}`} aria-hidden="true" />
+        <span className="pcap-title">{title}</span>
+        <span className="pcap-word" aria-live="polite">{word}</span>
+        <button type="button" aria-label="Expand" title="Expand" onClick={expand}>{'⤢'}</button>
+        <button type="button" aria-label="Close (the task keeps going)" title="Close (the task keeps going)" onClick={close}>{'✕'}</button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="pcap">
+      <header className="pcap-head">
+        <span className="pcap-title">{title}</span>
+        <span className="pcap-chip" aria-live="polite"><span className={`pcap-dot ${kind}`} aria-hidden="true" />{word}</span>
+        <button type="button" aria-label="Minimize to capsule" title="Minimize to capsule" onClick={minimize}>{'–'}</button>
+        <button type="button" aria-label="Close (the task keeps going)" title="Close (the task keeps going)" onClick={close}>{'✕'}</button>
+      </header>
+      <div className="pcap-body">
+        <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow openConversationId={view.conversationId} workspace={WORKSPACE}
+          onOpenPalette={openMainPalette} onOpenBoard={openMainPalette} />
+      </div>
+    </div>
+  );
+}

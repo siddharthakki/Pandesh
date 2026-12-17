@@ -225,6 +225,7 @@ export function CompanionApp() {
           <header className="pcomp-head">
             <span>Pandesh</span>
             <span className="grow" />
+            <button type="button" className="btn ghost" title="Start a new chat in its own window" onClick={() => void api.capsuleOpen?.(null)}>New window</button>
             <button type="button" className="btn ghost" onClick={() => void api.companionOpenMain?.()}>Open app</button>
             <button type="button" className="btn ghost" aria-label="Tuck the chat away" onClick={() => { cue(COMPANION_CLIPS.goodbye, 'goodbye'); void api.companionSetPanel?.(false).then(setView); }}>✕</button>
           </header>

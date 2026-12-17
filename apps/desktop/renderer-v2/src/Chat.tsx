@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { JumpToLatest, useStickToBottom } from './stickToBottom';
-import { followsSelection } from './chatWorkspace';
+import { followsSelection, type ChatWorkspace } from './chatWorkspace';
 import { MissionDock } from './Missions';
 import { MissionControlPane } from './MissionControlPane';
 import { OutcomeReceipt, TurnReceiptCard } from './OutcomeReceipt';
@@ -63,7 +63,7 @@ interface Props {
   /** True while a voice turn captures, transcribes or speaks, or a message is being sent: the wake microphone pauses. */
   onVoiceBusy?: (busy: boolean) => void;
   /** Phase 0 workspace isolation: which window this chat is in. Each keeps its own conversation; the panda's is remembered. */
-  workspace?: 'main' | 'companion';
+  workspace?: ChatWorkspace;
 }
 
 const ROUTED: Record<string, string> = {
@@ -688,6 +688,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
         )}
         {convId && (openTasksByChat?.[convId] ?? 0) > 0 && <button type="button" className="btn small" title="Tasks started from this chat that are still open, in Work" onClick={onOpenBoard}>Tasks · {openTasksByChat![convId]}</button>}
         {(activities.length > 0 || shownRun != null) && !asideOpen && <button type="button" className="btn small" title="Show what Pandesh did in this chat" onClick={() => { setClosedFor(null); setForcedOpen(true); }}>Activity{activities.length ? ` · ${activities.length}` : ''}</button>}
+        {workspace === 'main' && <button type="button" className="ghost-icon" title="Open this chat in its own window" aria-label="Open this chat in its own window" disabled={!convId || !api.capsuleOpen} onClick={() => { if (convId) void api.capsuleOpen?.(convId).catch(() => undefined); }}><Icon name="popout" size={18} /></button>}
         <button type="button" className="ghost-icon" title="New chat" aria-label="New chat" onClick={() => { void api.newConversation().then(() => { onNewChat?.(); setMessages([]); setLoadedFor(null); refresh(); }); }}><Icon name="plus" size={18} /></button>
         <button type="button" className="search-btn" title="Search everything (Ctrl K)" onClick={onOpenPalette}><Icon name="search" size={16} /><span>Search</span>{!narrow && <kbd>Ctrl K</kbd>}</button>
       </div>
