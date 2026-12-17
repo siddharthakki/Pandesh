@@ -21,6 +21,8 @@ export interface CompanionView {
   walking: boolean;
   /** -1 walking left, 1 walking right, 0 standing. */
   direction: -1 | 0 | 1;
+  /** The owner muted the panda's spoken reactions. */
+  muted: boolean;
 }
 
 export interface CompanionDeps {
@@ -36,6 +38,8 @@ export interface CompanionDeps {
   onShownChange?: (shown: boolean) => void;
   /** Sends the view to the companion page. */
   send: (view: CompanionView) => void;
+  /** The companion page went away (closed, reloaded, crashed): its reported voice state no longer holds. */
+  onPageGone?: () => void;
 }
 
 /** About the walk clip's own pace at the panda's size on screen. */
@@ -71,7 +75,12 @@ export class DesktopCompanion {
   async show(persist = true): Promise<void> {
     if (persist) this.settings = writeCompanionSettings(this.deps.dataDir, { shown: true });
     const existing = this.window();
-    if (existing) { existing.showInactive(); this.keepOnTop(existing); this.deps.onShownChange?.(true); this.push(); return; }
+    if (existing) {
+      existing.showInactive(); this.keepOnTop(existing); this.apply();
+      this.deps.onShownChange?.(true); this.push();
+      this.scheduleRoam(); // shown again: roaming resumes if it is on
+      return;
+    }
     const areas = screen.getAllDisplays().map((d) => d.workArea);
     this.pin = clampPin(this.settings.pin ?? defaultPin(screen.getPrimaryDisplay().workArea), areas);
     this.at = { ...this.pin };
@@ -93,16 +102,29 @@ export class DesktopCompanion {
     win.setIgnoreMouseEvents(true, { forward: true });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event) => event.preventDefault());
-    win.on('closed', () => { this.win = undefined; this.stopWalk(); this.clearRoam(); });
+    win.on('closed', () => { this.win = undefined; this.stopWalk(); this.clearRoam(); this.deps.onPageGone?.(); });
+    win.webContents.on('did-start-loading', () => this.deps.onPageGone?.());
+    win.webContents.on('render-process-gone', () => this.deps.onPageGone?.());
     win.once('ready-to-show', () => { win.showInactive(); this.keepOnTop(win); this.deps.onShownChange?.(true); this.push(); this.scheduleRoam(); });
     await win.loadFile(this.deps.entryFile);
   }
 
+  /**
+   * Hidden: no walk, no roaming, the panel closed (its chat unmounts, which stops any microphone it had open), focus
+   * given back, the window shrunk to the panda again. The page is told first, so nothing in it keeps listening or talking.
+   */
   hide(persist = true): void {
     if (persist) this.settings = writeCompanionSettings(this.deps.dataDir, { shown: false });
     this.stopWalk(); this.clearRoam();
     const win = this.window();
-    if (win) { this.open = false; win.hide(); }
+    if (win) {
+      this.open = false;
+      win.setFocusable(false);
+      this.apply();
+      win.blur();
+      win.hide();
+      this.push();
+    }
     this.deps.onShownChange?.(false);
   }
 
@@ -114,7 +136,7 @@ export class DesktopCompanion {
   }
 
   view(): CompanionView {
-    return { shown: this.isShown(), open: this.open, roam: Boolean(this.settings.roam), layout: this.window() ? this.layout() : null, walking: this.walkTimer !== null, direction: this.direction };
+    return { shown: this.isShown(), open: this.open, roam: Boolean(this.settings.roam), layout: this.window() ? this.layout() : null, walking: this.walkTimer !== null, direction: this.direction, muted: Boolean(this.settings.muted) };
   }
 
   setPanel(open: boolean): CompanionView {
@@ -165,8 +187,16 @@ export class DesktopCompanion {
     this.push();
   }
 
-  /** Core is busy or the panel is open: no walks meanwhile (the page tells the host). */
-  setBusy(busy: boolean): void { this.busy = Boolean(busy); if (busy) this.clearRoam(); else this.scheduleRoam(); }
+  /** Pandesh is busy (listening, thinking, working, …): a walk under way stops where it is, and no new one starts. */
+  setBusy(busy: boolean): void {
+    this.busy = Boolean(busy);
+    if (busy) { this.clearRoam(); this.stopWalk(); } else this.scheduleRoam();
+  }
+
+  setMuted(muted: boolean): void {
+    this.settings = writeCompanionSettings(this.deps.dataDir, { muted });
+    this.push();
+  }
 
   popupMenu(): void {
     const win = this.window();
@@ -175,6 +205,7 @@ export class DesktopCompanion {
       { label: 'Open Pandesh', click: () => this.deps.openMain() },
       { label: this.open ? 'Tuck the chat away' : 'Open the chat', click: () => { this.setPanel(!this.open); } },
       { label: 'Short walks near the taskbar', type: 'checkbox', checked: Boolean(this.settings.roam), click: (item) => this.setRoam(item.checked) },
+      { label: 'Mute his voice', type: 'checkbox', checked: Boolean(this.settings.muted), click: (item) => this.setMuted(item.checked) },
       { type: 'separator' },
       { label: 'Hide the desktop panda', click: () => this.hide(true) },
     ]).popup({ window: win });

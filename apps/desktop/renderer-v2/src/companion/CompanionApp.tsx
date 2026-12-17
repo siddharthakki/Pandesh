@@ -11,7 +11,10 @@ import { Chat } from '../Chat';
 import { runFor, useRuns } from '../runStore';
 import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
-import { COMPANION_CLIPS, COMPANION_VARIANTS, celebrateFor, companionFps, companionMode, isDrag, type CompanionMode, type ReportedVoice } from '../avatar/companionModel';
+import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, TAP_COOLDOWN_MS, celebrateFor, companionFps, companionMode, isDrag, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
+
+/** The host's speech service as voice.ts uses it (local TTS: Kokoro, Piper or Voice Studio). */
+const speech = api as unknown as { speakText?: (text: string) => Promise<{ wavBase64: string; cancelled?: boolean }>; markPlaybackFinished?: () => Promise<void> };
 
 const PANDA_W = 180;
 const PANDA_H = 240;
@@ -22,7 +25,7 @@ export function CompanionApp() {
   const { snapshot, error, refresh } = useSnapshot();
   useRuns();
   const [view, setView] = useState<CompanionView | null>(null);
-  const [voices, setVoices] = useState<Record<string, ReportedVoice>>({});
+  const [voices, setVoices] = useState<VoiceReports>({});
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [problem, setProblem] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -39,7 +42,7 @@ export function CompanionApp() {
     void api.companionGetState?.().then(setView).catch(() => undefined);
     const offView = api.onCompanionState?.(setView);
     const offVoice = api.onVoiceEvent?.((e) => {
-      if (e.kind === 'renderer_voice' && typeof e.window === 'string' && typeof e.state === 'string') setVoices((v) => ({ ...v, [e.window as string]: e.state as ReportedVoice }));
+      setVoices((v) => reduceVoice(v, e));
     });
     const onVis = () => setHidden(document.hidden);
     document.addEventListener('visibilitychange', onVis);
@@ -75,7 +78,13 @@ export function CompanionApp() {
     walking: Boolean(view?.walking),
   });
   // A variant (look_around while waiting, …) gives way at once; a gesture (cheer, greet) still plays out.
-  useEffect(() => { const e = engine.current; if (status === 'ready' && e) e.playLoop(COMPANION_CLIPS[mode], mode, e.label().endsWith('-variant')); }, [mode, status]);
+  // A real state (listening, speaking, thinking, working, waiting) ends any decorative one-off at once; a variant always gives way.
+  useEffect(() => {
+    const e = engine.current;
+    if (status === 'ready' && e) e.playLoop(COMPANION_CLIPS[mode], mode, PREEMPTING_MODES.has(mode) || e.label().endsWith('-variant'));
+    if (mode === 'listening') stopTap(); // never talk into an open microphone
+  }, [mode, status]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (hidden) stopTap(); }, [hidden]); // eslint-disable-line react-hooks/exhaustive-deps
   // A long wait or think gets its variant now and then.
   useEffect(() => {
     const variant = COMPANION_VARIANTS[mode];
@@ -152,6 +161,40 @@ export function CompanionApp() {
     if (!p.dragged && isDrag(p.moved)) { p.dragged = true; setDragging(true); }
     if (p.dragged && (dx || dy)) void api.companionDrag?.(dx, dy);
   };
+  // A deliberate tap: a short spoken reaction (cached per line, varied, muted on request, never over a reply or into a mic).
+  const tapAudio = useRef<HTMLAudioElement | null>(null);
+  const tapCache = useRef(new Map<string, string>());
+  const lastLine = useRef<string | null>(null);
+  const lastTapAt = useRef(0);
+  const stopTap = () => {
+    const a = tapAudio.current;
+    if (!a) return;
+    tapAudio.current = null; a.pause();
+    void api.reportVoiceState?.('idle', 'tap').catch(() => undefined);
+  };
+  const sayTap = async () => {
+    const now = Date.now();
+    if (view?.muted || now - lastTapAt.current < TAP_COOLDOWN_MS || tapAudio.current) return;
+    const line = tapLine(mode, lastLine.current);
+    if (!line || !speech.speakText) return;
+    lastTapAt.current = now; lastLine.current = line;
+    let made = false;
+    try {
+      let wav = tapCache.current.get(line);
+      if (!wav) { const r = await speech.speakText(line); made = true; if (r.cancelled || !r.wavBase64) return; wav = r.wavBase64; tapCache.current.set(line, wav); }
+      const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(wav), (c) => c.charCodeAt(0))], { type: 'audio/wav' }));
+      const el = new Audio(url);
+      tapAudio.current = el;
+      const done = () => { URL.revokeObjectURL(url); if (tapAudio.current === el) { tapAudio.current = null; void api.reportVoiceState?.('idle', 'tap').catch(() => undefined); } };
+      el.onended = done; el.onerror = done;
+      void api.reportVoiceState?.('speaking', 'tap').catch(() => undefined);
+      await el.play().catch(done);
+    } catch { /* no voice service: the gesture alone answers */ } finally {
+      if (made) void speech.markPlaybackFinished?.().catch(() => undefined);
+    }
+  };
+  useEffect(() => () => stopTap(), []); // eslint-disable-line react-hooks/exhaustive-deps
+
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const p = press.current;
     press.current = null;
@@ -160,6 +203,7 @@ export function CompanionApp() {
     if (p.dragged) { setDragging(false); void api.companionDrop?.().then(setView); return; }
     const opening = !view?.open;
     cue(opening ? COMPANION_CLIPS.greeting : COMPANION_CLIPS.goodbye, opening ? 'greeting' : 'goodbye');
+    void sayTap();
     void api.companionSetPanel?.(opening).then(setView);
   };
 
@@ -185,7 +229,7 @@ export function CompanionApp() {
             <button type="button" className="btn ghost" aria-label="Tuck the chat away" onClick={() => { cue(COMPANION_CLIPS.goodbye, 'goodbye'); void api.companionSetPanel?.(false).then(setView); }}>✕</button>
           </header>
           <div className="pcomp-chat">
-            <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow openConversationId={null}
+            <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow openConversationId={null} workspace="companion"
               onOpenPalette={() => void api.companionOpenMain?.()} onOpenBoard={() => void api.companionOpenMain?.()} />
           </div>
         </div>

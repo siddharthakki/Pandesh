@@ -69,6 +69,8 @@ export interface Snapshot {
   turnOutcomeKind: string | null;
   blockedReason: string | null;
   selectedConversationId: string | null;
+  /** Phase 0: which window last chose the selected conversation; the other window keeps showing its own. */
+  selectedBy?: 'main' | 'companion';
   selectedAgentId?: string | null;
   activeConversationId: string | null;
   contextEnvelope?: number | null;
@@ -221,7 +223,8 @@ export interface DesktopApi {
   chatgptConnectorPairingCode(): Promise<{ code: string; expiresAt: string }>;
   disconnectChatgptConnector(): Promise<{ revoked: number; errors: number; view: ChatgptConnectorView }>;
   /** `voiceTurnId` marks a message that was spoken (the transcript of a voice turn). */
-  submitTask(goal: string, worker?: string, voiceTurnId?: string): Promise<{ attemptId: string; requestId: string; model: string; routed?: string }>;
+  /** `conversationId` (Phase 0): the conversation the sending window shows (null: a new chat); the host puts the message there. */
+  submitTask(goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean, conversationId?: string | null): Promise<{ attemptId: string; requestId: string; model: string; routed?: string }>;
   /** Composer attachments: the host opens the file dialog, stages dropped or pasted bytes, and removes a staged file. */
   pickAttachments(): Promise<{ cancelled: boolean; errors: string[] }>;
   stageAttachmentBytes(name: string, bytes: Uint8Array): Promise<{ ok: boolean; error?: string }>;
@@ -336,7 +339,7 @@ export interface DesktopApi {
   /** One panda's GLB bytes by lineup number ("21"), or null. The desktop panda asks for its own trimmed model. */
   loadAvatar?(id: string, purpose?: 'stage' | 'companion'): Promise<Uint8Array | null>;
   /** This window's voice state, so the desktop panda can show listening and speaking. */
-  reportVoiceState?(state: string): Promise<void>;
+  reportVoiceState?(state: string, source?: string): Promise<void>;
   /** The desktop panda's own window (refused from any other window). */
   companionGetState?(): Promise<CompanionView | null>;
   companionSetPanel?(open: boolean): Promise<CompanionView>;
@@ -374,7 +377,7 @@ export interface DesktopApi {
 
 /** The desktop panda's window as the host sees it (apps/desktop/src/host/companionWindow.ts). */
 export interface CompanionView {
-  shown: boolean; open: boolean; roam: boolean; walking: boolean; direction: -1 | 0 | 1;
+  shown: boolean; open: boolean; roam: boolean; walking: boolean; direction: -1 | 0 | 1; muted: boolean;
   layout: { window: { x: number; y: number; width: number; height: number }; panda: { x: number; y: number }; panel: { x: number; y: number; width: number; height: number } | null; side: 'left' | 'right' | null } | null;
 }
 

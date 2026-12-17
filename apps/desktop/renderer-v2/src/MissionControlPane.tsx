@@ -65,7 +65,7 @@ export function WorkerPanels({ items, now, onChanged, compact = false }: { items
             const age = eventAge(b, now);
             const live = !DONE.has(b.state);
             return (
-              <section key={b.id} className={`mission bridge worker ${b.state}`} aria-label={`${g.label}: ${b.instruction}`}>
+              <section key={b.id} data-focus-key={`worker:${b.id}`} className={`mission bridge worker ${b.state}`} aria-label={`${g.label}: ${b.instruction}`}>
                 <header className="mission-head">
                   <span className="mission-toggle">
                     <span className={`dot ${b.state === 'failed' || b.state === 'stalled' ? 'danger' : b.state === 'completed' ? 'done' : b.state === 'running' && !age.quiet ? 'live' : 'attention'}`} aria-hidden="true" />

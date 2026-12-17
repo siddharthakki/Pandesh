@@ -14,10 +14,10 @@ import { useVoice } from '../../voice';
 import type { Overview } from '../../Board';
 import { Stage } from '../Stage';
 import { createStageController, KIND_COLORS } from '../stageModel';
-import type { StageGraph } from '../stageTypes';
+import type { StageCard, StageGraph } from '../stageTypes';
 import { approvalLine, decideAgentApproval } from '../../agentApprovals';
 import { Markdown } from '../../markdown';
-import { finishedSince, matrixNodes, runningMatrix, trackerCards, type AutomationInput, type MatrixRow, type MissionInput, type RevenueTrackInput, type WorkerItemInput } from './liveModel';
+import { finishedSince, matrixNodes, roomFocusId, runningMatrix, stageTargetOf, trackerCards, type StageTarget, type AutomationInput, type MatrixRow, type MissionInput, type RevenueTrackInput, type WorkerItemInput } from './liveModel';
 import { buildLiveGraph, finishLine, mayUseLastReply, answerAfterTurn, galaxyCounts, type GalaxyInput, familyOf, historyItems, isFiller, handsFor, latestReply, mergeGraph, needsAnswerPanel, needsCards, resultGraph, type ResultRef, newSentences, satellitesOf, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
@@ -29,6 +29,8 @@ export interface LiveStageProps {
   wakeTurn: { id: number } | null;
   /** Build 265: the Stage is Pandesh's home. Its menu leaves for the typed chat, Work or Settings. */
   onGo: (where: 'chat' | 'work' | 'settings') => void;
+  /** Room #395: open the item a card or a "Running" row is about. */
+  onOpen?: (target: StageTarget) => void;
   /** Things waiting on the owner (shown on the Work button). */
   needs?: number;
   /** Build 266: the glass panel open over the Stage, if any (its button is marked and closes it). */
@@ -41,7 +43,7 @@ export interface LiveStageProps {
 const FOLLOW_UP_DELAY_MS = 700;
 
 
-export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs = 0, current = null, onVoiceBusy }: LiveStageProps) {
+export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, onOpen, needs = 0, current = null, onVoiceBusy }: LiveStageProps) {
   const controller = useMemo(() => createStageController(), []);
   const d = controller.dispatch;
   const [graph, setGraph] = useState<StageGraph>(() => buildLiveGraph({}));
@@ -361,6 +363,8 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
   const lastMatrix = useRef<MatrixRow[] | null>(null);
   const [revenue, setRevenue] = useState<RevenueTrackInput[]>([]);
   const [roomToday, setRoomToday] = useState<{ today: number; forYou: number; newest?: string } | null>(null);
+  const roomFocus = useRef<string | null>(null);
+  const missionsSeen = useRef<Array<{ id: string; conversationId?: string | null }>>([]);
   useEffect(() => {
     let live = true;
     const call = async <T,>(action: string, args?: Record<string, unknown>): Promise<T | null> => { try { return (await api.household(action, args)) as T; } catch { return null; } };
@@ -369,15 +373,17 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
         call<{ automations: AutomationInput[] }>('automations'),
         call<{ missions: MissionInput[] }>('missions'),
         call<{ tracks: RevenueTrackInput[] }>('revenue'),
-        call<{ messages?: Array<{ author: { kind: string }; mentions?: string[]; body: string; createdAt: string }> }>('room', { after: 0 }),
+        call<{ messages?: Array<{ id: string; author: { kind: string }; mentions?: string[]; body: string; createdAt: string }> }>('room', { after: 0 }),
       ]);
       if (!live) return;
       setMatrix(runningMatrix({ automations: autos?.automations ?? [], missions: missions?.missions ?? [], workers: (overviewRef.current?.workerTasks ?? []) as WorkerItemInput[] }));
       if (rev?.tracks) setRevenue(rev.tracks);
+      if (missions?.missions) missionsSeen.current = missions.missions as Array<{ id: string; conversationId?: string | null }>;
       if (room?.messages) {
         const since = new Date(); since.setHours(0, 0, 0, 0);
         const today = room.messages.filter((m) => Date.parse(m.createdAt) >= since.getTime());
         const newest = today[today.length - 1];
+        roomFocus.current = roomFocusId(today);
         setRoomToday({ today: today.length, forYou: today.filter((m) => m.author.kind !== 'owner' && (m.mentions ?? []).includes('owner')).length, ...(newest ? { newest: newest.body.replace(/\s+/g, ' ').slice(0, 90) } : {}) });
       }
     };
@@ -498,6 +504,16 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
     } catch (err) { setNotice(errorText(err)); }
   };
 
+  // Room #395: a card or a roster row opens what it is about. Only real ids; a gone item is reported by the page it opens.
+  const targetOf = (id: string) => stageTargetOf(id, { missions: missionsSeen.current, workers: (overview.data?.workerTasks ?? []) as Array<{ id: string; state: string }>, roomMessageId: roomFocus.current });
+  const canOpen = (card: StageCard) => Boolean(onOpen) && !card.actions?.length && targetOf(card.id) !== null;
+  const openTarget = async (id: string) => {
+    const t = targetOf(id);
+    if (!t || !onOpen) return;
+    if (t.kind === 'chat') { try { await api.openConversation(t.conversationId, true); refresh(); } catch (err) { setNotice(`That conversation could not be opened: ${errorText(err)}`); return; } }
+    onOpen(t);
+  };
+
   const onDismiss = (cardId: string) => {
     d({ type: 'uncard', id: cardId });
     if (cardId === 'review') { pendingReview.current = null; return; } // what was heard is dropped, never sent
@@ -584,9 +600,11 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, needs =
         <button type="submit" disabled={!typed.trim()}>Send</button>
       </form>}
       onAction={(c, a) => void onAction(c, a)}
+      canOpen={canOpen}
+      onOpenCard={(id) => void openTarget(id)}
       onOpenNode={openNode}
       legend={<GalaxyLegend graph={shownGraph} lit={litAll} sources={galaxySources} />}
-      matrix={<MatrixPanel rows={matrix} onOpen={(r) => d({ type: 'read', nodeIds: [r.nodeId] })} />}
+      matrix={<MatrixPanel rows={matrix} onOpen={(r) => { d({ type: 'read', nodeIds: [r.nodeId] }); void openTarget(r.id); }} />}
       history={showHistory ? history : undefined}
       answer={answer ? { id: answer.id, meta: answer.earlier ? 'Earlier answer' : 'Answer', body: <Markdown text={answer.text} /> } : null}
       onCloseAnswer={() => setAnswer(null)}
@@ -634,7 +652,7 @@ function GalaxyLegend({ graph, lit, sources }: { graph: StageGraph; lit: Readonl
 }
 const STATE_WORD: Record<MatrixRow['state'], string> = { running: 'running', waiting: 'waits for you', scheduled: 'scheduled', paused: 'paused', failed: 'failed', done: 'done' };
 
-/** Build 286: everything running on its own (routines, missions, workers). Click a row to light its star. */
+/** Build 286: everything running on its own (routines, missions, workers). A row lights its star and opens the item (Room #395). */
 function MatrixPanel({ rows, onOpen }: { rows: MatrixRow[]; onOpen: (r: MatrixRow) => void }) {
   const [open, setOpen] = useState(false);
   const running = rows.filter((r) => r.state === 'running').length;
@@ -644,9 +662,11 @@ function MatrixPanel({ rows, onOpen }: { rows: MatrixRow[]; onOpen: (r: MatrixRo
       {rows.length ? (
         <ol>
           {rows.map((r) => (
-            <li key={r.id} data-state={r.state} title={`${r.label} · ${STATE_WORD[r.state]}${r.detail ? ` · ${r.detail}` : ''}`} onClick={() => onOpen(r)}>
-              <span className="m-dot" aria-hidden="true" />
-              <span><span className="m-label">{r.label}</span><span className="m-detail">{STATE_WORD[r.state]}{r.detail ? ` · ${r.detail}` : ''}</span></span>
+            <li key={r.id} data-state={r.state}>
+              <button type="button" className="m-row" title={`Open: ${r.label} · ${STATE_WORD[r.state]}${r.detail ? ` · ${r.detail}` : ''}`} onClick={() => onOpen(r)}>
+                <span className="m-dot" aria-hidden="true" />
+                <span><span className="m-label">{r.label}</span><span className="m-detail">{STATE_WORD[r.state]}{r.detail ? ` · ${r.detail}` : ''}</span></span>
+              </button>
             </li>
           ))}
         </ol>

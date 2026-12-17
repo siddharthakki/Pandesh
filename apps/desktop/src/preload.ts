@@ -63,8 +63,8 @@ const desktopApi = {
     ipcRenderer.invoke(DESKTOP_CHANNELS.setWorkspaceAccess, access),
   inspectFolderMention: (text: string): Promise<DesktopFolderMention | null> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.inspectFolderMention, text),
-  submitTask: (goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean): Promise<DesktopSubmitResult> =>
-    ipcRenderer.invoke(DESKTOP_CHANNELS.submitTask, goal, worker, voiceTurnId, cloudApproved),
+  submitTask: (goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean, conversationId?: string | null): Promise<DesktopSubmitResult> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.submitTask, goal, worker, voiceTurnId, cloudApproved, conversationId),
   selectWorker: (worker: string): Promise<DesktopSnapshot | null> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.selectWorker, worker),
   selectProvider: (provider: 'ollama' | 'openrouter'): Promise<DesktopSnapshot | null> =>
@@ -361,7 +361,7 @@ const desktopApi = {
   acknowledgeUpdateResult: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.acknowledgeUpdateResult),
   listAvatars: (): Promise<Array<{ id: string; label: string; clipSet: 'allanims' | 'core20'; bytes: number }>> => ipcRenderer.invoke(DESKTOP_CHANNELS.listAvatars),
   loadAvatar: (id: string, purpose?: 'stage' | 'companion'): Promise<Uint8Array | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.loadAvatar, id, purpose),
-  reportVoiceState: (state: string): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.reportVoiceState, state),
+  reportVoiceState: (state: string, source?: string): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.reportVoiceState, state, source),
   companionGetState: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionGetState),
   companionSetPanel: (open: boolean): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionSetPanel, open),
   companionDrag: (dx: number, dy: number): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionDrag, dx, dy),

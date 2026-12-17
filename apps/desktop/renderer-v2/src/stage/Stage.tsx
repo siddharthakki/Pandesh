@@ -21,6 +21,9 @@ export interface StageProps {
   onAction?: (cardId: string, actionId: string) => void;
   /** Build 271: the owner closed a card (✕). Without it the card is simply taken off the Stage. */
   onDismiss?: (cardId: string) => void;
+  /** Room #395: whether a card has an item to open, and opening it (Room message, worker, routine, mission…). */
+  canOpen?: (card: StageCard) => boolean;
+  onOpenCard?: (cardId: string) => void;
   /** Build 271: stop the task that is running now (the Stop button in the task list). */
   onStopRun?: () => void;
   onClose?: () => void;
@@ -72,7 +75,7 @@ function lastWords(text: string, max: number): string {
   return '… ' + (sp > 0 ? cut.slice(sp + 1) : cut);
 }
 
-export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onStopRun, onClose, onOpenNode, toolbar, legend, matrix, menu, composer, history, satellites, onStopSatellite, onOpenSatellite, answer, onCloseAnswer, onOpenHistory }: StageProps) {
+export function Stage({ controller, graph, engineSrc, onAction, onDismiss, canOpen, onOpenCard, onStopRun, onClose, onOpenNode, toolbar, legend, matrix, menu, composer, history, satellites, onStopSatellite, onOpenSatellite, answer, onCloseAnswer, onOpenHistory }: StageProps) {
   const [satPicked, setSatPicked] = useState<string | null>(null);
   const [answerOpen, setAnswerOpen] = useState(true);
   const answerBodyRef = useRef<HTMLDivElement>(null);
@@ -244,12 +247,13 @@ export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onSto
           <article
             key={card.id}
             ref={(el) => { if (el) cardEls.current.set(card.id, el); else cardEls.current.delete(card.id); }}
-            className={`pstage-card k-${card.kind}`}
+            className={`pstage-card k-${card.kind}${canOpen?.(card) ? ' can-open' : ''}`}
+            onClick={canOpen?.(card) ? (e) => { if (!(e.target as HTMLElement).closest('button, a, input, textarea, select')) onOpenCard?.(card.id); } : undefined}
           >
             <button type="button" className="pstage-card-x" aria-label={`Close: ${card.title}`} title={card.kind === 'decision' ? 'Hide this card (it still waits in Work)' : 'Close'}
               onClick={() => (onDismiss ? onDismiss(card.id) : controller.dispatch({ type: 'uncard', id: card.id }))}>✕</button>
             <div className="pstage-card-meta"><span className="ic" aria-hidden="true">{CARD_ICON[card.kind]}</span>{card.meta ?? card.kind}</div>
-            <h3>{card.title}</h3>
+            <h3>{canOpen?.(card) ? <button type="button" className="pstage-card-open" onClick={() => onOpenCard?.(card.id)} title="Open it">{card.title}</button> : card.title}</h3>
             {card.imageUrl ? <img src={card.imageUrl} alt="" /> : null}
             {card.body && card.kind === 'code' ? (
               <pre className="pstage-code">{card.body.split(NL).slice(0, 14).map((line, i) => (

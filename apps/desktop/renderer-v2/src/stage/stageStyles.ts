@@ -62,6 +62,11 @@ export const STAGE_CSS = `
 .pstage-card-meta{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:rgba(232,244,242,.5);display:flex;gap:8px;align-items:center}
 .pstage-card-meta .ic{font-size:13px;color:rgba(232,244,242,.8)}
 .pstage-card h3{margin:6px 0 4px;font-size:16px;font-weight:600;line-height:1.3}
+.pstage-card.can-open{cursor:pointer}
+.pstage-card.can-open:hover{border-color:rgba(95,240,255,.45)}
+.pstage-card-open{all:unset;cursor:pointer;color:inherit;font:inherit}
+.pstage-card-open:hover{text-decoration:underline;text-underline-offset:3px}
+.pstage-card-open:focus-visible,.pstage-matrix .m-row:focus-visible{outline:2px solid var(--teal);outline-offset:2px;border-radius:4px}
 .pstage-card p{margin:0;font-size:13.5px;line-height:1.5;color:rgba(232,244,242,.78);display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
 .pstage-card img{width:100%;border-radius:10px;margin:6px 0;display:block;max-height:130px;object-fit:cover}
 .pstage-code{margin:6px 0 0;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.45);font:12px/1.5 "Cascadia Code",Consolas,monospace;color:rgba(232,244,242,.8);white-space:pre-wrap;overflow:hidden;max-height:210px}
@@ -211,7 +216,10 @@ body.stage-panel .pstage-orbit{opacity:0;pointer-events:none}
 .pstage-matrix{position:absolute;left:28px;top:100px;width:250px;max-height:calc(100% - 300px);overflow:hidden auto;z-index:2;font:11.5px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace;color:rgba(200,255,225,.85);background:linear-gradient(180deg,rgba(4,18,12,.55),rgba(4,12,18,.35));border:1px solid rgba(95,240,170,.18);border-radius:12px;padding:8px 10px;backdrop-filter:blur(6px)}
 .pstage-matrix h3{margin:0 0 6px;font-size:10.5px;letter-spacing:.18em;text-transform:uppercase;color:#7dffb0;display:flex;justify-content:space-between;gap:12px}
 .pstage-matrix ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
-.pstage-matrix li{display:grid;grid-template-columns:10px 1fr;gap:6px;align-items:start;cursor:default}
+.pstage-matrix li{display:block}
+.pstage-matrix .m-row,.pstage-matrix li.m-empty{all:unset;box-sizing:border-box;width:100%;display:grid;grid-template-columns:10px 1fr;gap:6px;align-items:start;cursor:pointer;min-width:0}
+.pstage-matrix li.m-empty{cursor:default}
+.pstage-matrix .m-row:hover .m-label{text-decoration:underline;text-underline-offset:2px}
 .pstage-matrix .m-dot{width:7px;height:7px;border-radius:50%;margin-top:4px;background:#5a6b7a}
 .pstage-matrix [data-state=running] .m-dot{background:#7dffb0;box-shadow:0 0 8px #7dffb0;animation:pstage-mpulse 1.4s ease-in-out infinite}
 .pstage-matrix [data-state=waiting] .m-dot{background:#ffd86b;box-shadow:0 0 6px #ffd86b}
