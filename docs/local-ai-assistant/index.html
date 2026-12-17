@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#090f11">
+<title>A local AI assistant for Ollama and llama-swap on Windows: Pandesh</title>
+<meta name="description" content="Turn your local Ollama or llama-swap model into an assistant that works on your Windows PC. Everything in the showcase ran locally on one RTX 3090.">
+<link rel="canonical" href="https://siddharthakki.github.io/Pandesh/local-ai-assistant/">
+<link rel="icon" type="image/svg+xml" href="../brand/pandesh-icon-small.svg">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Pandesh">
+<meta property="og:title" content="A local AI assistant for Ollama and llama-swap on Windows: Pandesh">
+<meta property="og:description" content="Turn your local Ollama or llama-swap model into an assistant that works on your Windows PC. Everything in the showcase ran locally on one RTX 3090.">
+<meta property="og:url" content="https://siddharthakki.github.io/Pandesh/local-ai-assistant/">
+<meta property="og:image" content="https://siddharthakki.github.io/Pandesh/local-ai-assistant/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Local AI assistant: Your local model, doing real work.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="A local AI assistant for Ollama and llama-swap on Windows: Pandesh">
+<meta name="twitter:description" content="Turn your local Ollama or llama-swap model into an assistant that works on your Windows PC. Everything in the showcase ran locally on one RTX 3090.">
+<meta name="twitter:image" content="https://siddharthakki.github.io/Pandesh/local-ai-assistant/og.jpg">
+<link rel="stylesheet" href="../site/showcase.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Which local engines does Pandesh support?","acceptedAnswer":{"@type":"Answer","text":"Ollama, and llama-swap with the engines it starts. Both run on your PC and speak an OpenAI-compatible API."}},{"@type":"Question","name":"Which models work well?","acceptedAnswer":{"@type":"Answer","text":"The showcase runs used Qwen4 35B-A3B (IQ3_XXS) through llama-swap on a 24 GB card. Gemma 4 runs well through Ollama; about 10 GB of video memory is enough for gemma4:12b."}},{"@type":"Question","name":"Does anything leave my PC?","acceptedAnswer":{"@type":"Answer","text":"Not for local work: model, memory, files and history stay on your disk. Web research and Google accounts go online, and Pandesh asks before it does."}},{"@type":"Question","name":"Can I still use a cloud model?","acceptedAnswer":{"@type":"Answer","text":"Yes, if you turn it on: Google Gemini and other supported providers. Cloud turns get a smaller, cloud-safe set of tools."}}]}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="nav"><div class="wrap">
+ <a class="brand" href="../"><img src="../brand/pandesh-icon-small.svg" width="30" height="30" alt="">Pandesh</a>
+ <nav aria-label="Main"><ul><li><a href="../showcase/">Showcase</a></li><li><a href="../benchmarks/">Benchmarks</a></li><li><a href="../compare/">Compare</a></li><li><a href="../install/">Install</a></li><li><a href="https://github.com/siddharthakki/Pandesh">GitHub</a></li></ul></nav>
+ <a class="btn primary sm" href="https://github.com/siddharthakki/Pandesh/releases/latest">Download</a>
+</div></header>
+
+<main id="main" class="wrap page">
+ <nav class="crumbs" aria-label="Breadcrumb"><a href="../">Pandesh</a><span aria-hidden="true">/</span><span aria-current="page">Local AI assistant</span></nav>
+ <p class="eyebrow">Local AI assistant</p>
+ <h1>A local AI assistant for Ollama users that actually does things.</h1>
+ <p class="lede">Pandesh turns the model you already run with Ollama or llama-swap into an assistant that works on your Windows PC: code, files, research, memory, pictures and video. Everything in the showcase ran locally on one RTX 3090.</p>
+ <div class="cta"><a class="btn primary" href="https://github.com/siddharthakki/Pandesh/releases/latest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 20h16"/></svg>Download for Windows</a><a class="btn" href="../showcase/">Watch real runs</a><a class="btn" href="https://github.com/siddharthakki/Pandesh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8 6.6 19.7l1.1-6.1L3.2 9.4l6.1-.8z"/></svg>Star on GitHub</a></div>
+ <section class="sec prose" aria-labelledby="stack-h">
+  <h2 id="stack-h">What runs where</h2>
+  <div class="tblw"><table class="tbl"><thead><tr><th>Part</th><th>Runs on</th></tr></thead><tbody>
+   <tr><td>The model that plans and answers</td><td>Your GPU, through Ollama or llama-swap</td></tr>
+   <tr><td>Pictures</td><td>Your GPU, through a local ComfyUI</td></tr>
+   <tr><td>Voice</td><td>Your PC (Piper speaks)</td></tr>
+   <tr><td>Video rendering</td><td>Your PC (FFmpeg)</td></tr>
+   <tr><td>Memory, files, history</td><td>Your disk</td></tr>
+   <tr><td>Web research, Google accounts</td><td>Online, after you allow it</td></tr>
+   <tr><td>Cloud models</td><td>Off until you turn them on</td></tr>
+  </tbody></table></div>
+  <p>Pandesh also hands the GPU between the chat model and ComfyUI, so one card can do both. That switch costs 25–50 s per picture today.</p>
+ </section>
+ <section class="sec" aria-labelledby="runs-h"><h2 id="runs-h">Recorded on a local model</h2><div class="chgrid"><a class="ch" href="../showcase/remember-correct-forget/">
+  <span class="ch-img"><img loading="lazy" decoding="async" src="../showcase/remember-correct-forget/thumb.jpg" width="640" height="400" alt=""><i class="ch-play" aria-hidden="true"></i></span>
+  <span class="ch-k">Memory</span>
+  <span class="ch-t">Remember, correct, forget</span>
+  <span class="ch-m">Local Qwen4 35B-A3B · sped up 2×</span>
+ </a><a class="ch" href="../showcase/create-a-picture/">
+  <span class="ch-img"><img loading="lazy" decoding="async" src="../showcase/create-a-picture/thumb.jpg" width="640" height="400" alt=""><i class="ch-play" aria-hidden="true"></i></span>
+  <span class="ch-k">Creative</span>
+  <span class="ch-t">Create a picture on your GPU</span>
+  <span class="ch-m">Qwen4 + ComfyUI · waits cut</span>
+ </a><a class="ch" href="../showcase/free-space-in-5-seconds/">
+  <span class="ch-img"><img loading="lazy" decoding="async" src="../showcase/free-space-in-5-seconds/thumb.jpg" width="640" height="400" alt=""><i class="ch-play" aria-hidden="true"></i></span>
+  <span class="ch-k">Computer</span>
+  <span class="ch-t">Answer in 5 seconds, no model</span>
+  <span class="ch-m">No model · real time</span>
+ </a></div></section>
+ <section class="sec" aria-labelledby="faq-h"><h2 id="faq-h">Questions</h2><div class="faq"><details><summary>Which local engines does Pandesh support?</summary><p>Ollama, and llama-swap with the engines it starts. Both run on your PC and speak an OpenAI-compatible API.</p></details><details><summary>Which models work well?</summary><p>The showcase runs used Qwen4 35B-A3B (IQ3_XXS) through llama-swap on a 24 GB card. Gemma 4 runs well through Ollama; about 10 GB of video memory is enough for <code>gemma4:12b</code>.</p></details><details><summary>Does anything leave my PC?</summary><p>Not for local work: model, memory, files and history stay on your disk. Web research and Google accounts go online, and Pandesh asks before it does.</p></details><details><summary>Can I still use a cloud model?</summary><p>Yes, if you turn it on: Google Gemini and other supported providers. Cloud turns get a smaller, cloud-safe set of tools.</p></details></div></section>
+</main>
+<footer><div class="wrap">
+ <p>Pandesh is an independent open-source project under the <a href="https://github.com/siddharthakki/Pandesh/blob/main/LICENSE">MIT license</a>. It is not affiliated with OpenAI, Google, Anthropic or any other company named on this site. Every recording comes from <a href="https://github.com/siddharthakki/Pandesh/blob/main/docs/media/README.md">docs/media</a>, with how it was made.</p>
+ <p><a href="../">Home</a> &nbsp; <a href="../showcase/">Showcase</a> &nbsp; <a href="../benchmarks/">Benchmarks</a> &nbsp; <a href="../compare/">Compare</a> &nbsp; <a href="../install/">Install</a> &nbsp; <a href="https://github.com/siddharthakki/Pandesh">Source</a></p>
+</div></footer>
+</body>
+</html>
