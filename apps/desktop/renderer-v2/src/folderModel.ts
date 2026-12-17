@@ -63,7 +63,7 @@ export function isAutoFolder(workspace: WorkspaceView | null | undefined, autoFo
   return (autoFolders ?? []).some((g) => key(g.folder) === key(workspace.folder));
 }
 
-export const AUTO_FOLDER_SENTENCE = 'Pandesh creates, changes, moves and copies files and runs commands here without asking. Installs into this project (npm packages, its own Python environment) are included. Global installs, network commands, permanent deletes, sending, and anything outside this folder still ask. Everything is logged.';
+export const AUTO_FOLDER_SENTENCE = 'Pandesh creates, changes, moves and copies files and runs commands here without asking. Installs into this project (npm packages, its own Python environment) are included. Global installs, network commands, permanent deletes, sending, and anything outside this folder still ask. Everything is logged. To let Windows hold commands inside the folder, Pandesh marks it with a Low integrity label (and, where needed, adds one permission entry for your own account).';
 
 /** The chip under the message box: the folder's name, and whether it is read-only or Auto. */
 export function folderChip(workspace: WorkspaceView | null | undefined, auto = false): { label: string; title: string; readOnly: boolean; auto: boolean } {
@@ -134,7 +134,7 @@ export function wantsAuto(p: FolderProposal): boolean {
 
 /** The one-time card that offers Auto for folders already authorized for reading and writing. */
 export const AUTO_MIGRATION_TITLE = 'Turn on Auto for your folders?';
-export const AUTO_MIGRATION_SENTENCE = 'Pandesh may run commands and change files inside these folders without asking each time. Deleting, sending things out and system changes still ask. You can turn Auto off for any folder from the folder button under the message box.';
+export const AUTO_MIGRATION_SENTENCE = 'Pandesh may run commands and change files inside these folders without asking each time. Deleting, sending things out and system changes still ask. To let Windows hold commands inside each folder, Pandesh marks the folder with a Low integrity label (and, where needed, adds one permission entry for your own account). You can turn Auto off for any folder from the folder button under the message box.';
 
 /** Why the main button is off, or null when it may be pressed. */
 export function proposalProblem(p: FolderProposal): string | null {
