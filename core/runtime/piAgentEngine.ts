@@ -345,7 +345,11 @@ export function stepCeilingReply(partial: string, ceiling: { modelCalls: number;
  */
 export function toolCallWrittenAsText(reply: string, offered: ModelToolDefinition[], cutOff: boolean): boolean {
   if (!reply.trim()) return false;
-  if (!cutOff && offered.length > 0 && onlyCompleteJsonValues(reply) && parseInlineToolCalls(reply, offered).kind === 'calls') return true;
+  if (!cutOff && offered.length > 0 && onlyCompleteJsonValues(reply)) {
+    // An offered tool with bad arguments is still a call (the Ollama transport treats it so); other failures may be a real JSON answer.
+    const parsed = parseInlineToolCalls(reply, offered);
+    if (parsed.kind === 'calls' || (parsed.kind === 'failure' && parsed.code === 'invalid_arguments')) return true;
+  }
   const projected = projectAssistantText(reply);
   return projected.strippedProtocol && !projected.text.trim();
 }

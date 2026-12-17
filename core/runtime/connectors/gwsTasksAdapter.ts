@@ -201,7 +201,9 @@ async function runCreate(args: Record<string, unknown>, deps: CallDeps, nowMs: n
     const output = `the task was sent but could not be read back; NOT verified: ${back.result.output}`;
     return { ...back.result, output, resultCategory: 'google_tasks_create_unverified', verification: readBackFailed(output, [], ['task_exists']) };
   }
-  const ok = back.task.title === fields.title && back.task.due === fields.due && back.task.status === 'needsAction';
+  const ok = back.task.title === fields.title && back.task.due === fields.due && back.task.status === 'needsAction'
+    // Requested notes must be stored (taskOf keeps the first 2,000 characters).
+    && (!fields.notes || back.task.notes === fields.notes.slice(0, 2_000));
   if (!ok) {
     const output = 'the task Google shows does not match what was approved; NOT verified';
     return { status: 'failed', exitCode: null, output, resultCategory: 'google_tasks_create_unverified', verification: readBackFailed(output, ['task_exists'], ['matches_request']) };

@@ -14,7 +14,7 @@ import { getAttemptContext } from '../domain/attemptContext';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { classifyOfferReply, INVENTORY_MAX_STALE_MS, invalidateLocalModelInventory, localInstalledModels, maybeEscalate, parseParamsB, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
+import { classifyOfferReply, INVENTORY_MAX_STALE_MS, invalidateLocalModelInventory, localInstalledModels, maybeEscalate, parseParamsB, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, unfinishedTurnOf, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
 import { getAttempt } from '../domain/attempts';
 
 /** The owner's PC on 2026-11-12 (Ollama /api/show), trimmed. */
@@ -165,6 +165,15 @@ describe('maybeEscalate', () => {
     const next = await maybeEscalate(deps(), first);
     expect(getAttemptContext(db, next!.id).selectedModel).toBe('qwen3.8:27b-mtp-q4_K_M');
     expect(chat().at(-1)).toMatch(/only a stand-in was built/);
+  });
+
+  it('a tool call written as text is described as such, not as "nothing was built"', () => {
+    const first = submit('Create the file notes.txt in my folder', 'ollama', 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
+    db.run("UPDATE attempts SET status = 'completed' WHERE id = ?", [first]);
+    recordRuntimeEvent(db, { domain: 'attempt', entityId: first, eventType: 'turn_unfinished', actor: 'test', metadata: { reason: 'tool_call_as_text' } });
+    const why = unfinishedTurnOf(db, first, () => false);
+    expect(why?.detail).toBe('the model wrote its tool call as text instead of issuing it; the step was not run');
+    expect(why?.detail).not.toMatch(/nothing was built/);
   });
 
   it('a PARTLY DONE build (requested file missing) escalates; one that changed something outside the folder does not', async () => {

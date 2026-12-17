@@ -323,6 +323,32 @@ describe('preview, apply, verify and undo (scenario: five promotions recategoriz
     expect(undone.details.missing).toEqual(['m2']);
     expect(undone.verification).toMatch(/1 no longer exist/);
   });
+
+  it('undo with a message gone gives the judge a failed read-back, plan status unchanged', async () => {
+    const fake = fakeGmail([msg(1, 'promo'), msg(2, 'promo')]);
+    const store = memoryStore();
+    const exec = createGwsGmailExecutor(config(fake, store));
+    const preview = parse(await exec('gmail_plan_changes', { query: 'from:shop', operation: { moveToCategory: 'promotions' } }, ctx));
+    await exec('gmail_apply_plan', { planId: preview.planId, planDigest: preview.planDigest }, ctx);
+    fake.mailbox.delete('m2');
+    const result = await exec('gmail_undo_plan', { planId: preview.planId }, ctx);
+    expect(result.verification).toMatchObject({ ok: false, detail: expect.stringMatching(/1 no longer exist/) });
+    expect(parse(result).verified).toBe(true);
+    expect(parse(result).note).toMatch(/could not be restored/);
+    expect(store.get(preview.planId)?.status).toBe('undone');
+  });
+
+  it('undo with every message gone is not a pass either', async () => {
+    const fake = fakeGmail([msg(1, 'promo'), msg(2, 'promo')]);
+    const store = memoryStore();
+    const exec = createGwsGmailExecutor(config(fake, store));
+    const preview = parse(await exec('gmail_plan_changes', { query: 'from:shop', operation: { moveToCategory: 'promotions' } }, ctx));
+    await exec('gmail_apply_plan', { planId: preview.planId, planDigest: preview.planDigest }, ctx);
+    fake.mailbox.delete('m1');
+    fake.mailbox.delete('m2');
+    const result = await exec('gmail_undo_plan', { planId: preview.planId }, ctx);
+    expect(result.verification).toMatchObject({ ok: false, detail: expect.stringMatching(/2 no longer exist/) });
+  });
 });
 
 describe('safety: nothing destructive, nothing without permission', () => {

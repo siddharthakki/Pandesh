@@ -83,6 +83,16 @@ describe('Build 331: a tool call written as text on an OpenAI-compatible engine'
     }, 60_000);
   }
 
+  it('a text call to an offered tool with a missing required argument is corrected once, then the native call runs once', async () => {
+    script = (call, n) => (afterToolResult(call) !== null ? { text: 'The answer is 5.' } : n <= 1 ? { text: '{"name": "calculate", "arguments": {}}' } : NATIVE);
+    const { reply, events, runs } = await turn();
+    expect(reply).toMatch(/5/);
+    expect(reply).not.toMatch(/"name"/);
+    expect(runs).toBe(1);
+    expect(events.filter((e) => e.eventType === 'inline_tool_call_corrected')).toHaveLength(1);
+    expect(events.some((e) => e.eventType === 'turn_unfinished')).toBe(false);
+  }, 60_000);
+
   it('two text tool calls in a row end the turn honestly: no tool runs, no raw call shown, not a success', async () => {
     script = () => ({ text: JSON_CALL });
     const { att, reply, events, runs } = await turn();
@@ -147,5 +157,13 @@ describe('toolCallWrittenAsText', () => {
     expect(f(MARKUP_CALL, tools, true)).toBe(true);
     expect(f('Result: 5 ' + MARKUP_CALL, tools, false)).toBe(false);
     expect(f(JSON_CALL, [], false)).toBe(false);
+  });
+  it('an offered tool with invalid arguments counts; unknown tools, plain data and cut-off replies do not', async () => {
+    const f = (await import('../runtime/piAgentEngine')).toolCallWrittenAsText;
+    const bad = '{"name": "calculate", "arguments": {}}';
+    expect(f(bad, tools, false)).toBe(true);
+    expect(f(bad, tools, true)).toBe(false);
+    expect(f('{"name": "no_such_tool", "arguments": {}}', tools, false)).toBe(false);
+    expect(f('{"name": "Alice", "age": 3}', tools, false)).toBe(false);
   });
 });

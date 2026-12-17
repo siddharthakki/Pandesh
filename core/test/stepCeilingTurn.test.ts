@@ -79,6 +79,8 @@ describe('a looping agent stops at the step ceiling', () => {
     expect(reply).toMatch(/NOT done/);
     expect(reply).toMatch(/calculate ×\d+/);
     expect(getTaskOutcome(db, att.id)?.status).toBe('partial');
+    // One turn, one turn_unfinished: the ceiling write and the general reason chain must not both record it.
+    expect(events.filter((e) => e.eventType === 'turn_unfinished')).toHaveLength(1);
   }, 60_000);
 
   it('the same call with the same result again and again is stopped before the ceiling (round 2, 2026-12-13)', async () => {

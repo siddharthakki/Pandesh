@@ -257,6 +257,24 @@ describe('Google Tasks', () => {
     expect(completed.verification).toMatchObject({ ok: false });
   });
 
+  it('create with notes: verified when stored, not verified when Google drops or changes them', async () => {
+    const fake = fakeTasks(now);
+    const args = { title: 'Call the plumber', notes: 'Ask about the boiler', due: '2026-12-10', listId: 'L2', listTitle: 'Shopping' };
+    const stored = await createGwsTasksExecutor(tasksConfig(fake.run, now))('google_tasks_create', args, ctx);
+    expect(stored.verification).toMatchObject({ ok: true });
+    expect(JSON.parse(stored.output).task.notes).toBe('Ask about the boiler');
+    for (const lost of [undefined, 'Something else']) {
+      const f = fakeTasks(now);
+      const dropping: typeof f.run = async (input) => {
+        if (input.args[2] === 'insert') { const r = await f.run(input); f.tasks.get('L2')!.at(-1)!.notes = lost; return r; }
+        return f.run(input);
+      };
+      const r = await createGwsTasksExecutor(tasksConfig(dropping, now))('google_tasks_create', args, ctx);
+      expect(r.resultCategory).toBe('google_tasks_create_unverified');
+      expect(r.verification).toMatchObject({ ok: false });
+    }
+  });
+
   it('create refuses bad input before calling Google', async () => {
     const fake = fakeTasks(now);
     const p = await createGwsTasksPrepare(tasksConfig(fake.run, now))('google_tasks_create', { title: 'x', due: 'next week' });

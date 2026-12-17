@@ -823,9 +823,10 @@ async function undoPlanNow(rawArgs: Record<string, unknown>, env: OrganizeEnv): 
       restored,
       verification: verificationSummary(verification, plan.messages.length),
       details: verification,
-      note: verified ? 'Every message was re-read from Gmail and carries its previous labels again.' : 'Some messages could not be verified or no longer exist; say so plainly.',
+      note: verified && !verification.missing.length ? 'Every message was re-read from Gmail and carries its previous labels again.' : 'Some messages could not be verified or no longer exist, so their labels could not be restored; say so plainly.',
     }),
-    verification: labelsReadBack(verification, verified, plan.messages.length),
+    // A message that no longer exists was not restored, so the judge must not see a pass.
+    verification: labelsReadBack(verification, verified && !verification.missing.length, plan.messages.length),
   };
 }
 
