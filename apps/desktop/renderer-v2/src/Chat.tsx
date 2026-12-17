@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { JumpToLatest, useStickToBottom } from './stickToBottom';
 import { MissionDock } from './Missions';
 import { MissionControlPane } from './MissionControlPane';
 import { OutcomeReceipt, TurnReceiptCard } from './OutcomeReceipt';
@@ -349,7 +350,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     if (pendingUser && messages.some((m) => m.role === 'user' && m.content.trim() === pendingUser.trim())) setPendingUser(null);
   }, [messages]);
 
-  useEffect(() => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }, [messages.length, live.text, pendingUser, runningHere, snapshot?.pendingApproval?.approvalId]);
+  // Phase 0: follow new text only while the owner is at the latest; reading earlier, a "Jump to latest" button instead.
+  const follow = useStickToBottom(scroller, [messages.length, live.text, pendingUser, runningHere, snapshot?.pendingApproval?.approvalId], convId);
 
   const loadBrief = async () => {
     try { const b = await api.getAssistantBrief({ external: false }); setBrief(b.home ?? []); } catch { setBrief(null); }
@@ -401,6 +403,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     setNotice(null);
     setDeclined(false);
     setPendingUser(goal);
+    follow.stick();
     setPendingFiles(snapshot?.stagedAttachments ?? []);
     setText('');
     if (textarea.current) textarea.current.style.height = 'auto';
@@ -718,7 +721,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
             </div>
           </div>
         ) : (
-          <div className="transcript" ref={scroller}>
+          <div className="transcript" ref={scroller} onScroll={follow.onScroll}>
             {/* role="log" names the transcript; it is not live itself, so opening a chat does not read out its whole
                 history. Finished replies are announced once by the hidden status line at the top of the chat body. */}
             <div className="transcript-inner" role="log" aria-live="off" aria-label="Conversation">
@@ -803,6 +806,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
               )}
               {notice && <div className={`notice${notice.error ? ' error' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.text}</div>}
             </div>
+            <JumpToLatest show={follow.away} fresh={follow.fresh} onJump={follow.jump} />
           </div>
         )}
 

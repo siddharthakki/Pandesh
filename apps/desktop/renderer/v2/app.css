@@ -1058,3 +1058,9 @@ select option, select optgroup { background-color: var(--menu-bg); color: var(--
 /* Room #395: the item a Stage card or row opened, highlighted for a moment. */
 [data-focus-key].is-focused { outline: 2px solid var(--pulse); outline-offset: 3px; border-radius: 10px; box-shadow: 0 0 0 6px var(--attention-wash); transition: outline-color .3s, box-shadow .3s; }
 .board-gone { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+/* Phase 0: "Jump to latest" in every chat surface; height 0 so it takes no room, sticky at the bottom of the scroller. */
+.jump-latest-wrap { position: sticky; bottom: 12px; height: 0; display: flex; justify-content: center; pointer-events: none; z-index: 3; overflow: visible; flex: 0 0 0; }
+.jump-latest { pointer-events: auto; transform: translateY(-100%); font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--raised); color: var(--ink); box-shadow: var(--shadow); cursor: pointer; }
+.jump-latest:hover { border-color: var(--pulse); }
+.jump-latest:focus-visible { outline: 2px solid var(--pulse); outline-offset: 2px; }
+.jump-latest.fresh { background: var(--pulse); color: var(--on-pulse); border-color: var(--pulse); }

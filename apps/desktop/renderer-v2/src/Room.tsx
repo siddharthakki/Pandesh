@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { JumpToLatest, useStickToBottom } from './stickToBottom';
 import { useFocusTarget, type FocusRequest } from './focusTarget';
 import { api, errorText } from './bridge';
 import { timeOf } from './ui';
@@ -54,8 +55,9 @@ export function Room({ docked = false, onHide, onOpenFull, focus }: { narrow: bo
   const cursor = useRef(0);
   const feed = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
-  const atBottom = useRef(true);
   const alive = useRef(true);
+  // Phase 0: follow new messages only while the reader is at the latest; otherwise a "Jump to latest" button.
+  const follow = useStickToBottom(feed, [messages.length]);
   const pending = useRef<string | null>(null);
 
   const load = async () => {
@@ -76,10 +78,8 @@ export function Room({ docked = false, onHide, onOpenFull, focus }: { narrow: bo
     return () => { alive.current = false; clearInterval(t); off(); };
   }, []);
   // Room #395: a Stage card opens the Room at its message; reading it there stops the feed from jumping to the bottom.
-  useEffect(() => { if (focus) { setTab('chat'); atBottom.current = false; } }, [focus?.n]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (focus) { setTab('chat'); follow.hold(); } }, [focus?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   useFocusTarget(focus, messages.length > 0, () => setError('That message is no longer in the Room. Here is the conversation.'));
-  // Follow new messages only when the reader is already at the bottom.
-  useEffect(() => { const el = feed.current; if (el && atBottom.current) el.scrollTop = el.scrollHeight; }, [messages.length]);
 
   const members = data?.members ?? [];
   const memberOf = (id: string): RoomMember | undefined => members.find((m) => m.id === id);
@@ -99,7 +99,7 @@ export function Room({ docked = false, onHide, onOpenFull, focus }: { narrow: bo
     const clientRequestId = pending.current;
     void act('send', async () => {
       await call('roomPost', { body, clientRequestId, ...(replyTo ? { replyTo: replyTo.id } : {}) });
-      pending.current = null; setDraft(''); setReplyTo(null); atBottom.current = true;
+      pending.current = null; setDraft(''); setReplyTo(null); follow.stick();
     });
   };
   const choose = (m: RoomMember) => {
@@ -169,7 +169,7 @@ export function Room({ docked = false, onHide, onOpenFull, focus }: { narrow: bo
         <section className="room-pane" aria-label="Conversation">
           {!docked && <header>Conversation<span style={{ flex: 1 }} />{data ? `${messages.length} messages` : 'Loading…'}</header>}
           <div className="room-feed" ref={feed} aria-live="polite"
-            onScroll={(e) => { const el = e.currentTarget; atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
+            onScroll={follow.onScroll}>
             {data && messages.length === 0 && (
               <div className="room-empty" style={{ textAlign: 'center', padding: 24 }}>
                 Nobody has said anything yet. Say hello, or ask <b>@claude</b> or <b>@opencode</b> something. ChatGPT joins through its Pandesh connector.
@@ -192,6 +192,7 @@ export function Room({ docked = false, onHide, onOpenFull, focus }: { narrow: bo
                 </div>
               );
             })}
+            <JumpToLatest show={follow.away} fresh={follow.fresh} onJump={follow.jump} />
           </div>
           {(data?.working ?? []).length > 0 && (
             <div className="room-working" role="status" aria-live="polite">
