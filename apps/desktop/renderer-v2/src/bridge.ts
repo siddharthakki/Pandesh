@@ -333,8 +333,20 @@ export interface DesktopApi {
   acknowledgeUpdateResult(): Promise<void>;
   /** The panda avatars found in the owner's private avatar folder (none when it is missing). Absent outside the desktop app. */
   listAvatars?(): Promise<AvatarEntry[]>;
-  /** One panda's GLB bytes by lineup number ("21"), or null. */
-  loadAvatar?(id: string): Promise<Uint8Array | null>;
+  /** One panda's GLB bytes by lineup number ("21"), or null. The desktop panda asks for its own trimmed model. */
+  loadAvatar?(id: string, purpose?: 'stage' | 'companion'): Promise<Uint8Array | null>;
+  /** This window's voice state, so the desktop panda can show listening and speaking. */
+  reportVoiceState?(state: string): Promise<void>;
+  /** The desktop panda's own window (refused from any other window). */
+  companionGetState?(): Promise<CompanionView | null>;
+  companionSetPanel?(open: boolean): Promise<CompanionView>;
+  companionDrag?(dx: number, dy: number): Promise<void>;
+  companionDrop?(): Promise<CompanionView>;
+  companionSetIgnoreMouse?(ignore: boolean): Promise<void>;
+  companionSetBusy?(busy: boolean): Promise<void>;
+  companionMenu?(): Promise<void>;
+  companionOpenMain?(): Promise<void>;
+  onCompanionState?(listener: (view: CompanionView) => void): () => void;
   onEvent(listener: (event: ActivityEvent) => void): () => void;
   /** Free models and provider keys: keys go in, never come back out. */
   getFreeModels(): Promise<FreeModelsState>;
@@ -358,6 +370,12 @@ export interface DesktopApi {
   /** One or more 16 kHz Int16 frames (base64) for the host's wake detector. */
   pushWakeAudio(pcmBase64: string, meta?: WakeCaptureMeta): Promise<{ score: number; detected: boolean; diagnostics?: WakeDiagnostics }>;
   onVoiceEvent?(listener: (event: VoiceEvent) => void): () => void;
+}
+
+/** The desktop panda's window as the host sees it (apps/desktop/src/host/companionWindow.ts). */
+export interface CompanionView {
+  shown: boolean; open: boolean; roam: boolean; walking: boolean; direction: -1 | 0 | 1;
+  layout: { window: { x: number; y: number; width: number; height: number }; panda: { x: number; y: number }; panel: { x: number; y: number; width: number; height: number } | null; side: 'left' | 'right' | null } | null;
 }
 
 /** A panda avatar the host found (apps/desktop/src/host/avatarLibrary.ts). */

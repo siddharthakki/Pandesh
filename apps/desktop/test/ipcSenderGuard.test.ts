@@ -65,4 +65,19 @@ describe('Build 333: only the top frame of a window\'s own entry document may ca
     expect(main.slice(0, main.indexOf('function registerIpc(): void {'))).not.toMatch(/ipcMain\.handle\(/);
     expect(main.match(/electronIpcMain\.handle\(/g)).toHaveLength(1);
   });
+
+  it('the desktop panda window is checked on its own: its live web contents, and only its own entry document', () => {
+    const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');
+    const body = main.slice(main.indexOf('function registerIpc(): void {'));
+    expect(body).toContain('if (companionWin && event.sender === companionWin.webContents) {');
+    expect(body).toContain('trustedIpcSender(event.senderFrame, [companionEntry()])');
+    // It gets that document and nothing else; its own controls refuse every other window.
+    expect(main).toContain("path.join(__dirname, '..', 'renderer', 'v2', 'companion.html')");
+    expect(main).toContain('entryFile: companionEntry()');
+    expect(body).toMatch(/const companionOnly = [\s\S]*if \(!fromCompanion\(event\) \|\| !companion\) return null;/);
+    const companionWindow = fs.readFileSync(path.join(__dirname, '..', 'src', 'host', 'companionWindow.ts'), 'utf8');
+    expect(companionWindow).toContain('await win.loadFile(this.deps.entryFile);');
+    expect(companionWindow.match(/loadFile\(|loadURL\(/g)).toHaveLength(1);
+    expect(companionWindow).toContain("win.webContents.on('will-navigate', (event) => event.preventDefault());");
+  });
 });

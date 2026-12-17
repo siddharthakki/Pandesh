@@ -1,0 +1,41 @@
+/**
+ * The desktop panda's own settings, in `<data dir>/companion.json`: shown or not, where the owner pinned it, roaming.
+ * Anything malformed is ignored field by field (the default applies); writes go through a temp file and a rename.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { Point } from './companionLayout';
+
+export interface CompanionSettings {
+  /** Unset: shown when a companion model exists. */
+  shown?: boolean;
+  pin?: Point;
+  roam?: boolean;
+}
+
+const FILE = 'companion.json';
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 1e6;
+
+export function parseCompanionSettings(raw: unknown): CompanionSettings {
+  const out: CompanionSettings = {};
+  if (!raw || typeof raw !== 'object') return out;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.shown === 'boolean') out.shown = r.shown;
+  if (typeof r.roam === 'boolean') out.roam = r.roam;
+  const pin = r.pin as Record<string, unknown> | undefined;
+  if (pin && finite(pin.x) && finite(pin.y)) out.pin = { x: Math.round(pin.x), y: Math.round(pin.y) };
+  return out;
+}
+
+export function readCompanionSettings(dataDir: string): CompanionSettings {
+  try { return parseCompanionSettings(JSON.parse(fs.readFileSync(path.join(dataDir, FILE), 'utf8'))); } catch { return {}; }
+}
+
+export function writeCompanionSettings(dataDir: string, patch: CompanionSettings): CompanionSettings {
+  const next = { ...readCompanionSettings(dataDir), ...parseCompanionSettings(patch) };
+  const file = path.join(dataDir, FILE);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+  fs.renameSync(tmp, file);
+  return next;
+}
