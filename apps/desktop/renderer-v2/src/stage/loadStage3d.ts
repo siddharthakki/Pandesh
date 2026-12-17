@@ -3,8 +3,10 @@
  * A same-folder script, so the window's CSP (script-src 'self') is unchanged and nothing comes from the network.
  */
 import type { createStageEngine } from './engine/stageEngine';
+import type { createAvatarEngine } from './engine/avatarEngine';
 
-export interface Stage3DModule { createStageEngine: typeof createStageEngine }
+/** The Stage's orb and brain, and (same script) the panda avatar. */
+export interface Stage3DModule { createStageEngine: typeof createStageEngine; createAvatarEngine: typeof createAvatarEngine }
 
 let loading: Promise<Stage3DModule> | null = null;
 

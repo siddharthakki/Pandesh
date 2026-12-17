@@ -48,6 +48,7 @@ import { CredentialVault, defaultCredentialBackend } from './host/credentialVaul
 import { tryElectronSecretBox } from './host/openRouterCredential';
 import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
 import { trustedIpcSender } from './host/ipcSenderGuard';
+import { listAvatars, readAvatar } from './host/avatarLibrary';
 import { installGatewayFetchIfEnabled } from '../../../core/runtime/inference/gatewayOllamaCompat';
 
 /**
@@ -911,6 +912,11 @@ function rendererEntry(): string {
   return path.join(__dirname, '..', 'renderer', 'v2', 'index.html');
 }
 
+/** The pop-out workbench window's own document (loaded with ?mode=popout-workbench). */
+function popoutEntry(): string {
+  return path.join(__dirname, '..', 'renderer', 'index.html');
+}
+
 async function createWindow(): Promise<void> {
   tray = new JarvisTrayController({
     openJarvis: () => showJarvisWindow(),
@@ -1086,13 +1092,14 @@ function sendSnapshot(): void {
 const electronIpcMain = ipcMain;
 
 function registerIpc(): void {
-  // Build 333: every handler below runs only for a call from the top frame of one of Pandesh's own pages (host/ipcSenderGuard.ts).
-  // The local name is kept so each registration still reads ipcMain.handle(...).
-  const rendererRoot = path.join(__dirname, '..', 'renderer');
+  // Build 333: every handler below runs only for a call from the top frame of one of Pandesh's two own windows, showing that
+  // window's own entry document (host/ipcSenderGuard.ts). The local name is kept so each registration still reads ipcMain.handle(...).
   const ipcMain = {
     handle: (channel: string, listener: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown): void => {
       electronIpcMain.handle(channel, (event, ...args) => {
-        if (!trustedIpcSender(event.senderFrame, rendererRoot)) {
+        const entry = window && !window.isDestroyed() && event.sender === window.webContents ? rendererEntry()
+          : popoutWindow && !popoutWindow.isDestroyed() && event.sender === popoutWindow.webContents ? popoutEntry() : null;
+        if (!entry || !trustedIpcSender(event.senderFrame, [entry])) {
           hostLog(`refused an IPC call on ${channel}: it did not come from the top frame of a Pandesh page`);
           throw new Error('not allowed from this page');
         }
@@ -2264,7 +2271,7 @@ function registerIpc(): void {
         summary: 'popout_closed',
       });
     });
-    await popoutWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), {
+    await popoutWindow.loadFile(popoutEntry(), {
       query: { mode: 'popout-workbench' },
     });
     return { poppedOut: true };
@@ -2290,6 +2297,9 @@ function registerIpc(): void {
   });
   ipcMain.handle(DESKTOP_CHANNELS.acknowledgeUpdateResult, () => acknowledgeUpdateResult(dataDir));
   ipcMain.handle(DESKTOP_CHANNELS.startUpdate, (_event, testPackagePath?: string) => startUpdate(testPackagePath));
+  // The panda avatars live in the owner's private folder (PANDESH_AVATAR_DIR); only lineup-named GLB files are read.
+  ipcMain.handle(DESKTOP_CHANNELS.listAvatars, () => listAvatars());
+  ipcMain.handle(DESKTOP_CHANNELS.loadAvatar, (_event, id: unknown) => readAvatar(id));
 }
 
 /** Test hook: an isolated test instance may skip the confirmation dialogs and name its package. Never set in production. */

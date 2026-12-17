@@ -256,6 +256,9 @@ export const DESKTOP_CHANNELS = {
   startUpdate: 'desktop:startUpdate',
   getUpdateStatus: 'desktop:getUpdateStatus',
   acknowledgeUpdateResult: 'desktop:acknowledgeUpdateResult',
+  /** The panda avatars (host/avatarLibrary.ts): the list, and one panda's GLB bytes by lineup number. Never a path. */
+  listAvatars: 'desktop:listAvatars',
+  loadAvatar: 'desktop:loadAvatar',
 } as const;
 
 export interface DesktopUpdateStatus {
