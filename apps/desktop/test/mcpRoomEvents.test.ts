@@ -56,6 +56,27 @@ describe('Build 282: MCP Events for the Pandesh Room', () => {
     await expect(checkCallbackUrl(URL_OK, publicLookup)).resolves.toBe(URL_OK);
   });
 
+  it('Build 333 review: every spelling of a non-public address is refused, only global addresses pass', () => {
+    for (const ip of [
+      '::ffff:127.0.0.1', '::ffff:7f00:1', '0:0:0:0:0:ffff:a00:1', '::1', '0:0:0:0:0:0:0:1', 'fe80::1', 'fc00::1', '2001:db8::1',
+      '2002:7f00:1::1', '64:ff9b::7f00:1', '192.0.2.1', '240.0.0.1', '::', 'ff02::1', '2001::1', '3fff::1', '0.0.0.0', '198.19.0.1', 'not-an-ip', '',
+    ]) expect(nonPublicAddress(ip), ip).toBe(true);
+    for (const ip of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '::ffff:8.8.8.8', '::ffff:808:808']) expect(nonPublicAddress(ip), ip).toBe(false);
+  });
+
+  it('Build 333 review: a host that resolves to a hex-form mapped loopback address is refused, and nothing is fetched', async () => {
+    const fetched: string[] = [];
+    const ev = createRoomEvents({
+      dataDir: dir, core, now: () => Date.now(), audit: () => {}, lookup: async () => [{ address: '::ffff:7f00:1' }],
+      fetchFn: async (url: string) => { fetched.push(url); return { status: 200, text: async () => '' }; },
+      protect: async (p: string) => `none1:${Buffer.from(p).toString('base64')}`,
+      unprotect: async (blobs: string[]) => new Map(blobs.map((b) => [b, Buffer.from(b.slice(6), 'base64').toString()])),
+    });
+    await expect(subscribe(ev)).rejects.toThrow(/public/);
+    expect(fetched).toHaveLength(0);
+    await expect(checkCallbackUrl('https://[::ffff:7f00:1]/x', publicLookup)).rejects.toThrow(/public/);
+  });
+
   it('a new subscription proves the callback with a signed challenge and starts at the current Room cursor', async () => {
     const ev = make();
     const r = await subscribe(ev);

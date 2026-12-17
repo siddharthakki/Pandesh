@@ -61,16 +61,33 @@ export function signature(secrets, id, timestamp, body) {
   return secrets.map((s) => `v1,${crypto.createHmac('sha256', secretKey(s)).update(`${id}.${timestamp}.${body}`).digest('base64')}`).join(' ');
 }
 
-/** True for loopback, private, link-local, CGNAT, multicast and other non-public addresses. */
+/**
+ * Build 333 (review 2026-12-17): address classes come from net.BlockList, which reads every spelling of an address the same way
+ * (so "::ffff:7f00:1" is 127.0.0.1). IPv4: a deny list of the special-purpose ranges. IPv6: an allow list, public only inside
+ * 2000::/3 and outside the special-purpose blocks inside it; an IPv4-mapped address (::ffff:0:0/96) is judged by the IPv4 rules.
+ */
+const V4_NON_PUBLIC = new net.BlockList();
+for (const [net4, bits] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24],
+  ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24],
+  ['224.0.0.0', 4], ['240.0.0.0', 4],
+]) V4_NON_PUBLIC.addSubnet(net4, bits, 'ipv4');
+const V6_MAPPED = new net.BlockList(); V6_MAPPED.addSubnet('::ffff:0:0', 96, 'ipv6');
+const V6_GLOBAL = new net.BlockList(); V6_GLOBAL.addSubnet('2000::', 3, 'ipv6');
+const V6_SPECIAL = new net.BlockList();
+for (const [net6, bits] of [['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20]]) V6_SPECIAL.addSubnet(net6, bits, 'ipv6');
+
+/** True (refuse) for anything that is not a well-formed, globally reachable address. */
 export function nonPublicAddress(ip) {
-  if (/^::ffff:/i.test(ip)) ip = ip.slice(7);
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168) || (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19)) || a >= 224;
+  const family = net.isIP(typeof ip === 'string' ? ip : '');
+  if (!family) return true;
+  try {
+    if (family === 4) return V4_NON_PUBLIC.check(ip, 'ipv4');
+    if (V6_MAPPED.check(ip, 'ipv6')) return V4_NON_PUBLIC.check(ip, 'ipv6');
+    return !V6_GLOBAL.check(ip, 'ipv6') || V6_SPECIAL.check(ip, 'ipv6');
+  } catch {
+    return true;
   }
-  const v = ip.toLowerCase();
-  return v === '::' || v === '::1' || /^f[cd]/.test(v) || /^fe[89ab]/.test(v) || /^ff/.test(v) || v.startsWith('2001:db8');
 }
 
 /** The callback must be https on a host whose every address is public (the docs' rule; it also keeps the gateway off the LAN). */
