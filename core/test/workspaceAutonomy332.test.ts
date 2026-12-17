@@ -112,3 +112,41 @@ describe('item D: a command\'s output keeps the general tool-result tail', () =>
     expect(tailWithNotice(out)).toBe(out);
   });
 });
+
+describe('Room #347: a command that is only decided when it runs keeps the approval path', () => {
+  const unclear = [
+    '& $tool notes.txt',
+    '$c = "del"; & $c notes.txt',
+    '%TOOL% notes.txt',
+    'cmd /c %X% notes.txt',
+    'for %f in (*.txt) do %f',
+    'iex "del notes.txt"',
+    'Invoke-Expression $line',
+    'echo del notes.txt | cmd',
+    'type run.txt | powershell -',
+    'powershell -enc ZABlAGwAIAB4AA==',
+    'pwsh -e ZABlAGwAIAB4AA==',
+    'echo $(cat cmd.txt)',
+    'node build.js && `cat next.txt`',
+    'eval "$CMD"',
+    'bash -c "$CMD"',
+  ];
+  for (const command of unclear) {
+    it(`asks: ${command}`, () => { expect(esc(command)).toMatch(/only decided when it runs/); });
+  }
+  it('a literal command with ordinary or variable arguments does not ask', () => {
+    for (const command of [
+      'npm run format',
+      'prettier --format json src',
+      'node tools/report.js --format table',
+      'npm run eval',
+      'echo $env:PATH',
+      'npm test -- %NAME%',
+      "$env:CI='1'; npm test",
+      '$x = 5',
+      'powershell -ExecutionPolicy Bypass -File build.ps1',
+      'node -e "console.log(1)"',
+      'python -m pytest tests | findstr passed',
+    ]) expect(esc(command), command).toBeNull();
+  });
+});

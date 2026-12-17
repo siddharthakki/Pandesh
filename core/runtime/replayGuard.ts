@@ -236,14 +236,27 @@ export function replayRefusal(twin: PriorTwin, toolName: string): string {
  *   'in_place'  the file already holds exactly this content: writing again changes nothing (treated as done)
  *   'differs'   the file is missing or holds other content: the earlier write did not (fully) happen or was changed since
  */
-export function reconcileFileWrite(args: Record<string, unknown>, workspaceRoot: string | null): 'in_place' | 'differs' | 'unverifiable' {
+/**
+ * What the disk says about a file write that may or may not have happened:
+ *   in_place       the content asked for is there: done
+ *   missing        the file is not there: a whole-file write did not happen and may run
+ *   differs        an anchored change is still to do (the old text is there exactly once): may run
+ *   other_content  a whole-file write, and the file exists with OTHER content. Core cannot tell an interrupted write that never
+ *                  started from a file the person edited afterwards, so it is never overwritten on its own (review 2026-12-17).
+ *   unverifiable   Core cannot tell
+ */
+export type FileWriteState = 'in_place' | 'missing' | 'differs' | 'other_content' | 'unverifiable';
+/** The states in which a write recorded as "started, outcome unknown" certainly did not happen, so it may run. */
+export const fileWriteNotDone = (state: FileWriteState): boolean => state === 'missing' || state === 'differs';
+
+export function reconcileFileWrite(args: Record<string, unknown>, workspaceRoot: string | null): FileWriteState {
   const raw = typeof args.filePath === 'string' ? args.filePath : typeof args.path === 'string' ? args.path : '';
   const anchored = typeof args.find === 'string' && typeof args.replace === 'string';
   if (!raw || (typeof args.content !== 'string' && !anchored)) return 'unverifiable';
   try {
     const full = path.isAbsolute(raw) ? path.resolve(raw) : (workspaceRoot ? path.resolve(workspaceRoot, raw) : null);
     if (!full) return 'unverifiable';
-    if (!fs.existsSync(full)) return 'differs';
+    if (!fs.existsSync(full)) return 'missing';
     const have = fs.readFileSync(full, 'utf8');
     const norm = (t: string) => t.replace(/\r\n/g, '\n');
     // Build 326: an anchored change (find/replace). Done when the new text is there and the old text is gone; still to do
@@ -257,7 +270,7 @@ export function reconcileFileWrite(args: Record<string, unknown>, workspaceRoot:
       if (finds === 1 && (replace === '' || !text.includes(replace) || find.includes(replace))) return 'differs';
       return 'unverifiable';
     }
-    return have === args.content || norm(have) === norm(String(args.content)) ? 'in_place' : 'differs';
+    return have === args.content || norm(have) === norm(String(args.content)) ? 'in_place' : 'other_content';
   } catch { return 'unverifiable'; }
 }
 

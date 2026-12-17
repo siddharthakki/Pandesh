@@ -1938,6 +1938,14 @@ CREATE INDEX IF NOT EXISTS idx_routine_write_grant_uses_attempt ON routine_write
 CREATE INDEX IF NOT EXISTS idx_routine_write_grant_uses_grant ON routine_write_grant_uses(grantId);
 `;
 
+const MIGRATION_61_MISSION_FILE_GRANT = `
+ALTER TABLE missions ADD COLUMN fileGrantApprovalId TEXT;
+ALTER TABLE missions ADD COLUMN fileGrantFolder TEXT;
+ALTER TABLE missions ADD COLUMN fileGrantExpiresAt TEXT;
+ALTER TABLE missions ADD COLUMN fileGrantRevokedAt TEXT;
+ALTER TABLE missions ADD COLUMN autoResumes INTEGER NOT NULL DEFAULT 0;
+`;
+
 const MIGRATION_53_MISSIONS = `
 CREATE TABLE IF NOT EXISTS missions (
   id TEXT PRIMARY KEY,
@@ -2046,6 +2054,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 58, description: 'Attempt receipts: one judged record per attempt (completion, correctness, scope, honesty; VERIFIED..OUT_OF_SCOPE), written with the reply', sql: MIGRATION_58_ATTEMPT_RECEIPTS },
   { version: 59, description: 'Model selection service: default, per-conversation and per-task model rows with a previous-model history (one authority for voice, header, tray, chat, settings)', sql: MIGRATION_59_MODEL_SELECTION },
   { version: 60, description: 'Skill outcome ledger: which skill was used in which attempt and how the turn ended (one row per skill and attempt)', sql: MIGRATION_60_SKILL_USES },
+  { version: 61, description: 'Mission file permission: one approval for file work inside the mission folder (approval, frozen folder, expiry, revocation) and a count of automatic resumes after a restart', sql: MIGRATION_61_MISSION_FILE_GRANT },
 ];
 
 

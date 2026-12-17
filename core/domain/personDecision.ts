@@ -1,3 +1,4 @@
+import type { CoreDatabase } from '../db/connection';
 import { CoreError } from './errors';
 
 /**
@@ -12,6 +13,15 @@ export function assertPersonDecision(hostVerified: boolean | undefined, what: st
   if (hostVerified !== true) {
     throw new CoreError('forbidden', `${what} needs a person in the Pandesh app (or on the paired phone through it). This request did not come from the app, so nothing was changed.`, { reason: 'person_decision_required' });
   }
+}
+
+/** The approval was decided by a person in the app (host-verified), not by Core under a grant and not by an API client. */
+export function approvalDecidedByPerson(db: CoreDatabase, approvalId: string): boolean {
+  const row = db.get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM runtime_events WHERE entityId = ? AND eventType = 'approval_resolved' AND json_extract(metadata, '$.resolution') = 'approved' AND json_extract(metadata, '$.hostVerified') = 1`,
+    [approvalId],
+  );
+  return (row?.n ?? 0) > 0;
 }
 
 /** Actors the API records for a verified person device (the principal ids of the host and operator transports). */

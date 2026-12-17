@@ -3,7 +3,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { canonicalPath, normalizeArgs, argsHash, reconcileFileWrite, reconcileOwnAction, findPriorTwin, replayRefusal, ONCE_PER_TURN_TOOLS } from '../runtime/replayGuard';
+import { canonicalPath, normalizeArgs, argsHash, fileWriteNotDone, reconcileFileWrite, reconcileOwnAction, findPriorTwin, replayRefusal, ONCE_PER_TURN_TOOLS } from '../runtime/replayGuard';
 import { REFUSED_PATTERN } from '../runtime/turnOutcome';
 import { openDatabase } from '../db/connection';
 import { runMigrations } from '../db/migrations';
@@ -62,10 +62,16 @@ describe('large arguments', () => {
 describe('reconciling a file write against the disk', () => {
   it('in place, differs, unverifiable', () => {
     const ws = path.join(dir, 'ws'); fs.mkdirSync(ws);
-    expect(reconcileFileWrite({ filePath: 'a.txt', content: 'a' }, ws)).toBe('differs');
+    expect(reconcileFileWrite({ filePath: 'a.txt', content: 'a' }, ws)).toBe('missing');
     fs.writeFileSync(path.join(ws, 'a.txt'), 'a\r\n');
     expect(reconcileFileWrite({ filePath: 'a.txt', content: 'a\n' }, ws)).toBe('in_place');
-    expect(reconcileFileWrite({ filePath: 'a.txt', content: 'b' }, ws)).toBe('differs');
+    // The file exists with other content (for example edited by the person after an interrupted write): never "not done".
+    expect(reconcileFileWrite({ filePath: 'a.txt', content: 'b' }, ws)).toBe('other_content');
+    expect(fileWriteNotDone('other_content')).toBe(false);
+    expect(fileWriteNotDone('unverifiable')).toBe(false);
+    expect(fileWriteNotDone('in_place')).toBe(false);
+    expect(fileWriteNotDone('missing')).toBe(true);
+    expect(fileWriteNotDone('differs')).toBe(true);
     expect(reconcileFileWrite({ filePath: 'a.txt', content: 'a\n' }, null)).toBe('unverifiable');
     expect(reconcileFileWrite({ filePath: 'a.txt' }, ws)).toBe('unverifiable');
   });

@@ -101,7 +101,7 @@ import { createHouseholdCapabilityAdapter } from './runtime/householdCapability'
 import { createMediaProductionAdapter } from './runtime/mediaProduction';
 import { createBlenderCapabilityAdapter } from './runtime/blenderCapability';
 import { createWindowsControlsCapabilityAdapter } from './runtime/windowsControls';
-import { interruptRunningMissionsOnBoot } from './domain/missions';
+import { interruptRunningMissionsOnBoot, missionsToResumeOnBoot, reopenMission } from './domain/missions';
 import { createWorkshopCapabilityAdapter } from './runtime/workshopCapability';
 import { activeCompanionDeviceCount } from './domain/companionSync';
 import { listHouseholdRoutines } from './domain/householdRoutines';
@@ -683,6 +683,14 @@ async function main(): Promise<void> {
   try { const stopped = interruptRunningMissionsOnBoot(db); if (stopped.length) redactedLog(`boot reconciliation: ${stopped.length} mission(s) were running at shutdown and are now marked interrupted`); } catch { /* a database from before missions */ }
   // Only now: the scheduler, the background, bridge, dev-story and follow-up loops, cancellation recovery, and every route.
   api.startLoops();
+  // Build 333: a mission a restart interrupted continues on its own, once, when the person approved it for unattended file
+  // work (missionsToResumeOnBoot). Bounded: the count is written with the reopening, so a second start finds nothing to do.
+  try {
+    for (const id of missionsToResumeOnBoot(db)) {
+      try { reopenMission(db, id, { automatic: true }); api.executor.missions().start(id); redactedLog(`boot reconciliation: mission ${id} continues from its first unfinished step (automatic, once)`); }
+      catch (err) { redactedLog(`boot reconciliation: mission ${id} was not continued: ${err instanceof Error ? err.message : String(err)}`); }
+    }
+  } catch { /* a database from before missions */ }
 
   // Reap host browsers left behind when a previous Core process crashed. Uses
   // the existing browser lifecycle (process records + killProcessTree) so a
