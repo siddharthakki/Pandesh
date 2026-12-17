@@ -17,7 +17,7 @@
 import type { CoreDatabase } from '../db/connection';
 import { nowIso } from './ids';
 import { recordRuntimeEvent } from './runtimeEvents';
-import { isPersonActor } from './personDecision';
+import { isPersonActor, approvalDecidedByPerson } from './personDecision';
 import { listStandingAuthorizations, revokeStandingAuthorization, setConversationPermissionMode, isActive } from './permissionModes';
 import { isTerminalAttemptStatus } from './attemptTransitions';
 import type { AttemptStatus } from '../shared/wireTypes';
@@ -29,14 +29,7 @@ const TEST_FIXTURE_ACTOR = 'test:fixture';
 
 export interface ProvenanceSweep { connectorPermissions: string[]; autoChats: string[]; standingAuthorizations: string[]; missionAuthorizations: string[] }
 
-/** The approval behind an authorization was decided by a person in the app (host-verified). */
-function approvalByPerson(db: CoreDatabase, approvalId: string): boolean {
-  const row = db.get<{ n: number }>(
-    `SELECT COUNT(*) AS n FROM runtime_events WHERE entityId = ? AND eventType = 'approval_resolved' AND json_extract(metadata, '$.resolution') = 'approved' AND json_extract(metadata, '$.hostVerified') = 1`,
-    [approvalId],
-  );
-  return (row?.n ?? 0) > 0;
-}
+const approvalByPerson = approvalDecidedByPerson;
 
 export function retireUnprovenGrants(db: CoreDatabase): ProvenanceSweep {
   const out: ProvenanceSweep = { connectorPermissions: [], autoChats: [], standingAuthorizations: [], missionAuthorizations: [] };

@@ -25,7 +25,7 @@ import { newId, nowIso } from './ids';
 import { recordRuntimeEvent } from './runtimeEvents';
 import { getAttemptContext } from './attemptContext';
 import { classifyPrivacy } from './operatorPlan';
-import { assertPersonDecision } from './personDecision';
+import { assertPersonDecision, approvalDecidedByPerson } from './personDecision';
 import { isNonMutatingShellCommand } from './mutationPolicy';
 
 export type PermissionMode = 'ask' | 'auto' | 'plan';
@@ -52,7 +52,9 @@ export const AUTHORIZATION_CATEGORIES = {
 } as const;
 /** Build 262 grants that are not ticked per conversation: Auto on one folder, and read-only search of this PC. */
 export type FolderScopedCategory = 'folder_auto' | 'read_pc';
-export type AuthorizationCategory = keyof typeof AUTHORIZATION_CATEGORIES | FolderScopedCategory;
+export type AuthorizationCategory = keyof typeof AUTHORIZATION_CATEGORIES | FolderScopedCategory | typeof MISSION_FILES_CATEGORY;
+/** One approval at mission start for file work inside the mission's folder (stored on the mission record, not a standing authorization). */
+export const MISSION_FILES_CATEGORY = 'mission_files';
 
 /** The only windows desktop control can be granted for: dedicated test windows, named exactly. */
 export const DESKTOP_TEST_WINDOW_TITLE = /^PandeshTest[A-Za-z0-9 .-]{0,29}$/;
@@ -557,6 +559,69 @@ export const FOLDER_AUTO_TOOLS: ReadonlySet<string> = new Set([
   'run_command', 'run_checks', 'workspace_validation', 'inspect_page', 'propose_file_change', 'propose_text_edit', 'file_modification',
 ]);
 
+/**
+ * What a mission's file permission covers: the Auto folder's file tools and nothing that runs a program. Commands
+ * (run_command, run_checks, workspace_validation) and page inspection keep their own approval path until the runner can
+ * hold a command inside the folder.
+ */
+export const MISSION_FILE_TOOLS: ReadonlySet<string> = new Set([
+  'authorize_mission', 'write_file', 'move_file', 'copy_file', 'pdf_merge', 'pdf_extract_pages', 'pdf_annotate',
+  'propose_file_change', 'propose_text_edit', 'file_modification',
+]);
+
+export interface MissionFileGrant { missionId: string; approvalId: string; folder: string; expiresAt: string }
+
+/**
+ * The file permission of the mission this attempt is a step of, if it is in force right now. Every fact is read from Core's own
+ * records at the moment of the call, never from the caller:
+ *   - the attempt is the CURRENT child of a step that is running, in a mission that is running and not being cancelled;
+ *   - the mission carries an approval a person gave in the app (host-verified), still recorded as approved;
+ *   - the permission has not been revoked (a mission that ends, fails or is cancelled revokes it) and has not expired;
+ *   - the folder frozen at approval still resolves to the same real folder (moved or re-pointed: covers nothing).
+ * A step's child of an interrupted mission gets nothing until the mission is running again.
+ */
+export function missionFileGrantFor(db: CoreDatabase, attemptIds: Array<string | null | undefined>, nowMs = Date.now()): MissionFileGrant | null {
+  for (const attemptId of attemptIds) {
+    if (!attemptId) continue;
+    let row: { id: string; fileGrantApprovalId: string | null; fileGrantFolder: string | null; fileGrantExpiresAt: string | null } | undefined;
+    try {
+      row = db.get(
+        `SELECT m.id, m.fileGrantApprovalId, m.fileGrantFolder, m.fileGrantExpiresAt FROM mission_steps s JOIN missions m ON m.id = s.missionId
+         WHERE s.childAttemptId = ? AND s.status = 'running' AND m.status = 'running' AND m.cancelRequestedAt IS NULL AND m.fileGrantRevokedAt IS NULL`,
+        [attemptId],
+      );
+    } catch { return null; } // a database from before missions
+    if (!row?.fileGrantApprovalId || !row.fileGrantFolder || !row.fileGrantExpiresAt) continue;
+    const expires = Date.parse(row.fileGrantExpiresAt);
+    if (!Number.isFinite(expires) || expires <= nowMs) continue;
+    const approval = db.get<{ status: string }>('SELECT status FROM approvals WHERE id = ?', [row.fileGrantApprovalId]);
+    if (approval?.status !== 'approved' || !approvalDecidedByPerson(db, row.fileGrantApprovalId)) continue;
+    const real = canonicalDir(row.fileGrantFolder);
+    if (!real || real.toLowerCase() !== row.fileGrantFolder.toLowerCase()) continue;
+    return { missionId: row.id, approvalId: row.fileGrantApprovalId, folder: row.fileGrantFolder, expiresAt: row.fileGrantExpiresAt };
+  }
+  return null;
+}
+
+/** The real folder a mission's file permission is frozen on, or null when the folder does not exist. */
+export function missionGrantFolder(folder: string): string | null {
+  return canonicalDir(folder);
+}
+
+function decideMissionFiles(db: CoreDatabase, mode: PermissionMode, input: { attemptIds: Array<string | null | undefined>; toolName: string; arguments: Record<string, unknown>; workspaceRoot?: string | null }, nowMs: number): PermissionDecision | null {
+  if (!MISSION_FILE_TOOLS.has(input.toolName)) return null;
+  const args = input.arguments ?? {};
+  if (args.alwaysAsk === true) return null;
+  const grant = missionFileGrantFor(db, input.attemptIds, nowMs);
+  if (!grant) return null;
+  const root = input.workspaceRoot || (typeof args.workspaceRoot === 'string' ? args.workspaceRoot : null);
+  const where = [args.workingDirectory, args.workspacePath].find((d): d is string => typeof d === 'string' && Boolean(d)) ?? root;
+  if (!where || !path.isAbsolute(where)) return null;
+  const folder = grant.folder.toLowerCase();
+  if (!namedPaths(args, where).map(canonicalPathSpelling).every((p) => underPath(p, folder))) return null;
+  return { decision: 'auto_authorize', mode, authorizationId: grant.approvalId, category: MISSION_FILES_CATEGORY, reason: `file work inside ${grant.folder}, which you approved once for mission ${grant.missionId} (${grant.approvalId}), until it ends or ${grant.expiresAt}` };
+}
+
 /** Flags that send an install somewhere other than this folder's own environment (global, per-user, another prefix, target or directory). */
 const INSTALL_ELSEWHERE_FLAG = /^(?:-g|--global|--location(?:=.*)?|--prefix(?:=.*)?|--cwd(?:=.*)?|-C|--dir(?:=.*)?|--user|--target(?:=.*)?|-t|--root(?:=.*)?|--system|--python(?:=.*)?|--break-system-packages)$/i;
 const NODE_INSTALL = /^(?:npm|pnpm|yarn)\s+(?:install|i|add|ci)(?:\s|$)/i;
@@ -685,6 +750,43 @@ function verbInCommandPosition(command: string, verbs: RegExp): boolean {
   return false;
 }
 
+/** A word whose value only exists when the line runs: $x, ${x}, $env:X, %X%, !X!, %%f, %f. */
+const RUNTIME_WORD = /^[@"'`(]*(?:\$|%|![A-Za-z_])/;
+
+/**
+ * Whether the text cannot say which command will run or what it will do (Room #347): the classifier above reads literal words, so
+ * it has no answer for these and must not let them pass as harmless arguments. Such a command keeps the ordinary approval path.
+ *   - text that is built and then run: Invoke-Expression/iex, eval, an encoded PowerShell command, $( ... ) and `...` substitution
+ *   - a command line read from a pipe: ... | cmd, | powershell, | sh, | bash
+ *   - a command word that is a variable: & $tool x, %TOOL% x, and any variable word after a wrapper (cmd /c %X%, for ... do %f)
+ * An assignment ($x = 1, $env:CI='1') and a variable used as an ARGUMENT of a literal command (echo $x, npm test -- %NAME%) are clear.
+ * This is not containment: a script the command starts can still do anything its own code says; that is the runner's job.
+ */
+export function commandIdentityUnclear(command: string): boolean {
+  if (verbInCommandPosition(command, /^(?:iex|invoke-expression|eval)$/)) return true;
+  if (/\b(?:powershell|pwsh)(?:\.exe)?\b[^|;&\n]*\s-e(?:c|nc\w*)?\s/i.test(command)) return true;
+  if (/\$\(|`[^`\n]+`/.test(command)) return true;
+  if (/\|\s*(?:cmd|powershell|pwsh|bash|sh|wsl)(?:\.exe)?(?![\w.-])/i.test(command)) return true;
+  for (const seg of command.split(/[;&|\n(){}]+/)) {
+    const tokens = seg.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    let first = true;
+    let all = false;
+    for (let i = 0; i < tokens.length; i++) {
+      if (all) { if (tokens[i].split(/\s+/).some((w) => RUNTIME_WORD.test(w))) return true; continue; }
+      if (COMMAND_WRAPPERS.has(commandName(tokens[i]))) { all = true; continue; }
+      if (!first) continue;
+      if (/^\d*[<>]/.test(tokens[i])) { if (/^\d*[<>]+$/.test(tokens[i])) i++; continue; }
+      if (/^[A-Za-z_]\w*=/.test(tokens[i])) continue;
+      if (RUNTIME_WORD.test(tokens[i])) {
+        if (/^\$[\w:{}.]+=/.test(tokens[i]) || /^[+\-*/]?=$/.test(tokens[i + 1] ?? '') || /^=/.test(tokens[i + 1] ?? '')) break; // an assignment, not a command
+        return true;
+      }
+      first = false;
+    }
+  }
+  return false;
+}
+
 /**
  * What an Auto folder still asks about (owner rule: installs, network, sending, money, cloud always ask; deletes are permanent here).
  * Exception (B-17): a package install that lands inside the folder's own environment is covered; where is the folder the command runs in.
@@ -694,6 +796,7 @@ export function folderAutoEscalation(args: Record<string, unknown>, where?: stri
   const rawCommand = typeof args.command === 'string' ? args.command : Array.isArray(args.command) ? args.command.map(String).join(' ') : '';
   if (!rawCommand) return null;
   const command = withoutLocalInstalls(rawCommand, where);
+  if (commandIdentityUnclear(rawCommand)) return 'which command runs is only decided when it runs: this asks, even in an Auto folder';
   if (/\b(?:git\s+(?:push|remote|fetch|pull|clone)|npm\s+(?:publish|install|i|ci|uninstall|add)|pnpm\s+(?:add|install|i)|yarn\s+(?:add|install)|pip3?\s+install|uv\s+(?:add|pip)|winget|choco|curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer|ssh|scp|shutdown|restart-computer|stop-computer|reg\s+(?:add|delete|import)|set-itemproperty|new-itemproperty|schtasks|sc\s+(?:create|delete|config))\b/i.test(command) || verbInCommandPosition(command, FORMAT_VERB)) {
     return 'installs, network and system commands always ask, even in an Auto folder';
   }
@@ -968,6 +1071,7 @@ export const ALWAYS_ASKS_PHRASES: readonly string[] = [
 const CATEGORY_SHORT_NAMES: Record<AuthorizationCategory, string> = {
   folder_auto: 'everything inside an Auto folder',
   read_pc: 'read-only search of this PC',
+  mission_files: 'file work inside a mission\'s own folder',
   workspace_read_commands: 'read-only workspace commands',
   workspace_validation: 'the pinned validation scripts',
   workspace_git_commit: 'git add/commit in the workspace',
@@ -1105,6 +1209,9 @@ export function decidePermission(db: CoreDatabase, input: {
   // Build 262: an Auto folder or "search this PC" (person's choice, frozen at turn start) covers its own scope in Ask or Auto.
   const scoped = decideFolderScoped(db, permission, input, input.nowMs ?? Date.now());
   if (scoped) return scoped;
+  // Build 333: a mission's one approval for file work in its own folder (never a command), in Ask or Auto.
+  const missionFiles = decideMissionFiles(db, mode, input, input.nowMs ?? Date.now());
+  if (missionFiles) return missionFiles;
   if (mode !== 'auto') return { decision: 'review', mode, reason: 'Ask mode: this needs your approval' };
   const escalate = alwaysEscalateReason(input.toolName, input.arguments);
   if (escalate) return { decision: 'review', mode, reason: escalate };

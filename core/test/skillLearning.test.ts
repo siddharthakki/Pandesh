@@ -72,7 +72,7 @@ afterEach(() => { db.close(); resetSkillCache(); fs.rmSync(dir, { recursive: tru
 
 describe('migration 60', () => {
   it('creates the outcome ledger with one row per skill and attempt', () => {
-    expect(LATEST_SCHEMA_VERSION).toBe(60);
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(60);
     expect(db.get<{ n: number }>("SELECT count(*) AS n FROM sqlite_master WHERE name = 'skill_uses'")?.n).toBe(1);
     expect(db.all<{ name: string; pk: number }>('PRAGMA table_info(skill_uses)').filter((c) => c.pk > 0).map((c) => c.name).sort()).toEqual(['attemptId', 'skillId']);
   });

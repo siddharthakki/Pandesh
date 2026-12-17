@@ -138,7 +138,7 @@ import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
-import { findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
+import { fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
@@ -6188,6 +6188,13 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
             if (decision.outcome !== 'approved') return { ok: false, text: describeUnansweredApproval(decision) };
             return { ok: true, approvalId: decision.approvalId ?? null };
           },
+          askFiles: async (cardText, folder) => {
+            const decision = await requestToolApproval({ toolName: 'mission_start', cardText, workspaceRoot: folder });
+            if (decision.outcome !== 'approved') return { ok: false, text: describeUnansweredApproval(decision) };
+            return { ok: true, approvalId: decision.approvalId ?? null };
+          },
+          // No card where it would change nothing: an Auto folder already covers the folder, or the folder is read-only.
+          fileGrantUseful: (folder) => frozenWorkspaceAccess(db, [attemptId]) !== 'read' && !workspaceInFrozenAutoFolder(db, [attemptId], folder),
           record: (eventType, metadata) => { if (eventType === 'mission_created' || eventType === 'mission_continued') missionStartedThisTurn = true; safeRecordRuntimeEvent(db, broadcaster, attemptId, eventType, metadata, actor); },
           knownToolNames: () => [...new Set([...tools.map((t) => t.name), ...(delegation.missions?.knownToolNames?.() ?? [])])],
           forceReview: asksForIndependentCheck(ctx.currentMessage ?? requestText),
@@ -7758,7 +7765,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             // disk = done, whatever the journal says or however the path was spelled; missing or different = not done.
             const state = reconcileFileWrite(args, selectedWorkspace ?? null);
             if (state === 'in_place') { inPlace = true; twin = twin ?? { kind: 'done', invocationId: '', attemptId: '', at: '', resultExcerpt: '' }; }
-            else if (state === 'differs' && twin?.kind === 'unknown') twin = null; // started, never confirmed, and the file is not there: it did not happen
+            // Started, never confirmed, and the file is not there (or the anchored old text still is): it did not happen.
+            // A file that exists with other content stays refused: it may be the person's own edit after the stop.
+            else if (fileWriteNotDone(state) && twin?.kind === 'unknown') twin = null;
             // A recorded success whose file has changed since stays blocked: rewriting could destroy a later edit.
           }
           // Core's own stores (reminders, notes, promises, routines) settle an unknown outcome by looking: the record is there (done) or it

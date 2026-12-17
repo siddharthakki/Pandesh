@@ -49,8 +49,11 @@ describe('migrations on a new and on an existing database', () => {
     // The tables the last migration creates (their indexes go with them), read from its SQL rather than named here,
     // so the test follows whichever migration is last.
     const created = [...last.sql.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/gi)].map((m) => m[1]);
-    expect(created.length).toBeGreaterThan(0);
+    // ... and the columns it adds to an existing table (migration 61 adds columns only).
+    const added = [...last.sql.matchAll(/ALTER TABLE (\w+) ADD COLUMN (\w+)/gi)].map((m) => [m[1], m[2]]);
+    expect(created.length + added.length).toBeGreaterThan(0);
     for (const t of created) db.exec(`DROP TABLE IF EXISTS ${t};`);
+    for (const [t, c] of added) db.exec(`ALTER TABLE ${t} DROP COLUMN ${c};`);
     db.run('DELETE FROM schema_migrations WHERE version = ?', [last.version]);
     // Version numbers may have gaps (59 belongs to another branch): the previous schema is the migration before the last one.
     expect(appliedSchemaVersion(db)).toBe(MIGRATIONS[MIGRATIONS.length - 2].version);

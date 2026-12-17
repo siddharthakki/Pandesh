@@ -15,8 +15,9 @@ import type { CoreDatabase } from '../db/connection';
 import { getAgentDefinition, listAgentDefinitions } from '../domain/agents';
 import {
   createMission, findMission, getMission, listMissions, reopenMission, requestMissionCancel, similarFinishedMissions,
-  RESUMABLE_MISSION_STATUSES, type Mission, type MissionStepInput,
+  MISSION_FILE_GRANT_HOURS, RESUMABLE_MISSION_STATUSES, type Mission, type MissionStepInput,
 } from '../domain/missions';
+import { missionGrantFolder } from '../domain/permissionModes';
 
 /**
  * The specialists a mission can use, read from the agent definitions (built-in, overridden or custom): no list is kept
@@ -70,6 +71,12 @@ export interface MissionToolDeps {
   checkStep: (agentId: string, brief: string) => string | null;
   /** One approval card; resolves to the approval id, or a refusal text for the model. */
   askInternet: (card: string, agents: string[]) => Promise<{ ok: true; approvalId: string | null } | { ok: false; text: string }>;
+  /**
+   * Build 333: one card for the mission's file work in its folder. Absent, or fileGrantUseful false (an Auto folder already
+   * covers the folder, or the folder is read-only): no card, and the steps ask as they did before.
+   */
+  askFiles?: (card: string, folder: string) => Promise<{ ok: true; approvalId: string | null } | { ok: false; text: string }>;
+  fileGrantUseful?: (folder: string) => boolean;
   record: (eventType: string, metadata: Record<string, unknown>) => void;
   /** Tool names that exist in this turn's build, for specialist readiness. */
   knownToolNames?: () => string[];
@@ -272,23 +279,39 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       }
       const online = [...new Set(steps.filter((s) => usable.get(s.agentId)!.egress !== 'none').map((s) => usable.get(s.agentId)!.name))];
       let egressApprovalId: string | null = null;
+      const ownFolder = deps.workspaceRoot ? null : createMissionFolder(objective, deps.missionsRoot);
+      const dropOwnFolder = () => { if (ownFolder) { try { fs.rmdirSync(ownFolder); } catch { /* not empty or gone */ } } };
+      // One approval for the mission instead of one per step: file work inside the mission's own folder. The folder is
+      // frozen as its real path; commands, installs and anything outside it keep asking.
+      const missionFolder = deps.workspaceRoot ?? ownFolder;
+      const grantFolder = missionFolder && path.isAbsolute(missionFolder) ? missionGrantFolder(missionFolder) : null;
+      // A whole drive or the whole home folder is not "the mission's folder": no blanket permission there, the steps keep asking.
+      const tooBroad = Boolean(grantFolder) && (path.parse(grantFolder!).root.toLowerCase() === grantFolder!.toLowerCase() || grantFolder!.toLowerCase() === os.homedir().toLowerCase());
+      const wantsFiles = Boolean(grantFolder && !tooBroad && deps.askFiles && steps.some((s) => s.kind === 'work') && (deps.fileGrantUseful?.(grantFolder) ?? true));
+      const filesLine = `Its agents may create and change files inside ${grantFolder} without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Still asked each time: anything outside this folder, running commands and installs.`;
+      let fileApprovalId: string | null = null;
       if (online.length) {
-        const asked = await deps.askInternet(`Pandesh wants to start a background mission: "${objective.slice(0, 200)}". In it, the ${online.join(' and ')} agent${online.length > 1 ? 's' : ''} may use the internet (public searches and public pages; nothing private is sent).`, online);
-        if (!asked.ok) return text(asked.text, true);
+        const asked = await deps.askInternet(`Pandesh wants to start a background mission: "${objective.slice(0, 200)}". In it, the ${online.join(' and ')} agent${online.length > 1 ? 's' : ''} may use the internet (public searches and public pages; nothing private is sent).${wantsFiles ? `\n${filesLine}` : ''}`, online);
+        if (!asked.ok) { dropOwnFolder(); return text(asked.text, true); }
         egressApprovalId = asked.approvalId;
+        if (wantsFiles) fileApprovalId = asked.approvalId;
+      } else if (wantsFiles) {
+        const asked = await deps.askFiles!(`Pandesh wants to start a background mission: "${objective.slice(0, 200)}".\n${filesLine}`, grantFolder!);
+        if (!asked.ok) { dropOwnFolder(); return text(asked.text, true); }
+        fileApprovalId = asked.approvalId;
       }
       let mission: Mission;
-      const ownFolder = deps.workspaceRoot ? null : createMissionFolder(objective, deps.missionsRoot);
       try {
         mission = createMission(db, {
           conversationId: deps.conversationId, parentAttemptId: deps.attemptId, clientId: deps.clientId, objective, steps,
           workspaceRoot: deps.workspaceRoot ?? ownFolder, selectedProvider: deps.defaults.selectedProvider ?? null, selectedModel: deps.defaults.selectedModel ?? null, egressApprovalId,
+          fileGrant: fileApprovalId && grantFolder ? { approvalId: fileApprovalId, folder: grantFolder } : null,
         });
       } catch (err) {
-        if (ownFolder) { try { fs.rmdirSync(ownFolder); } catch { /* not empty or gone */ } }
+        dropOwnFolder();
         return text(`NOT DONE (mission refused by Core): ${err instanceof Error ? err.message : String(err)}. Tell the user exactly that.`, true);
       }
-      deps.record('mission_created', { missionId: mission.id, steps: mission.steps.map((s) => ({ agent: s.agentId, title: s.title, kind: s.kind })) });
+      deps.record('mission_created', { missionId: mission.id, fileGrant: mission.fileGrantApprovalId ? { approvalId: mission.fileGrantApprovalId, folder: mission.fileGrantFolder, expiresAt: mission.fileGrantExpiresAt } : null, steps: mission.steps.map((s) => ({ agent: s.agentId, title: s.title, kind: s.kind })) });
       deps.runner.start(mission.id);
       const plan = mission.steps.map((s) => `${s.idx + 1}. ${usable.get(s.agentId)?.name ?? s.agentId}: ${s.title}`).join('\n');
       return text(`MISSION STARTED in the background (id ${mission.id}).\n${plan}\n${mission.workspaceRoot ? `Working folder (files the mission makes go here): ${mission.workspaceRoot}\n` : ''}\nThe steps run on their own now, one after another. Progress shows on the mission card in this conversation, anything that needs the user's OK appears there, and Core posts a full report here when it ends. Your turn is finished: tell the user in two or three sentences what you started and who does what, and that they can keep talking to you meanwhile. Do not wait for it, do not call mission_manage now, and do not describe any result: none exists yet.`, false,

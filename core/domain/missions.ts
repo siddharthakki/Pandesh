@@ -10,10 +10,12 @@
  *
  * Nothing here schedules or executes; core/runtime/missionRunner.ts does. This file is the durable record.
  */
+import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { CoreError } from './errors';
 import { newId, nowIso } from './ids';
 import { expireApproval } from './approvals';
+import { approvalDecidedByPerson } from './personDecision';
 
 export type MissionStatus = 'running' | 'completed' | 'completed_with_issues' | 'failed' | 'cancelled' | 'interrupted';
 export type MissionStepStatus = 'pending' | 'running' | 'succeeded' | 'unverified' | 'failed' | 'skipped' | 'cancelled';
@@ -72,6 +74,17 @@ export interface Mission {
   selectedProvider: string | null;
   selectedModel: string | null;
   egressApprovalId: string | null;
+  /**
+   * Build 333: the person's one approval for file work inside the mission folder (core/domain/permissionModes.ts
+   * missionFileGrantFor decides what it covers). Frozen at approval: the approval id, the real folder and the expiry.
+   * Revoked when the mission ends, fails or is cancelled; an interrupted mission keeps it for its continuation.
+   */
+  fileGrantApprovalId: string | null;
+  fileGrantFolder: string | null;
+  fileGrantExpiresAt: string | null;
+  fileGrantRevokedAt: string | null;
+  /** How many times Core continued this mission on its own after a restart (bounded by MAX_AUTO_RESUMES). */
+  autoResumes: number;
   reportMessageId: string | null;
   resultSummary: string | null;
   cancelRequestedAt: string | null;
@@ -85,6 +98,10 @@ export interface MissionStepInput { agentId: string; title: string; brief: strin
 
 export const MAX_MISSION_STEPS = 6;
 export const MAX_ACTIVE_MISSIONS = 3;
+/** A mission's file permission ends with the mission, and at the latest after this long. */
+export const MISSION_FILE_GRANT_HOURS = 24;
+/** Core continues an interrupted mission on its own at most this often; after that a person continues it. */
+export const MAX_AUTO_RESUMES = 1;
 
 const parse = <T>(raw: unknown, fallback: T): T => { try { return raw ? JSON.parse(String(raw)) as T : fallback; } catch { return fallback; } };
 
@@ -103,7 +120,9 @@ function rowToMission(db: CoreDatabase, r: Record<string, unknown>): Mission {
   return {
     id: String(r.id), conversationId: String(r.conversationId), parentAttemptId: String(r.parentAttemptId), clientId: String(r.clientId), objective: String(r.objective),
     status: String(r.status) as MissionStatus, workspaceRoot: (r.workspaceRoot as string) ?? null, selectedProvider: (r.selectedProvider as string) ?? null,
-    selectedModel: (r.selectedModel as string) ?? null, egressApprovalId: (r.egressApprovalId as string) ?? null, reportMessageId: (r.reportMessageId as string) ?? null,
+    selectedModel: (r.selectedModel as string) ?? null, egressApprovalId: (r.egressApprovalId as string) ?? null,
+    fileGrantApprovalId: (r.fileGrantApprovalId as string) ?? null, fileGrantFolder: (r.fileGrantFolder as string) ?? null, fileGrantExpiresAt: (r.fileGrantExpiresAt as string) ?? null,
+    fileGrantRevokedAt: (r.fileGrantRevokedAt as string) ?? null, autoResumes: Number(r.autoResumes ?? 0), reportMessageId: (r.reportMessageId as string) ?? null,
     resultSummary: (r.resultSummary as string) ?? null, cancelRequestedAt: (r.cancelRequestedAt as string) ?? null,
     createdAt: String(r.createdAt), updatedAt: String(r.updatedAt), completedAt: (r.completedAt as string) ?? null, steps,
   };
@@ -112,6 +131,8 @@ function rowToMission(db: CoreDatabase, r: Record<string, unknown>): Mission {
 export function createMission(db: CoreDatabase, input: {
   conversationId: string; parentAttemptId: string; clientId: string; objective: string; steps: MissionStepInput[];
   workspaceRoot?: string | null; selectedProvider?: string | null; selectedModel?: string | null; egressApprovalId?: string | null;
+  /** The approved card and the real folder it named. Stored only when a person approved that card in the app. */
+  fileGrant?: { approvalId: string; folder: string } | null;
 }): Mission {
   const objective = input.objective.trim();
   if (objective.length < 8) throw new CoreError('invalid_request', 'a mission needs an objective that says what the result should be');
@@ -125,10 +146,13 @@ export function createMission(db: CoreDatabase, input: {
   if (active >= MAX_ACTIVE_MISSIONS) throw new CoreError('invalid_request', `${MAX_ACTIVE_MISSIONS} missions are already running; wait for one to finish or cancel one`);
   const id = newId('msn');
   const now = nowIso();
+  // A file permission needs a person's own approval on record; anything else (Core's automatic approval, an API client) grants nothing.
+  const grant = input.fileGrant && path.isAbsolute(input.fileGrant.folder) && approvalDecidedByPerson(db, input.fileGrant.approvalId) ? input.fileGrant : null;
   return db.transaction(() => {
-    db.run(`INSERT INTO missions (id, conversationId, parentAttemptId, clientId, objective, status, workspaceRoot, selectedProvider, selectedModel, egressApprovalId, createdAt, updatedAt)
-            VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`,
-    [id, input.conversationId, input.parentAttemptId, input.clientId, objective.slice(0, 2000), input.workspaceRoot ?? null, input.selectedProvider ?? null, input.selectedModel ?? null, input.egressApprovalId ?? null, now, now]);
+    db.run(`INSERT INTO missions (id, conversationId, parentAttemptId, clientId, objective, status, workspaceRoot, selectedProvider, selectedModel, egressApprovalId, fileGrantApprovalId, fileGrantFolder, fileGrantExpiresAt, createdAt, updatedAt)
+            VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, input.conversationId, input.parentAttemptId, input.clientId, objective.slice(0, 2000), input.workspaceRoot ?? null, input.selectedProvider ?? null, input.selectedModel ?? null, input.egressApprovalId ?? null,
+      grant?.approvalId ?? null, grant?.folder ?? null, grant ? new Date(Date.parse(now) + MISSION_FILE_GRANT_HOURS * 3_600_000).toISOString() : null, now, now]);
     input.steps.forEach((s, idx) => {
       // The first step has nothing to run beside, and a review always waits for the work it checks.
       const parallel = idx > 0 && s.parallel === true && s.kind !== 'review' ? 1 : 0;
@@ -163,6 +187,8 @@ export function updateMission(db: CoreDatabase, id: string, patch: Partial<Pick<
   const sets: string[] = ['updatedAt = ?'];
   const args: unknown[] = [nowIso()];
   for (const [k, v] of Object.entries(patch)) { sets.push(`${k} = ?`); args.push(v ?? null); }
+  // A mission that reached an end state authorizes nothing any more: its file permission is revoked in the same write.
+  if (patch.status && TERMINAL_MISSION_STATUSES.has(patch.status)) { sets.push('fileGrantRevokedAt = COALESCE(fileGrantRevokedAt, ?)'); args.push(nowIso()); }
   db.run(`UPDATE missions SET ${sets.join(', ')} WHERE id = ?`, [...args, id]);
   return getMission(db, id);
 }
@@ -211,7 +237,9 @@ export function expireStepApprovals(db: CoreDatabase, step: Pick<MissionStep, 'c
 /** Marks the mission for cancellation; the runner stops the running step and settles the rest. */
 export function requestMissionCancel(db: CoreDatabase, id: string): Mission {
   const m = getMission(db, id);
-  if (TERMINAL_MISSION_STATUSES.has(m.status) || m.status === 'interrupted') return m;
+  // Cancelling withdraws the file permission at once, also for an interrupted mission that is never continued.
+  db.run('UPDATE missions SET fileGrantRevokedAt = COALESCE(fileGrantRevokedAt, ?) WHERE id = ?', [nowIso(), id]);
+  if (TERMINAL_MISSION_STATUSES.has(m.status) || m.status === 'interrupted') return getMission(db, id);
   return updateMission(db, id, { cancelRequestedAt: nowIso() });
 }
 
@@ -219,16 +247,39 @@ export function requestMissionCancel(db: CoreDatabase, id: string): Mission {
  * Makes a stopped mission runnable again: steps that did not succeed go back to pending, the ones that did are kept
  * (their results still feed the later steps). Finished missions are never reopened.
  */
-export function reopenMission(db: CoreDatabase, id: string): Mission {
+export function reopenMission(db: CoreDatabase, id: string, options: { automatic?: boolean } = {}): Mission {
   const m = getMission(db, id);
+  if (options.automatic && (m.status !== 'interrupted' || m.autoResumes >= MAX_AUTO_RESUMES)) throw new CoreError('invalid_request', 'this mission is not continued automatically');
   if (!RESUMABLE_MISSION_STATUSES.has(m.status)) throw new CoreError('invalid_request', `mission is ${m.status}; only a failed, cancelled or interrupted mission can be continued`);
   const active = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM missions WHERE status = 'running'")?.n ?? 0;
   if (active >= MAX_ACTIVE_MISSIONS) throw new CoreError('invalid_request', `${MAX_ACTIVE_MISSIONS} missions are already running`);
   return db.transaction(() => {
     // The earlier child (childAttemptId) is kept: the re-run links to it so the replay guard sees what it already did.
     db.run("UPDATE mission_steps SET status = 'pending', error = NULL, handoffId = NULL, childConversationId = NULL, resultText = NULL, evidenceJson = NULL, artifactsJson = NULL, startedAt = NULL, completedAt = NULL WHERE missionId = ? AND status NOT IN ('succeeded', 'unverified')", [id]);
+    // The count is written with the reopening, so a second look at the same mission finds it already used.
+    if (options.automatic) db.run('UPDATE missions SET autoResumes = autoResumes + 1 WHERE id = ?', [id]);
     return updateMission(db, id, { status: 'running', cancelRequestedAt: null, completedAt: null, resultSummary: null });
   });
+}
+
+/**
+ * Boot, after interruptRunningMissionsOnBoot: the missions Core may continue on its own. Only a mission a restart interrupted
+ * (never a failed or cancelled one), that the person approved for unattended file work (a live, person-given file permission),
+ * and that has not been continued automatically before. Everything else waits for a person, as before. Reads only; the caller
+ * reopens each with { automatic: true }, which writes the count in the same transaction.
+ */
+export function missionsToResumeOnBoot(db: CoreDatabase, nowMs = Date.now()): string[] {
+  let rows: Array<{ id: string; fileGrantApprovalId: string; fileGrantExpiresAt: string }>;
+  try {
+    rows = db.all(
+      "SELECT id, fileGrantApprovalId, fileGrantExpiresAt FROM missions WHERE status = 'interrupted' AND cancelRequestedAt IS NULL AND fileGrantApprovalId IS NOT NULL AND fileGrantRevokedAt IS NULL AND autoResumes < ? ORDER BY updatedAt",
+      [MAX_AUTO_RESUMES],
+    );
+  } catch { return []; }
+  return rows
+    .filter((r) => Date.parse(r.fileGrantExpiresAt) > nowMs && db.get<{ status: string }>('SELECT status FROM approvals WHERE id = ?', [r.fileGrantApprovalId])?.status === 'approved' && approvalDecidedByPerson(db, r.fileGrantApprovalId))
+    .slice(0, MAX_ACTIVE_MISSIONS)
+    .map((r) => r.id);
 }
 
 /**
