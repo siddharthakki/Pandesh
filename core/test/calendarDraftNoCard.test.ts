@@ -178,7 +178,7 @@ async function turn(message: string, steps: Array<{ name: string; args: Record<s
   };
   await new Engine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model', connectors: bridge } as never);
   const results = model.calls.map((c) => afterToolResult(c)).filter((t): t is string => Boolean(t));
-  return { fake, dispatched, cards, results };
+  return { fake, dispatched, cards, results, attemptId: att.id };
 }
 
 /** The JSON object inside a tool result's model-facing text. */
@@ -202,6 +202,16 @@ describe('an invite is one calendar_create_event with one card (calendar_draft_e
     expect(fake.calendars.get('b@example.com')?.size ?? 0).toBe(0);
     expect(fake.calendars.get('c@example.com')?.size ?? 0).toBe(0);
     expect(results[0]).toMatch(/verified/i);
+  });
+
+  it('Build 331: the adapter\'s read-back reaches the judge, so a verified create is judged verified, not "executed, unverified"', async () => {
+    const { attemptId } = await turn(
+      'Add "X sync" 10:00-10:30 on 28 December 2026 to my a@example.com calendar.',
+      [{ name: 'calendar_create_event', args: { title: 'X sync', start: '2026-12-28T10:00', end: '2026-12-28T10:30', account: 'a@example.com' } }],
+    );
+    const finals = db.all<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'final_verification_recorded'", [attemptId]).map((e) => JSON.parse(e.metadata));
+    expect(finals).toHaveLength(1);
+    expect({ state: finals[0].state, verified: finals[0].verified }).toEqual({ state: 'verified', verified: ['calendar_create_event'] });
   });
 
   it('creating onto a busy slot: the one card names the overlap (create reports overlaps itself)', async () => {

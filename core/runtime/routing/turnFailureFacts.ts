@@ -59,7 +59,7 @@ export function turnFailureFacts(db: Db, attemptId: string, opts: { isMutatingTo
   if (!engineOutcome && word) engineOutcome = word;
 
   const unfinishedReason = meta(lastEvent('turn_unfinished')).reason;
-  const unfinished: TurnFailureFacts['unfinished'] = unfinishedReason === 'no_reply' || unfinishedReason === 'reply_cut_off' ? 'no_reply'
+  const unfinished: TurnFailureFacts['unfinished'] = unfinishedReason === 'no_reply' || unfinishedReason === 'reply_cut_off' || unfinishedReason === 'tool_call_as_text' ? 'no_reply'
     : unfinishedReason === 'nothing_built' || unfinishedReason === 'built_incomplete' || unfinishedReason === 'not_done' || /^Partly done: still missing /.test(failureReason) ? 'nothing_built' : undefined;
   const judged = meta(lastEvent('final_verification_recorded'));
 

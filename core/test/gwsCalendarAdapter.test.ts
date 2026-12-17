@@ -205,6 +205,8 @@ describe('calendar tools', () => {
     const out = parse(result);
     expect(out.verified).toBe(true);
     expect(out.event).toMatchObject({ title: 'Planning', location: 'Room 4', attendees: ['bob@example.com'] });
+    expect(result.verification).toMatchObject({ ok: true, coversObjective: true });
+    expect(result.verification?.checks.map((c) => c.name)).toEqual(['event_exists', 'matches_request']);
     const insert = fake.calls.find((c) => c.method === 'insert')!;
     expect(insert.params).toMatchObject({ calendarId: 'primary', sendUpdates: 'all' });
     expect(fake.calls.some((c) => c.method === 'get')).toBe(true);
@@ -240,6 +242,8 @@ describe('calendar tools', () => {
     expect(result.status).toBe('failed');
     expect(result.resultCategory).toBe('calendar_create_unverified');
     expect(result.output).toContain('NOT verified');
+    expect(result.verification).toMatchObject({ ok: false, detail: result.output });
+    expect(result.verification?.coversObjective).toBeUndefined();
   });
 
   it('update and delete refuse to run without an approved event version', async () => {
@@ -270,10 +274,13 @@ describe('calendar tools', () => {
     const etag = fake.events.get('ev1')!.etag;
     const upd = await exec('calendar_update_event', { eventId: 'ev1', expectedEtag: etag, start: '2026-11-03T12:00', end: '2026-11-03T13:00' }, ctx);
     expect(upd.status).toBe('succeeded');
+    expect(upd.verification).toMatchObject({ ok: true, coversObjective: true });
     expect(parse(upd).event).toMatchObject({ title: 'A', location: 'Here', start: '2026-11-03T12:00:00+01:00' });
     expect((await exec('calendar_update_event', { eventId: 'ev1', expectedEtag: fake.events.get('ev1')!.etag, start: '2026-11-03T12:00' }, ctx)).status).toBe('failed'); // time needs both ends
     const del = await exec('calendar_delete_event', { eventId: 'ev1', expectedEtag: fake.events.get('ev1')!.etag }, ctx);
     expect(del.status).toBe('succeeded');
+    expect(del.verification).toMatchObject({ ok: true, coversObjective: true });
+    expect(del.verification?.checks.map((c) => c.name)).toEqual(['event_gone']);
     expect(parse(del)).toMatchObject({ verified: true, deletedEvent: { id: 'ev1', title: 'A' } });
     expect(fake.events.size).toBe(0);
   });
@@ -285,6 +292,23 @@ describe('calendar tools', () => {
     const result = await exec('calendar_delete_event', { eventId: 'ev1', expectedEtag: fake.events.get('ev1')!.etag }, ctx);
     expect(result.status).toBe('failed');
     expect(result.resultCategory).toBe('calendar_delete_unverified');
+    expect(result.verification?.ok).toBe(false);
+  });
+
+  it('update the calendar does not show is failed with a failed read-back', async () => {
+    const fake = fakeCalendar();
+    const exec = createGwsCalendarExecutor(config(fake));
+    await exec('calendar_create_event', { title: 'A', start: '2026-11-03T10:00', end: '2026-11-03T11:00' }, ctx);
+    const etag = fake.events.get('ev1')!.etag;
+    // Google accepts the patch but the stored title stays: the read-back must say so.
+    const ignoring = createGwsCalendarExecutor(config(fake, { runGwsFn: (async (input: { args: string[] }) => (
+      input.args[2] === 'patch' ? { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, aborted: false } : (fake.run as any)(input)
+    )) as GwsCalendarAdapterConfig['runGwsFn'] }));
+    const result = await ignoring('calendar_update_event', { eventId: 'ev1', expectedEtag: etag, title: 'B' }, ctx);
+    expect(result.status).toBe('failed');
+    expect(result.resultCategory).toBe('calendar_update_unverified');
+    expect(result.verification).toMatchObject({ ok: false });
+    expect(result.verification?.checks).toEqual([{ name: 'event_exists', ok: true }, expect.objectContaining({ name: 'matches_request', ok: false })]);
   });
 
   it('fails closed when not connected, when Calendar was not granted, and for unknown tools', async () => {

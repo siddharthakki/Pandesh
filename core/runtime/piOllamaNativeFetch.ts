@@ -209,7 +209,7 @@ const sse = (payload: unknown) => `data: ${JSON.stringify(payload)}\n\n`;
  * the call. A call followed by prose ("…} Then I will delete the old files") or cut off before its closing brace is
  * not (Build 161 audit: both were recovered, the second after a repair appended the missing brace).
  */
-function onlyCompleteJsonValues(text: string): boolean {
+export function onlyCompleteJsonValues(text: string): boolean {
   const body = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   let i = 0;
   let values = 0;

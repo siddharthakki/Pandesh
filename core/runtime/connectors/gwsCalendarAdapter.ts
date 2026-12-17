@@ -23,7 +23,7 @@ import * as path from 'node:path';
 import type { ConnectorExecutor, ConnectorPrepare, ConnectorProbe } from './connectorCapability';
 import type { ToolExecutionResult } from '../toolRunner';
 import { GWS_PINNED_SHA256_WINDOWS_X64, parseGwsJson, resolveGwsBinaryPath, runGws, verifyPinnedBinary } from './gwsTransport';
-import { callGws, errorReasonFromParsed, invalidArgs, stringArray, succeeded, trimmedNonEmptyString, type CallDeps } from './gwsGmailAdapter';
+import { callGws, errorReasonFromParsed, invalidArgs, readBackFailed, readBackMatched, stringArray, succeeded, trimmedNonEmptyString, type CallDeps } from './gwsGmailAdapter';
 
 export const CALENDAR_EVENTS_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
 
@@ -634,14 +634,16 @@ async function runCreate(args: Record<string, unknown>, deps: CallDeps, tz: stri
   if (!createdId) return { status: 'failed', exitCode: null, output: 'Google accepted the request but returned no event id; check the calendar before retrying', resultCategory: 'calendar_create_no_id' };
   const reread = await getEvent(deps, createdId, 'calendar_create_reread_failed');
   if (!reread.ok) {
-    return { status: 'failed', exitCode: null, output: `the event was created (id ${createdId}) but reading it back failed, so it is NOT verified: ${reread.result.output}`, resultCategory: 'calendar_create_unverified' };
+    const output = `the event was created (id ${createdId}) but reading it back failed, so it is NOT verified: ${reread.result.output}`;
+    return { status: 'failed', exitCode: null, output, resultCategory: 'calendar_create_unverified', verification: readBackFailed(output, [], ['event_exists']) };
   }
   const problems = reread.event.status === 'cancelled' ? ['status'] : matchesRequested(reread.event, fields, tz);
   if (problems.length) {
-    return { status: 'failed', exitCode: null, output: `the event was created (id ${createdId}) but the calendar does not match the request (${problems.join(', ')}); NOT verified`, resultCategory: 'calendar_create_unverified' };
+    const output = `the event was created (id ${createdId}) but the calendar does not match the request (${problems.join(', ')}); NOT verified`;
+    return { status: 'failed', exitCode: null, output, resultCategory: 'calendar_create_unverified', verification: readBackFailed(output, ['event_exists'], ['matches_request']) };
   }
   const { etag: _etag, ...event } = reread.event;
-  return succeeded('calendar_create_succeeded', { verified: true, event, timeZone: tz });
+  return { ...succeeded('calendar_create_succeeded', { verified: true, event, timeZone: tz }), verification: readBackMatched('event_exists', 'matches_request') };
 }
 
 function etagRefusal(tool: string, args: Record<string, unknown>): ToolExecutionResult | null {
@@ -672,14 +674,16 @@ async function runUpdate(args: Record<string, unknown>, deps: CallDeps, tz: stri
   if (!patched.ok) return patched.result;
   const reread = await getEvent(deps, eventId, 'calendar_update_reread_failed');
   if (!reread.ok) {
-    return { status: 'failed', exitCode: null, output: `the update was sent but reading the event back failed, so it is NOT verified: ${reread.result.output}`, resultCategory: 'calendar_update_unverified' };
+    const output = `the update was sent but reading the event back failed, so it is NOT verified: ${reread.result.output}`;
+    return { status: 'failed', exitCode: null, output, resultCategory: 'calendar_update_unverified', verification: readBackFailed(output, [], ['event_exists']) };
   }
   const problems = matchesRequested(reread.event, fields, tz);
   if (problems.length) {
-    return { status: 'failed', exitCode: null, output: `the update was sent but the calendar does not show it (${problems.join(', ')}); NOT verified`, resultCategory: 'calendar_update_unverified' };
+    const output = `the update was sent but the calendar does not show it (${problems.join(', ')}); NOT verified`;
+    return { status: 'failed', exitCode: null, output, resultCategory: 'calendar_update_unverified', verification: readBackFailed(output, ['event_exists'], ['matches_request']) };
   }
   const { etag: _etag, ...event } = reread.event;
-  return succeeded('calendar_update_succeeded', { verified: true, event, timeZone: tz });
+  return { ...succeeded('calendar_update_succeeded', { verified: true, event, timeZone: tz }), verification: readBackMatched('event_exists', 'matches_request') };
 }
 
 const GONE = /\b(404|410)\b|not ?found|has been deleted|deleted/i;
@@ -700,9 +704,10 @@ async function runDelete(args: Record<string, unknown>, deps: CallDeps): Promise
   const reread = await getEvent(deps, eventId, 'calendar_delete_reread');
   const gone = reread.ok ? reread.event.status === 'cancelled' : GONE.test(reread.result.output);
   if (!gone) {
-    return { status: 'failed', exitCode: null, output: 'the delete was sent but the event still appears on the calendar; NOT verified', resultCategory: 'calendar_delete_unverified' };
+    const output = 'the delete was sent but the event still appears on the calendar; NOT verified';
+    return { status: 'failed', exitCode: null, output, resultCategory: 'calendar_delete_unverified', verification: readBackFailed(output, [], ['event_gone']) };
   }
-  return succeeded('calendar_delete_succeeded', { verified: true, deletedEvent: { id: eventId, title: current.event.title, start: current.event.start, end: current.event.end } });
+  return { ...succeeded('calendar_delete_succeeded', { verified: true, deletedEvent: { id: eventId, title: current.event.title, start: current.event.start, end: current.event.end } }), verification: readBackMatched('event_gone') };
 }
 
 // ───────────────────────────── probe / executor / prepare ────────────────────

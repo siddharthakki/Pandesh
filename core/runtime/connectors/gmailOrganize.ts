@@ -16,7 +16,7 @@
 import * as crypto from 'node:crypto';
 import type { ToolExecutionResult } from '../toolRunner';
 import { beginWrite, isQuiescing, UPDATE_IN_PROGRESS_MESSAGE } from '../updateGate';
-import { callGws, invalidArgs, mapWithConcurrency, stringArray, succeeded, trimmedNonEmptyString, type CallDeps } from './gwsGmailAdapter';
+import { callGws, invalidArgs, mapWithConcurrency, readBackFailed, readBackMatched, stringArray, succeeded, trimmedNonEmptyString, type CallDeps, type ReadBack } from './gwsGmailAdapter';
 
 export const GMAIL_MODIFY_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 
@@ -698,6 +698,14 @@ function verificationSummary(v: PlanVerification, total: number): string {
   return parts.join('; ');
 }
 
+/** The re-read of every message, as the judge's read-back: verified only when every message was read and carries the expected labels. */
+function labelsReadBack(v: PlanVerification, verified: boolean, total: number): ReadBack {
+  if (verified) return readBackMatched('messages_read_back', 'labels_match');
+  const detail = verificationSummary(v, total);
+  const unread = v.failedLookups > 0 || v.missing.length > 0;
+  return readBackFailed(detail, [...(unread ? [] : ['messages_read_back']), ...(v.mismatched.length ? [] : ['labels_match'])], [...(unread ? ['messages_read_back'] : []), ...(v.mismatched.length ? ['labels_match'] : [])]);
+}
+
 /** A whole apply/undo is one unit for the update gate: it is refused before it starts, never stopped halfway. */
 async function guardedWrite(run: () => Promise<ToolExecutionResult>): Promise<ToolExecutionResult> {
   if (isQuiescing()) return { status: 'failed', exitCode: null, output: UPDATE_IN_PROGRESS_MESSAGE, resultCategory: 'update_in_progress' };
@@ -756,17 +764,20 @@ async function applyPlanNow(rawArgs: Record<string, unknown>, env: OrganizeEnv):
   });
   const settled = env.store.get(planId);
   const progress = settled ? env.afterPlanSettled?.(settled, 'applied') : undefined;
-  return succeeded(verified ? 'gmail_apply_verified' : 'gmail_apply_unverified', {
-    planId,
-    verified,
-    changed: plan.messages.length,
-    verification: verificationSummary(verification, plan.messages.length),
-    details: verification,
-    change: plan.operation.summary,
-    ...(progress ? { progress } : {}),
-    undo: `Call gmail_undo_plan with planId ${planId} to restore the previous labels.`,
-    note: verified ? 'Every changed message was re-read from Gmail and matches.' : 'Gmail accepted the change but not every message could be verified; say so plainly.',
-  });
+  return {
+    ...succeeded(verified ? 'gmail_apply_verified' : 'gmail_apply_unverified', {
+      planId,
+      verified,
+      changed: plan.messages.length,
+      verification: verificationSummary(verification, plan.messages.length),
+      details: verification,
+      change: plan.operation.summary,
+      ...(progress ? { progress } : {}),
+      undo: `Call gmail_undo_plan with planId ${planId} to restore the previous labels.`,
+      note: verified ? 'Every changed message was re-read from Gmail and matches.' : 'Gmail accepted the change but not every message could be verified; say so plainly.',
+    }),
+    verification: labelsReadBack(verification, verified, plan.messages.length),
+  };
 }
 
 async function undoPlanNow(rawArgs: Record<string, unknown>, env: OrganizeEnv): Promise<ToolExecutionResult> {
@@ -805,14 +816,17 @@ async function undoPlanNow(rawArgs: Record<string, unknown>, env: OrganizeEnv): 
   const verified = verification.matched + verification.missing.length === plan.messages.length && verification.mismatched.length === 0 && verification.failedLookups === 0;
   const undone = env.store.update(planId, { status: verified ? 'undone' : 'undo_unverified', undoneAt: new Date((env.nowMs ?? Date.now)()).toISOString(), undoVerification: verification });
   if (undone) env.afterPlanSettled?.(undone, 'undone');
-  return succeeded(verified ? 'gmail_undo_verified' : 'gmail_undo_unverified', {
-    planId,
-    verified,
-    restored,
-    verification: verificationSummary(verification, plan.messages.length),
-    details: verification,
-    note: verified ? 'Every message was re-read from Gmail and carries its previous labels again.' : 'Some messages could not be verified or no longer exist; say so plainly.',
-  });
+  return {
+    ...succeeded(verified ? 'gmail_undo_verified' : 'gmail_undo_unverified', {
+      planId,
+      verified,
+      restored,
+      verification: verificationSummary(verification, plan.messages.length),
+      details: verification,
+      note: verified ? 'Every message was re-read from Gmail and carries its previous labels again.' : 'Some messages could not be verified or no longer exist; say so plainly.',
+    }),
+    verification: labelsReadBack(verification, verified, plan.messages.length),
+  };
 }
 
 export const ORGANIZE_TOOL_NAMES = new Set(['gmail_analyze_inbox', 'gmail_plan_changes', 'gmail_apply_plan', 'gmail_undo_plan', 'gmail_create_task', 'gmail_task_next_batch', 'gmail_task_status']);

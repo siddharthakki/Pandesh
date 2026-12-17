@@ -243,6 +243,7 @@ describe('preview, apply, verify and undo (scenario: five promotions recategoriz
     const result = parse(applied);
     expect(result.verified).toBe(true);
     expect(result.verification).toBe('5 of 5 messages verified in Gmail');
+    expect(applied.verification).toMatchObject({ ok: true, coversObjective: true });
     for (const m of promos) {
       const live = fake.mailbox.get(m.id)!.labelIds;
       expect(live).toContain('CATEGORY_PROMOTIONS');
@@ -257,6 +258,7 @@ describe('preview, apply, verify and undo (scenario: five promotions recategoriz
     const undone = await exec('gmail_undo_plan', { planId: preview.planId }, ctx);
     expect(undone.status).toBe('succeeded');
     expect(parse(undone).verified).toBe(true);
+    expect(undone.verification).toMatchObject({ ok: true, coversObjective: true });
     for (const m of promos) expect([...fake.mailbox.get(m.id)!.labelIds].sort()).toEqual([...m.labelIds].sort());
     expect(store.get(preview.planId)?.status).toBe('undone');
   });
@@ -303,6 +305,9 @@ describe('preview, apply, verify and undo (scenario: five promotions recategoriz
     expect(sawBatch).toBe(true);
     const body = parse(applied);
     expect(body.verified).toBe(false);
+    expect(applied.status).toBe('succeeded');
+    expect(applied.verification).toMatchObject({ ok: false, detail: '1 of 2 messages verified in Gmail; 1 do not match' });
+    expect(applied.verification?.checks).toEqual([{ name: 'messages_read_back', ok: true }, expect.objectContaining({ name: 'labels_match', ok: false })]);
     expect(body.verification).toMatch(/1 of 2 messages verified in Gmail; 1 do not match/);
     expect(store.get(preview.planId)?.status).toBe('applied_unverified');
   });
