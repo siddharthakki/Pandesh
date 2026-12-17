@@ -26,7 +26,7 @@ Anyone may **fork** this project and propose a Pull Request. Forking or submitti
 
 ## Branch protection rulesets
 
-An **active GitHub ruleset** protects the `main` branch across both repositories (`Pandesh` and `Pandesh_Releases`):
+An **active GitHub ruleset** protects the `main` branch of this repository, where the source and the current releases live:
 - **Pull requests required:** Direct pushes to `main` are blocked.
 - **Deletion blocked:** The `main` branch cannot be deleted.
 - **Force pushes blocked:** Non-fast-forward pushes are rejected.

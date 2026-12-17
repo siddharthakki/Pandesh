@@ -1,55 +1,37 @@
-# Open-source publication checklist
+# Open-source status
 
-**Checked:** 2026-10-24. **Status: public documentation and media live; actual Core/Desktop source still pending audited publication.**
+**Checked:** 2026-12-17. **Status: the Core, desktop app and extension source are published in this repository, and releases ship from it.**
 
-This file describes the migration from private `siddharthakki/ollama-agent` to the new public `siddharthakki/Pandesh`. The private repository should **remain private**; publishing it directly would expose historic commits and CI configurations.
+Pandesh was developed in a private repository (`siddharthakki/ollama-agent`), which stays private because its history holds old CI configuration, logs and personal paths. This public repository started on 2026-10-24 with a fresh history. The source arrived as one reviewed snapshot in [PR #7](https://github.com/siddharthakki/Pandesh/pull/7) ("publish audited buildable Pandesh Core source v0.1.2"), merged 2026-10-24.
 
-## Verified in the private release baseline
+## How to build it
 
-Source revision: `8166f627a3522493eb129ff8d91a1f164770a112` (v0.1.1 Pandesh alpha).
+See *Run from source* in the [README](../README.md#quick-start). CI builds and tests every change on GitHub-hosted `windows-latest` runners ([ci.yml](../.github/workflows/ci.yml)).
 
-- Root `LICENSE` contains **MIT**, copyright © 2026 Siddharth Akkinepalli.
-- Root `package.json` says `"license": "MIT"`.
-- The old source README erroneously says `UNLICENSED`; do not copy it.
-- Release snapshot includes code, test suites, media and a large amount of generated evidence/caches.
-- The private repository's former self-hosted pull-request CI has been replaced with `ubuntu-latest` on `master` and `release/pandesh-alpha` (2026-10-24). The Windows guardian already uses `windows-latest`. **The old local runner still needs deregistration and any auto-start service/Windows Task Scheduler entry disabled.** Do not reintroduce the historical WSL-hosted workflow.
-- The OpenCode adapter uses a reusable local server password in the released baseline. A **draft, unmerged** security change is under review in the private development repository (PR #78); functional and packaged acceptance are still required.
-- Older review text contains personal Windows user paths. Do not import historical reports, logs or design artifacts without review.
-- No obvious plaintext provider keys were found in the subset of files manually inspected. **This is not a comprehensive secrets certification.**
+## Publication gates
 
-## Outstanding publication gates
+Each gate says what shows it. Gates without evidence stay open.
 
-- [ ] Export a *fresh tree snapshot*, **without the original commit history**.
-- [ ] Remove obsolete experiment/debug scripts, tracked generated caches, local paths and internal planning artifacts.
-- [ ] Run a complete Gitleaks scan of the exported source and review findings without posting secrets.
-- [ ] Review any previous secret exposure in the **private** repository's history; rotate affected live credentials.
-- [ ] Merge **after tests** [OpenCode session credential hardening (private PR #78)](https://github.com/siddharthakki/ollama-agent/pull/78) and verify that the local API is not exposed insecurely. (Link requires private repository access.)
-- [ ] Review every image, icon, font, voice sample, audio/video file and design asset that will be published; verify provenance and permissions.
-- [ ] Confirm build completeness and tests using the sanitized snapshot; do not silently omit required runtime assets.
-- [ ] Inventory production dependencies and include all required third-party license and copyright notices.
-- [x] Replace the old self-hosted PR workflow with GitHub-hosted `ubuntu-latest` and keep product guardian on `windows-latest`.
-- [ ] Deregister the old runner in the private GitHub repository and disable its Windows/WSL auto-start tasks/services. No GitHub workflow presently requests it.
-- [ ] Ensure README, package metadata, `LICENSE`, CONTRIBUTING and SECURITY all agree.
-- [ ] Publish sanitized source to this repository, verify no sensitive files are tracked, and *then* mark the source release ready.
-- [x] Link to this code repository from `Pandesh_Releases`, and clearly label development-preview screenshots versus released installer builds.
-- [x] Publish six gallery screenshots in both public repositories, source architecture diagrams, privacy notes and prioritized roadmap.
-- [x] Prepare an SEO-focused static landing page under `docs/index.html` (GitHub Pages deployment still requires maintainer setup).
-- [ ] Publish matching buildable source revision and verify release correspondence.
+| Gate | State | Evidence |
+|---|---|---|
+| Fresh tree, without the private commit history | Done | This repository's history starts on 2026-10-24; the source came in as one snapshot (PR #7). |
+| Gitleaks scan of the exported source | Done | PR #7 reports 0 findings. Commits are scanned with `npm run secrets:scan:staged`; GitHub secret scanning and push protection are on. |
+| OpenCode session credential hardening (private PR #78) | Done | Merged 2026-10-24 17:12 UTC, before the source was published (PR #7, 19:31 UTC). |
+| Build completeness and tests on the published tree | Done | CI on `windows-latest` passes on `main`; README *Run from source*. |
+| Published source matches the released builds | Done | Releases are published here and name their build; Build 330 was built from `main` commit `54be6de`. |
+| README, package metadata, `LICENSE`, CONTRIBUTING and SECURITY agree | Done | MIT throughout; CONTRIBUTING, SUPPORT and SECURITY updated on 2026-12-17 to the single-repository setup. |
+| Review the **private** repository's history for past secret exposure; rotate affected credentials | Open | No record of a full history scan yet. |
+| Review every published image, icon, font, voice sample and video for provenance and permission | Open | Media made for the site are documented in [docs/media](media/README.md); the rest has not been inventoried. |
+| Inventory production dependencies and include the required third-party notices | Open | Only `scripts/pocket-tts/NOTICE.md` exists so far. |
+| Remove obsolete experiment and debug scripts | Open | Not re-checked since publication. |
+| Deregister the old self-hosted runner of the private repository and disable its auto-start tasks | Open | Private repository; not verifiable from here. |
+
+Open gates are tracked in [issue #1](https://github.com/siddharthakki/Pandesh/issues/1).
+
+## Releases
+
+Current installers are published in this repository's [releases](https://github.com/siddharthakki/Pandesh/releases). The older [Pandesh_Releases](https://github.com/siddharthakki/Pandesh_Releases) repository holds the first public alphas (v0.1.1 to v0.1.4, Builds 142 to 145) and is no longer updated.
 
 ## Staging aid
 
-The maintainer can run [`scripts/prepare-public-source.ps1`](../scripts/prepare-public-source.ps1) from **their own Windows computer**, where the original private checkout exists.
-
-The script prepares an **uncommitted review directory** with explicitly selected source file types, excludes old CI/history/artifacts, runs Gitleaks if available, and leaves all uploads to a separate, deliberate reviewed step. **It never pushes or changes visibility.**
-
-It intentionally skips binaries/assets until their redistribution rights are reviewed, so its output is **not presumed buildable**. The maintainer must verify and add only authorized necessary assets and dependencies.
-
-## Release alignment
-
-Public installers and download documentation: [Pandesh_Releases](https://github.com/siddharthakki/Pandesh_Releases). The v0.1.1 installers are already distributed separately; public source snapshots should state what release they correspond to.
-
-## Current tracked work
-
-- [Public source publication issue](https://github.com/siddharthakki/Pandesh/issues/1) — consolidated outstanding gates.
-- [Architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md) and [gallery](SCREENSHOTS.md) are available now.
-- [Windows alpha releases](https://github.com/siddharthakki/Pandesh_Releases/releases) remain independent of source-publication status.
+[`scripts/prepare-public-source.ps1`](../scripts/prepare-public-source.ps1) prepared the original export: an uncommitted review directory with selected file types, no history or artifacts, and a Gitleaks run. It never pushes or changes visibility.
