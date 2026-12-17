@@ -98,3 +98,19 @@ scene (a bakery at dawn) took about four minutes with a local model; the screens
 viewer, and a video of the run was not kept. The footer under the free-space answer shows the selected model's name even though
 no model ran for it. Two attempts at the rename recording failed with "Ollama is not reachable" while Ollama was swapping models;
 the third succeeded, and that is the one published.
+
+## Added 2026-12-17 (Build 329, for the website)
+
+Recorded from **Build 329** on 16 December 2026 on the scratch profile (`D:\PandeshP0Dev`, fictional bakery data), with
+the local model `strata-qwen4-35b-a3b-iq3xxs` through llama-swap, ComfyUI (Juggernaut-XL) for pictures and Piper for voice.
+Frames were taken over the Chrome DevTools Protocol at real capture times; the raw clips and their sidecars (exact prompts,
+approval cards, timings, caveats) were the source of the 99-second film and of these files.
+
+- `screenshots/b329-*.jpg`: stills taken from those raw clips for the home page (scroll story, Stage, bento, no-JS fallback).
+- `../showcase/<slug>/run.mp4`: one clip per challenge, re-encoded to 720p with a caption bar that names the build, the model
+  and the speed (real time, sped up, or waits cut). The data and every caveat are in `scripts/site/challenges.mjs`;
+  `node scripts/site/build-showcase.mjs` rebuilds the pages, posters, social previews and the home-page cards.
+
+Not published from that day: the Room (OpenCode answered "pricing.py does not exist" because its working folder was not the
+demo folder), and reminders (the alert is a Windows notification the recorder cannot capture; only the database row shows
+it fired, 6 ms after the due time).
