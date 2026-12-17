@@ -110,9 +110,8 @@ export function buildOutcomeReceipt(db: CoreDatabase, missionId: string): Outcom
   // Tests passed: run_checks with exit code 0.
   const testsPassed = toolRows.filter((r) => r.toolName === 'run_checks' && r.status === 'succeeded' && r.exitCode === 0).length;
   if (testsPassed > 0) counts.set('tests passed', testsPassed);
-  // Git commits: run_command containing 'git commit' succeeded.
-  const gitCommits = toolRows.filter((r) => r.toolName === 'run_command' && r.status === 'succeeded' && /git\s+commit/.test(JSON.stringify(r))).length;
-  if (gitCommits > 0) counts.set('git commits', gitCommits);
+  // No "git commits" line: the rows read here carry no command text, so the old count could only ever be 0 (review 2026-12-17).
+  // A commit belongs on the receipt once a step records it as evidence (hash read back from the repository), not from command wording.
 
   const operations: ReceiptOperation[] = [...counts.entries()].map(([label, count]) => ({ label, count }));
 
@@ -158,13 +157,11 @@ export function buildOutcomeReceipt(db: CoreDatabase, missionId: string): Outcom
   // Next action: from resultSummary or last step.
   const nextAction = mission.resultSummary ? String(mission.resultSummary).slice(0, 200) : null;
 
-  // Undo availability: if any organizer action ran (tool ledger or step evidence), or git commit exists.
+  // Undo availability: an organizer action ran (tool ledger or step evidence).
   const orgApplied = toolRows.some((r) => r.toolName === 'pc_organize_apply' && r.status === 'succeeded') ||
     mission.steps.some((s) => (s.evidence?.verified ?? []).some((v) => v.tool === 'pc_organize_apply'));
-  const undoAvailable = orgApplied || gitCommits > 0;
-  const undoHint = undoAvailable
-    ? (orgApplied ? 'pc_organize_undo available' : 'git revert available')
-    : null;
+  const undoAvailable = orgApplied;
+  const undoHint = undoAvailable ? 'pc_organize_undo available' : null;
 
   const independentlyReviewed = hasReviewer && mission.steps.some((s) => s.kind === 'review' && s.status === 'succeeded');
 

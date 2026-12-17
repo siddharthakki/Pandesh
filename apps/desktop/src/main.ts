@@ -47,6 +47,7 @@ import { ChatgptConnector, CONNECTOR_KEY_PROVIDER, readConnectorConfig, writeCon
 import { CredentialVault, defaultCredentialBackend } from './host/credentialVault';
 import { tryElectronSecretBox } from './host/openRouterCredential';
 import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
+import { trustedIpcSender } from './host/ipcSenderGuard';
 import { installGatewayFetchIfEnabled } from '../../../core/runtime/inference/gatewayOllamaCompat';
 
 /**
@@ -1081,7 +1082,24 @@ function sendSnapshot(): void {
   syncTrayFromSession();
 }
 
+/** Electron's own registry; registerIpc reaches it only through the sender check below. */
+const electronIpcMain = ipcMain;
+
 function registerIpc(): void {
+  // Build 333: every handler below runs only for a call from the top frame of one of Pandesh's own pages (host/ipcSenderGuard.ts).
+  // The local name is kept so each registration still reads ipcMain.handle(...).
+  const rendererRoot = path.join(__dirname, '..', 'renderer');
+  const ipcMain = {
+    handle: (channel: string, listener: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown): void => {
+      electronIpcMain.handle(channel, (event, ...args) => {
+        if (!trustedIpcSender(event.senderFrame, rendererRoot)) {
+          hostLog(`refused an IPC call on ${channel}: it did not come from the top frame of a Pandesh page`);
+          throw new Error('not allowed from this page');
+        }
+        return listener(event, ...args);
+      });
+    },
+  };
   ipcMain.handle(DESKTOP_CHANNELS.getSnapshot, () => session?.snapshot() ?? null);
   ipcMain.handle(DESKTOP_CHANNELS.getAppMetadata, () => appMetadata());
   ipcMain.handle(DESKTOP_CHANNELS.getDiagnosticsReport, () => diagnosticsReport());

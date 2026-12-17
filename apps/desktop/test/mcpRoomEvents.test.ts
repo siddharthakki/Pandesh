@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 // @ts-expect-error plain ESM module without types
-import { checkCallbackUrl, createRoomEvents, EVENT_NAME, MAX_ATTEMPTS, nonPublicAddress, secretKey, signature } from '../../panda-bridge/mcp-gateway/roomEvents.mjs';
+import { checkCallbackUrl, createRoomEvents, EVENT_NAME, MAX_ATTEMPTS, nonPublicAddress, pinnedHttpsPost, secretKey, signature } from '../../panda-bridge/mcp-gateway/roomEvents.mjs';
 
 const SECRET = `whsec_${crypto.randomBytes(32).toString('base64')}`;
 const URL_OK = 'https://hooks.openai.example/mcp/events/abc';
@@ -113,5 +114,39 @@ describe('Build 282: MCP Events for the Pandesh Room', () => {
     expect(calls).toHaveLength(1); // a refresh does not re-verify
     expect(await ev.unsubscribe({ name: EVENT_NAME, arguments: {}, delivery: { mode: 'webhook', url: URL_OK } })).toEqual({});
     expect((await ev.status()).subscriptions).toHaveLength(0);
+  });
+
+  it('Build 333: the address is checked before every request, and a host that turns private later gets nothing', async () => {
+    let answer = [{ address: '93.184.216.34' }];
+    const seen: Array<string | undefined> = [];
+    const ev = createRoomEvents({
+      dataDir: dir, core, now: () => Date.now(), audit: () => {}, lookup: async () => answer,
+      fetchFn: async (url: string, o: any, address?: string) => { seen.push(address); return fetchFn(url, o); },
+      protect: async (p: string) => `none1:${Buffer.from(p).toString('base64')}`,
+      unprotect: async (blobs: string[]) => new Map(blobs.map((b) => [b, Buffer.from(b.slice(6), 'base64').toString()])),
+    });
+    await subscribe(ev);
+    messages.push(msg(2, '@chatgpt one', ['chatgpt'])); await ev.tick();
+    expect(seen).toEqual(['93.184.216.34', '93.184.216.34']); // the challenge and the delivery each went to the checked address
+    // The same name now answers with an address on the home network: nothing is signed or sent, and the delivery is not marked done.
+    answer = [{ address: '192.168.1.20' }]; calls = [];
+    messages.push(msg(3, '@chatgpt two', ['chatgpt'])); await ev.tick();
+    expect(calls).toHaveLength(0);
+    expect((await ev.status()).deliveries.at(-1)).toMatchObject({ state: 'pending', attempts: 1 });
+    // One private address among public ones is refused too.
+    answer = [{ address: '93.184.216.34' }, { address: '127.0.0.1' }];
+    await expect(make().subscribe({ name: EVENT_NAME, arguments: { y: 1 }, delivery: { mode: 'webhook', url: URL_OK, secret: SECRET } }, 'pair-tok')).resolves.toBeTruthy(); // control: `make` uses the public lookup
+    await expect(checkCallbackUrl(URL_OK, async () => answer)).rejects.toThrow(/public/);
+  });
+
+  it('Build 333: the built-in sender opens its connection to the address it is given, not to what the name resolves to', async () => {
+    const server = net.createServer((s) => s.destroy());
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const connected = new Promise<boolean>((r) => server.once('connection', () => r(true)));
+    const port = (server.address() as net.AddressInfo).port;
+    // The name does not exist; only the given address can explain a connection. (The TLS handshake then fails: this is a plain socket.)
+    await expect(pinnedHttpsPost(`https://no-such-host.invalid:${port}/x`, { headers: {}, body: '{}', signal: AbortSignal.timeout(5_000) }, '127.0.0.1')).rejects.toBeTruthy();
+    expect(await connected).toBe(true);
+    await new Promise((r) => server.close(r));
   });
 });

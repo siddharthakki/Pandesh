@@ -18,6 +18,8 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns';
 import fs from 'node:fs';
+import https from 'node:https';
+import net from 'node:net';
 import path from 'node:path';
 
 export const EVENT_NAME = 'room.mention';
@@ -76,11 +78,42 @@ export async function checkCallbackUrl(url, lookup = (h) => dns.promises.lookup(
   let u; try { u = new URL(String(url)); } catch { throw new EventsError(-32602, 'delivery.url is not a URL'); }
   if (u.protocol !== 'https:') throw new EventsError(-32602, 'delivery.url must be https');
   if (u.username || u.password) throw new EventsError(-32602, 'delivery.url must not carry credentials');
+  await publicAddresses(u, lookup);
+  return u.toString();
+}
+
+/** Every address the host has right now, or a refusal when there is none or any of them is not public. */
+async function publicAddresses(u, lookup = (h) => dns.promises.lookup(h, { all: true, verbatim: true })) {
   const host = u.hostname.replace(/^\[|\]$/g, '');
   const addrs = /^[\d.]+$|:/.test(host) ? [{ address: host }] : await lookup(host).catch(() => []);
   if (!addrs.length) throw new EventsError(-32015, 'the callback host does not resolve', { reason: 'challenge_failed' });
   if (addrs.some((a) => nonPublicAddress(a.address))) throw new EventsError(-32602, 'delivery.url must resolve to public addresses only');
-  return u.toString();
+  return addrs.map((a) => a.address);
+}
+
+/**
+ * Build 333 (review 2026-12-17): the address that was checked is the address that is connected to. The name is looked up and
+ * checked before EVERY request (the first challenge, each delivery, each retry) and the socket is opened to that address, so a
+ * host that answered with a public address at subscription cannot later point the gateway at this PC or the home network.
+ * The host name still goes into TLS (SNI and the certificate check). No redirect is followed.
+ */
+export function pinnedHttpsPost(url, init, address) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const family = net.isIP(address) || 4;
+    const req = https.request({
+      protocol: 'https:', hostname: u.hostname.replace(/^\[|\]$/g, ''), port: u.port || 443, path: `${u.pathname}${u.search}`, method: 'POST',
+      headers: { ...init.headers, 'content-length': Buffer.byteLength(init.body) }, signal: init.signal, agent: false,
+      lookup: (_host, options, cb) => (options?.all ? cb(null, [{ address, family }]) : cb(null, address, family)),
+    }, (res) => {
+      const chunks = []; let size = 0;
+      res.on('data', (c) => { size += c.length; if (size <= 65_536) chunks.push(c); });
+      res.on('end', () => { const body = Buffer.concat(chunks).toString('utf8'); resolve({ status: res.statusCode ?? 0, text: async () => body }); });
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end(init.body);
+  });
 }
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -93,7 +126,7 @@ const identity = (name, args, url) => sha(JSON.stringify([name, args ?? {}, url]
 export function createRoomEvents(deps) {
   const file = path.join(deps.dataDir, 'mcp-events.json');
   const now = deps.now ?? (() => Date.now());
-  const doFetch = deps.fetchFn ?? ((u, o) => fetch(u, o));
+  const doFetch = deps.fetchFn ?? pinnedHttpsPost; // fetchFn(url, init, address): `address` is the checked address to connect to
   const audit = deps.audit ?? (() => {});
   /** subs[id] = { id, ident, name, arguments, url, secretsEnc[], pairingEnc, cursor, refreshBefore, createdAt }; plain secrets/pairing in memory. */
   let st = { subs: {}, deliveries: {} };
@@ -124,10 +157,12 @@ export function createRoomEvents(deps) {
     if (Buffer.byteLength(body) > 262_144) return { status: 413 };
     const ts = Math.floor(now() / 1000);
     const secrets = sub.secretsEnc.map((b) => plain.get(b));
+    // Checked again now, before anything is signed or sent: the request goes to one of the addresses checked here.
+    const [address] = await publicAddresses(new URL(sub.url), deps.lookup);
     const r = await doFetch(sub.url, {
       method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10_000), body,
       headers: { 'content-type': 'application/json', 'webhook-id': eventId, 'webhook-timestamp': String(ts), 'webhook-signature': signature(secrets, eventId, ts, body), 'x-mcp-subscription-id': sub.id },
-    });
+    }, address);
     let text = ''; try { text = await r.text(); } catch { /* none */ }
     return { status: r.status, text };
   }
