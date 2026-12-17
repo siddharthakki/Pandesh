@@ -264,13 +264,9 @@ suite('prepareConfinedFolder proves the folder with a real confined write', () =
     const r = await prepareConfinedFolder(work, { launcherPath: launcher2 });
     expect(entries(work)).toEqual(before);
     expect(cp.execFileSync('icacls.exe', [work], { encoding: 'utf8', windowsHide: true })).not.toMatch(/\(WO\)/);
-    if (r.ok) {
-      // An account that may label everything here (an elevated CI runner): proven by a real confined write.
-      expect(r, r.reason).toMatchObject({ ok: true, probed: true });
-    } else {
-      // A normal account without WRITE_OWNER: not prepared, and the caller asks for each command instead.
-      expect(r.reason).toMatch(/ask for each command/);
-    }
+    // Holds for any identity (an elevated CI runner may label here; a normal account may not): proven, or asks per command.
+    // The refusal itself is pinned deterministically below with injected icacls answers (ChatGPT, Room #421).
+    expect(r.ok ? r.probed === true : /ask for each command/.test(r.reason ?? '')).toBe(true);
   }, 120_000);
 
   it('labels a plain folder of the user\'s own and proves it', async () => {
@@ -319,7 +315,7 @@ suite('prepareConfinedFolder proves the folder with a real confined write', () =
     expect(calls.some((a) => a.includes('/grant') || a.includes('/remove'))).toBe(false);
   });
 
-  it('returns ok:false when labelling is refused, whatever the icacls exit code says, and when the label does not hold; never grants', async () => {
+  it('deterministic, any CI identity: Windows refuses the label -> not prepared, ask for each command; the label does not hold -> not prepared; never grants (Room #421)', async () => {
     const target = path.join(base, 'refused2');
     fs.mkdirSync(target);
     const seen: string[][] = [];
