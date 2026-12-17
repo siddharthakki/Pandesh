@@ -145,7 +145,7 @@ import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetL
 import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, resolveOneTimeRunAt, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
-import { activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
+import { workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
 import { getAttemptContext } from '../domain/attemptContext';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
 import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
@@ -182,7 +182,7 @@ import { KandevClient } from './kandev/kandevClient';
 import { engineLoadLogLine, ensureModelResident, isKnownResident, noteResidentNow, residentModels } from './ollamaResidency';
 import { collapseRepeatedSentences, endsInRepetition } from './replyRepetition';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
-import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, TOOL_RESULT_MODEL_CAP_CHARS } from './contextBudget';
+import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, historyBudgetChars as historyBudgetCharsFor, TOOL_RESULT_MODEL_CAP_CHARS } from './contextBudget';
 import { createPiOllamaFetch, describeOllamaCallFailure, onlyCompleteJsonValues, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { parseInlineToolCalls } from './inlineToolCalls';
 import { projectAssistantText } from './toolProtocolText';
@@ -302,6 +302,14 @@ export const PARKED_RELEASE_AFTER_MS = 30_000;
 /** Build 248: the most model calls / tool calls one turn may make before it stops and reports how far it got. */
 export const PI_MAX_MODEL_CALLS_PER_TURN = 30;
 export const PI_MAX_TOOL_CALLS_PER_TURN = 80;
+/** Slice 332: a turn inside the person's Auto folder may work longer. The loop guards (progress, repeats) are not changed. */
+export const PI_MAX_MODEL_CALLS_IN_AUTO_FOLDER = 120;
+export const PI_MAX_TOOL_CALLS_IN_AUTO_FOLDER = 400;
+export function stepCeilingsFor(db: CoreDatabase, attemptId: string, workspaceRoot: string | null | undefined): { modelCalls: number; toolCalls: number } {
+  return workspaceInFrozenAutoFolder(db, [attemptId], workspaceRoot)
+    ? { modelCalls: PI_MAX_MODEL_CALLS_IN_AUTO_FOLDER, toolCalls: PI_MAX_TOOL_CALLS_IN_AUTO_FOLDER }
+    : { modelCalls: PI_MAX_MODEL_CALLS_PER_TURN, toolCalls: PI_MAX_TOOL_CALLS_PER_TURN };
+}
 /**
  * Whether a finished tool call failed. pi-agent-core reports a tool that THREW as a plain error-text result with the failure flag
  * on the hook context (`afterCtx.isError`), not on `result`: reading only `result.isError` recorded a thrown tool as succeeded.
@@ -510,8 +518,14 @@ export function createBoundedCapture(headMax = 100_000, tailMax = 100_000) {
   };
 }
 
+/**
+ * What the model sees of a command's output: the general tool-result cap minus room for the "Check failed. <why>" line and the
+ * notice, so the whole result stays under that cap and is not cut a second time (which would keep only its start).
+ */
+export const COMMAND_OUTPUT_TAIL_CHARS = TOOL_RESULT_MODEL_CAP_CHARS - 400;
+
 /** The last `max` characters of a command's output for the model, saying how many earlier characters were left out. */
-export function tailWithNotice(text: string, max = 4000): string {
+export function tailWithNotice(text: string, max = COMMAND_OUTPUT_TAIL_CHARS): string {
   if (text.length <= max) return text;
   return `[output cut: the first ${text.length - max} characters are not shown; this is the end of the output]\n${text.slice(-max)}`;
 }
@@ -1744,10 +1758,13 @@ export class PiAgentEngine implements EngineAdapter {
       if (otherEngine) {
         // Build 326: the model is Pandesh's own only if the engine reported it NOT resident before this load (unreadable: not owned).
         const residentBefore = await otherEngine.resident().then((list) => list?.map((r) => r.model), () => undefined);
-        const loaded = await otherEngine.load(engineModel, { signal, timeoutMs: 300_000 });
+        // The engine's own /running list is the truth and is cheap: a model it lists as ready needs no 1-token warm-up call.
+        // Anything else (not listed, another state, /running unreadable) loads exactly as before. (resident() lists ready models only.)
+        const alreadyReady = residentBefore?.includes(engineModel) === true;
+        const loaded = alreadyReady ? { outcome: 'ok' as const, engine: otherEngine.id, model: engineModel, latencyMs: 0 } : await otherEngine.load(engineModel, { signal, timeoutMs: 300_000 });
         modelResidentOk = loaded.outcome === 'ok';
         await getActiveInferenceCoordinator()?.confirmLoad(admit, modelResidentOk).catch(() => undefined);
-        console.log(engineLoadLogLine({ attemptId, engine: otherEngine.id, model: selectedModel, ok: modelResidentOk, durationMs: loaded.latencyMs, outcome: loaded.outcome }));
+        console.log(engineLoadLogLine({ attemptId, engine: otherEngine.id, model: selectedModel, ok: modelResidentOk, durationMs: loaded.latencyMs, outcome: loaded.outcome, ...(alreadyReady ? { resident: 'running' } : {}) }));
         if (modelResidentOk) {
           noteLoadedByPandesh(selectedModel, engineModel, residentBefore);
           // DR-13: the context the engine really gave the model (off the turn path; cached; a note only when it differs).
@@ -1805,13 +1822,14 @@ export class PiAgentEngine implements EngineAdapter {
     // Build 248: a hard ceiling per turn, enforced where every model call is recorded (and where tools finish). Production
     // 2026-12-01: one turn ran 221 model calls; the end-to-end test looped 2,641 times when only tool ends were checked.
     let toolExecutions = 0;
+    const turnCeilings = stepCeilingsFor(db, attemptId, selectedWorkspace);
     let stepCeiling: { modelCalls: number; toolCalls: number; guard?: GuardStop } | null = null;
     let stopTurnForCeiling: (() => void) | null = null;
     const enforceStepCeiling = (): void => {
-      if (stepCeiling || (modelCalls.length < PI_MAX_MODEL_CALLS_PER_TURN && toolExecutions < PI_MAX_TOOL_CALLS_PER_TURN)) return;
+      if (stepCeiling || (modelCalls.length < turnCeilings.modelCalls && toolExecutions < turnCeilings.toolCalls)) return;
       stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions };
       recordGuardJudgement({ cause: 'progress_guard_step_ceiling', reason: `the turn reached its limit of ${modelCalls.length} model steps / ${toolExecutions} tool calls` });
-      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_reached', { ...stepCeiling, maxModelCalls: PI_MAX_MODEL_CALLS_PER_TURN, maxToolCalls: PI_MAX_TOOL_CALLS_PER_TURN }, actor);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_reached', { ...stepCeiling, maxModelCalls: turnCeilings.modelCalls, maxToolCalls: turnCeilings.toolCalls }, actor);
       stopTurnForCeiling?.();
     };
     const piFetch: typeof fetch = cloudTarget ? createPiCloudFetch({
@@ -7334,7 +7352,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // the oldest turns go first (~4 chars per token).
         let toolChars = 0;
         try { toolChars = JSON.stringify(tools.filter((t) => activeToolNames.has(t.name))).length; } catch { /* estimate only */ }
-        const historyBudgetChars = Math.max(4_000, Math.floor(PI_CONTEXT_WINDOW * charsPerToken(selectedModel) * 0.5) - systemPrompt.length - turnStateParts.join('\n\n').length - toolChars);
+        // Slice 332: a model on another engine keeps history for the window the turn's calls really use (windowTokens); Ollama keeps the fixed 32K share.
+        const historyBudgetChars = historyBudgetCharsFor({ windowTokens: otherEngine && !cloudTarget ? windowTokens : PI_CONTEXT_WINDOW, model: selectedModel, fixedChars: systemPrompt.length + turnStateParts.join('\n\n').length + toolChars });
         let historyChars = keptTurns.reduce((sum, t) => sum + t.content.length, 0);
         while (keptTurns.length > 2 && historyChars > historyBudgetChars) {
           historyChars -= keptTurns[0].content.length;
@@ -7588,7 +7607,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       if (typeof run !== 'function') continue;
       tool.execute = async (...args: unknown[]) => {
         // The budget is reserved before the tool runs, so parallel calls and Core's own direct calls cannot pass 80.
-        if (stepCeiling || toolExecutions >= PI_MAX_TOOL_CALLS_PER_TURN) {
+        if (stepCeiling || toolExecutions >= turnCeilings.toolCalls) {
           enforceStepCeiling();
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_step_ceiling', { tool: tool.name }, actor);
           return { content: [{ type: 'text', text: 'Not run: this turn reached its step limit.' }], isError: true };

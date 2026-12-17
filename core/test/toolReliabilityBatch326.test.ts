@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { validateToolArguments } from '@earendil-works/pi-ai';
 import {
-  createBoundedCapture, isInvalidArgumentsResult, isUnknownToolResult, journalStartRefusal, journalStatusForResult, runShellCommand, tailWithNotice,
+  createBoundedCapture, isInvalidArgumentsResult, isUnknownToolResult, journalStartRefusal, journalStatusForResult, runShellCommand, tailWithNotice, COMMAND_OUTPUT_TAIL_CHARS,
 } from '../runtime/piAgentEngine';
 import { isConsequentialTool } from '../runtime/turnOutcome';
 import { createN8nCapabilityAdapter } from '../runtime/n8nCapability';
@@ -21,10 +21,10 @@ import type { GovernedCapabilityAdapter } from '../runtime/governedCapability';
 describe('T1: run_checks output keeps the real tail and says what was cut', () => {
   it('tailWithNotice is silent for a short output and counts the characters left out for a long one', () => {
     expect(tailWithNotice('all good\n5 passed')).toBe('all good\n5 passed');
-    const long = `${'x'.repeat(10_000)}\nTests: 3 failed, 12 passed`;
+    const long = `${'x'.repeat(20_000)}\nTests: 3 failed, 12 passed`;
     const shown = tailWithNotice(long);
     expect(shown).toMatch(/^\[output cut: the first (\d+) characters are not shown/);
-    expect(Number(/first (\d+) characters/.exec(shown)![1])).toBe(long.length - 4000);
+    expect(Number(/first (\d+) characters/.exec(shown)![1])).toBe(long.length - COMMAND_OUTPUT_TAIL_CHARS);
     expect(shown.endsWith('Tests: 3 failed, 12 passed')).toBe(true);
   });
 
