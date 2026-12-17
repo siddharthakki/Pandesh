@@ -48,6 +48,7 @@ import { CredentialVault, defaultCredentialBackend } from './host/credentialVaul
 import { tryElectronSecretBox } from './host/openRouterCredential';
 import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
 import { trustedIpcSender } from './host/ipcSenderGuard';
+import { listAvatars, readAvatar } from './host/avatarLibrary';
 import { installGatewayFetchIfEnabled } from '../../../core/runtime/inference/gatewayOllamaCompat';
 
 /**
@@ -2290,6 +2291,9 @@ function registerIpc(): void {
   });
   ipcMain.handle(DESKTOP_CHANNELS.acknowledgeUpdateResult, () => acknowledgeUpdateResult(dataDir));
   ipcMain.handle(DESKTOP_CHANNELS.startUpdate, (_event, testPackagePath?: string) => startUpdate(testPackagePath));
+  // The panda avatars live in the owner's private folder (PANDESH_AVATAR_DIR); only lineup-named GLB files are read.
+  ipcMain.handle(DESKTOP_CHANNELS.listAvatars, () => listAvatars());
+  ipcMain.handle(DESKTOP_CHANNELS.loadAvatar, (_event, id: unknown) => readAvatar(id));
 }
 
 /** Test hook: an isolated test instance may skip the confirmation dialogs and name its package. Never set in production. */
