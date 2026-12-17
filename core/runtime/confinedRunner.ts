@@ -326,8 +326,6 @@ export interface PrepareResult {
   skipped?: boolean;
   /** True when a confined command was run in the folder and wrote a file there (the only proof that counts). */
   probed?: boolean;
-  /** True when Pandesh added one permission entry (WRITE_OWNER, inherited) for the owner's own account on the folder. */
-  aclEntryAdded?: boolean;
 }
 
 export interface PrepareHooks {
@@ -345,10 +343,13 @@ function icaclsFailureLines(root: string, out: string): string[] {
   return out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.toLowerCase().startsWith(r) && /:\s*\S/.test(l.slice(r.length)));
 }
 
-/** Whether the current Windows user owns the folder (only then may Pandesh add the one permission entry), and the user's SID. */
+/**
+ * Whether the folder is the current Windows user's own: owned by the user's SID, or by Administrators while this process runs
+ * elevated (folders an elevated process creates are owned by the group). Only then may Pandesh label it.
+ */
 function folderOwnership(folder: string): Promise<{ ownerIsMe: boolean; mySid?: string }> {
   return new Promise((resolve) => {
-    const script = '$a=(Get-Acl -LiteralPath $env:PANDESH_ACL_FOLDER).GetOwner([System.Security.Principal.SecurityIdentifier]).Value;$m=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value;"$a|$m"';
+    const script = '$a=(Get-Acl -LiteralPath $env:PANDESH_ACL_FOLDER).GetOwner([System.Security.Principal.SecurityIdentifier]).Value;$m=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value;$e=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);"$a|$m|$e"';
     let out = '';
     let child: cp.ChildProcess;
     try {
@@ -360,8 +361,8 @@ function folderOwnership(folder: string): Promise<{ ownerIsMe: boolean; mySid?: 
     child.on('error', () => { clearTimeout(timer); resolve({ ownerIsMe: false }); });
     child.on('close', () => {
       clearTimeout(timer);
-      const m = /(S-1-[0-9-]+)\|(S-1-[0-9-]+)/.exec(out);
-      resolve(m ? { ownerIsMe: m[1] === m[2], mySid: m[2] } : { ownerIsMe: false });
+      const m = /(S-1-[0-9-]+)\|(S-1-[0-9-]+)\|(True|False)/.exec(out);
+      resolve(m ? { ownerIsMe: m[1] === m[2] || (m[1] === 'S-1-5-32-544' && m[3] === 'True'), mySid: m[2] } : { ownerIsMe: false });
     });
   });
 }
@@ -398,9 +399,9 @@ async function probeConfinedWrite(folder: string, launcherPath: string): Promise
  * code of icacls proves nothing (`/C` makes it 0 even when every item was refused), so this reads the label back and looks for
  * per-item failure lines.
  *
- * Labelling needs WRITE_OWNER on every item. When labelling fails and the current user owns the folder, one inherited WRITE_OWNER
- * entry for that user's own SID is added on the root (no tree walk), then labelling is tried again. A folder owned by another
- * account is never touched. Nothing broader is ever granted, nothing is removed or replaced.
+ * Ownership is checked FIRST: a folder owned by another Windows account is never labelled. Labelling needs WRITE_OWNER on
+ * every item; when it fails, Pandesh does not change any permission entry to make it work (ChatGPT review, Room #389): the
+ * folder is reported as not prepared and the caller asks the owner for each command instead. No ACL is granted or removed.
  *
  * Runs once per folder per process (keyed by path and creation time; a cached folder still has its label read back, so a deleted
  * and recreated folder is prepared again). `/L` keeps icacls from following a junction or symlink to a target outside the folder.
@@ -439,8 +440,7 @@ async function prepareOnce(real: string, key: string, extra: { force?: boolean; 
   const done = (r: PrepareResult): PrepareResult => ({ ...r, ms: Date.now() - started });
   const launcherPath = extra.launcherPath ?? confinedLauncherForUse();
   if (!launcherPath) return done({ ok: false, reason: 'the confined runner is not ready, so the folder cannot be proven' });
-  let aclEntryAdded = false;
-  const fail = (reason: string): PrepareResult => done({ ok: false, reason, ...(aclEntryAdded ? { aclEntryAdded } : {}) });
+  const fail = (reason: string): PrepareResult => done({ ok: false, reason });
 
   let skipped = false;
   if (!extra.force && await hasLowLabel(real, run)) skipped = true;
@@ -452,22 +452,16 @@ async function prepareOnce(real: string, key: string, extra: { force?: boolean; 
       if (!await hasLowLabel(real, run)) return 'the folder does not carry the Low label after labelling';
       return null;
     };
-    let problem = await label();
-    if (problem) {
-      const who = await (extra.hooks?.owner ?? folderOwnership)(real);
-      if (!who.ownerIsMe || !who.mySid) return fail('this folder belongs to another Windows account, so Pandesh cannot mark it (it will ask for each command instead)');
-      const g = await run([real, '/grant', `*${who.mySid}:(OI)(CI)(WO)`, '/C', '/L', '/Q'], 60_000);
-      const gbad = icaclsFailureLines(real, g.out);
-      if (g.code !== 0 || gbad.length > 0) return fail(`could not add the owner's permission entry (icacls exit ${g.code})`);
-      aclEntryAdded = true;
-      problem = await label();
-      if (problem) return fail(problem);
-    }
+    // Whose folder it is decides before anything is changed in it.
+    const who = await (extra.hooks?.owner ?? folderOwnership)(real);
+    if (!who.ownerIsMe) return fail('this folder belongs to another Windows account, so Pandesh cannot mark it (it will ask for each command instead)');
+    const problem = await label();
+    if (problem) return fail(`${problem}; Pandesh will ask for each command instead`);
   }
   const proof = await (extra.hooks?.probe ?? probeConfinedWrite)(real, launcherPath);
   if (!proof.ok) return fail(proof.reason ?? 'a confined command could not write in the folder');
   labelled.add(key);
-  return done({ ok: true, probed: true, ...(skipped ? { skipped: true } : {}), ...(aclEntryAdded ? { aclEntryAdded } : {}) });
+  return done({ ok: true, probed: true, ...(skipped ? { skipped: true } : {}) });
 }
 
 
