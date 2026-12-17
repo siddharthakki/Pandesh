@@ -3496,6 +3496,12 @@ export class DesktopSession {
     return Boolean(this.active && !this.active.terminal);
   }
 
+  /** Phase 0 workspace isolation: what host/workspaceRouting.ts needs to place a message in the right conversation. */
+  workspaceState(): { selected: string | null; busy: boolean; running: string | null } {
+    const busy = this.isBusy();
+    return { selected: this.selectedConversationId, busy, running: busy ? this.active?.conversationId ?? null : null };
+  }
+
   /**
    * Composer send while work is running. Stop wording acts immediately (never behind queued work);
    * anything else is persisted in Core's command queue — it survives a restart and never replays

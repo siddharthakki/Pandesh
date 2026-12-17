@@ -50,6 +50,7 @@ import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
 import { trustedIpcSender } from './host/ipcSenderGuard';
 import { hasCompanionAvatar, listAvatars, readAvatar } from './host/avatarLibrary';
 import { DesktopCompanion } from './host/companionWindow';
+import { planSubmit, requestedConversation, type Workspace } from './host/workspaceRouting';
 import { installGatewayFetchIfEnabled } from '../../../core/runtime/inference/gatewayOllamaCompat';
 
 /**
@@ -1111,13 +1112,20 @@ async function createWindow(): Promise<void> {
   showJarvisWindow();
 }
 
+/** Phase 0 workspace isolation: which window last chose the selected conversation; the other window keeps its own. */
+let selectedBy: Workspace = 'main';
+function workspaceOf(sender: Electron.WebContents): Workspace {
+  const w = companion?.window();
+  return w && sender === w.webContents ? 'companion' : 'main';
+}
+
 function sendSnapshot(): void {
   if (!session) return;
   sendToRenderer(DESKTOP_CHANNELS.event, {
     kind: 'status',
     at: new Date().toISOString(),
     summary: 'snapshot',
-    text: JSON.stringify(session.snapshot()),
+    text: JSON.stringify({ ...session.snapshot(), selectedBy }),
   });
   syncTrayFromSession();
 }
@@ -1231,8 +1239,14 @@ function registerIpc(): void {
     if (!session) return null;
     return session.inspectFolderMention(String(text ?? ''));
   });
-  ipcMain.handle(DESKTOP_CHANNELS.submitTask, async (_event, goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean) => {
+  ipcMain.handle(DESKTOP_CHANNELS.submitTask, async (event, goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean, conversationId?: unknown) => {
     if (!session) throw new Error('desktop session is not started');
+    // Phase 0: the message goes into the conversation its window shows, and never steers a task in the other window's chat.
+    const plan = planSubmit({ requested: requestedConversation(conversationId), ...session.workspaceState() });
+    if (plan.kind === 'refuse') throw new Error(plan.message);
+    if (plan.kind === 'select') await session.openConversation(plan.conversationId, true);
+    if (plan.kind === 'new') await session.newConversation();
+    selectedBy = workspaceOf(event.sender);
     // Work is running: the composer stays usable. Stop wording acts now; anything else is persisted and queued.
     if (session.isBusy()) {
       const routed = await session.sendWhileRunning(String(goal ?? ''));
@@ -1762,15 +1776,17 @@ function registerIpc(): void {
     if (!session) throw new Error('desktop session is not started');
     return session.listConversations(Boolean(includeArchived));
   });
-  ipcMain.handle(DESKTOP_CHANNELS.openConversation, async (_event, conversationId: string, select?: boolean) => {
+  ipcMain.handle(DESKTOP_CHANNELS.openConversation, async (event, conversationId: string, select?: boolean) => {
     if (!session) throw new Error('desktop session is not started');
     const result = await session.openConversation(String(conversationId ?? ''), select !== false);
+    if (select !== false) selectedBy = workspaceOf(event.sender);
     sendSnapshot();
     return result;
   });
-  ipcMain.handle(DESKTOP_CHANNELS.newConversation, async () => {
+  ipcMain.handle(DESKTOP_CHANNELS.newConversation, async (event) => {
     if (!session) throw new Error('desktop session is not started');
     await session.newConversation();
+    selectedBy = workspaceOf(event.sender);
     sendSnapshot();
   });
   ipcMain.handle(DESKTOP_CHANNELS.renameConversation, async (_event, conversationId: string, title: string) => {

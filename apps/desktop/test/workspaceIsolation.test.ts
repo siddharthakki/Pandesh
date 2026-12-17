@@ -1,0 +1,48 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { OTHER_CHAT_BUSY, planSubmit, requestedConversation } from '../src/host/workspaceRouting';
+
+const read = (p: string) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
+
+describe('Phase 0: the main window and the panda panel are separate chat workspaces', () => {
+  it('a message goes into the conversation its window shows', () => {
+    expect(planSubmit({ requested: 'A', selected: 'A', busy: false, running: null })).toEqual({ kind: 'send' });
+    expect(planSubmit({ requested: 'B', selected: 'A', busy: false, running: null })).toEqual({ kind: 'select', conversationId: 'B' });
+    expect(planSubmit({ requested: null, selected: 'A', busy: false, running: null })).toEqual({ kind: 'new' }); // a new chat in this window
+    expect(planSubmit({ requested: null, selected: null, busy: false, running: null })).toEqual({ kind: 'send' });
+  });
+
+  it('while Pandesh works, only that chat may steer it; the other window is told plainly, and nothing is sent', () => {
+    expect(planSubmit({ requested: 'A', selected: 'A', busy: true, running: 'A' })).toEqual({ kind: 'send' }); // steer or queue, as before
+    expect(planSubmit({ requested: 'B', selected: 'A', busy: true, running: 'A' })).toEqual({ kind: 'refuse', message: OTHER_CHAT_BUSY });
+    expect(planSubmit({ requested: null, selected: 'A', busy: true, running: 'A' })).toEqual({ kind: 'refuse', message: OTHER_CHAT_BUSY });
+  });
+
+  it('an older page that does not say its conversation keeps the old behaviour; odd ids are ignored', () => {
+    expect(planSubmit({ requested: undefined, selected: 'A', busy: true, running: 'B' })).toEqual({ kind: 'send' });
+    expect(requestedConversation(undefined)).toBeUndefined();
+    expect(requestedConversation(null)).toBeNull();
+    expect(requestedConversation('conv_01J-abc')).toBe('conv_01J-abc');
+    expect(requestedConversation('../x y')).toBeUndefined();
+    expect(requestedConversation({ id: 'A' })).toBeUndefined();
+    expect(requestedConversation('x'.repeat(200))).toBeUndefined();
+  });
+
+  it('the host applies the plan before submitting and records which window chose the conversation', () => {
+    const main = read('src/main.ts');
+    const handler = main.slice(main.indexOf('ipcMain.handle(DESKTOP_CHANNELS.submitTask'), main.indexOf('ipcMain.handle(DESKTOP_CHANNELS.selectWorker'));
+    expect(handler).toContain("if (plan.kind === 'refuse') throw new Error(plan.message);");
+    expect(handler.indexOf('planSubmit(')).toBeLessThan(handler.indexOf('session.isBusy()')); // decided before any steering
+    expect(handler).toContain('selectedBy = workspaceOf(event.sender);');
+    expect(main).toContain('text: JSON.stringify({ ...session.snapshot(), selectedBy }),');
+    expect(read('src/preload.ts')).toContain('ipcRenderer.invoke(DESKTOP_CHANNELS.submitTask, goal, worker, voiceTurnId, cloudApproved, conversationId)');
+  });
+
+  it('each chat follows the selection only when its own window made it; the panda panel is its own workspace', () => {
+    const chat = read('renderer-v2/src/Chat.tsx');
+    expect(chat).toContain("if ((snapshot.selectedBy ?? 'main') === workspace");
+    expect(chat).toContain('await api.submitTask(goal, undefined, turnId, undefined, convId)');
+    expect(read('renderer-v2/src/companion/CompanionApp.tsx')).toContain('workspace="companion"');
+  });
+});

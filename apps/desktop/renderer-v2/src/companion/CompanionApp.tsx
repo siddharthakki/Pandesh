@@ -229,7 +229,7 @@ export function CompanionApp() {
             <button type="button" className="btn ghost" aria-label="Tuck the chat away" onClick={() => { cue(COMPANION_CLIPS.goodbye, 'goodbye'); void api.companionSetPanel?.(false).then(setView); }}>✕</button>
           </header>
           <div className="pcomp-chat">
-            <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow openConversationId={null}
+            <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow openConversationId={null} workspace="companion"
               onOpenPalette={() => void api.companionOpenMain?.()} onOpenBoard={() => void api.companionOpenMain?.()} />
           </div>
         </div>

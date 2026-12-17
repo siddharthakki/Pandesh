@@ -69,6 +69,8 @@ export interface Snapshot {
   turnOutcomeKind: string | null;
   blockedReason: string | null;
   selectedConversationId: string | null;
+  /** Phase 0: which window last chose the selected conversation; the other window keeps showing its own. */
+  selectedBy?: 'main' | 'companion';
   selectedAgentId?: string | null;
   activeConversationId: string | null;
   contextEnvelope?: number | null;
@@ -221,7 +223,8 @@ export interface DesktopApi {
   chatgptConnectorPairingCode(): Promise<{ code: string; expiresAt: string }>;
   disconnectChatgptConnector(): Promise<{ revoked: number; errors: number; view: ChatgptConnectorView }>;
   /** `voiceTurnId` marks a message that was spoken (the transcript of a voice turn). */
-  submitTask(goal: string, worker?: string, voiceTurnId?: string): Promise<{ attemptId: string; requestId: string; model: string; routed?: string }>;
+  /** `conversationId` (Phase 0): the conversation the sending window shows (null: a new chat); the host puts the message there. */
+  submitTask(goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean, conversationId?: string | null): Promise<{ attemptId: string; requestId: string; model: string; routed?: string }>;
   /** Composer attachments: the host opens the file dialog, stages dropped or pasted bytes, and removes a staged file. */
   pickAttachments(): Promise<{ cancelled: boolean; errors: string[] }>;
   stageAttachmentBytes(name: string, bytes: Uint8Array): Promise<{ ok: boolean; error?: string }>;

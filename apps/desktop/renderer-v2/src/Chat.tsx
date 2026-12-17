@@ -61,6 +61,8 @@ interface Props {
   onWakeTurnTaken?: () => void;
   /** True while a voice turn captures, transcribes or speaks, or a message is being sent: the wake microphone pauses. */
   onVoiceBusy?: (busy: boolean) => void;
+  /** Phase 0 workspace isolation: which window this chat is in. Each keeps its own conversation; the panda's is remembered. */
+  workspace?: 'main' | 'companion';
 }
 
 const ROUTED: Record<string, string> = {
@@ -127,7 +129,7 @@ export function pendingDecision(s: Snapshot | null, convId?: string | null): nul
   return null;
 }
 
-export function Chat({ snapshot, snapshotError, refresh, narrow, openConversationId, onOpenPalette, onOpenBoard, openTasksByChat, onToggleHistory, historyOpen, briefInShell, onNewChat, onOpenSettings, draft, onDraftUsed, wake, wakeTurn, onWakeTurnTaken, onVoiceBusy }: Props) {
+export function Chat({ snapshot, snapshotError, refresh, narrow, openConversationId, onOpenPalette, onOpenBoard, openTasksByChat, onToggleHistory, historyOpen, briefInShell, onNewChat, onOpenSettings, draft, onDraftUsed, wake, wakeTurn, onWakeTurnTaken, onVoiceBusy, workspace = 'main' }: Props) {
   const [messages, setMessages] = useState<TranscriptMessage[]>([]);
   const [loadedFor, setLoadedFor] = useState<string | null | undefined>(undefined);
   const [live, setLive] = useState<{ attemptId: string | null; text: string }>({ attemptId: null, text: '' });
@@ -236,7 +238,16 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const awaitingReply = useRef(false);
 
   useEffect(() => { if (draft) { setText(draft); onDraftUsed?.(); setTimeout(() => textarea.current?.focus(), 0); } }, [draft]);
-  const convId = openConversationId ?? snapshot?.selectedConversationId ?? null;
+  // Phase 0: this window's own conversation. It follows the host's selection only when this window made it, so the
+  // panda's panel and the main window never switch each other's chat; the panda's is remembered across restarts.
+  const ownKey = `pandesh.workspace.${workspace}.conversation`;
+  const [own, setOwn] = useState<string | null | undefined>(() => { if (workspace === 'main') return undefined; try { const v = localStorage.getItem(ownKey); return v === null ? undefined : v || null; } catch { return undefined; } });
+  useEffect(() => {
+    if (!snapshot) return;
+    if ((snapshot.selectedBy ?? 'main') === workspace || (own === undefined && workspace === 'main')) setOwn(snapshot.selectedConversationId ?? null);
+  }, [snapshot?.selectedConversationId, snapshot?.selectedBy]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (own !== undefined && workspace !== 'main') { try { localStorage.setItem(ownKey, own ?? ''); } catch { /* ignore */ } } }, [own]); // eslint-disable-line react-hooks/exhaustive-deps
+  const convId = openConversationId ?? (own === undefined ? snapshot?.selectedConversationId ?? null : own);
   type Notice = { text: string; error?: boolean };
   const pendingUser = visibleIn(pendingUserS, convId);
   const setPendingUser = (v: string | null) => setPendingUserS(v == null ? null : { value: v, convId });
@@ -408,7 +419,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     setText('');
     if (textarea.current) textarea.current.style.height = 'auto';
     try {
-      const r = turnId ? await api.submitTask(goal, undefined, turnId) : await api.submitTask(goal);
+      // The host puts it in this window's conversation (and refuses rather than steer a task running in another chat).
+      const r = await api.submitTask(goal, undefined, turnId, undefined, convId);
       if (r?.routed && ROUTED[r.routed]) setNotice({ text: ROUTED[r.routed] });
       refresh();
     } catch (err) {

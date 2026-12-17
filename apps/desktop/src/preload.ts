@@ -63,8 +63,8 @@ const desktopApi = {
     ipcRenderer.invoke(DESKTOP_CHANNELS.setWorkspaceAccess, access),
   inspectFolderMention: (text: string): Promise<DesktopFolderMention | null> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.inspectFolderMention, text),
-  submitTask: (goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean): Promise<DesktopSubmitResult> =>
-    ipcRenderer.invoke(DESKTOP_CHANNELS.submitTask, goal, worker, voiceTurnId, cloudApproved),
+  submitTask: (goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean, conversationId?: string | null): Promise<DesktopSubmitResult> =>
+    ipcRenderer.invoke(DESKTOP_CHANNELS.submitTask, goal, worker, voiceTurnId, cloudApproved, conversationId),
   selectWorker: (worker: string): Promise<DesktopSnapshot | null> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.selectWorker, worker),
   selectProvider: (provider: 'ollama' | 'openrouter'): Promise<DesktopSnapshot | null> =>

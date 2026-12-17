@@ -246,7 +246,8 @@ describe('UI v2 wake word — the voice turn it starts', () => {
     expect(typeof turnId).toBe('string');
     expect(turnId).toMatch(/^[a-z0-9-]{6,}$/i);
     expect(bridge.transcribeUtterance.mock.calls[0][0]).toBe(Buffer.alloc(64).toString('base64'));
-    expect(bridge.submitTask).toHaveBeenCalledWith('what time is it', undefined, turnId);
+    // Phase 0: the chat also says which conversation it shows (none selected here: a new chat).
+    expect(bridge.submitTask).toHaveBeenCalledWith('what time is it', undefined, turnId, undefined, null);
     await waitFor(() => expect(onVoiceBusy).toHaveBeenLastCalledWith(false));
   });
 
