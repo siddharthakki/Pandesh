@@ -1,0 +1,54 @@
+/* The Pandesh universe (docs/site/universe.js) */
+.uv{position:relative}
+.uv-wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:24px;align-items:start}
+.uv.uv-open .uv-wrap{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr)}
+.uv-stage{position:relative;height:clamp(420px,52vw,620px);border-radius:28px;overflow:hidden;overflow:clip;isolation:isolate;
+  background:radial-gradient(42% 48% at 50% 52%,rgba(15,110,107,.42),transparent 72%),radial-gradient(80% 80% at 50% 50%,#0b1517,#070c0d);border:1px solid var(--line)}
+.uv-stage::before{content:"";position:absolute;inset:0;z-index:-1;opacity:.6;background-image:radial-gradient(1px 1px at 12% 22%,#cfe 50%,transparent 51%),radial-gradient(1px 1px at 78% 14%,#bff 50%,transparent 51%),radial-gradient(1.5px 1.5px at 66% 82%,#9ee 50%,transparent 51%),radial-gradient(1px 1px at 30% 70%,#dff 50%,transparent 51%),radial-gradient(1px 1px at 88% 58%,#cff 50%,transparent 51%),radial-gradient(1px 1px at 46% 10%,#eff 50%,transparent 51%),radial-gradient(1px 1px at 6% 84%,#bee 50%,transparent 51%),radial-gradient(1.5px 1.5px at 94% 90%,#aee 50%,transparent 51%)}
+/* awakening: everything dark until the light arrives */
+.js .uv-stage>*{transition:opacity .9s ease}
+.js .uv:not(.uv-awake) .uv-rings,.js .uv:not(.uv-awake) .uv-p{opacity:0}
+.uv-light{position:absolute;left:50%;top:52%;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:#8cf5ea;box-shadow:0 0 40px 18px rgba(52,217,203,.55);transform:scale(0);opacity:0;pointer-events:none}
+.uv-awake .uv-light{animation:uv-light 1.8s cubic-bezier(.2,.8,.2,1) forwards}
+@keyframes uv-light{0%{transform:scale(0);opacity:0}25%{transform:scale(1);opacity:1}60%{transform:scale(14);opacity:.35}100%{transform:scale(22);opacity:0}}
+.uv-rings{position:absolute;inset:0;pointer-events:none;transition:opacity 1.4s 1.2s}
+.uv-ring{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;border:1px solid rgba(95,240,255,.13)}
+.uv-sun{position:absolute;left:50%;top:50%;transform:translate(-50%,-56%);z-index:15;text-align:center;pointer-events:none}
+.uv-sun .pd{width:clamp(110px,13vw,170px)}
+.uv-sun small{display:block;margin-top:10px;font-size:12.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);opacity:0;transition:opacity .8s 1.8s}
+.uv-awake .uv-sun small{opacity:1}
+.uv-p{position:absolute;left:0;top:0;display:flex;flex-direction:column;align-items:center;gap:7px;background:none;border:0;padding:6px;cursor:pointer;color:var(--ink);will-change:transform;transition:opacity .4s}
+.uv-orb{width:clamp(30px,3.6vw,46px);aspect-ratio:1;border-radius:50%;
+  background:radial-gradient(circle at 34% 30%,hsl(var(--h) 90% 86%),hsl(var(--h) 70% 52%) 42%,hsl(var(--h) 60% 16%) 100%);
+  box-shadow:0 0 0 1px hsla(var(--h),90%,80%,.35),0 0 26px 2px hsla(var(--h),90%,60%,.45);transition:box-shadow .3s,transform .3s}
+.uv-n{font-size:13.5px;font-weight:600;white-space:nowrap;text-shadow:0 1px 8px #000;padding:3px 9px;border-radius:999px;background:rgba(5,10,12,.55)}
+.uv-p:hover .uv-orb,.uv-p:focus-visible .uv-orb,.uv-p[aria-pressed=true] .uv-orb{box-shadow:0 0 0 2px hsla(var(--h),90%,85%,.9),0 0 46px 8px hsla(var(--h),90%,60%,.65);transform:scale(1.12)}
+.uv-p[aria-pressed=true] .uv-n{background:var(--cyan);color:#031417}
+.uv-hint{position:absolute;left:0;right:0;bottom:16px;text-align:center;color:var(--dim);font-size:13.5px;pointer-events:none;transition:opacity .5s}
+.uv-open .uv-hint{opacity:0}
+.uv-panel{border:1px solid var(--line2);border-radius:24px;padding:22px;background:linear-gradient(160deg,hsla(var(--h,186),60%,20%,.35),rgba(8,14,16,.92) 45%);box-shadow:0 40px 100px -30px #000;animation:uv-in .5s cubic-bezier(.2,.8,.2,1)}
+@keyframes uv-in{from{opacity:0;transform:translateY(16px) scale(.98)}to{opacity:1;transform:none}}
+.uv-ph{display:flex;align-items:flex-start;gap:12px}
+.uv-t{font-size:clamp(26px,2.8vw,34px);letter-spacing:-.03em}
+.uv-close{margin-left:auto;flex:none;width:36px;height:36px;border-radius:50%;border:1px solid var(--line2);background:rgba(255,255,255,.04);color:var(--mute);cursor:pointer;font-size:20px;line-height:1}
+.uv-close:hover{color:#fff}
+.uv-l{margin-top:8px;color:var(--mute)}
+.uv-tabs{display:flex;flex-wrap:wrap;gap:6px;margin-top:16px}
+.uv-tabs:empty{display:none}
+.uv-tabs button{border:1px solid var(--line2);background:rgba(9,15,17,.6);color:var(--mute);padding:7px 13px;border-radius:999px;font-size:13.5px;font-weight:600;cursor:pointer}
+.uv-tabs button[aria-selected=true]{background:var(--cyan);border-color:var(--cyan);color:#031417}
+.uv-media{margin-top:14px;border-radius:14px;overflow:hidden;background:#000;aspect-ratio:16/9}
+.uv-media video{width:100%;height:100%;object-fit:cover}
+.uv-note{margin-top:16px;border:1px solid rgba(255,178,107,.3);background:rgba(255,178,107,.06);border-radius:14px;padding:14px 16px;color:#ecdccb;font-size:15px}
+.uv-note .uv-ev-h{font-weight:650;color:#fff;margin-bottom:6px}
+.uv-note ul{margin:8px 0;padding-left:20px;display:grid;gap:4px}
+.uv-links{display:flex;flex-wrap:wrap;gap:10px 20px;margin-top:14px;font-size:14.5px}
+.uv-links a{font-weight:600}
+.uv-whole:empty{display:none}
+.uv-real{margin-top:10px;font-size:13px;color:var(--dim)}
+@media(max-width:899px){
+  .uv.uv-open .uv-wrap{grid-template-columns:1fr}
+  .uv-stage{height:min(118vw,560px)}
+  .uv-n{font-size:12px;padding:2px 7px}
+}
+@media(prefers-reduced-motion:reduce){.uv-light{display:none}.uv-panel{animation:none}.js .uv-stage>*{transition:none}}
