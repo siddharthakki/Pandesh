@@ -316,7 +316,10 @@ export function unfinishedTurnOf(db: CoreDatabase, attemptId: string, isMutating
           // Real-site test 2026-12-03: the reply said the task could not be done (nothing was sent or written).
           : meta.reason === 'not_done'
             ? { reason: 'nothing_built', detail: 'the reply says the task could not be done; nothing was sent or written', toolsRun }
-            : { reason: 'nothing_built', detail: 'nothing was built — no file was written or changed', toolsRun };
+            // Build 331: the model wrote its tool call as text; the step never ran (same wording as taskOutcomes).
+            : meta.reason === 'tool_call_as_text'
+              ? { reason: 'nothing_built', detail: 'the model wrote its tool call as text instead of issuing it; the step was not run', toolsRun }
+              : { reason: 'nothing_built', detail: 'nothing was built — no file was written or changed', toolsRun };
   }
   // Build 252 (scratch 2026-12-02): a build that ended PARTLY DONE because a requested file is missing (the Rubik's cube
   // went into the Workshop preview instead of the folder) is a model failure a stronger model may fix, when every step

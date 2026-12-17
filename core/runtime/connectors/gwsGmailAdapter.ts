@@ -218,6 +218,19 @@ export function succeeded(resultCategory: string, output: unknown): ToolExecutio
   return { status: 'succeeded', exitCode: 0, output: JSON.stringify(output), resultCategory };
 }
 
+/** A write's own read-back, shaped for judgeTurn (carried as ToolExecutionResult.verification). */
+export type ReadBack = NonNullable<ToolExecutionResult['verification']>;
+
+/** The stored thing was read back and matches what was requested. */
+export function readBackMatched(...names: string[]): ReadBack {
+  return { ok: true, coversObjective: true, checks: names.map((name) => ({ name, ok: true })) };
+}
+
+/** The read-back did not confirm the write: `passed` checks held, `failed` ones did not. */
+export function readBackFailed(detail: string, passed: string[], failed: string[]): ReadBack {
+  return { ok: false, checks: [...passed.map((name) => ({ name, ok: true })), ...failed.map((name) => ({ name, ok: false, detail }))], detail };
+}
+
 export function invalidArgs(message: string): ToolExecutionResult {
   return { status: 'failed', exitCode: null, output: message, resultCategory: 'gws_invalid_arguments' };
 }
@@ -668,6 +681,45 @@ async function runGmailCollectDocuments(args: Record<string, unknown>, deps: Cal
   });
 }
 
+/**
+ * Re-reads a draft from Gmail as digest-comparable content. Gmail never echoes Bcc, so the caller's own Bcc is used.
+ * Shared by the create read-back and the send pre-check, so both compare the same thing.
+ */
+async function getDraft(
+  deps: CallDeps,
+  accountEmail: string,
+  draftId: string,
+  bcc: string[],
+  failureCategory: string,
+): Promise<{ ok: true; content: GmailDraftContent } | { ok: false; result: ToolExecutionResult }> {
+  const getOutcome = await callGws(
+    deps,
+    ['gmail', 'users', 'drafts', 'get', '--params', JSON.stringify({ userId: 'me', id: draftId, format: 'full' })],
+    failureCategory,
+  );
+  if (!getOutcome.ok) return { ok: false, result: getOutcome.result };
+  const draftData = getOutcome.data as { id?: string; message?: GmailApiMessage } | null;
+  const message = draftData?.message;
+  if (!message) {
+    return { ok: false, result: { status: 'failed', exitCode: null, output: 'gws returned a draft with no message content to verify', resultCategory: 'gmail_send_draft_malformed' } };
+  }
+  const summary = summarizeGmailMessage(message);
+  return {
+    ok: true,
+    content: {
+      accountEmail,
+      draftId,
+      threadId: summary.threadId || null,
+      to: splitAddressList(summary.to),
+      cc: splitAddressList(summary.cc),
+      bcc,
+      subject: summary.subject,
+      bodyText: summary.bodyText,
+      bodyHtml: summary.bodyHtml || null,
+    },
+  };
+}
+
 async function runGmailCreateDraft(
   args: Record<string, unknown>,
   deps: CallDeps,
@@ -710,8 +762,19 @@ async function runGmailCreateDraft(
     bodyText,
     bodyHtml,
   };
+  // Read the draft back and compare it with what was requested, by the same digest the send pre-check uses.
+  // An unverified draft is never recorded, so it can never be sent.
+  const unverified = (why: string, passed: string[], failed: string[]): ToolExecutionResult => {
+    const output = `the draft was created (id ${draftId}) but it is NOT verified: ${why}. It was not approved for sending; create it again if it is still wanted.`;
+    return { status: 'failed', exitCode: null, output, resultCategory: 'gmail_create_draft_unverified', verification: readBackFailed(output, passed, failed) };
+  };
+  const live = await getDraft(deps, accountEmail, draftId, bcc, 'gmail_create_draft_reread_failed');
+  if (!live.ok) return unverified(`reading it back failed: ${live.result.output}`, [], ['draft_exists']);
+  if (computeGmailDraftDigest(live.content) !== computeGmailDraftDigest(content)) {
+    return unverified('Gmail shows different content than was requested', ['draft_exists'], ['matches_request']);
+  }
   bindings.record(content);
-  return succeeded('gmail_create_draft_succeeded', { draftId, threadId: resultThreadId });
+  return { ...succeeded('gmail_create_draft_succeeded', { verified: true, draftId, threadId: resultThreadId }), verification: readBackMatched('draft_exists', 'matches_request') };
 }
 
 async function runGmailSendDraft(
@@ -748,30 +811,9 @@ async function runGmailSendDraft(
     };
   }
 
-  const getOutcome = await callGws(
-    deps,
-    ['gmail', 'users', 'drafts', 'get', '--params', JSON.stringify({ userId: 'me', id: draftId, format: 'full' })],
-    'gmail_send_draft_reread_failed',
-  );
-  if (!getOutcome.ok) return getOutcome.result;
-  const draftData = getOutcome.data as { id?: string; message?: GmailApiMessage } | null;
-  const message = draftData?.message;
-  if (!message) {
-    return { status: 'failed', exitCode: null, output: 'gws returned a draft with no message content to verify', resultCategory: 'gmail_send_draft_malformed' };
-  }
-  const summary = summarizeGmailMessage(message);
-  const liveContent: GmailDraftContent = {
-    accountEmail,
-    draftId,
-    threadId: summary.threadId || null,
-    to: splitAddressList(summary.to),
-    cc: splitAddressList(summary.cc),
-    bcc: binding.bcc,
-    subject: summary.subject,
-    bodyText: summary.bodyText,
-    bodyHtml: summary.bodyHtml || null,
-  };
-  const liveDigest = computeGmailDraftDigest(liveContent);
+  const live = await getDraft(deps, accountEmail, draftId, binding.bcc, 'gmail_send_draft_reread_failed');
+  if (!live.ok) return live.result;
+  const liveDigest = computeGmailDraftDigest(live.content);
   if (liveDigest !== expectedDigest) {
     return {
       status: 'failed', exitCode: null,
@@ -795,7 +837,22 @@ async function runGmailSendDraft(
   // re-sending) — clearing it here would make that retry look like "no
   // approved draft on record" instead. Sent draft IDs are not reused by
   // Gmail, so the row is inert afterward, not a correctness risk.
-  return succeeded('gmail_send_draft_succeeded', { messageId: sent?.id ?? null, threadId: sent?.threadId ?? null });
+  // A send cannot be undone or repeated blindly: confirm that the sent message exists and carries the SENT label.
+  // Only ids and labels are read (format minimal), never content.
+  const unconfirmed = (why: string, messageId: string | null, passed: string[], failed: string[]): ToolExecutionResult => {
+    const output = `SEND NOT CONFIRMED: the send request was accepted but could not be confirmed (${why}${messageId ? `; message id ${messageId}` : ''}). It may have been sent. Do NOT send again: check the Sent folder first.`;
+    return { status: 'failed', exitCode: null, output, resultCategory: 'gmail_send_draft_unconfirmed', verification: readBackFailed(output, passed, failed) };
+  };
+  if (!sent?.id) return unconfirmed('Google returned no message id', null, [], ['message_exists']);
+  const check = await callGws(
+    deps,
+    ['gmail', 'users', 'messages', 'get', '--params', JSON.stringify({ userId: 'me', id: sent.id, format: 'minimal' })],
+    'gmail_send_draft_confirm_failed',
+  );
+  if (!check.ok) return unconfirmed('reading the sent message back failed', sent.id, [], ['message_exists']);
+  const labels = (check.data as { labelIds?: unknown } | null)?.labelIds;
+  if (!Array.isArray(labels) || !labels.includes('SENT')) return unconfirmed('the message does not carry the SENT label', sent.id, ['message_exists'], ['in_sent']);
+  return { ...succeeded('gmail_send_draft_succeeded', { verified: true, messageId: sent.id, threadId: sent.threadId ?? null }), verification: readBackMatched('message_exists', 'in_sent') };
 }
 
 export function createGwsGmailProbe(config: GwsGmailAdapterConfig): ConnectorProbe {

@@ -229,12 +229,50 @@ describe('Google Tasks', () => {
     expect(prepared.arguments).toMatchObject({ title: 'Call the plumber', due: '2026-12-10', listId: 'L2' });
     expect(String(prepared.presentation?.cardText)).toContain('(Shopping)');
     const exec = createGwsTasksExecutor(cfg);
-    const first = JSON.parse((await exec('google_tasks_create', prepared.arguments, ctx)).output);
+    const firstResult = await exec('google_tasks_create', prepared.arguments, ctx);
+    expect(firstResult.verification).toMatchObject({ ok: true, coversObjective: true });
+    expect(firstResult.verification?.checks.map((c) => c.name)).toEqual(['task_exists', 'matches_request']);
+    const first = JSON.parse(firstResult.output);
     expect(first).toMatchObject({ verified: true, task: { title: 'Call the plumber', due: '2026-12-10' } });
     const again = JSON.parse((await exec('google_tasks_create', prepared.arguments, ctx)).output);
     expect(again.deduplicated).toBe(true);
     expect(fake.calls.filter((c) => c[2] === 'insert')).toHaveLength(1);
     expect(fake.tasks.get('L2')!.filter((t) => t.title === 'Call the plumber')).toHaveLength(1);
+  });
+
+  it('create and complete that Google did not apply are failed with a failed read-back', async () => {
+    const fake = fakeTasks(now);
+    // Google answers the write but stores nothing new: the read-back must not call that verified.
+    const lying: typeof fake.run = async (input) => {
+      if (input.args[2] === 'patch') return ok({});
+      if (input.args[2] === 'insert') { const r = await fake.run(input); fake.tasks.get('L2')!.at(-1)!.title = 'Something else'; return r; }
+      return fake.run(input);
+    };
+    const exec = createGwsTasksExecutor(tasksConfig(lying, now));
+    const created = await exec('google_tasks_create', { title: 'Call the plumber', due: '2026-12-10', listId: 'L2', listTitle: 'Shopping' }, ctx);
+    expect(created.resultCategory).toBe('google_tasks_create_unverified');
+    expect(created.verification).toMatchObject({ ok: false });
+    const completed = await exec('google_tasks_complete', { taskId: 't-old', listId: 'L1' }, ctx);
+    expect(completed.resultCategory).toBe('google_tasks_complete_unverified');
+    expect(completed.verification).toMatchObject({ ok: false });
+  });
+
+  it('create with notes: verified when stored, not verified when Google drops or changes them', async () => {
+    const fake = fakeTasks(now);
+    const args = { title: 'Call the plumber', notes: 'Ask about the boiler', due: '2026-12-10', listId: 'L2', listTitle: 'Shopping' };
+    const stored = await createGwsTasksExecutor(tasksConfig(fake.run, now))('google_tasks_create', args, ctx);
+    expect(stored.verification).toMatchObject({ ok: true });
+    expect(JSON.parse(stored.output).task.notes).toBe('Ask about the boiler');
+    for (const lost of [undefined, 'Something else']) {
+      const f = fakeTasks(now);
+      const dropping: typeof f.run = async (input) => {
+        if (input.args[2] === 'insert') { const r = await f.run(input); f.tasks.get('L2')!.at(-1)!.notes = lost; return r; }
+        return f.run(input);
+      };
+      const r = await createGwsTasksExecutor(tasksConfig(dropping, now))('google_tasks_create', args, ctx);
+      expect(r.resultCategory).toBe('google_tasks_create_unverified');
+      expect(r.verification).toMatchObject({ ok: false });
+    }
   });
 
   it('create refuses bad input before calling Google', async () => {
@@ -259,7 +297,9 @@ describe('Google Tasks', () => {
     expect((await exec('google_tasks_complete', prepared.arguments, ctx)).resultCategory).toBe('google_tasks_changed_since_approval');
     expect(fake.calls.filter((c) => c[2] === 'patch')).toHaveLength(0);
     fake.tasks.get('L1')![0].title = 'Old';
-    const done = JSON.parse((await exec('google_tasks_complete', prepared.arguments, ctx)).output);
+    const doneResult = await exec('google_tasks_complete', prepared.arguments, ctx);
+    expect(doneResult.verification).toMatchObject({ ok: true, coversObjective: true });
+    const done = JSON.parse(doneResult.output);
     expect(done).toMatchObject({ verified: true, task: { status: 'completed' } });
     const twice = JSON.parse((await exec('google_tasks_complete', prepared.arguments, ctx)).output);
     expect(twice.alreadyDone).toBe(true);

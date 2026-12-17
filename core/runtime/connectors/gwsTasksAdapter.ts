@@ -17,7 +17,7 @@ import * as path from 'node:path';
 import type { ConnectorExecutor, ConnectorPrepare, ConnectorProbe } from './connectorCapability';
 import type { ToolExecutionResult } from '../toolRunner';
 import { GWS_PINNED_SHA256_WINDOWS_X64, parseGwsJson, resolveGwsBinaryPath, runGws, verifyPinnedBinary } from './gwsTransport';
-import { callGws, errorReasonFromParsed, invalidArgs, succeeded, trimmedNonEmptyString, type CallDeps } from './gwsGmailAdapter';
+import { callGws, errorReasonFromParsed, invalidArgs, readBackFailed, readBackMatched, succeeded, trimmedNonEmptyString, type CallDeps } from './gwsGmailAdapter';
 
 export const TASKS_SCOPE = 'https://www.googleapis.com/auth/tasks';
 
@@ -185,19 +185,30 @@ async function runCreate(args: Record<string, unknown>, deps: CallDeps, nowMs: n
   const recent = await listTasks(deps, list, { maxResults: 100, showCompleted: false, updatedMin: new Date(nowMs - DUPLICATE_WINDOW_MS).toISOString() });
   if (recent.ok) {
     const twin = recent.tasks.find((t) => t.status === 'needsAction' && t.title === fields.title && t.due === fields.due);
-    if (twin) return succeeded('google_tasks_create_succeeded', { verified: true, deduplicated: true, task: twin, note: 'This task already existed (created moments ago); no second copy was made.' });
+    if (twin) return { ...succeeded('google_tasks_create_succeeded', { verified: true, deduplicated: true, task: twin, note: 'This task already existed (created moments ago); no second copy was made.' }), verification: readBackMatched('task_exists', 'matches_request') };
   }
 
   const body: Record<string, unknown> = { title: fields.title, ...(fields.notes ? { notes: fields.notes } : {}), ...(fields.due ? { due: `${fields.due}T00:00:00.000Z` } : {}) };
   const created = await callGws(deps, ['tasks', 'tasks', 'insert', '--params', JSON.stringify({ tasklist: list.id }), '--json', JSON.stringify(body)], 'google_tasks_create_failed');
   if (!created.ok) return created.result;
   const id = (created.data as { id?: unknown } | null)?.id;
-  if (typeof id !== 'string') return { status: 'failed', exitCode: null, output: 'Google did not return the new task id; NOT verified', resultCategory: 'google_tasks_create_unverified' };
+  if (typeof id !== 'string') {
+    const output = 'Google did not return the new task id; NOT verified';
+    return { status: 'failed', exitCode: null, output, resultCategory: 'google_tasks_create_unverified', verification: readBackFailed(output, [], ['task_exists']) };
+  }
   const back = await getTask(deps, list, id, 'google_tasks_create_unverified');
-  if (!back.ok) return { ...back.result, output: `the task was sent but could not be read back; NOT verified: ${back.result.output}`, resultCategory: 'google_tasks_create_unverified' };
-  const ok = back.task.title === fields.title && back.task.due === fields.due && back.task.status === 'needsAction';
-  if (!ok) return { status: 'failed', exitCode: null, output: 'the task Google shows does not match what was approved; NOT verified', resultCategory: 'google_tasks_create_unverified' };
-  return succeeded('google_tasks_create_succeeded', { verified: true, task: back.task });
+  if (!back.ok) {
+    const output = `the task was sent but could not be read back; NOT verified: ${back.result.output}`;
+    return { ...back.result, output, resultCategory: 'google_tasks_create_unverified', verification: readBackFailed(output, [], ['task_exists']) };
+  }
+  const ok = back.task.title === fields.title && back.task.due === fields.due && back.task.status === 'needsAction'
+    // Requested notes must be stored (taskOf keeps the first 2,000 characters).
+    && (!fields.notes || back.task.notes === fields.notes.slice(0, 2_000));
+  if (!ok) {
+    const output = 'the task Google shows does not match what was approved; NOT verified';
+    return { status: 'failed', exitCode: null, output, resultCategory: 'google_tasks_create_unverified', verification: readBackFailed(output, ['task_exists'], ['matches_request']) };
+  }
+  return { ...succeeded('google_tasks_create_succeeded', { verified: true, task: back.task }), verification: readBackMatched('task_exists', 'matches_request') };
 }
 
 async function runComplete(args: Record<string, unknown>, deps: CallDeps): Promise<ToolExecutionResult> {
@@ -207,7 +218,7 @@ async function runComplete(args: Record<string, unknown>, deps: CallDeps): Promi
   const list: TaskList = { id: listId, title: trimmedNonEmptyString(args.listTitle) ?? listId };
   const current = await getTask(deps, list, taskId, 'google_tasks_complete_failed');
   if (!current.ok) return current.result;
-  if (current.task.status === 'completed') return succeeded('google_tasks_complete_succeeded', { verified: true, alreadyDone: true, task: current.task });
+  if (current.task.status === 'completed') return { ...succeeded('google_tasks_complete_succeeded', { verified: true, alreadyDone: true, task: current.task }), verification: readBackMatched('task_completed') };
   const expected = trimmedNonEmptyString(args.expectedTitle);
   if (expected !== null && expected !== current.task.title) {
     return { status: 'failed', exitCode: null, output: 'the task changed since it was approved (its title is different now); nothing was changed. Ask again.', resultCategory: 'google_tasks_changed_since_approval' };
@@ -216,9 +227,10 @@ async function runComplete(args: Record<string, unknown>, deps: CallDeps): Promi
   if (!patched.ok) return patched.result;
   const back = await getTask(deps, list, taskId, 'google_tasks_complete_unverified');
   if (!back.ok || back.task.status !== 'completed') {
-    return { status: 'failed', exitCode: null, output: 'the change was sent but Google does not show the task as done; NOT verified', resultCategory: 'google_tasks_complete_unverified' };
+    const output = 'the change was sent but Google does not show the task as done; NOT verified';
+    return { status: 'failed', exitCode: null, output, resultCategory: 'google_tasks_complete_unverified', verification: readBackFailed(output, [], ['task_completed']) };
   }
-  return succeeded('google_tasks_complete_succeeded', { verified: true, task: back.task });
+  return { ...succeeded('google_tasks_complete_succeeded', { verified: true, task: back.task }), verification: readBackMatched('task_completed') };
 }
 
 // ───────────────────────── probe / executor / prepare ─────────────────────────

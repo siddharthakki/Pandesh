@@ -243,6 +243,7 @@ describe('preview, apply, verify and undo (scenario: five promotions recategoriz
     const result = parse(applied);
     expect(result.verified).toBe(true);
     expect(result.verification).toBe('5 of 5 messages verified in Gmail');
+    expect(applied.verification).toMatchObject({ ok: true, coversObjective: true });
     for (const m of promos) {
       const live = fake.mailbox.get(m.id)!.labelIds;
       expect(live).toContain('CATEGORY_PROMOTIONS');
@@ -257,6 +258,7 @@ describe('preview, apply, verify and undo (scenario: five promotions recategoriz
     const undone = await exec('gmail_undo_plan', { planId: preview.planId }, ctx);
     expect(undone.status).toBe('succeeded');
     expect(parse(undone).verified).toBe(true);
+    expect(undone.verification).toMatchObject({ ok: true, coversObjective: true });
     for (const m of promos) expect([...fake.mailbox.get(m.id)!.labelIds].sort()).toEqual([...m.labelIds].sort());
     expect(store.get(preview.planId)?.status).toBe('undone');
   });
@@ -303,6 +305,9 @@ describe('preview, apply, verify and undo (scenario: five promotions recategoriz
     expect(sawBatch).toBe(true);
     const body = parse(applied);
     expect(body.verified).toBe(false);
+    expect(applied.status).toBe('succeeded');
+    expect(applied.verification).toMatchObject({ ok: false, detail: '1 of 2 messages verified in Gmail; 1 do not match' });
+    expect(applied.verification?.checks).toEqual([{ name: 'messages_read_back', ok: true }, expect.objectContaining({ name: 'labels_match', ok: false })]);
     expect(body.verification).toMatch(/1 of 2 messages verified in Gmail; 1 do not match/);
     expect(store.get(preview.planId)?.status).toBe('applied_unverified');
   });
@@ -317,6 +322,32 @@ describe('preview, apply, verify and undo (scenario: five promotions recategoriz
     const undone = parse(await exec('gmail_undo_plan', { planId: preview.planId }, ctx));
     expect(undone.details.missing).toEqual(['m2']);
     expect(undone.verification).toMatch(/1 no longer exist/);
+  });
+
+  it('undo with a message gone gives the judge a failed read-back, plan status unchanged', async () => {
+    const fake = fakeGmail([msg(1, 'promo'), msg(2, 'promo')]);
+    const store = memoryStore();
+    const exec = createGwsGmailExecutor(config(fake, store));
+    const preview = parse(await exec('gmail_plan_changes', { query: 'from:shop', operation: { moveToCategory: 'promotions' } }, ctx));
+    await exec('gmail_apply_plan', { planId: preview.planId, planDigest: preview.planDigest }, ctx);
+    fake.mailbox.delete('m2');
+    const result = await exec('gmail_undo_plan', { planId: preview.planId }, ctx);
+    expect(result.verification).toMatchObject({ ok: false, detail: expect.stringMatching(/1 no longer exist/) });
+    expect(parse(result).verified).toBe(true);
+    expect(parse(result).note).toMatch(/could not be restored/);
+    expect(store.get(preview.planId)?.status).toBe('undone');
+  });
+
+  it('undo with every message gone is not a pass either', async () => {
+    const fake = fakeGmail([msg(1, 'promo'), msg(2, 'promo')]);
+    const store = memoryStore();
+    const exec = createGwsGmailExecutor(config(fake, store));
+    const preview = parse(await exec('gmail_plan_changes', { query: 'from:shop', operation: { moveToCategory: 'promotions' } }, ctx));
+    await exec('gmail_apply_plan', { planId: preview.planId, planDigest: preview.planDigest }, ctx);
+    fake.mailbox.delete('m1');
+    fake.mailbox.delete('m2');
+    const result = await exec('gmail_undo_plan', { planId: preview.planId }, ctx);
+    expect(result.verification).toMatchObject({ ok: false, detail: expect.stringMatching(/2 no longer exist/) });
   });
 });
 

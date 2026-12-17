@@ -282,10 +282,44 @@ describe('gmail_read_thread', () => {
   });
 });
 
+/** A stateful gws: drafts.create answers with the id, drafts.get answers with the stored draft (or what `live` says). */
+function createFake(draftId: string, storedBody: string, threadId = 'thread-1', live: { fail?: boolean } = {}) {
+  const b64 = (v: string) => Buffer.from(v, 'utf8').toString('base64url');
+  return async (input: { args: string[] }) => {
+    const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', timedOut: false, aborted: false });
+    if (input.args.includes('create')) return ok(JSON.stringify({ id: draftId, message: { id: 'msg-1', threadId } }));
+    if (live.fail) return { exitCode: 1, stdout: '', stderr: 'boom', timedOut: false, aborted: false };
+    return ok(JSON.stringify({ id: draftId, message: { id: 'msg-1', threadId, payload: { headers: [{ name: 'To', value: 'bob@example.com' }, { name: 'Subject', value: 'Hi' }], body: { data: b64(storedBody) } } } }));
+  };
+}
+
 describe('gmail_create_draft', () => {
   beforeEach(() => {
     accessToken = 'token';
     accountEmail = 'me@example.com';
+  });
+
+  it('a draft whose re-read differs from the request is failed, unverified, and never bound (so it can never be sent)', async () => {
+    const bindings = fakeBindingStore();
+    const executor = createGwsGmailExecutor(baseConfig({ bindings, runGwsFn: createFake('draft-1', 'SOMETHING ELSE') as any }));
+    const result = await executor('gmail_create_draft', { to: ['bob@example.com'], subject: 'Hi', bodyText: 'Hello Bob' }, ctx);
+    expect(result.status).toBe('failed');
+    expect(result.resultCategory).toBe('gmail_create_draft_unverified');
+    expect(result.output).toContain('draft-1');
+    expect(result.output).toContain('NOT verified');
+    expect(result.verification?.ok).toBe(false);
+    expect(bindings.get('draft-1')).toBeUndefined();
+  });
+
+  it('a draft that cannot be re-read is failed, unverified, and never bound', async () => {
+    const bindings = fakeBindingStore();
+    const executor = createGwsGmailExecutor(baseConfig({ bindings, runGwsFn: createFake('draft-1', 'Hello Bob', 'thread-1', { fail: true }) as any }));
+    const result = await executor('gmail_create_draft', { to: ['bob@example.com'], subject: 'Hi', bodyText: 'Hello Bob' }, ctx);
+    expect(result.status).toBe('failed');
+    expect(result.resultCategory).toBe('gmail_create_draft_unverified');
+    expect(result.verification?.ok).toBe(false);
+    expect(result.verification?.checks[0]).toMatchObject({ name: 'draft_exists', ok: false });
+    expect(bindings.get('draft-1')).toBeUndefined();
   });
 
   it('requires a non-empty "to" and a body before ever invoking gws', async () => {
@@ -297,13 +331,12 @@ describe('gmail_create_draft', () => {
 
   it('creates a draft and records a digest-bound binding for it', async () => {
     const bindings = fakeBindingStore();
-    const executor = createGwsGmailExecutor(baseConfig({
-      bindings,
-      runGwsFn: stubRunGws({ stdout: '{"id":"draft-1","message":{"id":"msg-1","threadId":"thread-1"}}' }),
-    }));
+    const executor = createGwsGmailExecutor(baseConfig({ bindings, runGwsFn: createFake('draft-1', 'Hello Bob') as any }));
     const result = await executor('gmail_create_draft', { to: ['bob@example.com'], subject: 'Hi', bodyText: 'Hello Bob' }, ctx);
     expect(result.status).toBe('succeeded');
-    expect(JSON.parse(result.output)).toEqual({ draftId: 'draft-1', threadId: 'thread-1' });
+    expect(JSON.parse(result.output)).toEqual({ verified: true, draftId: 'draft-1', threadId: 'thread-1' });
+    expect(result.verification).toMatchObject({ ok: true, coversObjective: true });
+    expect(result.verification?.checks.map((c) => c.name)).toEqual(['draft_exists', 'matches_request']);
     const binding = bindings.get('draft-1');
     expect(binding?.subject).toBe('Hi');
     expect(binding?.to).toEqual(['bob@example.com']);
@@ -312,10 +345,7 @@ describe('gmail_create_draft', () => {
 
   it('rejects a caller-supplied draftId — only gws-assigned IDs are ever bound', async () => {
     const bindings = fakeBindingStore();
-    const executor = createGwsGmailExecutor(baseConfig({
-      bindings,
-      runGwsFn: stubRunGws({ stdout: '{"id":"draft-real","message":{"id":"msg-1"}}' }),
-    }));
+    const executor = createGwsGmailExecutor(baseConfig({ bindings, runGwsFn: createFake('draft-real', 'Hello', 'thread-9') as any }));
     const result = await executor('gmail_create_draft', { to: ['bob@example.com'], subject: 'Hi', bodyText: 'Hello', draftId: 'attacker-chosen' }, ctx);
     expect(result.status).toBe('succeeded');
     expect(JSON.parse(result.output).draftId).toBe('draft-real');
@@ -369,13 +399,16 @@ describe('gmail_send_draft: draft-bound send safety', () => {
     };
     const expectedDigest = bindings.record(content).digest;
     const runGwsFn = async (input: { args: string[] }) => {
+      if (input.args.includes('messages')) return { exitCode: 0, stdout: '{"id":"msg-sent","labelIds":["SENT"]}', stderr: '', timedOut: false, aborted: false };
       if (input.args.includes('get')) return { exitCode: 0, stdout: JSON.stringify(liveDraftStub()), stderr: '', timedOut: false, aborted: false };
       return { exitCode: 0, stdout: '{"id":"msg-sent","threadId":"thread-1"}', stderr: '', timedOut: false, aborted: false };
     };
     const executor = createGwsGmailExecutor(baseConfig({ bindings, runGwsFn: runGwsFn as any }));
     const result = await executor('gmail_send_draft', { draftId: 'draft-1' }, { ...ctx, gmailDraftExpectedDigest: expectedDigest });
     expect(result.status).toBe('succeeded');
-    expect(JSON.parse(result.output)).toEqual({ messageId: 'msg-sent', threadId: 'thread-1' });
+    expect(JSON.parse(result.output)).toEqual({ verified: true, messageId: 'msg-sent', threadId: 'thread-1' });
+    expect(result.verification).toMatchObject({ ok: true, coversObjective: true });
+    expect(result.verification?.checks.map((c) => c.name)).toEqual(['message_exists', 'in_sent']);
   });
 
   it('sends successfully even when the draft has a Bcc (unverifiable via Gmail re-read, trusted from the binding)', async () => {
@@ -388,6 +421,7 @@ describe('gmail_send_draft: draft-bound send safety', () => {
     // Gmail's read-back never includes Bcc — this stub has none, exactly as
     // Gmail's real API behaves, and the send must still succeed.
     const runGwsFn = async (input: { args: string[] }) => {
+      if (input.args.includes('messages')) return { exitCode: 0, stdout: '{"id":"msg-sent","labelIds":["SENT"]}', stderr: '', timedOut: false, aborted: false };
       if (input.args.includes('get')) return { exitCode: 0, stdout: JSON.stringify(liveDraftStub()), stderr: '', timedOut: false, aborted: false };
       return { exitCode: 0, stdout: '{"id":"msg-sent","threadId":"thread-1"}', stderr: '', timedOut: false, aborted: false };
     };
@@ -404,6 +438,7 @@ describe('gmail_send_draft: draft-bound send safety', () => {
     };
     const expectedDigest = bindings.record(content).digest;
     const runGwsFn = async (input: { args: string[] }) => {
+      if (input.args.includes('messages')) return { exitCode: 0, stdout: '{"id":"msg-sent","labelIds":["SENT"]}', stderr: '', timedOut: false, aborted: false };
       if (input.args.includes('get')) return { exitCode: 0, stdout: JSON.stringify(liveDraftStub()), stderr: '', timedOut: false, aborted: false };
       return { exitCode: 0, stdout: '{"id":"msg-sent","threadId":"thread-1"}', stderr: '', timedOut: false, aborted: false };
     };
@@ -448,6 +483,7 @@ describe('gmail_send_draft: draft-bound send safety', () => {
     accountEmail = 'someone-else@example.com'; // a different Google account is now connected
     let sendCalled = false;
     const runGwsFn = async (input: { args: string[] }) => {
+      if (input.args.includes('messages')) return { exitCode: 0, stdout: '{"id":"msg-sent","labelIds":["SENT"]}', stderr: '', timedOut: false, aborted: false };
       if (input.args.includes('get')) return { exitCode: 0, stdout: JSON.stringify(liveDraftStub()), stderr: '', timedOut: false, aborted: false };
       sendCalled = true;
       return { exitCode: 0, stdout: '{"id":"msg-sent"}', stderr: '', timedOut: false, aborted: false };
@@ -475,6 +511,7 @@ describe('gmail_send_draft: draft-bound send safety', () => {
     };
     const expectedDigest = bindings.record(content).digest;
     const runGwsFn = async (input: { args: string[] }) => {
+      if (input.args.includes('messages')) return { exitCode: 0, stdout: '{"id":"msg-sent","labelIds":["SENT"]}', stderr: '', timedOut: false, aborted: false };
       if (input.args.includes('get')) return { exitCode: 0, stdout: JSON.stringify(liveDraftStub()), stderr: '', timedOut: false, aborted: false };
       return { exitCode: 0, stdout: '{"id":"msg-sent"}', stderr: '', timedOut: false, aborted: false };
     };
@@ -810,5 +847,70 @@ describe('gmail_collect_documents lists every document, with sources and an hone
     ready();
     const r = await createGwsGmailExecutor(baseConfig({ runGwsFn: runner() }))('gmail_collect_documents', {}, ctx);
     expect(r.status).toBe('failed');
+  });
+});
+
+describe('gmail_send_draft: the send is confirmed (Build 331)', () => {
+  beforeEach(() => {
+    accessToken = 'token';
+    accountEmail = 'me@example.com';
+  });
+
+  const content: GmailDraftContent = {
+    accountEmail: 'me@example.com', draftId: 'draft-1', threadId: 'thread-1',
+    to: ['bob@example.com'], cc: [], bcc: [], subject: 'Hi', bodyText: 'Hello Bob', bodyHtml: null,
+  };
+
+  async function sendWith(sendStdout: string, messageRead: { stdout?: string; fail?: boolean }) {
+    const b64 = (v: string) => Buffer.from(v, 'utf8').toString('base64url');
+    const draft = { id: 'draft-1', message: { id: 'msg-1', threadId: 'thread-1', payload: { headers: [{ name: 'To', value: 'bob@example.com' }, { name: 'Subject', value: 'Hi' }], body: { data: b64('Hello Bob') } } } };
+    const bindings = fakeBindingStore();
+    const expectedDigest = bindings.record(content).digest;
+    const runGwsFn = async (input: { args: string[] }) => {
+      const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', timedOut: false, aborted: false });
+      if (input.args.includes('messages')) return messageRead.fail ? { exitCode: 1, stdout: '', stderr: 'boom', timedOut: false, aborted: false } : ok(messageRead.stdout ?? '');
+      if (input.args.includes('get')) return ok(JSON.stringify(draft));
+      return ok(sendStdout);
+    };
+    const executor = createGwsGmailExecutor(baseConfig({ bindings, runGwsFn: runGwsFn as any }));
+    return executor('gmail_send_draft', { draftId: 'draft-1' }, { ...ctx, gmailDraftExpectedDigest: expectedDigest });
+  }
+
+  const expectUnconfirmed = (result: Awaited<ReturnType<typeof sendWith>>) => {
+    expect(result.status).toBe('failed');
+    expect(result.resultCategory).toBe('gmail_send_draft_unconfirmed');
+    expect(result.output).toContain('Do NOT send again');
+    expect(result.output).toContain('Sent folder');
+    expect(result.verification?.ok).toBe(false);
+    expect(result.output).not.toContain('Hello Bob');
+  };
+
+  it('a response without a message id is not success', async () => {
+    const result = await sendWith('{}', {});
+    expectUnconfirmed(result);
+  });
+
+  it('a message found with the SENT label is verified', async () => {
+    const result = await sendWith('{"id":"msg-sent","threadId":"thread-1"}', { stdout: '{"id":"msg-sent","labelIds":["SENT"]}' });
+    expect(result.status).toBe('succeeded');
+    expect(result.verification).toMatchObject({ ok: true, coversObjective: true });
+  });
+
+  it('a message that cannot be read back is unconfirmed, with the message id', async () => {
+    const result = await sendWith('{"id":"msg-sent"}', { fail: true });
+    expectUnconfirmed(result);
+    expect(result.output).toContain('msg-sent');
+  });
+
+  it('a message without the SENT label is unconfirmed', async () => {
+    const result = await sendWith('{"id":"msg-sent"}', { stdout: '{"id":"msg-sent","labelIds":["DRAFT"]}' });
+    expectUnconfirmed(result);
+    expect(result.output).toContain('msg-sent');
+  });
+
+  it('the confirmed result carries no message content', async () => {
+    const result = await sendWith('{"id":"msg-sent"}', { stdout: '{"id":"msg-sent","labelIds":["SENT"],"snippet":"Hello Bob","payload":{"headers":[{"name":"To","value":"bob@example.com"}]}}' });
+    expect(result.output).not.toContain('Hello Bob');
+    expect(result.output).not.toContain('bob@example.com');
   });
 });
