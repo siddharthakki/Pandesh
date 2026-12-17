@@ -1055,3 +1055,6 @@ select option, select optgroup { background-color: var(--menu-bg); color: var(--
 .stop-all.stopped { background: var(--danger); color: #fff; padding: 6px 10px; border-radius: 10px; }
 .stop-all.stopped .btn { background: #fff; color: #111; border-color: #fff; }
 .stop-all-error { color: var(--danger-ink); font-size: 13px; }
+/* Room #395: the item a Stage card or row opened, highlighted for a moment. */
+[data-focus-key].is-focused { outline: 2px solid var(--pulse); outline-offset: 3px; border-radius: 10px; box-shadow: 0 0 0 6px var(--attention-wash); transition: outline-color .3s, box-shadow .3s; }
+.board-gone { margin: 0 0 8px; color: var(--muted); font-size: 13px; }

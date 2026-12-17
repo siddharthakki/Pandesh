@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useFocusTarget, type FocusRequest } from './focusTarget';
 import { api, errorText } from './bridge';
 import { timeOf } from './ui';
 import { AgentApprovalCard } from './AgentApprovalCard';
@@ -38,7 +39,7 @@ function Text({ body }: { body: string }) {
  * Build 284 (owner 2026-12-05: "make the Room a continuously running window on the right side, like a live chat"): `docked` shows
  * only the conversation, with a compact header, beside the Stage. It keeps polling while the owner talks to Pandesh.
  */
-export function Room({ docked = false, onHide, onOpenFull }: { narrow: boolean; docked?: boolean; onHide?: () => void; onOpenFull?: () => void }) {
+export function Room({ docked = false, onHide, onOpenFull, focus }: { narrow: boolean; docked?: boolean; onHide?: () => void; onOpenFull?: () => void; /** Room #395: open at this message (a Stage card). */ focus?: FocusRequest | null }) {
   const [data, setData] = useState<RoomData | null>(null);
   const [messages, setMessages] = useState<RoomMessage[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +75,9 @@ export function Room({ docked = false, onHide, onOpenFull }: { narrow: boolean; 
     const off = onAgentApprovalsChanged(() => void load());
     return () => { alive.current = false; clearInterval(t); off(); };
   }, []);
+  // Room #395: a Stage card opens the Room at its message; reading it there stops the feed from jumping to the bottom.
+  useEffect(() => { if (focus) { setTab('chat'); atBottom.current = false; } }, [focus?.n]); // eslint-disable-line react-hooks/exhaustive-deps
+  useFocusTarget(focus, messages.length > 0, () => setError('That message is no longer in the Room. Here is the conversation.'));
   // Follow new messages only when the reader is already at the bottom.
   useEffect(() => { const el = feed.current; if (el && atBottom.current) el.scrollTop = el.scrollHeight; }, [messages.length]);
 
@@ -175,7 +179,7 @@ export function Room({ docked = false, onHide, onOpenFull }: { narrow: boolean; 
               if (m.kind !== 'message') return <div key={m.seq} className={`room-note${m.kind === 'system' ? ' system' : ''}`}>{m.body}</div>;
               const parent = m.replyTo ? byId.get(m.replyTo) : undefined;
               return (
-                <div key={m.seq} className="room-msg">
+                <div key={m.seq} className="room-msg" data-focus-key={`message:${m.id}`}>
                   <Avatar id={m.author.id} label={m.author.label} />
                   <div style={{ minWidth: 0 }}>
                     {parent && <div className="reply-to">↳ {parent.author.label}: {parent.body}</div>}

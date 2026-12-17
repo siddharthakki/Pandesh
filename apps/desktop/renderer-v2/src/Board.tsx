@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useFocusTarget, type FocusRequest } from './focusTarget';
 import { api, errorText, onDesktopEvent, type QueuedCommand, type Snapshot, type TaskRow } from './bridge';
 import { Icon, elapsed, timeOf } from './ui';
 import { ageText, columnOf, isStaleWorker, needsYouCount as countNeeds, shortReason, type Column } from './boardModel';
@@ -72,7 +73,10 @@ function blockedReason(t: TaskRow): string {
   return t.failureReason ?? 'Blocked.';
 }
 
-export function Board({ overview, narrow, show, onOpenPalette, onOpenConversation }: { overview: Overview; narrow: boolean; /** Which half of the board: tasks still open, or tasks that ended. Absent: all six columns. */ show?: BoardShow; onOpenPalette: () => void; onOpenConversation: (id: string) => void }) {
+export function Board({ overview, narrow, show, onOpenPalette, onOpenConversation, focus }: { overview: Overview; narrow: boolean; /** Which half of the board: tasks still open, or tasks that ended. Absent: all six columns. */ show?: BoardShow; onOpenPalette: () => void; onOpenConversation: (id: string) => void; /** Room #395: show this item (a Stage card or row). */ focus?: FocusRequest | null }) {
+  const [gone, setGone] = useState<string | null>(null);
+  useEffect(() => setGone(null), [focus?.n]);
+  useFocusTarget(focus, Boolean(overview.data), () => setGone('That item is no longer on the board. It may have been closed or cleared.'));
   const columns = show ? COLUMNS.filter((c) => BOARD_COLUMNS[show].includes(c.id)) : COLUMNS;
   const [notes, setNotes] = useState<Record<string, string>>({});
   // While Core is not answering, the last read is history, not live state:
@@ -160,6 +164,7 @@ export function Board({ overview, narrow, show, onOpenPalette, onOpenConversatio
         <button type="button" className="search-btn" title="Search everything (Ctrl K)" onClick={onOpenPalette}><Icon name="search" size={16} /><span>Search</span>{!narrow && <kbd>Ctrl K</kbd>}</button>
       </div>
       <div className="board">
+        {gone && <p className="board-gone" role="status">{gone}</p>}
         {overview.error && <div className="notice error" role="alert" style={{ marginBottom: 12 }}>Could not read tasks from Core: {overview.error} Showing the last known state; nothing below is confirmed as running.</div>}
         {!overview.data && !overview.error && <div className="notice" role="status">Reading tasks from Core…</div>}
         {overview.data && shownColumns.length === 0 && <p className="muted" role="status">{show === 'completed' ? 'Nothing has ended yet.' : 'Nothing open right now.'}</p>}
