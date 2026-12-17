@@ -10,11 +10,13 @@ import type { CoreDatabase } from '../db/connection';
 import { openCoreDatabase } from '../db/openCore';
 import { submitRequest } from '../domain/submission';
 import { appendMessage, createConversation, listMessages } from '../domain/conversations';
-import { createApproval, getApproval } from '../domain/approvals';
+import { createApproval, getApproval, resolveApproval } from '../domain/approvals';
+import { CloudCredentialStore } from '../runtime/cloudCredentials';
+import { resolvePiCloudTarget } from '../runtime/piCloudTarget';
 import { newId, nowIso } from '../domain/ids';
 import {
   createMission, expireStepApprovals, getMission, interruptRunningMissionsOnBoot, listMissions, reopenMission, requestMissionCancel,
-  similarFinishedMissions, updateMission, updateMissionStep, MAX_MISSION_STEPS,
+  similarFinishedMissions, updateMission, updateMissionStep, MAX_MISSION_STEPS, liveCloudGrant,
 } from '../domain/missions';
 import { MissionRunner, existingPathsIn, missionProcedure, openCaveats, renderMissionReport, resultsForStep, reviewFoundProblems, stepBatches, toolCaveats } from '../runtime/missionRunner';
 import { buildMissionTools, describeMission, mailboxSortStepRefusal, missionRoster, missionTurnFact } from '../runtime/missionTools';
@@ -790,5 +792,166 @@ describe('a completed mission is proposed once as a skill draft (Build 334)', ()
     const blocker = path.join(dir, 'a-file');
     fs.writeFileSync(blocker, 'x');
     expect(learnFromMission({ db, dataDir: blocker, mission: done, agentName }).proposed).toBe(false);
+  });
+});
+
+describe('a free cloud model for one mission, only by the owner switch (Build 334)', () => {
+  const CLOUD = { provider: 'orcarouter', model: 'z-ai/glm-5.3-flash-free' };
+  const FAIL = 'tool call was malformed (protocol)';
+  const person = (attemptId: string) => {
+    const a = createApproval(db, { attemptId, kind: 'mutation', summary: { toolName: 'mission_cloud_grant' }, actor: 'test' });
+    resolveApproval(db, a.id, { resolution: 'approved', attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'host:test', hostVerified: true });
+    return a.id;
+  };
+  const byCore = (attemptId: string) => createApproval(db, { attemptId, kind: 'mutation', summary: { toolName: 'mission_cloud_grant' }, actor: 'core:policy', initialResolution: 'approved', resolvedBy: 'core:policy' }).id;
+  const granted = (opts: { approval?: 'person' | 'core' | 'none'; brief?: string; steps?: number } = {}) => {
+    const l = lead();
+    const kind = opts.approval ?? 'person';
+    const approvalId = kind === 'person' ? person(l.attemptId) : kind === 'core' ? byCore(l.attemptId) : null;
+    return createMission(db, {
+      conversationId: l.conversationId, parentAttemptId: l.attemptId, clientId: 'test-client', objective: 'Summarise the public release notes', workspaceRoot: dir, selectedProvider: 'ollama', selectedModel: 'zeta:1b',
+      steps: Array.from({ length: opts.steps ?? 1 }, (_, i) => ({ agentId: 'operations', title: `Step ${i + 1}`, brief: opts.brief ?? 'Read the public release notes and summarise them in five lines.' })),
+      cloudGrant: approvalId ? { approvalId, ...CLOUD } : null,
+    });
+  };
+  const attemptsOf = (missionId: string) => db.all<{ id: string }>('SELECT a.id AS id FROM attempts a JOIN requests q ON q.id = a.requestId JOIN agent_runs r ON r.requestId = q.id JOIN agent_handoffs h ON h.id = r.handoffId WHERE h.parentAttemptId = ?', [getMission(db, missionId).parentAttemptId]).map((r) => r.id);
+  const cloudAttempts = (missionId: string) => attemptsOf(missionId).filter((id) => getAttemptContext(db, id).selectedProvider !== 'ollama');
+  const events = (missionId: string, type: string) => db.all<{ metadata: string }>('SELECT metadata FROM runtime_events WHERE eventType = ?', [type]).map((e) => JSON.parse(e.metadata) as Record<string, unknown>).filter((m) => m.missionId === missionId);
+  // The local models fail the step; a cloud attempt succeeds. nextLocalModel: none left.
+  const run = async (m: ReturnType<typeof granted>, offer: { provider: string; model: string } | undefined, cloudWorks = true) => {
+    const { r } = runner((ctx) => (getAttemptContext(db, ctx.attemptId).selectedProvider !== 'ollama' && cloudWorks ? { answer: 'done on the cloud', tools: [{ name: 'read_file' }] } : { status: 'failed', failureReason: FAIL }),
+      { nextLocalModel: async () => null, cloudOffer: () => offer, recoveryWaitMs: 1 });
+    r.start(m.id);
+    return settle(r, m.id);
+  };
+
+  it('no grant: never cloud, and the ladder is exactly what it was', async () => {
+    const m = granted({ approval: 'none' });
+    expect(m.cloudGrantApprovalId).toBeNull();
+    const done = await run(m, CLOUD);
+    expect(cloudAttempts(m.id)).toHaveLength(0);
+    expect(events(m.id, 'mission_step_cloud_used')).toHaveLength(0);
+    expect(done.status).toBe('failed');
+  });
+
+  it('a card answered by anything but a person stores no grant', () => {
+    const m = granted({ approval: 'core' });
+    expect(m.cloudGrantApprovalId).toBeNull();
+    expect(m.cloudGrantModel).toBeNull();
+    expect(liveCloudGrant(db, m.id)).toBeNull();
+  });
+
+  it('a grant but the model is no longer offerable (or is another model): never cloud', async () => {
+    const m = granted();
+    expect(liveCloudGrant(db, m.id)).toMatchObject(CLOUD);
+    await run(m, undefined);
+    expect(cloudAttempts(m.id)).toHaveLength(0);
+    const m2 = granted();
+    await run(m2, { provider: 'groq', model: 'other-free' });
+    expect(cloudAttempts(m2.id)).toHaveLength(0);
+  });
+
+  it('a grant but private content in the step: never cloud', async () => {
+    const m = granted({ brief: 'Summarise the JUGAAD customer ledger and list who owes money.' });
+    await run(m, CLOUD);
+    expect(cloudAttempts(m.id)).toHaveLength(0);
+    expect(events(m.id, 'mission_step_cloud_used')).toHaveLength(0);
+  });
+
+  it('a grant: exactly one cloud attempt after the local models are used up, recorded, shown in the report, frozen as mission_grant', async () => {
+    const m = granted();
+    const done = await run(m, CLOUD);
+    expect(done.status).toBe('completed');
+    const cloud = cloudAttempts(m.id);
+    expect(cloud).toHaveLength(1);
+    const ctx = getAttemptContext(db, cloud[0]);
+    expect(ctx).toMatchObject({ selectedProvider: CLOUD.provider, selectedModel: CLOUD.model });
+    expect(ctx.modelSelection).toMatchObject({ cloudChatApproved: true, cloudChatSource: 'mission_grant' });
+    expect(events(m.id, 'mission_step_cloud_used')).toMatchObject([{ step: 0, provider: CLOUD.provider, model: CLOUD.model, grantApprovalId: m.cloudGrantApprovalId }]);
+    expect(String(events(m.id, 'mission_step_cloud_used')[0].why)).toMatch(/could not finish/);
+    expect(done.steps[0].evidence?.cloud).toEqual(CLOUD);
+    expect(renderMissionReport(done, (id) => id, null)).toMatch(/Ran on the cloud model z-ai\/glm-5\.3-flash-free \(orcarouter\)/);
+    // finishing revoked it
+    expect(getMission(db, m.id).cloudGrantRevokedAt).not.toBeNull();
+    expect(liveCloudGrant(db, m.id)).toBeNull();
+  });
+
+  it('a cloud attempt that fails is not repeated: still exactly one', async () => {
+    const m = granted();
+    await run(m, CLOUD, false);
+    expect(cloudAttempts(m.id)).toHaveLength(1);
+    expect(events(m.id, 'mission_step_cloud_used')).toHaveLength(1);
+  });
+
+  it('cancel revokes it', () => {
+    const m = granted();
+    expect(liveCloudGrant(db, m.id)).not.toBeNull();
+    requestMissionCancel(db, m.id);
+    expect(getMission(db, m.id).cloudGrantRevokedAt).not.toBeNull();
+    expect(liveCloudGrant(db, m.id)).toBeNull();
+  });
+
+  it('resolvePiCloudTarget accepts mission_grant only for an attempt of a mission with a live grant, checked in the database', async () => {
+    const m = granted();
+    const credentials = new CloudCredentialStore();
+    credentials.set(CLOUD.provider, { baseUrl: 'https://api.orcarouter.ai/v1', apiKey: 'sk-test' });
+    await run(m, CLOUD);
+    // the finished mission's revoked grant refuses
+    const cloudId = cloudAttempts(m.id)[0];
+    const context = getAttemptContext(db, cloudId);
+    expect(() => resolvePiCloudTarget({ provider: CLOUD.provider, context, credentials, db })).toThrow(/no live cloud permission/);
+    // a mission that is still running, grant live: accepted
+    const live = granted();
+    const { r } = runner(() => ({ status: 'failed', failureReason: FAIL, delayMs: 400 }), { nextLocalModel: async () => null, cloudOffer: () => CLOUD, recoveryWaitMs: 1 });
+    r.start(live.id);
+    for (let i = 0; i < 300 && cloudAttempts(live.id).length === 0; i += 1) await new Promise((res) => setTimeout(res, 10));
+    const liveCtx = getAttemptContext(db, cloudAttempts(live.id)[0]);
+    expect(resolvePiCloudTarget({ provider: CLOUD.provider, context: liveCtx, credentials, db })).toMatchObject({ provider: CLOUD.provider, why: 'mission_grant' });
+    expect(() => resolvePiCloudTarget({ provider: CLOUD.provider, context: liveCtx, credentials })).toThrow(/no live cloud permission/);
+    requestMissionCancel(db, live.id);
+    expect(() => resolvePiCloudTarget({ provider: CLOUD.provider, context: liveCtx, credentials, db })).toThrow(/no live cloud permission/);
+    r.cancel(live.id);
+    await settle(r, live.id);
+    // a context that merely claims mission_grant, for an attempt that is no mission step, is refused
+    const forged = { ...liveCtx, attemptId: 'att_not_a_step' } as typeof liveCtx;
+    expect(() => resolvePiCloudTarget({ provider: CLOUD.provider, context: forged, credentials, db })).toThrow(/no live cloud permission/);
+  });
+
+  it('the start card: offered only while a model is offerable, names provider, model and what is sent, off unless a person approves', async () => {
+    const asks: string[] = [];
+    const tools = (over: Record<string, unknown>) => {
+      const l = lead();
+      const started: string[] = [];
+      const [start] = buildMissionTools({
+        db, attemptId: l.attemptId, conversationId: l.conversationId, clientId: 'test-client', workspaceRoot: dir, defaults: { selectedProvider: 'ollama', selectedModel: 'zeta:1b' },
+        runner: { start: (id) => started.push(id), cancel: () => undefined }, checkStep: () => null,
+        askInternet: async () => ({ ok: true, approvalId: null }), record: () => undefined, missionsRoot: path.join(dir, 'missions'), ...over,
+      } as any);
+      return { start, started, l };
+    };
+    const args = { objective: 'Summarise the public release notes', steps: [{ agent: 'operations', title: 'Notes', brief: 'Read the public release notes and summarise them in five lines.' }] };
+    // no offerable model: the card is never asked
+    let t = tools({ askCloud: async (c: string) => { asks.push(c); return { ok: true, approvalId: null }; }, cloudOffer: () => undefined });
+    await t.start.execute('t', args);
+    expect(asks).toHaveLength(0);
+    expect(getMission(db, t.started[0]).cloudGrantApprovalId).toBeNull();
+    // offerable, answered by a person: stored with the model
+    t = tools({ cloudOffer: () => CLOUD, askCloud: async (c: string) => { asks.push(c); return { ok: true, approvalId: person(t.l.attemptId) }; } });
+    await t.start.execute('t', args);
+    expect(asks).toHaveLength(1);
+    expect(asks[0]).toContain('z-ai/glm-5.3-flash-free');
+    expect(asks[0]).toMatch(/OrcaRouter|orcarouter/i);
+    expect(asks[0]).toMatch(/request text/);
+    expect(asks[0]).toMatch(/files, folders, attachments, email, calendar, memory, tasks and reminders are not sent/);
+    expect(getMission(db, t.started[0])).toMatchObject({ cloudGrantProvider: CLOUD.provider, cloudGrantModel: CLOUD.model });
+    // declined: the mission still starts, without a grant
+    for (const id of listMissions(db).map((x) => x.id)) updateMission(db, id, { status: 'cancelled' }); // the limit is three running missions
+    t = tools({ cloudOffer: () => CLOUD, askCloud: async () => ({ ok: false, text: 'declined' }) });
+    await t.start.execute('t', args);
+    expect(getMission(db, t.started[0]).cloudGrantApprovalId).toBeNull();
+    // answered by Core, not a person: no grant
+    t = tools({ cloudOffer: () => CLOUD, askCloud: async () => ({ ok: true, approvalId: byCore(t.l.attemptId) }) });
+    await t.start.execute('t', args);
+    expect(getMission(db, t.started[0]).cloudGrantApprovalId).toBeNull();
   });
 });
