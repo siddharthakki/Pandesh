@@ -1,6 +1,6 @@
 import { piAgentEngine, setMissionHandoffFacts, type PiConnectorBridge, type PiMemoryBridge } from './piAgentEngine';
-import { MissionRunner, isMissionStepAttempt, missionProcedure } from './missionRunner';
-import { proposeSkill } from '../platform/skills/skillCatalog';
+import { MissionRunner, isMissionStepAttempt } from './missionRunner';
+import { learnFromMission } from './skillLearning';
 import { getAgentDefinition as missionAgentDefinition } from '../domain/agents';
 import { OpenCodeEngine, openCodeCandidates } from './opencodeEngine';
 import { HermesEngine, hermesAutoRouteAllowed, hermesTaskAllowed } from './hermesEngine';
@@ -472,13 +472,12 @@ export class RuntimeExecutor {
       executor: { execute: (id, options) => this.execute(id, options), cancel: (id) => this.cancel(id) },
       setHandoffFacts: setMissionHandoffFacts,
       isMutatingTool: (name) => this.isMutatingCall(name),
+      cloudOffer: () => (this.cloudCredentials ?? sharedCloudCredentials).offerableModel(),
       ...(this.escalationInventory ? { nextLocalModel: (input) => nextStrongerLocalModel({ installedModels: this.escalationInventory!, ...(this.escalationResidency ? { residentModels: this.escalationResidency } : {}) }, input) } : {}),
       knownToolNames: () => [...new Set([...this.allToolDefinitions().map((t) => t.name), ...(this.governedCapabilities?.definitions().map((d) => d.name) ?? [])])],
       recordExperience: (mission) => {
-        const draft = missionProcedure(mission, (id) => { try { return missionAgentDefinition(this.db, id).name; } catch { return id; } });
-        if (!draft) return;
-        const saved = proposeSkill(this.dataDir, { ...draft, source: `mission:${mission.id}` });
-        console.log(`[karkedikha-core ${new Date().toISOString()}] mission ${mission.id}: ${saved.ok ? `procedure draft "${draft.id}" saved (inactive)` : `procedure draft not saved: ${saved.text.slice(0, 160)}`}`);
+        const out = learnFromMission({ db: this.db, dataDir: this.dataDir, mission, agentName: (id) => { try { return missionAgentDefinition(this.db, id).name; } catch { return id; } } });
+        console.log(`[karkedikha-core ${new Date().toISOString()}] mission ${mission.id}: ${out.proposed ? `procedure draft "${out.id}" saved (inactive)` : `procedure draft not saved: ${out.reason.slice(0, 160)}`}`);
       },
       log: (line) => console.log(`[karkedikha-core ${new Date().toISOString()}] ${line}`),
     });
@@ -3695,7 +3694,7 @@ export class RuntimeExecutor {
     // the user accepted after the local models gave up gets none at all (they were attached for a local model). Only
     // what the user attaches in a chat they started on a cloud model goes out with that message.
     const cloud = isCloudAttemptProvider(context.selectedProvider);
-    const handedOver = cloud && context.modelSelection?.cloudChatSource === 'approved_offer';
+    const handedOver = cloud && (context.modelSelection?.cloudChatSource === 'approved_offer' || context.modelSelection?.cloudChatSource === 'mission_grant');
     const attachments = handedOver ? [] : (context.attachments ?? []);
     const continued = cloud ? [] : this.continuationAttachmentsFor(context, attachments);
     if (handedOver && (context.attachments?.length ?? 0) > 0) {

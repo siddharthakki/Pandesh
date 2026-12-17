@@ -89,6 +89,7 @@ import { launchApp, resolveAppTarget } from './appLaunch';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
 import { FolderReadLedger, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
 import * as cp from 'node:child_process';
+import { confinedLauncherForUse, launcherFailed, prepareConfinedFolder, spawnConfined } from './confinedRunner';
 import { createCredentialFreeEnvironment, createSanitizedChildEnvironment } from '../security/childEnvironment';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import { createProcessTreeTracker, describeTermination, terminateProcessTree, type ProcessTreeTerminationResult } from './processTree';
@@ -534,10 +535,20 @@ export function tailWithNotice(text: string, max = COMMAND_OUTPUT_TAIL_CHARS): s
  * terminated with the verified primitive (processTree.ts: owned descendants enumerated first, then killed, then re-read),
  * so no orphaned child keeps writing to the workspace after the tool has returned. With a `kernel` the child is also
  * registered with the Stop-all machinery (SafeModeManager), so a stop reaches a command that is still running. */
-export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel, confined = false): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; confined?: boolean }> {
   return new Promise((resolve) => {
     const spawnedAtMs = Date.now();
-    const child = cp.spawn(command, { cwd, shell: true, windowsHide: true, env: createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd)) });
+    // Build 334: an automatic approval that relied on the confined runner runs ONLY through it. No launcher (not ready, compile
+    // failed): nothing starts, and never in a plain shell.
+    const launcher = confined ? confinedLauncherForUse() : null;
+    if (confined && !launcher) {
+      resolve({ code: 1, stdout: '', stderr: 'Not run: the confined runner is not available, so this command was not started (it was approved only to run held inside its folder).', timedOut: false, confined: true });
+      return;
+    }
+    const childEnv = createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd));
+    const child = launcher
+      ? spawnConfined({ launcherPath: launcher, command, cwd, env: childEnv })
+      : cp.spawn(command, { cwd, shell: true, windowsHide: true, env: childEnv });
     const outCapture = createBoundedCapture();
     const errCapture = createBoundedCapture();
     let timedOut = false;
@@ -581,9 +592,10 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
       const note = [
         stopped ? '[stopped before it finished]' : '',
         termination && !termination.terminated ? `[${describeTermination(termination)}]` : '',
+        launcher && launcherFailed(code, stderr) ? '[the command did not run: the confined runner could not start it, so nothing was changed]' : '',
         extra,
       ].filter(Boolean).join('\n');
-      resolve({ code: stopped ? null : code, stdout, stderr: note ? `${stderr}${stderr && !stderr.endsWith('\n') ? '\n' : ''}${note}` : stderr, timedOut });
+      resolve({ code: stopped ? null : code, stdout, stderr: note ? `${stderr}${stderr && !stderr.endsWith('\n') ? '\n' : ''}${note}` : stderr, timedOut, ...(launcher ? { confined: true } : {}) });
     };
     const timer = setTimeout(() => { timedOut = true; void killTree().then(() => finish(null)); }, timeoutMs);
     timer.unref?.();
@@ -633,6 +645,20 @@ export function destructiveCommandReason(command: string): string | null {
     if (pattern.test(command)) return reason;
   }
   return null;
+}
+
+/**
+ * Build 334: whether a run_checks command always asks, whatever Auto folder or mission folder would otherwise cover. With the confined
+ * runner ready for this turn (a frozen fact), a command whose ONLY destructive match is a plain delete verb (del, erase, rm, rd, rmdir,
+ * Remove-Item) is held inside its folder by Windows, so it goes through the ordinary confined decision instead. Every other
+ * destructive class (format, git history, shutdown, system state, rimraf, shred, clear-content) keeps asking; without the runner nothing changes.
+ */
+export function runChecksAlwaysAsks(command: string, confinedRunner: boolean): boolean {
+  const matched = DESTRUCTIVE_COMMANDS.filter(([pattern]) => pattern.test(command));
+  if (!matched.length) return false;
+  if (!confinedRunner) return true;
+  const onlyDelete = matched.length === 1 && matched[0][1] === 'deletes files or folders' && !/\b(rimraf|shred|clear-content|clear-recyclebin)\b/i.test(command);
+  return !onlyDelete;
 }
 
 /**
@@ -699,7 +725,8 @@ function mutateWithBroadcast<T>(
  * could not be created at all — neither is a refusal by the user.
  */
 export type PiToolApprovalOutcome =
-  | { outcome: 'approved'; approvalId?: string }
+  // Build 334: `confinedFolder` is set when an automatic approval relied on the confined runner: run it confined inside that folder, or ask.
+  | { outcome: 'approved'; approvalId?: string; confinedFolder?: string }
   | { outcome: 'rejected' }
   | { outcome: 'timed_out'; ended?: ApprovalEnded }
   | { outcome: 'not_requested'; reason: string };
@@ -1692,7 +1719,7 @@ export class PiAgentEngine implements EngineAdapter {
     // /v1 inherits the machine-wide OLLAMA_CONTEXT_LENGTH, which spilled gemma4 out of VRAM at 64K.
     // A cloud turn: refused before anything is sent unless the key is delivered and the frozen policy proves it free.
     const cloudTarget = ctx.provider && ctx.provider !== 'ollama'
-      ? resolvePiCloudTarget({ provider: ctx.provider, context: ctx.cloud?.context, credentials: ctx.cloud?.credentials })
+      ? resolvePiCloudTarget({ provider: ctx.provider, context: ctx.cloud?.context, credentials: ctx.cloud?.credentials, db })
       : null;
     // Build 249: a local model on another engine (`llama-swap#qwen-3b`, `localai#x`) runs over that engine's own
     // OpenAI-compatible API; a bare id stays on Ollama exactly as before. An engine that is not configured fails here.
@@ -2395,7 +2422,7 @@ export class PiAgentEngine implements EngineAdapter {
       return flagged;
     }
 
-    async function requestToolApproval(summary: Record<string, unknown>, timeoutMs = 15 * 60_000): Promise<ToolApprovalOutcome> {
+    async function requestToolApproval(summary: Record<string, unknown>, timeoutMs = 15 * 60_000, opts: { withoutConfinement?: boolean } = {}): Promise<ToolApprovalOutcome> {
       // Auto: a standing authorization in force when this turn started may cover this exact action. Core decides from
       // the actual tool and arguments; the approval is recorded as Core's, never as a person's click.
       const toolName = String(summary.toolName ?? '');
@@ -2411,6 +2438,7 @@ export class PiAgentEngine implements EngineAdapter {
         arguments: summary,
         mutating: !READ_ONLY_CONSENT_TOOLS.has(toolName),
         workspaceRoot: selectedWorkspace || null,
+        ...(opts.withoutConfinement ? { confinedRunner: false } : {}),
       });
       // Optional local second opinion on a command (Ollaya; off unless the owner turned it on). It does not take part in
       // the decision above: it can only add a warning to the card, or send an Auto approval back to the person. No
@@ -2451,7 +2479,7 @@ export class PiAgentEngine implements EngineAdapter {
             autoApprovalId = auto.id;
           });
           if (vetoed) return { outcome: 'rejected' };
-          return { outcome: 'approved', approvalId: autoApprovalId };
+          return { outcome: 'approved', approvalId: autoApprovalId, ...(permission.confinedFolder ? { confinedFolder: permission.confinedFolder } : {}) };
         } catch (err: any) {
           console.error('[piAgentEngine] Failed to record a standing-authorization approval:', err);
           // Fall through to the ordinary card: failing to auto-authorize must never authorize anything.
@@ -5174,16 +5202,30 @@ export class PiAgentEngine implements EngineAdapter {
           // command and the pinned package.json scripts. Destructive commands always ask.
           const destructive = destructiveCommandReason(String(args.command || ''));
           const readOnlyCommand = !destructive && classifyChatToolCall('run_checks', { command: String(args.command || '') }, new Set(), targetDir) === 'read';
+          // Build 334: set when the automatic approval relied on the confined runner (and its folder is labelled): the command
+          // then runs ONLY through the runner. A command a person approved on a card runs as before.
+          let confinedFolder: string | undefined;
           if (!readOnlyCommand) {
             const risk = destructive ?? 'runs code in this workspace (tests, scripts or programs)';
-            const approved = await requestToolApproval({
+            const approvalSummary = {
               toolName: 'run_checks',
               command: String(args.command),
               workingDirectory: targetDir,
               risk,
-              ...(destructive ? { alwaysAsk: true } : {}),
+              ...(destructive && runChecksAlwaysAsks(String(args.command || ''), frozenPermissionFor(db, [attemptId]).confinedRunner === true) ? { alwaysAsk: true } : {}),
               cardText: `Pandesh wants to run a command that ${risk} in ${targetDir}:\n${String(args.command).slice(0, 600)}`,
-            });
+            };
+            let approved = await requestToolApproval(approvalSummary);
+            if (approved.outcome === 'approved' && approved.confinedFolder) {
+              const prepared = await prepareConfinedFolder(approved.confinedFolder);
+              if (prepared.ok && confinedLauncherForUse()) {
+                confinedFolder = approved.confinedFolder;
+              } else {
+                // Fail closed: it cannot be held inside the folder, so the automatic approval does not stand. Ask the person
+                // as if the confined runner did not exist.
+                approved = await requestToolApproval(approvalSummary, undefined, { withoutConfinement: true });
+              }
+            }
             if (approved.outcome !== 'approved') {
               return {
                 content: [{ type: 'text', text: `Not run: the user did not approve this command (${risk}). Nothing was changed. Ask the user how to proceed.` }],
@@ -5193,10 +5235,10 @@ export class PiAgentEngine implements EngineAdapter {
           }
           const ranAt = Date.now();
           const timeoutMs = resolveRunChecksTimeoutMs(args.timeoutSeconds);
-          const run = await runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel);
+          const run = await runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder));
           const combined = redactCredentialShapes(`${run.stdout}${run.stderr ? `\n${run.stderr}` : ''}`);
           const checkView = {
-            kind: 'code', title: `Ran ${String(args.command).slice(0, 120)}`, excerpt: combined.slice(-1_200),
+            kind: 'code', title: `Ran ${String(args.command).slice(0, 120)}`, ...(run.confined ? { confined: true } : {}), excerpt: combined.slice(-1_200),
             command: String(args.command).slice(0, 300), exitCode: run.timedOut ? null : run.code, timedOut: Boolean(run.timedOut), durationMs: Date.now() - ranAt,
             tests: parseTestSummary(combined),
           };
@@ -6190,6 +6232,13 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
           },
           askFiles: async (cardText, folder) => {
             const decision = await requestToolApproval({ toolName: 'mission_start', cardText, workspaceRoot: folder });
+            if (decision.outcome !== 'approved') return { ok: false, text: describeUnansweredApproval(decision) };
+            return { ok: true, approvalId: decision.approvalId ?? null };
+          },
+          // Build 334: the free cloud model that is set up right now, and its own card (always asked of the person, never covered by a standing authorization).
+          cloudOffer: () => sharedCloudCredentials.offerableModel(),
+          askCloud: async (cardText) => {
+            const decision = await requestToolApproval({ toolName: 'mission_cloud_grant', alwaysAsk: true, cardText }, 2 * 60_000);
             if (decision.outcome !== 'approved') return { ok: false, text: describeUnansweredApproval(decision) };
             return { ok: true, approvalId: decision.approvalId ?? null };
           },

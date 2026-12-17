@@ -6,6 +6,7 @@
  * NAMES and kinds, never values. A skill it writes is a draft (skill-proposals/), asks for no capability, and changes no
  * permission: a step that changes something still asks the way it always did.
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { getMetadata, setMetadata } from '../db/metadata';
@@ -14,7 +15,10 @@ import { getSkillLearningMode, type SkillLearningMode } from '../domain/skillLea
 import { demoteLearned, generalizeRequest, learnedAttemptIds, listLearned, MAX_OFFERS, noteOffer, promoteLearned, saveLearned, type SaveResult, type WorkflowStep } from '../platform/skills/skillWorkflow';
 import { allSkillRecords, recordSkillUses, shouldDemote } from '../platform/skills/skillLedger';
 import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
-import { HELPER_TOOLS } from './missionRunner';
+import { HELPER_TOOLS, missionProcedure } from './missionRunner';
+import { draftsDir, proposeSkill } from '../platform/skills/skillCatalog';
+import { skillsDir } from '../platform/skills/skillService';
+import type { Mission } from '../domain/missions';
 import { isConsequentialTool } from './turnOutcome';
 import { getTurnReceipt, type TurnReceipt } from './turnReceipt';
 
@@ -330,4 +334,38 @@ export function learnLastVerified(input: { db: CoreDatabase; dataDir: string | u
     return already ? { ok: true, id: already.id, version: already.version, message: `That task is already saved as "${already.id}".` } : { ok: false, message: `I did not save it: ${out.reason}.` };
   }
   return { ok: true, id: out.save.id, version: out.save.version, steps: out.steps?.length ?? 0, message: `Saved as a draft "${out.save.id}" with ${out.steps?.length ?? 0} step${out.steps?.length === 1 ? '' : 's'}.` };
+}
+
+export interface MissionLearnOutcome { proposed: boolean; reason: string; id?: string }
+
+/** The skill id of a mission's one proposal: derived from the mission id alone, so it is the same on every call and after every restart. */
+export function missionSkillId(missionId: string): string { return `mission-${String(missionId).toLowerCase().replace(/^msn_/, '').replace(/[^a-z0-9]+/g, '-')}`.slice(0, 49).replace(/-+$/, ''); }
+
+/**
+ * A mission that finished 'completed' is proposed ONCE as a draft skill (the same proposal store as every learned skill, the same
+ * learning-mode setting and the same daily limit). No model call. Idempotent: the id comes from the mission id and an existing draft
+ * or skill with that id means nothing is written and nothing is counted. Never throws: it runs at the end of a mission.
+ * The draft is never promoted here: it waits in the Skills list for the owner (a promotion card needs a live chat turn to ask in).
+ */
+export function learnFromMission(input: { db: CoreDatabase; dataDir: string | undefined; mission: Mission; agentName: (id: string) => string; now?: Date }): MissionLearnOutcome {
+  try {
+    const no = (reason: string): MissionLearnOutcome => ({ proposed: false, reason });
+    if (input.mission.status !== 'completed') return no(`the mission ended as ${input.mission.status}, not completed`);
+    if (getSkillLearningMode(input.db) === 'off') return no('learning is off');
+    if (!input.dataDir) return no('no data folder');
+    const id = missionSkillId(input.mission.id);
+    if (fs.existsSync(path.join(draftsDir(input.dataDir), id)) || fs.existsSync(path.join(skillsDir(input.dataDir), id))) return no('this mission was already proposed');
+    const draft = missionProcedure(input.mission, input.agentName);
+    if (!draft) return no('not every step is backed by recorded tool calls, or the objective is too short to name a skill');
+    const now = input.now ?? new Date();
+    const day = getMetadata<{ day: string; count: number }>(input.db, DAILY_KEY);
+    const count = day?.day === today(now) ? day.count : 0;
+    if (count >= DAILY_CAP) return no(`daily limit of ${DAILY_CAP} reached`);
+    const saved = proposeSkill(input.dataDir, { ...draft, id, source: `mission:${input.mission.id}` });
+    if (!saved.ok) return no(saved.text.slice(0, 200));
+    setMetadata(input.db, DAILY_KEY, { day: today(now), count: count + 1 });
+    return { proposed: true, reason: 'saved as a draft', id };
+  } catch (err) {
+    return { proposed: false, reason: `not proposed: ${err instanceof Error ? err.message : String(err)}` };
+  }
 }

@@ -47,6 +47,7 @@ export const PROTECTED_SECURITY_PATTERNS = [
   /(?:^|[\\/])src[\\/]security(?:[\\/]|$)/i,
   /(?:^|[\\/])core[\\/]runtime[\\/]commandPolicy\.[jt]s$/i,
   /(?:^|[\\/])core[\\/]runtime[\\/]windowsConfinement\.[jt]s$/i,
+  /(?:^|[\\/])core[\\/]runtime[\\/]confinedRunner\.[jt]s$/i,
   /(?:^|[\\/])core[\\/]domain[\\/]approvals\.[jt]s$/i,
   /(?:^|[\\/])core[\\/]domain[\\/]capabilityDispatch\.[jt]s$/i,
   /(?:^|[\\/])core[\\/]domain[\\/]mutationPolicy\.[jt]s$/i,

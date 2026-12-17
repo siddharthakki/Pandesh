@@ -287,7 +287,6 @@ async function chatgptConnectorView(): Promise<import('./ipc').ChatgptConnectorV
   return { state: status.state, detail: status.detail, enabled: status.enabled, keyConfigured: status.keyConfigured, keyHint: status.keyHint, tunnelId: cfg.tunnelId, clientPath: cfg.clientPath, gatewayPath: cfg.gatewayPath, tunnelReachable: status.tunnelReachable, activePairings: status.activePairings, lastError: status.lastError, lastFailure: status.lastFailure, core: status.core, recentLog: status.recentLog, gatewaySource: status.gatewaySource };
 }
 let window: BrowserWindow | undefined;
-let popoutWindow: BrowserWindow | undefined;
 let tray: JarvisTrayController | undefined;
 /** The desktop panda (#21): its own transparent window beside the owner's work (host/companionWindow.ts). */
 let companion: DesktopCompanion | undefined;
@@ -345,9 +344,6 @@ function sendToRenderer(channel: string, payload: unknown): void {
   // The desktop panda's panel shows the same conversation, approvals and activity: it gets the same events.
   const companionWin = companion?.window();
   if (companionWin) companionWin.webContents.send(channel, payload);
-  if (popoutWindow && !popoutWindow.isDestroyed()) {
-    popoutWindow.webContents.send(channel, payload);
-  }
 }
 
 function syncTrayFromSession(): void {
@@ -622,13 +618,6 @@ async function shutdownAndQuit(intent: CoreShutdownIntent = 'unknown'): Promise<
 
   // 5. Close all BrowserWindows
   try { companion?.destroy(); companion = undefined; } catch {}
-  try {
-    if (popoutWindow && !popoutWindow.isDestroyed()) {
-      popoutWindow.removeAllListeners();
-      popoutWindow.destroy();
-      popoutWindow = undefined;
-    }
-  } catch {}
   try {
     if (window && !window.isDestroyed()) {
       window.removeAllListeners();
@@ -933,11 +922,6 @@ function companionEntry(): string {
   return path.join(__dirname, '..', 'renderer', 'v2', 'companion.html');
 }
 
-/** The pop-out workbench window's own document (loaded with ?mode=popout-workbench). */
-function popoutEntry(): string {
-  return path.join(__dirname, '..', 'renderer', 'index.html');
-}
-
 async function createWindow(): Promise<void> {
   tray = new JarvisTrayController({
     openJarvis: () => showJarvisWindow(),
@@ -1140,7 +1124,7 @@ function sendSnapshot(): void {
 const electronIpcMain = ipcMain;
 
 function registerIpc(): void {
-  // Build 333: every handler below runs only for a call from the top frame of one of Pandesh's two own windows, showing that
+  // Build 333: every handler below runs only for a call from the top frame of Pandesh's own window, showing that
   // window's own entry document (host/ipcSenderGuard.ts). The local name is kept so each registration still reads ipcMain.handle(...).
   const ipcMain = {
     handle: (channel: string, listener: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown): void => {
@@ -1154,8 +1138,7 @@ function registerIpc(): void {
           }
           return listener(event, ...args);
         }
-        const entry = window && !window.isDestroyed() && event.sender === window.webContents ? rendererEntry()
-          : popoutWindow && !popoutWindow.isDestroyed() && event.sender === popoutWindow.webContents ? popoutEntry() : null;
+        const entry = window && !window.isDestroyed() && event.sender === window.webContents ? rendererEntry() : null;
         if (!entry || !trustedIpcSender(event.senderFrame, [entry])) {
           hostLog(`refused an IPC call on ${channel}: it did not come from the top frame of a Pandesh page`);
           throw new Error('not allowed from this page');
@@ -2300,54 +2283,6 @@ function registerIpc(): void {
     } else {
       hideJarvisToTray();
     }
-  });
-  ipcMain.handle(DESKTOP_CHANNELS.popoutWorkbench, async () => {
-    if (popoutWindow && !popoutWindow.isDestroyed()) {
-      popoutWindow.show();
-      popoutWindow.focus();
-      return { poppedOut: true };
-    }
-    popoutWindow = new BrowserWindow({
-      width: 880,
-      height: 740,
-      minWidth: 540,
-      minHeight: 460,
-      title: 'Panda Contextual Workbench',
-      backgroundColor: '#050a14',
-      icon: createAppIcon(),
-      show: true,
-      webPreferences: {
-        preload: path.join(__dirname, 'preload.js'),
-        nodeIntegration: false,
-        contextIsolation: true,
-        sandbox: !packageSmokeMode,
-        webSecurity: true,
-        allowRunningInsecureContent: false,
-        webviewTag: false,
-        spellcheck: false,
-      },
-    });
-    attachStandardContextMenu(popoutWindow);
-    lockWebContentsNavigation(popoutWindow.webContents);
-    popoutWindow.on('closed', () => {
-      popoutWindow = undefined;
-      sendToRenderer(DESKTOP_CHANNELS.event, {
-        kind: 'status',
-        at: new Date().toISOString(),
-        summary: 'popout_closed',
-      });
-    });
-    await popoutWindow.loadFile(popoutEntry(), {
-      query: { mode: 'popout-workbench' },
-    });
-    return { poppedOut: true };
-  });
-  ipcMain.handle(DESKTOP_CHANNELS.closePopoutWorkbench, () => {
-    if (popoutWindow && !popoutWindow.isDestroyed()) {
-      popoutWindow.close();
-      popoutWindow = undefined;
-    }
-    return { poppedOut: false };
   });
   ipcMain.handle(DESKTOP_CHANNELS.quitApp, () => {
     void shutdownAndQuit('quit');

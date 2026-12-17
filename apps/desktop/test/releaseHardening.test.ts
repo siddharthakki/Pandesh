@@ -63,7 +63,7 @@ describe('Electron window hardening', () => {
   const main = src('../src/main.ts');
   it('every window has isolation, sandbox, no node, web security on, no webview', () => {
     const blocks = main.match(/webPreferences: \{[\s\S]*?\n\s*\},/g) ?? [];
-    expect(blocks.length).toBeGreaterThanOrEqual(2);
+    expect(blocks.length).toBeGreaterThanOrEqual(1);
     for (const b of blocks) {
       expect(b).toMatch(/nodeIntegration: false/); expect(b).toMatch(/contextIsolation: true/); expect(b).toMatch(/sandbox: !packageSmokeMode/);
       expect(b).toMatch(/webSecurity: true/); expect(b).toMatch(/allowRunningInsecureContent: false/); expect(b).toMatch(/webviewTag: false/);
@@ -71,7 +71,6 @@ describe('Electron window hardening', () => {
   });
   it('navigation, new windows, webviews and permissions are guarded', () => {
     expect(main).toMatch(/will-attach-webview/);
-    expect(main).toMatch(/lockWebContentsNavigation\(popoutWindow\.webContents\)/);
     expect(main).toMatch(/setWindowOpenHandler/); expect(main).toMatch(/will-navigate/);
     expect(main).toMatch(/setPermissionRequestHandler/); expect(main).toMatch(/setPermissionCheckHandler/);
   });

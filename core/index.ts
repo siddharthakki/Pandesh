@@ -19,6 +19,8 @@ import { execFile } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { resolveDataDir, resolvePaths } from './env/dataDir';
+import { configureConfinedRunner, confinedRunnerAvailable } from './runtime/confinedRunner';
+import { setConfinedRunnerProbe } from './domain/permissionModes';
 import { openCoreDatabase } from './db/openCore';
 import { CoreDatabaseFailedError } from './db/preflight';
 import { pruneOfferPollKeys } from './domain/commandQueue';
@@ -524,6 +526,15 @@ async function main(): Promise<void> {
     removeLockFile(paths.lockFilePath);
     process.exit(CORE_EXIT_DATABASE_FAILED);
     return;
+  }
+
+  // Build 334: the confined command runner. The launcher is compiled once into <data dir>\bin in the background; a turn that
+  // starts before it is ready (or without it) simply keeps asking, exactly as before. PANDESH_CONFINED_RUNNER=off turns it off.
+  if (process.env.PANDESH_CONFINED_RUNNER !== 'off') {
+    setConfinedRunnerProbe(confinedRunnerAvailable);
+    void configureConfinedRunner({ dataDir }).then((status) => {
+      console.log(`[karkedikha-core ${new Date().toISOString()}] confined command runner: ${status.available ? 'ready' : `unavailable (${status.reason ?? 'unknown'}); commands keep asking`}`);
+    }).catch(() => { /* never into a turn */ });
   }
 
   const broadcaster = new EventBroadcaster();

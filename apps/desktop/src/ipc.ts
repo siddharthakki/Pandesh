@@ -247,8 +247,6 @@ export const DESKTOP_CHANNELS = {
   minimizeWindow: 'desktop:minimizeWindow',
   maximizeWindow: 'desktop:maximizeWindow',
   closeWindow: 'desktop:closeWindow',
-  popoutWorkbench: 'desktop:popoutWorkbench',
-  closePopoutWorkbench: 'desktop:closePopoutWorkbench',
   copyToClipboard: 'desktop:copyToClipboard',
   quitApp: 'desktop:quitApp',
   /** Phase 2: which renderer is loaded (`classic` | `v2`) and switching between them. */

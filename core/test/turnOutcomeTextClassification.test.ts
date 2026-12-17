@@ -33,6 +33,13 @@ describe('the turn verdict reads what a tool says about itself, not words in its
     expect(outcome.performed).toEqual(['print_test_page']);
   });
 
+  it('a failed check whose output says permission denied is a failure, not a refusal (a later passing check then recovers the turn)', () => {
+    const failedCheck = call('run_checks', 'Check failed. Exit code 1.\nNOTE: could not write summary.json ([Errno 13] Permission denied)', true);
+    const outcome = evaluateTurnOutcome([failedCheck] as never);
+    expect(outcome.refused).toEqual([]);
+    expect(outcome.failed).toEqual(['run_checks']);
+  });
+
   it('a tool that says it was refused, or an error result that says so, still counts as refused', () => {
     expect(evaluateTurnOutcome([call('run_checks', 'Not run: the user did not approve this command (runs code in this workspace). Nothing was changed.', true)] as never).refused).toEqual(['run_checks']);
     expect(evaluateTurnOutcome([call('write_file', 'NOT DONE: the user declined writing notes.md.')] as never).refused).toEqual(['write_file']);

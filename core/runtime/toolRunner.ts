@@ -33,6 +33,7 @@ import { runCommandToolDescription } from './executionEnvironment';
 import type { ExecutionGrant } from '../security/types';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
+import { confinedLauncherForUse, launcherFailed, spawnConfined } from './confinedRunner';
 
 /**
  * True when `candidate` really resolves (symlinks included) inside `root`. Both sides go through the OS resolver:
@@ -117,6 +118,11 @@ export interface ToolExecutionContext {
    */
   securityGrant?: ExecutionGrant;
   securityKernel?: LocalAutonomySecurityKernel;
+  /**
+   * Build 334: set by capability dispatch alone, when an automatic approval relied on the confined runner. A run_command with
+   * this set runs ONLY through the confined runner (low integrity, held inside this folder); with no launcher it does not run.
+   */
+  confinedFolder?: string;
 }
 
 export interface ToolExecutionResult {
@@ -684,6 +690,12 @@ export class CoreToolRunner implements ToolRunner {
         resolve({ status: 'failed', exitCode: null, output: 'empty command', resultCategory: 'command_invalid', normalizedArguments: { command: '' } });
         return;
       }
+      // Build 334: an automatic approval that relied on the confined runner runs only through it; never in a plain shell.
+      const launcher = ctx.confinedFolder ? confinedLauncherForUse() : null;
+      if (ctx.confinedFolder && !launcher) {
+        resolve({ status: 'failed', exitCode: null, output: 'Not run: the confined runner is not available, so this command was not started (it was approved only to run held inside its folder).', resultCategory: 'command_failed', normalizedArguments: { command: command.replace(/\s+/g, ' ').trim(), confined: true } });
+        return;
+      }
       const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
       const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
       // Deliberately do NOT pass `signal` to spawn(): Node's built-in signal
@@ -693,15 +705,17 @@ export class CoreToolRunner implements ToolRunner {
       // as an orphan. `killTree` below terminates the whole process tree instead.
       let unregisterProc: (() => void) | undefined;
       const spawnedAtMs = Date.now();
-      const child = spawn(shell, shellArgs, {
-        cwd: ctx.cwd,
-        env: createSanitizedChildEnvironment(),
-        detached: process.platform !== 'win32',
-        // Node's default Windows argv quoting escapes quotes inside the single
-        // command string, so cmd.exe receives literal backslashes. The
-        // command is already one approved shell program; pass it verbatim.
-        windowsVerbatimArguments: process.platform === 'win32',
-      });
+      const child = launcher
+        ? spawnConfined({ launcherPath: launcher, command, cwd: ctx.cwd, env: createSanitizedChildEnvironment() })
+        : spawn(shell, shellArgs, {
+          cwd: ctx.cwd,
+          env: createSanitizedChildEnvironment(),
+          detached: process.platform !== 'win32',
+          // Node's default Windows argv quoting escapes quotes inside the single
+          // command string, so cmd.exe receives literal backslashes. The
+          // command is already one approved shell program; pass it verbatim.
+          windowsVerbatimArguments: process.platform === 'win32',
+        });
       if (child.pid) {
         unregisterProc = activeKernel.getSafeModeManager().registerChildProcess(
           child.pid,
@@ -754,7 +768,7 @@ export class CoreToolRunner implements ToolRunner {
         resolve({
           ...result,
           resultCategory: result.status === 'succeeded' ? 'command_succeeded' : 'command_failed',
-          normalizedArguments: { command: command.replace(/\s+/g, ' ').trim() },
+          normalizedArguments: { command: command.replace(/\s+/g, ' ').trim(), ...(launcher ? { confined: true } : {}) },
         });
       };
       // The stop is only reported once the tree has actually been verified
@@ -789,7 +803,7 @@ export class CoreToolRunner implements ToolRunner {
         const result: ToolExecutionResult = {
           status: !killedByAbort && code === 0 ? 'succeeded' : 'failed',
           exitCode: code,
-          output: killedByAbort ? `${bound(out)}\n…[aborted]` : bound(out),
+          output: killedByAbort ? `${bound(out)}\n…[aborted]` : launcher && launcherFailed(code, out) ? `${bound(out)}\n…[the command did not run: the confined runner could not start it, so nothing was changed]` : bound(out),
         };
         if (killPromise) { void finishAfterTermination(result); return; }
         finish(result);

@@ -6,23 +6,21 @@ import { trustedIpcSender } from '../src/host/ipcSenderGuard';
 
 const root = path.resolve('C:/Program Files/Pandesh/resources/app/renderer');
 const mainEntry = path.join(root, 'v2', 'index.html');
-const popoutEntry = path.join(root, 'index.html');
+const otherEntry = path.join(root, 'index.html'); // the Classic document: no window of Pandesh shows it any more
 const page = (rel: string, suffix = '') => `${pathToFileURL(path.join(root, rel)).toString()}${suffix}`;
 
 describe('Build 333: only the top frame of a window\'s own entry document may call the desktop host', () => {
-  it('accepts each window on its own entry document, with a query string or hash', () => {
+  it('accepts the main window on its own entry document, with a query string or hash', () => {
     expect(trustedIpcSender({ url: page('v2/index.html'), parent: null }, [mainEntry])).toBe(true);
     expect(trustedIpcSender({ url: page('v2/index.html', '?x=1#/work'), parent: null }, [mainEntry])).toBe(true);
-    expect(trustedIpcSender({ url: page('index.html', '?mode=popout-workbench'), parent: null }, [popoutEntry])).toBe(true);
-    expect(trustedIpcSender({ url: page('index.html', '#top'), parent: null }, [popoutEntry])).toBe(true);
     expect(trustedIpcSender({ url: page('v2/index.html').replace('Program%20Files', 'PROGRAM%20FILES'), parent: null }, [mainEntry])).toBe(true);
   });
 
-  it('refuses another page of the renderer folder, and one window\'s entry for the other window', () => {
+  it('refuses another page of the renderer folder, including the retired Classic entry', () => {
     expect(trustedIpcSender({ url: page('v2/other.html'), parent: null }, [mainEntry])).toBe(false);
     expect(trustedIpcSender({ url: page('v2/assets/preview.html'), parent: null }, [mainEntry])).toBe(false);
     expect(trustedIpcSender({ url: page('index.html'), parent: null }, [mainEntry])).toBe(false);
-    expect(trustedIpcSender({ url: page('v2/index.html'), parent: null }, [popoutEntry])).toBe(false);
+    expect(trustedIpcSender({ url: page('v2/index.html'), parent: null }, [otherEntry])).toBe(false);
     expect(trustedIpcSender({ url: page('v2/index.html'), parent: null }, [])).toBe(false);
   });
 
@@ -39,7 +37,7 @@ describe('Build 333: only the top frame of a window\'s own entry document may ca
       pathToFileURL(root).toString(),
       'file://fileserver/share/app/renderer/v2/index.html',
       `${pathToFileURL(root).toString()}/../../evil/index.html`,
-    ]) expect(trustedIpcSender({ url, parent: null }, [mainEntry, popoutEntry]), url).toBe(false);
+    ]) expect(trustedIpcSender({ url, parent: null }, [mainEntry]), url).toBe(false);
   });
 
   it('refuses when the frame is gone', () => {
@@ -51,16 +49,14 @@ describe('Build 333: only the top frame of a window\'s own entry document may ca
     const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');
     const body = main.slice(main.indexOf('function registerIpc(): void {'));
     expect(body).toContain('trustedIpcSender(event.senderFrame, [entry])');
-    // The sender must be the web contents of the live main window or pop-out window, and the entry is that window's own.
-    expect(body).toContain('event.sender === window.webContents ? rendererEntry()');
-    expect(body).toContain('event.sender === popoutWindow.webContents ? popoutEntry()');
+    // The sender must be the web contents of the live main window, and the entry is that window's own: nothing else is accepted.
+    expect(body).toContain('event.sender === window.webContents ? rendererEntry() : null');
     expect(body).toContain('!window.isDestroyed()');
-    expect(body).toContain('!popoutWindow.isDestroyed()');
     expect(body).toContain('refused an IPC call on');
-    // Both windows load exactly the documents the guard names.
+    // The one window loads exactly the document the guard names, and the retired pop-out is gone.
     expect(main).toContain('window.loadFile(rendererEntry())');
-    expect(main).toContain('popoutWindow.loadFile(popoutEntry()');
-    expect(main.match(/new BrowserWindow\(/g)).toHaveLength(2);
+    expect(main).not.toMatch(/popout/i);
+    expect(main.match(/new BrowserWindow\(/g)).toHaveLength(1);
     // Outside registerIpc nothing registers a handler, and inside it the only direct use of Electron's registry is the guarded one.
     expect(main.slice(0, main.indexOf('function registerIpc(): void {'))).not.toMatch(/ipcMain\.handle\(/);
     expect(main.match(/electronIpcMain\.handle\(/g)).toHaveLength(1);

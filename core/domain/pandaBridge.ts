@@ -18,6 +18,7 @@ import * as crypto from 'node:crypto';
 import type { CoreDatabase } from '../db/connection';
 import { CoreError } from './errors';
 import { newId, nowIso } from './ids';
+import { MAX_MISSION_STEPS } from './missions';
 import { appendMessage, createConversation } from './conversations';
 
 export const BRIDGE_MAX_INSTRUCTION_CHARS = 20_000;
@@ -55,7 +56,7 @@ export interface BridgeSourceRef {
 }
 
 export interface MissionStep { key: string; instruction: string; dependsOn: string[] }
-export const MISSION_MAX_STEPS = 6;
+export const MISSION_MAX_STEPS = MAX_MISSION_STEPS;
 
 /** Validates steps: 2..MISSION_MAX_STEPS, unique short keys, dependencies only on EARLIER steps (so there is never a cycle). */
 export function cleanMissionSteps(raw: unknown): MissionStep[] | null {

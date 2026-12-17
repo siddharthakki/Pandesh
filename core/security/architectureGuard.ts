@@ -19,6 +19,10 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   'core/runtime/toolRunner.ts',
   'core/runtime/windowsShellExec.ts',
   'core/runtime/windowsConfinement.ts',
+  // Build 334: the confined command runner. Starts only (a) its own launcher, compiled by Core from source embedded in that
+  // file with the Windows .NET compiler (fixed argv), and (b) `icacls` with a fixed argv to label the owner-approved
+  // folder Low. No shell; the command text goes to the launcher in an environment variable, never in an argv.
+  'core/runtime/confinedRunner.ts',
   'core/security/hardenedGit.ts',
   'core/security/safeMode.ts',
   'core/singleton/processStartTime.ts',

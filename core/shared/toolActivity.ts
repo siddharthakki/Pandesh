@@ -35,6 +35,8 @@ export interface ToolActivity {
   command?: string;
   exitCode?: number | null;
   timedOut?: boolean;
+  /** Build 334: the command ran held inside its folder by the confined runner (low integrity, Job Object). */
+  confined?: boolean;
   durationMs?: number;
   /** Test counts parsed from the command's own summary line; absent when the output has none. */
   tests?: TestSummary;
@@ -169,6 +171,7 @@ export function sanitizeToolActivity(raw: unknown): ToolActivity | undefined {
   if (command) activity.command = command;
   if (record.exitCode === null || (typeof record.exitCode === 'number' && Number.isInteger(record.exitCode))) activity.exitCode = record.exitCode as number | null;
   if (typeof record.timedOut === 'boolean') activity.timedOut = record.timedOut;
+  if (record.confined === true) activity.confined = true;
   if (typeof record.durationMs === 'number' && Number.isFinite(record.durationMs) && record.durationMs >= 0) activity.durationMs = Math.round(record.durationMs);
   const w = record.workshop as Record<string, unknown> | undefined;
   if (w && typeof w === 'object' && typeof w.workshopId === 'string' && /^[\w-]{1,100}$/.test(w.workshopId) && typeof w.type === 'string' && /^[a-z0-9]{1,20}$/.test(w.type)) {

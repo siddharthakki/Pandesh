@@ -15,9 +15,10 @@ import type { CoreDatabase } from '../db/connection';
 import { getAgentDefinition, listAgentDefinitions } from '../domain/agents';
 import {
   createMission, findMission, getMission, listMissions, reopenMission, requestMissionCancel, similarFinishedMissions,
-  MISSION_FILE_GRANT_HOURS, RESUMABLE_MISSION_STATUSES, type Mission, type MissionStepInput,
+  MAX_MISSION_STEPS, MISSION_FILE_GRANT_HOURS, RESUMABLE_MISSION_STATUSES, type Mission, type MissionStepInput,
 } from '../domain/missions';
-import { missionGrantFolder } from '../domain/permissionModes';
+import { confinedRunnerFact, missionGrantFolder } from '../domain/permissionModes';
+import { cloudProviderLabel } from './attemptModelBackend';
 
 /**
  * The specialists a mission can use, read from the agent definitions (built-in, overridden or custom): no list is kept
@@ -77,6 +78,12 @@ export interface MissionToolDeps {
    */
   askFiles?: (card: string, folder: string) => Promise<{ ok: true; approvalId: string | null } | { ok: false; text: string }>;
   fileGrantUseful?: (folder: string) => boolean;
+  /**
+   * Build 334: the free cloud model that could be offered right now (key delivered, verified free), or undefined. With none, no cloud
+   * choice is shown. askCloud shows ONE separate card, off unless a person approves it; a refusal or no answer only means no cloud.
+   */
+  cloudOffer?: () => { provider: string; model: string } | undefined;
+  askCloud?: (card: string, offer: { provider: string; model: string }) => Promise<{ ok: true; approvalId: string | null } | { ok: false; text: string }>;
   record: (eventType: string, metadata: Record<string, unknown>) => void;
   /** Tool names that exist in this turn's build, for specialist readiness. */
   knownToolNames?: () => string[];
@@ -233,13 +240,13 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
   const start = {
     name: 'mission_start',
     label: 'mission_start',
-    description: `Start a mission: substantial work that runs in the BACKGROUND while you keep talking to the user. Use it when the work takes more than about a minute, has several parts, needs more than one specialist, or should be checked by a second specialist (inspect something then fix it then review it; research then write; produce a video, a report, a build). You write the plan as ordered steps, each for one specialist. Choose by what the work needs; the specialists available now are: ${rosterText(rosterNow)}. Later steps receive the earlier steps\' results. Give every step real work for that specialist\'s own tools, and keep the plan short (one to three steps is usual): the specialist that gathers the facts also analyses them, so never add a step that only thinks about an earlier step\'s result, and use coding when code has to be read, changed or run, and for any step that must run a program, a script or a command-line tool (live run 2026-12-10: a Blender step went to a specialist that had no way to run commands and nothing was made). Only a specialist marked [can run programs and commands] can do that. Do not add a reviewer step yourself. Set review=true to add an independent Reviewer step at the end that checks the real output; do that for anything the user will rely on. The call returns at once; a report is posted in this conversation when the mission ends. For one quick specialist job whose answer the user is waiting for, use delegate_to_agent instead.`,
+    description: `Start a mission: substantial work that runs in the BACKGROUND while you keep talking to the user. Use it when the work takes more than about a minute, has several parts, needs more than one specialist, or should be checked by a second specialist (inspect something then fix it then review it; research then write; produce a video, a report, a build). You write the plan as ordered steps, each for one specialist. Choose by what the work needs; the specialists available now are: ${rosterText(rosterNow)}. Later steps receive the earlier steps\' results. Give every step real work for that specialist\'s own tools, and use as many steps as the work really has, one outcome per step, up to ${MAX_MISSION_STEPS - 1} (a reviewer step may be added): the specialist that gathers the facts also analyses them, so never add a step that only thinks about an earlier step\'s result, and use coding when code has to be read, changed or run, and for any step that must run a program, a script or a command-line tool (live run 2026-12-10: a Blender step went to a specialist that had no way to run commands and nothing was made). Only a specialist marked [can run programs and commands] can do that. Do not add a reviewer step yourself. Set review=true to add an independent Reviewer step at the end that checks the real output; do that for anything the user will rely on. The call returns at once; a report is posted in this conversation when the mission ends. For one quick specialist job whose answer the user is waiting for, use delegate_to_agent instead.`,
     parameters: {
       type: 'object',
       properties: {
         objective: { type: 'string', description: 'The outcome the user wants, in one or two sentences, including any limit they set (for example: do not publish, do not delete).' },
         steps: {
-          type: 'array', minItems: 1, maxItems: 5,
+          type: 'array', minItems: 1, maxItems: MAX_MISSION_STEPS - 1,
           items: {
             type: 'object',
             properties: {
@@ -288,7 +295,10 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       // A whole drive or the whole home folder is not "the mission's folder": no blanket permission there, the steps keep asking.
       const tooBroad = Boolean(grantFolder) && (path.parse(grantFolder!).root.toLowerCase() === grantFolder!.toLowerCase() || grantFolder!.toLowerCase() === os.homedir().toLowerCase());
       const wantsFiles = Boolean(grantFolder && !tooBroad && deps.askFiles && steps.some((s) => s.kind === 'work') && (deps.fileGrantUseful?.(grantFolder) ?? true));
-      const filesLine = `Its agents may create and change files inside ${grantFolder} without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Still asked each time: anything outside this folder, running commands and installs.`;
+      // Build 334: with the confined runner ready, commands in the folder run without asking too: Windows holds them inside it.
+      const filesLine = confinedRunnerFact()
+        ? `Its agents may create and change files inside ${grantFolder}, and run commands there, without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Commands run held inside that folder by Windows: they cannot change or delete anything outside it. To let them write there, Pandesh marks the folder with a Low integrity label; if Windows refuses, Pandesh asks for each command instead. Still asked each time: anything outside this folder, installs and network commands, and commands that throw away uncommitted work.`
+        : `Its agents may create and change files inside ${grantFolder} without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Still asked each time: anything outside this folder, running commands and installs.`;
       let fileApprovalId: string | null = null;
       if (online.length) {
         const asked = await deps.askInternet(`Pandesh wants to start a background mission: "${objective.slice(0, 200)}". In it, the ${online.join(' and ')} agent${online.length > 1 ? 's' : ''} may use the internet (public searches and public pages; nothing private is sent).${wantsFiles ? `\n${filesLine}` : ''}`, online);
@@ -300,18 +310,29 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         if (!asked.ok) { dropOwnFolder(); return text(asked.text, true); }
         fileApprovalId = asked.approvalId;
       }
+      // Build 334: a separate, off-by-default choice. Only while a free cloud model is set up right now, it names that model; a decline,
+      // no answer or an error means no cloud permission and the mission starts exactly as before.
+      let cloudGrant: { approvalId: string; provider: string; model: string } | null = null;
+      const cloudOffer = deps.askCloud ? deps.cloudOffer?.() : undefined;
+      if (cloudOffer && deps.askCloud) {
+        try {
+          const asked = await deps.askCloud(`Separate choice (it is off unless you approve this card): if the local models cannot finish a step of this mission, Pandesh may run that ONE step on the free cloud model ${cloudOffer.model} (${cloudProviderLabel(cloudOffer.provider)}).\nWhat is sent: only that step's request text and the results of earlier steps, and only if Pandesh finds nothing private in them. Your files, folders, attachments, email, calendar, memory, tasks and reminders are not sent: Pandesh does not give a cloud model the tools that read them. The mission's report says which step ran there. The permission ends with the mission. If you decline, nothing ever goes to a cloud model and the mission runs as before.`, cloudOffer);
+          if (asked.ok && asked.approvalId) cloudGrant = { approvalId: asked.approvalId, provider: cloudOffer.provider, model: cloudOffer.model };
+        } catch { cloudGrant = null; }
+      }
       let mission: Mission;
       try {
         mission = createMission(db, {
           conversationId: deps.conversationId, parentAttemptId: deps.attemptId, clientId: deps.clientId, objective, steps,
           workspaceRoot: deps.workspaceRoot ?? ownFolder, selectedProvider: deps.defaults.selectedProvider ?? null, selectedModel: deps.defaults.selectedModel ?? null, egressApprovalId,
           fileGrant: fileApprovalId && grantFolder ? { approvalId: fileApprovalId, folder: grantFolder } : null,
+          cloudGrant,
         });
       } catch (err) {
         dropOwnFolder();
         return text(`NOT DONE (mission refused by Core): ${err instanceof Error ? err.message : String(err)}. Tell the user exactly that.`, true);
       }
-      deps.record('mission_created', { missionId: mission.id, fileGrant: mission.fileGrantApprovalId ? { approvalId: mission.fileGrantApprovalId, folder: mission.fileGrantFolder, expiresAt: mission.fileGrantExpiresAt } : null, steps: mission.steps.map((s) => ({ agent: s.agentId, title: s.title, kind: s.kind })) });
+      deps.record('mission_created', { missionId: mission.id, cloudGrant: mission.cloudGrantApprovalId ? { approvalId: mission.cloudGrantApprovalId, provider: mission.cloudGrantProvider, model: mission.cloudGrantModel } : null, fileGrant: mission.fileGrantApprovalId ? { approvalId: mission.fileGrantApprovalId, folder: mission.fileGrantFolder, expiresAt: mission.fileGrantExpiresAt } : null, steps: mission.steps.map((s) => ({ agent: s.agentId, title: s.title, kind: s.kind })) });
       deps.runner.start(mission.id);
       const plan = mission.steps.map((s) => `${s.idx + 1}. ${usable.get(s.agentId)?.name ?? s.agentId}: ${s.title}`).join('\n');
       return text(`MISSION STARTED in the background (id ${mission.id}).\n${plan}\n${mission.workspaceRoot ? `Working folder (files the mission makes go here): ${mission.workspaceRoot}\n` : ''}\nThe steps run on their own now, one after another. Progress shows on the mission card in this conversation, anything that needs the user's OK appears there, and Core posts a full report here when it ends. Your turn is finished: tell the user in two or three sentences what you started and who does what, and that they can keep talking to you meanwhile. Do not wait for it, do not call mission_manage now, and do not describe any result: none exists yet.`, false,

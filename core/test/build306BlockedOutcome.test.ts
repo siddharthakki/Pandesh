@@ -99,3 +99,14 @@ describe('a requested input that was not found: the attempt does not end "comple
     expect(src).toMatch(/failureReason: inputMissing \? judged\.reason : turnOutcome\.reason/);
   });
 });
+
+describe('a sentence in a tool result is not a missing file (Build 334 run, T6)', () => {
+  it('"does not exist yet. Create wc.mjs" in a task record does not make wc.mjs a missing input', () => {
+    const request = 'The project folder has wc.test.mjs for a small word-count module that does not exist yet. Create wc.mjs so the tests pass.';
+    const record = { tool: 'update_task_outcome', status: 'completed', args: {}, result: { content: [{ type: 'text', text: 'Task record updated (satisfied): "The project folder has wc.test.mjs, a test file, for a small word-count module that does not exist yet. Create wc.mjs so the tests pass."' }] } };
+    expect(requestedInputsNotFound(request, [record] as never, extractToolResultText)).toEqual([]);
+    // A real not-found result still counts.
+    const read = { tool: 'read_file', status: 'completed', args: { filePath: 'D:\\w\\wc.test.mjs' }, result: { isError: true, content: [{ type: 'text', text: 'File not found: D:\\w\\wc.test.mjs' }] } };
+    expect(requestedInputsNotFound(request, [read] as never, extractToolResultText)).toEqual(['wc.test.mjs']);
+  });
+});

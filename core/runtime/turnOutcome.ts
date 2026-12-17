@@ -220,7 +220,10 @@ function classifyFinishedCall(tool: string, call: TurnToolCall): 'refused' | 'fa
   // audit: a passing test run that printed "connection refused" was reported as refused). A result that declares its
   // own success is performed.
   const declaredSuccess = !errored && (call.result as { details?: { success?: unknown } } | undefined)?.details?.success === true;
-  const text = tool === 'delegate_to_agent' || !errored ? full.split('\n')[0] : full;
+  // run_checks: only its first line is the tool's own ("Check failed. Exit code 1." / "Not run: ..."); the rest is the command's output,
+  // which may say "Permission denied" about its subject without the tool having refused anything (Build 334 run: a confined write
+  // that Windows refused made a later-recovered run_checks "did not happen").
+  const text = tool === 'delegate_to_agent' || tool === 'run_checks' || !errored ? full.split('\n')[0] : full;
   if (!declaredSuccess && !(tool === 'write_file' && /^UNCHANGED:/i.test(text.trim())) && REFUSED_PATTERN.test(text)) return 'refused';
   if (errored) return 'failed';
   // Writing "in progress" into the task record, or asking for more tools, changed nothing the person asked for

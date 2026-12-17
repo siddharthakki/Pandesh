@@ -15,7 +15,10 @@ export function filesNotFound(toolResultTexts: readonly string[]): string[] {
   const found = new Set<string>();
   for (const text of toolResultTexts) {
     for (const m of String(text ?? '').matchAll(/(?:File not found|No such file(?: or directory)?|does not exist)[:\s]+"?([A-Za-z]:\\[^\r\n"]+|\/[^\r\n"]+|[\w .\\/-]+\.[A-Za-z0-9]{1,6})/g)) {
-      found.add(m[1].trim().replace(/[.,;]+$/, ''));
+      const candidate = m[1].trim().replace(/[.,;]+$/, '');
+      // A sentence, not a path: "a module that does not exist yet. Create wc.mjs" (a task record the model wrote) is not a missing file.
+      if (/[.!?]\s/.test(candidate)) continue;
+      found.add(candidate);
     }
   }
   return [...found];

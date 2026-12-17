@@ -88,7 +88,20 @@ export interface FrozenPermission {
   /** Build 262: folder Auto and "search this PC" grants active when the turn started (any mode but Plan Only uses them). */
   folderAutoIds?: string[];
   readPcIds?: string[];
+  /**
+   * Build 334: whether the confined command runner (low integrity, held inside the approved folder by Windows) was ready when
+   * the turn started. Only ever set to true. With it, an Auto folder and a mission folder cover commands that the wording
+   * rules used to escalate (deletes, moves, an unclear command); the spawn site still runs them confined or not at all.
+   */
+  confinedRunner?: boolean;
 }
+
+/** Build 334: what Core reports about the confined runner right now (set at boot; a cached answer, never a compile). */
+let confinedRunnerProbe: () => boolean = () => false;
+export function setConfinedRunnerProbe(probe: () => boolean): void { confinedRunnerProbe = probe; }
+export function confinedRunnerFact(): boolean { try { return confinedRunnerProbe() === true; } catch { return false; } }
+/** The tools that run a command line; the only ones a confined runner can hold. */
+export const CONFINED_COMMAND_TOOLS: ReadonlySet<string> = new Set(['run_command', 'run_checks']);
 
 const ASK: FrozenPermission = { mode: 'ask', authorizationIds: [], conversationId: null, frozenAt: '' };
 /** Build 326: what a turn gets when its frozen context exists but cannot be read: nothing mutating runs. */
@@ -608,8 +621,11 @@ export function missionGrantFolder(folder: string): string | null {
   return canonicalDir(folder);
 }
 
-function decideMissionFiles(db: CoreDatabase, mode: PermissionMode, input: { attemptIds: Array<string | null | undefined>; toolName: string; arguments: Record<string, unknown>; workspaceRoot?: string | null }, nowMs: number): PermissionDecision | null {
-  if (!MISSION_FILE_TOOLS.has(input.toolName)) return null;
+function decideMissionFiles(db: CoreDatabase, permission: FrozenPermission, input: { attemptIds: Array<string | null | undefined>; toolName: string; arguments: Record<string, unknown>; workspaceRoot?: string | null; confinedRunner?: boolean }, nowMs: number): PermissionDecision | null {
+  const mode = permission.mode;
+  // Build 334: a command in the mission's folder is covered only when the confined runner holds it there.
+  const confined = permission.confinedRunner === true && input.confinedRunner !== false && CONFINED_COMMAND_TOOLS.has(input.toolName);
+  if (!MISSION_FILE_TOOLS.has(input.toolName) && !confined) return null;
   const args = input.arguments ?? {};
   if (args.alwaysAsk === true) return null;
   const grant = missionFileGrantFor(db, input.attemptIds, nowMs);
@@ -619,6 +635,10 @@ function decideMissionFiles(db: CoreDatabase, mode: PermissionMode, input: { att
   if (!where || !path.isAbsolute(where)) return null;
   const folder = grant.folder.toLowerCase();
   if (!namedPaths(args, where).map(canonicalPathSpelling).every((p) => underPath(p, folder))) return null;
+  if (confined) {
+    if (folderAutoEscalation(args, where, true)) return null; // the ordinary path asks, with its own reason
+    return { decision: 'auto_authorize', mode, authorizationId: grant.approvalId, category: MISSION_FILES_CATEGORY, confinedFolder: grant.folder, reason: `command inside ${grant.folder}, which you approved once for mission ${grant.missionId} (${grant.approvalId}); it runs held inside that folder by Windows, until the mission ends or ${grant.expiresAt}` };
+  }
   return { decision: 'auto_authorize', mode, authorizationId: grant.approvalId, category: MISSION_FILES_CATEGORY, reason: `file work inside ${grant.folder}, which you approved once for mission ${grant.missionId} (${grant.approvalId}), until it ends or ${grant.expiresAt}` };
 }
 
@@ -680,6 +700,25 @@ function absoluteOutside(target: string, where: string | null | undefined): bool
   return !underPath(canonicalPathSpelling(t), canonicalPathSpelling(where));
 }
 
+function gitDiscardReason(verbText: string): string | null {
+  if (/^git\s+restore(?:\s|$)/i.test(verbText)) return 'git restore discards uncommitted changes';
+  if (/^git\s+checkout\s+(?:\.|--)(?:\s|$)/i.test(verbText)) return 'git checkout . or -- discards uncommitted changes';
+  return null;
+}
+
+/**
+ * Build 334: the part of commandChangesOrMovesWork a confined runner cannot make safe: git restore and checkout . / -- throw
+ * away uncommitted work INSIDE the folder, which Windows allows. Deleting, moving or writing outside the folder is refused by
+ * Windows for a confined command, so those are not asked about.
+ */
+export function commandDiscardsGitChanges(command: string): string | null {
+  for (const raw of command.split(/[;&|\n]+/)) {
+    const reason = gitDiscardReason(raw.trim().replace(VERB_PREFIX, ''));
+    if (reason) return reason;
+  }
+  return null;
+}
+
 /**
  * Build 326 (audit A8): command text an Auto folder must still ask about because it can destroy or move work, matched on the
  * command's own verb (not on a word in an argument). Not a parser: the first word of each ;/&/| segment, plus a redirect or
@@ -691,8 +730,8 @@ export function commandChangesOrMovesWork(command: string, where?: string | null
     const seg = raw.trim();
     if (!seg) continue;
     const verbText = seg.replace(VERB_PREFIX, '');
-    if (/^git\s+restore(?:\s|$)/i.test(verbText)) return 'git restore discards uncommitted changes';
-    if (/^git\s+checkout\s+(?:\.|--)(?:\s|$)/i.test(verbText)) return 'git checkout . or -- discards uncommitted changes';
+    const discards = gitDiscardReason(verbText);
+    if (discards) return discards;
     if (/^robocopy\s/i.test(verbText) && /\s\/(?:mir|purge)(?:\s|$)/i.test(verbText)) return 'robocopy /mir or /purge deletes files in the destination';
     if (/^(?:move-item|move|mv|mi)(?:\s|$)/i.test(verbText)) return 'moving files can displace or overwrite work';
     for (const m of seg.matchAll(/(?<![>\d])\d?>>?\s*(?:"([^"]+)"|'([^']+)'|(\S+))/g)) {
@@ -790,20 +829,23 @@ export function commandIdentityUnclear(command: string): boolean {
 /**
  * What an Auto folder still asks about (owner rule: installs, network, sending, money, cloud always ask; deletes are permanent here).
  * Exception (B-17): a package install that lands inside the folder's own environment is covered; where is the folder the command runs in.
+ * Build 334: with `confined` the command runs in the confined runner, which Windows holds inside the folder: an unclear command,
+ * a delete and a move or write outside no longer ask (Windows refuses what leaves the folder). Installs, network and system
+ * commands, git reset/clean/restore/checkout . and everything marked always-ask still ask exactly as before.
  */
-export function folderAutoEscalation(args: Record<string, unknown>, where?: string | null): string | null {
+export function folderAutoEscalation(args: Record<string, unknown>, where?: string | null, confined = false): string | null {
   if (args.alwaysAsk === true) return 'this action always asks';
   const rawCommand = typeof args.command === 'string' ? args.command : Array.isArray(args.command) ? args.command.map(String).join(' ') : '';
   if (!rawCommand) return null;
   const command = withoutLocalInstalls(rawCommand, where);
-  if (commandIdentityUnclear(rawCommand)) return 'which command runs is only decided when it runs: this asks, even in an Auto folder';
+  if (!confined && commandIdentityUnclear(rawCommand)) return 'which command runs is only decided when it runs: this asks, even in an Auto folder';
   if (/\b(?:git\s+(?:push|remote|fetch|pull|clone)|npm\s+(?:publish|install|i|ci|uninstall|add)|pnpm\s+(?:add|install|i)|yarn\s+(?:add|install)|pip3?\s+install|uv\s+(?:add|pip)|winget|choco|curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer|ssh|scp|shutdown|restart-computer|stop-computer|reg\s+(?:add|delete|import)|set-itemproperty|new-itemproperty|schtasks|sc\s+(?:create|delete|config))\b/i.test(command) || verbInCommandPosition(command, FORMAT_VERB)) {
     return 'installs, network and system commands always ask, even in an Auto folder';
   }
-  if (verbInCommandPosition(command, DELETE_VERBS) || /\bgit\s+(?:reset|clean)\b/i.test(command)) {
+  if ((!confined && verbInCommandPosition(command, DELETE_VERBS)) || /\bgit\s+(?:reset|clean)\b/i.test(command)) {
     return 'permanent deletes always ask, even in an Auto folder';
   }
-  const moves = commandChangesOrMovesWork(command, where);
+  const moves = confined ? commandDiscardsGitChanges(command) : commandChangesOrMovesWork(command, where);
   if (moves) return `${moves}: this always asks, even in an Auto folder`;
   return null;
 }
@@ -832,7 +874,7 @@ function namedPaths(args: Record<string, unknown>, where: string): string[] {
   return out;
 }
 
-function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, input: { toolName: string; arguments: Record<string, unknown>; workspaceRoot?: string | null }, nowMs: number): PermissionDecision | null {
+function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, input: { toolName: string; arguments: Record<string, unknown>; workspaceRoot?: string | null; confinedRunner?: boolean }, nowMs: number): PermissionDecision | null {
   const mode = permission.mode;
   const args = input.arguments ?? {};
   if (input.toolName === 'request_search_permission' && (permission.readPcIds ?? []).length > 0) {
@@ -846,14 +888,16 @@ function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, inpu
   if ((permission.folderAutoIds ?? []).length === 0 || !FOLDER_AUTO_TOOLS.has(input.toolName)) return null;
   const root = input.workspaceRoot || (typeof args.workspaceRoot === 'string' ? args.workspaceRoot : null);
   const where = [args.workingDirectory, args.workspacePath].find((d): d is string => typeof d === 'string' && Boolean(d)) ?? root;
-  if (folderAutoEscalation(args, where && path.isAbsolute(where) ? where : null)) return null; // the ordinary path asks, with its own reason
+  // Build 334: a command line is held by the confined runner when it was ready at turn start (and the caller did not turn it off).
+  const confined = permission.confinedRunner === true && input.confinedRunner !== false && CONFINED_COMMAND_TOOLS.has(input.toolName);
+  if (folderAutoEscalation(args, where && path.isAbsolute(where) ? where : null, confined)) return null; // the ordinary path asks, with its own reason
   if (!where || !path.isAbsolute(where)) return null;
   const paths = namedPaths(args, where).map(canonicalPathSpelling);
   for (const grant of activeFolderAutoGrants(db, nowMs)) {
     if (!permission.folderAutoIds!.includes(grant.id) || !grant.folder) continue;
     const folder = grant.folder.toLowerCase();
     if (paths.every((p) => underPath(p, folder))) {
-      return { decision: 'auto_authorize', mode, authorizationId: grant.id, category: 'folder_auto', reason: `inside the Auto folder ${grant.folder} (${grant.id}), which the person set until they turn it off` };
+      return { decision: 'auto_authorize', mode, authorizationId: grant.id, category: 'folder_auto', ...(confined ? { confinedFolder: grant.folder } : {}), reason: `inside the Auto folder ${grant.folder} (${grant.id}), which the person set until they turn it off${confined ? '; the command runs held inside that folder by Windows' : ''}` };
     }
   }
   return null;
@@ -872,6 +916,8 @@ export function freezeRequestPermission(db: CoreDatabase, input: {
   conversationId: string | null | undefined;
   clientPolicy: Record<string, unknown> | undefined;
   actor: string;
+  /** Build 334: whether the confined runner is ready (tests); defaults to what Core reports. */
+  confinedRunner?: boolean;
 }): { policy: Record<string, unknown>; permission: FrozenPermission; strippedKeys: string[] } {
   const clientPolicy = { ...(input.clientPolicy ?? {}) };
   const strippedKeys = CORE_OWNED_POLICY_KEYS.filter((k) => Object.hasOwn(clientPolicy, k));
@@ -889,6 +935,7 @@ export function freezeRequestPermission(db: CoreDatabase, input: {
     mode, authorizationIds, conversationId, frozenAt: nowIso(),
     folderAutoIds: mode === 'plan' ? [] : activeFolderAutoGrants(db).map((g) => g.id),
     readPcIds: activeReadPcGrants(db).map((g) => g.id),
+    ...((input.confinedRunner ?? confinedRunnerFact()) ? { confinedRunner: true } : {}),
   };
   return { policy: { ...clientPolicy, permission }, permission, strippedKeys };
 }
@@ -1180,6 +1227,11 @@ export interface PermissionDecision {
   mode: PermissionMode;
   authorizationId?: string;
   category?: AuthorizationCategory;
+  /**
+   * Build 334: set when this automatic approval relies on the confined runner. The command MUST then run confined, inside
+   * this folder (which gets the Low label), or not run in a plain shell at all: the spawn site asks the person instead.
+   */
+  confinedFolder?: string;
 }
 
 /**
@@ -1193,6 +1245,8 @@ export function decidePermission(db: CoreDatabase, input: {
   mutating: boolean;
   workspaceRoot?: string | null;
   nowMs?: number;
+  /** Build 334: `false` decides as if the confined runner did not exist (the spawn site could not confine this command). */
+  confinedRunner?: boolean;
 }): PermissionDecision {
   const permission = frozenPermissionFor(db, input.attemptIds);
   const mode = permission.mode;
@@ -1210,7 +1264,7 @@ export function decidePermission(db: CoreDatabase, input: {
   const scoped = decideFolderScoped(db, permission, input, input.nowMs ?? Date.now());
   if (scoped) return scoped;
   // Build 333: a mission's one approval for file work in its own folder (never a command), in Ask or Auto.
-  const missionFiles = decideMissionFiles(db, mode, input, input.nowMs ?? Date.now());
+  const missionFiles = decideMissionFiles(db, permission, input, input.nowMs ?? Date.now());
   if (missionFiles) return missionFiles;
   if (mode !== 'auto') return { decision: 'review', mode, reason: 'Ask mode: this needs your approval' };
   const escalate = alwaysEscalateReason(input.toolName, input.arguments);
