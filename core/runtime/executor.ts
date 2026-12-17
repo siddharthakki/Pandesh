@@ -1,6 +1,6 @@
 import { piAgentEngine, setMissionHandoffFacts, type PiConnectorBridge, type PiMemoryBridge } from './piAgentEngine';
-import { MissionRunner, isMissionStepAttempt, missionProcedure } from './missionRunner';
-import { proposeSkill } from '../platform/skills/skillCatalog';
+import { MissionRunner, isMissionStepAttempt } from './missionRunner';
+import { learnFromMission } from './skillLearning';
 import { getAgentDefinition as missionAgentDefinition } from '../domain/agents';
 import { OpenCodeEngine, openCodeCandidates } from './opencodeEngine';
 import { HermesEngine, hermesAutoRouteAllowed, hermesTaskAllowed } from './hermesEngine';
@@ -475,10 +475,8 @@ export class RuntimeExecutor {
       ...(this.escalationInventory ? { nextLocalModel: (input) => nextStrongerLocalModel({ installedModels: this.escalationInventory!, ...(this.escalationResidency ? { residentModels: this.escalationResidency } : {}) }, input) } : {}),
       knownToolNames: () => [...new Set([...this.allToolDefinitions().map((t) => t.name), ...(this.governedCapabilities?.definitions().map((d) => d.name) ?? [])])],
       recordExperience: (mission) => {
-        const draft = missionProcedure(mission, (id) => { try { return missionAgentDefinition(this.db, id).name; } catch { return id; } });
-        if (!draft) return;
-        const saved = proposeSkill(this.dataDir, { ...draft, source: `mission:${mission.id}` });
-        console.log(`[karkedikha-core ${new Date().toISOString()}] mission ${mission.id}: ${saved.ok ? `procedure draft "${draft.id}" saved (inactive)` : `procedure draft not saved: ${saved.text.slice(0, 160)}`}`);
+        const out = learnFromMission({ db: this.db, dataDir: this.dataDir, mission, agentName: (id) => { try { return missionAgentDefinition(this.db, id).name; } catch { return id; } } });
+        console.log(`[karkedikha-core ${new Date().toISOString()}] mission ${mission.id}: ${out.proposed ? `procedure draft "${out.id}" saved (inactive)` : `procedure draft not saved: ${out.reason.slice(0, 160)}`}`);
       },
       log: (line) => console.log(`[karkedikha-core ${new Date().toISOString()}] ${line}`),
     });

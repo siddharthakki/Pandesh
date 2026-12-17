@@ -22,6 +22,9 @@ import { missionView, approvalLine } from '../api/missionRoutes';
 import { getAttemptContext } from '../domain/attemptContext';
 import { MAX_STEP_RECOVERIES, planStepRecovery, rungsFor } from '../runtime/missionRecovery';
 import { hasActiveWorker } from '../runtime/assistantStatus';
+import { DAILY_CAP, learnFromMission, missionSkillId } from '../runtime/skillLearning';
+import { setSkillLearningMode } from '../domain/skillLearningMode';
+import { getMetadata, setMetadata } from '../db/metadata';
 
 let dir: string;
 let db: CoreDatabase;
@@ -725,5 +728,67 @@ describe('review hash guard (missionArtifactGuard.ts)', () => {
     const done = await settle(r, m.id);
     expect(done.steps.map((x) => x.status)).toEqual(['succeeded', 'succeeded']);
     expect(done.status).toBe('completed');
+  });
+});
+
+describe('a completed mission is proposed once as a skill draft (Build 334)', () => {
+  const draftDirs = (data: string) => { try { return fs.readdirSync(path.join(data, 'skill-proposals')); } catch { return []; } };
+  const daily = () => getMetadata<{ day: string; count: number }>(db, 'skills.learning.daily');
+  const finished = async (data: string) => {
+    const m = mission([{ agentId: 'operations', title: 'Diagnostics' }, { agentId: 'reviewer', kind: 'review' }], 'Diagnose why the laptop battery drains quickly and verify the findings');
+    const { r } = runner(() => ({ answer: 'Verdict: ready. Measured.', tools: [{ name: 'run_system_diagnostics' }] }), { recordExperience: (mm) => { learnFromMission({ db, dataDir: data, mission: mm, agentName: (id) => id }); } });
+    r.start(m.id);
+    return settle(r, m.id);
+  };
+  const agentName = (id: string) => id;
+
+  it('finishing writes one draft named from the mission id, with the objective, each step and its tools; no second one ever', async () => {
+    const data = path.join(dir, 'data');
+    const done = await finished(data);
+    expect(done.status).toBe('completed');
+    const id = missionSkillId(done.id);
+    expect(draftDirs(data)).toEqual([id]);
+    const text = fs.readFileSync(path.join(data, 'skill-proposals', id, 'SKILL.md'), 'utf8');
+    expect(text).toMatch(/Diagnose why the laptop battery drains quickly/);
+    expect(text).toMatch(/1\. operations specialist: Diagnostics/);
+    expect(text).toMatch(/Tools that ran: run_system_diagnostics/);
+    expect(daily()?.count).toBe(1);
+    const before = fs.readFileSync(path.join(data, 'skill-proposals', id, 'SKILL.md'), 'utf8');
+    for (let i = 0; i < 200; i += 1) expect(learnFromMission({ db, dataDir: data, mission: done, agentName }).proposed).toBe(false);
+    // a fresh load of the store: the database is closed and opened again; the draft folder is the record
+    db.close();
+    db = openCoreDatabase(path.join(dir, 'core.db')).db;
+    for (let i = 0; i < 50; i += 1) expect(learnFromMission({ db, dataDir: data, mission: getMission(db, done.id), agentName }).reason).toMatch(/already proposed/);
+    expect(draftDirs(data)).toEqual([id]);
+    expect(fs.readFileSync(path.join(data, 'skill-proposals', id, 'SKILL.md'), 'utf8')).toBe(before);
+    expect(daily()?.count).toBe(1);
+  });
+
+  it('a failed, cancelled, interrupted or issue-ridden mission proposes nothing', async () => {
+    const data = path.join(dir, 'data');
+    const done = await finished(data);
+    fs.rmSync(path.join(data, 'skill-proposals'), { recursive: true, force: true });
+    setMetadata(db, 'skills.learning.daily', { day: '1999-01-01', count: 0 });
+    for (const status of ['failed', 'cancelled', 'interrupted', 'completed_with_issues', 'running'] as const) {
+      expect(learnFromMission({ db, dataDir: data, mission: { ...done, status }, agentName }).proposed).toBe(false);
+    }
+    expect(draftDirs(data)).toEqual([]);
+  });
+
+  it('learning off proposes nothing; the daily limit holds; no data folder or a broken one never throws', async () => {
+    const data = path.join(dir, 'data');
+    const done = await finished(data);
+    fs.rmSync(path.join(data, 'skill-proposals'), { recursive: true, force: true });
+    setSkillLearningMode(db, 'off', 'test');
+    expect(learnFromMission({ db, dataDir: data, mission: done, agentName })).toMatchObject({ proposed: false, reason: 'learning is off' });
+    setSkillLearningMode(db, 'suggest', 'test');
+    setMetadata(db, 'skills.learning.daily', { day: new Date().toISOString().slice(0, 10), count: DAILY_CAP });
+    expect(learnFromMission({ db, dataDir: data, mission: done, agentName }).reason).toMatch(/daily limit/);
+    expect(draftDirs(data)).toEqual([]);
+    setMetadata(db, 'skills.learning.daily', { day: '1999-01-01', count: 0 });
+    expect(learnFromMission({ db, dataDir: undefined, mission: done, agentName }).proposed).toBe(false);
+    const blocker = path.join(dir, 'a-file');
+    fs.writeFileSync(blocker, 'x');
+    expect(learnFromMission({ db, dataDir: blocker, mission: done, agentName }).proposed).toBe(false);
   });
 });
