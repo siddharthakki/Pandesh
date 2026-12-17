@@ -12,7 +12,8 @@ export type SubmitPlan =
   | { kind: 'new' }
   | { kind: 'refuse'; message: string };
 
-export const OTHER_CHAT_BUSY = 'Pandesh is working in another chat right now, so this was not sent. Send it again when that finishes, or stop that task first.';
+/** The chat shows it after "Not sent:", and keeps the draft. */
+export const OTHER_CHAT_BUSY = 'Pandesh is working in another chat right now. Send this again when that finishes, or stop that task first.';
 
 /**
  * `requested`: the conversation the sending window shows (null: a new chat); undefined from an older page, which keeps
@@ -31,4 +32,17 @@ export function requestedConversation(value: unknown): string | null | undefined
   if (value === null) return null;
   if (typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value)) return value;
   return undefined;
+}
+
+/**
+ * Which window chose the host's selected conversation, kept across restarts beside it (the host restores the selection
+ * itself). Without it, a restart after the panda's last chat handed that chat to the main window (P0.5 run).
+ */
+export const SELECTED_BY_FILE = 'selected-workspace.json';
+
+export function readSelectedBy(dataDir: string, read: (file: string) => string): Workspace {
+  try {
+    const by = (JSON.parse(read(`${dataDir}/${SELECTED_BY_FILE}`)) as { by?: unknown }).by;
+    return by === 'companion' ? 'companion' : 'main';
+  } catch { return 'main'; }
 }

@@ -240,16 +240,16 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
 
   useEffect(() => { if (draft) { setText(draft); onDraftUsed?.(); setTimeout(() => textarea.current?.focus(), 0); } }, [draft]);
   // Phase 0: this window's own conversation. It follows the host's selection only when this window made it, so the
-  // panda's panel and the main window never switch each other's chat; the panda's is remembered across restarts.
+  // panda's panel and the main window never switch each other's chat; each window's is remembered across restarts.
   const ownKey = `pandesh.workspace.${workspace}.conversation`;
-  const [own, setOwn] = useState<string | null | undefined>(() => { if (workspace === 'main') return undefined; try { const v = localStorage.getItem(ownKey); return v === null ? undefined : v || null; } catch { return undefined; } });
+  const [own, setOwn] = useState<string | null | undefined>(() => { try { const v = localStorage.getItem(ownKey); return v === null ? undefined : v || null; } catch { return undefined; } });
   useEffect(() => {
     if (!snapshot) return;
     // Only a selection this window made (said explicitly); a snapshot that does not say is not followed, except the
     // main window's very first one (what was selected when the app started).
     if (followsSelection(snapshot.selectedBy, workspace, own !== undefined)) setOwn(snapshot.selectedConversationId ?? null);
   }, [snapshot?.selectedConversationId, snapshot?.selectedBy]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (own !== undefined && workspace !== 'main') { try { localStorage.setItem(ownKey, own ?? ''); } catch { /* ignore */ } } }, [own]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (own !== undefined) { try { localStorage.setItem(ownKey, own ?? ''); } catch { /* ignore */ } } }, [own]); // eslint-disable-line react-hooks/exhaustive-deps
   const convId = openConversationId ?? (own === undefined ? snapshot?.selectedConversationId ?? null : own);
   type Notice = { text: string; error?: boolean };
   const pendingUser = visibleIn(pendingUserS, convId);
