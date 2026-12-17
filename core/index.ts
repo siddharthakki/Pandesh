@@ -538,7 +538,7 @@ async function main(): Promise<void> {
   }
 
   const broadcaster = new EventBroadcaster();
-  const requestedPort =process.env.KARKEDIKHA_CORE_PORT ? Number(process.env.KARKEDIKHA_CORE_PORT) : undefined;
+  const requestedPort = process.env.KARKEDIKHA_CORE_PORT ? Number(process.env.KARKEDIKHA_CORE_PORT) : undefined;
   const connectorRegistry = buildConnectorRegistry(dataDir, db);
   if (process.env.KARKEDIKHA_TEST_GMAIL_FIXTURE_PATH) {
     await connectorRegistry.get('gmail')?.probeHealth().catch(() => {});
