@@ -17,7 +17,7 @@ import {
   createMission, findMission, getMission, listMissions, reopenMission, requestMissionCancel, similarFinishedMissions,
   MISSION_FILE_GRANT_HOURS, RESUMABLE_MISSION_STATUSES, type Mission, type MissionStepInput,
 } from '../domain/missions';
-import { missionGrantFolder } from '../domain/permissionModes';
+import { confinedRunnerFact, missionGrantFolder } from '../domain/permissionModes';
 
 /**
  * The specialists a mission can use, read from the agent definitions (built-in, overridden or custom): no list is kept
@@ -288,7 +288,10 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       // A whole drive or the whole home folder is not "the mission's folder": no blanket permission there, the steps keep asking.
       const tooBroad = Boolean(grantFolder) && (path.parse(grantFolder!).root.toLowerCase() === grantFolder!.toLowerCase() || grantFolder!.toLowerCase() === os.homedir().toLowerCase());
       const wantsFiles = Boolean(grantFolder && !tooBroad && deps.askFiles && steps.some((s) => s.kind === 'work') && (deps.fileGrantUseful?.(grantFolder) ?? true));
-      const filesLine = `Its agents may create and change files inside ${grantFolder} without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Still asked each time: anything outside this folder, running commands and installs.`;
+      // Build 334: with the confined runner ready, commands in the folder run without asking too: Windows holds them inside it.
+      const filesLine = confinedRunnerFact()
+        ? `Its agents may create and change files inside ${grantFolder}, and run commands there, without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Commands run held inside that folder by Windows: they cannot change or delete anything outside it. Still asked each time: anything outside this folder, installs and network commands, and commands that throw away uncommitted work.`
+        : `Its agents may create and change files inside ${grantFolder} without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Still asked each time: anything outside this folder, running commands and installs.`;
       let fileApprovalId: string | null = null;
       if (online.length) {
         const asked = await deps.askInternet(`Pandesh wants to start a background mission: "${objective.slice(0, 200)}". In it, the ${online.join(' and ')} agent${online.length > 1 ? 's' : ''} may use the internet (public searches and public pages; nothing private is sent).${wantsFiles ? `\n${filesLine}` : ''}`, online);

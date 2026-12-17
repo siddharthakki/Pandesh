@@ -199,8 +199,11 @@ describe('fix 5: stop reaches the running command and its children', () => {
   it('the tool refuses to start while everything is stopped, and keeps the credential-free environment', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'runtime', 'piAgentEngine.ts'), 'utf8');
     expect(src).toMatch(/LocalAutonomySecurityKernel\.getInstance\(db\);\s+if \(kernel\.isSafeModeActive\(\)\)/);
-    expect(src).toContain('runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel)');
-    expect(src).toContain('shell: true, windowsHide: true, env: createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd))');
+    // Build 334: the same call, plus the flag that sends an auto-approved command through the confined runner; the plain
+    // shell still gets the credential-free environment.
+    expect(src).toContain('runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder))');
+    expect(src).toContain('const childEnv = createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd))');
+    expect(src).toContain('cp.spawn(command, { cwd, shell: true, windowsHide: true, env: childEnv })');
   });
 });
 

@@ -185,6 +185,7 @@ export interface ConfinedRunnerStatus { available: boolean; reason?: string; lau
 
 const statusCache = new Map<string, Promise<ConfinedRunnerStatus>>();
 let defaultKey: string | null = null;
+let defaultDataDir: string | null = null;
 let defaultStatus: ConfinedRunnerStatus = { available: false, reason: 'the confined runner has not been set up yet' };
 
 export function defaultCscPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -247,6 +248,7 @@ export function ensureConfinedRunner(opts: ConfinedRunnerOptions): Promise<Confi
 /** Boot: sets up the runner Core uses for every confined command and starts the one-time compile in the background. */
 export function configureConfinedRunner(opts: ConfinedRunnerOptions): Promise<ConfinedRunnerStatus> {
   defaultKey = `${path.resolve(opts.dataDir).toLowerCase()}|${(opts.cscPath ?? '').toLowerCase()}`;
+  defaultDataDir = opts.dataDir;
   defaultStatus = { available: false, reason: 'the confined runner is still being prepared' };
   const key = defaultKey;
   return ensureConfinedRunner(opts).then((status) => { if (defaultKey === key) defaultStatus = status; return status; });
@@ -256,7 +258,7 @@ export function configureConfinedRunner(opts: ConfinedRunnerOptions): Promise<Co
 export function confinedRunnerAvailable(): boolean { return defaultStatus.available; }
 export function confinedRunnerStatus(): ConfinedRunnerStatus { return defaultStatus; }
 /** Test helper: forgets every cached status. */
-export function resetConfinedRunnerForTests(): void { statusCache.clear(); defaultKey = null; defaultStatus = { available: false, reason: 'the confined runner has not been set up yet' }; }
+export function resetConfinedRunnerForTests(): void { statusCache.clear(); defaultKey = null; defaultDataDir = null; defaultStatus = { available: false, reason: 'the confined runner has not been set up yet' }; }
 
 // ------------------------------------------------------------------ folders
 
@@ -326,14 +328,14 @@ export interface PrepareResult { ok: boolean; reason?: string; ms?: number; skip
  */
 export async function prepareConfinedFolder(folder: string, extra: { home?: string; protectedPaths?: string[]; force?: boolean } = {}): Promise<PrepareResult> {
   if (process.platform !== 'win32') return { ok: false, reason: 'the confined runner is Windows only' };
-  const refusal = confinedFolderRefusal(folder, extra);
+  const refusal = confinedFolderRefusal(folder, { ...extra, protectedPaths: [...(extra.protectedPaths ?? []), ...(defaultDataDir ? [defaultDataDir] : [])] });
   if (refusal) return { ok: false, reason: refusal };
   let real: string;
   try {
     real = fs.realpathSync.native(folder);
     if (!fs.statSync(real).isDirectory()) return { ok: false, reason: 'the folder is not a directory' };
   } catch { return { ok: false, reason: 'the folder does not exist' }; }
-  const again = confinedFolderRefusal(real, extra);
+  const again = confinedFolderRefusal(real, { ...extra, protectedPaths: [...(extra.protectedPaths ?? []), ...(defaultDataDir ? [defaultDataDir] : [])] });
   if (again) return { ok: false, reason: again };
   const key = lower(real);
   if (labelled.has(key) && !extra.force) return { ok: true, skipped: true };

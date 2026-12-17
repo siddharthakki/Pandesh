@@ -48,6 +48,7 @@ import type {
   CapabilityActionsSnapshot,
 } from '../shared/wireTypes';
 import type { GovernedCapabilityRegistry } from '../runtime/governedCapability';
+import { confinedLauncherForUse, prepareConfinedFolder } from '../runtime/confinedRunner';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import type { ExecutionGrant } from '../security/types';
 import { decidePermission, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR } from './permissionModes';
@@ -681,6 +682,7 @@ async function executeAndRecord(
   expectedResultSha256?: string,
   envelope?: CommandPolicyEnvelope,
   gmailDraftExpectedDigest?: string,
+  confinedFolder?: string,
 ): Promise<ToolInvocationRecord> {
   const kernel = LocalAutonomySecurityKernel.getInstance(db);
   const isConsequential = input.toolName === 'run_command'
@@ -763,6 +765,7 @@ async function executeAndRecord(
       gmailDraftExpectedDigest,
       commandPolicy: policyEnvelope,
       securityGrant,
+      ...(confinedFolder ? { confinedFolder } : {}),
     });
   } finally {
     if (activeExecutions.get(attemptId) === controller) activeExecutions.delete(attemptId);
@@ -955,13 +958,14 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
 
   // Chat permission mode frozen on the real turn: Plan Only refuses every non-read action here; Auto is applied below,
   // only after every explicit denial has had its say.
-  const permission = decidePermission(db, {
+  const permissionInput = {
     attemptIds: [input.permissionScope, input.scopeIdentity, attemptId],
     toolName: input.toolName,
     arguments: input.arguments,
     mutating: risk !== 'read_only',
     workspaceRoot: envelope.workspaceRoot,
-  });
+  };
+  let permission = decidePermission(db, permissionInput);
   if (permission.decision === 'deny') {
     if (existing?.status === 'pending') {
       forceRejectForbiddenApproval(db, existing, input, { ...policy, decision: 'deny', reason: permission.reason });
@@ -1092,6 +1096,15 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     return { outcome: 'approval_required', attemptId, approval: existing };
   }
 
+  // Build 334: an automatic approval that relies on the confined runner needs the folder labelled and the launcher ready. If
+  // either fails, the approval does not stand: decide again as if the runner did not exist (normally: ask the person).
+  let confinedFolder: string | undefined;
+  if (!existing && permission.decision === 'auto_authorize' && permission.confinedFolder) {
+    const prepared = await prepareConfinedFolder(permission.confinedFolder);
+    if (prepared.ok && confinedLauncherForUse()) confinedFolder = permission.confinedFolder;
+    else permission = decidePermission(db, { ...permissionInput, confinedRunner: false });
+  }
+
   // Auto: an active standing authorization that was in force when the turn started matches this exact action.
   if (!existing && permission.decision === 'auto_authorize') {
     const approval = createApproval(db, {
@@ -1116,7 +1129,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
       resolvedBy: STANDING_AUTHORIZATION_ACTOR,
     });
     recordPermissionDecision(db, { attemptId: input.permissionScope ?? input.scopeIdentity ?? attemptId, toolName: input.toolName, arguments: input.arguments, decision: permission, approvalId: approval.id });
-    const invocation = await executeAndRecord(db, registry, attemptId, input, undefined, approval.id, input.proposal?.expectedBaseline, input.proposal?.expectedResultSha256, envelope);
+    const invocation = await executeAndRecord(db, registry, attemptId, input, undefined, approval.id, input.proposal?.expectedBaseline, input.proposal?.expectedResultSha256, envelope, undefined, confinedFolder);
     return { outcome: 'executed', attemptId, toolInvocation: invocation };
   }
 
