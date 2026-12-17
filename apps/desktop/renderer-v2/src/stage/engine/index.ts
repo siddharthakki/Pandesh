@@ -3,6 +3,7 @@
  * (the window's start-up never pays for three.js).
  */
 import { createStageEngine } from './stageEngine';
+import { createAvatarEngine } from './avatarEngine';
 
-declare global { interface Window { PandeshStage3D?: { createStageEngine: typeof createStageEngine } } }
-window.PandeshStage3D = { createStageEngine };
+declare global { interface Window { PandeshStage3D?: { createStageEngine: typeof createStageEngine; createAvatarEngine: typeof createAvatarEngine } } }
+window.PandeshStage3D = { createStageEngine, createAvatarEngine };

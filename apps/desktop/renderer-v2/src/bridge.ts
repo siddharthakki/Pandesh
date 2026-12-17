@@ -331,6 +331,10 @@ export interface DesktopApi {
   /** Opens the host's file dialog for a Pandesh update package and verifies it before anything changes. */
   startUpdate(): Promise<{ status: 'cancelled' | 'rejected' | 'blocked' | 'unavailable' | 'applying'; message: string }>;
   acknowledgeUpdateResult(): Promise<void>;
+  /** The panda avatars found in the owner's private avatar folder (none when it is missing). Absent outside the desktop app. */
+  listAvatars?(): Promise<AvatarEntry[]>;
+  /** One panda's GLB bytes by lineup number ("21"), or null. */
+  loadAvatar?(id: string): Promise<Uint8Array | null>;
   onEvent(listener: (event: ActivityEvent) => void): () => void;
   /** Free models and provider keys: keys go in, never come back out. */
   getFreeModels(): Promise<FreeModelsState>;
@@ -355,6 +359,9 @@ export interface DesktopApi {
   pushWakeAudio(pcmBase64: string, meta?: WakeCaptureMeta): Promise<{ score: number; detected: boolean; diagnostics?: WakeDiagnostics }>;
   onVoiceEvent?(listener: (event: VoiceEvent) => void): () => void;
 }
+
+/** A panda avatar the host found (apps/desktop/src/host/avatarLibrary.ts). */
+export interface AvatarEntry { id: string; label: string; clipSet: 'allanims' | 'core20'; bytes: number }
 
 export const api: DesktopApi = (window as unknown as { desktop: DesktopApi }).desktop;
 

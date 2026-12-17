@@ -361,6 +361,8 @@ const desktopApi = {
   startUpdate: (testPackagePath?: string): Promise<DesktopUpdateStartResult> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.startUpdate, testPackagePath),
   acknowledgeUpdateResult: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.acknowledgeUpdateResult),
+  listAvatars: (): Promise<Array<{ id: string; label: string; clipSet: 'allanims' | 'core20'; bytes: number }>> => ipcRenderer.invoke(DESKTOP_CHANNELS.listAvatars),
+  loadAvatar: (id: string): Promise<Uint8Array | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.loadAvatar, id),
   onEvent: (listener: (event: DesktopActivityEvent) => void): (() => void) => {
     const wrapped = (_event: unknown, payload: DesktopActivityEvent) => listener(payload);
     ipcRenderer.on(DESKTOP_CHANNELS.event, wrapped);

@@ -11,6 +11,7 @@ import { captionOf, type StageController } from './stageModel';
 import type { StageCard, StageGraph, StageMode, StageNode, StageState } from './stageTypes';
 import { useBrainExplorer } from './useBrainExplorer';
 import { STAGE_CSS } from './stageStyles';
+import { PandaAvatar } from '../avatar/PandaAvatar';
 
 export interface StageProps {
   controller: StageController;
@@ -209,6 +210,7 @@ export function Stage({ controller, graph, engineSrc, onAction, onDismiss, onSto
       ) : null}
 
       {legend ? <div className="pstage-legend">{legend}</div> : null}
+      <PandaAvatar state={state} engineSrc={engineSrc} />
       {matrix ? <aside className="pstage-matrix" aria-label="Running on its own">{matrix}</aside> : null}
       <header className="pstage-top">
         <div className="pstage-brand">
