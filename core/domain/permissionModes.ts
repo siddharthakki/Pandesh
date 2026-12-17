@@ -649,6 +649,42 @@ export function commandChangesOrMovesWork(command: string, where?: string | null
   return null;
 }
 
+/** Words that hand the rest of a command line to another command (cmd /c, powershell -Command, for ... do, xargs, find -exec ...). */
+const COMMAND_WRAPPERS = new Set(['call', 'start', 'npx', 'cmd', 'powershell', 'pwsh', 'xargs', 'sudo', 'exec', 'nohup', 'time', 'env', 'do', 'then', 'else', 'bash', 'sh', 'wsl', 'if', 'for', 'forfiles', '-exec', '-execdir', '-ok']);
+const FORMAT_VERB = /^format$/;
+const DELETE_VERBS = /^(?:del|erase|rm|rmdir|rd|remove-item|ri)$/;
+/** A word as a command name: no quotes or leading @, no folder, no .exe/.cmd/.bat/.com. */
+const commandName = (word: string): string => word.replace(/^[@"'`]+|["'`]+$/g, '').toLowerCase().replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|bat|com)$/, '');
+
+/**
+ * Whether one of the given verbs (format, del, erase, rm, rmdir, rd, remove-item, ri) is used as a COMMAND and not as an argument
+ * (npm run format, --format json, type rd.txt). A verb counts as the first word of a segment (after redirections and VAR=x), and
+ * anywhere after a wrapper word, because a wrapper hands the rest of the line to another command.
+ * Not a parser: when in doubt it says yes.
+ */
+function verbInCommandPosition(command: string, verbs: RegExp): boolean {
+  for (const seg of command.split(/[;&|\n(){}`]+/)) {
+    const tokens = seg.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    let first = true; // still looking for this segment's command word
+    let all = false; // after a wrapper: every later word may be a command
+    for (let i = 0; i < tokens.length; i++) {
+      const name = commandName(tokens[i]);
+      if (all) {
+        // A quoted string after a wrapper is a command line of its own (cmd /c "del x").
+        if (tokens[i].split(/\s+/).some((w) => verbs.test(commandName(w)))) return true;
+        continue;
+      }
+      if (COMMAND_WRAPPERS.has(name) || (name === 'npm' && /^exec$/i.test(tokens[i + 1] ?? ''))) { all = true; continue; }
+      if (!first) continue;
+      if (/^\d*[<>]/.test(tokens[i])) { if (/^\d*[<>]+$/.test(tokens[i])) i++; continue; } // a leading redirection (>nul del x)
+      if (/^[A-Za-z_]\w*=/.test(tokens[i])) continue; // VAR=value prefix: the command follows
+      if (verbs.test(name)) return true;
+      first = false;
+    }
+  }
+  return false;
+}
+
 /**
  * What an Auto folder still asks about (owner rule: installs, network, sending, money, cloud always ask; deletes are permanent here).
  * Exception (B-17): a package install that lands inside the folder's own environment is covered; where is the folder the command runs in.
@@ -658,15 +694,28 @@ export function folderAutoEscalation(args: Record<string, unknown>, where?: stri
   const rawCommand = typeof args.command === 'string' ? args.command : Array.isArray(args.command) ? args.command.map(String).join(' ') : '';
   if (!rawCommand) return null;
   const command = withoutLocalInstalls(rawCommand, where);
-  if (/\b(?:git\s+(?:push|remote|fetch|pull|clone)|npm\s+(?:publish|install|i|ci|uninstall|add)|pnpm\s+(?:add|install|i)|yarn\s+(?:add|install)|pip3?\s+install|uv\s+(?:add|pip)|winget|choco|curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer|ssh|scp|shutdown|restart-computer|stop-computer|format|reg\s+(?:add|delete|import)|set-itemproperty|new-itemproperty|schtasks|sc\s+(?:create|delete|config))\b/i.test(command)) {
+  if (/\b(?:git\s+(?:push|remote|fetch|pull|clone)|npm\s+(?:publish|install|i|ci|uninstall|add)|pnpm\s+(?:add|install|i)|yarn\s+(?:add|install)|pip3?\s+install|uv\s+(?:add|pip)|winget|choco|curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer|ssh|scp|shutdown|restart-computer|stop-computer|reg\s+(?:add|delete|import)|set-itemproperty|new-itemproperty|schtasks|sc\s+(?:create|delete|config))\b/i.test(command) || verbInCommandPosition(command, FORMAT_VERB)) {
     return 'installs, network and system commands always ask, even in an Auto folder';
   }
-  if (/\b(?:del|erase|rm|rmdir|rd|remove-item|ri|git\s+(?:reset|clean))\b/i.test(command)) {
+  if (verbInCommandPosition(command, DELETE_VERBS) || /\bgit\s+(?:reset|clean)\b/i.test(command)) {
     return 'permanent deletes always ask, even in an Auto folder';
   }
   const moves = commandChangesOrMovesWork(command, where);
   if (moves) return `${moves}: this always asks, even in an Auto folder`;
   return null;
+}
+
+/**
+ * Slice 332: whether this turn's workspace sits inside an Auto folder grant that was frozen into the request and is still active.
+ * Not in Plan Only and not in a read-only workspace. Used only to give such a turn a longer step budget; it authorizes nothing.
+ */
+export function workspaceInFrozenAutoFolder(db: CoreDatabase, attemptIds: Array<string | null | undefined>, workspaceRoot: string | null | undefined, nowMs = Date.now()): boolean {
+  if (!workspaceRoot || !path.isAbsolute(workspaceRoot)) return false;
+  const permission = frozenPermissionFor(db, attemptIds);
+  if (permission.mode === 'plan' || (permission.folderAutoIds ?? []).length === 0) return false;
+  if (frozenWorkspaceAccess(db, attemptIds) === 'read') return false;
+  const where = canonicalPathSpelling(workspaceRoot);
+  return activeFolderAutoGrants(db, nowMs).some((g) => permission.folderAutoIds!.includes(g.id) && Boolean(g.folder) && underPath(where, g.folder!.toLowerCase()));
 }
 
 /** Every folder and file the call names, resolved against where it runs. */

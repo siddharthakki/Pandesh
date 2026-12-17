@@ -45,6 +45,14 @@ export function resetPromptCalibration(): void {
 export const TOOL_RESULT_MODEL_CAP_CHARS = 12_000;
 
 /**
+ * How many characters of earlier conversation turns a request may carry: half of the context window, minus the fixed
+ * parts (system prompt, turn state, tool definitions), never below 4,000.
+ */
+export function historyBudgetChars(input: { windowTokens: number; model: string | undefined; fixedChars: number }): number {
+  return Math.max(4_000, Math.floor(input.windowTokens * charsPerToken(input.model) * 0.5) - input.fixedChars);
+}
+
+/**
  * Bounds one tool result for the model. Keeps the start (structure, first items) and a short tail, and says exactly what
  * was left out and how to get it, so the model never mistakes a partial result for a complete one.
  */

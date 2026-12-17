@@ -193,3 +193,43 @@ describe('a turn on a configured OpenAI-compatible engine', () => {
     expect(engine.calls.length).toBe(0);
   }, 60_000);
 });
+
+// Slice 332 (item B): llama-swap's /running is the truth for "already loaded"; a ready model needs no 1-token warm-up call.
+describe('llama-swap residency at the start of a turn', () => {
+  const useGateway = () => {
+    const config = readEngineConfig({ env: { KARKEDIKHA_OLLAMA_URL: 'http://127.0.0.1:9', PANDESH_ENGINES: JSON.stringify([{ id: 'swapgw', kind: 'llama-swap', baseUrl: engine.url }]) } });
+    const { engines } = buildEngineAdapters(config);
+    setActiveInferenceCoordinator(new InferenceCoordinator({ db, status: new InferenceLabStatusReader({ run: async () => { throw new Error('no InferenceLab in tests'); } }), engines, coreBusy: () => false, mode: 'off' }));
+  };
+  const ask = async () => {
+    useGateway();
+    engine.probes = 0;
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
+    try { const r = await turn('swapgw#qwen-3b', 'What is 2+3? Use the calculator.'); return { ...r, lines }; } finally { spy.mockRestore(); engine.running = undefined; }
+  };
+
+  it('a model listed as ready costs zero warm-up completions; the turn\'s own calls still happen', async () => {
+    engine.running = () => ({ status: 200, list: [{ model: 'qwen-3b', state: 'ready' }] });
+    const { reply, lines } = await ask();
+    expect(engine.probes).toBe(0);
+    expect(engine.calls.length).toBeGreaterThanOrEqual(2);
+    expect(reply).toMatch(/5/);
+    const line = lines.filter((l) => l.includes('stage=model_residency'));
+    expect(line).toHaveLength(1);
+    expect(line[0]).toMatch(/ ok=true .*outcome=ok resident=running$/);
+  }, 60_000);
+
+  // After the one warm-up the gateway reports the model ready, as the real one does.
+  const afterWarmUp = (before: () => { status: number; list?: Array<{ model: string; state: string }> }) => () => (engine.probes > 0 ? { status: 200, list: [{ model: 'qwen-3b', state: 'ready' }] } : before());
+
+  it('a model not listed, a /running error, or a state other than ready each pay one warm-up, as before', async () => {
+    for (const before of [() => ({ status: 200, list: [] }), () => ({ status: 500 }), () => ({ status: 200, list: [{ model: 'qwen-3b', state: 'loading' }] }), () => ({ status: 200, list: [{ model: 'other', state: 'ready' }] })]) {
+      engine.running = afterWarmUp(before);
+      const { reply, lines } = await ask();
+      expect(engine.probes).toBe(1);
+      expect(reply).toMatch(/5/);
+      expect(lines.filter((l) => l.includes('stage=model_residency'))[0]).not.toContain('resident=running');
+    }
+  }, 120_000);
+});

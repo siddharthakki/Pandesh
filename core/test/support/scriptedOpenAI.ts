@@ -10,6 +10,10 @@ import type { ScriptedModelCall, ScriptedReply } from './scriptedOllama';
 export interface ScriptedOpenAI {
   url: string;
   calls: Array<ScriptedModelCall & { model: string; maxTokens?: number }>;
+  /** Slice 332: 1-token load probes seen, /running requests seen, and what /running answers (404 when unset). */
+  probes: number;
+  runningRequests: number;
+  running?: () => { status: number; list?: Array<{ model: string; state: string }> };
   close(): Promise<void>;
 }
 
@@ -34,11 +38,21 @@ export interface ScriptedOpenAIOptions {
 
 export async function startScriptedOpenAI(models: string[], script: (call: ScriptedModelCall & { model: string }) => ScriptedReply | ScriptedHttpError | ScriptedThoughtOnly, options: ScriptedOpenAIOptions = {}): Promise<ScriptedOpenAI> {
   const calls: Array<ScriptedModelCall & { model: string; maxTokens?: number }> = [];
+  const state = { probes: 0, runningRequests: 0 };
+  const handle: { running?: ScriptedOpenAI['running'] } = {};
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
       if (options.redirectTo) { res.writeHead(302, { location: options.redirectTo }); res.end(); return; }
+      if (req.url?.startsWith('/running')) {
+        state.runningRequests++;
+        const r = handle.running?.();
+        if (!r) { res.writeHead(404); res.end(); return; }
+        res.writeHead(r.status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ running: r.list ?? [] }));
+        return;
+      }
       const propsOf = /^\/upstream\/([^/]+)\/props/.exec(req.url ?? '');
       if (propsOf) {
         const n = options.nCtx?.[decodeURIComponent(propsOf[1])];
@@ -71,7 +85,7 @@ export async function startScriptedOpenAI(models: string[], script: (call: Scrip
       };
       // The engine's own load probe (1 token, not streamed) is not a model call of the turn.
       const isProbe = payload.max_tokens === 1 && !payload.stream;
-      if (!isProbe) calls.push(call);
+      if (isProbe) state.probes++; else calls.push(call);
       const scripted = isProbe ? { text: 'ok' } : script(call);
       if ('httpError' in scripted) {
         res.writeHead(scripted.httpError.status, { 'content-type': 'application/json' });
@@ -122,6 +136,11 @@ export async function startScriptedOpenAI(models: string[], script: (call: Scrip
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     calls,
+    get probes() { return state.probes; },
+    set probes(n: number) { state.probes = n; },
+    get runningRequests() { return state.runningRequests; },
+    get running() { return handle.running; },
+    set running(fn) { handle.running = fn; },
     close: () => new Promise<void>((r) => server.close(() => r())),
   };
 }
