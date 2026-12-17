@@ -911,6 +911,11 @@ function rendererEntry(): string {
   return path.join(__dirname, '..', 'renderer', 'v2', 'index.html');
 }
 
+/** The pop-out workbench window's own document (loaded with ?mode=popout-workbench). */
+function popoutEntry(): string {
+  return path.join(__dirname, '..', 'renderer', 'index.html');
+}
+
 async function createWindow(): Promise<void> {
   tray = new JarvisTrayController({
     openJarvis: () => showJarvisWindow(),
@@ -1086,13 +1091,14 @@ function sendSnapshot(): void {
 const electronIpcMain = ipcMain;
 
 function registerIpc(): void {
-  // Build 333: every handler below runs only for a call from the top frame of one of Pandesh's own pages (host/ipcSenderGuard.ts).
-  // The local name is kept so each registration still reads ipcMain.handle(...).
-  const rendererRoot = path.join(__dirname, '..', 'renderer');
+  // Build 333: every handler below runs only for a call from the top frame of one of Pandesh's two own windows, showing that
+  // window's own entry document (host/ipcSenderGuard.ts). The local name is kept so each registration still reads ipcMain.handle(...).
   const ipcMain = {
     handle: (channel: string, listener: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown): void => {
       electronIpcMain.handle(channel, (event, ...args) => {
-        if (!trustedIpcSender(event.senderFrame, rendererRoot)) {
+        const entry = window && !window.isDestroyed() && event.sender === window.webContents ? rendererEntry()
+          : popoutWindow && !popoutWindow.isDestroyed() && event.sender === popoutWindow.webContents ? popoutEntry() : null;
+        if (!entry || !trustedIpcSender(event.senderFrame, [entry])) {
           hostLog(`refused an IPC call on ${channel}: it did not come from the top frame of a Pandesh page`);
           throw new Error('not allowed from this page');
         }
@@ -2264,7 +2270,7 @@ function registerIpc(): void {
         summary: 'popout_closed',
       });
     });
-    await popoutWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), {
+    await popoutWindow.loadFile(popoutEntry(), {
       query: { mode: 'popout-workbench' },
     });
     return { poppedOut: true };
