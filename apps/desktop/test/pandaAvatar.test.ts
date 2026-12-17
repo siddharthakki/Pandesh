@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { avatarRoot, listAvatars, readAvatar } from '../src/host/avatarLibrary';
+import { avatarRoot, listAvatars, MAX_AVATAR_BYTES, readAvatar } from '../src/host/avatarLibrary';
 import { CLIP_PREFS, CUE_MAX_S, chosenAvatar, cueFor, cueHoldMs, pickClip, type AvatarState } from '../renderer-v2/src/avatar/avatarModel';
 import type { StageTask } from '../renderer-v2/src/stage/stageTypes';
 
@@ -82,7 +82,7 @@ describe('panda avatar: the host library', () => {
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-avatars-')); });
   afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
-  it('finds the lineup GLBs in nested folders, one per panda, all-clips first', () => {
+  it('finds the lineup GLBs in nested folders, one per panda, all-clips first', async () => {
     put('v5/Pandesh-21-H35-rigged-allanims.glb', 30);
     put('v5/Pandesh-21-H35-rigged-7anims.glb');
     put('v6/glb/Pandesh-22-rigged-core20.glb', 20);
@@ -90,21 +90,28 @@ describe('panda avatar: the host library', () => {
     put('v6/glb/Pandesh-27-rigged-allanims.glb', 40);
     put('v6/glb/Pandesh-23-test7.glb');
     put('notes.txt');
-    expect(listAvatars(dir)).toEqual([
+    expect(await listAvatars(dir)).toEqual([
       { id: '21', label: 'Panda #21', clipSet: 'allanims', bytes: 30 },
       { id: '22', label: 'Panda #22', clipSet: 'core20', bytes: 20 },
       { id: '27', label: 'Panda #27', clipSet: 'allanims', bytes: 40 },
     ]);
   });
 
-  it('reads a panda by its number only; anything else gets nothing', () => {
+  it('reads a panda by its number only; anything else gets nothing', async () => {
     put('v6/glb/Pandesh-22-rigged-core20.glb', 12);
-    expect(readAvatar('22', dir)?.byteLength).toBe(12);
-    for (const bad of ['23', '../22', '2', 22, null, 'v6/glb/Pandesh-22-rigged-core20.glb', '22/../../x']) expect(readAvatar(bad, dir)).toBeNull();
+    expect((await readAvatar('22', dir))?.byteLength).toBe(12);
+    for (const bad of ['23', '../22', '2', 22, null, 'v6/glb/Pandesh-22-rigged-core20.glb', '22/../../x']) expect(await readAvatar(bad, dir)).toBeNull();
   });
 
-  it('a missing folder means no pandas, not an error', () => {
-    expect(listAvatars(path.join(dir, 'nope'))).toEqual([]);
+  it('skips a file over the size cap (listed nowhere, never read)', async () => {
+    const f = put('v6/glb/Pandesh-24-rigged-core20.glb', 8);
+    fs.truncateSync(f, MAX_AVATAR_BYTES + 1); // sparse: no real 64 MB written
+    expect(await listAvatars(dir)).toEqual([]);
+    expect(await readAvatar('24', dir)).toBeNull();
+  });
+
+  it('a missing folder means no pandas, not an error', async () => {
+    expect(await listAvatars(path.join(dir, 'nope'))).toEqual([]);
   });
 
   it('the folder comes from PANDESH_AVATAR_DIR, else the private avatar folder', () => {
