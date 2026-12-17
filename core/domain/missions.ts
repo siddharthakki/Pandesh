@@ -96,7 +96,7 @@ export interface Mission {
 
 export interface MissionStepInput { agentId: string; title: string; brief: string; kind?: MissionStepKind; parallel?: boolean }
 
-export const MAX_MISSION_STEPS = 6;
+export const MAX_MISSION_STEPS = 20;
 export const MAX_ACTIVE_MISSIONS = 3;
 /** A mission's file permission ends with the mission, and at the latest after this long. */
 export const MISSION_FILE_GRANT_HOURS = 24;

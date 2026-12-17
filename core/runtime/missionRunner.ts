@@ -118,11 +118,13 @@ export function resultsForStep(db: CoreDatabase, mission: Mission, step: Mission
   const targetOnline = target.egress !== 'none';
   const parts: string[] = [];
   const privateTexts: string[] = [];
+  // With many steps the whole context is capped, so each earlier result gets an equal share instead of the last ones being cut off.
+  const perResult = Math.max(300, Math.min(RESULT_FOR_NEXT_STEP_CHARS, Math.floor(7_000 / Math.max(1, step.idx))));
   for (const prev of mission.steps) {
     if (prev.idx >= step.idx) break;
     if (prev.status !== 'succeeded' && prev.status !== 'unverified') continue;
     const producer = getAgentDefinition(db, prev.agentId);
-    const text = (prev.resultText ?? '').slice(0, RESULT_FOR_NEXT_STEP_CHARS);
+    const text = (prev.resultText ?? '').slice(0, perResult);
     const files = prev.artifacts.filter((a) => a.exists).map((a) => `- ${a.path} (${a.kind}${a.bytes !== null ? `, ${a.bytes} bytes` : ''})`);
     const label = `Step ${prev.idx + 1} · ${producer.name} · ${prev.title} · ${prev.status === 'succeeded' ? 'done' : 'done, but its report is not backed by recorded tool calls'}`;
     if (targetOnline && producer.egress === 'none') {

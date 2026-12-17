@@ -52,7 +52,7 @@ const submitMission = (id: string) => submitBridgeTask(db, pairing, { clientRequ
 
 describe('mission submission and card', () => {
   it('steps are validated, need a code-change intent, and are written into the instruction the owner approves', () => {
-    expect(() => cleanMissionSteps([{ instruction: 'one' }])).toThrow(/2 to 6 steps/);
+    expect(() => cleanMissionSteps([{ instruction: 'one' }])).toThrow(/2 to 20 steps/);
     expect(() => cleanMissionSteps([{ key: 'a', instruction: 'x', dependsOn: ['b'] }, { key: 'b', instruction: 'y' }])).toThrow(/not an earlier step/);
     expect(() => submitBridgeTask(db, pairing, { clientRequestId: 'req-m-nointent', instruction: 'x', steps: STEPS })).toThrow(/intent code_change/);
     const t = submitMission('req-m-text-0001');

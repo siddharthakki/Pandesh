@@ -15,7 +15,7 @@ import type { CoreDatabase } from '../db/connection';
 import { getAgentDefinition, listAgentDefinitions } from '../domain/agents';
 import {
   createMission, findMission, getMission, listMissions, reopenMission, requestMissionCancel, similarFinishedMissions,
-  MISSION_FILE_GRANT_HOURS, RESUMABLE_MISSION_STATUSES, type Mission, type MissionStepInput,
+  MAX_MISSION_STEPS, MISSION_FILE_GRANT_HOURS, RESUMABLE_MISSION_STATUSES, type Mission, type MissionStepInput,
 } from '../domain/missions';
 import { confinedRunnerFact, missionGrantFolder } from '../domain/permissionModes';
 
@@ -233,13 +233,13 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
   const start = {
     name: 'mission_start',
     label: 'mission_start',
-    description: `Start a mission: substantial work that runs in the BACKGROUND while you keep talking to the user. Use it when the work takes more than about a minute, has several parts, needs more than one specialist, or should be checked by a second specialist (inspect something then fix it then review it; research then write; produce a video, a report, a build). You write the plan as ordered steps, each for one specialist. Choose by what the work needs; the specialists available now are: ${rosterText(rosterNow)}. Later steps receive the earlier steps\' results. Give every step real work for that specialist\'s own tools, and keep the plan short (one to three steps is usual): the specialist that gathers the facts also analyses them, so never add a step that only thinks about an earlier step\'s result, and use coding when code has to be read, changed or run, and for any step that must run a program, a script or a command-line tool (live run 2026-12-10: a Blender step went to a specialist that had no way to run commands and nothing was made). Only a specialist marked [can run programs and commands] can do that. Do not add a reviewer step yourself. Set review=true to add an independent Reviewer step at the end that checks the real output; do that for anything the user will rely on. The call returns at once; a report is posted in this conversation when the mission ends. For one quick specialist job whose answer the user is waiting for, use delegate_to_agent instead.`,
+    description: `Start a mission: substantial work that runs in the BACKGROUND while you keep talking to the user. Use it when the work takes more than about a minute, has several parts, needs more than one specialist, or should be checked by a second specialist (inspect something then fix it then review it; research then write; produce a video, a report, a build). You write the plan as ordered steps, each for one specialist. Choose by what the work needs; the specialists available now are: ${rosterText(rosterNow)}. Later steps receive the earlier steps\' results. Give every step real work for that specialist\'s own tools, and use as many steps as the work really has, one outcome per step, up to ${MAX_MISSION_STEPS - 1} (a reviewer step may be added): the specialist that gathers the facts also analyses them, so never add a step that only thinks about an earlier step\'s result, and use coding when code has to be read, changed or run, and for any step that must run a program, a script or a command-line tool (live run 2026-12-10: a Blender step went to a specialist that had no way to run commands and nothing was made). Only a specialist marked [can run programs and commands] can do that. Do not add a reviewer step yourself. Set review=true to add an independent Reviewer step at the end that checks the real output; do that for anything the user will rely on. The call returns at once; a report is posted in this conversation when the mission ends. For one quick specialist job whose answer the user is waiting for, use delegate_to_agent instead.`,
     parameters: {
       type: 'object',
       properties: {
         objective: { type: 'string', description: 'The outcome the user wants, in one or two sentences, including any limit they set (for example: do not publish, do not delete).' },
         steps: {
-          type: 'array', minItems: 1, maxItems: 5,
+          type: 'array', minItems: 1, maxItems: MAX_MISSION_STEPS - 1,
           items: {
             type: 'object',
             properties: {

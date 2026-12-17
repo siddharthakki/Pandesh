@@ -113,6 +113,15 @@ describe('mission record', () => {
     expect(() => createMission(db, { ...base, objective: 'A real objective here', steps: Array.from({ length: MAX_MISSION_STEPS + 1 }, () => ({ agentId: 'operations', title: 't', brief: 'check the disks please' })) })).toThrow(/limited to/);
   });
 
+  it('accepts a 12-step mission and refuses a 21-step one', () => {
+    expect(MAX_MISSION_STEPS).toBe(20);
+    const l = lead();
+    const base = { conversationId: l.conversationId, parentAttemptId: l.attemptId, clientId: 'c', objective: 'A real objective here' };
+    const steps = (n: number) => Array.from({ length: n }, (_, i) => ({ agentId: 'operations', title: `t${i}`, brief: 'check the disks please' }));
+    expect(createMission(db, { ...base, steps: steps(12) }).steps).toHaveLength(12);
+    expect(() => createMission(db, { ...base, steps: steps(MAX_MISSION_STEPS + 1) })).toThrow(/limited to 20 steps/);
+  });
+
   it('the first step and a review step never run in parallel', () => {
     const m = mission([{ agentId: 'operations', parallel: true }, { agentId: 'research', parallel: true }, { agentId: 'reviewer', kind: 'review', parallel: true }]);
     expect(m.steps.map((s) => s.parallel)).toEqual([false, true, false]);
