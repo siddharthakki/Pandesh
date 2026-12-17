@@ -24,11 +24,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { probeCapabilityInventory, workingExecutable, type InventoryProbeDeps } from './capabilityInventory';
 import { buildTextToImageWorkflow, comfyUiBaseUrl, fetchComfyImage, listComfyCheckpoints, submitComfyWorkflow, waitForComfyJob } from './comfyUiClient';
+import { comfyObjectInfo, neededMiB, validateWorkflow } from './comfyWorkflows';
+import { LTX_NEEDED_MIB, buildLtxVideoWorkflow } from './ltxWorkflow';
 import type { ToolStep } from './mediaProduction';
 import { recordStartedChild } from './serviceLaunches';
 import type { WebStill } from './browserSession';
 import {
-  FOCUS_XFADE_SECONDS, SCENE_XFADE_SECONDS, chooseSceneKind, coverMoveFilter, describeKind, joinMovesGraph, parseFocus, planWebSegments, spotlightMoveFilter, textSceneFilter, transitionFor,
+  FOCUS_XFADE_SECONDS, SCENE_XFADE_SECONDS, boomerangFitFilter, chooseSceneKind, coverMoveFilter, describeKind, joinMovesGraph, parseFocus, planWebSegments, spotlightMoveFilter, textSceneFilter, transitionFor,
   type FocusBox, type SceneKind, type SceneSpec, type WebSegment,
 } from './narratedScenes';
 
@@ -54,7 +56,7 @@ export interface NarratedVideoInput {
   signal?: AbortSignal;
 }
 
-export type ImageSource = 'comfyui' | 'backdrop_card' | 'website_capture' | 'picture_file' | 'footage_file' | 'drawn_text';
+export type ImageSource = 'comfyui' | 'backdrop_card' | 'website_capture' | 'picture_file' | 'footage_file' | 'drawn_text' | 'generated_video';
 export interface NarratedScene { index: number; narration: string; visual: string; seconds: number; narrationFile: string; imageFile: string; imageSource: ImageSource; imageNote?: string; kind: SceneKind; kindWhy: string; focusFound?: number; focusAsked?: number }
 
 export interface NarratedVideoResult {
@@ -91,6 +93,8 @@ export interface NarratedVideoDeps extends InventoryProbeDeps {
   wakeComfy?: (signal?: AbortSignal) => Promise<{ started: boolean; ready: boolean; detail: string }>;
   /** Captures a public page for a website scene through the guarded open-web browser (core/runtime/browserSession.ts). Absent: website scenes fall back to a picture and say so. */
   captureWebPage?: (url: string, texts: string[], signal?: AbortSignal) => Promise<WebStill>;
+  /** Makes room on the GPU for a ComfyUI job of about `needMiB` (Pandesh's own idle models only; never another program's) and reports what is free now. */
+  makeGpuRoom?: (needMiB: number) => Promise<{ note: string; freeMiB: number | null }>;
 }
 
 /**
@@ -385,7 +389,7 @@ export async function produceNarratedVideo(input: NarratedVideoInput, deps: Narr
     let checkpoint: string | null = null;
     let comfyUp = tools.comfyUp;
     let comfyNote = input.visuals === 'cards' ? 'backdrop cards were requested' : '';
-    const needsPictures = planned.some((s) => s.kind === 'illustration');
+    const needsPictures = planned.some((s) => s.kind === 'illustration' || s.kind === 'generated_video');
     if (needsPictures && !comfyUp && input.visuals !== 'cards') {
       const woke = await stage('comfyui', 'start the local ComfyUI for the generated pictures', async () => {
         const w = await (deps.wakeComfy ?? ((signal) => wakeComfyUi(signal, deps.env ?? process.env)))(input.signal);
@@ -404,6 +408,8 @@ export async function produceNarratedVideo(input: NarratedVideoInput, deps: Narr
         } catch (err) { comfyNote = `ComfyUI did not list its models (${err instanceof Error ? err.message : String(err)}), so FFmpeg drew plain backdrop cards`; }
       }
       const seedBase = crypto.randomInt(1, 2 ** 31);
+      const gpuNotes: string[] = [];
+      let roomMade = false;
       for (const [i, s] of planned.entries()) {
         let kind = s.kind;
         let kindWhy = s.kindWhy;
@@ -427,6 +433,30 @@ export async function produceNarratedVideo(input: NarratedVideoInput, deps: Narr
             kind = 'illustration'; kindWhy = 'fallback: the page could not be captured';
           }
         }
+        if (kind === 'generated_video') {
+          const file = path.join(assets, `scene-${pad2(i)}-generated.mp4`);
+          try {
+            if (!comfyUp) throw new Error(comfyNote || 'ComfyUI is not running');
+            const room = deps.makeGpuRoom ? await deps.makeGpuRoom(LTX_NEEDED_MIB) : { note: '', freeMiB: null };
+            if (room.note) gpuNotes.push(room.note);
+            if (room.freeMiB !== null && room.freeMiB < LTX_NEEDED_MIB) throw new Error(`the GPU has ${room.freeMiB} MiB free and a generated clip needs about ${LTX_NEEDED_MIB}; Pandesh does not interrupt other programs${room.note ? ` (${room.note})` : ''}`);
+            const base = comfyUiBaseUrl(tools.comfyUrl);
+            const wf = buildLtxVideoWorkflow({ prompt: [s.visual || s.narration.slice(0, 200), style].filter(Boolean).join(', '), seconds: voiced.out[i].seconds + 1.6, orientation: portrait ? 'portrait' : 'landscape', seed: seedBase + i });
+            const problems = validateWorkflow(wf, await comfyObjectInfo(base));
+            if (problems.length) throw new Error(problems[0]);
+            const id = await submitComfyWorkflow(wf, { baseUrl: base, signal: input.signal });
+            const job = await waitForComfyJob(id, { baseUrl: base, signal: input.signal, timeoutMs: 15 * 60_000 });
+            const clip = job.outputs.find((o) => /\.(?:mp4|webm|mov)$/i.test(o.filename));
+            if (job.state !== 'completed' || !clip) throw new Error(job.error ?? 'no clip returned');
+            fs.writeFileSync(file, await fetchComfyImage(clip, { baseUrl: base, signal: input.signal, timeoutMs: 120_000 }));
+            out.push({ file, source: 'generated_video', kind, kindWhy });
+            continue;
+          } catch (err) {
+            if (input.signal?.aborted) throw err;
+            note = `a generated clip could not be made (${err instanceof Error ? err.message.slice(0, 200) : String(err)}), so a picture or drawn backdrop was used instead`;
+            kind = 'illustration'; kindWhy = 'fallback: the generated clip could not be made';
+          }
+        }
         if (kind === 'screenshot') {
           const file = path.join(assets, `scene-${pad2(i)}${path.extname(s.file!).toLowerCase()}`);
           fs.copyFileSync(s.file!, file);
@@ -445,6 +475,7 @@ export async function produceNarratedVideo(input: NarratedVideoInput, deps: Narr
         const file = path.join(assets, `scene-${pad2(i)}.png`);
         if (checkpoint) {
           try {
+            if (!roomMade && deps.makeGpuRoom) { roomMade = true; const room = await deps.makeGpuRoom(neededMiB(checkpoint, portrait ? 768 : 1344, portrait ? 1344 : 768)); if (room.note) gpuNotes.push(room.note); }
             const base = comfyUiBaseUrl(tools.comfyUrl);
             const workflow = buildTextToImageWorkflow({ prompt: [s.visual || s.narration.slice(0, 200), style].filter(Boolean).join(', '), negativePrompt: NEGATIVE_PROMPT, checkpoint, width: portrait ? 768 : 1344, height: portrait ? 1344 : 768, steps: 24, cfg: 6, seed: seedBase + i });
             const id = await submitComfyWorkflow(workflow, { baseUrl: base, signal: input.signal });
@@ -464,7 +495,7 @@ export async function produceNarratedVideo(input: NarratedVideoInput, deps: Narr
       }
       const count = (k: SceneKind) => out.filter((o) => o.kind === k).length;
       const byComfy = out.filter((o) => o.source === 'comfyui').length;
-      return { ok: true, detail: `${count('website')} website, ${count('screenshot')} picture file, ${count('clip')} footage, ${count('text')} text, ${out.length - count('website') - count('screenshot') - count('clip') - count('text')} generated/backdrop scene(s); ${byComfy} picture(s) by ComfyUI${checkpoint ? ` (${checkpoint})` : ''}${comfyNote ? `; ${comfyNote}` : ''}`, value: out };
+      return { ok: true, detail: `${count('website')} website, ${count('screenshot')} picture file, ${count('clip')} footage, ${count('text')} text, ${out.length - count('website') - count('screenshot') - count('clip') - count('text')} generated/backdrop scene(s); ${byComfy} picture(s) by ComfyUI${checkpoint ? ` (${checkpoint})` : ''}${comfyNote ? `; ${comfyNote}` : ''}${gpuNotes.length ? `; ${gpuNotes.join(' ')}` : ''}`, value: out };
     });
 
     // 4. Timing. Scenes overlap by one short transition, so each scene starts SCENE_XFADE_SECONDS before the previous one ends.
@@ -503,6 +534,8 @@ export async function produceNarratedVideo(input: NarratedVideoInput, deps: Narr
           const whole = await duration(v.file);
           const seek = t.from > 0 && whole - t.from >= t.seconds + 0.2 ? ['-ss', t.from.toFixed(2), '-t', secs] : ['-stream_loop', '-1', '-t', secs];
           args = ['-y', '-v', 'error', ...seek, '-i', v.file, '-vf', coverMoveFilter(frame, t.seconds, i, true), ...enc, '-t', secs, seg];
+        } else if (v.kind === 'generated_video') {
+          args = ['-y', '-v', 'error', '-i', v.file, '-filter_complex', boomerangFitFilter(frame, t.seconds), '-map', '[v]', ...enc, '-t', secs, seg];
         } else if (v.kind === 'text') {
           const tx = textSceneFilter(t.onScreenText || t.narration.slice(0, 60), frame, t.seconds);
           fs.writeFileSync(path.join(work, 'headline.txt'), tx.textFile, 'utf8');
@@ -539,7 +572,7 @@ export async function produceNarratedVideo(input: NarratedVideoInput, deps: Narr
 
     // A real picture of every scene that has no still yet (footage, drawn words): a frame of what was rendered.
     for (const [i, t] of timeline.entries()) {
-      if (pictures[i].kind !== 'text' && pictures[i].kind !== 'clip') continue;
+      if (pictures[i].kind !== 'text' && pictures[i].kind !== 'clip' && pictures[i].kind !== 'generated_video') continue;
       const still = path.join(assets, `scene-${pad2(i)}.png`);
       await run(ffmpeg, ['-y', '-v', 'error', '-ss', Math.min(t.seconds * 0.6, t.seconds - 0.1).toFixed(2), '-i', path.join(work, `seg${i}.mp4`), '-frames:v', '1', still], { timeoutMs: 60_000 });
       if (fs.existsSync(still)) pictures[i] = { ...pictures[i], file: still };

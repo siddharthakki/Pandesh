@@ -98,14 +98,15 @@ describe('a technical check is not a look at the content', () => {
 
 describe('who may use it', () => {
   const scope = (id: string) => deriveScope(BUILTIN_AGENTS.find((a) => a.id === id)!, 'D:\\work', chiefDelegationScope('D:\\work'));
-  it('Studio produces and inspects; the Reviewer only inspects; neither goes online', () => {
+  it('Studio produces and inspects; the Reviewer only inspects; only Studio may show a web page, and only with approval', () => {
     expect(isToolAllowed(scope('studio'), 'media_produce_video').allowed).toBe(true);
     expect(isToolAllowed(scope('studio'), 'media_inspect').allowed).toBe(true);
     expect(isToolAllowed(scope('reviewer'), 'media_inspect').allowed).toBe(true);
     expect(isToolAllowed(scope('reviewer'), 'media_produce_video').allowed).toBe(false);
     expect(isToolAllowed(scope('reviewer'), 'write_file').allowed).toBe(false);
     expect(isToolAllowed(scope('reviewer'), 'system_kill_process').allowed).toBe(false);
-    expect(BUILTIN_AGENTS.find((a) => a.id === 'studio')!.egress).toBe('none');
+    // Studio may open a page a scene names, with the user's OK for the run; it still has no web tool of its own.
+    expect(BUILTIN_AGENTS.find((a) => a.id === 'studio')!.egress).toBe('approval');
     expect(isToolAllowed(scope('studio'), 'web_research').allowed).toBe(false);
   });
 });

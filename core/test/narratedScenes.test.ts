@@ -8,11 +8,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  balancedLines, cameraWindows, chooseSceneKind, parseFocus, shortLabel, closeWidthFor, coverMoveFilter, joinMovesGraph, planWebSegments, spotlightMoveFilter, textSceneFilter, transitionFor,
+  boomerangFitFilter, balancedLines, cameraWindows, chooseSceneKind, parseFocus, shortLabel, closeWidthFor, coverMoveFilter, joinMovesGraph, planWebSegments, spotlightMoveFilter, textSceneFilter, transitionFor,
 } from '../runtime/narratedScenes';
 import { sitesOf } from '../runtime/mediaProduction';
+import { LTX_NEEDED_MIB, buildLtxVideoWorkflow, ltxFrames } from '../runtime/ltxWorkflow';
+import { validateWorkflow, type ObjectInfo } from '../runtime/comfyWorkflows';
 import { createMediaProductionAdapter } from '../runtime/mediaProduction';
-import { BUILTIN_AGENTS, checkEgress, chiefDelegationScope, deriveScope } from '../domain/agents';
+import { BUILTIN_AGENTS, checkEgress, chiefDelegationScope, deriveScope, isToolAllowed } from '../domain/agents';
 
 describe('what a scene shows is chosen from what it is given', () => {
   const base = { narration: 'x', visual: '' };
@@ -32,6 +34,13 @@ describe('what a scene shows is chosen from what it is given', () => {
     expect(chooseSceneKind({ ...base, kind: 'website', url: 'https://example.com' }).kind).toBe('website');
     // a requested type the file cannot be falls back to what the file is
     expect(chooseSceneKind({ ...base, kind: 'clip', file: 'a.png' }).kind).toBe('screenshot');
+  });
+  it('a scene that asks for movement and has nothing real to show gets a generated clip; a still scene gets a picture', () => {
+    expect(chooseSceneKind({ ...base, visual: 'a slow camera pan over a snowy valley' }).kind).toBe('generated_video');
+    expect(chooseSceneKind({ ...base, visual: 'waves rolling onto a beach' }).kind).toBe('generated_video');
+    expect(chooseSceneKind({ ...base, visual: 'a red door in a white wall' }).kind).toBe('illustration');
+    expect(chooseSceneKind({ ...base, visual: 'a slow pan over a valley', file: 'C:\\x\\run.mp4' }).kind).toBe('clip');
+    expect(chooseSceneKind({ ...base, kind: 'generated_video' }).kind).toBe('generated_video');
   });
   it('transitions rotate and never run out', () => {
     expect(transitionFor(0)).toBe('fade');
@@ -105,6 +114,26 @@ describe('labels and headlines', () => {
   });
 });
 
+describe('the generated clip workflow', () => {
+  it('uses 8n+1 frames, the right size for the orientation, and sets the prompt and seeds', () => {
+    for (const seconds of [1, 3, 5.2, 9]) expect((ltxFrames(seconds) - 1) % 8).toBe(0);
+    expect(ltxFrames(100)).toBe(169);
+    const wf = buildLtxVideoWorkflow({ prompt: 'a snowy valley', seconds: 5, orientation: 'landscape', seed: 7 });
+    expect(wf['6'].inputs.text).toContain('a snowy valley');
+    expect(wf['9'].inputs).toMatchObject({ width: 448, height: 256, length: ltxFrames(5) });
+    expect(wf['10'].inputs.frames_number).toBe(ltxFrames(5));
+    expect(wf['13'].inputs.noise_seed).toBe(7);
+    expect(wf['21'].inputs.noise_seed).toBe(7);
+    const tall = buildLtxVideoWorkflow({ prompt: 'x', seconds: 5, orientation: 'portrait', seed: 1 });
+    expect(tall['9'].inputs).toMatchObject({ width: 256, height: 448 });
+    expect(LTX_NEEDED_MIB).toBeGreaterThan(8_000);
+  });
+  it('a missing model or node is named, so the scene falls back instead of failing', () => {
+    const wf = buildLtxVideoWorkflow({ prompt: 'x', seconds: 3, orientation: 'landscape', seed: 1 });
+    expect(validateWorkflow(wf, {} as ObjectInfo)[0]).toMatch(/is not installed in this ComfyUI/);
+  });
+});
+
 describe('what the tool accepts and what it will open', () => {
   it('lists the sites a production will open, one per host', () => {
     expect(sitesOf([{ narration: 'a', visual: '', url: 'https://example.com/a' }, { narration: 'b', visual: '', url: 'https://example.com/b' }, { narration: 'c', visual: '', url: 'https://other.org' }, { narration: 'd', visual: '' }])).toEqual(['example.com', 'other.org']);
@@ -114,12 +143,16 @@ describe('what the tool accepts and what it will open', () => {
     const shown = await adapter.prepare!('media_produce_video', { title: 'T', scenes: [{ narration: 'Look at the site.', visual: '', url: 'https://example.com/x', focus: ['Download'] }] });
     expect(shown).toMatchObject({ opensSites: ['example.com'] });
   });
-  it('a video with a web page counts as going online, so an offline agent cannot make one', () => {
+  it('a video with a web page counts as going online: Studio needs the user\'s OK, an offline agent cannot, and no web tool opens up', () => {
     const studio = deriveScope(BUILTIN_AGENTS.find((a) => a.id === 'studio')!, 'D:\\work', chiefDelegationScope('D:\\work'));
     const pictures = { title: 'T', scenes: [{ narration: 'x', visual: 'a beach' }] };
     expect(checkEgress(studio, 'media_produce_video', pictures)).toMatchObject({ allowed: true, network: false });
     const withSite = { title: 'T', scenes: [{ narration: 'x', visual: '', url: 'https://example.com' }] };
-    expect(checkEgress(studio, 'media_produce_video', withSite)).toMatchObject({ allowed: false });
+    expect(checkEgress(studio, 'media_produce_video', withSite)).toMatchObject({ allowed: true, needsApproval: true, network: true });
+    const reviewer = deriveScope(BUILTIN_AGENTS.find((a) => a.id === 'reviewer')!, 'D:\\work', chiefDelegationScope('D:\\work'));
+    expect(checkEgress(reviewer, 'media_produce_video', withSite)).toMatchObject({ allowed: false });
+    expect(isToolAllowed(studio, 'web_research').allowed).toBe(false);
+    expect(isToolAllowed(studio, 'browser_open_site').allowed).toBe(false);
   });
 });
 
@@ -151,6 +184,12 @@ describe.skipIf(!hasFfmpeg)('every filter is accepted by FFmpeg', () => {
     ff(['-stream_loop', '-1', '-t', '2', '-i', 'pic.mp4', '-vf', coverMoveFilter(frame, 2, 1, true), '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-t', '2', 'clip.mp4']);
     expect(probe('clip.mp4')).toBeGreaterThan(1.8);
     expect(probe('clip.mp4')).toBeLessThan(2.3);
+  });
+  it('a short generated clip is stretched to the scene by playing it forward and back', () => {
+    ff(['-loop', '1', '-framerate', '24', '-t', '1', '-i', png, '-vf', 'scale=320:180', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', 'gen.mp4']);
+    ff(['-i', 'gen.mp4', '-filter_complex', boomerangFitFilter(frame, 3.5), '-map', '[v]', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-an', '-t', '3.5', 'fit.mp4']);
+    expect(probe('fit.mp4')).toBeGreaterThan(3.3);
+    expect(probe('fit.mp4')).toBeLessThan(3.8);
   });
   it.skipIf(!font)('animated words', () => {
     const t = textSceneFilter('Try Pandesh today', frame, 2);

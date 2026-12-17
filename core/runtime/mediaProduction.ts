@@ -25,6 +25,12 @@ import { inspectMedia, produceNarratedVideo, renderNarratedVideoResult, slugify,
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
 import { probeCapabilityInventory, workingExecutable, type InventoryProbeDeps } from './capabilityInventory';
 import { nowIso } from '../domain/ids';
+import { makeRoomForCreative } from './inference/creativeGpuRoom';
+import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
+import { otherLiveAttemptExists } from './inference/engineHandover';
+import type { EngineAdapter } from './inference/engineAdapters';
+import { detectGpuFresh, type GpuInfo } from './hardwareCapacity';
+import { pandeshModelRefs } from './modelAwareness';
 import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 const IMAGE_EXT = /\.(jpe?g|png|webp|bmp|gif|tiff?)$/i;
@@ -267,6 +273,11 @@ export interface MediaProductionDeps extends NarratedVideoDeps {
   dataDir?: string;
   /** Test seam: the browser a website scene is captured with. */
   browserBin?: () => string | null;
+  /** (db, inherited, is read for the GPU room: whether another Pandesh task is using a model right now. Absent: assume yes, so nothing is unloaded.) */
+  /** Test seams for the GPU room (the engines Pandesh may unload from, the VRAM probe, the settle sleep). */
+  engines?: (id: string) => EngineAdapter | undefined;
+  gpuProbe?: () => Promise<GpuInfo | null>;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** The folder a narrated video package is created in: the task's own folder when it has one, else Videos/Pandesh. */
@@ -289,7 +300,7 @@ function scenesFrom(value: unknown): SceneInput[] {
       url: text(o.url ?? o.website), file: text(o.file ?? o.path),
       focus: Array.isArray(o.focus) ? o.focus.map(String) : typeof o.focus === 'string' && o.focus.trim() ? [o.focus] : undefined,
       onScreenText: text(o.onScreenText ?? o.headline), from: Number.isFinite(Number(o.from ?? o.start)) ? Number(o.from ?? o.start) : undefined,
-      ...(kind && ['auto', 'website', 'screenshot', 'clip', 'text', 'illustration'].includes(kind) ? { kind: kind as SceneInput['kind'] } : {}),
+      ...(kind && ['auto', 'website', 'screenshot', 'clip', 'text', 'illustration', 'generated_video'].includes(kind) ? { kind: kind as SceneInput['kind'] } : {}),
     };
   }).filter((s) => s.narration.trim().length > 0);
 }
@@ -328,7 +339,7 @@ export function createMediaProductionAdapter(deps: MediaProductionDeps = {}): Go
               file: { type: 'string', description: 'OPTIONAL: a picture (screenshot) or video (a product demonstration) already on this PC, used as the scene.' },
               from: { type: 'number', description: 'OPTIONAL with a video file: the second to start from, so the scene shows the moment that matters.' },
               onScreenText: { type: 'string', description: 'OPTIONAL: a few big words shown on screen (a headline, a number, the call to action), animated in.' },
-              kind: { type: 'string', enum: ['auto', 'website', 'screenshot', 'clip', 'text', 'illustration'], description: 'Leave out: the scene type is chosen from the fields above (url -> website, file -> screenshot or clip, onScreenText -> animated text, otherwise a generated picture).' },
+              kind: { type: 'string', enum: ['auto', 'website', 'screenshot', 'clip', 'text', 'illustration', 'generated_video'], description: 'Leave out: the scene type is chosen from the fields above (url -> website, file -> screenshot or clip, onScreenText -> animated text, a visual that asks for movement -> a short generated clip on the GPU, otherwise a generated picture). generated_video takes minutes per scene and needs about 20 GB of free GPU memory; it falls back to a picture, and says so, when the GPU is busy.' },
             }, required: ['narration', 'visual'] },
           },
           style: { type: 'string', description: 'One visual style for every picture, for example "soft watercolour children\'s book illustration, warm colours".' },
@@ -435,7 +446,19 @@ export function createMediaProductionAdapter(deps: MediaProductionDeps = {}): Go
             title, scenes, style: typeof a.style === 'string' ? a.style : undefined, music: a.music !== false, subtitles: a.subtitles !== false,
             orientation: a.orientation === 'portrait' ? 'portrait' : 'landscape', outputDir, targetSeconds: target, signal: ctx?.signal,
             youtube: { title: typeof a.youtubeTitle === 'string' ? a.youtubeTitle : undefined, description: typeof a.youtubeDescription === 'string' ? a.youtubeDescription : undefined, tags: Array.isArray(a.youtubeTags) ? a.youtubeTags.map(String) : undefined },
-          }, { ...deps, captureWebPage });
+          }, { ...deps, captureWebPage, makeGpuRoom: deps.makeGpuRoom ?? (async (needMiB: number) => {
+            // The same rule as the image studio: free only models Pandesh itself loaded, never another program's, and nothing
+            // while another Pandesh task is using one. The caller decides what to do when the room is still too small.
+            const gpu = await (deps.gpuProbe ?? detectGpuFresh)().catch(() => null);
+            const mem = gpu ? { freeMiB: gpu.freeVramMb, totalMiB: gpu.totalVramMb } : null;
+            const coordinator = getActiveInferenceCoordinator();
+            const room = await makeRoomForCreative({
+              needMiB, mem, engine: deps.engines ?? ((id: string) => coordinator?.engine(id)),
+              otherAttemptsRunning: deps.db ? otherLiveAttemptExists(deps.db, ctx?.attemptId ?? '') : true,
+              ownRefs: pandeshModelRefs(), probe: deps.gpuProbe, sleep: deps.sleep,
+            });
+            return { note: room.note, freeMiB: room.freeMiB };
+          }) });
           const ok = r.verified && r.withinTarget !== false;
           return {
             status: r.verified ? 'succeeded' : 'failed', exitCode: r.verified ? 0 : 1, output: renderNarratedVideoResult(r, target),

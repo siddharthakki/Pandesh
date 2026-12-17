@@ -7,7 +7,7 @@
  */
 import * as path from 'node:path';
 
-export type SceneKind = 'website' | 'screenshot' | 'clip' | 'text' | 'illustration';
+export type SceneKind = 'website' | 'screenshot' | 'clip' | 'text' | 'illustration' | 'generated_video';
 
 export interface SceneSpec {
   narration: string;
@@ -26,6 +26,9 @@ export interface SceneSpec {
   kind?: 'auto' | SceneKind;
 }
 
+/** Words that ask for movement the scene cannot get from a still picture. */
+const MOTION = /\b(?:animat\w*|moving|motion|flythrough|fly-through|time-?lapse|slow motion|pans?|dolly|footage|b-roll|waves?|flows?|flying|running)\b/i;
+
 export interface Box { x: number; y: number; w: number; h: number }
 export interface FocusBox { box: Box; label: string }
 
@@ -42,11 +45,13 @@ export function chooseSceneKind(s: SceneSpec): { kind: SceneKind; why: string } 
   if (wanted === 'clip' && VIDEO_EXT.test(file)) return { kind: 'clip', why: 'requested, with a video file' };
   if (wanted === 'text' && (s.onScreenText ?? '').trim()) return { kind: 'text', why: 'requested, with the words to show' };
   if (wanted === 'illustration') return { kind: 'illustration', why: 'requested' };
+  if (wanted === 'generated_video') return { kind: 'generated_video', why: 'requested' };
   if (hasUrl) return { kind: 'website', why: 'the scene names a page address' };
   if (file && VIDEO_EXT.test(file)) return { kind: 'clip', why: 'the scene names a video file' };
   if (file && IMAGE_EXT.test(file)) return { kind: 'screenshot', why: 'the scene names a picture file' };
   const words = (s.onScreenText ?? '').trim();
   if (words && (!s.visual.trim() || /\b(?:title|headline|call to action|slogan|number|stat|quote|text card)\b/i.test(s.visual))) return { kind: 'text', why: 'the scene is about words on screen' };
+  if (MOTION.test(s.visual)) return { kind: 'generated_video', why: 'nothing real to show and the scene asks for movement, so a short clip is generated on the GPU' };
   return { kind: 'illustration', why: 'nothing real to show, so a picture is made for the scene' };
 }
 
@@ -190,6 +195,11 @@ export function balancedLines(text: string, maxChars = 20, maxLines = 4): string
   return best;
 }
 
+/** A short generated clip made to fill a longer scene: forward then backward (a boomerang), looped, cut to length, filled to the frame. Input 0 is the clip. */
+export function boomerangFitFilter(frame: { w: number; h: number }, seconds: number, fps = 30): string {
+  return `[0:v]split[a][b];[b]reverse[r];[a][r]concat=n=2:v=1,loop=loop=-1:size=2000:start=0,trim=duration=${seconds.toFixed(3)},setpts=PTS-STARTPTS,scale=${frame.w}:${frame.h}:flags=lanczos:force_original_aspect_ratio=increase,crop=${frame.w}:${frame.h},fps=${fps},format=yuv420p[v]`;
+}
+
 /** Words that slam in: a bold headline over a dark gradient, scaling up with a slight overshoot and fading in. */
 export function textSceneFilter(text: string, frame: { w: number; h: number }, seconds: number): { filter: string; textFile: string } {
   const lines = balancedLines(text);
@@ -202,7 +212,7 @@ export function textSceneFilter(text: string, frame: { w: number; h: number }, s
 }
 
 export function describeKind(k: SceneKind): string {
-  return { website: 'a live website (guarded capture, camera zoom with spotlight)', screenshot: 'a picture file with a camera move', clip: 'existing footage', text: 'animated words', illustration: 'an illustration' }[k];
+  return { website: 'a live website (guarded capture, camera zoom with spotlight)', screenshot: 'a picture file with a camera move', clip: 'existing footage', text: 'animated words', illustration: 'an illustration', generated_video: 'a generated clip (GPU)' }[k];
 }
 
 export function fileLabel(file: string): string { return path.basename(file); }
