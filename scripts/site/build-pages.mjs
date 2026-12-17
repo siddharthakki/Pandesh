@@ -10,6 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { challenges } from './challenges.mjs';
 import { SITE, REPO, DL, esc, ICON, head, foot, card, sitemap } from './layout.mjs';
+import { communityRuns } from './community.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DOCS = join(ROOT, 'docs');
@@ -180,7 +181,7 @@ function install(rel) {
    <li><b>The first answer is slow:</b> the model is loading into video memory. A large model can take close to a minute from cold; later answers are faster.</li>
    <li><b>Something else:</b> <a href="${REPO}/issues">open an issue on GitHub</a>. This is an alpha, and reports help.</li>
   </ul>
-  <p>To remove Pandesh: Windows Settings → Apps → Installed apps → Pandesh → Uninstall.</p>
+  <p>To remove Pandesh: Windows Settings → Apps → Installed apps → Pandesh → Uninstall. Your data lives in <code>%LOCALAPPDATA%\KarkeDikha\desktop</code> and is kept when you upgrade or uninstall; delete that folder to remove it too.</p>
  </section>
  <section class="sec" aria-labelledby="faq-h"><h2 id="faq-h">Questions</h2>${faq(INSTALL_FAQ)}</section>
  <section class="cta-box"><h2>Ready?</h2><p>Free, open source, and yours to run.</p>${cta(rel)}</section>
@@ -382,6 +383,127 @@ function jarvis(rel) {
 `;
 }
 
+/* ------------------------------------------------------------------ community */
+const SHARE = REPO + '/discussions/new?category=show-and-tell';
+const RUNS = REPO + '/discussions/categories/show-and-tell';
+function community(rel) {
+  const featured = communityRuns.length
+    ? `<div class="cards3">${communityRuns.map((r) => `<div><h3>${esc(r.title)}</h3><p>“${esc(r.ask)}”</p><p>${esc(r.result)}</p>${r.wrong ? `<p><b>What went wrong:</b> ${esc(r.wrong)}</p>` : ''}<p class="src">${esc(r.build)} · ${esc(r.model)}${r.hardware ? ' · ' + esc(r.hardware) : ''}${r.time ? ' · ' + esc(r.time) : ''} · shared by <a href="${r.discussion}">${esc(r.author)}</a></p></div>`).join('')}</div>`
+    : `<div class="goodbox"><b>No community runs are featured yet.</b> Yours could be the first: share a run, tick “may feature”, and it can appear here with your GitHub name.</div>`;
+  return `
+<main id="main" class="wrap page">
+ <nav class="crumbs" aria-label="Breadcrumb"><a href="${rel}">Pandesh</a><span aria-hidden="true">/</span><span aria-current="page">Community</span></nav>
+ <p class="eyebrow">Community</p>
+ <h1>Show us what Pandesh did on your PC.</h1>
+ <p class="lede">The best proof is not ours, it is yours. Share a real run, the good ones and the ones that went wrong. Every honest report makes Pandesh better for the next person.</p>
+ <div class="cta"><a class="btn primary" href="${SHARE}">Share a run</a><a class="btn" href="${RUNS}">See shared runs</a><a class="btn" href="${REPO}/discussions">Join the discussion</a></div>
+ <section class="sec prose" aria-labelledby="feat-h">
+  <h2 id="feat-h">Featured runs</h2>
+  ${featured}
+  <h3>What we feature</h3>
+  <ul>
+   <li><b>A real run on your own PC.</b> No mock-ups and no edited results.</li>
+   <li><b>The request as you typed it</b>, the Pandesh build and the model.</li>
+   <li><b>What went wrong, in your words.</b> A run with a retry is as welcome as a clean one.</li>
+   <li><b>No personal data</b> in the text or the recording.</li>
+   <li><b>Your OK.</b> The form has a box for it; without it, nothing is featured.</li>
+  </ul>
+ </section>
+ <section class="sec prose" aria-labelledby="help-h">
+  <h2 id="help-h">Other ways to help</h2>
+  <div class="cards3">
+   <div><h3>Test your model</h3><p>Which local models work on which GPU? Add a reproducible report to <a href="${REPO}/issues/3">issue #3</a>.</p></div>
+   <div><h3>Check the install guide</h3><p>Follow the <a href="${rel}install/">install guide</a> on a fresh PC and tell us where it was unclear: <a href="${REPO}/issues/2">issue #2</a>.</p></div>
+   <div><h3>Accessibility</h3><p>Keyboard paths and contrast on this site and in the app: <a href="${REPO}/issues/5">issue #5</a>.</p></div>
+   <div><h3>Report a bug</h3><p>Exact build, model, hardware and steps help most. <a href="${REPO}/issues/new/choose">Open an issue</a>.</p></div>
+   <div><h3>Ideas and questions</h3><p>Propose a feature or ask anything in <a href="${REPO}/discussions">Discussions</a>.</p></div>
+   <div><h3>Code and docs</h3><p>The source is on GitHub. Start with the <a href="${REPO}/blob/main/CONTRIBUTING.md">contributing guide</a>.</p></div>
+  </div>
+  <p>Please follow the <a href="${REPO}/blob/main/CODE_OF_CONDUCT.md">Code of Conduct</a>. Security problems go to <a href="${REPO}/security/advisories/new">private advisories</a>, never to public issues.</p>
+ </section>
+ <section class="cta-box"><h2>Haven’t tried it yet?</h2><p>Install it, ask it something real, then tell us how it went.</p>${cta(rel)}</section>
+</main>
+`;
+}
+
+/* ------------------------------------------------------------------ press */
+const ONE = 'Pandesh is a free, open-source AI assistant for Windows that does real work on your PC with local models, and asks before every consequential step.';
+const FIFTY = 'Pandesh is a free, open-source AI assistant for Windows 10 and 11. It runs on a model on your own GPU through Ollama or llama-swap, and it does real work: code with tests, research with sources, files, reminders, pictures and narrated videos. Every file change, command and web request waits for your approval.';
+const LONG = 'Pandesh is a free, MIT-licensed AI assistant for Windows that puts a team of AI specialists on your own PC. A lead agent plans each request and hands parts to coding, research, studio and operations specialists, which work through real tools on your computer. It runs on local models through Ollama or llama-swap; cloud models such as Google Gemini are optional and off until you turn them on. Anything consequential becomes an approval card, and a local service called Core records what really ran, so the final report is built from evidence rather than from what the model says. Pandesh also connects to Gmail, Calendar, Drive and Tasks, draws pictures with a local ComfyUI, and can bring Claude Code, OpenCode and ChatGPT into one chat with you. It is a supervised alpha: in live tests on the installed app, 12 of 14 scenarios passed on Build 325.';
+const SCREENS = [
+  ['b329-fix-tests.jpg', 'Pandesh fixes failing tests and shows the re-run'], ['b329-approval-card.jpg', 'An approval card before a file change'],
+  ['b329-research-sources.jpg', 'A research answer with sources'], ['b329-second-brain.jpg', 'The Second Brain: a memory with its source and history'],
+  ['b329-background-mission.jpg', 'A background mission while a side question is answered'], ['b329-stage.jpg', 'The Stage: everything Pandesh can reach'],
+];
+function press(rel) {
+  return `
+<main id="main" class="wrap page">
+ <nav class="crumbs" aria-label="Breadcrumb"><a href="${rel}">Pandesh</a><span aria-hidden="true">/</span><span aria-current="page">Press kit</span></nav>
+ <p class="eyebrow">Press kit</p>
+ <h1>Writing about Pandesh?</h1>
+ <p class="lede">Descriptions, facts, logos, screens and clips, free to use when you write about Pandesh. Everything here is real and dated.</p>
+ <nav class="toc" aria-label="On this page"><a href="#words">Descriptions</a><a href="#facts">Facts</a><a href="#say">Say and don’t say</a><a href="#logo">Logo and colours</a><a href="#screens">Screens</a><a href="#clips">Clips</a><a href="#contact">Contact</a></nav>
+ <section class="sec prose" id="words" aria-labelledby="words-h">
+  <h2 id="words-h">Descriptions</h2>
+  <h3>One line</h3><p>${esc(ONE)}</p>
+  <h3>About 50 words</h3><p>${esc(FIFTY)}</p>
+  <h3>About 150 words</h3><p>${esc(LONG)}</p>
+ </section>
+ <section class="sec prose" id="facts" aria-labelledby="facts-h">
+  <h2 id="facts-h">Facts</h2>
+  <div class="tblw"><table class="tbl"><tbody>
+   <tr><th scope="row">Licence</th><td>MIT, free</td></tr>
+   <tr><th scope="row">Runs on</th><td>Windows 10 and 11</td></tr>
+   <tr><th scope="row">Models</th><td>Local through Ollama or llama-swap; cloud models optional and off by default</td></tr>
+   <tr><th scope="row">Latest release</th><td>Build 330, 16 December 2026 (<a href="${DL}">release page</a>)</td></tr>
+   <tr><th scope="row">Status</th><td>Supervised alpha</td></tr>
+   <tr><th scope="row">Live acceptance</th><td>12 of 14 scenarios on the installed app, Build 325, 15 December 2026 (<a href="${rel}benchmarks/">benchmarks</a>)</td></tr>
+   <tr><th scope="row">Unattended in an audit</th><td>166 of 600 scenarios, Builds 205–231, 30 November 2026</td></tr>
+   <tr><th scope="row">Source</th><td><a href="${REPO}">github.com/siddharthakki/Pandesh</a></td></tr>
+   <tr><th scope="row">Website</th><td><a href="${SITE}">siddharthakki.github.io/Pandesh</a></td></tr>
+  </tbody></table></div>
+ </section>
+ <section class="sec prose" id="say" aria-labelledby="say-h">
+  <h2 id="say-h">Say and don’t say</h2>
+  <div class="cards3">
+   <div><h3>Accurate</h3><p>Local-first. Free and open source. Asks before every consequential step. A supervised alpha. An independent project.</p></div>
+   <div><h3>Not accurate</h3><p>Fully autonomous. 100% private (research and Google accounts go online, after you allow it). Works with every model. A Windows version of Skydive. Affiliated with OpenAI, Google, Anthropic or Marvel.</p></div>
+   <div><h3>Name</h3><p>Pandesh, with a capital P. The panda is part of the logo; “Hey Jarvis” is the current wake phrase, not the product’s name.</p></div>
+  </div>
+ </section>
+ <section class="sec prose" id="logo" aria-labelledby="logo-h">
+  <h2 id="logo-h">Logo and colours</h2>
+  <p>A panda rising into a deep-teal tile. Its eyes are the presence light: teal when Pandesh is there, amber when it needs you. Please don’t recolour the tile, stretch the panda or set the name in a font.</p>
+  <ul>
+   <li>Icon: <a href="${rel}brand/pandesh-icon.svg" download>SVG</a> · <a href="${rel}brand/png/pandesh-icon-1024.png" download>PNG 1024 px</a> · <a href="${rel}brand/png/pandesh-icon-512.png" download>PNG 512 px</a></li>
+   <li>Logo with name: <a href="${rel}brand/pandesh-lockup-on-dark.svg" download>SVG on dark</a> · <a href="${rel}brand/pandesh-lockup.svg" download>SVG on light</a> · <a href="${rel}brand/png/pandesh-lockup-on-dark.png" download>PNG on dark</a> · <a href="${rel}brand/png/pandesh-lockup.png" download>PNG on light</a></li>
+   <li>All files and the rules: <a href="${REPO}/tree/main/docs/brand">docs/brand</a></li>
+  </ul>
+  <div class="tblw"><table class="tbl"><thead><tr><th>Role</th><th>Colour</th></tr></thead><tbody>
+   <tr><td>Tile</td><td><code>#0f6e6b</code></td></tr><tr><td>Eyes</td><td><code>#34d9cb</code></td></tr><tr><td>Eyes when Pandesh needs you</td><td><code>#f4b547</code></td></tr><tr><td>Face</td><td><code>#eaf0f2</code></td></tr><tr><td>Ears and eye patches</td><td><code>#05070a</code></td></tr>
+  </tbody></table></div>
+ </section>
+ <section class="sec prose" id="screens" aria-labelledby="screens-h">
+  <h2 id="screens-h">Screens</h2>
+  <p>From Build 329, recorded on 16 December 2026 with fictional bakery data. 1600 × 900.</p>
+  <div class="chgrid">${SCREENS.map(([f, a]) => `<a class="ch" href="${rel}media/screenshots/${f}" download><span class="ch-img"><img loading="lazy" src="${rel}media/screenshots/${f}" width="1600" height="900" alt="${esc(a)}"></span><span class="ch-t">${esc(a)}</span><span class="ch-m">Download JPG</span></a>`).join('')}</div>
+ </section>
+ <section class="sec prose" id="clips" aria-labelledby="clips-h">
+  <h2 id="clips-h">Clips</h2>
+  <p>Each clip is 12 seconds from a real run. The bar at the bottom names the build, the model and the speed; please keep it.</p>
+  <div class="tblw"><table class="tbl"><thead><tr><th>Challenge</th><th>12-second clip</th><th>Full run</th></tr></thead><tbody>
+   ${challenges.map((c) => `<tr><td>${esc(c.title)}</td><td><a href="${rel}showcase/${c.slug}/clip.mp4" download>clip.mp4</a></td><td><a href="${rel}showcase/${c.slug}/">page</a></td></tr>`).join('')}
+  </tbody></table></div>
+  <p>The 99-second narrated film: <a href="${rel}media/videos/pandesh-showcase.mp4" download>pandesh-showcase.mp4</a>.</p>
+ </section>
+ <section class="sec prose" id="contact" aria-labelledby="contact-h">
+  <h2 id="contact-h">Contact</h2>
+  <p>Questions go to <a href="${REPO}/discussions">GitHub Discussions</a>. Pandesh is an independent open-source project maintained on GitHub by siddharthakki.</p>
+ </section>
+</main>
+`;
+}
+
 /* ------------------------------------------------------------------ build */
 const PAGE_DEFS = [
   { path: 'benchmarks/', body: benchmarks, title: 'Pandesh benchmarks: live acceptance, a 600-scenario audit and speed', desc: 'Real measurements of Pandesh, a local AI assistant for Windows: 12 of 14 live acceptance scenarios on Build 325, 166 of 600 scenarios unattended in an audit, and timings on one RTX 3090.', kicker: 'Benchmarks', h: 'Real numbers, including the bad ones.', img: 'media/screenshots/b329-fix-tests.jpg', ld: '' },
@@ -390,6 +512,8 @@ const PAGE_DEFS = [
   { path: 'skydive-alternative/', body: skydive, title: 'A Skydive-style AI assistant for Windows today: Pandesh', desc: 'OpenAI Skydive launched on macOS. Pandesh is a free, local, open-source AI assistant that runs on Windows now. What is the same, what is different, and where Skydive is ahead.', kicker: 'For Windows users', h: 'A Skydive-style assistant on Windows today?', img: 'showcase/fill-a-web-form/poster.jpg', faq: SKY_FAQ },
   { path: 'windows-ai-agent/', body: windowsAgent, title: 'Pandesh: a free, open-source Windows AI agent that shows its work', desc: 'A Windows 10 and 11 AI agent on local models: coding, research, files, web forms, pictures and video, with a card before every consequential step. Real recordings and benchmarks.', kicker: 'Windows AI agent', h: 'Does the work, then shows the proof.', img: 'showcase/fix-failing-tests/poster.jpg', faq: WIN_FAQ },
   { path: 'local-ai-assistant/', body: localAssistant, title: 'A local AI assistant for Ollama and llama-swap on Windows: Pandesh', desc: 'Turn your local Ollama or llama-swap model into an assistant that works on your Windows PC. Everything in the showcase ran locally on one RTX 3090.', kicker: 'Local AI assistant', h: 'Your local model, doing real work.', img: 'showcase/create-a-picture/poster.jpg', faq: LOCAL_FAQ },
+  { path: 'community/', body: community, title: 'Pandesh community: share a real run, help test models, contribute', desc: 'Share what Pandesh did on your PC, help test local models and the install guide, report bugs and contribute to a free, open-source AI assistant for Windows.', kicker: 'Community', h: 'Show us what Pandesh did on your PC.', img: 'media/screenshots/b329-stage.jpg' },
+  { path: 'press/', body: press, title: 'Pandesh press kit: descriptions, facts, logo, screens and clips', desc: 'Everything for writing about Pandesh: descriptions in three lengths, dated facts, logo files and colours, Build 329 screens and 12-second clips of real runs.', kicker: 'Press kit', h: 'Writing about Pandesh?', img: 'media/screenshots/b329-approval-card.jpg' },
   { path: 'jarvis-ai-assistant/', body: jarvis, title: 'Build your own JARVIS-style AI assistant on Windows: Pandesh', desc: 'Voice, a morning briefing from your Google accounts, reminders and a team of AI specialists, on local models and free. What works today and what does not yet.', kicker: 'Your own JARVIS', h: 'Build your own JARVIS on your PC.', img: 'showcase/create-a-video/poster.jpg', faq: JARVIS_FAQ },
 ];
 

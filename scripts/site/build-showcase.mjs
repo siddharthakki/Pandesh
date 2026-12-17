@@ -68,6 +68,14 @@ function encode(src, out, { speed = 1, audio = false, caption = '' }) {
   ffmpeg([...args, out]);
 }
 
+// A 12-second clip for sharing, ending just after the poster moment. Made once; never re-encoded.
+function clip(c) {
+  const dir = join(OUT, c.slug), out = join(dir, 'clip.mp4'), src = join(dir, 'run.mp4');
+  if (existsSync(out) || !existsSync(src)) return;
+  const start = Math.max(0, c.posterAt - 10);
+  ffmpeg(['-ss', String(start), '-t', '12', '-i', src, '-c:v', 'libx264', '-preset', 'slow', '-crf', '28', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', ...(c.audio ? ['-c:a', 'aac', '-b:a', '96k'] : ['-an']), out]);
+}
+
 function images(c, browser) {
   const dir = join(OUT, c.slug);
   const cap = (x) => `Real run · Pandesh ${BUILD} · ${shortModel(c)} · ${x}`;
@@ -117,7 +125,7 @@ function challengePage(c, i) {
    <a href="run.mp4">Download the recording</a>
   </video>
  </div>
- <p class="real"><i aria-hidden="true"></i>${c.output ? 'The video Pandesh made, exactly as it came out (with sound).' : 'Screen recording of the running app, no sound. Nothing is mocked or animated; the bar at the bottom says the build, the model and the speed.'}</p>
+ <p class="real"><i aria-hidden="true"></i>${c.output ? 'The video Pandesh made, exactly as it came out (with sound).' : 'Screen recording of the running app, no sound. Nothing is mocked or animated; the bar at the bottom says the build, the model and the speed.'} <a href="clip.mp4" download>Download a 12-second clip</a></p>
  ${c.run ? `<details class="making"><summary>Watch it being made (sped up ${c.run.speed}×)</summary><div class="player"><video controls preload="none" playsinline muted poster="poster.jpg" width="1280" height="720"><source src="making-of.mp4" type="video/mp4"></video></div></details>` : ''}
  <div class="cols">
   <section aria-labelledby="res"><h2 id="res">Result</h2><p class="out">${esc(c.outcome)}</p>
@@ -188,6 +196,7 @@ challenges.forEach((c, i) => {
   const dir = join(OUT, c.slug);
   mkdirSync(dir, { recursive: true });
   if (!noImages) images(c, browser);
+  clip(c);
   writeFileSync(join(dir, 'index.html'), challengePage(c, i));
 });
 writeFileSync(join(OUT, 'index.html'), indexPage());

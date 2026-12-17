@@ -4,8 +4,8 @@ You don't need to be a professional developer to help improve Pandesh, a local-f
 
 ## Help now: no source checkout required
 
-1. **Try the alpha.** Download [the current public Windows installer](https://github.com/siddharthakki/Pandesh_Releases/releases/tag/v0.1.1-pandesh-alpha), install Ollama, and run a few practical requests in Pandesh. Verify what actually happened.
-2. **Report a reproducible bug.** Use the [release issue tracker](https://github.com/siddharthakki/Pandesh_Releases/issues/new/choose), with the exact build, hardware, model and steps. Do not post unredacted personal information.
+1. **Try the alpha.** Follow the [install guide](https://siddharthakki.github.io/Pandesh/install/), then run a few practical requests. Verify what actually happened, and [share the run](https://github.com/siddharthakki/Pandesh/discussions/new?category=show-and-tell).
+2. **Report a reproducible bug.** Use the [issue forms](https://github.com/siddharthakki/Pandesh/issues/new/choose), with the exact build, hardware, model and steps. Do not post unredacted personal information.
 3. **Test a local model.** State CPU/GPU, RAM, VRAM, Ollama version, exact model and quantization, the prompt, whether Pandesh responded and whether real tool calls executed. Do **not** make unsupported comparative rankings.
 4. **Improve guides or screenshots.** Fix an unclear step or typo in this public repository; submit a focused documentation PR.
 5. **Accessibility and translation.** Identify confusing labels, keyboard navigation issues, contrast problems or confusing setup language. Don't imply a language/feature is officially supported without testing.
@@ -27,11 +27,11 @@ You don't need to be a professional developer to help improve Pandesh, a local-f
 
 The maintainers can review and merge useful documentation changes. Contributors retain their copyright and agree to MIT licensing for contributed project code/material they own.
 
-## Code contributions — what happens next
+## Code contributions
 
-The original Core remains private while the maintainers prepare a clean source export, fix a local integration credential and verify a reproducible build. The public repository **is not yet a complete source checkout**.
+The Core and desktop app are in this repository. *Run from source* in the [README](../README.md#quick-start) shows how to build and start it with a separate data folder; [CONTRIBUTING.md](../CONTRIBUTING.md#build-and-test) lists the build and test commands.
 
-After it publishes, the normal flow will be **fork → create issue/branch → implement one focused change → test → PR → review**. We'll add exact bootstrap/build/test commands for the published tree then. Do not ask for or distribute copies of the private developer repository.
+The flow is **fork → issue or branch → one focused change → test → PR → review**. Do not ask for or distribute copies of any private development repository.
 
 ## What makes a strong contribution?
 

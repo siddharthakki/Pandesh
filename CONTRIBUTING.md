@@ -4,13 +4,13 @@ Thanks for helping make a **local-first Windows AI personal assistant** more use
 
 **Start here:** [First contributions](docs/CONTRIBUTOR_START_HERE.md) · [Discussions](https://github.com/siddharthakki/Pandesh/discussions) · [Support](SUPPORT.md) · [Roadmap](docs/ROADMAP.md) · [Code of Conduct](CODE_OF_CONDUCT.md).
 
-**Current source status:** the complete audited Core/Desktop source has **not** yet been imported into this public repository. You can already help through documentation pull requests, real-world alpha testing, accessibility reviews, local-model compatibility reports and reproducible bug reports. Core code PRs will begin after audited source publication.
+**Source:** the Core and desktop app are in this repository; see *Run from source* in the [README](README.md#quick-start). You can help with code, documentation, real-world testing, accessibility reviews, local-model compatibility reports and reproducible bug reports.
 
 ## Where to contribute right now
 
-- **Questions, ideas, show & tell, and model experiences:** use [GitHub Discussions](https://github.com/siddharthakki/Pandesh/discussions).
-- **Windows installer, model connectivity, UI or actual task failure:** use [Pandesh_Releases issues](https://github.com/siddharthakki/Pandesh_Releases/issues/new/choose).
-- **Docs, architecture, accessibility, source-publication feedback:** use [Pandesh issues](https://github.com/siddharthakki/Pandesh/issues/new/choose).
+- **Questions, ideas and model experiences:** use [GitHub Discussions](https://github.com/siddharthakki/Pandesh/discussions).
+- **Show what Pandesh did on your PC:** [share a run](https://github.com/siddharthakki/Pandesh/discussions/new?category=show-and-tell); runs can be featured on the [community page](https://siddharthakki.github.io/Pandesh/community/).
+- **Installer, model connectivity, UI, task failures, docs and accessibility:** use [Pandesh issues](https://github.com/siddharthakki/Pandesh/issues/new/choose).
 - **Security vulnerabilities:** follow [SECURITY.md](SECURITY.md) via private vulnerability reporting, never public issues.
 
 ## Contributor workflow
@@ -45,12 +45,12 @@ Contributors do not receive direct write access to `main`. All changes enter thr
 - Any future execution of tests or builds will occur only on disposable, isolated GitHub-hosted runners with least-privilege tokens, zero secrets, and zero access to personal files, Ollama servers, local disks, or private network services.
 - Never add hidden install scripts, network payloads, unverified binary blobs, or unauthorized telemetry.
 
-## After Core source publication
+## Build and test
 
-Once the **buildable source** snapshot is published:
-- The contribution guide will provide exact `npm ci`, build, and test commands.
-- All PR checks will run in isolated GitHub-hosted environments with read-only default tokens.
-- Maintainer approval is required before running workflows on forks.
+- Build and run: follow *Run from source* in the [README](README.md#quick-start) (Node.js 24, `npm ci`, `node esbuild.core.js`, a separate data folder).
+- Tests: `npm test` runs the whole suite; it takes a while, so run the test files next to your change first. Type checks: `npm run compile`.
+- Some tests talk to a local Ollama. Point `KARKEDIKHA_OLLAMA_URL` at an address with nothing listening if you do not want them to load a model.
+- PR checks run on GitHub-hosted runners with read-only default tokens; maintainer approval is required before workflows run on forks.
 - Protect least-privilege approvals, process-ownership safety, and durable task outcomes.
 
 ## Copyright and licensing

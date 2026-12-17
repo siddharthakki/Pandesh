@@ -1,0 +1,69 @@
+title: "[Run] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Show what Pandesh did on your PC. Real runs only, the good ones and the ones that went wrong.
+        Runs with the request, build and model filled in can be featured on the [community page](https://siddharthakki.github.io/Pandesh/community/).
+        **Leave out personal data**: names, addresses, mail, file paths with your user name, account details.
+  - type: textarea
+    id: request
+    attributes:
+      label: What you asked
+      description: The request exactly as you typed or said it.
+      placeholder: "Run the unit tests in this folder, find out why they fail, fix the bug and run them again."
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened
+      description: What Pandesh did, what it asked you to approve, and how you checked the result.
+    validations:
+      required: true
+  - type: textarea
+    id: wrong
+    attributes:
+      label: What went wrong or surprised you
+      description: Retries, wrong turns, slow parts, anything you had to fix. Honest notes make a run more useful, not less.
+  - type: input
+    id: build
+    attributes:
+      label: Pandesh build
+      description: Settings shows it, or the installer name. For example "Build 330".
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model and engine
+      description: For example "gemma4:12b on Ollama" or "Qwen4 35B-A3B on llama-swap". Say so if a cloud model was used.
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: GPU and memory
+      placeholder: "RTX 4070, 12 GB"
+  - type: input
+    id: time
+    attributes:
+      label: About how long it took
+      placeholder: "about 2 minutes"
+  - type: input
+    id: media
+    attributes:
+      label: Screen recording or screenshot (optional)
+      description: A link, or drag a file into the description above. Check it for personal data first.
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Before you post
+      options:
+        - label: This is a real run on my own PC, not a mock-up or an edited result.
+          required: true
+        - label: I removed personal data from the text and any recording.
+          required: true
+        - label: The Pandesh maintainers may feature this run, with my GitHub name, on the Pandesh website.
+          required: false
