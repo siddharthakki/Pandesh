@@ -2,7 +2,7 @@
  * Scene types for the narrated video: which one a scene gets, where the camera goes, and that every filter it writes
  * is something FFmpeg really accepts (rendered for a second or two when FFmpeg is on the PC).
  */
-import { describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -165,6 +165,7 @@ describe.skipIf(!hasFfmpeg)('every filter is accepted by FFmpeg', () => {
   const font = ['C:\\Windows\\Fonts\\segoeuib.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'].find((f) => fs.existsSync(f));
   const ff = (args: string[]) => execFileSync('ffmpeg', ['-y', '-v', 'error', ...args], { cwd: dir, windowsHide: true, stdio: 'pipe' });
   const probe = (file: string) => Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path.join(dir, file)], { windowsHide: true }).toString().trim());
+  afterAll(() => { fs.rmSync(dir, { recursive: true, force: true }); });
   if (font) fs.copyFileSync(font, path.join(dir, 'font.ttf'));
   // a tall fake "page": white with a few dark bars
   ff(['-f', 'lavfi', '-i', 'color=c=white:s=1280x1800', '-vf', 'drawbox=x=100:y=400:w=500:h=40:color=black:t=fill,drawbox=x=100:y=900:w=600:h=40:color=black:t=fill', '-frames:v', '1', png]);

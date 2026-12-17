@@ -15,6 +15,7 @@ const hasFfmpeg = (() => { try { return spawnSync('ffmpeg', ['-version'], { wind
 describe.skipIf(!hasFfmpeg || !piper)('a narrated video with real scene types', () => {
   it('draws a page with a spotlight, animated words and a fallback, and says what it did', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-render-test-'));
+    try {
     const page = path.join(tmp, 'page.png');
     execFileSync('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=white:s=2560x2400', '-vf', 'drawbox=x=200:y=500:w=900:h=60:color=black:t=fill', '-frames:v', '1', page], { windowsHide: true });
     const outputDir = path.join(tmp, 'out');
@@ -49,6 +50,8 @@ describe.skipIf(!hasFfmpeg || !piper)('a narrated video with real scene types', 
     }
     expect(stamps[stamps.length - 1][1]).toBeLessThanOrEqual(r.durationSec + 0.5);
     expect(r.durationSec).toBeGreaterThan(8);
-    fs.rmSync(tmp, { recursive: true, force: true });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   }, 240_000);
 });
