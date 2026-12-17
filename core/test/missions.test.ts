@@ -18,7 +18,7 @@ import {
   createMission, expireStepApprovals, getMission, interruptRunningMissionsOnBoot, listMissions, reopenMission, requestMissionCancel,
   similarFinishedMissions, updateMission, updateMissionStep, MAX_MISSION_STEPS, liveCloudGrant,
 } from '../domain/missions';
-import { MissionRunner, existingPathsIn, missionProcedure, openCaveats, renderMissionReport, resultsForStep, reviewFoundProblems, stepBatches, toolCaveats } from '../runtime/missionRunner';
+import { MISSION_WORK_MS, MissionRunner, missionWorkedMs, existingPathsIn, missionProcedure, openCaveats, renderMissionReport, resultsForStep, reviewFoundProblems, stepBatches, toolCaveats } from '../runtime/missionRunner';
 import { buildMissionTools, describeMission, mailboxSortStepRefusal, missionRoster, missionTurnFact } from '../runtime/missionTools';
 import { missionView, approvalLine } from '../api/missionRoutes';
 import { getAttemptContext } from '../domain/attemptContext';
@@ -203,6 +203,21 @@ describe('mission runner', () => {
     expect(messages[0].content).toMatch(/Tools that ran: run_system_diagnostics/);
     expect(messages[0].content).toMatch(/Independent review/);
     expect(done.reportMessageId).toBe(messages[0].id);
+  });
+
+  it('Build 334: a mission stops starting steps once its steps have worked past the whole-mission limit, across a restart', async () => {
+    expect(missionWorkedMs([{ startedAt: '2026-12-17T00:00:00.000Z', completedAt: '2026-12-17T01:00:00.000Z' }, { startedAt: null, completedAt: null }, { startedAt: 'x', completedAt: 'y' }])).toBe(3_600_000);
+    const m = mission([{ agentId: 'operations', title: 'First' }, { agentId: 'operations', title: 'Second' }, { agentId: 'operations', title: 'Third' }]);
+    // The first step is stored as finished after more work time than a mission may use (as it would be after a restart).
+    const start = Date.now() - MISSION_WORK_MS - 120_000;
+    updateMissionStep(db, m.steps[0].id, { status: 'succeeded', resultText: 'done', startedAt: new Date(start).toISOString(), completedAt: new Date(start + MISSION_WORK_MS + 60_000).toISOString() });
+    const { r, executor } = runner(() => ({ answer: 'ok', tools: [{ name: 'run_system_diagnostics' }] }));
+    r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(executor.lanes).toEqual([]);
+    expect(done.status).toBe('failed');
+    expect(done.steps.map((s) => s.status)).toEqual(['succeeded', 'skipped', 'skipped']);
+    expect(done.steps[1].error).toMatch(/worked for more than 8 hours/);
   });
 
   it('a step whose report no tool call backs is marked unverified and the mission says so', async () => {

@@ -54,6 +54,19 @@ const ACTOR = 'core:mission';
 export const HELPER_TOOLS: ReadonlySet<string> = new Set([...SELF_LOOKUP_TOOL_NAMES, 'propose_skill', 'memory_remember', 'hermes_list_skills', 'pc_capability_inventory']);
 /** Longest one step may take, approvals included. The specialist's own limits (steps, tool calls) apply inside. */
 const STEP_WALL_MS = 45 * 60_000;
+/**
+ * Build 334: with up to 20 steps a mission also has one limit for the whole of it: the time its steps have worked, added up from
+ * the stored step times (so it carries across restarts and a continued mission). Past it, no further step starts.
+ */
+export const MISSION_WORK_MS = 8 * 60 * 60_000;
+export function missionWorkedMs(steps: Array<{ startedAt: string | null; completedAt: string | null }>): number {
+  let total = 0;
+  for (const s of steps) {
+    const a = s.startedAt ? Date.parse(s.startedAt) : NaN; const b = s.completedAt ? Date.parse(s.completedAt) : NaN;
+    if (Number.isFinite(a) && Number.isFinite(b) && b > a) total += b - a;
+  }
+  return total;
+}
 const RESULT_FOR_NEXT_STEP_CHARS = 2_500;
 
 export interface MissionExecutor {
@@ -254,6 +267,7 @@ export class MissionRunner {
       if (this.shuttingDown) return;
       mission = getMission(db, missionId);
       if (mission.cancelRequestedAt) cancelled = true;
+      if (!stopReason && missionWorkedMs(mission.steps) > MISSION_WORK_MS) stopReason = `the mission's steps have worked for more than ${Math.round(MISSION_WORK_MS / 3_600_000)} hours in total, which is the limit for one mission`;
       const todo = batch.map((p) => mission.steps[p.idx]).filter((s) => s.status !== 'succeeded' && s.status !== 'unverified');
       if (cancelled || stopReason) {
         for (const step of todo) updateMissionStep(db, step.id, { status: cancelled ? 'cancelled' : 'skipped', error: cancelled ? 'The mission was cancelled before this step started' : `Not started: ${stopReason}`, completedAt: nowIso() });
