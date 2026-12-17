@@ -472,6 +472,7 @@ export class RuntimeExecutor {
       executor: { execute: (id, options) => this.execute(id, options), cancel: (id) => this.cancel(id) },
       setHandoffFacts: setMissionHandoffFacts,
       isMutatingTool: (name) => this.isMutatingCall(name),
+      cloudOffer: () => (this.cloudCredentials ?? sharedCloudCredentials).offerableModel(),
       ...(this.escalationInventory ? { nextLocalModel: (input) => nextStrongerLocalModel({ installedModels: this.escalationInventory!, ...(this.escalationResidency ? { residentModels: this.escalationResidency } : {}) }, input) } : {}),
       knownToolNames: () => [...new Set([...this.allToolDefinitions().map((t) => t.name), ...(this.governedCapabilities?.definitions().map((d) => d.name) ?? [])])],
       recordExperience: (mission) => {
@@ -3693,7 +3694,7 @@ export class RuntimeExecutor {
     // the user accepted after the local models gave up gets none at all (they were attached for a local model). Only
     // what the user attaches in a chat they started on a cloud model goes out with that message.
     const cloud = isCloudAttemptProvider(context.selectedProvider);
-    const handedOver = cloud && context.modelSelection?.cloudChatSource === 'approved_offer';
+    const handedOver = cloud && (context.modelSelection?.cloudChatSource === 'approved_offer' || context.modelSelection?.cloudChatSource === 'mission_grant');
     const attachments = handedOver ? [] : (context.attachments ?? []);
     const continued = cloud ? [] : this.continuationAttachmentsFor(context, attachments);
     if (handedOver && (context.attachments?.length ?? 0) > 0) {

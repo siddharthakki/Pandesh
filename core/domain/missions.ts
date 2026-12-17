@@ -37,6 +37,8 @@ export interface MissionStepEvidence {
   seconds?: number;
   /** What the step's own tools said they did not establish or left out ("NOT VERIFIED: …", "INCOMPLETE: …"). */
   caveats?: string[];
+  /** Build 334: this step ran on a cloud model, under the person's cloud permission for the mission, after the local models could not finish it. */
+  cloud?: { provider: string; model: string };
 }
 
 export interface MissionArtifact { path: string; bytes: number | null; kind: string; exists: boolean }
@@ -83,6 +85,16 @@ export interface Mission {
   fileGrantFolder: string | null;
   fileGrantExpiresAt: string | null;
   fileGrantRevokedAt: string | null;
+  /**
+   * Build 334: the person's separate, off-by-default yes to ONE free cloud model for a step of this mission that the local
+   * models could not finish. Frozen at approval (approval id, provider, model, expiry); revoked when the mission ends or is
+   * cancelled. Core reads it back from here (liveCloudGrant) before every cloud attempt: no flag a caller sets stands in for it.
+   */
+  cloudGrantApprovalId: string | null;
+  cloudGrantProvider: string | null;
+  cloudGrantModel: string | null;
+  cloudGrantExpiresAt: string | null;
+  cloudGrantRevokedAt: string | null;
   /** How many times Core continued this mission on its own after a restart (bounded by MAX_AUTO_RESUMES). */
   autoResumes: number;
   reportMessageId: string | null;
@@ -122,7 +134,9 @@ function rowToMission(db: CoreDatabase, r: Record<string, unknown>): Mission {
     status: String(r.status) as MissionStatus, workspaceRoot: (r.workspaceRoot as string) ?? null, selectedProvider: (r.selectedProvider as string) ?? null,
     selectedModel: (r.selectedModel as string) ?? null, egressApprovalId: (r.egressApprovalId as string) ?? null,
     fileGrantApprovalId: (r.fileGrantApprovalId as string) ?? null, fileGrantFolder: (r.fileGrantFolder as string) ?? null, fileGrantExpiresAt: (r.fileGrantExpiresAt as string) ?? null,
-    fileGrantRevokedAt: (r.fileGrantRevokedAt as string) ?? null, autoResumes: Number(r.autoResumes ?? 0), reportMessageId: (r.reportMessageId as string) ?? null,
+    fileGrantRevokedAt: (r.fileGrantRevokedAt as string) ?? null,
+    cloudGrantApprovalId: (r.cloudGrantApprovalId as string) ?? null, cloudGrantProvider: (r.cloudGrantProvider as string) ?? null, cloudGrantModel: (r.cloudGrantModel as string) ?? null,
+    cloudGrantExpiresAt: (r.cloudGrantExpiresAt as string) ?? null, cloudGrantRevokedAt: (r.cloudGrantRevokedAt as string) ?? null, autoResumes: Number(r.autoResumes ?? 0), reportMessageId: (r.reportMessageId as string) ?? null,
     resultSummary: (r.resultSummary as string) ?? null, cancelRequestedAt: (r.cancelRequestedAt as string) ?? null,
     createdAt: String(r.createdAt), updatedAt: String(r.updatedAt), completedAt: (r.completedAt as string) ?? null, steps,
   };
@@ -133,6 +147,8 @@ export function createMission(db: CoreDatabase, input: {
   workspaceRoot?: string | null; selectedProvider?: string | null; selectedModel?: string | null; egressApprovalId?: string | null;
   /** The approved card and the real folder it named. Stored only when a person approved that card in the app. */
   fileGrant?: { approvalId: string; folder: string } | null;
+  /** The approved cloud card and the model it named. Stored only when a person approved that card in the app. */
+  cloudGrant?: { approvalId: string; provider: string; model: string } | null;
 }): Mission {
   const objective = input.objective.trim();
   if (objective.length < 8) throw new CoreError('invalid_request', 'a mission needs an objective that says what the result should be');
@@ -148,11 +164,13 @@ export function createMission(db: CoreDatabase, input: {
   const now = nowIso();
   // A file permission needs a person's own approval on record; anything else (Core's automatic approval, an API client) grants nothing.
   const grant = input.fileGrant && path.isAbsolute(input.fileGrant.folder) && approvalDecidedByPerson(db, input.fileGrant.approvalId) ? input.fileGrant : null;
+  const cloud = input.cloudGrant && input.cloudGrant.provider && input.cloudGrant.model && approvalDecidedByPerson(db, input.cloudGrant.approvalId) ? input.cloudGrant : null;
   return db.transaction(() => {
-    db.run(`INSERT INTO missions (id, conversationId, parentAttemptId, clientId, objective, status, workspaceRoot, selectedProvider, selectedModel, egressApprovalId, fileGrantApprovalId, fileGrantFolder, fileGrantExpiresAt, createdAt, updatedAt)
-            VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    db.run(`INSERT INTO missions (id, conversationId, parentAttemptId, clientId, objective, status, workspaceRoot, selectedProvider, selectedModel, egressApprovalId, fileGrantApprovalId, fileGrantFolder, fileGrantExpiresAt, cloudGrantApprovalId, cloudGrantProvider, cloudGrantModel, cloudGrantExpiresAt, createdAt, updatedAt)
+            VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [id, input.conversationId, input.parentAttemptId, input.clientId, objective.slice(0, 2000), input.workspaceRoot ?? null, input.selectedProvider ?? null, input.selectedModel ?? null, input.egressApprovalId ?? null,
-      grant?.approvalId ?? null, grant?.folder ?? null, grant ? new Date(Date.parse(now) + MISSION_FILE_GRANT_HOURS * 3_600_000).toISOString() : null, now, now]);
+      grant?.approvalId ?? null, grant?.folder ?? null, grant ? new Date(Date.parse(now) + MISSION_FILE_GRANT_HOURS * 3_600_000).toISOString() : null,
+      cloud?.approvalId ?? null, cloud?.provider ?? null, cloud?.model ?? null, cloud ? new Date(Date.parse(now) + MISSION_FILE_GRANT_HOURS * 3_600_000).toISOString() : null, now, now]);
     input.steps.forEach((s, idx) => {
       // The first step has nothing to run beside, and a review always waits for the work it checks.
       const parallel = idx > 0 && s.parallel === true && s.kind !== 'review' ? 1 : 0;
@@ -188,7 +206,7 @@ export function updateMission(db: CoreDatabase, id: string, patch: Partial<Pick<
   const args: unknown[] = [nowIso()];
   for (const [k, v] of Object.entries(patch)) { sets.push(`${k} = ?`); args.push(v ?? null); }
   // A mission that reached an end state authorizes nothing any more: its file permission is revoked in the same write.
-  if (patch.status && TERMINAL_MISSION_STATUSES.has(patch.status)) { sets.push('fileGrantRevokedAt = COALESCE(fileGrantRevokedAt, ?)'); args.push(nowIso()); }
+  if (patch.status && TERMINAL_MISSION_STATUSES.has(patch.status)) { const t = nowIso(); sets.push('fileGrantRevokedAt = COALESCE(fileGrantRevokedAt, ?)', 'cloudGrantRevokedAt = COALESCE(cloudGrantRevokedAt, ?)'); args.push(t, t); }
   db.run(`UPDATE missions SET ${sets.join(', ')} WHERE id = ?`, [...args, id]);
   return getMission(db, id);
 }
@@ -234,11 +252,33 @@ export function expireStepApprovals(db: CoreDatabase, step: Pick<MissionStep, 'c
   return n;
 }
 
+/** What a live cloud permission covers: the one provider and model the person saw on the card. */
+export interface CloudGrant { missionId: string; approvalId: string; provider: string; model: string }
+
+/**
+ * The mission's cloud permission, read from the database each time (never from a flag): present on the row, not revoked or
+ * expired, the mission still running, and the card it names approved by a person in the app. Null otherwise.
+ */
+export function liveCloudGrant(db: CoreDatabase, missionId: string, nowMs = Date.now()): CloudGrant | null {
+  const r = db.get<{ status: string; cloudGrantApprovalId: string | null; cloudGrantProvider: string | null; cloudGrantModel: string | null; cloudGrantExpiresAt: string | null; cloudGrantRevokedAt: string | null }>(
+    'SELECT status, cloudGrantApprovalId, cloudGrantProvider, cloudGrantModel, cloudGrantExpiresAt, cloudGrantRevokedAt FROM missions WHERE id = ?', [missionId]);
+  if (!r || r.status !== 'running' || !r.cloudGrantApprovalId || !r.cloudGrantProvider || !r.cloudGrantModel || r.cloudGrantRevokedAt) return null;
+  if (!(Date.parse(r.cloudGrantExpiresAt ?? '') > nowMs)) return null;
+  if (db.get<{ status: string }>('SELECT status FROM approvals WHERE id = ?', [r.cloudGrantApprovalId])?.status !== 'approved' || !approvalDecidedByPerson(db, r.cloudGrantApprovalId)) return null;
+  return { missionId, approvalId: r.cloudGrantApprovalId, provider: r.cloudGrantProvider, model: r.cloudGrantModel };
+}
+
+/** The live cloud permission of the mission that owns this attempt as a step's child, or null (a chat turn, a step without a grant). */
+export function liveCloudGrantForAttempt(db: CoreDatabase, attemptId: string): CloudGrant | null {
+  const row = db.get<{ missionId: string }>('SELECT missionId FROM mission_steps WHERE childAttemptId = ? LIMIT 1', [attemptId]);
+  return row ? liveCloudGrant(db, row.missionId) : null;
+}
+
 /** Marks the mission for cancellation; the runner stops the running step and settles the rest. */
 export function requestMissionCancel(db: CoreDatabase, id: string): Mission {
   const m = getMission(db, id);
   // Cancelling withdraws the file permission at once, also for an interrupted mission that is never continued.
-  db.run('UPDATE missions SET fileGrantRevokedAt = COALESCE(fileGrantRevokedAt, ?) WHERE id = ?', [nowIso(), id]);
+  db.run('UPDATE missions SET fileGrantRevokedAt = COALESCE(fileGrantRevokedAt, ?), cloudGrantRevokedAt = COALESCE(cloudGrantRevokedAt, ?) WHERE id = ?', [nowIso(), nowIso(), id]);
   if (TERMINAL_MISSION_STATUSES.has(m.status) || m.status === 'interrupted') return getMission(db, id);
   return updateMission(db, id, { cancelRequestedAt: nowIso() });
 }

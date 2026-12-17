@@ -690,6 +690,8 @@ export interface RerouteAttemptInput {
   guidance?: string;
   /** The user said yes to running this task on the (free) cloud model: the whole turn may run there. */
   cloudChatApproved?: boolean;
+  /** How cloudChatApproved was given; default 'approved_offer'. 'mission_grant' = a mission's own cloud permission (checked again from the database before anything is sent). */
+  cloudChatSource?: 'approved_offer' | 'mission_grant';
 }
 
 /**
@@ -727,7 +729,7 @@ export function rerouteAttempt(db: CoreDatabase, input: RerouteAttemptInput): At
           selectionReason: `Auto reroute ${input.rerouteIndex}: ${input.reason}`,
           userOverrode: false,
           ...(input.cloudSpend ? { cloudSpend: input.cloudSpend, routingPolicy: 'explicit-cloud' as const } : {}),
-          ...(input.cloudSpend && input.cloudChatApproved ? { cloudChatApproved: true, cloudChatSource: 'approved_offer' as const } : {}),
+          ...(input.cloudSpend && input.cloudChatApproved ? { cloudChatApproved: true, cloudChatSource: input.cloudChatSource ?? ('approved_offer' as const) } : {}),
         } as ModelSelectionEvidence
       : undefined;
     db.run(

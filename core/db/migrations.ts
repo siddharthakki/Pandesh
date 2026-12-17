@@ -1946,6 +1946,14 @@ ALTER TABLE missions ADD COLUMN fileGrantRevokedAt TEXT;
 ALTER TABLE missions ADD COLUMN autoResumes INTEGER NOT NULL DEFAULT 0;
 `;
 
+const MIGRATION_62_MISSION_CLOUD_GRANT = `
+ALTER TABLE missions ADD COLUMN cloudGrantApprovalId TEXT;
+ALTER TABLE missions ADD COLUMN cloudGrantProvider TEXT;
+ALTER TABLE missions ADD COLUMN cloudGrantModel TEXT;
+ALTER TABLE missions ADD COLUMN cloudGrantExpiresAt TEXT;
+ALTER TABLE missions ADD COLUMN cloudGrantRevokedAt TEXT;
+`;
+
 const MIGRATION_53_MISSIONS = `
 CREATE TABLE IF NOT EXISTS missions (
   id TEXT PRIMARY KEY,
@@ -2055,6 +2063,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 59, description: 'Model selection service: default, per-conversation and per-task model rows with a previous-model history (one authority for voice, header, tray, chat, settings)', sql: MIGRATION_59_MODEL_SELECTION },
   { version: 60, description: 'Skill outcome ledger: which skill was used in which attempt and how the turn ended (one row per skill and attempt)', sql: MIGRATION_60_SKILL_USES },
   { version: 61, description: 'Mission file permission: one approval for file work inside the mission folder (approval, frozen folder, expiry, revocation) and a count of automatic resumes after a restart', sql: MIGRATION_61_MISSION_FILE_GRANT },
+  { version: 62, description: 'Mission cloud permission: an owner\'s separate, off-by-default yes to one free cloud model for a mission step the local models could not finish (approval, frozen provider and model, expiry, revocation)', sql: MIGRATION_62_MISSION_CLOUD_GRANT },
 ];
 
 

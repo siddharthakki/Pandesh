@@ -5,6 +5,8 @@
  * the key must have been delivered to Core and the frozen spend policy must prove the model free. No fallback.
  */
 import type { AttemptContextRecord } from '../shared/wireTypes';
+import type { CoreDatabase } from '../db/connection';
+import { liveCloudGrantForAttempt } from '../domain/missions';
 import { ModelBackendError } from './modelBackend';
 import { cloudProviderLabel, refuseCloudProviderBeforeFetch, refuseCloudSpendBeforeFetch } from './attemptModelBackend';
 import { sharedCloudCredentials, type CloudCredentialStore } from './cloudCredentials';
@@ -15,10 +17,10 @@ export interface PiCloudTarget {
   baseUrl: string;
   apiKey: string;
   /** Why this turn may run in the cloud: the user picked it, or approved Pandesh's offer. */
-  why: 'picked_before_chat' | 'approved_offer';
+  why: 'picked_before_chat' | 'approved_offer' | 'mission_grant';
 }
 
-export function resolvePiCloudTarget(input: { provider: string; context?: AttemptContextRecord; credentials?: CloudCredentialStore }): PiCloudTarget {
+export function resolvePiCloudTarget(input: { provider: string; context?: AttemptContextRecord; credentials?: CloudCredentialStore; db?: CoreDatabase }): PiCloudTarget {
   const { provider, context } = input;
   const label = cloudProviderLabel(provider);
   if (!context || context.selectedProvider !== provider) {
@@ -27,6 +29,14 @@ export function resolvePiCloudTarget(input: { provider: string; context?: Attemp
   if (context.modelSelection?.cloudChatApproved !== true) {
     throw new ModelBackendError(`${label} turn refused: you did not choose a cloud model for this chat. Nothing was sent.`, 'cloud_chat_not_approved');
   }
+  // A mission's cloud permission is read from the database, for this attempt, at this moment: a revoked, expired, never-given or
+  // other-model grant refuses, whatever the frozen context says.
+  if (context.modelSelection?.cloudChatSource === 'mission_grant') {
+    const grant = input.db ? liveCloudGrantForAttempt(input.db, context.attemptId) : null;
+    if (!grant || grant.provider !== provider || grant.model !== context.selectedModel) {
+      throw new ModelBackendError(`${label} turn refused: this mission has no live cloud permission for ${context.selectedModel}. Nothing was sent.`, 'cloud_chat_not_approved');
+    }
+  }
   const credential = refuseCloudProviderBeforeFetch(context, input.credentials ?? sharedCloudCredentials, provider);
   refuseCloudSpendBeforeFetch(context);
   return {
@@ -34,7 +44,7 @@ export function resolvePiCloudTarget(input: { provider: string; context?: Attemp
     label,
     baseUrl: credential.baseUrl.replace(/\/$/, ''),
     apiKey: credential.apiKey,
-    why: context.modelSelection?.cloudChatSource === 'approved_offer' ? 'approved_offer' : 'picked_before_chat',
+    why: context.modelSelection?.cloudChatSource === 'mission_grant' ? 'mission_grant' : context.modelSelection?.cloudChatSource === 'approved_offer' ? 'approved_offer' : 'picked_before_chat',
   };
 }
 

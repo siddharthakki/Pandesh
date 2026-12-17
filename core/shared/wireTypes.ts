@@ -607,7 +607,7 @@ export interface ModelSelectionEvidence {
    */
   cloudChatApproved?: boolean;
   /** How `cloudChatApproved` was given. */
-  cloudChatSource?: 'picked_before_chat' | 'approved_offer';
+  cloudChatSource?: 'picked_before_chat' | 'approved_offer' | 'mission_grant';
   /**
    * Other free cloud models the operator's approval also covered, in order, used ONLY when the selected one answers
    * with a rate-limit/quota failure before producing any text. Each is re-checked (approved, keyed, verified free,

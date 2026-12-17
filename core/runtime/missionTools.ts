@@ -18,6 +18,7 @@ import {
   MAX_MISSION_STEPS, MISSION_FILE_GRANT_HOURS, RESUMABLE_MISSION_STATUSES, type Mission, type MissionStepInput,
 } from '../domain/missions';
 import { confinedRunnerFact, missionGrantFolder } from '../domain/permissionModes';
+import { cloudProviderLabel } from './attemptModelBackend';
 
 /**
  * The specialists a mission can use, read from the agent definitions (built-in, overridden or custom): no list is kept
@@ -77,6 +78,12 @@ export interface MissionToolDeps {
    */
   askFiles?: (card: string, folder: string) => Promise<{ ok: true; approvalId: string | null } | { ok: false; text: string }>;
   fileGrantUseful?: (folder: string) => boolean;
+  /**
+   * Build 334: the free cloud model that could be offered right now (key delivered, verified free), or undefined. With none, no cloud
+   * choice is shown. askCloud shows ONE separate card, off unless a person approves it; a refusal or no answer only means no cloud.
+   */
+  cloudOffer?: () => { provider: string; model: string } | undefined;
+  askCloud?: (card: string, offer: { provider: string; model: string }) => Promise<{ ok: true; approvalId: string | null } | { ok: false; text: string }>;
   record: (eventType: string, metadata: Record<string, unknown>) => void;
   /** Tool names that exist in this turn's build, for specialist readiness. */
   knownToolNames?: () => string[];
@@ -303,18 +310,29 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         if (!asked.ok) { dropOwnFolder(); return text(asked.text, true); }
         fileApprovalId = asked.approvalId;
       }
+      // Build 334: a separate, off-by-default choice. Only while a free cloud model is set up right now, it names that model; a decline,
+      // no answer or an error means no cloud permission and the mission starts exactly as before.
+      let cloudGrant: { approvalId: string; provider: string; model: string } | null = null;
+      const cloudOffer = deps.askCloud ? deps.cloudOffer?.() : undefined;
+      if (cloudOffer && deps.askCloud) {
+        try {
+          const asked = await deps.askCloud(`Separate choice (it is off unless you approve this card): if the local models cannot finish a step of this mission, Pandesh may run that ONE step on the free cloud model ${cloudOffer.model} (${cloudProviderLabel(cloudOffer.provider)}).\nWhat goes out is that step's instructions, the earlier steps' results and what its tools return, under the same limits as a chat you run on a cloud model: nothing Pandesh judges private, and never your files, memory, email or calendar as such. The mission's report says which step ran there. The permission ends with the mission. If you decline, nothing ever goes to a cloud model and the mission runs as before.`, cloudOffer);
+          if (asked.ok && asked.approvalId) cloudGrant = { approvalId: asked.approvalId, provider: cloudOffer.provider, model: cloudOffer.model };
+        } catch { cloudGrant = null; }
+      }
       let mission: Mission;
       try {
         mission = createMission(db, {
           conversationId: deps.conversationId, parentAttemptId: deps.attemptId, clientId: deps.clientId, objective, steps,
           workspaceRoot: deps.workspaceRoot ?? ownFolder, selectedProvider: deps.defaults.selectedProvider ?? null, selectedModel: deps.defaults.selectedModel ?? null, egressApprovalId,
           fileGrant: fileApprovalId && grantFolder ? { approvalId: fileApprovalId, folder: grantFolder } : null,
+          cloudGrant,
         });
       } catch (err) {
         dropOwnFolder();
         return text(`NOT DONE (mission refused by Core): ${err instanceof Error ? err.message : String(err)}. Tell the user exactly that.`, true);
       }
-      deps.record('mission_created', { missionId: mission.id, fileGrant: mission.fileGrantApprovalId ? { approvalId: mission.fileGrantApprovalId, folder: mission.fileGrantFolder, expiresAt: mission.fileGrantExpiresAt } : null, steps: mission.steps.map((s) => ({ agent: s.agentId, title: s.title, kind: s.kind })) });
+      deps.record('mission_created', { missionId: mission.id, cloudGrant: mission.cloudGrantApprovalId ? { approvalId: mission.cloudGrantApprovalId, provider: mission.cloudGrantProvider, model: mission.cloudGrantModel } : null, fileGrant: mission.fileGrantApprovalId ? { approvalId: mission.fileGrantApprovalId, folder: mission.fileGrantFolder, expiresAt: mission.fileGrantExpiresAt } : null, steps: mission.steps.map((s) => ({ agent: s.agentId, title: s.title, kind: s.kind })) });
       deps.runner.start(mission.id);
       const plan = mission.steps.map((s) => `${s.idx + 1}. ${usable.get(s.agentId)?.name ?? s.agentId}: ${s.title}`).join('\n');
       return text(`MISSION STARTED in the background (id ${mission.id}).\n${plan}\n${mission.workspaceRoot ? `Working folder (files the mission makes go here): ${mission.workspaceRoot}\n` : ''}\nThe steps run on their own now, one after another. Progress shows on the mission card in this conversation, anything that needs the user's OK appears there, and Core posts a full report here when it ends. Your turn is finished: tell the user in two or three sentences what you started and who does what, and that they can keep talking to you meanwhile. Do not wait for it, do not call mission_manage now, and do not describe any result: none exists yet.`, false,

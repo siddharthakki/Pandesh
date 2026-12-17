@@ -10,6 +10,8 @@
  * Rungs, in the order a cause may use them:
  *   escalate_model     a stronger approved LOCAL model (escalation.ts planEscalation; never cloud: a cloud model stays an
  *                      explicit, separate offer the person accepts)
+ *   escalate_cloud     (Build 334) ONE attempt on the free cloud model the person allowed on this mission's start card, only after the
+ *                      stronger local models are used up; offered by the runner only while that permission is live
  *   retry_alternative  the same step again with Core's own account of what failed and an instruction to use a different
  *                      method or say plainly why none exists
  *   reset_context      the same step again from a fresh child attempt with a much shorter hand-off (a full window is a
@@ -23,7 +25,7 @@
  */
 import { recoveryFor, type TurnFailureCause } from './routing/failureCause';
 
-export type StepRung = 'escalate_model' | 'retry_alternative' | 'reset_context' | 'wait_retry';
+export type StepRung = 'escalate_model' | 'escalate_cloud' | 'retry_alternative' | 'reset_context' | 'wait_retry';
 
 export type StepRecoveryPlan =
   | { kind: 'rung'; rung: StepRung; reason: string }
@@ -37,6 +39,8 @@ export interface StepRecoveryState {
 export interface StepRecoveryContext {
   /** True when planEscalation found a stronger approved local model that has not tried this step. */
   strongerLocalModelAvailable: boolean;
+  /** Build 334: the mission holds a live cloud permission, the model is still offerable, the step's content may leave the PC, and the local models are used up. */
+  cloudModelAvailable?: boolean;
   /** The person picked the model for the mission: a capability failure never swaps it silently. */
   explicitSelection?: boolean;
 }
@@ -52,7 +56,7 @@ export function rungsFor(cause: TurnFailureCause, ctx: StepRecoveryContext): Ste
     case 'tool_selection_error':
     case 'model_output_failure':
     case 'capability_missing':
-      return [...(ctx.strongerLocalModelAvailable && !ctx.explicitSelection ? (['escalate_model'] as StepRung[]) : []), 'retry_alternative', 'reset_context'];
+      return [...(ctx.strongerLocalModelAvailable && !ctx.explicitSelection ? (['escalate_model'] as StepRung[]) : []), ...(ctx.cloudModelAvailable && !ctx.strongerLocalModelAvailable && !ctx.explicitSelection ? (['escalate_cloud'] as StepRung[]) : []), 'retry_alternative', 'reset_context'];
     case 'tool_execution_failure':
       return ['retry_alternative'];
     case 'context_exhausted':
@@ -83,6 +87,8 @@ export interface StepRetryChange {
   lesson?: string;
   /** A stronger local model for the child attempt. */
   model?: string;
+  /** Build 334: run the next attempt on the mission's permitted cloud model (the runner supplies the provider and model). */
+  cloud?: boolean;
   /** Hand over only a short summary of earlier steps. */
   compactContext?: boolean;
   /** Wait this long first. */
@@ -94,6 +100,8 @@ export function retryChangeFor(rung: StepRung, failure: { cause: TurnFailureCaus
   switch (rung) {
     case 'escalate_model':
       return { model, lesson: `RECOVERY (from Pandesh Core): the previous attempt of this step did not finish${what ? ` (${what})` : ''}. You are a stronger model taking it over: do only what is still missing and say exactly what now exists.` };
+    case 'escalate_cloud':
+      return { cloud: true, lesson: `RECOVERY (from Pandesh Core): the previous attempt of this step did not finish${what ? ` (${what})` : ''}. You are a cloud model taking it over because the owner allowed that for this mission. You see only this step's brief and the earlier steps' results: do only what is still missing and say exactly what now exists.` };
     case 'retry_alternative':
       return { lesson: `RECOVERY (from Pandesh Core): the previous attempt of this step failed${what ? `: ${what}` : ''}. Do NOT repeat the same call or approach. Use a different tool, path or method; if there is genuinely none, say plainly what is impossible and why instead of claiming success.` };
     case 'reset_context':

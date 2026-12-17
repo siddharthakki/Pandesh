@@ -1705,7 +1705,7 @@ export class PiAgentEngine implements EngineAdapter {
     // /v1 inherits the machine-wide OLLAMA_CONTEXT_LENGTH, which spilled gemma4 out of VRAM at 64K.
     // A cloud turn: refused before anything is sent unless the key is delivered and the frozen policy proves it free.
     const cloudTarget = ctx.provider && ctx.provider !== 'ollama'
-      ? resolvePiCloudTarget({ provider: ctx.provider, context: ctx.cloud?.context, credentials: ctx.cloud?.credentials })
+      ? resolvePiCloudTarget({ provider: ctx.provider, context: ctx.cloud?.context, credentials: ctx.cloud?.credentials, db })
       : null;
     // Build 249: a local model on another engine (`llama-swap#qwen-3b`, `localai#x`) runs over that engine's own
     // OpenAI-compatible API; a bare id stays on Ollama exactly as before. An engine that is not configured fails here.
@@ -6218,6 +6218,13 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
           },
           askFiles: async (cardText, folder) => {
             const decision = await requestToolApproval({ toolName: 'mission_start', cardText, workspaceRoot: folder });
+            if (decision.outcome !== 'approved') return { ok: false, text: describeUnansweredApproval(decision) };
+            return { ok: true, approvalId: decision.approvalId ?? null };
+          },
+          // Build 334: the free cloud model that is set up right now, and its own card (always asked of the person, never covered by a standing authorization).
+          cloudOffer: () => sharedCloudCredentials.offerableModel(),
+          askCloud: async (cardText) => {
+            const decision = await requestToolApproval({ toolName: 'mission_cloud_grant', alwaysAsk: true, cardText }, 2 * 60_000);
             if (decision.outcome !== 'approved') return { ok: false, text: describeUnansweredApproval(decision) };
             return { ok: true, approvalId: decision.approvalId ?? null };
           },
