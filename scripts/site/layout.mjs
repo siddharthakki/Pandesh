@@ -6,7 +6,7 @@ export const REPO = 'https://github.com/siddharthakki/Pandesh';
 export const DL = REPO + '/releases/latest';
 
 // Every generated page outside /showcase/, for the nav-independent sitemap.
-export const PAGES = ['benchmarks/', 'install/', 'compare/', 'skydive-alternative/', 'windows-ai-agent/', 'local-ai-assistant/', 'jarvis-ai-assistant/'];
+export const PAGES = ['benchmarks/', 'install/', 'compare/', 'community/', 'press/', 'skydive-alternative/', 'windows-ai-agent/', 'local-ai-assistant/', 'jarvis-ai-assistant/'];
 
 export const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 export const speedText = (c) => c.cut ? 'waits cut' : c.speed === 1 ? 'real time' : `sped up ${c.speed}×`;
@@ -48,7 +48,7 @@ ${extra}</head>
 <a class="skip" href="#main">Skip to content</a>
 <header class="nav"><div class="wrap">
  <a class="brand" href="${rel}"><img src="${rel}brand/pandesh-icon-small.svg" width="30" height="30" alt="">Pandesh</a>
- <nav aria-label="Main"><ul><li><a href="${rel}showcase/">Showcase</a></li><li><a href="${rel}benchmarks/">Benchmarks</a></li><li><a href="${rel}compare/">Compare</a></li><li><a href="${rel}install/">Install</a></li><li><a href="${REPO}">GitHub</a></li></ul></nav>
+ <nav aria-label="Main"><ul><li><a href="${rel}showcase/">Showcase</a></li><li><a href="${rel}benchmarks/">Benchmarks</a></li><li><a href="${rel}compare/">Compare</a></li><li><a href="${rel}install/">Install</a></li><li><a href="${rel}community/">Community</a></li><li><a href="${REPO}">GitHub</a></li></ul></nav>
  <a class="btn primary sm" href="${DL}">Download</a>
 </div></header>
 `;
@@ -57,7 +57,7 @@ ${extra}</head>
 export function foot(rel) {
   return `<footer><div class="wrap">
  <p>Pandesh is an independent open-source project under the <a href="${REPO}/blob/main/LICENSE">MIT license</a>. It is not affiliated with OpenAI, Google, Anthropic or any other company named on this site. Every recording comes from <a href="${REPO}/blob/main/docs/media/README.md">docs/media</a>, with how it was made.</p>
- <p><a href="${rel}">Home</a> &nbsp; <a href="${rel}showcase/">Showcase</a> &nbsp; <a href="${rel}benchmarks/">Benchmarks</a> &nbsp; <a href="${rel}compare/">Compare</a> &nbsp; <a href="${rel}install/">Install</a> &nbsp; <a href="${REPO}">Source</a></p>
+ <p><a href="${rel}">Home</a> &nbsp; <a href="${rel}showcase/">Showcase</a> &nbsp; <a href="${rel}benchmarks/">Benchmarks</a> &nbsp; <a href="${rel}compare/">Compare</a> &nbsp; <a href="${rel}install/">Install</a> &nbsp; <a href="${rel}community/">Community</a> &nbsp; <a href="${rel}press/">Press kit</a> &nbsp; <a href="${REPO}">Source</a></p>
 </div></footer>
 </body>
 </html>
