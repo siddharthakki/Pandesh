@@ -84,6 +84,8 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   'write_file',
   // Spell Forge: a real run moves or copies files (it asks first, with the planned moves on the card).
   'cast_spell',
+  // Fusion: a link replaces the rows of the table it feeds (it asks first).
+  'connect_apps',
   // A declined rename or an app that did not start is a refused action, not a conversation.
   'move_file',
   'copy_file',

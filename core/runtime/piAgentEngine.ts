@@ -126,6 +126,8 @@ import { PERSONAL_APP_DESCRIPTION } from './personalAppTool';
 import { castSpell, forgeSpell, getSpell, previewSpell, rehearseSpell } from './spellForge';
 import { FORGE_SPELL_DESCRIPTION } from './spellForgeTool';
 import { proveClaims, validateClaims } from './proofVision';
+import { createLink, listLinks as listFusionLinks, propagate as propagateFusion } from './fusion';
+import { getApp as getPersonalApp } from './personalApps';
 import { rowCounts } from '../shared/appSpec';
 import { buildDailyBriefing, renderDailyBriefing } from './dailyBriefing';
 import {
@@ -3431,6 +3433,34 @@ export class PiAgentEngine implements EngineAdapter {
             content: [{ type: 'text', text: `Spell "${forged.record.title}" version ${forged.version.version} stored as INACTIVE and rehearsed on copies of the examples (${r.rehearsal.ok ? 'PASSED' : 'FAILED'}).\nPlanned on the example copy:\n${r.rehearsal.preview.slice(0, 20).join('\n')}\nChecks:\n${lines}\n${r.rehearsal.ok ? 'Tell the user it passed and that THEY activate it in the Spells window; you cannot activate it.' : `Tell the user it failed (${failed.map((c) => c.name).join(', ')}); fix the spec and forge again.`}` }],
             details: { spellId: forged.record.id, version: forged.version.version, rehearsalOk: r.rehearsal.ok, activity: { kind: 'tool', title: `Rehearsed spell ${forged.record.title} v${forged.version.version}`.slice(0, 120), spell: { spellId: forged.record.id, title: forged.record.title } } },
           };
+        },
+      },
+      {
+        name: 'connect_apps',
+        label: 'connect_apps',
+        description: 'Connect two of the person\'s personal apps: rows of a source table (optionally only where a column equals a value) FEED a table of another app, mapped column by column (destination column -> source column; computed source columns allowed). The link owns the destination table and replaces its rows whenever the source changes; downstream apps update in order, loops are refused, values are checked against the destination\'s column types. Asks the person first. Use app ids from create_personal_app.',
+        parameters: {
+          type: 'object',
+          properties: {
+            label: { type: 'string' },
+            from: { type: 'object', description: '{ appId, table, where?: { column, equals } }' },
+            to: { type: 'object', description: '{ appId, table }' },
+            map: { type: 'object', description: '{ destinationColumn: sourceColumn, ... }' },
+          },
+          required: ['from', 'to', 'map'],
+        },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: Pandesh\'s data folder is not available in this run.' }], isError: true };
+          const src = getPersonalApp(ctx.dataDir, String(args?.from?.appId ?? '')); const dst = getPersonalApp(ctx.dataDir, String(args?.to?.appId ?? ''));
+          if (!src || !dst) return { content: [{ type: 'text', text: 'NOT DONE: from.appId and to.appId must be ids of existing personal apps.' }], isError: true };
+          const existing = dst.data[String(args?.to?.table ?? '')]?.length ?? 0;
+          const decision = await requestToolApproval({ toolName: 'connect_apps', cardText: `Connect "${src.spec.title}" (${String(args?.from?.table ?? '')}) to feed "${dst.spec.title}" (${String(args?.to?.table ?? '')})${existing ? `: its ${existing} current row(s) will be replaced and kept in step with the source` : ''}.` });
+          if (decision.outcome !== 'approved') return { content: [{ type: 'text', text: describeUnansweredApproval(decision) }], isError: true };
+          const r = createLink(ctx.dataDir, args ?? {});
+          if (!r.ok) return { content: [{ type: 'text', text: `NOT DONE: the link was not made.\n- ${r.errors.join('\n- ')}` }], isError: true };
+          const fused = propagateFusion(ctx.dataDir, r.link.from.appId);
+          const mine = fused.find((f) => f.linkId === r.link.id);
+          return { content: [{ type: 'text', text: `${mine?.ok === false ? 'NOT DONE' : 'Linked'}: "${r.link.label}". ${mine?.message ?? 'nothing to feed yet'}. ${listFusionLinks(ctx.dataDir).length} link(s) in total. Editing the source now updates the destination by itself.` }], ...(mine?.ok === false ? { isError: true } : {}), details: { linkId: r.link.id, activity: { kind: 'tool', title: `Linked ${r.link.label}`.slice(0, 120), personalApp: { appId: dst.id, title: dst.spec.title } } } };
         },
       },
       {

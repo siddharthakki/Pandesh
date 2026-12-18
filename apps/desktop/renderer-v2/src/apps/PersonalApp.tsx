@@ -80,9 +80,35 @@ export function PersonalApp({ appId }: { appId: string }) {
         <span className="papp-state" role="status" aria-live="polite">{saving ? 'Saving…' : 'Saved'}</span>
       </div>
       {notice && <div className={`papp-notice ${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}>{notice.text}<button type="button" aria-label="Dismiss" onClick={() => setNotice(null)}>{'✕'}</button></div>}
+      <FusionLinks appId={appId} revision={app.revision} />
       <div className="papp-views">
         {app.spec.views.map((view, i) => <ViewBlock key={`${i}-${resetKey}`} index={i} view={view} spec={app.spec} data={app.data} save={save} />)}
       </div>
+    </div>
+  );
+}
+
+/** Fusion (core/runtime/fusion.ts): which tables of this app are fed by another app, and which apps this one feeds. */
+interface FusionLink { id: string; label: string; from: { appId: string; table: string }; to: { appId: string; table: string }; lastResult: string | null }
+function FusionLinks({ appId, revision }: { appId: string; revision: number }) {
+  const [links, setLinks] = useState<FusionLink[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { void (async () => { try { const r = await api.panelCall?.('fusion', 'list') as { links: FusionLink[] } | undefined; setLinks(r?.links ?? []); } catch (e) { setErr(errorText(e)); } })(); }, [appId, revision]);
+  const mine = links.filter((l) => l.from.appId === appId || l.to.appId === appId);
+  if (mine.length === 0 && !err) return null;
+  return (
+    <div className="papp-notice info" role="status">
+      {err ? <span>{err}</span> : (
+        <ul className="spell-list">
+          {mine.map((l) => (
+            <li key={l.id}>
+              {l.to.appId === appId ? <>Table <strong>{l.to.table}</strong> is fed by link “{l.label}” (edits there are replaced when the source changes)</> : <>Feeds link “{l.label}” from table <strong>{l.from.table}</strong></>}
+              {l.lastResult ? <span className="papp-muted"> · {l.lastResult}</span> : null}{' '}
+              <button type="button" className="papp-btn" onClick={() => { void (async () => { try { const r = await api.panelCall?.('fusion', 'unlink', { id: l.id }) as { links: FusionLink[] }; setLinks(r?.links ?? []); } catch (e) { setErr(errorText(e)); } })(); }}>Unlink</button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

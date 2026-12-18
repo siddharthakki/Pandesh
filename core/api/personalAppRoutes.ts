@@ -5,6 +5,7 @@
  */
 import { CoreError } from '../domain/errors';
 import { deleteApp, getApp, listApps, updateRows } from '../runtime/personalApps';
+import { createLink, listLinks, propagate, unlink } from '../runtime/fusion';
 import type { ApiContext, ApiResult } from './context';
 import type { Router } from './router';
 
@@ -27,10 +28,23 @@ export function registerPersonalAppRoutes(router: Router<ApiContext, ApiResult>,
     requireHost(ctx);
     const b = bodyOf(ctx);
     const r = updateRows(dir(), match.params.id, typeof b.table === 'string' ? b.table : '', b.rows, b.expectedRevision);
-    if (r.ok) return { status: 200, body: r.value };
+    // Fusion: the apps this one feeds are brought up to date now, in dependency order (no model involved).
+    if (r.ok) { const fused = propagate(dir(), match.params.id); return { status: 200, body: fused.length ? { ...r.value, fused } : r.value }; }
     if (r.code === 'not_found') throw new CoreError('not_found', r.message);
     if (r.code === 'stale_revision') throw new CoreError('revision_mismatch', r.message, { reason: 'stale_revision', current: r.current });
     throw new CoreError('invalid_request', r.message, { errors: r.errors });
+  });
+  router.get('/v1/fusion/links', (ctx) => { requireHost(ctx); return { status: 200, body: { links: listLinks(dir()) } }; });
+  router.post('/v1/fusion/links', (ctx) => {
+    requireHost(ctx);
+    const r = createLink(dir(), bodyOf(ctx) as any);
+    if (!r.ok) throw new CoreError('invalid_request', 'That link cannot be made.', { errors: r.errors });
+    return { status: 200, body: { link: r.link, fused: propagate(dir(), r.link.from.appId), links: listLinks(dir()) } };
+  });
+  router.delete('/v1/fusion/links/:id', (ctx, match) => {
+    requireHost(ctx);
+    if (!unlink(dir(), match.params.id)) throw new CoreError('not_found', 'That link does not exist.');
+    return { status: 200, body: { links: listLinks(dir()) } };
   });
   router.delete('/v1/apps/:id', (ctx, match) => {
     requireHost(ctx);

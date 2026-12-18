@@ -371,7 +371,7 @@ export interface DesktopApi {
   spellCall?(action: 'list' | 'get' | 'activate' | 'deactivate' | 'preview' | 'run' | 'undo', args?: Record<string, unknown>): Promise<unknown>;
   spellPickFolder?(): Promise<string | null>;
   capsuleOpenPanel?(panel: 'spells' | 'proofs' | 'watches'): Promise<string | null>;
-  panelCall?(area: 'proofs' | 'watches', action: string, args?: Record<string, unknown>): Promise<unknown>;
+  panelCall?(area: 'proofs' | 'watches' | 'fusion', action: string, args?: Record<string, unknown>): Promise<unknown>;
   appsList?(): Promise<{ apps: Array<{ id: string; title: string; updatedAt: string; revision: number }> }>;
   appGet?(appId: string): Promise<PersonalAppRecord>;
   appUpdateRows?(appId: string, table: string, rows: unknown[], expectedRevision: number): Promise<AppUpdateResult>;

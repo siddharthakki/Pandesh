@@ -3963,11 +3963,16 @@ export class DesktopSession {
    * the host's own folder picker (main.ts). A refused activation or a halted run is a plain result for the page to show.
    */
   /** Proofs and Watches from their panel capsules: fixed actions, ids checked here; folders come only from the host picker. */
-  async panelCall(area: 'proofs' | 'watches', action: string, args: Record<string, unknown>): Promise<unknown> {
+  async panelCall(area: 'proofs' | 'watches' | 'fusion', action: string, args: Record<string, unknown>): Promise<unknown> {
     const c = this.requireClient();
     const enc = (s: string) => encodeURIComponent(s);
     const id = typeof args.id === 'string' && /^(?:proof|watch)_[a-z0-9-]{1,40}$/.test(args.id) ? args.id : null;
     try {
+      if (area === 'fusion') {
+        if (action === 'list') return await c.panelRequest('fusion', '/links');
+        if (action === 'unlink' && typeof args.id === 'string' && /^link_[a-z0-9-]{1,40}$/.test(args.id)) return await c.panelRequest('fusion', `/links/${enc(args.id)}`, undefined, 'DELETE');
+        throw new Error('unknown action');
+      }
       if (area === 'proofs') {
         if (action === 'list') return await c.panelRequest('proofs', '');
         if (!id) throw new Error('not a proof id');

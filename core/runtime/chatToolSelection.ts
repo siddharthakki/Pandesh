@@ -57,7 +57,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   projects: {
     short: 'projects, tasks and Google Tasks',
-    purpose: "Pandesh's Projects workspace and Google Tasks: create a project with tasks, list saved projects, list, add and complete Google Tasks; make a small tracker app (create_personal_app: tables, forms, totals, opened in its own window)",
+    purpose: "Pandesh's Projects workspace and Google Tasks: create a project with tasks, list saved projects, list, add and complete Google Tasks; make a small tracker app (create_personal_app: tables, forms, totals, opened in its own window); connect one app's table to feed another's (connect_apps: typed, updates downstream when the source changes)",
     // F13e: "current project tasks" did not offer list_projects, and the model went through the folder running tests.
     // Personal Context mission: task wording (TSK-001..025) — create/add/mark/move/rename/reopen a task, deadlines, overdue.
     pattern: new RegExp(/\b(?:google tasks?|tasks?|to-?dos?|checklist|overdue|deadlines?|due (?:today|tomorrow|this week|next week|on|by))\b|\b(?:create|new|add|start|set up|make)\b[^.]{0,40}\bprojects?\b|\bprojects?\s+(?:workspace|named|called|with|tasks?|status|list)\b|\b(?:my|saved|list|show|current|open|active|all)\s+projects\b|\bprojects workspace\b|\b(?:current|open|pending)\s+(?:project\s+)?tasks\b/i.source + '|' + /\b(?:(?:make|build|create|set up|start)\s+(?:me\s+)?(?:an?\s+|my\s+)?(?:small\s+|simple\s+|little\s+)?(?:app|tracker)|(?:app|tracker)\s+(?:to|for)\s+(?:track|keep|manage|record|log)|(?:tournament|league|fixtures?|standings|scoreboard|expense (?:tracker|log)|budget tracker))\b/i.source, 'i'),
@@ -291,7 +291,7 @@ export const NATIVE_GROUP: Record<string, string> = {
   dev_stories_plan: 'dev_stories', dev_stories_dispatch: 'dev_stories', dev_story_reassign: 'dev_stories',
   dev_story_approve_review: 'dev_stories', dev_stories_stop_all: 'dev_stories', dev_story_retry: 'dev_stories', dev_stories_status: 'dev_stories',
   create_reminder: 'reminders', list_reminders: 'reminders', dismiss_reminder: 'reminders', create_note: 'reminders',
-  create_personal_app: 'projects',
+  create_personal_app: 'projects', connect_apps: 'projects',
   forge_spell: 'files_more', preview_spell: 'files_more', cast_spell: 'files_more',
   prove_figures: 'documents',
   create_commitment: 'scheduling', list_commitments: 'scheduling', update_commitment: 'scheduling',

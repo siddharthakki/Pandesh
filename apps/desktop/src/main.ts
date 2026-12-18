@@ -2060,7 +2060,9 @@ function registerIpc(): void {
     try { return await capsules.openPanel(panel); } catch (err) { hostLog(`panel capsule: ${(err as Error).message}`); return null; }
   });
   ipcMain.handle(DESKTOP_CHANNELS.panelCall, async (event, area: unknown, action: unknown, args: unknown) => {
-    if (!session || (area !== 'proofs' && area !== 'watches') || panelOf(event) !== area) throw new Error('only that panel can do this');
+    // Fusion links are shown (and unlinked) in an app capsule; proofs and watches only in their own panel capsule.
+    const fromAppCapsule = (() => { const id = capsules?.idForSender(event.sender); return Boolean(id && capsules?.view(id)?.appId); })();
+    if (!session || !((area === 'proofs' || area === 'watches') ? panelOf(event) === area : area === 'fusion' && fromAppCapsule)) throw new Error('only that panel can do this');
     const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
     if (a.folder !== undefined && (typeof a.folder !== 'string' || !pickedSpellFolders.has(path.resolve(a.folder).toLowerCase()))) throw new Error('pick the folder with the folder button');
     return session.panelCall(area, String(action ?? ''), a);
