@@ -102,3 +102,32 @@ export async function readAvatar(id: unknown, root = avatarRoot(), purpose: unkn
 export async function hasCompanionAvatar(root = avatarRoot()): Promise<boolean> {
   return best(await scan(root), 'companion').has('21');
 }
+
+/** A role portrait (Living Desktop capsules): `Pandesh-NN-portrait.png`, cropped from the owner's kit sheet, kept private. */
+const PORTRAIT_FILE = /^Pandesh-(\d{2})-portrait\.png$/i;
+export const MAX_PORTRAIT_BYTES = 512 * 1024;
+const portraitCache = new Map<string, string | null>();
+/** The portrait as a data URL, or null. Only lineup-named PNG files under the avatar folder are ever read. */
+export async function readPortrait(id: unknown, root = avatarRoot()): Promise<string | null> {
+  if (typeof id !== 'string' || !/^(?:2\d|30)$/.test(id)) return null;
+  if (portraitCache.has(id)) return portraitCache.get(id)!;
+  let hit: string | null = null;
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (hit) return;
+    let entries: fs.Dirent[];
+    try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory() && !e.isSymbolicLink()) { if (depth < MAX_DEPTH) await walk(full, depth + 1); continue; }
+      const m = PORTRAIT_FILE.exec(e.name);
+      if (e.isFile() && m && m[1] === id) { hit = full; return; }
+    }
+  };
+  await walk(root, 0);
+  let url: string | null = null;
+  if (hit) {
+    try { const st = await fs.promises.stat(hit); if (st.size > 0 && st.size <= MAX_PORTRAIT_BYTES) url = `data:image/png;base64,${(await fs.promises.readFile(hit)).toString('base64')}`; } catch { url = null; }
+  }
+  portraitCache.set(id, url);
+  return url;
+}

@@ -48,7 +48,7 @@ import { CredentialVault, defaultCredentialBackend } from './host/credentialVaul
 import { tryElectronSecretBox } from './host/openRouterCredential';
 import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
 import { trustedIpcSender } from './host/ipcSenderGuard';
-import { hasCompanionAvatar, listAvatars, readAvatar } from './host/avatarLibrary';
+import { hasCompanionAvatar, listAvatars, readAvatar, readPortrait } from './host/avatarLibrary';
 import { DesktopCompanion } from './host/companionWindow';
 import { CapsuleWindows } from './host/capsuleWindows';
 import { CAPSULE_APP_ID, CAPSULE_CONVERSATION_ID } from './host/capsuleStore';
@@ -2448,6 +2448,7 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.startUpdate, (_event, testPackagePath?: string) => startUpdate(testPackagePath));
   // The panda avatars live in the owner's private folder (PANDESH_AVATAR_DIR); only lineup-named GLB files are read.
   ipcMain.handle(DESKTOP_CHANNELS.listAvatars, () => listAvatars());
+  ipcMain.handle(DESKTOP_CHANNELS.loadPortrait, (_event, id: unknown) => readPortrait(id));
   ipcMain.handle(DESKTOP_CHANNELS.loadAvatar, (_event, id: unknown, purpose?: unknown) => readAvatar(id, undefined, purpose));
   // A window's voice state, passed on so the desktop panda shows listening and speaking (it carries no audio or text).
   const VOICE_STATES = new Set(['idle', 'listening', 'transcribing', 'speaking', 'interrupted', 'error']);

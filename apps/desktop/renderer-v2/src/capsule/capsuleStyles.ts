@@ -19,6 +19,26 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0b0f14}
 .pcap-body > *{flex:1;min-height:0}
 .pcap-pill{display:flex;align-items:center;gap:8px;height:52px;box-sizing:border-box;padding:0 8px 0 14px;background:#0b0f14;color:#e8eef5;border:1px solid rgba(140,200,255,.28);border-radius:26px;-webkit-app-region:drag;user-select:none;cursor:grab;font:600 13px 'Segoe UI',system-ui,sans-serif;outline-offset:-3px}
 .pcap-pill .pcap-title{font-weight:600}
+.pcap.glow{border:1px solid rgba(45,212,191,.55);box-shadow:inset 0 0 0 1px rgba(45,212,191,.12),inset 0 0 28px rgba(45,212,191,.10);background:radial-gradient(120% 60% at 0% 0%,rgba(20,90,90,.22),transparent 60%),var(--canvas,#0b0f14)}
+.pcap.glow.working{border-color:rgba(56,189,248,.7)}
+.pcap.glow.needs{border-color:rgba(251,191,36,.75)}
+.pcap.glow.failed{border-color:rgba(248,113,113,.7)}
+.pcap-face{width:40px;height:40px;border-radius:50%;object-fit:cover;border:1px solid rgba(45,212,191,.6);box-shadow:0 0 12px rgba(45,212,191,.35);flex:none;-webkit-app-region:no-drag}
+.pcap-face.small{width:30px;height:30px}
+.pcap-titles{display:flex;flex-direction:column;flex:1;min-width:0;line-height:1.25}
+.pcap-brand{font:700 10px/1.2 "Segoe UI",system-ui,sans-serif;letter-spacing:.14em;color:#5eead4;text-transform:uppercase}
+.pcap-chip.done{color:#86efac;border-color:rgba(134,239,172,.45)}
+.pcap-chip.working{color:#7dd3fc;border-color:rgba(125,211,252,.5)}
+.pcap-chip.needs{color:#fcd34d;border-color:rgba(252,211,77,.55)}
+.pcap-chip.failed{color:#fca5a5;border-color:rgba(252,165,165,.5)}
+.pcap-plan{padding:6px 12px 8px;border-bottom:1px solid rgba(45,212,191,.18);font:13px "Segoe UI",system-ui,sans-serif}
+.pcap-plan-toggle{background:none;border:0;color:#99f6e4;font:600 12px "Segoe UI",system-ui,sans-serif;cursor:pointer;padding:2px 0}
+.pcap-plan ol{list-style:none;margin:4px 0 0;padding:0;max-height:140px;overflow:auto}
+.pcap-plan li{padding:2px 0;color:#c9d6e3}
+.pcap-plan li.completed{color:#86efac}
+.pcap-plan li.in_progress{color:#7dd3fc;font-weight:600}
+.pcap-bar{display:inline-block;width:46px;height:5px;border-radius:3px;background:rgba(255,255,255,.12);overflow:hidden;flex:none}
+.pcap-bar>span{display:block;height:100%;background:linear-gradient(90deg,#2dd4bf,#38bdf8)}
 .pcap-pill .pcap-word{font:600 10px/1 'Segoe UI',system-ui,sans-serif;letter-spacing:.1em;text-transform:uppercase;color:#9fb3c8;white-space:nowrap}
 .pcap-pill button,.pcap-head button{background:transparent;color:inherit;border:0;border-radius:8px;width:30px;height:30px;font-size:15px;cursor:pointer}
 .pcap-pill button:hover,.pcap-head button:hover{background:rgba(255,255,255,.1)}

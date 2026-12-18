@@ -363,3 +363,28 @@ describe('Spells capsule (Spell Forge)', () => {
     expect(main).toContain("if (typeof a[k] !== 'string' || !pickedSpellFolders.has(path.resolve(a[k] as string).toLowerCase())) throw new Error('pick the folder with the folder button');");
   });
 });
+
+describe('Living Desktop roles and progress (owner vision 2026-12-18)', () => {
+  it('picks the role panda from the tools the run used, then the kind and title', async () => {
+    const { capsuleRole, planProgress } = await import('../renderer-v2/src/capsule/capsuleModel');
+    expect(capsuleRole({ tools: ['web_research', 'web_research', 'write_file'] })).toEqual({ panda: '26', role: 'Research' });
+    expect(capsuleRole({ tools: ['write_file', 'run_command', 'web_research'] })).toEqual({ panda: '22', role: 'Engineer' });
+    expect(capsuleRole({ tools: ['calendar_create_event'] }).panda).toBe('30');
+    expect(capsuleRole({ title: 'Plan our Bali trip' })).toEqual({ panda: '24', role: 'Travel' });
+    expect(capsuleRole({ panel: 'spells' }).panda).toBe('25');
+    expect(capsuleRole({ title: 'Hello' })).toEqual({ panda: '21', role: 'Pandesh' });
+    expect(planProgress([{ status: 'completed' }, { status: 'in_progress' }, { status: 'pending' }])).toEqual({ done: 1, total: 3 });
+    expect(planProgress([])).toBeNull();
+  });
+  it('reads only lineup-named portraits from the avatar folder', async () => {
+    const { readPortrait } = await import('../src/host/avatarLibrary');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portraits-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'kit', 'portraits'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'kit', 'portraits', 'Pandesh-26-portrait.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      expect(await readPortrait('26', dir)).toBe('data:image/png;base64,iVBORw==');
+      expect(await readPortrait('../26', dir)).toBeNull();
+      expect(await readPortrait('99', dir)).toBeNull();
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});

@@ -292,6 +292,7 @@ export const DESKTOP_CHANNELS = {
   spellPickFolder: 'desktop:spellPickFolder',
   capsuleOpenPanel: 'desktop:capsuleOpenPanel',
   panelCall: 'desktop:panelCall',
+  loadPortrait: 'desktop:loadPortrait',
   appsList: 'desktop:appsList',
   appGet: 'desktop:appGet',
   appUpdateRows: 'desktop:appUpdateRows',

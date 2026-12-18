@@ -391,6 +391,8 @@ const desktopApi = {
   /** Spell Forge (owner side): one fixed set of actions, checked again by the host. */
   spellCall: (action: 'list' | 'get' | 'activate' | 'deactivate' | 'preview' | 'run' | 'undo', args: Record<string, unknown> = {}): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.spellCall, action, args),
   spellPickFolder: (): Promise<string | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.spellPickFolder),
+  /** A role panda's portrait (data URL) for a task window; only lineup ids 21-30. */
+  loadPortrait: (id: string): Promise<string | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.loadPortrait, id),
   capsuleOpenPanel: (panel: 'spells' | 'proofs' | 'watches'): Promise<string | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleOpenPanel, panel),
   /** Proofs and Watches (owner side): one fixed set of actions per area, checked again by the host. */
   panelCall: (area: 'proofs' | 'watches' | 'fusion', action: string, args: Record<string, unknown> = {}): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.panelCall, area, action, args),

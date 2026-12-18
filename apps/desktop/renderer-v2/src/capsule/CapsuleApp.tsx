@@ -13,7 +13,7 @@ import { SpellsPanel } from '../apps/SpellsPanel';
 import { ProofsPanel } from '../apps/ProofsPanel';
 import { WatchesPanel } from '../apps/WatchesPanel';
 import { useRuns } from '../runStore';
-import { CAPSULE_STATE_WORD, capsuleState, capsuleTitle, chipLabel, chipNote } from './capsuleModel';
+import { CAPSULE_STATE_WORD, capsuleRole, capsuleState, capsuleTitle, chipLabel, chipNote, planProgress } from './capsuleModel';
 import { selectionPrefix } from '../../../../../core/shared/selectionRef';
 
 const capsuleId = new URLSearchParams(location.search).get('capsule') ?? '';
@@ -22,7 +22,7 @@ const OWN_KEY = `pandesh.workspace.${WORKSPACE}.conversation`;
 
 export function CapsuleApp() {
   const { snapshot, error, refresh } = useSnapshot();
-  useRuns();
+  const runs = useRuns();
   const [view, setView] = useState<CapsuleView | null>(null);
   // A new chat starts with no conversation of its own: without this the chat would show whatever the host has selected.
   useState(() => { try { if (localStorage.getItem(OWN_KEY) === null) localStorage.setItem(OWN_KEY, ''); } catch { /* ignore */ } });
@@ -79,6 +79,16 @@ export function CapsuleApp() {
   const kind = needsYou ? 'needs' : capsuleState(snapshot, view?.conversationId ?? null);
   const word = view?.panel ? view.panel[0]!.toUpperCase() + view.panel.slice(1) : view?.appId ? 'App' : CAPSULE_STATE_WORD[kind];
   const title = view?.title || (view?.appId ? 'App' : view?.conversationId ? 'Chat' : 'New chat');
+  // Living Desktop (owner's vision 2026-12-18): the role panda that fits what this task really does, and real progress from
+  // the assistant's own step list for this conversation's live or last run (never a made-up percent).
+  const mineActive = Boolean(conversationId && snapshot?.activeConversationId === conversationId);
+  const run = mineActive ? runs[runs.length - 1] ?? null : null;
+  const role = capsuleRole({ panel: view?.panel ?? null, appId: view?.appId ?? null, title: view?.title ?? '', tools: run?.steps.map((st) => st.toolName ?? '').filter(Boolean) });
+  const progress = planProgress(run?.plan);
+  const [portrait, setPortrait] = useState<string | null>(null);
+  useEffect(() => { let live = true; void api.loadPortrait?.(role.panda).then((u) => { if (live) setPortrait(u ?? null); }).catch(() => undefined); return () => { live = false; }; }, [role.panda]);
+  const [showPlan, setShowPlan] = useState(true);
+  const statusText = kind === 'working' && progress ? `${word.replace('…', '')} · ${progress.done}/${progress.total}` : word;
   const pillRef = useRef<HTMLDivElement>(null);
   useEffect(() => { document.title = `Pandesh — ${title}`; }, [title]);
   useEffect(() => { if (view?.mode === 'pill') pillRef.current?.focus(); }, [view?.mode]);
@@ -130,9 +140,10 @@ export function CapsuleApp() {
       <div ref={pillRef} className="pcap-pill" role="button" tabIndex={0} aria-label={`${title}: ${word}. Press Enter to expand.`}
         onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); expand(); } }}
         onDoubleClick={expand}>
-        <span className={`pcap-dot ${kind}`} aria-hidden="true" />
+        {portrait ? <img className="pcap-face small" src={portrait} alt="" /> : <span className={`pcap-dot ${kind}`} aria-hidden="true" />}
         <span className="pcap-title">{title}</span>
-        <span className="pcap-word" aria-live="polite">{word}</span>
+        <span className="pcap-word" aria-live="polite">{statusText}</span>
+        {progress ? <span className="pcap-bar" aria-hidden="true"><span style={{ width: `${Math.round((progress.done / progress.total) * 100)}%` }} /></span> : null}
         <button type="button" aria-label="Expand" title="Expand" onClick={expand}>{'⤢'}</button>
         <button type="button" aria-label="Close (the task keeps going)" title="Close (the task keeps going)" onClick={close}>{'✕'}</button>
       </div>
@@ -140,14 +151,21 @@ export function CapsuleApp() {
   }
 
   return (
-    <div className="pcap">
+    <div className={`pcap glow ${kind}`}>
       <header className="pcap-head">
-        <span className="pcap-title">{title}</span>
-        <span className="pcap-chip" aria-live="polite"><span className={`pcap-dot ${kind}`} aria-hidden="true" />{word}</span>
+        {portrait ? <img className="pcap-face" src={portrait} alt={`Panda: ${role.role}`} title={role.role} /> : null}
+        <span className="pcap-titles"><span className="pcap-brand">PANDESH · {role.role}</span><span className="pcap-title">{title}</span></span>
+        <span className={`pcap-chip ${kind}`} aria-live="polite"><span className={`pcap-dot ${kind}`} aria-hidden="true" />{statusText}</span>
         {needsYou && <button type="button" className="pcap-open" onClick={openApproval}>Open approval</button>}
         <button type="button" aria-label="Minimize to capsule" title="Minimize to capsule" onClick={minimize}>{'–'}</button>
         <button type="button" aria-label="Close (the task keeps going)" title="Close (the task keeps going)" onClick={close}>{'✕'}</button>
       </header>
+      {run?.plan?.length ? (
+        <section className="pcap-plan" aria-label="Task progress">
+          <button type="button" className="pcap-plan-toggle" aria-expanded={showPlan} onClick={() => setShowPlan(!showPlan)}>Task progress {progress ? `${progress.done}/${progress.total}` : ''}</button>
+          {showPlan ? <ol>{run.plan.map((p, i) => <li key={i} className={p.status}><span aria-hidden="true">{p.status === 'completed' ? '✓' : p.status === 'in_progress' ? '◌' : '○'}</span> {p.content}</li>)}</ol> : null}
+        </section>
+      ) : null}
       <div className="pcap-body">
         {view.panel === 'spells' ? <SpellsPanel /> : view.panel === 'proofs' ? <ProofsPanel /> : view.panel === 'watches' ? <WatchesPanel /> : view.appId ? <PersonalApp appId={view.appId} /> : (
           <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow openConversationId={view.conversationId} workspace={WORKSPACE}
