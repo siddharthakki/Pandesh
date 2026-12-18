@@ -12,6 +12,8 @@ import { type MissionView } from './missionModel';
 import { api, errorText, onDesktopEvent, type ApprovalCard, type BriefAction, type BriefItem, type Snapshot, type TranscriptMessage } from './bridge';
 import { Icon, Mark, elapsed, timeOf } from './ui';
 import { ActivityAside } from './Activity';
+import { asideOpen as computeAsideOpen } from './chatPaneModel';
+import { windowConversation } from './chatWorkspace';
 import { newRun } from './runModel';
 import { liveLine } from './liveStatus';
 import { PlanChecklist } from './PlanChecklist';
@@ -184,7 +186,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     onRetry: () => { void (async () => {
       try {
         const rep = await api.household('receiptReport', { id: rc.attemptId }) as { retry?: { eligible: boolean; summary?: string } };
-        await api.submitTask(rep.retry?.summary ?? retrySummary(rc));
+        await api.submitTask(rep.retry?.summary ?? retrySummary(rc), undefined, undefined, undefined, convId);
         setReceiptNote((n) => ({ ...n, [rc.attemptId]: 'Asked Pandesh to finish the missing work.' }));
         refresh();
       } catch (err) { setReceiptNote((n) => ({ ...n, [rc.attemptId]: errorText(err) })); }
@@ -260,7 +262,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   // selected: its first send asks the host for a new conversation, which it then adopts (P1 scratch run: a fresh wand
   // capsule appended to an older capsule's chat).
   const capsule = workspace.startsWith('capsule:');
-  const convId = openConversationId ?? (own === undefined ? (capsule ? null : snapshot?.selectedConversationId ?? null) : own);
+  // Room #506/#507: a window that has not chosen a chat is a NEW chat; it never borrows the selection another window made.
+  const convId = openConversationId ?? windowConversation(own, workspace, snapshot?.selectedConversationId ?? null, snapshot?.selectedBy);
   type Notice = { text: string; error?: boolean };
   const pendingUser = visibleIn(pendingUserS, convId);
   const setPendingUser = (v: string | null) => setPendingUserS(v == null ? null : { value: v, convId });
@@ -387,6 +390,10 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
 
   const idle = messages.length === 0 && !pendingUser && !runningHere && !live.text;
   const decision = pendingDecision(snapshot, convId);
+  // Owner 2026-12-18 (Room #506/#507): approve where you are chatting. A narrow window (the panda's panel, a capsule) also
+  // shows an approval waiting in another chat, labelled as such, so the owner never has to go to the main window.
+  const otherDecision = !decision && narrow ? pendingDecision(snapshot) : null;
+  const barDecision = decision ?? otherDecision;
   // Build 326: a card that was on screen in this chat and is gone without the person answering it here says so, once.
   const lastCard = useRef<{ approvalId: string; convId: string | null } | null>(null);
   const decidedHere = useRef(new Set<string>());
@@ -395,7 +402,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     if (gone) setNotice({ text: gone });
     lastCard.current = decision ? { approvalId: decision.approvalId, convId } : null;
   }, [decision?.approvalId, convId]);
-  const showDecisionBar = narrow && Boolean(decision) && !deciding;
+  const showDecisionBar = narrow && Boolean(barDecision) && !deciding;
 
   /** The transcript last put in the composer for review, with its voice turn: sent unchanged, it is still speech. */
   const heldTranscript = useRef<{ text: string; voiceTurnId: string } | null>(null);
@@ -491,7 +498,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     setNotice((n) => (n && n.text.startsWith('Approved:') ? null : n));
   }, [runningHere]);
 
-  const resolve = async (resolution: 'approved' | 'rejected', rememberFolder = false) => {
+  const resolve = async (resolution: 'approved' | 'rejected', rememberFolder = false, which = decision) => {
+    const decision = which;
     if (!decision) return;
     decidedHere.current.add(decision.approvalId);
     setDeciding(true);
@@ -569,7 +577,9 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   // a step that failed and was retried inside a task that succeeded is not news.
   const viewable = longRun;
   const failedRun = shownRun != null && (shownRun.outcome === 'failed' || shownRun.outcome === 'cancelled' || shownRun.outcome === 'interrupted');
-  const asideOpen = (forcedOpen || ((viewable || failedRun) && closedFor !== activeTaskKey)) && (activities.length > 0 || runningHere || shownRun != null);
+  // A pending approval always wins over the pane (chatPaneModel.ts): it never opens it by itself, and where the pane
+  // overlays the chat (narrow) it stays closed so the Allow / Don't allow bar is visible.
+  const asideOpen = computeAsideOpen({ forcedOpen, longRun: viewable, failedRun, closedForThisTask: closedFor === activeTaskKey, hasContent: activities.length > 0 || runningHere || shownRun != null, decisionPending: Boolean(barDecision), overlays: narrow });
   // Resizable split between the chat and the side pane. When the area is too narrow for both minimums the pane overlays the chat, as on a narrow window.
   const wsSide = Boolean(workshop.ui) && !workshopFull;
   const split = useSidePaneSplit(!narrow && (wsSide || asideOpen), wsSide && asideOpen ? 420 : 0);
@@ -864,11 +874,12 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
             {idle && notice && <div className={`notice${notice.error ? ' error' : ''}`} role={notice.error ? 'alert' : 'status'} style={{ margin: 0 }}>{notice.text} <button type="button" className="btn link" style={{ minHeight: 0, padding: 0 }} onClick={() => setNotice(null)}>OK</button></div>}
             {controlNotice && <div className={`notice${controlNotice.error ? ' error' : ''}`} role={controlNotice.error ? 'alert' : 'status'} style={{ margin: 0 }}>{controlNotice.text} <button type="button" className="btn link" style={{ minHeight: 0, padding: 0 }} onClick={() => setControlNotice(null)}>OK</button></div>}
             {wakeStatus?.kind === 'failed' && wakeFailureSeen !== wakeStatus.reason && <div className="notice error" role="alert" style={{ margin: 0 }}>The wake word is not listening: {wakeStatus.reason}. <button type="button" className="btn link" style={{ minHeight: 0, padding: 0 }} onClick={() => setWakeFailureSeen(wakeStatus.reason ?? null)}>OK</button></div>}
-            {showDecisionBar && decision ? (
-              <div className="decision-bar" role="group" aria-label={`Decide: ${decision.title}`}>
-                <button type="button" className="btn primary" disabled={deciding} onClick={() => void resolve('approved')}>{decision.allowLabel}</button>
-{decision.toolName === 'request_search_permission' && <button type="button" className="btn" disabled={deciding} onClick={() => void resolve('approved', true)}>Always allow reading this folder (90 days)</button>}
-                <div className="row"><button type="button" className="btn" disabled={deciding} onClick={() => void resolve('rejected')}>Don't allow</button></div>
+            {showDecisionBar && barDecision ? (
+              <div className="decision-bar" role="group" aria-label={`Decide: ${barDecision.title}${decision ? '' : ' (another chat)'}`}>
+                <div style={{ fontSize: 14, color: 'var(--muted)', width: '100%' }}>{decision ? barDecision.title : `From another chat: ${barDecision.title}`}{barDecision.detail ? ` · ${barDecision.detail.slice(0, 140)}` : ''}</div>
+                <button type="button" className="btn primary" disabled={deciding} onClick={() => void resolve('approved', false, barDecision)}>{barDecision.allowLabel}</button>
+{barDecision.toolName === 'request_search_permission' && <button type="button" className="btn" disabled={deciding} onClick={() => void resolve('approved', true, barDecision)}>Always allow reading this folder (90 days)</button>}
+                <div className="row"><button type="button" className="btn" disabled={deciding} onClick={() => void resolve('rejected', false, barDecision)}>Don't allow</button></div>
               </div>
             ) : voice.state === 'listening' || voice.state === 'transcribing' ? (
               <div className="composer" role="status" aria-live="polite" style={{ borderColor: 'var(--pulse)', alignItems: 'center', flexWrap: 'wrap', gap: '10px 14px', padding: '12px 14px' }}>

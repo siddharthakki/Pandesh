@@ -114,7 +114,9 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
   const frame = () => {
     const w = canvas.clientWidth || 1; const h = canvas.clientHeight || 1;
     camera.aspect = w / h;
-    const fitH = height * 1.18; const fitW = Math.max(size.x, size.z) * 1.6;
+    // Owner 2026-12-18 ("face is cut off" when he runs): the box is the standing pose, but he turns side-on and leans
+    // into a run or a climb, so the head reaches well past it. The width also leaves room for that lean (a body length).
+    const fitH = height * 1.18; const fitW = Math.max(Math.max(size.x, size.z) * 1.6, height * 1.05);
     const vfov = THREE.MathUtils.degToRad(camera.fov);
     const distH = fitH / 2 / Math.tan(vfov / 2);
     const distW = fitW / 2 / Math.tan(vfov / 2) / camera.aspect;

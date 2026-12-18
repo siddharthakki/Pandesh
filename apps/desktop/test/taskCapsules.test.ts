@@ -342,7 +342,7 @@ describe('P1 scratch run fixes', () => {
 describe('a capsule without a conversation starts a new chat', () => {
   it('never falls back to the chat another window selected', () => {
     const chat = fs.readFileSync(path.join(__dirname, '..', 'renderer-v2', 'src', 'Chat.tsx'), 'utf8');
-    expect(chat).toContain("const convId = openConversationId ?? (own === undefined ? (capsule ? null : snapshot?.selectedConversationId ?? null) : own);");
+    expect(chat).toContain("const convId = openConversationId ?? windowConversation(own, workspace, snapshot?.selectedConversationId ?? null, snapshot?.selectedBy);");
   });
 });
 
