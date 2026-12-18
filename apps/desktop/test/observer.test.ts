@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AWAY_AFTER_S, MAX_SESSIONS, appTotals, emptyObserverState, isQuiet, keptTitle, observe, parseObserverState, type ObserverSample } from '../src/host/observerModel';
-import { DesktopObserver } from '../src/host/observer';
+import { DesktopObserver, readObserverEnabled } from '../src/host/observer';
 
 const s = (at: number, app: string, title = 't', extra: Partial<ObserverSample> = {}): ObserverSample => ({ at, pid: 1, app, title, fullscreen: false, notifyState: 5, idleSeconds: 0, ...extra });
 
@@ -41,6 +41,15 @@ describe('Pandesh Sees: what the observer keeps', () => {
     expect(isQuiet({ fullscreen: false, notifyState: 5 })).toBe(false);
   });
 
+  it('an ignored foreground window (Pandesh itself) ends the open session (ChatGPT review, Room #476)', () => {
+    let st = emptyObserverState();
+    st = observe(st, s(0, 'code'));
+    st = observe(st, s(60_000, ''));
+    st = observe(st, s(600_000, ''));
+    expect(st.current).toBeNull();
+    expect(appTotals(st, 0, 600_000)).toEqual([{ app: 'code', ms: 60_000 }]);
+  });
+
   it('paused sees nothing; a long day stays within its caps; a malformed file starts empty', () => {
     const paused = { ...emptyObserverState(), paused: true };
     expect(observe(paused, s(0, 'code'))).toBe(paused);
@@ -68,6 +77,10 @@ describe('Pandesh Sees: the host observer', () => {
     const make = () => new DesktopObserver({ dataDir: dir, log: () => undefined, idleSeconds: () => 0, ownApps: ['Pandesh'], now: () => t, spawnLoop: () => { spawned += 1; loop = fakeLoop(); return loop as never; } });
     const o = make();
     o.start();
+    expect(spawned).toBe(0); // a new profile starts OFF (ChatGPT review, Room #476)
+    expect(readObserverEnabled(dir)).toBe(false);
+    o.call('pause', { paused: false }); // the owner turns it on
+    expect(spawned).toBe(1);
     const line = (app: string, title: string) => loop.stdout.emit('data', `${JSON.stringify({ pid: 7, app, title, fullscreen: false, notifyState: 5 })}\n`);
     line('code', 'main.ts'); t += 60_000; line('code', 'main.ts'); t += 1000; line('Pandesh', 'Chat'); t += 30_000; line('chrome', 'News');
     t += 5000; line('chrome', 'News');
@@ -82,15 +95,16 @@ describe('Pandesh Sees: the host observer', () => {
     expect(loop.killed).toBe(true);
     o.dispose();
     const again = make(); again.start();
-    expect(spawned).toBe(1); // still paused after a restart: no loop
+    expect(spawned).toBe(1); // still off after a restart: no loop
     expect(again.view().kept.sessions).toBeGreaterThan(0);
     again.call('pause', { paused: false });
     expect(spawned).toBe(2);
-    const w = again.call('wipe', {}) as { wiped: boolean; kept: { sessions: number; events: number } };
-    expect(w.wiped).toBe(true);
-    expect(w.kept).toMatchObject({ sessions: 0, events: 0 });
-    expect(JSON.parse(fs.readFileSync(path.join(dir, 'observations.json'), 'utf8'))).toMatchObject({ sessions: [], events: [] });
+    fs.writeFileSync(path.join(dir, 'observations.json.999.tmp'), 'leftover');
+    const w = again.call('wipe', {}) as { wiped: boolean; stillOn: boolean; kept: { sessions: number; events: number } };
+    expect(w).toMatchObject({ wiped: true, stillOn: true, kept: { sessions: 0, events: 0 } });
+    expect(fs.existsSync(path.join(dir, 'observations.json'))).toBe(false); // deleted, temp copies too
+    expect(readObserverEnabled(dir)).toBe(true); // the on/off decision survives a wipe
     again.dispose();
-    expect(fs.readdirSync(dir)).toEqual(['observations.json']);
+    expect(fs.readdirSync(dir).sort()).toEqual(['observer-settings.json']); // nothing observed was written after the wipe
   });
 });
