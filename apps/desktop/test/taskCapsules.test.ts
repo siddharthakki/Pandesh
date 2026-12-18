@@ -347,13 +347,15 @@ describe('a capsule without a conversation starts a new chat', () => {
 });
 
 describe('Spells capsule (Spell Forge)', () => {
-  it('keeps at most one Spells capsule, never with a conversation or an app', () => {
+  it('keeps at most one capsule per panel, only known panels, never with a conversation or an app', () => {
     const parsed = parseCapsules({ capsules: [
-      { id: 'aaaaaaaaaaaa', conversationId: null, title: 'Spells', mode: 'open', spells: true },
-      { id: 'bbbbbbbbbbbb', conversationId: null, title: 'Spells again', mode: 'open', spells: true },
-      { id: 'cccccccccccc', conversationId: 'conv_1', title: 'x', mode: 'open', spells: true },
+      { id: 'aaaaaaaaaaaa', conversationId: null, title: 'Spells', mode: 'open', panel: 'spells' },
+      { id: 'dddddddddddd', conversationId: null, title: 'Proofs', mode: 'open', panel: 'proofs' },
+      { id: 'eeeeeeeeeeee', conversationId: null, title: 'x', mode: 'open', panel: 'shell' },
+      { id: 'bbbbbbbbbbbb', conversationId: null, title: 'Spells again', mode: 'open', panel: 'spells' },
+      { id: 'cccccccccccc', conversationId: 'conv_1', title: 'x', mode: 'open', panel: 'spells' },
     ] });
-    expect(parsed.capsules.map((c) => [c.id, c.spells])).toEqual([['aaaaaaaaaaaa', true]]);
+    expect(parsed.capsules.map((c) => [c.id, c.panel])).toEqual([['aaaaaaaaaaaa', 'spells'], ['dddddddddddd', 'proofs']]);
   });
   it('the spell IPC is for the Spells capsule only and takes only folders the host picker returned', () => {
     const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');

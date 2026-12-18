@@ -12,7 +12,7 @@ import { BrowserWindow, screen } from 'electron';
 import { randomBytes } from 'node:crypto';
 import type { SelectionRef } from '../../../../core/shared/selectionRef';
 import { workAreaFor, type Point, type Rect } from './companionLayout';
-import { CAPSULE_APP_ID, CAPSULE_CONVERSATION_ID, MAX_CAPSULES, readCapsules, writeCapsules, type CapsuleMode, type CapsuleRecord } from './capsuleStore';
+import { CAPSULE_APP_ID, CAPSULE_CONVERSATION_ID, CAPSULE_PANELS, MAX_CAPSULES, readCapsules, writeCapsules, type CapsuleMode, type CapsulePanel, type CapsuleRecord } from './capsuleStore';
 
 export interface CapsuleView {
   id: string;
@@ -21,8 +21,8 @@ export interface CapsuleView {
   mode: CapsuleMode;
   /** Set when this capsule shows a personal app instead of a chat. */
   appId?: string;
-  /** Set on the one capsule that shows the Spells view. */
-  spells?: true;
+  /** Set on a panel capsule (Spells, Proofs, Watches). */
+  panel?: CapsulePanel;
   /** What the Magic Wand captured for this capsule, until it is sent (chips above the composer). */
   selection: SelectionRef[];
 }
@@ -76,7 +76,7 @@ export class CapsuleWindows {
 
   view(id: string): CapsuleView | null {
     const r = this.records.get(id);
-    return r ? { id: r.id, conversationId: r.conversationId, title: r.title, mode: r.mode, ...(r.appId ? { appId: r.appId } : {}), ...(r.spells ? { spells: true as const } : {}), selection: (r.selection ?? []).map((x) => ({ ...x })) } : null;
+    return r ? { id: r.id, conversationId: r.conversationId, title: r.title, mode: r.mode, ...(r.appId ? { appId: r.appId } : {}), ...(r.panel ? { panel: r.panel } : {}), selection: (r.selection ?? []).map((x) => ({ ...x })) } : null;
   }
 
   /** The selection the HOST stored for this capsule; the only source of paths for staging (a page never names one). */
@@ -129,12 +129,13 @@ export class CapsuleWindows {
     return rec.id;
   }
 
-  /** Opens (or brings forward) the one Spells capsule. */
-  async openSpells(): Promise<string> {
-    const existing = [...this.records.values()].find((r) => r.spells);
+  /** Opens (or brings forward) the one capsule of a panel (Spells, Proofs, Watches). */
+  async openPanel(panel: CapsulePanel): Promise<string> {
+    if (!(CAPSULE_PANELS as readonly string[]).includes(panel)) throw new Error('not a panel');
+    const existing = [...this.records.values()].find((r) => r.panel === panel);
     if (existing) { await this.bringForward(existing); return existing.id; }
     if (this.records.size >= MAX_CAPSULES) throw new Error(`at most ${MAX_CAPSULES} capsules can be open`);
-    const rec: CapsuleRecord = { id: this.newId(), conversationId: null, title: 'Spells', mode: 'open', spells: true };
+    const rec: CapsuleRecord = { id: this.newId(), conversationId: null, title: panel[0]!.toUpperCase() + panel.slice(1), mode: 'open', panel };
     this.records.set(rec.id, rec);
     this.save();
     await this.create(rec, true);

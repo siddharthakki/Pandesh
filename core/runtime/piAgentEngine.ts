@@ -125,6 +125,7 @@ import { createApp } from './personalApps';
 import { PERSONAL_APP_DESCRIPTION } from './personalAppTool';
 import { castSpell, forgeSpell, getSpell, previewSpell, rehearseSpell } from './spellForge';
 import { FORGE_SPELL_DESCRIPTION } from './spellForgeTool';
+import { proveClaims, validateClaims } from './proofVision';
 import { rowCounts } from '../shared/appSpec';
 import { buildDailyBriefing, renderDailyBriefing } from './dailyBriefing';
 import {
@@ -3429,6 +3430,32 @@ export class PiAgentEngine implements EngineAdapter {
           return {
             content: [{ type: 'text', text: `Spell "${forged.record.title}" version ${forged.version.version} stored as INACTIVE and rehearsed on copies of the examples (${r.rehearsal.ok ? 'PASSED' : 'FAILED'}).\nPlanned on the example copy:\n${r.rehearsal.preview.slice(0, 20).join('\n')}\nChecks:\n${lines}\n${r.rehearsal.ok ? 'Tell the user it passed and that THEY activate it in the Spells window; you cannot activate it.' : `Tell the user it failed (${failed.map((c) => c.name).join(', ')}); fix the spec and forge again.`}` }],
             details: { spellId: forged.record.id, version: forged.version.version, rehearsalOk: r.rehearsal.ok, activity: { kind: 'tool', title: `Rehearsed spell ${forged.record.title} v${forged.version.version}`.slice(0, 120), spell: { spellId: forged.record.id, title: forged.record.title } } },
+          };
+        },
+      },
+      {
+        name: 'prove_figures',
+        label: 'prove_figures',
+        description: 'Prove the figures you state (totals, prices, counts, averages) against their sources BEFORE you present them. For each figure give the number you will state and its sources in the selected folder: a line of a text file {kind:"line",file,line} (1-based) or a cell of a CSV file {kind:"cell",file,row,column} (row 1 = first data row, column = header name), plus op: value (one source), sum, avg, min, max, count, sub (a minus b), mul or div (a / b). Core reads every source itself, recomputes, and stores a proof the person can open figure by figure. State only VERIFIED figures; for a MISMATCH use the computed value or say you could not confirm it.',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'What the figures are for, e.g. "Trip budget summary".' },
+            claims: { type: 'array', description: 'Up to 40 claims: { text, value, unit?, op?, sources: [...] }.', items: { type: 'object' } },
+          },
+          required: ['title', 'claims'],
+        },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: Pandesh\'s data folder is not available in this run.' }], isError: true };
+          if (!ctx.workspaceRoot) return { content: [{ type: 'text', text: 'NOT DONE: no folder is selected, so there are no sources to read. Ask the person to select the folder with the files.' }], isError: true };
+          const v = validateClaims(args?.claims);
+          if (!v.ok) return { content: [{ type: 'text', text: `NOT DONE: the claims were not checked.\n- ${v.errors.join('\n- ')}` }], isError: true };
+          const proof = proveClaims(ctx.dataDir, ctx.workspaceRoot, String(args?.title ?? 'Figures'), v.claims);
+          const lines = proof.claims.map((c) => `${c.status.toUpperCase()} "${c.text}" (${c.claimed}${c.unit ? ' ' + c.unit : ''}): ${c.detail}; sources: ${c.sources.map((s) => s.display).join('; ') || 'none read'}`);
+          const bad = proof.claims.filter((c) => c.status !== 'verified').length;
+          return {
+            content: [{ type: 'text', text: `Proof ${proof.id} stored (${proof.claims.length - bad} verified, ${bad} not).\n${lines.join('\n')}\nPresent only verified figures as fact. The chat shows an "Open proofs" button where the person can click each figure to its source.` }],
+            details: { proofId: proof.id, verified: proof.claims.length - bad, notVerified: bad, activity: { kind: 'tool', title: `Proved ${proof.claims.length} figure(s): ${proof.title}`.slice(0, 120), proof: { proofId: proof.id, title: proof.title } } },
           };
         },
       },

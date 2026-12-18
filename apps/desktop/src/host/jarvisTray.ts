@@ -27,6 +27,8 @@ export interface JarvisTrayHandlers {
   setCompanionShown?: (shown: boolean) => void;
   /** Magic Wand from the menu: capture what is selected in the app that was in front. */
   wandCapture?: () => void;
+  /** Phase 1/2 panels: Spells, Proofs, Watches (each one capsule). */
+  openPanel?: (panel: 'spells' | 'proofs' | 'watches') => void;
 }
 
 export interface JarvisTrayState {
@@ -147,6 +149,11 @@ export class JarvisTrayController {
         click: (item: { checked: boolean }) => this.handlers.setCompanionShown?.(item.checked),
       }] : []),
       ...(this.handlers.wandCapture ? [{ label: 'Wand: capture my selection (Alt+Shift+W)', click: () => this.handlers.wandCapture?.() }] : []),
+      ...(this.handlers.openPanel ? [
+        { label: 'Spells', click: () => this.handlers.openPanel?.('spells') },
+        { label: 'Watches', click: () => this.handlers.openPanel?.('watches') },
+        { label: 'Proofs', click: () => this.handlers.openPanel?.('proofs') },
+      ] : []),
       {
         label: s.mobileServerStatus ? `Mobile Server: ${s.mobileServerStatus}` : 'Mobile Server status: Running (port 3030)',
         click: () => this.handlers.openMobileUrl?.(),

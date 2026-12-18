@@ -11,6 +11,8 @@ import type { SelectionRef } from '../../../../core/shared/selectionRef';
 import { parseSelection } from './wandCapture';
 
 export type CapsuleMode = 'open' | 'pill';
+export const CAPSULE_PANELS = ['spells', 'proofs', 'watches'] as const;
+export type CapsulePanel = typeof CAPSULE_PANELS[number];
 
 export interface CapsuleRecord {
   id: string;
@@ -19,8 +21,11 @@ export interface CapsuleRecord {
   mode: CapsuleMode;
   /** A capsule that shows a personal app (core/runtime/personalApps.ts) instead of a chat; its conversationId is null. */
   appId?: string;
-  /** The one Spells capsule (Spell Forge: versions, rehearsals, activate, run, undo); its conversationId is null. */
-  spells?: true;
+  /**
+   * A panel capsule (one of each at most): 'spells' (Spell Forge), 'proofs' (Proof Vision), 'watches' (deterministic
+   * watches). Its conversationId is null.
+   */
+  panel?: CapsulePanel;
   bounds?: Rect;
   pillAt?: Point;
   /** The Magic Wand's selection this capsule was opened with (validated again on every load); cleared once it has been sent. */
@@ -57,7 +62,7 @@ export function parseCapsules(raw: unknown): CapsuleFile {
   const seenIds = new Set<string>();
   const seenConversations = new Set<string>();
   const seenApps = new Set<string>();
-  let seenSpells = false;
+  const seenPanels = new Set<string>();
   for (const item of list) {
     if (out.length >= MAX_CAPSULES) break;
     if (!item || typeof item !== 'object') continue;
@@ -75,13 +80,13 @@ export function parseCapsules(raw: unknown): CapsuleFile {
       if (typeof r.appId !== 'string' || !CAPSULE_APP_ID.test(r.appId) || seenApps.has(r.appId) || conversationId !== null) continue;
       appId = r.appId;
     }
-    const spells = r.spells === true && conversationId === null && !appId;
-    if (r.spells !== undefined && (!spells || seenSpells)) continue;
+    const panel = (CAPSULE_PANELS as readonly string[]).includes(String(r.panel)) && conversationId === null && !appId ? r.panel as CapsulePanel : undefined;
+    if (r.panel !== undefined && (!panel || seenPanels.has(panel))) continue;
     const mode: CapsuleMode = r.mode === 'pill' ? 'pill' : 'open';
     const title = typeof r.title === 'string' ? r.title.slice(0, 60) : '';
     const rec: CapsuleRecord = { id: r.id, conversationId, title, mode };
     if (appId) rec.appId = appId;
-    if (spells) { rec.spells = true; seenSpells = true; }
+    if (panel) { rec.panel = panel; seenPanels.add(panel); }
     const bounds = parseRect(r.bounds); if (bounds) rec.bounds = bounds;
     const pillAt = parsePoint(r.pillAt); if (pillAt) rec.pillAt = pillAt;
     const selection = parseSelection(r.selection); if (selection.length) rec.selection = selection;

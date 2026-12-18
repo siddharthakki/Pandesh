@@ -3962,6 +3962,33 @@ export class DesktopSession {
    * Spell Forge from the Spells capsule. The action set is fixed; ids and run ids are checked here and paths only come from
    * the host's own folder picker (main.ts). A refused activation or a halted run is a plain result for the page to show.
    */
+  /** Proofs and Watches from their panel capsules: fixed actions, ids checked here; folders come only from the host picker. */
+  async panelCall(area: 'proofs' | 'watches', action: string, args: Record<string, unknown>): Promise<unknown> {
+    const c = this.requireClient();
+    const enc = (s: string) => encodeURIComponent(s);
+    const id = typeof args.id === 'string' && /^(?:proof|watch)_[a-z0-9-]{1,40}$/.test(args.id) ? args.id : null;
+    try {
+      if (area === 'proofs') {
+        if (action === 'list') return await c.panelRequest('proofs', '');
+        if (!id) throw new Error('not a proof id');
+        if (action === 'get') return await c.panelRequest('proofs', `/${enc(id)}`);
+        if (action === 'recheck') return await c.panelRequest('proofs', `/${enc(id)}/recheck`, {});
+      } else {
+        if (action === 'list') return await c.panelRequest('watches', '');
+        if (action === 'create') return await c.panelRequest('watches', '', { folder: args.folder, label: args.label, extensions: args.extensions, expiresInDays: args.expiresInDays, cooldownMinutes: args.cooldownMinutes, suggestSpellId: args.suggestSpellId });
+        if (action === 'policy') return await c.panelRequest('watches', '/policy', { quietStart: args.quietStart, quietEnd: args.quietEnd, presentation: args.presentation, dailyBudget: args.dailyBudget });
+        if (!id) throw new Error('not a watch id');
+        if (action === 'enabled') return await c.panelRequest('watches', `/${enc(id)}/enabled`, { enabled: args.enabled === true });
+        if (action === 'feedback') return await c.panelRequest('watches', `/${enc(id)}/feedback`, { useful: args.useful === true });
+        if (action === 'delete') return await c.panelRequest('watches', `/${enc(id)}`, undefined, 'DELETE');
+      }
+    } catch (err) {
+      if (err instanceof CoreApiError && (err.code === 'invalid_request' || err.code === 'not_found')) return { ok: false, message: err.message };
+      throw err;
+    }
+    throw new Error('unknown action');
+  }
+
   async spellCall(action: string, args: Record<string, unknown>): Promise<unknown> {
     const id = typeof args.id === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(args.id) ? args.id : null;
     const c = this.requireClient();

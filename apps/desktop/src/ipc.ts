@@ -290,6 +290,8 @@ export const DESKTOP_CHANNELS = {
   capsuleOpenSpells: 'desktop:capsuleOpenSpells',
   spellCall: 'desktop:spellCall',
   spellPickFolder: 'desktop:spellPickFolder',
+  capsuleOpenPanel: 'desktop:capsuleOpenPanel',
+  panelCall: 'desktop:panelCall',
   appsList: 'desktop:appsList',
   appGet: 'desktop:appGet',
   appUpdateRows: 'desktop:appUpdateRows',

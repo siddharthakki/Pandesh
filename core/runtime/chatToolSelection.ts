@@ -70,7 +70,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   documents: {
     short: 'PDF, Word, Excel, OCR, Google Drive, pictures',
-    purpose: 'documents: read PDFs, Word and spreadsheets, OCR scans, search and read files in Google Drive, export a PDF report, create verified Word/Excel/PowerPoint files; edit an existing Office file in the real Word/Excel/PowerPoint app and save a verified copy (office_app_edit); download a file from a web address into a folder and measure its SHA-256 (download_file); look at a picture, audio or video file on this PC (media_inspect with a question: a local vision model reads it)',
+    purpose: 'documents: prove the figures of a report or answer against their source lines and spreadsheet cells (prove_figures: Core reads each source and recomputes; the person can click a figure to its source), read PDFs, Word and spreadsheets, OCR scans, search and read files in Google Drive, export a PDF report, create verified Word/Excel/PowerPoint files; edit an existing Office file in the real Word/Excel/PowerPoint app and save a verified copy (office_app_edit); download a file from a web address into a folder and measure its SHA-256 (download_file); look at a picture, audio or video file on this PC (media_inspect with a question: a local vision model reads it)',
     pattern: /\b(?:in|into|with|using|open)\s+(?:microsoft\s+)?word\b|\bmicrosoft\s+word\b|\b(?:pdfs?|docx?|word documents?|google[- ]?drive|gdrive|drive|excel|xlsx|spreadsheets?|budgets?|powerpoint|pptx|presentations?|slide ?decks?|decks?|invoices?|receipts?|statements?|contracts?|scan(?:s|ned)?|ocr|cv|report|documents?|download(?:s|ed|ing)?|checksums?|sha-?(?:1|256))\b|\b[\w-]+\.(?:png|jpe?g|gif|bmp|webp|tiff?|mp4|mov|mkv|wav|mp3|m4a|flac)\b|\b(?:pictures?|images?|photos?|screenshots?)\b[^.?!]{0,40}\b(?:show|shows|say|says|written|text|read|see|contains?)\b|\b(?:what|which)\b[^.?!]{0,30}\b(?:in|on)\s+(?:the|this|that)\s+(?:picture|image|photo|screenshot)\b/i,
   },
   images: {
@@ -293,6 +293,7 @@ export const NATIVE_GROUP: Record<string, string> = {
   create_reminder: 'reminders', list_reminders: 'reminders', dismiss_reminder: 'reminders', create_note: 'reminders',
   create_personal_app: 'projects',
   forge_spell: 'files_more', preview_spell: 'files_more', cast_spell: 'files_more',
+  prove_figures: 'documents',
   create_commitment: 'scheduling', list_commitments: 'scheduling', update_commitment: 'scheduling',
   schedule_task: 'scheduling', list_scheduled_tasks: 'scheduling', cancel_scheduled_task: 'scheduling',
   create_wish_goal: 'wish', advance_wish: 'wish', wish_status: 'wish', update_wish_goal: 'wish', record_wish_money: 'wish',

@@ -1017,6 +1017,7 @@ async function createWindow(): Promise<void> {
     },
     operatorStop: () => { void operatorHotkeys?.stop(); },
     wandCapture: () => wandSoon(500),
+    openPanel: (panel) => { void capsules?.openPanel(panel).catch((err) => hostLog(`panel capsule: ${(err as Error).message}`)); },
     operatorTogglePause: () => { void operatorHotkeys?.togglePause(); },
     setOpenAtLogin: (enabled) => applyOpenAtLogin(enabled),
     quitJarvis: () => { void shutdownAndQuit('quit'); },
@@ -2046,14 +2047,26 @@ function registerIpc(): void {
   });
   ipcMain.handle(DESKTOP_CHANNELS.capsuleOpenSpells, async () => {
     if (!capsules) return null;
-    try { return await capsules.openSpells(); } catch (err) { hostLog(`spells capsule: ${(err as Error).message}`); return null; }
+    try { return await capsules.openPanel('spells'); } catch (err) { hostLog(`spells capsule: ${(err as Error).message}`); return null; }
   });
   // Spell Forge, owner side: only the Spells capsule may call it (looked up by sender). Folder paths are accepted only if the
   // host's own picker returned them to that capsule in this session; a page never names an arbitrary path.
   const pickedSpellFolders = new Set<string>();
-  const spellsCapsule = (event: Electron.IpcMainInvokeEvent): boolean => { const id = capsules?.idForSender(event.sender); return Boolean(id && capsules?.view(id)?.spells); };
+  const spellsCapsule = (event: Electron.IpcMainInvokeEvent): boolean => { const id = capsules?.idForSender(event.sender); return Boolean(id && capsules?.view(id)?.panel === 'spells'); };
+  // Proofs and Watches (Phase 2): each panel capsule calls only its own area, found by sender; folders only from the picker.
+  const panelOf = (event: Electron.IpcMainInvokeEvent): string | null => { const id = capsules?.idForSender(event.sender); return (id && capsules?.view(id)?.panel) || null; };
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleOpenPanel, async (_event, panel: unknown) => {
+    if (!capsules || (panel !== 'spells' && panel !== 'proofs' && panel !== 'watches')) return null;
+    try { return await capsules.openPanel(panel); } catch (err) { hostLog(`panel capsule: ${(err as Error).message}`); return null; }
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.panelCall, async (event, area: unknown, action: unknown, args: unknown) => {
+    if (!session || (area !== 'proofs' && area !== 'watches') || panelOf(event) !== area) throw new Error('only that panel can do this');
+    const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+    if (a.folder !== undefined && (typeof a.folder !== 'string' || !pickedSpellFolders.has(path.resolve(a.folder).toLowerCase()))) throw new Error('pick the folder with the folder button');
+    return session.panelCall(area, String(action ?? ''), a);
+  });
   ipcMain.handle(DESKTOP_CHANNELS.spellPickFolder, async (event) => {
-    if (!spellsCapsule(event)) return null;
+    if (!spellsCapsule(event) && panelOf(event) !== 'watches') return null;
     const owner = BrowserWindow.fromWebContents(event.sender);
     const r = owner ? await dialog.showOpenDialog(owner, { properties: ['openDirectory', 'createDirectory'] }) : await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] });
     const p = r.canceled ? null : r.filePaths[0] ?? null;

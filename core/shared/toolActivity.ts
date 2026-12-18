@@ -46,6 +46,8 @@ export interface ToolActivity {
   personalApp?: { appId: string; title: string };
   /** A spell forge_spell stored and rehearsed: the chat offers "Open Spells" (the owner activates it there). */
   spell?: { spellId: string; title: string };
+  /** A proof prove_figures stored: the chat offers "Open proofs" (each figure with its exact source and arithmetic). */
+  proof?: { proofId: string; title: string };
   /** Build 271: a few listed things (mails, events): each can be its own card on the Stage. */
   items?: ToolActivityItem[];
 }
@@ -189,6 +191,8 @@ export function sanitizeToolActivity(raw: unknown): ToolActivity | undefined {
   const pa = record.personalApp as Record<string, unknown> | undefined;
   if (pa && typeof pa === 'object' && typeof pa.appId === 'string' && /^app_[a-z2-7]{12}$/.test(pa.appId)) activity.personalApp = { appId: pa.appId, title: text(pa.title, 80) ?? 'App' };
   const sp = record.spell as Record<string, unknown> | undefined;
+  const pf = record.proof as Record<string, unknown> | undefined;
+  if (pf && typeof pf === 'object' && typeof pf.proofId === 'string' && /^proof_[a-z0-9-]{1,40}$/.test(pf.proofId)) activity.proof = { proofId: pf.proofId, title: text(pf.title, 80) ?? 'Proof' };
   if (sp && typeof sp === 'object' && typeof sp.spellId === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(sp.spellId)) activity.spell = { spellId: sp.spellId, title: text(sp.title, 80) ?? 'Spell' };
   if (Array.isArray(record.items)) {
     const items: ToolActivityItem[] = [];

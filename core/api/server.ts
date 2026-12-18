@@ -21,6 +21,10 @@ import { KandevClient } from '../runtime/kandev/kandevClient';
 import { startPandaBridgeLoop } from '../runtime/kandev/pandaBridge';
 import { bridgeServices } from '../runtime/kandev/bridgeServices';
 import { startFollowUpCheckLoop } from '../runtime/followUpRoutine';
+import { startWatchLoop } from '../runtime/watches';
+import { getSpell } from '../runtime/spellForge';
+import { latestRuntimeSequence, listRuntimeEventsAfter } from '../domain/runtimeEvents';
+import { isEverythingStopped as everythingStoppedForWatches } from '../security/kernel';
 import { startBackgroundTaskLoop } from '../runtime/backgroundWorker';
 import { matchAttachmentUploadRoute, handleAttachmentUpload } from './attachmentUpload';
 import { GovernedCapabilityRegistry, createWorkspaceCapabilityAdapter } from '../runtime/governedCapability';
@@ -305,6 +309,13 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
       keep(startFollowUpCheckLoop(options.db, options.broadcaster, 60_000, {
         connectorRegistry,
         cwd: options.dataDir,
+      }));
+      // Watches (Phase 2): the owner's explicit folder watches, checked with no model call (core/runtime/watches.ts).
+      keep(startWatchLoop(options.db, options.broadcaster, options.dataDir, {
+        stopped: () => everythingStoppedForWatches(options.db),
+        spellActive: (id) => { const s = getSpell(options.dataDir, id); return s && s.active ? s.title : null; },
+        latestSequence: () => latestRuntimeSequence(options.db),
+        eventsAfter: (seq) => listRuntimeEventsAfter(options.db, seq, 200),
       }));
       keep(startBackgroundTaskLoop(options.db, options.broadcaster, 5_000, {
         connectorRegistry,

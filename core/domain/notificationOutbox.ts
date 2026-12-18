@@ -15,7 +15,7 @@ import { recordRuntimeEvent } from './runtimeEvents';
 
 /** `skipped`: the notification was no longer needed (the approval was already decided) or the owner was looking at the window. Not a failure. */
 export type NotificationStatus = 'pending' | 'delivered' | 'failed' | 'skipped';
-export type NotificationKind = 'task_completed' | 'task_blocked' | 'task_failed' | 'test' | 'routine_report' | 'approval_needed';
+export type NotificationKind = 'task_completed' | 'task_blocked' | 'task_failed' | 'test' | 'routine_report' | 'approval_needed' | 'watch_notice';
 
 export interface NotificationRecord {
   id: string;

@@ -30,7 +30,7 @@ export interface StopStateView { active: boolean; reason: string | null; activat
 export interface ApprovalCard { approvalId: string; gate: string; toolName: string; scope: string; paths: string[]; detail: string; conversationId?: string }
 
 export interface ArtifactView { id: string; conversationId: string | null; kind: 'image' | 'video' | 'document' | 'file'; title: string; mimeType: string; fileName: string; byteSize: number; source: string; createdAt: string; availability: 'ready' | 'missing' | 'changed' | 'unreadable' }
-export interface ToolPreview { kind: string; personalApp?: { appId: string; title: string }; spell?: { spellId: string; title: string }; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; timedOut?: boolean; durationMs?: number; tests?: { passed?: number; failed?: number; skipped?: number; total?: number; line: string }; items?: Array<{ title: string; meta?: string; ref?: { kind: 'drive' | 'mail' | 'event'; id: string; link?: string } }> }
+export interface ToolPreview { kind: string; personalApp?: { appId: string; title: string }; spell?: { spellId: string; title: string }; proof?: { proofId: string; title: string }; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; timedOut?: boolean; durationMs?: number; tests?: { passed?: number; failed?: number; skipped?: number; total?: number; line: string }; items?: Array<{ title: string; meta?: string; ref?: { kind: 'drive' | 'mail' | 'event'; id: string; link?: string } }> }
 export interface WorkspaceActivity { id: string; conversationId: string | null; taskId: string | null; capability?: string; kind?: string; title?: string; state: 'running' | 'completed' | 'failed' | 'cancelled'; startedAt?: string; endedAt?: string | null; detail?: string | null; preview?: ToolPreview | null; [k: string]: unknown }
 
 export interface VoiceSettings {
@@ -370,6 +370,8 @@ export interface DesktopApi {
   capsuleOpenSpells?(): Promise<string | null>;
   spellCall?(action: 'list' | 'get' | 'activate' | 'deactivate' | 'preview' | 'run' | 'undo', args?: Record<string, unknown>): Promise<unknown>;
   spellPickFolder?(): Promise<string | null>;
+  capsuleOpenPanel?(panel: 'spells' | 'proofs' | 'watches'): Promise<string | null>;
+  panelCall?(area: 'proofs' | 'watches', action: string, args?: Record<string, unknown>): Promise<unknown>;
   appsList?(): Promise<{ apps: Array<{ id: string; title: string; updatedAt: string; revision: number }> }>;
   appGet?(appId: string): Promise<PersonalAppRecord>;
   appUpdateRows?(appId: string, table: string, rows: unknown[], expectedRevision: number): Promise<AppUpdateResult>;
@@ -406,7 +408,7 @@ export interface DesktopApi {
 
 export interface CapsulePendingApproval { pending: boolean; approvalId?: string; toolName?: string; summary?: string }
 /** A task capsule as the host sees it (apps/desktop/src/host/capsuleWindows.ts). */
-export interface CapsuleView { id: string; conversationId: string | null; title: string; mode: 'open' | 'pill'; appId?: string; spells?: true; selection?: SelectionRef[] }
+export interface CapsuleView { id: string; conversationId: string | null; title: string; mode: 'open' | 'pill'; appId?: string; panel?: 'spells' | 'proofs' | 'watches'; selection?: SelectionRef[] }
 export interface PersonalAppRecord { id: string; spec: AppSpec; data: AppData; updatedAt: string; revision: number }
 export type AppUpdateResult = { ok: true; app: PersonalAppRecord } | { ok: false; stale: boolean; message: string; errors?: string[]; current?: PersonalAppRecord | null };
 export interface CapsuleStageResult { attached: string[]; notes: string[] }
