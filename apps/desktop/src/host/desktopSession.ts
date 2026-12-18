@@ -2957,6 +2957,12 @@ export class DesktopSession {
     voiceTurnId?: string,
     clientOrigin: 'desktop' | 'mobile' = 'desktop',
     preStaged?: StagedForSend[],
+    /**
+     * The conversation this send goes to, bound by the host at the send boundary ('new' = the one this send creates). It
+     * is used for the attachments and the submit even if another window changes the selection while this send awaits
+     * (ChatGPT review, Room #436). Left out, the selection at that later point is used, as before.
+     */
+    bound?: string | 'new',
   ): Promise<{ requestId: string; attemptId: string; model: string }> {
     const text = goal.trim();
     if (!text) throw new Error('task text is required');
@@ -3012,7 +3018,7 @@ export class DesktopSession {
     }
 
     try {
-      return await this.submitTaskCore(text, workerId, voiceTurnId, clientOrigin, staged);
+      return await this.submitTaskCore(text, workerId, voiceTurnId, clientOrigin, staged, bound);
     } catch (err) {
       // Nothing was sent: the person's files go back to the composer instead of being lost. Files the caller passed in
       // (a capsule's own selection) stay with that caller: putting them in the shared list would hand them to the next
@@ -3028,6 +3034,7 @@ export class DesktopSession {
     voiceTurnId: string | undefined,
     clientOrigin: 'desktop' | 'mobile',
     staged: StagedForSend[],
+    bound?: string | 'new',
   ): Promise<{ requestId: string; attemptId: string; model: string }> {
     this.modelNote = null;
     // Build 260: "switch to Qwen", "switch your voice to Butler", "turn on Jarvis mode": fixed patterns, decided here, never
@@ -3185,7 +3192,7 @@ export class DesktopSession {
           : `Authorized task scope for ${this.taskScope!.repository}; delivery ${this.taskScope!.deliveryDestination}`,
     });
 
-    let conversationId = this.selectedConversationId ?? this.voiceConversationId;
+    let conversationId = bound === undefined ? this.selectedConversationId ?? this.voiceConversationId : bound === 'new' ? null : bound;
     if (!conversationId) {
       const conversation = await client.createConversation({
         mode: requestedMode,

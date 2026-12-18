@@ -116,3 +116,58 @@ describe('a refused or interleaved send never hands a capsule\'s files to anothe
     expect(holder.forSend('capA')).toBeUndefined();
   });
 });
+
+describe('the destination is bound at the send boundary (ChatGPT review, Room #436)', () => {
+  it('a selection change while a send is in progress moves neither its files nor its turn', async () => {
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'capsule-bound-'));
+    try {
+      const host = new DesktopSession({ productRoot: process.cwd(), dataDir: dir2 });
+      const internal = host as unknown as Record<string, any>;
+      const created: Array<{ conv: string; name: string }> = [];
+      const submitted: string[] = [];
+      let release!: () => void;
+      const held = new Promise<void>((r) => { release = r; });
+      let createdConvs = 0;
+      let stopChecked = 0;
+      internal.client = {
+        createConversation: async () => ({ id: `conv-new-${++createdConvs}` }),
+        createAttachment: async (conv: string, input: Record<string, any>) => { created.push({ conv, name: input.originalName }); return { id: `att-${created.length}`, status: 'uploading' }; },
+        uploadAttachmentBytes: async (id: string, stream: AsyncIterable<Buffer>) => { for await (const _ of stream) { /* drain */ } return { id, status: 'ready' }; },
+        submit: async (input: Record<string, any>) => { submitted.push(input.conversationId); return { request: { id: 'r' }, attempt: { id: `run-${submitted.length}` }, planningOnly: false, messageId: 'm', modelSelection: { selectedModel: 'x', requiredCapabilities: {} } }; },
+        listArtifacts: async () => ({ artifacts: [] }), executeAttempt: async () => ({}),
+        // The send's first await: held until the other window has changed the selection.
+        getStopState: async () => { if (!stopChecked++) await held; return { active: false }; },
+      };
+      internal.coreState = 'connected';
+      internal.provider = { model: 'lfm:24b', apiBase: 'http://127.0.0.1:11434', source: 'test' };
+      internal.modelAvailable = true; internal.installedModels = ['lfm:24b']; internal.operatorSelectedModel = 'lfm:24b';
+      vi.spyOn(internal, 'refreshProvider').mockImplementation(() => undefined);
+      vi.spyOn(internal, 'refreshProviderSoft').mockImplementation(() => undefined);
+      vi.spyOn(internal, 'refreshModelAvailability').mockResolvedValue(undefined);
+      vi.stubGlobal('fetch', async (url: string) => (String(url).includes('/api/tags') ? { ok: true, json: async () => ({ models: [{ name: 'lfm:24b' }] }) } : { ok: true, json: async () => ({ capabilities: ['completion', 'tools'] }) }));
+      const holder = new CapsuleAttachments((items) => host.releaseOwnedAttachments(items));
+
+      // 1. Bound to an existing conversation: another window selects conv-OTHER while the send is still at its first await.
+      internal.selectedConversationId = 'conv-A';
+      holder.stage('capA', files.map(fileRef), (p) => host.stageAttachmentFileOwned(p));
+      const send = host.submitTask('Compare these quotes', undefined, undefined, 'desktop', holder.forSend('capA'), 'conv-A');
+      await new Promise((r) => setTimeout(r, 20));
+      internal.selectedConversationId = 'conv-OTHER';
+      release();
+      await send;
+      expect(created.map((c) => c.conv)).toEqual(['conv-A', 'conv-A']);
+      expect(submitted).toEqual(['conv-A']);
+
+      // 2. A fresh capsule ('new'): the conversation this send creates gets the files and the turn, whatever is selected.
+      created.length = 0; submitted.length = 0; internal.active = null;
+      internal.selectedConversationId = 'conv-OTHER';
+      holder.sent('capA');
+      holder.stage('capB', files.map(fileRef), (p) => host.stageAttachmentFileOwned(p));
+      await host.submitTask('Compare these quotes', undefined, undefined, 'desktop', holder.forSend('capB'), 'new');
+      expect(created.map((c) => c.conv)).toEqual(['conv-new-1', 'conv-new-1']);
+      expect(submitted).toEqual(['conv-new-1']);
+    } finally {
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
+  });
+});

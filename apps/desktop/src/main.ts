@@ -1310,6 +1310,10 @@ function registerIpc(): void {
     if (plan.kind === 'refuse') throw new Error(plan.message);
     if (plan.kind === 'select') await session.openConversation(plan.conversationId, true);
     if (plan.kind === 'new') await session.newConversation();
+    // The destination is bound HERE, before any await of the send, and travels with its files to Core (ChatGPT review,
+    // Room #436): a selection another window makes while this send works cannot move its files or its turn.
+    const requested = requestedConversation(conversationId);
+    const bound: string | 'new' | undefined = requested === undefined ? undefined : plan.kind === 'select' ? plan.conversationId : plan.kind === 'new' ? 'new' : session.workspaceState().selected ?? 'new';
     setSelectedBy(workspaceOf(event.sender));
     // A capsule's own wand files ride only with that capsule's send (looked up by sender, not taken from the page).
     const fromCapsule = capsules?.idForSender(event.sender) ?? null;
@@ -1329,6 +1333,7 @@ function registerIpc(): void {
       voiceTurnId ? String(voiceTurnId) : undefined,
       'desktop',
       ownFiles,
+      bound,
     );
     if (fromCapsule && ownFiles) capsuleFiles.sent(fromCapsule);
     sendSnapshot();
