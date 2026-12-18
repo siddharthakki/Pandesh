@@ -29,6 +29,23 @@ export interface SpellRun { runId: string; version: number; at: string; source: 
 export interface SpellRecord { id: string; title: string; versions: SpellVersion[]; active: number | null; rehearsals: Rehearsal[]; runs: SpellRun[] }
 
 const sha = (buf: Buffer): string => crypto.createHash('sha256').update(buf).digest('hex');
+
+/**
+ * Moves a file WITHOUT ever replacing one at the destination (ChatGPT review, Room #450: rename replaces a file that
+ * appears after the check). A hard link fails if the destination exists; then the source name is removed. Across volumes
+ * (no hard link) the file is copied exclusively, read back by hash, and only then is the source removed. On a conflict the
+ * file at the destination is left untouched and an error with code EEXIST is thrown.
+ */
+export function moveNoOverwrite(from: string, to: string, expectedSha?: string): void {
+  try { fs.linkSync(from, to); } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') throw err;
+    fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL); // EEXIST here too if it appeared
+    const want = expectedSha ?? sha(fs.readFileSync(from));
+    if (sha(fs.readFileSync(to)) !== want) { fs.rmSync(to, { force: true }); throw new Error(`${path.basename(to)}: the copy did not read back intact`); }
+  }
+  fs.rmSync(from);
+}
 export const specHash = (spec: SpellSpec): string => crypto.createHash('sha256').update(JSON.stringify(spec)).digest('hex').slice(0, 16);
 const inside = (root: string, p: string): boolean => { const rel = path.relative(path.resolve(root), path.resolve(p)); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
 
@@ -168,7 +185,7 @@ function execute(spec: SpellSpec, plan: SpellPlan, outputDir: string): string[] 
       fs.mkdirSync(path.dirname(op.destination), { recursive: true });
       if (spec.action === 'copy') fs.copyFileSync(op.source, op.destination, fs.constants.COPYFILE_EXCL);
       else {
-        try { fs.renameSync(op.source, op.destination); } catch { fs.copyFileSync(op.source, op.destination, fs.constants.COPYFILE_EXCL); fs.rmSync(op.source); }
+        moveNoOverwrite(op.source, op.destination, op.sha256);
       }
     } catch (err) { errors.push(`${path.basename(op.source)}: ${(err as Error).message}`); break; }
   }
@@ -327,7 +344,7 @@ export function undoSpellRun(dataDir: string, id: string, runId: string, now = n
     if (run.action === 'move') {
       if (fs.existsSync(op.source)) { skipped.push(`${path.basename(op.source)} exists again at the source`); continue; }
       fs.mkdirSync(path.dirname(op.source), { recursive: true });
-      fs.renameSync(op.destination, op.source);
+      try { moveNoOverwrite(op.destination, op.source, op.sha256); } catch { skipped.push(`${path.basename(op.source)} appeared at the source meanwhile`); continue; }
     } else fs.rmSync(op.destination);
     restored += 1;
   }

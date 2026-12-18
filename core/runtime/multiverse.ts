@@ -15,7 +15,10 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { validateSpell, type SpellSpec } from '../shared/spellSpec';
-import { planSpell, runSpecIn } from './spellForge';
+import { moveNoOverwrite, planSpell, runSpecIn } from './spellForge';
+
+/** One applying owner per preview (ChatGPT review, Room #450): a second commit or rollback while one runs gets the current state. */
+const busy = new Set<string>();
 import { recordDecision } from './timeMachine';
 
 export const MAX_BRANCHES = 4;
@@ -108,6 +111,12 @@ export async function previewAlternatives(dataDir: string, input: { title?: stri
 
 /** Applies ONE previewed branch to the real folder after re-checking the source. The caller has the owner's approval. */
 export async function commitAlternative(dataDir: string, id: string, branchName: string, now = new Date()): Promise<{ ok: boolean; message: string; conflicts?: string[] }> {
+  if (busy.has(id)) return { ok: false, message: 'this preview is being applied or rolled back right now; nothing else was done' };
+  busy.add(id);
+  try { return await commitClaimed(dataDir, id, branchName, now); } finally { busy.delete(id); }
+}
+
+async function commitClaimed(dataDir: string, id: string, branchName: string, now: Date): Promise<{ ok: boolean; message: string; conflicts?: string[] }> {
   const u = getUniverse(dataDir, id);
   if (!u) return { ok: false, message: 'no such preview' };
   if (u.committed && !u.committed.rolledBack) return { ok: false, message: `"${u.committed.branch}" was already committed; roll it back first` };
@@ -143,7 +152,7 @@ export async function commitAlternative(dataDir: string, id: string, branchName:
     if (srcHash !== op.sha256 || fs.existsSync(op.to)) { op.status = 'refused'; refused = `${path.basename(op.from)}: ${srcHash !== op.sha256 ? 'changed or gone' : 'destination exists'}`; save(dataDir, u); break; }
     op.status = 'moving'; save(dataDir, u);
     fs.mkdirSync(path.dirname(op.to), { recursive: true });
-    try { fs.renameSync(op.from, op.to); } catch { fs.copyFileSync(op.from, op.to, fs.constants.COPYFILE_EXCL); if (sha(fs.readFileSync(op.to)) === op.sha256) fs.rmSync(op.from); }
+    try { moveNoOverwrite(op.from, op.to, op.sha256); } catch (err) { op.status = 'refused'; refused = `${path.basename(op.from)}: ${(err as NodeJS.ErrnoException).code === 'EEXIST' ? 'a file appeared at the destination (left untouched)' : (err as Error).message}`; save(dataDir, u); break; }
     op.status = 'applied'; save(dataDir, u);
   }
   const bad = j.filter((op) => op.status === 'applied').filter((op) => { try { return sha(fs.readFileSync(op.to)) !== op.sha256 || fs.existsSync(op.from); } catch { return true; } });
@@ -157,6 +166,12 @@ export async function commitAlternative(dataDir: string, id: string, branchName:
 
 /** Undoes a commit for every file that is still exactly as the commit left it. */
 export function rollbackAlternative(dataDir: string, id: string, now = new Date()): { ok: boolean; message: string; restored: number; skipped: string[]; neverMoved: string[] } {
+  if (busy.has(id)) return { ok: false, message: 'this preview is being applied or rolled back right now; nothing else was done', restored: 0, skipped: [], neverMoved: [] };
+  busy.add(id);
+  try { return rollbackClaimed(dataDir, id, now); } finally { busy.delete(id); }
+}
+
+function rollbackClaimed(dataDir: string, id: string, now: Date): { ok: boolean; message: string; restored: number; skipped: string[]; neverMoved: string[] } {
   const u = getUniverse(dataDir, id);
   if (!u?.committed || u.committed.rolledBack) return { ok: false, message: 'nothing to roll back', restored: 0, skipped: [], neverMoved: [] };
   // Each journaled move is classified (ChatGPT review, Room #444): applied (put back), never moved (an interrupted commit
@@ -170,7 +185,8 @@ export function rollbackAlternative(dataDir: string, id: string, now = new Date(
     }
     if (h !== j.sha256) { skipped.push(`${path.basename(j.to)} changed since`); continue; }
     if (fs.existsSync(j.from)) { skipped.push(`${path.basename(j.from)} exists again`); continue; }
-    fs.renameSync(j.to, j.from); restored += 1; restoredNames.push(path.basename(j.from));
+    try { moveNoOverwrite(j.to, j.from, j.sha256); } catch { skipped.push(`${path.basename(j.from)} appeared at the source meanwhile (left untouched)`); continue; }
+    restored += 1; restoredNames.push(path.basename(j.from));
     // Remove folders the commit made that are now empty.
     let d = path.dirname(j.to);
     while (d.length > u.folder.length && path.resolve(d) !== path.resolve(u.folder)) { try { fs.rmdirSync(d); } catch { break; } d = path.dirname(d); }
