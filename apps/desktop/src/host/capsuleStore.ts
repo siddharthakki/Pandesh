@@ -7,6 +7,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Point, Rect } from './companionLayout';
+import type { SelectionRef } from '../../../../core/shared/selectionRef';
+import { parseSelection } from './wandCapture';
 
 export type CapsuleMode = 'open' | 'pill';
 
@@ -17,6 +19,8 @@ export interface CapsuleRecord {
   mode: CapsuleMode;
   bounds?: Rect;
   pillAt?: Point;
+  /** The Magic Wand's selection this capsule was opened with (validated again on every load); cleared once it has been sent. */
+  selection?: SelectionRef[];
 }
 
 export interface CapsuleFile { capsules: CapsuleRecord[] }
@@ -63,6 +67,7 @@ export function parseCapsules(raw: unknown): CapsuleFile {
     const rec: CapsuleRecord = { id: r.id, conversationId, title, mode };
     const bounds = parseRect(r.bounds); if (bounds) rec.bounds = bounds;
     const pillAt = parsePoint(r.pillAt); if (pillAt) rec.pillAt = pillAt;
+    const selection = parseSelection(r.selection); if (selection.length) rec.selection = selection;
     seenIds.add(r.id);
     if (conversationId !== null) seenConversations.add(conversationId);
     out.push(rec);

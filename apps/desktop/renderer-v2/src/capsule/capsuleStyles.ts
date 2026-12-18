@@ -24,5 +24,12 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0b0f14}
 .pcap-pill button:hover,.pcap-head button:hover{background:rgba(255,255,255,.1)}
 .pcap-head button.pcap-open{width:auto;padding:0 10px;height:26px;font:600 11px 'Segoe UI',system-ui,sans-serif;background:#ffb454;color:#1a1204;border-radius:999px;white-space:nowrap}
 .pcap-head button.pcap-open:hover{background:#ffc47a}
+.pcap-chips{display:flex;flex-wrap:wrap;gap:6px;padding:6px 10px 2px}
+.pcap-selchip{display:inline-flex;align-items:center;gap:6px;max-width:100%;box-sizing:border-box;border:1px solid rgba(140,200,255,.28);background:rgba(8,14,22,.8);color:#d8e6f3;border-radius:999px;padding:3px 4px 3px 10px;font:12px 'Segoe UI',system-ui,sans-serif}
+.pcap-selkind{color:#7fc4ff;flex:none}
+.pcap-sellabel{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:300px}
+.pcap-selnote{color:#9fb3c8;font-size:11px;white-space:nowrap}
+.pcap-selchip button{background:transparent;color:inherit;border:0;border-radius:50%;width:20px;height:20px;font-size:11px;cursor:pointer;flex:none}
+.pcap-selchip button:hover{background:rgba(255,255,255,.14)}
 .pcap-crash{position:fixed;left:0;bottom:0;max-width:300px;font:12px 'Segoe UI',system-ui,sans-serif;color:#fff;background:#3a1212;padding:8px;border-radius:8px}
 `;

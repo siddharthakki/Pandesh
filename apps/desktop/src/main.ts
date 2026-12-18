@@ -52,6 +52,7 @@ import { hasCompanionAvatar, listAvatars, readAvatar } from './host/avatarLibrar
 import { DesktopCompanion } from './host/companionWindow';
 import { CapsuleWindows } from './host/capsuleWindows';
 import { CAPSULE_CONVERSATION_ID } from './host/capsuleStore';
+import { WAND_ACCELERATOR, captureSelection, createWand, stageSelectionRefs } from './host/wandCapture';
 import { planSubmit, readSelectedBy, requestedConversation, SELECTED_BY_FILE, type Workspace } from './host/workspaceRouting';
 import { installGatewayFetchIfEnabled } from '../../../core/runtime/inference/gatewayOllamaCompat';
 
@@ -294,6 +295,39 @@ let tray: JarvisTrayController | undefined;
 let companion: DesktopCompanion | undefined;
 /** Task Capsules: floating chat windows, one per conversation (host/capsuleWindows.ts). */
 let capsules: CapsuleWindows | undefined;
+
+/**
+ * Magic Wand (host/wandCapture.ts): one capture per press of Alt+Shift+W (or the panda's or the tray's menu item). Nothing is
+ * captured in the background; an empty capture opens nothing and the panda says so.
+ */
+let wandHotkeyRegistered = false;
+const wand = createWand({
+  capture: () => captureSelection({ ownPid: process.pid }),
+  openCapsule: async (refs, title) => {
+    if (!capsules) throw new Error('task capsules are not running');
+    return capsules.open(null, title, refs);
+  },
+  cast: () => companion?.cue('wand'),
+  notice: (text) => { if (!companion?.notice(text)) hostLog(`wand: ${text}`); },
+  ownWindowFocused: () => BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isFocused()),
+  log: hostLog,
+});
+/** A menu click first lets the menu close and the app that was in front take the focus back. */
+function wandSoon(delayMs: number): void { setTimeout(() => { void wand.trigger(); }, delayMs); }
+function registerWandHotkey(): void {
+  try {
+    wandHotkeyRegistered = globalShortcut.register(WAND_ACCELERATOR, () => { void wand.trigger(); });
+    if (!wandHotkeyRegistered) hostLog(`wand: ${WAND_ACCELERATOR} could not be registered (another app may hold it); the panda's and the tray's menu item still work`);
+  } catch (err) {
+    wandHotkeyRegistered = false;
+    hostLog(`wand: ${WAND_ACCELERATOR} could not be registered: ${(err as Error).message}`);
+  }
+}
+function releaseWandHotkey(): void {
+  if (!wandHotkeyRegistered) return;
+  wandHotkeyRegistered = false;
+  try { globalShortcut.unregister(WAND_ACCELERATOR); } catch (err) { hostLog(`Error releasing the wand key: ${(err as Error).message}`); }
+}
 /** Stop-all (B-06): last state Core reported, mirrored in the tray. Core owns the truth; this only draws it. */
 let stopAllActive = false;
 /** The user's global Stop (Ctrl+Alt+Esc) and Pause/Resume (Ctrl+Alt+Space) keys for operator work. */
@@ -583,7 +617,8 @@ async function shutdownAndQuit(intent: CoreShutdownIntent = 'unknown'): Promise<
 
   try { await chatgptConnector?.stop('Pandesh is quitting'); } catch (err) { hostLog(`Error stopping ChatGPT connector: ${(err as Error).message}`); }
 
-  // The global operator keys go back to whoever else wants them.
+  // The global operator keys, and the wand key, go back to whoever else wants them.
+  releaseWandHotkey();
   try { operatorHotkeys?.dispose(); } catch (err) { hostLog(`Error releasing operator hotkeys: ${(err as Error).message}`); }
 
   // 2. Dispose tray
@@ -976,6 +1011,7 @@ async function createWindow(): Promise<void> {
       syncTrayFromSession();
     },
     operatorStop: () => { void operatorHotkeys?.stop(); },
+    wandCapture: () => wandSoon(500),
     operatorTogglePause: () => { void operatorHotkeys?.togglePause(); },
     setOpenAtLogin: (enabled) => applyOpenAtLogin(enabled),
     quitJarvis: () => { void shutdownAndQuit('quit'); },
@@ -1058,6 +1094,7 @@ async function createWindow(): Promise<void> {
     log: hostLog,
     hasModel: () => hasCompanionAvatar(),
     openMain: () => showJarvisWindow(),
+    onWand: () => wandSoon(500),
     onShownChange: (shown) => tray?.update({ companionShown: shown }),
     send: (view) => { const w = companion?.window(); if (w) w.webContents.send(DESKTOP_CHANNELS.companionState, view); },
     onPageGone: () => voiceGone('companion'),
@@ -1072,6 +1109,7 @@ async function createWindow(): Promise<void> {
     sendState: (win, view) => { if (!win.isDestroyed()) win.webContents.send(DESKTOP_CHANNELS.capsuleState, view); },
   });
   void capsules.restoreAll().catch((err) => hostLog(`task capsules did not restore: ${(err as Error).message}`));
+  registerWandHotkey();
 
   await startMobileServer();
 
@@ -2367,6 +2405,16 @@ function registerIpc(): void {
     return fn(id, ...args);
   };
   ipcMain.handle(DESKTOP_CHANNELS.capsuleGetState, capsuleOnly((id) => capsules!.view(id)));
+  // Magic Wand: the same action as the key, from any Pandesh window the sender check admits. It captures the app in front.
+  ipcMain.handle(DESKTOP_CHANNELS.wandCapture, () => wand.trigger());
+  // Attaches the files of the CALLING capsule's own stored selection. No argument is read: the paths are the host's records.
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleStageSelection, capsuleOnly((id) => {
+    if (!session) throw new Error('desktop session is not started');
+    const result = stageSelectionRefs(capsules!.selectionFor(id), (filePath) => { session!.stageAttachmentFile(filePath); });
+    sendSnapshot();
+    return result;
+  }));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleRemoveSelection, capsuleOnly((id, refId: unknown) => capsules!.clearSelection(id, typeof refId === 'string' ? refId : undefined)));
   ipcMain.handle(DESKTOP_CHANNELS.capsuleMinimize, capsuleOnly((id) => capsules!.minimize(id)));
   ipcMain.handle(DESKTOP_CHANNELS.capsuleExpand, capsuleOnly((id) => capsules!.expand(id)));
   ipcMain.handle(DESKTOP_CHANNELS.capsuleClose, capsuleOnly((id) => { capsules!.close(id); }));

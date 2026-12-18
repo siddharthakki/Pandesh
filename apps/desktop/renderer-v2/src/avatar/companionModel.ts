@@ -9,7 +9,7 @@
 import type { RunPhase } from '../runModel';
 
 export type CompanionMode = 'idle' | 'roaming' | 'listening' | 'speaking' | 'thinking' | 'working' | 'waiting';
-export type CompanionCue = 'greeting' | 'goodbye' | 'celebrating' | 'turning';
+export type CompanionCue = 'greeting' | 'goodbye' | 'celebrating' | 'turning' | 'wand';
 
 /** Clip names in preference order; the first the model has wins, `idle` is the last resort. */
 export const COMPANION_CLIPS: Record<CompanionMode | CompanionCue, readonly string[]> = {
@@ -24,6 +24,8 @@ export const COMPANION_CLIPS: Record<CompanionMode | CompanionCue, readonly stri
   goodbye: ['wave_goodbye_01', 'greet_01'],
   celebrating: ['cheer', 'heart_pose'],
   turning: ['turn'],
+  /** The Magic Wand's swoosh: he casts the spell once. */
+  wand: ['cast_a_spell', 'fold_arms'],
 };
 
 /** A variant now and then so a long wait does not look frozen. */

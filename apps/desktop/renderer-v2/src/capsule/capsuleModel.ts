@@ -1,5 +1,6 @@
 /** Task Capsule: the one state word a capsule shows, computed from the same snapshot every window reads. */
 import type { Snapshot } from '../bridge';
+import { excerpt, type SelectionRef } from '../../../../../core/shared/selectionRef';
 
 export type CapsuleStateKind = 'idle' | 'working' | 'needs' | 'done' | 'failed' | 'stopped';
 
@@ -23,6 +24,18 @@ export function capsuleState(snapshot: SnapshotLike | null | undefined, conversa
   if (mine && snapshot.lastTurnOutcome === 'failed') return 'failed';
   if (mine && snapshot.lastTurnOutcome === 'cancelled') return 'stopped';
   return 'idle';
+}
+
+/** What one Magic Wand chip says: the file or folder name, or the first ~60 characters of the selected text. */
+export function chipLabel(ref: SelectionRef): string {
+  return ref.kind === 'text' ? excerpt(ref.text ?? ref.name, 60) : ref.name;
+}
+
+/** The small note under a chip, when there is one. */
+export function chipNote(ref: SelectionRef): string {
+  if (ref.kind === 'folder') return 'folders are listed, not attached';
+  if (ref.kind === 'text' && ref.meta.truncated) return 'cut to the first 8000 characters';
+  return '';
 }
 
 /** The title a capsule gets from its chat: the first message, at most 60 characters. */

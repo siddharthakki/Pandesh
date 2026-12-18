@@ -23,7 +23,14 @@ export interface CompanionView {
   direction: -1 | 0 | 1;
   /** The owner muted the panda's spoken reactions. */
   muted: boolean;
+  /** A one-off gesture the host asks for (the Magic Wand's swoosh); the page plays it once per new nonce. */
+  cue?: { name: CompanionCueName; nonce: number };
+  /** A short line for the owner, shown for a few seconds; shown once per new nonce. */
+  notice?: { text: string; nonce: number };
 }
+
+/** The gestures the host may ask the panda for. The page maps each to a clip of its own model. */
+export type CompanionCueName = 'wand';
 
 export interface CompanionDeps {
   dataDir: string;
@@ -34,6 +41,8 @@ export interface CompanionDeps {
   /** Whether a companion model is in the avatar folder (no model: nothing is shown). */
   hasModel: () => Promise<boolean>;
   openMain: () => void;
+  /** The right-click menu's "Wand" item: capture what the owner has selected. */
+  onWand?: () => void;
   /** The companion was shown or hidden (the tray mirrors it). */
   onShownChange?: (shown: boolean) => void;
   /** Sends the view to the companion page. */
@@ -57,6 +66,9 @@ export class DesktopCompanion {
   private roamTimer: NodeJS.Timeout | null = null;
   private direction: -1 | 0 | 1 = 0;
   private busy = false;
+  private cueState: CompanionView['cue'];
+  private noticeState: CompanionView['notice'];
+  private nonce = 0;
 
   constructor(private readonly deps: CompanionDeps) {
     this.settings = readCompanionSettings(deps.dataDir);
@@ -136,7 +148,22 @@ export class DesktopCompanion {
   }
 
   view(): CompanionView {
-    return { shown: this.isShown(), open: this.open, roam: Boolean(this.settings.roam), layout: this.window() ? this.layout() : null, walking: this.walkTimer !== null, direction: this.direction, muted: Boolean(this.settings.muted) };
+    return { shown: this.isShown(), open: this.open, roam: Boolean(this.settings.roam), layout: this.window() ? this.layout() : null, walking: this.walkTimer !== null, direction: this.direction, muted: Boolean(this.settings.muted), ...(this.cueState ? { cue: this.cueState } : {}), ...(this.noticeState ? { notice: this.noticeState } : {}) };
+  }
+
+  /** Asks the panda for a one-off gesture. Nothing happens while he is hidden. */
+  cue(name: CompanionCueName): void {
+    if (!this.window()?.isVisible()) return;
+    this.cueState = { name, nonce: ++this.nonce };
+    this.push();
+  }
+
+  /** Shows a short line beside the panda. Returns false (and shows nothing) while he is hidden. */
+  notice(text: string): boolean {
+    if (!this.window()?.isVisible()) return false;
+    this.noticeState = { text: String(text).slice(0, 120), nonce: ++this.nonce };
+    this.push();
+    return true;
   }
 
   setPanel(open: boolean): CompanionView {
@@ -205,6 +232,7 @@ export class DesktopCompanion {
       { label: 'Open Pandesh', click: () => this.deps.openMain() },
       { label: this.open ? 'Tuck the chat away' : 'Open the chat', click: () => { this.setPanel(!this.open); } },
       { label: 'Short walks near the taskbar', type: 'checkbox', checked: Boolean(this.settings.roam), click: (item) => this.setRoam(item.checked) },
+      ...(this.deps.onWand ? [{ label: 'Wand: capture my selection (Alt+Shift+W)', click: () => this.deps.onWand?.() }] : []),
       { label: 'Mute his voice', type: 'checkbox', checked: Boolean(this.settings.muted), click: (item) => this.setMuted(item.checked) },
       { type: 'separator' },
       { label: 'Hide the desktop panda', click: () => this.hide(true) },

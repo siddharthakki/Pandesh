@@ -280,6 +280,11 @@ export const DESKTOP_CHANNELS = {
   /** Capsule-only: read-only "is an approval waiting?" for the calling capsule's own conversation, and "bring the main window forward". */
   capsulePendingApproval: 'desktop:capsulePendingApproval',
   capsuleOpenMain: 'desktop:capsuleOpenMain',
+  /** Magic Wand (host/wandCapture.ts): the same action as the Alt+Shift+W key, allowed from every Pandesh window. */
+  wandCapture: 'desktop:wandCapture',
+  /** Capsule-only: attach the files of THIS capsule's stored selection (the host reads them; no path comes from the page), and drop one chip or all of them. */
+  capsuleStageSelection: 'desktop:capsuleStageSelection',
+  capsuleRemoveSelection: 'desktop:capsuleRemoveSelection',
 } as const;
 
 export interface DesktopUpdateStatus {

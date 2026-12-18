@@ -25,6 +25,8 @@ export interface JarvisTrayHandlers {
   selectModel?: (ref: string) => void | Promise<void>;
   /** Shows or hides the desktop panda. */
   setCompanionShown?: (shown: boolean) => void;
+  /** Magic Wand from the menu: capture what is selected in the app that was in front. */
+  wandCapture?: () => void;
 }
 
 export interface JarvisTrayState {
@@ -144,6 +146,7 @@ export class JarvisTrayController {
         checked: Boolean(s.companionShown),
         click: (item: { checked: boolean }) => this.handlers.setCompanionShown?.(item.checked),
       }] : []),
+      ...(this.handlers.wandCapture ? [{ label: 'Wand: capture my selection (Alt+Shift+W)', click: () => this.handlers.wandCapture?.() }] : []),
       {
         label: s.mobileServerStatus ? `Mobile Server: ${s.mobileServerStatus}` : 'Mobile Server status: Running (port 3030)',
         click: () => this.handlers.openMobileUrl?.(),

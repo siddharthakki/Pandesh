@@ -55,6 +55,12 @@ interface Props {
   /** Text to place in the composer (from a workspace's "Ask Pandesh"). */
   draft?: string | null;
   onDraftUsed?: () => void;
+  /** Shown just above the composer (a capsule's Magic Wand chips). */
+  aboveComposer?: React.ReactNode;
+  /** Called with the message about to be sent; returns what is really sent (a capsule adds its selection). A rejection stops the send like any failed send. */
+  onBeforeSend?: (goal: string) => Promise<string>;
+  /** Called after the host accepted the message. */
+  onSent?: () => void;
   /** The wake word's state and switches. Its microphone lives in App, so it listens on every view. */
   wake?: WakeWord;
   /** Set when the host heard the wake word: start a voice turn, then call onWakeTurnTaken. */
@@ -130,7 +136,7 @@ export function pendingDecision(s: Snapshot | null, convId?: string | null): nul
   return null;
 }
 
-export function Chat({ snapshot, snapshotError, refresh, narrow, openConversationId, onOpenPalette, onOpenBoard, openTasksByChat, onToggleHistory, historyOpen, briefInShell, onNewChat, onOpenSettings, draft, onDraftUsed, wake, wakeTurn, onWakeTurnTaken, onVoiceBusy, workspace = 'main' }: Props) {
+export function Chat({ snapshot, snapshotError, refresh, narrow, openConversationId, onOpenPalette, onOpenBoard, openTasksByChat, onToggleHistory, historyOpen, briefInShell, onNewChat, onOpenSettings, draft, onDraftUsed, aboveComposer, onBeforeSend, onSent, wake, wakeTurn, onWakeTurnTaken, onVoiceBusy, workspace = 'main' }: Props) {
   const [messages, setMessages] = useState<TranscriptMessage[]>([]);
   const [loadedFor, setLoadedFor] = useState<string | null | undefined>(undefined);
   const [live, setLive] = useState<{ attemptId: string | null; text: string }>({ attemptId: null, text: '' });
@@ -412,26 +418,30 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   };
 
   /** Sends one message to the host (which routes it to Core). */
-  const submitNow = async (goal: string, turnId?: string) => {
+  const submitNow = async (typed: string, turnId?: string) => {
     setBusy(true);
     setNotice(null);
     setDeclined(false);
-    setPendingUser(goal);
+    setPendingUser(typed);
     follow.stick();
     setPendingFiles(snapshot?.stagedAttachments ?? []);
     setText('');
     if (textarea.current) textarea.current.style.height = 'auto';
     try {
       // The host puts it in this window's conversation (and refuses rather than steer a task running in another chat).
+      // A capsule may put its selection in front of the message; the bubble and a restored draft keep what was typed.
+      const goal = onBeforeSend ? await onBeforeSend(typed) : typed;
+      if (goal !== typed) setPendingUser(goal); // the saved transcript holds the full text, so the bubble must match it to give way
       const r = await api.submitTask(goal, undefined, turnId, undefined, convId);
+      onSent?.();
       if (r?.routed && ROUTED[r.routed]) setNotice({ text: ROUTED[r.routed] });
       refresh();
     } catch (err) {
       setPendingUser(null);
       // Build 326: the typed text goes back only if the composer is still empty; otherwise it stays in the notice.
       const restored = !textNow.current.trim();
-      setText((cur) => restoreAfterFailedSend(cur, goal));
-      setNotice({ text: notSentNotice(errorText(err), goal, restored), error: true });
+      setText((cur) => restoreAfterFailedSend(cur, typed));
+      setNotice({ text: notSentNotice(errorText(err), typed, restored), error: true });
     } finally {
       setBusy(false);
       textarea.current?.focus();
@@ -868,6 +878,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                 {voice.state === 'interrupted' && <div role="status" style={{ alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: 8, padding: '4px 12px', borderRadius: 999, background: 'var(--raised)', fontSize: 14 }}>Stopped speaking. <button type="button" className="btn link" style={{ minHeight: 0, padding: 0 }} onClick={() => voice.clear()}>OK</button></div>}
                 {voice.state === 'error' && <div role="alert" className="notice error" style={{ margin: 0 }}>{voice.detail} <button type="button" className="btn link" style={{ minHeight: 0, padding: 0 }} onClick={() => voice.clear()}>OK</button></div>}
                 {voice.state === 'idle' && voice.detail && <div role="status" style={{ fontSize: 14, color: 'var(--muted)' }}>{voice.detail}</div>}
+                {aboveComposer}
                 {attach.strip}
                 {composer}
               </>

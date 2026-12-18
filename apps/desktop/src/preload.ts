@@ -383,6 +383,9 @@ const desktopApi = {
   capsuleSetConversation: (conversationId: string | null, title: string): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleSetConversation, conversationId, title),
   capsulePendingApproval: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsulePendingApproval),
   capsuleOpenMain: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleOpenMain),
+  wandCapture: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.wandCapture),
+  capsuleStageSelection: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleStageSelection),
+  capsuleRemoveSelection: (refId?: string): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleRemoveSelection, refId),
   onCapsuleState: (listener: (view: unknown) => void): (() => void) => {
     const wrapped = (_event: unknown, view: unknown) => listener(view);
     ipcRenderer.on(DESKTOP_CHANNELS.capsuleState, wrapped);

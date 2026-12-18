@@ -9,7 +9,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, useSnapshot, type CapsuleView } from '../bridge';
 import { Chat } from '../Chat';
 import { useRuns } from '../runStore';
-import { CAPSULE_STATE_WORD, capsuleState, capsuleTitle } from './capsuleModel';
+import { CAPSULE_STATE_WORD, capsuleState, capsuleTitle, chipLabel, chipNote } from './capsuleModel';
+import { selectionPrefix } from '../../../../../core/shared/selectionRef';
 
 const capsuleId = new URLSearchParams(location.search).get('capsule') ?? '';
 const WORKSPACE = `capsule:${capsuleId}` as const;
@@ -80,6 +81,41 @@ export function CapsuleApp() {
   const close = () => { try { localStorage.removeItem(OWN_KEY); } catch { /* ignore */ } void api.capsuleClose?.(); };
   const openMainPalette = useMemo(() => () => undefined, []);
 
+  // Magic Wand: what the owner had selected when the wand was pressed rides with the FIRST message. Files are attached by
+  // the host from the refs it stored (this page names no path); selected text is quoted in front of the message.
+  const selection = view?.selection ?? [];
+  const stagedFiles = useRef<{ attached: string[]; notes: string[] } | null>(null);
+  const beforeSend = async (goal: string): Promise<string> => {
+    if (selection.length === 0) return goal;
+    // A retry after a failed send must not attach the same files twice.
+    if (!stagedFiles.current) {
+      const r = await api.capsuleStageSelection?.();
+      stagedFiles.current = { attached: r?.attached ?? [], notes: r?.notes ?? [] };
+    }
+    const prefix = selectionPrefix(selection, stagedFiles.current.attached, stagedFiles.current.notes);
+    return prefix ? `${prefix}\n\n${goal}` : goal;
+  };
+  const afterSend = () => {
+    if (selection.length === 0) return;
+    stagedFiles.current = null;
+    void api.capsuleRemoveSelection?.().then(setView).catch(() => undefined);
+  };
+  const chips = selection.length === 0 ? undefined : (
+    <div className="pcap-chips" role="list" aria-label="Selected with the wand">
+      {selection.map((ref) => {
+        const note = chipNote(ref);
+        return (
+          <span key={ref.id} className={`pcap-selchip ${ref.kind}`} role="listitem" title={ref.kind === 'text' ? ref.text : ref.id}>
+            <span className="pcap-selkind" aria-hidden="true">{ref.kind === 'text' ? '“' : ref.kind === 'folder' ? '▭' : '▤'}</span>
+            <span className="pcap-sellabel">{chipLabel(ref)}</span>
+            {note ? <span className="pcap-selnote">{note}</span> : null}
+            <button type="button" aria-label={`Remove ${chipLabel(ref)}`} title="Remove" onClick={() => { void api.capsuleRemoveSelection?.(ref.id).then(setView).catch(() => undefined); }}>{'✕'}</button>
+          </span>
+        );
+      })}
+    </div>
+  );
+
   if (!view) return <div className="pcap" aria-busy="true" />;
 
   if (view.mode === 'pill') {
@@ -107,7 +143,7 @@ export function CapsuleApp() {
       </header>
       <div className="pcap-body">
         <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow openConversationId={view.conversationId} workspace={WORKSPACE}
-          onOpenPalette={openMainPalette} onOpenBoard={openMainPalette} />
+          onOpenPalette={openMainPalette} onOpenBoard={openMainPalette} aboveComposer={chips} onBeforeSend={beforeSend} onSent={afterSend} />
       </div>
     </div>
   );

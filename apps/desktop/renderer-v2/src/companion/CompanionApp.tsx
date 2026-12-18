@@ -116,6 +116,23 @@ export function CompanionApp() {
     lastDir.current = d;
   }, [view?.direction, status]);
 
+  // The host's one-off asks: the wand swoosh (cast_a_spell) and a short line. Each plays once per new nonce; the first view
+  // this page sees only sets the baseline, so a reload never replays an old one.
+  const seen = useRef<{ cue: number; notice: number } | null>(null);
+  const [noticeText, setNoticeText] = useState('');
+  useEffect(() => {
+    if (!view) return;
+    const now = { cue: view.cue?.nonce ?? 0, notice: view.notice?.nonce ?? 0 };
+    const before = seen.current;
+    seen.current = now;
+    if (!before) return;
+    if (now.cue !== before.cue && view.cue?.name === 'wand') cue(COMPANION_CLIPS.wand, 'wand');
+    if (now.notice !== before.notice && view.notice?.text) {
+      setNoticeText(view.notice.text);
+      window.setTimeout(() => setNoticeText((t) => (t === view.notice?.text ? '' : t)), 4000);
+    }
+  }, [view?.cue?.nonce, view?.notice?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Frame budget: full while moving, less while resting, none while hidden.
   useEffect(() => { engine.current?.setMaxFps(companionFps({ hidden, mode, cue: cueOn, dragging })); }, [hidden, mode, cueOn, dragging, status]);
 
@@ -218,6 +235,7 @@ export function CompanionApp() {
           onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
           onContextMenu={(e) => { e.preventDefault(); void api.companionMenu?.(); }} />
         {status === 'error' ? <span className="pcomp-note" role="status">{problem}</span> : null}
+        {status === 'ready' && noticeText ? <span className="pcomp-note pcomp-hint" role="status">{noticeText}</span> : null}
         {word && status === 'ready' ? <span className="pcomp-state" aria-live="polite">{word}</span> : null}
       </div>
       {view?.open && layout?.panel ? (

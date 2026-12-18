@@ -9,6 +9,7 @@ import type { GmailStatus } from './googleModel';
 import type { FolderCheck, FolderMention, RecentWorkspace, WorkspaceAccess, WorkspaceView } from './folderModel';
 import type { WorkshopCommand, WorkshopSummary } from '../../../../core/shared/workshop/model';
 import type { Scene3D } from '../../../../core/shared/workshop/scene3d';
+import type { SelectionRef } from '../../../../core/shared/selectionRef';
 import type { SimulationSpec } from '../../../../core/shared/workshop/simulation';
 import type { VideoRecipe } from '../../../../core/shared/workshop/video';
 
@@ -362,6 +363,12 @@ export interface DesktopApi {
   /** Brings the main window forward. Does not select anything; call openConversation(id, true) first from an explicit click. */
   capsuleOpenMain?(): Promise<void>;
   onCapsuleState?(listener: (view: CapsuleView) => void): () => void;
+  /** Magic Wand: the same action as Alt+Shift+W. It reads the app that is in front, so from a Pandesh window itself it only says so. */
+  wandCapture?(): Promise<WandOutcome | null>;
+  /** Capsule-only: attaches the files of this capsule's own stored selection (read by the host; the page names no path). */
+  capsuleStageSelection?(): Promise<CapsuleStageResult | null>;
+  /** Capsule-only: removes one chip (by its ref id) or, with no id, all of them. */
+  capsuleRemoveSelection?(refId?: string): Promise<CapsuleView | null>;
   onEvent(listener: (event: ActivityEvent) => void): () => void;
   /** Free models and provider keys: keys go in, never come back out. */
   getFreeModels(): Promise<FreeModelsState>;
@@ -389,10 +396,15 @@ export interface DesktopApi {
 
 export interface CapsulePendingApproval { pending: boolean; approvalId?: string; toolName?: string; summary?: string }
 /** A task capsule as the host sees it (apps/desktop/src/host/capsuleWindows.ts). */
-export interface CapsuleView { id: string; conversationId: string | null; title: string; mode: 'open' | 'pill' }
+export interface CapsuleView { id: string; conversationId: string | null; title: string; mode: 'open' | 'pill'; selection?: SelectionRef[] }
+export interface CapsuleStageResult { attached: string[]; notes: string[] }
+export interface WandOutcome { opened: string | null; reason?: string }
 
 /** The desktop panda's window as the host sees it (apps/desktop/src/host/companionWindow.ts). */
 export interface CompanionView {
+  /** One-off gesture and short line from the host; each plays once per new nonce. */
+  cue?: { name: 'wand'; nonce: number };
+  notice?: { text: string; nonce: number };
   shown: boolean; open: boolean; roam: boolean; walking: boolean; direction: -1 | 0 | 1; muted: boolean;
   layout: { window: { x: number; y: number; width: number; height: number }; panda: { x: number; y: number }; panel: { x: number; y: number; width: number; height: number } | null; side: 'left' | 'right' | null } | null;
 }

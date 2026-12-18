@@ -10,6 +10,7 @@
  */
 import { BrowserWindow, screen } from 'electron';
 import { randomBytes } from 'node:crypto';
+import type { SelectionRef } from '../../../../core/shared/selectionRef';
 import { workAreaFor, type Point, type Rect } from './companionLayout';
 import { CAPSULE_CONVERSATION_ID, MAX_CAPSULES, readCapsules, writeCapsules, type CapsuleMode, type CapsuleRecord } from './capsuleStore';
 
@@ -18,6 +19,8 @@ export interface CapsuleView {
   conversationId: string | null;
   title: string;
   mode: CapsuleMode;
+  /** What the Magic Wand captured for this capsule, until it is sent (chips above the composer). */
+  selection: SelectionRef[];
 }
 
 export interface CapsuleDeps {
@@ -69,14 +72,31 @@ export class CapsuleWindows {
 
   view(id: string): CapsuleView | null {
     const r = this.records.get(id);
-    return r ? { id: r.id, conversationId: r.conversationId, title: r.title, mode: r.mode } : null;
+    return r ? { id: r.id, conversationId: r.conversationId, title: r.title, mode: r.mode, selection: (r.selection ?? []).map((x) => ({ ...x })) } : null;
+  }
+
+  /** The selection the HOST stored for this capsule; the only source of paths for staging (a page never names one). */
+  selectionFor(id: string): SelectionRef[] {
+    return (this.records.get(id)?.selection ?? []).map((x) => ({ ...x }));
+  }
+
+  /** Drops one chip (by the id of its ref) or, with no id, the whole selection. */
+  clearSelection(id: string, refId?: string): CapsuleView | null {
+    const rec = this.records.get(id);
+    if (!rec) return null;
+    const before = rec.selection ?? [];
+    const next = typeof refId === 'string' ? before.filter((x) => x.id !== refId) : [];
+    if (next.length === before.length) return this.view(id);
+    if (next.length) rec.selection = next; else delete rec.selection;
+    this.save();
+    return this.push(id);
   }
 
   /** The app is quitting: windows closing from now on are not the owner closing a capsule, so nothing is forgotten. */
   markQuitting(): void { this.quitting = true; }
 
   /** Opens the capsule for a conversation; idempotent by conversation. A new chat (null) always gets a window of its own. */
-  async open(conversationId: string | null, title?: string): Promise<string> {
+  async open(conversationId: string | null, title?: string, selection?: readonly SelectionRef[]): Promise<string> {
     if (conversationId !== null && !CAPSULE_CONVERSATION_ID.test(conversationId)) throw new Error('not a conversation id');
     if (conversationId !== null) {
       const existing = [...this.records.values()].find((r) => r.conversationId === conversationId);
@@ -84,6 +104,8 @@ export class CapsuleWindows {
     }
     if (this.records.size >= MAX_CAPSULES) throw new Error(`at most ${MAX_CAPSULES} capsules can be open`);
     const rec: CapsuleRecord = { id: this.newId(), conversationId, title: cleanTitle(title), mode: 'open' };
+    // A capture is always a new window of its own: the selection belongs to this capsule and no other.
+    if (selection?.length) rec.selection = selection.map((x) => ({ ...x }));
     this.records.set(rec.id, rec);
     this.save();
     await this.create(rec, true);
