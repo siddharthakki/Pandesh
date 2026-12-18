@@ -72,7 +72,7 @@ export async function runAcademy(input: {
     };
   }
   report.stoppedEarly = null;
-  const all: Array<[CaseResult['kind'], string]> = [...input.cases.train.map((f) => ['train', f] as const), ...input.cases.holdout.map((f) => ['holdout', f] as const), ...input.cases.refuse.map((f) => ['refuse', f] as const)];
+  const all: ReadonlyArray<readonly [CaseResult['kind'], string]> = [...input.cases.train.map((f) => ['train', f] as const), ...input.cases.holdout.map((f) => ['holdout', f] as const), ...input.cases.refuse.map((f) => ['refuse', f] as const)];
   const scratch = path.join(dir, 'work');
   for (const entry of [report.baseline, ...report.candidates]) {
     if (!entry.spec) continue;
