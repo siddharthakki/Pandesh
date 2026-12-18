@@ -269,6 +269,33 @@ export const DESKTOP_CHANNELS = {
   companionSetBusy: 'desktop:companionSetBusy',
   companionMenu: 'desktop:companionMenu',
   companionOpenMain: 'desktop:companionOpenMain',
+  /** Task Capsules (host/capsuleWindows.ts): capsuleOpen from the main window, the panda or a capsule; the rest only from a capsule's own window. */
+  capsuleOpen: 'desktop:capsuleOpen',
+  capsuleGetState: 'desktop:capsuleGetState',
+  capsuleState: 'desktop:capsuleState',
+  capsuleMinimize: 'desktop:capsuleMinimize',
+  capsuleExpand: 'desktop:capsuleExpand',
+  capsuleClose: 'desktop:capsuleClose',
+  capsuleSetConversation: 'desktop:capsuleSetConversation',
+  /** Capsule-only: read-only "is an approval waiting?" for the calling capsule's own conversation, and "bring the main window forward". */
+  capsulePendingApproval: 'desktop:capsulePendingApproval',
+  capsuleOpenMain: 'desktop:capsuleOpenMain',
+  /** Magic Wand (host/wandCapture.ts): the same action as the Alt+Shift+W key, allowed from every Pandesh window. */
+  wandCapture: 'desktop:wandCapture',
+  /** Capsule-only: attach the files of THIS capsule's stored selection (the host reads them; no path comes from the page), and drop one chip or all of them. */
+  capsuleStageSelection: 'desktop:capsuleStageSelection',
+  capsuleRemoveSelection: 'desktop:capsuleRemoveSelection',
+  /** Personal apps (typed app renderer): open one in a capsule (main window, panda or a capsule), and read or edit one (main window and capsules). */
+  capsuleOpenApp: 'desktop:capsuleOpenApp',
+  capsuleOpenSpells: 'desktop:capsuleOpenSpells',
+  spellCall: 'desktop:spellCall',
+  spellPickFolder: 'desktop:spellPickFolder',
+  capsuleOpenPanel: 'desktop:capsuleOpenPanel',
+  panelCall: 'desktop:panelCall',
+  loadPortrait: 'desktop:loadPortrait',
+  appsList: 'desktop:appsList',
+  appGet: 'desktop:appGet',
+  appUpdateRows: 'desktop:appUpdateRows',
 } as const;
 
 export interface DesktopUpdateStatus {

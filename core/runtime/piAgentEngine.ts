@@ -121,6 +121,16 @@ import { fulfilWishOrder, invoiceWishOrder, markWishOrderDelivered, normalizeSit
 import { createWishGoal, evaluateWishPurchase, formatMoney, isAssistantActor, listWishLedger, parseAmountToCents, prepareWishPurchase, recordWishLedgerClaim, resolveWishGoal, updateWishTarget, verifyWishLedgerEntry } from '../domain/wishes';
 import { acceptWishOrder, addWishOrderEvent, authorizeWishBusiness, createWishOrder, listWishOrders, renderWishLedgerStatus, resolveWishOrder, WISH_BUSINESS_SCOPES, wishOrderNextStep, wishPaymentClaimCorrection } from '../domain/wishOrders';
 import { completeReminder, createNote, createReminder, listReminders } from '../domain/everydayTools';
+import { createApp } from './personalApps';
+import { PERSONAL_APP_DESCRIPTION } from './personalAppTool';
+import { castSpell, forgeSpell, getSpell, previewSpell, rehearseSpell } from './spellForge';
+import { FORGE_SPELL_DESCRIPTION } from './spellForgeTool';
+import { proveClaims, validateClaims } from './proofVision';
+import { commitAlternative, decisionForCommit, getUniverse, previewAlternatives, rollbackAlternative } from './multiverse';
+import { recallDecisions, recordDecision } from './timeMachine';
+import { createLink, listLinks as listFusionLinks, propagate as propagateFusion } from './fusion';
+import { getApp as getPersonalApp } from './personalApps';
+import { rowCounts } from '../shared/appSpec';
 import { buildDailyBriefing, renderDailyBriefing } from './dailyBriefing';
 import {
   createCommitment,
@@ -2422,6 +2432,15 @@ export class PiAgentEngine implements EngineAdapter {
       return flagged;
     }
 
+    // Spell Forge: a spell's folders are always inside the selected workspace (output defaults to the source).
+    function spellFolders(args: any): { source: string; output: string } | null {
+      const root = ctx.workspaceRoot ? path.resolve(ctx.workspaceRoot) : null;
+      if (!root) return null;
+      const within = (p: unknown): string | null => { if (typeof p !== 'string' || !p.trim()) return null; const abs = path.resolve(root, p); const rel = path.relative(root, abs); return rel.startsWith('..') || path.isAbsolute(rel) ? null : abs; };
+      const source = within(args?.sourceFolder);
+      const output = args?.outputFolder ? within(args.outputFolder) : source;
+      return source && output ? { source, output } : null;
+    }
     async function requestToolApproval(summary: Record<string, unknown>, timeoutMs = 15 * 60_000, opts: { withoutConfinement?: boolean } = {}): Promise<ToolApprovalOutcome> {
       // Auto: a standing authorization in force when this turn started may cover this exact action. Core decides from
       // the actual tool and arguments; the approval is recorded as Core's, never as a person's click.
@@ -3356,6 +3375,222 @@ export class PiAgentEngine implements EngineAdapter {
             }
             return { content: [{ type: 'text', text: saved }], details: { noteId: n.id, verification } };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not save note: ${err.message}` }], isError: true }; }
+        },
+      },
+      {
+        name: 'create_personal_app',
+        label: 'create_personal_app',
+        description: PERSONAL_APP_DESCRIPTION,
+        parameters: {
+          type: 'object',
+          properties: {
+            spec: { type: 'object', description: 'The app: { schema: 1, id, title, tables: { key: { label, columns: [...] } }, views: [...] } as described above.' },
+            data: { type: 'object', description: 'Optional starting rows: { tableKey: [ { columnKey: value } ] }. Computed columns are left out.' },
+          },
+          required: ['spec'],
+        },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: Pandesh\'s data folder is not available in this run, so the app cannot be stored.' }], isError: true };
+          const made = createApp(ctx.dataDir, args?.spec, args?.data);
+          if (!made.ok) {
+            const why = [made.message, ...(made.errors ?? [])].join('\n- ');
+            return { content: [{ type: 'text', text: `NOT DONE: the app was not created.\n- ${why}\nFix the spec and call create_personal_app again; do not say the app exists.` }], isError: true };
+          }
+          const app = made.value;
+          const counts = rowCounts(app.spec, app.data);
+          const tablesText = Object.entries(app.spec.tables).map(([k, t]) => `${t.label} (${counts[k] ?? 0} rows)`).join(', ');
+          return {
+            content: [{ type: 'text', text: `App created and stored: "${app.spec.title}" (id ${app.id}). Tables: ${tablesText}. The chat shows an "Open app" button. Tell the user the app is ready, name its tables, and say they can open it from that button.` }],
+            details: { appId: app.id, title: app.spec.title, tables: Object.keys(app.spec.tables), rowCounts: counts, activity: { kind: 'tool', title: `Created app ${app.spec.title}`.slice(0, 120), personalApp: { appId: app.id, title: app.spec.title } } },
+          };
+        },
+      },
+      {
+        name: 'forge_spell',
+        label: 'forge_spell',
+        description: FORGE_SPELL_DESCRIPTION,
+        parameters: {
+          type: 'object',
+          properties: {
+            spec: { type: 'object', description: 'The spell as described above.' },
+            examplesFolder: { type: 'string', description: 'A folder in the selected workspace with GOOD example files. Only copies are used.' },
+            badExamplesFolder: { type: 'string', description: 'Optional folder with files the spell must refuse (the plan must halt on them).' },
+          },
+          required: ['spec', 'examplesFolder'],
+        },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: Pandesh\'s data folder is not available in this run.' }], isError: true };
+          const root = ctx.workspaceRoot ? path.resolve(ctx.workspaceRoot) : null;
+          const resolveIn = (p: unknown): string | null => { if (typeof p !== 'string' || !p.trim() || !root) return null; const abs = path.resolve(root, p); const rel = path.relative(root, abs); return rel.startsWith('..') || path.isAbsolute(rel) ? null : abs; };
+          const good = resolveIn(args?.examplesFolder);
+          const bad = args?.badExamplesFolder ? resolveIn(args.badExamplesFolder) : null;
+          if (!good || (args?.badExamplesFolder && !bad)) return { content: [{ type: 'text', text: 'NOT DONE: the example folders must be inside the selected workspace folder.' }], isError: true };
+          const forged = forgeSpell(ctx.dataDir, args?.spec, `attempt:${attemptId}`);
+          if (!forged.ok) return { content: [{ type: 'text', text: `NOT DONE: the spell was not stored.\n- ${forged.errors.join('\n- ')}\nFix the spec and call forge_spell again.` }], isError: true };
+          const r = await rehearseSpell(ctx.dataDir, forged.record.id, forged.version.version, { positive: good, negative: bad });
+          if (!r.ok) return { content: [{ type: 'text', text: `NOT DONE: ${r.message}` }], isError: true };
+          const failed = r.rehearsal.checks.filter((c) => !c.ok);
+          const lines = r.rehearsal.checks.map((c) => `${c.ok ? 'PASS' : 'FAIL'} ${c.name}: ${c.detail}`).join('\n');
+          return {
+            content: [{ type: 'text', text: `Spell "${forged.record.title}" version ${forged.version.version} stored as INACTIVE and rehearsed on copies of the examples (${r.rehearsal.ok ? 'PASSED' : 'FAILED'}).\nPlanned on the example copy:\n${r.rehearsal.preview.slice(0, 20).join('\n')}\nChecks:\n${lines}\n${r.rehearsal.ok ? 'Tell the user it passed and that THEY activate it in the Spells window; you cannot activate it.' : `Tell the user it failed (${failed.map((c) => c.name).join(', ')}); fix the spec and forge again.`}` }],
+            details: { spellId: forged.record.id, version: forged.version.version, rehearsalOk: r.rehearsal.ok, activity: { kind: 'tool', title: `Rehearsed spell ${forged.record.title} v${forged.version.version}`.slice(0, 120), spell: { spellId: forged.record.id, title: forged.record.title } } },
+          };
+        },
+      },
+      {
+        name: 'preview_alternatives',
+        label: 'preview_alternatives',
+        description: 'Show the person 2 to 4 ALTERNATIVE ways to organize a folder before anything changes (by file type, by project, by client, by month ...). Each alternative is a typed organizer spec in the forge_spell format (fields from "name", "content" or "modified", a destination template; action is always move) and may list extraSteps that cannot be undone ({kind:"delete_duplicates"|"send_summary"|"other",label}) which are only SIMULATED. Core snapshots the folder, runs each alternative on its own copy and returns the resulting tree, moves, duplicates and problems. Nothing in the folder changes. Then ask which one they want; commit_alternative applies it.',
+        parameters: { type: 'object', properties: { title: { type: 'string' }, folder: { type: 'string', description: 'A folder inside the selected workspace.' }, alternatives: { type: 'array', items: { type: 'object' }, description: '[{ name, spec, extraSteps? }]' } }, required: ['folder', 'alternatives'] },
+        execute: async (_id: string, args: any) => {
+          const f = spellFolders({ sourceFolder: args?.folder });
+          if (!ctx.dataDir || !f) return { content: [{ type: 'text', text: 'NOT DONE: the folder must be inside the selected workspace folder.' }], isError: true };
+          try {
+            const u = await previewAlternatives(ctx.dataDir, { title: args?.title, folder: f.source, alternatives: Array.isArray(args?.alternatives) ? args.alternatives : [] });
+            const text = u.branches.map((b) => `## ${b.name}${b.errors.length ? ` (invalid: ${b.errors.slice(0, 3).join('; ')})` : b.problems.length ? ` (halts: ${b.problems.slice(0, 3).join('; ')})` : ''}\n${b.tree.slice(0, 30).map((t) => '- ' + t).join('\n')}${b.duplicates.length ? `\nDuplicates: ${b.duplicates.map((g) => g.join(' = ')).join('; ')}` : ''}${b.simulated.length ? `\n${b.simulated.join('\n')}` : ''}`).join('\n\n');
+            return { content: [{ type: 'text', text: `Preview ${u.id} (nothing changed in ${path.basename(u.folder)}):\n\n${text}\n\nAsk which one to apply; commit_alternative applies it after the person approves.` }], details: { universeId: u.id } };
+          } catch (err) { return { content: [{ type: 'text', text: `NOT DONE: ${(err as Error).message}` }], isError: true }; }
+        },
+      },
+      {
+        name: 'commit_alternative',
+        label: 'commit_alternative',
+        description: 'Apply ONE alternative the person chose from a preview_alternatives preview. Core first checks that the folder is exactly as previewed (a change is a conflict and nothing happens), asks the person with the moves on the card, applies only that branch, reads every file back by hash, and remembers the choice as a decision. Simulated steps are never executed.',
+        parameters: { type: 'object', properties: { previewId: { type: 'string' }, alternative: { type: 'string', description: 'The name of the chosen alternative.' } }, required: ['previewId', 'alternative'] },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: no data folder.' }], isError: true };
+          const u = getUniverse(ctx.dataDir, String(args?.previewId ?? ''));
+          const b = u?.branches.find((x) => x.name === String(args?.alternative ?? ''));
+          if (!u || !b) return { content: [{ type: 'text', text: 'NOT DONE: that preview or alternative does not exist.' }], isError: true };
+          const decision = await requestToolApproval({ toolName: 'commit_alternative', cardText: `Apply "${b.name}" to ${path.basename(u.folder)}: ${b.moves.length} move(s). ${b.moves.slice(0, 5).map((m) => `${m.from} -> ${m.to}`).join('; ')}${b.moves.length > 5 ? '; …' : ''}${b.simulated.length ? ` Not executed: ${b.simulated.length} simulated step(s).` : ''}`, path: u.folder });
+          if (decision.outcome !== 'approved') return { content: [{ type: 'text', text: describeUnansweredApproval(decision) }], isError: true };
+          const r = await commitAlternative(ctx.dataDir, u.id, b.name);
+          if (r.ok) decisionForCommit(ctx.dataDir, u.id, b.name);
+          return { content: [{ type: 'text', text: `${r.ok ? 'DONE' : 'NOT DONE'}: ${r.message}${r.conflicts?.length ? `\n- ${r.conflicts.join('\n- ')}` : ''}` }], ...(r.ok ? {} : { isError: true }), details: { universeId: u.id, filesCreated: r.ok ? getUniverse(ctx.dataDir, u.id)?.committed?.journal.map((j) => j.to) ?? [] : [] } };
+        },
+      },
+      {
+        name: 'rollback_alternative',
+        label: 'rollback_alternative',
+        description: 'Undo a committed alternative: every file still exactly as the commit left it goes back; anything changed since is left and named. Asks first.',
+        parameters: { type: 'object', properties: { previewId: { type: 'string' } }, required: ['previewId'] },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: no data folder.' }], isError: true };
+          const u = getUniverse(ctx.dataDir, String(args?.previewId ?? ''));
+          if (!u?.committed) return { content: [{ type: 'text', text: 'NOT DONE: nothing was committed from that preview.' }], isError: true };
+          const decision = await requestToolApproval({ toolName: 'rollback_alternative', cardText: `Undo "${u.committed.branch}" in ${path.basename(u.folder)}: put ${u.committed.journal.length} file(s) back.`, path: u.folder });
+          if (decision.outcome !== 'approved') return { content: [{ type: 'text', text: describeUnansweredApproval(decision) }], isError: true };
+          const r = rollbackAlternative(ctx.dataDir, u.id);
+          return { content: [{ type: 'text', text: `${r.ok ? 'DONE' : 'PARTLY DONE'}: ${r.message}` }], ...(r.ok ? {} : { isError: true }) };
+        },
+      },
+      {
+        name: 'record_decision',
+        label: 'record_decision',
+        description: 'Remember a decision the person made, with what was chosen, the alternatives, constraints, assumptions and EVIDENCE: files in the selected folder {kind:"file",ref} (fingerprinted now), proofs {kind:"proof",ref:proofId}, previews {kind:"universe",ref} or tasks {kind:"task",ref}. Later recall_decisions says why it was chosen and whether its sources changed since.',
+        parameters: { type: 'object', properties: { title: { type: 'string' }, chose: { type: 'string' }, alternatives: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'string' } }, assumptions: { type: 'array', items: { type: 'string' } }, evidence: { type: 'array', items: { type: 'object' } } }, required: ['title', 'chose'] },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: no data folder.' }], isError: true };
+          const r = recordDecision(ctx.dataDir, args ?? {}, ctx.workspaceRoot ? path.resolve(ctx.workspaceRoot) : null);
+          if (!r.ok) return { content: [{ type: 'text', text: `NOT DONE: ${r.errors.join('; ')}` }], isError: true };
+          return { content: [{ type: 'text', text: `Decision remembered (${r.decision.id}) with ${r.decision.evidence.length} evidence item(s).` }], details: { decisionId: r.decision.id } };
+        },
+      },
+      {
+        name: 'recall_decisions',
+        label: 'recall_decisions',
+        description: 'Find past decisions by words ("why did we choose that RAM?"). Returns each decision as recorded (a historical fact) and how each source stands NOW: unchanged, changed since (say so and offer to re-check; do not recompute silently) or gone. Never invent a decision that is not returned.',
+        parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: no data folder.' }], isError: true };
+          const hits = recallDecisions(ctx.dataDir, String(args?.query ?? ''), 5);
+          if (!hits.length) return { content: [{ type: 'text', text: 'No recorded decision matches. Say that nothing was recorded; do not guess.' }] };
+          return { content: [{ type: 'text', text: hits.map((h) => `[${h.decision.id}] ${h.decision.title} (recorded ${h.decision.createdAt.slice(0, 10)}): chose ${h.decision.chose}${h.decision.alternatives.length ? `; over ${h.decision.alternatives.join(', ')}` : ''}${h.decision.constraints.length ? `; constraints ${h.decision.constraints.join(', ')}` : ''}${h.decision.history.length ? `; corrected ${h.decision.history.length} time(s)` : ''}\nSources now: ${h.evidenceNow.map((e) => `${e.kind} ${e.ref}: ${e.now}`).join('; ') || 'none'}${h.needsReview ? '\nA source CHANGED since: the decision may need a fresh look.' : ''}`).join('\n\n') }] };
+        },
+      },
+      {
+        name: 'connect_apps',
+        label: 'connect_apps',
+        description: 'Connect two of the person\'s personal apps: rows of a source table (optionally only where a column equals a value) FEED a table of another app, mapped column by column (destination column -> source column; computed source columns allowed). The link owns the destination table and replaces its rows whenever the source changes; downstream apps update in order, loops are refused, values are checked against the destination\'s column types. Asks the person first. Use app ids from create_personal_app.',
+        parameters: {
+          type: 'object',
+          properties: {
+            label: { type: 'string' },
+            from: { type: 'object', description: '{ appId, table, where?: { column, equals } }' },
+            to: { type: 'object', description: '{ appId, table }' },
+            map: { type: 'object', description: '{ destinationColumn: sourceColumn, ... }' },
+          },
+          required: ['from', 'to', 'map'],
+        },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: Pandesh\'s data folder is not available in this run.' }], isError: true };
+          const src = getPersonalApp(ctx.dataDir, String(args?.from?.appId ?? '')); const dst = getPersonalApp(ctx.dataDir, String(args?.to?.appId ?? ''));
+          if (!src || !dst) return { content: [{ type: 'text', text: 'NOT DONE: from.appId and to.appId must be ids of existing personal apps.' }], isError: true };
+          const existing = dst.data[String(args?.to?.table ?? '')]?.length ?? 0;
+          const decision = await requestToolApproval({ toolName: 'connect_apps', cardText: `Connect "${src.spec.title}" (${String(args?.from?.table ?? '')}) to feed "${dst.spec.title}" (${String(args?.to?.table ?? '')})${existing ? `: its ${existing} current row(s) will be replaced and kept in step with the source` : ''}.` });
+          if (decision.outcome !== 'approved') return { content: [{ type: 'text', text: describeUnansweredApproval(decision) }], isError: true };
+          const r = createLink(ctx.dataDir, args ?? {});
+          if (!r.ok) return { content: [{ type: 'text', text: `NOT DONE: the link was not made.\n- ${r.errors.join('\n- ')}` }], isError: true };
+          const fused = propagateFusion(ctx.dataDir, r.link.from.appId);
+          const mine = fused.find((f) => f.linkId === r.link.id);
+          return { content: [{ type: 'text', text: `${mine?.ok === false ? 'NOT DONE' : 'Linked'}: "${r.link.label}". ${mine?.message ?? 'nothing to feed yet'}. ${listFusionLinks(ctx.dataDir).length} link(s) in total. Editing the source now updates the destination by itself.` }], ...(mine?.ok === false ? { isError: true } : {}), details: { linkId: r.link.id, activity: { kind: 'tool', title: `Linked ${r.link.label}`.slice(0, 120), personalApp: { appId: dst.id, title: dst.spec.title } } } };
+        },
+      },
+      {
+        name: 'prove_figures',
+        label: 'prove_figures',
+        description: 'Prove the figures you state (totals, prices, counts, averages) against their sources BEFORE you present them. For each figure give the number you will state and its sources in the selected folder: a line of a text file {kind:"line",file,line} (1-based) or a cell of a CSV file {kind:"cell",file,row,column} (row 1 = first data row, column = header name), plus op: value (one source), sum, avg, min, max, count, sub (a minus b), mul or div (a / b). Core reads every source itself, recomputes (within half a cent; you cannot set a tolerance), and stores a proof the person can open figure by figure. EVERY figure you will state needs its own claim, derived ones too (a remaining amount is op sub of its two sources, a share is op div). State only VERIFIED figures; for a MISMATCH use the computed value or say you could not confirm it.',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'What the figures are for, e.g. "Trip budget summary".' },
+            claims: { type: 'array', description: 'Up to 40 claims: { text, value, unit?, op?, sources: [...] }.', items: { type: 'object' } },
+          },
+          required: ['title', 'claims'],
+        },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: Pandesh\'s data folder is not available in this run.' }], isError: true };
+          if (!ctx.workspaceRoot) return { content: [{ type: 'text', text: 'NOT DONE: no folder is selected, so there are no sources to read. Ask the person to select the folder with the files.' }], isError: true };
+          const v = validateClaims(args?.claims);
+          if (!v.ok) return { content: [{ type: 'text', text: `NOT DONE: the claims were not checked.\n- ${v.errors.join('\n- ')}` }], isError: true };
+          const proof = proveClaims(ctx.dataDir, ctx.workspaceRoot, String(args?.title ?? 'Figures'), v.claims);
+          const lines = proof.claims.map((c) => `${c.status.toUpperCase()} "${c.text}" (${c.claimed}${c.unit ? ' ' + c.unit : ''}): ${c.detail}; sources: ${c.sources.map((s) => s.display).join('; ') || 'none read'}`);
+          const bad = proof.claims.filter((c) => c.status !== 'verified').length;
+          return {
+            content: [{ type: 'text', text: `Proof ${proof.id} stored (${proof.claims.length - bad} verified, ${bad} not).\n${lines.join('\n')}\nPresent only verified figures as fact. The chat shows an "Open proofs" button where the person can click each figure to its source.` }],
+            details: { proofId: proof.id, verified: proof.claims.length - bad, notVerified: bad, activity: { kind: 'tool', title: `Proved ${proof.claims.length} figure(s): ${proof.title}`.slice(0, 120), proof: { proofId: proof.id, title: proof.title } } },
+          };
+        },
+      },
+      {
+        name: 'preview_spell',
+        label: 'preview_spell',
+        description: 'Show exactly what the ACTIVE version of a learned spell would move or copy in a folder, without changing anything. Folders are inside the selected workspace; outputFolder defaults to the source folder.',
+        parameters: { type: 'object', properties: { id: { type: 'string' }, sourceFolder: { type: 'string' }, outputFolder: { type: 'string' } }, required: ['id', 'sourceFolder'] },
+        execute: async (_id: string, args: any) => {
+          const folders = spellFolders(args);
+          if (!ctx.dataDir || !folders) return { content: [{ type: 'text', text: 'NOT DONE: the folders must be inside the selected workspace folder.' }], isError: true };
+          const p = await previewSpell(ctx.dataDir, String(args?.id ?? ''), folders.source, folders.output);
+          return { content: [{ type: 'text', text: p.ok ? `Preview (version ${p.version}, nothing changed):\n${p.preview.slice(0, 40).join('\n')}` : `${p.message}${p.problems.length ? `:\n- ${p.problems.slice(0, 20).join('\n- ')}` : ''}` }], ...(p.ok ? {} : { isError: true }) };
+        },
+      },
+      {
+        name: 'cast_spell',
+        label: 'cast_spell',
+        description: 'Run the ACTIVE version of a learned spell on a folder: every file is planned first (bad input stops the run with nothing changed), the person approves the planned moves, then Core runs them and reads every file back. No model is needed for the run itself.',
+        parameters: { type: 'object', properties: { id: { type: 'string' }, sourceFolder: { type: 'string' }, outputFolder: { type: 'string' } }, required: ['id', 'sourceFolder'] },
+        execute: async (_id: string, args: any) => {
+          const folders = spellFolders(args);
+          if (!ctx.dataDir || !folders) return { content: [{ type: 'text', text: 'NOT DONE: the folders must be inside the selected workspace folder.' }], isError: true };
+          const id = String(args?.id ?? '');
+          const p = await previewSpell(ctx.dataDir, id, folders.source, folders.output);
+          if (!p.ok) return { content: [{ type: 'text', text: `NOT DONE: ${p.message}${p.problems.length ? `:\n- ${p.problems.slice(0, 20).join('\n- ')}` : ''}` }], isError: true };
+          const title = getSpell(ctx.dataDir, id)?.title ?? id;
+          const decision = await requestToolApproval({ toolName: 'cast_spell', cardText: `Run the spell "${title}" (v${p.version}) on ${path.basename(folders.source)}: ${p.preview.length} step(s). ${p.preview.slice(0, 6).join('; ')}${p.preview.length > 6 ? '; …' : ''}`, path: folders.source });
+          if (decision.outcome !== 'approved') return { content: [{ type: 'text', text: describeUnansweredApproval(decision) }], isError: true };
+          const r = await castSpell(ctx.dataDir, id, folders.source, folders.output);
+          const checks = r.run?.checks.map((c) => `${c.ok ? 'PASS' : 'FAIL'} ${c.name}: ${c.detail}`).join('\n') ?? '';
+          return { content: [{ type: 'text', text: `${r.ok ? 'DONE' : 'NOT DONE'}: ${r.message}${r.problems.length ? `\n- ${r.problems.join('\n- ')}` : ''}${checks ? `\nRead-back checks:\n${checks}` : ''}${r.run ? `\nRun id ${r.run.runId}; the owner can undo it in the Spells window.` : ''}` }], ...(r.ok ? {} : { isError: true }), details: { spellId: id, runId: r.run?.runId ?? null, filesCreated: r.run?.ops.map((o) => o.destination) ?? [] } };
         },
       },
       {
@@ -7658,10 +7893,22 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     };
     // Build 248 review: after the step ceiling no tool runs, whoever calls it (the model loop, Core's own completeness
     // reads, the recovery paths after the loop).
+    // Live acceptance L34 (Build 335): a batch of 6 write_file calls kept starting up to ~50 ms after the owner's cancel. The
+    // cancel is read at the moment each call is about to start: the abort signal, or the attempt's durable cancelRequestedAt
+    // (which lands before the signal reaches this turn). Checked in beforeToolCall and again in the wrapper below, so every
+    // call of a batch is covered, whoever starts it.
+    const cancelRequestedNow = (): boolean => {
+      if (signal?.aborted) return true;
+      try { return Boolean(getAttempt(db, attemptId).cancelRequestedAt); } catch { return false; }
+    };
     for (const tool of tools) {
       const run = tool?.execute;
       if (typeof run !== 'function') continue;
       tool.execute = async (...args: unknown[]) => {
+        if (cancelRequestedNow()) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_cancel_requested', { tool: tool.name, stage: 'execute' }, actor);
+          return { content: [{ type: 'text', text: 'Not run: the task was stopped.' }], isError: true, details: { cancelRefused: true } };
+        }
         // The budget is reserved before the tool runs, so parallel calls and Core's own direct calls cannot pass 80.
         if (stepCeiling || toolExecutions >= turnCeilings.toolCalls) {
           enforceStepCeiling();
@@ -7709,6 +7956,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (toolYielded.waitedMs > 50) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'lane_yield_tool', { waitedMs: toolYielded.waitedMs, timedOut: toolYielded.timedOut, reason: 'interactive request active' }, actor);
 
         const toolName = hookCtx.toolCall.name;
+        // A stopped task starts no further tool: no approval card, no journal row, no side effect.
+        if (cancelRequestedNow()) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_cancel_requested', { tool: toolName, stage: 'before' }, actor);
+          return { block: true, reason: 'Not run: the task was stopped.' };
+        }
         const callId = hookCtx.toolCall.id || `${toolName}_${Date.now()}`;
         const args = hookCtx.args || {};
         const guarded = progressGuard.before(toolName, args);
@@ -7929,7 +8181,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
                 actor,
                 // A call cut short by Stop was cancelled, not a failure of the tool. Build 326: only when its result is an error
                 // (a stopped tool reports one); a call that returned success completed, whatever the abort signal says now.
-                status: journalStatusForResult(toolFailed, Boolean(signal?.aborted)),
+                status: journalStatusForResult(toolFailed, Boolean(signal?.aborted) || output?.details?.cancelRefused === true),
                 exitCode: toolFailed ? 1 : 0,
                 // The complete result feeds the tool execution journal that later turns read (P0).
                 result: { text: extractToolResultText(output), details: output?.details },
@@ -9353,7 +9605,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // "empty folder" without saying so. Core decides this from the disk and the tool ledger, with no further model call.
     if (!cloudTarget && !signal?.aborted && finalReply && selectedWorkspace) {
       let names: Set<string> | null = null;
+      // A file attached to this conversation is not missing (P1 scratch run: the wand's attached quotes got "I could not
+      // find quote-a.txt in the selected folder" in front of a correct answer drawn from the attachments).
+      let attached: Set<string> | null = null;
+      const isAttached = (ref: string): boolean => {
+        try { attached ??= new Set(Object.values(listAttachmentsByMessageForConversation(db, conversationId)).flat().filter((a) => !a.deletedAt).map((a) => a.originalName.toLowerCase())); } catch { attached = new Set(); }
+        return attached.has(path.basename(ref).toLowerCase());
+      };
       const inWorkspace = (ref: string) => {
+        if (isAttached(ref)) return true;
         if (path.isAbsolute(ref)) return fs.existsSync(ref);
         if (fs.existsSync(path.resolve(selectedWorkspace, ref))) return true;
         names ??= new Set([...snapshotFiles(selectedWorkspace).keys()].map((k) => path.basename(k).toLowerCase()));

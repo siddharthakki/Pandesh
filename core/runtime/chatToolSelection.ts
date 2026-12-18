@@ -36,8 +36,8 @@ export const CONTROLS_PATTERN = /\b(?:volume|un-?mute|mute|louder|quieter|softer
 export const TOOL_GROUPS: Record<string, ToolGroup> = {
   files_more: {
     short: 'other drives, duplicates, hashes, PDF merge',
-    purpose: 'projects and repositories, other folders and drives, duplicate files, file checksums (SHA-256 of a file), merging PDFs and taking pages out of a PDF, permission to search outside the selected folder',
-    pattern: /\b(?:(?:merge|combine|join|split|extract|take|pull|copy)\b[^?!]{0,60}pdfs?\b|pdfs?\b[^.?!]{0,60}\b(?:merge|combine|join|split)\b|(?:annotate|highlight|comment on|add (?:a )?(?:note|comment))[^?!]{0,60}pdfs?|pdfs?[^?!]{0,60}(?:annotatw*|highlightw*)|pdf pages?|pages? \d+(?:\s*(?:-|to|and)\s*\d+)? (?:of|from|out of) [^.?!]{0,40}\bpdf)|\b(?:checksums?|file hash(?:es)?|hash of (?:a |the |this )?(?:file|download|installer)|sha-?(?:1|256)|md5|verify (?:a |the |this )?(?:download|installer|file)|projects?|repos?|repositor(?:y|ies)|drives?|duplicates?|across (?:my|the)|outside|other folders?|whole (?:pc|computer|disk)|search (?:my|the) (?:pc|computer|disk|drive))\b|\b[a-z]:\\/i,
+    purpose: 'projects and repositories, other folders and drives, duplicate files, learned file-organizing spells (forge_spell rehearses a typed spell on example folders; preview_spell and cast_spell run the owner-activated version on a folder, no model needed), file checksums (SHA-256 of a file), merging PDFs and taking pages out of a PDF, permission to search outside the selected folder',
+    pattern: /\b(?:(?:merge|combine|join|split|extract|take|pull|copy)\b[^?!]{0,60}pdfs?\b|pdfs?\b[^.?!]{0,60}\b(?:merge|combine|join|split)\b|(?:annotate|highlight|comment on|add (?:a )?(?:note|comment))[^?!]{0,60}pdfs?|pdfs?[^?!]{0,60}(?:annotatw*|highlightw*)|pdf pages?|pages? \d+(?:\s*(?:-|to|and)\s*\d+)? (?:of|from|out of) [^.?!]{0,40}\bpdf)|\b(?:checksums?|file hash(?:es)?|hash of (?:a |the |this )?(?:file|download|installer)|sha-?(?:1|256)|md5|verify (?:a |the |this )?(?:download|installer|file)|spells?|forge_spell|preview_spell|cast_spell|alternatives?|(?:ways|options) to (?:organi[sz]e|sort|arrange)|multiverse|preview_alternatives|projects?|repos?|repositor(?:y|ies)|drives?|duplicates?|across (?:my|the)|outside|other folders?|whole (?:pc|computer|disk)|search (?:my|the) (?:pc|computer|disk|drive))\b|\b[a-z]:\\/i,
   },
   pc: {
     short: 'disks, hardware, processes, screen, apps, updates',
@@ -57,10 +57,12 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   projects: {
     short: 'projects, tasks and Google Tasks',
-    purpose: "Pandesh's Projects workspace and Google Tasks: create a project with tasks, list saved projects, list, add and complete Google Tasks",
+    purpose: "Pandesh's Projects workspace and Google Tasks: create a project with tasks, list saved projects, list, add and complete Google Tasks; make a small tracker app (create_personal_app: tables, forms, totals, opened in its own window); connect one app's table to feed another's (connect_apps: typed, updates downstream when the source changes)",
     // F13e: "current project tasks" did not offer list_projects, and the model went through the folder running tests.
     // Personal Context mission: task wording (TSK-001..025) — create/add/mark/move/rename/reopen a task, deadlines, overdue.
-    pattern: /\b(?:google tasks?|tasks?|to-?dos?|checklist|overdue|deadlines?|due (?:today|tomorrow|this week|next week|on|by))\b|\b(?:create|new|add|start|set up|make)\b[^.]{0,40}\bprojects?\b|\bprojects?\s+(?:workspace|named|called|with|tasks?|status|list)\b|\b(?:my|saved|list|show|current|open|active|all)\s+projects\b|\bprojects workspace\b|\b(?:current|open|pending)\s+(?:project\s+)?tasks\b/i,
+    pattern: new RegExp(/\b(?:google tasks?|tasks?|to-?dos?|checklist|overdue|deadlines?|due (?:today|tomorrow|this week|next week|on|by))\b|\b(?:create|new|add|start|set up|make)\b[^.]{0,40}\bprojects?\b|\bprojects?\s+(?:workspace|named|called|with|tasks?|status|list)\b|\b(?:my|saved|list|show|current|open|active|all)\s+projects\b|\bprojects workspace\b|\b(?:current|open|pending)\s+(?:project\s+)?tasks\b/i.source + '|' +
+      // P2 scratch run: "Make two small apps ... then connect_apps" selected nothing, so Qwen4 wrote HTML files instead.
+      /\b(?:make|build|create|set up)\b[^.]{0,30}\bapps\b|\bconnect\b[^.]{0,40}\bapps?\b|\bconnect_apps\b|\bcreate_personal_app\b|\bpersonal apps?\b/i.source + '|' + /\b(?:(?:make|build|create|set up|start)\s+(?:me\s+)?(?:an?\s+|my\s+)?(?:small\s+|simple\s+|little\s+)?(?:app|tracker)|(?:app|tracker)\s+(?:to|for)\s+(?:track|keep|manage|record|log)|(?:tournament|league|fixtures?|standings|scoreboard|expense (?:tracker|log)|budget tracker))\b/i.source, 'i'),
   },
   models: {
     short: 'local Ollama models: list, pull, delete',
@@ -70,7 +72,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   documents: {
     short: 'PDF, Word, Excel, OCR, Google Drive, pictures',
-    purpose: 'documents: read PDFs, Word and spreadsheets, OCR scans, search and read files in Google Drive, export a PDF report, create verified Word/Excel/PowerPoint files; edit an existing Office file in the real Word/Excel/PowerPoint app and save a verified copy (office_app_edit); download a file from a web address into a folder and measure its SHA-256 (download_file); look at a picture, audio or video file on this PC (media_inspect with a question: a local vision model reads it)',
+    purpose: 'documents: prove the figures of a report or answer against their source lines and spreadsheet cells (prove_figures: Core reads each source and recomputes; the person can click a figure to its source), read PDFs, Word and spreadsheets, OCR scans, search and read files in Google Drive, export a PDF report, create verified Word/Excel/PowerPoint files; edit an existing Office file in the real Word/Excel/PowerPoint app and save a verified copy (office_app_edit); download a file from a web address into a folder and measure its SHA-256 (download_file); look at a picture, audio or video file on this PC (media_inspect with a question: a local vision model reads it)',
     pattern: /\b(?:in|into|with|using|open)\s+(?:microsoft\s+)?word\b|\bmicrosoft\s+word\b|\b(?:pdfs?|docx?|word documents?|google[- ]?drive|gdrive|drive|excel|xlsx|spreadsheets?|budgets?|powerpoint|pptx|presentations?|slide ?decks?|decks?|invoices?|receipts?|statements?|contracts?|scan(?:s|ned)?|ocr|cv|report|documents?|download(?:s|ed|ing)?|checksums?|sha-?(?:1|256))\b|\b[\w-]+\.(?:png|jpe?g|gif|bmp|webp|tiff?|mp4|mov|mkv|wav|mp3|m4a|flac)\b|\b(?:pictures?|images?|photos?|screenshots?)\b[^.?!]{0,40}\b(?:show|shows|say|says|written|text|read|see|contains?)\b|\b(?:what|which)\b[^.?!]{0,30}\b(?:in|on)\s+(?:the|this|that)\s+(?:picture|image|photo|screenshot)\b/i,
   },
   images: {
@@ -128,8 +130,8 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   memory: {
     short: 'remember, correct, forget facts about the user',
-    purpose: 'durable memory: remember, recall or forget facts about the user',
-    pattern: /\b(?:remember|memor(?:y|ies|i[sz]e)|forget|recall|about me|preferences?|(?:store|save|note) (?:that|this|it)|keep (?:that|this) (?:for|about)|keep (?:that |this |it )?in mind|from now on|going forward|next time|in (?:the )?future|don'?t over-?engineer|stop (?:asking|explaining)|keep (?:it|answers|replies) (?:short|simple|brief)|future (?:chats?|conversations?|sessions?))\b/i,
+    purpose: 'durable memory: remember, recall or forget facts about the user; decisions with their evidence (record_decision, recall_decisions: why something was chosen, whether its sources changed)',
+    pattern: /\b(?:why did (?:we|i) (?:choose|pick|decide|buy)|decisions?|decided|record_decision|recall_decisions|remember|memor(?:y|ies|i[sz]e)|forget|recall|about me|preferences?|(?:store|save|note) (?:that|this|it)|keep (?:that|this) (?:for|about)|keep (?:that |this |it )?in mind|from now on|going forward|next time|in (?:the )?future|don'?t over-?engineer|stop (?:asking|explaining)|keep (?:it|answers|replies) (?:short|simple|brief)|future (?:chats?|conversations?|sessions?))\b/i,
   },
   reminders: {
     short: 'reminders and quick notes',
@@ -291,6 +293,11 @@ export const NATIVE_GROUP: Record<string, string> = {
   dev_stories_plan: 'dev_stories', dev_stories_dispatch: 'dev_stories', dev_story_reassign: 'dev_stories',
   dev_story_approve_review: 'dev_stories', dev_stories_stop_all: 'dev_stories', dev_story_retry: 'dev_stories', dev_stories_status: 'dev_stories',
   create_reminder: 'reminders', list_reminders: 'reminders', dismiss_reminder: 'reminders', create_note: 'reminders',
+  create_personal_app: 'projects', connect_apps: 'projects',
+  forge_spell: 'files_more', preview_spell: 'files_more', cast_spell: 'files_more',
+  preview_alternatives: 'files_more', commit_alternative: 'files_more', rollback_alternative: 'files_more',
+  record_decision: 'memory', recall_decisions: 'memory',
+  prove_figures: 'documents',
   create_commitment: 'scheduling', list_commitments: 'scheduling', update_commitment: 'scheduling',
   schedule_task: 'scheduling', list_scheduled_tasks: 'scheduling', cancel_scheduled_task: 'scheduling',
   create_wish_goal: 'wish', advance_wish: 'wish', wish_status: 'wish', update_wish_goal: 'wish', record_wish_money: 'wish',

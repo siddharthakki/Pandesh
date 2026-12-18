@@ -107,6 +107,21 @@ async function bundle() {
     outfile: path.join(desktopRoot, 'renderer', 'v2', 'companion.js'),
     logLevel: 'info',
   });
+  // A task capsule's page (renderer/v2/capsule.html): a floating chat window per conversation, the same bridge and CSP.
+  await esbuild.build({
+    entryPoints: [path.join(desktopRoot, 'renderer-v2', 'src', 'capsule', 'main.tsx')],
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    target: 'chrome156',
+    jsx: 'automatic',
+    minify: process.env.PANDESH_UI_V2_DEV !== '1',
+    sourcemap: process.env.PANDESH_UI_V2_DEV === '1' ? 'inline' : false,
+    nodePaths: [path.join(desktopRoot, '..', '..', 'node_modules')],
+    define: { 'process.env.NODE_ENV': process.env.PANDESH_UI_V2_DEV === '1' ? '"development"' : '"production"' },
+    outfile: path.join(desktopRoot, 'renderer', 'v2', 'capsule.js'),
+    logLevel: 'info',
+  });
   // The Stage on its own page with a scripted demo (renderer/v2/stage-demo.html), for design review.
   await esbuild.build({
     entryPoints: [path.join(desktopRoot, 'renderer-v2', 'src', 'stage', 'demo', 'main.tsx')],

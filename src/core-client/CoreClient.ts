@@ -1374,6 +1374,14 @@ export class CoreClient {
   }
 
   /** Skills (host-only): the catalog, one skill's detail, its actions, the learning mode and the voice commands' Core side. */
+  async appsList(): Promise<{ apps: unknown[] }> { return this.requestAsHost('/v1/apps'); }
+  async appGet(id: string): Promise<unknown> { return this.requestAsHost(`/v1/apps/${encodeURIComponent(id)}`); }
+  async appUpdateRows(id: string, table: string, rows: unknown[], expectedRevision: number): Promise<unknown> { return this.requestAsHost(`/v1/apps/${encodeURIComponent(id)}/rows`, { method: 'PUT', body: { table, rows, expectedRevision } }); }
+  /** Spell Forge, owner side (core/api/spellRoutes.ts). */
+  async spellRequest(pathPart: string, body?: Record<string, unknown>): Promise<unknown> { return this.requestAsHost(`/v1/spells${pathPart}`, body ? { method: 'POST', body } : {}); }
+  /** Proof Vision and watches, owner side (core/api/proofRoutes.ts, watchRoutes.ts). */
+  async panelRequest(area: 'proofs' | 'watches' | 'fusion' | 'multiverse' | 'decisions', pathPart: string, body?: Record<string, unknown>, method: 'POST' | 'PUT' | 'DELETE' = 'POST'): Promise<unknown> { return this.requestAsHost(`/v1/${area}${pathPart}`, body ? { method, body } : method === 'DELETE' ? { method } : {}); }
+  async appDelete(id: string): Promise<unknown> { return this.requestAsHost(`/v1/apps/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
   async skillsCatalog(): Promise<unknown> { return this.requestAsHost('/v1/skills/catalog'); }
   async skillInspect(id: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/item/${encodeURIComponent(id)}/inspect`); }
   async skillAction(id: string, action: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/item/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, { method: 'POST', body: { confirm: true } }); }

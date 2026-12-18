@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { JumpToLatest, useStickToBottom } from './stickToBottom';
-import { followsSelection } from './chatWorkspace';
+import { followsSelection, type ChatWorkspace } from './chatWorkspace';
 import { MissionDock } from './Missions';
 import { MissionControlPane } from './MissionControlPane';
 import { OutcomeReceipt, TurnReceiptCard } from './OutcomeReceipt';
@@ -55,6 +55,12 @@ interface Props {
   /** Text to place in the composer (from a workspace's "Ask Pandesh"). */
   draft?: string | null;
   onDraftUsed?: () => void;
+  /** Shown just above the composer (a capsule's Magic Wand chips). */
+  aboveComposer?: React.ReactNode;
+  /** Called with the message about to be sent; returns what is really sent (a capsule adds its selection). A rejection stops the send like any failed send. */
+  onBeforeSend?: (goal: string) => Promise<string>;
+  /** Called after the host accepted the message. */
+  onSent?: () => void;
   /** The wake word's state and switches. Its microphone lives in App, so it listens on every view. */
   wake?: WakeWord;
   /** Set when the host heard the wake word: start a voice turn, then call onWakeTurnTaken. */
@@ -63,7 +69,7 @@ interface Props {
   /** True while a voice turn captures, transcribes or speaks, or a message is being sent: the wake microphone pauses. */
   onVoiceBusy?: (busy: boolean) => void;
   /** Phase 0 workspace isolation: which window this chat is in. Each keeps its own conversation; the panda's is remembered. */
-  workspace?: 'main' | 'companion';
+  workspace?: ChatWorkspace;
 }
 
 const ROUTED: Record<string, string> = {
@@ -130,7 +136,7 @@ export function pendingDecision(s: Snapshot | null, convId?: string | null): nul
   return null;
 }
 
-export function Chat({ snapshot, snapshotError, refresh, narrow, openConversationId, onOpenPalette, onOpenBoard, openTasksByChat, onToggleHistory, historyOpen, briefInShell, onNewChat, onOpenSettings, draft, onDraftUsed, wake, wakeTurn, onWakeTurnTaken, onVoiceBusy, workspace = 'main' }: Props) {
+export function Chat({ snapshot, snapshotError, refresh, narrow, openConversationId, onOpenPalette, onOpenBoard, openTasksByChat, onToggleHistory, historyOpen, briefInShell, onNewChat, onOpenSettings, draft, onDraftUsed, aboveComposer, onBeforeSend, onSent, wake, wakeTurn, onWakeTurnTaken, onVoiceBusy, workspace = 'main' }: Props) {
   const [messages, setMessages] = useState<TranscriptMessage[]>([]);
   const [loadedFor, setLoadedFor] = useState<string | null | undefined>(undefined);
   const [live, setLive] = useState<{ attemptId: string | null; text: string }>({ attemptId: null, text: '' });
@@ -250,7 +256,11 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     if (followsSelection(snapshot.selectedBy, workspace, own !== undefined)) setOwn(snapshot.selectedConversationId ?? null);
   }, [snapshot?.selectedConversationId, snapshot?.selectedBy]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (own !== undefined) { try { localStorage.setItem(ownKey, own ?? ''); } catch { /* ignore */ } } }, [own]); // eslint-disable-line react-hooks/exhaustive-deps
-  const convId = openConversationId ?? (own === undefined ? snapshot?.selectedConversationId ?? null : own);
+  // A capsule without a conversation yet is a NEW chat (the wand's "new distinct task"), never whatever chat another window
+  // selected: its first send asks the host for a new conversation, which it then adopts (P1 scratch run: a fresh wand
+  // capsule appended to an older capsule's chat).
+  const capsule = workspace.startsWith('capsule:');
+  const convId = openConversationId ?? (own === undefined ? (capsule ? null : snapshot?.selectedConversationId ?? null) : own);
   type Notice = { text: string; error?: boolean };
   const pendingUser = visibleIn(pendingUserS, convId);
   const setPendingUser = (v: string | null) => setPendingUserS(v == null ? null : { value: v, convId });
@@ -295,7 +305,9 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
 
   // Open the conversation the user picked so the next send goes there.
   useEffect(() => {
-    if (openConversationId) void api.openConversation(openConversationId, true).then(() => refresh()).catch((err) => setNotice({ text: errorText(err), error: true }));
+    // A capsule never selects on mount or when it is expanded (ChatGPT review, Room #430: selecting drops a pending prompt and
+    // moves the shared selection). It only reads its transcript; the host selects its conversation when it sends (planSubmit).
+    if (openConversationId && !workspace.startsWith('capsule:')) void api.openConversation(openConversationId, true).then(() => refresh()).catch((err) => setNotice({ text: errorText(err), error: true }));
   }, [openConversationId]);
 
   const loadTranscript = async (id: string | null) => {
@@ -412,26 +424,30 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   };
 
   /** Sends one message to the host (which routes it to Core). */
-  const submitNow = async (goal: string, turnId?: string) => {
+  const submitNow = async (typed: string, turnId?: string) => {
     setBusy(true);
     setNotice(null);
     setDeclined(false);
-    setPendingUser(goal);
+    setPendingUser(typed);
     follow.stick();
     setPendingFiles(snapshot?.stagedAttachments ?? []);
     setText('');
     if (textarea.current) textarea.current.style.height = 'auto';
     try {
       // The host puts it in this window's conversation (and refuses rather than steer a task running in another chat).
+      // A capsule may put its selection in front of the message; the bubble and a restored draft keep what was typed.
+      const goal = onBeforeSend ? await onBeforeSend(typed) : typed;
+      if (goal !== typed) setPendingUser(goal); // the saved transcript holds the full text, so the bubble must match it to give way
       const r = await api.submitTask(goal, undefined, turnId, undefined, convId);
+      onSent?.();
       if (r?.routed && ROUTED[r.routed]) setNotice({ text: ROUTED[r.routed] });
       refresh();
     } catch (err) {
       setPendingUser(null);
       // Build 326: the typed text goes back only if the composer is still empty; otherwise it stays in the notice.
       const restored = !textNow.current.trim();
-      setText((cur) => restoreAfterFailedSend(cur, goal));
-      setNotice({ text: notSentNotice(errorText(err), goal, restored), error: true });
+      setText((cur) => restoreAfterFailedSend(cur, typed));
+      setNotice({ text: notSentNotice(errorText(err), typed, restored), error: true });
     } finally {
       setBusy(false);
       textarea.current?.focus();
@@ -518,6 +534,10 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   };
 
   const activities = (snapshot?.workspaceActivities ?? []).filter((a) => a.conversationId === convId);
+  // Apps this chat made (create_personal_app): one "Open app" button each, the newest last, no repeats.
+  const spellsMade = activities.some((a) => a.state === 'completed' && a.preview?.spell);
+  const proofsMade = activities.some((a) => a.state === 'completed' && a.preview?.proof);
+  const openApps = [...new Map(activities.filter((a) => a.state === 'completed' && a.preview?.personalApp).map((a) => [a.preview!.personalApp!.appId, a.preview!.personalApp!])).values()];
   // The Workshop: what Pandesh made in this chat, opened in a viewer that fits it (third context beside Chat and Activity).
   const workshop = useWorkshop(convId, snapshot?.coreState === 'connected' || snapshot?.coreState === 'ready');
   const workshopFull = Boolean(workshop.ui && workshop.ui.mode === 'full' && !narrow);
@@ -688,6 +708,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
         )}
         {convId && (openTasksByChat?.[convId] ?? 0) > 0 && <button type="button" className="btn small" title="Tasks started from this chat that are still open, in Work" onClick={onOpenBoard}>Tasks · {openTasksByChat![convId]}</button>}
         {(activities.length > 0 || shownRun != null) && !asideOpen && <button type="button" className="btn small" title="Show what Pandesh did in this chat" onClick={() => { setClosedFor(null); setForcedOpen(true); }}>Activity{activities.length ? ` · ${activities.length}` : ''}</button>}
+        {workspace === 'main' && <button type="button" className="ghost-icon" title="Open this chat in its own window" aria-label="Open this chat in its own window" disabled={!convId || !api.capsuleOpen} onClick={() => { if (convId) void api.capsuleOpen?.(convId).catch(() => undefined); }}><Icon name="popout" size={18} /></button>}
         <button type="button" className="ghost-icon" title="New chat" aria-label="New chat" onClick={() => { void api.newConversation().then(() => { onNewChat?.(); setMessages([]); setLoadedFor(null); refresh(); }); }}><Icon name="plus" size={18} /></button>
         <button type="button" className="search-btn" title="Search everything (Ctrl K)" onClick={onOpenPalette}><Icon name="search" size={16} /><span>Search</span>{!narrow && <kbd>Ctrl K</kbd>}</button>
       </div>
@@ -867,6 +888,18 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                 {voice.state === 'interrupted' && <div role="status" style={{ alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: 8, padding: '4px 12px', borderRadius: 999, background: 'var(--raised)', fontSize: 14 }}>Stopped speaking. <button type="button" className="btn link" style={{ minHeight: 0, padding: 0 }} onClick={() => voice.clear()}>OK</button></div>}
                 {voice.state === 'error' && <div role="alert" className="notice error" style={{ margin: 0 }}>{voice.detail} <button type="button" className="btn link" style={{ minHeight: 0, padding: 0 }} onClick={() => voice.clear()}>OK</button></div>}
                 {voice.state === 'idle' && voice.detail && <div role="status" style={{ fontSize: 14, color: 'var(--muted)' }}>{voice.detail}</div>}
+                {proofsMade && (
+                  <div className="open-apps"><button type="button" className="btn small" disabled={!api.capsuleOpenPanel} onClick={() => { void api.capsuleOpenPanel?.('proofs').catch(() => undefined); }}>Open proofs</button></div>
+                )}
+                {spellsMade && (
+                  <div className="open-apps"><button type="button" className="btn small" disabled={!api.capsuleOpenSpells} onClick={() => { void api.capsuleOpenSpells?.().catch(() => undefined); }}>Open Spells</button></div>
+                )}
+                {openApps.length > 0 && (
+                  <div className="chat-apps" role="group" aria-label="Apps made in this chat" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    {openApps.map((a) => <button key={a.appId} type="button" className="btn small" disabled={!api.capsuleOpenApp} onClick={() => { void api.capsuleOpenApp?.(a.appId).catch(() => undefined); }}>Open app: {a.title}</button>)}
+                  </div>
+                )}
+                {aboveComposer}
                 {attach.strip}
                 {composer}
               </>

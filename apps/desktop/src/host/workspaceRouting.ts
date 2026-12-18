@@ -4,7 +4,7 @@
  * sends the conversation it shows; this decides what the host does before the message goes in, so a message always
  * lands in the conversation its window shows, and never steers a task running in the other window's chat.
  */
-export type Workspace = 'main' | 'companion';
+export type Workspace = 'main' | 'companion' | `capsule:${string}`;
 
 export type SubmitPlan =
   | { kind: 'send' }
@@ -43,6 +43,9 @@ export const SELECTED_BY_FILE = 'selected-workspace.json';
 export function readSelectedBy(dataDir: string, read: (file: string) => string): Workspace {
   try {
     const by = (JSON.parse(read(`${dataDir}/${SELECTED_BY_FILE}`)) as { by?: unknown }).by;
-    return by === 'companion' ? 'companion' : 'main';
+    if (by === 'companion') return 'companion';
+    // A task capsule (host/capsuleWindows.ts): `capsule:<id>`, the id a short lowercase token; anything else is the main window.
+    if (typeof by === 'string' && /^capsule:[a-z0-9]{8,16}$/.test(by)) return by as Workspace;
+    return 'main';
   } catch { return 'main'; }
 }

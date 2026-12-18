@@ -11,7 +11,7 @@ import { Chat } from '../Chat';
 import { runFor, useRuns } from '../runStore';
 import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
-import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, TAP_COOLDOWN_MS, celebrateFor, companionFps, companionMode, isDrag, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
+import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, TAP_COOLDOWN_MS, celebrateFor, companionFps, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
 
 /** The host's speech service as voice.ts uses it (local TTS: Kokoro, Piper or Voice Studio). */
 const speech = api as unknown as { speakText?: (text: string) => Promise<{ wavBase64: string; cancelled?: boolean }>; markPlaybackFinished?: () => Promise<void> };
@@ -81,9 +81,13 @@ export function CompanionApp() {
   // A real state (listening, speaking, thinking, working, waiting) ends any decorative one-off at once; a variant always gives way.
   useEffect(() => {
     const e = engine.current;
-    if (status === 'ready' && e) e.playLoop(COMPANION_CLIPS[mode], mode, PREEMPTING_MODES.has(mode) || e.label().endsWith('-variant'));
+    if (status === 'ready' && e) {
+      const life = lifeClips(mode, view?.gait, view?.act?.clip);
+      if (life) e.playLoop(life, mode === 'roaming' ? `roaming-${view?.gait ?? 'walk'}` : `life-${view?.act?.clip}`, e.label().endsWith('-variant'));
+      else e.playLoop(COMPANION_CLIPS[mode], mode, PREEMPTING_MODES.has(mode) || e.label().endsWith('-variant'));
+    }
     if (mode === 'listening') stopTap(); // never talk into an open microphone
-  }, [mode, status]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mode, status, view?.gait, view?.act?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (hidden) stopTap(); }, [hidden]); // eslint-disable-line react-hooks/exhaustive-deps
   // A long wait or think gets its variant now and then.
   useEffect(() => {
@@ -112,9 +116,27 @@ export function CompanionApp() {
     if (!e) return;
     // A short turn into the new direction, then the walk itself (a full 3.8 s turn clip would hide the walk).
     if (d !== 0 && d !== lastDir.current) e.playOnce(COMPANION_CLIPS.turning, 'turning', TURN_HOLD_MS);
-    e.setFacing(d === 0 ? 0 : d * Math.PI / 2);
+    // Climbing: his back to the owner, as if going up a wall.
+    e.setFacing(view?.walking && view.gait === 'climb' ? Math.PI : d === 0 ? 0 : d * Math.PI / 2);
     lastDir.current = d;
-  }, [view?.direction, status]);
+  }, [view?.direction, view?.walking, view?.gait, status]);
+
+  // The host's one-off asks: the wand swoosh (cast_a_spell) and a short line. Each plays once per new nonce; the first view
+  // this page sees only sets the baseline, so a reload never replays an old one.
+  const seen = useRef<{ cue: number; notice: number } | null>(null);
+  const [noticeText, setNoticeText] = useState('');
+  useEffect(() => {
+    if (!view) return;
+    const now = { cue: view.cue?.nonce ?? 0, notice: view.notice?.nonce ?? 0 };
+    const before = seen.current;
+    seen.current = now;
+    if (!before) return;
+    if (now.cue !== before.cue && view.cue?.name === 'wand') cue(COMPANION_CLIPS.wand, 'wand');
+    if (now.notice !== before.notice && view.notice?.text) {
+      setNoticeText(view.notice.text);
+      window.setTimeout(() => setNoticeText((t) => (t === view.notice?.text ? '' : t)), 4000);
+    }
+  }, [view?.cue?.nonce, view?.notice?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Frame budget: full while moving, less while resting, none while hidden.
   useEffect(() => { engine.current?.setMaxFps(companionFps({ hidden, mode, cue: cueOn, dragging })); }, [hidden, mode, cueOn, dragging, status]);
@@ -218,6 +240,7 @@ export function CompanionApp() {
           onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
           onContextMenu={(e) => { e.preventDefault(); void api.companionMenu?.(); }} />
         {status === 'error' ? <span className="pcomp-note" role="status">{problem}</span> : null}
+        {status === 'ready' && noticeText ? <span className="pcomp-note pcomp-hint" role="status">{noticeText}</span> : null}
         {word && status === 'ready' ? <span className="pcomp-state" aria-live="polite">{word}</span> : null}
       </div>
       {view?.open && layout?.panel ? (
@@ -225,6 +248,7 @@ export function CompanionApp() {
           <header className="pcomp-head">
             <span>Pandesh</span>
             <span className="grow" />
+            <button type="button" className="btn ghost" title="Start a new chat in its own window" onClick={() => void api.capsuleOpen?.(null)}>New window</button>
             <button type="button" className="btn ghost" onClick={() => void api.companionOpenMain?.()}>Open app</button>
             <button type="button" className="btn ghost" aria-label="Tuck the chat away" onClick={() => { cue(COMPANION_CLIPS.goodbye, 'goodbye'); void api.companionSetPanel?.(false).then(setView); }}>✕</button>
           </header>

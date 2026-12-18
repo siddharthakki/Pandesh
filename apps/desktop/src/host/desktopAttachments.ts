@@ -26,7 +26,7 @@ export interface StagedAttachmentView {
   mimeType: string;
 }
 
-interface StagedAttachment extends StagedAttachmentView {
+export interface StagedAttachment extends StagedAttachmentView {
   filePath: string;
 }
 
@@ -130,6 +130,14 @@ export class AttachmentStaging {
 
   private commit(name: string, bytes: Buffer): StagedAttachmentView {
     this.assertRoom();
+    const staged = this.write(name, bytes);
+    this.items.set(staged.id, staged);
+    const { filePath: _fp, ...view } = staged;
+    return view;
+  }
+
+  /** Writes the bytes into the staging folder. Kept out of `items`: shared staging is what the composer shows and sends. */
+  private write(name: string, bytes: Buffer): StagedAttachment {
     if (bytes.length === 0) throw new AttachmentStagingError(`"${name}" is empty, so it was not attached.`);
     if (bytes.length > MAX_ATTACHMENT_BYTES) {
       throw new AttachmentStagingError(`"${name}" is ${(bytes.length / 1048576).toFixed(1)} MB; the limit is ${MAX_ATTACHMENT_BYTES / 1048576} MB per file.`);
@@ -138,14 +146,23 @@ export class AttachmentStaging {
     const id = `stg_${crypto.randomUUID()}`;
     const filePath = path.join(this.dir, id);
     fs.writeFileSync(filePath, bytes, { mode: 0o600 });
-    const staged: StagedAttachment = { id, name, byteSize: bytes.length, kind: classified.kind, mimeType: classified.mimeType, filePath };
-    this.items.set(id, staged);
-    const { filePath: _fp, ...view } = staged;
-    return view;
+    return { id, name, byteSize: bytes.length, kind: classified.kind, mimeType: classified.mimeType, filePath };
   }
 
   /** Stage a file chosen in the native picker (the host reads it; the renderer never sees the path). */
   stageFile(sourcePath: string): StagedAttachmentView {
+    return this.commit(...this.readSource(sourcePath));
+  }
+
+  /**
+   * Stage a file for ONE caller's own send (a Task Capsule's wand selection). It never enters the shared list, so no other
+   * window's send can take it; the caller passes it to `submitTask` as `preStaged` and `release`s it when it is done with it.
+   */
+  stageFileOwned(sourcePath: string): StagedAttachment {
+    return this.write(...this.readSource(sourcePath));
+  }
+
+  private readSource(sourcePath: string): [string, Buffer] {
     const name = safeAttachmentName(path.basename(sourcePath));
     let stat: fs.Stats;
     try {
@@ -157,7 +174,7 @@ export class AttachmentStaging {
     if (stat.size > MAX_ATTACHMENT_BYTES) {
       throw new AttachmentStagingError(`"${name}" is ${(stat.size / 1048576).toFixed(1)} MB; the limit is ${MAX_ATTACHMENT_BYTES / 1048576} MB per file.`);
     }
-    return this.commit(name, fs.readFileSync(sourcePath));
+    return [name, fs.readFileSync(sourcePath)];
   }
 
   /** Stage bytes from a drop or paste. */

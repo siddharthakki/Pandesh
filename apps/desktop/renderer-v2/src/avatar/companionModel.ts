@@ -9,7 +9,7 @@
 import type { RunPhase } from '../runModel';
 
 export type CompanionMode = 'idle' | 'roaming' | 'listening' | 'speaking' | 'thinking' | 'working' | 'waiting';
-export type CompanionCue = 'greeting' | 'goodbye' | 'celebrating' | 'turning';
+export type CompanionCue = 'greeting' | 'goodbye' | 'celebrating' | 'turning' | 'wand';
 
 /** Clip names in preference order; the first the model has wins, `idle` is the last resort. */
 export const COMPANION_CLIPS: Record<CompanionMode | CompanionCue, readonly string[]> = {
@@ -24,7 +24,19 @@ export const COMPANION_CLIPS: Record<CompanionMode | CompanionCue, readonly stri
   goodbye: ['wave_goodbye_01', 'greet_01'],
   celebrating: ['cheer', 'heart_pose'],
   turning: ['turn'],
+  /** The Magic Wand's swoosh: he casts the spell once. */
+  wand: ['cast_a_spell', 'fold_arms'],
 };
+
+/**
+ * Life on the whole desktop: the gait's clip while the host moves him, the host's activity while Pandesh is idle.
+ * Null: his state's own clips. A clip his model lacks falls back to walk or idle.
+ */
+export function lifeClips(mode: CompanionMode, gait: 'walk' | 'run' | 'climb' | undefined, act: string | undefined): readonly string[] | null {
+  if (mode === 'roaming' && gait && gait !== 'walk') return [gait, 'walk'];
+  if (mode === 'idle' && act) return [act, 'idle'];
+  return null;
+}
 
 /** A variant now and then so a long wait does not look frozen. */
 export const COMPANION_VARIANTS: Partial<Record<CompanionMode, readonly string[]>> = { waiting: ['look_around'], thinking: ['fold_arms'] };

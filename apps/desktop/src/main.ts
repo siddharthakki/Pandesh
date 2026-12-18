@@ -48,8 +48,13 @@ import { CredentialVault, defaultCredentialBackend } from './host/credentialVaul
 import { tryElectronSecretBox } from './host/openRouterCredential';
 import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
 import { trustedIpcSender } from './host/ipcSenderGuard';
-import { hasCompanionAvatar, listAvatars, readAvatar } from './host/avatarLibrary';
+import { hasCompanionAvatar, listAvatars, readAvatar, readPortrait } from './host/avatarLibrary';
 import { DesktopCompanion } from './host/companionWindow';
+import { CapsuleWindows } from './host/capsuleWindows';
+import { CAPSULE_APP_ID, CAPSULE_CONVERSATION_ID } from './host/capsuleStore';
+import { KEY_RE } from '../../../core/shared/appSpec';
+import { WAND_ACCELERATOR, captureSelection, createWand } from './host/wandCapture';
+import { CapsuleAttachments } from './host/capsuleAttachments';
 import { planSubmit, readSelectedBy, requestedConversation, SELECTED_BY_FILE, type Workspace } from './host/workspaceRouting';
 import { installGatewayFetchIfEnabled } from '../../../core/runtime/inference/gatewayOllamaCompat';
 
@@ -290,6 +295,43 @@ let window: BrowserWindow | undefined;
 let tray: JarvisTrayController | undefined;
 /** The desktop panda (#21): its own transparent window beside the owner's work (host/companionWindow.ts). */
 let companion: DesktopCompanion | undefined;
+/** Task Capsules: floating chat windows, one per conversation (host/capsuleWindows.ts). */
+let capsules: CapsuleWindows | undefined;
+// Each capsule's wand files, held for that capsule's own send only (ChatGPT review, Room #434).
+const capsuleFiles = new CapsuleAttachments((items) => { try { session?.releaseOwnedAttachments(items); } catch { /* best effort */ } });
+
+/**
+ * Magic Wand (host/wandCapture.ts): one capture per press of Alt+Shift+W (or the panda's or the tray's menu item). Nothing is
+ * captured in the background; an empty capture opens nothing and the panda says so.
+ */
+let wandHotkeyRegistered = false;
+const wand = createWand({
+  capture: () => captureSelection({ ownPid: process.pid }),
+  openCapsule: async (refs, title) => {
+    if (!capsules) throw new Error('task capsules are not running');
+    return capsules.open(null, title, refs);
+  },
+  cast: () => companion?.cue('wand'),
+  notice: (text) => { if (!companion?.notice(text)) hostLog(`wand: ${text}`); },
+  ownWindowFocused: () => BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isFocused()),
+  log: hostLog,
+});
+/** A menu click first lets the menu close and the app that was in front take the focus back. */
+function wandSoon(delayMs: number): void { setTimeout(() => { void wand.trigger(); }, delayMs); }
+function registerWandHotkey(): void {
+  try {
+    wandHotkeyRegistered = globalShortcut.register(WAND_ACCELERATOR, () => { void wand.trigger(); });
+    if (!wandHotkeyRegistered) hostLog(`wand: ${WAND_ACCELERATOR} could not be registered (another app may hold it); the panda's and the tray's menu item still work`);
+  } catch (err) {
+    wandHotkeyRegistered = false;
+    hostLog(`wand: ${WAND_ACCELERATOR} could not be registered: ${(err as Error).message}`);
+  }
+}
+function releaseWandHotkey(): void {
+  if (!wandHotkeyRegistered) return;
+  wandHotkeyRegistered = false;
+  try { globalShortcut.unregister(WAND_ACCELERATOR); } catch (err) { hostLog(`Error releasing the wand key: ${(err as Error).message}`); }
+}
 /** Stop-all (B-06): last state Core reported, mirrored in the tray. Core owns the truth; this only draws it. */
 let stopAllActive = false;
 /** The user's global Stop (Ctrl+Alt+Esc) and Pause/Resume (Ctrl+Alt+Space) keys for operator work. */
@@ -344,6 +386,8 @@ function sendToRenderer(channel: string, payload: unknown): void {
   // The desktop panda's panel shows the same conversation, approvals and activity: it gets the same events.
   const companionWin = companion?.window();
   if (companionWin) companionWin.webContents.send(channel, payload);
+  // A task capsule shows one conversation of the same Core: it gets the same events.
+  for (const w of capsules?.windows() ?? []) w.webContents.send(channel, payload);
 }
 
 function syncTrayFromSession(): void {
@@ -577,7 +621,8 @@ async function shutdownAndQuit(intent: CoreShutdownIntent = 'unknown'): Promise<
 
   try { await chatgptConnector?.stop('Pandesh is quitting'); } catch (err) { hostLog(`Error stopping ChatGPT connector: ${(err as Error).message}`); }
 
-  // The global operator keys go back to whoever else wants them.
+  // The global operator keys, and the wand key, go back to whoever else wants them.
+  releaseWandHotkey();
   try { operatorHotkeys?.dispose(); } catch (err) { hostLog(`Error releasing operator hotkeys: ${(err as Error).message}`); }
 
   // 2. Dispose tray
@@ -618,6 +663,8 @@ async function shutdownAndQuit(intent: CoreShutdownIntent = 'unknown'): Promise<
 
   // 5. Close all BrowserWindows
   try { companion?.destroy(); companion = undefined; } catch {}
+  try { capsuleFiles.dropAll(); } catch {}
+  try { capsules?.destroy(); capsules = undefined; } catch {}
   try {
     if (window && !window.isDestroyed()) {
       window.removeAllListeners();
@@ -917,6 +964,11 @@ function rendererEntry(): string {
   return path.join(__dirname, '..', 'renderer', 'v2', 'index.html');
 }
 
+/** A task capsule's own document (the capsule's id rides in the query string, which the sender check ignores). */
+function capsuleEntry(): string {
+  return path.join(__dirname, '..', 'renderer', 'v2', 'capsule.html');
+}
+
 /** The desktop panda's own document. */
 function companionEntry(): string {
   return path.join(__dirname, '..', 'renderer', 'v2', 'companion.html');
@@ -964,6 +1016,8 @@ async function createWindow(): Promise<void> {
       syncTrayFromSession();
     },
     operatorStop: () => { void operatorHotkeys?.stop(); },
+    wandCapture: () => wandSoon(500),
+    openPanel: (panel) => { void capsules?.openPanel(panel).catch((err) => hostLog(`panel capsule: ${(err as Error).message}`)); },
     operatorTogglePause: () => { void operatorHotkeys?.togglePause(); },
     setOpenAtLogin: (enabled) => applyOpenAtLogin(enabled),
     quitJarvis: () => { void shutdownAndQuit('quit'); },
@@ -1046,11 +1100,22 @@ async function createWindow(): Promise<void> {
     log: hostLog,
     hasModel: () => hasCompanionAvatar(),
     openMain: () => showJarvisWindow(),
+    onWand: () => wandSoon(500),
     onShownChange: (shown) => tray?.update({ companionShown: shown }),
     send: (view) => { const w = companion?.window(); if (w) w.webContents.send(DESKTOP_CHANNELS.companionState, view); },
     onPageGone: () => voiceGone('companion'),
   });
   void companion.start().catch((err) => hostLog(`desktop panda did not start: ${(err as Error).message}`));
+  capsules = new CapsuleWindows({
+    dataDir,
+    preloadPath: path.join(__dirname, 'preload.js'),
+    entryFile: capsuleEntry(),
+    sandbox: !packageSmokeMode,
+    log: hostLog,
+    sendState: (win, view) => { if (!win.isDestroyed()) win.webContents.send(DESKTOP_CHANNELS.capsuleState, view); },
+  });
+  void capsules.restoreAll().catch((err) => hostLog(`task capsules did not restore: ${(err as Error).message}`));
+  registerWandHotkey();
 
   await startMobileServer();
 
@@ -1106,7 +1171,9 @@ function setSelectedBy(by: Workspace): void {
 }
 function workspaceOf(sender: Electron.WebContents): Workspace {
   const w = companion?.window();
-  return w && sender === w.webContents ? 'companion' : 'main';
+  if (w && sender === w.webContents) return 'companion';
+  const capsuleId = capsules?.idForSender(sender);
+  return capsuleId ? `capsule:${capsuleId}` : 'main';
 }
 
 function sendSnapshot(): void {
@@ -1134,6 +1201,14 @@ function registerIpc(): void {
         if (companionWin && event.sender === companionWin.webContents) {
           if (!trustedIpcSender(event.senderFrame, [companionEntry()])) {
             hostLog(`refused an IPC call on ${channel}: it did not come from the top frame of the desktop panda's page`);
+            throw new Error('not allowed from this page');
+          }
+          return listener(event, ...args);
+        }
+        // A task capsule (host/capsuleWindows.ts): its own entry document only.
+        if (capsules?.idForSender(event.sender)) {
+          if (!trustedIpcSender(event.senderFrame, [capsuleEntry()])) {
+            hostLog(`refused an IPC call on ${channel}: it did not come from the top frame of a task capsule's page`);
             throw new Error('not allowed from this page');
           }
           return listener(event, ...args);
@@ -1236,7 +1311,15 @@ function registerIpc(): void {
     if (plan.kind === 'refuse') throw new Error(plan.message);
     if (plan.kind === 'select') await session.openConversation(plan.conversationId, true);
     if (plan.kind === 'new') await session.newConversation();
+    // The destination is bound HERE, before any await of the send, and travels with its files to Core (ChatGPT review,
+    // Room #436): a selection another window makes while this send works cannot move its files or its turn.
+    const requested = requestedConversation(conversationId);
+    const bound: string | 'new' | undefined = requested === undefined ? undefined : plan.kind === 'select' ? plan.conversationId : plan.kind === 'new' ? 'new' : session.workspaceState().selected ?? 'new';
     setSelectedBy(workspaceOf(event.sender));
+    // A capsule's own wand files ride only with that capsule's send (looked up by sender, not taken from the page).
+    const fromCapsule = capsules?.idForSender(event.sender) ?? null;
+    const ownFiles = capsuleFiles.forSend(fromCapsule);
+    if (ownFiles && session.isBusy()) throw new Error('Pandesh is busy with another task, so nothing was sent. Your selected files are kept in this capsule: send again when it finishes.');
     // Work is running: the composer stays usable. Stop wording acts now; anything else is persisted and queued.
     if (session.isBusy()) {
       const routed = await session.sendWhileRunning(String(goal ?? ''));
@@ -1250,7 +1333,10 @@ function registerIpc(): void {
       worker ? String(worker) : undefined,
       voiceTurnId ? String(voiceTurnId) : undefined,
       'desktop',
+      ownFiles,
+      bound,
     );
+    if (fromCapsule && ownFiles) capsuleFiles.sent(fromCapsule);
     sendSnapshot();
     return result;
   });
@@ -1944,6 +2030,68 @@ function registerIpc(): void {
     }
     return session.household(String(action ?? ''), args && typeof args === 'object' ? args : {});
   });
+  // Personal apps (typed app renderer). The page names an app id, a table key and rows; the host checks the shapes and Core validates the rest.
+  ipcMain.handle(DESKTOP_CHANNELS.appsList, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.appsList();
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.appGet, async (_event, appId: unknown) => {
+    if (!session) throw new Error('desktop session is not started');
+    if (typeof appId !== 'string' || !CAPSULE_APP_ID.test(appId)) throw new Error('not an app id');
+    return session.appGet(appId);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.appUpdateRows, async (_event, appId: unknown, table: unknown, rows: unknown, expectedRevision: unknown) => {
+    if (!session) throw new Error('desktop session is not started');
+    if (typeof appId !== 'string' || !CAPSULE_APP_ID.test(appId) || typeof table !== 'string' || !KEY_RE.test(table) || !Array.isArray(rows) || rows.length > 2000 || typeof expectedRevision !== 'number' || !Number.isInteger(expectedRevision)) throw new Error('not a valid app edit');
+    return session.appUpdateRows(appId, table, rows, expectedRevision);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleOpenSpells, async () => {
+    if (!capsules) return null;
+    try { return await capsules.openPanel('spells'); } catch (err) { hostLog(`spells capsule: ${(err as Error).message}`); return null; }
+  });
+  // Spell Forge, owner side: only the Spells capsule may call it (looked up by sender). Folder paths are accepted only if the
+  // host's own picker returned them to that capsule in this session; a page never names an arbitrary path.
+  const pickedSpellFolders = new Set<string>();
+  const spellsCapsule = (event: Electron.IpcMainInvokeEvent): boolean => { const id = capsules?.idForSender(event.sender); return Boolean(id && capsules?.view(id)?.panel === 'spells'); };
+  // Proofs and Watches (Phase 2): each panel capsule calls only its own area, found by sender; folders only from the picker.
+  const panelOf = (event: Electron.IpcMainInvokeEvent): string | null => { const id = capsules?.idForSender(event.sender); return (id && capsules?.view(id)?.panel) || null; };
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleOpenPanel, async (_event, panel: unknown) => {
+    if (!capsules || !['spells', 'proofs', 'watches', 'multiverse', 'decisions'].includes(String(panel))) return null;
+    try { return await capsules.openPanel(panel as 'spells'); } catch (err) { hostLog(`panel capsule: ${(err as Error).message}`); return null; }
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.panelCall, async (event, area: unknown, action: unknown, args: unknown) => {
+    // Fusion links are shown (and unlinked) in an app capsule; proofs and watches only in their own panel capsule.
+    const fromAppCapsule = (() => { const id = capsules?.idForSender(event.sender); return Boolean(id && capsules?.view(id)?.appId); })();
+    if (!session || !((area === 'proofs' || area === 'watches' || area === 'multiverse' || area === 'decisions') ? panelOf(event) === area : area === 'fusion' && fromAppCapsule)) throw new Error('only that panel can do this');
+    const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+    if (a.folder !== undefined && (typeof a.folder !== 'string' || !pickedSpellFolders.has(path.resolve(a.folder).toLowerCase()))) throw new Error('pick the folder with the folder button');
+    return session.panelCall(area, String(action ?? ''), a);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.spellPickFolder, async (event) => {
+    if (!spellsCapsule(event) && panelOf(event) !== 'watches') return null;
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    const r = owner ? await dialog.showOpenDialog(owner, { properties: ['openDirectory', 'createDirectory'] }) : await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] });
+    const p = r.canceled ? null : r.filePaths[0] ?? null;
+    if (p) pickedSpellFolders.add(path.resolve(p).toLowerCase());
+    return p;
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.spellCall, async (event, action: unknown, args: unknown) => {
+    if (!session || !spellsCapsule(event)) throw new Error('only the Spells window can do this');
+    const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+    for (const k of ['source', 'output'] as const) {
+      if (a[k] === undefined || a[k] === '') continue;
+      if (typeof a[k] !== 'string' || !pickedSpellFolders.has(path.resolve(a[k] as string).toLowerCase())) throw new Error('pick the folder with the folder button');
+    }
+    return session.spellCall(String(action ?? ''), a);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleOpenApp, async (_event, appId: unknown) => {
+    if (!capsules || !session) return null;
+    if (typeof appId !== 'string' || !CAPSULE_APP_ID.test(appId)) return null;
+    try {
+      const app = await session.appGet(appId) as { spec?: { title?: string } };
+      return await capsules.openApp(appId, app?.spec?.title);
+    } catch (err) { hostLog(`task capsule (app): ${(err as Error).message}`); return null; }
+  });
   ipcMain.handle(DESKTOP_CHANNELS.skills, async (_event, action: string, args?: Record<string, unknown>) => {
     if (!session) throw new Error('desktop session is not started');
     return session.skills(String(action ?? ''), args && typeof args === 'object' ? args : {});
@@ -2300,6 +2448,7 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.startUpdate, (_event, testPackagePath?: string) => startUpdate(testPackagePath));
   // The panda avatars live in the owner's private folder (PANDESH_AVATAR_DIR); only lineup-named GLB files are read.
   ipcMain.handle(DESKTOP_CHANNELS.listAvatars, () => listAvatars());
+  ipcMain.handle(DESKTOP_CHANNELS.loadPortrait, (_event, id: unknown) => readPortrait(id));
   ipcMain.handle(DESKTOP_CHANNELS.loadAvatar, (_event, id: unknown, purpose?: unknown) => readAvatar(id, undefined, purpose));
   // A window's voice state, passed on so the desktop panda shows listening and speaking (it carries no audio or text).
   const VOICE_STATES = new Set(['idle', 'listening', 'transcribing', 'speaking', 'interrupted', 'error']);
@@ -2323,6 +2472,40 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.companionSetBusy, companionOnly((busy: unknown) => companion!.setBusy(busy === true)));
   ipcMain.handle(DESKTOP_CHANNELS.companionMenu, companionOnly(() => companion!.popupMenu()));
   ipcMain.handle(DESKTOP_CHANNELS.companionOpenMain, companionOnly(() => showJarvisWindow()));
+  // Task Capsules: opening one is allowed from the main window, the panda and a capsule (the sender check above already
+  // refused every other page); the controls below only from a capsule's own window, and each acts on that window alone.
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleOpen, async (_event, conversationId: unknown) => {
+    if (!capsules) return null;
+    if (conversationId !== null && (typeof conversationId !== 'string' || !CAPSULE_CONVERSATION_ID.test(conversationId))) return null;
+    // An existing chat brings its own title (P1 scratch run: it showed a bare "Chat").
+    let title: string | undefined;
+    if (conversationId && session) {
+      try { const c = (await session.listConversations(true)).find((x) => x.id === conversationId); title = (c?.title || c?.preview || '').replace(/\s+/g, ' ').trim().slice(0, 60) || undefined; } catch { /* untitled */ }
+    }
+    try { return await capsules.open(conversationId, title); } catch (err) { hostLog(`task capsule: ${(err as Error).message}`); return null; }
+  });
+  const capsuleOnly = <T,>(fn: (id: string, ...args: any[]) => T) => (event: Electron.IpcMainInvokeEvent, ...args: any[]): T | null => {
+    const id = capsules?.idForSender(event.sender);
+    if (!id || !capsules) return null;
+    return fn(id, ...args);
+  };
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleGetState, capsuleOnly((id) => capsules!.view(id)));
+  // Magic Wand: the same action as the key, from any Pandesh window the sender check admits. It captures the app in front.
+  ipcMain.handle(DESKTOP_CHANNELS.wandCapture, () => wand.trigger());
+  // Attaches the files of the CALLING capsule's own stored selection. No argument is read: the paths are the host's records.
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleStageSelection, capsuleOnly((id) => {
+    if (!session) throw new Error('desktop session is not started');
+    // Held for THIS capsule's next send only; never put in the shared composer staging another window's send would take.
+    return capsuleFiles.stage(id, capsules!.selectionFor(id), (filePath) => session!.stageAttachmentFileOwned(filePath));
+  }));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleRemoveSelection, capsuleOnly((id, refId: unknown) => { capsuleFiles.drop(id); return capsules!.clearSelection(id, typeof refId === 'string' ? refId : undefined); }));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleMinimize, capsuleOnly((id) => capsules!.minimize(id)));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleExpand, capsuleOnly((id) => capsules!.expand(id)));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleClose, capsuleOnly((id) => { capsuleFiles.drop(id); capsules!.close(id); }));
+  // Read-only and always for the CALLING capsule's own conversation (looked up by sender; no id is taken from the page).
+  ipcMain.handle(DESKTOP_CHANNELS.capsulePendingApproval, capsuleOnly((id) => session?.pendingApprovalFor(capsules!.view(id)?.conversationId ?? null) ?? { pending: false }));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleOpenMain, capsuleOnly(() => showJarvisWindow()));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleSetConversation, capsuleOnly((id, conversationId: unknown, title: unknown) => capsules!.setConversation(id, typeof conversationId === 'string' ? conversationId : null, typeof title === 'string' ? title : '')));
 }
 
 /** Test hook: an isolated test instance may skip the confirmation dialogs and name its package. Never set in production. */
@@ -2475,6 +2658,7 @@ if (gotSingleInstanceLock) {
   });
 
   app.on('before-quit', (event) => {
+    capsules?.markQuitting(); // windows closing from here on are the app quitting, not the owner closing a capsule
     if (!isShuttingDown) {
       event.preventDefault();
       void shutdownAndQuit();

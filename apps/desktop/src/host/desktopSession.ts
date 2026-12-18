@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CoreLauncher, defaultCorePath, noteCoreShutdownRequest } from '../../../../src/core-client/CoreLauncher';
-import { CoreClient, type StopState } from '../../../../src/core-client/CoreClient';
+import { CoreApiError, CoreClient, type StopState } from '../../../../src/core-client/CoreClient';
 import { callUntilCoreAnswers } from './stopRetry';
 import { discardForeignDiscoveryRecord, probeOwnedCore, shutdownRequestBody } from '../../../../src/core-client/coreOwnership';
 import type { RuntimeEventRecord, RuntimeTokenFrame, ConnectorId, ConnectorStatus, ApprovalRecord, CapabilityDispatchResult, CoreShutdownIntent } from '../../../../core/shared/wireTypes';
@@ -2933,6 +2933,16 @@ export class DesktopSession {
     return this.attachmentStaging.stageFile(sourcePath);
   }
 
+  /** A file for one caller's own send, never in the shared composer list (see AttachmentStaging.stageFileOwned). */
+  stageAttachmentFileOwned(sourcePath: string): StagedForSend {
+    return this.attachmentStaging.stageFileOwned(sourcePath);
+  }
+
+  /** Deletes owned staged copies the caller no longer needs (its capsule closed or its selection was removed). */
+  releaseOwnedAttachments(items: StagedForSend[]): void {
+    this.attachmentStaging.release(items);
+  }
+
   stageAttachmentBytes(name: string, bytes: Uint8Array): StagedAttachmentView {
     return this.attachmentStaging.stageBytes(name, bytes);
   }
@@ -2947,6 +2957,12 @@ export class DesktopSession {
     voiceTurnId?: string,
     clientOrigin: 'desktop' | 'mobile' = 'desktop',
     preStaged?: StagedForSend[],
+    /**
+     * The conversation this send goes to, bound by the host at the send boundary ('new' = the one this send creates). It
+     * is used for the attachments and the submit even if another window changes the selection while this send awaits
+     * (ChatGPT review, Room #436). Left out, the selection at that later point is used, as before.
+     */
+    bound?: string | 'new',
   ): Promise<{ requestId: string; attemptId: string; model: string }> {
     const text = goal.trim();
     if (!text) throw new Error('task text is required');
@@ -3002,10 +3018,12 @@ export class DesktopSession {
     }
 
     try {
-      return await this.submitTaskCore(text, workerId, voiceTurnId, clientOrigin, staged);
+      return await this.submitTaskCore(text, workerId, voiceTurnId, clientOrigin, staged, bound);
     } catch (err) {
-      // Nothing was sent: the person's files go back to the composer instead of being lost.
-      this.attachmentStaging.restore(staged);
+      // Nothing was sent: the person's files go back to the composer instead of being lost. Files the caller passed in
+      // (a capsule's own selection) stay with that caller: putting them in the shared list would hand them to the next
+      // send from any window (ChatGPT review, Room #434).
+      if (!preStaged) this.attachmentStaging.restore(staged);
       throw err;
     }
   }
@@ -3016,6 +3034,7 @@ export class DesktopSession {
     voiceTurnId: string | undefined,
     clientOrigin: 'desktop' | 'mobile',
     staged: StagedForSend[],
+    bound?: string | 'new',
   ): Promise<{ requestId: string; attemptId: string; model: string }> {
     this.modelNote = null;
     // Build 260: "switch to Qwen", "switch your voice to Butler", "turn on Jarvis mode": fixed patterns, decided here, never
@@ -3173,7 +3192,7 @@ export class DesktopSession {
           : `Authorized task scope for ${this.taskScope!.repository}; delivery ${this.taskScope!.deliveryDestination}`,
     });
 
-    let conversationId = this.selectedConversationId ?? this.voiceConversationId;
+    let conversationId = bound === undefined ? this.selectedConversationId ?? this.voiceConversationId : bound === 'new' ? null : bound;
     if (!conversationId) {
       const conversation = await client.createConversation({
         mode: requestedMode,
@@ -3934,6 +3953,99 @@ export class DesktopSession {
     if (connected && r.token) fs.writeFileSync(file, JSON.stringify({ pairingToken: r.token, createdAt: new Date().toISOString() }), { mode: 0o600 });
     if (!connected) fs.rmSync(file, { force: true });
     return { lead: r.lead };
+  }
+
+  /** Personal apps (core/runtime/personalApps.ts): the window lists, reads and edits them through Core's host-only routes. */
+  async appsList(): Promise<unknown> { return this.requireClient().appsList(); }
+  async appGet(appId: string): Promise<unknown> { return this.requireClient().appGet(appId); }
+  /**
+   * Spell Forge from the Spells capsule. The action set is fixed; ids and run ids are checked here and paths only come from
+   * the host's own folder picker (main.ts). A refused activation or a halted run is a plain result for the page to show.
+   */
+  /** Proofs and Watches from their panel capsules: fixed actions, ids checked here; folders come only from the host picker. */
+  async panelCall(area: 'proofs' | 'watches' | 'fusion' | 'multiverse' | 'decisions', action: string, args: Record<string, unknown>): Promise<unknown> {
+    const c = this.requireClient();
+    const enc = (s: string) => encodeURIComponent(s);
+    const id = typeof args.id === 'string' && /^(?:proof|watch)_[a-z0-9-]{1,40}$/.test(args.id) ? args.id : null;
+    try {
+      if (area === 'multiverse') {
+        if (action === 'list') return await c.panelRequest('multiverse', '');
+        const mv = typeof args.id === 'string' && /^mv_[a-z0-9-]{1,40}$/.test(args.id) ? args.id : null;
+        if (!mv) throw new Error('not a preview id');
+        if (action === 'get') return await c.panelRequest('multiverse', `/${enc(mv)}`);
+        if (action === 'commit') return await c.panelRequest('multiverse', `/${enc(mv)}/commit`, { branch: String(args.branch ?? '') });
+        if (action === 'rollback') return await c.panelRequest('multiverse', `/${enc(mv)}/rollback`, {});
+        throw new Error('unknown action');
+      }
+      if (area === 'decisions') {
+        if (action === 'list') return await c.panelRequest('decisions', typeof args.q === 'string' && args.q.trim() ? `?q=${enc(args.q.trim().slice(0, 200))}` : '');
+        const dec = typeof args.id === 'string' && /^dec_[a-z0-9-]{1,40}$/.test(args.id) ? args.id : null;
+        if (!dec) throw new Error('not a decision id');
+        if (action === 'exclude') return await c.panelRequest('decisions', `/${enc(dec)}/excluded`, { excluded: args.excluded === true });
+        if (action === 'correct') return await c.panelRequest('decisions', `/${enc(dec)}/correct`, { chose: args.chose, why: args.why });
+        if (action === 'delete') return await c.panelRequest('decisions', `/${enc(dec)}`, undefined, 'DELETE');
+        throw new Error('unknown action');
+      }
+      if (area === 'fusion') {
+        if (action === 'list') return await c.panelRequest('fusion', '/links');
+        if (action === 'unlink' && typeof args.id === 'string' && /^link_[a-z0-9-]{1,40}$/.test(args.id)) return await c.panelRequest('fusion', `/links/${enc(args.id)}`, undefined, 'DELETE');
+        throw new Error('unknown action');
+      }
+      if (area === 'proofs') {
+        if (action === 'list') return await c.panelRequest('proofs', '');
+        if (!id) throw new Error('not a proof id');
+        if (action === 'get') return await c.panelRequest('proofs', `/${enc(id)}`);
+        if (action === 'recheck') return await c.panelRequest('proofs', `/${enc(id)}/recheck`, {});
+      } else {
+        if (action === 'list') return await c.panelRequest('watches', '');
+        if (action === 'create') return await c.panelRequest('watches', '', { folder: args.folder, label: args.label, extensions: args.extensions, expiresInDays: args.expiresInDays, cooldownMinutes: args.cooldownMinutes, suggestSpellId: args.suggestSpellId });
+        if (action === 'policy') return await c.panelRequest('watches', '/policy', { quietStart: args.quietStart, quietEnd: args.quietEnd, presentation: args.presentation, dailyBudget: args.dailyBudget });
+        if (!id) throw new Error('not a watch id');
+        if (action === 'enabled') return await c.panelRequest('watches', `/${enc(id)}/enabled`, { enabled: args.enabled === true });
+        if (action === 'feedback') return await c.panelRequest('watches', `/${enc(id)}/feedback`, { useful: args.useful === true });
+        if (action === 'delete') return await c.panelRequest('watches', `/${enc(id)}`, undefined, 'DELETE');
+      }
+    } catch (err) {
+      if (err instanceof CoreApiError && (err.code === 'invalid_request' || err.code === 'not_found')) return { ok: false, message: err.message };
+      throw err;
+    }
+    throw new Error('unknown action');
+  }
+
+  async spellCall(action: string, args: Record<string, unknown>): Promise<unknown> {
+    const id = typeof args.id === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(args.id) ? args.id : null;
+    const c = this.requireClient();
+    const enc = (s: string) => encodeURIComponent(s);
+    try {
+      if (action === 'list') return await c.spellRequest('');
+      if (!id) throw new Error('not a spell id');
+      if (action === 'get') return await c.spellRequest(`/${enc(id)}`);
+      if (action === 'activate') return { ok: true, ...(await c.spellRequest(`/${enc(id)}/activate`, { version: Number(args.version) }) as object) };
+      if (action === 'deactivate') return await c.spellRequest(`/${enc(id)}/deactivate`, {});
+      if (action === 'undo') {
+        if (typeof args.runId !== 'string' || !/^run_[a-z0-9-]{1,40}$/.test(args.runId)) throw new Error('not a run id');
+        return await c.spellRequest(`/${enc(id)}/runs/${enc(args.runId)}/undo`, {});
+      }
+      if (action === 'preview' || action === 'run') {
+        const source = typeof args.source === 'string' ? args.source : '';
+        const output = typeof args.output === 'string' && args.output ? args.output : source;
+        return await c.spellRequest(`/${enc(id)}/${action}`, { source, output });
+      }
+    } catch (err) {
+      if (err instanceof CoreApiError && (err.code === 'invalid_request' || err.code === 'not_found')) return { ok: false, message: err.message };
+      throw err;
+    }
+    throw new Error('unknown spell action');
+  }
+  /** A stale revision or a refused row comes back as a plain result for the page to show; anything else is a real error. */
+  async appUpdateRows(appId: string, table: string, rows: unknown[], expectedRevision: number): Promise<unknown> {
+    try {
+      return { ok: true, app: await this.requireClient().appUpdateRows(appId, table, rows, expectedRevision) };
+    } catch (err) {
+      if (err instanceof CoreApiError && err.code === 'revision_mismatch') return { ok: false, stale: true, message: err.message, current: err.details?.current ?? null };
+      if (err instanceof CoreApiError && err.code === 'invalid_request') return { ok: false, stale: false, message: err.message, errors: Array.isArray(err.details?.errors) ? err.details!.errors : [] };
+      throw err;
+    }
   }
 
   /**
@@ -5365,6 +5477,22 @@ export class DesktopSession {
       return { outcome: 'failed', attemptId: held.approval.attemptId, reason };
     } finally {
       this.activeImageAttemptId = null;
+    }
+  }
+
+  /**
+   * Read-only: does this conversation have an approval waiting? Used by a task capsule's state chip. Unlike
+   * openConversation/restorePendingApproval it never touches this.pending, the selection, the active attempt or any event.
+   */
+  async pendingApprovalFor(conversationId: string | null): Promise<{ pending: boolean; approvalId?: string; toolName?: string; summary?: string }> {
+    if (!conversationId) return { pending: false };
+    try {
+      const snapshot = await this.requireClient().listCapabilityActions(conversationId);
+      const selected = selectActionableApproval(snapshot.actions);
+      if (!selected) return { pending: false };
+      return { pending: true, approvalId: selected.approvalId, toolName: selected.toolName, summary: toDesktopApprovalCard(selected, conversationId).scope };
+    } catch {
+      return { pending: false };
     }
   }
 

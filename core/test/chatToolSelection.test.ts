@@ -320,6 +320,12 @@ describe('file_hash vocabulary', () => {
     const { TOOL_GROUPS, NATIVE_GROUP } = await import('../runtime/chatToolSelection') as any;
     for (const t of ['Verify the SHA-256 checksum in checksums.txt', 'Is the md5 of this installer right?', 'verify this download']) expect(TOOL_GROUPS.files_more.pattern.test(t), t).toBe(true);
     expect(NATIVE_GROUP.file_hash).toBe('files_more');
+    // Spell Forge: "make this a spell" and the tool names select the group that holds forge_spell, preview_spell and cast_spell.
+    for (const t of ['Make this a reusable spell', 'run the invoice spell on the inbox folder', 'use forge_spell']) expect(TOOL_GROUPS.files_more.pattern.test(t), t).toBe(true);
+    expect([NATIVE_GROUP.forge_spell, NATIVE_GROUP.cast_spell, NATIVE_GROUP.preview_spell]).toEqual(['files_more', 'files_more', 'files_more']);
+    // P2 scratch run: several apps and connecting them select the group that holds create_personal_app and connect_apps.
+    for (const t of ['Make two small apps: Holiday research and Trip budget', 'connect the budget app to the research app', 'then connect_apps so the picked places feed the budget']) expect(TOOL_GROUPS.projects.pattern.test(t), t).toBe(true);
+    expect(NATIVE_GROUP.connect_apps).toBe('projects');
   });
   it('PDF merge and page requests select the group that holds pdf_merge and pdf_extract_pages', async () => {
     const { TOOL_GROUPS, NATIVE_GROUP } = await import('../runtime/chatToolSelection') as any;

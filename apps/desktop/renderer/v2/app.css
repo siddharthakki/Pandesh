@@ -1059,8 +1059,23 @@ select option, select optgroup { background-color: var(--menu-bg); color: var(--
 [data-focus-key].is-focused { outline: 2px solid var(--pulse); outline-offset: 3px; border-radius: 10px; box-shadow: 0 0 0 6px var(--attention-wash); transition: outline-color .3s, box-shadow .3s; }
 .board-gone { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 /* Phase 0: "Jump to latest" in every chat surface; height 0 so it takes no room, sticky at the bottom of the scroller. */
-.jump-latest-wrap { position: sticky; bottom: 12px; height: 0; display: flex; justify-content: center; pointer-events: none; z-index: 3; overflow: visible; flex: 0 0 0; }
-.jump-latest { pointer-events: auto; transform: translateY(-100%); font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--raised); color: var(--ink); box-shadow: var(--shadow); cursor: pointer; }
-.jump-latest:hover { border-color: var(--pulse); }
-.jump-latest:focus-visible { outline: 2px solid var(--pulse); outline-offset: 2px; }
-.jump-latest.fresh { background: var(--pulse); color: var(--on-pulse); border-color: var(--pulse); }
+
+/* Jump to latest (Phase 0, every chat surface: chat, capsules, the panda's panel, the Room). It is the last child of the
+   scrolling list and floats centred at its bottom edge. Owner 2026-12-18: in the Room it was a blank pale pill: the
+   Room dock redefines --raised as a see-through tint, and the zero-height row squeezed the button to 18 px so its label
+   fell outside it. So: its own solid colours, and the button keeps its natural height. */
+.jump-latest-wrap { position: sticky; bottom: 14px; z-index: 6; display: flex; justify-content: center; align-items: flex-start; height: 0; flex: 0 0 0; overflow: visible; pointer-events: none; }
+.jump-latest {
+  pointer-events: auto; flex: none; align-self: flex-start; height: auto; transform: translateY(calc(-100% - 2px));
+  display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; margin: 0;
+  font: 600 13px/1.25 var(--font-ui); white-space: nowrap; cursor: pointer;
+  color: #E8F6F4; background: #12302D; border: 1px solid #3DD6C6; border-radius: 999px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45), 0 0 14px rgba(61, 214, 198, 0.25);
+  transition: background 120ms ease;
+}
+.jump-latest span { font-size: 15px; line-height: 1; color: #3DD6C6; }
+.jump-latest:hover { background: #18403C; }
+.jump-latest:focus-visible { outline: 2px solid #3DD6C6; outline-offset: 2px; }
+.jump-latest.fresh { background: #3DD6C6; color: #0E1013; border-color: #3DD6C6; }
+.jump-latest.fresh span { color: #0E1013; }
+@media (prefers-reduced-motion: reduce) { .jump-latest { transition: none; } }

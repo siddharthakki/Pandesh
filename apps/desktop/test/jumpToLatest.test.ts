@@ -101,3 +101,16 @@ describe('Phase 0: jump to latest, the same in every chat surface', () => {
     expect(src('companion/CompanionApp.tsx')).toContain('<Chat ');
   });
 });
+
+describe('Jump to latest is styled (owner 2026-12-18: a blank pale pill in the Room)', () => {
+  it('has one rule set with its own solid colours and a natural height, so no surface theme can hide it', () => {
+    const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'v2', 'app.css'), 'utf8');
+    expect(css.match(/^\.jump-latest \{/gm)).toHaveLength(1);
+    expect(css.match(/^\.jump-latest-wrap \{/gm)).toHaveLength(1);
+    const rule = css.slice(css.indexOf('.jump-latest {'), css.indexOf('}', css.indexOf('.jump-latest {')));
+    expect(rule).toMatch(/align-self: flex-start;/);
+    expect(rule).toMatch(/background: #12302D;/);
+    expect(rule).not.toMatch(/var\(--raised\)/);
+    expect(css).toMatch(/\.jump-latest-wrap \{[^}]*position: sticky;[^}]*align-items: flex-start;/);
+  });
+});

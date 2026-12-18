@@ -9,6 +9,8 @@ import type { GmailStatus } from './googleModel';
 import type { FolderCheck, FolderMention, RecentWorkspace, WorkspaceAccess, WorkspaceView } from './folderModel';
 import type { WorkshopCommand, WorkshopSummary } from '../../../../core/shared/workshop/model';
 import type { Scene3D } from '../../../../core/shared/workshop/scene3d';
+import type { SelectionRef } from '../../../../core/shared/selectionRef';
+import type { AppData, AppSpec } from '../../../../core/shared/appSpec';
 import type { SimulationSpec } from '../../../../core/shared/workshop/simulation';
 import type { VideoRecipe } from '../../../../core/shared/workshop/video';
 
@@ -28,7 +30,7 @@ export interface StopStateView { active: boolean; reason: string | null; activat
 export interface ApprovalCard { approvalId: string; gate: string; toolName: string; scope: string; paths: string[]; detail: string; conversationId?: string }
 
 export interface ArtifactView { id: string; conversationId: string | null; kind: 'image' | 'video' | 'document' | 'file'; title: string; mimeType: string; fileName: string; byteSize: number; source: string; createdAt: string; availability: 'ready' | 'missing' | 'changed' | 'unreadable' }
-export interface ToolPreview { kind: string; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; timedOut?: boolean; durationMs?: number; tests?: { passed?: number; failed?: number; skipped?: number; total?: number; line: string }; items?: Array<{ title: string; meta?: string; ref?: { kind: 'drive' | 'mail' | 'event'; id: string; link?: string } }> }
+export interface ToolPreview { kind: string; personalApp?: { appId: string; title: string }; spell?: { spellId: string; title: string }; proof?: { proofId: string; title: string }; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; timedOut?: boolean; durationMs?: number; tests?: { passed?: number; failed?: number; skipped?: number; total?: number; line: string }; items?: Array<{ title: string; meta?: string; ref?: { kind: 'drive' | 'mail' | 'event'; id: string; link?: string } }> }
 export interface WorkspaceActivity { id: string; conversationId: string | null; taskId: string | null; capability?: string; kind?: string; title?: string; state: 'running' | 'completed' | 'failed' | 'cancelled'; startedAt?: string; endedAt?: string | null; detail?: string | null; preview?: ToolPreview | null; [k: string]: unknown }
 
 export interface VoiceSettings {
@@ -70,7 +72,7 @@ export interface Snapshot {
   blockedReason: string | null;
   selectedConversationId: string | null;
   /** Phase 0: which window last chose the selected conversation; the other window keeps showing its own. */
-  selectedBy?: 'main' | 'companion';
+  selectedBy?: 'main' | 'companion' | `capsule:${string}`;
   selectedAgentId?: string | null;
   activeConversationId: string | null;
   contextEnvelope?: number | null;
@@ -350,6 +352,36 @@ export interface DesktopApi {
   companionMenu?(): Promise<void>;
   companionOpenMain?(): Promise<void>;
   onCompanionState?(listener: (view: CompanionView) => void): () => void;
+  /** Task Capsules (apps/desktop/src/host/capsuleWindows.ts): floating chat windows, one per conversation. capsuleOpen works from the main window, the panda and a capsule; the rest only from a capsule's own window. */
+  capsuleOpen?(conversationId: string | null): Promise<string | null>;
+  capsuleGetState?(): Promise<CapsuleView | null>;
+  capsuleMinimize?(): Promise<CapsuleView | null>;
+  capsuleExpand?(): Promise<CapsuleView | null>;
+  capsuleClose?(): Promise<void>;
+  capsuleSetConversation?(conversationId: string | null, title: string): Promise<CapsuleView | null>;
+  /** Read-only: is an approval waiting in THIS capsule's conversation (the host looks the conversation up by sender)? */
+  capsulePendingApproval?(): Promise<CapsulePendingApproval | null>;
+  /** Brings the main window forward. Does not select anything; call openConversation(id, true) first from an explicit click. */
+  capsuleOpenMain?(): Promise<void>;
+  onCapsuleState?(listener: (view: CapsuleView) => void): () => void;
+  /** Personal apps (core/runtime/personalApps.ts): open one in its own capsule (idempotent per app), list, read, and replace one table's rows against a revision. */
+  capsuleOpenApp?(appId: string): Promise<string | null>;
+  /** Spell Forge: the one Spells capsule, and its owner-side actions (host checks the sender and the picked folders). */
+  capsuleOpenSpells?(): Promise<string | null>;
+  spellCall?(action: 'list' | 'get' | 'activate' | 'deactivate' | 'preview' | 'run' | 'undo', args?: Record<string, unknown>): Promise<unknown>;
+  spellPickFolder?(): Promise<string | null>;
+  loadPortrait?(id: string): Promise<string | null>;
+  capsuleOpenPanel?(panel: 'spells' | 'proofs' | 'watches' | 'multiverse' | 'decisions'): Promise<string | null>;
+  panelCall?(area: 'proofs' | 'watches' | 'fusion' | 'multiverse' | 'decisions', action: string, args?: Record<string, unknown>): Promise<unknown>;
+  appsList?(): Promise<{ apps: Array<{ id: string; title: string; updatedAt: string; revision: number }> }>;
+  appGet?(appId: string): Promise<PersonalAppRecord>;
+  appUpdateRows?(appId: string, table: string, rows: unknown[], expectedRevision: number): Promise<AppUpdateResult>;
+  /** Magic Wand: the same action as Alt+Shift+W. It reads the app that is in front, so from a Pandesh window itself it only says so. */
+  wandCapture?(): Promise<WandOutcome | null>;
+  /** Capsule-only: attaches the files of this capsule's own stored selection (read by the host; the page names no path). */
+  capsuleStageSelection?(): Promise<CapsuleStageResult | null>;
+  /** Capsule-only: removes one chip (by its ref id) or, with no id, all of them. */
+  capsuleRemoveSelection?(refId?: string): Promise<CapsuleView | null>;
   onEvent(listener: (event: ActivityEvent) => void): () => void;
   /** Free models and provider keys: keys go in, never come back out. */
   getFreeModels(): Promise<FreeModelsState>;
@@ -375,9 +407,22 @@ export interface DesktopApi {
   onVoiceEvent?(listener: (event: VoiceEvent) => void): () => void;
 }
 
+export interface CapsulePendingApproval { pending: boolean; approvalId?: string; toolName?: string; summary?: string }
+/** A task capsule as the host sees it (apps/desktop/src/host/capsuleWindows.ts). */
+export interface CapsuleView { id: string; conversationId: string | null; title: string; mode: 'open' | 'pill'; appId?: string; panel?: 'spells' | 'proofs' | 'watches' | 'multiverse' | 'decisions'; selection?: SelectionRef[] }
+export interface PersonalAppRecord { id: string; spec: AppSpec; data: AppData; updatedAt: string; revision: number }
+export type AppUpdateResult = { ok: true; app: PersonalAppRecord } | { ok: false; stale: boolean; message: string; errors?: string[]; current?: PersonalAppRecord | null };
+export interface CapsuleStageResult { attached: string[]; notes: string[] }
+export interface WandOutcome { opened: string | null; reason?: string }
+
 /** The desktop panda's window as the host sees it (apps/desktop/src/host/companionWindow.ts). */
 export interface CompanionView {
+  /** One-off gesture and short line from the host; each plays once per new nonce. */
+  cue?: { name: 'wand'; nonce: number };
+  notice?: { text: string; nonce: number };
   shown: boolean; open: boolean; roam: boolean; walking: boolean; direction: -1 | 0 | 1; muted: boolean;
+  /** He lives on the whole desktop: how he moves while walking, and the activity he does while Pandesh is idle. */
+  life?: boolean; gait?: 'walk' | 'run' | 'climb'; act?: { clip: string; nonce: number };
   layout: { window: { x: number; y: number; width: number; height: number }; panda: { x: number; y: number }; panel: { x: number; y: number; width: number; height: number } | null; side: 'left' | 'right' | null } | null;
 }
 

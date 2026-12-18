@@ -42,7 +42,7 @@ describe('desktop panda: window lifecycle (Room #388)', () => {
   const make = () => new DesktopCompanion({ dataDir: dir, preloadPath: 'p.js', entryFile: 'c.html', sandbox: true, log: () => undefined, hasModel: async () => true, openMain: () => undefined, send: (v) => views.push(v), onPageGone: () => { gone += 1; } });
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-lifecycle-'));
-    fs.writeFileSync(path.join(dir, 'companion.json'), JSON.stringify({ roam: true }));
+    fs.writeFileSync(path.join(dir, 'companion.json'), JSON.stringify({ roam: true, life: false }));
     fake.wins.length = 0; views = []; gone = 0;
     vi.useFakeTimers();
     vi.spyOn(Math, 'random').mockReturnValue(0); // roaming waits exactly 20 s; the walk goes the minimum way
@@ -81,6 +81,44 @@ describe('desktop panda: window lifecycle (Room #388)', () => {
     vi.advanceTimersByTime(20_300);
     expect(c.view().walking).toBe(true); // roaming re-armed
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'companion.json'), 'utf8')).shown).toBe(true);
+  });
+
+  it('life on the whole desktop: goes somewhere, does an activity, keeps going; busy, a drag and the panel stop it', async () => {
+    fs.writeFileSync(path.join(dir, 'companion.json'), JSON.stringify({}));
+    vi.mocked(Math.random).mockRestore();
+    let seed = 5; vi.spyOn(Math, 'random').mockImplementation(() => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; });
+    const c = make(); await c.start();
+    expect(c.view().life).toBe(true); // unset: on
+    const acts = new Set<string>(); const spots = new Set<string>();
+    for (let t = 0; t < 30 * 60_000; t += 500) {
+      vi.advanceTimersByTime(500);
+      c.setBusy(false); // the page repeats "not busy" whenever his state changes; that must not reset his plan
+      const v = c.view();
+      if (v.act) acts.add(v.act.clip);
+      const b = fake.wins[0].bounds; spots.add(`${Math.round(b.x / 200)},${Math.round(b.y / 200)}`);
+      expect(b.x).toBeGreaterThanOrEqual(0); expect(b.y).toBeGreaterThanOrEqual(0);
+      expect(b.x + b.width).toBeLessThanOrEqual(1920); expect(b.y + b.height).toBeLessThanOrEqual(1032);
+    }
+    expect(acts.size).toBeGreaterThan(40); // half an hour: dozens of different activities
+    expect(spots.size).toBeGreaterThan(20); // all over the screen, not a strip by the taskbar
+    c.setBusy(true);
+    expect(c.view().walking).toBe(false); expect(c.view().act).toBeUndefined();
+    const at = { ...fake.wins[0].bounds };
+    vi.advanceTimersByTime(120_000);
+    expect(fake.wins[0].bounds).toEqual(at); // still while busy
+    c.setBusy(false);
+    vi.advanceTimersByTime(9_000);
+    expect(c.view().walking || Boolean(c.view().act)).toBe(true); // life resumes
+    c.dragBy(5, 5);
+    expect(c.view().walking).toBe(false); expect(c.view().act).toBeUndefined();
+    vi.advanceTimersByTime(60_000);
+    expect(c.view().walking).toBe(false); // nothing starts while he is held
+    c.drop();
+    c.setPanel(true);
+    vi.advanceTimersByTime(60_000);
+    expect(c.view().walking).toBe(false); expect(c.view().act).toBeUndefined();
+    c.setLife(false);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'companion.json'), 'utf8')).life).toBe(false);
   });
 
   it('mute is remembered and reaches the page', async () => {
