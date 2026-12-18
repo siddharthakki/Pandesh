@@ -162,6 +162,9 @@ function execute(spec: SpellSpec, plan: SpellPlan, outputDir: string): string[] 
   const errors: string[] = [];
   for (const op of plan.ops) {
     try {
+      // Preconditions at the write boundary: the source is still the planned content and the destination is free.
+      if (sha(fs.readFileSync(op.source)) !== op.sha256) { errors.push(`${path.basename(op.source)}: changed since it was planned; stopped`); break; }
+      if (fs.existsSync(op.destination)) { errors.push(`${path.basename(op.destination)}: the destination appeared since it was planned; stopped`); break; }
       fs.mkdirSync(path.dirname(op.destination), { recursive: true });
       if (spec.action === 'copy') fs.copyFileSync(op.source, op.destination, fs.constants.COPYFILE_EXCL);
       else {
@@ -200,8 +203,9 @@ function verify(spec: SpellSpec, plan: SpellPlan, before: Snapshot, after: Snaps
   return checks;
 }
 
-export async function runSpecIn(spec: SpellSpec, sourceDir: string, outputDir: string): Promise<RunReceipt & { plan: SpellPlan }> {
-  const plan = await planSpell(spec, sourceDir, outputDir);
+/** Runs a spec; with `prePlanned`, executes exactly that (already recorded) plan instead of planning again. */
+export async function runSpecIn(spec: SpellSpec, sourceDir: string, outputDir: string, prePlanned?: SpellPlan): Promise<RunReceipt & { plan: SpellPlan }> {
+  const plan = prePlanned ?? await planSpell(spec, sourceDir, outputDir);
   if (!plan.ok) return { ok: false, checks: [{ name: 'plan', ok: false, detail: plan.problems.join('; ') }], ops: [], problems: plan.problems, plan };
   const before = snapshot([sourceDir, outputDir]);
   const errors = execute(spec, plan, outputDir);
@@ -299,8 +303,7 @@ export async function castSpell(dataDir: string, id: string, sourceDir: string, 
   const pre = getSpell(dataDir, id)!;
   pre.runs = [...pre.runs, run].slice(-MAX_RUNS_KEPT);
   save(dataDir, pre);
-  const r = await runSpecIn(v.spec, sourceDir, outputDir);
-  if (!r.plan.ok) return { ok: false, message: 'stopped before changing anything', run: null, problems: r.plan.problems };
+  const r = await runSpecIn(v.spec, sourceDir, outputDir, planned);
   run.ok = r.ok; run.checks = r.checks; run.state = 'done';
   run.ops = r.ops.map((o) => ({ source: o.source, destination: o.destination, sha256: o.sha256 }));
   if (r.plan.summaryPath) { try { run.summary = { path: r.plan.summaryPath, sha256: sha(fs.readFileSync(r.plan.summaryPath)) }; } catch { /* the summary check already failed */ } }
