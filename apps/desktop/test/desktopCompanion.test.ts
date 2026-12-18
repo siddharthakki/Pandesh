@@ -7,7 +7,7 @@ import { parseCompanionSettings, readCompanionSettings, writeCompanionSettings }
 import { listAvatars, readAvatar } from '../src/host/avatarLibrary';
 import { COMPANION_CLIPS, celebrateFor, companionFps, companionMode, isDrag, pickFrom, type CompanionSignals } from '../renderer-v2/src/avatar/companionModel';
 
-/** The clips of v5/Pandesh-21-H35-companion.glb, as read from the file on 2026-12-17. */
+/** The clips the companion's state machine names (v5/Pandesh-21-H35-companion.glb had exactly these on 2026-12-17; since 2026-12-18 it has all 97). */
 const COMPANION_GLB = ['agree', 'cast_a_spell', 'cheer', 'fold_arms', 'greet_01', 'heart_pose', 'idle', 'look_around', 'scratch', 'standing_relax', 'turn', 'wait', 'walk', 'wave_goodbye_01'];
 const SCREEN: Rect = { x: 0, y: 0, width: 1920, height: 1032 }; // 1080 minus a 48 px taskbar
 const RIGHT: Rect = { x: 1920, y: 0, width: 1280, height: 984 };

@@ -15,7 +15,7 @@ import * as path from 'node:path';
 
 /**
  * `Pandesh-21-H35-rigged-allanims.glb`, `Pandesh-22-rigged-core20.glb`: lineup number, then the clip set.
- * `Pandesh-21-H35-companion.glb`: the desktop companion's own trimmed model (14 clips, small textures).
+ * `Pandesh-21-H35-companion.glb`: the desktop companion's own model (all 97 clips, small WebP textures; tools/build_companion_full.mjs).
  */
 const AVATAR_FILE = /^Pandesh-(\d{2})-(?:[A-Za-z]\d+-)?(?:rigged-(allanims|core20)|(companion))\.glb$/i;
 const MAX_DEPTH = 3;

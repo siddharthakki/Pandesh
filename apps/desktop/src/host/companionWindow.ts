@@ -5,18 +5,27 @@
  * - Clicks on the transparent space pass through to the desktop: the window ignores the mouse, and its page asks the
  *   host to take the mouse only while the pointer is over the panda itself or over the open panel.
  * - Dragging the panda moves the window; dropping pins it there (companion.json, kept across restarts).
- * - Roaming (off by default): now and then a short walk beside the pin and back, at the walk clip's pace.
+ * - Life on the whole desktop (on by default, host/companionLife.ts): while Pandesh is not busy he walks, runs or climbs
+ *   anywhere on his display and does one activity after another from every clip of his model. Off: the older short walks
+ *   beside the pin (off by default) and back.
  * - It is a window of the same app: the same preload, its own entry document, and every IPC call passes the same sender
  *   check (main.ts registers it per window).
  */
 import { BrowserWindow, Menu, screen } from 'electron';
 import { clampPin, companionLayout, defaultPin, roamTarget, workAreaFor, type CompanionLayout, type Point } from './companionLayout';
+import { GAIT_PX_PER_S, LIFE_RECENT, planLife, type Gait, type LifeStep } from './companionLife';
 import { readCompanionSettings, writeCompanionSettings, type CompanionSettings } from './companionStore';
 
 export interface CompanionView {
   shown: boolean;
   open: boolean;
   roam: boolean;
+  /** He lives on the whole desktop (companionLife.ts). */
+  life: boolean;
+  /** How he moves while walking is true. */
+  gait: Gait;
+  /** The activity he is doing now (plays while Pandesh is idle); a new nonce for each. */
+  act?: { clip: string; nonce: number };
   layout: CompanionLayout | null;
   walking: boolean;
   /** -1 walking left, 1 walking right, 0 standing. */
@@ -51,8 +60,6 @@ export interface CompanionDeps {
   onPageGone?: () => void;
 }
 
-/** About the walk clip's own pace at the panda's size on screen. */
-const WALK_PX_PER_S = 95;
 const WALK_TICK_MS = 33;
 
 export class DesktopCompanion {
@@ -65,6 +72,11 @@ export class DesktopCompanion {
   private walkTimer: NodeJS.Timeout | null = null;
   private roamTimer: NodeJS.Timeout | null = null;
   private direction: -1 | 0 | 1 = 0;
+  private gait: Gait = 'walk';
+  private lifeSteps: LifeStep[] = [];
+  private lifeTimer: NodeJS.Timeout | null = null;
+  private recent: string[] = [];
+  private act: CompanionView['act'];
   private busy = false;
   private cueState: CompanionView['cue'];
   private noticeState: CompanionView['notice'];
@@ -148,7 +160,7 @@ export class DesktopCompanion {
   }
 
   view(): CompanionView {
-    return { shown: this.isShown(), open: this.open, roam: Boolean(this.settings.roam), layout: this.window() ? this.layout() : null, walking: this.walkTimer !== null, direction: this.direction, muted: Boolean(this.settings.muted), ...(this.cueState ? { cue: this.cueState } : {}), ...(this.noticeState ? { notice: this.noticeState } : {}) };
+    return { shown: this.isShown(), open: this.open, roam: Boolean(this.settings.roam), life: this.lifeOn(), gait: this.gait, ...(this.act ? { act: this.act } : {}), layout: this.window() ? this.layout() : null, walking: this.walkTimer !== null, direction: this.direction, muted: Boolean(this.settings.muted), ...(this.cueState ? { cue: this.cueState } : {}), ...(this.noticeState ? { notice: this.noticeState } : {}) };
   }
 
   /** Asks the panda for a one-off gesture. Nothing happens while he is hidden. */
@@ -190,7 +202,7 @@ export class DesktopCompanion {
   dragBy(dx: number, dy: number): void {
     const win = this.window();
     if (!win || !this.at || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
-    this.stopWalk();
+    this.stopWalk(); this.clearRoam(); // held: no step of his life starts until he is dropped
     this.at = { x: Math.round(this.at.x + dx), y: Math.round(this.at.y + dy) };
     this.pin = { ...this.at };
     this.apply();
@@ -206,6 +218,13 @@ export class DesktopCompanion {
     this.apply();
     this.scheduleRoam();
     return this.view();
+  }
+
+  setLife(on: boolean): void {
+    this.settings = writeCompanionSettings(this.deps.dataDir, { life: on });
+    this.clearRoam();
+    if (!on) this.walkHome(); else this.scheduleRoam();
+    this.push();
   }
 
   setRoam(on: boolean): void {
@@ -231,7 +250,8 @@ export class DesktopCompanion {
     Menu.buildFromTemplate([
       { label: 'Open Pandesh', click: () => this.deps.openMain() },
       { label: this.open ? 'Tuck the chat away' : 'Open the chat', click: () => { this.setPanel(!this.open); } },
-      { label: 'Short walks near the taskbar', type: 'checkbox', checked: Boolean(this.settings.roam), click: (item) => this.setRoam(item.checked) },
+      { label: 'Live on the whole desktop', type: 'checkbox', checked: this.lifeOn(), click: (item) => this.setLife(item.checked) },
+      { label: 'Short walks near the taskbar', type: 'checkbox', checked: Boolean(this.settings.roam), enabled: !this.lifeOn(), click: (item) => this.setRoam(item.checked) },
       ...(this.deps.onWand ? [{ label: 'Wand: capture my selection (Alt+Shift+W)', click: () => this.deps.onWand?.() }] : []),
       { label: 'Mute his voice', type: 'checkbox', checked: Boolean(this.settings.muted), click: (item) => this.setMuted(item.checked) },
       { type: 'separator' },
@@ -273,39 +293,73 @@ export class DesktopCompanion {
     this.deps.send(layout ? { ...v, layout } : v);
   }
 
-  private clearRoam(): void { if (this.roamTimer) { clearTimeout(this.roamTimer); this.roamTimer = null; } }
+  private lifeOn(): boolean { return this.settings.life !== false; }
+
+  /** Ends any pending roam or life step; the activity under way stops too (the page goes back to his state's clip). */
+  private clearRoam(): void {
+    if (this.roamTimer) { clearTimeout(this.roamTimer); this.roamTimer = null; }
+    if (this.lifeTimer) { clearTimeout(this.lifeTimer); this.lifeTimer = null; }
+    this.lifeSteps = [];
+    if (this.act) { this.act = undefined; this.push(); }
+  }
+
+  /** The next step of his life; a new stretch is planned when the last one is done. */
+  private lifeNext(): void {
+    this.lifeTimer = null;
+    if (!this.lifeOn() || this.open || this.busy || !this.window()?.isVisible() || !this.at) return;
+    if (this.lifeSteps.length === 0) {
+      const area = workAreaFor(this.at, screen.getAllDisplays().map((d) => d.workArea));
+      this.lifeSteps = planLife(this.at, area, Math.random, this.recent);
+    }
+    const step = this.lifeSteps.shift()!;
+    if (step.kind === 'go') {
+      this.act = undefined;
+      this.walkTo(step.to, step.gait, () => this.lifeNext());
+      return;
+    }
+    this.recent = [...this.recent, step.clip].slice(-LIFE_RECENT);
+    this.act = { clip: step.clip, nonce: ++this.nonce };
+    this.push();
+    this.lifeTimer = setTimeout(() => this.lifeNext(), step.ms);
+  }
 
   private scheduleRoam(): void {
     this.clearRoam();
-    if (!this.settings.roam || this.open || this.busy || !this.window()?.isVisible()) return;
+    if (this.open || this.busy || !this.window()?.isVisible()) return;
+    if (this.lifeOn()) { this.lifeTimer = setTimeout(() => this.lifeNext(), 4000 + Math.random() * 4000); return; }
+    if (!this.settings.roam) return;
     const wait = 20_000 + Math.random() * 20_000;
     this.roamTimer = setTimeout(() => {
       this.roamTimer = null;
       if (!this.pin || !this.at || this.open || this.busy) return;
       const area = workAreaFor(this.pin, screen.getAllDisplays().map((d) => d.workArea));
-      this.walkTo(roamTarget(this.pin, this.at, area, Math.random));
+      this.walkTo(roamTarget(this.pin, this.at, area, Math.random), 'walk');
     }, wait);
   }
 
-  private walkHome(): void { if (this.pin && this.at && Math.abs(this.at.x - this.pin.x) > 2) this.walkTo(this.pin); }
+  private walkHome(): void { if (this.pin && this.at && Math.hypot(this.at.x - this.pin.x, this.at.y - this.pin.y) > 2) this.walkTo(this.pin, 'walk'); }
 
-  private walkTo(target: Point): void {
+  /** Moves the window to `target` at the gait's pace; then `then` (default: the next roam). */
+  private walkTo(target: Point, gait: Gait, then?: () => void): void {
     this.stopWalk();
     if (!this.at) return;
+    const next = then ?? (() => this.scheduleRoam());
     const from = { ...this.at };
-    const dist = target.x - from.x;
-    if (Math.abs(dist) < 2) { this.scheduleRoam(); return; }
-    this.direction = dist < 0 ? -1 : 1;
+    const dx = target.x - from.x; const dy = target.y - from.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 2) { next(); return; }
+    this.gait = gait;
+    this.direction = Math.abs(dx) < 2 ? (this.direction || 1) : dx < 0 ? -1 : 1;
     const started = Date.now();
-    const duration = (Math.abs(dist) / WALK_PX_PER_S) * 1000;
+    const duration = (dist / GAIT_PX_PER_S[gait]) * 1000;
     this.walkTimer = setInterval(() => {
       const t = Math.min(1, (Date.now() - started) / duration);
-      this.at = { x: Math.round(from.x + dist * t), y: from.y };
+      this.at = { x: Math.round(from.x + dx * t), y: Math.round(from.y + dy * t) };
       const win = this.window();
       if (!win) { this.stopWalk(); return; }
       const l = this.layout();
       win.setPosition(l.window.x, l.window.y);
-      if (t >= 1) { this.stopWalk(); this.scheduleRoam(); }
+      if (t >= 1) { this.stopWalk(); next(); }
     }, WALK_TICK_MS);
     this.push();
   }

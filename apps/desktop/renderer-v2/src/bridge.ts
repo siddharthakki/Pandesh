@@ -421,6 +421,8 @@ export interface CompanionView {
   cue?: { name: 'wand'; nonce: number };
   notice?: { text: string; nonce: number };
   shown: boolean; open: boolean; roam: boolean; walking: boolean; direction: -1 | 0 | 1; muted: boolean;
+  /** He lives on the whole desktop: how he moves while walking, and the activity he does while Pandesh is idle. */
+  life?: boolean; gait?: 'walk' | 'run' | 'climb'; act?: { clip: string; nonce: number };
   layout: { window: { x: number; y: number; width: number; height: number }; panda: { x: number; y: number }; panel: { x: number; y: number; width: number; height: number } | null; side: 'left' | 'right' | null } | null;
 }
 

@@ -1,0 +1,104 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { PANDA_SIZE, type Rect } from '../src/host/companionLayout';
+import { GAIT_PX_PER_S, LIFE_ACTIVITIES, LIFE_CLIP_SECONDS, LIFE_NEVER, LIFE_REACTIONS, LIFE_RECENT, activityMs, gaitFor, lifeSpot, pickFresh, planLife } from '../src/host/companionLife';
+import { parseCompanionSettings, readCompanionSettings, writeCompanionSettings } from '../src/host/companionStore';
+import { lifeClips } from '../renderer-v2/src/avatar/companionModel';
+
+const SCREEN: Rect = { x: 0, y: 0, width: 1920, height: 1032 };
+const RIGHT: Rect = { x: 1920, y: 0, width: 1280, height: 984 };
+/** A seeded generator, so a failure repeats. */
+const seeded = (seed: number) => () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
+
+describe('desktop panda: life on the whole desktop', () => {
+  it('knows all 97 clips of the full model, and uses more than 70 of them', () => {
+    expect(Object.keys(LIFE_CLIP_SECONDS)).toHaveLength(97);
+    const used = new Set([...LIFE_ACTIVITIES, ...LIFE_REACTIONS, 'walk', 'run', 'climb', 'idle', 'standing_relax', 'look_around', 'sit', 'fold_arms', 'wait']);
+    expect(used.size).toBeGreaterThan(70);
+    for (const n of used) expect(LIFE_CLIP_SECONDS[n], n).toBeGreaterThan(0);
+    for (const n of LIFE_NEVER) { expect(LIFE_ACTIVITIES).not.toContain(n); expect(LIFE_REACTIONS).not.toContain(n); }
+  });
+
+  it('goes anywhere on his display, never off it, on either display', () => {
+    const r = seeded(7);
+    for (const area of [SCREEN, RIGHT]) {
+      let at = { x: area.x + 100, y: area.y + 100 };
+      let farApart = 0;
+      for (let i = 0; i < 400; i += 1) {
+        const to = lifeSpot(at, area, r);
+        expect(to.x).toBeGreaterThanOrEqual(area.x); expect(to.y).toBeGreaterThanOrEqual(area.y);
+        expect(to.x + PANDA_SIZE.width).toBeLessThanOrEqual(area.x + area.width);
+        expect(to.y + PANDA_SIZE.height).toBeLessThanOrEqual(area.y + area.height);
+        if (Math.hypot(to.x - at.x, to.y - at.y) >= 250) farApart += 1;
+        at = to;
+      }
+      expect(farApart).toBeGreaterThan(380); // real trips across the screen, not a twitch
+    }
+  });
+
+  it('climbs when the way is mostly up, runs when it is far, walks otherwise', () => {
+    expect(gaitFor({ x: 500, y: 800 }, { x: 550, y: 200 })).toBe('climb');
+    expect(gaitFor({ x: 0, y: 500 }, { x: 1500, y: 500 })).toBe('run');
+    expect(gaitFor({ x: 0, y: 500 }, { x: 300, y: 600 })).toBe('walk');
+    expect(gaitFor({ x: 500, y: 100 }, { x: 520, y: 600 })).toBe('walk'); // down: no climbing down
+    expect(GAIT_PX_PER_S.run).toBeGreaterThan(GAIT_PX_PER_S.walk);
+  });
+
+  it('every stretch is: go, an activity, maybe a reaction, a rest; each step bounded', () => {
+    const r = seeded(11);
+    for (let i = 0; i < 300; i += 1) {
+      const steps = planLife({ x: 300, y: 300 }, SCREEN, r, []);
+      expect(steps[0]!.kind).toBe('go');
+      expect(steps.length === 3 || steps.length === 4).toBe(true);
+      for (const s of steps.slice(1)) {
+        expect(s.kind).toBe('do');
+        if (s.kind === 'do') { expect(s.ms).toBeGreaterThanOrEqual(700); expect(s.ms).toBeLessThanOrEqual(16_000); }
+      }
+      const act = steps[1]!;
+      expect(act.kind === 'do' && LIFE_ACTIVITIES.includes(act.clip)).toBe(true);
+    }
+  });
+
+  it('works through his whole repertoire before repeating an activity', () => {
+    const r = seeded(3);
+    let recent: string[] = [];
+    const seen = new Set<string>();
+    let at = { x: 900, y: 500 };
+    for (let i = 0; i < 400; i += 1) {
+      for (const s of planLife(at, SCREEN, r, recent)) {
+        if (s.kind === 'go') at = s.to;
+        else { recent = [...recent, s.clip].slice(-LIFE_RECENT); seen.add(s.clip); }
+      }
+    }
+    for (const n of LIFE_ACTIVITIES) expect(seen.has(n), n).toBe(true);
+    for (const n of LIFE_REACTIONS) expect(seen.has(n), n).toBe(true);
+    expect(pickFresh(['a', 'b'], ['a'], () => 0)).toBe('b');
+    expect(pickFresh(['a', 'b'], ['b', 'a'], () => 0)).toBe('b'); // all recent: the one played longest ago
+  });
+
+  it('an activity plays whole loops of its clip, about 6 to 16 seconds', () => {
+    expect(activityMs('press-up', () => 0)).toBe(Math.round(3 * 1.96 * 1000)); // 6 s wanted: 3 loops
+    expect(activityMs('dance_01', () => 0.5)).toBe(16_000); // a 23 s dance is cut at 16 s
+    expect(activityMs('unknown', () => 0)).toBe(6000);
+  });
+
+  it('the page plays the gait while he moves and the activity while Pandesh is idle, and nothing over a real state', () => {
+    expect(lifeClips('roaming', 'run', undefined)).toEqual(['run', 'walk']);
+    expect(lifeClips('roaming', 'walk', 'dig')).toBeNull(); // plain walking: the state's own walk
+    expect(lifeClips('idle', undefined, 'dig')).toEqual(['dig', 'idle']);
+    expect(lifeClips('thinking', 'run', 'dig')).toBeNull();
+    expect(lifeClips('listening', undefined, 'dance_01')).toBeNull();
+  });
+
+  it('the switch is kept across a restart; unset means on', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-life-'));
+    try {
+      expect(readCompanionSettings(dir).life).toBeUndefined();
+      writeCompanionSettings(dir, { life: false });
+      expect(readCompanionSettings(dir)).toEqual({ life: false });
+      expect(parseCompanionSettings({ life: 'yes' })).toEqual({});
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
