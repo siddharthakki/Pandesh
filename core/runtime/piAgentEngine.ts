@@ -9475,7 +9475,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // "empty folder" without saying so. Core decides this from the disk and the tool ledger, with no further model call.
     if (!cloudTarget && !signal?.aborted && finalReply && selectedWorkspace) {
       let names: Set<string> | null = null;
+      // A file attached to this conversation is not missing (P1 scratch run: the wand's attached quotes got "I could not
+      // find quote-a.txt in the selected folder" in front of a correct answer drawn from the attachments).
+      let attached: Set<string> | null = null;
+      const isAttached = (ref: string): boolean => {
+        try { attached ??= new Set(Object.values(listAttachmentsByMessageForConversation(db, conversationId)).flat().filter((a) => !a.deletedAt).map((a) => a.originalName.toLowerCase())); } catch { attached = new Set(); }
+        return attached.has(path.basename(ref).toLowerCase());
+      };
       const inWorkspace = (ref: string) => {
+        if (isAttached(ref)) return true;
         if (path.isAbsolute(ref)) return fs.existsSync(ref);
         if (fs.existsSync(path.resolve(selectedWorkspace, ref))) return true;
         names ??= new Set([...snapshotFiles(selectedWorkspace).keys()].map((k) => path.basename(k).toLowerCase()));
