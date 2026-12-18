@@ -1377,6 +1377,8 @@ export class CoreClient {
   async appsList(): Promise<{ apps: unknown[] }> { return this.requestAsHost('/v1/apps'); }
   async appGet(id: string): Promise<unknown> { return this.requestAsHost(`/v1/apps/${encodeURIComponent(id)}`); }
   async appUpdateRows(id: string, table: string, rows: unknown[], expectedRevision: number): Promise<unknown> { return this.requestAsHost(`/v1/apps/${encodeURIComponent(id)}/rows`, { method: 'PUT', body: { table, rows, expectedRevision } }); }
+  /** Spell Forge, owner side (core/api/spellRoutes.ts). */
+  async spellRequest(pathPart: string, body?: Record<string, unknown>): Promise<unknown> { return this.requestAsHost(`/v1/spells${pathPart}`, body ? { method: 'POST', body } : {}); }
   async appDelete(id: string): Promise<unknown> { return this.requestAsHost(`/v1/apps/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
   async skillsCatalog(): Promise<unknown> { return this.requestAsHost('/v1/skills/catalog'); }
   async skillInspect(id: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/item/${encodeURIComponent(id)}/inspect`); }

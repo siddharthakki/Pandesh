@@ -338,3 +338,19 @@ describe('P1 scratch run fixes', () => {
     expect(main).toContain('try { return await capsules.open(conversationId, title); }');
   });
 });
+
+describe('Spells capsule (Spell Forge)', () => {
+  it('keeps at most one Spells capsule, never with a conversation or an app', () => {
+    const parsed = parseCapsules({ capsules: [
+      { id: 'aaaaaaaaaaaa', conversationId: null, title: 'Spells', mode: 'open', spells: true },
+      { id: 'bbbbbbbbbbbb', conversationId: null, title: 'Spells again', mode: 'open', spells: true },
+      { id: 'cccccccccccc', conversationId: 'conv_1', title: 'x', mode: 'open', spells: true },
+    ] });
+    expect(parsed.capsules.map((c) => [c.id, c.spells])).toEqual([['aaaaaaaaaaaa', true]]);
+  });
+  it('the spell IPC is for the Spells capsule only and takes only folders the host picker returned', () => {
+    const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');
+    expect(main).toContain("if (!session || !spellsCapsule(event)) throw new Error('only the Spells window can do this');");
+    expect(main).toContain("if (typeof a[k] !== 'string' || !pickedSpellFolders.has(path.resolve(a[k] as string).toLowerCase())) throw new Error('pick the folder with the folder button');");
+  });
+});

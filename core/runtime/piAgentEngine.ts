@@ -123,6 +123,8 @@ import { acceptWishOrder, addWishOrderEvent, authorizeWishBusiness, createWishOr
 import { completeReminder, createNote, createReminder, listReminders } from '../domain/everydayTools';
 import { createApp } from './personalApps';
 import { PERSONAL_APP_DESCRIPTION } from './personalAppTool';
+import { castSpell, forgeSpell, getSpell, previewSpell, rehearseSpell } from './spellForge';
+import { FORGE_SPELL_DESCRIPTION } from './spellForgeTool';
 import { rowCounts } from '../shared/appSpec';
 import { buildDailyBriefing, renderDailyBriefing } from './dailyBriefing';
 import {
@@ -2425,6 +2427,15 @@ export class PiAgentEngine implements EngineAdapter {
       return flagged;
     }
 
+    // Spell Forge: a spell's folders are always inside the selected workspace (output defaults to the source).
+    function spellFolders(args: any): { source: string; output: string } | null {
+      const root = ctx.workspaceRoot ? path.resolve(ctx.workspaceRoot) : null;
+      if (!root) return null;
+      const within = (p: unknown): string | null => { if (typeof p !== 'string' || !p.trim()) return null; const abs = path.resolve(root, p); const rel = path.relative(root, abs); return rel.startsWith('..') || path.isAbsolute(rel) ? null : abs; };
+      const source = within(args?.sourceFolder);
+      const output = args?.outputFolder ? within(args.outputFolder) : source;
+      return source && output ? { source, output } : null;
+    }
     async function requestToolApproval(summary: Record<string, unknown>, timeoutMs = 15 * 60_000, opts: { withoutConfinement?: boolean } = {}): Promise<ToolApprovalOutcome> {
       // Auto: a standing authorization in force when this turn started may cover this exact action. Core decides from
       // the actual tool and arguments; the approval is recorded as Core's, never as a person's click.
@@ -3387,6 +3398,69 @@ export class PiAgentEngine implements EngineAdapter {
             content: [{ type: 'text', text: `App created and stored: "${app.spec.title}" (id ${app.id}). Tables: ${tablesText}. The chat shows an "Open app" button. Tell the user the app is ready, name its tables, and say they can open it from that button.` }],
             details: { appId: app.id, title: app.spec.title, tables: Object.keys(app.spec.tables), rowCounts: counts, activity: { kind: 'tool', title: `Created app ${app.spec.title}`.slice(0, 120), personalApp: { appId: app.id, title: app.spec.title } } },
           };
+        },
+      },
+      {
+        name: 'forge_spell',
+        label: 'forge_spell',
+        description: FORGE_SPELL_DESCRIPTION,
+        parameters: {
+          type: 'object',
+          properties: {
+            spec: { type: 'object', description: 'The spell as described above.' },
+            examplesFolder: { type: 'string', description: 'A folder in the selected workspace with GOOD example files. Only copies are used.' },
+            badExamplesFolder: { type: 'string', description: 'Optional folder with files the spell must refuse (the plan must halt on them).' },
+          },
+          required: ['spec', 'examplesFolder'],
+        },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: Pandesh\'s data folder is not available in this run.' }], isError: true };
+          const root = ctx.workspaceRoot ? path.resolve(ctx.workspaceRoot) : null;
+          const resolveIn = (p: unknown): string | null => { if (typeof p !== 'string' || !p.trim() || !root) return null; const abs = path.resolve(root, p); const rel = path.relative(root, abs); return rel.startsWith('..') || path.isAbsolute(rel) ? null : abs; };
+          const good = resolveIn(args?.examplesFolder);
+          const bad = args?.badExamplesFolder ? resolveIn(args.badExamplesFolder) : null;
+          if (!good || (args?.badExamplesFolder && !bad)) return { content: [{ type: 'text', text: 'NOT DONE: the example folders must be inside the selected workspace folder.' }], isError: true };
+          const forged = forgeSpell(ctx.dataDir, args?.spec, `attempt:${attemptId}`);
+          if (!forged.ok) return { content: [{ type: 'text', text: `NOT DONE: the spell was not stored.\n- ${forged.errors.join('\n- ')}\nFix the spec and call forge_spell again.` }], isError: true };
+          const r = await rehearseSpell(ctx.dataDir, forged.record.id, forged.version.version, { positive: good, negative: bad });
+          if (!r.ok) return { content: [{ type: 'text', text: `NOT DONE: ${r.message}` }], isError: true };
+          const failed = r.rehearsal.checks.filter((c) => !c.ok);
+          const lines = r.rehearsal.checks.map((c) => `${c.ok ? 'PASS' : 'FAIL'} ${c.name}: ${c.detail}`).join('\n');
+          return {
+            content: [{ type: 'text', text: `Spell "${forged.record.title}" version ${forged.version.version} stored as INACTIVE and rehearsed on copies of the examples (${r.rehearsal.ok ? 'PASSED' : 'FAILED'}).\nPlanned on the example copy:\n${r.rehearsal.preview.slice(0, 20).join('\n')}\nChecks:\n${lines}\n${r.rehearsal.ok ? 'Tell the user it passed and that THEY activate it in the Spells window; you cannot activate it.' : `Tell the user it failed (${failed.map((c) => c.name).join(', ')}); fix the spec and forge again.`}` }],
+            details: { spellId: forged.record.id, version: forged.version.version, rehearsalOk: r.rehearsal.ok, activity: { kind: 'tool', title: `Rehearsed spell ${forged.record.title} v${forged.version.version}`.slice(0, 120), spell: { spellId: forged.record.id, title: forged.record.title } } },
+          };
+        },
+      },
+      {
+        name: 'preview_spell',
+        label: 'preview_spell',
+        description: 'Show exactly what the ACTIVE version of a learned spell would move or copy in a folder, without changing anything. Folders are inside the selected workspace; outputFolder defaults to the source folder.',
+        parameters: { type: 'object', properties: { id: { type: 'string' }, sourceFolder: { type: 'string' }, outputFolder: { type: 'string' } }, required: ['id', 'sourceFolder'] },
+        execute: async (_id: string, args: any) => {
+          const folders = spellFolders(args);
+          if (!ctx.dataDir || !folders) return { content: [{ type: 'text', text: 'NOT DONE: the folders must be inside the selected workspace folder.' }], isError: true };
+          const p = await previewSpell(ctx.dataDir, String(args?.id ?? ''), folders.source, folders.output);
+          return { content: [{ type: 'text', text: p.ok ? `Preview (version ${p.version}, nothing changed):\n${p.preview.slice(0, 40).join('\n')}` : `${p.message}${p.problems.length ? `:\n- ${p.problems.slice(0, 20).join('\n- ')}` : ''}` }], ...(p.ok ? {} : { isError: true }) };
+        },
+      },
+      {
+        name: 'cast_spell',
+        label: 'cast_spell',
+        description: 'Run the ACTIVE version of a learned spell on a folder: every file is planned first (bad input stops the run with nothing changed), the person approves the planned moves, then Core runs them and reads every file back. No model is needed for the run itself.',
+        parameters: { type: 'object', properties: { id: { type: 'string' }, sourceFolder: { type: 'string' }, outputFolder: { type: 'string' } }, required: ['id', 'sourceFolder'] },
+        execute: async (_id: string, args: any) => {
+          const folders = spellFolders(args);
+          if (!ctx.dataDir || !folders) return { content: [{ type: 'text', text: 'NOT DONE: the folders must be inside the selected workspace folder.' }], isError: true };
+          const id = String(args?.id ?? '');
+          const p = await previewSpell(ctx.dataDir, id, folders.source, folders.output);
+          if (!p.ok) return { content: [{ type: 'text', text: `NOT DONE: ${p.message}${p.problems.length ? `:\n- ${p.problems.slice(0, 20).join('\n- ')}` : ''}` }], isError: true };
+          const title = getSpell(ctx.dataDir, id)?.title ?? id;
+          const decision = await requestToolApproval({ toolName: 'cast_spell', cardText: `Run the spell "${title}" (v${p.version}) on ${path.basename(folders.source)}: ${p.preview.length} step(s). ${p.preview.slice(0, 6).join('; ')}${p.preview.length > 6 ? '; …' : ''}`, path: folders.source });
+          if (decision.outcome !== 'approved') return { content: [{ type: 'text', text: describeUnansweredApproval(decision) }], isError: true };
+          const r = await castSpell(ctx.dataDir, id, folders.source, folders.output);
+          const checks = r.run?.checks.map((c) => `${c.ok ? 'PASS' : 'FAIL'} ${c.name}: ${c.detail}`).join('\n') ?? '';
+          return { content: [{ type: 'text', text: `${r.ok ? 'DONE' : 'NOT DONE'}: ${r.message}${r.problems.length ? `\n- ${r.problems.join('\n- ')}` : ''}${checks ? `\nRead-back checks:\n${checks}` : ''}${r.run ? `\nRun id ${r.run.runId}; the owner can undo it in the Spells window.` : ''}` }], ...(r.ok ? {} : { isError: true }), details: { spellId: id, runId: r.run?.runId ?? null, filesCreated: r.run?.ops.map((o) => o.destination) ?? [] } };
         },
       },
       {

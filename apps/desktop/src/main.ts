@@ -2039,6 +2039,31 @@ function registerIpc(): void {
     if (typeof appId !== 'string' || !CAPSULE_APP_ID.test(appId) || typeof table !== 'string' || !KEY_RE.test(table) || !Array.isArray(rows) || rows.length > 2000 || typeof expectedRevision !== 'number' || !Number.isInteger(expectedRevision)) throw new Error('not a valid app edit');
     return session.appUpdateRows(appId, table, rows, expectedRevision);
   });
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleOpenSpells, async () => {
+    if (!capsules) return null;
+    try { return await capsules.openSpells(); } catch (err) { hostLog(`spells capsule: ${(err as Error).message}`); return null; }
+  });
+  // Spell Forge, owner side: only the Spells capsule may call it (looked up by sender). Folder paths are accepted only if the
+  // host's own picker returned them to that capsule in this session; a page never names an arbitrary path.
+  const pickedSpellFolders = new Set<string>();
+  const spellsCapsule = (event: Electron.IpcMainInvokeEvent): boolean => { const id = capsules?.idForSender(event.sender); return Boolean(id && capsules?.view(id)?.spells); };
+  ipcMain.handle(DESKTOP_CHANNELS.spellPickFolder, async (event) => {
+    if (!spellsCapsule(event)) return null;
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    const r = owner ? await dialog.showOpenDialog(owner, { properties: ['openDirectory', 'createDirectory'] }) : await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] });
+    const p = r.canceled ? null : r.filePaths[0] ?? null;
+    if (p) pickedSpellFolders.add(path.resolve(p).toLowerCase());
+    return p;
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.spellCall, async (event, action: unknown, args: unknown) => {
+    if (!session || !spellsCapsule(event)) throw new Error('only the Spells window can do this');
+    const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+    for (const k of ['source', 'output'] as const) {
+      if (a[k] === undefined || a[k] === '') continue;
+      if (typeof a[k] !== 'string' || !pickedSpellFolders.has(path.resolve(a[k] as string).toLowerCase())) throw new Error('pick the folder with the folder button');
+    }
+    return session.spellCall(String(action ?? ''), a);
+  });
   ipcMain.handle(DESKTOP_CHANNELS.capsuleOpenApp, async (_event, appId: unknown) => {
     if (!capsules || !session) return null;
     if (typeof appId !== 'string' || !CAPSULE_APP_ID.test(appId)) return null;

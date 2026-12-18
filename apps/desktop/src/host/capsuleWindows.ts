@@ -21,6 +21,8 @@ export interface CapsuleView {
   mode: CapsuleMode;
   /** Set when this capsule shows a personal app instead of a chat. */
   appId?: string;
+  /** Set on the one capsule that shows the Spells view. */
+  spells?: true;
   /** What the Magic Wand captured for this capsule, until it is sent (chips above the composer). */
   selection: SelectionRef[];
 }
@@ -74,7 +76,7 @@ export class CapsuleWindows {
 
   view(id: string): CapsuleView | null {
     const r = this.records.get(id);
-    return r ? { id: r.id, conversationId: r.conversationId, title: r.title, mode: r.mode, ...(r.appId ? { appId: r.appId } : {}), selection: (r.selection ?? []).map((x) => ({ ...x })) } : null;
+    return r ? { id: r.id, conversationId: r.conversationId, title: r.title, mode: r.mode, ...(r.appId ? { appId: r.appId } : {}), ...(r.spells ? { spells: true as const } : {}), selection: (r.selection ?? []).map((x) => ({ ...x })) } : null;
   }
 
   /** The selection the HOST stored for this capsule; the only source of paths for staging (a page never names one). */
@@ -121,6 +123,18 @@ export class CapsuleWindows {
     if (existing) { await this.bringForward(existing); return existing.id; }
     if (this.records.size >= MAX_CAPSULES) throw new Error(`at most ${MAX_CAPSULES} capsules can be open`);
     const rec: CapsuleRecord = { id: this.newId(), conversationId: null, title: cleanTitle(title) || 'App', mode: 'open', appId };
+    this.records.set(rec.id, rec);
+    this.save();
+    await this.create(rec, true);
+    return rec.id;
+  }
+
+  /** Opens (or brings forward) the one Spells capsule. */
+  async openSpells(): Promise<string> {
+    const existing = [...this.records.values()].find((r) => r.spells);
+    if (existing) { await this.bringForward(existing); return existing.id; }
+    if (this.records.size >= MAX_CAPSULES) throw new Error(`at most ${MAX_CAPSULES} capsules can be open`);
+    const rec: CapsuleRecord = { id: this.newId(), conversationId: null, title: 'Spells', mode: 'open', spells: true };
     this.records.set(rec.id, rec);
     this.save();
     await this.create(rec, true);

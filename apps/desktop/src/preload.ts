@@ -387,6 +387,10 @@ const desktopApi = {
   capsuleStageSelection: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleStageSelection),
   capsuleRemoveSelection: (refId?: string): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleRemoveSelection, refId),
   capsuleOpenApp: (appId: string): Promise<string | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleOpenApp, appId),
+  capsuleOpenSpells: (): Promise<string | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleOpenSpells),
+  /** Spell Forge (owner side): one fixed set of actions, checked again by the host. */
+  spellCall: (action: 'list' | 'get' | 'activate' | 'deactivate' | 'preview' | 'run' | 'undo', args: Record<string, unknown> = {}): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.spellCall, action, args),
+  spellPickFolder: (): Promise<string | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.spellPickFolder),
   appsList: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.appsList),
   appGet: (appId: string): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.appGet, appId),
   appUpdateRows: (appId: string, table: string, rows: unknown[], expectedRevision: number): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.appUpdateRows, appId, table, rows, expectedRevision),

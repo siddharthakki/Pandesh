@@ -19,6 +19,8 @@ export interface CapsuleRecord {
   mode: CapsuleMode;
   /** A capsule that shows a personal app (core/runtime/personalApps.ts) instead of a chat; its conversationId is null. */
   appId?: string;
+  /** The one Spells capsule (Spell Forge: versions, rehearsals, activate, run, undo); its conversationId is null. */
+  spells?: true;
   bounds?: Rect;
   pillAt?: Point;
   /** The Magic Wand's selection this capsule was opened with (validated again on every load); cleared once it has been sent. */
@@ -55,6 +57,7 @@ export function parseCapsules(raw: unknown): CapsuleFile {
   const seenIds = new Set<string>();
   const seenConversations = new Set<string>();
   const seenApps = new Set<string>();
+  let seenSpells = false;
   for (const item of list) {
     if (out.length >= MAX_CAPSULES) break;
     if (!item || typeof item !== 'object') continue;
@@ -72,10 +75,13 @@ export function parseCapsules(raw: unknown): CapsuleFile {
       if (typeof r.appId !== 'string' || !CAPSULE_APP_ID.test(r.appId) || seenApps.has(r.appId) || conversationId !== null) continue;
       appId = r.appId;
     }
+    const spells = r.spells === true && conversationId === null && !appId;
+    if (r.spells !== undefined && (!spells || seenSpells)) continue;
     const mode: CapsuleMode = r.mode === 'pill' ? 'pill' : 'open';
     const title = typeof r.title === 'string' ? r.title.slice(0, 60) : '';
     const rec: CapsuleRecord = { id: r.id, conversationId, title, mode };
     if (appId) rec.appId = appId;
+    if (spells) { rec.spells = true; seenSpells = true; }
     const bounds = parseRect(r.bounds); if (bounds) rec.bounds = bounds;
     const pillAt = parsePoint(r.pillAt); if (pillAt) rec.pillAt = pillAt;
     const selection = parseSelection(r.selection); if (selection.length) rec.selection = selection;

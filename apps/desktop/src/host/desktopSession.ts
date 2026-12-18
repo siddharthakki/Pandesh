@@ -3951,6 +3951,35 @@ export class DesktopSession {
   /** Personal apps (core/runtime/personalApps.ts): the window lists, reads and edits them through Core's host-only routes. */
   async appsList(): Promise<unknown> { return this.requireClient().appsList(); }
   async appGet(appId: string): Promise<unknown> { return this.requireClient().appGet(appId); }
+  /**
+   * Spell Forge from the Spells capsule. The action set is fixed; ids and run ids are checked here and paths only come from
+   * the host's own folder picker (main.ts). A refused activation or a halted run is a plain result for the page to show.
+   */
+  async spellCall(action: string, args: Record<string, unknown>): Promise<unknown> {
+    const id = typeof args.id === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(args.id) ? args.id : null;
+    const c = this.requireClient();
+    const enc = (s: string) => encodeURIComponent(s);
+    try {
+      if (action === 'list') return await c.spellRequest('');
+      if (!id) throw new Error('not a spell id');
+      if (action === 'get') return await c.spellRequest(`/${enc(id)}`);
+      if (action === 'activate') return { ok: true, ...(await c.spellRequest(`/${enc(id)}/activate`, { version: Number(args.version) }) as object) };
+      if (action === 'deactivate') return await c.spellRequest(`/${enc(id)}/deactivate`, {});
+      if (action === 'undo') {
+        if (typeof args.runId !== 'string' || !/^run_[a-z0-9-]{1,40}$/.test(args.runId)) throw new Error('not a run id');
+        return await c.spellRequest(`/${enc(id)}/runs/${enc(args.runId)}/undo`, {});
+      }
+      if (action === 'preview' || action === 'run') {
+        const source = typeof args.source === 'string' ? args.source : '';
+        const output = typeof args.output === 'string' && args.output ? args.output : source;
+        return await c.spellRequest(`/${enc(id)}/${action}`, { source, output });
+      }
+    } catch (err) {
+      if (err instanceof CoreApiError && (err.code === 'invalid_request' || err.code === 'not_found')) return { ok: false, message: err.message };
+      throw err;
+    }
+    throw new Error('unknown spell action');
+  }
   /** A stale revision or a refused row comes back as a plain result for the page to show; anything else is a real error. */
   async appUpdateRows(appId: string, table: string, rows: unknown[], expectedRevision: number): Promise<unknown> {
     try {

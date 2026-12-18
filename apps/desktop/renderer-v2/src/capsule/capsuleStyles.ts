@@ -39,6 +39,9 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0b0f14}
 .papp-views{display:flex;flex-direction:column;gap:18px}
 .papp-view{border:1px solid #1f2933;border-radius:10px;padding:10px 12px;background:#0e141b}
 .papp-muted{color:#9fb3c8;margin:4px 0}
+.spell-list{list-style:none;padding:0;margin:4px 0 12px}
+.spell-list>li{margin:8px 0;line-height:1.5}
+.spell-list ul{margin:4px 0 0 16px;padding:0;font-size:12px;color:#c9d6e3}
 .papp-error{color:#ff8f85}
 .papp-notice{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;margin-bottom:10px;border-radius:8px;font-size:13px}
 .papp-notice.info{background:#10222f;border:1px solid #1f4a66;color:#bfe6ff}

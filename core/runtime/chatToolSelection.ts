@@ -36,7 +36,7 @@ export const CONTROLS_PATTERN = /\b(?:volume|un-?mute|mute|louder|quieter|softer
 export const TOOL_GROUPS: Record<string, ToolGroup> = {
   files_more: {
     short: 'other drives, duplicates, hashes, PDF merge',
-    purpose: 'projects and repositories, other folders and drives, duplicate files, file checksums (SHA-256 of a file), merging PDFs and taking pages out of a PDF, permission to search outside the selected folder',
+    purpose: 'projects and repositories, other folders and drives, duplicate files, learned file-organizing spells (forge_spell rehearses a typed spell on example folders; preview_spell and cast_spell run the owner-activated version on a folder, no model needed), file checksums (SHA-256 of a file), merging PDFs and taking pages out of a PDF, permission to search outside the selected folder',
     pattern: /\b(?:(?:merge|combine|join|split|extract|take|pull|copy)\b[^?!]{0,60}pdfs?\b|pdfs?\b[^.?!]{0,60}\b(?:merge|combine|join|split)\b|(?:annotate|highlight|comment on|add (?:a )?(?:note|comment))[^?!]{0,60}pdfs?|pdfs?[^?!]{0,60}(?:annotatw*|highlightw*)|pdf pages?|pages? \d+(?:\s*(?:-|to|and)\s*\d+)? (?:of|from|out of) [^.?!]{0,40}\bpdf)|\b(?:checksums?|file hash(?:es)?|hash of (?:a |the |this )?(?:file|download|installer)|sha-?(?:1|256)|md5|verify (?:a |the |this )?(?:download|installer|file)|projects?|repos?|repositor(?:y|ies)|drives?|duplicates?|across (?:my|the)|outside|other folders?|whole (?:pc|computer|disk)|search (?:my|the) (?:pc|computer|disk|drive))\b|\b[a-z]:\\/i,
   },
   pc: {
@@ -292,6 +292,7 @@ export const NATIVE_GROUP: Record<string, string> = {
   dev_story_approve_review: 'dev_stories', dev_stories_stop_all: 'dev_stories', dev_story_retry: 'dev_stories', dev_stories_status: 'dev_stories',
   create_reminder: 'reminders', list_reminders: 'reminders', dismiss_reminder: 'reminders', create_note: 'reminders',
   create_personal_app: 'projects',
+  forge_spell: 'files_more', preview_spell: 'files_more', cast_spell: 'files_more',
   create_commitment: 'scheduling', list_commitments: 'scheduling', update_commitment: 'scheduling',
   schedule_task: 'scheduling', list_scheduled_tasks: 'scheduling', cancel_scheduled_task: 'scheduling',
   create_wish_goal: 'wish', advance_wish: 'wish', wish_status: 'wish', update_wish_goal: 'wish', record_wish_money: 'wish',
