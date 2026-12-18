@@ -67,6 +67,7 @@ describe('Academy', () => {
     expect(() => assertScratch('C:\\Users\\someone\\AppData\\Roaming\\Pandesh', 'D:\\Scratch')).toThrow(/only in the scratch environment/);
     expect(() => assertScratch('D:\\Scratch\\profile', 'D:\\Scratch')).not.toThrow();
     expect(() => assertScratch('D:\\Scratch\\profile', '')).toThrow(/set PANDESH_SCRATCH_ROOT/);
+    expect(() => assertScratch('E:\\Pandesh\\profile', 'E:\\')).toThrow(/not a drive root/);
   });
 });
 

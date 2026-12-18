@@ -34,6 +34,8 @@ export interface AcademyReport {
  */
 export function assertScratch(dataDir: string, scratchRoot: string | undefined = process.env.PANDESH_SCRATCH_ROOT): void {
   if (!scratchRoot?.trim()) throw new Error('Academy runs only in the scratch environment; set PANDESH_SCRATCH_ROOT to it');
+  // A drive or filesystem root would admit every profile on it, production included.
+  if (path.parse(path.resolve(scratchRoot)).root === path.resolve(scratchRoot)) throw new Error(`PANDESH_SCRATCH_ROOT must be the scratch folder itself, not a drive root (${scratchRoot})`);
   const rel = path.relative(path.resolve(scratchRoot).toLowerCase(), path.resolve(dataDir).toLowerCase());
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`Academy runs only in the scratch environment (${scratchRoot}); refusing ${dataDir}`);
 }
