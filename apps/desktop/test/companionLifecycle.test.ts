@@ -92,6 +92,7 @@ describe('desktop panda: window lifecycle (Room #388)', () => {
     const acts = new Set<string>(); const spots = new Set<string>();
     for (let t = 0; t < 30 * 60_000; t += 500) {
       vi.advanceTimersByTime(500);
+      c.setBusy(false); // the page repeats "not busy" whenever his state changes; that must not reset his plan
       const v = c.view();
       if (v.act) acts.add(v.act.clip);
       const b = fake.wins[0].bounds; spots.add(`${Math.round(b.x / 200)},${Math.round(b.y / 200)}`);

@@ -235,6 +235,9 @@ export class DesktopCompanion {
 
   /** Pandesh is busy (listening, thinking, working, …): a walk under way stops where it is, and no new one starts. */
   setBusy(busy: boolean): void {
+    // Only a change counts: the page reports "not busy" again whenever he stops walking, which must not wipe the
+    // activity planned for his arrival (seen in the scratch run: he only ever ran from spot to spot).
+    if (Boolean(busy) === this.busy) return;
     this.busy = Boolean(busy);
     if (busy) { this.clearRoam(); this.stopWalk(); } else this.scheduleRoam();
   }
