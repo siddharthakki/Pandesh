@@ -190,3 +190,35 @@ describe('ChatGPT review #444', () => {
     expect(recallDecisions(data, 'organize inbox partial')[0]!.evidenceNow[0]!.now).toMatch(/only PARTLY rolled back/);
   });
 });
+
+describe('ChatGPT review #446: the commit executes the journaled plan with per-move preconditions', () => {
+  it('stops at a move whose source changed mid-commit, keeps per-move states, and recovery with a changed file is partial', async () => {
+    const u = await previewAlternatives(data, { folder, alternatives: [{ name: 'By file type', spec: BY_TYPE }, { name: 'By project', spec: BY_PROJECT }] });
+    const fsMod = require('node:fs');
+    const realRename = fsMod.renameSync;
+    let first = true;
+    fsMod.renameSync = (a: string, b: string) => {
+      const r = realRename(a, b);
+      // While the first file moves, another window edits a file that is still waiting to move.
+      if (first && String(a).startsWith(folder) && !String(a).endsWith('.tmp')) { first = false; fs.appendFileSync(path.join(folder, 'beta-plan.txt'), ' edited mid-commit'); }
+      return r;
+    };
+    require('node:module').syncBuiltinESMExports();
+    let res: { ok: boolean; message: string };
+    try { res = await commitAlternative(data, u.id, 'By project'); } finally { fsMod.renameSync = realRename; require('node:module').syncBuiltinESMExports(); }
+    expect(res.ok).toBe(false);
+    expect(res.message).toMatch(/stopped at a move whose precondition failed \(beta-plan.txt: changed or gone\); \d move\(s\) were applied/);
+    const statuses = getUniverse(data, u.id)!.committed!.journal.map((op) => op.status);
+    expect(statuses).toContain('refused');
+    expect(statuses.filter((s) => s === 'pending').length + statuses.filter((s) => s === 'applied').length + 1).toBe(statuses.length);
+    expect(fs.readFileSync(path.join(folder, 'beta-plan.txt'), 'utf8')).toContain('edited mid-commit'); // the edited file never moved
+    // Recovery where one applied file was also changed afterwards: partial, and said so.
+    const applied = getUniverse(data, u.id)!.committed!.journal.filter((op) => op.status === 'applied');
+    fs.appendFileSync(applied[0]!.to, ' changed after the move');
+    const rb = rollbackAlternative(data, u.id);
+    expect(rb.ok).toBe(false);
+    expect(getUniverse(data, u.id)!.committed!.rollback!.state).toBe('partial');
+    expect(rb.neverMoved).toContain('beta-plan.txt'); // refused mid-commit: it stayed at its source
+    expect(rb.skipped).toEqual([`${path.basename(applied[0]!.to)} changed since`]);
+  });
+});

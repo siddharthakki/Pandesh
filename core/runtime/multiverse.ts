@@ -35,13 +35,14 @@ export interface Universe {
   id: string; title: string; folder: string; createdAt: string;
   snapshot: Record<string, { size: number; sha256: string }>;
   branches: BranchPreview[];
-  committed: { branch: string; at: string; journal: Array<{ from: string; to: string; sha256: string }>; verified: boolean; state?: 'applying' | 'applied'; rolledBack?: string; rollbackSkipped?: string[]; rollback?: { state: 'complete' | 'partial'; restored: string[]; neverMoved: string[]; uncertain: string[] } } | null;
+  committed: { branch: string; at: string; journal: Array<{ from: string; to: string; sha256: string; status?: 'pending' | 'moving' | 'applied' | 'refused' }>; verified: boolean; state?: 'applying' | 'applied'; rolledBack?: string; rollbackSkipped?: string[]; rollback?: { state: 'complete' | 'partial'; restored: string[]; neverMoved: string[]; uncertain: string[] } } | null;
 }
 
 const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex');
 const dirOf = (dataDir: string) => path.join(dataDir, 'multiverse');
 const fileOf = (dataDir: string, id: string) => path.join(dirOf(dataDir), `${id}.json`);
-const save = (dataDir: string, u: Universe) => { fs.mkdirSync(dirOf(dataDir), { recursive: true }); fs.writeFileSync(fileOf(dataDir, u.id), JSON.stringify(u, null, 2)); };
+/** Atomic: a crash leaves either the previous readable record or the new one, never a half-written file. */
+const save = (dataDir: string, u: Universe) => { fs.mkdirSync(dirOf(dataDir), { recursive: true }); const tmp = `${fileOf(dataDir, u.id)}.tmp`; fs.writeFileSync(tmp, JSON.stringify(u, null, 2)); fs.renameSync(tmp, fileOf(dataDir, u.id)); };
 
 function snapshotFolder(folder: string): Universe['snapshot'] {
   const snap: Universe['snapshot'] = {};
@@ -83,7 +84,8 @@ export async function previewAlternatives(dataDir: string, input: { title?: stri
   try {
     for (const [i, a] of alts.entries()) {
       const name = (typeof a.name === 'string' && a.name.trim() ? a.name.trim() : `Option ${i + 1}`).slice(0, 60);
-      const v = validateSpell({ ...(a.spec as object), action: 'move' });
+      // Alternatives only move files (no summary file is written): every effect is a journaled, reversible move.
+      const v = validateSpell({ ...(a.spec as object), action: 'move', summary: undefined });
       const simulated = (Array.isArray(a.extraSteps) ? a.extraSteps : []).slice(0, 5).map((s: any) => `${String(s?.label ?? s?.kind ?? 'step').slice(0, 80)} — simulated only: Pandesh will NOT do this, even on commit (it cannot be undone); it is shown so you see what it would mean`);
       if (!v.ok) { u.branches.push({ name, spec: null, errors: v.errors, moves: [], tree: [], duplicates: [], problems: [], simulated, checksOk: false }); continue; }
       const copy = path.join(work, `b${i}`);
@@ -129,12 +131,28 @@ export async function commitAlternative(dataDir: string, id: string, branchName:
   const shown = b.moves.map((m) => `${m.from}>${m.to}`).sort().join('\n');
   if (planned !== shown) return { ok: false, message: 'the moves would differ from the preview you approved; nothing was done. Preview again.' };
   // A durable operation record BEFORE the first move: a crash mid-commit leaves a journal that rollback can reverse.
-  u.committed = { branch: branchName, at: now.toISOString(), journal: plan.ops.map((o) => ({ from: o.source, to: o.destination, sha256: o.sha256 })), verified: false, state: 'applying' };
+  u.committed = { branch: branchName, at: now.toISOString(), journal: plan.ops.map((o) => ({ from: o.source, to: o.destination, sha256: o.sha256, status: 'pending' as const })), verified: false, state: 'applying' };
   save(dataDir, u);
-  const r = await runSpecIn(b.spec, u.folder, u.folder);
-  u.committed = { ...u.committed, journal: r.ops.length ? r.ops.map((o) => ({ from: o.source, to: o.destination, sha256: o.sha256 })) : u.committed.journal, verified: r.ok, state: 'applied' };
+  // Execute EXACTLY the journaled plan (ChatGPT review, Room #446), one move at a time, each with its own preconditions
+  // (the source still has the previewed content, the destination is free), and each transition saved atomically before
+  // and after the move: a crash leaves 'pending', 'moving' (uncertain: resolved by hash at rollback) or 'applied'.
+  const j = u.committed.journal;
+  let refused = '';
+  for (const op of j) {
+    let srcHash = ''; try { srcHash = sha(fs.readFileSync(op.from)); } catch { srcHash = ''; }
+    if (srcHash !== op.sha256 || fs.existsSync(op.to)) { op.status = 'refused'; refused = `${path.basename(op.from)}: ${srcHash !== op.sha256 ? 'changed or gone' : 'destination exists'}`; save(dataDir, u); break; }
+    op.status = 'moving'; save(dataDir, u);
+    fs.mkdirSync(path.dirname(op.to), { recursive: true });
+    try { fs.renameSync(op.from, op.to); } catch { fs.copyFileSync(op.from, op.to, fs.constants.COPYFILE_EXCL); if (sha(fs.readFileSync(op.to)) === op.sha256) fs.rmSync(op.from); }
+    op.status = 'applied'; save(dataDir, u);
+  }
+  const bad = j.filter((op) => op.status === 'applied').filter((op) => { try { return sha(fs.readFileSync(op.to)) !== op.sha256 || fs.existsSync(op.from); } catch { return true; } });
+  u.committed.verified = !refused && bad.length === 0 && j.every((op) => op.status === 'applied');
+  u.committed.state = 'applied';
   save(dataDir, u);
-  return { ok: r.ok, message: r.ok ? `"${branchName}" applied: ${r.ops.length} file(s) moved and read back by hash${b.simulated.length ? `; not executed: ${b.simulated.length} simulated step(s)` : ''}` : `applied, but a check failed: ${r.checks.filter((c) => !c.ok).map((c) => c.name).join(', ')}` };
+  const applied = j.filter((op) => op.status === 'applied').length;
+  if (refused) return { ok: false, message: `stopped at a move whose precondition failed (${refused}); ${applied} move(s) were applied and can be rolled back` };
+  return { ok: u.committed.verified, message: u.committed.verified ? `"${branchName}" applied: ${applied} file(s) moved and read back by hash${b.simulated.length ? `; not executed: ${b.simulated.length} simulated step(s)` : ''}` : `applied, but ${bad.length} file(s) did not read back as moved` };
 }
 
 /** Undoes a commit for every file that is still exactly as the commit left it. */
@@ -146,8 +164,8 @@ export function rollbackAlternative(dataDir: string, id: string, now = new Date(
   let restored = 0; const skipped: string[] = []; const neverMoved: string[] = []; const restoredNames: string[] = [];
   for (const j of [...u.committed.journal].reverse()) {
     let h = ''; try { h = sha(fs.readFileSync(j.to)); } catch {
-      let atSource = ''; try { atSource = sha(fs.readFileSync(j.from)); } catch { atSource = ''; }
-      if (atSource === j.sha256) neverMoved.push(path.basename(j.from)); else skipped.push(`${path.basename(j.to)} is gone`);
+      // Not at the destination: still at its source (never moved, possibly edited there since) or gone from both.
+      if (fs.existsSync(j.from)) neverMoved.push(path.basename(j.from)); else skipped.push(`${path.basename(j.to)} is gone`);
       continue;
     }
     if (h !== j.sha256) { skipped.push(`${path.basename(j.to)} changed since`); continue; }
