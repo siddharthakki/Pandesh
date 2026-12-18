@@ -5379,6 +5379,8 @@ export class PiAgentEngine implements EngineAdapter {
           if (!target.ok) {
             // A scope refusal is a block, not a failure: never copy or move the file somewhere else to get around it.
             const blocked = target.scope ? ' This is a permission boundary: do not copy, move or upload the file to get around it; tell the user why it was not opened.' : '';
+            // Recorded like every other refusal, so escalation (permissionBlockOf) never hands it to another model.
+            if (target.scope) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'app_open_refused', { name: path.basename(String(args?.path ?? '')).slice(0, 80), reason: `outside the authorized folders: ${target.reason}` }, actor);
             return { content: [{ type: 'text', text: `NOT OPENED: ${target.reason}. Nothing was opened; tell the user so.${blocked}` }], details: { success: false, error: target.reason, ...(target.scope ? { blocked: 'scope' } : {}) }, isError: true };
           }
           try {
@@ -5435,6 +5437,7 @@ export class PiAgentEngine implements EngineAdapter {
             };
           }
           if (!isPathAuthorized(targetDir)) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'agent_scope_refused', { tool: 'run_checks', reason: 'outside the authorized folders' }, actor);
             return {
               content: [{ type: 'text', text: `Error: Working directory "${targetDir}" is outside the authorized scope.` }],
               isError: true,

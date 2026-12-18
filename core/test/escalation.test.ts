@@ -282,6 +282,27 @@ describe('maybeEscalate', () => {
     expect(await maybeEscalate(deps(), modelFault)).toBeDefined();
   });
 
+  // Owner's chat 2026-12-18 (Room #488/#490): "Open it, please." was refused for folder scope, recorded as unfinished and
+  // handed to another model, which then tried to copy the document. Any recorded scope refusal stops the hand-off, for every
+  // unfinished reason (not only nothing_built), with the real blocker in plain words.
+  it('a scope refusal (open, run) is never handed to another model, whatever the unfinished reason', async () => {
+    const cases: Array<[string, Record<string, unknown>, string]> = [
+      ['app_open_refused', { name: 'travel-document.pdf', reason: 'outside the authorized folders: it is in a folder Pandesh may not read' }, 'nothing_built'],
+      ['app_open_refused', { name: 'travel-document.pdf', reason: 'outside the authorized folders: outside the selected folder' }, 'not_done'],
+      ['agent_scope_refused', { tool: 'run_checks', reason: 'outside the authorized folders' }, 'built_incomplete'],
+    ];
+    for (const [eventType, metadata, reason] of cases) {
+      const attempt = submit('Open it, please.');
+      tool(attempt, 'open_local_file', 'failed');
+      recordRuntimeEvent(db, { domain: 'attempt', entityId: attempt, eventType, actor: 'test', metadata });
+      db.run("UPDATE attempts SET status = 'completed' WHERE id = ?", [attempt]);
+      recordRuntimeEvent(db, { domain: 'attempt', entityId: attempt, eventType: 'turn_unfinished', actor: 'test', metadata: { reason } });
+      expect(await maybeEscalate(deps(), attempt)).toBeUndefined();
+      expect(db.get('SELECT 1 AS x FROM attempts WHERE predecessorAttemptId = ?', [attempt])).toBeFalsy();
+      expect(permissionBlockOf(db, attempt)).toBe('the place is outside the folders Pandesh may use');
+    }
+  });
+
   it('leaves finished, stopped, cloud-picked and side-effect turns alone', async () => {
     const done = submit('build it');
     db.run("UPDATE attempts SET status = 'completed' WHERE id = ?", [done]);
