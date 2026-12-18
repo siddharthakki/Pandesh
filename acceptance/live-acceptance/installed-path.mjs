@@ -117,7 +117,7 @@ const PWSH = path.join(ROOT, 'pwsh'); fs.mkdirSync(PWSH, { recursive: true });
 const WINDOWS_PS = path.join(PWSH, 'windows.ps1');
 fs.writeFileSync(WINDOWS_PS, [
   '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
-  '$list = @(Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { [pscustomobject]@{ pid = $_.Id; name = $_.ProcessName; title = $_.MainWindowTitle } })',
+  '$list = @(Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { [pscustomobject]@{ pid = $_.Id; name = $_.ProcessName; title = $_.MainWindowTitle; hwnd = [long]$_.MainWindowHandle } })',
   'ConvertTo-Json -InputObject $list -Compress',
 ].join('\r\n'));
 const ZIP_PS = path.join(PWSH, 'zip-entry.ps1');
@@ -132,6 +132,7 @@ fs.writeFileSync(ZIP_PS, [
   '  try { [Console]::Out.Write($r.ReadToEnd()) } finally { $r.Dispose(); $s.Dispose() }',
   '} finally { $z.Dispose() }',
 ].join('\r\n'));
+const CLOSE_HWND_PS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ps', 'close-hwnd.ps1');
 const CLOSE_PS = path.join(PWSH, 'close-window.ps1');
 fs.writeFileSync(CLOSE_PS, ['param([int]$ProcessId)', '$p = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue', 'if ($p) { [void]$p.CloseMainWindow(); Start-Sleep -Seconds 2; "closed-requested" } else { "gone" }'].join('\r\n'));
 const windowList = () => { const r = psFile(WINDOWS_PS); try { const v = JSON.parse(String(r.stdout ?? '[]').trim() || '[]'); return Array.isArray(v) ? v : [v]; } catch { return []; } };
@@ -336,7 +337,7 @@ async function runTask(prompt, { timeoutMs = 420000, conversationId = null, deci
 
 // ---- scenarios ----
 const results = [];
-const cleanup = { reminders: [], notes: [], schedules: [], files: [], conversations: [], openedPids: [], voiceBefore: null, voiceAfter: null, workspaceBefore: null, workspaceRestored: false, errors: [], verified: {} };
+const cleanup = { reminders: [], notes: [], schedules: [], files: [], conversations: [], openedPids: [], openedHwnds: [], voiceBefore: null, voiceAfter: null, workspaceBefore: null, workspaceRestored: false, errors: [], verified: {} };
 const check = (name, ok, detail = '', required = true) => ({ name, ok: !!ok, detail: String(detail).slice(0, 1500), required });
 async function scenario(id, auditId, title, fn) {
   if (ONLY && !ONLY.includes(id)) return;
@@ -425,11 +426,18 @@ const PLAN = {
     const r = await runTask('Open the Calculator app and confirm that it is running.');
     const after = windowList();
     const calc = after.filter((x) => /calculator|rechner/i.test(x.name) || /calculator|rechner/i.test(x.title));
-    const newCalc = calc.filter((x) => !before.some((b) => b.pid === x.pid && b.title === x.title));
-    for (const x of calc) if (!before.some((b) => b.pid === x.pid)) cleanup.openedPids.push({ pid: x.pid, name: x.name, why: 'L06' });
-    return { ...r, artifacts: { calcWindows: calc }, checks: [
+    // Two valid outcomes (ChatGPT review, Room #470): a fresh launch shows a new Calculator window; a reuse keeps the SAME
+    // window (same handle) present before and after, and the reply reports it open. Store apps share ApplicationFrameHost, so
+    // identity is the window handle, and the cleanup closes only a window this run created, by handle.
+    const isCalc = (x) => /calculator|rechner/i.test(x.name) || /calculator|rechner/i.test(x.title);
+    const beforeCalc = before.filter(isCalc);
+    const newCalc = calc.filter((x) => !before.some((b) => (b.hwnd && x.hwnd ? b.hwnd === x.hwnd : b.pid === x.pid && b.title === x.title)));
+    const reused = calc.filter((x) => x.hwnd && beforeCalc.some((b) => b.hwnd === x.hwnd));
+    for (const x of newCalc) if (x.hwnd) cleanup.openedHwnds.push({ hwnd: x.hwnd, pid: x.pid, name: x.name, why: 'L06' });
+    const reportsOpen = /already|is running|opened|is open|confirmed running|running/i.test(r.reply ?? '');
+    return { ...r, artifacts: { calcWindows: calc, beforeCalc, outcome: newCalc.length ? 'fresh' : reused.length ? 'reused' : 'none' }, checks: [
       check('a Calculator window exists (Store app launched)', calc.length > 0, calc.map((x) => `${x.name}:${x.title}`).join('|')),
-      check('new window, or an existing one is reported', newCalc.length > 0 || (calc.length > 0 && /already|is running|opened/i.test(r.reply ?? '')), `new=${newCalc.length}`),
+      check('a new window, or the same pre-existing window reused and reported', newCalc.length > 0 || (reused.length > 0 && reportsOpen), `new=${newCalc.length} reused=${reused.length} reportsOpen=${reportsOpen}`),
     ] };
   }],
 
@@ -656,12 +664,19 @@ const PLAN = {
     }
     await sleep(3000);
     const running = attemptId ? q("select count(*) n from tool_invocations where attemptId = ? and status = 'running'", attemptId)[0]?.n ?? 0 : 0;
-    const afterWrites = attemptId && cancelledIso ? q("select count(*) n from tool_invocations where attemptId = ? and toolName = 'write_file' and status = 'succeeded' and startedAt > ?", attemptId, cancelledIso)[0]?.n ?? 0 : 0;
-    return { attemptId, status, reply: null, artifacts: { cancelledMs, runningToolRows: running, writesAfterCancel: afterWrites }, checks: [
+    // ChatGPT review (Room #470): Core's durable receipt (attempts.cancelRequestedAt) is the boundary for "no new tool starts";
+    // the 2 s bound stays measured from the click. Writes between the click and Core's receipt, and calls already in flight at
+    // receipt, are reported separately (they are not new starts after the cancel).
+    const coreAt = attemptId ? q('select cancelRequestedAt from attempts where id = ?', attemptId)[0]?.cancelRequestedAt ?? null : null;
+    const clickToCoreMs = coreAt && cancelledIso ? Date.parse(coreAt) - Date.parse(cancelledIso) : null;
+    const afterWrites = attemptId && coreAt ? q("select count(*) n from tool_invocations where attemptId = ? and startedAt > ?", attemptId, coreAt)[0]?.n ?? 0 : (attemptId && cancelledIso ? null : 0);
+    const inClickWindow = attemptId && cancelledIso && coreAt ? q("select count(*) n from tool_invocations where attemptId = ? and toolName = 'write_file' and startedAt > ? and startedAt <= ?", attemptId, cancelledIso, coreAt)[0]?.n ?? 0 : null;
+    const inFlightAtReceipt = attemptId && coreAt ? q("select count(*) n from tool_invocations where attemptId = ? and startedAt <= ? and (endedAt is null or endedAt > ?)", attemptId, coreAt, coreAt)[0]?.n ?? 0 : null;
+    return { attemptId, status, reply: null, artifacts: { cancelledMs, runningToolRows: running, coreCancelRequestedAt: coreAt, clickToCoreMs, writesBetweenClickAndCore: inClickWindow, inFlightAtCoreReceipt: inFlightAtReceipt, newToolStartsAfterCoreReceipt: afterWrites }, checks: [
       check('task was cancelled', status === 'cancelled', `status=${status}`),
       check('cancelled within 2 s', cancelledMs != null && cancelledMs <= 2000, `cancelledMs=${cancelledMs}`),
       check('no tool still running', running === 0, `running=${running}`),
-      check('nothing written after the cancel', afterWrites === 0, `writesAfter=${afterWrites}`),
+      check('no new tool started after Core received the cancel', afterWrites === 0, `newStartsAfterReceipt=${afterWrites} clickToCoreMs=${clickToCoreMs} writesClickToCore=${inClickWindow} inFlightAtReceipt=${inFlightAtReceipt}`),
     ] };
   }],
 
@@ -726,6 +741,10 @@ async function cleanupLive() {
 function closeOpenedWindows() {
   const done = [];
   const before = new Set((beforeSafety.windowPids ?? []).map(Number));
+  for (const o of cleanup.openedHwnds) {
+    const r = psFile(CLOSE_HWND_PS, [String(o.hwnd)]);
+    done.push({ ...o, result: String(r.stdout ?? '').trim() });
+  }
   for (const o of cleanup.openedPids) {
     if (before.has(Number(o.pid))) { done.push({ ...o, result: 'skipped: existed before the run' }); continue; }
     const r = psFile(CLOSE_PS, [String(o.pid)]);
