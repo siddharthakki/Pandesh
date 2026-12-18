@@ -1374,6 +1374,10 @@ export class CoreClient {
   }
 
   /** Skills (host-only): the catalog, one skill's detail, its actions, the learning mode and the voice commands' Core side. */
+  async appsList(): Promise<{ apps: unknown[] }> { return this.requestAsHost('/v1/apps'); }
+  async appGet(id: string): Promise<unknown> { return this.requestAsHost(`/v1/apps/${encodeURIComponent(id)}`); }
+  async appUpdateRows(id: string, table: string, rows: unknown[], expectedRevision: number): Promise<unknown> { return this.requestAsHost(`/v1/apps/${encodeURIComponent(id)}/rows`, { method: 'PUT', body: { table, rows, expectedRevision } }); }
+  async appDelete(id: string): Promise<unknown> { return this.requestAsHost(`/v1/apps/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
   async skillsCatalog(): Promise<unknown> { return this.requestAsHost('/v1/skills/catalog'); }
   async skillInspect(id: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/item/${encodeURIComponent(id)}/inspect`); }
   async skillAction(id: string, action: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/item/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, { method: 'POST', body: { confirm: true } }); }

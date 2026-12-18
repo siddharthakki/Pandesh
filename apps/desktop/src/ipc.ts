@@ -285,6 +285,11 @@ export const DESKTOP_CHANNELS = {
   /** Capsule-only: attach the files of THIS capsule's stored selection (the host reads them; no path comes from the page), and drop one chip or all of them. */
   capsuleStageSelection: 'desktop:capsuleStageSelection',
   capsuleRemoveSelection: 'desktop:capsuleRemoveSelection',
+  /** Personal apps (typed app renderer): open one in a capsule (main window, panda or a capsule), and read or edit one (main window and capsules). */
+  capsuleOpenApp: 'desktop:capsuleOpenApp',
+  appsList: 'desktop:appsList',
+  appGet: 'desktop:appGet',
+  appUpdateRows: 'desktop:appUpdateRows',
 } as const;
 
 export interface DesktopUpdateStatus {

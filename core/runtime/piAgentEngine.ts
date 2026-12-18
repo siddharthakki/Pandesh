@@ -121,6 +121,9 @@ import { fulfilWishOrder, invoiceWishOrder, markWishOrderDelivered, normalizeSit
 import { createWishGoal, evaluateWishPurchase, formatMoney, isAssistantActor, listWishLedger, parseAmountToCents, prepareWishPurchase, recordWishLedgerClaim, resolveWishGoal, updateWishTarget, verifyWishLedgerEntry } from '../domain/wishes';
 import { acceptWishOrder, addWishOrderEvent, authorizeWishBusiness, createWishOrder, listWishOrders, renderWishLedgerStatus, resolveWishOrder, WISH_BUSINESS_SCOPES, wishOrderNextStep, wishPaymentClaimCorrection } from '../domain/wishOrders';
 import { completeReminder, createNote, createReminder, listReminders } from '../domain/everydayTools';
+import { createApp } from './personalApps';
+import { PERSONAL_APP_DESCRIPTION } from './personalAppTool';
+import { rowCounts } from '../shared/appSpec';
 import { buildDailyBriefing, renderDailyBriefing } from './dailyBriefing';
 import {
   createCommitment,
@@ -3356,6 +3359,34 @@ export class PiAgentEngine implements EngineAdapter {
             }
             return { content: [{ type: 'text', text: saved }], details: { noteId: n.id, verification } };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not save note: ${err.message}` }], isError: true }; }
+        },
+      },
+      {
+        name: 'create_personal_app',
+        label: 'create_personal_app',
+        description: PERSONAL_APP_DESCRIPTION,
+        parameters: {
+          type: 'object',
+          properties: {
+            spec: { type: 'object', description: 'The app: { schema: 1, id, title, tables: { key: { label, columns: [...] } }, views: [...] } as described above.' },
+            data: { type: 'object', description: 'Optional starting rows: { tableKey: [ { columnKey: value } ] }. Computed columns are left out.' },
+          },
+          required: ['spec'],
+        },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: Pandesh\'s data folder is not available in this run, so the app cannot be stored.' }], isError: true };
+          const made = createApp(ctx.dataDir, args?.spec, args?.data);
+          if (!made.ok) {
+            const why = [made.message, ...(made.errors ?? [])].join('\n- ');
+            return { content: [{ type: 'text', text: `NOT DONE: the app was not created.\n- ${why}\nFix the spec and call create_personal_app again; do not say the app exists.` }], isError: true };
+          }
+          const app = made.value;
+          const counts = rowCounts(app.spec, app.data);
+          const tablesText = Object.entries(app.spec.tables).map(([k, t]) => `${t.label} (${counts[k] ?? 0} rows)`).join(', ');
+          return {
+            content: [{ type: 'text', text: `App created and stored: "${app.spec.title}" (id ${app.id}). Tables: ${tablesText}. The chat shows an "Open app" button. Tell the user the app is ready, name its tables, and say they can open it from that button.` }],
+            details: { appId: app.id, title: app.spec.title, tables: Object.keys(app.spec.tables), rowCounts: counts, activity: { kind: 'tool', title: `Created app ${app.spec.title}`.slice(0, 120), personalApp: { appId: app.id, title: app.spec.title } } },
+          };
         },
       },
       {

@@ -1,4 +1,4 @@
-export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export interface RouteMatch {
   params: Record<string, string>;
@@ -28,6 +28,9 @@ export class Router<TContext, TResult> {
   }
   post(pattern: string, handler: (ctx: TContext, match: RouteMatch) => TResult | Promise<TResult>): void {
     this.add('POST', pattern, handler);
+  }
+  put(pattern: string, handler: (ctx: TContext, match: RouteMatch) => TResult | Promise<TResult>): void {
+    this.add('PUT', pattern, handler);
   }
   patch(pattern: string, handler: (ctx: TContext, match: RouteMatch) => TResult | Promise<TResult>): void {
     this.add('PATCH', pattern, handler);

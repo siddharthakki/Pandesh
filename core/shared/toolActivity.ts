@@ -42,6 +42,8 @@ export interface ToolActivity {
   tests?: TestSummary;
   /** A Workshop version or view command (core/shared/workshop/model.ts): which workshop, and what happened to it. */
   workshop?: { workshopId: string; type: string; action: string; version?: number };
+  /** A personal app Pandesh just made (core/runtime/personalApps.ts): the id Core generated and its title; the chat offers "Open app". */
+  personalApp?: { appId: string; title: string };
   /** Build 271: a few listed things (mails, events): each can be its own card on the Stage. */
   items?: ToolActivityItem[];
 }
@@ -182,6 +184,8 @@ export function sanitizeToolActivity(raw: unknown): ToolActivity | undefined {
       ...(typeof w.version === 'number' && Number.isInteger(w.version) && w.version > 0 ? { version: w.version } : {}),
     };
   }
+  const pa = record.personalApp as Record<string, unknown> | undefined;
+  if (pa && typeof pa === 'object' && typeof pa.appId === 'string' && /^app_[a-z2-7]{12}$/.test(pa.appId)) activity.personalApp = { appId: pa.appId, title: text(pa.title, 80) ?? 'App' };
   if (Array.isArray(record.items)) {
     const items: ToolActivityItem[] = [];
     for (const raw of record.items.slice(0, MAX_ITEMS * 2)) {

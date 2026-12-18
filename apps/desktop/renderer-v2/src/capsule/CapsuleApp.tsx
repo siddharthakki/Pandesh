@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, useSnapshot, type CapsuleView } from '../bridge';
 import { Chat } from '../Chat';
+import { PersonalApp } from '../apps/PersonalApp';
 import { useRuns } from '../runStore';
 import { CAPSULE_STATE_WORD, capsuleState, capsuleTitle, chipLabel, chipNote } from './capsuleModel';
 import { selectionPrefix } from '../../../../../core/shared/selectionRef';
@@ -32,7 +33,7 @@ export function CapsuleApp() {
   // window as the one that chose it).
   const adopting = useRef<string | null>(null);
   useEffect(() => {
-    if (!view || view.conversationId !== null || !snapshot) return;
+    if (!view || view.appId || view.conversationId !== null || !snapshot) return;
     const id = snapshot.selectedConversationId;
     if (!id || snapshot.selectedBy !== WORKSPACE || adopting.current === id) return;
     adopting.current = id;
@@ -70,8 +71,8 @@ export function CapsuleApp() {
   };
 
   const kind = needsYou ? 'needs' : capsuleState(snapshot, view?.conversationId ?? null);
-  const word = CAPSULE_STATE_WORD[kind];
-  const title = view?.title || (view?.conversationId ? 'Chat' : 'New chat');
+  const word = view?.appId ? 'App' : CAPSULE_STATE_WORD[kind];
+  const title = view?.title || (view?.appId ? 'App' : view?.conversationId ? 'Chat' : 'New chat');
   const pillRef = useRef<HTMLDivElement>(null);
   useEffect(() => { document.title = `Pandesh — ${title}`; }, [title]);
   useEffect(() => { if (view?.mode === 'pill') pillRef.current?.focus(); }, [view?.mode]);
@@ -142,8 +143,10 @@ export function CapsuleApp() {
         <button type="button" aria-label="Close (the task keeps going)" title="Close (the task keeps going)" onClick={close}>{'✕'}</button>
       </header>
       <div className="pcap-body">
-        <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow openConversationId={view.conversationId} workspace={WORKSPACE}
-          onOpenPalette={openMainPalette} onOpenBoard={openMainPalette} aboveComposer={chips} onBeforeSend={beforeSend} onSent={afterSend} />
+        {view.appId ? <PersonalApp appId={view.appId} /> : (
+          <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow openConversationId={view.conversationId} workspace={WORKSPACE}
+            onOpenPalette={openMainPalette} onOpenBoard={openMainPalette} aboveComposer={chips} onBeforeSend={beforeSend} onSent={afterSend} />
+        )}
       </div>
     </div>
   );

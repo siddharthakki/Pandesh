@@ -12,13 +12,15 @@ import { BrowserWindow, screen } from 'electron';
 import { randomBytes } from 'node:crypto';
 import type { SelectionRef } from '../../../../core/shared/selectionRef';
 import { workAreaFor, type Point, type Rect } from './companionLayout';
-import { CAPSULE_CONVERSATION_ID, MAX_CAPSULES, readCapsules, writeCapsules, type CapsuleMode, type CapsuleRecord } from './capsuleStore';
+import { CAPSULE_APP_ID, CAPSULE_CONVERSATION_ID, MAX_CAPSULES, readCapsules, writeCapsules, type CapsuleMode, type CapsuleRecord } from './capsuleStore';
 
 export interface CapsuleView {
   id: string;
   conversationId: string | null;
   title: string;
   mode: CapsuleMode;
+  /** Set when this capsule shows a personal app instead of a chat. */
+  appId?: string;
   /** What the Magic Wand captured for this capsule, until it is sent (chips above the composer). */
   selection: SelectionRef[];
 }
@@ -72,7 +74,7 @@ export class CapsuleWindows {
 
   view(id: string): CapsuleView | null {
     const r = this.records.get(id);
-    return r ? { id: r.id, conversationId: r.conversationId, title: r.title, mode: r.mode, selection: (r.selection ?? []).map((x) => ({ ...x })) } : null;
+    return r ? { id: r.id, conversationId: r.conversationId, title: r.title, mode: r.mode, ...(r.appId ? { appId: r.appId } : {}), selection: (r.selection ?? []).map((x) => ({ ...x })) } : null;
   }
 
   /** The selection the HOST stored for this capsule; the only source of paths for staging (a page never names one). */
@@ -106,6 +108,19 @@ export class CapsuleWindows {
     const rec: CapsuleRecord = { id: this.newId(), conversationId, title: cleanTitle(title), mode: 'open' };
     // A capture is always a new window of its own: the selection belongs to this capsule and no other.
     if (selection?.length) rec.selection = selection.map((x) => ({ ...x }));
+    this.records.set(rec.id, rec);
+    this.save();
+    await this.create(rec, true);
+    return rec.id;
+  }
+
+  /** Opens the capsule that shows one personal app; idempotent by app id, like a conversation. */
+  async openApp(appId: string, title?: string): Promise<string> {
+    if (typeof appId !== 'string' || !CAPSULE_APP_ID.test(appId)) throw new Error('not an app id');
+    const existing = [...this.records.values()].find((r) => r.appId === appId);
+    if (existing) { await this.bringForward(existing); return existing.id; }
+    if (this.records.size >= MAX_CAPSULES) throw new Error(`at most ${MAX_CAPSULES} capsules can be open`);
+    const rec: CapsuleRecord = { id: this.newId(), conversationId: null, title: cleanTitle(title) || 'App', mode: 'open', appId };
     this.records.set(rec.id, rec);
     this.save();
     await this.create(rec, true);

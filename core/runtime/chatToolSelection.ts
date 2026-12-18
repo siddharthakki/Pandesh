@@ -57,10 +57,10 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   projects: {
     short: 'projects, tasks and Google Tasks',
-    purpose: "Pandesh's Projects workspace and Google Tasks: create a project with tasks, list saved projects, list, add and complete Google Tasks",
+    purpose: "Pandesh's Projects workspace and Google Tasks: create a project with tasks, list saved projects, list, add and complete Google Tasks; make a small tracker app (create_personal_app: tables, forms, totals, opened in its own window)",
     // F13e: "current project tasks" did not offer list_projects, and the model went through the folder running tests.
     // Personal Context mission: task wording (TSK-001..025) — create/add/mark/move/rename/reopen a task, deadlines, overdue.
-    pattern: /\b(?:google tasks?|tasks?|to-?dos?|checklist|overdue|deadlines?|due (?:today|tomorrow|this week|next week|on|by))\b|\b(?:create|new|add|start|set up|make)\b[^.]{0,40}\bprojects?\b|\bprojects?\s+(?:workspace|named|called|with|tasks?|status|list)\b|\b(?:my|saved|list|show|current|open|active|all)\s+projects\b|\bprojects workspace\b|\b(?:current|open|pending)\s+(?:project\s+)?tasks\b/i,
+    pattern: new RegExp(/\b(?:google tasks?|tasks?|to-?dos?|checklist|overdue|deadlines?|due (?:today|tomorrow|this week|next week|on|by))\b|\b(?:create|new|add|start|set up|make)\b[^.]{0,40}\bprojects?\b|\bprojects?\s+(?:workspace|named|called|with|tasks?|status|list)\b|\b(?:my|saved|list|show|current|open|active|all)\s+projects\b|\bprojects workspace\b|\b(?:current|open|pending)\s+(?:project\s+)?tasks\b/i.source + '|' + /\b(?:(?:make|build|create|set up|start)\s+(?:me\s+)?(?:an?\s+|my\s+)?(?:small\s+|simple\s+|little\s+)?(?:app|tracker)|(?:app|tracker)\s+(?:to|for)\s+(?:track|keep|manage|record|log)|(?:tournament|league|fixtures?|standings|scoreboard|expense (?:tracker|log)|budget tracker))\b/i.source, 'i'),
   },
   models: {
     short: 'local Ollama models: list, pull, delete',
@@ -291,6 +291,7 @@ export const NATIVE_GROUP: Record<string, string> = {
   dev_stories_plan: 'dev_stories', dev_stories_dispatch: 'dev_stories', dev_story_reassign: 'dev_stories',
   dev_story_approve_review: 'dev_stories', dev_stories_stop_all: 'dev_stories', dev_story_retry: 'dev_stories', dev_stories_status: 'dev_stories',
   create_reminder: 'reminders', list_reminders: 'reminders', dismiss_reminder: 'reminders', create_note: 'reminders',
+  create_personal_app: 'projects',
   create_commitment: 'scheduling', list_commitments: 'scheduling', update_commitment: 'scheduling',
   schedule_task: 'scheduling', list_scheduled_tasks: 'scheduling', cancel_scheduled_task: 'scheduling',
   create_wish_goal: 'wish', advance_wish: 'wish', wish_status: 'wish', update_wish_goal: 'wish', record_wish_money: 'wish',

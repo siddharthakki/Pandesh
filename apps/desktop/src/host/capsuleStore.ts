@@ -17,6 +17,8 @@ export interface CapsuleRecord {
   conversationId: string | null;
   title: string;
   mode: CapsuleMode;
+  /** A capsule that shows a personal app (core/runtime/personalApps.ts) instead of a chat; its conversationId is null. */
+  appId?: string;
   bounds?: Rect;
   pillAt?: Point;
   /** The Magic Wand's selection this capsule was opened with (validated again on every load); cleared once it has been sent. */
@@ -29,6 +31,7 @@ export const CAPSULE_FILE = 'capsules.json';
 export const MAX_CAPSULES = 12;
 export const CAPSULE_ID = /^[a-z0-9]{8,16}$/;
 export const CAPSULE_CONVERSATION_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+export const CAPSULE_APP_ID = /^app_[a-z2-7]{12}$/;
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 1e6;
 
@@ -51,6 +54,7 @@ export function parseCapsules(raw: unknown): CapsuleFile {
   if (!Array.isArray(list)) return { capsules: out };
   const seenIds = new Set<string>();
   const seenConversations = new Set<string>();
+  const seenApps = new Set<string>();
   for (const item of list) {
     if (out.length >= MAX_CAPSULES) break;
     if (!item || typeof item !== 'object') continue;
@@ -62,14 +66,22 @@ export function parseCapsules(raw: unknown): CapsuleFile {
     else continue;
     // One window per conversation: a second record for the same chat is a duplicate and is dropped.
     if (conversationId !== null && seenConversations.has(conversationId)) continue;
+    // One window per app, too; an app capsule has no conversation.
+    let appId: string | undefined;
+    if (r.appId !== undefined) {
+      if (typeof r.appId !== 'string' || !CAPSULE_APP_ID.test(r.appId) || seenApps.has(r.appId) || conversationId !== null) continue;
+      appId = r.appId;
+    }
     const mode: CapsuleMode = r.mode === 'pill' ? 'pill' : 'open';
     const title = typeof r.title === 'string' ? r.title.slice(0, 60) : '';
     const rec: CapsuleRecord = { id: r.id, conversationId, title, mode };
+    if (appId) rec.appId = appId;
     const bounds = parseRect(r.bounds); if (bounds) rec.bounds = bounds;
     const pillAt = parsePoint(r.pillAt); if (pillAt) rec.pillAt = pillAt;
     const selection = parseSelection(r.selection); if (selection.length) rec.selection = selection;
     seenIds.add(r.id);
     if (conversationId !== null) seenConversations.add(conversationId);
+    if (appId) seenApps.add(appId);
     out.push(rec);
   }
   return { capsules: out };

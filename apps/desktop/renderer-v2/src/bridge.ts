@@ -10,6 +10,7 @@ import type { FolderCheck, FolderMention, RecentWorkspace, WorkspaceAccess, Work
 import type { WorkshopCommand, WorkshopSummary } from '../../../../core/shared/workshop/model';
 import type { Scene3D } from '../../../../core/shared/workshop/scene3d';
 import type { SelectionRef } from '../../../../core/shared/selectionRef';
+import type { AppData, AppSpec } from '../../../../core/shared/appSpec';
 import type { SimulationSpec } from '../../../../core/shared/workshop/simulation';
 import type { VideoRecipe } from '../../../../core/shared/workshop/video';
 
@@ -29,7 +30,7 @@ export interface StopStateView { active: boolean; reason: string | null; activat
 export interface ApprovalCard { approvalId: string; gate: string; toolName: string; scope: string; paths: string[]; detail: string; conversationId?: string }
 
 export interface ArtifactView { id: string; conversationId: string | null; kind: 'image' | 'video' | 'document' | 'file'; title: string; mimeType: string; fileName: string; byteSize: number; source: string; createdAt: string; availability: 'ready' | 'missing' | 'changed' | 'unreadable' }
-export interface ToolPreview { kind: string; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; timedOut?: boolean; durationMs?: number; tests?: { passed?: number; failed?: number; skipped?: number; total?: number; line: string }; items?: Array<{ title: string; meta?: string; ref?: { kind: 'drive' | 'mail' | 'event'; id: string; link?: string } }> }
+export interface ToolPreview { kind: string; personalApp?: { appId: string; title: string }; title?: string; url?: string; path?: string; artifactIds?: string[]; excerpt?: string; diff?: string; command?: string; exitCode?: number | null; timedOut?: boolean; durationMs?: number; tests?: { passed?: number; failed?: number; skipped?: number; total?: number; line: string }; items?: Array<{ title: string; meta?: string; ref?: { kind: 'drive' | 'mail' | 'event'; id: string; link?: string } }> }
 export interface WorkspaceActivity { id: string; conversationId: string | null; taskId: string | null; capability?: string; kind?: string; title?: string; state: 'running' | 'completed' | 'failed' | 'cancelled'; startedAt?: string; endedAt?: string | null; detail?: string | null; preview?: ToolPreview | null; [k: string]: unknown }
 
 export interface VoiceSettings {
@@ -363,6 +364,11 @@ export interface DesktopApi {
   /** Brings the main window forward. Does not select anything; call openConversation(id, true) first from an explicit click. */
   capsuleOpenMain?(): Promise<void>;
   onCapsuleState?(listener: (view: CapsuleView) => void): () => void;
+  /** Personal apps (core/runtime/personalApps.ts): open one in its own capsule (idempotent per app), list, read, and replace one table's rows against a revision. */
+  capsuleOpenApp?(appId: string): Promise<string | null>;
+  appsList?(): Promise<{ apps: Array<{ id: string; title: string; updatedAt: string; revision: number }> }>;
+  appGet?(appId: string): Promise<PersonalAppRecord>;
+  appUpdateRows?(appId: string, table: string, rows: unknown[], expectedRevision: number): Promise<AppUpdateResult>;
   /** Magic Wand: the same action as Alt+Shift+W. It reads the app that is in front, so from a Pandesh window itself it only says so. */
   wandCapture?(): Promise<WandOutcome | null>;
   /** Capsule-only: attaches the files of this capsule's own stored selection (read by the host; the page names no path). */
@@ -396,7 +402,9 @@ export interface DesktopApi {
 
 export interface CapsulePendingApproval { pending: boolean; approvalId?: string; toolName?: string; summary?: string }
 /** A task capsule as the host sees it (apps/desktop/src/host/capsuleWindows.ts). */
-export interface CapsuleView { id: string; conversationId: string | null; title: string; mode: 'open' | 'pill'; selection?: SelectionRef[] }
+export interface CapsuleView { id: string; conversationId: string | null; title: string; mode: 'open' | 'pill'; appId?: string; selection?: SelectionRef[] }
+export interface PersonalAppRecord { id: string; spec: AppSpec; data: AppData; updatedAt: string; revision: number }
+export type AppUpdateResult = { ok: true; app: PersonalAppRecord } | { ok: false; stale: boolean; message: string; errors?: string[]; current?: PersonalAppRecord | null };
 export interface CapsuleStageResult { attached: string[]; notes: string[] }
 export interface WandOutcome { opened: string | null; reason?: string }
 

@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CoreLauncher, defaultCorePath, noteCoreShutdownRequest } from '../../../../src/core-client/CoreLauncher';
-import { CoreClient, type StopState } from '../../../../src/core-client/CoreClient';
+import { CoreApiError, CoreClient, type StopState } from '../../../../src/core-client/CoreClient';
 import { callUntilCoreAnswers } from './stopRetry';
 import { discardForeignDiscoveryRecord, probeOwnedCore, shutdownRequestBody } from '../../../../src/core-client/coreOwnership';
 import type { RuntimeEventRecord, RuntimeTokenFrame, ConnectorId, ConnectorStatus, ApprovalRecord, CapabilityDispatchResult, CoreShutdownIntent } from '../../../../core/shared/wireTypes';
@@ -3934,6 +3934,20 @@ export class DesktopSession {
     if (connected && r.token) fs.writeFileSync(file, JSON.stringify({ pairingToken: r.token, createdAt: new Date().toISOString() }), { mode: 0o600 });
     if (!connected) fs.rmSync(file, { force: true });
     return { lead: r.lead };
+  }
+
+  /** Personal apps (core/runtime/personalApps.ts): the window lists, reads and edits them through Core's host-only routes. */
+  async appsList(): Promise<unknown> { return this.requireClient().appsList(); }
+  async appGet(appId: string): Promise<unknown> { return this.requireClient().appGet(appId); }
+  /** A stale revision or a refused row comes back as a plain result for the page to show; anything else is a real error. */
+  async appUpdateRows(appId: string, table: string, rows: unknown[], expectedRevision: number): Promise<unknown> {
+    try {
+      return { ok: true, app: await this.requireClient().appUpdateRows(appId, table, rows, expectedRevision) };
+    } catch (err) {
+      if (err instanceof CoreApiError && err.code === 'revision_mismatch') return { ok: false, stale: true, message: err.message, current: err.details?.current ?? null };
+      if (err instanceof CoreApiError && err.code === 'invalid_request') return { ok: false, stale: false, message: err.message, errors: Array.isArray(err.details?.errors) ? err.details!.errors : [] };
+      throw err;
+    }
   }
 
   /**

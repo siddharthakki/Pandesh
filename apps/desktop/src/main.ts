@@ -51,7 +51,8 @@ import { trustedIpcSender } from './host/ipcSenderGuard';
 import { hasCompanionAvatar, listAvatars, readAvatar } from './host/avatarLibrary';
 import { DesktopCompanion } from './host/companionWindow';
 import { CapsuleWindows } from './host/capsuleWindows';
-import { CAPSULE_CONVERSATION_ID } from './host/capsuleStore';
+import { CAPSULE_APP_ID, CAPSULE_CONVERSATION_ID } from './host/capsuleStore';
+import { KEY_RE } from '../../../core/shared/appSpec';
 import { WAND_ACCELERATOR, captureSelection, createWand, stageSelectionRefs } from './host/wandCapture';
 import { planSubmit, readSelectedBy, requestedConversation, SELECTED_BY_FILE, type Workspace } from './host/workspaceRouting';
 import { installGatewayFetchIfEnabled } from '../../../core/runtime/inference/gatewayOllamaCompat';
@@ -2012,6 +2013,29 @@ function registerIpc(): void {
       return { saved: true };
     }
     return session.household(String(action ?? ''), args && typeof args === 'object' ? args : {});
+  });
+  // Personal apps (typed app renderer). The page names an app id, a table key and rows; the host checks the shapes and Core validates the rest.
+  ipcMain.handle(DESKTOP_CHANNELS.appsList, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.appsList();
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.appGet, async (_event, appId: unknown) => {
+    if (!session) throw new Error('desktop session is not started');
+    if (typeof appId !== 'string' || !CAPSULE_APP_ID.test(appId)) throw new Error('not an app id');
+    return session.appGet(appId);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.appUpdateRows, async (_event, appId: unknown, table: unknown, rows: unknown, expectedRevision: unknown) => {
+    if (!session) throw new Error('desktop session is not started');
+    if (typeof appId !== 'string' || !CAPSULE_APP_ID.test(appId) || typeof table !== 'string' || !KEY_RE.test(table) || !Array.isArray(rows) || rows.length > 2000 || typeof expectedRevision !== 'number' || !Number.isInteger(expectedRevision)) throw new Error('not a valid app edit');
+    return session.appUpdateRows(appId, table, rows, expectedRevision);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleOpenApp, async (_event, appId: unknown) => {
+    if (!capsules || !session) return null;
+    if (typeof appId !== 'string' || !CAPSULE_APP_ID.test(appId)) return null;
+    try {
+      const app = await session.appGet(appId) as { spec?: { title?: string } };
+      return await capsules.openApp(appId, app?.spec?.title);
+    } catch (err) { hostLog(`task capsule (app): ${(err as Error).message}`); return null; }
   });
   ipcMain.handle(DESKTOP_CHANNELS.skills, async (_event, action: string, args?: Record<string, unknown>) => {
     if (!session) throw new Error('desktop session is not started');

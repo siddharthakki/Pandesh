@@ -26,6 +26,7 @@ import { registerAgentRoutes } from './agentRoutes';
 import { registerMissionRoutes } from './missionRoutes';
 import { registerRoutineGrantRoutes } from './routineGrantRoutes';
 import { registerSkillLearningRoutes } from './skillLearningRoutes';
+import { registerPersonalAppRoutes } from './personalAppRoutes';
 import { registerToolHubRoutes } from './toolHubRoutes';
 import { registerModelSelectionRoutes, modelSelectionFor } from './modelSelectionRoutes';
 import { registerSecondBrainRoutes } from './secondBrainRoutes';
@@ -628,6 +629,8 @@ export function buildRouter(
   registerRoutineGrantRoutes(router);
   // --- Skill learning: mode, learned drafts and skills, promote / demote (host only) ---
   registerSkillLearningRoutes(router, { dataDir: bridge?.dataDir ?? null });
+  // --- Personal apps: typed declarative apps the window renders (core/api/personalAppRoutes.ts, host only) ---
+  registerPersonalAppRoutes(router, { dataDir: bridge?.dataDir ?? null });
   // --- Tools, Skills & MCP hub (core/api/toolHubRoutes.ts) ---
   registerToolHubRoutes(router, { registry: capabilities, connectors, dataDir: bridge?.dataDir ?? null });
   // The one model selection service (core/runtime/modelSelection.ts): voice, header, tray, chat, Settings all call it.

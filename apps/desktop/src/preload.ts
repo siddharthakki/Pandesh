@@ -386,6 +386,10 @@ const desktopApi = {
   wandCapture: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.wandCapture),
   capsuleStageSelection: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleStageSelection),
   capsuleRemoveSelection: (refId?: string): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleRemoveSelection, refId),
+  capsuleOpenApp: (appId: string): Promise<string | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleOpenApp, appId),
+  appsList: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.appsList),
+  appGet: (appId: string): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.appGet, appId),
+  appUpdateRows: (appId: string, table: string, rows: unknown[], expectedRevision: number): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.appUpdateRows, appId, table, rows, expectedRevision),
   onCapsuleState: (listener: (view: unknown) => void): (() => void) => {
     const wrapped = (_event: unknown, view: unknown) => listener(view);
     ipcRenderer.on(DESKTOP_CHANNELS.capsuleState, wrapped);

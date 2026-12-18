@@ -528,6 +528,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   };
 
   const activities = (snapshot?.workspaceActivities ?? []).filter((a) => a.conversationId === convId);
+  // Apps this chat made (create_personal_app): one "Open app" button each, the newest last, no repeats.
+  const openApps = [...new Map(activities.filter((a) => a.state === 'completed' && a.preview?.personalApp).map((a) => [a.preview!.personalApp!.appId, a.preview!.personalApp!])).values()];
   // The Workshop: what Pandesh made in this chat, opened in a viewer that fits it (third context beside Chat and Activity).
   const workshop = useWorkshop(convId, snapshot?.coreState === 'connected' || snapshot?.coreState === 'ready');
   const workshopFull = Boolean(workshop.ui && workshop.ui.mode === 'full' && !narrow);
@@ -878,6 +880,11 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                 {voice.state === 'interrupted' && <div role="status" style={{ alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: 8, padding: '4px 12px', borderRadius: 999, background: 'var(--raised)', fontSize: 14 }}>Stopped speaking. <button type="button" className="btn link" style={{ minHeight: 0, padding: 0 }} onClick={() => voice.clear()}>OK</button></div>}
                 {voice.state === 'error' && <div role="alert" className="notice error" style={{ margin: 0 }}>{voice.detail} <button type="button" className="btn link" style={{ minHeight: 0, padding: 0 }} onClick={() => voice.clear()}>OK</button></div>}
                 {voice.state === 'idle' && voice.detail && <div role="status" style={{ fontSize: 14, color: 'var(--muted)' }}>{voice.detail}</div>}
+                {openApps.length > 0 && (
+                  <div className="chat-apps" role="group" aria-label="Apps made in this chat" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    {openApps.map((a) => <button key={a.appId} type="button" className="btn small" disabled={!api.capsuleOpenApp} onClick={() => { void api.capsuleOpenApp?.(a.appId).catch(() => undefined); }}>Open app: {a.title}</button>)}
+                  </div>
+                )}
                 {aboveComposer}
                 {attach.strip}
                 {composer}
