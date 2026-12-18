@@ -114,6 +114,34 @@ describe('a refused or interleaved send never hands a capsule\'s files to anothe
     holder.sent('capA');
     expect(created.map((c) => c.originalName)).toEqual(['quote-a.txt', 'quote-b.txt']);
     expect(holder.forSend('capA')).toBeUndefined();
+
+    // Owner check 2026-12-18: two windows sending at the same moment. Capsule B (its own files) sends while capsule A's
+    // send is still in flight: whatever the host does with B (runs it or refuses it while A is active), A's files
+    // never go with B's turn, B's never with A's, and a refused B keeps its files for its own retry.
+    const bFiles = ['invoice-x.txt', 'invoice-y.txt'].map((n) => { const p = path.join(dir, n); fs.writeFileSync(p, `${n}\n`); return p; });
+    holder.stage('capA', files.map(fileRef), (p) => host.stageAttachmentFileOwned(p));
+    holder.stage('capB', bFiles.map(fileRef), (p) => host.stageAttachmentFileOwned(p));
+    created.length = 0; submits.length = 0; (host as unknown as Record<string, any>).active = null;
+    const both = await Promise.allSettled([
+      host.submitTask('Compare these quotes', undefined, undefined, 'desktop', holder.forSend('capA')),
+      host.submitTask('Total these invoices', undefined, undefined, 'desktop', holder.forSend('capB')),
+    ]);
+    if (both[0].status === 'fulfilled') holder.sent('capA');
+    if (both[1].status === 'fulfilled') holder.sent('capB');
+    const names = created.map((c) => c.originalName);
+    expect(names.filter((n) => n.startsWith('quote'))).toEqual(['quote-a.txt', 'quote-b.txt']); // A sent exactly its own
+    if (both[1].status === 'fulfilled') {
+      expect(names.filter((n) => n.startsWith('invoice'))).toEqual(['invoice-x.txt', 'invoice-y.txt']);
+      expect(submits).toHaveLength(2);
+      for (const s of submits) expect(s.attachmentIds).toHaveLength(2); // two each, never four or none
+    } else {
+      expect(names.some((n) => n.startsWith('invoice'))).toBe(false); // refused B uploaded nothing
+      expect(holder.forSend('capB')!.map((h) => path.basename(h.originalName ?? h.filePath))).toHaveLength(2); // kept for B's retry
+      expect(holder.forSend('capB')!.every((h) => fs.existsSync(h.filePath))).toBe(true);
+    }
+    expect(host.snapshot().stagedAttachments).toEqual([]); // nothing leaked into the shared staging either
+    holder.drop('capB');
+
   });
 });
 
