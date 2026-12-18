@@ -25,7 +25,7 @@ export interface CheckResult { name: string; ok: boolean; detail: string }
 export interface RunReceipt { ok: boolean; checks: CheckResult[]; ops: PlannedOp[]; problems: string[] }
 export interface Rehearsal { version: number; specHash: string; at: string; ok: boolean; preview: string[]; checks: CheckResult[]; negative: { halted: boolean; problems: string[]; unchanged: boolean } | null }
 export interface SpellVersion { version: number; spec: SpellSpec; specHash: string; createdAt: string; source: string }
-export interface SpellRun { runId: string; version: number; at: string; source: string; output: string; ok: boolean; checks: CheckResult[]; ops: Array<Pick<PlannedOp, 'source' | 'destination' | 'sha256'>>; action: 'move' | 'copy'; undone?: string }
+export interface SpellRun { runId: string; version: number; at: string; source: string; output: string; ok: boolean; checks: CheckResult[]; ops: Array<Pick<PlannedOp, 'source' | 'destination' | 'sha256'>>; action: 'move' | 'copy'; summary?: { path: string; sha256: string }; undone?: string }
 export interface SpellRecord { id: string; title: string; versions: SpellVersion[]; active: number | null; rehearsals: Rehearsal[]; runs: SpellRun[] }
 
 const sha = (buf: Buffer): string => crypto.createHash('sha256').update(buf).digest('hex');
@@ -293,6 +293,7 @@ export async function castSpell(dataDir: string, id: string, sourceDir: string, 
   const r = await runSpecIn(v.spec, sourceDir, outputDir);
   if (!r.plan.ok) return { ok: false, message: 'stopped before changing anything', run: null, problems: r.plan.problems };
   const run: SpellRun = { runId: `run_${crypto.randomUUID().slice(0, 12)}`, version: v.version, at: now.toISOString(), source: sourceDir, output: outputDir, ok: r.ok, checks: r.checks, ops: r.ops.map((o) => ({ source: o.source, destination: o.destination, sha256: o.sha256 })), action: v.spec.action };
+  if (r.plan.summaryPath) { try { run.summary = { path: r.plan.summaryPath, sha256: sha(fs.readFileSync(r.plan.summaryPath)) }; } catch { /* the summary check already failed */ } }
   const fresh = getSpell(dataDir, id)!;
   fresh.runs = [...fresh.runs, run].slice(-MAX_RUNS_KEPT);
   save(dataDir, fresh);
@@ -316,6 +317,13 @@ export function undoSpellRun(dataDir: string, id: string, runId: string, now = n
       fs.renameSync(op.destination, op.source);
     } else fs.rmSync(op.destination);
     restored += 1;
+  }
+  // The run's own summary file goes too, if nobody changed it since.
+  if (run.summary) {
+    let h = '';
+    try { h = sha(fs.readFileSync(run.summary.path)); } catch { h = ''; }
+    if (h === run.summary.sha256) fs.rmSync(run.summary.path);
+    else if (h) skipped.push(`${path.basename(run.summary.path)} changed since the run`);
   }
   run.undone = now.toISOString();
   save(dataDir, rec);

@@ -115,6 +115,7 @@ describe('Spell Forge: invoice organizer', () => {
     // Undo the first run: files go back to the inbox.
     const undo = undoSpellRun(dataDir, 'invoice_organizer', run1.run!.runId);
     expect(undo.restored).toBe(2);
+    expect(tree(out)).toEqual([]); // the run's own invoices.csv went too
     expect(tree(inbox)).toEqual(['keep.pdf.bak', 'x.txt', 'y.txt']);
     expect(undoSpellRun(dataDir, 'invoice_organizer', run1.run!.runId).ok).toBe(false);
   });
