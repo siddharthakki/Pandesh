@@ -126,6 +126,8 @@ import { PERSONAL_APP_DESCRIPTION } from './personalAppTool';
 import { castSpell, forgeSpell, getSpell, previewSpell, rehearseSpell } from './spellForge';
 import { FORGE_SPELL_DESCRIPTION } from './spellForgeTool';
 import { proveClaims, validateClaims } from './proofVision';
+import { commitAlternative, decisionForCommit, getUniverse, previewAlternatives, rollbackAlternative } from './multiverse';
+import { recallDecisions, recordDecision } from './timeMachine';
 import { createLink, listLinks as listFusionLinks, propagate as propagateFusion } from './fusion';
 import { getApp as getPersonalApp } from './personalApps';
 import { rowCounts } from '../shared/appSpec';
@@ -3433,6 +3435,77 @@ export class PiAgentEngine implements EngineAdapter {
             content: [{ type: 'text', text: `Spell "${forged.record.title}" version ${forged.version.version} stored as INACTIVE and rehearsed on copies of the examples (${r.rehearsal.ok ? 'PASSED' : 'FAILED'}).\nPlanned on the example copy:\n${r.rehearsal.preview.slice(0, 20).join('\n')}\nChecks:\n${lines}\n${r.rehearsal.ok ? 'Tell the user it passed and that THEY activate it in the Spells window; you cannot activate it.' : `Tell the user it failed (${failed.map((c) => c.name).join(', ')}); fix the spec and forge again.`}` }],
             details: { spellId: forged.record.id, version: forged.version.version, rehearsalOk: r.rehearsal.ok, activity: { kind: 'tool', title: `Rehearsed spell ${forged.record.title} v${forged.version.version}`.slice(0, 120), spell: { spellId: forged.record.id, title: forged.record.title } } },
           };
+        },
+      },
+      {
+        name: 'preview_alternatives',
+        label: 'preview_alternatives',
+        description: 'Show the person 2 to 4 ALTERNATIVE ways to organize a folder before anything changes (by file type, by project, by client, by month ...). Each alternative is a typed organizer spec in the forge_spell format (fields from "name", "content" or "modified", a destination template; action is always move) and may list extraSteps that cannot be undone ({kind:"delete_duplicates"|"send_summary"|"other",label}) which are only SIMULATED. Core snapshots the folder, runs each alternative on its own copy and returns the resulting tree, moves, duplicates and problems. Nothing in the folder changes. Then ask which one they want; commit_alternative applies it.',
+        parameters: { type: 'object', properties: { title: { type: 'string' }, folder: { type: 'string', description: 'A folder inside the selected workspace.' }, alternatives: { type: 'array', items: { type: 'object' }, description: '[{ name, spec, extraSteps? }]' } }, required: ['folder', 'alternatives'] },
+        execute: async (_id: string, args: any) => {
+          const f = spellFolders({ sourceFolder: args?.folder });
+          if (!ctx.dataDir || !f) return { content: [{ type: 'text', text: 'NOT DONE: the folder must be inside the selected workspace folder.' }], isError: true };
+          try {
+            const u = await previewAlternatives(ctx.dataDir, { title: args?.title, folder: f.source, alternatives: Array.isArray(args?.alternatives) ? args.alternatives : [] });
+            const text = u.branches.map((b) => `## ${b.name}${b.errors.length ? ` (invalid: ${b.errors.slice(0, 3).join('; ')})` : b.problems.length ? ` (halts: ${b.problems.slice(0, 3).join('; ')})` : ''}\n${b.tree.slice(0, 30).map((t) => '- ' + t).join('\n')}${b.duplicates.length ? `\nDuplicates: ${b.duplicates.map((g) => g.join(' = ')).join('; ')}` : ''}${b.simulated.length ? `\n${b.simulated.join('\n')}` : ''}`).join('\n\n');
+            return { content: [{ type: 'text', text: `Preview ${u.id} (nothing changed in ${path.basename(u.folder)}):\n\n${text}\n\nAsk which one to apply; commit_alternative applies it after the person approves.` }], details: { universeId: u.id } };
+          } catch (err) { return { content: [{ type: 'text', text: `NOT DONE: ${(err as Error).message}` }], isError: true }; }
+        },
+      },
+      {
+        name: 'commit_alternative',
+        label: 'commit_alternative',
+        description: 'Apply ONE alternative the person chose from a preview_alternatives preview. Core first checks that the folder is exactly as previewed (a change is a conflict and nothing happens), asks the person with the moves on the card, applies only that branch, reads every file back by hash, and remembers the choice as a decision. Simulated steps are never executed.',
+        parameters: { type: 'object', properties: { previewId: { type: 'string' }, alternative: { type: 'string', description: 'The name of the chosen alternative.' } }, required: ['previewId', 'alternative'] },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: no data folder.' }], isError: true };
+          const u = getUniverse(ctx.dataDir, String(args?.previewId ?? ''));
+          const b = u?.branches.find((x) => x.name === String(args?.alternative ?? ''));
+          if (!u || !b) return { content: [{ type: 'text', text: 'NOT DONE: that preview or alternative does not exist.' }], isError: true };
+          const decision = await requestToolApproval({ toolName: 'commit_alternative', cardText: `Apply "${b.name}" to ${path.basename(u.folder)}: ${b.moves.length} move(s). ${b.moves.slice(0, 5).map((m) => `${m.from} -> ${m.to}`).join('; ')}${b.moves.length > 5 ? '; …' : ''}${b.simulated.length ? ` Not executed: ${b.simulated.length} simulated step(s).` : ''}`, path: u.folder });
+          if (decision.outcome !== 'approved') return { content: [{ type: 'text', text: describeUnansweredApproval(decision) }], isError: true };
+          const r = await commitAlternative(ctx.dataDir, u.id, b.name);
+          if (r.ok) decisionForCommit(ctx.dataDir, u.id, b.name);
+          return { content: [{ type: 'text', text: `${r.ok ? 'DONE' : 'NOT DONE'}: ${r.message}${r.conflicts?.length ? `\n- ${r.conflicts.join('\n- ')}` : ''}` }], ...(r.ok ? {} : { isError: true }), details: { universeId: u.id, filesCreated: r.ok ? getUniverse(ctx.dataDir, u.id)?.committed?.journal.map((j) => j.to) ?? [] : [] } };
+        },
+      },
+      {
+        name: 'rollback_alternative',
+        label: 'rollback_alternative',
+        description: 'Undo a committed alternative: every file still exactly as the commit left it goes back; anything changed since is left and named. Asks first.',
+        parameters: { type: 'object', properties: { previewId: { type: 'string' } }, required: ['previewId'] },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: no data folder.' }], isError: true };
+          const u = getUniverse(ctx.dataDir, String(args?.previewId ?? ''));
+          if (!u?.committed) return { content: [{ type: 'text', text: 'NOT DONE: nothing was committed from that preview.' }], isError: true };
+          const decision = await requestToolApproval({ toolName: 'rollback_alternative', cardText: `Undo "${u.committed.branch}" in ${path.basename(u.folder)}: put ${u.committed.journal.length} file(s) back.`, path: u.folder });
+          if (decision.outcome !== 'approved') return { content: [{ type: 'text', text: describeUnansweredApproval(decision) }], isError: true };
+          const r = rollbackAlternative(ctx.dataDir, u.id);
+          return { content: [{ type: 'text', text: `${r.ok ? 'DONE' : 'PARTLY DONE'}: ${r.message}` }], ...(r.ok ? {} : { isError: true }) };
+        },
+      },
+      {
+        name: 'record_decision',
+        label: 'record_decision',
+        description: 'Remember a decision the person made, with what was chosen, the alternatives, constraints, assumptions and EVIDENCE: files in the selected folder {kind:"file",ref} (fingerprinted now), proofs {kind:"proof",ref:proofId}, previews {kind:"universe",ref} or tasks {kind:"task",ref}. Later recall_decisions says why it was chosen and whether its sources changed since.',
+        parameters: { type: 'object', properties: { title: { type: 'string' }, chose: { type: 'string' }, alternatives: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'string' } }, assumptions: { type: 'array', items: { type: 'string' } }, evidence: { type: 'array', items: { type: 'object' } } }, required: ['title', 'chose'] },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: no data folder.' }], isError: true };
+          const r = recordDecision(ctx.dataDir, args ?? {}, ctx.workspaceRoot ? path.resolve(ctx.workspaceRoot) : null);
+          if (!r.ok) return { content: [{ type: 'text', text: `NOT DONE: ${r.errors.join('; ')}` }], isError: true };
+          return { content: [{ type: 'text', text: `Decision remembered (${r.decision.id}) with ${r.decision.evidence.length} evidence item(s).` }], details: { decisionId: r.decision.id } };
+        },
+      },
+      {
+        name: 'recall_decisions',
+        label: 'recall_decisions',
+        description: 'Find past decisions by words ("why did we choose that RAM?"). Returns each decision as recorded (a historical fact) and how each source stands NOW: unchanged, changed since (say so and offer to re-check; do not recompute silently) or gone. Never invent a decision that is not returned.',
+        parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT DONE: no data folder.' }], isError: true };
+          const hits = recallDecisions(ctx.dataDir, String(args?.query ?? ''), 5);
+          if (!hits.length) return { content: [{ type: 'text', text: 'No recorded decision matches. Say that nothing was recorded; do not guess.' }] };
+          return { content: [{ type: 'text', text: hits.map((h) => `[${h.decision.id}] ${h.decision.title} (recorded ${h.decision.createdAt.slice(0, 10)}): chose ${h.decision.chose}${h.decision.alternatives.length ? `; over ${h.decision.alternatives.join(', ')}` : ''}${h.decision.constraints.length ? `; constraints ${h.decision.constraints.join(', ')}` : ''}${h.decision.history.length ? `; corrected ${h.decision.history.length} time(s)` : ''}\nSources now: ${h.evidenceNow.map((e) => `${e.kind} ${e.ref}: ${e.now}`).join('; ') || 'none'}${h.needsReview ? '\nA source CHANGED since: the decision may need a fresh look.' : ''}`).join('\n\n') }] };
         },
       },
       {

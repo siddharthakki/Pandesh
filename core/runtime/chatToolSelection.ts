@@ -37,7 +37,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   files_more: {
     short: 'other drives, duplicates, hashes, PDF merge',
     purpose: 'projects and repositories, other folders and drives, duplicate files, learned file-organizing spells (forge_spell rehearses a typed spell on example folders; preview_spell and cast_spell run the owner-activated version on a folder, no model needed), file checksums (SHA-256 of a file), merging PDFs and taking pages out of a PDF, permission to search outside the selected folder',
-    pattern: /\b(?:(?:merge|combine|join|split|extract|take|pull|copy)\b[^?!]{0,60}pdfs?\b|pdfs?\b[^.?!]{0,60}\b(?:merge|combine|join|split)\b|(?:annotate|highlight|comment on|add (?:a )?(?:note|comment))[^?!]{0,60}pdfs?|pdfs?[^?!]{0,60}(?:annotatw*|highlightw*)|pdf pages?|pages? \d+(?:\s*(?:-|to|and)\s*\d+)? (?:of|from|out of) [^.?!]{0,40}\bpdf)|\b(?:checksums?|file hash(?:es)?|hash of (?:a |the |this )?(?:file|download|installer)|sha-?(?:1|256)|md5|verify (?:a |the |this )?(?:download|installer|file)|spells?|forge_spell|preview_spell|cast_spell|projects?|repos?|repositor(?:y|ies)|drives?|duplicates?|across (?:my|the)|outside|other folders?|whole (?:pc|computer|disk)|search (?:my|the) (?:pc|computer|disk|drive))\b|\b[a-z]:\\/i,
+    pattern: /\b(?:(?:merge|combine|join|split|extract|take|pull|copy)\b[^?!]{0,60}pdfs?\b|pdfs?\b[^.?!]{0,60}\b(?:merge|combine|join|split)\b|(?:annotate|highlight|comment on|add (?:a )?(?:note|comment))[^?!]{0,60}pdfs?|pdfs?[^?!]{0,60}(?:annotatw*|highlightw*)|pdf pages?|pages? \d+(?:\s*(?:-|to|and)\s*\d+)? (?:of|from|out of) [^.?!]{0,40}\bpdf)|\b(?:checksums?|file hash(?:es)?|hash of (?:a |the |this )?(?:file|download|installer)|sha-?(?:1|256)|md5|verify (?:a |the |this )?(?:download|installer|file)|spells?|forge_spell|preview_spell|cast_spell|alternatives?|(?:ways|options) to (?:organi[sz]e|sort|arrange)|multiverse|preview_alternatives|projects?|repos?|repositor(?:y|ies)|drives?|duplicates?|across (?:my|the)|outside|other folders?|whole (?:pc|computer|disk)|search (?:my|the) (?:pc|computer|disk|drive))\b|\b[a-z]:\\/i,
   },
   pc: {
     short: 'disks, hardware, processes, screen, apps, updates',
@@ -130,8 +130,8 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   memory: {
     short: 'remember, correct, forget facts about the user',
-    purpose: 'durable memory: remember, recall or forget facts about the user',
-    pattern: /\b(?:remember|memor(?:y|ies|i[sz]e)|forget|recall|about me|preferences?|(?:store|save|note) (?:that|this|it)|keep (?:that|this) (?:for|about)|keep (?:that |this |it )?in mind|from now on|going forward|next time|in (?:the )?future|don'?t over-?engineer|stop (?:asking|explaining)|keep (?:it|answers|replies) (?:short|simple|brief)|future (?:chats?|conversations?|sessions?))\b/i,
+    purpose: 'durable memory: remember, recall or forget facts about the user; decisions with their evidence (record_decision, recall_decisions: why something was chosen, whether its sources changed)',
+    pattern: /\b(?:why did (?:we|i) (?:choose|pick|decide|buy)|decisions?|decided|record_decision|recall_decisions|remember|memor(?:y|ies|i[sz]e)|forget|recall|about me|preferences?|(?:store|save|note) (?:that|this|it)|keep (?:that|this) (?:for|about)|keep (?:that |this |it )?in mind|from now on|going forward|next time|in (?:the )?future|don'?t over-?engineer|stop (?:asking|explaining)|keep (?:it|answers|replies) (?:short|simple|brief)|future (?:chats?|conversations?|sessions?))\b/i,
   },
   reminders: {
     short: 'reminders and quick notes',
@@ -295,6 +295,8 @@ export const NATIVE_GROUP: Record<string, string> = {
   create_reminder: 'reminders', list_reminders: 'reminders', dismiss_reminder: 'reminders', create_note: 'reminders',
   create_personal_app: 'projects', connect_apps: 'projects',
   forge_spell: 'files_more', preview_spell: 'files_more', cast_spell: 'files_more',
+  preview_alternatives: 'files_more', commit_alternative: 'files_more', rollback_alternative: 'files_more',
+  record_decision: 'memory', recall_decisions: 'memory',
   prove_figures: 'documents',
   create_commitment: 'scheduling', list_commitments: 'scheduling', update_commitment: 'scheduling',
   schedule_task: 'scheduling', list_scheduled_tasks: 'scheduling', cancel_scheduled_task: 'scheduling',

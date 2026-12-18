@@ -371,8 +371,8 @@ export interface DesktopApi {
   spellCall?(action: 'list' | 'get' | 'activate' | 'deactivate' | 'preview' | 'run' | 'undo', args?: Record<string, unknown>): Promise<unknown>;
   spellPickFolder?(): Promise<string | null>;
   loadPortrait?(id: string): Promise<string | null>;
-  capsuleOpenPanel?(panel: 'spells' | 'proofs' | 'watches'): Promise<string | null>;
-  panelCall?(area: 'proofs' | 'watches' | 'fusion', action: string, args?: Record<string, unknown>): Promise<unknown>;
+  capsuleOpenPanel?(panel: 'spells' | 'proofs' | 'watches' | 'multiverse' | 'decisions'): Promise<string | null>;
+  panelCall?(area: 'proofs' | 'watches' | 'fusion' | 'multiverse' | 'decisions', action: string, args?: Record<string, unknown>): Promise<unknown>;
   appsList?(): Promise<{ apps: Array<{ id: string; title: string; updatedAt: string; revision: number }> }>;
   appGet?(appId: string): Promise<PersonalAppRecord>;
   appUpdateRows?(appId: string, table: string, rows: unknown[], expectedRevision: number): Promise<AppUpdateResult>;
@@ -409,7 +409,7 @@ export interface DesktopApi {
 
 export interface CapsulePendingApproval { pending: boolean; approvalId?: string; toolName?: string; summary?: string }
 /** A task capsule as the host sees it (apps/desktop/src/host/capsuleWindows.ts). */
-export interface CapsuleView { id: string; conversationId: string | null; title: string; mode: 'open' | 'pill'; appId?: string; panel?: 'spells' | 'proofs' | 'watches'; selection?: SelectionRef[] }
+export interface CapsuleView { id: string; conversationId: string | null; title: string; mode: 'open' | 'pill'; appId?: string; panel?: 'spells' | 'proofs' | 'watches' | 'multiverse' | 'decisions'; selection?: SelectionRef[] }
 export interface PersonalAppRecord { id: string; spec: AppSpec; data: AppData; updatedAt: string; revision: number }
 export type AppUpdateResult = { ok: true; app: PersonalAppRecord } | { ok: false; stale: boolean; message: string; errors?: string[]; current?: PersonalAppRecord | null };
 export interface CapsuleStageResult { attached: string[]; notes: string[] }

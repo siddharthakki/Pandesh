@@ -15,7 +15,8 @@ export const MAX_SPELL_FILES = 500;
 const KEY = /^[a-z][a-z0-9_]{0,31}$/;
 const BUILTIN = new Set(['name', 'stem', 'ext']);
 
-export interface SpellField { key: string; from: 'content' | 'name'; pattern: string; required: boolean; format?: 'text' | 'year' | 'slug' }
+/** from: the file's text, its name, or its last-modified date as YYYY-MM-DD (so "by month" is a pattern like (\d{4}-\d{2})). */
+export interface SpellField { key: string; from: 'content' | 'name' | 'modified'; pattern: string; required: boolean; format?: 'text' | 'year' | 'slug' }
 export interface SpellSpec {
   schema: 1;
   id: string;
@@ -64,7 +65,7 @@ export function validateSpell(raw: unknown): SpellCheck {
     if (!f || typeof f !== 'object') { errors.push(`${where} must be an object`); continue; }
     for (const k of Object.keys(f)) if (!['key', 'from', 'pattern', 'required', 'format'].includes(k)) errors.push(`${where}: unknown field "${k}"`);
     if (typeof f.key !== 'string' || !KEY.test(f.key) || BUILTIN.has(f.key) || keys.has(f.key)) { errors.push(`${where}.key must be a new lowercase key (not name, stem or ext)`); continue; }
-    if (f.from !== 'content' && f.from !== 'name') errors.push(`${where}.from must be "content" or "name"`);
+    if (f.from !== 'content' && f.from !== 'name' && f.from !== 'modified') errors.push(`${where}.from must be "content", "name" or "modified"`);
     if (typeof f.pattern !== 'string' || !f.pattern || f.pattern.length > MAX_PATTERN) { errors.push(`${where}.pattern must be a regular expression of at most ${MAX_PATTERN} characters`); continue; }
     try {
       const re = new RegExp(f.pattern, 'm');

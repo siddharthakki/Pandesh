@@ -105,7 +105,8 @@ export async function planSpell(spec: SpellSpec, sourceDir: string, outputDir: s
     const values: Record<string, string> = { name, stem: path.basename(name, path.extname(name)), ext };
     let missing = false;
     for (const f of spec.fields) {
-      const m = new RegExp(f.pattern, 'm').exec(f.from === 'name' ? name : text);
+      const subject = f.from === 'name' ? name : f.from === 'modified' ? new Date(st.mtimeMs).toISOString().slice(0, 10) : text;
+      const m = new RegExp(f.pattern, 'm').exec(subject);
       const v = m?.[1] !== undefined ? formatValue(m[1], f.format) : '';
       if (!v && f.required) { problems.push(`${name}: ${f.key} not found`); missing = true; }
       values[f.key] = v;

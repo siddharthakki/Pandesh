@@ -2056,13 +2056,13 @@ function registerIpc(): void {
   // Proofs and Watches (Phase 2): each panel capsule calls only its own area, found by sender; folders only from the picker.
   const panelOf = (event: Electron.IpcMainInvokeEvent): string | null => { const id = capsules?.idForSender(event.sender); return (id && capsules?.view(id)?.panel) || null; };
   ipcMain.handle(DESKTOP_CHANNELS.capsuleOpenPanel, async (_event, panel: unknown) => {
-    if (!capsules || (panel !== 'spells' && panel !== 'proofs' && panel !== 'watches')) return null;
-    try { return await capsules.openPanel(panel); } catch (err) { hostLog(`panel capsule: ${(err as Error).message}`); return null; }
+    if (!capsules || !['spells', 'proofs', 'watches', 'multiverse', 'decisions'].includes(String(panel))) return null;
+    try { return await capsules.openPanel(panel as 'spells'); } catch (err) { hostLog(`panel capsule: ${(err as Error).message}`); return null; }
   });
   ipcMain.handle(DESKTOP_CHANNELS.panelCall, async (event, area: unknown, action: unknown, args: unknown) => {
     // Fusion links are shown (and unlinked) in an app capsule; proofs and watches only in their own panel capsule.
     const fromAppCapsule = (() => { const id = capsules?.idForSender(event.sender); return Boolean(id && capsules?.view(id)?.appId); })();
-    if (!session || !((area === 'proofs' || area === 'watches') ? panelOf(event) === area : area === 'fusion' && fromAppCapsule)) throw new Error('only that panel can do this');
+    if (!session || !((area === 'proofs' || area === 'watches' || area === 'multiverse' || area === 'decisions') ? panelOf(event) === area : area === 'fusion' && fromAppCapsule)) throw new Error('only that panel can do this');
     const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
     if (a.folder !== undefined && (typeof a.folder !== 'string' || !pickedSpellFolders.has(path.resolve(a.folder).toLowerCase()))) throw new Error('pick the folder with the folder button');
     return session.panelCall(area, String(action ?? ''), a);

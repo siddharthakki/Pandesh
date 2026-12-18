@@ -30,6 +30,7 @@ import { registerPersonalAppRoutes } from './personalAppRoutes';
 import { registerSpellRoutes } from './spellRoutes';
 import { registerProofRoutes } from './proofRoutes';
 import { registerWatchRoutes } from './watchRoutes';
+import { registerPhase3Routes } from './phase3Routes';
 import { registerToolHubRoutes } from './toolHubRoutes';
 import { registerModelSelectionRoutes, modelSelectionFor } from './modelSelectionRoutes';
 import { registerSecondBrainRoutes } from './secondBrainRoutes';
@@ -637,6 +638,7 @@ export function buildRouter(
   registerSpellRoutes(router, { dataDir: bridge?.dataDir ?? null });
   registerProofRoutes(router, { dataDir: bridge?.dataDir ?? null });
   registerWatchRoutes(router, { dataDir: bridge?.dataDir ?? null });
+  registerPhase3Routes(router, { dataDir: bridge?.dataDir ?? null });
   // --- Tools, Skills & MCP hub (core/api/toolHubRoutes.ts) ---
   registerToolHubRoutes(router, { registry: capabilities, connectors, dataDir: bridge?.dataDir ?? null });
   // The one model selection service (core/runtime/modelSelection.ts): voice, header, tray, chat, Settings all call it.

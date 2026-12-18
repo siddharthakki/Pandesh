@@ -86,6 +86,9 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   'cast_spell',
   // Fusion: a link replaces the rows of the table it feeds (it asks first).
   'connect_apps',
+  // Multiverse: applying or undoing a chosen alternative moves files (both ask first).
+  'commit_alternative',
+  'rollback_alternative',
   // A declined rename or an app that did not start is a refused action, not a conversation.
   'move_file',
   'copy_file',

@@ -65,6 +65,10 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0b0f14}
 .proof-verified{border-color:#2f855a}
 .proof-mismatch,.proof-unreadable{border-color:#c05621}
 .proof-stale{border-color:#b7791f}
+.mv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.mv-branch{border:1px solid rgba(45,212,191,.3);border-radius:10px;padding:8px 10px;background:#0e141b}
+.mv-branch.chosen{border-color:#2dd4bf;box-shadow:0 0 14px rgba(45,212,191,.3)}
+.mv-tree{list-style:none;margin:4px 0;padding:0;font:12px Consolas,monospace;color:#c9d6e3;max-height:220px;overflow:auto}
 .papp-error{color:#ff8f85}
 .papp-notice{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;margin-bottom:10px;border-radius:8px;font-size:13px}
 .papp-notice.info{background:#10222f;border:1px solid #1f4a66;color:#bfe6ff}

@@ -3963,11 +3963,29 @@ export class DesktopSession {
    * the host's own folder picker (main.ts). A refused activation or a halted run is a plain result for the page to show.
    */
   /** Proofs and Watches from their panel capsules: fixed actions, ids checked here; folders come only from the host picker. */
-  async panelCall(area: 'proofs' | 'watches' | 'fusion', action: string, args: Record<string, unknown>): Promise<unknown> {
+  async panelCall(area: 'proofs' | 'watches' | 'fusion' | 'multiverse' | 'decisions', action: string, args: Record<string, unknown>): Promise<unknown> {
     const c = this.requireClient();
     const enc = (s: string) => encodeURIComponent(s);
     const id = typeof args.id === 'string' && /^(?:proof|watch)_[a-z0-9-]{1,40}$/.test(args.id) ? args.id : null;
     try {
+      if (area === 'multiverse') {
+        if (action === 'list') return await c.panelRequest('multiverse', '');
+        const mv = typeof args.id === 'string' && /^mv_[a-z0-9-]{1,40}$/.test(args.id) ? args.id : null;
+        if (!mv) throw new Error('not a preview id');
+        if (action === 'get') return await c.panelRequest('multiverse', `/${enc(mv)}`);
+        if (action === 'commit') return await c.panelRequest('multiverse', `/${enc(mv)}/commit`, { branch: String(args.branch ?? '') });
+        if (action === 'rollback') return await c.panelRequest('multiverse', `/${enc(mv)}/rollback`, {});
+        throw new Error('unknown action');
+      }
+      if (area === 'decisions') {
+        if (action === 'list') return await c.panelRequest('decisions', typeof args.q === 'string' && args.q.trim() ? `?q=${enc(args.q.trim().slice(0, 200))}` : '');
+        const dec = typeof args.id === 'string' && /^dec_[a-z0-9-]{1,40}$/.test(args.id) ? args.id : null;
+        if (!dec) throw new Error('not a decision id');
+        if (action === 'exclude') return await c.panelRequest('decisions', `/${enc(dec)}/excluded`, { excluded: args.excluded === true });
+        if (action === 'correct') return await c.panelRequest('decisions', `/${enc(dec)}/correct`, { chose: args.chose, why: args.why });
+        if (action === 'delete') return await c.panelRequest('decisions', `/${enc(dec)}`, undefined, 'DELETE');
+        throw new Error('unknown action');
+      }
       if (area === 'fusion') {
         if (action === 'list') return await c.panelRequest('fusion', '/links');
         if (action === 'unlink' && typeof args.id === 'string' && /^link_[a-z0-9-]{1,40}$/.test(args.id)) return await c.panelRequest('fusion', `/links/${enc(args.id)}`, undefined, 'DELETE');

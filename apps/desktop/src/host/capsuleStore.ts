@@ -11,7 +11,7 @@ import type { SelectionRef } from '../../../../core/shared/selectionRef';
 import { parseSelection } from './wandCapture';
 
 export type CapsuleMode = 'open' | 'pill';
-export const CAPSULE_PANELS = ['spells', 'proofs', 'watches'] as const;
+export const CAPSULE_PANELS = ['spells', 'proofs', 'watches', 'multiverse', 'decisions'] as const;
 export type CapsulePanel = typeof CAPSULE_PANELS[number];
 
 export interface CapsuleRecord {

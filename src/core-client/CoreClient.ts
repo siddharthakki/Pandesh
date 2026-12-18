@@ -1380,7 +1380,7 @@ export class CoreClient {
   /** Spell Forge, owner side (core/api/spellRoutes.ts). */
   async spellRequest(pathPart: string, body?: Record<string, unknown>): Promise<unknown> { return this.requestAsHost(`/v1/spells${pathPart}`, body ? { method: 'POST', body } : {}); }
   /** Proof Vision and watches, owner side (core/api/proofRoutes.ts, watchRoutes.ts). */
-  async panelRequest(area: 'proofs' | 'watches' | 'fusion', pathPart: string, body?: Record<string, unknown>, method: 'POST' | 'PUT' | 'DELETE' = 'POST'): Promise<unknown> { return this.requestAsHost(`/v1/${area}${pathPart}`, body ? { method, body } : method === 'DELETE' ? { method } : {}); }
+  async panelRequest(area: 'proofs' | 'watches' | 'fusion' | 'multiverse' | 'decisions', pathPart: string, body?: Record<string, unknown>, method: 'POST' | 'PUT' | 'DELETE' = 'POST'): Promise<unknown> { return this.requestAsHost(`/v1/${area}${pathPart}`, body ? { method, body } : method === 'DELETE' ? { method } : {}); }
   async appDelete(id: string): Promise<unknown> { return this.requestAsHost(`/v1/apps/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
   async skillsCatalog(): Promise<unknown> { return this.requestAsHost('/v1/skills/catalog'); }
   async skillInspect(id: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/item/${encodeURIComponent(id)}/inspect`); }
