@@ -8,6 +8,7 @@
  *
  * Core never runs the scene function. It only checks that the text is a function body the engine can parse.
  */
+import { engineAwareChat } from './inference/engineChat';
 import * as fs from 'node:fs';
 import { checkSceneCode } from '../shared/workshop/scenePage';
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
@@ -109,7 +110,7 @@ export async function writeSceneCode(description: string, options: SceneWriterOp
     options.onStage?.(attempt === 1 ? `${feedback ? 'Correcting' : 'Writing'} the scene with ${options.model} on this PC` : `Asking ${options.model} again: ${last.slice(0, 80)}`);
     let raw = '';
     try {
-      const res = await fetcher(`${root}/api/chat`, {
+      const res = await engineAwareChat(fetcher, `${root}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 600_000),
