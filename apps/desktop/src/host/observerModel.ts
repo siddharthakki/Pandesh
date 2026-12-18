@@ -84,7 +84,10 @@ export function observe(state: ObserverState, s: ObserverSample): ObserverState 
   if (quiet !== next.quiet) {
     next = { ...next, quiet, events: pushCapped(next.events, { at: s.at, kind: quiet ? 'quiet_started' : 'quiet_ended', app: s.app, detail: quiet ? (s.fullscreen ? 'fullscreen app' : 'Windows: do not disturb') : 'notifications allowed again' }, MAX_EVENTS) };
   }
-  if (away || !s.app) return next;
+  if (away) return next;
+  // An ignored foreground window (Pandesh itself, the desktop) ends the open session, so its time is not counted to the
+  // previous app (ChatGPT review of #329, Room #476).
+  if (!s.app) return closeCurrent(next, s.at);
   const title = keptTitle(s.app, s.title);
   const c = next.current;
   if (c && c.app === s.app && c.title === title) return { ...next, current: { ...c, end: s.at } };
@@ -114,7 +117,6 @@ export function parseObserverState(raw: unknown): ObserverState {
   const out = emptyObserverState();
   if (!raw || typeof raw !== 'object') return out;
   const r = raw as Record<string, unknown>;
-  out.paused = r.paused === true;
   const okSession = (x: any): x is ObserverSession => x && typeof x.app === 'string' && typeof x.title === 'string' && Number.isFinite(x.start) && Number.isFinite(x.end);
   const okEvent = (x: any): x is ObserverEvent => x && typeof x.kind === 'string' && typeof x.detail === 'string' && Number.isFinite(x.at);
   if (Array.isArray(r.sessions)) out.sessions = r.sessions.filter(okSession).slice(-MAX_SESSIONS);

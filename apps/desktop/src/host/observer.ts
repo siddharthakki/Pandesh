@@ -12,6 +12,22 @@ import * as path from 'node:path';
 import { appTotals, emptyObserverState, observe, parseObserverState, type ObserverSample, type ObserverState } from './observerModel';
 
 const FILE = 'observations.json';
+/** The on/off decision, kept apart from what was observed (so a wipe never changes it). Missing or unreadable: off. */
+const SETTINGS = 'observer-settings.json';
+
+/** Writes `data` to `file` through a temp file and a rename; the temp file never stays behind. */
+function writeAtomic(file: string, data: string): void {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try { fs.writeFileSync(tmp, data, 'utf8'); fs.renameSync(tmp, file); } finally { try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ } }
+}
+
+/** Whether the observer is on for this profile (ChatGPT review of #329: a new or unreadable profile starts off). */
+export function readObserverEnabled(dataDir: string): boolean {
+  try { return (JSON.parse(fs.readFileSync(path.join(dataDir, SETTINGS), 'utf8')) as { enabled?: unknown }).enabled === true; } catch { return false; }
+}
+export function writeObserverEnabled(dataDir: string, enabled: boolean): void {
+  writeAtomic(path.join(dataDir, SETTINGS), JSON.stringify({ enabled, decidedAt: new Date().toISOString() }));
+}
 const SAVE_EVERY_MS = 30_000;
 
 const LOOP_PS = String.raw`
@@ -102,7 +118,7 @@ export class DesktopObserver {
   constructor(private readonly deps: ObserverDeps) {
     this.file = path.join(deps.dataDir, FILE);
     this.own = new Set(deps.ownApps.map((a) => a.toLowerCase()));
-    this.state = this.load();
+    this.state = { ...this.load(), paused: !readObserverEnabled(deps.dataDir) };
   }
 
   private now(): number { return this.deps.now?.() ?? Date.now(); }
@@ -111,15 +127,15 @@ export class DesktopObserver {
     try { return parseObserverState(JSON.parse(fs.readFileSync(this.file, 'utf8'))); } catch { return emptyObserverState(); }
   }
 
-  private save(): void {
-    if (!this.dirty) return;
-    const { paused, sessions, events } = this.state;
-    const tmp = `${this.file}.${process.pid}.tmp`;
+  /** Writes what is kept; false (and logged) when it could not. */
+  private save(): boolean {
+    if (!this.dirty) return true;
+    const { sessions, events } = this.state;
     try {
-      fs.writeFileSync(tmp, JSON.stringify({ paused, sessions, events }), 'utf8');
-      fs.renameSync(tmp, this.file);
+      writeAtomic(this.file, JSON.stringify({ sessions, events }));
       this.dirty = false;
-    } catch (err) { this.deps.log(`observer: could not save (${(err as Error).message})`); }
+      return true;
+    } catch (err) { this.deps.log(`observer: could not save (${(err as Error).message})`); return false; }
   }
 
   /** Starts seeing (unless the owner paused it). Idempotent. */
@@ -194,20 +210,32 @@ export class DesktopObserver {
     };
   }
 
-  setPaused(paused: boolean): ObserverView {
+  /** Pause (off) or resume (on). The decision is saved first; if it cannot be saved, nothing changes and the panel is told. */
+  setPaused(paused: boolean): ObserverView & { saved: boolean } {
+    try { writeObserverEnabled(this.deps.dataDir, !paused); } catch (err) {
+      this.deps.log(`observer: could not save the on/off decision (${(err as Error).message})`);
+      return { ...this.view(), saved: false };
+    }
     if (paused) { this.stop(); this.state = { ...this.state, paused: true, current: null }; }
-    else { this.state = { ...this.state, paused: false }; }
-    this.dirty = true; this.save();
-    if (!paused) this.start();
-    return this.view();
+    else { this.state = { ...this.state, paused: false }; this.start(); }
+    return { ...this.view(), saved: true };
   }
 
-  /** Deletes everything kept and verifies the file holds nothing afterwards. The pause setting stays. */
-  wipe(): ObserverView & { wiped: boolean } {
+  /**
+   * Deletes everything kept: the store and any temp copy of it, then checks the raw files (a read error is not success).
+   * The on/off decision stays. While on, new observations can appear right away; the panel says so.
+   */
+  wipe(): ObserverView & { wiped: boolean; stillOn: boolean } {
     this.state = { ...emptyObserverState(), paused: this.state.paused };
-    this.dirty = true; this.save();
-    const check = this.load();
-    return { ...this.view(), wiped: check.sessions.length === 0 && check.events.length === 0 };
+    this.dirty = false;
+    const dir = path.dirname(this.file); const base = path.basename(this.file);
+    let ok = true;
+    try {
+      fs.rmSync(this.file, { force: true });
+      for (const n of fs.readdirSync(dir)) if (n.startsWith(`${base}.`) && n.endsWith('.tmp')) fs.rmSync(path.join(dir, n), { force: true });
+      ok = !fs.existsSync(this.file) && !fs.readdirSync(dir).some((n) => n.startsWith(`${base}.`) && n.endsWith('.tmp'));
+    } catch (err) { this.deps.log(`observer: wipe failed (${(err as Error).message})`); ok = false; }
+    return { ...this.view(), wiped: ok, stillOn: !this.state.paused };
   }
 
   /** The panel's calls (host IPC, only from the "What I see" panel capsule). */
