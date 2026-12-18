@@ -108,3 +108,25 @@ describe('Pandesh Sees: the host observer', () => {
     expect(fs.readdirSync(dir).sort()).toEqual(['observer-settings.json']); // nothing observed was written after the wipe
   });
 });
+
+describe('Pandesh Sees slice 2: the host shows admitted suggestions', () => {
+  it('an error window becomes one notification (no title in it); none while fullscreen; feedback is kept', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-observer-s2-'));
+    try {
+      let t = new Date(2026, 11, 18, 10, 0, 0).getTime();
+      const shown: Array<{ id: string; text: string; whyNow: string }> = [];
+      const loop = Object.assign(new EventEmitter(), { stdout: Object.assign(new EventEmitter(), { setEncoding: () => undefined }), kill: () => true, killed: false });
+      const o = new DesktopObserver({ dataDir: dir, log: () => undefined, idleSeconds: () => 0, ownApps: ['Pandesh'], now: () => t, spawnLoop: () => loop as never, notify: (x) => shown.push(x) });
+      o.call('pause', { paused: false });
+      const line = (app: string, title: string, fullscreen = false) => loop.stdout.emit('data', `${JSON.stringify({ pid: 3, app, title, fullscreen, notifyState: 5 })}\n`);
+      line('game', 'Crash report: failed', true); // fullscreen: quiet, no suggestion
+      t += 5000; line('setup', 'Installation failed: D:\\private\\plan.docx');
+      t += 5000; line('setup', 'Installation failed: D:\\private\\plan.docx');
+      expect(shown).toHaveLength(1);
+      expect(JSON.stringify(shown)).not.toContain('private');
+      const v = o.call('feedback', { id: shown[0]!.id, useful: false }) as { suggestions: Array<{ feedback?: string }> };
+      expect(v.suggestions[0]!.feedback).toBe('not_useful');
+      o.dispose();
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});

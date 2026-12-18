@@ -10,6 +10,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { appTotals, emptyObserverState, observe, parseObserverState, type ObserverSample, type ObserverState } from './observerModel';
+import { admit, candidates, emptySuggestState, feedback, parseSuggestState, restartKind, stoppedKinds, type Suggestion, type SuggestionKind, type SuggestState } from './observerSuggest';
 
 const FILE = 'observations.json';
 /** The on/off decision, kept apart from what was observed (so a wipe never changes it). Missing or unreadable: off. */
@@ -88,6 +89,10 @@ export interface ObserverDeps {
   /** Starts the sampling loop; replaced in tests. */
   spawnLoop?: (parentPid: number) => ChildProcess;
   now?: () => number;
+  /** Pandesh tasks that need the owner now (for "welcome back"). */
+  waitingCount?: () => number;
+  /** Shows one admitted suggestion (a Windows notification). */
+  notify?: (s: Suggestion) => void;
 }
 
 export interface ObserverView {
@@ -99,6 +104,8 @@ export interface ObserverView {
   today: Array<{ app: string; minutes: number }>;
   events: Array<{ at: number; kind: string; app?: string; detail: string }>;
   kept: { sessions: number; events: number; file: string };
+  suggestions: Suggestion[];
+  stopped: SuggestionKind[];
 }
 
 function defaultSpawn(parentPid: number): ChildProcess {
@@ -108,6 +115,7 @@ function defaultSpawn(parentPid: number): ChildProcess {
 
 export class DesktopObserver {
   private state: ObserverState;
+  private suggest: SuggestState = emptySuggestState();
   private proc: ChildProcess | null = null;
   private buf = '';
   private dirty = false;
@@ -119,6 +127,7 @@ export class DesktopObserver {
     this.file = path.join(deps.dataDir, FILE);
     this.own = new Set(deps.ownApps.map((a) => a.toLowerCase()));
     this.state = { ...this.load(), paused: !readObserverEnabled(deps.dataDir) };
+    try { this.suggest = parseSuggestState((JSON.parse(fs.readFileSync(this.file, 'utf8')) as { suggest?: unknown }).suggest); } catch { /* none kept */ }
   }
 
   private now(): number { return this.deps.now?.() ?? Date.now(); }
@@ -132,7 +141,7 @@ export class DesktopObserver {
     if (!this.dirty) return true;
     const { sessions, events } = this.state;
     try {
-      writeAtomic(this.file, JSON.stringify({ sessions, events }));
+      writeAtomic(this.file, JSON.stringify({ sessions, events, suggest: this.suggest }));
       this.dirty = false;
       return true;
     } catch (err) { this.deps.log(`observer: could not save (${(err as Error).message})`); return false; }
@@ -187,11 +196,20 @@ export class DesktopObserver {
       notifyState: Number.isFinite(Number(raw.notifyState)) ? Number(raw.notifyState) : 5,
       idleSeconds: this.deps.idleSeconds(),
     };
-    const next = observe(this.state, sample);
-    if (next !== this.state) {
-      if (next.sessions !== this.state.sessions || next.events !== this.state.events) this.dirty = true;
+    const prev = this.state;
+    const next = observe(prev, sample);
+    if (next !== prev) {
+      if (next.sessions !== prev.sessions || next.events !== prev.events) this.dirty = true;
       this.state = next;
     }
+    if (next.paused) return;
+    // Slice 2: what this sample made worth suggesting, through the quiet rules.
+    const fresh = next.events !== prev.events ? next.events.filter((e) => e.at === sample.at) : [];
+    const cands = candidates(next, fresh, sample.at, this.deps.waitingCount?.() ?? 0);
+    if (cands.length === 0) return;
+    const { state, show } = admit(this.suggest, next, cands, sample.at);
+    if (state !== this.suggest) { this.suggest = state; this.dirty = true; }
+    for (const s of show) { try { this.deps.notify?.(s); } catch (err) { this.deps.log(`observer: notify failed (${(err as Error).message})`); } }
   }
 
   view(): ObserverView {
@@ -207,6 +225,8 @@ export class DesktopObserver {
       today: appTotals(this.state, midnight.getTime(), now).slice(0, 12).map((t) => ({ app: t.app, minutes: Math.round(t.ms / 60_000) })),
       events: [...this.state.events].reverse().slice(0, 30),
       kept: { sessions: this.state.sessions.length + (c ? 1 : 0), events: this.state.events.length, file: this.file },
+      suggestions: [...this.suggest.recent].reverse().slice(0, 10),
+      stopped: stoppedKinds(this.suggest),
     };
   }
 
@@ -227,6 +247,7 @@ export class DesktopObserver {
    */
   wipe(): ObserverView & { wiped: boolean; stillOn: boolean } {
     this.state = { ...emptyObserverState(), paused: this.state.paused };
+    this.suggest = emptySuggestState();
     this.dirty = false;
     const dir = path.dirname(this.file); const base = path.basename(this.file);
     let ok = true;
@@ -243,6 +264,8 @@ export class DesktopObserver {
     if (action === 'state') return this.view();
     if (action === 'pause') return this.setPaused(args.paused === true);
     if (action === 'wipe') return this.wipe();
+    if (action === 'feedback') { this.suggest = feedback(this.suggest, String(args.id ?? ''), args.useful === true); this.dirty = true; this.save(); return this.view(); }
+    if (action === 'restart') { const k = String(args.kind ?? '') as SuggestionKind; if (['error_help', 'welcome_back', 'long_focus'].includes(k)) { this.suggest = restartKind(this.suggest, k); this.dirty = true; this.save(); } return this.view(); }
     throw new Error(`unknown observer action ${action}`);
   }
 }

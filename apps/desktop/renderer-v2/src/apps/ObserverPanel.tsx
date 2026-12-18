@@ -12,6 +12,8 @@ interface View {
   events: Array<{ at: number; kind: string; app?: string; detail: string }>;
   kept: { sessions: number; events: number; file: string };
   wiped?: boolean; stillOn?: boolean; saved?: boolean;
+  suggestions: Array<{ id: string; kind: string; at: number; text: string; whyNow: string; feedback?: 'useful' | 'not_useful' }>;
+  stopped: string[];
 }
 const KIND: Record<string, string> = { error_seen: 'Error window', quiet_started: 'Quiet started', quiet_ended: 'Quiet ended', away: 'Away', back: 'Back' };
 const hm = (m: number) => (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`);
@@ -47,6 +49,14 @@ export function ObserverPanel() {
               : <button type="button" className="btn small" disabled={!view} onClick={() => setConfirmWipe(true)}>Wipe what I kept</button>}
           </div>
         </div>
+        <h3 className="papp-h">Suggestions</h3>
+        {!view || view.suggestions.length === 0 ? <p className="papp-muted">None yet. Pandesh suggests only at a good moment: never while you are away, in fullscreen or in do not disturb, at most 6 a day.</p> : (
+          <ul className="spell-list">{view.suggestions.map((g) => (
+            <li key={g.id}><strong>{g.text}</strong> <span className="papp-muted">{new Date(g.at).toLocaleTimeString()} · why now: {g.whyNow}</span>{' '}
+              {g.feedback ? <span className="papp-muted">({g.feedback === 'useful' ? 'useful' : 'not useful'})</span> : <><button type="button" className="btn small" onClick={() => { void call('feedback', { id: g.id, useful: true }); }}>Useful</button>{' '}<button type="button" className="btn small" onClick={() => { void call('feedback', { id: g.id, useful: false }); }}>Not useful</button></>}
+            </li>))}</ul>
+        )}
+        {view && view.stopped.length > 0 ? <p className="papp-muted">Stopped after three "not useful": {view.stopped.map((k) => <button key={k} type="button" className="btn small" onClick={() => { void call('restart', { kind: k }); }}>Restart {k.replace('_', ' ')}</button>)}</p> : null}
         <h3 className="papp-h">Today</h3>
         {!view || view.today.length === 0 ? <p className="papp-muted">Nothing yet today.</p> : (
           <ul className="spell-list">{view.today.map((t) => <li key={t.app}><strong>{t.app}</strong> <span className="papp-muted">{hm(t.minutes)}</span></li>)}</ul>
