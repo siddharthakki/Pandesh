@@ -69,6 +69,7 @@ const OPENCODE_BUDGET_MS = 6 * 60_000;
 import { collectHandoffFacts, withheldMemoryInBrief } from './handoffFacts';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
+import { wholePcReadable } from './wholePcRead';
 import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks } from './webArtifactCheck';
 import { expectedOutputFiles, inventedDates, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs } from './taskCompletion';
@@ -2170,6 +2171,9 @@ export class PiAgentEngine implements EngineAdapter {
     function isReadAuthorized(targetPath: string): boolean {
       if (isPathAuthorized(targetPath)) return true;
       for (const root of rememberedReadRoots) if (reallyInside(targetPath, root)) return true;
+      // Owner 2026-12-18: with a local model the whole PC is readable, with or without a folder (wholePcRead.ts lists what
+      // never is). Reading only: writes, moves and runs still use isPathAuthorized and their approval cards.
+      if (!cloudTarget && wholePcReadable(targetPath, process.env, isCredentialFilePath)) return true;
       return false;
     }
 
