@@ -2933,6 +2933,16 @@ export class DesktopSession {
     return this.attachmentStaging.stageFile(sourcePath);
   }
 
+  /** A file for one caller's own send, never in the shared composer list (see AttachmentStaging.stageFileOwned). */
+  stageAttachmentFileOwned(sourcePath: string): StagedForSend {
+    return this.attachmentStaging.stageFileOwned(sourcePath);
+  }
+
+  /** Deletes owned staged copies the caller no longer needs (its capsule closed or its selection was removed). */
+  releaseOwnedAttachments(items: StagedForSend[]): void {
+    this.attachmentStaging.release(items);
+  }
+
   stageAttachmentBytes(name: string, bytes: Uint8Array): StagedAttachmentView {
     return this.attachmentStaging.stageBytes(name, bytes);
   }
@@ -3004,8 +3014,10 @@ export class DesktopSession {
     try {
       return await this.submitTaskCore(text, workerId, voiceTurnId, clientOrigin, staged);
     } catch (err) {
-      // Nothing was sent: the person's files go back to the composer instead of being lost.
-      this.attachmentStaging.restore(staged);
+      // Nothing was sent: the person's files go back to the composer instead of being lost. Files the caller passed in
+      // (a capsule's own selection) stay with that caller: putting them in the shared list would hand them to the next
+      // send from any window (ChatGPT review, Room #434).
+      if (!preStaged) this.attachmentStaging.restore(staged);
       throw err;
     }
   }

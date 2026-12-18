@@ -285,7 +285,11 @@ describe('wand: source assertions', () => {
   });
   it('the capsule channel reads no path from the page and is for the calling capsule only', () => {
     expect(main).toMatch(/DESKTOP_CHANNELS\.capsuleStageSelection, capsuleOnly\(\(id\) => \{/);
-    expect(main).toContain('stageSelectionRefs(capsules!.selectionFor(id)');
+    expect(main).toContain('capsuleFiles.stage(id, capsules!.selectionFor(id), (filePath) => session!.stageAttachmentFileOwned(filePath))');
+    // Room #434: the files ride only with the calling capsule's own send, found by sender.
+    expect(main).toContain('const fromCapsule = capsules?.idForSender(event.sender) ?? null;');
+    expect(main).toContain('const ownFiles = capsuleFiles.forSend(fromCapsule);');
+    expect(main).not.toContain('session!.stageAttachmentFile(filePath)');
     expect(main).toMatch(/DESKTOP_CHANNELS\.capsuleRemoveSelection, capsuleOnly\(/);
     expect(main).toContain('ipcMain.handle(DESKTOP_CHANNELS.wandCapture, () => wand.trigger())');
     expect(read('src/preload.ts')).toContain('capsuleStageSelection: (): Promise<unknown>');

@@ -53,7 +53,8 @@ import { DesktopCompanion } from './host/companionWindow';
 import { CapsuleWindows } from './host/capsuleWindows';
 import { CAPSULE_APP_ID, CAPSULE_CONVERSATION_ID } from './host/capsuleStore';
 import { KEY_RE } from '../../../core/shared/appSpec';
-import { WAND_ACCELERATOR, captureSelection, createWand, stageSelectionRefs } from './host/wandCapture';
+import { WAND_ACCELERATOR, captureSelection, createWand } from './host/wandCapture';
+import { CapsuleAttachments } from './host/capsuleAttachments';
 import { planSubmit, readSelectedBy, requestedConversation, SELECTED_BY_FILE, type Workspace } from './host/workspaceRouting';
 import { installGatewayFetchIfEnabled } from '../../../core/runtime/inference/gatewayOllamaCompat';
 
@@ -296,6 +297,8 @@ let tray: JarvisTrayController | undefined;
 let companion: DesktopCompanion | undefined;
 /** Task Capsules: floating chat windows, one per conversation (host/capsuleWindows.ts). */
 let capsules: CapsuleWindows | undefined;
+// Each capsule's wand files, held for that capsule's own send only (ChatGPT review, Room #434).
+const capsuleFiles = new CapsuleAttachments((items) => { try { session?.releaseOwnedAttachments(items); } catch { /* best effort */ } });
 
 /**
  * Magic Wand (host/wandCapture.ts): one capture per press of Alt+Shift+W (or the panda's or the tray's menu item). Nothing is
@@ -660,6 +663,7 @@ async function shutdownAndQuit(intent: CoreShutdownIntent = 'unknown'): Promise<
 
   // 5. Close all BrowserWindows
   try { companion?.destroy(); companion = undefined; } catch {}
+  try { capsuleFiles.dropAll(); } catch {}
   try { capsules?.destroy(); capsules = undefined; } catch {}
   try {
     if (window && !window.isDestroyed()) {
@@ -1307,6 +1311,10 @@ function registerIpc(): void {
     if (plan.kind === 'select') await session.openConversation(plan.conversationId, true);
     if (plan.kind === 'new') await session.newConversation();
     setSelectedBy(workspaceOf(event.sender));
+    // A capsule's own wand files ride only with that capsule's send (looked up by sender, not taken from the page).
+    const fromCapsule = capsules?.idForSender(event.sender) ?? null;
+    const ownFiles = capsuleFiles.forSend(fromCapsule);
+    if (ownFiles && session.isBusy()) throw new Error('Pandesh is busy with another task, so nothing was sent. Your selected files are kept in this capsule: send again when it finishes.');
     // Work is running: the composer stays usable. Stop wording acts now; anything else is persisted and queued.
     if (session.isBusy()) {
       const routed = await session.sendWhileRunning(String(goal ?? ''));
@@ -1320,7 +1328,9 @@ function registerIpc(): void {
       worker ? String(worker) : undefined,
       voiceTurnId ? String(voiceTurnId) : undefined,
       'desktop',
+      ownFiles,
     );
+    if (fromCapsule && ownFiles) capsuleFiles.sent(fromCapsule);
     sendSnapshot();
     return result;
   });
@@ -2439,14 +2449,13 @@ function registerIpc(): void {
   // Attaches the files of the CALLING capsule's own stored selection. No argument is read: the paths are the host's records.
   ipcMain.handle(DESKTOP_CHANNELS.capsuleStageSelection, capsuleOnly((id) => {
     if (!session) throw new Error('desktop session is not started');
-    const result = stageSelectionRefs(capsules!.selectionFor(id), (filePath) => { session!.stageAttachmentFile(filePath); });
-    sendSnapshot();
-    return result;
+    // Held for THIS capsule's next send only; never put in the shared composer staging another window's send would take.
+    return capsuleFiles.stage(id, capsules!.selectionFor(id), (filePath) => session!.stageAttachmentFileOwned(filePath));
   }));
-  ipcMain.handle(DESKTOP_CHANNELS.capsuleRemoveSelection, capsuleOnly((id, refId: unknown) => capsules!.clearSelection(id, typeof refId === 'string' ? refId : undefined)));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleRemoveSelection, capsuleOnly((id, refId: unknown) => { capsuleFiles.drop(id); return capsules!.clearSelection(id, typeof refId === 'string' ? refId : undefined); }));
   ipcMain.handle(DESKTOP_CHANNELS.capsuleMinimize, capsuleOnly((id) => capsules!.minimize(id)));
   ipcMain.handle(DESKTOP_CHANNELS.capsuleExpand, capsuleOnly((id) => capsules!.expand(id)));
-  ipcMain.handle(DESKTOP_CHANNELS.capsuleClose, capsuleOnly((id) => { capsules!.close(id); }));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleClose, capsuleOnly((id) => { capsuleFiles.drop(id); capsules!.close(id); }));
   // Read-only and always for the CALLING capsule's own conversation (looked up by sender; no id is taken from the page).
   ipcMain.handle(DESKTOP_CHANNELS.capsulePendingApproval, capsuleOnly((id) => session?.pendingApprovalFor(capsules!.view(id)?.conversationId ?? null) ?? { pending: false }));
   ipcMain.handle(DESKTOP_CHANNELS.capsuleOpenMain, capsuleOnly(() => showJarvisWindow()));
