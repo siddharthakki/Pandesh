@@ -28,7 +28,7 @@ export interface JarvisTrayHandlers {
   /** Magic Wand from the menu: capture what is selected in the app that was in front. */
   wandCapture?: () => void;
   /** Phase 1/2 panels: Spells, Proofs, Watches (each one capsule). */
-  openPanel?: (panel: 'spells' | 'proofs' | 'watches' | 'multiverse' | 'decisions') => void;
+  openPanel?: (panel: 'spells' | 'proofs' | 'watches' | 'multiverse' | 'decisions' | 'observer') => void;
 }
 
 export interface JarvisTrayState {
@@ -155,6 +155,7 @@ export class JarvisTrayController {
         { label: 'Proofs', click: () => this.handlers.openPanel?.('proofs') },
         { label: 'Multiverse', click: () => this.handlers.openPanel?.('multiverse') },
         { label: 'Decisions', click: () => this.handlers.openPanel?.('decisions') },
+        { label: 'What I see', click: () => this.handlers.openPanel?.('observer') },
       ] : []),
       {
         label: s.mobileServerStatus ? `Mobile Server: ${s.mobileServerStatus}` : 'Mobile Server status: Running (port 3030)',

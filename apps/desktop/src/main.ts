@@ -50,6 +50,7 @@ import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
 import { trustedIpcSender } from './host/ipcSenderGuard';
 import { hasCompanionAvatar, listAvatars, readAvatar, readPortrait } from './host/avatarLibrary';
 import { DesktopCompanion } from './host/companionWindow';
+import { DesktopObserver } from './host/observer';
 import { CapsuleWindows } from './host/capsuleWindows';
 import { CAPSULE_APP_ID, CAPSULE_CONVERSATION_ID } from './host/capsuleStore';
 import { KEY_RE } from '../../../core/shared/appSpec';
@@ -295,6 +296,8 @@ let window: BrowserWindow | undefined;
 let tray: JarvisTrayController | undefined;
 /** The desktop panda (#21): its own transparent window beside the owner's work (host/companionWindow.ts). */
 let companion: DesktopCompanion | undefined;
+/** Pandesh Sees (owner 2026-12-18): the local desktop observer; paused and wiped from its "What I see" panel. */
+let observer: DesktopObserver | undefined;
 /** Task Capsules: floating chat windows, one per conversation (host/capsuleWindows.ts). */
 let capsules: CapsuleWindows | undefined;
 // Each capsule's wand files, held for that capsule's own send only (ChatGPT review, Room #434).
@@ -663,6 +666,7 @@ async function shutdownAndQuit(intent: CoreShutdownIntent = 'unknown'): Promise<
 
   // 5. Close all BrowserWindows
   try { companion?.destroy(); companion = undefined; } catch {}
+  try { observer?.dispose(); observer = undefined; } catch {}
   try { capsuleFiles.dropAll(); } catch {}
   try { capsules?.destroy(); capsules = undefined; } catch {}
   try {
@@ -1115,6 +1119,10 @@ async function createWindow(): Promise<void> {
     sendState: (win, view) => { if (!win.isDestroyed()) win.webContents.send(DESKTOP_CHANNELS.capsuleState, view); },
   });
   void capsules.restoreAll().catch((err) => hostLog(`task capsules did not restore: ${(err as Error).message}`));
+  if (!packageSmokeMode) {
+    observer = new DesktopObserver({ dataDir, log: hostLog, idleSeconds: () => powerMonitor.getSystemIdleTime(), ownApps: [path.parse(process.execPath).name, 'Pandesh', 'electron'] });
+    observer.start();
+  }
   registerWandHotkey();
 
   await startMobileServer();
@@ -2056,11 +2064,13 @@ function registerIpc(): void {
   // Proofs and Watches (Phase 2): each panel capsule calls only its own area, found by sender; folders only from the picker.
   const panelOf = (event: Electron.IpcMainInvokeEvent): string | null => { const id = capsules?.idForSender(event.sender); return (id && capsules?.view(id)?.panel) || null; };
   ipcMain.handle(DESKTOP_CHANNELS.capsuleOpenPanel, async (_event, panel: unknown) => {
-    if (!capsules || !['spells', 'proofs', 'watches', 'multiverse', 'decisions'].includes(String(panel))) return null;
+    if (!capsules || !['spells', 'proofs', 'watches', 'multiverse', 'decisions', 'observer'].includes(String(panel))) return null;
     try { return await capsules.openPanel(panel as 'spells'); } catch (err) { hostLog(`panel capsule: ${(err as Error).message}`); return null; }
   });
   ipcMain.handle(DESKTOP_CHANNELS.panelCall, async (event, area: unknown, action: unknown, args: unknown) => {
     // Fusion links are shown (and unlinked) in an app capsule; proofs and watches only in their own panel capsule.
+    // Pandesh Sees: the host's own observer answers its panel; nothing goes to Core.
+    if (area === 'observer') { if (!observer || panelOf(event) !== 'observer') throw new Error('only that panel can do this'); return observer.call(String(action ?? ''), (args && typeof args === 'object' ? args : {}) as Record<string, unknown>); }
     const fromAppCapsule = (() => { const id = capsules?.idForSender(event.sender); return Boolean(id && capsules?.view(id)?.appId); })();
     if (!session || !((area === 'proofs' || area === 'watches' || area === 'multiverse' || area === 'decisions') ? panelOf(event) === area : area === 'fusion' && fromAppCapsule)) throw new Error('only that panel can do this');
     const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;

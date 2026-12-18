@@ -71,6 +71,7 @@ export function capsuleRole(input: { panel?: string | null; appId?: string | nul
   if (input.panel === 'watches') return { panda: '30', role: 'Watches' };
   if (input.panel === 'multiverse') return { panda: '25', role: 'Multiverse' };
   if (input.panel === 'decisions') return { panda: '28', role: 'Time Machine' };
+  if (input.panel === 'observer') return { panda: '26', role: 'What I see' };
   if (input.appId) return { panda: '30', role: 'App' };
   const counts = new Map<string, { role: CapsuleRole; n: number }>();
   for (const t of input.tools ?? []) for (const [re, role] of ROLE_BY_TOOL) if (re.test(t)) { const c = counts.get(role.panda) ?? { role, n: 0 }; c.n += 1; counts.set(role.panda, c); break; }

@@ -13,6 +13,7 @@ import { SpellsPanel } from '../apps/SpellsPanel';
 import { ProofsPanel } from '../apps/ProofsPanel';
 import { WatchesPanel } from '../apps/WatchesPanel';
 import { MultiversePanel, DecisionsPanel } from '../apps/Phase3Panels';
+import { ObserverPanel } from '../apps/ObserverPanel';
 import { useRuns } from '../runStore';
 import { CAPSULE_STATE_WORD, capsuleRole, capsuleState, capsuleTitle, chipLabel, chipNote, planProgress } from './capsuleModel';
 import { selectionPrefix } from '../../../../../core/shared/selectionRef';
@@ -168,7 +169,7 @@ export function CapsuleApp() {
         </section>
       ) : null}
       <div className="pcap-body">
-        {view.panel === 'spells' ? <SpellsPanel /> : view.panel === 'proofs' ? <ProofsPanel /> : view.panel === 'watches' ? <WatchesPanel /> : view.panel === 'multiverse' ? <MultiversePanel /> : view.panel === 'decisions' ? <DecisionsPanel /> : view.appId ? <PersonalApp appId={view.appId} /> : (
+        {view.panel === 'spells' ? <SpellsPanel /> : view.panel === 'proofs' ? <ProofsPanel /> : view.panel === 'watches' ? <WatchesPanel /> : view.panel === 'multiverse' ? <MultiversePanel /> : view.panel === 'decisions' ? <DecisionsPanel /> : view.panel === 'observer' ? <ObserverPanel /> : view.appId ? <PersonalApp appId={view.appId} /> : (
           <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow openConversationId={view.conversationId} workspace={WORKSPACE}
             onOpenPalette={openMainPalette} onOpenBoard={openMainPalette} aboveComposer={chips} onBeforeSend={beforeSend} onSent={afterSend} />
         )}

@@ -393,9 +393,9 @@ const desktopApi = {
   spellPickFolder: (): Promise<string | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.spellPickFolder),
   /** A role panda's portrait (data URL) for a task window; only lineup ids 21-30. */
   loadPortrait: (id: string): Promise<string | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.loadPortrait, id),
-  capsuleOpenPanel: (panel: 'spells' | 'proofs' | 'watches' | 'multiverse' | 'decisions'): Promise<string | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleOpenPanel, panel),
+  capsuleOpenPanel: (panel: 'spells' | 'proofs' | 'watches' | 'multiverse' | 'decisions' | 'observer'): Promise<string | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleOpenPanel, panel),
   /** Proofs and Watches (owner side): one fixed set of actions per area, checked again by the host. */
-  panelCall: (area: 'proofs' | 'watches' | 'fusion' | 'multiverse' | 'decisions', action: string, args: Record<string, unknown> = {}): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.panelCall, area, action, args),
+  panelCall: (area: 'proofs' | 'watches' | 'fusion' | 'multiverse' | 'decisions' | 'observer', action: string, args: Record<string, unknown> = {}): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.panelCall, area, action, args),
   appsList: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.appsList),
   appGet: (appId: string): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.appGet, appId),
   appUpdateRows: (appId: string, table: string, rows: unknown[], expectedRevision: number): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.appUpdateRows, appId, table, rows, expectedRevision),
