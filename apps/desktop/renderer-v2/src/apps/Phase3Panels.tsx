@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, errorText } from '../bridge';
 
 interface Branch { name: string; errors: string[]; moves: Array<{ from: string; to: string }>; tree: string[]; duplicates: string[][]; problems: string[]; simulated: string[]; checksOk: boolean }
-interface Universe { id: string; title: string; folder: string; createdAt: string; branches: Branch[]; committed: { branch: string; at: string; verified: boolean; rolledBack?: string } | null }
+interface Universe { id: string; title: string; folder: string; createdAt: string; branches: Branch[]; committed: { branch: string; at: string; verified: boolean; rolledBack?: string; rollback?: { state: 'complete' | 'partial'; uncertain: string[] } } | null }
 interface UItem { id: string; title: string; folder: string; createdAt: string; branches: string[]; committed: string | null }
 const when = (iso?: string | null) => { if (!iso) return ''; try { return new Date(iso).toLocaleString(); } catch { return iso; } };
 
@@ -49,7 +49,7 @@ export function MultiversePanel() {
         <h2 className="papp-h">{u.title}</h2>
         {live ? <button type="button" className="btn small" disabled={busy} onClick={() => { void act('rollback'); }}>Roll back “{u.committed!.branch}”</button> : null}
       </div>
-      <p className="papp-muted">{u.folder}{u.committed ? ` · ${u.committed.rolledBack ? `rolled back ${when(u.committed.rolledBack)}` : `committed “${u.committed.branch}” ${when(u.committed.at)}${u.committed.verified ? ', every file read back' : ''}`}` : ''}</p>
+      <p className="papp-muted">{u.folder}{u.committed ? ` · ${u.committed.rolledBack ? `${u.committed.rollback?.state === 'partial' ? `PARTLY rolled back (left: ${u.committed.rollback.uncertain.join('; ')})` : 'rolled back'} ${when(u.committed.rolledBack)}` : `committed “${u.committed.branch}” ${when(u.committed.at)}${u.committed.verified ? ', every file read back' : ''}`}` : ''}</p>
       {msg ? <div className={msg.error ? 'papp-error' : 'papp-state'} role="status">{msg.text}{msg.lines?.length ? <ul>{msg.lines.map((l, i) => <li key={i}>{l}</li>)}</ul> : null}</div> : null}
       <div className="papp-scroll mv-grid">
         {u.branches.map((b) => (

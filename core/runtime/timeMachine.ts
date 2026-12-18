@@ -65,7 +65,8 @@ function proofNow(dataDir: string, id: string): string {
 /** A Multiverse preview's state now, read from its record (P3 scratch run: recall did not know it was committed and rolled back). */
 function universeNow(dataDir: string, id: string): string {
   try {
-    const u = JSON.parse(fs.readFileSync(path.join(dataDir, 'multiverse', `${id}.json`), 'utf8')) as { committed?: { branch: string; at: string; rolledBack?: string; state?: string } | null };
+    const u = JSON.parse(fs.readFileSync(path.join(dataDir, 'multiverse', `${id}.json`), 'utf8')) as { committed?: { branch: string; at: string; rolledBack?: string; state?: string; rollback?: { state: string; uncertain: string[] } } | null };
+    if (u.committed?.rolledBack && u.committed.rollback?.state === 'partial') return `"${u.committed.branch}" committed and only PARTLY rolled back (left: ${u.committed.rollback.uncertain.join('; ')})`;
     if (!u.committed) return 'previewed only, nothing committed';
     if (u.committed.state === 'applying' && !u.committed.rolledBack) return `"${u.committed.branch}" was interrupted while applying: roll it back to recover`;
     return u.committed.rolledBack ? `"${u.committed.branch}" committed ${u.committed.at.slice(0, 16).replace('T', ' ')} and rolled back ${u.committed.rolledBack.slice(0, 16).replace('T', ' ')}` : `"${u.committed.branch}" committed ${u.committed.at.slice(0, 16).replace('T', ' ')} and still applied`;

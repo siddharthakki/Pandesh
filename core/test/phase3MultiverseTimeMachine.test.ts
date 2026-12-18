@@ -176,3 +176,17 @@ describe('ChatGPT review #442 hardening', () => {
     expect(getSpell(data, 'proj')!.runs.at(-1)!.state).toBe('done');
   });
 });
+
+describe('ChatGPT review #444', () => {
+  it('a partial rollback is explicit in the record and in recall', async () => {
+    const u = await previewAlternatives(data, { folder, alternatives: [{ name: 'By file type', spec: BY_TYPE }, { name: 'By project', spec: BY_PROJECT }] });
+    expect((await commitAlternative(data, u.id, 'By project')).ok).toBe(true);
+    fs.appendFileSync(path.join(folder, 'projects', 'beta', 'beta-plan.txt'), 'edited after the commit');
+    const rb = rollbackAlternative(data, u.id);
+    expect(rb.ok).toBe(false);
+    expect(rb.message).toMatch(/PARTIAL, left as they are: beta-plan.txt changed since/);
+    expect(getUniverse(data, u.id)!.committed!.rollback).toMatchObject({ state: 'partial', uncertain: ['beta-plan.txt changed since'] });
+    recordDecision(data, { title: 'organize inbox partial', chose: 'By project', evidence: [{ kind: 'universe', ref: u.id }] }, null);
+    expect(recallDecisions(data, 'organize inbox partial')[0]!.evidenceNow[0]!.now).toMatch(/only PARTLY rolled back/);
+  });
+});

@@ -11,6 +11,7 @@
  * caller's gate says so (foreground use, GPU busy, time budget), and resumes from its checkpoint. It never activates,
  * installs, pushes or touches production.
  */
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { validateSpell, type SpellSpec } from '../shared/spellSpec';
@@ -20,6 +21,8 @@ export interface AcademyCases { train: string[]; holdout: string[]; refuse: stri
 export interface CaseResult { kind: 'train' | 'holdout' | 'refuse'; folder: string; pass: boolean; detail: string; ms: number }
 export interface CandidateResult { name: string; spec: SpellSpec | null; errors: string[]; cases: CaseResult[]; passed: Record<'train' | 'holdout' | 'refuse', number> }
 export interface AcademyReport {
+  /** What this evaluation is of: the baseline spec, every candidate spec and every case file's content (SHA-256). */
+  inputs?: string;
   spellId: string; startedAt: string; finishedAt: string | null; stoppedEarly: string | null;
   baseline: CandidateResult; candidates: CandidateResult[];
   decision: { accepted: string | null; stagedVersion: number | null; reason: string };
@@ -62,14 +65,23 @@ export async function runAcademy(input: {
   const dir = path.join(input.dataDir, 'academy');
   const checkpointFile = path.join(dir, `checkpoint-${input.spellId}.json`);
   fs.mkdirSync(dir, { recursive: true });
-  let report: AcademyReport;
-  try { report = JSON.parse(fs.readFileSync(checkpointFile, 'utf8')) as AcademyReport; } catch {
+  // A resumed evaluation must be of the SAME inputs (ChatGPT review, Room #444): baseline, candidates and case contents.
+  const caseFiles = (dirs: string[]) => dirs.flatMap((d) => { try { return fs.readdirSync(d).sort().map((n) => `${d}|${n}|${crypto.createHash('sha256').update(fs.readFileSync(path.join(d, n))).digest('hex')}`); } catch { return [`${d}|missing`]; } });
+  const fingerprint = (candidateSpecs: unknown[]) => crypto.createHash('sha256').update(JSON.stringify([active.spec, candidateSpecs, caseFiles(input.cases.train), caseFiles(input.cases.holdout), caseFiles(input.cases.refuse)])).digest('hex');
+  let report: AcademyReport | null = null;
+  try {
+    const saved = JSON.parse(fs.readFileSync(checkpointFile, 'utf8')) as AcademyReport;
+    const sameCandidates = input.candidates.length === 0 || JSON.stringify(input.candidates.map((c) => c.name)) === JSON.stringify(saved.candidates.map((c) => c.name));
+    if (sameCandidates && saved.inputs === fingerprint(saved.candidates.map((c) => c.spec))) report = saved;
+  } catch { report = null; }
+  if (!report) {
     report = {
       spellId: input.spellId, startedAt: now().toISOString(), finishedAt: null, stoppedEarly: null,
       baseline: { name: `baseline v${active.version}`, spec: active.spec, errors: [], cases: [], passed: { train: 0, holdout: 0, refuse: 0 } },
       candidates: input.candidates.map((c) => { const v = validateSpell(c.spec); return { name: c.name, spec: v.ok ? { ...v.value, id: input.spellId } : null, errors: v.ok ? [] : v.errors, cases: [], passed: { train: 0, holdout: 0, refuse: 0 } }; }),
       decision: { accepted: null, stagedVersion: null, reason: '' },
     };
+    report.inputs = fingerprint(report.candidates.map((c) => c.spec));
   }
   report.stoppedEarly = null;
   const all: ReadonlyArray<readonly [CaseResult['kind'], string]> = [...input.cases.train.map((f) => ['train', f] as const), ...input.cases.holdout.map((f) => ['holdout', f] as const), ...input.cases.refuse.map((f) => ['refuse', f] as const)];

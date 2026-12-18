@@ -68,3 +68,15 @@ describe('Academy', () => {
     expect(() => assertScratch('D:\\PandeshP0Dev\\profile')).not.toThrow();
   });
 });
+
+describe('Academy checkpoint is bound to its inputs (ChatGPT review #444)', () => {
+  it('a resume with changed case files starts over instead of mixing results', async () => {
+    const c = cases();
+    let calls = 0;
+    const first = await runAcademy({ dataDir, spellId: 'inv', candidates: [{ name: 'both', spec: BOTH }], cases: c, scratchRoot: root, gate: () => (++calls > 2 ? 'stop' : null) });
+    expect(first.baseline.cases).toHaveLength(2);
+    fs.writeFileSync(path.join(c.holdout[0]!, 'n2.txt'), oldInv('Changed', '2026-01-01'));
+    const again = await runAcademy({ dataDir, spellId: 'inv', candidates: [{ name: 'both', spec: BOTH }], cases: c, scratchRoot: root, gate: () => 'stop' });
+    expect(again.baseline.cases).toHaveLength(0); // the old partial results were not reused
+  });
+});

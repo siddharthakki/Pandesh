@@ -35,7 +35,7 @@ export interface Universe {
   id: string; title: string; folder: string; createdAt: string;
   snapshot: Record<string, { size: number; sha256: string }>;
   branches: BranchPreview[];
-  committed: { branch: string; at: string; journal: Array<{ from: string; to: string; sha256: string }>; verified: boolean; state?: 'applying' | 'applied'; rolledBack?: string; rollbackSkipped?: string[] } | null;
+  committed: { branch: string; at: string; journal: Array<{ from: string; to: string; sha256: string }>; verified: boolean; state?: 'applying' | 'applied'; rolledBack?: string; rollbackSkipped?: string[]; rollback?: { state: 'complete' | 'partial'; restored: string[]; neverMoved: string[]; uncertain: string[] } } | null;
 }
 
 const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex');
@@ -122,6 +122,9 @@ export async function commitAlternative(dataDir: string, id: string, branchName:
   const plan = await planSpell(b.spec, u.folder, u.folder);
   if (!plan.ok) return { ok: false, message: `the plan no longer holds: ${plan.problems.join('; ')}` };
   // The approval was for exactly the previewed moves (ChatGPT review, Room #442): a different plan is refused.
+  // Every planned move must be of the exact file the owner saw in the preview (same name and content as the snapshot).
+  const notAsSeen = plan.ops.filter((o) => u.snapshot[path.basename(o.source)]?.sha256 !== o.sha256).map((o) => path.basename(o.source));
+  if (notAsSeen.length) return { ok: false, message: 'a file changed between the check and the move plan; nothing was done. Preview again.', conflicts: notAsSeen.map((n) => `${n} changed`) };
   const planned = plan.ops.map((o) => `${path.basename(o.source)}>${path.relative(u.folder, o.destination).replace(/\\/g, '/')}`).sort().join('\n');
   const shown = b.moves.map((m) => `${m.from}>${m.to}`).sort().join('\n');
   if (planned !== shown) return { ok: false, message: 'the moves would differ from the preview you approved; nothing was done. Preview again.' };
@@ -135,22 +138,29 @@ export async function commitAlternative(dataDir: string, id: string, branchName:
 }
 
 /** Undoes a commit for every file that is still exactly as the commit left it. */
-export function rollbackAlternative(dataDir: string, id: string, now = new Date()): { ok: boolean; message: string; restored: number; skipped: string[] } {
+export function rollbackAlternative(dataDir: string, id: string, now = new Date()): { ok: boolean; message: string; restored: number; skipped: string[]; neverMoved: string[] } {
   const u = getUniverse(dataDir, id);
-  if (!u?.committed || u.committed.rolledBack) return { ok: false, message: 'nothing to roll back', restored: 0, skipped: [] };
-  let restored = 0; const skipped: string[] = [];
+  if (!u?.committed || u.committed.rolledBack) return { ok: false, message: 'nothing to roll back', restored: 0, skipped: [], neverMoved: [] };
+  // Each journaled move is classified (ChatGPT review, Room #444): applied (put back), never moved (an interrupted commit
+  // stopped before it), or uncertain (changed or gone since, left and named). A partial rollback says so.
+  let restored = 0; const skipped: string[] = []; const neverMoved: string[] = []; const restoredNames: string[] = [];
   for (const j of [...u.committed.journal].reverse()) {
-    let h = ''; try { h = sha(fs.readFileSync(j.to)); } catch { if (!fs.existsSync(j.from)) skipped.push(`${path.basename(j.to)} is gone`); continue; } // not moved yet (an interrupted commit): nothing to put back
+    let h = ''; try { h = sha(fs.readFileSync(j.to)); } catch {
+      let atSource = ''; try { atSource = sha(fs.readFileSync(j.from)); } catch { atSource = ''; }
+      if (atSource === j.sha256) neverMoved.push(path.basename(j.from)); else skipped.push(`${path.basename(j.to)} is gone`);
+      continue;
+    }
     if (h !== j.sha256) { skipped.push(`${path.basename(j.to)} changed since`); continue; }
     if (fs.existsSync(j.from)) { skipped.push(`${path.basename(j.from)} exists again`); continue; }
-    fs.renameSync(j.to, j.from); restored += 1;
+    fs.renameSync(j.to, j.from); restored += 1; restoredNames.push(path.basename(j.from));
     // Remove folders the commit made that are now empty.
     let d = path.dirname(j.to);
     while (d.length > u.folder.length && path.resolve(d) !== path.resolve(u.folder)) { try { fs.rmdirSync(d); } catch { break; } d = path.dirname(d); }
   }
   u.committed.rolledBack = now.toISOString(); u.committed.rollbackSkipped = skipped;
+  u.committed.rollback = { state: skipped.length ? 'partial' : 'complete', restored: restoredNames, neverMoved, uncertain: skipped };
   save(dataDir, u);
-  return { ok: skipped.length === 0, message: `${restored} file(s) put back${skipped.length ? `; left: ${skipped.join('; ')}` : ''}`, restored, skipped };
+  return { ok: skipped.length === 0, message: `${restored} file(s) put back${neverMoved.length ? `; ${neverMoved.length} were never moved` : ''}${skipped.length ? `; PARTIAL, left as they are: ${skipped.join('; ')}` : ''}`, restored, skipped, neverMoved };
 }
 
 /** After a commit (the owner's click or an approved tool call) the choice is remembered as a decision with the preview as evidence. */
