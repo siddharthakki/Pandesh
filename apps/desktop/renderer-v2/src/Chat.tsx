@@ -256,7 +256,11 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     if (followsSelection(snapshot.selectedBy, workspace, own !== undefined)) setOwn(snapshot.selectedConversationId ?? null);
   }, [snapshot?.selectedConversationId, snapshot?.selectedBy]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (own !== undefined) { try { localStorage.setItem(ownKey, own ?? ''); } catch { /* ignore */ } } }, [own]); // eslint-disable-line react-hooks/exhaustive-deps
-  const convId = openConversationId ?? (own === undefined ? snapshot?.selectedConversationId ?? null : own);
+  // A capsule without a conversation yet is a NEW chat (the wand's "new distinct task"), never whatever chat another window
+  // selected: its first send asks the host for a new conversation, which it then adopts (P1 scratch run: a fresh wand
+  // capsule appended to an older capsule's chat).
+  const capsule = workspace.startsWith('capsule:');
+  const convId = openConversationId ?? (own === undefined ? (capsule ? null : snapshot?.selectedConversationId ?? null) : own);
   type Notice = { text: string; error?: boolean };
   const pendingUser = visibleIn(pendingUserS, convId);
   const setPendingUser = (v: string | null) => setPendingUserS(v == null ? null : { value: v, convId });

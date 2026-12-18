@@ -339,6 +339,13 @@ describe('P1 scratch run fixes', () => {
   });
 });
 
+describe('a capsule without a conversation starts a new chat', () => {
+  it('never falls back to the chat another window selected', () => {
+    const chat = fs.readFileSync(path.join(__dirname, '..', 'renderer-v2', 'src', 'Chat.tsx'), 'utf8');
+    expect(chat).toContain("const convId = openConversationId ?? (own === undefined ? (capsule ? null : snapshot?.selectedConversationId ?? null) : own);");
+  });
+});
+
 describe('Spells capsule (Spell Forge)', () => {
   it('keeps at most one Spells capsule, never with a conversation or an app', () => {
     const parsed = parseCapsules({ capsules: [
