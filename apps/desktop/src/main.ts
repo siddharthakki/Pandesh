@@ -2421,7 +2421,12 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.capsuleOpen, async (_event, conversationId: unknown) => {
     if (!capsules) return null;
     if (conversationId !== null && (typeof conversationId !== 'string' || !CAPSULE_CONVERSATION_ID.test(conversationId))) return null;
-    try { return await capsules.open(conversationId); } catch (err) { hostLog(`task capsule: ${(err as Error).message}`); return null; }
+    // An existing chat brings its own title (P1 scratch run: it showed a bare "Chat").
+    let title: string | undefined;
+    if (conversationId && session) {
+      try { const c = (await session.listConversations(true)).find((x) => x.id === conversationId); title = (c?.title || c?.preview || '').replace(/\s+/g, ' ').trim().slice(0, 60) || undefined; } catch { /* untitled */ }
+    }
+    try { return await capsules.open(conversationId, title); } catch (err) { hostLog(`task capsule: ${(err as Error).message}`); return null; }
   });
   const capsuleOnly = <T,>(fn: (id: string, ...args: any[]) => T) => (event: Electron.IpcMainInvokeEvent, ...args: any[]): T | null => {
     const id = capsules?.idForSender(event.sender);

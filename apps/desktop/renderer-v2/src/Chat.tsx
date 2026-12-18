@@ -301,7 +301,9 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
 
   // Open the conversation the user picked so the next send goes there.
   useEffect(() => {
-    if (openConversationId) void api.openConversation(openConversationId, true).then(() => refresh()).catch((err) => setNotice({ text: errorText(err), error: true }));
+    // A capsule never selects on mount or when it is expanded (ChatGPT review, Room #430: selecting drops a pending prompt and
+    // moves the shared selection). It only reads its transcript; the host selects its conversation when it sends (planSubmit).
+    if (openConversationId && !workspace.startsWith('capsule:')) void api.openConversation(openConversationId, true).then(() => refresh()).catch((err) => setNotice({ text: errorText(err), error: true }));
   }, [openConversationId]);
 
   const loadTranscript = async (id: string | null) => {

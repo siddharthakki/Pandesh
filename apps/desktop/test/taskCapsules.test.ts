@@ -329,3 +329,12 @@ describe('task capsules: a read-only approval state, no select-on-focus', () => 
     expect(src).not.toMatch(/capsule(Minimize|Expand)[^;]*openConversation/);
   });
 });
+
+describe('P1 scratch run fixes', () => {
+  it('a capsule chat never selects its conversation on mount or expand; an existing chat opens with its title', () => {
+    const chat = fs.readFileSync(path.join(__dirname, '..', 'renderer-v2', 'src', 'Chat.tsx'), 'utf8');
+    expect(chat).toContain("if (openConversationId && !workspace.startsWith('capsule:')) void api.openConversation(openConversationId, true)");
+    const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');
+    expect(main).toContain('try { return await capsules.open(conversationId, title); }');
+  });
+});
