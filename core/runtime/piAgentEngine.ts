@@ -7658,10 +7658,22 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     };
     // Build 248 review: after the step ceiling no tool runs, whoever calls it (the model loop, Core's own completeness
     // reads, the recovery paths after the loop).
+    // Live acceptance L34 (Build 335): a batch of 6 write_file calls kept starting up to ~50 ms after the owner's cancel. The
+    // cancel is read at the moment each call is about to start: the abort signal, or the attempt's durable cancelRequestedAt
+    // (which lands before the signal reaches this turn). Checked in beforeToolCall and again in the wrapper below, so every
+    // call of a batch is covered, whoever starts it.
+    const cancelRequestedNow = (): boolean => {
+      if (signal?.aborted) return true;
+      try { return Boolean(getAttempt(db, attemptId).cancelRequestedAt); } catch { return false; }
+    };
     for (const tool of tools) {
       const run = tool?.execute;
       if (typeof run !== 'function') continue;
       tool.execute = async (...args: unknown[]) => {
+        if (cancelRequestedNow()) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_cancel_requested', { tool: tool.name, stage: 'execute' }, actor);
+          return { content: [{ type: 'text', text: 'Not run: the task was stopped.' }], isError: true, details: { cancelRefused: true } };
+        }
         // The budget is reserved before the tool runs, so parallel calls and Core's own direct calls cannot pass 80.
         if (stepCeiling || toolExecutions >= turnCeilings.toolCalls) {
           enforceStepCeiling();
@@ -7709,6 +7721,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (toolYielded.waitedMs > 50) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'lane_yield_tool', { waitedMs: toolYielded.waitedMs, timedOut: toolYielded.timedOut, reason: 'interactive request active' }, actor);
 
         const toolName = hookCtx.toolCall.name;
+        // A stopped task starts no further tool: no approval card, no journal row, no side effect.
+        if (cancelRequestedNow()) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_cancel_requested', { tool: toolName, stage: 'before' }, actor);
+          return { block: true, reason: 'Not run: the task was stopped.' };
+        }
         const callId = hookCtx.toolCall.id || `${toolName}_${Date.now()}`;
         const args = hookCtx.args || {};
         const guarded = progressGuard.before(toolName, args);
@@ -7929,7 +7946,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
                 actor,
                 // A call cut short by Stop was cancelled, not a failure of the tool. Build 326: only when its result is an error
                 // (a stopped tool reports one); a call that returned success completed, whatever the abort signal says now.
-                status: journalStatusForResult(toolFailed, Boolean(signal?.aborted)),
+                status: journalStatusForResult(toolFailed, Boolean(signal?.aborted) || output?.details?.cancelRefused === true),
                 exitCode: toolFailed ? 1 : 0,
                 // The complete result feeds the tool execution journal that later turns read (P0).
                 result: { text: extractToolResultText(output), details: output?.details },
