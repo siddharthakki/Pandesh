@@ -5369,6 +5369,22 @@ export class DesktopSession {
   }
 
   /**
+   * Read-only: does this conversation have an approval waiting? Used by a task capsule's state chip. Unlike
+   * openConversation/restorePendingApproval it never touches this.pending, the selection, the active attempt or any event.
+   */
+  async pendingApprovalFor(conversationId: string | null): Promise<{ pending: boolean; approvalId?: string; toolName?: string; summary?: string }> {
+    if (!conversationId) return { pending: false };
+    try {
+      const snapshot = await this.requireClient().listCapabilityActions(conversationId);
+      const selected = selectActionableApproval(snapshot.actions);
+      if (!selected) return { pending: false };
+      return { pending: true, approvalId: selected.approvalId, toolName: selected.toolName, summary: toDesktopApprovalCard(selected, conversationId).scope };
+    } catch {
+      return { pending: false };
+    }
+  }
+
+  /**
    * Rehydrates an actionable capability approval across app reloads, Core
    * restarts, and desktop reconnections. Read-only: never creates an attempt or
    * approval. Reconstructs this.pending so inline and host approval resolution

@@ -6,6 +6,7 @@ import { parseCapsules, readCapsules, CAPSULE_FILE } from '../src/host/capsuleSt
 import { readSelectedBy } from '../src/host/workspaceRouting';
 import { followsSelection } from '../renderer-v2/src/chatWorkspace';
 import { capsuleState, capsuleTitle } from '../renderer-v2/src/capsule/capsuleModel';
+import { DesktopSession } from '../src/host/desktopSession';
 
 // A stand-in for Electron: fake windows that record what the host did to them.
 const fake = vi.hoisted(() => {
@@ -256,5 +257,75 @@ describe('task capsules: the state word', () => {
     expect(capsuleTitle('  hello \n  world ')).toBe('hello world');
     expect(capsuleTitle('x'.repeat(100))).toHaveLength(60);
     expect(capsuleTitle(null)).toBe('');
+  });
+});
+
+describe('task capsules: a read-only approval state, no select-on-focus', () => {
+  const action = (o: any = {}) => ({ approvalId: 'appr-1', attemptId: 'att-1', kind: 'mutation', status: 'pending', actionable: true, toolName: 'write_file', arguments: { path: 'a.ts' }, requestedAt: new Date().toISOString(), resolvedAt: null, resolution: null, expectedAttemptRevision: 1, expectedAttemptStatus: 'waiting_for_approval', requestedActionDigest: 'd', frozenContextHash: 'h', revision: 1, presentation: null, outcome: 'pending', invocation: null, ...o });
+
+  it('pendingApprovalFor reports a waiting approval and never changes selection, pending or the active attempt', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-capsule-approval-'));
+    try {
+      const session = new DesktopSession({ productRoot: process.cwd(), dataDir });
+      const internal = session as unknown as { coreState: string; selectedConversationId: string | null; client: unknown; pending: unknown; active: unknown };
+      internal.coreState = 'connected';
+      internal.selectedConversationId = 'conv_other';
+      const asked: string[] = [];
+      let actions: any[] = [action()];
+      internal.client = { listCapabilityActions: vi.fn(async (id: string) => { asked.push(id); return { attemptId: 'att-1', actions }; }) };
+      const before = { selected: internal.selectedConversationId, pending: internal.pending, active: internal.active, snap: JSON.stringify(session.snapshot()) };
+
+      const hit = await session.pendingApprovalFor('conv_mine');
+      expect(hit).toMatchObject({ pending: true, approvalId: 'appr-1', toolName: 'write_file' });
+      expect(typeof hit.summary).toBe('string');
+      expect(asked).toEqual(['conv_mine']);
+      // the host's own state is exactly as it was
+      expect(internal.selectedConversationId).toBe(before.selected);
+      expect(internal.pending).toBe(before.pending); expect(internal.pending).toBeUndefined();
+      expect(internal.active).toBe(before.active);
+      expect(JSON.stringify(session.snapshot())).toBe(before.snap);
+      expect(session.snapshot().awaitingApproval).toBe(false);
+
+      // not actionable, resolved or empty: not pending
+      actions = [action({ actionable: false })]; expect(await session.pendingApprovalFor('conv_mine')).toEqual({ pending: false });
+      actions = [action({ status: 'approved' })]; expect(await session.pendingApprovalFor('conv_mine')).toEqual({ pending: false });
+      actions = []; expect(await session.pendingApprovalFor('conv_mine')).toEqual({ pending: false });
+      // no conversation: no call at all; a failing client reads as not pending
+      asked.length = 0;
+      expect(await session.pendingApprovalFor(null)).toEqual({ pending: false }); expect(asked).toEqual([]);
+      internal.client = { listCapabilityActions: async () => { throw new Error('core down'); } };
+      expect(await session.pendingApprovalFor('conv_mine')).toEqual({ pending: false });
+      expect(internal.pending).toBeUndefined(); expect(internal.selectedConversationId).toBe('conv_other');
+    } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
+  it('the capsule channel is capsule-only and answers for the sender\'s own conversation, never one from the page', () => {
+    const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.ts'), 'utf8');
+    const line = main.split('\n').find((l) => l.includes('DESKTOP_CHANNELS.capsulePendingApproval,'))!;
+    expect(line).toContain('capsuleOnly((id) =>'); // no argument from the page is taken
+    expect(line).toContain('capsules!.view(id)?.conversationId'); // the id the host stored for the sending window
+    expect(line).toContain('session?.pendingApprovalFor(');
+    expect(line).not.toMatch(/\.\.\.args|_event|conversationId: unknown/);
+    expect(main).toMatch(/DESKTOP_CHANNELS\.capsuleOpenMain, capsuleOnly\(\(\) => showJarvisWindow\(\)\)/);
+    // and the preload exposes it without a parameter
+    const preload = fs.readFileSync(path.join(__dirname, '..', 'src', 'preload.ts'), 'utf8');
+    expect(preload).toContain('capsulePendingApproval: (): Promise<unknown> =>');
+  });
+
+  it('CapsuleApp never selects a conversation on focus; only the Open approval click does', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'renderer-v2', 'src', 'capsule', 'CapsuleApp.tsx'), 'utf8');
+    expect(src).not.toMatch(/addEventListener\(\s*['"]focus['"]/);
+    expect(src).not.toMatch(/onFocus/);
+    const calls = src.match(/openConversation\(/g) ?? [];
+    expect(calls).toHaveLength(1);
+    const at = src.indexOf('openConversation(');
+    const fnStart = src.lastIndexOf('const openApproval = () =>', at);
+    expect(fnStart).toBeGreaterThan(-1);
+    expect(at - fnStart).toBeLessThan(250); // inside openApproval
+    expect(src).toMatch(/onClick=\{openApproval\}/);
+    expect(src).toContain('{needsYou && <button');
+    expect(src).toContain('api.capsulePendingApproval');
+    expect(src).toMatch(/setTimeout\(check, 500\)/); expect(src).toMatch(/setInterval\(check, 15_000\)/);
+    expect(src).not.toMatch(/capsule(Minimize|Expand)[^;]*openConversation/);
   });
 });

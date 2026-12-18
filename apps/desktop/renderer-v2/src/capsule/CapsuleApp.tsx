@@ -42,14 +42,33 @@ export function CapsuleApp() {
     })();
   }, [view?.conversationId, snapshot?.selectedConversationId, snapshot?.selectedBy]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Select on focus: this window's conversation becomes the host's selected one again, so its pending approval is restored.
+  // Is an approval waiting in THIS conversation? A read-only host question (the host answers for this window's own
+  // conversation); focus, minimize and expand never select a conversation or touch the host's pending approval.
+  const [needsYou, setNeedsYou] = useState(false);
+  const conversationId = view?.conversationId ?? null;
   useEffect(() => {
-    const onFocus = () => { if (view?.conversationId) void api.openConversation(view.conversationId, true).then(() => refresh()).catch(() => undefined); };
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [view?.conversationId]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!conversationId) { setNeedsYou(false); return; }
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = () => { void api.capsulePendingApproval?.().then((r) => { if (live) setNeedsYou(r?.pending === true); }).catch(() => undefined); };
+    check();
+    const unsubscribe = api.onEvent((e) => {
+      if (e.conversationId !== conversationId) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(check, 500);
+    });
+    const poll = setInterval(check, 15_000);
+    return () => { live = false; unsubscribe(); clearInterval(poll); if (timer) clearTimeout(timer); };
+  }, [conversationId]);
 
-  const kind = capsuleState(snapshot, view?.conversationId ?? null);
+  // The one explicit action that selects the conversation in the host: the owner clicking "Open approval". The main
+  // window then shows the approval in its normal review UI.
+  const openApproval = () => {
+    if (!conversationId) return;
+    void api.openConversation(conversationId, true).then(() => api.capsuleOpenMain?.()).catch(() => undefined);
+  };
+
+  const kind = needsYou ? 'needs' : capsuleState(snapshot, view?.conversationId ?? null);
   const word = CAPSULE_STATE_WORD[kind];
   const title = view?.title || (view?.conversationId ? 'Chat' : 'New chat');
   const pillRef = useRef<HTMLDivElement>(null);
@@ -82,6 +101,7 @@ export function CapsuleApp() {
       <header className="pcap-head">
         <span className="pcap-title">{title}</span>
         <span className="pcap-chip" aria-live="polite"><span className={`pcap-dot ${kind}`} aria-hidden="true" />{word}</span>
+        {needsYou && <button type="button" className="pcap-open" onClick={openApproval}>Open approval</button>}
         <button type="button" aria-label="Minimize to capsule" title="Minimize to capsule" onClick={minimize}>{'–'}</button>
         <button type="button" aria-label="Close (the task keeps going)" title="Close (the task keeps going)" onClick={close}>{'✕'}</button>
       </header>

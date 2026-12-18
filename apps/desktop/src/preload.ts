@@ -381,6 +381,8 @@ const desktopApi = {
   capsuleExpand: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleExpand),
   capsuleClose: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleClose),
   capsuleSetConversation: (conversationId: string | null, title: string): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleSetConversation, conversationId, title),
+  capsulePendingApproval: (): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsulePendingApproval),
+  capsuleOpenMain: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.capsuleOpenMain),
   onCapsuleState: (listener: (view: unknown) => void): (() => void) => {
     const wrapped = (_event: unknown, view: unknown) => listener(view);
     ipcRenderer.on(DESKTOP_CHANNELS.capsuleState, wrapped);

@@ -22,5 +22,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0b0f14}
 .pcap-pill .pcap-word{font:600 10px/1 'Segoe UI',system-ui,sans-serif;letter-spacing:.1em;text-transform:uppercase;color:#9fb3c8;white-space:nowrap}
 .pcap-pill button,.pcap-head button{background:transparent;color:inherit;border:0;border-radius:8px;width:30px;height:30px;font-size:15px;cursor:pointer}
 .pcap-pill button:hover,.pcap-head button:hover{background:rgba(255,255,255,.1)}
+.pcap-head button.pcap-open{width:auto;padding:0 10px;height:26px;font:600 11px 'Segoe UI',system-ui,sans-serif;background:#ffb454;color:#1a1204;border-radius:999px;white-space:nowrap}
+.pcap-head button.pcap-open:hover{background:#ffc47a}
 .pcap-crash{position:fixed;left:0;bottom:0;max-width:300px;font:12px 'Segoe UI',system-ui,sans-serif;color:#fff;background:#3a1212;padding:8px;border-radius:8px}
 `;

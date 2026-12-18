@@ -2370,6 +2370,9 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.capsuleMinimize, capsuleOnly((id) => capsules!.minimize(id)));
   ipcMain.handle(DESKTOP_CHANNELS.capsuleExpand, capsuleOnly((id) => capsules!.expand(id)));
   ipcMain.handle(DESKTOP_CHANNELS.capsuleClose, capsuleOnly((id) => { capsules!.close(id); }));
+  // Read-only and always for the CALLING capsule's own conversation (looked up by sender; no id is taken from the page).
+  ipcMain.handle(DESKTOP_CHANNELS.capsulePendingApproval, capsuleOnly((id) => session?.pendingApprovalFor(capsules!.view(id)?.conversationId ?? null) ?? { pending: false }));
+  ipcMain.handle(DESKTOP_CHANNELS.capsuleOpenMain, capsuleOnly(() => showJarvisWindow()));
   ipcMain.handle(DESKTOP_CHANNELS.capsuleSetConversation, capsuleOnly((id, conversationId: unknown, title: unknown) => capsules!.setConversation(id, typeof conversationId === 'string' ? conversationId : null, typeof title === 'string' ? title : '')));
 }
 

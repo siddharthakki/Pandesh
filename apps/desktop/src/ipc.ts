@@ -277,6 +277,9 @@ export const DESKTOP_CHANNELS = {
   capsuleExpand: 'desktop:capsuleExpand',
   capsuleClose: 'desktop:capsuleClose',
   capsuleSetConversation: 'desktop:capsuleSetConversation',
+  /** Capsule-only: read-only "is an approval waiting?" for the calling capsule's own conversation, and "bring the main window forward". */
+  capsulePendingApproval: 'desktop:capsulePendingApproval',
+  capsuleOpenMain: 'desktop:capsuleOpenMain',
 } as const;
 
 export interface DesktopUpdateStatus {

@@ -357,6 +357,10 @@ export interface DesktopApi {
   capsuleExpand?(): Promise<CapsuleView | null>;
   capsuleClose?(): Promise<void>;
   capsuleSetConversation?(conversationId: string | null, title: string): Promise<CapsuleView | null>;
+  /** Read-only: is an approval waiting in THIS capsule's conversation (the host looks the conversation up by sender)? */
+  capsulePendingApproval?(): Promise<CapsulePendingApproval | null>;
+  /** Brings the main window forward. Does not select anything; call openConversation(id, true) first from an explicit click. */
+  capsuleOpenMain?(): Promise<void>;
   onCapsuleState?(listener: (view: CapsuleView) => void): () => void;
   onEvent(listener: (event: ActivityEvent) => void): () => void;
   /** Free models and provider keys: keys go in, never come back out. */
@@ -383,6 +387,7 @@ export interface DesktopApi {
   onVoiceEvent?(listener: (event: VoiceEvent) => void): () => void;
 }
 
+export interface CapsulePendingApproval { pending: boolean; approvalId?: string; toolName?: string; summary?: string }
 /** A task capsule as the host sees it (apps/desktop/src/host/capsuleWindows.ts). */
 export interface CapsuleView { id: string; conversationId: string | null; title: string; mode: 'open' | 'pill' }
 
