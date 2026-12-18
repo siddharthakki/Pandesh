@@ -144,7 +144,9 @@ export function selectionPrefix(refs: readonly SelectionRef[], attachedNames: re
   }
   const folders = refs.filter((r) => r.kind === 'folder');
   if (folders.length) parts.push(`Selected ${folders.length === 1 ? 'folder' : 'folders'} (listed, not attached): ${folders.map((f) => f.id).join(', ')}`);
-  if (attachedNames.length) parts.push(`Selected ${attachedNames.length === 1 ? 'file' : 'files'} (attached): ${attachedNames.join(', ')}`);
+  // Say plainly that the contents are already in this message: a bare file name reads like a path to open, and a
+  // read_file on it fails (it is not in the workspace) and marks a turn blocked that was answered from the attachment.
+  if (attachedNames.length) parts.push(`Selected ${attachedNames.length === 1 ? 'file' : 'files'} (attached to this message, contents included; no need to open ${attachedNames.length === 1 ? 'it' : 'them'}): ${attachedNames.join(', ')}`);
   if (notAttached.length) parts.push(`Not attached: ${notAttached.join('; ')}`);
   return parts.join('\n\n');
 }

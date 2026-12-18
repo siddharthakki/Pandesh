@@ -55,7 +55,10 @@ export function CapsuleApp() {
     const check = () => { void api.capsulePendingApproval?.().then((r) => { if (live) setNeedsYou(r?.pending === true); }).catch(() => undefined); };
     check();
     const unsubscribe = api.onEvent((e) => {
-      if (e.conversationId !== conversationId) return;
+      // Approval events often carry no conversation id (P1 scratch run: "Needs you" waited for the 15 s poll), so any approval
+      // event re-reads this capsule's own state too; the read is per conversation and cheap.
+      const approvalEvent = e.kind === 'approval' || e.kind === 'assistant_approval_changed' || /approval/i.test(String(e.eventType ?? ''));
+      if (e.conversationId !== conversationId && !approvalEvent) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(check, 500);
     });

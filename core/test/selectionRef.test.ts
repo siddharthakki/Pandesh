@@ -80,7 +80,7 @@ describe('selectionPrefix', () => {
     const p = selectionPrefix(refs, ['a.docx'], ['b.docx: changed since you selected it']);
     expect(p).toContain('Selected text from WINWORD (Doc):\n> line one\n> line two');
     expect(p).toContain('Selected folder (listed, not attached): C:\\Work');
-    expect(p).toContain('Selected file (attached): a.docx');
+    expect(p).toContain('Selected file (attached to this message, contents included; no need to open it): a.docx');
     expect(p).toContain('Not attached: b.docx: changed since you selected it');
     expect(selectionPrefix([])).toBe('');
   });
