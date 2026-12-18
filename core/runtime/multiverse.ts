@@ -84,7 +84,7 @@ export async function previewAlternatives(dataDir: string, input: { title?: stri
     for (const [i, a] of alts.entries()) {
       const name = (typeof a.name === 'string' && a.name.trim() ? a.name.trim() : `Option ${i + 1}`).slice(0, 60);
       const v = validateSpell({ ...(a.spec as object), action: 'move' });
-      const simulated = (Array.isArray(a.extraSteps) ? a.extraSteps : []).slice(0, 5).map((s: any) => `${String(s?.label ?? s?.kind ?? 'step').slice(0, 80)} — simulated only, not executed (it cannot be undone)`);
+      const simulated = (Array.isArray(a.extraSteps) ? a.extraSteps : []).slice(0, 5).map((s: any) => `${String(s?.label ?? s?.kind ?? 'step').slice(0, 80)} — simulated only: Pandesh will NOT do this, even on commit (it cannot be undone); it is shown so you see what it would mean`);
       if (!v.ok) { u.branches.push({ name, spec: null, errors: v.errors, moves: [], tree: [], duplicates: [], problems: [], simulated, checksOk: false }); continue; }
       const copy = path.join(work, `b${i}`);
       copyTop(folder, path.join(copy, 'in'));

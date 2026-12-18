@@ -51,7 +51,16 @@ export function recordDecision(dataDir: string, input: { title?: unknown; chose?
   return { ok: true, decision: d };
 }
 
-export interface RecalledDecision { decision: Decision; score: number; evidenceNow: Array<EvidenceRef & { now: 'unchanged' | 'changed' | 'gone' | 'not checked' }>; needsReview: boolean }
+export interface RecalledDecision { decision: Decision; score: number; evidenceNow: Array<EvidenceRef & { now: string }>; needsReview: boolean }
+
+/** A Multiverse preview's state now, read from its record (P3 scratch run: recall did not know it was committed and rolled back). */
+function universeNow(dataDir: string, id: string): string {
+  try {
+    const u = JSON.parse(fs.readFileSync(path.join(dataDir, 'multiverse', `${id}.json`), 'utf8')) as { committed?: { branch: string; at: string; rolledBack?: string } | null };
+    if (!u.committed) return 'previewed only, nothing committed';
+    return u.committed.rolledBack ? `"${u.committed.branch}" committed ${u.committed.at.slice(0, 16).replace('T', ' ')} and rolled back ${u.committed.rolledBack.slice(0, 16).replace('T', ' ')}` : `"${u.committed.branch}" committed ${u.committed.at.slice(0, 16).replace('T', ' ')} and still applied`;
+  } catch { return 'gone'; }
+}
 const words = (t: string) => new Set(t.toLowerCase().split(/[^a-z0-9äöüß]+/i).filter((w) => w.length > 2));
 /** Recall by words (title, choice, alternatives, constraints); every file source is re-checked by fingerprint, read-only. */
 export function recallDecisions(dataDir: string, query: string, limit = 5): RecalledDecision[] {
@@ -62,9 +71,10 @@ export function recallDecisions(dataDir: string, query: string, limit = 5): Reca
     return { d, score };
   }).filter((x) => x.score > 0 || q.size === 0).sort((a, b) => b.score - a.score || (a.d.updatedAt < b.d.updatedAt ? 1 : -1)).slice(0, limit).map(({ d, score }) => {
     const evidenceNow = d.evidence.map((e) => {
-      if (e.kind !== 'file' || !d.root) return { ...e, now: 'not checked' as const };
+      if (e.kind === 'universe') return { ...e, now: universeNow(dataDir, e.ref) };
+      if (e.kind !== 'file' || !d.root) return { ...e, now: 'not checked' };
       const h = sha(path.resolve(d.root, e.ref));
-      return { ...e, now: h === null ? 'gone' as const : h === e.sha256 ? 'unchanged' as const : 'changed' as const };
+      return { ...e, now: h === null ? 'gone' : h === e.sha256 ? 'unchanged' : 'changed' };
     });
     return { decision: d, score, evidenceNow, needsReview: evidenceNow.some((e) => e.now === 'changed' || e.now === 'gone') };
   });

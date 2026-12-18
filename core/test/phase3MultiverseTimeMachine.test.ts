@@ -41,7 +41,7 @@ describe('Multiverse', () => {
       ['clients/mueller-gmbh/alpha-budget.csv', 'clients/mueller-gmbh/alpha-notes.md', 'clients/schmidt-ag/beta-copy.txt', 'clients/schmidt-ag/beta-plan.txt'],
     ]);
     expect(u.branches[0]!.duplicates).toEqual([['beta-copy.txt', 'beta-plan.txt']]);
-    expect(u.branches[2]!.simulated[0]).toMatch(/Email the summary .* simulated only, not executed/);
+    expect(u.branches[2]!.simulated[0]).toMatch(/Email the summary .* simulated only: Pandesh will NOT do this/);
 
     // The source changes between preview and commit: a conflict, nothing is done.
     fs.writeFileSync(path.join(folder, 'beta-plan.txt'), 'Client: Schmidt AG\nplan v2');
@@ -116,6 +116,9 @@ describe('Phase 3 routes and tool selection', () => {
     const recalled = (await call('GET', '/v1/decisions', { ...host, query: new URLSearchParams({ q: 'organize Inbox' }) })).body.recalled;
     expect(recalled[0].decision).toMatchObject({ chose: 'By file type', alternatives: ['By project'] });
     expect(recalled[0].evidenceNow[0]).toMatchObject({ kind: 'universe', ref: u.id });
+    expect(recalled[0].evidenceNow[0].now).toMatch(/^"By file type" committed .* and still applied$/);
+    rollbackAlternative(data, u.id);
+    expect((await call('GET', '/v1/decisions', { ...host, query: new URLSearchParams({ q: 'organize Inbox' }) })).body.recalled[0].evidenceNow[0].now).toMatch(/and rolled back/);
     for (const t of ['show me three ways to organize my Downloads folder', 'compare the alternatives first']) expect(TOOL_GROUPS.files_more.pattern.test(t), t).toBe(true);
     expect(TOOL_GROUPS.memory.pattern.test('why did we choose that RAM?')).toBe(true);
     expect([NATIVE_GROUP.preview_alternatives, NATIVE_GROUP.record_decision]).toEqual(['files_more', 'memory']);
