@@ -59,7 +59,8 @@ export function keptTitle(app: string, title: string): string {
   return title.replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
-export const isQuiet = (s: Pick<ObserverSample, 'fullscreen' | 'notifyState'>): boolean => s.fullscreen || QUIET_NOTIFY_STATES.has(s.notifyState);
+/** Quiet: fullscreen, Windows says do not interrupt, or the notification state is unknown (not read: never assume it is fine). */
+export const isQuiet = (s: Pick<ObserverSample, 'fullscreen' | 'notifyState'>): boolean => s.fullscreen || s.notifyState < 1 || QUIET_NOTIFY_STATES.has(s.notifyState);
 
 const pushCapped = <T>(list: T[], item: T, cap: number): T[] => { const next = [...list, item]; return next.length > cap ? next.slice(next.length - cap) : next; };
 
@@ -82,7 +83,7 @@ export function observe(state: ObserverState, s: ObserverSample): ObserverState 
   }
   const quiet = isQuiet(s);
   if (quiet !== next.quiet) {
-    next = { ...next, quiet, events: pushCapped(next.events, { at: s.at, kind: quiet ? 'quiet_started' : 'quiet_ended', app: s.app, detail: quiet ? (s.fullscreen ? 'fullscreen app' : 'Windows: do not disturb') : 'notifications allowed again' }, MAX_EVENTS) };
+    next = { ...next, quiet, events: pushCapped(next.events, { at: s.at, kind: quiet ? 'quiet_started' : 'quiet_ended', app: s.app, detail: quiet ? (s.fullscreen ? 'fullscreen app' : s.notifyState < 1 ? 'notification state unknown' : 'Windows: do not disturb') : 'notifications allowed again' }, MAX_EVENTS) };
   }
   if (away) return next;
   // An ignored foreground window (Pandesh itself, the desktop) ends the open session, so its time is not counted to the

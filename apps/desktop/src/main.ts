@@ -1120,7 +1120,17 @@ async function createWindow(): Promise<void> {
   });
   void capsules.restoreAll().catch((err) => hostLog(`task capsules did not restore: ${(err as Error).message}`));
   if (!packageSmokeMode) {
-    observer = new DesktopObserver({ dataDir, log: hostLog, idleSeconds: () => powerMonitor.getSystemIdleTime(), ownApps: [path.parse(process.execPath).name, 'Pandesh', 'electron'] });
+    observer = new DesktopObserver({
+      dataDir, log: hostLog, idleSeconds: () => powerMonitor.getSystemIdleTime(), ownApps: [path.parse(process.execPath).name, 'Pandesh', 'electron'],
+      hasWaiting: () => Boolean(session?.snapshot().awaitingApproval),
+      // Slice 2: a suggestion is a local notification; clicking it opens the "What I see" panel (feedback lives there).
+      notify: (s) => { if (!Notification.isSupported()) return; const n = new Notification({ title: 'Pandesh', body: `${s.text}\nWhy now: ${s.whyNow}`, silent: false }); n.on('click', () => {
+        // Each kind leads somewhere real (ChatGPT review, Room #485); nothing runs by itself.
+        if (s.kind === 'error_help') void capsules?.open(null, `Error in ${s.app ?? 'an app'}`).catch(() => undefined);
+        else if (s.kind === 'welcome_back') showJarvisWindow();
+        else void capsules?.openPanel('observer').catch(() => undefined);
+      }); n.show(); },
+    });
     observer.start();
   }
   registerWandHotkey();
