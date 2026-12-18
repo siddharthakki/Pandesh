@@ -2,13 +2,13 @@
 /**
  * Academy nightly pass (Phase 2, scratch only). Run with tsx so it can load Core's TypeScript:
  *
- *   npx tsx scripts/academy/nightly.mjs --data D:\PandeshP0Dev\profile --spell <id> --cases cases.json [--candidates c.json] [--propose] [--minutes 30]
+ *   PANDESH_SCRATCH_ROOT=<scratch env> npx tsx scripts/academy/nightly.mjs --data <scratch env>\profile --spell <id> --cases cases.json [--candidates c.json] [--propose] [--minutes 30]
  *
  * cases.json  = { "train": [folders], "holdout": [folders], "refuse": [folders] }
  * --candidates = a JSON list [{ "name", "spec" }]; --propose asks the local model (llama-swap, loopback only) for two repairs,
  * shown the failing training files' first lines and the active spec. It is a free local model: no cloud, no paid API.
  * Gate between cases: the GPU must be idle (nvidia-smi utilization below 30 %) and the time budget not spent; otherwise the
- * pass stops and the next run resumes from its checkpoint. Refuses any data folder outside D:\PandeshP0Dev. Never activates.
+ * pass stops and the next run resumes from its checkpoint. Refuses any data folder outside PANDESH_SCRATCH_ROOT (required). Never activates.
  */
 import fs from 'node:fs';
 import path from 'node:path';

@@ -28,8 +28,12 @@ export interface AcademyReport {
   decision: { accepted: string | null; stagedVersion: number | null; reason: string };
 }
 
-/** Scratch only: the data folder must lie under the reusable test environment, never the production profile. */
-export function assertScratch(dataDir: string, scratchRoot = 'D:\\PandeshP0Dev'): void {
+/**
+ * Scratch only: the data folder must lie under the reusable test environment, never the production profile. The scratch
+ * root is configuration (PANDESH_SCRATCH_ROOT), not a path in the code; without it nothing runs.
+ */
+export function assertScratch(dataDir: string, scratchRoot: string | undefined = process.env.PANDESH_SCRATCH_ROOT): void {
+  if (!scratchRoot?.trim()) throw new Error('Academy runs only in the scratch environment; set PANDESH_SCRATCH_ROOT to it');
   const rel = path.relative(path.resolve(scratchRoot).toLowerCase(), path.resolve(dataDir).toLowerCase());
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`Academy runs only in the scratch environment (${scratchRoot}); refusing ${dataDir}`);
 }

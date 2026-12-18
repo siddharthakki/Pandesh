@@ -64,8 +64,9 @@ describe('Academy', () => {
   });
 
   it('refuses any data folder outside the scratch environment', () => {
-    expect(() => assertScratch('C:\\Users\\someone\\AppData\\Roaming\\Pandesh')).toThrow(/only in the scratch environment/);
-    expect(() => assertScratch('D:\\PandeshP0Dev\\profile')).not.toThrow();
+    expect(() => assertScratch('C:\\Users\\someone\\AppData\\Roaming\\Pandesh', 'D:\\Scratch')).toThrow(/only in the scratch environment/);
+    expect(() => assertScratch('D:\\Scratch\\profile', 'D:\\Scratch')).not.toThrow();
+    expect(() => assertScratch('D:\\Scratch\\profile', '')).toThrow(/set PANDESH_SCRATCH_ROOT/);
   });
 });
 
