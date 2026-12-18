@@ -101,3 +101,12 @@ describe('Phase 0: jump to latest, the same in every chat surface', () => {
     expect(src('companion/CompanionApp.tsx')).toContain('<Chat ');
   });
 });
+
+describe('Jump to latest is styled (owner 2026-12-18: it showed as a blank pale button)', () => {
+  it('app.css floats it at the bottom of the list with readable text, and marks new messages', () => {
+    const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'v2', 'app.css'), 'utf8');
+    expect(css).toMatch(/\.jump-latest-wrap \{[^}]*position: sticky;[^}]*bottom: 14px;/);
+    expect(css).toMatch(/\.jump-latest \{[^}]*color: var\(--ink\);[^}]*background: var\(--raised\);/);
+    expect(css).toMatch(/\.jump-latest\.fresh \{[^}]*background: var\(--pulse\); color: var\(--on-pulse\);/);
+  });
+});
