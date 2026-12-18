@@ -22,18 +22,20 @@ const SAFE_APP = /^[\w .+-]{1,40}$/;
 export const emptySuggestState = (): SuggestState => ({ day: '', countToday: 0, lastByKind: {}, notUsefulStreak: {}, recent: [] });
 const dayOf = (at: number) => { const d = new Date(at); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 const appName = (app?: string) => (app && SAFE_APP.test(app) ? app : 'an app');
+/** The typed field gets the same check as the text (ChatGPT review, Room #483). */
+const safeApp = (app?: string) => (app && SAFE_APP.test(app) ? app : undefined);
 
-/** What might be worth suggesting now, before the quiet rules. `waiting` = Pandesh tasks that need the owner. */
-export function candidates(obs: ObserverState, newEvents: readonly ObserverEvent[], now: number, waiting: number): Array<Omit<Suggestion, 'id' | 'at'>> {
+/** What might be worth suggesting now, before the quiet rules. `waiting` = something in Pandesh needs the owner's OK. */
+export function candidates(obs: ObserverState, newEvents: readonly ObserverEvent[], now: number, waiting: boolean): Array<Omit<Suggestion, 'id' | 'at'>> {
   const out: Array<Omit<Suggestion, 'id' | 'at'>> = [];
   for (const e of newEvents) {
-    if (e.kind === 'error_seen') out.push({ kind: 'error_help', app: e.app, text: `An error window appeared in ${appName(e.app)}. Want me to help with it?`, whyNow: `an error window just opened in ${appName(e.app)}` });
-    if (e.kind === 'back' && waiting > 0) out.push({ kind: 'welcome_back', text: `Welcome back: ${waiting} task${waiting === 1 ? '' : 's'} need${waiting === 1 ? 's' : ''} you.`, whyNow: 'you just came back and something is waiting for your OK' });
+    if (e.kind === 'error_seen') out.push({ kind: 'error_help', app: safeApp(e.app), text: `An error window appeared in ${appName(e.app)}. Click to open a chat about it.`, whyNow: `an error window just opened in ${appName(e.app)}` });
+    if (e.kind === 'back' && waiting) out.push({ kind: 'welcome_back', text: 'Welcome back: something needs your OK. Click to see it.', whyNow: 'you just came back and something is waiting for your OK' });
   }
   const c = obs.current;
   if (c && !obs.away && now - c.start >= LONG_FOCUS_MS) {
     const mins = Math.round((now - c.start) / 60_000);
-    out.push({ kind: 'long_focus', app: c.app, text: `${mins} minutes in ${appName(c.app)} without a break. A short pause?`, whyNow: `${appName(c.app)} has been in front for ${mins} minutes` });
+    out.push({ kind: 'long_focus', app: safeApp(c.app), text: `${mins} minutes in ${appName(c.app)} without a break. A short pause?`, whyNow: `${appName(c.app)} has been in front for ${mins} minutes` });
   }
   return out;
 }

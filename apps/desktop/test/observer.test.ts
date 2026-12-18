@@ -81,7 +81,7 @@ describe('Pandesh Sees: the host observer', () => {
     expect(readObserverEnabled(dir)).toBe(false);
     o.call('pause', { paused: false }); // the owner turns it on
     expect(spawned).toBe(1);
-    const line = (app: string, title: string) => loop.stdout.emit('data', `${JSON.stringify({ pid: 7, app, title, fullscreen: false, notifyState: 5 })}\n`);
+    const line = (app: string, title: string) => loop.stdout.emit('data', `${JSON.stringify({ t, pid: 7, app, title, fullscreen: false, notifyState: 5 })}\n`);
     line('code', 'main.ts'); t += 60_000; line('code', 'main.ts'); t += 1000; line('Pandesh', 'Chat'); t += 30_000; line('chrome', 'News');
     t += 5000; line('chrome', 'News');
     const v = o.view();
@@ -118,7 +118,7 @@ describe('Pandesh Sees slice 2: the host shows admitted suggestions', () => {
       const loop = Object.assign(new EventEmitter(), { stdout: Object.assign(new EventEmitter(), { setEncoding: () => undefined }), kill: () => true, killed: false });
       const o = new DesktopObserver({ dataDir: dir, log: () => undefined, idleSeconds: () => 0, ownApps: ['Pandesh'], now: () => t, spawnLoop: () => loop as never, notify: (x) => shown.push(x) });
       o.call('pause', { paused: false });
-      const line = (app: string, title: string, fullscreen = false) => loop.stdout.emit('data', `${JSON.stringify({ pid: 3, app, title, fullscreen, notifyState: 5 })}\n`);
+      const line = (app: string, title: string, fullscreen = false) => loop.stdout.emit('data', `${JSON.stringify({ t, pid: 3, app, title, fullscreen, notifyState: 5 })}\n`);
       line('game', 'Crash report: failed', true); // fullscreen: quiet, no suggestion
       t += 5000; line('setup', 'Installation failed: D:\\private\\plan.docx');
       t += 5000; line('setup', 'Installation failed: D:\\private\\plan.docx');
@@ -127,6 +127,46 @@ describe('Pandesh Sees slice 2: the host shows admitted suggestions', () => {
       const v = o.call('feedback', { id: shown[0]!.id, useful: false }) as { suggestions: Array<{ feedback?: string }> };
       expect(v.suggestions[0]!.feedback).toBe('not_useful');
       o.dispose();
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('Pandesh Sees slice 2: delivery boundary (ChatGPT review, Room #483)', () => {
+  function rig(dir: string) {
+    let t = new Date(2026, 11, 18, 10, 0, 0).getTime();
+    const shown: Array<{ kind: string; app?: string }> = [];
+    const loops: any[] = [];
+    const o = new DesktopObserver({ dataDir: dir, log: () => undefined, idleSeconds: () => 0, ownApps: ['Pandesh'], now: () => t, notify: (x) => shown.push(x),
+      spawnLoop: () => { const l = Object.assign(new EventEmitter(), { stdout: Object.assign(new EventEmitter(), { setEncoding: () => undefined }), kill: () => true, killed: false }); loops.push(l); return l as never; } });
+    const emit = (loop: any, line: Record<string, unknown>) => loop.stdout.emit('data', `${JSON.stringify(line)}\n`);
+    return { o, shown, loops, emit, at: () => t, advance: (ms: number) => { t += ms; } };
+  }
+
+  it('an unknown notification state is quiet: no suggestion until it is known', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-obs-unknown-'));
+    try {
+      const r = rig(dir); r.o.call('pause', { paused: false });
+      r.emit(r.loops[0], { t: r.at(), pid: 3, app: 'setup', title: 'Install failed', fullscreen: false, notifyState: -1 });
+      r.advance(2000); r.emit(r.loops[0], { t: r.at(), pid: 3, app: 'setup', title: 'Install failed', fullscreen: false }); // missing state
+      expect(r.shown).toEqual([]);
+      expect((r.o.view() as { quiet: boolean }).quiet).toBe(true);
+      r.o.dispose();
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('a stale or old-sampler line never counts: no suggestion, no focus time', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-obs-stale-'));
+    try {
+      const r = rig(dir); r.o.call('pause', { paused: false });
+      const old = r.loops[0];
+      r.o.call('pause', { paused: true }); r.o.call('pause', { paused: false }); // quick pause/resume: a new sampler
+      r.emit(old, { t: r.at(), pid: 3, app: 'setup', title: 'Install failed', fullscreen: false, notifyState: 5 }); // late line from the old one
+      r.emit(r.loops[1], { t: r.at() - 60_000, pid: 3, app: 'setup', title: 'Install failed', fullscreen: false, notifyState: 5 }); // buffered, a minute old
+      expect(r.shown).toEqual([]);
+      expect((r.o.view() as { now: unknown }).now).toBeNull();
+      r.emit(r.loops[1], { t: r.at(), pid: 3, app: 'setup', title: 'Install failed', fullscreen: false, notifyState: 5 }); // fresh, current sampler
+      expect(r.shown.map((x) => x.kind)).toEqual(['error_help']);
+      r.o.dispose();
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

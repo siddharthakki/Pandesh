@@ -8,7 +8,7 @@ const T0 = new Date(2026, 11, 18, 10, 0, 0).getTime();
 describe('Pandesh Sees slice 2: timely suggestions', () => {
   it('suggests help for an error window, with a why-now, and never carries the window title', () => {
     const obs = observe(emptyObserverState(), s(T0, 'setup', 'Install failed: C:\\Users\\me\\secret.txt'));
-    const c = candidates(obs, obs.events, T0, 0);
+    const c = candidates(obs, obs.events, T0, false);
     expect(c).toHaveLength(1);
     expect(c[0]).toMatchObject({ kind: 'error_help', app: 'setup' });
     expect(c[0]!.whyNow).toContain('error window');
@@ -20,9 +20,9 @@ describe('Pandesh Sees slice 2: timely suggestions', () => {
     obs = observe(obs, s(T0 + 400_000, 'code', 't', { idleSeconds: 300 }));
     obs = observe(obs, s(T0 + 500_000, 'code'));
     const back = obs.events.filter((e) => e.kind === 'back');
-    expect(candidates(obs, back, T0 + 500_000, 0)).toEqual([]);
-    expect(candidates(obs, back, T0 + 500_000, 2)[0]).toMatchObject({ kind: 'welcome_back', text: 'Welcome back: 2 tasks need you.' });
-    const long = candidates(obs, [], T0 + 500_000 + LONG_FOCUS_MS, 0);
+    expect(candidates(obs, back, T0 + 500_000, false)).toEqual([]);
+    expect(candidates(obs, back, T0 + 500_000, true)[0]).toMatchObject({ kind: 'welcome_back', text: 'Welcome back: something needs your OK. Click to see it.' });
+    const long = candidates(obs, [], T0 + 500_000 + LONG_FOCUS_MS, false);
     expect(long[0]).toMatchObject({ kind: 'long_focus', app: 'code' });
   });
 

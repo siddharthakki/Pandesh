@@ -28,6 +28,7 @@ export function ObserverPanel() {
       const r = await api.panelCall?.('observer', action, args) as View | undefined;
       if (r) setView(r);
       if (action === 'wipe') setMsg(r?.wiped ? { error: false, text: r.stillOn ? 'Everything kept was deleted. Pandesh is still on, so new observations start again now' : 'Everything kept was deleted' } : { error: true, text: 'Could not confirm the wipe: nothing was reported as deleted' });
+      if ((action === 'feedback' || action === 'restart') && r?.saved === false) setMsg({ error: true, text: 'Could not save your answer; it will be lost on restart. Try again.' });
       if (action === 'pause') setMsg(r?.saved === false ? { error: true, text: 'Could not save that; nothing changed' } : { error: false, text: r?.paused ? 'Off: Pandesh sees nothing until you turn it on' : 'On: Pandesh sees which app and window you use' });
     } catch (err) { setMsg({ error: true, text: errorText(err) }); }
   }, []);

@@ -30,6 +30,8 @@ export function writeObserverEnabled(dataDir: string, enabled: boolean): void {
   writeAtomic(path.join(dataDir, SETTINGS), JSON.stringify({ enabled, decidedAt: new Date().toISOString() }));
 }
 const SAVE_EVERY_MS = 30_000;
+/** A sample captured longer ago than this is stale (buffered, or from an old sampler): it is dropped. */
+const STALE_MS = 10_000;
 
 const LOOP_PS = String.raw`
 $ErrorActionPreference = 'SilentlyContinue'
@@ -70,9 +72,10 @@ while ($true) {
       }
     }
   }
-  [int]$ns = 5
-  [void][PandeshObs]::SHQueryUserNotificationState([ref]$ns)
-  $o = [ordered]@{ pid = [int]$wpid; app = $name; title = $sb.ToString(); fullscreen = $full; notifyState = $ns }
+  [int]$ns = -1
+  $hr = [PandeshObs]::SHQueryUserNotificationState([ref]$ns)
+  if ($hr -ne 0) { $ns = -1 }
+  $o = [ordered]@{ t = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); pid = [int]$wpid; app = $name; title = $sb.ToString(); fullscreen = $full; notifyState = $ns }
   [Console]::Out.WriteLine(($o | ConvertTo-Json -Compress))
   [Console]::Out.Flush()
   Start-Sleep -Milliseconds 2000
@@ -89,8 +92,8 @@ export interface ObserverDeps {
   /** Starts the sampling loop; replaced in tests. */
   spawnLoop?: (parentPid: number) => ChildProcess;
   now?: () => number;
-  /** Pandesh tasks that need the owner now (for "welcome back"). */
-  waitingCount?: () => number;
+  /** Something in Pandesh needs the owner's OK now (for "welcome back"). */
+  hasWaiting?: () => boolean;
   /** Shows one admitted suggestion (a Windows notification). */
   notify?: (s: Suggestion) => void;
 }
@@ -154,8 +157,10 @@ export class DesktopObserver {
     try {
       const p = (this.deps.spawnLoop ?? defaultSpawn)(process.pid);
       this.proc = p;
+      this.buf = '';
       p.stdout?.setEncoding('utf8');
-      p.stdout?.on('data', (chunk: string) => this.onData(chunk));
+      // Only the current sampler counts: a late line from an earlier one (after a quick pause/resume) is ignored.
+      p.stdout?.on('data', (chunk: string) => { if (this.proc === p) this.onData(chunk); });
       p.on('exit', (code) => { if (this.proc === p) { this.proc = null; this.deps.log(`observer: sampling loop ended (${code})`); } });
       p.on('error', (err) => { this.deps.log(`observer: sampling loop failed (${err.message})`); if (this.proc === p) this.proc = null; });
     } catch (err) { this.deps.log(`observer: could not start (${(err as Error).message})`); }
@@ -163,7 +168,7 @@ export class DesktopObserver {
 
   /** Stops seeing and writes what it has. */
   stop(): void {
-    const p = this.proc; this.proc = null;
+    const p = this.proc; this.proc = null; this.buf = '';
     if (p && !p.killed) { try { p.kill(); } catch { /* already gone */ } }
     if (this.state.current) { this.state = { ...this.state, sessions: [...this.state.sessions, { ...this.state.current, end: this.now() }], current: null }; this.dirty = true; }
     this.save();
@@ -186,14 +191,19 @@ export class DesktopObserver {
     let raw: Record<string, unknown>;
     try { raw = JSON.parse(line) as Record<string, unknown>; } catch { return; }
     const app = typeof raw.app === 'string' ? raw.app : '';
+    const now = this.now();
+    // The capture time travels with the sample; an old reading never counts as now (ChatGPT review, Room #483).
+    const capturedAt = Number(raw.t);
+    if (!Number.isFinite(capturedAt) || Math.abs(now - capturedAt) > STALE_MS) return;
     const sample: ObserverSample = {
-      at: this.now(),
+      at: capturedAt,
       pid: Number(raw.pid) || 0,
       // Pandesh's own windows are not part of what the owner did.
       app: this.own.has(app.toLowerCase()) ? '' : app,
       title: typeof raw.title === 'string' ? raw.title : '',
       fullscreen: raw.fullscreen === true,
-      notifyState: Number.isFinite(Number(raw.notifyState)) ? Number(raw.notifyState) : 5,
+      // Unknown (missing, invalid or a failed read) stays unknown, which counts as quiet: no suggestions until it is known.
+      notifyState: Number.isInteger(Number(raw.notifyState)) && Number(raw.notifyState) >= 1 ? Number(raw.notifyState) : -1,
       idleSeconds: this.deps.idleSeconds(),
     };
     const prev = this.state;
@@ -205,7 +215,7 @@ export class DesktopObserver {
     if (next.paused) return;
     // Slice 2: what this sample made worth suggesting, through the quiet rules.
     const fresh = next.events !== prev.events ? next.events.filter((e) => e.at === sample.at) : [];
-    const cands = candidates(next, fresh, sample.at, this.deps.waitingCount?.() ?? 0);
+    const cands = candidates(next, fresh, sample.at, this.deps.hasWaiting?.() ?? false);
     if (cands.length === 0) return;
     const { state, show } = admit(this.suggest, next, cands, sample.at);
     if (state !== this.suggest) { this.suggest = state; this.dirty = true; }
@@ -264,8 +274,9 @@ export class DesktopObserver {
     if (action === 'state') return this.view();
     if (action === 'pause') return this.setPaused(args.paused === true);
     if (action === 'wipe') return this.wipe();
-    if (action === 'feedback') { this.suggest = feedback(this.suggest, String(args.id ?? ''), args.useful === true); this.dirty = true; this.save(); return this.view(); }
-    if (action === 'restart') { const k = String(args.kind ?? '') as SuggestionKind; if (['error_help', 'welcome_back', 'long_focus'].includes(k)) { this.suggest = restartKind(this.suggest, k); this.dirty = true; this.save(); } return this.view(); }
+    // A learned preference that could not be saved would be lost on restart: the panel is told (saved: false) and can retry.
+    if (action === 'feedback') { this.suggest = feedback(this.suggest, String(args.id ?? ''), args.useful === true); this.dirty = true; return { ...this.view(), saved: this.save() }; }
+    if (action === 'restart') { const k = String(args.kind ?? '') as SuggestionKind; if (['error_help', 'welcome_back', 'long_focus'].includes(k)) { this.suggest = restartKind(this.suggest, k); this.dirty = true; } return { ...this.view(), saved: this.save() }; }
     throw new Error(`unknown observer action ${action}`);
   }
 }
