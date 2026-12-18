@@ -3539,7 +3539,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'prove_figures',
         label: 'prove_figures',
-        description: 'Prove the figures you state (totals, prices, counts, averages) against their sources BEFORE you present them. For each figure give the number you will state and its sources in the selected folder: a line of a text file {kind:"line",file,line} (1-based) or a cell of a CSV file {kind:"cell",file,row,column} (row 1 = first data row, column = header name), plus op: value (one source), sum, avg, min, max, count, sub (a minus b), mul or div (a / b). Core reads every source itself, recomputes, and stores a proof the person can open figure by figure. State only VERIFIED figures; for a MISMATCH use the computed value or say you could not confirm it.',
+        description: 'Prove the figures you state (totals, prices, counts, averages) against their sources BEFORE you present them. For each figure give the number you will state and its sources in the selected folder: a line of a text file {kind:"line",file,line} (1-based) or a cell of a CSV file {kind:"cell",file,row,column} (row 1 = first data row, column = header name), plus op: value (one source), sum, avg, min, max, count, sub (a minus b), mul or div (a / b). Core reads every source itself, recomputes (within half a cent; you cannot set a tolerance), and stores a proof the person can open figure by figure. EVERY figure you will state needs its own claim, derived ones too (a remaining amount is op sub of its two sources, a share is op div). State only VERIFIED figures; for a MISMATCH use the computed value or say you could not confirm it.',
         parameters: {
           type: 'object',
           properties: {

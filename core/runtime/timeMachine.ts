@@ -13,7 +13,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-export interface EvidenceRef { kind: 'file' | 'proof' | 'universe' | 'task'; ref: string; sha256?: string | null; note?: string }
+export interface EvidenceRef { kind: 'file' | 'proof' | 'universe' | 'task' | 'receipt'; ref: string; sha256?: string | null; note?: string }
 export interface Decision {
   id: string; title: string; chose: string; alternatives: string[]; constraints: string[]; assumptions: string[];
   evidence: EvidenceRef[]; root: string | null; createdAt: string; updatedAt: string; excluded: boolean;
@@ -39,9 +39,9 @@ export function recordDecision(dataDir: string, input: { title?: unknown; chose?
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) { errors.push(`${e.ref} is outside the selected folder`); continue; }
       const h = sha(abs); if (!h) { errors.push(`${e.ref} does not exist`); continue; }
       evidence.push({ kind: 'file', ref: rel.replace(/\\/g, '/'), sha256: h, ...(e.note ? { note: String(e.note).slice(0, 200) } : {}) });
-    } else if ((e?.kind === 'proof' && /^proof_[a-z0-9-]{1,40}$/.test(e.ref)) || (e?.kind === 'universe' && /^mv_[a-z0-9-]{1,40}$/.test(e.ref)) || (e?.kind === 'task' && /^[A-Za-z0-9_:.-]{1,80}$/.test(e.ref))) {
+    } else if ((e?.kind === 'proof' && /^proof_[a-z0-9-]{1,40}$/.test(e.ref)) || (e?.kind === 'universe' && /^mv_[a-z0-9-]{1,40}$/.test(e.ref)) || (e?.kind === 'task' && /^[A-Za-z0-9_:.-]{1,80}$/.test(e.ref)) || (e?.kind === 'receipt' && /^att_[A-Za-z0-9-]{1,60}$/.test(e.ref))) {
       evidence.push({ kind: e.kind, ref: e.ref, ...(e.note ? { note: String(e.note).slice(0, 200) } : {}) });
-    } else errors.push('evidence items are {kind:"file",ref:"path in the folder"} | {kind:"proof"|"universe"|"task",ref:id}');
+    } else errors.push('evidence items are {kind:"file",ref:"path in the folder"} | {kind:"proof"|"universe"|"task"|"receipt",ref:id}');
   }
   if (errors.length) return { ok: false, errors };
   const all = listDecisions(dataDir);
@@ -53,11 +53,21 @@ export function recordDecision(dataDir: string, input: { title?: unknown; chose?
 
 export interface RecalledDecision { decision: Decision; score: number; evidenceNow: Array<EvidenceRef & { now: string }>; needsReview: boolean }
 
+/** A proof's figures now, as last checked (a re-check is the owner's or the model's explicit step, never done here). */
+function proofNow(dataDir: string, id: string): string {
+  try {
+    const p = JSON.parse(fs.readFileSync(path.join(dataDir, 'proofs', `${id}.json`), 'utf8')) as { checkedAt: string; claims: Array<{ status: string }> };
+    const n = (s: string) => p.claims.filter((c) => c.status === s).length;
+    return `${n('verified')} verified, ${n('stale')} stale, ${n('mismatch') + n('unreadable')} not confirmed (checked ${p.checkedAt.slice(0, 16).replace('T', ' ')})`;
+  } catch { return 'gone'; }
+}
+
 /** A Multiverse preview's state now, read from its record (P3 scratch run: recall did not know it was committed and rolled back). */
 function universeNow(dataDir: string, id: string): string {
   try {
-    const u = JSON.parse(fs.readFileSync(path.join(dataDir, 'multiverse', `${id}.json`), 'utf8')) as { committed?: { branch: string; at: string; rolledBack?: string } | null };
+    const u = JSON.parse(fs.readFileSync(path.join(dataDir, 'multiverse', `${id}.json`), 'utf8')) as { committed?: { branch: string; at: string; rolledBack?: string; state?: string } | null };
     if (!u.committed) return 'previewed only, nothing committed';
+    if (u.committed.state === 'applying' && !u.committed.rolledBack) return `"${u.committed.branch}" was interrupted while applying: roll it back to recover`;
     return u.committed.rolledBack ? `"${u.committed.branch}" committed ${u.committed.at.slice(0, 16).replace('T', ' ')} and rolled back ${u.committed.rolledBack.slice(0, 16).replace('T', ' ')}` : `"${u.committed.branch}" committed ${u.committed.at.slice(0, 16).replace('T', ' ')} and still applied`;
   } catch { return 'gone'; }
 }
@@ -72,6 +82,7 @@ export function recallDecisions(dataDir: string, query: string, limit = 5): Reca
   }).filter((x) => x.score > 0 || q.size === 0).sort((a, b) => b.score - a.score || (a.d.updatedAt < b.d.updatedAt ? 1 : -1)).slice(0, limit).map(({ d, score }) => {
     const evidenceNow = d.evidence.map((e) => {
       if (e.kind === 'universe') return { ...e, now: universeNow(dataDir, e.ref) };
+      if (e.kind === 'proof') return { ...e, now: proofNow(dataDir, e.ref) };
       if (e.kind !== 'file' || !d.root) return { ...e, now: 'not checked' };
       const h = sha(path.resolve(d.root, e.ref));
       return { ...e, now: h === null ? 'gone' : h === e.sha256 ? 'unchanged' : 'changed' };

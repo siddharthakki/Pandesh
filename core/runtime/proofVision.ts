@@ -21,10 +21,15 @@ export type SourceRef =
   | { kind: 'line'; file: string; line: number }
   | { kind: 'cell'; file: string; row: number; column: string };
 export type Op = 'value' | 'sum' | 'avg' | 'min' | 'max' | 'count' | 'sub' | 'mul' | 'div';
-export interface ClaimInput { text: string; value: number; unit?: string; sources: SourceRef[]; op?: Op; tolerance?: number }
+/**
+ * How close a stated figure must be to the recomputed one. Set by Core, never by the model (ChatGPT review, Room #442: a
+ * model-supplied relative tolerance up to 100 % could call anything verified): half a cent, i.e. rounding to two decimals.
+ */
+export const PROOF_TOLERANCE = 0.005;
+export interface ClaimInput { text: string; value: number; unit?: string; sources: SourceRef[]; op?: Op }
 export interface ReadSource { ref: SourceRef; display: string; raw: string; number: number | null; sha256: string }
 export type ClaimStatus = 'verified' | 'mismatch' | 'unreadable' | 'stale';
-export interface ProvenClaim { id: string; text: string; claimed: number; unit: string; op: Op; computed: number | null; status: ClaimStatus; detail: string; sources: ReadSource[] }
+export interface ProvenClaim { id: string; text: string; claimed: number; unit: string; op: Op; computed: number | null; status: ClaimStatus; detail: string; sources: ReadSource[]; tolerance: number }
 export interface ProofRecord { id: string; title: string; root: string; createdAt: string; checkedAt: string; claims: ProvenClaim[] }
 
 const sha = (b: Buffer): string => crypto.createHash('sha256').update(b).digest('hex');
@@ -113,7 +118,7 @@ export function validateClaims(raw: unknown): { ok: true; claims: ClaimInput[] }
       else if (s?.kind === 'cell' && typeof s.file === 'string' && Number.isInteger(s.row) && typeof s.column === 'string') sources.push({ kind: 'cell', file: s.file, row: s.row, column: s.column });
       else errors.push(`${w}.sources[${j}] must be {kind:"line",file,line} or {kind:"cell",file,row,column}`);
     }
-    out.push({ text: String(c.text ?? '').trim(), value: Number(c.value), unit: typeof c.unit === 'string' ? c.unit.slice(0, 12) : '', sources, op, tolerance: typeof c.tolerance === 'number' && c.tolerance >= 0 && c.tolerance <= 1 ? c.tolerance : 0.005 });
+    out.push({ text: String(c.text ?? '').trim(), value: Number(c.value), unit: typeof c.unit === 'string' ? c.unit.slice(0, 12) : '', sources, op });
   });
   return errors.length ? { ok: false, errors } : { ok: true, claims: out };
 }
@@ -126,14 +131,13 @@ export function proveClaims(dataDir: string, root: string, title: string, inputs
     const read: ReadSource[] = []; const problems: string[] = [];
     for (const ref of c.sources) { const r = readOne(absRoot, ref, cache); if (typeof r === 'string') problems.push(r); else read.push(r); }
     const op = c.op ?? 'value';
-    const base = { id: `c${i + 1}`, text: c.text, claimed: c.value, unit: c.unit ?? '', op, sources: read };
+    const base = { id: `c${i + 1}`, text: c.text, claimed: c.value, unit: c.unit ?? '', op, sources: read, tolerance: PROOF_TOLERANCE };
     if (problems.length) return { ...base, computed: null, status: 'unreadable' as const, detail: problems.join('; ') };
     const nums = read.map((r) => r.number);
     if (op !== 'count' && nums.some((n) => n === null)) return { ...base, computed: null, status: 'unreadable' as const, detail: `no number in ${read.filter((r) => r.number === null).map((r) => r.display).join(', ')}` };
     const computed = compute(op, nums as number[]);
     if (computed === null) return { ...base, computed: null, status: 'unreadable' as const, detail: `${op} cannot be computed from ${read.length} value(s)` };
-    const tol = Math.max(Math.abs(computed) * (c.tolerance ?? 0.005), 0.005);
-    const ok = Math.abs(computed - c.value) <= tol;
+    const ok = Math.abs(computed - c.value) <= PROOF_TOLERANCE;
     return { ...base, computed, status: ok ? 'verified' as const : 'mismatch' as const, detail: ok ? `${op} of ${read.length} source value(s) = ${round(computed)}` : `the sources give ${round(computed)}, not ${c.value}` };
   });
   const rec: ProofRecord = { id: `proof_${crypto.randomUUID().slice(0, 12)}`, title: title.slice(0, 120), root: absRoot, createdAt: now.toISOString(), checkedAt: now.toISOString(), claims };

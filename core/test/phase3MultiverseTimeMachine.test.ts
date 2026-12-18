@@ -124,3 +124,55 @@ describe('Phase 3 routes and tool selection', () => {
     expect([NATIVE_GROUP.preview_alternatives, NATIVE_GROUP.record_decision]).toEqual(['files_more', 'memory']);
   });
 });
+
+describe('ChatGPT review #442 hardening', () => {
+  it('Core sets the proof tolerance (half a cent), not the model, and keeps it in the record', async () => {
+    const { proveClaims, validateClaims, PROOF_TOLERANCE } = await import('../runtime/proofVision');
+    fs.writeFileSync(path.join(folder, 'n.csv'), 'item,amount\na,100.00\nb,50.00\n');
+    const v = validateClaims([
+      { text: 'off by one percent', value: 151.5, op: 'sum', tolerance: 1, sources: [{ kind: 'cell', file: 'n.csv', row: 1, column: 'amount' }, { kind: 'cell', file: 'n.csv', row: 2, column: 'amount' }] },
+      { text: 'left over', value: 50, op: 'sub', sources: [{ kind: 'cell', file: 'n.csv', row: 1, column: 'amount' }, { kind: 'cell', file: 'n.csv', row: 2, column: 'amount' }] },
+    ]);
+    if (!v.ok) throw new Error(v.errors.join(';'));
+    const p = proveClaims(data, folder, 't', v.claims);
+    expect(p.claims.map((c) => [c.status, c.tolerance])).toEqual([['mismatch', PROOF_TOLERANCE], ['verified', PROOF_TOLERANCE]]);
+  });
+
+  it('a commit writes its operation record before the first move, refuses a plan that differs from the preview, and an interrupted commit rolls back', async () => {
+    const u = await previewAlternatives(data, { folder, alternatives: [{ name: 'By file type', spec: BY_TYPE }, { name: 'By project', spec: BY_PROJECT }] });
+    // A plan that differs from the approved preview (a new subfolder template) is refused.
+    const rec = JSON.parse(fs.readFileSync(path.join(data, 'multiverse', `${u.id}.json`), 'utf8'));
+    rec.branches[1].moves[0].to = 'elsewhere/x.md';
+    fs.writeFileSync(path.join(data, 'multiverse', `${u.id}.json`), JSON.stringify(rec));
+    expect((await commitAlternative(data, u.id, 'By project')).message).toMatch(/differ from the preview you approved/);
+    expect(tree(folder)).toEqual(['alpha-budget.csv', 'alpha-notes.md', 'beta-copy.txt', 'beta-plan.txt']);
+    // Simulate a crash after the record and one move: rollback recovers from the record.
+    const u2 = await previewAlternatives(data, { folder, alternatives: [{ name: 'By file type', spec: BY_TYPE }, { name: 'By project', spec: BY_PROJECT }] });
+    const r2 = JSON.parse(fs.readFileSync(path.join(data, 'multiverse', `${u2.id}.json`), 'utf8'));
+    const shaOf = (p: string) => require('node:crypto').createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+    r2.committed = { branch: 'By file type', at: new Date().toISOString(), verified: false, state: 'applying', journal: ['alpha-budget.csv', 'alpha-notes.md'].map((n) => ({ from: path.join(folder, n), to: path.join(folder, n.endsWith('.md') ? 'md' : 'csv', n), sha256: shaOf(path.join(folder, n)) })) };
+    fs.writeFileSync(path.join(data, 'multiverse', `${u2.id}.json`), JSON.stringify(r2));
+    fs.mkdirSync(path.join(folder, 'csv')); fs.renameSync(path.join(folder, 'alpha-budget.csv'), path.join(folder, 'csv', 'alpha-budget.csv'));
+    const recalled = recordDecision(data, { title: 'organize inbox', chose: 'By file type', evidence: [{ kind: 'universe', ref: u2.id }] }, null);
+    if (!recalled.ok) throw new Error('x');
+    expect(recallDecisions(data, 'organize inbox')[0]!.evidenceNow[0]!.now).toMatch(/interrupted while applying/);
+    const rb = rollbackAlternative(data, u2.id);
+    expect(rb).toMatchObject({ ok: true, restored: 1 });
+    expect(tree(folder)).toEqual(['alpha-budget.csv', 'alpha-notes.md', 'beta-copy.txt', 'beta-plan.txt']);
+  });
+
+  it('a spell run is recorded before its first move', async () => {
+    const { forgeSpell, rehearseSpell, activateSpell, castSpell, getSpell } = await import('../runtime/spellForge');
+    const ex = path.join(root, 'ex'); fs.mkdirSync(ex); fs.writeFileSync(path.join(ex, 'k-1.txt'), 'x');
+    forgeSpell(data, { ...BY_PROJECT, id: 'proj' }, 't');
+    await rehearseSpell(data, 'proj', 1, { positive: ex }); activateSpell(data, 'proj', 1);
+    const fsMod = require('node:fs');
+    const realRename = fsMod.renameSync;
+    let recordedBeforeMove = false;
+    fsMod.renameSync = (a: string, b: string) => { if (String(a).startsWith(folder)) recordedBeforeMove ||= getSpell(data, 'proj')!.runs.some((r) => r.state === 'applying'); return realRename(a, b); };
+    require('node:module').syncBuiltinESMExports();
+    try { expect((await castSpell(data, 'proj', folder, folder)).ok).toBe(true); } finally { fsMod.renameSync = realRename; require('node:module').syncBuiltinESMExports(); }
+    expect(recordedBeforeMove).toBe(true);
+    expect(getSpell(data, 'proj')!.runs.at(-1)!.state).toBe('done');
+  });
+});

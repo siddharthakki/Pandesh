@@ -25,7 +25,7 @@ export interface CheckResult { name: string; ok: boolean; detail: string }
 export interface RunReceipt { ok: boolean; checks: CheckResult[]; ops: PlannedOp[]; problems: string[] }
 export interface Rehearsal { version: number; specHash: string; at: string; ok: boolean; preview: string[]; checks: CheckResult[]; negative: { halted: boolean; problems: string[]; unchanged: boolean } | null }
 export interface SpellVersion { version: number; spec: SpellSpec; specHash: string; createdAt: string; source: string }
-export interface SpellRun { runId: string; version: number; at: string; source: string; output: string; ok: boolean; checks: CheckResult[]; ops: Array<Pick<PlannedOp, 'source' | 'destination' | 'sha256'>>; action: 'move' | 'copy'; summary?: { path: string; sha256: string }; undone?: string }
+export interface SpellRun { runId: string; version: number; at: string; source: string; output: string; ok: boolean; checks: CheckResult[]; ops: Array<Pick<PlannedOp, 'source' | 'destination' | 'sha256'>>; action: 'move' | 'copy'; summary?: { path: string; sha256: string }; undone?: string; state?: 'applying' | 'done' }
 export interface SpellRecord { id: string; title: string; versions: SpellVersion[]; active: number | null; rehearsals: Rehearsal[]; runs: SpellRun[] }
 
 const sha = (buf: Buffer): string => crypto.createHash('sha256').update(buf).digest('hex');
@@ -291,12 +291,21 @@ export async function castSpell(dataDir: string, id: string, sourceDir: string, 
   const v = rec?.versions.find((x) => x.version === rec.active);
   if (!rec || !v) return { ok: false, message: rec ? `${rec.title} has no active version; the owner activates a rehearsed version first` : `no spell ${id}`, run: null, problems: [] };
   fs.mkdirSync(outputDir, { recursive: true });
+  const planned = await planSpell(v.spec, sourceDir, outputDir);
+  if (!planned.ok) return { ok: false, message: 'stopped before changing anything', run: null, problems: planned.problems };
+  // A durable record of the planned moves BEFORE the first one (ChatGPT review, Room #442): a crash mid-run leaves a run
+  // that undo can reverse file by file, instead of moves nobody recorded.
+  const run: SpellRun = { runId: `run_${crypto.randomUUID().slice(0, 12)}`, version: v.version, at: now.toISOString(), source: sourceDir, output: outputDir, ok: false, checks: [], ops: planned.ops.map((o) => ({ source: o.source, destination: o.destination, sha256: o.sha256 })), action: v.spec.action, state: 'applying' };
+  const pre = getSpell(dataDir, id)!;
+  pre.runs = [...pre.runs, run].slice(-MAX_RUNS_KEPT);
+  save(dataDir, pre);
   const r = await runSpecIn(v.spec, sourceDir, outputDir);
   if (!r.plan.ok) return { ok: false, message: 'stopped before changing anything', run: null, problems: r.plan.problems };
-  const run: SpellRun = { runId: `run_${crypto.randomUUID().slice(0, 12)}`, version: v.version, at: now.toISOString(), source: sourceDir, output: outputDir, ok: r.ok, checks: r.checks, ops: r.ops.map((o) => ({ source: o.source, destination: o.destination, sha256: o.sha256 })), action: v.spec.action };
+  run.ok = r.ok; run.checks = r.checks; run.state = 'done';
+  run.ops = r.ops.map((o) => ({ source: o.source, destination: o.destination, sha256: o.sha256 }));
   if (r.plan.summaryPath) { try { run.summary = { path: r.plan.summaryPath, sha256: sha(fs.readFileSync(r.plan.summaryPath)) }; } catch { /* the summary check already failed */ } }
   const fresh = getSpell(dataDir, id)!;
-  fresh.runs = [...fresh.runs, run].slice(-MAX_RUNS_KEPT);
+  fresh.runs = fresh.runs.map((x) => (x.runId === run.runId ? run : x));
   save(dataDir, fresh);
   return { ok: r.ok, message: r.ok ? `${r.ops.length} files organized and checked` : `ran, but a check failed: ${r.checks.filter((c) => !c.ok).map((c) => c.name).join(', ')}`, run, problems: [] };
 }

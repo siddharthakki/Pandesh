@@ -35,7 +35,7 @@ export interface Universe {
   id: string; title: string; folder: string; createdAt: string;
   snapshot: Record<string, { size: number; sha256: string }>;
   branches: BranchPreview[];
-  committed: { branch: string; at: string; journal: Array<{ from: string; to: string; sha256: string }>; verified: boolean; rolledBack?: string; rollbackSkipped?: string[] } | null;
+  committed: { branch: string; at: string; journal: Array<{ from: string; to: string; sha256: string }>; verified: boolean; state?: 'applying' | 'applied'; rolledBack?: string; rollbackSkipped?: string[] } | null;
 }
 
 const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex');
@@ -121,8 +121,15 @@ export async function commitAlternative(dataDir: string, id: string, branchName:
   if (conflicts.length) return { ok: false, message: 'the folder changed since the preview; nothing was done. Preview again.', conflicts };
   const plan = await planSpell(b.spec, u.folder, u.folder);
   if (!plan.ok) return { ok: false, message: `the plan no longer holds: ${plan.problems.join('; ')}` };
+  // The approval was for exactly the previewed moves (ChatGPT review, Room #442): a different plan is refused.
+  const planned = plan.ops.map((o) => `${path.basename(o.source)}>${path.relative(u.folder, o.destination).replace(/\\/g, '/')}`).sort().join('\n');
+  const shown = b.moves.map((m) => `${m.from}>${m.to}`).sort().join('\n');
+  if (planned !== shown) return { ok: false, message: 'the moves would differ from the preview you approved; nothing was done. Preview again.' };
+  // A durable operation record BEFORE the first move: a crash mid-commit leaves a journal that rollback can reverse.
+  u.committed = { branch: branchName, at: now.toISOString(), journal: plan.ops.map((o) => ({ from: o.source, to: o.destination, sha256: o.sha256 })), verified: false, state: 'applying' };
+  save(dataDir, u);
   const r = await runSpecIn(b.spec, u.folder, u.folder);
-  u.committed = { branch: branchName, at: now.toISOString(), journal: r.ops.map((o) => ({ from: o.source, to: o.destination, sha256: o.sha256 })), verified: r.ok };
+  u.committed = { ...u.committed, journal: r.ops.length ? r.ops.map((o) => ({ from: o.source, to: o.destination, sha256: o.sha256 })) : u.committed.journal, verified: r.ok, state: 'applied' };
   save(dataDir, u);
   return { ok: r.ok, message: r.ok ? `"${branchName}" applied: ${r.ops.length} file(s) moved and read back by hash${b.simulated.length ? `; not executed: ${b.simulated.length} simulated step(s)` : ''}` : `applied, but a check failed: ${r.checks.filter((c) => !c.ok).map((c) => c.name).join(', ')}` };
 }
@@ -133,7 +140,7 @@ export function rollbackAlternative(dataDir: string, id: string, now = new Date(
   if (!u?.committed || u.committed.rolledBack) return { ok: false, message: 'nothing to roll back', restored: 0, skipped: [] };
   let restored = 0; const skipped: string[] = [];
   for (const j of [...u.committed.journal].reverse()) {
-    let h = ''; try { h = sha(fs.readFileSync(j.to)); } catch { skipped.push(`${path.basename(j.to)} is gone`); continue; }
+    let h = ''; try { h = sha(fs.readFileSync(j.to)); } catch { if (!fs.existsSync(j.from)) skipped.push(`${path.basename(j.to)} is gone`); continue; } // not moved yet (an interrupted commit): nothing to put back
     if (h !== j.sha256) { skipped.push(`${path.basename(j.to)} changed since`); continue; }
     if (fs.existsSync(j.from)) { skipped.push(`${path.basename(j.from)} exists again`); continue; }
     fs.renameSync(j.to, j.from); restored += 1;
