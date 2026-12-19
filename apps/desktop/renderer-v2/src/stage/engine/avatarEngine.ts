@@ -109,6 +109,19 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
   const center = box.getCenter(new THREE.Vector3());
   model.position.sub(new THREE.Vector3(center.x, box.min.y, center.z));
   const turn = new THREE.Group(); turn.add(model); scene.add(turn);
+  // Owner 2026-12-18 ("face is cut off" when he runs): some clips hold the body far off the standing pose (the run clip's
+  // hips sit 0.27 forward), so side-on he stood half outside his window. Each frame the body is kept centred on what is
+  // actually drawn: the middle of his head, hips and feet.
+  const keyBones = ['HeadTop_End', 'Head', 'Hips', 'LeftFoot', 'RightFoot'].map((n) => model.getObjectByName(`mixamorig${n}`) ?? model.getObjectByName(`mixamorig:${n}`)).filter(Boolean) as any[];
+  const bonePos = new THREE.Vector3();
+  const keepCentred = (dt: number) => {
+    if (keyBones.length < 2) return;
+    turn.updateMatrixWorld(true);
+    let lo = Infinity, hi = -Infinity;
+    for (const b of keyBones) { b.getWorldPosition(bonePos); const x = bonePos.x - turn.position.x; if (x < lo) lo = x; if (x > hi) hi = x; }
+    const target = -(lo + hi) / 2;
+    turn.position.x += (target - turn.position.x) * Math.min(1, dt * 10);
+  };
   const height = size.y || 1;
   const camera = new THREE.PerspectiveCamera(28, 1, height / 100, height * 50);
   const frame = () => {
@@ -189,6 +202,7 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
     mixer.update(dt);
     if (sway) turn.rotation.y = Math.sin(elapsed * 0.25) * 0.18;
     else turn.rotation.y += (facing - turn.rotation.y) * Math.min(1, dt * 8); // eased turn towards the walking direction
+    keepCentred(dt);
     renderer.render(scene, camera);
   };
   raf = requestAnimationFrame(tick);

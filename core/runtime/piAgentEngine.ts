@@ -69,6 +69,7 @@ const OPENCODE_BUDGET_MS = 6 * 60_000;
 import { collectHandoffFacts, withheldMemoryInBrief } from './handoffFacts';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
+import { wholePcReadable } from './wholePcRead';
 import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks } from './webArtifactCheck';
 import { expectedOutputFiles, inventedDates, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs } from './taskCompletion';
@@ -1074,15 +1075,36 @@ export function inspectPageArgs(args: Record<string, unknown>, workspaceRoot: st
 /** Files Pandesh may open in the person's default app (browser, PDF or image viewer) with open_local_file. */
 export const OPENABLE_EXTENSIONS = new Set(['.html', '.htm', '.pdf', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.txt', '.md']);
 
-/** Where open_local_file would open `requested`, or why it must not. Only an existing file inside the selected folder. */
-export function resolveOpenableFile(requested: string, workspaceRoot: string | null): { ok: true; file: string } | { ok: false; reason: string } {
+/**
+ * Outside the selected folder only viewer files open: never a page or an SVG (they run scripts in a browser), never
+ * anything executable. Owner's chat 2026-12-18 (Room #488): a found PDF in Documents was refused for scope alone.
+ */
+export const VIEWER_ONLY_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.txt', '.md']);
+
+/**
+ * Where open_local_file would open `requested`, or why it must not. An existing file inside the selected folder; or an
+ * absolute path to a viewer file outside it that Pandesh may READ (`mayRead`: the same read authorization that let
+ * find_files list it). Opening only shows the file in its own viewer: nothing is copied, moved, written or run.
+ */
+export function resolveOpenableFile(requested: string, workspaceRoot: string | null, mayRead?: (absolutePath: string) => boolean): { ok: true; file: string; outsideFolder?: boolean } | { ok: false; reason: string; scope?: boolean } {
   const value = String(requested ?? '').trim().replace(/^file:\/\/\/?/i, '').replace(/^["']|["']$/g, '');
   if (!value) return { ok: false, reason: 'no file was named' };
-  if (!workspaceRoot) return { ok: false, reason: 'no folder is selected for this conversation' };
+  if (path.isAbsolute(value) && mayRead) {
+    const abs = path.resolve(value);
+    const inFolder = workspaceRoot ? (() => { const r = path.relative(path.resolve(workspaceRoot), abs); return Boolean(r) && !r.startsWith('..') && !path.isAbsolute(r); })() : false;
+    if (!inFolder) {
+      if (isCredentialFilePath(abs)) return { ok: false, reason: `${value} is a credential file, which Pandesh never opens`, scope: true };
+      if (!VIEWER_ONLY_EXTENSIONS.has(path.extname(abs).toLowerCase())) return { ok: false, reason: `outside the selected folder only ${[...VIEWER_ONLY_EXTENSIONS].join(', ')} files open`, scope: true };
+      if (!mayRead(abs)) return { ok: false, reason: `${value} is in a folder Pandesh may not read`, scope: true };
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return { ok: false, reason: `${value} does not exist` };
+      return { ok: true, file: abs, outsideFolder: true };
+    }
+  }
+  if (!workspaceRoot) return { ok: false, reason: 'no folder is selected for this conversation', scope: true };
   const root = path.resolve(workspaceRoot);
   const file = path.resolve(root, value);
   const rel = path.relative(root, file);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, reason: `${value} is outside the selected folder ${root}` };
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, reason: `${value} is outside the selected folder ${root}`, scope: true };
   if (!OPENABLE_EXTENSIONS.has(path.extname(file).toLowerCase())) return { ok: false, reason: `only ${[...OPENABLE_EXTENSIONS].join(', ')} files can be opened this way` };
   if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return { ok: false, reason: `${rel} does not exist in ${root}` };
   return { ok: true, file };
@@ -2149,6 +2171,9 @@ export class PiAgentEngine implements EngineAdapter {
     function isReadAuthorized(targetPath: string): boolean {
       if (isPathAuthorized(targetPath)) return true;
       for (const root of rememberedReadRoots) if (reallyInside(targetPath, root)) return true;
+      // Owner 2026-12-18: with a local model the whole PC is readable, with or without a folder (wholePcRead.ts lists what
+      // never is). Reading only: writes, moves and runs still use isPathAuthorized and their approval cards.
+      if (!cloudTarget && wholePcReadable(targetPath, process.env, isCredentialFilePath)) return true;
       return false;
     }
 
@@ -5347,16 +5372,20 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'open_local_file',
         label: 'open_local_file',
-        description: `Open a file from the selected folder on the user's screen in its default app: an .html page in their web browser, a .pdf, image, .txt or .md in its viewer. Use it when the user asks to open, show or see a file. Only existing files inside the selected folder (${[...OPENABLE_EXTENSIONS].join(' ')}). Nothing is changed.`,
+        description: `Open a file on the user's screen in its default app: an .html page in their web browser, a .pdf, image, .txt or .md in its viewer. Use it when the user asks to open, show or see a file, including a file find_files just found (pass its full path). Inside the selected folder: ${[...OPENABLE_EXTENSIONS].join(' ')}. Outside it, by full path, only viewer files (${[...VIEWER_ONLY_EXTENSIONS].join(' ')}) in folders Pandesh may read. Nothing is copied, moved or changed.`,
         parameters: {
           type: 'object',
           properties: { path: { type: 'string', description: 'The file, relative to the selected folder (e.g. dashboard.html) or its absolute path inside that folder.' } },
           required: ['path'],
         },
         execute: async (_id: string, args: any) => {
-          const target = resolveOpenableFile(String(args?.path ?? ''), selectedWorkspace || null);
+          const target = resolveOpenableFile(String(args?.path ?? ''), selectedWorkspace || null, (p) => isReadAuthorized(p));
           if (!target.ok) {
-            return { content: [{ type: 'text', text: `NOT OPENED: ${target.reason}. Nothing was opened; tell the user so.` }], details: { success: false, error: target.reason }, isError: true };
+            // A scope refusal is a block, not a failure: never copy or move the file somewhere else to get around it.
+            const blocked = target.scope ? ' This is a permission boundary: do not copy, move or upload the file to get around it; tell the user why it was not opened.' : '';
+            // Recorded like every other refusal, so escalation (permissionBlockOf) never hands it to another model.
+            if (target.scope) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'app_open_refused', { name: path.basename(String(args?.path ?? '')).slice(0, 80), reason: `outside the authorized folders: ${target.reason}` }, actor);
+            return { content: [{ type: 'text', text: `NOT OPENED: ${target.reason}. Nothing was opened; tell the user so.${blocked}` }], details: { success: false, error: target.reason, ...(target.scope ? { blocked: 'scope' } : {}) }, isError: true };
           }
           try {
             // The OS's own file association, detached: explorer (Windows) / open (macOS) / xdg-open return at once.
@@ -5370,7 +5399,7 @@ export class PiAgentEngine implements EngineAdapter {
           } catch (err: any) {
             return { content: [{ type: 'text', text: `NOT OPENED: ${err?.message ?? String(err)}` }], details: { success: false }, isError: true };
           }
-          const shown = path.relative(selectedWorkspace!, target.file);
+          const shown = target.outsideFolder || !selectedWorkspace ? path.basename(target.file) : path.relative(selectedWorkspace, target.file);
           return {
             content: [{ type: 'text', text: `Opened ${shown} in the default app for ${path.extname(target.file)} files on the user's screen (${target.file}).` }],
             details: { success: true, output: target.file, activity: { kind: 'tool', title: `Opened ${shown}`, path: target.file } },
@@ -5412,6 +5441,7 @@ export class PiAgentEngine implements EngineAdapter {
             };
           }
           if (!isPathAuthorized(targetDir)) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'agent_scope_refused', { tool: 'run_checks', reason: 'outside the authorized folders' }, actor);
             return {
               content: [{ type: 'text', text: `Error: Working directory "${targetDir}" is outside the authorized scope.` }],
               isError: true,
@@ -9924,7 +9954,11 @@ ${screenCorrection}`;
       const asksUser = !replyCutOff && replyAsksUser(finalReply);
       const declinesOrWaits = replyDeclinesOrWaits(finalReply);
       replyAsksOrDeclines = asksUser || declinesOrWaits || coreRefusedSecret;
-      const unfinishedReason = signal?.aborted || asksUser || declinesOrWaits || toolCallAsTextRefused || hasActiveWorker(db, conversationId, attemptId) ? null
+      // Owner's chat 2026-12-18 (Room #488): a refused open (folder scope) was recorded as nothing_built and retried on another
+      // model, which then tried to copy the file. A permission or scope refusal is a block for the user, never a model failure.
+      const scopeBlocked = toolCallsRecorded.some((t) => (t.result as { details?: { blocked?: string } } | undefined)?.details?.blocked === 'scope');
+      if (scopeBlocked) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_blocked', { reason: 'scope', model: selectedModel }, actor);
+      const unfinishedReason = scopeBlocked || signal?.aborted || asksUser || declinesOrWaits || toolCallAsTextRefused || hasActiveWorker(db, conversationId, attemptId) ? null
         : isUnanswered ? 'no_reply'
           : asksToBuildOutsideChat && !isQuestion && !producedSomething ? 'nothing_built'
             // The model's own record says the task is in progress and nothing acted: it is not finished, however the

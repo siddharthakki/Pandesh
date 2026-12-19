@@ -8,5 +8,16 @@ export type ChatWorkspace = 'main' | 'companion' | `capsule:${string}`;
  */
 export function followsSelection(selectedBy: ChatWorkspace | undefined, workspace: ChatWorkspace, hasOwn: boolean): boolean {
   if (selectedBy === workspace) return true;
-  return workspace === 'main' && !hasOwn;
+  // Room #506/#507: never a selection another window made (the panda's or a capsule's chat leaked into the main window).
+  return workspace === 'main' && !hasOwn && (selectedBy === undefined || selectedBy === 'main');
+}
+
+/**
+ * The conversation a window shows when nothing opened one explicitly: its own remembered one; with none, a NEW chat
+ * (null). Only the main window, before it has one of its own, starts on the host's selection, and only when no other
+ * window made it (owner 2026-12-18: a message typed in a new window landed in another window's fresh chat).
+ */
+export function windowConversation(own: string | null | undefined, workspace: ChatWorkspace, selected: string | null, selectedBy: ChatWorkspace | undefined): string | null {
+  if (own !== undefined) return own;
+  return workspace === 'main' && (selectedBy === undefined || selectedBy === 'main') ? selected : null;
 }

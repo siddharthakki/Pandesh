@@ -365,14 +365,14 @@ export function permissionBlockOf(db: CoreDatabase, attemptId: string): string |
       if (e.eventType === 'permission_block_reported' && typeof meta.block === 'string' && meta.block) return meta.block;
       reason = String(meta.reason ?? '');
     } catch { /* unreadable: not a known permission reason */ }
-    // The agent's own scope refused the tool (a specialist with no file access and no chosen folder): another model would be refused the same way.
-    if (e.eventType === 'agent_scope_refused') return 'the specialist agent has no access to files or folders in this chat (no folder was chosen)';
     if (/read-only folder/i.test(reason)) return READ_ONLY_FOLDER_BLOCK;
     if (/plan only/i.test(reason)) return PLAN_ONLY_BLOCK;
     if (/declined/i.test(reason)) return 'you declined the approval';
     if (/timed_out|no answer/i.test(reason)) return 'the approval request was not answered';
     if (/outside every authorized folder|outside the authorized/i.test(reason)) return 'the place is outside the folders Pandesh may use';
     if (e.eventType === 'permission_mode_blocked') return 'the permission mode of this chat does not allow it';
+    // The agent's own scope refused the tool (a specialist with no file access and no chosen folder): another model would be refused the same way.
+    if (e.eventType === 'agent_scope_refused') return 'the specialist agent has no access to files or folders in this chat (no folder was chosen)';
   }
   const approval = db.get<{ status: string }>("SELECT status FROM approvals WHERE attemptId = ? AND status IN ('rejected','expired') ORDER BY requestedAt DESC LIMIT 1", [attemptId]);
   if (approval) return approval.status === 'rejected' ? 'you declined the approval' : 'the approval request was not answered';
@@ -626,7 +626,9 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
     const request = getRequest(db, attempt.requestId);
     // A permission stopped it: no other model is tried against the person's decision, and the report never blames
     // models or graphics memory for it.
-    const block = why.reason === 'nothing_built' ? permissionBlockOf(db, attemptId) : null;
+    // Any unfinished reason, not only nothing_built (owner's chat 2026-12-18, Room #488/#490): a deterministic permission or
+    // scope refusal is the blocker whatever the turn looked like, and another model would be refused the same way.
+    const block = permissionBlockOf(db, attemptId);
     if (block) {
       // The turn's own reply already carries Core's line about it (piAgentEngine adds permissionBlockNotice).
       deps.mutate(() => {

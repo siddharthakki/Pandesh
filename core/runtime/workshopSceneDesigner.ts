@@ -7,6 +7,7 @@
  * Why a separate call: choosing among 20+ tools AND writing a valid component list in one step is where small local
  * models fail. Here the chat model only passes the user's words, and this call has exactly one job.
  */
+import { engineAwareChat } from './inference/engineChat';
 import { COMPONENT_KINDS, COMPONENT_PARAMS, MATERIAL_PRESET_IDS, validateGeneratedScene, type Scene3D } from '../shared/workshop/scene3d';
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
 import { defaultOllamaUrl } from './inference/gatewayConfig';
@@ -83,7 +84,7 @@ export async function designScene(description: string, options: DesignOptions): 
     options.onStage?.(attempt === 1 ? `Designing the parts with ${options.model} on this PC` : `Asking ${options.model} again: ${lastError.slice(0, 80)}`);
     let content = '';
     try {
-      const res = await fetcher(url, {
+      const res = await engineAwareChat(fetcher, url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 240_000),
