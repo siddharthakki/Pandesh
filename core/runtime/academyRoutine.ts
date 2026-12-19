@@ -13,6 +13,7 @@
  * state are written by ONE statement (+ notification) in one transaction. Retries and deferrals are bounded; a terminal state
  * (done, failed, skipped, refused) is looked up first and a repeat tick writes nothing.
  */
+import { detectGpu } from './hardwareCapacity';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -162,14 +163,16 @@ export const spawnAcademyRunner: AcademyDeps['run'] = ({ config, dataDir, scratc
   });
 });
 
+/**
+ * Foreground GPU work (a game, ComfyUI, a render) holds the card's memory. Read from Core's one cached, non-blocking GPU
+ * reading (hardwareCapacity.detectGpu), never a direct nvidia-smi call (one GPU authority; gpuAuthorityFixes test).
+ * Unknown reading = not busy, like nightly.mjs.
+ */
+export const ACADEMY_MIN_FREE_VRAM_MB = 6 * 1024;
 export function defaultGpuBusy(): string | null {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { execFileSync } = require('node:child_process') as typeof import('node:child_process');
-    const out = execFileSync('nvidia-smi', ['--query-gpu=utilization.gpu', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 5000 });
-    const util = Math.max(...out.trim().split(/\r?\n/).map(Number));
-    return util >= 30 ? `GPU busy (${util} %)` : null;
-  } catch { return null; }
+  const gpu = detectGpu();
+  if (!gpu) return null;
+  return gpu.freeVramMb < ACADEMY_MIN_FREE_VRAM_MB ? `GPU busy (${Math.round(gpu.freeVramMb / 1024)} GB free)` : null;
 }
 
 /** The briefing's "Pandesh at work" lines: nights that finished since the last brief. */
