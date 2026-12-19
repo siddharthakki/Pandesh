@@ -1140,6 +1140,27 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     return { outcome: 'executed', attemptId, toolInvocation: invocation };
   }
 
+  // B2 slice 1 (owner-approved plan, Room #521/#522): a corrected call after an approved call that provably did nothing
+  // (validation failed before any write or launch) runs under that approval when its tool, turn and target are the same.
+  // Anything else still asks: a new target, another tool, or send/pay/delete/install/cloud transfer.
+  if (!existing) {
+    const cover = noEffectRetryCover(db, attemptId, input);
+    if (cover) {
+      const approval = createApproval(db, {
+        attemptId,
+        kind: 'mutation',
+        summary: { ...summary, policyDecision: 'auto_authorize', policyReason: `corrected retry under approval ${cover.approvalId}: the earlier call had no effect (${cover.category})`, coveringApprovalId: cover.approvalId },
+        ...(actionArguments ? { actionArguments } : {}),
+        actor: CORE_POLICY_ACTOR,
+        clientId: input.clientId,
+        initialResolution: 'approved',
+        resolvedBy: CORE_POLICY_ACTOR,
+      });
+      const invocation = await executeAndRecord(db, registry, attemptId, input, undefined, approval.id, input.proposal?.expectedBaseline, input.proposal?.expectedResultSha256, envelope);
+      return { outcome: 'executed', attemptId, toolInvocation: invocation };
+    }
+  }
+
   // The owner switched automatic learning on once (memory_learning_policy): a plain fact or preference needs no card each time.
   // The write still gets its own approval record (Core policy), so consentApprovalId traces every learned fact to the policy.
   if (!existing && mayLearnWithoutCard(db, input.toolName, input.arguments)) {
@@ -1280,6 +1301,34 @@ export function resolveCapabilityApproval(db: CoreDatabase, input: ResolveCapabi
 
 /** True when the file is inside the selected folder on real paths (no junction or link out of it) and is not a credential file. */
 /** A read of an ordinary local file (wholePcRead.ts: not system, app data, other users, home dot-folders or credentials) on a local-model turn. */
+/** Result categories that prove a call did nothing (it was refused by validation before any write, launch or send). */
+const NO_EFFECT_CATEGORIES = new Set(['invalid_arguments', 'workshop_invalid_scene', 'workshop_design_failed', 'workshop_scene_write_failed']);
+/** Arguments that name WHERE an action lands: a corrected retry must keep every one of them unchanged. */
+const TARGET_KEYS = ['workshopId', 'artifactId', 'project', 'path', 'destination', 'to', 'outputPath', 'outputFolder', 'folder', 'file', 'recipient', 'url'];
+/** Never covered by a reused approval (Room #521: outside any generic plan grant). */
+const ALWAYS_ASK = /(?:send|pay|purchase|delete|remove|trash|install|upload|transfer|cloud|kill|stop_service|forward|reply)/i;
+const MAX_NO_EFFECT_REUSES = 2;
+
+export function noEffectRetryCover(db: CoreDatabase, attemptId: string, input: { toolName: string; arguments: Record<string, unknown>; scopeIdentity?: string }): { approvalId: string; category: string } | null {
+  if (!input.scopeIdentity || ALWAYS_ASK.test(input.toolName)) return null;
+  const same = listToolInvocationsForAttempt(db, attemptId).filter((i) => i.toolName === input.toolName);
+  const last = same[same.length - 1];
+  if (!last || last.status !== 'failed' || !last.approvalId) return null;
+  const category = String((last.evidence as { resultCategory?: unknown } | null)?.resultCategory ?? '');
+  if (!NO_EFFECT_CATEGORIES.has(category)) return null;
+  let approval: ApprovalRecord;
+  try { approval = getApproval(db, last.approvalId); } catch { return null; }
+  if (approval.status !== 'approved') return null;
+  const scope = (approval.summary as { scopeIdentity?: unknown } | null)?.scopeIdentity;
+  if (scope !== input.scopeIdentity) return null; // the same turn only
+  const root = String((approval.summary as { coveringApprovalId?: unknown }).coveringApprovalId ?? approval.id);
+  const reuses = listApprovalsForAttempt(db, attemptId).filter((a) => (a.summary as { coveringApprovalId?: unknown } | null)?.coveringApprovalId === root).length;
+  if (reuses >= MAX_NO_EFFECT_REUSES) return null;
+  const before = (last.argsSummary ?? {}) as Record<string, unknown>;
+  for (const key of TARGET_KEYS) if (canonicalJson(before[key] ?? null) !== canonicalJson(input.arguments[key] ?? null)) return null;
+  return { approvalId: root, category };
+}
+
 export function readsAnywhereLocally(target: string | null, localModelTurn: boolean): boolean {
   if (!localModelTurn || !target || !path.isAbsolute(target)) return false;
   try { return wholePcReadable(fs.realpathSync.native(target), process.env, isCredentialFilePath); } catch { return false; }
