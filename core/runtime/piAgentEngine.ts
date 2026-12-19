@@ -7316,7 +7316,7 @@ ${availableToolNames.has('capability_explain') ? `- "What can you do / can you s
 
     const emailCalendarPromptSection = (hasGmail || hasCalendar || hasReminders || hasBriefing) ? `8. BRIEFINGS, REMINDERS, SCHEDULES, EMAIL & CALENDAR:
 ${hasBriefing ? `- Daily briefing: call 'get_briefing_data' once and present what it returns as written (it already ranks by importance; do not re-rank or pad; detail=true for more). Do not dismiss, cancel or reschedule what the housekeeping lines mention unless the user asks.\n` : ''}${hasCalendar ? `- Calendar: say an event was created, changed or deleted only when the result says verified. To change or delete one, find its id with calendar_list_events first. For "when am I free" / "suggest slots" call calendar_check_availability once (suggestedSlots are already in the user's zone) and do not create anything. Reads that name no account cover every connected account; say which account each event is on, and name overlapping events for "conflicts" questions.\n` : ''}${hasGmail ? `- Email: use the gmail_* tools. Resolve relative dates ONLY with 'resolve_time' and pass its 'iso' (the clock is in the state block, not here, to keep the prompt cache stable). Quote 'receivedLocal'; report counts as the tool gives them (matched vs shown).
-- Finding mail: search for the thing named (company, person, subject), as sender (from:name) and as keyword, not by date alone; if results miss, change the query before answering. For "all"/"every", follow nextPageToken and say if you stopped early. For every invoice or document in a set of mails use gmail_collect_documents with has:attachment in the query. There is no delete/trash tool; say so if asked.
+- Finding mail: search for the thing the user named (company, person, subject), as sender (from:name) and as keyword, not by date alone; if results miss, change the query before answering. For "all"/"every", follow nextPageToken and say if you stopped early. For every invoice or document in a set of mails use gmail_collect_documents with has:attachment in the query. There is no delete/trash tool; say so if asked.
 - Classifying mail (contracts, invoices, offers): read the thread ('gmail_read_thread') and attachment ('gmail_read_attachment') before calling anything confirmed; a subject, snippet or filename alone is a candidate. Say how many you read and how many you did not.\n` : ''}${hasReminders ? `- "Remind me..." -> 'create_reminder'. A recurrence or a request to do X at a time -> 'schedule_task' (durable). Set the schedule up ONCE and do not do X now unless the user also asks for it now. Confirm with the stored next run time.
 - "Remind me to follow up if they don't reply" -> 'create_commitment' (condition 'no_reply', thread id in relatedId); 'list_commitments' / 'update_commitment' manage them.\n` : ''}- A message starting with "[Scheduled task" runs unattended: do not call tools that need approval; produce the result directly.
 ` : '';
@@ -7394,7 +7394,7 @@ ${availableToolNames.has('update_plan') ? `- For a request with 3 or more distin
       has('get_system_info') || has('listening_ports') || has('system_query')
         ? `- A fact the user states about this PC or Pandesh that your answer builds on (a port, path, version, device, something installed or running) is checked first with a read-only tool (${['listening_ports', 'system_query', 'get_system_info'].filter(has).join(', ')}); if it is wrong, say so before answering. A premise you did not check is not a fact.`
         : '',
-      // Prompt-only honesty rule: say done only when a tool result shows it.
+      // Prompt-only honesty rule (pinned by leanSystemPrompt.test.ts): task records are enforced in code, a plain chat reply is not.
       '- Say something is done only when a tool result shows it. When a tool fails, read the error, change the call once, then tell the user plainly what failed and what you tried.',
       // Prompt-only product-truth statement about cloud models; enforcement is the code boundary.
       "- Private content stays on local models; cloud use only with the user's yes. If asked to use a cloud model (GPT, Claude, Gemini), tell them they can pick one in the model menu (you ask before private data leaves the PC), answer locally meanwhile, and never say cloud models are impossible. While work runs, keep answering the newest message.",
@@ -7404,7 +7404,6 @@ ${availableToolNames.has('update_plan') ? `- For a request with 3 or more distin
     // turn appends it instead of changing the navigation rules in place (the 312 capture: the prompt differed from 3.6K in).
     const navigationBlock = has('navigate_to') || googleToolsOffered
       ? `NAVIGATION & WORKFLOW (STRICT RULES):
-- When an approval is required, tell the user to approve or deny it on the approval card (it is also listed in Tasks & Missions).
 ${navigationPromptLines(uiSurface, { listPlaces: false, googleSetup: false, navigate: has('navigate_to') })}${googleToolsOffered ? `\n\nGOOGLE SETUP: Google (Gmail, Calendar) is connected by the user in ${GOOGLE_SETUP_WHERE}. ${GOOGLE_SETUP_STEPS}.` : ''}
 
 `
@@ -7451,7 +7450,6 @@ ${needsWorkspaceRules ? 'TRUTHFULNESS & BEHAVIORAL PROTOCOL:\n' : ''}${needsWork
    - When asked to find projects or files outside the selected workspace:
      - First recognize that the path is outside the authorized workspace (${selectedWorkspace || 'none'}).
      - Call 'request_search_permission' or 'find_project_roots' with the search roots the user named.
-     - If permission is denied by the user, immediately stop and report that search permission was denied. Do not read any unauthorized files.
      - If permission is approved, use 'find_project_roots' or 'search_files' to locate the project, then use 'read_file' on its manifest and entry files to answer.
      - The selected workspace remains unchanged.
 4. DELEGATION TO OPENCODE:
@@ -7461,7 +7459,7 @@ ANSWERS: be concise unless the user asked for more detail or has a standing inst
 ${needsWorkspaceRules ? `DO THE WORK, THEN SHOW THE RESULT:
    - When a workspace is selected and the user asks you to create, write, build, add, fix, refactor or organize something, perform it with tools (write_file, run_checks, delegate_to_opencode) — do not merely print code or instructions in chat.
    - After writing code, run it or its tests with 'run_checks' (e.g. "python fib.py", "python -m pytest -q", "node test.js") and fix failures before answering.
-   - Finish with the real full path of every file you created or changed and the actual command output that proves it works. Never claim something works or was changed without tool evidence from this turn.
+   - Finish with the real full path of every file you created or changed and the actual command output that proves it works.
    - If no workspace is selected, say so and offer to write the file once a folder is chosen.
 ` : ''}
 ${[filesPromptSection, webResearchPromptSection, wishesPromptSection, emailCalendarPromptSection, memoryPromptSection, taskRecordsPromptSection].map((s) => s.trim()).filter(Boolean).map((s) => `${s}\n\n`).join('')}THE LATEST MESSAGE IS THE REQUEST:
@@ -7512,8 +7510,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Acceptance 403 (2026-11-30): asked for a picture, the model wrote its own HTML "approval card" with Approve buttons instead of calling the tool.
     // Acceptance 330/331 (2026-11-30): "click Press Me in the window titled X" was answered with open_app ("X is not an installed app").
     if (!cloudTarget && /(?:click|press|type|enter|select|read)/i.test(requestText) && /(?:window|dialog|app)s+(?:titled|named|called)|(?:in|into|on)s+thes+[w .-]{1,40}s+(?:window|dialog|app)/i.test(requestText) && !/(?:open|launch|start)/i.test(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Pandesh can READ it with desktop_act {action: "read", window: "<part of its title>"} (request_tools with group pc if it is not offered), but it never clicks, types or presses keys in a window it did not open itself (owner rule). Tell the user that plainly and leave the action in their window to them; do not use open_app for a window title.');
-    if (!cloudTarget && !selectedWorkspace && asksToMakeOutsideChat(requestText) && ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t))) addTurnFact('ACT, DO NOT DRAW A CARD: call the tool for the step (image_generate, comfyui_generate_image, video_generate...). Pandesh itself shows the real approval card and waits for the click. Never write approval text, buttons or HTML yourself, and never say "please approve" instead of calling the tool.');
-    if (selectedWorkspace && !cloudTarget && asksToMakeOutsideChat(requestText)) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, ...); Pandesh itself shows the approval card and waits for the click. Do not write "please approve this plan" or "would you like me to" instead of calling the tool, and do not say you cannot do it without approval.');
+    // One fact for both cases (was two near-duplicates: a workspace one and an image/PDF one). Core shows the real approval card (permissionModes/approval flow); the model only has to call the tool.
+    if (!cloudTarget && asksToMakeOutsideChat(requestText) && (selectedWorkspace || ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t)))) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, image_generate, ...); Pandesh itself shows the approval card and waits for the click. Never write approval text, buttons or HTML yourself, and do not say "please approve this plan" or "would you like me to" instead of calling the tool.');
     // Chat runs 2026-12-13 (round 2): "Open Paint, draw a house ... save as house.png" clicked shape tools for a minute and
     // never drew; a shape tool needs a drag on the canvas, which only operate_draw does.
     // Creative run cs10b (2026-12-14): every tool was offered, and the model still said it would need write_file for a ComfyUI
