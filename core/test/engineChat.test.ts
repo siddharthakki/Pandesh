@@ -34,3 +34,13 @@ describe('Workshop model calls reach the engine the chat runs on (owner 2026-12-
     expect((await engineAwareChat(fake, OLLAMA, { body: ollamaBody('llama-swap#m') }, { engineUrl: () => 'http://127.0.0.1:18090' })).status).toBe(503);
   });
 });
+
+describe('pictures for vision calls', () => {
+  it('Ollama images become OpenAI image_url parts; plain messages are unchanged', async () => {
+    const { openAiMessages } = await import('../runtime/inference/engineChat');
+    const out = openAiMessages([{ role: 'system', content: 'be brief' }, { role: 'user', content: 'caption this', images: ['QUJD'] }]) as any[];
+    expect(out[0]).toEqual({ role: 'system', content: 'be brief' });
+    expect(out[1].images).toBeUndefined();
+    expect(out[1].content).toEqual([{ type: 'text', text: 'caption this' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,QUJD' } }]);
+  });
+});
