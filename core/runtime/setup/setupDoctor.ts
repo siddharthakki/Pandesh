@@ -25,9 +25,12 @@ export interface SetupFinding {
 /** One table: which model class fits which memory. First row whose `minVramMb` the PC meets wins (RAM tier for no/unknown GPU). */
 export interface ModelTier { id: string; minVramMb: number; label: string; model: string; pull: string; note: string }
 export const MODEL_TIERS: readonly ModelTier[] = [
-  { id: 'xl', minVramMb: 20 * 1024, label: 'Qwen4 35B-A3B class', model: 'qwen4:35b-a3b', pull: 'ollama pull qwen4:35b-a3b', note: 'The strongest local tier: fast for its size because only part of it works on each word.' },
-  { id: 'l', minVramMb: 12 * 1024, label: 'Gemma 26B A4B (QAT)', model: 'gemma3:27b-it-qat', pull: 'ollama pull gemma3:27b-it-qat', note: 'Strong all-rounder that fits a 12 to 20 GB graphics card.' },
-  { id: 'm', minVramMb: 8 * 1024, label: 'Gemma 12B', model: 'gemma3:12b', pull: 'ollama pull gemma3:12b', note: 'Good everyday model for an 8 to 12 GB graphics card.' },
+  // Only model names known to pull on this kind of PC (2026-12-19: gemma4:12b and the Gemma 4 26B QAT GGUF are installed
+  // and used here; qwen3:4b is in starterModels.json). Qwen4 35B-A3B, the owner's primary, runs through Strata/llama-swap,
+  // which a beginner does not have: it is named as the advanced option, not offered as an Ollama pull.
+  { id: 'xl', minVramMb: 20 * 1024, label: 'Gemma 4 26B A4B (QAT)', model: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL', pull: 'ollama pull hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL', note: 'The strongest simple setup for a 20 GB+ graphics card. Advanced: Qwen4 35B-A3B through Strata/llama-swap.' },
+  { id: 'l', minVramMb: 12 * 1024, label: 'Gemma 4 26B A4B (QAT)', model: 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL', pull: 'ollama pull hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL', note: 'Strong all-rounder that fits a 12 to 20 GB graphics card.' },
+  { id: 'm', minVramMb: 8 * 1024, label: 'Gemma 4 12B', model: 'gemma4:12b', pull: 'ollama pull gemma4:12b', note: 'Good everyday model for an 8 to 12 GB graphics card.' },
   { id: 's', minVramMb: 0, label: 'a small 4B model', model: 'qwen3:4b', pull: 'ollama pull qwen3:4b', note: 'Runs on a weak card or on the processor alone; expect it to be slower and simpler.' },
 ];
 

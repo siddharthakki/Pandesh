@@ -32,7 +32,7 @@ describe('setupDiagnosis', () => {
   });
   it('engine running but no model: pull command for this PC', () => {
     const f = setupDiagnosis(probe({ usable: 0 })).find((x) => x.id === 'no_model')!;
-    expect(f.fix?.text).toContain('ollama pull qwen4:35b-a3b'); expect(f.needsApproval).toBe(true);
+    expect(f.fix?.text).toContain('ollama pull hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL'); expect(f.needsApproval).toBe(true);
   });
   it('engine and model present: no blockers', () => {
     expect(setupDiagnosis(probe()).some((f) => f.severity === 'blocker')).toBe(false);
