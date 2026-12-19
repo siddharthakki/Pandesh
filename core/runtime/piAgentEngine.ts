@@ -2083,6 +2083,8 @@ export class PiAgentEngine implements EngineAdapter {
      *  arguments and page; the turn ran out of steps). Keyed like failedCalls; the result is compared without timestamps/ids. */
     const sameResults = new Map<string, { result: string; count: number }>();
     const resultShape = (text: string) => text.replace(/\d{10,}/g, '#').replace(/[a-z]+_[0-9a-f]{8}-[0-9a-f-]{27}/gi, '#').slice(0, 4000);
+    // ProgressGuard: a repeated read whose result differs from the last time returned new information.
+    const resultFingerprint = (text: string) => `${text.length}:${resultShape(text)}`;
     const callSignature = (name: string, args: unknown) => `${name}:${JSON.stringify(args ?? {}, (_k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v))}`;
 
     /** How many times this turn wrote each file; a model stuck in a loop stops here (micro-test DRV-010: 321 writes). */
@@ -8309,7 +8311,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'failed_call_memory_cleared', { after: toolName }, actor);
         }
         toolCallsRecorded.push({ tool: toolName, args: toolArgs, result: output, status: toolStatus, ...(afterCtx.toolCall.id ? { callId: String(afterCtx.toolCall.id) } : {}) });
-        const afterGuard = progressGuard.after(toolName, afterCtx.args ?? toolArgs, { failed: toolStatus === 'failed' });
+        const afterGuard = progressGuard.after(toolName, afterCtx.args ?? toolArgs, { failed: toolStatus === 'failed', fingerprint: resultFingerprint(String(output?.content?.[0]?.text ?? '')) });
         if (afterGuard.stop && !stepCeiling) {
           stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions, guard: afterGuard.stop };
           recordGuardJudgement(afterGuard.stop);

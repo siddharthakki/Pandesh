@@ -16,7 +16,10 @@
  *     option); a note to the model comes halfway. A successful read of a NEW target (a path, URL, query or id not used before in
  *     this turn, by normalized arguments) is progress and does not advance the count, so reading 30 different files is fine.
  *     The count advances for a read of the same target again, a read that failed, and any read that adds nothing. Writes and
- *     plan/task records reset it. Endless reading of new things is bounded by the step ceilings (30 model / 80 tool calls).
+ *     plan/task records reset it. A repeat of a read whose RESULT differs from the last time (polling a build or a log, a file
+ *     another step changed) is new information too: it does not advance the count and clears the repeat streak. That path has its
+ *     own hard bound (INFORMATIVE_REPEAT_FACTOR x the exploration limit), and endless reading of new things is bounded by the step
+ *     ceilings.
  *
  * Memory is bounded (a fixed number of signatures), there are no timers and no I/O: an idle guard writes nothing.
  */
@@ -46,6 +49,9 @@ export interface ProgressGuardOptions {
   /** Most distinct signatures remembered (bounded memory). */
   maxSignatures?: number;
 }
+
+/** Re-reads whose result changed are allowed up to this many times the exploration limit in one turn (hard bound). */
+export const INFORMATIVE_REPEAT_FACTOR = 4;
 
 export const DEFAULT_EXPLORATION_LIMIT = 16;
 
@@ -84,6 +90,9 @@ export class ProgressGuard {
   /** Signatures first seen by before() whose result has not been reported yet: a success on one is a read of a new target. */
   private fresh = new Set<string>();
   private exploration = 0;
+  /** Signature -> fingerprint of its last successful result (bounded like the other maps). */
+  private lastResult = new Map<string, string>();
+  private informativeRepeats = 0;
   private explorationNoted = false;
   private stopped: GuardStop | null = null;
 
@@ -142,7 +151,7 @@ export class ProgressGuard {
   }
 
   /** After a call ran (a call refused before it ran does not reach here). */
-  after(tool: string, args: unknown, result: { failed: boolean }): GuardVerdict {
+  after(tool: string, args: unknown, result: { failed: boolean; fingerprint?: string }): GuardVerdict {
     if (this.stopped) return { stop: this.stopped };
     if (NEUTRAL_TOOL.test(tool)) return {};
     if (PROGRESS_RECORD_TOOL.test(tool)) { this.exploration = 0; this.explorationNoted = false; return {}; }
@@ -175,8 +184,26 @@ export class ProgressGuard {
     }
     if (!this.o.isReadOnly(tool)) return {};
     // A successful read of a new target is progress: it does not advance the count.
-    if (isNew) return {};
+    if (isNew) { if (result.fingerprint !== undefined) this.rememberResult(sig, result.fingerprint); return {}; }
+    // A repeat whose result changed brought new information (a build log growing, a file edited elsewhere): progress, within a hard bound.
+    if (result.fingerprint !== undefined) {
+      const prev = this.lastResult.get(sig);
+      this.rememberResult(sig, result.fingerprint);
+      if (prev !== undefined && prev !== result.fingerprint) {
+        this.informativeRepeats += 1;
+        if (this.informativeRepeats > this.o.explorationLimit * INFORMATIVE_REPEAT_FACTOR) return this.end({ cause: 'progress_guard_exploration', reason: `${this.informativeRepeats} repeated reads in one turn, even though each returned something different` });
+        this.repeatStreak = 0;
+        this.nudged = false;
+        return {};
+      }
+    }
     return this.explored(tool);
+  }
+
+  private rememberResult(sig: string, fingerprint: string): void {
+    this.lastResult.delete(sig);
+    this.lastResult.set(sig, fingerprint);
+    while (this.lastResult.size > this.o.maxSignatures) this.lastResult.delete(this.lastResult.keys().next().value as string);
   }
 
   private failureReason(tool: string, failed: number, refused: number): string {

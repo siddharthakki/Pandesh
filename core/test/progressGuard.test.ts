@@ -114,6 +114,30 @@ describe('exploration budget', () => {
     }
     expect(stop?.cause).toBe('progress_guard_exploration');
   });
+  it('re-reading a target whose result keeps changing (polling a log) is new information, within a hard bound', () => {
+    const g = guard();
+    let stop;
+    for (let i = 0; i < 40 && !stop; i++) {
+      stop = g.before('read_file', { p: 'build.log' }).stop;
+      if (!stop) stop = g.after('read_file', { p: 'build.log' }, { failed: false, fingerprint: `log ${i}` }).stop;
+    }
+    expect(stop).toBeUndefined();
+    for (let i = 40; i < 400 && !stop; i++) {
+      stop = g.before('read_file', { p: 'build.log' }).stop;
+      if (!stop) stop = g.after('read_file', { p: 'build.log' }, { failed: false, fingerprint: `log ${i}` }).stop;
+    }
+    expect(stop?.cause).toBe('progress_guard_exploration');
+    expect(stop?.reason).toMatch(/each returned something different/);
+  });
+  it('re-reading with an unchanged result still counts as exploration', () => {
+    const g = guard();
+    let stop;
+    for (let i = 0; i < 40 && !stop; i++) {
+      stop = g.before('read_file', { p: 'same.txt' }).stop;
+      if (!stop) stop = g.after('read_file', { p: 'same.txt' }, { failed: false, fingerprint: 'same' }).stop;
+    }
+    expect(stop).toBeDefined();
+  });
   it('is configurable', () => {
     const g = guard({ explorationLimit: 40 });
     let stop;
