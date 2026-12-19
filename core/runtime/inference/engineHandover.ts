@@ -68,6 +68,57 @@ export async function freePandeshModelsOnOtherEngines(input: {
   return out;
 }
 
+/**
+ * 2026-12-20 (owner: "I can't operate a slow Pandesh nor a slow PC"): two turns ran at once, one on Qwen4 (llama-swap) and
+ * one on Gemma 26B (Ollama). The handover stepped aside because another attempt was live, both models loaded, the 24 GB
+ * card overflowed into system RAM, a 981-token answer took 211 s and a Qwen4 call hung 130 s with nothing. One GPU holds
+ * one big model at a time: a turn whose model is not resident waits for an OLDER running turn that holds a different
+ * model, then the handover makes room. Only 'running' attempts count (a turn parked on an approval card holds no GPU work;
+ * its model simply reloads later), and the older turn wins, so two turns never wait for each other.
+ */
+export const GPU_WAIT_MS = 5 * 60_000;
+
+/** Is another attempt, created before this one, actively running (not parked on an approval)? */
+export function olderRunningAttemptExists(db: LiveAttemptDb, attemptId: string, now: number = Date.now()): boolean {
+  const n = db.get<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM attempts o WHERE o.status = 'running' AND o.id <> ? AND o.createdAt < COALESCE((SELECT createdAt FROM attempts WHERE id = ?), '9999') AND ((o.claimExpiresAt IS NOT NULL AND o.claimExpiresAt > ?) OR o.updatedAt > ?)",
+    [attemptId, attemptId, new Date(now).toISOString(), new Date(now - STALE_ATTEMPT_MS).toISOString()],
+  )?.n ?? 0;
+  return n > 0;
+}
+
+/** Is any other attempt actively running (not parked on an approval)? Its model must not be pulled away. */
+export function otherRunningAttemptExists(db: LiveAttemptDb, attemptId: string, now: number = Date.now()): boolean {
+  const n = db.get<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM attempts WHERE status = 'running' AND id <> ? AND ((claimExpiresAt IS NOT NULL AND claimExpiresAt > ?) OR updatedAt > ?)",
+    [attemptId, new Date(now).toISOString(), new Date(now - STALE_ATTEMPT_MS).toISOString()],
+  )?.n ?? 0;
+  return n > 0;
+}
+
+/**
+ * A model other than `targetModel` resident on any engine, as `engine#model`; null when the target is already resident on
+ * its engine (no load, nothing to wait for) or nothing else is loaded. Unreadable engines count as empty.
+ */
+export async function otherModelResident(input: {
+  targetEngine: string;
+  targetModel: string;
+  engineIds: readonly string[];
+  engine: (id: string) => EngineAdapter | undefined;
+  deadlineMs?: number;
+}): Promise<string | null> {
+  const deadline = input.deadlineMs ?? 5_000;
+  let other: string | null = null;
+  for (const id of input.engineIds) {
+    const list = await withDeadline(input.engine(id)?.resident() ?? Promise.resolve(undefined), deadline).catch(() => undefined);
+    for (const r of list ?? []) {
+      if (id === input.targetEngine && r.model === input.targetModel) return null;
+      other ??= localModelRef(id, r.model);
+    }
+  }
+  return other;
+}
+
 /** An attempt row left in a live status with no claim and no update for this long is a leftover, not work in progress. */
 export const STALE_ATTEMPT_MS = 30 * 60_000;
 export interface LiveAttemptDb { get<T>(sql: string, params?: unknown[]): T | undefined }
