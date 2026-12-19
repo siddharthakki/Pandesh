@@ -9,6 +9,7 @@ import { answerTaskStatusQuestion, isTaskStatusQuestion, listPriorTurns, renderT
 import { listEarlierReads, renderEarlierReadsSection } from '../domain/earlierReads';
 import { listOpenGmailPlans, renderOpenGmailPlansSection } from '../domain/openGmailPlans';
 import { homeLocationFact, readHomeLocation } from '../domain/homeLocation';
+import { cloudRunProvenance, cloudSandbox, cloudSandboxFact, sandboxExport, sandboxImport, sandboxList, sandboxRead, sandboxWrite, type SandboxRef } from './cloudSandbox';
 import { CLOUD_LOCAL_OUTPUT_TOOLS, cloudBoundaryFact, cloudMayOpen, cloudOutputReceipt, cloudVisibleHistory, insideChosenFolder, isCloudAllowedTool, isCloudProvider, isCloudSafeTool, partitionCloudTools, scrubLocalPaths } from './cloudDataBoundary';
 import { asksProviderReadiness } from './providerReadiness';
 const safeJson = (v: unknown): string => { try { return JSON.stringify(v ?? '').slice(0, 800); } catch { return ''; } };
@@ -6623,6 +6624,30 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     // data. Fail closed: a tool nobody has classified is withheld too. Removed here, before selection, so they are
     // neither offered nor addable with request_tools, and Pi cannot execute a tool it does not have.
     let cloudWithheldTools = 0;
+    // C2 (cloud workspace): the only files a cloud turn can touch live in <dataDir>/cloud-sandbox/<task>/. Import and export
+    // are copies the owner approves each time (a card that always asks; a standing authorization never answers it).
+    let cloudSandboxRef: SandboxRef | null = null;
+    if (cloudTarget) {
+      try { cloudSandboxRef = cloudSandbox(ctx.dataDir, conversationId || attemptId); } catch { cloudSandboxRef = null; }
+      if (cloudSandboxRef) {
+        const sb = cloudSandboxRef;
+        const text = (t: string, isError = false) => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
+        const ask = (kind: 'import' | 'export') => async (card: { text: string; files: string[] }) => {
+          const outcome = await requestToolApproval({ toolName: kind === 'import' ? 'cloud_sandbox_import' : 'cloud_sandbox_export', alwaysAsk: true, arguments: { files: card.files, sandbox: sb.dir }, workspaceRoot: null, cardText: card.text });
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_sandbox_' + kind + '_decision', { files: card.files.length, outcome: outcome.outcome, sandbox: sb.dir }, actor);
+          return outcome.outcome === 'approved';
+        };
+        const toResult = (r: { ok: boolean; text: string }) => text(r.text, !r.ok);
+        tools.push(
+          { name: 'sandbox_list', label: 'sandbox_list', description: 'List the files in your private cloud workspace, the only files you can see. Read-only.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Sub-folder (optional)' } } }, execute: async (_id: string, args: any) => toResult(sandboxList(sb, String(args?.path ?? '.'))) },
+          { name: 'sandbox_read', label: 'sandbox_read', description: 'Read a text file in your private cloud workspace (relative path).', parameters: { type: 'object', properties: { filePath: { type: 'string' } }, required: ['filePath'] }, execute: async (_id: string, args: any) => toResult(sandboxRead(sb, String(args?.filePath ?? ''))) },
+          { name: 'sandbox_write', label: 'sandbox_write', description: 'Write a text file in your private cloud workspace (relative path, full content). Nothing on the user\'s PC changes.', parameters: { type: 'object', properties: { filePath: { type: 'string' }, content: { type: 'string' } }, required: ['filePath', 'content'] }, execute: async (_id: string, args: any) => toResult(sandboxWrite(sb, String(args?.filePath ?? ''), String(args?.content ?? ''))) },
+          { name: 'sandbox_import', label: 'sandbox_import', description: 'Ask the user to share COPIES of named files from their PC into your cloud workspace. The user approves the exact list; credentials, system areas and binaries are never copied.', parameters: { type: 'object', properties: { files: { type: 'array', maxItems: 10, items: { type: 'string' }, description: 'Full paths (or relative to the user\'s chosen folder)' } }, required: ['files'] }, execute: async (_id: string, args: any) => toResult(await sandboxImport(sb, args?.files, { approve: ask('import'), resolveBase: selectedWorkspace || undefined })) },
+          { name: 'sandbox_export', label: 'sandbox_export', description: 'Ask the user to copy one file from your cloud workspace to a place on their PC. The user approves it; nothing is overwritten.', parameters: { type: 'object', properties: { filePath: { type: 'string' }, destination: { type: 'string', description: 'Full path on the user\'s PC' } }, required: ['filePath', 'destination'] }, execute: async (_id: string, args: any) => toResult(await sandboxExport(sb, String(args?.filePath ?? ''), String(args?.destination ?? ''), { approve: ask('export'), resolveBase: selectedWorkspace || undefined })) },
+        );
+      }
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_sandbox_assigned', { provider: cloudTarget.provider, model: selectedModel, sandbox: cloudSandboxRef?.dir ?? null, provenance: cloudRunProvenance({ provider: cloudTarget.provider, model: String(selectedModel), label: cloudTarget.label, sandbox: cloudSandboxRef }) }, actor);
+    }
     if (cloudTarget) {
       // Build 249: in a folder the person chose, the write/open tools too (receipts only, approvals unchanged).
       const { allowed, withheld } = partitionCloudTools(tools, { workspace: Boolean(selectedWorkspace) });
@@ -7752,6 +7777,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       } catch {}
     }
 
+    if (cloudTarget) addTurnFact(cloudSandboxFact(cloudSandboxRef));
+    if (cloudTarget) addTurnFact(`When you say where this ran, say exactly: ${cloudRunProvenance({ provider: cloudTarget.provider, model: String(selectedModel), label: cloudTarget.label, sandbox: cloudSandboxRef })}`);
     if (cloudTarget) addTurnFact(cloudBoundaryFact(cloudTarget.label, { withheldTools: cloudWithheldTools, withheldHistory: cloudWithheldHistory, canWriteChosenFolder: Boolean(selectedWorkspace) }));
 
     let modelInvocationRecord: any = null;
