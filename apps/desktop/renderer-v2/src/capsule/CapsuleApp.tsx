@@ -14,6 +14,7 @@ import { ProofsPanel } from '../apps/ProofsPanel';
 import { WatchesPanel } from '../apps/WatchesPanel';
 import { MultiversePanel, DecisionsPanel } from '../apps/Phase3Panels';
 import { ObserverPanel } from '../apps/ObserverPanel';
+import { CapsulePanda3d } from './CapsulePanda3d';
 import { useRuns } from '../runStore';
 import { CAPSULE_STATE_WORD, capsuleRole, capsuleState, capsuleTitle, chipLabel, chipNote, planProgress } from './capsuleModel';
 import { selectionPrefix } from '../../../../../core/shared/selectionRef';
@@ -89,6 +90,7 @@ export function CapsuleApp() {
   const progress = planProgress(run?.plan);
   const [portrait, setPortrait] = useState<string | null>(null);
   useEffect(() => { let live = true; void api.loadPortrait?.(role.panda).then((u) => { if (live) setPortrait(u ?? null); }).catch(() => undefined); return () => { live = false; }; }, [role.panda]);
+  const [face3d, setFace3d] = useState(false);
   const [showPlan, setShowPlan] = useState(true);
   const statusText = kind === 'working' && progress ? `${word.replace('…', '')} · ${progress.done}/${progress.total}` : word;
   const pillRef = useRef<HTMLDivElement>(null);
@@ -155,7 +157,8 @@ export function CapsuleApp() {
   return (
     <div className={`pcap glow ${kind}`}>
       <header className="pcap-head">
-        {portrait ? <img className="pcap-face" src={portrait} alt={`Panda: ${role.role}`} title={role.role} /> : null}
+        {portrait && !face3d ? <img className="pcap-face" src={portrait} alt={`Panda: ${role.role}`} title={role.role} /> : null}
+        <CapsulePanda3d panda={role.panda} role={role.role} kind={kind} onReady={setFace3d} />
         <span className="pcap-titles"><span className="pcap-brand">PANDESH · {role.role}</span><span className="pcap-title">{title}</span></span>
         <span className={`pcap-chip ${kind}`} aria-live="polite"><span className={`pcap-dot ${kind}`} aria-hidden="true" />{statusText}</span>
         {needsYou && <button type="button" className="pcap-open" onClick={openApproval}>Open approval</button>}

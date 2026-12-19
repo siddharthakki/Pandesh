@@ -24,6 +24,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0b0f14}
 .pcap.glow.needs{border-color:rgba(251,191,36,.75)}
 .pcap.glow.failed{border-color:rgba(248,113,113,.7)}
 .pcap-face{width:40px;height:40px;border-radius:50%;object-fit:cover;border:1px solid rgba(45,212,191,.6);box-shadow:0 0 12px rgba(45,212,191,.35);flex:none;-webkit-app-region:no-drag}
+.pcap-face3d{width:1px;height:1px;opacity:0;flex:none;pointer-events:none}
+.pcap-face3d.ready{width:56px;height:56px;opacity:1;border-radius:50%;border:1px solid rgba(45,212,191,.6);box-shadow:0 0 12px rgba(45,212,191,.35);-webkit-app-region:no-drag}
 .pcap-face.small{width:30px;height:30px}
 .pcap-titles{display:flex;flex-direction:column;flex:1;min-width:0;line-height:1.25}
 .pcap-brand{font:700 10px/1.2 "Segoe UI",system-ui,sans-serif;letter-spacing:.14em;color:#5eead4;text-transform:uppercase}
