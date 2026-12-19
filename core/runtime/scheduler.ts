@@ -81,10 +81,12 @@ export function startScheduledTaskLoop(
     const interrupted = options.cwd ? new BotStore(options.cwd).settleInterrupted() : 0;
     if (interrupted) console.log(`[karkedikha-core ${new Date().toISOString()}] ${interrupted} Bot run(s) interrupted by the last shutdown recorded as interrupted`);
   } catch { /* no Bots yet */ }
-  try { ensureAcademySchedule(db); } catch { /* the schedule is optional in very old databases */ }
+  let academyEnsured = false;
   const tick = () => {
     // Stop-all: paused, not lost. Nothing is claimed, advanced, recorded or sent while the owner has stopped everything.
     if (isEverythingStopped(db)) return;
+    // The Academy schedule row is created on the first tick that runs: never while stopped (that would be a write).
+    if (!academyEnsured) { academyEnsured = true; try { ensureAcademySchedule(db); } catch { /* the schedule is optional in very old databases */ } }
     let claimed: ReturnType<typeof claimDueScheduledTasks>;
     try {
       claimed = claimDueScheduledTasks(db, new Date(), (task, dueAt) => {
