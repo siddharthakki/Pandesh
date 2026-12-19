@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ENGINE_INSTALLERS, canDownloadStarter, connectNotice, connectableEngines, downloadActions, downloadText, firstTaskGoal, judgeFirstTask, starterQuery, initialStep, PRIVACY_POINTS, STEPS, canFinish, engineSummaries, hardwareLines, modelOffers, nextStep, noEngineHelp, prevStep, readyRows, shouldShowWizard, speedNote, type SetupReadiness } from '../renderer-v2/src/firstRunModel';
+import { commandOf, engineInstallOffer, findingRows, modelPullSuggestion, type SetupFinding, canDownloadStarter, connectNotice, connectableEngines, downloadActions, downloadText, firstTaskGoal, judgeFirstTask, starterQuery, initialStep, PRIVACY_POINTS, STEPS, canFinish, engineSummaries, hardwareLines, modelOffers, nextStep, noEngineHelp, prevStep, readyRows, shouldShowWizard, speedNote, type SetupReadiness } from '../renderer-v2/src/firstRunModel';
 
 const base = (over: Partial<SetupReadiness> = {}): SetupReadiness => ({
   at: '', verdict: 'not_ready',
@@ -93,10 +93,9 @@ describe('first-run wizard model', () => {
 
 describe('first-run phase 2 model', () => {
   const eng = (id: string, registered: boolean, reachable = true) => ({ id, label: id, baseUrl: 'http://127.0.0.1:1234', reachable, timedOut: false, models: ['m'], registered });
-  it('offers "Use this engine" only for engines that run but are not connected; the installer seam is empty', () => {
+  it('offers "Use this engine" only for engines that run but are not connected', () => {
     const r = base({ engines: [eng('ollama', true), eng('lm-studio', false), eng('jan', false, false)] });
     expect(connectableEngines(r).map((e) => e.id)).toEqual(['lm-studio']);
-    expect(ENGINE_INSTALLERS).toEqual([]);
   });
   it('connect notices: success, already connected, restart needed, refusal', () => {
     expect(connectNotice('LM Studio', { connected: true, changed: true, restartNeeded: false }).text).toMatch(/now connected/);
@@ -125,5 +124,34 @@ describe('first-run phase 2 model', () => {
     expect(judgeFirstTask({ status: 'failed' }).kind).toBe('not_verified');
     expect(judgeFirstTask({ status: 'running', outcome: { state: 'awaiting_approval', cause: null, reason: null } }).kind).toBe('waiting_approval');
     expect(firstTaskGoal('2026-12-14')).toMatch(/Pandesh-first-note\.md.*2026-12-14/);
+  });
+  describe('Setup Doctor findings', () => {
+    const f = (id: string, severity: SetupFinding['severity'], fix: SetupFinding['fix'] = null): SetupFinding => ({ id, severity, what: id, why: 'w', fix, needsApproval: true });
+    const noEngine = f('no_engine', 'blocker', { kind: 'command', text: 'winget install --id Ollama.Ollama -e (about 1 GB). Pandesh asks before installing.' });
+    it('orders blockers, then advice, then info, keeping order inside a group', () => {
+      const rows = findingRows([f('a', 'info'), f('b', 'advice'), f('c', 'blocker'), f('d', 'blocker'), f('e', 'advice')]);
+      expect(rows.map((x) => x.id)).toEqual(['c', 'd', 'b', 'e', 'a']);
+    });
+    it('commandOf strips the trailing explanation and full stop', () => {
+      expect(commandOf('winget install --id Ollama.Ollama -e (about 1 GB). Pandesh asks before installing.')).toBe('winget install --id Ollama.Ollama -e');
+      expect(commandOf('ollama pull gemma4:12b')).toBe('ollama pull gemma4:12b');
+      expect(commandOf('ollama pull qwen3:4b (recommended for this PC: a small 4B model).')).toBe('ollama pull qwen3:4b');
+    });
+    it('rows carry a copy command only for command fixes', () => {
+      const rows = findingRows([noEngine, f('act', 'advice', { kind: 'action', text: 'Open Ollama.' })]);
+      expect(rows[0].copyCommand).toBe('winget install --id Ollama.Ollama -e');
+      expect(rows[1].copyCommand).toBeNull(); expect(rows[1].fixText).toBe('Open Ollama.');
+    });
+    it('offers the Ollama install only when Core found no engine and winget exists', () => {
+      expect(engineInstallOffer([noEngine])).toEqual({ label: 'Install Ollama', command: 'winget install --id Ollama.Ollama -e', text: noEngine.fix!.text });
+      expect(engineInstallOffer([f('no_engine', 'blocker', { kind: 'download', text: 'Download Ollama from https://ollama.com/download' })])).toBeNull();
+      expect(engineInstallOffer([f('no_model', 'blocker', { kind: 'command', text: 'ollama pull x' })])).toBeNull();
+      expect(engineInstallOffer([])).toBeNull();
+    });
+    it('model pull suggestion comes from the model_recommendation finding', () => {
+      const m = { ...f('model_recommendation', 'info', { kind: 'command', text: 'ollama pull gemma4:12b' }), what: 'Recommended model: Gemma 4 12B.' };
+      expect(modelPullSuggestion([noEngine, m])).toEqual({ label: 'Recommended model: Gemma 4 12B.', why: 'w', command: 'ollama pull gemma4:12b' });
+      expect(modelPullSuggestion([noEngine])).toBeNull();
+    });
   });
 });

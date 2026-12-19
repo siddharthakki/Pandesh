@@ -3707,6 +3707,11 @@ export class DesktopSession {
   }
 
   /** First-run setup: engine connection, starter models and download, through Core's host-only routes. */
+  /** Setup Doctor findings (read-only, host-only Core route). */
+  async setupDiagnosis(): Promise<{ findings: unknown[]; tools: unknown[]; hardware: Record<string, unknown> }> {
+    return await this.requireClient().setupCall<{ findings: unknown[]; tools: unknown[]; hardware: Record<string, unknown> }>('/v1/setup/diagnosis', 'GET');
+  }
+
   async setupCall(path: string, method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<unknown> {
     if (!/^\/v1\/setup\/[a-z/-]+(\?[A-Za-z0-9=&.]*)?$/.test(path)) throw new Error('not a setup call');
     return this.requireClient().setupCall(path, method, body);

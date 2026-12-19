@@ -285,6 +285,8 @@ export interface DesktopApi {
   /** Creates Documents\Pandesh and returns its path (the wizard's suggested workspace). */
   createDefaultWorkspaceFolder(): Promise<string>;
   /** First-run setup calls to Core's host-only /v1/setup/* routes (connect an engine, starter models, download). */
+  /** Setup Doctor: findings (what is missing, why, fix), detected tools and hardware. Read-only. */
+  setupDiagnosis(): Promise<{ findings: import('./firstRunModel').SetupFinding[]; tools: unknown[]; hardware: Record<string, unknown> }>;
   setupCall(path: string, method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<unknown>;
   /** Core's judgement of an attempt (outcome.state === 'verified' is the only "done and checked"). */
   getAttemptJudgement(attemptId: string): Promise<AttemptJudgement>;

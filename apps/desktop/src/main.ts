@@ -1980,6 +1980,10 @@ function registerIpc(): void {
     if (!session) throw new Error('desktop session is not started');
     return session.getSetupReadiness();
   });
+  ipcMain.handle(DESKTOP_CHANNELS.setupDiagnosis, async () => {
+    if (!session) throw new Error('desktop session is not started');
+    return session.setupDiagnosis();
+  });
   ipcMain.handle(DESKTOP_CHANNELS.setupCall, async (_event, path: string, method: string, body?: Record<string, unknown>) => {
     if (!session) throw new Error('desktop session is not started');
     return session.setupCall(String(path), method === 'POST' ? 'POST' : 'GET', body && typeof body === 'object' ? body : undefined);
