@@ -34,12 +34,13 @@ export async function engineAwareChat(fetcher: Fetch, ollamaChatUrl: string, ini
   const base = lookup(engine)?.replace(/\/+$/, '').replace(/\/v1$/, '');
   if (!base) return refusal(400, `the local engine ${engine} is not configured`);
   if (!isLoopback(base)) return refusal(400, `the local engine ${engine} is not on this PC`);
-  const opts = (body.options ?? {}) as { temperature?: number };
+  const opts = (body.options ?? {}) as { temperature?: number; num_predict?: number };
   const openai: Record<string, unknown> = {
     model,
     stream: false,
     messages: body.messages,
     ...(typeof opts.temperature === 'number' ? { temperature: opts.temperature } : {}),
+    ...(typeof opts.num_predict === 'number' && opts.num_predict > 0 ? { max_tokens: opts.num_predict } : {}),
     ...(body.format && typeof body.format === 'object' ? { response_format: { type: 'json_schema', json_schema: { name: 'answer', schema: body.format } } } : {}),
     // These calls want the answer, not the reasoning (Ollama's `think: false`).
     chat_template_kwargs: { enable_thinking: false },
