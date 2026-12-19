@@ -313,8 +313,8 @@ function rememberToolOrder(conversationId: string, offered: ReadonlySet<string>)
 }
 export const SEARCH_PERMISSION_WAIT_MS = 15 * 60_000;
 export const PARKED_RELEASE_AFTER_MS = 30_000;
-/** Build 248: the most model calls / tool calls one turn may make before it stops and reports how far it got. */
-export const PI_MAX_MODEL_CALLS_PER_TURN = 30;
+/** Build 248 (model calls raised 30 -> 60 on 2026-12-19, model-friendliness audit item 6: one tool call per step made 30 tight; tool calls and every guard are unchanged): the most model calls / tool calls one turn may make before it stops and reports how far it got. */
+export const PI_MAX_MODEL_CALLS_PER_TURN = 60;
 export const PI_MAX_TOOL_CALLS_PER_TURN = 80;
 /** Slice 332: a turn inside the person's Auto folder may work longer. The loop guards (progress, repeats) are not changed. */
 export const PI_MAX_MODEL_CALLS_IN_AUTO_FOLDER = 120;

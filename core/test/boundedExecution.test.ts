@@ -74,7 +74,7 @@ describe('task outcomes close when the turn ends', () => {
 
 describe('the step ceiling', () => {
   it('is bounded', () => {
-    expect(PI_MAX_MODEL_CALLS_PER_TURN).toBeLessThanOrEqual(40);
+    expect(PI_MAX_MODEL_CALLS_PER_TURN).toBeLessThanOrEqual(60);
     expect(PI_MAX_TOOL_CALLS_PER_TURN).toBeLessThanOrEqual(100);
   });
 
