@@ -1380,7 +1380,7 @@ export function rootsOutsideUserFolders(roots: string[], home: string = os.homed
 }
 
 /** Chat tools that only read (some still ask their own consent, e.g. web access). Anything not listed is a mutation. */
-const CHAT_READ_TOOLS: ReadonlySet<string> = new Set([
+export const CHAT_READ_TOOLS: ReadonlySet<string> = new Set([
   'recall_execution', 'personal_overview', 'search_second_brain', 'list_tasks',
   'get_system_info', 'list_system_drives', 'request_search_permission', 'find_project_roots', 'search_files', 'search_content', 'find_files', 'resolve_time',
   'dev_stories_status', 'list_reminders', 'list_commitments', 'list_scheduled_tasks', 'get_briefing_data', 'web_research', 'agent_reach',
@@ -1390,9 +1390,13 @@ const CHAT_READ_TOOLS: ReadonlySet<string> = new Set([
   'find_installed_app', 'navigate_to',
   // Reads Core's own task and tool records.
   'activity_report',
+  // Classified 2026-12-19 (core/test/chatToolClassification.test.ts): each only reads or looks up, none changes anything.
+  // request_tools only widens which tool definitions are offered; open_in_my_browser shows an item the owner asked to see.
+  'request_tools', 'open_in_my_browser', 'read_skill', 'find_skill', 'assess_skill_candidate', 'provider_readiness',
+  'software_updates', 'listening_ports', 'recall_decisions', 'list_projects',
 ]);
 /** Pandesh's own record of what this turn did; it changes nothing outside the turn. */
-const CHAT_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set(['update_task_outcome', 'update_plan']);
+export const CHAT_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set(['update_task_outcome', 'update_plan']);
 
 /**
  * Plan Only's view of one chat tool call. `bridgeReadOnly` lists bridge tools (connectors, memory, capabilities) whose
