@@ -2177,7 +2177,9 @@ export class PiAgentEngine implements EngineAdapter {
       for (const root of rememberedReadRoots) if (reallyInside(targetPath, root)) return true;
       // Owner 2026-12-18: with a local model the whole PC is readable, with or without a folder (wholePcRead.ts lists what
       // never is). Reading only: writes, moves and runs still use isPathAuthorized and their approval cards.
-      if (!cloudTarget && wholePcReadable(targetPath, process.env, isCredentialFilePath)) return true;
+      // Judged where the path REALLY lands: a junction or link must not carry a read into app data, other profiles or
+      // credentials under an ordinary-looking spelling (full suite 2026-12-19: piJunctionScope read through a junction unasked).
+      if (!cloudTarget && wholePcReadable(targetPath, process.env, isCredentialFilePath) && wholePcReadable(realLocation(targetPath), process.env, isCredentialFilePath)) return true;
       return false;
     }
 
