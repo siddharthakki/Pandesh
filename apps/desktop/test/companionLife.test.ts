@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PANDA_SIZE, type Rect } from '../src/host/companionLayout';
-import { GAIT_PX_PER_S, LIFE_ACTIVITIES, LIFE_CLIP_SECONDS, LIFE_NEVER, LIFE_REACTIONS, LIFE_RECENT, activityMs, gaitFor, lifeSpot, pickFresh, planLife } from '../src/host/companionLife';
+import { GAIT_PX_PER_S, LIFE_ACTIVITIES, LIFE_CLIP_SECONDS, LIFE_NEVER, LIFE_REACTIONS, LIFE_RECENT, WAND_CLIPS, activityMs, gaitFor, lifeSpot, pickFresh, planLife } from '../src/host/companionLife';
 import { parseCompanionSettings, readCompanionSettings, writeCompanionSettings } from '../src/host/companionStore';
 import { lifeClips } from '../renderer-v2/src/avatar/companionModel';
 
@@ -13,11 +13,12 @@ const RIGHT: Rect = { x: 1920, y: 0, width: 1280, height: 984 };
 const seeded = (seed: number) => () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
 
 describe('desktop panda: life on the whole desktop', () => {
-  it('knows all 97 clips of the full model, and uses more than 70 of them', () => {
-    expect(Object.keys(LIFE_CLIP_SECONDS)).toHaveLength(97);
+  it('knows all 101 clips of the wand model (97 + 4 wand clips), and uses more than 70 of them', () => {
+    expect(Object.keys(LIFE_CLIP_SECONDS)).toHaveLength(101);
     const used = new Set([...LIFE_ACTIVITIES, ...LIFE_REACTIONS, 'walk', 'run', 'climb', 'idle', 'standing_relax', 'look_around', 'sit', 'fold_arms', 'wait']);
     expect(used.size).toBeGreaterThan(70);
     for (const n of used) expect(LIFE_CLIP_SECONDS[n], n).toBeGreaterThan(0);
+    for (const n of WAND_CLIPS) expect(LIFE_ACTIVITIES).not.toContain(n);
     for (const n of LIFE_NEVER) { expect(LIFE_ACTIVITIES).not.toContain(n); expect(LIFE_REACTIONS).not.toContain(n); }
   });
 

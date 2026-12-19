@@ -420,7 +420,7 @@ export interface WandOutcome { opened: string | null; reason?: string }
 /** The desktop panda's window as the host sees it (apps/desktop/src/host/companionWindow.ts). */
 export interface CompanionView {
   /** One-off gesture and short line from the host; each plays once per new nonce. */
-  cue?: { name: 'wand'; nonce: number };
+  cue?: { name: 'wand_start' | 'wand' | 'wand_fail'; nonce: number };
   notice?: { text: string; nonce: number };
   shown: boolean; open: boolean; roam: boolean; walking: boolean; direction: -1 | 0 | 1; muted: boolean;
   /** He lives on the whole desktop: how he moves while walking, and the activity he does while Pandesh is idle. */

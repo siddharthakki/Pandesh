@@ -315,6 +315,8 @@ const wand = createWand({
     return capsules.open(null, title, refs);
   },
   cast: () => companion?.cue('wand'),
+  begin: () => companion?.cue('wand_start'),
+  fail: () => companion?.cue('wand_fail'),
   notice: (text) => { if (!companion?.notice(text)) hostLog(`wand: ${text}`); },
   ownWindowFocused: () => BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isFocused()),
   log: hostLog,

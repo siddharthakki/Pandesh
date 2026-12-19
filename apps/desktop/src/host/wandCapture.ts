@@ -211,6 +211,10 @@ export interface WandDeps {
   openCapsule: (refs: SelectionRef[], title: string) => Promise<string>;
   /** The desktop panda's swoosh. */
   cast: () => void;
+  /** The press began and a capture is running (the panda raises the wand). */
+  begin?: () => void;
+  /** Nothing was captured or the capsule could not open (the panda's fizzle; never a success clip). */
+  fail?: () => void;
   /** A short line for the owner (the panda's notice). */
   notice: (text: string) => void;
   /** True while a Pandesh window has the keyboard focus (nothing is captured then). */
@@ -239,11 +243,12 @@ export function createWand(deps: WandDeps): { trigger: () => Promise<WandOutcome
           deps.log(`wand: ${reason}`); deps.notice('Select in another app first');
           return { opened: null, reason };
         }
+        deps.begin?.();
         const r = await deps.capture();
         if (!r.ok || r.refs.length === 0) {
           const reason = r.reason ?? 'Select some files or text first.';
           deps.log(`wand: nothing captured: ${reason}`);
-          deps.notice('Select some files or text first');
+          deps.notice('Select some files or text first'); deps.fail?.();
           return { opened: null, reason };
         }
         const id = await deps.openCapsule(r.refs, capsuleTitleFor(r.refs));
@@ -252,7 +257,7 @@ export function createWand(deps: WandDeps): { trigger: () => Promise<WandOutcome
         return { opened: id, ...(r.reason ? { reason: r.reason } : {}) };
       } catch (err) {
         const reason = `The wand could not open a capsule: ${(err as Error).message}`;
-        deps.log(`wand: ${reason}`);
+        deps.log(`wand: ${reason}`); deps.fail?.();
         return { opened: null, reason };
       } finally {
         busy = false;

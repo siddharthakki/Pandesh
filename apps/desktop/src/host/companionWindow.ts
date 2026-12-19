@@ -32,14 +32,14 @@ export interface CompanionView {
   direction: -1 | 0 | 1;
   /** The owner muted the panda's spoken reactions. */
   muted: boolean;
-  /** A one-off gesture the host asks for (the Magic Wand's swoosh); the page plays it once per new nonce. */
+  /** A one-off gesture the host asks for (the Magic Wand: wand_start = press began, wand = capsule opened (cast), wand_fail = nothing captured or it failed); the page plays it once per new nonce. */
   cue?: { name: CompanionCueName; nonce: number };
   /** A short line for the owner, shown for a few seconds; shown once per new nonce. */
   notice?: { text: string; nonce: number };
 }
 
 /** The gestures the host may ask the panda for. The page maps each to a clip of its own model. */
-export type CompanionCueName = 'wand';
+export type CompanionCueName = 'wand_start' | 'wand' | 'wand_fail';
 
 export interface CompanionDeps {
   dataDir: string;

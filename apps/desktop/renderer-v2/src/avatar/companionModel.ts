@@ -10,6 +10,8 @@ import type { RunPhase } from '../runModel';
 
 export type CompanionMode = 'idle' | 'roaming' | 'listening' | 'speaking' | 'thinking' | 'working' | 'waiting';
 export type CompanionCue = 'greeting' | 'goodbye' | 'celebrating' | 'turning' | 'wand';
+/** What the host tells the panda about the Magic Wand: the press began, the capsule opened (cast), or it did not work. */
+export type WandCueName = 'wand_start' | 'wand' | 'wand_fail';
 
 /** Clip names in preference order; the first the model has wins, `idle` is the last resort. */
 export const COMPANION_CLIPS: Record<CompanionMode | CompanionCue, readonly string[]> = {
@@ -27,6 +29,42 @@ export const COMPANION_CLIPS: Record<CompanionMode | CompanionCue, readonly stri
   /** The Magic Wand's swoosh: he casts the spell once. */
   wand: ['cast_a_spell', 'fold_arms'],
 };
+
+/** The wand clips' own durations (s), read from the exported model; the host's LIFE_CLIP_SECONDS holds the same (tested equal). */
+export const WAND_CLIP_SECONDS: Readonly<Record<string, number>> = { wand_raise: 1.08, wand_cast: 1.5, wand_return: 1, wand_fail: 1.33 };
+/** Clips the wand model adds; a model without them still works through the fallbacks below. */
+const WAND_FALLBACK_FAIL = ['frustrated_01', 'wait', 'look_around'] as const;
+/** Never played for a failure, cancel or an empty capture: the clips that read as success. */
+export const SUCCESS_CLIPS: ReadonlySet<string> = new Set(['cheer', 'clap', 'heart_pose', 'cast_a_spell', 'wand_cast', 'wand_return', 'dance_01', 'dance_02', 'dance_03', 'dance_04', 'dance_05', 'dance_06', 'greet_01', 'swagger']);
+
+/**
+ * The clips to play, in order, for a wand cue on a model that has `available` clips.
+ * wand_start: raise the wand. wand: the cast, then putting the wand away (older model: the old single cast). wand_fail: a
+ * fizzle and a shrug (older model: a frustrated or waiting clip) and never a success clip.
+ */
+export function wandPlan(cue: WandCueName, available: readonly string[]): string[] {
+  const have = new Set(available);
+  if (cue === 'wand_start') return have.has('wand_raise') ? ['wand_raise'] : [];
+  if (cue === 'wand') {
+    if (have.has('wand_cast')) return have.has('wand_return') ? ['wand_cast', 'wand_return'] : ['wand_cast'];
+    return COMPANION_CLIPS.wand.filter((n) => have.has(n)).slice(0, 1);
+  }
+  if (have.has('wand_fail')) return ['wand_fail'];
+  const f = WAND_FALLBACK_FAIL.find((n) => have.has(n));
+  return f ? [f] : [];
+}
+
+/** A turn that just settled (a new attempt, or a new outcome for the same one); null when nothing new. */
+export function settledOutcome(prev: { attemptId: string | null; outcome: string | null } | null, next: { attemptId: string | null; outcome: string | null }): string | null {
+  if (!prev || !next.outcome || !next.attemptId) return null;
+  return prev.attemptId !== next.attemptId || prev.outcome !== next.outcome ? next.outcome : null;
+}
+
+/** After a wand cast, how its task ended: failed and cancelled get the fail clip; completed is the cheer (celebrateFor); null while nothing settled. */
+export function wandOutcomeCue(wandPending: boolean, settled: string | null): WandCueName | null {
+  if (!wandPending || !settled) return null;
+  return settled === 'failed' || settled === 'cancelled' ? 'wand_fail' : null;
+}
 
 /**
  * Life on the whole desktop: the gait's clip while the host moves him, the host's activity while Pandesh is idle.
