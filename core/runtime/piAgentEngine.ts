@@ -124,6 +124,7 @@ import { acceptWishOrder, addWishOrderEvent, authorizeWishBusiness, createWishOr
 import { completeReminder, createNote, createReminder, listReminders } from '../domain/everydayTools';
 import { createApp } from './personalApps';
 import { PERSONAL_APP_DESCRIPTION } from './personalAppTool';
+import { recordReceipt, undoReceipt } from './undoReceipts';
 import { castSpell, forgeSpell, getSpell, previewSpell, rehearseSpell } from './spellForge';
 import { FORGE_SPELL_DESCRIPTION } from './spellForgeTool';
 import { proveClaims, validateClaims } from './proofVision';
@@ -4942,7 +4943,9 @@ export class PiAgentEngine implements EngineAdapter {
             const verification = verifyFileWrite(full, writtenText, outputChecks.get(full), requestText);
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
-            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${unescapeNote}${checkNote}${readBackNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
+            const newFileReceipt = !existedBefore && ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'created', to: full }) : null;
+            const receiptNote = newFileReceipt ? `\nCreated ${path.basename(full)} — undo available (receipt ${newFileReceipt.id}).` : '';
+            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${unescapeNote}${checkNote}${readBackNote}${receiptNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
           }
@@ -4994,8 +4997,9 @@ export class PiAgentEngine implements EngineAdapter {
           movedThisTurn.push(plan.to);
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_moved', { from: plan.from, to: plan.to, kind: plan.kind, bytes: done.bytes, approvalId: outcome.approvalId ?? null }, actor);
           const title = plan.kind === 'rename' ? `Renamed ${path.basename(plan.from)} to ${path.basename(plan.to)}` : `Moved ${plan.relFrom} to ${plan.relTo}`;
+          const moveReceipt = ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'moved', from: plan.from, to: plan.to }) : null;
           return {
-            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${plan.caseOnly ? '' : `, ${plan.relFrom} is gone`}).` }],
+            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${plan.caseOnly ? '' : `, ${plan.relFrom} is gone`}).${moveReceipt ? ` ${title} — undo available (receipt ${moveReceipt.id}).` : ''}` }],
             details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileMove(plan, { bytes: done.bytes, sha256: shownState.split(':')[1] }, requestText) },
           };
         },
@@ -5046,10 +5050,23 @@ export class PiAgentEngine implements EngineAdapter {
           movedThisTurn.push(plan.to);
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_copied', { from: plan.from, to: plan.to, kind: plan.kind, bytes: done.bytes, approvalId: outcome.approvalId ?? null }, actor);
           const title = `Copied ${plan.relFrom} to ${plan.relTo}`;
+          const copyReceipt = ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'copied', from: plan.from, to: plan.to }) : null;
           return {
-            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes and ${plan.relFrom} is still in place).` }],
+            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes and ${plan.relFrom} is still in place).${copyReceipt ? ` ${title} — undo available (receipt ${copyReceipt.id}).` : ''}` }],
             details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileCopy(plan, requestText) },
           };
+        },
+      },
+      {
+        name: 'undo_last_change',
+        label: 'undo_last_change',
+        description: 'Undo a file change Pandesh just made in this chat (a new file it created, a copy, a move or rename) using the receipt id from the tool result. Without receiptId it undoes the latest undoable change of this conversation. It never overwrites and refuses (saying why) when the file changed since. Use it when the user says "undo that".',
+        parameters: { type: 'object', properties: { receiptId: { type: 'string', description: 'Optional receipt id (rcpt_...) from an earlier tool result.' } } },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT UNDONE: Pandesh data folder is not available in this run.' }], isError: true };
+          const r = undoReceipt(ctx.dataDir, conversationId || null, args?.receiptId ? String(args.receiptId) : null);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_change_undo', { ok: r.ok, receiptId: r.receipt?.id ?? null, kind: r.receipt?.kind ?? null }, actor);
+          return { content: [{ type: 'text', text: r.message }], details: { success: r.ok }, ...(r.ok ? {} : { isError: true }) };
         },
       },
       ...(['pdf_merge', 'pdf_extract_pages', 'pdf_annotate'] as const).map((toolName) => ({
