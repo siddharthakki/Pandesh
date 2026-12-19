@@ -23,7 +23,7 @@ import type { ModelBackend, ModelChatRequest, ModelChatResult, ModelToolCall } f
 import { CoreToolRunner } from '../runtime/toolRunner';
 import { GovernedCapabilityRegistry } from '../runtime/governedCapability';
 import type { GovernedCapabilityAdapter, CapabilityHealth, CapabilityRisk } from '../runtime/governedCapability';
-import { applyToolSurface, deriveToolSurface, WORKSPACE_CODE_CHANGE_TOOLS } from '../domain/taskToolSurface';
+import { applyToolSurface, deriveToolSurface, WORKSPACE_CODE_CHANGE_LOOKUP_TOOLS, WORKSPACE_CODE_CHANGE_TOOLS } from '../domain/taskToolSurface';
 
 const codeChange = (objectiveText: string) => deriveToolSurface({ objectiveText, mutationPolicy: 'allowed', fileModificationRequired: true, hasWorkspace: true });
 
@@ -64,6 +64,9 @@ describe('1. deriveToolSurface / applyToolSurface (pure)', () => {
     const all = [...WORKSPACE_CODE_CHANGE_TOOLS, 'gmail_send_draft', 'memory_remember'].map((name) => ({ name }));
     const decision = codeChange('Fix the bug in parser.js');
     expect(applyToolSurface(all, decision).tools.map((tool) => tool.name).sort()).toEqual([...WORKSPACE_CODE_CHANGE_TOOLS].sort());
+    // The read-only lookup tools join the surface when permitted, and are never required.
+    const withLookup = [...all, ...WORKSPACE_CODE_CHANGE_LOOKUP_TOOLS.map((name) => ({ name }))];
+    expect(applyToolSurface(withLookup, decision).tools.map((tool) => tool.name).sort()).toEqual([...WORKSPACE_CODE_CHANGE_TOOLS, ...WORKSPACE_CODE_CHANGE_LOOKUP_TOOLS].sort());
     const missingEdit = all.filter((tool) => tool.name !== 'propose_text_edit');
     const fallback = applyToolSurface(missingEdit, decision);
     expect(fallback.decision).toEqual({ surface: 'full', reason: 'workspace_tools_unavailable' });

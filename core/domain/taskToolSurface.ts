@@ -26,6 +26,12 @@ export interface ToolSurfaceDecision {
 export const WORKSPACE_CODE_CHANGE_TOOLS: readonly string[] = ['read_file', 'run_command', 'propose_text_edit', 'propose_file_change'];
 
 /**
+ * Read-only lookup tools added to the surface when the task's permitted list already holds them (the surface never requires
+ * them, so a policy that permits only the four tools above behaves as before). They spare a code task from shelling out to grep/ls.
+ */
+export const WORKSPACE_CODE_CHANGE_LOOKUP_TOOLS: readonly string[] = ['search_content', 'list_directory'];
+
+/**
  * Wording that points at something outside the workspace. Any match keeps the full surface. Deliberately specific:
  * generic programming words ("process the input", "error message", "in-memory", "print the total") are not markers.
  */
@@ -109,6 +115,6 @@ export function applyToolSurface<T extends { name: string }>(tools: readonly T[]
   if (!WORKSPACE_CODE_CHANGE_TOOLS.every((name) => names.has(name))) {
     return { tools: [...tools], decision: { surface: 'full', reason: 'workspace_tools_unavailable' } };
   }
-  const allowed = new Set(WORKSPACE_CODE_CHANGE_TOOLS);
+  const allowed = new Set([...WORKSPACE_CODE_CHANGE_TOOLS, ...WORKSPACE_CODE_CHANGE_LOOKUP_TOOLS]);
   return { tools: tools.filter((tool) => allowed.has(tool.name)), decision };
 }
