@@ -1954,6 +1954,20 @@ ALTER TABLE missions ADD COLUMN cloudGrantExpiresAt TEXT;
 ALTER TABLE missions ADD COLUMN cloudGrantRevokedAt TEXT;
 `;
 
+const MIGRATION_63_ACADEMY_RUNS = `
+CREATE TABLE IF NOT EXISTS academy_runs (
+  night TEXT PRIMARY KEY,
+  taskId TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  deferrals INTEGER NOT NULL DEFAULT 0,
+  startedAt TEXT,
+  finishedAt TEXT,
+  detail TEXT,
+  report TEXT
+);
+`;
+
 const MIGRATION_53_MISSIONS = `
 CREATE TABLE IF NOT EXISTS missions (
   id TEXT PRIMARY KEY,
@@ -2064,6 +2078,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 60, description: 'Skill outcome ledger: which skill was used in which attempt and how the turn ended (one row per skill and attempt)', sql: MIGRATION_60_SKILL_USES },
   { version: 61, description: 'Mission file permission: one approval for file work inside the mission folder (approval, frozen folder, expiry, revocation) and a count of automatic resumes after a restart', sql: MIGRATION_61_MISSION_FILE_GRANT },
   { version: 62, description: 'Mission cloud permission: an owner\'s separate, off-by-default yes to one free cloud model for a mission step the local models could not finish (approval, frozen provider and model, expiry, revocation)', sql: MIGRATION_62_MISSION_CLOUD_GRANT },
+  { version: 63, description: 'Academy nightly ledger: one row per night (academy:<date>) with attempts, deferrals, terminal state and the morning report', sql: MIGRATION_63_ACADEMY_RUNS },
 ];
 
 
