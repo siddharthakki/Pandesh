@@ -238,7 +238,7 @@ export const CATEGORIES: ActionClaimCategory[] = [
     exclude: /\b(?:cannot|can't|could\s*not|couldn't|unable|not|never|wasn't|was\s+not|please\s+open)\b/i,
     // An app Pandesh opened for the work (operate_open_app) supports "I opened Paint and saved house.png" (round 2, 2026-12-13),
     // but not "I opened gruss.txt": a file named right after the verb needs a tool that opened that file (see OPENED_FILE).
-    tools: /^open_local_file$|^inspect_page$|^browser_open_site$|^operate_open_file$|^office_app_edit$/i,
+    tools: /^open_local_file$|^open_in_my_browser$|^inspect_page$|^browser_open_site$|^operate_open_file$|^office_app_edit$/i,
     label: 'file opening',
   },
   {
@@ -251,7 +251,7 @@ export const CATEGORIES: ActionClaimCategory[] = [
     exclude: /\b(?:cannot|can't|could\s*not|couldn't|unable|not|never|wasn't|was\s+not|please\s+open)\b/i,
     // A tab or window opened inside an app Pandesh operates (run 2026-12-13: "opened Notepad and a new tab") is backed by the
     // operator's own calls.
-    tools: /^navigate_to$|^open_local_file$|^inspect_page$|^browser_open_site$|^operate_open_app$|^operate_act$|^operate_open_file$/i,
+    tools: /^navigate_to$|^open_local_file$|^open_in_my_browser$|^inspect_page$|^browser_open_site$|^operate_open_app$|^operate_act$|^operate_open_file$/i,
     label: 'navigation',
   },
   {

@@ -236,6 +236,7 @@ import { accountReads, mergeAccountReads } from './assistantBrief';
 import { MODEL_HIDDEN_CONNECTOR_TOOLS } from './connectors/connectorCapability';
 import type { ToolExecutionResult } from './toolRunner';
 import { listGoogleAccounts, resolveGoogleAccount } from './connectors/gmailAccessTokenStore';
+import { buildOpenInMyBrowserUrl } from './openInMyBrowser';
 import { driveFileIdOf, googleDriveLinkIds } from './connectors/gwsDriveAdapter';
 import { taughtRoutinesFact, extractTaughtRoutine } from '../domain/taughtRoutines';
 import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork } from './missionTools';
@@ -5409,6 +5410,40 @@ export class PiAgentEngine implements EngineAdapter {
           return {
             content: [{ type: 'text', text: `Opened ${shown} in the default app for ${path.extname(target.file)} files on the user's screen (${target.file}).` }],
             details: { success: true, output: target.file, activity: { kind: 'tool', title: `Opened ${shown}`, path: target.file } },
+          };
+        },
+      },
+      {
+        name: 'open_in_my_browser',
+        label: 'open_in_my_browser',
+        description: "Show an email, Google Drive/Docs file or Google Calendar event to the owner in HIS OWN default browser, where he is already signed in (not Pandesh's automation browser). Use it when the owner asks to open or show such an item after you found it. kind 'gmail': give account (the connected Google account email) and messageId from gmail_search. kind 'drive' or 'calendar': give account and url (the item's https link from the search result). kind 'url': a link on mail/drive/docs/calendar.google.com. If you do not know which account the item belongs to, ask the owner; never guess. This only asks the browser to open it; you cannot see the page. To read content into the chat use gmail_read_thread or drive_read instead.",
+        parameters: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: ['gmail', 'drive', 'calendar', 'url'] },
+            account: { type: 'string', description: 'Email of the connected Google account the item belongs to.' },
+            messageId: { type: 'string', description: 'Gmail message id (kind gmail).' },
+            url: { type: 'string', description: 'The https link (kind drive, calendar, url).' },
+          },
+          required: ['kind', 'account'],
+        },
+        execute: async (_id: string, args: any) => {
+          const built = buildOpenInMyBrowserUrl(args ?? {}, listGoogleAccounts().map((a) => a.accountEmail));
+          if (!built.ok) return { content: [{ type: 'text', text: built.error }], details: { success: false, error: built.error }, isError: true };
+          try {
+            // The OS default browser via the shell, detached, like open_local_file. No cookies or tokens are touched.
+            const [bin, argv] = process.platform === 'win32' ? ['explorer.exe', [built.url]] : process.platform === 'darwin' ? ['open', [built.url]] : ['xdg-open', [built.url]];
+            await withWindowLedger('Google', () => {
+              const child = cp.spawn(bin, argv as string[], { detached: true, stdio: 'ignore', windowsHide: false });
+              child.on('error', () => { /* reported below only if spawn throws synchronously */ });
+              child.unref();
+            });
+          } catch (err: any) {
+            return { content: [{ type: 'text', text: `NOT OPENED: ${err?.message ?? String(err)}` }], details: { success: false }, isError: true };
+          }
+          return {
+            content: [{ type: 'text', text: `Asked your default browser to open ${built.label}. I cannot see the page, so I cannot confirm it loaded; tell the owner it was requested.` }],
+            details: { success: true, activity: { kind: 'tool', title: 'Asked your default browser to open a Google item' } },
           };
         },
       },
