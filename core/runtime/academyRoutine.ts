@@ -21,13 +21,15 @@ import type { CoreDatabase } from '../db/connection';
 import { createScheduledTask, listRoutineTasks, type ScheduledTaskRecord } from '../domain/scheduledTasks';
 import { enqueueNotification } from '../domain/notificationOutbox';
 import { assertScratch } from './academy';
+import { findIntegrationHome, integrationCandidates } from '../shared/localIntegrations';
 
 export const ACADEMY_ROUTINE = 'academy_nightly';
 export const ACADEMY_MAX_ATTEMPTS = 3;
 export const ACADEMY_MAX_DEFERRALS = 8;
 export const ACADEMY_RUN_LIMIT_MS = 3 * 3_600_000;
 const DEFER_MS = 30 * 60_000;
-const DEFAULT_SCRATCH = 'D:\\PandeshP0Dev';
+/** The scratch slot: PANDESH_SCRATCH_ROOT, local-integrations.json, or the developer layout, found by its Academy config. */
+const defaultScratch = (): string => findIntegrationHome('scratch', 'academy-nightly.json') ?? integrationCandidates('scratch')[0] ?? '';
 
 export interface AcademyNightlyConfig { repoPath: string; spellId: string; casesFile: string; minutes?: number; propose?: boolean; model?: string }
 export interface AcademyRunResult { ok: boolean; stoppedEarly?: string | null; summary?: string; error?: string }
@@ -52,7 +54,7 @@ export function ensureAcademySchedule(db: CoreDatabase, env: NodeJS.ProcessEnv =
     instruction: 'Run the Academy improvement pass on the scratch environment and prepare a morning report.',
     dailyTime: '03:00', timezone: 'Europe/Berlin', routine: ACADEMY_ROUTINE,
     purpose: 'Scratch environment only; reports evidence and stages inactive versions; never changes production.',
-    scope: { scratchRoot: env.PANDESH_SCRATCH_ROOT?.trim() || DEFAULT_SCRATCH },
+    scope: { scratchRoot: env.PANDESH_SCRATCH_ROOT?.trim() || defaultScratch() },
   });
 }
 
@@ -110,7 +112,7 @@ export async function runAcademyRoutine(db: CoreDatabase, input: { task: Schedul
   if (row?.status === 'running' && row.startedAt && now.getTime() - Date.parse(row.startedAt) < ACADEMY_RUN_LIMIT_MS) return { action: 'noop:running' };
   if (row && row.attempts >= ACADEMY_MAX_ATTEMPTS) { finish(db, task, night, 'failed', `stopped after ${row.attempts} attempts`, null, true); return { action: 'failed:attempts' }; }
 
-  const scratchRoot = String((task.scope as { scratchRoot?: unknown } | null)?.scratchRoot ?? '').trim() || DEFAULT_SCRATCH;
+  const scratchRoot = String((task.scope as { scratchRoot?: unknown } | null)?.scratchRoot ?? '').trim() || defaultScratch();
   const dataDir = path.join(scratchRoot, 'profile');
   const refusal = academyRefusal(dataDir, scratchRoot, input.productionDataDir);
   if (refusal) { finish(db, task, night, 'refused', `refused: ${refusal}`, null, true); return { action: 'refused' }; }
