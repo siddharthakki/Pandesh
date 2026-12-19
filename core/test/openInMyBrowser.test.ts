@@ -19,8 +19,8 @@ describe('buildOpenInMyBrowserUrl', () => {
     const d = buildOpenInMyBrowserUrl({ kind: 'drive', account: 'owner@gmail.com', url: 'https://drive.google.com/file/d/1/view?authuser=3' }, accounts);
     expect(d.ok && new URL(d.url).searchParams.getAll('authuser')).toEqual(['owner@gmail.com']);
   });
-  it('rejects hosts outside the allow-list and non-https', () => {
-    for (const url of ['https://evil.example.com/x', 'http://docs.google.com/x', 'https://docs.google.com.evil.com/x', 'file:///C:/x', 'javascript:alert(1)']) {
+  it('rejects Google look-alikes, plain-http Google pages and non-web schemes (any other public site opens as a web page)', () => {
+    for (const url of ['http://docs.google.com/x', 'https://docs.google.com.evil.com/x', 'file:///C:/x', 'javascript:alert(1)']) {
       expect(buildOpenInMyBrowserUrl({ kind: 'url', account: 'owner@gmail.com', url }, accounts).ok).toBe(false);
     }
     expect(buildOpenInMyBrowserUrl({ kind: 'url', account: 'owner@gmail.com', url: 'https://mail.google.com/mail/u/0/#inbox' }, accounts).ok).toBe(true);
@@ -41,5 +41,20 @@ describe('buildOpenInMyBrowserUrl', () => {
     expect(buildOpenInMyBrowserUrl({ kind: 'gmail', account: 'a@b.com', messageId: '18c3f2a9b7d4e5f6' }, ['a@b.com', 'A@B.com']).ok).toBe(false);
     expect(buildOpenInMyBrowserUrl({ kind: 'x', account: 'owner@gmail.com' }, accounts).ok).toBe(false);
     expect(buildOpenInMyBrowserUrl({ kind: 'gmail', account: 'owner@gmail.com', messageId: '../evil' }, accounts).ok).toBe(false);
+  });
+});
+
+describe('any public web page opens in the owner\'s own browser (2026-12-20)', () => {
+  it('opens a public site with no account, as kind web or as a non-Google url', () => {
+    const a = buildOpenInMyBrowserUrl({ kind: 'web', url: 'https://www.kleinanzeigen.de/s-suchanfrage.html?keywords=4tb+nvme+ssd' }, []);
+    expect(a).toEqual({ ok: true, url: 'https://www.kleinanzeigen.de/s-suchanfrage.html?keywords=4tb+nvme+ssd', label: 'www.kleinanzeigen.de' });
+    expect(buildOpenInMyBrowserUrl({ kind: 'url', url: 'http://example.com/page' }, []).ok).toBe(true);
+  });
+  it('refuses credentials, other schemes, localhost and private network addresses', () => {
+    for (const url of ['https://user:pw@example.com/', 'file:///C:/Windows/win.ini', 'javascript:alert(1)', 'http://localhost:3030/v1/health', 'http://127.0.0.1:8188/', 'http://192.168.1.10/', 'http://10.0.0.5/', 'http://172.20.1.1/', 'http://printer.local/', 'http://[::1]/', 'http://intranet/'])
+      expect(buildOpenInMyBrowserUrl({ kind: 'web', url }, []).ok).toBe(false);
+  });
+  it('a Google account page still needs the account', () => {
+    expect(buildOpenInMyBrowserUrl({ kind: 'url', url: 'https://drive.google.com/file/d/abc' }, []).ok).toBe(false);
   });
 });
