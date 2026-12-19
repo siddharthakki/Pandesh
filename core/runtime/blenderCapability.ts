@@ -22,6 +22,7 @@ import { BLENDER_WORKER_PY } from './blenderWorker';
 import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
+import { findBlenderExecutable } from './setup/toolDetect';
 
 type Op = Record<string, unknown> & { op: string };
 export interface WorkerRequest { open?: string | null; ops: Op[]; save?: string | null; inspect?: boolean }
@@ -46,15 +47,9 @@ const INPUT_FIELDS = new Set(['import.path', 'material.image']);
 const MAX_OPS = 80;
 const RUN_TIMEOUT_MS = 30 * 60_000;
 
-const CANDIDATES = ['D:\\ai_tools\\Blender\\blender.exe', 'C:\\Program Files\\Blender Foundation\\Blender\\blender.exe'];
-/** The Blender executable: KARKEDIKHA_BLENDER_BIN, a known install, or the newest under Program Files\Blender Foundation. */
+/** The Blender executable: KARKEDIKHA_BLENDER_BIN (the configured path), PATH, or Program Files\\Blender Foundation\\* (newest). Detection lives in setup/toolDetect. */
 export function findBlender(env: NodeJS.ProcessEnv = process.env, exists: (p: string) => boolean = (p) => fs.existsSync(p)): string | null {
-  const set = env.KARKEDIKHA_BLENDER_BIN?.trim();
-  if (set && exists(set)) return set;
-  for (const c of CANDIDATES) if (exists(c)) return c;
-  const base = 'C:\\Program Files\\Blender Foundation';
-  try { for (const d of fs.readdirSync(base).sort().reverse()) { const p = path.join(base, d, 'blender.exe'); if (exists(p)) return p; } } catch { /* none */ }
-  return null;
+  return findBlenderExecutable({ env, exists });
 }
 
 function killTree(pid: number): void {

@@ -27,6 +27,7 @@ import { snapshotModels, skillModelContext } from '../runtime/modelAwareness';
 import { checkModelChoice, listModelChoices } from '../runtime/modelChoices';
 import { buildDashboard } from '../runtime/dashboard';
 import { probeSetupReadiness } from '../runtime/setup/firstRunProbe';
+import { runSetupDoctor } from '../runtime/setup/setupDoctorRun';
 import { connectEngine } from '../runtime/setup/connectEngine';
 import { StarterDownload } from '../runtime/setup/starterDownload';
 import { pickStarterModels } from '../runtime/setup/starterCatalog';
@@ -118,6 +119,13 @@ export function registerToolHubRoutes(router: Router<ApiContext, ApiResult>, opt
       dataDir: options.dataDir, selectedModel: ctx.query.get('model') || null, workspaceFolder: ctx.query.get('workspace') || null,
       voice: voice === 'ready' || voice === 'missing' ? voice : 'unknown',
     }));
+  });
+
+  /** Setup Doctor: what is missing and a safe fix for each (read-only; fixes that install need the person's approval first). */
+  router.get('/v1/setup/diagnosis', async (ctx) => {
+    requireHost(ctx);
+    const { findings, probe } = await runSetupDoctor({ dataDir: options.dataDir, selectedModel: ctx.query.get('model') || null, workspaceFolder: ctx.query.get('workspace') || null });
+    return ok({ findings, tools: probe.tools, hardware: probe.readiness.hardware });
   });
 
   const downloads = new StarterDownload(options.dataDir);
