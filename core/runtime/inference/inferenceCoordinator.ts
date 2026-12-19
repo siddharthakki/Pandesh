@@ -22,12 +22,24 @@ import { GpuLeaseStore, toActiveLease, type LeaseRow } from './gpuLeaseStore';
 import { measuredFootprint, measuredRamMiB, memoryView, serverKvType, type InferenceLabStatusReader, type StatusRead } from './inferenceLabStatus';
 import type { EngineAdapter, EngineOpResult, EngineOutcome } from './engineAdapters';
 import type { FitOracle } from '../routing/routingSnapshot';
+import { gatewayModeEnabled, gatewayUrl } from './gatewayConfig';
 
 export type LeaseMode = 'off' | 'observe' | 'enforce';
 export function resolveLeaseMode(raw: string | undefined = process.env.PANDESH_GPU_LEASE_MODE): LeaseMode {
   const v = (raw ?? '').trim().toLowerCase();
   return v === 'observe' || v === 'enforce' ? v : 'off';
 }
+
+/**
+ * Idle reclamation of models THIS Core loaded (PANDESH_GPU_IDLE_RECLAIM_MIN, minutes; unset/0 = off). Only models in the
+ * coordinator's own residency record are ever candidates: anything another client or program loaded is not in it.
+ */
+export function resolveIdleReclaimMs(raw: string | undefined = process.env.PANDESH_GPU_IDLE_RECLAIM_MIN): number {
+  const n = Number((raw ?? '').trim());
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, 24 * 60) * 60_000 : 0;
+}
+/** After this many failed reclaim attempts for one model the coordinator stops trying (failure state, no retry loop). */
+export const RECLAIM_MAX_FAILURES = 3;
 
 export const RELEASE_DEADLINE_S = 60;
 export const VERIFY_FREE_TIMEOUT_MS = 30_000;
@@ -53,7 +65,7 @@ export interface CoordinatorDeps {
 
 interface Snapshot { read: StatusRead; gpu?: GpuView; core: CoreResidentModel[]; memory?: MemoryView }
 /** A model this Core OWNS: it issued the load and the engine confirmed it. Only these are ever Core's to unload. */
-interface CoreLoaded { engine: string; model: string; numCtx: number; vramMiB?: number }
+interface CoreLoaded { engine: string; model: string; numCtx: number; vramMiB?: number; lastUsedMs: number; reclaimFailures: number; observedIdle?: boolean }
 /**
  * A load Core admitted and is about to issue. With `reserve` its need stays reserved until THIS load is confirmed,
  * fails or is cancelled (confirmLoad), or the ticket expires (a caller that died); never on GPU totals moving.
@@ -97,7 +109,7 @@ export class InferenceCoordinator implements FitOracle {
   }
 
   private noteCoreLoaded(engine: string, model: string, numCtx: number, vramMiB?: number): void {
-    this.coreLoaded.set(`${engine}:${model}`, { engine, model, numCtx, vramMiB });
+    this.coreLoaded.set(`${engine}:${model}`, { engine, model, numCtx, vramMiB, lastUsedMs: this.now(), reclaimFailures: 0 });
   }
 
   // ---- measurements --------------------------------------------------------------------------------------------
@@ -402,6 +414,60 @@ export class InferenceCoordinator implements FitOracle {
     return { expired, overdueReported };
   }
 
+  /**
+   * Background tick: unload models this Core loaded that have been idle for `idleMs`. off: nothing. observe: records once
+   * per idle model what enforce would do. enforce: one verified unload per tick, only when no Pandesh work is running and
+   * no lease names the model; after RECLAIM_MAX_FAILURES failures a model is left alone. Never touches a model that is not
+   * in this Core's own residency record. With nothing idle it reads and writes nothing.
+   */
+  reclaimIdle(idleMs: number): Promise<{ reclaimed: string[]; observed: string[] }> {
+    return this.serial(async () => {
+      const out = { reclaimed: [] as string[], observed: [] as string[] };
+      if (this.mode === 'off' || idleMs <= 0 || this.deps.coreBusy()) return out;
+      const nowMs = this.now();
+      const leased = new Set(this.store.active().map((l) => l.modelId).filter(Boolean));
+      for (const [key, rec] of [...this.coreLoaded]) {
+        if (nowMs - rec.lastUsedMs < idleMs || leased.has(rec.model) || rec.reclaimFailures >= RECLAIM_MAX_FAILURES) continue;
+        const engine = this.deps.engines[rec.engine];
+        const resident = engine ? await this.residentBounded(engine) : undefined;
+        if (resident && !resident.some((m) => m.model === rec.model)) { this.coreLoaded.delete(key); continue; } // already gone
+        if (!resident) continue; // the engine did not answer: leave it
+        if (this.mode === 'observe') {
+          if (rec.observedIdle) continue;
+          rec.observedIdle = true;
+          this.event(key, 'gpu_idle_reclaim_observed', { engine: rec.engine, model: rec.model, idle_ms: nowMs - rec.lastUsedMs });
+          out.observed.push(key);
+          continue;
+        }
+        const r = await this.unloadVerifiedNow(rec.engine, rec.model, rec.vramMiB ?? 0);
+        if (r.result.outcome === 'ok') {
+          this.event(key, 'gpu_idle_reclaimed', { engine: rec.engine, model: rec.model, idle_ms: nowMs - rec.lastUsedMs, freed_mib: r.freedMiB });
+          out.reclaimed.push(key);
+        } else {
+          rec.reclaimFailures += 1;
+          this.event(key, 'gpu_idle_reclaim_failed', { engine: rec.engine, model: rec.model, outcome: r.result.outcome, failures: rec.reclaimFailures });
+        }
+        break; // bounded: one unload per tick
+      }
+      return out;
+    });
+  }
+
+  /** One read-only status for diagnostics/health: no engine call and no status command (cached read only). */
+  coordinationSummary(env: Record<string, string | undefined> = process.env): Record<string, unknown> {
+    const last = this.deps.status.cached();
+    return {
+      lease_mode: this.mode,
+      gateway_mode: gatewayModeEnabled(env) ? 'on' : 'off',
+      gateway_url: gatewayModeEnabled(env) ? gatewayUrl(env) : null,
+      idle_reclaim_min: resolveIdleReclaimMs(env.PANDESH_GPU_IDLE_RECLAIM_MIN) / 60_000,
+      active_leases: this.store.active().length,
+      owned_models: [...this.coreLoaded.values()].map((m) => ({ engine: m.engine, model: m.model, idle_ms: this.now() - m.lastUsedMs, reclaim_failures: m.reclaimFailures })),
+      gpu: last?.ok ? { free_mib: last.status.gpu.freeMiB, total_mib: last.status.gpu.totalMiB, status_age_ms: this.now() - last.readAtMs } : null,
+      gpu_status: last ? (last.ok ? 'ok' : last.reason) : 'no status read yet',
+    };
+  }
+
   // ---- Core's own loads ------------------------------------------------------------------------------------------
 
   /**
@@ -417,7 +483,11 @@ export class InferenceCoordinator implements FitOracle {
     const engine = this.deps.engines[input.engine];
     const resident = engine ? await this.residentBounded(engine) : undefined;
     // Using a model that is already resident (whoever loaded it) needs no admission and transfers no ownership.
-    if (resident?.some((m) => m.model === input.model && (m.contextLength ?? 0) >= input.numCtx)) return { kind: 'proceed', waitedMs: 0 };
+    if (resident?.some((m) => m.model === input.model && (m.contextLength ?? 0) >= input.numCtx)) {
+      const own = this.coreLoaded.get(`${input.engine}:${input.model}`);
+      if (own) { own.lastUsedMs = this.now(); own.observedIdle = false; } // in use again: the idle clock restarts
+      return { kind: 'proceed', waitedMs: 0 };
+    }
     for (;;) {
       const step = await this.serial(() => this.admitOnce(input, started));
       if (step !== 'wait') return step;
