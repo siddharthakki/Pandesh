@@ -48,9 +48,12 @@ export function isCloudSafeTool(name: string): boolean {
  */
 export const CLOUD_LOCAL_OUTPUT_TOOLS: ReadonlySet<string> = new Set(['write_file', 'open_local_file']);
 
-/** A tool a cloud turn may use: the safe list always, the output tools only in a chosen folder. */
+/** C2: the cloud workspace tools (cloudSandbox.ts). They touch only the task's own sandbox folder; import/export ask the owner each time. */
+export const CLOUD_SANDBOX_TOOLS: ReadonlySet<string> = new Set(['sandbox_list', 'sandbox_read', 'sandbox_write', 'sandbox_import', 'sandbox_export']);
+
+/** A tool a cloud turn may use: the safe list and the sandbox tools always, the output tools only in a chosen folder. */
 export function isCloudAllowedTool(name: string, opts: { workspace: boolean } = { workspace: false }): boolean {
-  return CLOUD_SAFE_TOOLS.has(name) || (opts.workspace && CLOUD_LOCAL_OUTPUT_TOOLS.has(name));
+  return CLOUD_SAFE_TOOLS.has(name) || CLOUD_SANDBOX_TOOLS.has(name) || (opts.workspace && CLOUD_LOCAL_OUTPUT_TOOLS.has(name));
 }
 
 /** The path relative to the chosen folder, or null when it is outside it (a cloud turn never writes or opens there). */

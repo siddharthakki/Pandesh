@@ -9,6 +9,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
+import { academyLines } from './academyRoutine';
 
 interface WatchdogHistoryLine { runId: string; commit: string; regressions: number; fixed: number; known: number; environment: number; complete: boolean }
 interface RadarFindingLite { title: string; url: string; classification: string; status: string; firstSeenAt: string; urgent?: boolean; action?: string }
@@ -82,6 +83,6 @@ export function revenueLines(dataDir: string, sinceIso: string): string[] {
 
 /** The section appended to the daily brief. */
 export function renderOperationsSection(db: CoreDatabase, dataDir: string, sinceIso: string): string {
-  const lines = [...watchdogLines(db, sinceIso), ...radarLines(dataDir, sinceIso), ...revenueLines(dataDir, sinceIso)];
+  const lines = [...watchdogLines(db, sinceIso), ...radarLines(dataDir, sinceIso), ...revenueLines(dataDir, sinceIso), ...academyLines(db, sinceIso)];
   return ['', '**Pandesh at work**', ...(lines.length ? lines : [`- Nothing new from the watchdog, AI Radar or the revenue team since ${sinceIso.slice(0, 16).replace('T', ' ')} UTC.`])].join('\n');
 }

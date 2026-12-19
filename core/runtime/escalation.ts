@@ -379,6 +379,25 @@ export function permissionBlockOf(db: CoreDatabase, attemptId: string): string |
   return null;
 }
 
+/**
+ * A deterministic environment failure ends the turn's tool work: the last failed tool says a program, service, engine or
+ * dependency is missing or not running, and no tool succeeded after it. A stronger model meets the same PC (owner
+ * directive 2026-12-19: "do not escalate when the problem is a missing dependency or unavailable application").
+ */
+export const ENVIRONMENT_FAILURE = /\b(?:is not installed|not installed on this PC|could not be found on this PC|is not available on this PC|is not running|not configured|no such program|ENOENT|ECONNREFUSED|refused (?:the )?connection|missing dependency|was not found in PATH)\b/i;
+export function environmentBlockOf(db: CoreDatabase, attemptId: string): string | null {
+  const rows = db.all<{ status: string; evidence: string }>(
+    "SELECT status, evidence FROM tool_invocations WHERE attemptId = ? AND status IN ('succeeded','completed','failed') ORDER BY startedAt DESC, rowid DESC LIMIT 20",
+    [attemptId]);
+  for (const r of rows) {
+    if (r.status !== 'failed') return null; // something worked after the last failure: not an environment dead end
+    let out = '';
+    try { out = String((JSON.parse(r.evidence) as { output?: unknown }).output ?? ''); } catch { out = ''; }
+    return ENVIRONMENT_FAILURE.test(out) ? `a program or service it needs is not available on this PC (${out.replace(/\s+/g, ' ').slice(0, 140)})` : null;
+  }
+  return null;
+}
+
 /** What the person can do about a permission block, in the product's own terms (the model once advised "switch to Auto" for a read-only folder). */
 function permissionBlockFix(block: string): string {
   if (/no folder was chosen/.test(block)) return 'To allow it: choose a folder from the folder menu next to the message box and ask again; the agent then works inside it.';
@@ -633,6 +652,13 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
       // The turn's own reply already carries Core's line about it (piAgentEngine adds permissionBlockNotice).
       deps.mutate(() => {
         recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'escalation_skipped_permission', actor: deps.actor, metadata: { block, model: context.selectedModel } });
+      });
+      return undefined;
+    }
+    const envBlock = environmentBlockOf(db, attemptId);
+    if (envBlock) {
+      deps.mutate(() => {
+        recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'escalation_skipped_environment', actor: deps.actor, metadata: { block: envBlock, model: context.selectedModel } });
       });
       return undefined;
     }

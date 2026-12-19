@@ -11,7 +11,7 @@ import { Chat } from '../Chat';
 import { runFor, useRuns } from '../runStore';
 import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
-import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, TAP_COOLDOWN_MS, celebrateFor, companionFps, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
+import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, TAP_COOLDOWN_MS, celebrateFor, companionFps, WAND_CLIP_SECONDS, settledOutcome, wandOutcomeCue, wandPlan, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
 
 /** The host's speech service as voice.ts uses it (local TTS: Kokoro, Piper or Voice Studio). */
 const speech = api as unknown as { speakText?: (text: string) => Promise<{ wavBase64: string; cancelled?: boolean }>; markPlaybackFinished?: () => Promise<void> };
@@ -99,12 +99,17 @@ export function CompanionApp() {
   // The host stops walks while Pandesh is busy.
   useEffect(() => { void api.companionSetBusy?.(mode !== 'idle' && mode !== 'roaming').catch(() => undefined); }, [mode]);
 
-  // A turn that just completed: a cheer.
+  // A turn that just completed: a cheer. After a wand cast, a failed or cancelled turn gets the fizzle instead, never a cheer.
+  const wandPending = useRef(false);
+  const wandTimers = useRef<number[]>([]);
   const lastTurn = useRef<{ attemptId: string | null; outcome: string | null } | null>(null);
   useEffect(() => {
     if (!snapshot) return;
     const next = { attemptId: snapshot.attemptId, outcome: snapshot.lastTurnOutcome };
+    const settled = settledOutcome(lastTurn.current, next);
     if (celebrateFor(lastTurn.current, next)) cue(COMPANION_CLIPS.celebrating, 'celebrating');
+    else if (wandOutcomeCue(wandPending.current, settled)) playWand('wand_fail');
+    if (settled) wandPending.current = false;
     lastTurn.current = next;
   }, [snapshot?.attemptId, snapshot?.lastTurnOutcome]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -131,7 +136,7 @@ export function CompanionApp() {
     const before = seen.current;
     seen.current = now;
     if (!before) return;
-    if (now.cue !== before.cue && view.cue?.name === 'wand') cue(COMPANION_CLIPS.wand, 'wand');
+    if (now.cue !== before.cue && view.cue?.name) playWand(view.cue.name);
     if (now.notice !== before.notice && view.notice?.text) {
       setNoticeText(view.notice.text);
       window.setTimeout(() => setNoticeText((t) => (t === view.notice?.text ? '' : t)), 4000);
@@ -140,6 +145,24 @@ export function CompanionApp() {
 
   // Frame budget: full while moving, less while resting, none while hidden.
   useEffect(() => { engine.current?.setMaxFps(companionFps({ hidden, mode, cue: cueOn, dragging })); }, [hidden, mode, cueOn, dragging, status]);
+
+  // The wand's clips in order (raise; cast then put away; fizzle), each started just before the last ends so the panda does not drop back to idle between them.
+  const playWand = (name: WandCueName) => {
+    const e = engine.current;
+    if (!e) return;
+    wandTimers.current.forEach((t) => window.clearTimeout(t));
+    wandTimers.current = [];
+    if (name === 'wand') wandPending.current = true;
+    if (name === 'wand_fail') wandPending.current = false;
+    const plan = wandPlan(name, e.clips);
+    let at = 0;
+    plan.forEach((clip, i) => {
+      const play = () => e.playOnce([clip], name);
+      if (i === 0) play(); else wandTimers.current.push(window.setTimeout(play, at));
+      at += Math.max(0, (WAND_CLIP_SECONDS[clip] ?? 1) * 1000 - 100);
+    });
+    if (name !== 'wand_start') { setCueOn(true); window.setTimeout(() => setCueOn(false), Math.max(4000, at + 500)); }
+  };
 
   const cue = (prefs: readonly string[], label: string) => {
     engine.current?.playOnce(prefs, label);

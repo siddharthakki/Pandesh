@@ -17,6 +17,9 @@ import { SCOUT_ROUTINE } from '../domain/scoutRoutine';
 import { WATCHDOG_ROUTINE } from '../domain/watchdogRoutine';
 import { runReliabilityWatchdogRoutine } from './watchdogRoutine';
 import { AI_RADAR_ROUTINE, runAiRadarRoutine } from './aiRadarRoutine';
+import { ACADEMY_ROUTINE, defaultGpuBusy, ensureAcademySchedule, runAcademyRoutine, spawnAcademyRunner } from './academyRoutine';
+import { computeUpdateReadiness } from './updateReadiness';
+import { heldByThisProcess } from './cancellationRecovery';
 import { FREE_MODEL_ROUTINE, runFreeModelRoutine } from './freeModelRegistryRoutine';
 import type { IntelligenceScout } from './intelligenceScout';
 import type { ConnectorAdapter } from './connectors/connectorCapability';
@@ -78,9 +81,12 @@ export function startScheduledTaskLoop(
     const interrupted = options.cwd ? new BotStore(options.cwd).settleInterrupted() : 0;
     if (interrupted) console.log(`[karkedikha-core ${new Date().toISOString()}] ${interrupted} Bot run(s) interrupted by the last shutdown recorded as interrupted`);
   } catch { /* no Bots yet */ }
+  let academyEnsured = false;
   const tick = () => {
     // Stop-all: paused, not lost. Nothing is claimed, advanced, recorded or sent while the owner has stopped everything.
     if (isEverythingStopped(db)) return;
+    // The Academy schedule row is created on the first tick that runs: never while stopped (that would be a write).
+    if (!academyEnsured) { academyEnsured = true; try { ensureAcademySchedule(db); } catch { /* the schedule is optional in very old databases */ } }
     let claimed: ReturnType<typeof claimDueScheduledTasks>;
     try {
       claimed = claimDueScheduledTasks(db, new Date(), (task, dueAt) => {
@@ -124,6 +130,12 @@ export function startScheduledTaskLoop(
             .catch((err) => {
               console.error(`[karkedikha-core ${new Date().toISOString()}] reliability watchdog ${task.id} failed:`, err instanceof Error ? err.message : err);
             });
+          continue;
+        }
+        if (task.routine === ACADEMY_ROUTINE) {
+          void runAcademyRoutine(db, { task, productionDataDir: options.cwd, deps: { readiness: () => computeUpdateReadiness(db, { activeAttempts: executor.activeCount(), held: heldByThisProcess(db, executor) }), gpuBusy: defaultGpuBusy, run: spawnAcademyRunner } })
+            .then((r) => console.log(`[karkedikha-core ${new Date().toISOString()}] academy ${task.id}: ${r.action}`))
+            .catch((err) => console.error(`[karkedikha-core ${new Date().toISOString()}] academy ${task.id} failed:`, err instanceof Error ? err.message : err));
           continue;
         }
         if (task.routine === AI_RADAR_ROUTINE) {

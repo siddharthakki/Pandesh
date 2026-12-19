@@ -14,12 +14,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-export type LocalIntegration = 'inferencelab' | 'voicestudio' | 'imagestudio';
+export type LocalIntegration = 'inferencelab' | 'voicestudio' | 'imagestudio' | 'scratch';
 
 const ENV_NAMES: Record<LocalIntegration, string[]> = {
   inferencelab: ['PANDESH_INFERENCELAB_HOME'],
   voicestudio: ['PANDESH_VOICESTUDIO_HOME'],
   imagestudio: ['PANDESH_IMAGESTUDIO_HOME', 'KARKEDIKHA_IMAGE_STUDIO_ROOT'],
+  scratch: ['PANDESH_SCRATCH_ROOT'],
 };
 
 /** Developer-layout folders below a drive root, tried on each fixed drive. */
@@ -27,6 +28,8 @@ const DRIVE_LAYOUT: Record<LocalIntegration, string[]> = {
   inferencelab: ['AI\\InferenceLab'],
   voicestudio: ['AI\\InferenceLab\\engines\\voicestudio'],
   imagestudio: ['Projects\\ImageGeneration'],
+  /** The reusable isolated test slot; the Academy nightly pass runs only there. */
+  scratch: ['PandeshP0Dev'],
 };
 
 export interface IntegrationProbe {

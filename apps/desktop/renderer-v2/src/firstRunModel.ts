@@ -123,12 +123,49 @@ export function canFinish(r: SetupReadiness | null): boolean { return Boolean(r 
 // ---- Phase 2: connect an engine, starter models, first verified task ----
 
 /**
- * SEAM for installing an engine (owner decision pending: Ollama installer vs bundled llama.cpp). Nothing is registered here
- * on purpose. When the decision is made, add entries (id, label, size, and a `run` that goes through a governed, approved,
- * disk-checked, progress-reporting download like the starter models) and the engine step shows them as buttons.
+ * Setup Doctor findings (mirrored from core/runtime/setup/setupDoctor.ts, which owns the Ollama entry and the model tiers;
+ * nothing is duplicated here). The renderer never runs an install: a finding with `needsApproval` is shown as the exact
+ * command with a Copy button, and Pandesh installs through its governed pc_install_utility flow only after approval in chat.
  */
-export interface EngineInstaller { id: string; label: string; description: string }
-export const ENGINE_INSTALLERS: readonly EngineInstaller[] = [];
+export interface SetupFinding {
+  id: string; severity: 'blocker' | 'advice' | 'info'; what: string; why: string;
+  fix: { kind: 'command' | 'download' | 'action'; text: string } | null; needsApproval: boolean;
+}
+export interface FindingRow {
+  id: string; severity: SetupFinding['severity']; what: string; why: string; fixText: string | null;
+  /** The shell command to copy (first line of a `command` fix, minus the trailing explanation), else null. */
+  copyCommand: string | null; needsApproval: boolean;
+}
+
+const SEVERITY_ORDER = { blocker: 0, advice: 1, info: 2 } as const;
+
+/** Blockers first, then advice, then info; stable within a group. Pure. */
+export function findingRows(findings: readonly SetupFinding[]): FindingRow[] {
+  return findings
+    .map((f, i) => ({ f, i }))
+    .sort((a, b) => SEVERITY_ORDER[a.f.severity] - SEVERITY_ORDER[b.f.severity] || a.i - b.i)
+    .map(({ f }) => ({
+      id: f.id, severity: f.severity, what: f.what, why: f.why, fixText: f.fix?.text ?? null,
+      copyCommand: f.fix?.kind === 'command' ? commandOf(f.fix.text) : null, needsApproval: f.needsApproval,
+    }));
+}
+
+/** `winget install ... (about 1 GB). Pandesh asks before installing.` -> `winget install ...`; `ollama pull x (recommended ...)` -> `ollama pull x`. */
+export function commandOf(text: string): string { return text.replace(/\s+\(.*$/s, '').replace(/\.$/, '').trim(); }
+
+/** The "Install Ollama" offer: present only when Core found no engine (finding `no_engine`) and gave a command (winget exists). */
+export function engineInstallOffer(findings: readonly SetupFinding[]): { label: string; command: string; text: string } | null {
+  const f = findings.find((x) => x.id === 'no_engine');
+  if (!f || f.fix?.kind !== 'command') return null;
+  return { label: 'Install Ollama', command: commandOf(f.fix.text), text: f.fix.text };
+}
+
+/** The pull suggestion for this PC (finding `model_recommendation`), or null. */
+export function modelPullSuggestion(findings: readonly SetupFinding[]): { label: string; why: string; command: string } | null {
+  const f = findings.find((x) => x.id === 'model_recommendation');
+  if (!f || f.fix?.kind !== 'command') return null;
+  return { label: f.what, why: f.why, command: commandOf(f.fix.text) };
+}
 
 /** Engines that answer but that Pandesh is not connected to yet: each gets a "Use this engine" button. */
 export function connectableEngines(r: SetupReadiness): Array<{ id: string; label: string; baseUrl: string; models: number }> {

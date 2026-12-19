@@ -285,6 +285,8 @@ export interface DesktopApi {
   /** Creates Documents\Pandesh and returns its path (the wizard's suggested workspace). */
   createDefaultWorkspaceFolder(): Promise<string>;
   /** First-run setup calls to Core's host-only /v1/setup/* routes (connect an engine, starter models, download). */
+  /** Setup Doctor: findings (what is missing, why, fix), detected tools and hardware. Read-only. */
+  setupDiagnosis(): Promise<{ findings: import('./firstRunModel').SetupFinding[]; tools: unknown[]; hardware: Record<string, unknown> }>;
   setupCall(path: string, method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<unknown>;
   /** Core's judgement of an attempt (outcome.state === 'verified' is the only "done and checked"). */
   getAttemptJudgement(attemptId: string): Promise<AttemptJudgement>;
@@ -418,7 +420,7 @@ export interface WandOutcome { opened: string | null; reason?: string }
 /** The desktop panda's window as the host sees it (apps/desktop/src/host/companionWindow.ts). */
 export interface CompanionView {
   /** One-off gesture and short line from the host; each plays once per new nonce. */
-  cue?: { name: 'wand'; nonce: number };
+  cue?: { name: 'wand_start' | 'wand' | 'wand_fail'; nonce: number };
   notice?: { text: string; nonce: number };
   shown: boolean; open: boolean; roam: boolean; walking: boolean; direction: -1 | 0 | 1; muted: boolean;
   /** He lives on the whole desktop: how he moves while walking, and the activity he does while Pandesh is idle. */

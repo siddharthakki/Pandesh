@@ -1,3 +1,5 @@
+import { engineAwareChat } from './inference/engineChat';
+import { isNonOllamaLocalRef } from './inference/engineRegistry';
 /**
  * Build 318: an answer turn whose reply only acknowledges the message is asked once for the answer itself.
  *
@@ -77,12 +79,18 @@ export async function checkAnswerDelivered(deps: AnswerCheckDeps, request: strin
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? 20_000);
   try {
-    const ps = await doFetch(`${root}/api/ps`, { signal: controller.signal });
-    if (!ps.ok) return null;
-    const loaded = ((await ps.json()) as { models?: Array<{ name?: string; model?: string; context_length?: number }> })?.models ?? [];
-    const numCtx = loaded.find((m) => m.name === deps.model || m.model === deps.model)?.context_length;
-    if (!numCtx || !Number.isFinite(numCtx)) return null;
-    const res = await doFetch(`${root}/api/chat`, {
+    // A model on another local engine (llama-swap#…, the primary Qwen4) has no Ollama /api/ps entry: it is asked through
+    // that engine (engineChat.ts) instead of the check being skipped for it.
+    const otherEngine = isNonOllamaLocalRef(deps.model);
+    let numCtx: number | undefined;
+    if (!otherEngine) {
+      const ps = await doFetch(`${root}/api/ps`, { signal: controller.signal });
+      if (!ps.ok) return null;
+      const loaded = ((await ps.json()) as { models?: Array<{ name?: string; model?: string; context_length?: number }> })?.models ?? [];
+      numCtx = loaded.find((m) => m.name === deps.model || m.model === deps.model)?.context_length;
+      if (!numCtx || !Number.isFinite(numCtx)) return null;
+    }
+    const res = await engineAwareChat(doFetch, `${root}/api/chat`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       signal: controller.signal,
@@ -91,7 +99,7 @@ export async function checkAnswerDelivered(deps: AnswerCheckDeps, request: strin
         messages: answerCheckMessages(request, reply, previousReply),
         stream: false,
         think: false,
-        options: { temperature: 0, num_predict: 8, num_ctx: numCtx },
+        options: { temperature: 0, num_predict: 8, ...(numCtx ? { num_ctx: numCtx } : {}) },
       }),
     });
     if (!res.ok) return null;

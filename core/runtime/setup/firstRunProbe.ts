@@ -83,6 +83,8 @@ export interface ProbeDeps {
   gpu?: () => Promise<GpuInfo | null>;
   /** Names of display adapters when nvidia-smi found nothing (Windows). */
   displayAdapters?: () => Promise<string[]>;
+  /** Adapter memory in MB by adapter name (registry qwMemorySize), for AMD/Intel where nvidia-smi has nothing. */
+  adapterMemory?: () => Promise<Record<string, number>>;
   disk?: (dir: string) => Promise<number | null>;
   modelChoices?: () => Promise<ModelChoices>;
   registryEntries?: () => EngineConfigEntry[];
@@ -177,6 +179,29 @@ export function queryDisplayAdapters(ms: number): Promise<string[]> {
   });
 }
 
+/**
+ * Adapter memory in MB by adapter name, from the 64-bit HardwareInformation.qwMemorySize in the display class key (read only).
+ * Win32_VideoController.AdapterRAM is a 32-bit field that tops out at 4 GB, so it is only the fallback.
+ */
+export function queryAdapterMemory(ms: number): Promise<Record<string, number>> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v: Record<string, number>) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+    const timer = setTimeout(() => finish({}), ms + 250);
+    timer.unref?.();
+    const script = [
+      '$ErrorActionPreference = "SilentlyContinue"',
+      '$o = @{}',
+      'foreach ($k in Get-ChildItem "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}") { $p = Get-ItemProperty $k.PSPath; $n = [string]$p.DriverDesc; $m = $p."HardwareInformation.qwMemorySize"; if ($n -and $m) { $o[$n] = [math]::Round([double]$m / 1MB) } }',
+      'foreach ($v in Get-CimInstance Win32_VideoController) { if ($v.Name -and $v.AdapterRAM -and -not $o.ContainsKey($v.Name)) { $o[$v.Name] = [math]::Round([double]$v.AdapterRAM / 1MB) } }',
+      '$o | ConvertTo-Json -Compress',
+    ].join('\n');
+    runPowerShellScript(script, { timeoutMs: ms, maxOutputChars: 4_000 })
+      .then((r) => { try { const j = JSON.parse(String(r.output)) as Record<string, number>; finish(r.exitCode === 0 ? j : {}); } catch { finish({}); } })
+      .catch(() => finish({}));
+  });
+}
+
 export function gpuVendorOf(name: string): HardwareFacts['gpu']['vendor'] {
   const n = name.toLowerCase();
   if (/nvidia|geforce|rtx|quadro/.test(n)) return 'nvidia';
@@ -217,10 +242,12 @@ export async function probeSetupReadiness(input: ProbeInput = {}, deps: ProbeDep
   }
 
   const dataDir = input.dataDir || os.homedir();
-  const [engines, gpuRes, adaptersRes, diskRes, choicesRes] = await Promise.all([
+  const adapterMem = deps.adapterMemory ?? (deps.displayAdapters ? async () => ({} as Record<string, number>) : () => queryAdapterMemory(ms));
+  const [engines, gpuRes, adaptersRes, memRes, diskRes, choicesRes] = await Promise.all([
     Promise.all(candidates.map((c) => probeEngine(f, c, ms))),
     bounded((deps.gpu ?? (() => detectGpuAsync()))(), ms, null),
     platform === 'win32' ? bounded((deps.displayAdapters ?? (() => queryDisplayAdapters(ms)))(), ms, [] as string[]) : Promise.resolve({ value: [] as string[], timedOut: false }),
+    platform === 'win32' ? bounded(adapterMem(), ms, {} as Record<string, number>) : Promise.resolve({ value: {} as Record<string, number>, timedOut: false }),
     bounded((deps.disk ?? statfsFree)(dataDir), ms, null),
     bounded((deps.modelChoices ?? (() => listModelChoices()))(), ms * 2, null as ModelChoices | null),
   ]);
@@ -231,7 +258,8 @@ export async function probeSetupReadiness(input: ProbeInput = {}, deps: ProbeDep
   if (gpuInfo) gpu = { vendor: 'nvidia', name: gpuInfo.name, vramMb: gpuInfo.totalVramMb };
   else {
     const real = adapters.find((a) => gpuVendorOf(a) !== 'none');
-    gpu = real ? { vendor: gpuVendorOf(real), name: real, vramMb: null }
+    const mem = real ? memRes.value[real] : undefined;
+    gpu = real ? { vendor: gpuVendorOf(real), name: real, vramMb: mem && mem > 0 ? mem : null }
       : { vendor: adapters.length || platform !== 'win32' ? 'none' : 'unknown', name: null, vramMb: null };
   }
   const hardware: HardwareFacts = {
@@ -240,8 +268,8 @@ export async function probeSetupReadiness(input: ProbeInput = {}, deps: ProbeDep
     ramFreeMb: Math.round((deps.ramFreeMb ?? (() => os.freemem() / 1048576))()),
     diskFreeBytes: diskRes.value,
     cpuLogicalCores: (deps.cpuCores ?? (() => os.cpus().length))(),
-    // Only NVIDIA exposes memory we can budget; an AMD/Intel/unknown GPU is not counted on, so the speed note stays honest.
-    cpuOnly: gpu.vendor !== 'nvidia',
+    // A GPU counts when its memory is known: nvidia-smi, or the adapter's own memory size on AMD/Intel; otherwise the speed note stays honest.
+    cpuOnly: gpu.vendor !== 'nvidia' && !(gpu.vramMb && gpu.vramMb >= 2048),
   };
 
   const choices = choicesRes.value;

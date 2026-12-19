@@ -24,7 +24,12 @@ export const LIFE_CLIP_SECONDS: Readonly<Record<string, number>> = {
   shovel: 15.5, sing_01: 15.5, sing_02: 15.08, sing_03: 13.5, sing_04: 17.5, sit: 7.17, slash: 6.58, sob: 5.58, standing_relax: 17.58,
   surf: 3.67, swagger: 3.67, swim: 5.71, turn: 3.83, volleyball: 8.58, wait: 6, walk: 2.33, warm_up: 18.29, wave_goodbye_01: 6.58,
   wave_goodbye_02: 5.88,
+  // The Magic Wand clips, only in v5/Pandesh-21-H35-companion-wand.glb (scripts/avatar/wand_clips.py, 24 fps, read from the exported file).
+  wand_raise: 1.08, wand_cast: 1.5, wand_return: 1, wand_fail: 1.33,
 };
+
+/** Played only for the Magic Wand, never as a life activity. */
+export const WAND_CLIPS: ReadonlySet<string> = new Set(['wand_raise', 'wand_cast', 'wand_return', 'wand_fail']);
 
 /** How he gets from one spot to the next. */
 export type Gait = 'walk' | 'run' | 'climb';
@@ -46,7 +51,7 @@ const RESTS = ['idle', 'standing_relax', 'look_around', 'sit', 'fold_arms', 'wai
 const REACTION_SET = new Set(LIFE_REACTIONS);
 /** The activities he picks a spot for: every other clip. */
 export const LIFE_ACTIVITIES: readonly string[] = Object.keys(LIFE_CLIP_SECONDS)
-  .filter((n) => !LIFE_NEVER.has(n) && !LOCOMOTION.has(n) && !REACTION_SET.has(n) && !RESTS.includes(n));
+  .filter((n) => !LIFE_NEVER.has(n) && !LOCOMOTION.has(n) && !WAND_CLIPS.has(n) && !REACTION_SET.has(n) && !RESTS.includes(n));
 
 export type LifeStep =
   | { kind: 'go'; to: Point; gait: Gait }

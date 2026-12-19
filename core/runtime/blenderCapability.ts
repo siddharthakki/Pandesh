@@ -22,6 +22,7 @@ import { BLENDER_WORKER_PY } from './blenderWorker';
 import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
+import { findBlenderExecutable } from './setup/toolDetect';
 
 type Op = Record<string, unknown> & { op: string };
 export interface WorkerRequest { open?: string | null; ops: Op[]; save?: string | null; inspect?: boolean }
@@ -46,15 +47,9 @@ const INPUT_FIELDS = new Set(['import.path', 'material.image']);
 const MAX_OPS = 80;
 const RUN_TIMEOUT_MS = 30 * 60_000;
 
-const CANDIDATES = ['D:\\ai_tools\\Blender\\blender.exe', 'C:\\Program Files\\Blender Foundation\\Blender\\blender.exe'];
-/** The Blender executable: KARKEDIKHA_BLENDER_BIN, a known install, or the newest under Program Files\Blender Foundation. */
+/** The Blender executable: KARKEDIKHA_BLENDER_BIN (the configured path), PATH, or Program Files\\Blender Foundation\\* (newest). Detection lives in setup/toolDetect. */
 export function findBlender(env: NodeJS.ProcessEnv = process.env, exists: (p: string) => boolean = (p) => fs.existsSync(p)): string | null {
-  const set = env.KARKEDIKHA_BLENDER_BIN?.trim();
-  if (set && exists(set)) return set;
-  for (const c of CANDIDATES) if (exists(c)) return c;
-  const base = 'C:\\Program Files\\Blender Foundation';
-  try { for (const d of fs.readdirSync(base).sort().reverse()) { const p = path.join(base, d, 'blender.exe'); if (exists(p)) return p; } } catch { /* none */ }
-  return null;
+  return findBlenderExecutable({ env, exists });
 }
 
 function killTree(pid: number): void {
@@ -548,7 +543,7 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     definitions: () => [
       {
         name: 'blender_run',
-        description: `Make or change a 3D project in Blender (headless, through its Python API) and save it in the selected folder: original objects, mesh edits, materials and image textures, lights, camera, keyframe animation, renders (still or animation + preview video) and exports (GLB, glTF, OBJ, FBX, STL). The project is saved before renders/exports run; then Pandesh reopens the saved .blend and every exported file in a separate Blender and checks each requested object, material, texture, keyframe, frame count, video length and export; the result lists those checks. An existing project is opened and changed (follow-ups like "make it red", "add a light"); Blender keeps the previous version as <name>.blend1. ${opDoc} Asks the user first.`,
+        description: `Make or change a 3D project in Blender (headless, through its Python API) and save it in the selected folder: original objects, mesh edits, materials and image textures, lights, camera, keyframe animation, renders (still or animation + preview video) and exports (GLB, glTF, OBJ, FBX, STL). The project is saved before renders/exports run; then Pandesh reopens the saved .blend and every exported file in a separate Blender and checks each requested object, material, texture, keyframe, frame count, video length and export; the result lists those checks. An existing project is opened and changed (follow-ups like "make it red", "add a light"); Blender keeps the previous version as <name>.blend1. ${opDoc} No Blender window appears: when the user asked to open or see Blender, afterwards open the saved .blend with 'open_local_file' so Blender shows it. Asks the user first.`,
         parameters: { type: 'object', properties: { project: { type: 'string', description: 'The .blend file in the selected folder, e.g. "crate.blend". Opened when it exists.' }, ops: { type: 'array', items: { type: 'object' }, description: 'The operations, in order.' }, new: { type: 'boolean', description: 'true to start the project over even if the file exists.' }, drop: { type: 'boolean', description: 'true only when the person no longer wants parts an earlier failed call asked for.' } }, required: ['project', 'ops'] },
       },
       {

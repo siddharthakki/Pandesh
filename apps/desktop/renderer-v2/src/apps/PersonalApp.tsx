@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorText, type PersonalAppRecord } from '../bridge';
 import { aggregate, computeRow, stats, validateRows, type AppData, type AppSpec, type Cell, type Column, type Row, type View } from '../../../../../core/shared/appSpec';
+import { autoMap, confirmationText, decodeDrag, encodeDrag, FUSION_MIME, refusalText, resolveDrop, type TableRef } from './fusionModel';
 import { blankDraft, cellText, draftToRow, formatNumber, issueText, parseCellInput, refChoices } from './appModel';
 
 type Notice = { kind: 'info' | 'error'; text: string } | null;
@@ -81,6 +82,7 @@ export function PersonalApp({ appId }: { appId: string }) {
       </div>
       {notice && <div className={`papp-notice ${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}>{notice.text}<button type="button" aria-label="Dismiss" onClick={() => setNotice(null)}>{'✕'}</button></div>}
       <FusionLinks appId={appId} revision={app.revision} />
+      <FusionComposer app={app} />
       <div className="papp-views">
         {app.spec.views.map((view, i) => <ViewBlock key={`${i}-${resetKey}`} index={i} view={view} spec={app.spec} data={app.data} save={save} />)}
       </div>
@@ -109,6 +111,52 @@ function FusionLinks({ appId, revision }: { appId: string; revision: number }) {
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+/**
+ * Fusion by drag and drop: drag a table chip onto another app's table chip (also works from another app window). A
+ * confirmation names source, destination and the rows that will be replaced; only then the link is created through the same Core
+ * logic as the connect_apps tool. Core's refusals (types, loops, already fed, stale ids) are shown as they come.
+ */
+function FusionComposer({ app }: { app: PersonalAppRecord }) {
+  const [others, setOthers] = useState<TableRef[]>([]);
+  const [pending, setPending] = useState<{ source: TableRef; destination: TableRef } | null>(null);
+  const [msg, setMsg] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const mine: TableRef[] = Object.keys(app.spec.tables).map((t) => ({ appId: app.id, appTitle: app.spec.title, table: t, rows: app.data[t]?.length ?? 0 }));
+  useEffect(() => { void (async () => { try { const r = await api.appsList?.(); setOthers((r?.apps ?? []).filter((a) => a.id !== app.id).flatMap((a) => ((a as { tables?: string[] }).tables ?? []).map((t) => ({ appId: a.id, appTitle: a.title, table: t, rows: (a as { rowCounts?: Record<string, number> }).rowCounts?.[t] ?? 0 })))); } catch { /* the chips are optional */ } })(); }, [app.id, app.revision]);
+  const dropOn = (target: TableRef) => (e: React.DragEvent) => { e.preventDefault(); const d = resolveDrop(decodeDrag(e.dataTransfer.getData(FUSION_MIME)), target); if (d) { setMsg(null); setPending(d); } };
+  const chip = (t: TableRef) => (
+    <span key={`${t.appId}/${t.table}`} className="papp-btn" draggable role="button" tabIndex={0} aria-label={`Table ${t.table} of ${t.appTitle}. Drag onto another table to connect.`}
+      onDragStart={(e) => { e.dataTransfer.setData(FUSION_MIME, encodeDrag(t)); e.dataTransfer.effectAllowed = 'copy'; }}
+      onDragOver={(e) => { if (e.dataTransfer.types.includes(FUSION_MIME)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
+      onDrop={dropOn(t)}>{t.appTitle} / {t.table}</span>
+  );
+  const confirm = async () => {
+    if (!pending) return;
+    setBusy(true);
+    try {
+      const sc = (await api.appGet?.(pending.source.appId))?.spec.tables[pending.source.table]?.columns ?? [];
+      const dc = (await api.appGet?.(pending.destination.appId))?.spec.tables[pending.destination.table]?.columns ?? [];
+      await api.panelCall?.('fusion', 'create', { from: { appId: pending.source.appId, table: pending.source.table }, to: { appId: pending.destination.appId, table: pending.destination.table }, map: autoMap(sc.map((c) => c.key), dc) });
+      setMsg({ kind: 'info', text: `Connected: ${pending.source.table} now feeds ${pending.destination.table}.` });
+    } catch (e) { setMsg({ kind: 'error', text: refusalText(e) }); }
+    setPending(null); setBusy(false);
+  };
+  if (others.length === 0 && !pending && !msg) return null;
+  const c = pending ? confirmationText(pending) : null;
+  return (
+    <div className="papp-notice info" role="group" aria-label="Connect tables">
+      <div>
+        <div>Drag a table onto another to connect them.</div>
+        <div>{[...mine, ...others].map(chip)}</div>
+        {c && <div role="alertdialog" aria-label={c.title}><strong>{c.title}</strong>{c.lines.map((l, i) => <div key={i}>{l}</div>)}
+          <button type="button" className="papp-btn" disabled={busy} onClick={() => void confirm()}>Connect</button>{' '}
+          <button type="button" className="papp-btn" disabled={busy} onClick={() => setPending(null)}>Cancel</button></div>}
+        {msg && <div role={msg.kind === 'error' ? 'alert' : 'status'}>{msg.text}</div>}
+      </div>
     </div>
   );
 }

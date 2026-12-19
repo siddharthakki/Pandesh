@@ -298,5 +298,6 @@ describe('wand: source assertions', () => {
     expect(read('src/host/companionWindow.ts')).toContain('Wand: capture my selection (Alt+Shift+W)');
     expect(read('src/host/jarvisTray.ts')).toContain('Wand: capture my selection (Alt+Shift+W)');
     expect(COMPANION_CLIPS.wand[0]).toBe('cast_a_spell');
+    expect(read('src/main.ts')).toContain("fail: () => companion?.cue('wand_fail')");
   });
 });

@@ -92,6 +92,10 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   // argv (no shell, no model-supplied input), a 5-hour limit and a verified process-tree kill past it. The checkout path
   // comes from the authenticated watchdog schedule the operator created, never from a model.
   'core/runtime/watchdogRoutine.ts',
+  // Academy nightly routine (Build 338): runs Pandesh's own Node (process.execPath) on the checkout's
+  // scripts/academy/nightly.mjs with a fixed argv; the values come from the owner's academy-nightly.json in the scratch
+  // slot, never from a model. No shell, a 3-hour limit, scratch data dir only (assertScratch refuses production).
+  'core/runtime/academyRoutine.ts',
   // Build 322 (#272) added these without registering them, so the Reality J guard failed on main from then on:
   // - Blender: starts the configured blender.exe with a fixed argv (--background --factory-startup --python <Pandesh's own
   //   worker>), a sanitized environment and a verified process-tree kill (taskkill /T on its own pid); ffprobe/ffmpeg with

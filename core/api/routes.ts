@@ -258,7 +258,7 @@ export function buildRouter(
   const connectors = connectorRegistry ?? buildConnectorAdapters();
   const summaryBackend = gmailSummaryBackend ?? new OllamaModelBackend();
 
-  router.get('/v1/health', () => ({ status: 200, body: { status: 'ok' } }));
+  router.get('/v1/health', () => ({ status: 200, body: { status: 'ok', ...(inferenceCoordinator ? { gpuCoordination: inferenceCoordinator.coordinationSummary() } : {}) } }));
 
   router.get('/v1/core/info', () => ({ status: 200, body: coreInfo() }));
 

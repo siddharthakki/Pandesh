@@ -37,7 +37,7 @@ import { getRoutingFitOracle, setRoutingFitOracle } from '../runtime/routing/rou
 import type { ConnectorAdapter } from '../runtime/connectors/connectorCapability';
 import type { ConnectorId, CoreShutdownIntent } from '../shared/wireTypes';
 import type { ModelBackend } from '../runtime/modelBackend';
-import { InferenceCoordinator } from '../runtime/inference/inferenceCoordinator';
+import { InferenceCoordinator, resolveIdleReclaimMs } from '../runtime/inference/inferenceCoordinator';
 import { InferenceLabStatusReader } from '../runtime/inference/inferenceLabStatus';
 import { buildEngineAdapters, readEngineConfig, setActiveEngineConfig } from '../runtime/inference/engineRegistry';
 import { setActiveInferenceCoordinator } from '../runtime/inference/activeCoordinator';
@@ -295,6 +295,13 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
     const leaseSweep = setInterval(() => { try { inferenceCoordinator.sweep(); } catch { /* next tick */ } }, 15_000);
     leaseSweep.unref?.();
     keep(() => clearInterval(leaseSweep));
+    // Idle reclamation of Pandesh-owned models only (PANDESH_GPU_IDLE_RECLAIM_MIN, default off; needs lease mode observe/enforce).
+    const reclaimMs = resolveIdleReclaimMs();
+    if (reclaimMs > 0 && inferenceCoordinator.mode !== 'off') {
+      const reclaim = setInterval(() => { void inferenceCoordinator.reclaimIdle(reclaimMs).catch(() => undefined); }, 60_000);
+      reclaim.unref?.();
+      keep(() => clearInterval(reclaim));
+    }
     if (options.scheduler) {
       keep(startScheduledTaskLoop(options.db, options.broadcaster, executor, 30_000, {
         connectorRegistry,

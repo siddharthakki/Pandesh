@@ -120,7 +120,7 @@ function authedFetch(p: string, init: RequestInit & { idempotencyKey?: string } 
 }
 const idemp = () => `idemp-m53-${++n}`;
 
-async function pollAttempt(id: string, pred: (a: any) => boolean, timeoutMs = 10_000) {
+async function pollAttempt(id: string, pred: (a: any) => boolean, timeoutMs = 40_000) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const attempt = await (await authedFetch(`/v1/attempts/${id}`)).json();
@@ -246,7 +246,7 @@ describe('M53 follow-up edit of a just-created file (regression)', () => {
     expect(allToolText(backend.requests[1])).toContain('already in the context supplied for this task');
     expect(allToolText(backend.requests[1])).toContain('nothing exists past line');
     expect(fs.readFileSync(path.join(dir, 'weather.html'), 'utf8')).toContain('<title>Weather + Login</title>');
-  });
+  }, 60_000); // CI runners stall for seconds under load; this test is about behaviour, not speed
 
   it('without a pack, repeated and past-EOF slices of a large file are refused and the loop stays bounded', async () => {
     fs.writeFileSync(path.join(dir, 'weather.html'), weatherHtml(400), 'utf8');

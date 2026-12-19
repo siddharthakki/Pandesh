@@ -16,8 +16,9 @@ import * as path from 'node:path';
 /**
  * `Pandesh-21-H35-rigged-allanims.glb`, `Pandesh-22-rigged-core20.glb`: lineup number, then the clip set.
  * `Pandesh-21-H35-companion.glb`: the desktop companion's own model (all 97 clips, small WebP textures; tools/build_companion_full.mjs).
+ * `Pandesh-21-H35-companion-wand.glb`: the same plus the four Magic Wand clips and a wand (scripts/avatar/wand_clips.py); preferred when present.
  */
-const AVATAR_FILE = /^Pandesh-(\d{2})-(?:[A-Za-z]\d+-)?(?:rigged-(allanims|core20)|(companion))\.glb$/i;
+const AVATAR_FILE = /^Pandesh-(\d{2})-(?:[A-Za-z]\d+-)?(?:rigged-(allanims|core20)|(companion)(-wand)?)\.glb$/i;
 const MAX_DEPTH = 3;
 /** The biggest file read. The lineup's models are 10-25 MB (#21 with all 97 clips is about 24 MB). */
 export const MAX_AVATAR_BYTES = 64 * 1024 * 1024;
@@ -30,7 +31,7 @@ export interface AvatarEntry {
   clipSet: 'allanims' | 'core20';
   bytes: number;
 }
-interface Found extends Omit<AvatarEntry, 'clipSet'> { clipSet: AvatarEntry['clipSet'] | 'companion'; file: string; mtimeMs: number }
+interface Found extends Omit<AvatarEntry, 'clipSet'> { clipSet: AvatarEntry['clipSet'] | 'companion'; file: string; mtimeMs: number; wand?: boolean }
 
 export function avatarRoot(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
   const configured = env.PANDESH_AVATAR_DIR?.trim();
@@ -53,7 +54,7 @@ async function scan(root: string): Promise<Found[]> {
         const st = await fs.promises.stat(full);
         if (st.size <= 0 || st.size > MAX_AVATAR_BYTES) continue;
         const clipSet = (m[3] ? 'companion' : m[2]!.toLowerCase()) as Found['clipSet'];
-        found.push({ id: m[1], label: `Panda #${m[1]}`, clipSet, bytes: st.size, file: full, mtimeMs: st.mtimeMs });
+        found.push({ id: m[1], label: `Panda #${m[1]}`, clipSet, bytes: st.size, file: full, mtimeMs: st.mtimeMs, ...(m[4] ? { wand: true } : {}) });
       } catch { /* vanished meanwhile */ }
     }
   };
@@ -71,7 +72,8 @@ const RANK: Record<AvatarPurpose, Record<Found['clipSet'], number>> = {
 /** One file per panda for that purpose: the best clip set first, then the newest. A rank below 0 is never chosen. */
 function best(found: Found[], purpose: AvatarPurpose = 'stage'): Map<string, Found> {
   const byId = new Map<string, Found>();
-  const rank = (x: Found) => RANK[purpose][x.clipSet];
+  // The companion's own model with the wand clips (-wand) beats the same model without them.
+  const rank = (x: Found) => RANK[purpose][x.clipSet] + (x.wand && purpose === 'companion' ? 0.5 : 0);
   for (const f of found) {
     if (rank(f) < 0) continue;
     const cur = byId.get(f.id);

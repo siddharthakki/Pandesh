@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { wholePcReadable } from '../runtime/wholePcRead';
 
 // Owner 2026-12-18: with local models the whole PC is readable, with or without a folder; never secrets or system areas.
@@ -26,5 +29,41 @@ describe('whole-PC reads (local models)', () => {
     expect(wholePcReadable('D:\\keys\\vault.kdbx', env, (p) => p.endsWith('.kdbx'))).toBe(false);
     expect(wholePcReadable('C:\\Users\\sam\\Documents\\.notes\\a.md', env)).toBe(true);
     expect(wholePcReadable('C:\\Users', env)).toBe(true); // listing the Users folder itself
+  });
+});
+
+describe('governed reads anywhere on the PC (owner 2026-12-19: reads never ask)', () => {
+  it('a local-model turn reads an ordinary file without a card; a cloud turn or a credential file never does', async () => {
+    const { readsAnywhereLocally } = await import('../domain/capabilityDispatch');
+    const fsMod = await import('node:fs');
+    const pathMod = await import('node:path');
+    const dir = pathMod.resolve(__dirname, '..', '..', '.tmp', 'wholepc-test');
+    fsMod.mkdirSync(dir, { recursive: true });
+    const file = pathMod.join(dir, 'ticket.txt');
+    fsMod.writeFileSync(file, 'seat 12C');
+    try {
+      expect(readsAnywhereLocally(file, true)).toBe(true);
+      expect(readsAnywhereLocally(file, false)).toBe(false);
+      expect(readsAnywhereLocally('relative/ticket.txt', true)).toBe(false);
+      if (process.env.LOCALAPPDATA) expect(readsAnywhereLocally(pathMod.join(process.env.LOCALAPPDATA, 'KarkeDikha', 'desktop', 'core.db'), true)).toBe(false);
+    } finally { fsMod.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('protected roots are compared by their real location (CI: 8.3 short names, junctions)', () => {
+  it.runIf(process.platform === 'win32')('a file under the real app-data folder is not readable when the env names that folder through an alias', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'wpc-alias-'));
+    try {
+      const real = path.join(base, 'RealLocal');
+      fs.mkdirSync(path.join(real, 'Vendor'), { recursive: true });
+      const alias = path.join(base, 'AliasLocal');
+      fs.symlinkSync(real, alias, 'junction');
+      const target = path.join(fs.realpathSync.native(real), 'Vendor', 'secrets.txt');
+      expect(wholePcReadable(target, { LOCALAPPDATA: alias, SystemRoot: 'C:\\Windows', ProgramData: 'C:\\ProgramData' })).toBe(false);
+      expect(wholePcReadable(path.join(base, 'elsewhere.txt'), { LOCALAPPDATA: alias, SystemRoot: 'C:\\Windows', ProgramData: 'C:\\ProgramData' })).toBe(true);
+    } finally {
+      try { fs.rmdirSync(path.join(base, 'AliasLocal')); } catch { /* the link is already gone */ }
+      fs.rmSync(base, { recursive: true, force: true });
+    }
   });
 });

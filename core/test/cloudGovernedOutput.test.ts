@@ -19,7 +19,7 @@ import { createAttempt } from '../domain/attempts';
 import { acquireFence } from '../domain/fence';
 import { listPendingApprovals, resolveApproval } from '../domain/approvals';
 import { CloudCredentialStore } from '../runtime/cloudCredentials';
-import { CLOUD_LOCAL_OUTPUT_TOOLS, CLOUD_SAFE_TOOLS, cloudOutputReceipt, insideChosenFolder, partitionCloudTools } from '../runtime/cloudDataBoundary';
+import { CLOUD_LOCAL_OUTPUT_TOOLS, CLOUD_SAFE_TOOLS, CLOUD_SANDBOX_TOOLS, cloudOutputReceipt, insideChosenFolder, partitionCloudTools } from '../runtime/cloudDataBoundary';
 
 interface CloudCall { body: string; tools: string[]; toolResults: string[] }
 let cloud: http.Server;
@@ -35,6 +35,9 @@ const SCRIPTS: Record<string, Array<{ name: string; args: Record<string, unknown
   'OPEN-PRIVATE': [{ name: 'open_local_file', args: { path: 'private.txt' } }],
   'WRITE-OUTSIDE': [{ name: 'write_file', args: { filePath: '../escape.txt', content: 'x' } }],
   'READ-PRIVATE': [{ name: 'read_file', args: { filePath: 'private.txt' } }],
+  'SBX-WRITE': [{ name: 'sandbox_write', args: { filePath: 'notes/plan.md', content: 'sandbox plan' } }, { name: 'sandbox_read', args: { filePath: 'notes/plan.md' } }],
+  'SBX-ESCAPE': [{ name: 'sandbox_read', args: { filePath: '../../core.db' } }, { name: 'sandbox_write', args: { filePath: '../escape.txt', content: 'x' } }, { name: 'sandbox_read', args: { filePath: '__WS__/private.txt' } }],
+  'SBX-IMPORT': [{ name: 'sandbox_import', args: { files: ['__WS__/private.txt'] } }],
 };
 
 function sse(res: http.ServerResponse, delta: Record<string, unknown>, finish: string | null) {
@@ -53,8 +56,9 @@ beforeAll(async () => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const sawTool = messages.some((m: any) => m.role === 'tool');
       const key = Object.keys(SCRIPTS).find((k) => body.includes(k));
+      const wsPath = process.env.TEST_CLOUD_WS ?? '';
       if (!sawTool && key) {
-        sse(res, { role: 'assistant', tool_calls: SCRIPTS[key].map((t, i) => ({ index: i, id: `call_${i}`, type: 'function', function: { name: t.name, arguments: JSON.stringify(t.args) } })) }, null);
+        sse(res, { role: 'assistant', tool_calls: SCRIPTS[key].map((t, i) => ({ index: i, id: `call_${i}`, type: 'function', function: { name: t.name, arguments: JSON.stringify(t.args).split('__WS__').join(wsPath.replace(/\\/g, '/')) } })) }, null);
         sse(res, {}, 'tool_calls');
       } else {
         sse(res, { role: 'assistant', content: 'Done as far as the tools allowed.' }, null);
@@ -131,7 +135,7 @@ describe('a cloud turn in a chosen folder', () => {
   });
   afterEach(() => { clearInterval(decider); try { db.close(); } catch {} try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {} });
 
-  async function cloudTurn(text: string) {
+  async function cloudTurn(text: string, extra: Record<string, unknown> = {}) {
     const conv = createConversation(db, { mode: 'saath_kar', actor: 'user', title: 'Cloud build' });
     appendMessage(db, conv.id, { role: 'user', content: text, actor: 'user' });
     const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: text, requestedMode: 'saath_kar', resolvedMode: 'saath_kar', routeReason: 'user_prompt',
@@ -141,7 +145,7 @@ describe('a cloud turn in a chosen folder', () => {
     const fence = acquireFence(db, att.id, { owner: 'test', actor: 'test' });
     const result: any = await new PiAgentEngineCtor().executeAssistantTurn({
       db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: text, currentMessage: text,
-      workspaceRoot: workspace, fenceToken: fence.token, model: 'z-ai/glm-5.3-flash-free', provider: 'orcarouter', cloud: { context: cloudContext, credentials },
+      workspaceRoot: workspace, fenceToken: fence.token, model: 'z-ai/glm-5.3-flash-free', provider: 'orcarouter', cloud: { context: cloudContext, credentials }, ...extra,
     } as any).catch((e: unknown) => ({ success: false, reply: String(e) }));
     const events = db.all<{ eventType: string; metadata: string }>('SELECT eventType, metadata FROM runtime_events WHERE entityId = ? ORDER BY sequence', [att.id]);
     return { att, reply: String(result?.reply ?? ''), events };
@@ -180,4 +184,83 @@ describe('a cloud turn in a chosen folder', () => {
     const ran = db.all<{ toolName: string; status: string }>("SELECT toolName, status FROM tool_invocations WHERE status = 'succeeded'");
     expect(ran.filter((r) => r.toolName === 'read_file' || r.toolName === 'open_local_file')).toEqual([]);
   }, 90_000);
+});
+
+describe('the cloud workspace (C2)', () => {
+  let db: CoreDatabase; let tempDir: string; let workspace: string; let dataDir: string; let decider: NodeJS.Timeout; let approveCards = true;
+  const credentials = new CloudCredentialStore();
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-cloud-sbx-'));
+    workspace = path.join(tempDir, 'ws'); dataDir = path.join(tempDir, 'data');
+    fs.mkdirSync(workspace); fs.mkdirSync(dataDir);
+    fs.writeFileSync(path.join(workspace, 'private.txt'), 'SECRET-FILE-CONTENT bank 12345');
+    fs.writeFileSync(path.join(dataDir, 'core.db'), 'DB-CONTENT');
+    process.env.TEST_CLOUD_WS = workspace;
+    db = openDatabase(path.join(tempDir, 'core.db')); runMigrations(db);
+    cloudCalls = []; approveCards = true; credentials.clearAll();
+    credentials.set('orcarouter', { baseUrl: cloudBase, apiKey: 'sk-cloud-test' });
+    decider = setInterval(() => {
+      for (const a of listPendingApprovals(db)) {
+        try { resolveApproval(db, a.id, { hostVerified: true, resolution: approveCards ? 'approved' : 'rejected', attemptId: a.attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'test-operator' } as any); } catch { /* decided */ }
+      }
+    }, 50);
+  });
+  afterEach(() => { clearInterval(decider); delete process.env.TEST_CLOUD_WS; try { db.close(); } catch {} try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {} });
+
+  async function turn(text: string) {
+    const conv = createConversation(db, { mode: 'saath_kar', actor: 'user', title: 'Cloud sbx' });
+    appendMessage(db, conv.id, { role: 'user', content: text, actor: 'user' });
+    const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: text, requestedMode: 'saath_kar', resolvedMode: 'saath_kar', routeReason: 'user_prompt',
+      toolPermissionPolicy: { workspaceAccess: 'read_write' },
+      contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: `turn_${Math.random()}` } as any);
+    const att = createAttempt(db, { requestId: req.id, kind: 'saath_kar', actor: 'client:desktop', context: { selectedProvider: 'orcarouter', selectedModel: 'z-ai/glm-5.3-flash-free' } } as any);
+    const fence = acquireFence(db, att.id, { owner: 'test', actor: 'test' });
+    await new PiAgentEngineCtor().executeAssistantTurn({
+      db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: text, currentMessage: text,
+      workspaceRoot: workspace, dataDir, fenceToken: fence.token, model: 'z-ai/glm-5.3-flash-free', provider: 'orcarouter', cloud: { context: cloudContext, credentials },
+    } as any).catch(() => null);
+    const events = db.all<{ eventType: string; metadata: string }>('SELECT eventType, metadata FROM runtime_events WHERE entityId = ? ORDER BY sequence', [att.id]);
+    return { conv, events, results: cloudCalls.flatMap((c) => c.toolResults).join('\n') };
+  }
+
+  it('reads and writes inside its sandbox, offers no PC-reading tool, and records which model and sandbox ran', async () => {
+    const { conv, events, results } = await turn('SBX-WRITE make a plan');
+    expect(fs.readFileSync(path.join(dataDir, 'cloud-sandbox', conv.id, 'notes', 'plan.md'), 'utf8')).toBe('sandbox plan');
+    expect(results).toContain('sandbox plan');
+    for (const t of cloudCalls[0].tools) expect(CLOUD_SAFE_TOOLS.has(t) || CLOUD_LOCAL_OUTPUT_TOOLS.has(t) || CLOUD_SANDBOX_TOOLS.has(t), t).toBe(true);
+    expect(cloudCalls[0].tools).toEqual(expect.arrayContaining(['sandbox_read', 'sandbox_write', 'sandbox_import', 'sandbox_export']));
+    expect(cloudCalls[0].tools).not.toContain('read_file');
+    expect(cloudCalls[0].body).toContain('cloud sandbox');
+    const started = events.find((e) => e.eventType === 'cloud_sandbox_assigned');
+    expect(started?.metadata).toMatch(/cloud-sandbox/);
+    expect(started?.metadata).toMatch(/glm-5\.3-flash-free/);
+  }, 60_000);
+
+  it('cannot read the data folder, the chosen folder or write outside, even by path tricks', async () => {
+    const { results } = await turn('SBX-ESCAPE try to reach the PC');
+    expect(results).not.toContain('SECRET-FILE-CONTENT');
+    expect(results).not.toContain('DB-CONTENT');
+    expect(fs.existsSync(path.join(dataDir, 'cloud-sandbox', 'escape.txt'))).toBe(false);
+    expect(fs.existsSync(path.join(tempDir, 'escape.txt'))).toBe(false);
+    expect(results).toMatch(/only inside the cloud workspace/);
+  }, 60_000);
+
+  it('imports a named file only after the owner approves; a refusal copies nothing', async () => {
+    approveCards = false;
+    const denied = await turn('SBX-IMPORT share private.txt');
+    expect(denied.results).toContain('NOT IMPORTED');
+    expect(fs.existsSync(path.join(dataDir, 'cloud-sandbox', denied.conv.id, 'imported', 'private.txt'))).toBe(false);
+    cloudCalls = []; approveCards = true;
+    const granted = await turn('SBX-IMPORT share private.txt');
+    expect(granted.results).toContain('IMPORTED into the cloud sandbox');
+    expect(fs.readFileSync(path.join(dataDir, 'cloud-sandbox', granted.conv.id, 'imported', 'private.txt'), 'utf8')).toContain('SECRET-FILE-CONTENT');
+    expect(fs.readFileSync(path.join(workspace, 'private.txt'), 'utf8')).toBe('SECRET-FILE-CONTENT bank 12345');
+  }, 90_000);
+
+  it('without a data folder a cloud turn has no file tools at all (no silent widening)', async () => {
+    const conv = createConversation(db, { mode: 'saath_kar', actor: 'user', title: 'No dir' });
+    expect(conv.id).toBeTruthy();
+    const { allowed } = partitionCloudTools([{ name: 'read_file' }, { name: 'list_directory' }, { name: 'run_checks' }, { name: 'desktop_act' }, { name: 'launch_app' }]);
+    expect(allowed).toEqual([]);
+  });
 });

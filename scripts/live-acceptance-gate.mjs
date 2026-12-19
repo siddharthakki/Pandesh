@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { evaluateGate, isHarnessOnlyChange, readResultFiles, readState, writeState, recordPending, applyCheck, STATUS_ACCEPTED, STATUS_PENDING, DEFAULT_MIN_AGREE } from './lib/live-acceptance-lib.mjs';
+import { evaluateGate, isHarnessOnlyChange, readResultFiles, readState, writeState, recordPending, applyCheck, journeySummary, STATUS_ACCEPTED, STATUS_PENDING, DEFAULT_MIN_AGREE } from './lib/live-acceptance-lib.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (name, dflt) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : dflt; };
@@ -62,4 +62,5 @@ if (!files.some((f) => f.data)) out({ accepted: false, refused: `no readable res
 const result = evaluateGate({ installed, files, minAgree: MIN, harnessOnlyDrift });
 const next = applyCheck(readState(STATE_FILE), installed, result, now);
 writeState(STATE_FILE, next);
-out({ installed, status: next.status, ...result }, result.accepted ? 0 : 3);
+// Journeys J01..J23: reported only (executed counted, manual / not-available listed apart); never part of the decision above.
+out({ installed, status: next.status, ...result, journeys: journeySummary({ installed, files }) }, result.accepted ? 0 : 3);
