@@ -56,3 +56,13 @@ describe('an approval from another chat is still reachable', () => {
     expect(chat).toContain('From another chat: ');
   });
 });
+
+describe('Workshop results reach the window that shows their chat (owner 2026-12-18: "showing a different conversation")', () => {
+  it('only the window showing the command\'s chat answers; the others stay silent', async () => {
+    const { workshopCommandIsMine } = await import('../renderer-v2/src/workshop/workshopRouting');
+    expect(workshopCommandIsMine('conv_a', 'conv_a')).toBe(true);
+    expect(workshopCommandIsMine('conv_a', 'conv_b')).toBe(false);
+    expect(workshopCommandIsMine('conv_a', null)).toBe(false);
+    expect(workshopCommandIsMine(null, 'conv_b')).toBe(true);
+  });
+});

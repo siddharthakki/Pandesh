@@ -48,6 +48,8 @@ import type {
   CapabilityActionsSnapshot,
 } from '../shared/wireTypes';
 import type { GovernedCapabilityRegistry } from '../runtime/governedCapability';
+import { wholePcReadable } from '../runtime/wholePcRead';
+import { isCredentialFilePath } from '../platform/credentialStore';
 import { confinedLauncherForUse, prepareConfinedFolder } from '../runtime/confinedRunner';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import type { ExecutionGrant } from '../security/types';
@@ -446,6 +448,9 @@ export interface DispatchCapabilityInput {
   actor: string;
   clientId: string;
   signal?: AbortSignal;
+  /** Core-owned: the turn runs on a LOCAL model. Owner 2026-12-18/19: then reading an ordinary file anywhere on the PC
+   * (wholePcRead.ts) asks no card. A cloud turn never sets it. HTTP callers never supply it. */
+  localModelTurn?: boolean;
   /**
    * Core-computed, proposal-time identity for a consequential mutation (today:
    * `write_file` — see `core/runtime/writeProposal.ts`). Set only by Core's own
@@ -904,7 +909,9 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
 
   const envelope = resolveDispatchEnvelope(db, input, attemptId);
   // Reading one document inside the folder the user selected is like read_file there: no card (acceptance 507, 129).
-  const risk = classification.risk !== 'read_only' && readsInsideWorkspace(registry.readTarget(input.toolName, input.arguments), envelope.workspaceRoot) ? 'read_only' : classification.risk;
+  // Owner 2026-12-19 ("reads never ask"): on a local-model turn, reading an ordinary file anywhere on the PC is the same.
+  const readTargetPath = classification.risk !== 'read_only' ? registry.readTarget(input.toolName, input.arguments) : null;
+  const risk = classification.risk !== 'read_only' && (readsInsideWorkspace(readTargetPath, envelope.workspaceRoot) || readsAnywhereLocally(readTargetPath, input.localModelTurn === true)) ? 'read_only' : classification.risk;
   const policy = evaluateInputPolicy(input, envelope);
   const redacted = registry.redactArguments(input.toolName, input.arguments);
   const { projected, projectedAny } = projectApprovalArguments(input.toolName, redacted);
@@ -1272,6 +1279,12 @@ export function resolveCapabilityApproval(db: CoreDatabase, input: ResolveCapabi
 }
 
 /** True when the file is inside the selected folder on real paths (no junction or link out of it) and is not a credential file. */
+/** A read of an ordinary local file (wholePcRead.ts: not system, app data, other users, home dot-folders or credentials) on a local-model turn. */
+export function readsAnywhereLocally(target: string | null, localModelTurn: boolean): boolean {
+  if (!localModelTurn || !target || !path.isAbsolute(target)) return false;
+  try { return wholePcReadable(fs.realpathSync.native(target), process.env, isCredentialFilePath); } catch { return false; }
+}
+
 export function readsInsideWorkspace(target: string | null, workspaceRoot: string | null | undefined): boolean {
   if (!target || !workspaceRoot) return false;
   try {

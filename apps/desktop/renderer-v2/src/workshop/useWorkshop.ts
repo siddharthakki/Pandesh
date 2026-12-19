@@ -7,6 +7,7 @@
  * full-window are carried out here; everything else waits in a queue until the right version is on screen, where
  * the viewer itself carries it out and answers.
  */
+import { workshopCommandIsMine } from './workshopRouting';
 import { useEffect, useRef, useState } from 'react';
 import { api, onDesktopEvent, type WorkshopCommandEvent, type WorkshopSummary } from '../bridge';
 import type { WorkshopUi } from './viewerTypes';
@@ -53,6 +54,7 @@ export function startWorkshopIntake(onNeedsChat: () => void): () => void {
   return () => { intake = false; off(); };
 }
 
+
 export function useWorkshop(conversationId: string | null, coreReady = true) {
   const [ui, setUi] = useState<WorkshopUi | null>(() => readUi(conversationId));
   const [list, setList] = useState<WorkshopSummary[]>([]);
@@ -86,8 +88,11 @@ export function useWorkshop(conversationId: string | null, coreReady = true) {
     void api.confirmWorkshopCommand(cmd.id, ok, detail, state).catch(() => undefined);
 
   const handle = (cmd: WorkshopCommandEvent) => {
-    if (!conv.current) { confirm(cmd, false, 'no conversation is open in the Pandesh window'); return; }
-    if (cmd.conversationId && cmd.conversationId !== conv.current) { confirm(cmd, false, 'the Pandesh window is showing a different conversation'); return; }
+    // Every chat window (main, the panda's panel, each capsule) hears every Workshop command. Only the window showing the
+    // command's chat answers; the others stay silent, so the first answer is no longer a refusal from an unrelated window
+    // (owner 2026-12-18: "the Pandesh window is showing a different conversation" while his own panel showed the chat).
+    // With no window showing it, Core's own wait ends with "saved, not shown".
+    if (!workshopCommandIsMine(cmd.conversationId, conv.current)) return;
     if (cmd.action === 'close') { setUi(null); confirm(cmd, true, 'the Workshop panel is closed'); return; }
     if (cmd.action === 'fullscreen' || cmd.action === 'exit_fullscreen') {
       const mode = cmd.action === 'fullscreen' ? 'full' : 'side';

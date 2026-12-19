@@ -101,16 +101,19 @@ export function createFilesystemCapabilityAdapter(): GovernedCapabilityAdapter {
     definitions: () => [
       {
         name: 'list_directory_outside_workspace',
-        description: 'List the entries (files and subfolders) of a directory anywhere on the local filesystem, outside the selected workspace. Read-only, but consequential: requires approval showing the exact path before it runs.',
+        description: 'List the entries (files and subfolders) of a directory anywhere on the local filesystem, outside the selected workspace. Read-only: with a local model an ordinary location (not system, app data or credentials) needs no approval; otherwise an approval shows the exact path first.',
         parameters: { type: 'object', properties: { path: { type: 'string', description: 'Absolute directory path.' } }, required: ['path'] },
       },
       {
         name: 'read_file_outside_workspace',
-        description: 'Read a UTF-8 text file anywhere on the local filesystem, outside the selected workspace (up to 2MB). Read-only, but consequential: requires approval showing the exact path before it runs.',
+        description: 'Read a UTF-8 text file anywhere on the local filesystem, outside the selected workspace (up to 2MB). Read-only: with a local model an ordinary file (not system, app data or credentials) needs no approval; otherwise an approval shows the exact path first.',
         parameters: { type: 'object', properties: { path: { type: 'string', description: 'Absolute file path.' } }, required: ['path'] },
       },
     ],
     classify: () => 'consequential',
+    // The file or folder it would read: Core reads it without a card inside the selected folder, and anywhere ordinary on
+    // the PC when the turn runs on a local model (capabilityDispatch.readsAnywhereLocally).
+    readTarget: (_toolName, args) => { const { path: target, error } = resolveRequestedPath(args.path); return error || !target ? null : target; },
     health: () => ({ state: 'available', checkedAt: new Date().toISOString() }),
     precheck: (toolName, args) => {
       const { path: target, error } = resolveRequestedPath(args.path);

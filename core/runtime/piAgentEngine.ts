@@ -2210,7 +2210,13 @@ export class PiAgentEngine implements EngineAdapter {
     async function ensureSearchPermission(targetRoots: string[], purpose: string): Promise<SearchPermissionOutcome> {
       // The card names where the folder really is: a junction inside the workspace that points elsewhere is asked about
       // under its real location, never under the workspace's spelling.
-      const unauthRoots = targetRoots.map(r => realLocation(r)).filter(r => !isPathAuthorized(r));
+      // A search only reads names: anything already readable (the folder, remembered reads, and with a local model the
+      // whole PC outside system/app-data/credentials) needs no card (owner 2026-12-19: search-then-read asked twice).
+      const realRoots = targetRoots.map(r => realLocation(r));
+      // Searched without a card, a folder counts as searched exactly as after an approved search card: a later write there
+      // still asks its own exact-file card (it is never refused unasked, and never written without one).
+      for (const r of realRoots) if (!isPathAuthorized(r) && isReadAuthorized(r)) authorizedSearchRoots.add(r);
+      const unauthRoots = realRoots.filter(r => !isReadAuthorized(r));
       if (unauthRoots.length === 0) return { outcome: 'granted' };
 
       // Check if existing approval for this attempt is already approved
