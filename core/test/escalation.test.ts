@@ -155,6 +155,22 @@ describe('maybeEscalate', () => {
   }
   const chat = () => listMessages(db, conversationId).map((m: { content: string }) => m.content);
 
+  // Directive 2026-12-19: a missing program or service is not solved by a stronger model.
+  it('the environment block: a last failure saying a program is missing stops escalation; a later success does not', async () => {
+    const { environmentBlockOf } = await import('../runtime/escalation');
+    const failed = (attemptId: string, output: string, at: string) => db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, evidence) VALUES (?, ?, ?, ?, ?, ?, ?)', [`t-${++n}`, attemptId, 'blender_run', '{}', 'failed', at, JSON.stringify({ output })]);
+    const a1 = submit('Make a cube in Blender');
+    failed(a1, 'Blender is not installed on this PC.', '2026-12-19T10:00:00.000Z');
+    expect(environmentBlockOf(db, a1)).toMatch(/not available on this PC/);
+    const a2 = submit('Make a cube in Blender');
+    failed(a2, 'the scene is not valid: unknown material', '2026-12-19T10:00:00.000Z');
+    expect(environmentBlockOf(db, a2)).toBeNull();
+    const a3 = submit('Make a cube in Blender');
+    failed(a3, 'Blender is not installed on this PC.', '2026-12-19T10:00:00.000Z');
+    db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt) VALUES (?, ?, ?, ?, ?, ?)', [`t-${++n}`, a3, 'search_files', '{}', 'succeeded', '2026-12-19T10:00:05.000Z']);
+    expect(environmentBlockOf(db, a3)).toBeNull();
+  });
+
   // Build 252 (scratch 2026-12-02, the Rubik's cube): a stand-in written to the folder, or a build that ended PARTLY DONE
   // because the requested file is missing, is handed to a stronger model when only workspace files were touched.
   it('a stand-in build (built_incomplete) escalates to the next stronger model', async () => {
