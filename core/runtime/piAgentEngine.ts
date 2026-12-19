@@ -5458,16 +5458,16 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'open_in_my_browser',
         label: 'open_in_my_browser',
-        description: "Show an email, Google Drive/Docs file or Google Calendar event to the owner in HIS OWN default browser, where he is already signed in (not Pandesh's automation browser). Use it when the owner asks to open or show such an item after you found it. kind 'gmail': give account (the connected Google account email) and messageId from gmail_search. kind 'drive' or 'calendar': give account and url (the item's https link from the search result). kind 'url': a link on mail/drive/docs/calendar.google.com. If you do not know which account the item belongs to, ask the owner; never guess. This only asks the browser to open it; you cannot see the page. To read content into the chat use gmail_read_thread or drive_read instead.",
+        description: "Open something for the owner to SEE in HIS OWN default browser (his Chrome, signed in, his tabs), not Pandesh's automation browser. This is the default whenever the owner says open/show/go to a website, page or link: kind 'web' with url (any public http(s) address; no account). An email, Google Drive/Docs file or Calendar event: kind 'gmail': give account (the connected Google account email) and messageId from gmail_search. kind 'drive' or 'calendar': give account and url (the item's https link from the search result). kind 'url': a link on mail/drive/docs/calendar.google.com. If you do not know which account the item belongs to, ask the owner; never guess. This only asks the browser to open it; you cannot see the page. To read content into the chat use gmail_read_thread or drive_read instead.",
         parameters: {
           type: 'object',
           properties: {
-            kind: { type: 'string', enum: ['gmail', 'drive', 'calendar', 'url'] },
-            account: { type: 'string', description: 'Email of the connected Google account the item belongs to.' },
+            kind: { type: 'string', enum: ['web', 'gmail', 'drive', 'calendar', 'url'] },
+            account: { type: 'string', description: 'Email of the connected Google account the item belongs to (gmail, drive, calendar; not needed for web).' },
             messageId: { type: 'string', description: 'Gmail message id (kind gmail).' },
             url: { type: 'string', description: 'The https link (kind drive, calendar, url).' },
           },
-          required: ['kind', 'account'],
+          required: ['kind'],
         },
         execute: async (_id: string, args: any) => {
           const built = buildOpenInMyBrowserUrl(args ?? {}, listGoogleAccounts().map((a) => a.accountEmail));

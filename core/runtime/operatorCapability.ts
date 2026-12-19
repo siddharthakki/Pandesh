@@ -2681,7 +2681,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       },
       {
         name: 'operate_browser_open',
-        description: "Open a web address in Pandesh's own Chrome window (a separate profile, never the user's own Chrome, tabs or logins), for a site that blocks automated browsers or needs real Chrome; otherwise prefer browser_open_site; for a plain web search use operate_browser_search. Asks the user once per site. Pandesh then works only in that tab and only on that site. A site that needs the user to be signed in: they sign in there themselves.",
+        description: "Only when YOU must read or act on a page (fill, click, collect results): to just show the owner a site, use open_in_my_browser kind 'web' (his own Chrome). Opens a web address in Pandesh's own Chrome window (a separate profile, never the user's own Chrome, tabs or logins), for a site that blocks automated browsers or needs real Chrome; otherwise prefer browser_open_site; for a plain web search use operate_browser_search. Asks the user once per site. Pandesh then works only in that tab and only on that site. A site that needs the user to be signed in: they sign in there themselves.",
         parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) address.' } }, required: ['url'] },
       },
       {
