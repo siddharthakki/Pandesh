@@ -144,7 +144,7 @@ import {
 } from '../domain/commitments';
 import { finalizeTaskOutcome, ensureTaskOutcome, listTaskOutcomes, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
-import { freePandeshModelsOnOtherEngines, noteUnloadedByPandesh, otherLiveAttemptExists, parkedReleaseDecision } from './inference/engineHandover';
+import { freePandeshModelsOnOtherEngines, GPU_WAIT_MS, noteUnloadedByPandesh, olderRunningAttemptExists, otherLiveAttemptExists, otherModelResident, otherRunningAttemptExists, parkedReleaseDecision } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
@@ -1813,7 +1813,27 @@ export class PiAgentEngine implements EngineAdapter {
       // Build 304: also Pandesh's other models on Ollama itself, when the one this turn needs is not loaded.
       const coordinator = getActiveInferenceCoordinator();
       if (coordinator) {
-        const otherAttemptsRunning = otherLiveAttemptExists(db, attemptId);
+        // 2026-12-20: one big model on the GPU at a time (engineHandover.ts GPU_WAIT_MS). Wait for an older running turn that
+        // holds a different model instead of loading a second one beside it; then the handover below makes room.
+        if (olderRunningAttemptExists(db, attemptId)) {
+          const blocker = await otherModelResident({ targetEngine: otherEngineId ?? 'ollama', targetModel: engineModel, engineIds: coordinator.engineIds(), engine: (id) => coordinator.engine(id) }).catch(() => null);
+          if (blocker) {
+            const waitStart = Date.now();
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'gpu_wait', { phase: 'waiting', model: selectedModel, blocker, maxMs: GPU_WAIT_MS }, actor);
+            while (olderRunningAttemptExists(db, attemptId) && Date.now() - waitStart < GPU_WAIT_MS && !signal?.aborted) await new Promise((r) => setTimeout(r, 2_000));
+            const waitedMs = Date.now() - waitStart;
+            if (signal?.aborted) return { success: false, reply: 'Cancelled while waiting for the GPU.' };
+            if (olderRunningAttemptExists(db, attemptId)) {
+              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'gpu_wait', { phase: 'gave_up', model: selectedModel, blocker, waitedMs }, actor);
+              const reason = `the GPU is busy with another task on ${blocker}; ${selectedModel} was not loaded beside it, because two big models on one graphics card slow the whole PC`;
+              try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+              return { success: false, reply: `Not started: ${reason}. It waited ${Math.round(waitedMs / 1000)} s. Try again when that task finishes, or cancel it.` };
+            }
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'gpu_wait', { phase: 'done', model: selectedModel, blocker, waitedMs }, actor);
+          }
+        }
+        // A turn parked on an approval card holds no GPU work: only actively running turns keep their model.
+        const otherAttemptsRunning = otherRunningAttemptExists(db, attemptId);
         const freed = await freePandeshModelsOnOtherEngines({ targetEngine: otherEngineId ?? 'ollama', targetModel: otherEngineId ? undefined : engineModel, engine: (id) => coordinator.engine(id), otherAttemptsRunning, ownRefs: pandeshModelRefs() }).catch(() => undefined);
         if (freed && (freed.unloaded.length || freed.failed.length)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'engine_handover', { model: selectedModel, unloaded: freed.unloaded, failed: freed.failed }, actor);
       }
