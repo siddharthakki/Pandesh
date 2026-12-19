@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { STARRED, SCRATCH_ONLY, LIVE_SUITE, SCRATCH_SUITE, EXTRA_SUITE, evaluateGate, isHarnessOnlyChange, recordPending, applyCheck, verdictsOf, STATUS_ACCEPTED, STATUS_PENDING } from './lib/live-acceptance-lib.mjs';
+import { STARRED, SCRATCH_ONLY, LIVE_SUITE, SCRATCH_SUITE, EXTRA_SUITE, evaluateGate, isHarnessOnlyChange, recordPending, applyCheck, verdictsOf, journeySummary, STATUS_ACCEPTED, STATUS_PENDING } from './lib/live-acceptance-lib.mjs';
 
 const C1 = 'a'.repeat(40);
 const C2 = 'b'.repeat(40);
@@ -202,4 +202,16 @@ test('each live run pairs with a DISTINCT scratch run (nearest after it, never r
   // a scratch result that finished before the live run is not "after" it
   const before = evaluateGate({ installed, files: [r1, r2, scratchFile('early.json', { finished: '2026-12-07T09:00:00Z' })] });
   assert.equal(before.table.find((t) => t.id === 33).run1, 'MISSING');
+});
+
+test('journeys: executed ones are counted, manual and not-available are listed apart and never pass', () => {
+  const jr = (id, verdict) => ({ id, auditId: Number(id.slice(1)), gated: false, verdict, ok: verdict === 'PASS' });
+  const f = { name: 'extras-1.json', mtime: 1, data: { summary: { suite: EXTRA_SUITE, mode: 'live-installed', finishedAt: '2026-12-19T10:00:00Z', install: { commit: C1 }, fixtures: false }, results: [jr('J01', 'PASS'), jr('J02', 'FAIL'), jr('J06', 'MANUAL'), jr('J18', 'NOT-AVAILABLE')] } };
+  const s = journeySummary({ installed, files: [f] });
+  assert.equal(s.executed, 2); assert.equal(s.pass, 1); assert.deepEqual(s.notPass, ['J02:FAIL']);
+  assert.deepEqual(s.manual, ['J06']); assert.deepEqual(s.notAvailable, ['J18']);
+  const other = journeySummary({ installed: { commit: C2, build: 1 }, files: [f] });
+  assert.equal(other.executed, 0);
+  // journeys never change the L gate
+  assert.equal(verdictsOf({ results: [jr('J01', 'PASS')] }).size, 0);
 });
