@@ -55,6 +55,8 @@ afterAll(async () => {
 
 const def = (name: string, tier: 'read' | 'draft') => ({ name, description: `${name} stub`, parameters: { type: 'object', properties: {} }, tier });
 
+let lastToolSelection: Record<string, unknown> | null = null;
+
 async function turn(text: string, withMail = false): Promise<{ system: string; tools: string[]; user: string }> {
   sent = [];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-lean-'));
@@ -73,6 +75,8 @@ async function turn(text: string, withMail = false): Promise<{ system: string; t
     } : undefined;
     await new Engine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: text, currentMessage: text, fenceToken: fence.token, model: 'fake-model', ...(connectors ? { connectors } : {}) } as any);
     expect(sent.length).toBeGreaterThan(0);
+    const ev = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'tool_selection' ORDER BY sequence DESC LIMIT 1", [att.id]);
+    lastToolSelection = ev ? JSON.parse(ev.metadata) as Record<string, unknown> : null;
     return sent[0];
   } finally {
     try { db.close(); } catch { /* closed */ }
@@ -103,6 +107,14 @@ describe('Build 310 lean system prompt: a plain chat turn', () => {
     }
     expect(first.system).not.toMatch(/NAVIGATION & WORKFLOW|WORKSPACE & CONTEXT INTEGRITY|Visual Mascot|Product: KarkeDikha|Artifacts tab|DURABLE MEMORY:[\s\S]*memory_remember/);
     expect(first.system.match(/Product: KarkeDikha/g)).toBeNull();
+  });
+  it('records the real prompt budget on the tool_selection event', async () => {
+    const first = await turn('Is lightning hotter than the Sun?');
+    expect(lastToolSelection).not.toBeNull();
+    expect(lastToolSelection!.systemPromptChars).toBeGreaterThan(500);
+    expect(Math.abs(Number(lastToolSelection!.systemPromptChars) - first.system.length)).toBeLessThan(first.system.length * 0.1 + 200);
+    expect(Number(lastToolSelection!.promptTokensEst)).toBeGreaterThan(Number(lastToolSelection!.systemPromptChars) / 4 - 1);
+    expect(lastToolSelection).toMatchObject({ offeredChars: expect.any(Number), allChars: expect.any(Number) });
   });
   it('keeps every prompt-only security and honesty sentence', async () => {
     const first = await turn('Is lightning hotter than the Sun?');

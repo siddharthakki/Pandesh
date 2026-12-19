@@ -6699,6 +6699,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     );
     const turnStartedIso = new Date(Date.now() - 1_000).toISOString();
     const activeToolNames = new Set<string>();
+    // The tool_selection event is recorded once the system prompt is final (below), so it can carry the real prompt budget.
+    let toolSelectionEvent: Record<string, unknown> | null = null;
     let requestToolsCalls = 0;
     // Build 309: the tool groups this request points at (null = every tool was offered). Also decides which PC facts the
     // turn needs: the models/GPU summary goes in only when the request is about models or this PC.
@@ -6792,7 +6794,7 @@ ${memoryWriteRulesText}` : '';
         const allChars = JSON.stringify(tools.map((t) => ({ n: t.name, d: t.description, p: t.parameters }))).length;
         // The offered names make an exposure failure (the right tool was never shown) distinguishable from a model
         // failure (shown, not chosen) when a turn goes wrong (Build 161 audit, stage attribution).
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_selection', { offered: activeToolNames.size, total: tools.length, offeredChars, allChars, groups: selection.groups, addable, offeredTools: [...activeToolNames].sort() }, actor);
+        toolSelectionEvent = { offered: activeToolNames.size, total: tools.length, offeredChars, allChars, groups: selection.groups, addable, offeredTools: [...activeToolNames].sort() };
       } catch { /* telemetry only */ }
     }
     const availableToolNames = new Set<string>(activeToolNames);
@@ -7953,6 +7955,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     systemPrompt = scrubForCloud(systemPrompt);
     const turnState = scrubForCloud(formatTurnState(turnStateParts));
     const earlierMessages = new Set<any>(priorMessages);
+    if (toolSelectionEvent) {
+      // The measured prompt budget of this turn (chars / 4 is the estimate used across the audits): system prompt + offered tool definitions + turn state.
+      const offeredChars = Number(toolSelectionEvent.offeredChars) || 0;
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_selection', { ...toolSelectionEvent, systemPromptChars: systemPrompt.length, turnStateChars: turnState.length, promptTokensEst: Math.ceil((systemPrompt.length + turnState.length + offeredChars) / 4) }, actor);
+    }
     safeRecordRuntimeEvent(db, broadcaster, attemptId, 'prompt_layout', { systemChars: systemPrompt.length, turnStateChars: turnState.length, historyMessages: priorMessages.length }, actor);
 
     // One budget for every re-prompt after the first answer (corrections, checks, empty-reply retries): a turn that keeps failing
