@@ -173,6 +173,7 @@ export const DESKTOP_CHANNELS = {
   /** Build 249: Home's System panel (engines, GPU, recent turns, last 24 h). */
   getDashboard: 'desktop:getDashboard',
   getSetupReadiness: 'desktop:getSetupReadiness',
+  setupDiagnosis: 'desktop:setupDiagnosis',
   markSetupComplete: 'desktop:markSetupComplete',
   createDefaultWorkspaceFolder: 'desktop:createDefaultWorkspaceFolder',
   setupCall: 'desktop:setupCall',

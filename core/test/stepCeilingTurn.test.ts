@@ -163,27 +163,27 @@ describe('step ceilings inside an Auto folder', () => {
 
   it('stepCeilingsFor: 120/400 only when an active Auto grant frozen into the request covers the workspace', () => {
     const none = submit('hello one', ws).attempt.id;
-    expect(engine.stepCeilingsFor(db, none, ws)).toEqual({ modelCalls: 30, toolCalls: 80 });
+    expect(engine.stepCeilingsFor(db, none, ws)).toEqual({ modelCalls: 60, toolCalls: 80 });
     grant(ws);
     // A grant made after the request was frozen never widens it.
-    expect(engine.stepCeilingsFor(db, none, ws)).toEqual({ modelCalls: 30, toolCalls: 80 });
+    expect(engine.stepCeilingsFor(db, none, ws)).toEqual({ modelCalls: 60, toolCalls: 80 });
     const covered = submit('hello two', ws).attempt.id;
     expect(engine.stepCeilingsFor(db, covered, ws)).toEqual({ modelCalls: 120, toolCalls: 400 });
     expect(engine.stepCeilingsFor(db, covered, path.join(ws, 'sub'))).toEqual({ modelCalls: 120, toolCalls: 400 });
-    expect(engine.stepCeilingsFor(db, covered, other)).toEqual({ modelCalls: 30, toolCalls: 80 });
-    expect(engine.stepCeilingsFor(db, covered, null)).toEqual({ modelCalls: 30, toolCalls: 80 });
-    expect(engine.stepCeilingsFor(db, 'att_unknown', ws)).toEqual({ modelCalls: 30, toolCalls: 80 });
+    expect(engine.stepCeilingsFor(db, covered, other)).toEqual({ modelCalls: 60, toolCalls: 80 });
+    expect(engine.stepCeilingsFor(db, covered, null)).toEqual({ modelCalls: 60, toolCalls: 80 });
+    expect(engine.stepCeilingsFor(db, 'att_unknown', ws)).toEqual({ modelCalls: 60, toolCalls: 80 });
     // Plan Only and a read-only workspace keep the ordinary limits.
-    expect(engine.stepCeilingsFor(db, submit('hello three', ws, 'plan').attempt.id, ws)).toEqual({ modelCalls: 30, toolCalls: 80 });
-    expect(engine.stepCeilingsFor(db, submit('hello four', ws, undefined, { profile: 'p', workspaceAccess: 'read' }).attempt.id, ws)).toEqual({ modelCalls: 30, toolCalls: 80 });
+    expect(engine.stepCeilingsFor(db, submit('hello three', ws, 'plan').attempt.id, ws)).toEqual({ modelCalls: 60, toolCalls: 80 });
+    expect(engine.stepCeilingsFor(db, submit('hello four', ws, undefined, { profile: 'p', workspaceAccess: 'read' }).attempt.id, ws)).toEqual({ modelCalls: 60, toolCalls: 80 });
     // A grant on a different folder does not cover this workspace.
     setFolderAuto(db, { folder: ws, on: false, actor: 'desktop', hostVerified: true, home: path.join(dir, 'users', 'home') });
     grant(other);
-    expect(engine.stepCeilingsFor(db, submit('hello five', ws).attempt.id, ws)).toEqual({ modelCalls: 30, toolCalls: 80 });
+    expect(engine.stepCeilingsFor(db, submit('hello five', ws).attempt.id, ws)).toEqual({ modelCalls: 60, toolCalls: 80 });
   });
 
-  it('without a grant the same long turn still stops at 30 model calls', async () => {
-    scripted = () => (model.calls.length < 35 ? { tool: { name: 'calculate', args: { expression: `${++n}+1` } } } : { text: 'Done.' });
+  it('without a grant the same long turn still stops at 60 model calls', async () => {
+    scripted = () => (model.calls.length < 70 ? { tool: { name: 'calculate', args: { expression: `${++n}+1` } } } : { text: 'Done.' });
     const { events, reply } = await run('Add one to many numbers, one at a time.', ws);
     expect(model.calls.length).toBe(engine.PI_MAX_MODEL_CALLS_PER_TURN);
     expect(events.some((e) => e.eventType === 'step_ceiling_reached')).toBe(true);

@@ -16,6 +16,19 @@ export interface EngineChatOptions {
   engineUrl?: (engineId: string) => string | null;
 }
 
+/** Ollama's `images: [base64]` on a message becomes OpenAI content parts (text + image_url data URLs). */
+export function openAiMessages(messages: unknown): unknown {
+  if (!Array.isArray(messages)) return messages;
+  return messages.map((m) => {
+    const msg = m as { role?: unknown; content?: unknown; images?: unknown };
+    if (!Array.isArray(msg.images) || msg.images.length === 0) return m;
+    const { images, ...rest } = msg;
+    const parts: unknown[] = [{ type: 'text', text: String(msg.content ?? '') }];
+    for (const img of images as unknown[]) if (typeof img === 'string' && img) parts.push({ type: 'image_url', image_url: { url: img.startsWith('data:') ? img : `data:image/jpeg;base64,${img}` } });
+    return { ...rest, content: parts };
+  });
+}
+
 function isLoopback(url: string): boolean {
   try { const h = new URL(url).hostname; return h === '127.0.0.1' || h === 'localhost' || h === '[::1]' || h === '::1'; } catch { return false; }
 }
@@ -34,12 +47,13 @@ export async function engineAwareChat(fetcher: Fetch, ollamaChatUrl: string, ini
   const base = lookup(engine)?.replace(/\/+$/, '').replace(/\/v1$/, '');
   if (!base) return refusal(400, `the local engine ${engine} is not configured`);
   if (!isLoopback(base)) return refusal(400, `the local engine ${engine} is not on this PC`);
-  const opts = (body.options ?? {}) as { temperature?: number };
+  const opts = (body.options ?? {}) as { temperature?: number; num_predict?: number };
   const openai: Record<string, unknown> = {
     model,
     stream: false,
-    messages: body.messages,
+    messages: openAiMessages(body.messages),
     ...(typeof opts.temperature === 'number' ? { temperature: opts.temperature } : {}),
+    ...(typeof opts.num_predict === 'number' && opts.num_predict > 0 ? { max_tokens: opts.num_predict } : {}),
     ...(body.format && typeof body.format === 'object' ? { response_format: { type: 'json_schema', json_schema: { name: 'answer', schema: body.format } } } : {}),
     // These calls want the answer, not the reasoning (Ollama's `think: false`).
     chat_template_kwargs: { enable_thinking: false },

@@ -180,3 +180,35 @@ export function applyCheck(prev, installed, result, nowIso) {
   // A build that was accepted stays accepted only if this check also holds; a failing re-check is recorded but does not demote silently.
   return { ...base, status: base.status === STATUS_ACCEPTED ? STATUS_ACCEPTED : STATUS_PENDING, lastCheck };
 }
+
+/**
+ * Journeys J01..J23 (acceptance/live-acceptance/journeys.mjs), reported next to the gate and NEVER part of it.
+ * Counts only EXECUTED journeys (a real verdict); MANUAL and NOT-AVAILABLE are listed separately and are never a pass.
+ * Per journey the newest finished run for the installed commit wins; aborted, fixture and non-matching files are ignored.
+ */
+export const JOURNEY_NOT_EXECUTED = ['MANUAL', 'NOT-AVAILABLE'];
+export function journeySummary({ installed, files }) {
+  const latest = new Map();
+  for (const f of files) {
+    const s = f.data?.summary;
+    if (!s || (s.suite !== LIVE_SUITE && s.suite !== EXTRA_SUITE) || s.mode !== 'live-installed' || s.fixtures || s.aborted) continue;
+    if (s.install?.commit !== installed.commit) continue;
+    const at = Date.parse(s.finishedAt ?? 0) || f.mtime || 0;
+    for (const r of f.data.results ?? []) {
+      if (!/^J\d{2}$/.test(String(r?.id))) continue;
+      const prev = latest.get(r.id);
+      if (!prev || at >= prev.at) latest.set(r.id, { at, verdict: String(r.verdict ?? 'ERROR'), file: f.name });
+    }
+  }
+  const rows = [...latest.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const executed = rows.filter(([, v]) => !JOURNEY_NOT_EXECUTED.includes(v.verdict));
+  return {
+    executed: executed.length,
+    pass: executed.filter(([, v]) => v.verdict === 'PASS').length,
+    notPass: executed.filter(([, v]) => v.verdict !== 'PASS').map(([id, v]) => `${id}:${v.verdict}`),
+    manual: rows.filter(([, v]) => v.verdict === 'MANUAL').map(([id]) => id),
+    notAvailable: rows.filter(([, v]) => v.verdict === 'NOT-AVAILABLE').map(([id]) => id),
+    gated: false,
+    note: 'journeys are reported only; they never change the accepted/pending state',
+  };
+}

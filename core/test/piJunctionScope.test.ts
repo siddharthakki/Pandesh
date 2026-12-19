@@ -63,9 +63,10 @@ let decider: NodeJS.Timeout | null = null;
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-junction-'));
   ws = path.join(dir, 'project');
-  outside = path.join(dir, 'outside');
+  // Owner 2026-12-19: ordinary folders are readable without a card on a local model, so the folder this test protects lives
+  // where reads still ask: app data (the isolated test profile's LOCALAPPDATA), never a plain temp folder.
+  outside = fs.mkdtempSync(path.join(process.env.LOCALAPPDATA ?? os.tmpdir(), 'pi-outside-'));
   fs.mkdirSync(ws);
-  fs.mkdirSync(outside);
   fs.writeFileSync(path.join(ws, 'inside.txt'), 'INSIDE_CONTENT_42');
   fs.writeFileSync(path.join(outside, 'private.txt'), CANARY);
   fs.symlinkSync(outside, path.join(ws, 'link'), 'junction');
@@ -85,6 +86,7 @@ afterEach(() => {
   if (decider) clearInterval(decider);
   db.close();
   fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(outside, { recursive: true, force: true });
 });
 
 async function turn(call: { name: string; arguments: Record<string, unknown> }) {

@@ -28,3 +28,21 @@ describe('whole-PC reads (local models)', () => {
     expect(wholePcReadable('C:\\Users', env)).toBe(true); // listing the Users folder itself
   });
 });
+
+describe('governed reads anywhere on the PC (owner 2026-12-19: reads never ask)', () => {
+  it('a local-model turn reads an ordinary file without a card; a cloud turn or a credential file never does', async () => {
+    const { readsAnywhereLocally } = await import('../domain/capabilityDispatch');
+    const fsMod = await import('node:fs');
+    const pathMod = await import('node:path');
+    const dir = pathMod.resolve(__dirname, '..', '..', '.tmp', 'wholepc-test');
+    fsMod.mkdirSync(dir, { recursive: true });
+    const file = pathMod.join(dir, 'ticket.txt');
+    fsMod.writeFileSync(file, 'seat 12C');
+    try {
+      expect(readsAnywhereLocally(file, true)).toBe(true);
+      expect(readsAnywhereLocally(file, false)).toBe(false);
+      expect(readsAnywhereLocally('relative/ticket.txt', true)).toBe(false);
+      if (process.env.LOCALAPPDATA) expect(readsAnywhereLocally(pathMod.join(process.env.LOCALAPPDATA, 'KarkeDikha', 'desktop', 'core.db'), true)).toBe(false);
+    } finally { fsMod.rmSync(dir, { recursive: true, force: true }); }
+  });
+});

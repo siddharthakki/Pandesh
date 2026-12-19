@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorText } from './bridge';
 import { useDialogFocus } from './dialogFocus';
 import {
-  ENGINE_INSTALLERS, FIRST_TASK_DONE_STATES, canDownloadStarter, connectNotice, connectableEngines, downloadActions, downloadText, firstTaskGoal, judgeFirstTask, starterLabel, starterQuery,
+  FIRST_TASK_DONE_STATES, engineInstallOffer, findingRows, modelPullSuggestion, type SetupFinding, canDownloadStarter, connectNotice, connectableEngines, downloadActions, downloadText, firstTaskGoal, judgeFirstTask, starterLabel, starterQuery,
   type ConnectResult, type DownloadStatus, type FirstTaskView, type StarterModel,
   PRIVACY_POINTS, SETUP_HELP_URL, STEPS, canFinish, engineSummaries, hardwareLines, modelOffers, nextStep, noEngineHelp, prevStep,
   readyRows, speedNote, verdictText, type SetupReadiness, type StepId,
@@ -53,6 +53,15 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
   const connect = async (e: { id: string; label: string; baseUrl: string }) => {
     setBusy(true); setNotice(null);
     try { const res = await api.setupCall('/v1/setup/engines', 'POST', { id: e.id, baseUrl: e.baseUrl, label: e.label }) as ConnectResult; setNotice(connectNotice(e.label, res)); await recheck(); } catch (err) { setNotice({ text: errorText(err), error: true }); setBusy(false); }
+  };
+  // Setup Doctor: what is missing and a safe fix. Read-only; installs stay behind Pandesh's approval card, so the renderer only shows the command.
+  const [findings, setFindings] = useState<SetupFinding[]>([]);
+  useEffect(() => {
+    if (step !== 'engine') return;
+    void api.setupDiagnosis().then((d) => setFindings(d.findings)).catch(() => setFindings([]));
+  }, [step, r]);
+  const copyCommand = async (cmd: string) => {
+    try { await api.copyToClipboard?.(cmd); setNotice({ text: 'Copied. Paste it into a terminal, or ask Pandesh in chat to install it and approve the card.' }); } catch (err) { setNotice({ text: errorText(err), error: true }); }
   };
   const [starters, setStarters] = useState<StarterModel[]>([]);
   const [dl, setDl] = useState<DownloadStatus | null>(null);
@@ -120,7 +129,26 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
             {connectableEngines(r).map((e) => (
               <p key={e.id}><button type="button" className="btn primary" disabled={busy} onClick={() => void connect(e)}>Use this engine: {e.label}</button> <span className="muted">{e.models} model{e.models === 1 ? '' : 's'} found</span></p>
             ))}
-            {ENGINE_INSTALLERS.map((i) => <p key={i.id}><button type="button" className="btn" disabled>{i.label}</button> <span className="muted">{i.description}</span></p>)}
+            {(() => {
+              const offer = engineInstallOffer(findings); const pull = modelPullSuggestion(findings); const rows = findingRows(findings).filter((f) => f.severity !== 'info');
+              return (
+                <>
+                  {offer && (
+                    <div role="group" aria-label="Install Ollama">
+                      <p><strong>{offer.label}</strong> <span className="muted">The simplest way to run models on this PC.</span></p>
+                      <p><code>{offer.command}</code> <button type="button" className="btn" onClick={() => void copyCommand(offer.command)}>Copy</button></p>
+                      <p className="muted">Pandesh does not install anything by itself. Run this yourself, or ask Pandesh in chat to install Ollama and approve the card it shows.</p>
+                    </div>
+                  )}
+                  {pull && <p><strong>{pull.label}</strong> <span className="muted">{pull.why}</span><br /><code>{pull.command}</code> <button type="button" className="btn" onClick={() => void copyCommand(pull.command)}>Copy</button></p>}
+                  {rows.length > 0 && (
+                    <ul aria-label="What Setup Doctor found">
+                      {rows.map((f) => <li key={f.id}><strong>{f.what}</strong> <span className="muted">{f.why}</span>{f.fixText && <> Fix: {f.fixText}</>}</li>)}
+                    </ul>
+                  )}
+                </>
+              );
+            })()}
             {help && (
               <div>
                 <p><strong>{help.title}</strong></p>

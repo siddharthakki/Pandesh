@@ -3707,6 +3707,11 @@ export class DesktopSession {
   }
 
   /** First-run setup: engine connection, starter models and download, through Core's host-only routes. */
+  /** Setup Doctor findings (read-only, host-only Core route). */
+  async setupDiagnosis(): Promise<{ findings: unknown[]; tools: unknown[]; hardware: Record<string, unknown> }> {
+    return await this.requireClient().setupCall<{ findings: unknown[]; tools: unknown[]; hardware: Record<string, unknown> }>('/v1/setup/diagnosis', 'GET');
+  }
+
   async setupCall(path: string, method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<unknown> {
     if (!/^\/v1\/setup\/[a-z/-]+(\?[A-Za-z0-9=&.]*)?$/.test(path)) throw new Error('not a setup call');
     return this.requireClient().setupCall(path, method, body);
@@ -3988,6 +3993,13 @@ export class DesktopSession {
       }
       if (area === 'fusion') {
         if (action === 'list') return await c.panelRequest('fusion', '/links');
+        // Drag-and-drop in an app capsule: the same Core createLink as the connect_apps tool. The renderer asks the person first (the confirmation card names source, destination and replaced rows); Core still refuses bad types, loops and stale ids.
+        if (action === 'create') {
+          const t = (x: unknown): { appId: string; table: string } => { const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>; return { appId: String(o.appId ?? '').slice(0, 40), table: String(o.table ?? '').slice(0, 80) }; };
+          const map: Record<string, string> = {};
+          for (const [d, v] of Object.entries(args.map && typeof args.map === 'object' ? args.map as Record<string, unknown> : {}).slice(0, 100)) map[d.slice(0, 80)] = String(v).slice(0, 80);
+          try { return await c.panelRequest('fusion', '/links', { from: t(args.from), to: t(args.to), map, ...(typeof args.label === 'string' ? { label: args.label.slice(0, 80) } : {}) }); } catch (e) { const errs = (e as { details?: { errors?: unknown } }).details?.errors; throw new Error(Array.isArray(errs) && errs.length ? `errors: [${errs.map(String).join('; ')}]` : (e as Error).message); }
+        }
         if (action === 'unlink' && typeof args.id === 'string' && /^link_[a-z0-9-]{1,40}$/.test(args.id)) return await c.panelRequest('fusion', `/links/${enc(args.id)}`, undefined, 'DELETE');
         throw new Error('unknown action');
       }

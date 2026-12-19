@@ -234,6 +234,8 @@ export interface BuildPiCapabilityBridgeOptions {
    * "installed here but no Pandesh workflow drives it" line to the brief. */
   inventory?: CapabilityInventory | null;
   signal?: AbortSignal;
+  /** The turn runs on a local model (dispatch then reads ordinary local files without a card). */
+  localModelTurn?: boolean;
   /** The user request text, used to select the small relevant capability set. */
   requestText?: string;
   /**
@@ -317,6 +319,7 @@ export function buildPiCapabilityBridge(options: BuildPiCapabilityBridgeOptions)
       actor: options.actor,
       clientId: options.clientId,
       ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.localModelTurn ? { localModelTurn: true } : {}),
     }),
   };
 }

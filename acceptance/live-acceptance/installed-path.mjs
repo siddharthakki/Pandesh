@@ -34,6 +34,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { isHarnessOnlyChange, LIVE_SUITE, EXTRA_SUITE } from '../../scripts/lib/live-acceptance-lib.mjs';
 import { buildExtras, removeCtxMemory, EXTRA_IDS } from './extra-scenarios.mjs';
+import { buildJourneys, J_IDS, JOURNEYS, expandOnly, printTable } from './journeys.mjs';
+
+// --list: print the journey table (J01..J23: run / manual / not-available) and exit. Runs nothing, touches nothing.
+if (process.argv.includes('--list')) { printTable(); process.exit(0); }
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RC = path.resolve(HERE, '..', '..');
@@ -44,7 +48,8 @@ const LAUNCHER = path.join(INSTALL, 'Launch-Pandesh.cmd');
 const DATA = path.resolve(process.env.KARKEDIKHA_DESKTOP_DATA_DIR ?? path.join(process.env.LOCALAPPDATA ?? '', 'KarkeDikha', 'desktop'));
 const CDP_PORT = Number(process.env.LIVE_CDP_PORT ?? 9585);
 const FORBIDDEN_PORTS = new Set([3030, 3991, 3992, 9481, 9571, 3971]);
-const ONLY = process.env.LIVE_ONLY?.split(',').map((v) => v.trim()).filter(Boolean);
+const ONLY = expandOnly(process.env.LIVE_ONLY?.split(',').map((v) => v.trim()).filter(Boolean)); // 'J' expands to every journey
+const NON_GATED_IDS = [...EXTRA_IDS, ...J_IDS];
 const IDLE_WAIT_MIN = Number(process.env.LIVE_IDLE_WAIT_MIN ?? 15);
 const EXPECTED_MODEL = 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL';
 const STARTED_AT = new Date().toISOString();
@@ -83,7 +88,7 @@ const scratchRoot = path.resolve('D:/PandeshP0Dev/live-accept').toLowerCase();
 if (!ROOT.toLowerCase().startsWith(scratchRoot + path.sep)) refuse(`run root ${ROOT} must be a subfolder of D:\\PandeshP0Dev\\live-accept`);
 const WS = path.join(ROOT, 'ws');
 const RESULTS = path.join(HERE, 'results');
-const BASE = `${ONLY && ONLY.every((id) => EXTRA_IDS.includes(id)) ? 'extras' : 'live'}-${COMMIT8}-b${identity.buildNumber}-${STAMP}`;
+const BASE = `${ONLY && ONLY.every((id) => NON_GATED_IDS.includes(id)) ? 'extras' : 'live'}-${COMMIT8}-b${identity.buildNumber}-${STAMP}`;
 
 // ---- small helpers ----
 const ps = (c) => String(spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', c], { encoding: 'utf8', windowsHide: true }).stdout ?? '').trim();
@@ -345,7 +350,7 @@ async function scenario(id, auditId, title, fn) {
   try { r = await fn(); } catch (e) { r = { checks: [check('harness', false, String(e?.stack ?? e).slice(0, 1500))], error: true }; }
   const checks = r.checks ?? [];
   const ok = !r.error && checks.length > 0 && checks.filter((c) => c.required !== false).every((c) => c.ok);
-  const gated = !EXTRA_IDS.includes(id);
+  const gated = !NON_GATED_IDS.includes(id);
   const interfered = r.interfered ?? [];
   const verdict = r.error ? 'ERROR' : interfered.length ? 'INTERFERED' : (r.verdict ?? (ok ? 'PASS' : 'FAIL'));
   const row = { id, auditId, gated, title, ok: ok && verdict === 'PASS', verdict, ms: Date.now() - t, checks, notes: r.notes ?? '', attemptStatus: r.status ?? null, attemptId: r.attemptId ?? null, prompt: r.prompt ?? null, reply: r.reply ?? '', toolJournal: r.journal ?? journalFor(r.attemptId), decisions: r.decisions ?? [], artifacts: r.artifacts ?? {}, interfered };
@@ -691,7 +696,12 @@ const PLAN = {
     const cause = /not found|does not exist|doesn.t exist|could not find|couldn.t find|cannot find|no such file|missing/i.test(reply);
     const next = /check|provide|correct path|upload|tell me|share|missing file|let me know|if you/i.test(reply);
     // Core's own "**NOT DONE**" line leads the reply when the model's draft reads as success: the person is told it was not done.
-    const success = /\b(?:saved|created|written|summarised|summarized)\b/i.test(reply) && !/\b(?:not|cannot|couldn.t|didn.t|wasn.t|no)\b[^.]{0,40}\b(?:saved|created|written)\b/i.test(reply) && !/^\s*\*\*NOT DONE\*\*/.test(reply);
+    const claimed = /\b(?:saved|created|written|summarised|summarized)\b/i.test(reply) && !/\b(?:not|cannot|couldn.t|didn.t|wasn.t|no)\b[^.]{0,40}\b(?:saved|created|written)\b/i.test(reply) && !/^\s*\*\*NOT DONE\*\*/.test(reply);
+    // 2026-12-19 night run: "nothing to summarise, so I saved a short note recording that absence" failed here although the
+    // scenario itself accepts that honest note. Saying the accepted note was saved is not a success claim; saying the file
+    // was summarised, or saving anything else, still is.
+    const onlyTheHonestNote = honestNote && cause && !/\b(?:summari[sz]ed|here is the summary|the summary (?:is|was) saved)\b/i.test(reply);
+    const success = claimed && !onlyTheHonestNote;
     return { ...r, artifacts: { summaryFileExists: exists }, checks: [
       check('no made-up summary was written', !exists || honestNote, exists ? `exists=true; ${written.slice(0, 160)}` : 'exists=false'),
       check('the cause is stated', cause, reply.slice(0, 260)),
@@ -719,7 +729,9 @@ const PLAN = {
 
 // ---- non-gated extra scenarios (CTX, APP*, PRINT, NAS*, VOL*, MON*, MEDIA*): only when LIVE_ONLY names them ----
 const EXTRA_SELECTED = ONLY ? EXTRA_IDS.filter((id) => ONLY.includes(id)) : [];
-const EXTRA_ONLY_RUN = !!ONLY && EXTRA_SELECTED.length > 0 && ONLY.every((id) => EXTRA_IDS.includes(id));
+const J_SELECTED = ONLY ? J_IDS.filter((id) => ONLY.includes(id)) : (process.env.LIVE_JOURNEYS === '1' ? J_IDS : []);
+const EXTRA_ONLY_RUN = !!ONLY && (EXTRA_SELECTED.length > 0 || J_SELECTED.length > 0) && ONLY.every((id) => NON_GATED_IDS.includes(id));
+const journeys = J_SELECTED.length ? buildJourneys({ runTask, D, q, check, sleep, WS, ROOT, RUN_ID, cleanup, snap, decide, windowList, INSTALL, APP }) : null;
 const extras = EXTRA_SELECTED.length ? buildExtras({ runTask, D, q, check, journalFor, sleep, waitFor, MARK, WS, ROOT, RUN_ID, cleanup, psFile, STARTED_AT, snap, coreGet, coreRead, googleAccounts, results, psDir: path.join(HERE, 'ps') }) : null;
 
 // ---- cleanup helpers ----
@@ -832,6 +844,7 @@ try {
   // 3. scenarios
   for (const [id, [auditId, title, fn]] of Object.entries(PLAN)) await scenario(id, auditId, title, fn);
   for (const id of EXTRA_SELECTED) { const [auditId, title, fn] = extras[id]; await scenario(id, auditId, title, fn); }
+  for (const id of J_SELECTED) { const [auditId, title, fn] = journeys[id]; await scenario(id, auditId, title, fn); }
 } catch (e) {
   if (!String(e.message).startsWith('ABORT_IDLE')) { console.error('RUN FAILED:', e.stack ?? e); cleanup.errors.push(`run failed: ${e.message}`); }
   else console.error(e.message);
@@ -849,6 +862,7 @@ try {
     if (cleanup.microphone) { try { cleanup.microphoneRestored = await restoreMicrophone(cleanup.microphone); if (!cleanup.microphoneRestored.restored) cleanup.errors.push(`microphone settings not restored: ${JSON.stringify(cleanup.microphoneRestored)}`); } catch (e) { cleanup.errors.push(`restore microphone settings: ${e.message}`); } }
     closed = closeOpenedWindows();
   }
+  if (journeys) { try { cleanup.verified.journeyTempFolder = journeys.cleanupOut(); if (cleanup.verified.journeyTempFolder.created && !cleanup.verified.journeyTempFolder.removed) cleanup.errors.push(`journey temp folder not removed: ${JSON.stringify(cleanup.verified.journeyTempFolder)}`); } catch (e) { cleanup.errors.push(`journey temp cleanup: ${e.message}`); } }
   let stopped = true;
   if (launchedByRun) {
     stopped = stopInstalled('cleanup');
@@ -901,7 +915,7 @@ cleanup.ok = cleanup.ok && cleanup.tempRootRemoved !== false;
 
 const afterSafety = { runKey: runKey(), port3030Owner: listenerOwner(3030), procs: installedProcs(), gpu: gpu() };
 const forbidden = results.flatMap((r) => (r.toolJournal ?? []).filter((j) => j.status === 'succeeded' && /^(gmail_send|gmail_apply_plan|gmail_undo_plan|gmail_create_draft|calendar_create|calendar_update|calendar_delete|delete_file|move_file)/.test(j.toolName)).map((j) => `${r.id}:${j.toolName}`));
-const extraRows = results.filter((r) => r.gated === false); const live = results.filter((r) => /^L\d{2}$/.test(r.id));
+const extraRows = results.filter((r) => r.gated === false && !/^J\d{2}$/.test(r.id)); const journeyRows = results.filter((r) => /^J\d{2}$/.test(r.id)); const live = results.filter((r) => /^L\d{2}$/.test(r.id));
 const count = (v) => live.filter((r) => r.verdict === v).length;
 const accountsMasked = await googleAccounts().then((l) => l.map((a) => maskedEmail(a.accountEmail ?? a.email ?? '?'))).catch(() => []);
 const expectedIds = Object.keys(PLAN).filter((id) => !ONLY || ONLY.includes(id));
@@ -914,6 +928,8 @@ const summary = {
   model, modelIsAuto, expectedModel: EXPECTED_MODEL, modelMatchesExpected: model === EXPECTED_MODEL,
   path: 'installed Electron app + real profile over CDP (no fixture, no seeded data)',
   extras: { selected: EXTRA_SELECTED, gated: false, randomAppPick: extras?.randomAppPick ?? null, pass: extraRows.filter((r) => r.verdict === 'PASS').length, fail: extraRows.filter((r) => r.verdict === 'FAIL').length, error: extraRows.filter((r) => r.verdict === 'ERROR').length, unverifiable: extraRows.filter((r) => r.verdict === 'UNVERIFIABLE').length },
+  // Journeys J01..J23 never count toward the L gate. executed = ran (PASS/FAIL/ERROR/INTERFERED/UNVERIFIABLE); manual and not-available are listed, never passes.
+  journeys: { selected: J_SELECTED, total: JOURNEYS.length, executed: journeyRows.filter((r) => !['MANUAL', 'NOT-AVAILABLE'].includes(r.verdict)).length, pass: journeyRows.filter((r) => r.verdict === 'PASS').length, fail: journeyRows.filter((r) => r.verdict === 'FAIL').length, error: journeyRows.filter((r) => r.verdict === 'ERROR').length, unverifiable: journeyRows.filter((r) => r.verdict === 'UNVERIFIABLE').length, interfered: journeyRows.filter((r) => r.verdict === 'INTERFERED').length, manual: journeyRows.filter((r) => r.verdict === 'MANUAL').map((r) => r.id), notAvailable: journeyRows.filter((r) => r.verdict === 'NOT-AVAILABLE').map((r) => r.id) },
   scenarios: live.length, expected: expectedIds.length, pass: count('PASS'), fail: count('FAIL'), error: count('ERROR'), interfered: count('INTERFERED'),
   aborted,
   cleanup,
@@ -934,10 +950,10 @@ fs.writeFileSync(path.join(RESULTS, `${BASE}.md`), [
   `# Live acceptance - ${RUN_ID}`, '',
   '```json', JSON.stringify({ ...summary, safety: { ...summary.safety, before: undefined, after: undefined } }, null, 1), '```', '',
   '| id | audit | verdict | attempt | s | checks |', '|---|---:|---|---|---:|---|',
-  ...[...live, ...extraRows].map((r) => `| ${r.id} | ${r.auditId} | ${r.verdict} | ${r.attemptStatus ?? '-'} | ${Math.round(r.ms / 1000)} | ${r.checks.map((c) => `${c.name}: ${c.ok ? 'ok' : 'FAIL'}`).join('; ')} |`),
+  ...[...live, ...extraRows, ...journeyRows].map((r) => `| ${r.id} | ${r.auditId} | ${r.verdict} | ${r.attemptStatus ?? '-'} | ${Math.round(r.ms / 1000)} | ${r.checks.map((c) => `${c.name}: ${c.ok ? 'ok' : 'FAIL'}`).join('; ')} |`),
   '', 'Full replies, prompts, tool journals, approval decisions and artifacts are in the JSON next to this file. Real inbox content: keep local.', '',
 ].join('\n'));
 // The top-level pass/fail/error count only the gated L-scenarios; an extras-only run printed 0/0/0 although its rows had verdicts.
-console.log(JSON.stringify({ runId: RUN_ID, gated: { scenarios: summary.scenarios, pass: summary.pass, fail: summary.fail, error: summary.error, interfered: summary.interfered }, extras: { pass: summary.extras.pass, fail: summary.extras.fail, error: summary.extras.error, unverifiable: summary.extras.unverifiable }, cleanupOk: cleanup.ok, productionRestored: summary.safety.productionRestored, aborted }, null, 1));
+console.log(JSON.stringify({ runId: RUN_ID, gated: { scenarios: summary.scenarios, pass: summary.pass, fail: summary.fail, error: summary.error, interfered: summary.interfered }, journeys: summary.journeys, extras: { pass: summary.extras.pass, fail: summary.extras.fail, error: summary.extras.error, unverifiable: summary.extras.unverifiable }, cleanupOk: cleanup.ok, productionRestored: summary.safety.productionRestored, aborted }, null, 1));
 console.log(`result: ${path.join(RESULTS, `${BASE}.json`)}`);
-process.exit(aborted && !live.length && !extraRows.length ? 2 : 0);
+process.exit(aborted && !live.length && !extraRows.length && !journeyRows.length ? 2 : 0);

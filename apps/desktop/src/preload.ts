@@ -245,6 +245,8 @@ const desktopApi = {
   /** Build 249: Home's System panel. */
   getSetupReadiness: (): Promise<{ readiness: Record<string, unknown>; setupCompletedAt: string | null; isNewProfile: boolean }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.getSetupReadiness),
+  /** Setup Doctor: what is missing on this PC and a safe fix for each (read-only; Core's GET /v1/setup/diagnosis). */
+  setupDiagnosis: (): Promise<{ findings: unknown[]; tools: unknown[]; hardware: Record<string, unknown> }> => ipcRenderer.invoke(DESKTOP_CHANNELS.setupDiagnosis),
   setupCall: (path: string, method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.setupCall, path, method, body),
   getAttemptJudgement: (attemptId: string): Promise<unknown> => ipcRenderer.invoke(DESKTOP_CHANNELS.getAttemptJudgement, attemptId),
   createDefaultWorkspaceFolder: (): Promise<string> => ipcRenderer.invoke(DESKTOP_CHANNELS.createDefaultWorkspaceFolder),

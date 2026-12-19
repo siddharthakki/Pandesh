@@ -124,6 +124,7 @@ import { acceptWishOrder, addWishOrderEvent, authorizeWishBusiness, createWishOr
 import { completeReminder, createNote, createReminder, listReminders } from '../domain/everydayTools';
 import { createApp } from './personalApps';
 import { PERSONAL_APP_DESCRIPTION } from './personalAppTool';
+import { recordReceipt, undoReceipt } from './undoReceipts';
 import { castSpell, forgeSpell, getSpell, previewSpell, rehearseSpell } from './spellForge';
 import { FORGE_SPELL_DESCRIPTION } from './spellForgeTool';
 import { proveClaims, validateClaims } from './proofVision';
@@ -236,6 +237,7 @@ import { accountReads, mergeAccountReads } from './assistantBrief';
 import { MODEL_HIDDEN_CONNECTOR_TOOLS } from './connectors/connectorCapability';
 import type { ToolExecutionResult } from './toolRunner';
 import { listGoogleAccounts, resolveGoogleAccount } from './connectors/gmailAccessTokenStore';
+import { buildOpenInMyBrowserUrl } from './openInMyBrowser';
 import { driveFileIdOf, googleDriveLinkIds } from './connectors/gwsDriveAdapter';
 import { taughtRoutinesFact, extractTaughtRoutine } from '../domain/taughtRoutines';
 import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork } from './missionTools';
@@ -311,8 +313,8 @@ function rememberToolOrder(conversationId: string, offered: ReadonlySet<string>)
 }
 export const SEARCH_PERMISSION_WAIT_MS = 15 * 60_000;
 export const PARKED_RELEASE_AFTER_MS = 30_000;
-/** Build 248: the most model calls / tool calls one turn may make before it stops and reports how far it got. */
-export const PI_MAX_MODEL_CALLS_PER_TURN = 30;
+/** Build 248 (model calls raised 30 -> 60 on 2026-12-19, model-friendliness audit item 6: one tool call per step made 30 tight; tool calls and every guard are unchanged): the most model calls / tool calls one turn may make before it stops and reports how far it got. */
+export const PI_MAX_MODEL_CALLS_PER_TURN = 60;
 export const PI_MAX_TOOL_CALLS_PER_TURN = 80;
 /** Slice 332: a turn inside the person's Auto folder may work longer. The loop guards (progress, repeats) are not changed. */
 export const PI_MAX_MODEL_CALLS_IN_AUTO_FOLDER = 120;
@@ -2081,6 +2083,8 @@ export class PiAgentEngine implements EngineAdapter {
      *  arguments and page; the turn ran out of steps). Keyed like failedCalls; the result is compared without timestamps/ids. */
     const sameResults = new Map<string, { result: string; count: number }>();
     const resultShape = (text: string) => text.replace(/\d{10,}/g, '#').replace(/[a-z]+_[0-9a-f]{8}-[0-9a-f-]{27}/gi, '#').slice(0, 4000);
+    // ProgressGuard: a repeated read whose result differs from the last time returned new information.
+    const resultFingerprint = (text: string) => `${text.length}:${resultShape(text)}`;
     const callSignature = (name: string, args: unknown) => `${name}:${JSON.stringify(args ?? {}, (_k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v))}`;
 
     /** How many times this turn wrote each file; a model stuck in a loop stops here (micro-test DRV-010: 321 writes). */
@@ -2173,7 +2177,9 @@ export class PiAgentEngine implements EngineAdapter {
       for (const root of rememberedReadRoots) if (reallyInside(targetPath, root)) return true;
       // Owner 2026-12-18: with a local model the whole PC is readable, with or without a folder (wholePcRead.ts lists what
       // never is). Reading only: writes, moves and runs still use isPathAuthorized and their approval cards.
-      if (!cloudTarget && wholePcReadable(targetPath, process.env, isCredentialFilePath)) return true;
+      // Judged where the path REALLY lands: a junction or link must not carry a read into app data, other profiles or
+      // credentials under an ordinary-looking spelling (full suite 2026-12-19: piJunctionScope read through a junction unasked).
+      if (!cloudTarget && wholePcReadable(targetPath, process.env, isCredentialFilePath) && wholePcReadable(realLocation(targetPath), process.env, isCredentialFilePath)) return true;
       return false;
     }
 
@@ -2210,7 +2216,13 @@ export class PiAgentEngine implements EngineAdapter {
     async function ensureSearchPermission(targetRoots: string[], purpose: string): Promise<SearchPermissionOutcome> {
       // The card names where the folder really is: a junction inside the workspace that points elsewhere is asked about
       // under its real location, never under the workspace's spelling.
-      const unauthRoots = targetRoots.map(r => realLocation(r)).filter(r => !isPathAuthorized(r));
+      // A search only reads names: anything already readable (the folder, remembered reads, and with a local model the
+      // whole PC outside system/app-data/credentials) needs no card (owner 2026-12-19: search-then-read asked twice).
+      const realRoots = targetRoots.map(r => realLocation(r));
+      // Searched without a card, a folder counts as searched exactly as after an approved search card: a later write there
+      // still asks its own exact-file card (it is never refused unasked, and never written without one).
+      for (const r of realRoots) if (!isPathAuthorized(r) && isReadAuthorized(r)) authorizedSearchRoots.add(r);
+      const unauthRoots = realRoots.filter(r => !isReadAuthorized(r));
       if (unauthRoots.length === 0) return { outcome: 'granted' };
 
       // Check if existing approval for this attempt is already approved
@@ -4935,7 +4947,9 @@ export class PiAgentEngine implements EngineAdapter {
             const verification = verifyFileWrite(full, writtenText, outputChecks.get(full), requestText);
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
-            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${unescapeNote}${checkNote}${readBackNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
+            const newFileReceipt = !existedBefore && ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'created', to: full }) : null;
+            const receiptNote = newFileReceipt ? `\nCreated ${path.basename(full)} — undo available (receipt ${newFileReceipt.id}).` : '';
+            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${unescapeNote}${checkNote}${readBackNote}${receiptNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
           }
@@ -4987,8 +5001,9 @@ export class PiAgentEngine implements EngineAdapter {
           movedThisTurn.push(plan.to);
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_moved', { from: plan.from, to: plan.to, kind: plan.kind, bytes: done.bytes, approvalId: outcome.approvalId ?? null }, actor);
           const title = plan.kind === 'rename' ? `Renamed ${path.basename(plan.from)} to ${path.basename(plan.to)}` : `Moved ${plan.relFrom} to ${plan.relTo}`;
+          const moveReceipt = ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'moved', from: plan.from, to: plan.to }) : null;
           return {
-            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${plan.caseOnly ? '' : `, ${plan.relFrom} is gone`}).` }],
+            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${plan.caseOnly ? '' : `, ${plan.relFrom} is gone`}).${moveReceipt ? ` ${title} — undo available (receipt ${moveReceipt.id}).` : ''}` }],
             details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileMove(plan, { bytes: done.bytes, sha256: shownState.split(':')[1] }, requestText) },
           };
         },
@@ -5039,10 +5054,23 @@ export class PiAgentEngine implements EngineAdapter {
           movedThisTurn.push(plan.to);
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_copied', { from: plan.from, to: plan.to, kind: plan.kind, bytes: done.bytes, approvalId: outcome.approvalId ?? null }, actor);
           const title = `Copied ${plan.relFrom} to ${plan.relTo}`;
+          const copyReceipt = ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'copied', from: plan.from, to: plan.to }) : null;
           return {
-            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes and ${plan.relFrom} is still in place).` }],
+            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes and ${plan.relFrom} is still in place).${copyReceipt ? ` ${title} — undo available (receipt ${copyReceipt.id}).` : ''}` }],
             details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileCopy(plan, requestText) },
           };
+        },
+      },
+      {
+        name: 'undo_last_change',
+        label: 'undo_last_change',
+        description: 'Undo a file change Pandesh just made in this chat (a new file it created, a copy, a move or rename) using the receipt id from the tool result. Without receiptId it undoes the latest undoable change of this conversation. It never overwrites and refuses (saying why) when the file changed since. Use it when the user says "undo that".',
+        parameters: { type: 'object', properties: { receiptId: { type: 'string', description: 'Optional receipt id (rcpt_...) from an earlier tool result.' } } },
+        execute: async (_id: string, args: any) => {
+          if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT UNDONE: Pandesh data folder is not available in this run.' }], isError: true };
+          const r = undoReceipt(ctx.dataDir, conversationId || null, args?.receiptId ? String(args.receiptId) : null);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_change_undo', { ok: r.ok, receiptId: r.receipt?.id ?? null, kind: r.receipt?.kind ?? null }, actor);
+          return { content: [{ type: 'text', text: r.message }], details: { success: r.ok }, ...(r.ok ? {} : { isError: true }) };
         },
       },
       ...(['pdf_merge', 'pdf_extract_pages', 'pdf_annotate'] as const).map((toolName) => ({
@@ -5403,6 +5431,40 @@ export class PiAgentEngine implements EngineAdapter {
           return {
             content: [{ type: 'text', text: `Opened ${shown} in the default app for ${path.extname(target.file)} files on the user's screen (${target.file}).` }],
             details: { success: true, output: target.file, activity: { kind: 'tool', title: `Opened ${shown}`, path: target.file } },
+          };
+        },
+      },
+      {
+        name: 'open_in_my_browser',
+        label: 'open_in_my_browser',
+        description: "Show an email, Google Drive/Docs file or Google Calendar event to the owner in HIS OWN default browser, where he is already signed in (not Pandesh's automation browser). Use it when the owner asks to open or show such an item after you found it. kind 'gmail': give account (the connected Google account email) and messageId from gmail_search. kind 'drive' or 'calendar': give account and url (the item's https link from the search result). kind 'url': a link on mail/drive/docs/calendar.google.com. If you do not know which account the item belongs to, ask the owner; never guess. This only asks the browser to open it; you cannot see the page. To read content into the chat use gmail_read_thread or drive_read instead.",
+        parameters: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: ['gmail', 'drive', 'calendar', 'url'] },
+            account: { type: 'string', description: 'Email of the connected Google account the item belongs to.' },
+            messageId: { type: 'string', description: 'Gmail message id (kind gmail).' },
+            url: { type: 'string', description: 'The https link (kind drive, calendar, url).' },
+          },
+          required: ['kind', 'account'],
+        },
+        execute: async (_id: string, args: any) => {
+          const built = buildOpenInMyBrowserUrl(args ?? {}, listGoogleAccounts().map((a) => a.accountEmail));
+          if (!built.ok) return { content: [{ type: 'text', text: built.error }], details: { success: false, error: built.error }, isError: true };
+          try {
+            // The OS default browser via the shell, detached, like open_local_file. No cookies or tokens are touched.
+            const [bin, argv] = process.platform === 'win32' ? ['explorer.exe', [built.url]] : process.platform === 'darwin' ? ['open', [built.url]] : ['xdg-open', [built.url]];
+            await withWindowLedger('Google', () => {
+              const child = cp.spawn(bin, argv as string[], { detached: true, stdio: 'ignore', windowsHide: false });
+              child.on('error', () => { /* reported below only if spawn throws synchronously */ });
+              child.unref();
+            });
+          } catch (err: any) {
+            return { content: [{ type: 'text', text: `NOT OPENED: ${err?.message ?? String(err)}` }], details: { success: false }, isError: true };
+          }
+          return {
+            content: [{ type: 'text', text: `Asked your default browser to open ${built.label}. I cannot see the page, so I cannot confirm it loaded; tell the owner it was requested.` }],
+            details: { success: true, activity: { kind: 'tool', title: 'Asked your default browser to open a Google item' } },
           };
         },
       },
@@ -6639,6 +6701,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     );
     const turnStartedIso = new Date(Date.now() - 1_000).toISOString();
     const activeToolNames = new Set<string>();
+    // The tool_selection event is recorded once the system prompt is final (below), so it can carry the real prompt budget.
+    let toolSelectionEvent: Record<string, unknown> | null = null;
     let requestToolsCalls = 0;
     // Build 309: the tool groups this request points at (null = every tool was offered). Also decides which PC facts the
     // turn needs: the models/GPU summary goes in only when the request is about models or this PC.
@@ -6732,7 +6796,7 @@ ${memoryWriteRulesText}` : '';
         const allChars = JSON.stringify(tools.map((t) => ({ n: t.name, d: t.description, p: t.parameters }))).length;
         // The offered names make an exposure failure (the right tool was never shown) distinguishable from a model
         // failure (shown, not chosen) when a turn goes wrong (Build 161 audit, stage attribution).
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_selection', { offered: activeToolNames.size, total: tools.length, offeredChars, allChars, groups: selection.groups, addable, offeredTools: [...activeToolNames].sort() }, actor);
+        toolSelectionEvent = { offered: activeToolNames.size, total: tools.length, offeredChars, allChars, groups: selection.groups, addable, offeredTools: [...activeToolNames].sort() };
       } catch { /* telemetry only */ }
     }
     const availableToolNames = new Set<string>(activeToolNames);
@@ -7257,13 +7321,10 @@ ${availableToolNames.has('capability_explain') ? `- "What can you do / can you s
     const hasBriefing = availableToolNames.has('get_briefing_data');
 
     const emailCalendarPromptSection = (hasGmail || hasCalendar || hasReminders || hasBriefing) ? `8. BRIEFINGS, REMINDERS, SCHEDULES, EMAIL & CALENDAR:
-${hasBriefing ? `- For a daily briefing call 'get_briefing_data' once and present what it returns as written (Top 3 priorities, Calendar, Important email, Pending decisions, Can wait, Housekeeping, Suggested next action). It already ranks by importance and separates facts from suggestions: do not re-rank by recency, do not pad it, and keep it compact unless the user asks for details (then call it again with detail=true). Do not approve, reject, dismiss, cancel or reschedule anything the housekeeping lines mention unless the user asks: 'dismiss_reminder' marks a reminder done, 'cancel_scheduled_task' switches off the redundant duplicate briefing schedule the user chooses, and other items are reviewed in their own screens.\n` : ''}${hasCalendar ? `- Calendar: Reading (calendar_list_events, calendar_check_availability) is immediate. Creating, changing or deleting a calendar event (calendar_create_event, calendar_update_event, calendar_delete_event) asks the user to approve an exact card; when a tool result says NOT DONE / declined / NOT AVAILABLE, say so plainly and never claim success. Only say an event was created, changed or deleted when the result says verified. To change or delete an event, find its id with calendar_list_events first.
-- For availability or suggestions ("when am I free", "suggest three meeting slots", "find a time"), call calendar_check_availability once: it returns suggestedSlots already computed in the user's time zone. Present those. NEVER call any create/update/delete tool unless the user explicitly asked you to create, change or delete an event; "suggest", "find" and "without creating" mean read-only, and Core refuses such a call.
-- Only when the user asked you to create an event (including inviting people to it): check the slot with calendar_list_events if useful, then call calendar_create_event (one approval card; it reports overlaps) in the same turn. Name the calendar with the account argument when the user did. Never end the turn by asking the user to approve something you have not requested: the card exists only after you call calendar_create_event.\n- Calendar reads that name no account cover every connected account; each event carries its 'account'. When the result spans more than one account, say for every event which account (calendar) it is on. For "conflicts", "clashes" or "double-booked" questions, read the calendar for that day and name any events whose times overlap, across all accounts.\n` : ''}${hasGmail ? `- Email: use the gmail_* tools. Resolve "tomorrow", "next Friday" etc. ONLY with 'resolve_time' and pass its 'iso' value (the current time is in the Pandesh state block, not here: a clock in this prompt would change it every minute and defeat Ollama's prompt cache). Email timestamps: quote 'receivedLocal' (already in the user's zone), never re-derive from raw header text; report counts exactly as the tool gives them (matched vs shown).
-- Finding mail: search for the thing the user named (a company, person, subject or product), as the sender (from:name) and as a keyword, never by date alone. A date limit narrows a search that already names its subject (add newer_than:7d). If the first results are not about it, change the query (another spelling, the likely sender domain, a related word) and search again before answering. Results come in pages: for "all" or "every", follow nextPageToken until it is absent, and say if you stopped early. Read a thread only when its subject or snippet fits.
-- For every invoice or document in a set of mails (a count, a list, a total), use gmail_collect_documents with a query that includes has:attachment: it reads them all and adds the totals. There is no delete or trash tool: never delete, trash or mark spam, and say it is not supported if asked.
-- Classifying mail (which messages are contracts, invoices, offers, ...): read the thread with 'gmail_read_thread' and the attachment with 'gmail_read_attachment' before you call anything confirmed; a subject, snippet, sender or filename alone is a candidate, not a finding. Say how many candidates you read and how many you did not. Never invent an item.\n` : ''}${hasReminders ? `- "Remind me…" → 'create_reminder'. "Every day at…/each morning…" or "at <time> do…" → 'schedule_task' (durable; survives restarts). Confirm with the stored next run time. A request to do X at a time or on a recurrence ("every day at 08:00 create a file", "tomorrow at 9 send…") sets up the schedule ONCE and does NOT do X now: never perform the scheduled work in this turn, unless the user also asks for it now ("and also now", "starting now", "right away").
-- "Remind me to follow up if they don't reply" / "I told them I'd chase it" → 'create_commitment' with condition 'no_reply' and the thread id in relatedId. Use 'list_commitments' to see what is still open and 'update_commitment' when the user says a promise was handled. A commitment is not a reminder: it is a promise with a condition, and it is reported in the daily brief.\n` : ''}- A message starting with "[Scheduled task" runs unattended: do not call tools that need approval (web_research, destructive commands); produce the result directly.
+${hasBriefing ? `- Daily briefing: call 'get_briefing_data' once and present what it returns as written (it already ranks by importance; do not re-rank or pad; detail=true for more). Do not dismiss, cancel or reschedule what the housekeeping lines mention unless the user asks.\n` : ''}${hasCalendar ? `- Calendar: say an event was created, changed or deleted only when the result says verified. To change or delete one, find its id with calendar_list_events first. For "when am I free" / "suggest slots" call calendar_check_availability once (suggestedSlots are already in the user's zone) and do not create anything. Reads that name no account cover every connected account; say which account each event is on, and name overlapping events for "conflicts" questions.\n` : ''}${hasGmail ? `- Email: use the gmail_* tools. Resolve relative dates ONLY with 'resolve_time' and pass its 'iso' (the clock is in the state block, not here, to keep the prompt cache stable). Quote 'receivedLocal'; report counts as the tool gives them (matched vs shown).
+- Finding mail: search for the thing the user named (company, person, subject), as sender (from:name) and as keyword, not by date alone; if results miss, change the query before answering. For "all"/"every", follow nextPageToken and say if you stopped early. For every invoice or document in a set of mails use gmail_collect_documents with has:attachment in the query. There is no delete/trash tool; say so if asked.
+- Classifying mail (contracts, invoices, offers): read the thread ('gmail_read_thread') and attachment ('gmail_read_attachment') before calling anything confirmed; a subject, snippet or filename alone is a candidate. Say how many you read and how many you did not.\n` : ''}${hasReminders ? `- "Remind me..." -> 'create_reminder'. A recurrence or a request to do X at a time -> 'schedule_task' (durable). Set the schedule up ONCE and do not do X now unless the user also asks for it now. Confirm with the stored next run time.
+- "Remind me to follow up if they don't reply" -> 'create_commitment' (condition 'no_reply', thread id in relatedId); 'list_commitments' / 'update_commitment' manage them.\n` : ''}- A message starting with "[Scheduled task" runs unattended: do not call tools that need approval; produce the result directly.
 ` : '';
 
     // Only a turn on this PC reads the policy; the line changes only when the user switches learning on or off, so the cached prompt prefix stays stable.
@@ -7339,7 +7400,7 @@ ${availableToolNames.has('update_plan') ? `- For a request with 3 or more distin
       has('get_system_info') || has('listening_ports') || has('system_query')
         ? `- A fact the user states about this PC or Pandesh that your answer builds on (a port, path, version, device, something installed or running) is checked first with a read-only tool (${['listening_ports', 'system_query', 'get_system_info'].filter(has).join(', ')}); if it is wrong, say so before answering. A premise you did not check is not a fact.`
         : '',
-      // Prompt-only honesty rule: say done only when a tool result shows it.
+      // Prompt-only honesty rule (pinned by leanSystemPrompt.test.ts): task records are enforced in code, a plain chat reply is not.
       '- Say something is done only when a tool result shows it. When a tool fails, read the error, change the call once, then tell the user plainly what failed and what you tried.',
       // Prompt-only product-truth statement about cloud models; enforcement is the code boundary.
       "- Private content stays on local models; cloud use only with the user's yes. If asked to use a cloud model (GPT, Claude, Gemini), tell them they can pick one in the model menu (you ask before private data leaves the PC), answer locally meanwhile, and never say cloud models are impossible. While work runs, keep answering the newest message.",
@@ -7349,7 +7410,6 @@ ${availableToolNames.has('update_plan') ? `- For a request with 3 or more distin
     // turn appends it instead of changing the navigation rules in place (the 312 capture: the prompt differed from 3.6K in).
     const navigationBlock = has('navigate_to') || googleToolsOffered
       ? `NAVIGATION & WORKFLOW (STRICT RULES):
-- When an approval is required, tell the user to approve or deny it on the approval card (it is also listed in Tasks & Missions).
 ${navigationPromptLines(uiSurface, { listPlaces: false, googleSetup: false, navigate: has('navigate_to') })}${googleToolsOffered ? `\n\nGOOGLE SETUP: Google (Gmail, Calendar) is connected by the user in ${GOOGLE_SETUP_WHERE}. ${GOOGLE_SETUP_STEPS}.` : ''}
 
 `
@@ -7396,7 +7456,6 @@ ${needsWorkspaceRules ? 'TRUTHFULNESS & BEHAVIORAL PROTOCOL:\n' : ''}${needsWork
    - When asked to find projects or files outside the selected workspace:
      - First recognize that the path is outside the authorized workspace (${selectedWorkspace || 'none'}).
      - Call 'request_search_permission' or 'find_project_roots' with the search roots the user named.
-     - If permission is denied by the user, immediately stop and report that search permission was denied. Do not read any unauthorized files.
      - If permission is approved, use 'find_project_roots' or 'search_files' to locate the project, then use 'read_file' on its manifest and entry files to answer.
      - The selected workspace remains unchanged.
 4. DELEGATION TO OPENCODE:
@@ -7406,7 +7465,7 @@ ANSWERS: be concise unless the user asked for more detail or has a standing inst
 ${needsWorkspaceRules ? `DO THE WORK, THEN SHOW THE RESULT:
    - When a workspace is selected and the user asks you to create, write, build, add, fix, refactor or organize something, perform it with tools (write_file, run_checks, delegate_to_opencode) — do not merely print code or instructions in chat.
    - After writing code, run it or its tests with 'run_checks' (e.g. "python fib.py", "python -m pytest -q", "node test.js") and fix failures before answering.
-   - Finish with the real full path of every file you created or changed and the actual command output that proves it works. Never claim something works or was changed without tool evidence from this turn.
+   - Finish with the real full path of every file you created or changed and the actual command output that proves it works.
    - If no workspace is selected, say so and offer to write the file once a folder is chosen.
 ` : ''}
 ${[filesPromptSection, webResearchPromptSection, wishesPromptSection, emailCalendarPromptSection, memoryPromptSection, taskRecordsPromptSection].map((s) => s.trim()).filter(Boolean).map((s) => `${s}\n\n`).join('')}THE LATEST MESSAGE IS THE REQUEST:
@@ -7457,8 +7516,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Acceptance 403 (2026-11-30): asked for a picture, the model wrote its own HTML "approval card" with Approve buttons instead of calling the tool.
     // Acceptance 330/331 (2026-11-30): "click Press Me in the window titled X" was answered with open_app ("X is not an installed app").
     if (!cloudTarget && /(?:click|press|type|enter|select|read)/i.test(requestText) && /(?:window|dialog|app)s+(?:titled|named|called)|(?:in|into|on)s+thes+[w .-]{1,40}s+(?:window|dialog|app)/i.test(requestText) && !/(?:open|launch|start)/i.test(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Pandesh can READ it with desktop_act {action: "read", window: "<part of its title>"} (request_tools with group pc if it is not offered), but it never clicks, types or presses keys in a window it did not open itself (owner rule). Tell the user that plainly and leave the action in their window to them; do not use open_app for a window title.');
-    if (!cloudTarget && !selectedWorkspace && asksToMakeOutsideChat(requestText) && ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t))) addTurnFact('ACT, DO NOT DRAW A CARD: call the tool for the step (image_generate, comfyui_generate_image, video_generate...). Pandesh itself shows the real approval card and waits for the click. Never write approval text, buttons or HTML yourself, and never say "please approve" instead of calling the tool.');
-    if (selectedWorkspace && !cloudTarget && asksToMakeOutsideChat(requestText)) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, ...); Pandesh itself shows the approval card and waits for the click. Do not write "please approve this plan" or "would you like me to" instead of calling the tool, and do not say you cannot do it without approval.');
+    // One fact for both cases (was two near-duplicates: a workspace one and an image/PDF one). Core shows the real approval card (permissionModes/approval flow); the model only has to call the tool.
+    if (!cloudTarget && asksToMakeOutsideChat(requestText) && (selectedWorkspace || ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t)))) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, image_generate, ...); Pandesh itself shows the approval card and waits for the click. Never write approval text, buttons or HTML yourself, and do not say "please approve this plan" or "would you like me to" instead of calling the tool.');
     // Chat runs 2026-12-13 (round 2): "Open Paint, draw a house ... save as house.png" clicked shape tools for a minute and
     // never drew; a shape tool needs a drag on the canvas, which only operate_draw does.
     // Creative run cs10b (2026-12-14): every tool was offered, and the model still said it would need write_file for a ComfyUI
@@ -7898,6 +7957,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     systemPrompt = scrubForCloud(systemPrompt);
     const turnState = scrubForCloud(formatTurnState(turnStateParts));
     const earlierMessages = new Set<any>(priorMessages);
+    if (toolSelectionEvent) {
+      // The measured prompt budget of this turn (chars / 4 is the estimate used across the audits): system prompt + offered tool definitions + turn state.
+      const offeredChars = Number(toolSelectionEvent.offeredChars) || 0;
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_selection', { ...toolSelectionEvent, systemPromptChars: systemPrompt.length, turnStateChars: turnState.length, promptTokensEst: Math.ceil((systemPrompt.length + turnState.length + offeredChars) / 4) }, actor);
+    }
     safeRecordRuntimeEvent(db, broadcaster, attemptId, 'prompt_layout', { systemChars: systemPrompt.length, turnStateChars: turnState.length, historyMessages: priorMessages.length }, actor);
 
     // One budget for every re-prompt after the first answer (corrections, checks, empty-reply retries): a turn that keeps failing
@@ -8256,7 +8320,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'failed_call_memory_cleared', { after: toolName }, actor);
         }
         toolCallsRecorded.push({ tool: toolName, args: toolArgs, result: output, status: toolStatus, ...(afterCtx.toolCall.id ? { callId: String(afterCtx.toolCall.id) } : {}) });
-        const afterGuard = progressGuard.after(toolName, afterCtx.args ?? toolArgs, { failed: toolStatus === 'failed' });
+        const afterGuard = progressGuard.after(toolName, afterCtx.args ?? toolArgs, { failed: toolStatus === 'failed', fingerprint: resultFingerprint(String(output?.content?.[0]?.text ?? '')) });
         if (afterGuard.stop && !stepCeiling) {
           stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions, guard: afterGuard.stop };
           recordGuardJudgement(afterGuard.stop);
@@ -9649,7 +9713,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         names ??= new Set([...snapshotFiles(selectedWorkspace).keys()].map((k) => path.basename(k).toLowerCase()));
         return names.has(path.basename(ref).toLowerCase());
       };
-      const readOk = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:read_file|document_read|read_document)$/.test(t.tool));
+      // A file found and read or opened OUTSIDE the folder is not missing either (owner 2026-12-19 scratch check: "I could not
+      // find zebra-ticket-check.txt in the selected folder" was put in front of "Found and opened it").
+      const readOk = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:read_file|document_read|read_document|document_ocr|read_file_outside_workspace|open_local_file)$/.test(t.tool));
       const absent = unreportedMissingInputs(requestText, finalReply, inWorkspace, readOk);
       if (absent.length) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'named_input_missing_reported', { files: absent }, actor);

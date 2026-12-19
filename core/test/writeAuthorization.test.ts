@@ -281,7 +281,8 @@ describe('folder search permission is read-only', () => {
       write(path.join(outside, 'notes.md'), '# notes\n'),
     ];
     const { attemptId } = await turn('Find my notes and save a summary');
-    expect(asked).toEqual(['request_search_permission', 'write_file']);
+    // Owner 2026-12-19 (reads never ask): searching an ordinary folder with a local model needs no card; the write still does.
+    expect(asked).toEqual(['write_file']);
     expect(fs.existsSync(path.join(outside, 'notes.md'))).toBe(false);
     expect(writeEvents(attemptId).at(-1)).toMatchObject({ type: 'file_write_refused', reason: 'the user declined this write' });
   }, 60_000);
@@ -436,7 +437,7 @@ describe('an approval for a file that changed while its card was open (micro-tes
       write(target, '# Report v2\n'),
     ];
     const { attemptId } = await turn('Update the report in that folder', { workspace: null });
-    expect(asked).toEqual(['request_search_permission', 'write_file']);
+    expect(asked).toEqual(['write_file']); // no search card for an ordinary folder with a local model (owner 2026-12-19)
     expect(fs.readFileSync(target, 'utf8')).toBe('# Report, edited meanwhile\n');
     expect(writeEvents(attemptId).at(-1)).toMatchObject({ type: 'file_write_refused', reason: 'the file changed while the approval card was open' });
   }, 60_000);
@@ -504,7 +505,7 @@ describe('delegation cannot route around write approval', () => {
       { tool: { name: 'delegate_to_opencode', args: { objective: 'edit', workspacePath: outside } } },
     ];
     await turn('Delegate there');
-    expect(asked).toEqual(['request_search_permission']);
+    expect(asked).toEqual([]); // the search needs no card (owner 2026-12-19); the delegation is refused without one
   }, 60_000);
 });
 

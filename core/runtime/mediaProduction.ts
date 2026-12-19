@@ -9,6 +9,7 @@
  *   5. FFprobe and a frame grab verify the result independently: codec, resolution, duration, a real frame, SHA-256.
  * The deliverable is reported with every tool that ran and what it proved.
  */
+import { engineAwareChat } from './inference/engineChat';
 import { execFile } from 'node:child_process';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import * as crypto from 'node:crypto';
@@ -92,7 +93,7 @@ export function cleanCaption(raw: string): string {
 
 async function captionWithVision(model: string, thumbJpeg: Buffer, brief: string, ollamaUrl: string): Promise<string | null> {
   try {
-    const res = await fetch(`${ollamaUrl.replace(/\/$/, '')}/api/chat`, {
+    const res = await engineAwareChat(fetch, `${ollamaUrl.replace(/\/$/, '')}/api/chat`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(90_000),
       body: JSON.stringify({
         model, stream: false, think: false, options: { temperature: 0.4, num_predict: 40, num_ctx: 4096 },

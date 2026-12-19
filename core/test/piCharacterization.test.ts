@@ -75,13 +75,13 @@ describe('(b) the model keeps reading files: no write, no answer', () => {
     return { cap, t };
   };
 
-  it('CURRENT: endless reading of NEW files is bounded only by the hard ceiling (30 model calls); judged with a guard cause, not success', async () => {
+  it('CURRENT: endless reading of NEW files is bounded only by the hard ceiling (60 model calls since the 2026-12-19 audit change); judged with a guard cause, not success', async () => {
     const { cap, t } = await runDistinct();
-    expect(t.modelCalls).toHaveLength(30);
+    expect(t.modelCalls).toHaveLength(60);
     expect(cap.callsTo('fake_read').length).toBeGreaterThanOrEqual(25);
     expect(eventTypes(t).has('step_ceiling_reached')).toBe(true);
     expect(eventTypes(t).has('progress_guard_stopped')).toBe(false);
-    expect(t.reply).toMatch(/NOT done: it reached the limit for one turn \(30 model steps/);
+    expect(t.reply).toMatch(/NOT done: it reached the limit for one turn \(60 model steps/);
     expect(t.status).toBe('completed');
     expect(t.outcome).toMatchObject({ passed: false, state: 'failed', cause: 'progress_guard_step_ceiling' });
   }, 120_000);
@@ -191,11 +191,11 @@ describe('(c) the same shell-like command repeated (LU #334 shape)', () => {
 });
 
 describe('(d) ceilings and the unknown-tool streak', () => {
-  it('CURRENT: 30 model calls end a turn that asks for one tool at a time (29 tools ran)', async () => {
+  it('CURRENT: 60 model calls end a turn that asks for one tool at a time (59 tools ran; raised from 30 on 2026-12-19)', async () => {
     const cap = fakeCapability([{ name: 'fake_read', risk: 'read_only' }]);
     h = await createPiHarness({ capabilities: [cap], script: steps((n) => ({ tool: { name: 'fake_read', args: { path: `g${n}` } } }), 200) });
     const t = await withExplorationLimit(1000, () => h!.run('Read every file in the project folder and summarize it please'));
-    expect(t.modelCalls).toHaveLength(30);
+    expect(t.modelCalls).toHaveLength(60);
     expect(eventTypes(t).has('step_ceiling_reached')).toBe(true);
     expect(eventTypes(t).has('tool_refused_step_ceiling')).toBe(true);
   }, 120_000);
