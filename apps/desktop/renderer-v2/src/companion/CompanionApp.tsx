@@ -172,6 +172,8 @@ export function CompanionApp() {
   // this page sees only sets the baseline, so a reload never replays an old one.
   const seen = useRef<{ cue: number; notice: number } | null>(null);
   const [noticeText, setNoticeText] = useState('');
+  // Roadmap R11: the last host notice the page actually saw (nonce-gated), so a tap can react to it.
+  const noticeCtx = useRef<{ text: string; at: number } | null>(null);
   useEffect(() => {
     if (!view) return;
     const now = { cue: view.cue?.nonce ?? 0, notice: view.notice?.nonce ?? 0 };
@@ -181,6 +183,7 @@ export function CompanionApp() {
     if (now.cue !== before.cue && view.cue?.name) playWand(view.cue.name);
     if (now.notice !== before.notice && view.notice?.text) {
       setNoticeText(view.notice.text);
+      noticeCtx.current = { text: view.notice.text, at: Date.now() };
       window.setTimeout(() => setNoticeText((t) => (t === view.notice?.text ? '' : t)), 4000);
     }
   }, [view?.cue?.nonce, view?.notice?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -270,7 +273,7 @@ export function CompanionApp() {
   const sayTap = async () => {
     const now = Date.now();
     if (view?.muted || view?.tapVoice === false || now - lastTapAt.current < TAP_COOLDOWN_MS || tapAudio.current) return;
-    const line = tapLine(mode, lastLine.current);
+    const line = tapLine(mode, lastLine.current, Math.random, noticeCtx.current ? { notice: noticeCtx.current.text, noticeAt: noticeCtx.current.at } : undefined);
     if (!line || !speech.speakText) return;
     lastTapAt.current = now; lastLine.current = line;
     let made = false;

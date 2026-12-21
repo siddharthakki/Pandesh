@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TAP_LINES, reduceVoice, tapLine, type VoiceReports } from '../renderer-v2/src/avatar/companionModel';
+import { TAP_CONTEXT_LINES, TAP_LINES, NOTICE_TAP_WINDOW_MS, reduceVoice, tapLine, type VoiceReports } from '../renderer-v2/src/avatar/companionModel';
 import { parseCompanionSettings } from '../src/host/companionStore';
 
 // A stand-in for Electron: one fake window that records what the host did to it.
@@ -159,5 +159,25 @@ describe('desktop panda: voice reports and tap reactions', () => {
     expect(TAP_LINES.waiting).toContain(tapLine('waiting', null));
     expect(tapLine('listening', null)).toBeNull();
     expect(tapLine('speaking', null)).toBeNull();
+  });
+
+  it('tapLine reacts to a fresh host notice (R11), then falls back to the mode lines', () => {
+    const fresh = { notice: 'Select some files or text first', noticeAt: 1_000, now: 2_000 };
+    const line = tapLine('idle', null, () => 0, fresh);
+    expect(TAP_CONTEXT_LINES).toContain(line);
+    // no repeat back to back even inside the context window
+    const again = tapLine('idle', line, () => 0.5, { ...fresh, now: 3_000 });
+    expect(TAP_CONTEXT_LINES).toContain(again);
+    expect(again).not.toBe(line);
+    // outside the window the tap is an ordinary mode line again
+    const stale = tapLine('idle', null, () => 0, { notice: 'x', noticeAt: 0, now: NOTICE_TAP_WINDOW_MS });
+    expect(TAP_LINES.idle).toContain(stale);
+    // no context at all: unchanged behaviour
+    expect(TAP_LINES.idle).toContain(tapLine('idle', null, () => 0));
+    // within the window the most recent host event shapes the tap, even while waiting
+    expect(TAP_CONTEXT_LINES).toContain(tapLine('waiting', null, () => 0, fresh));
+    // never over a mic or mid-reply, context or not
+    expect(tapLine('listening', null, () => 0, fresh)).toBeNull();
+    expect(tapLine('speaking', null, () => 0, fresh)).toBeNull();
   });
 });

@@ -153,8 +153,37 @@ export const TAP_LINES = {
 } as const;
 export const TAP_COOLDOWN_MS = 1500;
 
-export function tapLine(mode: CompanionMode, last: string | null, random: () => number = Math.random): string | null {
+/**
+ * Roadmap R11: how long (ms) after the host's last notice a tap still reacts to it. The host pushes short lines
+ * through the existing view.notice + nonce plumbing (wand results today); a tap within the window acknowledges
+ * that moment instead of reciting a generic mode line. After the window the tap falls back to the mode lines.
+ */
+export const NOTICE_TAP_WINDOW_MS = 90_000;
+
+/** Tap reactions for a fresh host notice: acknowledges the moment, never repeats the notice itself. */
+export const TAP_CONTEXT_LINES = [
+  'That little line I showed you — still fresh, and I am still here.',
+  'You tapped right after I had something to say. It was short, I promise.',
+  'Fresh from me a moment ago — want me to say it again?',
+] as const;
+
+export interface TapContext {
+  /** The host's most recent notice text, if the page has seen one this session. */
+  notice?: string | null;
+  /** When the page received it (Date.now()). */
+  noticeAt?: number;
+  /** The tap moment (Date.now()); defaults to Date.now() — injectable for tests. */
+  now?: number;
+}
+
+export function tapLine(mode: CompanionMode, last: string | null, random: () => number = Math.random, context?: TapContext): string | null {
   if (mode === 'listening' || mode === 'speaking') return null;
+  const now = context?.now ?? Date.now();
+  const noticeAt = context?.noticeAt ?? 0;
+  if (context?.notice && now - noticeAt < NOTICE_TAP_WINDOW_MS) {
+    const choices = TAP_CONTEXT_LINES.filter((l) => l !== last);
+    return choices[Math.min(choices.length - 1, Math.floor(random() * choices.length))] ?? TAP_CONTEXT_LINES[0];
+  }
   const lines: readonly string[] = mode === 'waiting' ? TAP_LINES.waiting : mode === 'thinking' || mode === 'working' ? TAP_LINES.busy : TAP_LINES.idle;
   const choices = lines.filter((l) => l !== last);
   return choices[Math.min(choices.length - 1, Math.floor(random() * choices.length))] ?? null;
