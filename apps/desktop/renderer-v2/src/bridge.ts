@@ -431,6 +431,8 @@ export interface CompanionView {
   size?: 'small' | 'normal' | 'large';
   /** Spoken reactions to taps (roadmap R8): on unless the owner turns it off; separate from `muted`. */
   tapVoice?: boolean;
+  /** Focus / "do not disturb" (roadmap R12): the host suppresses spontaneous attention while a focus reason is active. */
+  focusDnd?: boolean; focusActive?: boolean;
   layout: { window: { x: number; y: number; width: number; height: number }; panda: { x: number; y: number }; panel: { x: number; y: number; width: number; height: number } | null; side: 'left' | 'right' | null } | null;
 }
 

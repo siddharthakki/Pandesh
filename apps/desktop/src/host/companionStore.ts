@@ -21,6 +21,12 @@ export interface CompanionSettings {
   size?: PandaSize;
   /** Spoken reactions to taps (roadmap R8): off when the owner turns it off; on by default. Separate from full mute. */
   tapVoice?: boolean;
+  /** Focus / "do not disturb" (roadmap R12): spontaneous attention (chime, spontaneous notices/cues) is suppressed while a focus reason is active. */
+  focusDnd?: boolean;
+  /** Focus/DND (roadmap R12): minutes without input before DND kicks in; 0 or unset = idle detection never triggers. */
+  focusIdleMinutes?: number;
+  /** Focus/DND (roadmap R12): also suppress while the owner watches a fullscreen app. */
+  focusFullscreen?: boolean;
 }
 
 const FILE = 'companion.json';
@@ -37,6 +43,11 @@ export function parseCompanionSettings(raw: unknown): CompanionSettings {
   if (typeof r.chime === 'boolean') out.chime = r.chime;
   if (r.size === 'small' || r.size === 'normal' || r.size === 'large') out.size = r.size;
   if (typeof r.tapVoice === 'boolean') out.tapVoice = r.tapVoice;
+  if (typeof r.focusDnd === 'boolean') out.focusDnd = r.focusDnd;
+  if (typeof r.focusIdleMinutes === 'number' && Number.isFinite(r.focusIdleMinutes)) {
+    out.focusIdleMinutes = Math.min(240, Math.max(0, Math.round(r.focusIdleMinutes)));
+  }
+  if (typeof r.focusFullscreen === 'boolean') out.focusFullscreen = r.focusFullscreen;
   const pin = r.pin as Record<string, unknown> | undefined;
   if (pin && finite(pin.x) && finite(pin.y)) out.pin = { x: Math.round(pin.x), y: Math.round(pin.y) };
   return out;

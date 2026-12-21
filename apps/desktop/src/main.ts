@@ -50,6 +50,7 @@ import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
 import { trustedIpcSender } from './host/ipcSenderGuard';
 import { hasCompanionAvatar, listAvatars, readAvatar, readPortrait } from './host/avatarLibrary';
 import { DesktopCompanion } from './host/companionWindow';
+import { createFocusMonitor, windowsFocusProbe, type FocusMonitor } from './host/companionFocus';
 import { DesktopObserver } from './host/observer';
 import { CapsuleWindows } from './host/capsuleWindows';
 import { CAPSULE_APP_ID, CAPSULE_CONVERSATION_ID } from './host/capsuleStore';
@@ -296,6 +297,8 @@ let window: BrowserWindow | undefined;
 let tray: JarvisTrayController | undefined;
 /** The desktop panda (#21): its own transparent window beside the owner's work (host/companionWindow.ts). */
 let companion: DesktopCompanion | undefined;
+/** Focus/DND (roadmap R12): polls idle time and the foreground window, feeding the companion's suppression state. */
+let focusMonitor: FocusMonitor | undefined;
 /** Pandesh Sees (owner 2026-12-18): the local desktop observer; paused and wiped from its "What I see" panel. */
 let observer: DesktopObserver | undefined;
 /** Task Capsules: floating chat windows, one per conversation (host/capsuleWindows.ts). */
@@ -667,6 +670,7 @@ async function shutdownAndQuit(intent: CoreShutdownIntent = 'unknown'): Promise<
   }
 
   // 5. Close all BrowserWindows
+  try { focusMonitor?.stop(); focusMonitor = undefined; } catch {}
   try { companion?.destroy(); companion = undefined; } catch {}
   try { observer?.dispose(); observer = undefined; } catch {}
   try { capsuleFiles.dropAll(); } catch {}
@@ -1112,6 +1116,14 @@ async function createWindow(): Promise<void> {
     onPageGone: () => voiceGone('companion'),
   });
   void companion.start().catch((err) => hostLog(`desktop panda did not start: ${(err as Error).message}`));
+  // Focus/DND (roadmap R12): sample idle time + the foreground window; the companion decides what to suppress.
+  focusMonitor = createFocusMonitor({
+    settings: () => companion?.focusSettings() ?? {},
+    idleSeconds: () => powerMonitor.getSystemIdleTime(),
+    probe: () => windowsFocusProbe(),
+    onState: (state) => companion?.setFocusState(state),
+  });
+  focusMonitor.start();
   capsules = new CapsuleWindows({
     dataDir,
     preloadPath: path.join(__dirname, 'preload.js'),
@@ -1126,7 +1138,7 @@ async function createWindow(): Promise<void> {
       dataDir, log: hostLog, idleSeconds: () => powerMonitor.getSystemIdleTime(), ownApps: [path.parse(process.execPath).name, 'Pandesh', 'electron'],
       hasWaiting: () => Boolean(session?.snapshot().awaitingApproval),
       // Slice 2: a suggestion is a local notification; clicking it opens the "What I see" panel (feedback lives there).
-      notify: (s) => { if (!Notification.isSupported()) return; const n = new Notification({ title: 'Pandesh', body: `${s.text}\nWhy now: ${s.whyNow}`, silent: false }); n.on('click', () => {
+      notify: (s) => { if (companion?.focusActive()) return; if (!Notification.isSupported()) return; const n = new Notification({ title: 'Pandesh', body: `${s.text}\nWhy now: ${s.whyNow}`, silent: false }); n.on('click', () => {
         // Each kind leads somewhere real (ChatGPT review, Room #485); nothing runs by itself.
         if (s.kind === 'error_help') void capsules?.open(null, `Error in ${s.app ?? 'an app'}`).catch(() => undefined);
         else if (s.kind === 'welcome_back') showJarvisWindow();
