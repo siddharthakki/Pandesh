@@ -427,6 +427,10 @@ export interface CompanionView {
   chime: boolean;
   /** He lives on the whole desktop: how he moves while walking, and the activity he does while Pandesh is idle. */
   life?: boolean; gait?: 'walk' | 'run' | 'climb'; act?: { clip: string; nonce: number };
+  /** Panda size preset (roadmap R8): the host scales the panda box and the window to match. */
+  size?: 'small' | 'normal' | 'large';
+  /** Spoken reactions to taps (roadmap R8): on unless the owner turns it off; separate from `muted`. */
+  tapVoice?: boolean;
   layout: { window: { x: number; y: number; width: number; height: number }; panda: { x: number; y: number }; panel: { x: number; y: number; width: number; height: number } | null; side: 'left' | 'right' | null } | null;
 }
 

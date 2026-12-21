@@ -11,7 +11,7 @@ import { Chat } from '../Chat';
 import { runFor, useRuns } from '../runStore';
 import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
-import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, TAP_COOLDOWN_MS, celebrateFor, chimeOnEnter, companionFps, WAND_CLIP_SECONDS, settledOutcome, wandOutcomeCue, wandPlan, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
+import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, QUICK_ACTIONS, TAP_COOLDOWN_MS, celebrateFor, chimeOnEnter, companionFps, quickActionsVisible, sizeScale, WAND_CLIP_SECONDS, settledOutcome, wandOutcomeCue, wandPlan, type QuickAction, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
 
 /** The host's speech service as voice.ts uses it (local TTS: Kokoro, Piper or Voice Studio). */
 const speech = api as unknown as { speakText?: (text: string) => Promise<{ wavBase64: string; cancelled?: boolean }>; markPlaybackFinished?: () => Promise<void> };
@@ -33,6 +33,7 @@ export function CompanionApp() {
   const [hidden, setHidden] = useState(document.hidden);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const chipsRef = useRef<HTMLDivElement>(null);
   const engine = useRef<AvatarEngine | null>(null);
   const ignoring = useRef(true);
   const press = useRef<{ x: number; y: number; moved: number; dragged: boolean } | null>(null);
@@ -215,6 +216,8 @@ export function CompanionApp() {
   const overSomething = (clientX: number, clientY: number): boolean => {
     const panel = panelRef.current?.getBoundingClientRect();
     if (panel && clientX >= panel.left && clientX <= panel.right && clientY >= panel.top && clientY <= panel.bottom) return true;
+    const chips = chipsRef.current?.getBoundingClientRect();
+    if (chips && clientX >= chips.left && clientX <= chips.right && clientY >= chips.top && clientY <= chips.bottom) return true;
     const c = canvasRef.current?.getBoundingClientRect();
     if (!c || !engine.current || clientX < c.left || clientX > c.right || clientY < c.top || clientY > c.bottom) return false;
     return engine.current.opaqueAt(clientX - c.left, clientY - c.top);
@@ -258,9 +261,15 @@ export function CompanionApp() {
     tapAudio.current = null; a.pause();
     void api.reportVoiceState?.('idle', 'tap').catch(() => undefined);
   };
+  // One-tap actions on the closed panda (roadmap R8): every chip maps to an existing host action.
+  const runQuickAction = (id: QuickAction['id']) => {
+    if (id === 'newChat') void api.capsuleOpen?.(null);
+    else if (id === 'menu') void api.companionMenu?.();
+    else void api.companionOpenMain?.();
+  };
   const sayTap = async () => {
     const now = Date.now();
-    if (view?.muted || now - lastTapAt.current < TAP_COOLDOWN_MS || tapAudio.current) return;
+    if (view?.muted || view?.tapVoice === false || now - lastTapAt.current < TAP_COOLDOWN_MS || tapAudio.current) return;
     const line = tapLine(mode, lastLine.current);
     if (!line || !speech.speakText) return;
     lastTapAt.current = now; lastLine.current = line;
@@ -295,7 +304,7 @@ export function CompanionApp() {
   };
 
   const layout = view?.layout;
-  const pandaStyle = useMemo(() => ({ left: layout?.panda.x ?? 0, top: layout?.panda.y ?? 0, width: PANDA_W, height: PANDA_H }), [layout?.panda.x, layout?.panda.y]);
+  const pandaStyle = useMemo(() => { const s = sizeScale(view?.size); return { left: layout?.panda.x ?? 0, top: layout?.panda.y ?? 0, width: PANDA_W * s, height: PANDA_H * s }; }, [layout?.panda.x, layout?.panda.y, view?.size]);
   const word = STATE_WORD[mode];
 
   return (
@@ -309,6 +318,13 @@ export function CompanionApp() {
         {word && status === 'ready' ? <span className="pcomp-state" aria-live="polite">{word}</span> : null}
         {mode === 'waiting' && status === 'ready' ? <span className="pcomp-badge" aria-hidden="true">!</span> : null}
       </div>
+      {quickActionsVisible(view?.open) && layout ? (
+        <div ref={chipsRef} className="pcomp-chips" style={{ left: layout.panda.x, top: layout.panda.y + PANDA_H * sizeScale(view?.size) - 30, width: PANDA_W * sizeScale(view?.size) }}>
+          {QUICK_ACTIONS.map((a) => (
+            <button key={a.id} type="button" className="pcomp-chip" title={a.label} aria-label={a.label} onClick={() => runQuickAction(a.id)}>{a.icon}</button>
+          ))}
+        </div>
+      ) : null}
       {view?.open && layout?.panel ? (
         <div ref={panelRef} className="pcomp-panel" style={{ left: layout.panel.x, top: layout.panel.y, width: layout.panel.width, height: layout.panel.height }} aria-label="Chat with Pandesh">
           <header className="pcomp-head">

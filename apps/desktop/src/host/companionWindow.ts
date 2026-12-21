@@ -12,7 +12,7 @@
  *   check (main.ts registers it per window).
  */
 import { BrowserWindow, Menu, screen } from 'electron';
-import { clampPin, companionLayout, defaultPin, roamTarget, workAreaFor, type CompanionLayout, type Point } from './companionLayout';
+import { clampPin, companionLayout, defaultPin, pandaSizeScale, roamTarget, workAreaFor, type CompanionLayout, type PandaSize, type Point } from './companionLayout';
 import { GAIT_PX_PER_S, LIFE_RECENT, planLife, type Gait, type LifeStep } from './companionLife';
 import { readCompanionSettings, writeCompanionSettings, type CompanionSettings } from './companionStore';
 
@@ -34,6 +34,10 @@ export interface CompanionView {
   muted: boolean;
   /** The "needs you" chime is on: the page sounds a soft chime when he lands on 'waiting' (roadmap R4). */
   chime: boolean;
+  /** Panda size preset (roadmap R8): scales the panda box; the window follows. Unset = normal. */
+  size?: 'small' | 'normal' | 'large';
+  /** Spoken reactions to taps (roadmap R8): off when the owner turns it off; on by default. Separate from full mute. */
+  tapVoice?: boolean;
   /** A one-off gesture the host asks for (the Magic Wand: wand_start = press began, wand = capsule opened (cast), wand_fail = nothing captured or it failed); the page plays it once per new nonce. */
   cue?: { name: CompanionCueName; nonce: number };
   /** A short line for the owner, shown for a few seconds; shown once per new nonce. */
@@ -108,7 +112,7 @@ export class DesktopCompanion {
       return;
     }
     const areas = screen.getAllDisplays().map((d) => d.workArea);
-    this.pin = clampPin(this.settings.pin ?? defaultPin(screen.getPrimaryDisplay().workArea), areas);
+    this.pin = clampPin(this.settings.pin ?? defaultPin(screen.getPrimaryDisplay().workArea), areas, pandaSizeScale(this.settings.size));
     this.at = { ...this.pin };
     const layout = this.layout();
     const win = new BrowserWindow({
@@ -163,7 +167,7 @@ export class DesktopCompanion {
 
   view(): CompanionView {
     return { shown: this.isShown(), open: this.open, roam: Boolean(this.settings.roam), life: this.lifeOn(), gait: this.gait, ...(this.act ? { act: this.act } : {}), layout: this.window() ? this.layout() : null, walking: this.walkTimer !== null, direction: this.direction, muted: Boolean(this.settings.muted),
-      chime: Boolean(this.settings.chime), ...(this.cueState ? { cue: this.cueState } : {}), ...(this.noticeState ? { notice: this.noticeState } : {}) };
+      chime: Boolean(this.settings.chime), size: this.settings.size ?? 'normal', tapVoice: this.settings.tapVoice !== false, ...(this.cueState ? { cue: this.cueState } : {}), ...(this.noticeState ? { notice: this.noticeState } : {}) };
   }
 
   /** Asks the panda for a one-off gesture. Nothing happens while he is hidden. */
@@ -215,7 +219,7 @@ export class DesktopCompanion {
   drop(): CompanionView {
     if (!this.at) return this.view();
     const areas = screen.getAllDisplays().map((d) => d.workArea);
-    this.pin = clampPin(this.at, areas);
+    this.pin = clampPin(this.at, areas, pandaSizeScale(this.settings.size));
     this.at = { ...this.pin };
     this.settings = writeCompanionSettings(this.deps.dataDir, { pin: this.pin });
     this.apply();
@@ -255,6 +259,19 @@ export class DesktopCompanion {
     this.push();
   }
 
+  /** Panda size preset (roadmap R8): the panda box and the window grow or shrink with it. */
+  setScale(size: PandaSize): void {
+    this.settings = writeCompanionSettings(this.deps.dataDir, { size });
+    this.apply();
+    this.push();
+  }
+
+  /** Spoken reactions to taps (roadmap R8); separate from full mute. */
+  setTapVoice(tapVoice: boolean): void {
+    this.settings = writeCompanionSettings(this.deps.dataDir, { tapVoice });
+    this.push();
+  }
+
   popupMenu(): void {
     const win = this.window();
     if (!win) return;
@@ -263,9 +280,19 @@ export class DesktopCompanion {
       { label: this.open ? 'Tuck the chat away' : 'Open the chat', click: () => { this.setPanel(!this.open); } },
       { label: 'Live on the whole desktop', type: 'checkbox', checked: this.lifeOn(), click: (item) => this.setLife(item.checked) },
       { label: 'Short walks near the taskbar', type: 'checkbox', checked: Boolean(this.settings.roam), enabled: !this.lifeOn(), click: (item) => this.setRoam(item.checked) },
+      {
+        label: 'Size',
+        submenu: ([['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']] as [PandaSize, string][]).map(([id, label]) => ({
+          label,
+          type: 'radio' as const,
+          checked: (this.settings.size ?? 'normal') === id,
+          click: () => this.setScale(id),
+        })),
+      },
       ...(this.deps.onWand ? [{ label: 'Wand: capture my selection (Alt+Shift+W)', click: () => this.deps.onWand?.() }] : []),
       { label: 'Mute his voice', type: 'checkbox', checked: Boolean(this.settings.muted), click: (item) => this.setMuted(item.checked) },
       { label: 'Soft chime when he needs you', type: 'checkbox', checked: Boolean(this.settings.chime), click: (item) => this.setChime(item.checked) },
+      { label: 'Speak when tapped', type: 'checkbox', checked: this.settings.tapVoice !== false, click: (item) => this.setTapVoice(item.checked) },
       { type: 'separator' },
       { label: 'Hide the desktop panda', click: () => this.hide(true) },
     ]).popup({ window: win });
@@ -289,7 +316,7 @@ export class DesktopCompanion {
   private layout(): CompanionLayout {
     const at = this.at ?? this.pin ?? defaultPin(screen.getPrimaryDisplay().workArea);
     const area = workAreaFor(at, screen.getAllDisplays().map((d) => d.workArea));
-    return companionLayout(at, area, this.open);
+    return companionLayout(at, area, this.open, pandaSizeScale(this.settings.size));
   }
 
   private apply(): void {
@@ -345,7 +372,7 @@ export class DesktopCompanion {
       this.roamTimer = null;
       if (!this.pin || !this.at || this.open || this.busy) return;
       const area = workAreaFor(this.pin, screen.getAllDisplays().map((d) => d.workArea));
-      this.walkTo(roamTarget(this.pin, this.at, area, Math.random), 'walk');
+      this.walkTo(roamTarget(this.pin, this.at, area, Math.random, 220, pandaSizeScale(this.settings.size)), 'walk');
     }, wait);
   }
 

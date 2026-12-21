@@ -4,7 +4,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { Point } from './companionLayout';
+import type { PandaSize, Point } from './companionLayout';
 
 export interface CompanionSettings {
   /** Unset: shown when a companion model exists. */
@@ -17,6 +17,10 @@ export interface CompanionSettings {
   muted?: boolean;
   /** The "needs you" chime (roadmap R4): off unless the owner turns it on — muted by default. */
   chime?: boolean;
+  /** Panda size preset (roadmap R8): scales the panda box, and the window follows. Unset = normal. */
+  size?: PandaSize;
+  /** Spoken reactions to taps (roadmap R8): off when the owner turns it off; on by default. Separate from full mute. */
+  tapVoice?: boolean;
 }
 
 const FILE = 'companion.json';
@@ -31,6 +35,8 @@ export function parseCompanionSettings(raw: unknown): CompanionSettings {
   if (typeof r.life === 'boolean') out.life = r.life;
   if (typeof r.muted === 'boolean') out.muted = r.muted;
   if (typeof r.chime === 'boolean') out.chime = r.chime;
+  if (r.size === 'small' || r.size === 'normal' || r.size === 'large') out.size = r.size;
+  if (typeof r.tapVoice === 'boolean') out.tapVoice = r.tapVoice;
   const pin = r.pin as Record<string, unknown> | undefined;
   if (pin && finite(pin.x) && finite(pin.y)) out.pin = { x: Math.round(pin.x), y: Math.round(pin.y) };
   return out;

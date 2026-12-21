@@ -7,6 +7,9 @@ html,body{margin:0;height:100%;background:transparent!important;overflow:hidden}
 .pcomp-panda{position:absolute}
 .pcomp-canvas{width:100%;height:100%;display:block;cursor:grab;touch-action:none;filter:drop-shadow(0 8px 14px rgba(0,0,0,.45))}
 .pcomp-canvas:active{cursor:grabbing}
+.pcomp-chips{position:absolute;display:flex;justify-content:center;gap:4px;z-index:3;filter:drop-shadow(0 2px 4px rgba(0,0,0,.5))}
+.pcomp-chip{width:26px;height:26px;border-radius:13px;border:1px solid rgba(255,255,255,.28);background:rgba(18,18,22,.78);color:#fff;font:13px/1 'Segoe UI',system-ui,sans-serif;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}
+.pcomp-chip:hover{background:rgba(64,64,74,.92)}
 .pcomp-state{position:absolute;left:50%;bottom:2px;transform:translateX(-50%);font:600 10px/1 'Segoe UI',system-ui,sans-serif;letter-spacing:.16em;text-transform:uppercase;color:#bfe6ff;background:rgba(8,14,22,.72);border:1px solid rgba(140,200,255,.25);border-radius:999px;padding:4px 9px;white-space:nowrap;pointer-events:none}
 .pcomp-note.pcomp-hint{color:#d8e6f3}
 .pcomp-note{position:absolute;left:4px;right:4px;bottom:40%;text-align:center;font:12px 'Segoe UI',system-ui,sans-serif;color:#ffb4a8;background:rgba(8,14,22,.8);border-radius:8px;padding:6px}

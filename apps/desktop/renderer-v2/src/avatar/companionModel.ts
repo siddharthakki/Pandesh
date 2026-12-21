@@ -177,3 +177,20 @@ export function reduceVoice(reports: VoiceReports, e: { kind?: unknown; window?:
 
 /** A real state change ends a decorative one-off at once (greeting, tap reaction, variant); idle lets it play out. */
 export const PREEMPTING_MODES: ReadonlySet<CompanionMode> = new Set<CompanionMode>(['listening', 'speaking', 'thinking', 'working', 'waiting']);
+
+/** Panda size presets (roadmap R8): the host scales the panda box and the window to match; the renderer draws at this scale. */
+export const COMPANION_SIZES = { small: 0.8, normal: 1, large: 1.25 } as const;
+export type CompanionSize = keyof typeof COMPANION_SIZES;
+export function sizeScale(size: CompanionSize | string | undefined): number {
+  return COMPANION_SIZES[(size ?? 'normal') as CompanionSize] ?? 1;
+}
+
+/** One-tap actions on the closed panda (roadmap R8): each chip maps to an existing host action. */
+export interface QuickAction { id: 'newChat' | 'menu' | 'openMain'; label: string; icon: string }
+export const QUICK_ACTIONS: readonly QuickAction[] = [
+  { id: 'newChat', label: 'New chat', icon: '✚' },
+  { id: 'menu', label: 'Pandesh menu', icon: '☰' },
+  { id: 'openMain', label: 'Open app', icon: '⧉' },
+];
+/** Chips only make sense while the chat panel is tucked away. */
+export function quickActionsVisible(open: boolean | undefined): boolean { return !open; }
