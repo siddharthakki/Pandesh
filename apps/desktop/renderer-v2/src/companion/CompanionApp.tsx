@@ -11,7 +11,7 @@ import { Chat } from '../Chat';
 import { runFor, useRuns } from '../runStore';
 import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
-import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, QUICK_ACTIONS, TAP_COOLDOWN_MS, celebrateFor, chimeOnEnter, companionFps, quickActionsVisible, sizeScale, WAND_CLIP_SECONDS, settledOutcome, wandOutcomeCue, wandPlan, type QuickAction, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
+import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, QUICK_ACTIONS, TAP_COOLDOWN_MS, celebrateFor, chimeOnEnter, companionFps, dragHintVisible, quickActionsVisible, sizeScale, WAND_CLIP_SECONDS, settledOutcome, wandOutcomeCue, wandPlan, type QuickAction, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
 
 /** The host's speech service as voice.ts uses it (local TTS: Kokoro, Piper or Voice Studio). */
 const speech = api as unknown as { speakText?: (text: string) => Promise<{ wavBase64: string; cancelled?: boolean }>; markPlaybackFinished?: () => Promise<void> };
@@ -237,6 +237,9 @@ export function CompanionApp() {
     return () => { window.removeEventListener('mousemove', onMove); document.removeEventListener('mouseleave', onLeave); };
   }, [view?.open]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Bonus: the one-time drag-and-tap hint is dismissed on the first drag or tap (or via its ✕) and never shown again.
+  const hintGone = useRef(false);
+  const dismissHintOnce = () => { if (hintGone.current || view?.hintDismissed) return; hintGone.current = true; void api.companionHintDismissed?.().catch(() => undefined); };
   // Click vs drag on the panda itself.
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
@@ -250,7 +253,7 @@ export function CompanionApp() {
     if (!p) return;
     const dx = e.screenX - p.x; const dy = e.screenY - p.y;
     p.x = e.screenX; p.y = e.screenY; p.moved += Math.abs(dx) + Math.abs(dy);
-    if (!p.dragged && isDrag(p.moved)) { p.dragged = true; setDragging(true); }
+    if (!p.dragged && isDrag(p.moved)) { p.dragged = true; setDragging(true); dismissHintOnce(); }
     if (p.dragged && (dx || dy)) void api.companionDrag?.(dx, dy);
   };
   // A deliberate tap: a short spoken reaction (cached per line, varied, muted on request, never over a reply or into a mic).
@@ -303,6 +306,7 @@ export function CompanionApp() {
     if (opening && mode === 'waiting') approvalFocus.current = true;
     cue(opening ? COMPANION_CLIPS.greeting : COMPANION_CLIPS.goodbye, opening ? 'greeting' : 'goodbye');
     void sayTap();
+    dismissHintOnce();
     void api.companionSetPanel?.(opening).then(setView);
   };
 
@@ -320,6 +324,12 @@ export function CompanionApp() {
         {status === 'ready' && noticeText ? <span className="pcomp-note pcomp-hint" role="status">{noticeText}</span> : null}
         {word && status === 'ready' ? <span className="pcomp-state" aria-live="polite">{word}</span> : null}
         {mode === 'waiting' && status === 'ready' ? <span className="pcomp-badge" aria-hidden="true">!</span> : null}
+        {dragHintVisible(status === 'ready', view?.hintDismissed, view?.open) ? (
+          <div className="pcomp-howto" role="note">
+            <span>Drag me anywhere · tap me to say hi</span>
+            <button type="button" className="pcomp-howto-x" aria-label="Dismiss the drag-and-tap hint" onClick={dismissHintOnce}>✕</button>
+          </div>
+        ) : null}
       </div>
       {quickActionsVisible(view?.open) && layout ? (
         <div ref={chipsRef} className="pcomp-chips" style={{ left: layout.panda.x, top: layout.panda.y + PANDA_H * sizeScale(view?.size) - 30, width: PANDA_W * sizeScale(view?.size) }}>

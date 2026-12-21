@@ -47,6 +47,8 @@ export interface CompanionView {
   focusDnd?: boolean;
   /** Focus/DND (roadmap R12): true while a focus reason (idle past threshold, fullscreen app) is suppressing spontaneous attention. */
   focusActive?: boolean;
+  /** Bonus: the one-time drag-and-tap hint was dismissed; the page hides it once true. */
+  hintDismissed?: boolean;
 }
 
 /** The gestures the host may ask the panda for. The page maps each to a clip of its own model. */
@@ -174,7 +176,7 @@ export class DesktopCompanion {
 
   view(): CompanionView {
     return { shown: this.isShown(), open: this.open, roam: Boolean(this.settings.roam), life: this.lifeOn(), gait: this.gait, ...(this.act ? { act: this.act } : {}), layout: this.window() ? this.layout() : null, walking: this.walkTimer !== null, direction: this.direction, muted: Boolean(this.settings.muted),
-      chime: Boolean(this.settings.chime) && !this.focusActive(), size: this.settings.size ?? 'normal', tapVoice: this.settings.tapVoice !== false, focusDnd: Boolean(this.settings.focusDnd), focusActive: this.focusActive(), ...(this.cueState ? { cue: this.cueState } : {}), ...(this.noticeState ? { notice: this.noticeState } : {}) };
+      chime: Boolean(this.settings.chime) && !this.focusActive(), size: this.settings.size ?? 'normal', tapVoice: this.settings.tapVoice !== false, focusDnd: Boolean(this.settings.focusDnd), focusActive: this.focusActive(), hintDismissed: Boolean(this.settings.hintDismissed), ...(this.cueState ? { cue: this.cueState } : {}), ...(this.noticeState ? { notice: this.noticeState } : {}) };
   }
 
   /** Focus/DND (roadmap R12): true while spontaneous attention is suppressed (idle past threshold, or a fullscreen app). */
@@ -189,6 +191,12 @@ export class DesktopCompanion {
       focusIdleMinutes: this.settings.focusIdleMinutes,
       focusFullscreen: this.settings.focusFullscreen,
     };
+  }
+
+  /** Bonus: dismiss the one-time drag-and-tap hint. Persisted, so the panda never shows it again. */
+  dismissHint(): void {
+    this.settings = writeCompanionSettings(this.deps.dataDir, { hintDismissed: true });
+    this.push();
   }
 
   /** Focus/DND (roadmap R12): the host focus monitor reports its latest sample here; every change pushes a fresh view. */

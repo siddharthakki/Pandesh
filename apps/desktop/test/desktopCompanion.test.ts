@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PANDA_SIZE, PANDA_SCALES, PANEL_GAP, PANEL_SIZE, clampPin, companionLayout, defaultPin, pandaSizeScale, roamTarget, workAreaFor, type Rect } from '../src/host/companionLayout';
 import { parseCompanionSettings, readCompanionSettings, writeCompanionSettings } from '../src/host/companionStore';
 import { listAvatars, readAvatar } from '../src/host/avatarLibrary';
-import { COMPANION_CLIPS, celebrateFor, chimeOnEnter, companionFps, companionMode, isDrag, pickFrom, QUICK_ACTIONS, quickActionsVisible, sizeScale, type CompanionSignals } from '../renderer-v2/src/avatar/companionModel';
+import { COMPANION_CLIPS, celebrateFor, chimeOnEnter, companionFps, companionMode, isDrag, pickFrom, QUICK_ACTIONS, quickActionsVisible, dragHintVisible, sizeScale, type CompanionSignals } from '../renderer-v2/src/avatar/companionModel';
 
 /** The clips the companion's state machine names (v5/Pandesh-21-H35-companion.glb had exactly these on 2026-12-17; since 2026-12-18 it has all 97). */
 const COMPANION_GLB = ['agree', 'cast_a_spell', 'cheer', 'fold_arms', 'greet_01', 'heart_pose', 'idle', 'look_around', 'scratch', 'standing_relax', 'turn', 'wait', 'walk', 'wave_goodbye_01'];
@@ -112,6 +112,14 @@ describe('desktop panda: settings file', () => {
     writeCompanionSettings(dir, { chime: false });
     expect(readCompanionSettings(dir)).toEqual({ chime: false });
     expect(parseCompanionSettings({ chime: 'yes', muted: true })).toEqual({ muted: true }); // non-boolean ignored
+  });
+
+  it('remembers the one-time drag-and-tap hint as dismissed (bonus)', () => {
+    expect(readCompanionSettings(dir)).toEqual({}); // a fresh install: no hint key, the hint shows
+    writeCompanionSettings(dir, { hintDismissed: true });
+    expect(readCompanionSettings(dir)).toEqual({ hintDismissed: true });
+    expect(parseCompanionSettings({ hintDismissed: 'yes' })).toEqual({}); // non-boolean ignored
+    expect(parseCompanionSettings({ hintDismissed: false })).toEqual({ hintDismissed: false });
   });
 });
 
@@ -237,6 +245,11 @@ describe('desktop panda: size presets and tap voice (roadmap R8)', () => {
     expect(sizeScale(undefined)).toBe(1);
     expect(quickActionsVisible(false)).toBe(true);
     expect(quickActionsVisible(true)).toBe(false);
+    // Bonus: the one-time drag-and-tap hint.
+    expect(dragHintVisible(true, false, false)).toBe(true); // settled, not dismissed, panel closed
+    expect(dragHintVisible(true, true, false)).toBe(false); // dismissed for good
+    expect(dragHintVisible(true, false, true)).toBe(false); // the chat panel replaces the hint
+    expect(dragHintVisible(false, false, false)).toBe(false); // not settled yet
     expect(QUICK_ACTIONS.map((a) => a.id)).toEqual(['newChat', 'menu', 'openMain']);
   });
 });

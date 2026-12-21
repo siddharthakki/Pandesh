@@ -27,6 +27,8 @@ export interface CompanionSettings {
   focusIdleMinutes?: number;
   /** Focus/DND (roadmap R12): also suppress while the owner watches a fullscreen app. */
   focusFullscreen?: boolean;
+  /** Bonus: the one-time drag-and-tap hint was dismissed; the panda never shows it again. */
+  hintDismissed?: boolean;
 }
 
 const FILE = 'companion.json';
@@ -48,6 +50,7 @@ export function parseCompanionSettings(raw: unknown): CompanionSettings {
     out.focusIdleMinutes = Math.min(240, Math.max(0, Math.round(r.focusIdleMinutes)));
   }
   if (typeof r.focusFullscreen === 'boolean') out.focusFullscreen = r.focusFullscreen;
+  if (typeof r.hintDismissed === 'boolean') out.hintDismissed = r.hintDismissed;
   const pin = r.pin as Record<string, unknown> | undefined;
   if (pin && finite(pin.x) && finite(pin.y)) out.pin = { x: Math.round(pin.x), y: Math.round(pin.y) };
   return out;

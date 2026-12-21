@@ -2510,6 +2510,7 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.companionSetBusy, companionOnly((busy: unknown) => companion!.setBusy(busy === true)));
   ipcMain.handle(DESKTOP_CHANNELS.companionMenu, companionOnly(() => companion!.popupMenu()));
   ipcMain.handle(DESKTOP_CHANNELS.companionOpenMain, companionOnly(() => showJarvisWindow()));
+  ipcMain.handle(DESKTOP_CHANNELS.companionHintDismissed, companionOnly(() => companion!.dismissHint()));
   // Task Capsules: opening one is allowed from the main window, the panda and a capsule (the sender check above already
   // refused every other page); the controls below only from a capsule's own window, and each acts on that window alone.
   ipcMain.handle(DESKTOP_CHANNELS.capsuleOpen, async (_event, conversationId: unknown) => {

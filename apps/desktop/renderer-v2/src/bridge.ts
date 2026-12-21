@@ -353,6 +353,8 @@ export interface DesktopApi {
   companionSetBusy?(busy: boolean): Promise<void>;
   companionMenu?(): Promise<void>;
   companionOpenMain?(): Promise<void>;
+  /** Bonus: dismiss the one-time drag-and-tap hint (the host persists it; the page calls this on first drag/tap or the ✕). */
+  companionHintDismissed?(): Promise<void>;
   onCompanionState?(listener: (view: CompanionView) => void): () => void;
   /** Task Capsules (apps/desktop/src/host/capsuleWindows.ts): floating chat windows, one per conversation. capsuleOpen works from the main window, the panda and a capsule; the rest only from a capsule's own window. */
   capsuleOpen?(conversationId: string | null): Promise<string | null>;
@@ -433,6 +435,8 @@ export interface CompanionView {
   tapVoice?: boolean;
   /** Focus / "do not disturb" (roadmap R12): the host suppresses spontaneous attention while a focus reason is active. */
   focusDnd?: boolean; focusActive?: boolean;
+  /** Bonus: the one-time drag-and-tap hint was dismissed; the page shows the hint until this is true. */
+  hintDismissed?: boolean;
   layout: { window: { x: number; y: number; width: number; height: number }; panda: { x: number; y: number }; panel: { x: number; y: number; width: number; height: number } | null; side: 'left' | 'right' | null } | null;
 }
 

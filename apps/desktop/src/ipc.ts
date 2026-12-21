@@ -270,6 +270,7 @@ export const DESKTOP_CHANNELS = {
   companionSetBusy: 'desktop:companionSetBusy',
   companionMenu: 'desktop:companionMenu',
   companionOpenMain: 'desktop:companionOpenMain',
+  companionHintDismissed: 'desktop:companionHintDismissed',
   /** Task Capsules (host/capsuleWindows.ts): capsuleOpen from the main window, the panda or a capsule; the rest only from a capsule's own window. */
   capsuleOpen: 'desktop:capsuleOpen',
   capsuleGetState: 'desktop:capsuleGetState',

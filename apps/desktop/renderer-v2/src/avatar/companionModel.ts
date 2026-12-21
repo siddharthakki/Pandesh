@@ -223,3 +223,8 @@ export const QUICK_ACTIONS: readonly QuickAction[] = [
 ];
 /** Chips only make sense while the chat panel is tucked away. */
 export function quickActionsVisible(open: boolean | undefined): boolean { return !open; }
+
+/** Bonus: the one-time drag-and-tap hint shows only while the panda is ready, the hint is not yet dismissed, and the chat panel is closed. */
+export function dragHintVisible(ready: boolean, hintDismissed: boolean | undefined, panelOpen: boolean | undefined): boolean {
+  return ready && !hintDismissed && !panelOpen;
+}
