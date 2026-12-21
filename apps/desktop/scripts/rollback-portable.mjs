@@ -76,7 +76,7 @@ function canonicalInUse() {
   try {
     const out = spawnSync('powershell', ['-NoProfile', '-Command',
       "Get-CimInstance Win32_Process -Filter \"name='electron.exe' or name='node.exe'\" | " +
-      `Where-Object { $_.CommandLine -match [regex]::Escape('${canonical.replace(/\\/g, '\\\\')}') } | ` +
+      `Where-Object { $_.CommandLine -match [regex]::Escape('${canonical}') } | ` +
       "Select-Object -ExpandProperty ProcessId"],
       { encoding: 'utf8', windowsHide: true });
     return out.stdout.trim().length > 0;
