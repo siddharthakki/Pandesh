@@ -75,7 +75,7 @@ describe('Stage controller', () => {
   const fakeEngine = (): StageEngineApi => ({
     setGraph: vi.fn(), setMood: vi.fn(), setLevel: vi.fn(), read: vi.fn(), setTaskCount: vi.fn(), setHands: vi.fn(),
     ignite: vi.fn(), sleep: vi.fn(), nodeScreen: vi.fn(() => null), orbScreen: vi.fn(() => ({ x: 0, y: 0, r: 10, wide: true })), resize: vi.fn(), dispose: vi.fn(),
-    zoomBy: vi.fn(), getZoom: vi.fn(() => 1), orbit: vi.fn(), hold: vi.fn(), resetView: vi.fn(), select: vi.fn(), pick: vi.fn(() => null), labelled: vi.fn(() => []),
+    zoomBy: vi.fn(), getZoom: vi.fn(() => 1), orbit: vi.fn(), hold: vi.fn(), resetView: vi.fn(), select: vi.fn(), hover: vi.fn(), pick: vi.fn(() => null), labelled: vi.fn(() => []),
   });
 
   it('forwards events to the engine and notifies subscribers only on change', () => {

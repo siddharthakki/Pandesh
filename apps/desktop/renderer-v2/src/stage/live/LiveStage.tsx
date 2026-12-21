@@ -662,7 +662,7 @@ function GalaxyLegend({ graph, lit, sources, onRetry, retrying }: { graph: Stage
   return (
     <>
       <span className="lg-total">Knows {c.known}</span>
-      {c.byKind.map((k) => <span key={k.kind} className="lg-k"><span className="lg-dot" style={{ background: KIND_COLORS[k.kind], color: KIND_COLORS[k.kind] }} />{k.n} {KIND_PLURAL[k.kind]}</span>)}
+      {c.byKind.map((k) => <span key={k.kind} className="lg-k" role="img" title={`${k.n} ${KIND_PLURAL[k.kind]}`} aria-label={`${k.n} ${KIND_PLURAL[k.kind]}`}><span className="lg-dot" style={{ background: KIND_COLORS[k.kind], color: KIND_COLORS[k.kind] }} /></span>)}
       {c.found ? <span className="lg-found">· found {c.found} for you</span> : null}
       {failed.map((s) => (
         <button key={`chip:${s.source}`} type="button" className="lg-chip" disabled={retrying} title={sourceChipTitle(s)} onClick={() => onRetry?.()}>{s.source} · not read</button>

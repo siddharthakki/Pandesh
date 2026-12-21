@@ -201,9 +201,8 @@ export function Stage({ controller, graph, engineSrc, onAction, onDismiss, canOp
       <div ref={brain.labelsRef} className="pstage-labels" aria-hidden="true" />
       {brain.hover ? (
         <div ref={brain.tooltipRef} className={`pstage-tip k-${brain.hover.node.kind}`} role="tooltip">
-          <span className="kind">{KIND_WORD[brain.hover.node.kind]}{brain.hover.node.when ? ` · ${brain.hover.node.when}` : ''}</span>
-          <b>{brain.hover.node.label}</b>
-          {brain.hover.node.summary ? <span className="sum">{brain.hover.node.summary}</span> : null}
+          {KIND_WORD[brain.hover.node.kind]} · {brain.hover.node.label}
+          {brain.hover.node.when ? ` · ${brain.hover.node.when}` : ''}
         </div>
       ) : null}
       {brain.explored ? (

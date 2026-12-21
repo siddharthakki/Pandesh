@@ -124,6 +124,7 @@ export function useBrainExplorer(
     const tick = () => {
       const engine = controller.engine;
       const tip = tooltipRef.current;
+      if (engine) engine.hover(hoverId.current);
       if (engine && tip && hoverId.current) {
         const s = engine.nodeScreen(hoverId.current);
         if (s) tip.style.transform = `translate(${Math.round(s.x + 16)}px, ${Math.round(s.y - 12)}px)`;

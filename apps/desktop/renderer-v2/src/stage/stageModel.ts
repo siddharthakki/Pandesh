@@ -149,6 +149,8 @@ export interface StageEngineApi {
   resetView(): void;
   /** Ring a star and glide to it (null: let go). */
   select(id: string | null): void;
+  /** R10: soft ring on the star under the pointer (null: nothing hovered). Does not pick or zoom. */
+  hover(id: string | null): void;
   /** The star under a screen point (CSS px), or null. */
   pick(x: number, y: number): string | null;
   /** The biggest stars on screen right now (for name labels when zoomed in), largest first. */
