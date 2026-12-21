@@ -211,6 +211,10 @@ body.stage-panel .pstage-orbit{opacity:0;pointer-events:none}
 .pstage-legend summary::-webkit-details-marker{display:none}
 .pstage-legend .lg-src{position:absolute;top:20px;left:50%;transform:translateX(-50%);min-width:300px;background:rgba(8,14,28,.92);border:1px solid rgba(120,170,255,.25);border-radius:10px;padding:8px 10px;margin:0;list-style:none;display:flex;flex-direction:column;gap:3px}
 .pstage-legend .lg-src .bad{color:#ffb4b4}
+/* Roadmap R7: failed sources are actionable chips outside the collapsed list; clicking re-reads the galaxy. */
+.pstage-legend .lg-chip{font:inherit;font-size:11px;color:#ffb4b4;background:rgba(255,120,120,.12);border:1px solid rgba(255,140,140,.4);border-radius:999px;padding:1px 8px;cursor:pointer;white-space:nowrap}
+.pstage-legend .lg-chip:hover:not(:disabled){background:rgba(255,120,120,.22)}
+.pstage-legend .lg-chip:disabled{opacity:.6;cursor:default}
 .pstage.narrow .pstage-legend{left:16px;right:16px;transform:none;max-width:none;justify-content:flex-start;font-size:11px;top:68px}
 .pstage.mode-focus .pstage-legend,.pstage.mode-away .pstage-legend{display:none}
 .pstage-matrix{position:absolute;left:28px;top:100px;width:250px;max-height:calc(100% - 300px);overflow:hidden auto;z-index:2;font:11.5px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace;color:rgba(200,255,225,.85);background:linear-gradient(180deg,rgba(4,18,12,.55),rgba(4,12,18,.35));border:1px solid rgba(95,240,170,.18);border-radius:12px;padding:8px 10px;backdrop-filter:blur(6px)}

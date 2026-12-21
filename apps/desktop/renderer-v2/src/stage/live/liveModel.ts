@@ -82,6 +82,14 @@ export interface GalaxyInput {
   edges: StageEdge[];
   sources?: Array<{ source: string; ok: boolean; count: number; detail?: string }>;
 }
+
+/** Roadmap R7 — sources that could not be read; the Stage shows them as actionable chips outside the collapsed list. */
+export type GalaxySource = NonNullable<GalaxyInput['sources']>[number];
+export function failedSources(sources: readonly GalaxySource[]): GalaxySource[] { return sources.filter((s) => !s.ok); }
+export function sourceChipTitle(s: GalaxySource): string {
+  return s.detail ? `${s.source} could not be read (${s.detail}) — click to try again` : `${s.source} could not be read — click to try again`;
+}
+
 const GALAXY_KINDS = new Set<StageNode['kind']>(['person', 'mail', 'file', 'event', 'folder', 'app']);
 
 /** Build 285: the legend's counters. Known = every star that is a real thing; found = lit by a request this session. */
