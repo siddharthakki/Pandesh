@@ -664,7 +664,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
         <span>{routeLabel}</span>
       </button>
       {routeOpen && (
-        <div ref={routePanel} className="popover" role="dialog" aria-label="How this chat is routed" style={{ bottom: 34, right: 0, width: 360 }}>
+        <div ref={routePanel} className="popover" role="dialog" aria-label="How this chat is routed" style={{ top: 34, right: 0, width: 360 }}>
           <div className="kv"><span className="k">Provider</span><span>{isLocal ? `Local · ${localEngineName(snapshot)} on this PC` : `Cloud · ${snapshot?.provider}`} (in use now)</span></div>
           <div className="kv"><span className="k">Model</span><span>{modelLabel}</span></div>
           {onOpenSettings && <div className="kv"><span className="k">Change</span><span><button type="button" className="btn small" onClick={() => { setRouteOpen(false); onOpenSettings(); }}>Model and permission settings</button></span></div>}
@@ -733,6 +733,10 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
           </div>
         )}
         {snapshotError && <div className="notice error" role="alert">{snapshotError}</div>}
+
+        {/* R9: the model switcher lives in the chat's top bar, not under the composer —
+            the same route popover the composer used to host, opened downward from here. */}
+        <div className="route-bar">{route}</div>
 
         {workshopFull ? (
           <WorkshopPanel conversationId={convId} workshop={workshop} narrow={narrow} />
@@ -928,7 +932,6 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                 {folder.chip}
                 {controls.controls}
                 <span className="grow" />
-                {route}
               </div>
             )}
           </div>
