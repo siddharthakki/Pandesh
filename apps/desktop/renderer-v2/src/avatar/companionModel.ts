@@ -121,6 +121,16 @@ export function celebrateFor(prev: { attemptId: string | null; outcome: string |
   return prev.attemptId !== next.attemptId || prev.outcome !== 'completed';
 }
 
+/**
+ * The "needs you" chime (roadmap R4): a soft sound for the moment the state machine lands on 'waiting' — an approval
+ * only the owner can clear. A transition, not a state: it never re-chimes while the approval still waits, and a fresh
+ * session that opens already waiting stays quiet until the state changes. Muted by default: the host reports `chime`
+ * on only when the owner turned it on in the panda's right-click menu.
+ */
+export function chimeOnEnter(prev: CompanionMode | null, mode: CompanionMode, o: { chime: boolean }): boolean {
+  return o.chime && prev !== null && prev !== mode && mode === 'waiting';
+}
+
 /** A press that moved less than this (screen px, summed) is a click; more is a drag. */
 export const DRAG_THRESHOLD_PX = 4;
 export const isDrag = (movedPx: number): boolean => movedPx > DRAG_THRESHOLD_PX;

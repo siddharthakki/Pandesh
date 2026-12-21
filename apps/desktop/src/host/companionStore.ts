@@ -15,6 +15,8 @@ export interface CompanionSettings {
   life?: boolean;
   /** The panda's spoken reactions are off. */
   muted?: boolean;
+  /** The "needs you" chime (roadmap R4): off unless the owner turns it on — muted by default. */
+  chime?: boolean;
 }
 
 const FILE = 'companion.json';
@@ -28,6 +30,7 @@ export function parseCompanionSettings(raw: unknown): CompanionSettings {
   if (typeof r.roam === 'boolean') out.roam = r.roam;
   if (typeof r.life === 'boolean') out.life = r.life;
   if (typeof r.muted === 'boolean') out.muted = r.muted;
+  if (typeof r.chime === 'boolean') out.chime = r.chime;
   const pin = r.pin as Record<string, unknown> | undefined;
   if (pin && finite(pin.x) && finite(pin.y)) out.pin = { x: Math.round(pin.x), y: Math.round(pin.y) };
   return out;

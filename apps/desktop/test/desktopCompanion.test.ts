@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PANDA_SIZE, PANEL_GAP, PANEL_SIZE, clampPin, companionLayout, defaultPin, roamTarget, workAreaFor, type Rect } from '../src/host/companionLayout';
 import { parseCompanionSettings, readCompanionSettings, writeCompanionSettings } from '../src/host/companionStore';
 import { listAvatars, readAvatar } from '../src/host/avatarLibrary';
-import { COMPANION_CLIPS, celebrateFor, companionFps, companionMode, isDrag, pickFrom, type CompanionSignals } from '../renderer-v2/src/avatar/companionModel';
+import { COMPANION_CLIPS, celebrateFor, chimeOnEnter, companionFps, companionMode, isDrag, pickFrom, type CompanionSignals } from '../renderer-v2/src/avatar/companionModel';
 
 /** The clips the companion's state machine names (v5/Pandesh-21-H35-companion.glb had exactly these on 2026-12-17; since 2026-12-18 it has all 97). */
 const COMPANION_GLB = ['agree', 'cast_a_spell', 'cheer', 'fold_arms', 'greet_01', 'heart_pose', 'idle', 'look_around', 'scratch', 'standing_relax', 'turn', 'wait', 'walk', 'wave_goodbye_01'];
@@ -103,6 +103,26 @@ describe('desktop panda: settings file', () => {
     for (let i = 0; i < 200; i += 1) writeCompanionSettings(dir, { pin: { x: 10, y: 20 } });
     expect(fs.readFileSync(path.join(dir, 'companion.json'), 'utf8')).toBe(first);
     expect(fs.readdirSync(dir)).toEqual(['companion.json']); // no temp files left behind
+  });
+
+  it('keeps the "needs you" chime across a restart, and off until the owner turns it on (roadmap R4)', () => {
+    expect(readCompanionSettings(dir)).toEqual({}); // a fresh install: no chime key, i.e. off
+    writeCompanionSettings(dir, { chime: true });
+    expect(readCompanionSettings(dir)).toEqual({ chime: true });
+    writeCompanionSettings(dir, { chime: false });
+    expect(readCompanionSettings(dir)).toEqual({ chime: false });
+    expect(parseCompanionSettings({ chime: 'yes', muted: true })).toEqual({ muted: true }); // non-boolean ignored
+  });
+});
+
+describe('desktop panda: the "needs you" chime (roadmap R4)', () => {
+  it('chimes only on the transition into waiting, and only when the owner turned it on', () => {
+    expect(chimeOnEnter(null, 'waiting', { chime: true })).toBe(false); // a page that opens already waiting stays quiet
+    expect(chimeOnEnter('working', 'waiting', { chime: true })).toBe(true);
+    expect(chimeOnEnter('waiting', 'waiting', { chime: true })).toBe(false); // never re-chimes while it still waits
+    expect(chimeOnEnter('waiting', 'idle', { chime: true })).toBe(false); // leaving is not a chime
+    expect(chimeOnEnter('working', 'waiting', { chime: false })).toBe(false); // muted by default
+    expect(chimeOnEnter('idle', 'thinking', { chime: true })).toBe(false); // other states do not chime
   });
 });
 

@@ -32,6 +32,8 @@ export interface CompanionView {
   direction: -1 | 0 | 1;
   /** The owner muted the panda's spoken reactions. */
   muted: boolean;
+  /** The "needs you" chime is on: the page sounds a soft chime when he lands on 'waiting' (roadmap R4). */
+  chime: boolean;
   /** A one-off gesture the host asks for (the Magic Wand: wand_start = press began, wand = capsule opened (cast), wand_fail = nothing captured or it failed); the page plays it once per new nonce. */
   cue?: { name: CompanionCueName; nonce: number };
   /** A short line for the owner, shown for a few seconds; shown once per new nonce. */
@@ -160,7 +162,8 @@ export class DesktopCompanion {
   }
 
   view(): CompanionView {
-    return { shown: this.isShown(), open: this.open, roam: Boolean(this.settings.roam), life: this.lifeOn(), gait: this.gait, ...(this.act ? { act: this.act } : {}), layout: this.window() ? this.layout() : null, walking: this.walkTimer !== null, direction: this.direction, muted: Boolean(this.settings.muted), ...(this.cueState ? { cue: this.cueState } : {}), ...(this.noticeState ? { notice: this.noticeState } : {}) };
+    return { shown: this.isShown(), open: this.open, roam: Boolean(this.settings.roam), life: this.lifeOn(), gait: this.gait, ...(this.act ? { act: this.act } : {}), layout: this.window() ? this.layout() : null, walking: this.walkTimer !== null, direction: this.direction, muted: Boolean(this.settings.muted),
+      chime: Boolean(this.settings.chime), ...(this.cueState ? { cue: this.cueState } : {}), ...(this.noticeState ? { notice: this.noticeState } : {}) };
   }
 
   /** Asks the panda for a one-off gesture. Nothing happens while he is hidden. */
@@ -247,6 +250,11 @@ export class DesktopCompanion {
     this.push();
   }
 
+  setChime(chime: boolean): void {
+    this.settings = writeCompanionSettings(this.deps.dataDir, { chime });
+    this.push();
+  }
+
   popupMenu(): void {
     const win = this.window();
     if (!win) return;
@@ -257,6 +265,7 @@ export class DesktopCompanion {
       { label: 'Short walks near the taskbar', type: 'checkbox', checked: Boolean(this.settings.roam), enabled: !this.lifeOn(), click: (item) => this.setRoam(item.checked) },
       ...(this.deps.onWand ? [{ label: 'Wand: capture my selection (Alt+Shift+W)', click: () => this.deps.onWand?.() }] : []),
       { label: 'Mute his voice', type: 'checkbox', checked: Boolean(this.settings.muted), click: (item) => this.setMuted(item.checked) },
+      { label: 'Soft chime when he needs you', type: 'checkbox', checked: Boolean(this.settings.chime), click: (item) => this.setChime(item.checked) },
       { type: 'separator' },
       { label: 'Hide the desktop panda', click: () => this.hide(true) },
     ]).popup({ window: win });

@@ -11,7 +11,7 @@ import { Chat } from '../Chat';
 import { runFor, useRuns } from '../runStore';
 import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
-import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, TAP_COOLDOWN_MS, celebrateFor, companionFps, WAND_CLIP_SECONDS, settledOutcome, wandOutcomeCue, wandPlan, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
+import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, TAP_COOLDOWN_MS, celebrateFor, chimeOnEnter, companionFps, WAND_CLIP_SECONDS, settledOutcome, wandOutcomeCue, wandPlan, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
 
 /** The host's speech service as voice.ts uses it (local TTS: Kokoro, Piper or Voice Studio). */
 const speech = api as unknown as { speakText?: (text: string) => Promise<{ wavBase64: string; cancelled?: boolean }>; markPlaybackFinished?: () => Promise<void> };
@@ -112,6 +112,47 @@ export function CompanionApp() {
     if (settled) wandPending.current = false;
     lastTurn.current = next;
   }, [snapshot?.attemptId, snapshot?.lastTurnOutcome]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // "Needs you" (roadmap R4): a soft two-note chime for the moment he lands on 'waiting', and a badge that keeps
+  // showing while the approval still waits. The chime is a transition — muted by default, on only when the owner
+  // turned it on in the panda's right-click menu — so a page that opens already waiting stays quiet until it changes.
+  const prevMode = useRef<CompanionMode | null>(null);
+  const chimeAudio = useRef<AudioContext | null>(null);
+  const playChime = () => {
+    try {
+      const Ctor = window.AudioContext;
+      if (!Ctor) return;
+      const ctx = chimeAudio.current ?? new Ctor();
+      chimeAudio.current = ctx;
+      const now = ctx.currentTime;
+      for (const [freq, at] of [[659.25, 0], [880, 0.16]] as Array<[number, number]>) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, now + at);
+        gain.gain.exponentialRampToValueAtTime(0.045, now + at + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + at + 0.55);
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(now + at); osc.stop(now + at + 0.6);
+      }
+    } catch { /* no audio device or autoplay blocked it: the badge still shows */ }
+  };
+  useEffect(() => {
+    const prev = prevMode.current;
+    prevMode.current = mode;
+    if (chimeOnEnter(prev, mode, { chime: Boolean(view?.chime) })) playChime();
+  }, [mode, view?.chime]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Clicking him while he waits opens the panel and lands on the approval that needs the owner.
+  const approvalFocus = useRef(false);
+  useEffect(() => {
+    if (!approvalFocus.current || !view?.open || mode !== 'waiting') return;
+    approvalFocus.current = false;
+    const t = window.setTimeout(() => {
+      document.querySelector('.pcomp-panel section.approval')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }, 400); // the panel animates in; give it a beat before scrolling
+    return () => window.clearTimeout(t);
+  }, [view?.open, mode]);
 
   // Walking: face the way he goes, with a turn when the direction changes.
   const lastDir = useRef(0);
@@ -247,6 +288,7 @@ export function CompanionApp() {
     if (!p) return;
     if (p.dragged) { setDragging(false); void api.companionDrop?.().then(setView); return; }
     const opening = !view?.open;
+    if (opening && mode === 'waiting') approvalFocus.current = true;
     cue(opening ? COMPANION_CLIPS.greeting : COMPANION_CLIPS.goodbye, opening ? 'greeting' : 'goodbye');
     void sayTap();
     void api.companionSetPanel?.(opening).then(setView);
@@ -265,6 +307,7 @@ export function CompanionApp() {
         {status === 'error' ? <span className="pcomp-note" role="status">{problem}</span> : null}
         {status === 'ready' && noticeText ? <span className="pcomp-note pcomp-hint" role="status">{noticeText}</span> : null}
         {word && status === 'ready' ? <span className="pcomp-state" aria-live="polite">{word}</span> : null}
+        {mode === 'waiting' && status === 'ready' ? <span className="pcomp-badge" aria-hidden="true">!</span> : null}
       </div>
       {view?.open && layout?.panel ? (
         <div ref={panelRef} className="pcomp-panel" style={{ left: layout.panel.x, top: layout.panel.y, width: layout.panel.width, height: layout.panel.height }} aria-label="Chat with Pandesh">
