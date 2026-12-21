@@ -755,7 +755,7 @@ export class CoreClient {
   }
 
   /** Build 262: Auto folders and "Search this PC" (every conversation, until the person turns them off). */
-  async getFolderPermissions(): Promise<{ autoFolders: Array<{ id: string; folder: string | null; createdAt: string }>; readPc: boolean }> {
+  async getFolderPermissions(): Promise<{ autoFolders: Array<{ id: string; folder: string | null; createdAt: string }>; readPc: boolean; categories?: Record<string, string> }> {
     return this.request('/v1/permission/folders');
   }
 

@@ -1812,7 +1812,7 @@ export function buildRouter(
 
   router.get('/v1/permission/folders', (ctx) => ({
     status: 200,
-    body: { autoFolders: permissionModes.activeFolderAutoGrants(ctx.db), readPc: permissionModes.activeReadPcGrants(ctx.db).length > 0 },
+    body: { autoFolders: permissionModes.activeFolderAutoGrants(ctx.db), readPc: permissionModes.activeReadPcGrants(ctx.db).length > 0, categories: permissionModes.AUTHORIZATION_CATEGORIES },
   }));
 
   router.post('/v1/permission/folder-auto', (ctx) => {
