@@ -349,7 +349,6 @@ export function App() {
         )}
 
         {!stageOpen && pops}
-        {firstRun && <FirstRun initial={firstRun.readiness} startStep={firstRun.step} onClose={() => { setFirstRun(null); refresh(); }} />}
       </div>
 
       {stageOpen && <LiveStage snapshot={snapshot} refresh={refresh} overview={overview} wakeTurn={stageWake} onVoiceBusy={setVoiceBusy} needs={needs}
@@ -367,6 +366,9 @@ export function App() {
           openWork(t.tab);
         }} />}
       {stageOpen && pops ? <div className="stage-pop">{pops}</div> : null}
+      {/* App-level modal: the first-run wizard must cover the whole window, including while the Stage is open —
+          stage-home hides .main (app.css), so rendering the wizard inside .main made it invisible on a fresh profile. */}
+      {firstRun && <FirstRun initial={firstRun.readiness} startStep={firstRun.step} onClose={() => { setFirstRun(null); refresh(); }} />}
       {dockOn && (
         <aside className="room-dock" aria-label="Room, live">
           <Room narrow docked onHide={() => showRoomDock(false)} onOpenFull={() => openWork('room')} />
