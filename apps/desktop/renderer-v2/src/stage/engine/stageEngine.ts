@@ -3,7 +3,7 @@
  * slowly turning galaxy. Nodes that Pandesh really read light up, light runs along their connections, the camera glides
  * towards them, running tasks orbit the orb. Driven only through StageEngineApi (see stageModel.ts).
  *
- * Built as its own script (renderer/v2/stage3d.js), loaded when the Stage opens, like the Workshop's 3D engine.
+ * Built as its own script (renderer/v2/stage3d.js), loaded when the Stage opens, like the Studio's 3D engine.
  * No network, no model, no GPU memory beyond WebGL buffers for a few thousand points.
  */
 import * as THREE from 'three';

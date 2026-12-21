@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { VOICE_LABELS } from './composer';
 import { JumpToLatest, useStickToBottom } from './stickToBottom';
 import { followsSelection, type ChatWorkspace } from './chatWorkspace';
 import { MissionDock } from './Missions';
@@ -10,7 +11,7 @@ import { type RehearsalPlan, type RehearsalMove } from './rehearsalModel';
 import { type Receipt } from './receiptModel';
 import { type MissionView } from './missionModel';
 import { api, errorText, onDesktopEvent, type ApprovalCard, type BriefAction, type BriefItem, type Snapshot, type TranscriptMessage } from './bridge';
-import { Icon, Mark, elapsed, timeOf } from './ui';
+import { Icon, Mark, elapsed, dayKeyOf, dayLabelOf, timeOf } from './ui';
 import { ActivityAside } from './Activity';
 import { asideOpen as computeAsideOpen } from './chatPaneModel';
 import { windowConversation } from './chatWorkspace';
@@ -103,13 +104,13 @@ const TOOL_WORDS: Record<string, { title: string; allow: string; why?: string }>
   gmail_send: { title: 'Send an email', allow: 'Allow sending this email' },
   web_research: { title: 'Search the web', allow: 'Allow this web search', why: 'It goes online (public web only)' },
   governed_research: { title: 'Search the web', allow: 'Allow this web search', why: 'It goes online (public web only)' },
-  create_simulation: { title: 'Run a simulation in the Workshop', allow: 'Allow the simulation', why: 'It saves a new simulation on this PC; nothing goes online' },
-  build_3d_model: { title: 'Build a 3D model in the Workshop', allow: 'Allow building it', why: 'It saves a new Workshop file on this PC; nothing goes online' },
-  build_scene: { title: 'Build a 3D scene in the Workshop', allow: 'Allow building it', why: 'It saves a new scene on this PC and draws it offline in a sandbox; nothing goes online' },
-  create_design: { title: 'Design a page in the Workshop', allow: 'Allow designing it', why: 'It saves a new page on this PC; its preview runs offline in a sandbox' },
-  create_video: { title: 'Make a video in the Workshop', allow: 'Allow rendering it', why: 'It renders a new video on this PC from the pictures listed; nothing goes online' },
-  workshop_edit: { title: 'Change it in the Workshop', allow: 'Allow this change', why: 'It saves a new version on this PC; the earlier version is kept' },
-  workshop_restore: { title: 'Undo in the Workshop', allow: 'Allow undo', why: 'It makes an earlier version current again as a new version; nothing is deleted' },
+  create_simulation: { title: 'Run a simulation in the Studio', allow: 'Allow the simulation', why: 'It saves a new simulation on this PC; nothing goes online' },
+  build_3d_model: { title: 'Build a 3D model in the Studio', allow: 'Allow building it', why: 'It saves a new Studio file on this PC; nothing goes online' },
+  build_scene: { title: 'Build a 3D scene in the Studio', allow: 'Allow building it', why: 'It saves a new scene on this PC and draws it offline in a sandbox; nothing goes online' },
+  create_design: { title: 'Design a page in the Studio', allow: 'Allow designing it', why: 'It saves a new page on this PC; its preview runs offline in a sandbox' },
+  create_video: { title: 'Make a video in the Studio', allow: 'Allow rendering it', why: 'It renders a new video on this PC from the pictures listed; nothing goes online' },
+  workshop_edit: { title: 'Change it in the Studio', allow: 'Allow this change', why: 'It saves a new version on this PC; the earlier version is kept' },
+  workshop_restore: { title: 'Undo in the Studio', allow: 'Allow undo', why: 'It makes an earlier version current again as a new version; nothing is deleted' },
   workshop_export: { title: 'Export the model (GLB)', allow: 'Allow export', why: 'It writes a GLB file on this PC' },
 };
 function humanize(id: string): string { const s = id.replace(/[_-]+/g, ' ').trim(); return s.charAt(0).toUpperCase() + s.slice(1); }
@@ -549,7 +550,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   // The Workshop: what Pandesh made in this chat, opened in a viewer that fits it (third context beside Chat and Activity).
   const workshop = useWorkshop(convId, snapshot?.coreState === 'connected' || snapshot?.coreState === 'ready');
   const workshopFull = Boolean(workshop.ui && workshop.ui.mode === 'full' && !narrow);
-  // A picture or clip that just finished opens in the Workshop by itself (Core's own Workshop tools ask the window to open
+  // A picture or clip that just finished opens in the Studio by itself (Core's own Workshop tools ask the window to open
   // what they made). Artifacts that existed when the chat was opened never reopen on their own.
   const seenMedia = useRef<{ conv: string | null; ids: Set<string> } | null>(null);
   useEffect(() => {
@@ -650,7 +651,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
       <textarea id="v2-ask" ref={textarea} rows={1} value={text} placeholder={attach.staged.length ? 'Add a message about your file (optional)…' : wakeStatus?.kind === 'listening' ? `Ask Pandesh… or say “${wakeStatus.phrase}”` : 'Ask Pandesh…'} disabled={Boolean(coreDown)}
         onChange={(e) => { setText(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`; }}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
-      <button type="button" className="icon-btn" aria-label="Talk to Pandesh" title={speechReady ? 'Talk to Pandesh (local speech recognition)' : speechBlocker} disabled={!speechReady || Boolean(coreDown)} onClick={() => void voice.listen()}><Icon name="mic" /></button>
+      <button type="button" className="icon-btn" aria-label={VOICE_LABELS.talkFull} title={speechReady ? `${VOICE_LABELS.talkFull} (local speech recognition)` : speechBlocker} disabled={!speechReady || Boolean(coreDown)} onClick={() => void voice.listen()}><Icon name="mic" /></button>
       {runningHere && <button type="button" className="icon-btn" title="Stop the running task" aria-label="Stop the running task" onClick={() => void stop()}><Icon name="stop" /></button>}
       <button type="button" className={`icon-btn send-btn${canSend(text, attach.staged) && !folder.asking ? ' ready' : ''}`} title={folder.asking ? 'Answer the folder question first' : 'Send (Enter)'} aria-label="Send" disabled={!canSend(text, attach.staged) || busy || folder.asking} onClick={() => void send()}><Icon name="send" /></button>
     </div>
@@ -713,7 +714,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
         {(workshop.list.length > 0 || workshop.ui) && (
           <button type="button" className="btn small" aria-pressed={Boolean(workshop.ui)} title="What Pandesh made in this chat, to look at, change and export"
             onClick={() => workshop.setUi(workshop.ui ? null : { workshopId: workshop.list[0]?.workshopId ?? null, artifactId: null, mode: 'side' })}>
-            Workshop{workshop.list.length ? ` · ${workshop.list.length}` : ''}
+            Studio{workshop.list.length ? ` · ${workshop.list.length}` : ''}
           </button>
         )}
         {convId && (openTasksByChat?.[convId] ?? 0) > 0 && <button type="button" className="btn small" title="Tasks started from this chat that are still open, in Work" onClick={onOpenBoard}>Tasks · {openTasksByChat![convId]}</button>}
@@ -772,9 +773,14 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                 history. Finished replies are announced once by the hidden status line at the top of the chat body. */}
             <div className="transcript-inner" role="log" aria-live="off" aria-label="Conversation">
               <div />
-              {messages.map((m) => m.role === 'user'
-                ? <div key={m.id} className="msg-user">{m.content}{m.attachments?.length ? <AttachmentChips items={m.attachments} /> : null}</div>
-                : (
+              {messages.map((m, i) => (
+                <React.Fragment key={m.id}>
+                  {i === 0 || dayKeyOf(messages[i - 1]?.createdAt) !== dayKeyOf(m.createdAt)
+                    ? <div className="day-sep" aria-hidden="true"><span>{dayLabelOf(m.createdAt)}</span></div>
+                    : null}
+                  {m.role === 'user'
+                    ? <div className="msg-user">{m.content}{m.attachments?.length ? <AttachmentChips items={m.attachments} /> : null}<span className="msg-time">{timeOf(m.createdAt)}</span></div>
+                    : (
                   <div key={m.id} className="msg-assistant" data-msg={m.id}>
                     <Mark />
                     <div className="content">
@@ -792,7 +798,9 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                       {turnReceipts[m.id] && <TurnReceiptCard receipt={turnReceipts[m.id]} handlers={receiptHandlers(turnReceipts[m.id])} note={receiptNote[turnReceipts[m.id].attemptId]} />}
                     </div>
                   </div>
-                ))}
+                    )}
+                </React.Fragment>
+              ))}
               {pendingUser && <div className="msg-user"><span className="sr-only">Sending: </span>{pendingUser}{pendingFiles.length ? <AttachmentChips items={pendingFiles} /> : null}</div>}
               {receipt && (
                 <div style={{ margin: '16px 0' }}>
@@ -884,7 +892,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
             ) : voice.state === 'listening' || voice.state === 'transcribing' ? (
               <div className="composer" role="status" aria-live="polite" style={{ borderColor: 'var(--pulse)', alignItems: 'center', flexWrap: 'wrap', gap: '10px 14px', padding: '12px 14px' }}>
                 <span aria-hidden="true" style={{ display: 'flex', gap: 3, alignItems: 'center', height: 22 }}>{[8, 18, 12, 22, 10].map((h, i) => <span key={i} style={{ width: 3, height: voice.heard ? h : 4, borderRadius: 2, background: 'var(--pulse)' }} />)}</span>
-                <span style={{ flex: '1 1 160px', display: 'flex', flexDirection: 'column' }}><strong style={{ fontWeight: 500 }}>{voice.state === 'listening' ? 'Listening…' : 'Transcribing on this PC…'}</strong><span style={{ fontSize: 14, color: 'var(--muted)' }}>{voice.state === 'listening' ? (voice.heard ? 'Stops when you pause' : voice.source === 'wake' ? `Heard “${wakeStatus?.phrase ?? 'Hey Jarvis'}”. Ask your question.` : 'Speak now') : 'Local Whisper'}</span></span>
+                <span style={{ flex: '1 1 160px', display: 'flex', flexDirection: 'column' }}><strong style={{ fontWeight: 500 }}>{voice.state === 'listening' ? 'Listening…' : 'Transcribing on this PC…'}</strong><span style={{ fontSize: 14, color: 'var(--muted)' }}>{voice.state === 'listening' ? (voice.heard ? 'Stops when you pause' : voice.source === 'wake' ? `Heard “${wakeStatus?.phrase ?? 'Hey Pandesh'}”. Ask your question.` : 'Speak now') : 'Local Whisper'}</span></span>
                 <button type="button" className="btn small" onClick={() => { void voice.stopListening(); textarea.current?.focus(); }}>Type instead</button>
                 {voice.state === 'listening' && <button type="button" className="btn small" onClick={() => void voice.stopListening()}>Stop listening</button>}
               </div>

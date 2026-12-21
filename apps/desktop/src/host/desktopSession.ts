@@ -6617,7 +6617,7 @@ export class DesktopSession {
         this.emit({
           kind: 'workshop_command',
           at: event.createdAt,
-          summary: `Workshop: ${action.replace(/_/g, ' ')}`,
+          summary: `Studio: ${action.replace(/_/g, ' ')}`,
           attemptId: typeof m.attemptId === 'string' ? m.attemptId : undefined,
           workshopCommand: {
             id: event.entityId,

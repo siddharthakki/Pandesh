@@ -177,7 +177,7 @@ export const Viewer3D = forwardRef<ViewerHandle, Props>(function Viewer3D({ scen
         case 'show_all': isolate(null); for (const id of hidden) v.setVisible(id, true); setHidden(new Set()); return { ok: true, detail: 'all components shown' };
         case 'inspect': return { ok: true, detail: 'live renderer state', state: v.inspect() as unknown as Record<string, unknown> };
         case 'export': return exportGlb();
-        default: return { ok: false, detail: `"${action.replace(/_/g, ' ')}" is not available in the 3D Workshop` };
+        default: return { ok: false, detail: `"${action.replace(/_/g, ' ')}" is not available in the 3D Studio` };
       }
     },
     inspect: () => (view.current ? (view.current.inspect() as unknown as Record<string, unknown>) : null),

@@ -7,12 +7,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import type { LocalProcessingCapability } from '../../../../core/shared/wireTypes';
+import { WAKE_PHRASE_DEFAULT, WAKE_PHRASE_ALIASES } from './wakeWordConfig';
 
 export interface DesktopWakeWordStatus {
   capability: LocalProcessingCapability;
   engine: string | null;
   blocker: string;
   phrase: string;
+  aliases: string[];
   enabled: boolean;
   muted: boolean;
 }
@@ -24,7 +26,15 @@ export interface WakeWordPredictResult {
   detectMs?: number;
 }
 
-const PHRASE = 'Hey Jarvis';
+/**
+ * Product wake phrase. The bundled acoustic detector is the openWakeWord
+ * `hey_jarvis_v0.1` model, so "Hey Jarvis" keeps working as a spoken alias;
+ * a tuned `hey_pandesh` model can later replace it under models/openwakeword/
+ * without any UI change. Typed/voice commands accept both prefixes
+ * (jarvisCommands strips them before matching).
+ */
+const PHRASE = WAKE_PHRASE_DEFAULT;
+const ALIASES = WAKE_PHRASE_ALIASES;
 const MODEL_FILES = [
   'hey_jarvis_v0.1.onnx',
   'melspectrogram.onnx',
@@ -77,6 +87,7 @@ export function probeDesktopWakeWord(
       engine: null,
       blocker: `${WAKE_BLOCKER} Missing: ${missing.join(', ')}.`,
       phrase: PHRASE,
+      aliases: ALIASES,
       enabled: false,
       muted: Boolean(opts.muted),
     };
@@ -88,6 +99,7 @@ export function probeDesktopWakeWord(
       engine: null,
       blocker: `Wake worker script missing (expected under runtime/ or apps/desktop/scripts/).`,
       phrase: PHRASE,
+      aliases: ALIASES,
       enabled: false,
       muted: Boolean(opts.muted),
     };
@@ -97,6 +109,7 @@ export function probeDesktopWakeWord(
     engine: 'openWakeWord hey_jarvis_v0.1 (Node child ONNX)',
     blocker: '',
     phrase: PHRASE,
+      aliases: ALIASES,
     enabled: Boolean(opts.enabled),
     muted: Boolean(opts.muted),
   };

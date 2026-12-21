@@ -96,11 +96,11 @@ export function activityTitle(toolName: string, args: Record<string, unknown> = 
     case 'build_scene': return `Building a 3D scene: ${clip(args.description ?? args.title, 70)}`;
     case 'create_design': return `Designing a page: ${clip(args.description ?? args.title, 70) || 'from the source given'}`;
     case 'create_video': return `Rendering a video: ${clip(args.title, 60) || `${Array.isArray(args.images) ? args.images.length : ''} picture slideshow`.trim()}`;
-    case 'workshop_edit': return `Changing the Workshop model${args.workshopTitle ? `: ${clip(args.workshopTitle, 60)}` : ''}`;
-    case 'workshop_restore': return 'Undo in the Workshop';
+    case 'workshop_edit': return `Changing the Studio model${args.workshopTitle ? `: ${clip(args.workshopTitle, 60)}` : ''}`;
+    case 'workshop_restore': return 'Undo in the Studio';
     case 'workshop_export': return 'Exporting the 3D model (GLB)';
-    case 'workshop_view': return `Workshop: ${clip(String(args.action ?? 'view').replace(/_/g, ' '), 40)}`;
-    case 'workshop_status': return 'Reading the Workshop';
+    case 'workshop_view': return `Studio: ${clip(String(args.action ?? 'view').replace(/_/g, ' '), 40)}`;
+    case 'workshop_status': return 'Reading the Studio';
     default: return toolName.replace(/_/g, ' ');
   }
 }

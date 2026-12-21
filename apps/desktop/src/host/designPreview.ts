@@ -112,7 +112,7 @@ export class DesignPreviewStore {
     try { parsed = new URL(requestUrl); } catch { return notFound('Not available in the preview.'); }
     if (parsed.protocol !== `${DESIGN_PREVIEW_SCHEME}:`) return notFound('Not available in the preview.');
     const entry = this.entries.get(parsed.hostname);
-    if (!entry || entry.expires < this.now()) return notFound('This preview has expired. Open the page again in the Workshop.');
+    if (!entry || entry.expires < this.now()) return notFound('This preview has expired. Open the page again in the Studio.');
     if (parsed.pathname !== '/' && parsed.pathname !== '') return notFound('Only the page itself is part of the preview; it has no other files.');
     return { status: 200, headers: { ...PREVIEW_HEADERS }, body: entry.document };
   }

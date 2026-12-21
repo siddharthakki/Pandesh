@@ -1,5 +1,5 @@
 /**
- * The 3D Workshop's renderer: Babylon.js (Apache-2.0), loaded only when a 3D workshop opens.
+ * The 3D Studio's renderer: Babylon.js (Apache-2.0), loaded only when a 3D workshop opens.
  *
  * Builds meshes from a validated Pandesh scene (core/shared/workshop/scene3d.ts) with Babylon's own builders and its
  * physically based material, an image-based-lighting environment from a CC0 studio HDRI (Poly Haven via Blender's

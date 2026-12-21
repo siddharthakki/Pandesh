@@ -58,7 +58,8 @@ export interface WakeStatusInput {
 }
 
 export function wakeStatus(i: WakeStatusInput): WakeStatus {
-  const phrase = i.wake?.phrase || 'Hey Jarvis';
+  const phrase = i.wake?.phrase || 'Hey Pandesh';
+  const aliases = i.wake?.aliases && i.wake.aliases.length > 0 ? i.wake.aliases : [];
   const base = { phrase, enabled: Boolean(i.wake?.enabled), muted: Boolean(i.wake?.muted) };
   if (!i.wake) return { ...base, kind: 'unavailable', text: 'Not reported by the host yet' };
   if (i.wake.capability !== 'available') return { ...base, kind: 'unavailable', text: `Not available on this PC${i.wake.blocker ? ` — ${i.wake.blocker}` : ''}` };
@@ -70,7 +71,7 @@ export function wakeStatus(i: WakeStatusInput): WakeStatus {
   if (i.failure) return { ...base, kind: 'failed', text: `Not listening — ${i.failure}`, reason: i.failure };
   if (i.monitor !== 'flowing') return { ...base, kind: 'starting', text: 'Starting the microphone…' };
   if (!i.readyForDetect) return { ...base, kind: 'warming', text: 'Starting — the detector is warming up' };
-  return { ...base, kind: 'listening', text: `Listening for “${phrase}”` };
+  return { ...base, kind: 'listening', text: `Listening for “${phrase}”${aliases.length > 0 ? ` (or “${aliases.join('”, “')}”)` : ''}` };
 }
 
 /** getUserMedia failures in plain words; anything else keeps its own message. */

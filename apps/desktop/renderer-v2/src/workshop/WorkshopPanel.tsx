@@ -92,7 +92,7 @@ export function WorkshopPanel({ conversationId, workshop, narrow }: Props) {
   }, [queue, loaded, loadError, summary?.workshopId, version?.artifactId]);
 
   async function runCommand(action: string, args: Record<string, unknown>): Promise<CommandOutcome> {
-    if (!summary || !version) return { ok: false, detail: 'nothing is open in the Workshop' };
+    if (!summary || !version) return { ok: false, detail: 'nothing is open in the Studio' };
     if (action === 'open' || action === 'show_version') {
       return { ok: true, detail: `showing ${WORKSHOP_TYPE_LABEL[summary.type]} "${summary.title}", version ${version.number} of ${summary.versions.length}`, state: { workshopId: summary.workshopId, artifactId: version.artifactId, version: version.number } };
     }
@@ -139,10 +139,10 @@ export function WorkshopPanel({ conversationId, workshop, narrow }: Props) {
   const progressHere = progress && (!progress.workshopId || progress.workshopId === summary?.workshopId) && Date.now() - Date.parse(progress.at) < 5 * 60_000 ? progress : null;
 
   return (
-    <section className={`ws-panel${narrow ? ' narrow' : ''}`} data-mode={mode} aria-label="Workshop">
+    <section className={`ws-panel${narrow ? ' narrow' : ''}`} data-mode={mode} aria-label="Studio">
       <header className="ws-head">
-        <span className="ws-type">{summary ? WORKSHOP_TYPE_LABEL[summary.type] : 'Workshop'}</span>
-        <span className="ws-title" title={summary?.title}>{summary?.title ?? (ui.workshopId ? 'Opening…' : 'Workshop')}</span>
+        <span className="ws-type">{summary ? WORKSHOP_TYPE_LABEL[summary.type] : 'Studio'}</span>
+        <span className="ws-title" title={summary?.title}>{summary?.title ?? (ui.workshopId ? 'Opening…' : 'Studio')}</span>
         {summary && version && (
           <span className="ws-versions">
             <button type="button" className="ghost-icon" aria-label="Previous version" disabled={version.number <= 1} onClick={() => show(summary.versions[version.number - 2]?.artifactId ?? null)}>‹</button>
@@ -158,7 +158,7 @@ export function WorkshopPanel({ conversationId, workshop, narrow }: Props) {
         {summary && <button type="button" className="btn small" aria-pressed={drawer === 'info'} onClick={() => setDrawer(drawer === 'info' ? null : 'info')}>Details</button>}
         {version && <button type="button" className="btn small" onClick={() => void api.saveWorkshopFile(version.artifactId).then((r) => r.saved && setNotice({ text: `Saved a copy to ${r.path}` })).catch((err) => setNotice({ text: errorText(err), error: true }))}>Save a copy</button>}
         {!narrow && <button type="button" className="btn small" onClick={() => setUi({ ...ui, mode: mode === 'full' ? 'side' : 'full' })}>{mode === 'full' ? 'Beside chat' : 'Full window'}</button>}
-        <button type="button" className="ghost-icon" aria-label="Close the Workshop" title="Close (the work is kept)" onClick={() => setUi(null)}>×</button>
+        <button type="button" className="ghost-icon" aria-label="Close the Studio" title="Close (the work is kept)" onClick={() => setUi(null)}>×</button>
       </header>
 
       {progressHere && <div className="ws-progress" role="status">{progressHere.stage}{progressHere.total ? ` · ${progressHere.index ?? 0} of ${progressHere.total}` : ''}</div>}

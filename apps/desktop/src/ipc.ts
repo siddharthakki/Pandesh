@@ -502,6 +502,7 @@ export interface DesktopWakeWordStatus {
   engine: string | null;
   blocker: string;
   phrase: string;
+  aliases?: string[];
   enabled: boolean;
   muted: boolean;
 }

@@ -231,7 +231,7 @@ export function App() {
   const [mailScreen, setMailScreen] = useState<{ screen: string; n: number } | null>(null);
 
   const paletteEntries: PaletteEntry[] = useMemo(() => [
-    { group: 'GO TO', label: 'Home: talk to Pandesh', words: 'stage jarvis voice orb talk', run: backToStage },
+    { group: 'GO TO', label: 'Home: talk to Pandesh', words: 'stage pandesh voice orb talk', run: backToStage },
     { group: 'GO TO', label: 'Chat', words: 'type history conversations', run: () => go('chat') },
     { group: 'WORK', label: 'Work: Active tasks (board)', run: () => openWork('active') },
     { group: 'WORK', label: 'Work: Completed tasks and results', run: () => openWork('completed') },

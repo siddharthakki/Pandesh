@@ -25,7 +25,7 @@ export const SKILL_FAMILIES: SkillFamily[] = [
   { id: 'terminal', label: 'Terminal', summary: 'Runs commands and tests', match: /^run_|^shell_|^listening_ports/ },
   { id: 'coders', label: 'Coding workers', summary: 'OpenCode and other coding agents', match: /^delegate_|^dev_stor/ },
   { id: 'image', label: 'Image Studio', summary: 'Local image generation (ComfyUI)', match: /^comfyui_|^image_/ },
-  { id: 'workshop', label: 'Workshop', summary: '3D scenes, designs, video', match: /^build_scene|^create_(design|simulation|video)|^media_|^workshop_/ },
+  { id: 'workshop', label: 'Studio', summary: '3D scenes, designs, video', match: /^build_scene|^create_(design|simulation|video)|^media_|^workshop_/ },
   { id: 'memory', label: 'Memory', summary: 'What Pandesh knows about you', match: /^memory_|^create_note|^create_commitment|^list_commitments/ },
   { id: 'reminders', label: 'Reminders and bots', summary: 'Reminders, schedules, bots', match: /^create_reminder|^list_reminders|^dismiss_reminder|^bot_|^list_scheduled|^cancel_scheduled/ },
   { id: 'web', label: 'Web research', summary: 'Searches and reads the web (asks first)', match: /^governed_research|^web_|^agent_reach/ },

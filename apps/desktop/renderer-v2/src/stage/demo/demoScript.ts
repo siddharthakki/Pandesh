@@ -195,11 +195,11 @@ export function runDemo(c: StageController, scene: DemoScene = 'all'): DemoRun {
     await wait(600); read(N.workshop3d);
     await speak('Putting the teal sofa from your downloads into your living room scene.');
     d({ type: 'mood', mood: 'working' });
-    task('s-build', 'Workshop 3D · living room', 'running', 'measuring sofa');
-    await wait(1100); task('s-build', 'Workshop 3D · living room', 'running', 'placing');
-    await wait(1100); task('s-build', 'Workshop 3D · living room', 'running', 'lighting');
-    await wait(1000); task('s-build', 'Workshop 3D · living room', 'done', 'ready');
-    card({ id: 's-view', kind: 'image', meta: 'Workshop 3D · living room', title: 'New sofa, against the window wall', body: 'It fits with 40 cm to spare. Drag to walk around in the Workshop.', imageUrl: sceneArt(), sourceNodeId: N.livingRoom, actions: [{ id: 'open', label: 'Walk around', primary: true }] });
+    task('s-build', '3D Studio · living room', 'running', 'measuring sofa');
+    await wait(1100); task('s-build', '3D Studio · living room', 'running', 'placing');
+    await wait(1100); task('s-build', '3D Studio · living room', 'running', 'lighting');
+    await wait(1000); task('s-build', '3D Studio · living room', 'done', 'ready');
+    card({ id: 's-view', kind: 'image', meta: '3D Studio · living room', title: 'New sofa, against the window wall', body: 'It fits with 40 cm to spare. Drag to walk around in the Studio.', imageUrl: sceneArt(), sourceNodeId: N.livingRoom, actions: [{ id: 'open', label: 'Walk around', primary: true }] });
     await speak('It fits, with forty centimetres to spare. Open the scene to walk around it.');
   }
 

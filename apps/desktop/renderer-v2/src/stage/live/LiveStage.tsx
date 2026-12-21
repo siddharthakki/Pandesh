@@ -6,6 +6,7 @@
  * Honesty: a star lights up only when a tool of that family really runs; cards are real approvals and real answers.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { VOICE_LABELS, VoiceToggle, keepListeningLabel } from '../../composer';
 import { api, errorText, onDesktopEvent, type Snapshot } from '../../bridge';
 import { pendingDecision } from '../../Chat';
 import { modelLabel } from '../../composerModel';
@@ -617,13 +618,13 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, onOpen,
       toolbar={<>
         {notice ? <span className="pstage-notice" role="status">{notice}</span> : null}
         <button type="button" className={listening ? 'on' : ''} onClick={() => (listening ? void voice.stopListening() : voice.state === 'speaking' ? voice.stopSpeaking() : listen('mic'))} title="Talk (Space)">
-          {voice.state === 'listening' ? 'Listening…' : voice.state === 'transcribing' ? 'Hearing…' : voice.state === 'speaking' ? 'Stop talking' : 'Talk'}
+          {voice.state === 'listening' ? 'Listening…' : voice.state === 'transcribing' ? 'Hearing…' : voice.state === 'speaking' ? 'Stop talking' : VOICE_LABELS.talk}
         </button>
-        <button type="button" className={bargeOnState ? 'on' : ''} onClick={() => { const next = !bargeOnState; setBargeOn(next); try { localStorage.setItem('pandesh.stage.bargeIn', next ? '1' : '0'); } catch { /* ignore */ } }} title="Talk over Pandesh to interrupt it (Talk mode). Turn off if your speakers make it stop by itself.">Interrupt</button>
+        <VoiceToggle on={bargeOnState} title="Talk over Pandesh to interrupt it (Talk mode). Turn off if your speakers make it stop by itself." onToggle={() => { const next = !bargeOnState; setBargeOn(next); try { localStorage.setItem('pandesh.stage.bargeIn', next ? '1' : '0'); } catch { /* ignore */ } }}>{VOICE_LABELS.talkOver}</VoiceToggle>
         <button type="button" className={showHistory ? 'on' : ''} onClick={() => { const next = !showHistory; setShowHistory(next); try { localStorage.setItem('pandesh.stage.history', next ? '1' : '0'); } catch { /* ignore */ } }} title="Show earlier messages of this conversation above the captions">History</button>
-        <button type="button" onClick={() => { followUp.current = !followUp.current; setNotice(followUp.current ? 'I will listen again after each reply.' : 'I will wait for Talk or the wake word.'); }} title="Listen again after each reply">
-          Follow-up {followUp.current ? 'on' : 'off'}
-        </button>
+        <VoiceToggle on={followUp.current} title="Listen again after each reply" onToggle={() => { followUp.current = !followUp.current; setNotice(followUp.current ? 'I will listen again after each reply.' : 'I will wait for Talk or the wake word.'); }}>
+          {keepListeningLabel(followUp.current)}
+        </VoiceToggle>
       </>}
     />
   );
