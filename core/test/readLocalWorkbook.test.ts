@@ -30,9 +30,9 @@ it('hands the model every sheet with its row numbers', async () => {
 
 it('shows a long workbook in parts and says what is missing; the next part can be asked for', async () => {
   const first = await read('long.xlsx', (f) => workbook(f, 900));
-  expect(first).toContain('NOT SHOWN YET: lines 402-905. Sheets: Costs from line 1; Totals from line 903.');
+  expect(first).toContain('NOT SHOWN YET: lines 402-906. Sheets: Costs from line 1; Totals from line 903.');
   await h!.close(); h = undefined;
-  const rest = await read('long.xlsx', (f) => workbook(f, 900), { startLine: 903, endLine: 905 });
+  const rest = await read('long.xlsx', (f) => workbook(f, 900), { startLine: 903, endLine: 906 });
   expect(rest).toContain('903: ## Sheet: Totals'); expect(rest).not.toContain('NOT SHOWN');
 }, 90_000);
 

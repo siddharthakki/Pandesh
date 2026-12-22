@@ -13,7 +13,8 @@
  * state are written by ONE statement (+ notification) in one transaction. Retries and deferrals are bounded; a terminal state
  * (done, failed, skipped, refused) is looked up first and a repeat tick writes nothing.
  */
-import { detectGpu } from './hardwareCapacity';
+import { detectGpuFresh, type GpuInfo } from './hardwareCapacity';
+import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -35,7 +36,7 @@ export interface AcademyNightlyConfig { repoPath: string; spellId: string; cases
 export interface AcademyRunResult { ok: boolean; stoppedEarly?: string | null; summary?: string; error?: string }
 export interface AcademyDeps {
   readiness: () => { idle: boolean; reasons: string[] };
-  gpuBusy: () => string | null;
+  gpuBusy: () => string | null | Promise<string | null>;
   run: (input: { config: AcademyNightlyConfig; dataDir: string; scratchRoot: string }) => Promise<AcademyRunResult>;
 }
 
@@ -120,7 +121,7 @@ export async function runAcademyRoutine(db: CoreDatabase, input: { task: Schedul
   if (!config) { finish(db, task, night, 'skipped', `not configured: ${path.join(scratchRoot, 'academy-nightly.json')} (repoPath, spellId, casesFile) is missing`, null, false); return { action: 'skipped:not_configured' }; }
 
   const readiness = deps.readiness();
-  const busy = !readiness.idle ? `Pandesh is busy (${readiness.reasons[0] ?? 'unknown'})` : deps.gpuBusy();
+  const busy = !readiness.idle ? `Pandesh is busy (${readiness.reasons[0] ?? 'unknown'})` : await deps.gpuBusy();
   if (busy) {
     if ((row?.deferrals ?? 0) + 1 >= ACADEMY_MAX_DEFERRALS) { finish(db, task, night, 'skipped', `skipped tonight: ${busy}`, null, false); return { action: 'skipped:busy' }; }
     db.run(`INSERT INTO academy_runs (night, taskId, status, attempts, deferrals) VALUES (?, ?, 'deferred', 0, 1) ON CONFLICT(night) DO UPDATE SET deferrals = deferrals + 1, status = 'deferred'`, [night, task.id]);
@@ -166,16 +167,30 @@ export const spawnAcademyRunner: AcademyDeps['run'] = ({ config, dataDir, scratc
 });
 
 /**
- * Foreground GPU work (a game, ComfyUI, a render) holds the card's memory. Read from Core's one cached, non-blocking GPU
- * reading (hardwareCapacity.detectGpu), never a direct nvidia-smi call (one GPU authority; gpuAuthorityFixes test).
- * Unknown reading = not busy, like nightly.mjs.
+ * Is someone else working on the card? Enough free memory: no. Little free memory: yes, unless a local model that Pandesh talks to
+ * is what fills it AND the card is idle. A game, ComfyUI or a render beside the loaded model keeps the card busy, so practice
+ * still gives way to it; a loaded model that nobody is using no longer stops every pass (2026-12-22: it always did).
+ * Read through hardwareCapacity (one GPU authority; gpuAuthorityFixes test). The driver's figure trails by about a second, so a
+ * busy reading is asked again twice. Unknown reading = not busy, like nightly.mjs.
  */
 export const ACADEMY_MIN_FREE_VRAM_MB = 6 * 1024;
-export function defaultGpuBusy(): string | null {
-  const gpu = detectGpu();
-  if (!gpu) return null;
-  return gpu.freeVramMb < ACADEMY_MIN_FREE_VRAM_MB ? `GPU busy (${Math.round(gpu.freeVramMb / 1024)} GB free)` : null;
+export const ACADEMY_IDLE_UTILIZATION = 30;
+export async function gpuBusyWith(input: { read: () => Promise<GpuInfo | null>; modelLoaded: () => Promise<boolean>; sleep?: (ms: number) => Promise<void> }): Promise<string | null> {
+  let gpu = await input.read();
+  if (!gpu || gpu.freeVramMb >= ACADEMY_MIN_FREE_VRAM_MB) return null;
+  const free = `${Math.round(gpu.freeVramMb / 1024)} GB free`;
+  if (gpu.utilization === undefined || !(await input.modelLoaded())) return `GPU busy (${free})`;
+  for (let i = 0; i < 2 && (gpu?.utilization ?? 0) >= ACADEMY_IDLE_UTILIZATION; i++) { await (input.sleep ?? ((ms) => new Promise((r) => { setTimeout(r, ms); })))(1_200); gpu = await input.read(); }
+  return (gpu?.utilization ?? 0) >= ACADEMY_IDLE_UTILIZATION ? `GPU busy (${free}, ${gpu!.utilization} % in use)` : null;
 }
+/** A model is loaded on one of the local engines Pandesh uses. An engine that does not answer counts as empty. */
+async function localModelLoaded(): Promise<boolean> {
+  const c = getActiveInferenceCoordinator();
+  if (!c) return false;
+  const lists = await Promise.all(c.engineIds().map((id) => Promise.race([c.engine(id)?.resident().catch(() => undefined), new Promise<undefined>((r) => { setTimeout(() => r(undefined), 3_000).unref?.(); })])));
+  return lists.some((l) => (l?.length ?? 0) > 0);
+}
+export function defaultGpuBusy(): Promise<string | null> { return gpuBusyWith({ read: detectGpuFresh, modelLoaded: localModelLoaded }); }
 
 /** The briefing's "Pandesh at work" lines: nights that finished since the last brief. */
 export function academyLines(db: CoreDatabase, sinceIso: string): string[] {

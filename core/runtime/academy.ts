@@ -10,6 +10,8 @@
  * rejected. The pass writes a morning report (markdown + JSON) with exact results and timings, stops between cases when the
  * caller's gate says so (foreground use, GPU busy, time budget), and resumes from its checkpoint. It never activates,
  * installs, pushes or touches production.
+ *
+ * The same loop evaluates a skill that Pandesh wrote from practice, with a task done by the model as the case: academyPractice.ts.
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -26,6 +28,35 @@ export interface AcademyReport {
   spellId: string; startedAt: string; finishedAt: string | null; stoppedEarly: string | null;
   baseline: CandidateResult; candidates: CandidateResult[];
   decision: { accepted: string | null; stagedVersion: number | null; reason: string };
+}
+
+/** One thing to evaluate: a version of a spell, or the arm of a practised skill, on one case. */
+export interface EvalStep { entry: string; case: string }
+/**
+ * The Academy's one evaluation loop, for spells (runAcademy) and practised skills (academyPractice.ts): steps already in the
+ * checkpoint are skipped, the gate is asked before every other one, each result is saved before the next starts, and `enough` ends
+ * it early once the decision is certain. Returns why it stopped before the end, or null. A step that returns a string was cut off
+ * and counts for nothing.
+ */
+export async function evaluateSteps<S extends EvalStep, R>(input: {
+  steps: readonly S[]; done: (step: S) => boolean; gate: () => string | null | Promise<string | null>;
+  run: (step: S) => Promise<R | string>; save: (step: S, result: R) => void; enough?: () => boolean;
+}): Promise<string | null> {
+  for (const step of input.steps) {
+    if (input.done(step)) continue;
+    if (input.enough?.()) return null;
+    const stop = await input.gate();
+    if (stop) return stop;
+    const result = await input.run(step);
+    if (typeof result === 'string') return result;
+    input.save(step, result);
+  }
+  return null;
+}
+
+/** A checkpoint is used only for the same inputs: anything else, or an unreadable file, starts over. */
+export function readCheckpoint<T extends { inputs?: string }>(file: string, valid: (saved: T) => boolean): T | null {
+  try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as T; return valid(saved) ? saved : null; } catch { return null; }
 }
 
 /**
@@ -74,12 +105,10 @@ export async function runAcademy(input: {
   // A resumed evaluation must be of the SAME inputs (ChatGPT review, Room #444): baseline, candidates and case contents.
   const caseFiles = (dirs: string[]) => dirs.flatMap((d) => { try { return fs.readdirSync(d).sort().map((n) => `${d}|${n}|${crypto.createHash('sha256').update(fs.readFileSync(path.join(d, n))).digest('hex')}`); } catch { return [`${d}|missing`]; } });
   const fingerprint = (candidateSpecs: unknown[]) => crypto.createHash('sha256').update(JSON.stringify([active.spec, candidateSpecs, caseFiles(input.cases.train), caseFiles(input.cases.holdout), caseFiles(input.cases.refuse)])).digest('hex');
-  let report: AcademyReport | null = null;
-  try {
-    const saved = JSON.parse(fs.readFileSync(checkpointFile, 'utf8')) as AcademyReport;
+  let report = readCheckpoint<AcademyReport>(checkpointFile, (saved) => {
     const sameCandidates = input.candidates.length === 0 || JSON.stringify(input.candidates.map((c) => c.name)) === JSON.stringify(saved.candidates.map((c) => c.name));
-    if (sameCandidates && saved.inputs === fingerprint(saved.candidates.map((c) => c.spec))) report = saved;
-  } catch { report = null; }
+    return sameCandidates && saved.inputs === fingerprint(saved.candidates.map((c) => c.spec));
+  });
   if (!report) {
     report = {
       spellId: input.spellId, startedAt: now().toISOString(), finishedAt: null, stoppedEarly: null,
@@ -92,17 +121,16 @@ export async function runAcademy(input: {
   report.stoppedEarly = null;
   const all: ReadonlyArray<readonly [CaseResult['kind'], string]> = [...input.cases.train.map((f) => ['train', f] as const), ...input.cases.holdout.map((f) => ['holdout', f] as const), ...input.cases.refuse.map((f) => ['refuse', f] as const)];
   const scratch = path.join(dir, 'work');
-  for (const entry of [report.baseline, ...report.candidates]) {
-    if (!entry.spec) continue;
-    for (const [kind, folder] of all) {
-      if (entry.cases.some((c) => c.kind === kind && c.folder === folder)) continue; // resumed: already evaluated
-      const stop = input.gate?.() ?? null;
-      if (stop) { report.stoppedEarly = stop; fs.writeFileSync(checkpointFile, JSON.stringify(report, null, 2)); return report; }
-      entry.cases.push(await runCase(entry.spec, kind, folder, scratch));
-      entry.passed = tally(entry.cases);
-      fs.writeFileSync(checkpointFile, JSON.stringify(report, null, 2));
-    }
-  }
+  const current = report;
+  const keep = () => fs.writeFileSync(checkpointFile, JSON.stringify(current, null, 2));
+  const stopped = await evaluateSteps({
+    steps: [current.baseline, ...current.candidates].flatMap((v) => (v.spec ? all.map(([kind, folder]) => ({ entry: v.name, case: folder, v, spec: v.spec!, kind, folder })) : [])),
+    done: (s) => s.v.cases.some((c) => c.kind === s.kind && c.folder === s.folder), // resumed: already evaluated
+    gate: () => input.gate?.() ?? null,
+    run: (s) => runCase(s.spec, s.kind, s.folder, scratch),
+    save: (s, result) => { s.v.cases.push(result); s.v.passed = tally(s.v.cases); keep(); },
+  });
+  if (stopped) { report.stoppedEarly = stopped; keep(); return report; }
   // Decide: every hold-out passed, better than the baseline, no must-refuse case lost; best by (holdout, train).
   const nH = input.cases.holdout.length; const nR = input.cases.refuse.length;
   const base = report.baseline.passed;

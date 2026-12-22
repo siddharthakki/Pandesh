@@ -131,6 +131,8 @@ function scopeDetail(action: CapabilityActionRestoreEntry): string {
   if (content) return bound(content);
   const command = firstString(args.command);
   if (command) return bound(command);
+  // Core writes what an Office call will do in plain words (documentToolsCapability.ts officeCard).
+  if (/^(?:office_app_edit|create_office_document)$/.test(action.toolName) && firstString(args.card)) return bound(firstString(args.card)!);
   if (action.toolName === 'gmail_create_draft') return bound(mailDraftCard(args));
   if (action.toolName === 'browser_submit') return bound(formSubmitCard(args));
   if (action.toolName === 'inspect_page') {
