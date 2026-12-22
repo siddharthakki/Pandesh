@@ -10557,7 +10557,7 @@ ${screenCorrection}`;
         : lastCall?.status === 'error'
         ? /^no output from Ollama/.test(lastCall.error ?? '')
           ? `The local model (Ollama) stopped responding before a reply was generated: ${lastCall.error}`
-          : /does not support tools/i.test(lastCall.error ?? '')
+          : /does not support tools|tools? param requires/i.test(lastCall.error ?? '')
             ? `${selectedModel} cannot use tools, so Ollama refused this turn (the connection was fine): ${lastCall.error}`
           : (() => {
             const failure = describeOllamaCallFailure(lastCall.error);

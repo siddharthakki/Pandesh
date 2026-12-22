@@ -17,7 +17,8 @@ export type FailureFingerprint = 'model_output_truncated' | 'timeout' | 'provide
  * The provider refused the request itself because the model cannot serve it (`"x" does not support chat`, unsupported
  * endpoint/capability, incompatible generation protocol). Provider-neutral wording; no model names appear here.
  */
-export const CAPABILITY_UNSUPPORTED_PATTERN = /model_capability_unsupported|does not support (?:chat|generate|generation|completions?|tools?|thinking|vision|images?)|unsupported (?:endpoint|capabilit(?:y|ies)|api)|(?:endpoint|capabilit(?:y|ies)) (?:is )?(?:not supported|unsupported)|incompatible (?:\w+ )?(?:generation )?protocol|\bnot (?:a )?chat(?:-| )?(?:capable|model)\b/i;
+/** `requires --jinja`: Ollama 0.40 for a model whose own chat template it cannot run with tools (Auto's first choice, 2026-12-20 to 22). */
+export const CAPABILITY_UNSUPPORTED_PATTERN = /model_capability_unsupported|tools? param requires|does not support (?:chat|generate|generation|completions?|tools?|thinking|vision|images?)|unsupported (?:endpoint|capabilit(?:y|ies)|api)|(?:endpoint|capabilit(?:y|ies)) (?:is )?(?:not supported|unsupported)|incompatible (?:\w+ )?(?:generation )?protocol|\bnot (?:a )?chat(?:-| )?(?:capable|model)\b/i;
 
 /** Maps a terminal failure reason to a reroutable fingerprint; anything else is not an Auto-recoverable model failure. */
 export function classifyFailureFingerprint(reason: string): FailureFingerprint | undefined {
