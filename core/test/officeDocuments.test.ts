@@ -63,6 +63,31 @@ describe('Office files Pandesh writes and reads back (Build 256)', () => {
     expect(r.get('4:2')).toBe(10);
     expect(r.get('5:2')).toBeCloseTo(11.9);
   });
+  it('a cell that depends on something Pandesh cannot evaluate is not known, never 0 (2026-12-22)', () => {
+    const f = (formula: string) => ({ formula });
+    const r = computeSheet([
+      ['Qty', 'Price', 'Net', 'Note'],
+      [2, f('VLOOKUP("P1",Products!A:C,3,FALSE)'), f('A2*B2'), 'gift'],
+      [3, 5, f('A3*B3'), f('D2+1')],
+      [f('SUM(C2:C3)'), f('SUM(A2:A3)'), f('A5'), f('D4')],
+      [f('B4+1'), null, f('B5+1'), f('SUM(D1:D2)')],
+    ]);
+    const at = (k: string) => r.get(k);
+    expect([at('2:2'), at('2:3'), at('4:1')]).toEqual([null, null, null]); // the lookup, its product, their total
+    expect([at('3:3'), at('4:2'), at('5:1'), at('4:3')]).toEqual([15, 5, 6, 6]); // the rest, also when it stands further down
+    expect([at('3:4'), at('4:4')]).toEqual([null, null]); // text in arithmetic; a formula on itself
+    expect([at('5:3'), at('5:4')]).toEqual([1, 0]); // an empty cell is 0; text in a range is skipped
+  });
+  it('a workbook with lookups across sheets is saved and says what it did not check', async () => {
+    const f = (formula: string) => ({ formula });
+    const r = await writeXlsx(path.join(dir, 'lookups.xlsx'), [
+      { name: 'Products', rows: [['ID', 'Price'], ['P1', 4.5]] },
+      { name: 'Orders', rows: [['Product', 'Qty', 'Price', 'Net'], ['P1', 2, f('VLOOKUP(A2,Products!A:B,2,FALSE)'), f('B2*C2')]] },
+      { name: 'Summary', rows: [['Net', f('SUMIFS(Orders!D:D,Orders!A:A,"P1")')], ['Total', f('SUM(B1:B1)')]] },
+    ]);
+    expect(r.problems).toEqual([]);
+    expect(r.facts.join(' ')).toMatch(/not checked .*Orders!C2, Orders!D2, Summary!B1, Summary!B2/);
+  });
 
   it('writes a Word document and finds every heading, line and table cell in the saved file', async () => {
     const r = await writeDocx(path.join(dir, 'plan.docx'), 'Party plan', [
