@@ -44,6 +44,14 @@ export const holdsProp = (clip: string | null): boolean => clip !== null && (HEL
 
 export const FLY_CLIP = 'fly';
 
+/**
+ * On the Stage the mood changes many times within one task (thinking, working, thinking, ...). The specialist's own move belongs to
+ * the start of work after a rest, and never comes twice within a minute.
+ */
+export const STAGE_MOVE_GAP_MS = 60_000;
+export const stageMoveDue = (o: { mood: string; rested: boolean; lastAt: number | null; now: number }): boolean =>
+  o.mood === 'working' && o.rested && (o.lastAt === null || o.now - o.lastAt >= STAGE_MOVE_GAP_MS);
+
 export const within = (spans: Spans | undefined, t: number): boolean => (spans ?? []).some(([a, b]) => t >= a && t <= b);
 
 /** The strongest hit due between `from` (exclusive) and `to` (inclusive) of this clip; 0 when none. */

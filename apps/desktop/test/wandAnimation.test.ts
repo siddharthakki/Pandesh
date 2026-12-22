@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SUCCESS_CLIPS, WAND_CLIP_SECONDS, settledOutcome, wandOutcomeCue, wandPlan } from '../renderer-v2/src/avatar/companionModel';
+import { SUCCESS_CLIPS, WAND_CLIP_SECONDS, settledOutcome, wandCueMs, wandOutcomeCue, wandPlan } from '../renderer-v2/src/avatar/companionModel';
 import { LIFE_CLIP_SECONDS, WAND_CLIPS } from '../src/host/companionLife';
 import { createWand } from '../src/host/wandCapture';
 
@@ -16,6 +16,11 @@ describe('Magic Wand animation mapping', () => {
   it('an older model falls back to the single cast, and nothing for the raise', () => {
     expect(wandPlan('wand_start', OLD)).toEqual([]);
     expect(wandPlan('wand', OLD)).toEqual(['cast_a_spell']);
+  });
+  it('a cue with nothing to play gives the full frame rate back at once; one with clips always ends', () => {
+    expect(wandCueMs(wandPlan('wand_start', OLD))).toBe(0); // no wand clips: wand, then wand_start within 4 s
+    expect(wandCueMs(wandPlan('wand', OLD))).toBe(4000);
+    expect(wandCueMs(['wand_cast', 'wand_return', 'wand_fail'])).toBe(1400 + 1200 + 2100 + 500);
   });
   it('a failure never plays a success clip, with or without the wand clips', () => {
     for (const have of [NEW, OLD, ['idle', 'cheer', 'cast_a_spell'], ['idle', 'wait']]) {

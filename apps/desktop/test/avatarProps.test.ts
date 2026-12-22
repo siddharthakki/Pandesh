@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MAX_PROP_BYTES, parseProp, readAvatarProp } from '../src/host/avatarProps';
-import { burstDue, holdsProp, keyed, within } from '../renderer-v2/src/avatar/propModel';
+import { burstDue, holdsProp, keyed, stageMoveDue, within } from '../renderer-v2/src/avatar/propModel';
 import { travelYaw } from '../renderer-v2/src/avatar/companionModel';
 
 const WAND = {
@@ -65,6 +65,16 @@ describe('panda props: when they show', () => {
     expect(burstDue(hits, 0.5, 1.2)).toBe(1); // one long frame over both: the strong one
     expect(burstDue(hits, 0.8, 1.5)).toBe(0); expect(burstDue(undefined, -1, 9)).toBe(0);
     expect(burstDue([[0, 0.5]], -1, 0)).toBe(0.5); // right at the start
+  });
+  it('on the Stage the move comes once per stretch of work, however often the mood changes', () => {
+    let last: number | null = null; let rested = true; let moves = 0;
+    for (let now = 0; now < 600_000; now += 2_000) {
+      const mood = (now / 2_000) % 2 ? 'thinking' : 'working';
+      if (stageMoveDue({ mood, rested, lastAt: last, now })) { moves += 1; last = now; rested = false; }
+    }
+    expect(moves).toBe(1);
+    expect(stageMoveDue({ mood: 'working', rested: true, lastAt: 0, now: 30_000 })).toBe(false); // a short rest is not a new start
+    expect(stageMoveDue({ mood: 'working', rested: true, lastAt: 0, now: 60_000 })).toBe(true);
   });
   it('spans and keys', () => {
     expect(within([[0.1, 1]], 0.5)).toBe(true); expect(within([[0.1, 1]], 1.1)).toBe(false); expect(within(undefined, 0)).toBe(false);

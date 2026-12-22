@@ -56,6 +56,14 @@ export function wandPlan(cue: WandCueName, available: readonly string[]): string
   return f ? [f] : [];
 }
 
+/** How long a wand cue needs the full frame rate; 0 when there is nothing to play (then it must be given back at once). */
+export function wandCueMs(plan: readonly string[]): number {
+  if (!plan.length) return 0;
+  return Math.max(4000, plan.reduce((ms, clip) => ms + wandStepMs(clip), 0) + 500);
+}
+/** When the clip after this one starts: just before this one ends, so he does not drop back to idle in between. */
+export const wandStepMs = (clip: string): number => Math.max(0, (WAND_CLIP_SECONDS[clip] ?? 1) * 1000 - 100);
+
 /** A turn that just settled (a new attempt, or a new outcome for the same one); null when nothing new. */
 export function settledOutcome(prev: { attemptId: string | null; outcome: string | null } | null, next: { attemptId: string | null; outcome: string | null }): string | null {
   if (!prev || !next.outcome || !next.attemptId) return null;

@@ -11,6 +11,7 @@ import { api, type AvatarEntry } from '../bridge';
 import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
 import type { StageState } from '../stage/stageTypes';
+import { stageMoveDue } from './propModel';
 import { AVATAR_STATE_WORD, chosenAvatar, cueFor, type AvatarState } from './avatarModel';
 
 const CHOICE_KEY = 'pandesh.avatar.id';
@@ -72,12 +73,17 @@ export function PandaAvatar({ state, engineSrc }: PandaAvatarProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chosen, hidden, engineSrc]);
 
-  // Mood → loop clip. Work starts with the specialist's own move with his tool, when he has one.
+  // Mood → loop clip. Work after a rest starts with the specialist's own move with his tool, when he has one.
+  const move = useRef<{ rested: boolean; lastAt: number | null }>({ rested: true, lastAt: null });
   useEffect(() => {
     const e = engineRef.current;
     if (!e) return;
     e.setMood(state.mood);
-    if (status === 'ready' && state.mood === 'working' && e.signature) e.playOnce([e.signature], 'working');
+    if (state.mood === 'idle') move.current.rested = true;
+    if (status === 'ready' && e.signature && stageMoveDue({ mood: state.mood, ...move.current, now: Date.now() })) {
+      move.current = { rested: false, lastAt: Date.now() };
+      e.playOnce([e.signature], 'working');
+    }
     setPlaying(e.playing());
   }, [state.mood, status]);
 

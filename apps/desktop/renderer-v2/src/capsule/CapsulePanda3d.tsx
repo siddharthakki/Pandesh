@@ -8,7 +8,7 @@ import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
 import type { CapsuleStateKind } from './capsuleModel';
 import {
-  CAPSULE_3D_TEXTURE, LEASE_KEY, LEASE_RENEW_MS, SIGNATURE_EVERY_MS, SIGNATURE_MS, capsule3dFps, capsuleClipPlan, claimSlot, justCompleted, parseLeases, releaseSlot, roleAvatarId,
+  CAPSULE_3D_TEXTURE, LEASE_KEY, LEASE_RENEW_MS, FRESH_SIGNATURE, SIGNATURE_MS, capsule3dFps, capsuleClipPlan, claimSlot, justCompleted, parseLeases, releaseSlot, roleAvatarId, signatureFor, signaturePlayed, signatureWait,
 } from './capsulePanda3dModel';
 
 const OWNER = `w${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
@@ -89,16 +89,27 @@ export function CapsulePanda3d({ panda, role, kind, onReady }: { panda: string; 
     prevKind.current = kind;
   }, [ready, kind]);
 
-  // At work: his own move with his tool, at the start and now and then; only while someone can see it.
+  // At work: his own move with his tool at the start and at most twice more; only while someone can see it. The count is kept
+  // in a ref, so hiding the window or losing the 3D slot does not start it over.
+  const moves = useRef(FRESH_SIGNATURE);
   useEffect(() => {
+    moves.current = signatureFor(moves.current, kind);
     const e = engine.current;
     const signature = e?.signature;
     if (!ready || !e || !signature || kind !== 'working' || hidden || offscreen) return;
-    let end = 0;
-    const move = () => { setMoving(true); e.playOnce([signature], 'working'); window.clearTimeout(end); end = window.setTimeout(() => setMoving(false), SIGNATURE_MS); };
-    move();
-    const t = window.setInterval(move, SIGNATURE_EVERY_MS);
-    return () => { window.clearInterval(t); window.clearTimeout(end); setMoving(false); };
+    let end = 0; let next = 0;
+    const plan = () => {
+      const wait = signatureWait(moves.current, Date.now());
+      if (wait !== null) next = window.setTimeout(move, wait);
+    };
+    const move = () => {
+      moves.current = signaturePlayed(moves.current, Date.now());
+      setMoving(true); e.playOnce([signature], 'working');
+      window.clearTimeout(end); end = window.setTimeout(() => setMoving(false), SIGNATURE_MS);
+      plan();
+    };
+    plan();
+    return () => { window.clearTimeout(next); window.clearTimeout(end); setMoving(false); };
   }, [ready, kind, hidden, offscreen]);
 
   useEffect(() => { onReady?.(ready); }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps

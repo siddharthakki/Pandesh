@@ -11,7 +11,7 @@ import { Chat } from '../Chat';
 import { runFor, useRuns } from '../runStore';
 import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
-import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, QUICK_ACTIONS, TAP_COOLDOWN_MS, celebrateFor, chimeOnEnter, companionFps, dragHintVisible, quickActionsVisible, sizeScale, WAND_CLIP_SECONDS, WAND_HOLD_MAX_MS, settledOutcome, travelYaw, wandOutcomeCue, wandPlan, type QuickAction, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
+import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, QUICK_ACTIONS, TAP_COOLDOWN_MS, celebrateFor, chimeOnEnter, companionFps, dragHintVisible, quickActionsVisible, sizeScale, WAND_HOLD_MAX_MS, wandCueMs, wandStepMs, settledOutcome, travelYaw, wandOutcomeCue, wandPlan, type QuickAction, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
 
 /** The host's speech service as voice.ts uses it (local TTS: Kokoro, Piper or Voice Studio). */
 const speech = api as unknown as { speakText?: (text: string) => Promise<{ wavBase64: string; cancelled?: boolean }>; markPlaybackFinished?: () => Promise<void> };
@@ -203,9 +203,12 @@ export function CompanionApp() {
     plan.forEach((clip, i) => {
       const play = () => e.playOnce([clip], name, clip === 'wand_hold' ? WAND_HOLD_MAX_MS : undefined);
       if (i === 0) play(); else wandTimers.current.push(window.setTimeout(play, at));
-      at += Math.max(0, (WAND_CLIP_SECONDS[clip] ?? 1) * 1000 - 100);
+      at += wandStepMs(clip);
     });
-    if (plan.length) { setCueOn(true); wandTimers.current.push(window.setTimeout(() => setCueOn(false), Math.max(4000, at + 500))); }
+    // The timer that would have ended the last cue was just cleared, so an empty plan ends it here.
+    const busyMs = wandCueMs(plan);
+    setCueOn(busyMs > 0);
+    if (busyMs > 0) wandTimers.current.push(window.setTimeout(() => setCueOn(false), busyMs));
   };
 
   const cue = (prefs: readonly string[], label: string) => {
