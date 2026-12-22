@@ -2,6 +2,7 @@ import { piAgentEngine, setMissionHandoffFacts, type PiConnectorBridge, type PiM
 import { personsRequest } from './scheduledRequest';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { MissionRunner, isMissionStepAttempt } from './missionRunner';
+import { listViewFolder } from './missionList';
 import { learnFromMission } from './skillLearning';
 import { getAgentDefinition as missionAgentDefinition } from '../domain/agents';
 import { OpenCodeEngine, openCodeCandidates } from './opencodeEngine';
@@ -476,7 +477,7 @@ export class RuntimeExecutor {
     this.missionRunner ??= new MissionRunner({
       db: this.db, broadcaster: this.broadcaster,
       executor: { execute: (id, options) => this.execute(id, options), cancel: (id) => this.cancel(id) },
-      setHandoffFacts: setMissionHandoffFacts,
+      setHandoffFacts: setMissionHandoffFacts, listViewFolder: listViewFolder(this.dataDir),
       isMutatingTool: (name) => this.isMutatingCall(name),
       cloudOffer: () => (this.cloudCredentials ?? sharedCloudCredentials).offerableModel(),
       ...(this.escalationInventory ? { nextLocalModel: (input) => nextStrongerLocalModel({ installedModels: this.escalationInventory!, ...(this.escalationResidency ? { residentModels: this.escalationResidency } : {}) }, input) } : {}),
@@ -5076,7 +5077,7 @@ export class RuntimeExecutor {
         run: (childAttemptId: string) => this.execute(childAttemptId),
         cancel: (childAttemptId: string) => { this.active.get(childAttemptId)?.abort(); },
         missions: {
-          start: (missionId: string) => this.missions().start(missionId), cancel: (missionId: string) => this.missions().cancel(missionId),
+          start: (missionId: string) => this.missions().start(missionId), cancel: (missionId: string) => this.missions().cancel(missionId), listViewFolder: listViewFolder(this.dataDir),
           knownToolNames: () => [...new Set([...this.allToolDefinitions().map((t) => t.name), ...(this.governedCapabilities?.definitions().map((d) => d.name) ?? [])])],
         },
       },

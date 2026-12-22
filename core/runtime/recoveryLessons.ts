@@ -11,8 +11,9 @@
  *
  *   - An event holds fixed sentences, tool names, parameter names and task words from TASK_WORDS, and of the error message only its plain
  *     working words (lessonWords.ts). No message of the person, reply, file name or value can reach the writer or the skill.
- *   - A refusal teaches nothing. A call that was declined, or was outside what Pandesh may do, is never compared with what came
- *     after it: a lesson from it would be a way around the refusal. Neither do lost connections and time limits, which say nothing
+ *   - A refusal teaches nothing, and it ends every comparison it lies in. When a call was declined or was outside what Pandesh may do,
+ *     or a card was not approved, anywhere from the failure to what worked (in the attempts in between too), what worked may be a way
+ *     around it. Neither do lost connections and time limits, which say nothing
  *     about how the task was done.
  *   - The conditions must be the same: folder, rights, model, inputs, checks, and no help from the person (lessonConditions.ts). A
  *     correction by the person is therefore not learned from here.
@@ -78,12 +79,12 @@ const LOCAL_ERRORS = /^(?:read_file|list_directory|search_files|search_content|f
 interface Tools { helper: ReadonlySet<string>; /** Changing tools a lesson may tell Pandesh to use: never one that sends, deletes or acts outside files. */ safe: ReadonlySet<string> }
 
 /** What put a failed call right: the calls that came between, or its other arguments. Null when the records do not show it. */
-function explain(f: Call, before: readonly Call[], later: readonly Call[], tools: Tools, refusals: readonly string[] = [], cause: (f: Call, worked: Call) => string | null = () => null): LessonEvent | null {
+function explain(f: Call, before: readonly Call[], later: readonly Call[], tools: Tools, refusals: readonly Refusal[] = [], cause: (f: Call, worked: Call) => string | null = () => null): LessonEvent | null {
   const what = TEACHES[f.error!]; if (!what || tools.helper.has(f.tool)) return null;
   const at = later.findIndex((c) => !c.error && c.tool === f.tool && (f.error !== 'check_failed' || c.key === f.key)); if (at < 0) return null; // it was done without: that says nothing about this call
   const worked = later[at]!;
   // Something was refused on the way from the failure to what worked: what worked may be a way around it.
-  if (later.slice(0, at).some((c) => c.error === 'refused') || refusals.some((t) => t >= f.at && t <= worked.at)) return null;
+  if (later.slice(0, at).some((c) => c.error === 'refused') || refusals.some((r) => r.to >= f.at && r.from <= worked.at)) return null;
   // The very same call simply worked later: not Pandesh, something around it was different.
   if (f.error !== 'check_failed' && worked.key === f.key) return null;
   if (f.error === 'check_failed' && later.slice(0, at).some((c) => c.written.some((p) => CHECK_FILE.test(p)))) return null;
@@ -104,14 +105,19 @@ const refusedIn = (t: { calls: Call[]; receipt: TurnReceipt }): boolean => t.cal
 const once = (events: ReadonlyArray<LessonEvent | null>): LessonEvent[] => events.filter((e, i): e is LessonEvent => e !== null && events.findIndex((x) => x?.key === e.key) === i);
 
 /** Calls that failed and worked later, most frequent first: in long work the mistake that keeps coming back is the one worth a line. */
-function repairsIn(calls: readonly Call[], refusals: readonly string[], tools: Tools, cause: (f: Call, worked: Call) => string | null): LessonEvent[] {
+function repairsIn(calls: readonly Call[], refusals: readonly Refusal[], tools: Tools, cause: (f: Call, worked: Call) => string | null): LessonEvent[] {
   const all = calls.flatMap((c, i) => { const e = c.error && c.error !== 'refused' ? explain(c, calls.slice(0, i), calls.slice(i + 1), tools, refusals, cause) : null; return e ? [e] : []; });
   const count = (key: string) => all.filter((e) => e.key === key).length;
   return once(all).map((e) => ({ e, n: count(e.key) })).sort((a, b) => b.n - a.n).map(({ e }) => e);
 }
-/** When a card of these attempts was not approved. */
-function refusalTimes(db: CoreDatabase, attemptIds: readonly string[]): string[] {
-  return attemptIds.flatMap((id) => db.all<{ at: string }>("SELECT requestedAt AS at FROM approvals WHERE attemptId = ? AND status NOT IN ('approved', 'pending')", [id]).map((r) => r.at));
+/** A card that was not approved: from when it was asked until it was settled. One that nobody answered stays open. */
+interface Refusal { from: string; to: string }
+function refusalTimes(db: CoreDatabase, attemptIds: readonly string[]): Refusal[] {
+  return attemptIds.flatMap((id) => db.all<Refusal>("SELECT requestedAt AS \"from\", COALESCE(resolvedAt, '9999') AS \"to\" FROM approvals WHERE attemptId = ? AND status <> 'approved'", [id]));
+}
+/** Something was refused in one of these attempts: a call, whoever made it, or a card. */
+function refusedOnTheWay(db: CoreDatabase, attemptIds: readonly string[]): boolean {
+  return refusalTimes(db, attemptIds).length > 0 || attemptIds.some((id) => db.all<{ status: string; resultText: string | null }>("SELECT status, resultText FROM tool_execution_journal WHERE attemptId = ? AND status <> 'succeeded'", [id]).some((r) => callError(r.status, String(r.resultText ?? '')) === 'refused'));
 }
 
 /** Asks lessonConditions.ts about every failure and what put it right; the first reason is kept, to say why nothing was learned. */
@@ -148,11 +154,13 @@ function sameChecks(bad: TurnReceipt, good: TurnReceipt): string | null {
   return (bad.evidence.deliverables?.missing ?? []).some((f) => !there.has(low(f))) ? 'the later turn was not asked for the file the earlier one left out' : null;
 }
 
+const REFUSED_LATER = 'something was refused on the way to what worked: that may be a way around it';
 /** What the records of a turn that went wrong and of a later one that did not say made the difference. */
 export function compareTurns(bad: { calls: Call[]; receipt: TurnReceipt }, good: { calls: Call[]; receipt: TurnReceipt }, tools: Tools): { findings: LessonEvent[]; why: string } {
   const failed = bad.calls.filter((c) => c.error);
   const none = (why: string) => ({ findings: [], why });
   if (refusedIn(bad)) return none('something was refused in the earlier turn, and a refusal is not a thing to learn a way around');
+  if (refusedIn(good)) return none(REFUSED_LATER);
   if (failed.some((c) => c.error === 'technical')) return none('the earlier turn had a technical fault: what came back may be all that changed');
   if (failed.some((f) => f.error !== 'check_failed' && good.calls.some((c) => !c.error && c.key === f.key))) return none('the very same call simply worked later: something around it was different');
   const other = sameChecks(bad.receipt, good.receipt); if (other) return none(other);
@@ -209,6 +217,7 @@ function earlierFailure(input: { db: CoreDatabase; attemptId: string; receipt: T
     const badCalls = callsOf(db, e.id); if (!badCalls) return { none: 'delegated work is not compared' };
     const { findings, why } = compareTurns({ calls: badCalls, receipt: bad }, { calls, receipt }, input);
     if (!findings.length) return { none: why };
+    if (refusedOnTheWay(db, line)) return { none: REFUSED_LATER }; // the attempts in between count too
     const end = db.get<{ judgedAt: string }>('SELECT judgedAt FROM attempt_receipts WHERE attemptId = ?', [me.id])?.judgedAt ?? new Date().toISOString();
     const other = otherCause(db, { attemptId: e.id, at: e.startedAt }, { attemptId: me.id, at: end }, line, usesOf([...badCalls, ...calls]));
     return other ? { none: other } : { findings, attemptId: e.id };

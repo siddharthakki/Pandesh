@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { describeStep, missionActiveMs, missionHeadline, missionHeartbeatMs, missionProgress, toolWords, visibleMissions, type MissionView, type StepView } from '../renderer-v2/src/missionModel';
+import { canContinue, describeStep, listProgressLine, missionActiveMs, missionHeadline, missionHeartbeatMs, missionProgress, toolWords, visibleMissions, type MissionView, type StepView } from '../renderer-v2/src/missionModel';
 import { detectVideoGenerationIntent, isVideoProductionRequest } from '../src/host/desktopInteractionRouting';
 import { isLoadFailure, LOAD_FAILURE } from '../renderer-v2/src/composerModel';
 
@@ -19,6 +19,19 @@ describe('mission card model', () => {
     expect(missionHeadline(mission({ status: 'completed' }))).toBe('Mission complete · checked');
     expect(missionHeadline(mission({ status: 'completed_with_issues' }))).toBe('Mission finished · points to check');
     expect(missionHeadline(mission({ status: 'interrupted' }))).toBe('Mission interrupted');
+  });
+
+  it('says where a list stands, and offers to continue one with open items', () => {
+    const s = (n: number, over: Partial<StepView>) => Array.from({ length: n }, (_, i) => step({ id: `${over.status}${i}`, ...over }));
+    const list = { maxWorkMs: 1, until: null };
+    const m = mission({ list, steps: [...s(6, { status: 'succeeded' }), ...s(1, { status: 'unverified' }), ...s(1, { status: 'failed', cause: { kind: 'item', text: 'prices.pdf could not be found' } }), step({ status: 'running', title: 'Sort the invoices' }), ...s(14, {})] });
+    expect(listProgressLine(m)).toBe('7 of 23 done, 1 not checked, 1 open, working on: Sort the invoices');
+    expect(missionHeadline(m)).toBe('List · working');
+    expect(describeStep(m.steps[7], m, NOW)).toMatchObject({ state: 'open', sub: 'prices.pdf could not be found' });
+    expect(canContinue(m)).toBe(false);
+    expect(canContinue({ ...m, status: 'completed_with_issues' })).toBe(true);
+    expect(canContinue(mission({ status: 'completed_with_issues', steps: s(1, { status: 'failed' }) }))).toBe(false);
+    expect(listProgressLine(mission({}))).toBeNull();
   });
 
   it('counts only finished steps as done', () => {

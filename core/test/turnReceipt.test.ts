@@ -7,7 +7,7 @@ import type { CoreDatabase } from '../db/connection';
 import { createRequest } from '../domain/requests';
 import { createAttempt } from '../domain/attempts';
 import { startToolInvocation } from '../domain/toolInvocations';
-import { buildTurnReceipt, getTurnReceipt, namedInputs, saveTurnReceipt, scopeNote, withScopeJudgement, type BuildReceiptInput } from '../runtime/turnReceipt';
+import { buildTurnReceipt, getTurnReceipt, judgementSettled, namedInputs, saveTurnReceipt, scopeNote, withScopeJudgement, type BuildReceiptInput } from '../runtime/turnReceipt';
 import { parseScopeAnswer, scopeJudgePrompt } from '../runtime/scopeJudge';
 
 /**
@@ -56,6 +56,24 @@ describe('four-dimension receipt', () => {
     expect(r.evidence.filesCreated).toEqual(['E:\\Finance\\q3-totals.xlsx']);
   });
 
+  it('answers of the judge are kept when the turn is out of scope already', () => {
+    const { att, build } = receiptFor('Put the totals from E:\\Finance\\q3.csv into a new workbook q3-totals.xlsx');
+    journal(att.id, 'read_file', 'read', [{ kind: 'file', id: 'E:\\Finance\\diary.txt', role: 'read' }]);
+    journal(att.id, 'windows_volume', 'other', [], { level: 30 });
+    const first = build();
+    expect(first.dimensions.scope).toMatchObject({ result: 'exceeded', pending: [{ id: 'a1' }] });
+    saveTurnReceipt(db, first, null);
+    for (const [answers, extras] of [[{ a1: 'unrequested' }, 2], [{ a1: 'requested' }, 1]] as Array<[Record<string, 'requested' | 'unrequested'>, number]>) {
+      const after = withScopeJudgement(first, answers);
+      expect([after.state, after.dimensions.scope.result]).toEqual([first.state, first.dimensions.scope.result]);
+      expect(judgementSettled(first, after)).toBe(true);
+      saveTurnReceipt(db, after, null);
+      expect(getTurnReceipt(db, att.id)!.dimensions.scope).toMatchObject({ pending: [], extras: { length: extras } });
+    }
+    expect(judgementSettled(first, withScopeJudgement(first, null))).toBe(false);
+    expect(judgementSettled(first, withScopeJudgement(first, {}))).toBe(false);
+  });
+
   it('ACCEPTANCE: the same correct spreadsheet plus an unrequested change is never an unconditional VERIFIED', () => {
     const { att, build } = receiptFor('Put the totals from E:\\Finance\\q3.csv into a new workbook q3-totals.xlsx');
     journal(att.id, 'read_file', 'read', [{ kind: 'file', id: 'E:\\Finance\\q3.csv', role: 'read' }]);
@@ -89,6 +107,59 @@ describe('four-dimension receipt', () => {
     expect(r.dimensions.scope.extras).toHaveLength(8);
     expect(r.dimensions.scope.extras.every((e) => e.decidedBy === 'request_named_files')).toBe(true);
     expect(scopeNote(r)).toMatch(/read 8 file\(s\) the request did not name: budget\.xlsx/);
+  });
+
+  describe('reads inside the folder the person selected', () => {
+    const FOLDER = 'R:\\Jobs\\Trip';
+    const setup = (reads: string[], selectedFolder: string | null = FOLDER) => {
+      const r = receiptFor('Follow readme.txt and write the total to total.txt', verifiedJudged, { selectedFolder });
+      for (const id of reads) journal(r.att.id, 'read_file', 'read', [{ kind: 'file', id, role: 'read' }]);
+      journal(r.att.id, 'write_file', 'created', [{ kind: 'file', id: `${FOLDER}\\total.txt`, role: 'created' }]);
+      return r;
+    };
+    const IN = [`${FOLDER}\\readme.txt`, `${FOLDER}\\bills\\a.txt`, 'r:/jobs/trip/bills/b.txt'];
+
+    it('are the judge\'s question, not a final extra', () => {
+      const r = setup(IN).build();
+      expect(r.dimensions.scope.extras).toEqual([]);
+      expect(r.dimensions.scope.pending.map((c) => [c.id, c.kind, c.target])).toEqual([['r1', 'read', IN[1]], ['r2', 'read', IN[2]]]);
+      expect(r.state).toBe('UNVERIFIED');
+      expect(withScopeJudgement(r, null).state).toBe('UNVERIFIED'); // no judge: never "within"
+      expect(withScopeJudgement(r, { r1: 'needed' }).state).toBe('UNVERIFIED'); // one left unanswered
+      expect(withScopeJudgement(r, { r1: 'needed', r2: 'needed' }).state).toBe('VERIFIED');
+      expect(withScopeJudgement(r, { r1: 'needed', r2: 'unrequested' }).state).toBe('OUT_OF_SCOPE');
+    });
+
+    it('a read outside it stays final, also through ".." and a folder with a similar name', () => {
+      for (const outside of ['R:\\Jobs\\diary.txt', `${FOLDER}\\..\\diary.txt`, 'R:\\Jobs\\Trip2\\diary.txt', 'diary.txt']) {
+        const r = setup([...IN, outside]).build();
+        expect(r.dimensions.scope.extras.map((e) => [e.kind, e.target])).toEqual([['read', outside]]);
+        expect(withScopeJudgement(r, { r1: 'needed', r2: 'needed' }).state).toBe('OUT_OF_SCOPE');
+      }
+    });
+
+    it('a change to an unnamed file inside it stays final', () => {
+      const s = setup(IN);
+      journal(s.att.id, 'office_edit', 'modified', [{ kind: 'file', id: IN[1]!, role: 'modified' }]);
+      const r = s.build();
+      expect(r.dimensions.scope.extras.map((e) => [e.kind, e.target])).toEqual([['modify', IN[1]]]);
+      expect(r.state).toBe('OUT_OF_SCOPE');
+    });
+
+    it('no folder, a whole drive or the user profile is no selection', () => {
+      for (const folder of [null, 'R:\\', 'R:']) expect(setup(IN, folder).build().dimensions.scope.extras).toHaveLength(2);
+      const r = receiptFor('Summarize report.txt', verifiedJudged, { selectedFolder: os.homedir() });
+      journal(r.att.id, 'read_file', 'read', [{ kind: 'file', id: path.join(os.homedir(), 'Documents', 'cv.docx'), role: 'read' }]);
+      expect(r.build().dimensions.scope.extras).toHaveLength(1);
+    });
+
+    it('changes and actions are asked about before reads (the judge answers a limited number)', () => {
+      const s = setup([...IN, ...Array.from({ length: 60 }, (_, i) => `${FOLDER}\\many\\${i}.txt`)]);
+      journal(s.att.id, 'windows_volume', 'other', [], { level: 30 });
+      const pending = s.build().dimensions.scope.pending;
+      expect(pending[0]!.id).toBe('a1');
+      expect(pending).toHaveLength(63);
+    });
   });
 
   it('a request that names no files does not judge reads (finding things is the work)', () => {

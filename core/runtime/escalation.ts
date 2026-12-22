@@ -23,6 +23,7 @@ import { getRequest } from '../domain/requests';
 import { appendMessage } from '../domain/conversations';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { classifyFailureFingerprint } from '../platform/autoReroute';
+import { practiceTurn } from '../platform/skills/practiceTurns';
 import { providerDeclaresNoChat } from '../domain/empiricalRouting';
 import { cloudProviderLabel } from './attemptModelBackend';
 import type { PreferredCloudModel } from './cloudCredentials';
@@ -633,6 +634,7 @@ function contextWasExhausted(db: CoreDatabase, attemptId: string): boolean {
 }
 
 export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Promise<AttemptRecord | undefined> {
+  if (practiceTurn(attemptId)) return undefined; // Academy practice measures this one model: what it could not do is the result
   const { db } = deps;
   try {
     const attempt = getAttempt(db, attemptId);

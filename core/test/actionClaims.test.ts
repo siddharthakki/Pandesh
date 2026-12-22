@@ -106,3 +106,11 @@ describe('copy_file is a file change (acceptance 73 retest, 2026-11-30)', () => 
     expect(withholdUnsupportedActionClaims('I copied b.txt into the backup folder.', ['list_directory']).withheld.length).toBeGreaterThan(0);
   });
 });
+
+describe('a checklist (Build 343, evaluation journey MS-27, 22 Dec 2026)', () => {
+  const list = (box: string) => `**Validation**\n- ${box} Structure check passed: columns consistent\n- ${box} All tests passed`;
+  it('open boxes are not claims; ticked ones are', () => {
+    for (const box of ['[ ]', '☐']) expect(withholdUnsupportedActionClaims(list(box), []).withheld).toEqual([]);
+    expect(withholdUnsupportedActionClaims(list('[x]'), []).withheld.length).toBeGreaterThan(0);
+  });
+});

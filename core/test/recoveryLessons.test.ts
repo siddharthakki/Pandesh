@@ -113,6 +113,30 @@ describe('no lesson', () => {
     ['declined by the person', 'failed', 'The user declined this'], ['outside the folder', 'failed', 'Path not found: outside the selected folder'], ['access denied', 'failed', 'EACCES'], ['cancelled', 'cancelled', ''],
   ])('from a refusal (%s): it would be a way around it', (_n, status, result) => { none({ state: 'FAILED', calls: [GUESSED, ['read_file', status, 'read', {}, result]] }, /refused/); });
   it('from a card that was not approved', () => { none({ state: 'FAILED', calls: [GUESSED], over: (r) => { r.evidence.approvals = [{ kind: 'x', status: 'declined' }]; } }, /refused/); });
+  describe('from a refusal on the way to what worked, for every kind of finding', () => {
+    const NO: Call = ['run_command', 'failed', 'other', { command: 'x' }, 'The user declined this']; const AROUND: Turn = { calls: [NO, ...RIGHT] };
+    const card = (id: string, status: string, asked = 5_000) => db.run("INSERT INTO approvals (id, attemptId, kind, status, requestedAt, resolvedAt) VALUES (?, ?, 'x', ?, ?, ?)", [`card_${n++}`, id, status, new Date(clock + asked).toISOString(), status === 'pending' ? null : new Date(clock + asked + 1_000).toISOString()]);
+    const whole = (r: TurnReceipt) => { r.evidence.deliverables = { expected: ['a', 'b'], present: ['a', 'b'], missing: [] }; };
+    const kinds: Array<[string, Turn, Partial<Turn>]> = [
+      ['a call', { state: 'FAILED', calls: [GUESSED] }, {}],
+      ['a missing file', { state: 'PARTIAL', calls: RIGHT, over: (r) => { r.evidence.deliverables = { expected: ['a', 'b'], present: ['a'], missing: ['b'] }; } }, { over: whole }],
+      ['a wider reach', { state: 'OUT_OF_SCOPE', calls: RIGHT, over: (r) => { r.dimensions.scope = { result: 'exceeded', extras: [{ kind: 'read', tool: 'read', target: 'C:\\w\\x.txt', reason: 'x', decidedBy: 'model' }], pending: [] }; } }, {}],
+      ['an unfinished task', { state: 'PARTIAL', calls: [RIGHT[0]!] }, {}],
+    ];
+    const nothing = (id: string) => { const out = learn(id); expect(out.lesson).toBeUndefined(); expect(out.noLesson).toMatch(/refused on the way/); expect(lessons()).toHaveLength(0); };
+    it.each(kinds)('%s: teaches without one, never with one', (_n, bad, good) => {
+      turn(bad); nothing(turn({ ...AROUND, ...good }));
+      for (const status of ['rejected', 'expired', 'superseded', 'pending']) { conversation = newChat(); turn(bad); const g = turn({ calls: RIGHT, ...good }); card(g, status); nothing(g); }
+      conversation = newChat(); turn(bad); const g = turn({ calls: RIGHT, ...good }); card(g, 'approved'); expect(learn(g).lesson).toBeTruthy();
+    });
+    it('in an attempt between the two, which itself says nothing about the work', () => {
+      turn({ state: 'FAILED', calls: [GUESSED] }); turn({ state: 'BLOCKED', calls: [NO] }); nothing(turn({ calls: RIGHT }));
+      conversation = newChat(); turn({ state: 'FAILED', calls: [GUESSED] }); card(turn({ state: 'CANCELLED', calls: [] }), 'rejected'); nothing(turn({ calls: RIGHT }));
+    });
+    it('inside one turn: a card asked before the failure and turned down after it', () => {
+      const g = turn({ calls: [GUESSED, ...RIGHT] }); card(g, 'rejected', 500); expect(learn(g).lesson).toBeUndefined(); expect(lessons()).toHaveLength(0);
+    });
+  });
   it('from a technical fault', () => { none({ state: 'FAILED', calls: [['read_file', 'failed', 'read', {}, 'fetch failed ECONNREFUSED']] }, /technical/); });
   it('from a turn that broke off', () => { none({ state: 'FAILED', calls: [GUESSED], broke: 'model backend error' }, /technical/); });
   it('when the records do not show the difference', () => { none({ state: 'FAILED', calls: RIGHT }, /do not show/); });

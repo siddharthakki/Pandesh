@@ -65,6 +65,10 @@ jobs:
           npx tsc -p apps/desktop/tsconfig.host.json --noEmit
       - name: No owner paths or scenario literals in shipped code
         run: node scripts/check-owner-assumptions.mjs
+      # Always, not by impact: this guard reads every source file and imports none, so the unit step below never picked it when a
+      # change broke it (#368 was merged with it failing, and main's own run stayed green).
+      - name: Only approved files may start programs (architecture guard)
+        run: npx vitest run core/test/m54RealityAcceptance.reality.test.ts -t "Reality J"
       - name: Build bundles
         run: |
           node esbuild.core.js

@@ -16,6 +16,7 @@ import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { maybeEscalate, planEscalation, type InstalledModel } from '../runtime/escalation';
 import { maybeAutoReroute } from '../runtime/autoRerouteRuntime';
 import { FailureCooldowns } from '../platform/autoReroute';
+import { beginPracticeTurn } from '../platform/skills/practiceTurns';
 
 const G12 = 'gemma4:12b';
 const G26 = 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL';
@@ -86,6 +87,13 @@ describe('maybeEscalate / maybeAutoReroute by cause (Build 242)', () => {
     event(a, 'final_verification_recorded', { state: 'failed', cause: 'advice_instead_of_action' });
     const next = await maybeEscalate(deps(), a);
     expect(getAttemptContext(db, next!.id).selectedModel).toBe(G26);
+  });
+
+  it('an Academy practice turn stays with its model; the same turn outside practice is handed on', async () => {
+    const a = submit('Write the summary to report.md', G12); unfinished(a);
+    const end = beginPracticeTurn(a, { candidateDir: null, supersedes: null }); const before = chat().length;
+    try { expect(await maybeAutoReroute(rerouteDeps('on'), a)).toBeUndefined(); expect(await maybeEscalate(deps(), a)).toBeUndefined(); } finally { end(); }
+    expect(chat()).toHaveLength(before); expect(await maybeEscalate(deps(), a)).toBeTruthy();
   });
 
   it('a load timeout is never handed to a bigger model; the person is told why', async () => {

@@ -147,6 +147,32 @@ ${PROMPT}`) as { reply: string };
     expect(getAttempt(db, successor.id).status).not.toBe('running');
   }, 90_000);
 
+  it.each([['whole', false], ['changed once more after the read', true]])('a file the person edited after the cut is not overwritten unread (%s)', async (_n, again) => {
+    const { conv, req, att } = startTask(); const a = path.join(ws, 'a.txt'); const gone = path.join(ws, 'b.txt');
+    script = (_c, n) => (n === 0 ? { tool: { name: 'write_file', args: { filePath: 'a.txt', content: 'a' } } } : n === 1 ? { tool: { name: 'write_file', args: { filePath: 'b.txt', content: 'b' } } } : { text: 'Wrote both.' });
+    await runAttempt(att.id, req.id, conv.id);
+    db.run("UPDATE attempts SET status = 'failed', failureReason = 'Interrupted: restarted while this task was running.' WHERE id = ?", [att.id]);
+    fs.writeFileSync(a, 'a\nmy own line'); fs.rmSync(gone);
+    const successor = resumeInterruptedAttempt(db, att.id, 'test');
+    const mine = { tool: { name: 'write_file', args: { filePath: 'a.txt', content: 'a, in other words' } } }; const read = { tool: { name: 'read_file', args: { filePath: 'a.txt' } } };
+    const seen: string[] = []; const last = (c: ModelCall) => textOf(c.messages.filter((m) => m.role === 'tool').at(-1)?.content);
+    script = (c, n) => {
+      if (n === 0) return mine;                                  // tries to write over the person's change at once
+      seen[n] = last(c); if (n <= 2) expect(fs.readFileSync(a, 'utf8')).toBe('a\nmy own line');
+      if (n === 1) return read;
+      if (n === 2) { if (again) fs.writeFileSync(a, 'a\nmy own line\nand one more'); return { tool: { name: 'write_file', args: { filePath: 'a.txt', content: 'a, in other words\nmy own line' } } }; }
+      if (n === 3) return { tool: { name: 'write_file', args: { filePath: 'b.txt', content: 'b' } } }; // the same text again, for a file that is gone
+      return { text: 'Done.' };
+    };
+    await runAttempt(successor.id, req.id, conv.id);
+    expect(seen[1]).toMatch(/a\.txt was written by this same task before, and it was changed since by somebody else/);
+    expect(seen[2]).toMatch(/my own line/);
+    if (again) { expect(seen[3]).toMatch(/changed again after you read it/); expect(fs.readFileSync(a, 'utf8')).toBe('a\nmy own line\nand one more'); }
+    else expect(fs.readFileSync(a, 'utf8')).toBe('a, in other words\nmy own line');
+    expect(fs.readFileSync(gone, 'utf8')).toBe('b');
+    expect(events(successor.id, 'replay_prevented').map((p) => p.kind)).toEqual(again ? ['read_first', 'read_first'] : ['read_first']);
+  }, 90_000);
+
   it("a reworded repeat of a consequential action is caught by meaning; an unknown outcome is settled by Core's own records", async () => {
     const { conv, req, att } = startTask();
     script = (_c, n) => (n === 0 ? { tool: { name: 'create_reminder', args: { title: 'Call Dr. Keller about the invoice', date: '2026-11-20', time: '09:00' } } } : { text: 'Reminder created.' });

@@ -111,8 +111,9 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   missions: {
     short: 'long background missions',
-    purpose: 'missions: start long multi-step background work, and check, pause, stop or continue it',
-    pattern: /(?!)/,
+    purpose: 'missions: start long multi-step background work or work through a list of jobs, and check, pause, stop or continue it',
+    // Only a list of jobs to be worked through selects it; other long work is started through request_tools as before.
+    pattern: /\bwork (?:your way )?through (?:this|the|my|these|that|all)\b[^.?!\n]{0,40}\b(?:list|jobs|tasks|items|to-?dos?)\b|\b(?:do|finish|complete|work on) (?:these|the following|all (?:of )?(?:these|the))\b[^.?!\n]{0,30}\b(?:jobs|tasks|items|to-?dos?)\b[^.?!\n]{0,40}\b(?:one (?:after another|by one|at a time)|overnight|tonight|for hours)\b|\b(?:list of (?:jobs|tasks)|task list)\b[^\n]{0,80}\b(?:overnight|for hours|one (?:after another|by one)|do (?:them all|all of them))\b|\b(?:continue|stop|pause|add (?:this |it )?to) the list\b|\barbeite?\b[^.?!\n]{0,40}\bliste\b[^.?!\n]{0,20}\bab\b/i,
   },
   // Build 316: writing a mail and organizing the inbox are separate groups. "Draft a polite email" offered all 13 Gmail tools
   // (about 13K characters); writing needs the draft tools plus search and read-thread to find what it answers.
