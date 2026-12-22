@@ -444,7 +444,7 @@ ${change.lesson}` : '';
     if (!started.attemptId) return fail(`the ${agent.name} agent's task could not be started`);
     const childAttemptId = started.attemptId;
     live.children.add(childAttemptId);
-    updateMissionStep(db, step.id, { status: 'running', handoffId: started.handoff.id, childAttemptId, childConversationId: started.conversationId, startedAt: nowIso() });
+    updateMissionStep(db, step.id, { status: 'running', handoffId: started.handoff.id, childAttemptId, childConversationId: started.conversationId, startedAt: nowIso(), error: null });
     this.event(mission, 'mission_step_started', { step: step.idx, agent: step.agentId, title: step.title, childAttemptId });
     if (context.text || context.privateTexts.length) this.deps.setHandoffFacts(childAttemptId, context);
 
