@@ -54,7 +54,11 @@ function entities(text: string): string[] {
     const norm = normalizeMemoryText(bare);
     if (!norm || TITLES.has(norm) || STOP_WORDS.has(norm)) return;
     const afterSentenceEnd = i > 0 && /[.!?:]$/.test(words[i - 1]) && !TITLES.has(normalizeMemoryText(words[i - 1]));
-    if (/\d/.test(bare) || (i > 0 && /^\p{Lu}/u.test(bare) && !afterSentenceEnd)) out.push(norm);
+    if (/\d/.test(bare) || (i > 0 && /^\p{Lu}/u.test(bare) && !afterSentenceEnd)) {
+      // "Anna-Lena", "1,200": in the same pieces as the stored text is compared in, or a value that is there looks missing.
+      const pieces = tokens(w).filter((p) => !STOP_WORDS.has(p));
+      out.push(...(pieces.length > 1 ? pieces : [norm]));
+    }
   });
   return [...new Set(out)];
 }
@@ -471,6 +475,17 @@ const OFFICE_MAIN_PART: Record<string, { part: string; label: string }> = {
 };
 
 /**
+ * The text of an Office XML part: one line per paragraph, with the runs of a paragraph joined (Word and PowerPoint cut a
+ * sentence into several runs at a format change; a space between them would make a saved text look missing).
+ */
+export function xmlText(xml: string): string {
+  return xml
+    .replace(/<\/(?:w:p|a:p|si|c|dc:title)>|<(?:w|a):(?:br|tab)\b[^>]*>/g, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&(#\d+|#x[0-9a-f]+|[a-z]+);/gi, (m, e: string) => HTML_ENTITIES[e.toLowerCase()] ?? (/^#x/i.test(e) ? String.fromCodePoint(parseInt(e.slice(2), 16)) : /^#\d/.test(e) ? String.fromCodePoint(Number(e.slice(1))) : m));
+}
+
+/**
  * After an Office file was saved: open it again as a zip, require the package manifest and the main part, and (when the
  * caller names texts it wrote) require each of them in the saved text. Does not judge whether the file is what the user
  * asked for; that stays executed_unverified unless the caller passes the texts.
@@ -492,10 +507,10 @@ export async function verifyOfficeFile(file: string, expectedTexts: readonly str
   checks.push({ name: 'has_main_part', ok: hasManifest && Boolean(mainXml), detail: main.part });
   if (!hasManifest || !mainXml) return { ok: false, checks, detail: `${file} has no ${main.label} (${main.part}) when read back` };
   if (expectedTexts.length) {
-    const parts = kind === 'docx' ? ['word/document.xml'] : kind === 'pptx' ? Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)) : ['xl/sharedStrings.xml', ...Object.keys(zip.files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))];
+    const parts = kind === 'docx' ? ['word/document.xml'] : kind === 'pptx' ? Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)) : ['docProps/core.xml', 'xl/sharedStrings.xml', ...Object.keys(zip.files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))];
     let saved = '';
-    for (const p of parts) { const x = await zip.file(p)?.async('string'); if (x) saved += ` ${x.replace(/<[^>]+>/g, ' ')}`; }
-    const key = (s: string) => s.normalize('NFKC').toLowerCase().replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/\s+/g, ' ').trim();
+    for (const p of parts) { const x = await zip.file(p)?.async('string'); if (x) saved += `\n${xmlText(p === 'docProps/core.xml' ? /<dc:title>[\s\S]*?<\/dc:title>/.exec(x)?.[0] ?? '' : x)}`; }
+    const key = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
     const haystack = key(saved);
     const missing = expectedTexts.filter((t) => t.trim() && !haystack.includes(key(t)));
     checks.push({ name: 'texts_saved', ok: missing.length === 0, ...(missing.length ? { detail: `${missing.length} missing` } : {}) });

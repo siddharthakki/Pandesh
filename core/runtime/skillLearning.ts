@@ -169,6 +169,8 @@ export function isLowRisk(steps: readonly WorkflowStep[], receipt: TurnReceipt, 
 
 function today(now: Date): string { return now.toISOString().slice(0, 10); }
 
+const ONLY_OPENS = /^(?:open_app|operate_open_app|open_local_file|operate_read|find_installed_app)$/;
+
 export function learnFromAttempt(input: LearnInput): LearnOutcome {
   const mode = getSkillLearningMode(input.db);
   const no = (reason: string): LearnOutcome => ({ learned: false, reason, mode, promotion: 'none' });
@@ -188,6 +190,8 @@ export function learnFromAttempt(input: LearnInput): LearnOutcome {
   // Review 2: a procedure cut at MAX_STEPS would be learned incomplete; it is not learned at all.
   if (steps.length >= MAX_STEPS) return no(`the procedure has more than ${MAX_STEPS - 1} steps; an incomplete copy is not kept`);
   if (input.explicit && steps.length === 0) return no('that turn used no tool, so there is no procedure to keep');
+  // Opening an app or a file and reading its window scores 4, yet there is nothing to reuse. The person may still ask to keep it.
+  if (!input.explicit && steps.length > 0 && steps.every((s) => ONLY_OPENS.test(s.tool))) return no('opening something is not a procedure');
   const qualified = qualifies(steps);
   if (!input.explicit && !qualified.ok) return no(qualified.reason);
   const policy = learningPolicy(steps, receipt);
