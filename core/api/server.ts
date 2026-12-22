@@ -6,6 +6,7 @@ import { CoreError } from '../domain/errors';
 import { verifyToken, extractBearerToken } from '../auth/token';
 import { toHttpError } from './errors';
 import { buildRouter, type CoreInfoProvider } from './routes';
+import { cleanPractice } from '../runtime/academyPracticeRunner';
 import type { AuthenticatedPrincipal, PrincipalRole } from '../security/types';
 import type { EventBroadcaster } from '../ws/broadcaster';
 import { newId } from '../domain/ids';
@@ -343,6 +344,8 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
     stopLoops();
     executor.beginShutdown();
   };
+  // An Academy practice cut off by a crash: its throwaway folder and the permission for it go before anything runs.
+  if (options.dataDir) cleanPractice(options.db, options.dataDir);
   if (!options.deferLoops) startLoops();
   const router = buildRouter(options.broadcaster, coreInfo, options.onShutdown, executor, researchRunner, capabilityRegistry, connectorRegistry, options.gmailSummaryBackend, { dataDir: options.dataDir }, inferenceCoordinator);
 

@@ -12,8 +12,9 @@ import type { CoreDatabase } from '../db/connection';
 import { getMetadata, setMetadata } from '../db/metadata';
 import { classifyEffect } from '../domain/toolJournal';
 import { getSkillLearningMode, type SkillLearningMode } from '../domain/skillLearningMode';
-import { demoteLearned, generalizeRequest, learnedAttemptIds, listLearned, MAX_OFFERS, noteOffer, promoteLearned, saveLearned, type SaveResult, type WorkflowStep } from '../platform/skills/skillWorkflow';
+import { generalizeRequest, learnedAttemptIds, listLearned, MAX_OFFERS, noteOffer, promoteLearned, rollbackLearned, saveLearned, type SaveResult, type WorkflowStep } from '../platform/skills/skillWorkflow';
 import { allSkillRecords, recordSkillUses, shouldDemote } from '../platform/skills/skillLedger';
+import { practiceTurn } from '../platform/skills/practiceTurns';
 import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
 import { HELPER_TOOLS, missionProcedure } from './missionRunner';
 import { draftsDir, proposeSkill } from '../platform/skills/skillCatalog';
@@ -173,6 +174,7 @@ export function learnFromAttempt(input: LearnInput): LearnOutcome {
   const mode = getSkillLearningMode(input.db);
   const no = (reason: string): LearnOutcome => ({ learned: false, reason, mode, promotion: 'none' });
   if (mode === 'off' && !input.explicit) return no('learning is off');
+  if (practiceTurn(input.attemptId)) return no('a practice turn (the Academy judges it from the files)');
   if (!input.dataDir) return no('no data folder');
   if (!input.local) return no('cloud turn');
   if (!input.chief) return no('not the main assistant');
@@ -289,6 +291,7 @@ export function skillLifecycle(input: { db: CoreDatabase; dataDir: string | unde
  * skill whose record is bad. Idempotent: a second call for the same attempt writes nothing.
  */
 export function settleSkillUses(input: { db: CoreDatabase; dataDir: string | undefined; skillIds: Iterable<string>; attemptId: string; state: string; now?: Date; /** Build 326 (audit B2): see SkillLifecycle.misled; recorded only when the turn ended FAILED. */ misled?: Iterable<string> }): { written: number; demoted: string[] } {
+  if (practiceTurn(input.attemptId)) return { written: 0, demoted: [] };
   const applied = [...new Set(input.skillIds)];
   // One row per skill per attempt (the ledger's primary key): a skill that was applied is never also counted as misled.
   const misled = input.state === 'FAILED' ? [...new Set(input.misled ?? [])].filter((id) => !applied.includes(id)) : [];
@@ -300,7 +303,7 @@ export function settleSkillUses(input: { db: CoreDatabase; dataDir: string | und
     for (const l of listLearned(input.dataDir)) {
       if (l.location !== 'skill' || !ids.includes(l.id)) continue;
       const rec = records.get(l.id);
-      if (rec && shouldDemote(rec) && demoteLearned(input.dataDir, l.id, 'ledger').ok) demoted.push(l.id);
+      if (rec && shouldDemote(rec) && rollbackLearned(input.dataDir, l.id, 'ledger').ok) demoted.push(l.id);
     }
   }
   return { written, demoted };

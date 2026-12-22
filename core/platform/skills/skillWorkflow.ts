@@ -35,7 +35,7 @@ export interface SkillWorkflow {
   signature: string;
   tags: string[];
   steps: WorkflowStep[];
-  provenance: { origin: 'learned'; attemptIds: string[]; models: string[]; firstLearnedAt: string; lastLearnedAt: string };
+  provenance: { origin: 'learned' | 'practice'; attemptIds: string[]; models: string[]; firstLearnedAt: string; lastLearnedAt: string };
   counters: { learned: number };
   /** Always empty: a learned skill asks for no capability. */
   requires: string[];
@@ -44,7 +44,12 @@ export interface SkillWorkflow {
   promotion: { offers: number };
   /** Set when the ledger sent an active skill back to a draft because it kept failing; cleared when it is turned on again. */
   needsRepair?: { at: string; reason: string };
+  /** Only on a skill written from Academy practice (practiceSkill.ts): its limits, and the hold-out runs that decided about it. */
+  practice?: { family: string; appliesWhen: string[]; excludes: string[]; status: 'candidate' | 'active' | 'rejected'; validation?: PracticeValidation };
 }
+
+export interface PracticeArm { pass: number; n: number; toolCalls: number; seconds: number }
+export interface PracticeValidation { at: string; model: string; holdoutIds: string[]; without: PracticeArm; with: PracticeArm; reason: string }
 
 export type SkillLocation = 'draft' | 'skill';
 export interface StoredWorkflow { id: string; location: SkillLocation; dir: string; workflow: SkillWorkflow }
@@ -268,4 +273,31 @@ export function demoteLearned(dataDir: string, id: string, why: 'manual' | 'ledg
   if (why === 'ledger') writeJson(path.join(to, WORKFLOW_FILE), { ...w, needsRepair: { at: new Date().toISOString(), reason: 'it failed more often than it worked' } });
   resetSkillCache();
   return { ok: true, detail: `"${id}" went back to a draft` };
+}
+
+/**
+ * A replaced version comes back: the skill that keeps failing goes to the drafts, and the version it replaced (kept beside it as
+ * SKILL.v<N>.md and workflow.v<N>.json) is active again under its own id. Without an earlier version this is demoteLearned.
+ */
+export function rollbackLearned(dataDir: string, id: string, why: 'manual' | 'ledger' = 'manual'): MoveResult & { restored?: string } {
+  const from = path.join(skillsDir(dataDir), id);
+  const w = readWorkflowFile(from);
+  let prior: { id: string; skill: string; workflow: string } | null = null;
+  if (w?.supersedes) {
+    for (let v = w.version - 1; v >= 1 && !prior; v--) {
+      try {
+        const skill = fs.readFileSync(path.join(from, `SKILL.v${v}.md`), 'utf8'); const workflow = fs.readFileSync(path.join(from, `workflow.v${v}.json`), 'utf8');
+        if ((JSON.parse(workflow) as SkillWorkflow).id === w.supersedes) prior = { id: w.supersedes, skill, workflow };
+      } catch { /* not this version */ }
+    }
+  }
+  const down = demoteLearned(dataDir, id, why);
+  if (!down.ok || !prior || !/^[a-z][a-z0-9-]{2,48}$/.test(prior.id)) return down;
+  const to = path.join(skillsDir(dataDir), prior.id);
+  if (fs.existsSync(to)) return down;
+  fs.mkdirSync(to, { recursive: true });
+  fs.writeFileSync(path.join(to, 'SKILL.md'), prior.skill, 'utf8');
+  fs.writeFileSync(path.join(to, WORKFLOW_FILE), prior.workflow, 'utf8');
+  resetSkillCache();
+  return { ok: true, detail: `"${id}" went back to a draft and "${prior.id}" is active again`, restored: prior.id };
 }
