@@ -148,12 +148,16 @@ export function TurnReceiptCard({ receipt, handlers, note, onDetails, defaultOpe
   const missing = [...(e.deliverables?.missing ?? []), ...(e.unfinished ?? [])];
   const extras = receipt.dimensions.scope.extras;
   const approvalsUsed = (e.approvals ?? []).filter((a) => a.status === 'approved').length;
+  // Unchecked alone is not unfinished: retry is offered only when something failed, is missing or was not finished.
+  const unfinished = receipt.dimensions.completion.result !== 'met' || receipt.dimensions.correctness.result === 'contradicted' || checks.some((c) => !c.ok) || missing.length > 0;
+  const canRetry = retryEligible(receipt.state) && (receipt.state !== 'UNVERIFIED' || unfinished);
   const tone = receipt.state === 'VERIFIED' ? 'verified' : receipt.state === 'FAILED' || receipt.state === 'CANCELLED' || receipt.state === 'BLOCKED' ? 'failed' : 'attention';
   if (onDetails) {
     const d = receipt.dimensions;
     const problems = [
       d.completion.result !== 'met' ? `${lines.completion}${d.completion.reason ? `: ${d.completion.reason}` : ''}` : '',
-      d.correctness.result !== 'confirmed' ? lines.correctness : '',
+      // The stamp of an unchecked turn already says so.
+      d.correctness.result !== 'confirmed' && !(receipt.state === 'UNVERIFIED' && d.correctness.result === 'not_checked') ? lines.correctness : '',
       d.scope.result !== 'within' ? lines.scope : '',
       d.honesty.result === 'corrected' ? lines.honesty : '',
       ...checks.filter((c) => !c.ok).map((c) => `FAILED: ${c.name}${c.detail ? ` (${c.detail})` : ''}`),
@@ -165,7 +169,7 @@ export function TurnReceiptCard({ receipt, handlers, note, onDetails, defaultOpe
           <span className={`stamp ${tone}`}>{STATE_WORDS[receipt.state]}</span>
           <button type="button" className="btn link small" onClick={onDetails}>Details</button>
           {handlers.onOpen && (created.length + modified.length > 0) && <button type="button" className="btn small" onClick={() => handlers.onOpen!((created[0] ?? modified[0]), true)}>Open folder</button>}
-          {handlers.onRetry && retryEligible(receipt.state) && <button type="button" className="btn small" onClick={handlers.onRetry}>Retry the unfinished work</button>}
+          {handlers.onRetry && canRetry && <button type="button" className="btn small" onClick={handlers.onRetry}>Retry the unfinished work</button>}
         </div>
         {problems.length > 0 && <ul className="receipt-problems">{problems.slice(0, 8).map((p, i) => <li key={i}>{p}</li>)}{problems.length > 8 && <li>{problems.length - 8} more in Details</li>}</ul>}
         {note && <div className="muted" role="status">{note}</div>}
@@ -213,7 +217,7 @@ export function TurnReceiptCard({ receipt, handlers, note, onDetails, defaultOpe
       <div className="actions">
         {handlers.onOpen && (created.length + modified.length > 0) && <button type="button" className="btn small" onClick={() => handlers.onOpen!((created[0] ?? modified[0]), true)}>Open folder</button>}
         {handlers.onRecheck && (created.length + modified.length > 0) && <button type="button" className="btn small" onClick={handlers.onRecheck}>Re-run checks</button>}
-        {handlers.onRetry && retryEligible(receipt.state) && <button type="button" className="btn small" onClick={handlers.onRetry}>Retry the unfinished work</button>}
+        {handlers.onRetry && canRetry && <button type="button" className="btn small" onClick={handlers.onRetry}>Retry the unfinished work</button>}
         {handlers.onCopy && <button type="button" className="btn small" onClick={handlers.onCopy}>Copy report</button>}
         {handlers.onExport && <button type="button" className="btn small" onClick={handlers.onExport}>Export…</button>}
       </div>

@@ -133,17 +133,34 @@ describe('a finished turn', () => {
     expect(within(activity()!).getByText(/answered by sample-model:12b/)).toBeTruthy();
   });
 
-  it('keeps "Not checked" in the chat; the full receipt opens in Activity', async () => {
+  it('says "not checked" once, with no Retry when nothing is unfinished; the full receipt opens in Activity', async () => {
     messages = [user, reply];
     receipts = [receipt()];
     render(chat(snap({ lastTurnOutcome: 'completed' })));
     const card = await screen.findByRole('group', { name: 'Receipt: Done, but not checked' });
-    expect(card.textContent).toContain('Not checked');
+    expect(card.textContent!.match(/not checked/gi)).toHaveLength(1);
+    expect(within(card).queryByRole('button', { name: 'Retry the unfinished work' })).toBeNull();
     expect(card.textContent).not.toContain('sample-model');
     fireEvent.click(within(card).getByRole('button', { name: 'Details' }));
     const pane = activity()!;
     expect(within(pane).getByText('Model: sample-model:12b')).toBeTruthy();
     expect(within(pane).getByRole('button', { name: 'Copy report' })).toBeTruthy();
+    expect(within(pane).queryByRole('button', { name: 'Retry the unfinished work' })).toBeNull();
+  });
+});
+
+describe('an unchecked turn with something missing', () => {
+  it('offers to retry', async () => {
+    messages = [user, reply];
+    receipts = [{
+      attemptId: 'a1', messageId: 'm2', state: 'UNVERIFIED',
+      dimensions: { completion: { result: 'met', reason: '' }, correctness: { result: 'not_checked', checks: [] }, scope: { result: 'within', extras: [] }, honesty: { result: 'consistent', withheldClaims: 0, leadLine: false } },
+      evidence: { unfinished: ['the second sample'] },
+    }];
+    render(chat(snap({ lastTurnOutcome: 'completed' })));
+    const card = await screen.findByRole('group', { name: 'Receipt: Done, but not checked' });
+    expect(card.textContent).toContain('Missing: the second sample');
+    expect(within(card).getByRole('button', { name: 'Retry the unfinished work' })).toBeTruthy();
   });
 });
 

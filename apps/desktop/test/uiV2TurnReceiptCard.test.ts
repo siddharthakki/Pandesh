@@ -23,11 +23,13 @@ describe('turn receipt card', () => {
     const bare = html('PARTIAL');
     for (const label of ['Open folder', 'Re-run checks', 'Retry', 'Copy report', 'Export']) expect(bare).not.toContain(label);
   });
-  it('shows each control when its handler exists; Retry only for PARTIAL, FAILED and UNVERIFIED', () => {
+  it('shows each control when its handler exists; Retry only for unfinished work', () => {
     const all = { onOpen: () => {}, onRecheck: () => {}, onExport: () => {}, onCopy: () => {}, onRetry: () => {} };
     const partial = html('PARTIAL', all);
     for (const label of ['Open folder', 'Re-run checks', 'Retry the unfinished work', 'Copy report', 'Export']) expect(partial).toContain(label);
-    for (const s of ['FAILED', 'UNVERIFIED'] as const) expect(html(s, all)).toContain('Retry the unfinished work');
+    expect(html('FAILED', all)).toContain('Retry the unfinished work');
+    // Not checked is not unfinished: this receipt's work is done and nothing is missing.
+    expect(html('UNVERIFIED', all)).not.toContain('Retry the unfinished work');
     for (const s of ['VERIFIED', 'BLOCKED', 'CANCELLED', 'OUT_OF_SCOPE'] as const) expect(html(s, all)).not.toContain('Retry the unfinished work');
   });
   it('has no Undo and no Save as workflow (no real action behind either on this branch)', () => {
