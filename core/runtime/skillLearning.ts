@@ -208,7 +208,8 @@ export function learnFromAttempt(input: LearnInput): LearnOutcome {
   let promotion: LearnOutcome['promotion'] = 'none';
   if (!input.explicit && save.location === 'draft' && (mode === 'suggest' || mode === 'auto_low_risk')) {
     const draft = listLearned(input.dataDir).find((l) => l.id === save.id && l.location === 'draft');
-    if (mode === 'auto_low_risk' && policy.auto === 'yes' && isLowRisk(steps, receipt, input.workspaceRoot)) promotion = 'auto';
+    // A single step holds little beyond a tool's name: it needs the person's yes (the card below) or an Academy exam.
+    if (mode === 'auto_low_risk' && steps.length > 1 && policy.auto === 'yes' && isLowRisk(steps, receipt, input.workspaceRoot)) promotion = 'auto';
     // "review" activities are kept as a draft for the Skills page; only "yes" activities get a card.
     else if (policy.suggest === 'yes' && draft && draft.workflow.promotion.offers < MAX_OFFERS) promotion = 'card';
   }
