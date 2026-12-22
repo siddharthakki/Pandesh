@@ -167,6 +167,7 @@ export interface PiHarness {
   stop(attemptId: string): Promise<number>;
   /** POST to a Core route the way the desktop does; the answer's body. */
   post(route: string, body: Record<string, unknown>): Promise<Record<string, unknown>>;
+  get(route: string): Promise<Record<string, unknown>>;
   /** Collects the record of an attempt (also while it still runs). */
   collect(attemptId: string, conversationId: string, callsBefore?: number): TurnRecord;
   /** The files in the workspace (relative, sorted): to assert that nothing was written. */
@@ -252,6 +253,7 @@ export async function createPiHarness(options: PiHarnessOptions = {}): Promise<P
       });
       return res.status;
     },
+    async get(route) { return await (await fetch(`http://127.0.0.1:${api.port}${route}`, { headers: { Authorization: `Bearer ${TOKEN}`, 'X-Client-Id': 'desktop' } })).json() as Record<string, unknown>; },
     async post(route, body) {
       const res = await fetch(`http://127.0.0.1:${api.port}${route}`, { method: 'POST', body: JSON.stringify(body), headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json', 'X-Client-Id': 'desktop', 'Idempotency-Key': `post-${Math.random()}` } });
       return await res.json() as Record<string, unknown>;

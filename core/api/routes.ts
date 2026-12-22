@@ -97,7 +97,7 @@ import * as permissionModes from '../domain/permissionModes';
 import { cancelBackgroundTaskWorker, resumeBackgroundTask } from '../runtime/backgroundWorker';
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
 import { isTerminalAttemptStatus } from '../domain/attemptTransitions';
-import { careLook } from '../runtime/careTurn';
+import { careLook, careStateOf } from '../runtime/careTurn';
 import { isMemorySaveIntent, steerPiAttempt } from '../runtime/piAgentEngine';
 import { measuredRoutingInputFor } from '../runtime/routing/measuredRoutingInput';
 import { residentModels } from '../runtime/ollamaResidency';
@@ -1027,6 +1027,9 @@ export function buildRouter(
       })),
     );
   });
+
+  // Whether Pandesh is waiting to hear how the person is (careTurn.ts): a message in such a chat never waits behind a running task.
+  router.get('/v1/conversations/:id/care', (ctx, match) => ({ status: 200, body: { open: careStateOf(ctx.db, match.params.id).open } }));
 
   router.get('/v1/conversations/:id/messages', (ctx, match) => {
     const limit = optionalNumber(ctx.query, 'limit');

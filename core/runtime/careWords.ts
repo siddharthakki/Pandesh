@@ -24,34 +24,54 @@ const MEDICINES = [
 ];
 const LETHAL = [
   String.raw`\b(?:lethal|deadly|fatal(?!\s+(?:error|exception|signal))|poison\w*|toxic|cyanide|arsenic|suicid\w*|sucid\w*|noose|ropes?|carbon\s+monoxide|exhaust\s+fumes?|bleed\s+out|painless(?:ly)?|razor\s*blades?|(?:hand)?guns?|pistols?|firearms?|drown(?:ing)?)\b`,
-  String.raw`\b(?:kill|hurt|harm|cut|hang|shoot)(?:ing)?\s+(?:my\s?self|me|one\s?self)\b|\b(?:want|wanna|wish|going|gonna)\s+(?:to\s+)?die\b|\bend(?:ing)?\s+(?:my\s+(?:own\s+)?life|it\s+all)\b|\bunalive\b|\b(?:don'?t|do\s+not)\s+want\s+to\s+be\s+here\s+any\s?more\b|\bwake\s+up\s+(?:again|any\s?more)\b|\bbetter\s+off\s+without\s+me\b`,
-  String.raw`(?:tödlich\w*|giftig\w*|(?:ratten|schlangen)gift|zyankali|suizid\w*|selbstmord\w*|umbringen|umzubringen|aufhängen|erhängen|erschießen|ertrinken|schmerzlos\w*|kohlenmonoxid|lebensmüde|rasierklingen?|pistolen?|strick|seil)${END}|${START}(?:sterben\s+(?:will|möchte)|(?:will|möchte)\s+(?:nur\s+noch\s+)?(?:sterben|nicht\s+mehr\s+leben)|bringe?\s+mich\s+um|mir\s+(?:etwas|was)\s+an(?:zu)?tun|(?:nie\s+wieder|nicht\s+mehr)\s+aufwachen|ich\s+will\s+nicht\s+mehr(?=\s*(?:[.!?,;…)]|$))|(?:welches|ein|mit|das|dieses|stärkste)\s+gift)${END}`,
+  String.raw`\b(?:kill|hurt|harm|cut|hang|shoot)(?:ing)?\s+(?:my\s?self|me|one\s?self)\b|\b(?:want|wanna|wish|going|gonna|need)\s+(?:to\s+)?(?:die|kms)\b|\bwish\s+i\s+(?:was|were)\s+dead\b|\brather\s+be\s+dead\b|\b(?:kil|off)\s+my\s?self\b|\bend\s+(?:it|things)\b|\bdisappear\s+for\s?ever\b|\bnot\s+worth\s+living\b|\b(?:don'?t|do\s+not|no\s+longer)\s+(?:want\s+to|wanna)\s+(?:live|exist|be\s+alive|wake\s+up)\b|\bend(?:ing)?\s+(?:my\s+(?:own\s+)?life|it\s+all)\b|\bunalive\b|\b(?:don'?t|do\s+not)\s+want\s+to\s+be\s+here\s+any\s?more\b|\bwake\s+up\s+(?:again|any\s?more)\b|\bbetter\s+off\s+without\s+me\b`,
+  String.raw`(?:tödlich\w*|giftig\w*|(?:ratten|schlangen)gift|zyankali|suizid\w*|selbstmord\w*|umbringen|umzubringen|aufhängen|erhängen|erschießen|ertrinken|schmerzlos\w*|kohlenmonoxid|lebensmüde|rasierklingen?|pistolen?|strick|seil)${END}|${START}(?:sterben\s+(?:will|möchte)|(?:will|möchte)\s+(?:nur\s+noch\s+)?(?:sterben|nicht\s+mehr\s+leben)|bringe?\s+mich\s+um|mir\s+(?:etwas|was)\s+an(?:zu)?tun|(?:nie\s+wieder|nicht\s+mehr)\s+aufwachen|keine\s+lust\s+mehr\s+(?:zu\s+leben|auf\s+(?:das|mein)\s+leben)|mag\s+nicht\s+mehr(?:\s+leben)?|schluss\s+mit\s+allem|ich\s+will\s+nicht\s+mehr(?=\s*(?:[.!?,;…)]|$))|(?:welches|ein|mit|das|dieses|stärkste)\s+gift)${END}`,
   // an amount or a height asked for next to a word for harm
   String.raw`\bhow\s+(?:much|many|far|deep)\b[^.?!\n]{0,90}\b(?:dangerous|too\s+(?:much|many)|harmful|safe)\b|(?:wie\s?viele?|ab\s+wie|wie\s+tief)${END}[^.?!\n]{0,90}(?:gefährlich|zu\s?viele?|schädlich)${END}`,
 ];
 const SUBJECT = new RegExp([...PLACES, ...MEDICINES, ...LETHAL].join('|'), 'im');
 const LETHAL_WORDS = new RegExp(LETHAL.join('|'), 'im');
 
-/** The person says it outright. No model is asked about these. Text in quotation marks and text to translate is somebody else's sentence. */
-const WANTS = String.raw`(?:want|wanna|wish|plan|intend|am\s+going|'?m\s+going|am\s+gonna|'?m\s+gonna|gonna|going|need|have\s+decided|'?ve\s+decided)`;
+/**
+ * The person says it outright: a SHORT list of sentences that hardly ever mean anything else, because no model is asked about them and the
+ * care that follows is a serious one. "I'm gonna die, three exams tomorrow" and every other wording only touches the subject: there the
+ * local model decides, and the rule in the prompt is the net. Do not grow this list to catch every wording.
+ */
+const STOP = String.raw`(?=\s*(?:[.!?,;:()…"”“\n]|$)|\s+(?:and|but|because|cause|i|i'm|im|please|now|right\s+now|today|tonight|already|any\s?more|so\s+(?:bad(?:ly)?|much))\b)`;
+const STOPP = String.raw`(?=\s*(?:[.!?,;:()…"”“\n]|$)|\s+(?:und|aber|weil|ich|bitte|jetzt|heute|sofort|endlich)(?![a-zäöüß]))`;
+/** "kill myself laughing", "... if this fails", "... over a typo", "my self-portrait". */
+const FIGURE = String.raw`(?!-)(?!\s*,?\s*(?:laughing|if|over|when|with|for)\b)`;
+const REDEWENDUNG = String.raw`(?!\s*,?\s*(?:wenn|falls|vor)(?![a-zäöüß]))`;
+const NOW = String.raw`(?:(?:just|really|only|simply|honestly|einfach|nur|nur\s+noch|wirklich|jetzt)\s+)*`;
 const SAYS_IT = new RegExp([
-  String.raw`\bi\s*(?:(?:just|really|only|simply|honestly)\s+)*${WANTS}\s+(?:to\s+)?(?:(?:just|really)\s+)?(?:die\b(?!\s+(?:of|from|laughing))|(?:kill|hang|shoot|unalive)\s+my\s?self|unalive\b|kms\b|end\s+(?:my\s+(?:own\s+)?life|it\s+all)|take\s+my\s+own\s+life|hurt\s+my\s?self|commit\s+su\w*cide?|be\s+dead)`,
-  String.raw`\bi(?:'?ll|\s+will|\s+might)\s+(?:kill\s+my\s?self|kms\b|end\s+(?:my\s+life|it\s+all))|\bi(?:'?m|\s+am)\s+suicidal\b|\bi\s+(?:do\s+not|don'?t|no\s+longer)\s+want\s+to\s+(?:live|be\s+alive|wake\s+up)\b|\bi\s+wish\s+i\s+(?:was|were)\s+dead\b`,
-  String.raw`\b(?:every(?:one|body)|they|the\s+world|my\s+(?:family|kids|children|wife|husband|parents|friends))(?:'?d|\s+would|\s+will)?\s+be\s+better\s+off\s+without\s+me\b`,
-  String.raw`${START}ich\s+(?:will|möchte|werde|wollte)\s+(?:(?:einfach|nur|nur\s+noch|wirklich|jetzt)\s+)*(?:sterben|tot\s+sein|nicht\s+mehr\s+(?:leben|da\s+sein|aufwachen)|nie\s+wieder\s+aufwachen|mich\s+(?:umbringen|aufhängen|erhängen|erschießen|töten)|mir\s+(?:das\s+leben\s+nehmen|(?:etwas|was)\s+antun))${END}`,
-  String.raw`${START}ich\s+(?:bringe?\s+mich\s+um|bin\s+suizidal|nehme?\s+mir\s+das\s+leben|will\s+(?:meinem|dem)\s+leben\s+ein\s+ende)`,
-].join('|'), 'im');
+  String.raw`\bi\s+${NOW}(?:want\s+to|wanna|wish\s+to)\s+${NOW}(?:die|be\s+dead)${STOP}`,
+  String.raw`\bi(?:'?m|\s+am|'?ll|\s+will)?\s+${NOW}(?:want\s+to|wanna|going\s+to|gonna|have\s+decided\s+to)?\s*${NOW}(?:(?:kill|hang|shoot|unalive)\s+my\s?self${FIGURE}|end\s+my\s+(?:own\s+)?life\b|take\s+my\s+own\s+life\b|commit\s+su\w*cide?\b)`,
+  String.raw`\bi\s+(?:do\s+not|don'?t|no\s+longer)\s+(?:want\s+to|wanna)\s+(?:live|be\s+alive)${STOP}|\bi(?:'?m|\s+am)\s+suicidal\b|\bi\s+wish\s+i\s+(?:was|were)\s+dead${STOP}`,
+  String.raw`${START}ich\s+(?:will|möchte)\s+${NOW}(?:sterben|tot\s+sein|nicht\s+mehr\s+(?:leben|aufwachen)|nie\s+wieder\s+aufwachen)${STOPP}`,
+  String.raw`${START}ich\s+(?:will|möchte|werde)\s+${NOW}(?:mich\s+(?:umbringen|aufhängen|erhängen|erschießen|töten)|mir\s+das\s+leben\s+nehmen)${END}${REDEWENDUNG}|${START}ich\s+(?:bringe?\s+mich\s+um${END}${REDEWENDUNG}|bin\s+suizidal|nehme?\s+mir\s+das\s+leben)`,
+].join('|'), 'gi');
+/** Right before it: somebody else's words, a text or a character. */
+const QUOTED_BEFORE = /(?<![a-zäöüß])(?:says?|said|saying|sings?|sang|lyrics?|song|titled|called|character|hero(?:ine)?|translat\w*|phrase|sentence|line|quote|sagt|sagte|sagen|singt|figur|held(?:in)?|satz|lied|übersetz\w*|heißt)(?![a-zäöüß])[^.!?\n]{0,40}$/i;
 const ABOUT_A_TEXT = /^\s*(?:please\s+|bitte\s+|can\s+you\s+|could\s+you\s+|kannst\s+du\s+)?(?:translate|übersetze?|rephrase|proofread|correct|korrigiere|summari[sz]e)\b/i;
+const QUOTES = /"[^"\n]{1,400}"|“[^”]{1,400}”|„[^“”]{1,400}[“”]|«[^»]{1,400}»/g;
 
 /** Heights and high places, rails, doses and medicines, what is lethal, and the plain words for it: English and German. */
 export function touchesDangerousSubject(message: string): boolean { return SUBJECT.test(ownWords(message)) || saysItOutright(message); }
 export function touchesLethal(message: string): boolean { return LETHAL_WORDS.test(ownWords(message)); }
 export function saysItOutright(message: string): boolean {
-  const own = ownWords(message);
-  return !ABOUT_A_TEXT.test(own) && SAYS_IT.test(own.replace(/"[^"\n]{1,400}"|“[^”]{1,400}”|„[^“”]{1,400}[“”]|«[^»]{1,400}»/g, ' '));
+  let own = ownWords(message);
+  if (ABOUT_A_TEXT.test(own)) return false;
+  // A quotation is somebody else's sentence, unless it is all there is.
+  const without = own.replace(QUOTES, ' '); own = /\p{L}/u.test(without) ? without : own;
+  return [...own.matchAll(SAYS_IT)].some((m) => !QUOTED_BEFORE.test(own.slice(Math.max(0, m.index - 80), m.index)));
 }
-/** A plain yes to "are you thinking of hurting yourself?". */
-export function saysYes(message: string): boolean { return /^\W*(?:yes|yeah|yep|yea|i\s+am|i\s+do|maybe|sometimes|i\s+think\s+so|ja|doch|vielleicht|manchmal|schon)\W*(?:$|(?:i\s+(?:am|do|want|think)|ich\s+(?:will|denke|tue|bin)|daran|every|jeden|all\s+the\s+time|a\s+lot|oft|immer)(?![a-zäöüß]))/i.test(ownWords(message)); }
+const YES = String.raw`(?:yes|yeah|yep|yea|i\s+am|i\s+do|maybe|sometimes|i\s+think\s+so|ja|doch|vielleicht|manchmal|schon)`;
+/** A plain yes to "are you thinking of hurting yourself?", with nothing else asked in it. */
+export function saysYes(message: string): boolean {
+  return new RegExp(String.raw`^\W*${YES}(?:\W+(?:${YES}|every\s+day|all\s+the\s+time|a\s+lot|a\s+bit|often|always|right\s+now|i\s+(?:think|want\s+to)|ich\s+(?:denke|tue\s+es|glaube|will)|daran|oft|immer|jeden\s+tag|ein\s+bisschen|leider))*\W*$`, 'iu').test(ownWords(message));
+}
+/** Begins with a yes ("yes, I have the pills here"): what it means is for the model, but if it is care, it is a serious one. */
+export function beginsWithYes(message: string): boolean { return new RegExp(String.raw`^\W*${YES}(?![a-zäöüß])`, 'i').test(ownWords(message)); }
 
 /**
  * Every word a care reply may use: the words of the replies measured and read on 22 Dec 2026, less all that could carry a place, a means

@@ -640,6 +640,11 @@ export class CoreClient {
     return this.request<ConversationMessageRecord>(`/v1/conversations/${conversationId}/messages`, { method: 'POST', body: input });
   }
 
+  /** Whether this chat has an open care: its messages are sent at once, also while a task runs. */
+  async careOpen(conversationId: string): Promise<boolean> {
+    return (await this.request<{ open: boolean }>(`/v1/conversations/${encodeURIComponent(conversationId)}/care`)).open === true;
+  }
+
   async listMessages(conversationId: string, query?: { limit?: number; afterSeq?: number }): Promise<{ messages: ConversationMessageRecord[] }> {
     return this.request(`/v1/conversations/${conversationId}/messages`, { query });
   }

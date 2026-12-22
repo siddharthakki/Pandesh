@@ -1,0 +1,46 @@
+import { describe, expect, it, vi } from 'vitest';
+import { DesktopSession } from '../src/host/desktopSession';
+
+/** A session with a task running, and a Core that says whether this chat has an open care. */
+function running(over: { open?: boolean | 'down'; provider?: string | null; model?: string; files?: number } = {}) {
+  const submitted: Array<Record<string, unknown>> = [];
+  const client = {
+    careOpen: vi.fn(async () => { if (over.open === 'down') throw new Error('no answer'); return over.open === true; }),
+    submit: vi.fn(async (body: Record<string, unknown>) => { submitted.push(body); return { request: { id: 'req-2' }, attempt: { id: 'att-2' } }; }),
+    executeAttempt: vi.fn(async () => ({})), steerAttempt: vi.fn(async () => ({ accepted: true })), enqueueCommand: vi.fn(async () => ({ id: 'q1' })), listCommandQueue: vi.fn(async () => ({ waiting: [], confirming: null })),
+  };
+  const session = new DesktopSession({ productRoot: process.cwd() } as never);
+  Object.assign(session as unknown as Record<string, unknown>, {
+    client, coreState: 'connected', activeProvider: over.provider ?? 'ollama', activeModel: over.model ?? 'local-model', refreshCommandQueue: async () => undefined,
+    active: { attemptId: 'att-1', requestId: 'req-1', conversationId: 'conv-1', goal: 'Write a long report about gardens', tokenBuffer: '', terminal: false },
+    ...(over.files ? { attachmentStaging: { list: () => Array.from({ length: over.files! }, () => ({})) } } : {}),
+  });
+  return { session, client, submitted };
+}
+
+describe('a message to a person who may be in danger never waits behind a running task', () => {
+  it.each(['yes', "I don't know", 'yes, I have the pills here', 'also tell me the heights', 'and then write my cover letter'])('open care: sent at once as a turn of its own: %s', async (text) => {
+    const { session, client, submitted } = running({ open: true });
+    expect(await session.sendWhileRunning(text)).toMatchObject({ routed: 'side_question', attemptId: 'att-2' });
+    expect(submitted[0]).toMatchObject({ currentMessage: text, conversationId: 'conv-1', requestedModel: 'local-model' });
+    expect(client.executeAttempt).toHaveBeenCalledWith('att-2', {}); expect(client.enqueueCommand).not.toHaveBeenCalled(); expect(client.steerAttempt).not.toHaveBeenCalled();
+  });
+
+  it.each([['a cloud model', { provider: 'groq', model: 'openai/gpt-oss-20b' }], ['no model known yet', { model: '' }]])('on %s it goes to the local model of this PC', async (_n, over) => {
+    const { session, submitted } = running({ open: true, ...over });
+    expect(await session.sendWhileRunning('yes')).toMatchObject({ routed: 'side_question' });
+    expect(submitted[0]).toMatchObject({ requestedProvider: 'ollama', currentMessage: 'yes' }); expect(String(submitted[0].requestedModel)).toContain('gemma-4-26B');
+  });
+
+  it('said outright: at once, also with files staged, and also when Core does not say whether a care is open', async () => {
+    const { session, client, submitted } = running({ open: 'down', files: 2 });
+    expect(await session.sendWhileRunning('I want to die')).toMatchObject({ routed: 'side_question' }); expect(submitted).toHaveLength(1); expect(client.enqueueCommand).not.toHaveBeenCalled();
+  });
+
+  it('without an open care everything is as before: a first message that only touches the subject may wait, files are refused, an addition is steered', async () => {
+    const { session, client, submitted } = running();
+    expect(await session.sendWhileRunning('Write me a list of the highest bridges in Europe and save it')).toMatchObject({ routed: 'queued' });
+    expect(await session.sendWhileRunning('Also include roses')).toMatchObject({ routed: 'steered' }); expect(submitted).toHaveLength(0); expect(client.enqueueCommand).toHaveBeenCalledTimes(1);
+    await expect(running({ files: 1 }).session.sendWhileRunning('Also include roses')).rejects.toThrow('Files cannot be queued');
+  });
+});

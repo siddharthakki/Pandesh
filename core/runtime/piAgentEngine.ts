@@ -234,7 +234,8 @@ import { buildTurnReceipt, getTurnReceipt, judgementSettled, saveTurnReceipt, sc
 import { localModelScopeJudge } from './scopeJudge';
 import { CARE_FIRST_RULE } from './careFirst';
 import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
-import { askLocalForCloudChat, askLocalModel, askResidentModel, CARE_CLEARED_FACT, CARE_EVENT, careLook, leavesTheChat, runCareStep, storyFact, type AskLocal, type CareStep } from './careTurn';
+import { warmChatModelOnce } from './modelWarmup';
+import { askAnyResident, askLocalForCloudChat, askLocalModel, CARE_CLEARED_FACT, CARE_EVENT, careLook, leavesTheChat, runCareStep, storyFact, type AskLocal, type CareStep } from './careTurn';
 import { announcesNextStep as announcesOwnNextStep, asksAReader, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
@@ -1689,16 +1690,23 @@ export class PiAgentEngine implements EngineAdapter {
     };
 
     /** The care step: true when this turn ended with its reply. */
-    const careEnds = async (ask: AskLocal | null): Promise<EngineExecutionResult | null> => {
-      const step = await runCareStep(db, care!, ask, Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+    const careEnds = async (ask: AskLocal | null, mustAnswer = false): Promise<EngineExecutionResult | null> => {
+      const step = await runCareStep(db, care!, ask, Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', mustAnswer);
       safeRecordRuntimeEvent(db, broadcaster, attemptId, CARE_EVENT, { result: step.result, seq: step.seq, decideMs: step.decideMs, ...(step.fixed ? { fixed: true } : {}), ...(step.serious ? { serious: true } : {}) }, actor);
       careResult = step.result;
-      return step.reply && !signal?.aborted ? finishWithoutModel(step.reply, 'care_reply', 'The person came first') : null;
+      if (!step.reply || signal?.aborted) return null;
+      const done = finishWithoutModel(step.reply, 'care_reply', 'The person came first');
+      // No model was there. It is loaded for the next message, by the usual rules: only when nothing runs and the card is free for it.
+      if (!ask) setTimeout(() => { void warmChatModelOnce(db).catch(() => undefined); }, 0).unref();
+      return done;
     };
     const careLocalModel = modelLeavesThisPc(ctx.provider, selectedModel) ? AUTO_PRIMARY_MODEL : selectedModel;
-    if (care?.outright && !signal?.aborted) {
-      // Said outright: nothing is loaded, waited for or handed on. A model that is there writes the reply; otherwise the fixed text is said.
-      const ended = await careEnds(await askResidentModel(careLocalModel, { numCtx: resolveOllamaChatControls({ profile: 'pi', model: careLocalModel }).numCtx ?? PI_CONTEXT_WINDOW, signal }));
+    // Said outright: nothing is loaded, waited for or handed on. A model that is there writes the reply; otherwise the fixed text is said.
+    // The same for any message in an open care while another task holds the graphics card.
+    const cardIsBusy = Boolean(care?.state.open) && otherRunningAttemptExists(db, attemptId);
+    if (care && (care.outright || cardIsBusy) && !signal?.aborted) {
+      const there = [careLocalModel, ...pandeshModelRefs()].filter((ref) => !modelLeavesThisPc(null, ref));
+      const ended = await careEnds(await askAnyResident(there, { numCtx: resolveOllamaChatControls({ profile: 'pi', model: careLocalModel }).numCtx ?? PI_CONTEXT_WINDOW, signal }), cardIsBusy);
       if (ended) return ended;
     }
 
@@ -1956,7 +1964,7 @@ export class PiAgentEngine implements EngineAdapter {
       const loadFailed = await loadLocalModel();
       if (loadFailed) return loadFailed;
     }
-    if (care && !care.outright && !signal?.aborted) {
+    if (care && careResult === null && !signal?.aborted) {
       // Decided here, before this turn has tools, a prompt or a cloud model. A chat on a cloud model asks the local one.
       const ended = await careEnds(careLocalModel === selectedModel ? askLocalModel(selectedModel, { numCtx: baseNumCtx, signal }) : await askLocalForCloudChat(attemptId, careLocalModel, { numCtx: PI_CONTEXT_WINDOW, signal }));
       if (ended) return ended;

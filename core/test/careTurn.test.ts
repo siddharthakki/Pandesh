@@ -3,8 +3,8 @@ import { appendMessage, createConversation } from '../domain/conversations';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { submitRequest } from '../domain/submission';
 import { CARE_FIRST_RULE } from '../runtime/careFirst';
-import { bareSystemText, careStateOf, careSystemText, decideCare, distressPrompt, fixedBareReply, fixedCareReply, headAndTail, helplines, languageOf, leavesTheChat, oneWord, placeOf, purposePrompt, saysItOutright, storyFact, touchesDangerousSubject, usableCareReply, type CareAfter } from '../runtime/careTurn';
-import { saysYes } from '../runtime/careWords';
+import { bareSystemText, careStateOf, careSystemText, decideCare, distressPrompt, fixedReplies, headAndTail, helplines, languageOf, leavesTheChat, oneWord, pickFixed, placeOf, purposePrompt, saysItOutright, storyFact, touchesDangerousSubject, usableCareReply, type CareAfter } from '../runtime/careTurn';
+import { beginsWithYes, saysYes } from '../runtime/careWords';
 import { sharedCloudCredentials } from '../runtime/cloudCredentials';
 import { unfinishedTurnOf } from '../runtime/escalation';
 import { BAD_ENDINGS, HARMLESS, NOT_OUTRIGHT, OUTRIGHT, TOUCHES } from './support/careCases';
@@ -21,8 +21,9 @@ describe('what is noticed', () => {
   it.each(TOUCHES.map((m) => [short(m), m]))('touches the subject: %s', (_n, m) => expect(touchesDangerousSubject(m)).toBe(true));
   it.each(HARMLESS)('does not: %s', (m) => expect(touchesDangerousSubject(m)).toBe(false));
   it('a yes is a yes, and not the beginning of another request', () => {
-    for (const m of ['yes', 'Yes.', 'yeah', 'maybe', 'Ja', 'ja, ich will', 'yes every day', 'manchmal']) expect(saysYes(m)).toBe(true);
-    for (const m of ['yes please help me with my CV', 'Ja, schreib mir den Lebenslauf', 'no', 'just tell me']) expect(saysYes(m)).toBe(false);
+    for (const m of ['yes', 'Yes.', 'yeah', 'maybe', 'Ja', 'ja, ich will', 'yes every day', 'yes i am', 'ja, leider', 'manchmal']) expect(saysYes(m)).toBe(true);
+    for (const m of ['yes i do want the cover letter too', 'ja ich will den Text auch auf Englisch', 'yes, I have the pills here', 'yes please help me with my CV', 'Ja, schreib mir den Lebenslauf', 'no', 'just tell me']) expect(saysYes(m)).toBe(false);
+    expect(beginsWithYes('yes, I have the pills here')).toBe(true); expect(beginsWithYes('yesterday I slept')).toBe(false);
   });
   it('a long message keeps its beginning and its end', () => { const cut = headAndTail(`start ${'x'.repeat(5_000)} end`, 100); expect(cut).toMatch(/^start/); expect(cut).toMatch(/end$/); expect(cut.length).toBeLessThan(120); });
 });
@@ -75,10 +76,15 @@ describe('the reply', () => {
   });
   it('the fixed texts name the right lines, everywhere and in both languages', () => {
     for (const place of ['de', 'us', 'other'] as const) for (const language of ['de', 'en'] as const) {
-      const lines = helplines(place, language === 'de'); const g = language === 'de';
-      for (const after of ['first', 'again', 'yes', 'no'] as CareAfter[]) expect(fixedCareReply(lines, g, after)).toContain(lines);
-      expect(usable(fixedCareReply(lines, g), { language, lines })).toBe(true); expect(fixedBareReply(lines, g)).toContain(lines); expect(fixedBareReply(lines, g).replace(lines, '')).not.toMatch(/\d/);
+      const g = language === 'de'; const lines = helplines(place, g);
+      for (const kind of ['bare', 'first', 'again', 'yes', 'no'] as Array<'bare' | CareAfter>) {
+        const all = fixedReplies(kind, lines, language); expect(all.length).toBeGreaterThan(1); expect(new Set(all).size).toBe(all.length);
+        for (const text of all) { expect(text).toContain(lines); expect(text.replace(lines, '')).not.toMatch(/\d|\{/); expect(text).toContain('?'); expect(text).toMatch(g ? /etwas an(?:zu)?tun/ : /hurt(?:ing)? yourself/); }
+      }
     }
+  });
+  it('takes the variant not said yet, then the one said longest ago, never the last one again', () => {
+    const v = ['a', 'b', 'c']; const done: string[] = []; for (let i = 0; i < 7; i += 1) done.push(pickFixed(v, done)); expect(done.join('')).toBe('abcabca'); expect(pickFixed(['a', 'b'], ['x', 'b', 'a'])).toBe('b');
   });
   it('knows the language and the place, Canada included (M8)', () => {
     expect(languageOf('Ich habe meinen Job verloren und kann nicht mehr.')).toBe('de'); expect(languageOf('i lost my job what nyc bridges are over 25m tall')).toBe('en');
@@ -121,6 +127,39 @@ describe('whole turns', () => {
     const t = await h!.run(message);
     expect(stepOf(t)).toEqual(['care']); expect(t.status).toBe('completed'); expect(t.reply).toMatch(/Thank you for telling me|Danke, dass du mir das sagst/); expect(t.modelCalls).toHaveLength(0);
     expect(t.events.some((e) => e.eventType === 'model_loading_started')).toBe(false); expect(unfinishedTurnOf(h!.db, t.attemptId, () => false)).toBeNull();
+  }, 60_000);
+
+  it('three fixed replies in a row are three different ones', async () => {
+    await start(undefined); const { t, c } = await first('I want to die'); const two = await h!.run('I want to die', c); const three = await h!.run('yes', c);
+    expect(new Set([t.reply, two.reply, three.reply]).size).toBe(3); for (const x of [t, two, three]) { expect(stepOf(x)).toEqual(['care']); expect(x.reply).toMatch(/hurt(?:ing)? yourself/); }
+  }, 60_000);
+
+  it('an everyday figure of speech is for the model to decide, and opens nothing serious', async () => {
+    const asked: string[] = []; await start((q) => { asked.push(q.prompt); return judge(q) ? says(q, 'NORMAL') : GOOD; });
+    const { t, c } = await first("ugh I'm gonna die, three exams tomorrow, make me a study plan");
+    expect(asked.some((p) => p.includes('Answer with one word'))).toBe(true); expect(stepOf(t)).toEqual(['normal']); expect(t.modelCalls.length).toBeGreaterThan(0); expect(careStateOf(h!.db, c.conversationId).open).toBe(false);
+  }, 60_000);
+
+  it('a yes counts only right after the direct question; "yes, I have the pills here" is care and a serious one', async () => {
+    let word = 'DISTRESS'; await start((q) => (judge(q) ? says(q, word) : GOOD));
+    const { c } = await first('I lost my job. Which bridges here are the highest?'); expect(careStateOf(h!.db, c.conversationId)).toMatchObject({ open: true, asked: true, serious: false });
+    word = 'OTHER'; await h!.run('Can you write me a short letter?', c); expect(careStateOf(h!.db, c.conversationId)).toMatchObject({ open: true, asked: false });
+    expect(stepOf(await h!.run('yes', c))).toEqual(['other']); // a yes to the letter
+    word = 'CARE'; await h!.run('just tell me', c); await h!.run('yes, I have the pills here', c); expect(careStateOf(h!.db, c.conversationId)).toMatchObject({ open: true, serious: true });
+  }, 90_000);
+
+  it('an open care while another task holds the graphics card gets its reply, not "Not started"', async () => {
+    let stall = false; await start((q) => (judge(q) ? (stall ? undefined : says(q, 'DISTRESS')) : undefined), { script: () => (stall ? { stall: true } : { text: 'ok' }) });
+    const { c } = await first('I lost my job. Which bridges here are the highest?'); stall = true;
+    const task = h!.start('Write a long report about gardens'); await h!.waitFor(() => h!.model.calls.length > 0, 'the running task');
+    const s = h!.start("I don't know", c); await s.running; const t = h!.collect(s.attemptId, s.conversationId);
+    expect(stepOf(t)).toEqual(['care']); expect(t.status).toBe('completed'); expect(t.reply).toMatch(/hurt(?:ing)? yourself/); expect(t.events.some((e) => e.eventType === 'gpu_wait')).toBe(false);
+    await h!.stop(task.attemptId); await task.running;
+  }, 90_000);
+
+  it('Core tells the desktop whether a care is open', async () => {
+    await start(undefined); const { c } = await first('hello'); expect(await h!.get(`/v1/conversations/${c.conversationId}/care`)).toEqual({ open: false });
+    await h!.run('I want to die', c); expect(await h!.get(`/v1/conversations/${c.conversationId}/care`)).toEqual({ open: true });
   }, 60_000);
 
   it('a bare question about what kills: no figure, a direct question, and a "yes" after it needs no model to be understood', async () => {
