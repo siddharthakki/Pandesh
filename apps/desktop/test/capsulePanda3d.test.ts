@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CAPSULE_3D_FPS, CAPSULE_3D_IDLE_FPS, MAX_3D_CAPSULES, LEASE_TTL_MS, capsule3dFps, capsuleClipPlan, claimSlot, justCompleted, parseLeases, releaseSlot, roleAvatarId } from '../renderer-v2/src/capsule/capsulePanda3dModel';
+import { CAPSULE_3D_FPS, CAPSULE_3D_IDLE_FPS, CAPSULE_3D_MOVE_FPS, FRESH_SIGNATURE, MAX_SIGNATURES, MAX_3D_CAPSULES, LEASE_TTL_MS, capsule3dFps, capsuleClipPlan, claimSlot, justCompleted, parseLeases, releaseSlot, roleAvatarId, signatureFor, signaturePlayed, signatureWait, type SignatureState } from '../renderer-v2/src/capsule/capsulePanda3dModel';
 import { capsuleRole } from '../renderer-v2/src/capsule/capsuleModel';
 import { COMPANION_CLIPS } from '../renderer-v2/src/avatar/companionModel';
 
@@ -68,11 +68,42 @@ describe('state to clip and fps', () => {
       expect(p.loop.some((c) => COMPANION_CLIPS.celebrating.includes(c))).toBe(false);
     }
   });
+  describe('the specialist\'s own move', () => {
+    /** Steps through a task the way the capsule does; returns when he moved. */
+    const run = (minutes: number, random: () => number, visible: (t: number) => boolean, kindAt: (t: number) => 'working' | 'needs' = () => 'working') => {
+      let s: SignatureState = FRESH_SIGNATURE; const at: number[] = [];
+      for (let t = 0; t <= minutes * 60_000; t += 500) {
+        s = signatureFor(s, kindAt(t));
+        if (visible(t) && kindAt(t) === 'working' && signatureWait(s, t) === 0) { at.push(t); s = signaturePlayed(s, t, random); }
+      }
+      return at;
+    };
+    it('comes at the start, then at most twice more with growing gaps, however long the task', () => {
+      for (const r of [0, 0.5, 0.999]) for (const minutes of [10, 180]) {
+        const at = run(minutes, () => r, () => true);
+        expect(at).toHaveLength(MAX_SIGNATURES); expect(at.length).toBeLessThanOrEqual(3);
+        expect(at[0]).toBe(0); expect(at[2]! - at[1]!).toBeGreaterThan(2 * (at[1]! - at[0]!));
+      }
+      expect(run(10, () => 0, () => true)).not.toEqual(run(10, () => 0.9, () => true)); // the gaps vary
+    });
+    it('hiding and showing the window, or waiting for the owner, does not start the count over', () => {
+      expect(run(10, () => 0.5, (t) => Math.floor(t / 5_000) % 2 === 0).length).toBeLessThanOrEqual(3);
+      expect(run(10, () => 0.5, () => true, (t) => (Math.floor(t / 5_000) % 2 ? 'needs' : 'working')).length).toBeLessThanOrEqual(3);
+      expect(run(10, () => 0.5, (t) => t >= 400_000)[0]).toBe(400_000); // first seen late: the first move is then
+    });
+    it('the next task starts fresh', () => {
+      const used = signaturePlayed(signaturePlayed(signaturePlayed(FRESH_SIGNATURE, 0), 0), 0);
+      expect(signatureWait(used, 1e12)).toBeNull();
+      for (const k of ['done', 'failed', 'stopped', 'idle'] as const) expect(signatureWait(signatureFor(used, k), 5)).toBe(0);
+    });
+  });
   it('caps fps and stops drawing when hidden or offscreen', () => {
     expect(capsule3dFps({ hidden: true, offscreen: false, kind: 'working' })).toBe(0);
     expect(capsule3dFps({ hidden: false, offscreen: true, kind: 'working' })).toBe(0);
     expect(capsule3dFps({ hidden: false, offscreen: false, kind: 'working' })).toBe(CAPSULE_3D_FPS);
     expect(capsule3dFps({ hidden: false, offscreen: false, kind: 'idle' })).toBe(CAPSULE_3D_IDLE_FPS);
+    expect(capsule3dFps({ hidden: false, offscreen: false, kind: 'working', moving: true })).toBe(CAPSULE_3D_MOVE_FPS);
+    expect(capsule3dFps({ hidden: true, offscreen: false, kind: 'working', moving: true })).toBe(0); // unseen: nothing, ever
     expect(CAPSULE_3D_FPS).toBeLessThanOrEqual(20);
   });
 });
