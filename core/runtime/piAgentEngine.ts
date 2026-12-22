@@ -10802,6 +10802,7 @@ ${screenCorrection}`;
           db, dataDir: ctx.dataDir, attemptId, requestText, receipt, model: String(selectedModel ?? ''), workspaceRoot: selectedWorkspace || null,
           local: !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? '')), chief: !agentScope || agentScope.agentId === 'chief', appliedSkillIds,
         });
+        if (learned.lesson) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_lesson_drafted', learned.lesson, actor);
         if (learned.learned && learned.save && ctx.dataDir) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_learned', { id: learned.save.id, version: learned.save.version, action: learned.save.action, steps: learned.steps?.length ?? 0, mode: learned.mode, promotion: learned.promotion }, actor);
           let promote = learned.promotion === 'auto';

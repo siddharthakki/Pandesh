@@ -12,13 +12,15 @@ import type { CoreDatabase } from '../db/connection';
 import { getMetadata, setMetadata } from '../db/metadata';
 import { classifyEffect } from '../domain/toolJournal';
 import { getSkillLearningMode, type SkillLearningMode } from '../domain/skillLearningMode';
-import { generalizeRequest, learnedAttemptIds, listLearned, MAX_OFFERS, noteOffer, promoteLearned, demoteLearned, saveLearned, type SaveResult, type WorkflowStep } from '../platform/skills/skillWorkflow';
+import { generalizeRequest, listLearned, MAX_OFFERS, noteOffer, promoteLearned, rollbackLearned, saveLearned, type SaveResult, type WorkflowStep } from '../platform/skills/skillWorkflow';
 import { allSkillRecords, recordSkillUses, shouldDemote } from '../platform/skills/skillLedger';
 import { practiceTurn } from '../platform/skills/practiceTurns';
 import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
 import { HELPER_TOOLS, missionProcedure } from './missionRunner';
 import { draftsDir, proposeSkill } from '../platform/skills/skillCatalog';
 import { skillsDir } from '../platform/skills/skillService';
+import { saveRecoveryLesson } from '../platform/skills/practiceSkill';
+import { jobEvents, recoveryOf, type Job, type Recovery } from './recoveryLessons';
 import type { Mission } from '../domain/missions';
 import { isConsequentialTool } from './turnOutcome';
 import { getTurnReceipt, type TurnReceipt } from './turnReceipt';
@@ -101,6 +103,10 @@ export interface LearnOutcome {
   /** What Pi should do next: ask the owner with one card, promote at once, or nothing. */
   promotion: 'none' | 'card' | 'auto';
   steps?: WorkflowStep[];
+  /** Something went wrong and was put right: kept in the lesson for this kind of task. Always a draft, never promoted or offered by a card here. */
+  lesson?: { id: string; action: 'created' | 'updated' | 'counted' };
+  /** Why there is no lesson. */
+  noLesson?: string;
 }
 
 const kindOf = (v: unknown): string => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
@@ -172,7 +178,51 @@ function today(now: Date): string { return now.toISOString().slice(0, 10); }
 
 const ONLY_OPENS = /^(?:open_app|operate_open_app|open_local_file|operate_read|find_installed_app)$/;
 
+/** What a finished turn teaches: its procedure when Core verified it, and what went wrong and was put right on the way. */
 export function learnFromAttempt(input: LearnInput): LearnOutcome {
+  const lesson = input.explicit ? {} : learnRecovery(input); // first: both count against the same daily limit
+  return { ...learnProcedure(input), ...lesson };
+}
+
+function learnRecovery(input: LearnInput): Pick<LearnOutcome, 'lesson' | 'noLesson'> {
+  const no = (noLesson: string) => ({ noLesson });
+  const { db, dataDir, receipt } = input;
+  if (getSkillLearningMode(db) === 'off' || !dataDir || !input.local || !input.chief || practiceTurn(input.attemptId) || receipt?.state !== 'VERIFIED') return {};
+  try {
+    const found = recoveryOf({ db, attemptId: input.attemptId, requestText: input.requestText, receipt, helper: NOT_A_STEP, safe: LOW_RISK_FILE_TOOLS });
+    return 'none' in found ? no(found.none) : keepLesson(db, dataDir, found, input.attemptId, stepsOf(journalOf(db, input.attemptId), receipt), input.model, input.now);
+  } catch (err) { return no(`not compared: ${err instanceof Error ? err.message : String(err)}`); }
+}
+
+const journalOf = (db: CoreDatabase, attemptId: string): JournalRow[] => db.all<JournalRow>('SELECT toolName, status, effect, argsJson, agentId FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [attemptId]);
+
+/** `doneId`: the attempt or job this is about. A second call for it writes nothing. */
+function keepLesson(db: CoreDatabase, dataDir: string, found: Recovery, doneId: string, steps: WorkflowStep[], model: string, at?: Date): Pick<LearnOutcome, 'lesson' | 'noLesson'> {
+  const now = at ?? new Date(); const day = getMetadata<{ day: string; count: number }>(db, DAILY_KEY); const count = day?.day === today(now) ? day.count : 0;
+  if (count >= DAILY_CAP) return { noLesson: `daily limit of ${DAILY_CAP} reached` };
+  const saved = saveRecoveryLesson(dataDir, { events: found.events, tags: found.tags, steps, attemptIds: [...found.attemptIds.filter((x) => x !== doneId).slice(-5), doneId], tools: new Set([...steps.map((s) => s.tool), ...found.attemptIds.flatMap((id) => journalOf(db, id).map((r) => r.toolName))]), model, nowIso: now.toISOString() });
+  if (saved.action === 'refused') return { noLesson: saved.detail };
+  if (saved.action !== 'counted') setMetadata(db, DAILY_KEY, { day: today(now), count: count + 1 });
+  return { lesson: { id: saved.id, action: saved.action } };
+}
+
+/**
+ * The same for long work: one mission, or one item of it, once Core has verified its end. Call it once when the job is done; a
+ * second call for the same `id` writes nothing. Never throws.
+ */
+export function learnFromJob(input: { db: CoreDatabase; dataDir: string | undefined; id: string; job: Job; model: string; /** Every attempt ran on a model on this PC. */ local: boolean; now?: Date }): Pick<LearnOutcome, 'lesson' | 'noLesson'> {
+  try {
+    if (getSkillLearningMode(input.db) === 'off') return { noLesson: 'learning is off' };
+    if (!input.dataDir || !input.local) return { noLesson: input.local ? 'no data folder' : 'cloud work' };
+    const found = jobEvents({ db: input.db, job: input.job, helper: NOT_A_STEP, safe: LOW_RISK_FILE_TOOLS });
+    if ('none' in found) return { noLesson: found.none };
+    const seen = new Set<string>(); // each tool that worked, once: a long job has no step list worth following
+    const steps = input.job.attemptIds.flatMap((id) => stepsOf(journalOf(input.db, id), { dimensions: { correctness: { result: 'not_checked', checks: [] } } as unknown as TurnReceipt['dimensions'] })).filter((s) => !seen.has(s.tool) && Boolean(seen.add(s.tool)));
+    return keepLesson(input.db, input.dataDir, found, `job:${input.id}`, steps, input.model, input.now);
+  } catch (err) { return { noLesson: `not compared: ${err instanceof Error ? err.message : String(err)}` }; }
+}
+
+function learnProcedure(input: LearnInput): LearnOutcome {
   const mode = getSkillLearningMode(input.db);
   const no = (reason: string): LearnOutcome => ({ learned: false, reason, mode, promotion: 'none' });
   if (mode === 'off' && !input.explicit) return no('learning is off');
@@ -198,7 +248,7 @@ export function learnFromAttempt(input: LearnInput): LearnOutcome {
   if (!input.explicit && !qualified.ok) return no(qualified.reason);
   const policy = learningPolicy(steps, receipt);
   if (policy.suggest === 'no') return no(policy.reason);
-  if (learnedAttemptIds(input.dataDir).has(input.attemptId)) return no('this attempt was already learned');
+  if (listLearned(input.dataDir).some((l) => l.workflow.provenance.origin !== 'recovery' && l.workflow.provenance.attemptIds.includes(input.attemptId))) return no('this attempt was already learned');
   const now = input.now ?? new Date();
   const day = getMetadata<{ day: string; count: number }>(input.db, DAILY_KEY);
   const count = day?.day === today(now) ? day.count : 0;
@@ -308,7 +358,7 @@ export function settleSkillUses(input: { db: CoreDatabase; dataDir: string | und
     for (const l of listLearned(input.dataDir)) {
       if (l.location !== 'skill' || !ids.includes(l.id)) continue;
       const rec = records.get(l.id);
-      if (rec && shouldDemote(rec) && demoteLearned(input.dataDir, l.id, 'ledger').ok) demoted.push(l.id);
+      if (rec && shouldDemote(rec) && rollbackLearned(input.dataDir, l.id, 'ledger').ok) demoted.push(l.id);
     }
   }
   return { written, demoted };
@@ -331,7 +381,7 @@ export function learnLastVerified(input: { db: CoreDatabase; dataDir: string | u
   if (!receipt || receipt.state !== 'VERIFIED') return { ok: false, message: `I can only save a task I checked and confirmed. The last one ended as ${(receipt?.state ?? row.state).toLowerCase().replace('_', ' ')}${receipt?.reason ? `: ${receipt.reason}` : ''}.` };
   let requestText = '';
   try { requestText = input.db.get<{ currentMessage: string }>('SELECT currentMessage FROM requests WHERE id = ?', [row.requestId])?.currentMessage ?? ''; } catch { requestText = ''; }
-  const known = listLearned(input.dataDir).find((l) => l.workflow.provenance.attemptIds.includes(row!.attemptId));
+  const known = listLearned(input.dataDir).find((l) => l.workflow.provenance.origin !== 'recovery' && l.workflow.provenance.attemptIds.includes(row!.attemptId));
   if (known) return { ok: true, id: known.id, version: known.workflow.version, message: `That task is already saved as "${known.id}".` };
   const out = learnFromAttempt({
     db: input.db, dataDir: input.dataDir, attemptId: row.attemptId, requestText, receipt, model: receipt.evidence.model ?? '',
