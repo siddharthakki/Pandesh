@@ -22,7 +22,7 @@ import { setConfinedRunnerProbe, setFullAccess } from '../domain/permissionModes
 import { configureConfinedRunner, confinedRunnerAvailable, defaultCscPath, resetConfinedRunnerForTests } from '../runtime/confinedRunner';
 import { GovernedCapabilityRegistry, type GovernedCapabilityAdapter } from '../runtime/governedCapability';
 import { checkRoute, settleTurnRoute, turnRouteIsLocal, type InferenceRoute } from '../runtime/inference/routeLocality';
-import { beforeImagesDir, listReceipts, receiptsDir, recoverPendingWrites, saveBeforeImage, strictIo, undoReceipt, writeFileWithUndo, type StrictIo } from '../runtime/undoReceipts';
+import { beforeImagesDir, listReceipts, placeExclusive, receiptsDir, recoverPendingWrites, saveBeforeImage, strictIo, undoReceipt, writeFileWithUndo, type StrictIo } from '../runtime/undoReceipts';
 import { thirdPartyImportProblems } from '../runtime/taskCompletion';
 
 const tmp = (tag: string) => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `pandesh-hard-${tag}-`)));
@@ -153,6 +153,17 @@ describe('a Full Access write is atomic or nothing, and always recoverable', () 
       expect(siblings()).toEqual(['note.md']);
       expect(records()).toEqual([]);
     }
+  });
+
+  it('on a drive without hard links the file is still replaced and undone, and never put over another one', () => {
+    const noLinks: StrictIo = { ...strictIo, link: (from, to) => placeExclusive(from, to, () => { throw Object.assign(new Error('not supported'), { code: 'EISDIR' }); }) };
+    expect(replace(noLinks)).toMatchObject({ ok: true, finalized: true });
+    expect(fs.readFileSync(file, 'utf8')).toBe('new text\n');
+    expect(undoReceipt(data, 'c', null, noLinks).ok).toBe(true);
+    expect(fs.readFileSync(file, 'utf8')).toBe('old text\n');
+    expect(siblings()).toEqual(['note.md']);
+    expect(create(file, noLinks)).toMatchObject({ ok: false, changed: false });
+    expect(fs.readFileSync(file, 'utf8')).toBe('old text\n');
   });
 
   it('a read-only file is not replaced', () => {

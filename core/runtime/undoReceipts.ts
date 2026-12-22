@@ -113,16 +113,28 @@ function removeReceipt(dataDir: string, r: UndoReceipt): void {
 export interface StrictIo {
   writeNew(file: string, bytes: Buffer): void;
   rename(from: string, to: string): void;
-  /** A hard link: the one Windows step that puts a file in place only when nothing is there. */
+  /** Puts a file in place only when nothing is there (placeExclusive). */
   link(from: string, to: string): void;
   unlink(file: string): void;
   saveReceipt(dataDir: string, r: UndoReceipt): void;
 }
 
+/**
+ * Puts a copy of `from` at `to`, never over something. A hard link does it in one step; a drive without hard links (exFAT, some
+ * network drives) gets an exclusive copy instead, which also fails when the name is taken. Without that, a replacement on such
+ * a drive would leave the person's file moved aside with no way to put either version under its name.
+ */
+export function placeExclusive(from: string, to: string, link: (a: string, b: string) => void = fs.linkSync): void {
+  try { link(from, to); } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw err;
+    fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+  }
+}
+
 export const strictIo: StrictIo = {
   writeNew: (file, bytes) => writeThrough(file, bytes, 'wx'),
   rename: (from, to) => renameWithRetrySync(from, to),
-  link: (from, to) => fs.linkSync(from, to),
+  link: (from, to) => placeExclusive(from, to),
   unlink: (file) => fs.rmSync(file, { force: true }),
   saveReceipt: save,
 };

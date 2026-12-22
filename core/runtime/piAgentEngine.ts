@@ -266,7 +266,7 @@ import {
   updateBackgroundTask,
 } from '../domain/backgroundTasks';
 import { defaultOllamaUrl, gatewayAuthHeaders, gatewayModeEnabled, gatewayUrl } from './inference/gatewayConfig';
-import { settleTurnRoute, turnRouteIsLocal, type InferenceRoute } from './inference/routeLocality';
+import { settleTurnRoute, turnRouteIsLocal, turnRouteIsRemote, type InferenceRoute } from './inference/routeLocality';
 import { LlamaSwapAdapter } from './inference/engineAdapters';
 
 const dynamicImport = new Function('specifier', 'return import(specifier)');
@@ -2222,7 +2222,8 @@ export class PiAgentEngine implements EngineAdapter {
       // never is). Reading only: writes, moves and runs still use isPathAuthorized and their approval cards.
       // Judged where the path REALLY lands: a junction or link must not carry a read into app data, other profiles or
       // credentials under an ordinary-looking spelling (full suite 2026-12-19: piJunctionScope read through a junction unasked).
-      if (!cloudTarget && wholePcReadable(targetPath, process.env, isCredentialFilePath) && wholePcReadable(realLocation(targetPath), process.env, isCredentialFilePath)) return true;
+      // A model server on another machine is not "a local model": what is read would leave this PC.
+      if (!cloudTarget && !turnRouteIsRemote(attemptId) && wholePcReadable(targetPath, process.env, isCredentialFilePath) && wholePcReadable(realLocation(targetPath), process.env, isCredentialFilePath)) return true;
       return false;
     }
 

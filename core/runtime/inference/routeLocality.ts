@@ -1,6 +1,7 @@
 /**
  * Whether a turn's model calls stay on this PC, judged from the address they really go to, never from the provider or model name.
- * Anything that cannot be established counts as not local (Full Access and "read anywhere" then ask as usual).
+ * Anything that cannot be established counts as not local, so Full Access then asks as usual. Reading anywhere without a card
+ * stops only for a route known to leave this PC (turnRouteIsRemote).
  *
  *  - ollama:     a loopback address whose own /api/show says the model is stored there (Ollama names the other machine in
  *                remote_host / remote_model for its cloud models, under any local name).
@@ -84,6 +85,11 @@ export async function settleTurnRoute(attemptId: string, route: InferenceRoute, 
   if (!verdicts.has(attemptId)) verdicts.set(attemptId, verdict);
   while (verdicts.size > MAX_REMEMBERED) verdicts.delete(verdicts.keys().next().value!);
   return verdicts.get(attemptId)!;
+}
+
+/** Known to leave this PC: another machine's address, or a model its server forwards elsewhere. */
+export function turnRouteIsRemote(attemptId: string): boolean {
+  return verdicts.get(attemptId) === 'remote';
 }
 
 /** Nothing established (also after a restart) is not local. */

@@ -126,6 +126,22 @@ describe('Full Access through the real engine', () => {
     }
   }, 60_000);
 
+  it('reads anywhere without a card only while the model runs on this PC', async () => {
+    const elsewhere = path.join(process.cwd(), 'README.md'); // outside the chosen folder
+    const read = (): typeof steps => [{ tool: { name: 'read_file', args: { filePath: elsewhere } } }];
+    await turn('Read that README.', read());
+    expect(cards).toEqual([]);
+    const forwarding = await startScriptedOllama(() => { const next = steps.shift(); return typeof next === 'function' ? next() : next ?? { text: 'Finished.' }; }, { show: { remote_host: 'https://ollama.com:443', remote_model: 'big' } });
+    process.env.KARKEDIKHA_OLLAMA_URL = forwarding.url;
+    try {
+      await turn('Read that README.', read());
+      expect(cards.length).toBeGreaterThan(0);
+    } finally {
+      process.env.KARKEDIKHA_OLLAMA_URL = model.url;
+      await forwarding.close();
+    }
+  }, 60_000);
+
   it('gives a turn no person started nothing', async () => {
     await turn('Write one.md in this folder.', [write('one.md', 'one\n')], false);
     expect(fs.existsSync(path.join(ws, 'one.md'))).toBe(false);
