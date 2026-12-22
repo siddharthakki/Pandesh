@@ -240,7 +240,8 @@ export async function writeDocx(file: string, title: string | undefined, blocks:
 
 export const uncheckedFact = (cells: string[]): string => `not checked (Excel computes these when the file opens): ${cells.slice(0, 6).join(', ')}${cells.length > 6 ? ` and ${cells.length - 6} more` : ''}`;
 
-export async function writeXlsx(file: string, sheets: SheetInput[]): Promise<OfficeReport> {
+/** title: the workbook's title property. It is not a cell: a heading on a sheet is a row of that sheet. */
+export async function writeXlsx(file: string, sheets: SheetInput[], title?: string): Promise<OfficeReport> {
   const ExcelJS = (await import('exceljs')).default ?? (await import('exceljs'));
   const wb = new (ExcelJS as unknown as { Workbook: new () => any }).Workbook();
   const expected = new Map<string, Map<string, number | null>>();
@@ -264,6 +265,7 @@ export async function writeXlsx(file: string, sheets: SheetInput[]): Promise<Off
   const pattern = sheets.flatMap((s) => inconsistentFormulas(s.rows.slice(0, MAX_ROWS).flatMap((row, r) => row.map((cell, c) => (cell && typeof cell === 'object' ? { row: r + 1, col: c + 1, formula: cell.formula, addr: `${String(s.name || 'Sheet')}!${colName(c + 1)}${r + 1}` } : null)).filter((x): x is { row: number; col: number; formula: string; addr: string } => x !== null))));
   if (pattern.length) return { file, kind: 'xlsx', bytes: 0, verified: false, problems: pattern.map((p) => `NOT SAVED (nothing was written): ${p}`), facts: [] };
   wb.calcProperties = { fullCalcOnLoad: true };
+  if (title) wb.title = title;
   await wb.xlsx.writeFile(file);
   // Read back from disk with a fresh workbook: every value and formula is where it was put, and each formula's stored
   // result equals Pandesh's own computation.
@@ -292,6 +294,8 @@ export async function writeXlsx(file: string, sheets: SheetInput[]): Promise<Off
     }));
   }
   facts.unshift(`${sheets.length} sheet(s), ${formulas} formula(s), ${checked} formula result(s) recomputed by Pandesh and matching`);
+  if (title && back.title !== title) problems.push(`the title property is "${String(back.title ?? '')}", expected "${title}"`);
+  else if (title) facts.push(`title "${title}" stored in the file's properties, not on a sheet`);
   if (unchecked.length) facts.push(uncheckedFact(unchecked));
   return { file, kind: 'xlsx', bytes: fs.statSync(file).size, verified: problems.length === 0, problems: problems.slice(0, 12), facts, ...(unchecked.length ? { unchecked } : {}) };
 }

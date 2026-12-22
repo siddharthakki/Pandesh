@@ -571,7 +571,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const report = kind === 'docx' ? await writeDocx(file, title, args.blocks as DocBlock[])
-        : kind === 'xlsx' ? await calculateWithExcel(await writeXlsx(file, args.sheets as SheetInput[]), signal)
+        : kind === 'xlsx' ? await calculateWithExcel(await writeXlsx(file, args.sheets as SheetInput[], title), signal)
           : await writePptx(file, title, args.slides as SlideInput[]);
       const output = formatOfficeReport(report);
       if (report.verified) failedHere.delete(fileKey(file)); else if (!existed && fs.existsSync(file)) failedHere.add(fileKey(file));
@@ -890,7 +890,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
           type: 'object',
           properties: {
             output: { type: 'string', description: 'The file to write (.docx, .xlsx or .pptx); relative to the selected folder or a full path.' },
-            title: { type: 'string', description: 'Document or deck title (Word, PowerPoint).' },
+            title: { type: 'string', description: 'Document or deck title. For Excel it is a file property, not a cell: a heading the person should see is a row in "sheets".' },
             blocks: { type: 'array', description: 'Word content in order. Each: {type: heading|paragraph|bullets|numbered|table, text?, level? (1-3, headings), items? (bullets/numbered), rows? (table: first row is the header)}.', items: { type: 'object' } },
             sheets: { type: 'array', description: 'Excel sheets. Each: {name, rows: [[cell, ...], ...], columnWidths?: [number]}; a cell is text, a number, or {"formula": "SUM(B2:B5)"} (SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT, ROUND and + - * / ^ are checked by Pandesh; other functions and other sheets, such as VLOOKUP(A2,Products!A:C,3,FALSE), are calculated by Excel when it is installed, and the results are in the answer). Row 1 is the header.', items: { type: 'object' } },
             slides: { type: 'array', description: 'PowerPoint slides. Each: {title, bullets?: [text], notes?}.', items: { type: 'object' } },
