@@ -17,7 +17,7 @@ import {
   createMission, findMission, getMission, listMissions, reopenMission, requestMissionCancel, similarFinishedMissions,
   addListItems, canContinueMission, checkMissionPlan, isItemDone, requestMissionPause, MAX_LIST_ITEMS, MAX_MISSION_STEPS, MISSION_FILE_GRANT_HOURS, type Mission, type MissionList, type MissionStepInput,
 } from '../domain/missions';
-import { confinedRunnerFact, missionGrantFolder } from '../domain/permissionModes';
+import { confinedRunnerFact, missionGrantFolder, NEW_DOCUMENTS_LINE } from '../domain/permissionModes';
 import { cloudProviderLabel } from './attemptModelBackend';
 import { leadModelPicked } from './missionModels';
 import { fileRoleInRequest } from './callVerifiers';
@@ -428,9 +428,9 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       const tooBroad = Boolean(grantFolder) && (path.parse(grantFolder!).root.toLowerCase() === grantFolder!.toLowerCase() || grantFolder!.toLowerCase() === os.homedir().toLowerCase());
       const wantsFiles = Boolean(grantFolder && !tooBroad && deps.askFiles && steps.some((s) => s.kind === 'work') && (deps.fileGrantUseful?.(grantFolder) ?? true));
       // Build 334: with the confined runner ready, commands in the folder run without asking too: Windows holds them inside it.
-      const filesLine = confinedRunnerFact()
+      const filesLine = `${confinedRunnerFact()
         ? `Its agents may create and change files inside ${grantFolder}, and run commands there, without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Commands run held inside that folder by Windows: they cannot change or delete anything outside it. To let them write there, Pandesh marks the folder with a Low integrity label; if Windows refuses, Pandesh asks for each command instead. Still asked each time: anything outside this folder, installs and network commands, and commands that throw away uncommitted work.`
-        : `Its agents may create and change files inside ${grantFolder} without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Still asked each time: anything outside this folder, running commands and installs.`;
+        : `Its agents may create and change files inside ${grantFolder} without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Still asked each time: anything outside this folder, running commands and installs.`} ${NEW_DOCUMENTS_LINE}`;
       let fileApprovalId: string | null = null;
       const what = limits ? `Pandesh wants to work through a list of ${steps.length} item${steps.length === 1 ? '' : 's'}: "${objective.slice(0, 200)}".\n${steps.slice(0, 30).map((s, i) => `${i + 1}. ${s.title.slice(0, 80)}`).join('\n')}${steps.length > 30 ? `\n… and ${steps.length - 30} more` : ''}\nIt works for at most ${durationWords(limits.maxWorkMs)}${limits.until ? `, and starts no item after ${limits.until.slice(0, 16).replace('T', ' ')} UTC` : ''}, one item at a time, and gives way when you write.${deps.runner.listViewFolder ? ` Pandesh keeps a readable copy of the list in its own folder ${deps.runner.listViewFolder}; it puts nothing of its own into your folder.` : ''}` : `Pandesh wants to start a background mission: "${objective.slice(0, 200)}".`;
       if (online.length) {

@@ -27,6 +27,16 @@ describe('create_office_document tool', () => {
     expect((await a.run(call({ output: path.join(dir, 'deck.pptx') }), { cwd: dir } as never)).output).toMatch(/needs "slides"/);
   }, 30_000);
 
+  it('never replaces a file that was made there after the look, and leaves no empty file behind', async () => {
+    const file = path.join(dir, 'race.xlsx');
+    const args = { output: 'race.xlsx', sheets: [{ name: 'B', rows: [['x']] }], get title() { fs.writeFileSync(file, 'made by the person'); return undefined; } };
+    const r = await a.run(call(args as never), { cwd: dir } as never);
+    expect(r).toMatchObject({ status: 'failed', resultCategory: 'office_exists' });
+    expect(fs.readFileSync(file, 'utf8')).toBe('made by the person');
+    const bad = await a.run(call({ output: 'bad.xlsx', sheets: [{ name: 'a/b:c*?[]', rows: [['x']] }, { name: 'a/b:c*?[]', rows: [['x']] }] }), { cwd: dir } as never);
+    if (bad.status === 'failed') expect(fs.existsSync(path.join(dir, 'bad.xlsx')) && fs.statSync(path.join(dir, 'bad.xlsx')).size === 0).toBe(false);
+  });
+
   it('a deck title no slide carries becomes the first slide (round 2, 2026-12-13)', async () => {
     const r = await a.run(call({ output: 'review.pptx', title: 'Q4 Review', blocks: [{ type: 'heading', level: 1, text: 'Q4 Review' }], slides: [{ title: 'Totals', bullets: ['Total 17.6'] }] }), { cwd: dir } as never);
     expect(r.status).toBe('succeeded');

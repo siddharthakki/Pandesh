@@ -456,7 +456,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     try {
       const html = renderReportHtml(content, title, plainText);
       const verified = await printHtmlToPdf(html, outputPath, {
-        browserBin, pdftotext: ocr.pdftotext, pdfinfo: ocr.pdfinfo, signal,
+        browserBin, pdftotext: ocr.pdftotext, pdfinfo: ocr.pdfinfo, signal, onlyNew: args.overwrite !== true,
       });
       const facts = [`${verified.bytes} bytes`, verified.pages !== null ? `${verified.pages} page(s)` : null, verified.textChars !== null ? `${verified.textChars} characters of text verified` : null].filter(Boolean).join(', ');
       return {
@@ -544,6 +544,16 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     } catch (e) { return later(`Excel could not calculate the file (${e instanceof Error ? e.message : String(e)})`); } finally { try { fs.rmSync(temp, { force: true }); } catch { /* replaced by the next write */ } }
   }
 
+  /**
+   * Takes the name of a new file at the moment it is written: when something made a file there since the card or the permission was looked at,
+   * the write stops instead of replacing it. `free` removes the empty file again when nothing was written into it.
+   */
+  function claimNew(file: string, args: Record<string, unknown>): { free: () => void } | null {
+    const free = () => { try { if (fs.statSync(file).size === 0) fs.rmSync(file); } catch { /* it is gone, or it is the document */ } };
+    if (args.overwrite === true || failedHere.has(fileKey(file))) return { free: () => undefined };
+    try { fs.writeFileSync(file, '', { flag: 'wx' }); return { free }; } catch (err) { if ((err as NodeJS.ErrnoException).code === 'EEXIST') return null; throw err; }
+  }
+
   async function runOffice(call: ModelToolCall, cwd?: string, signal?: AbortSignal): Promise<ToolExecutionResult> {
     const args = call.arguments ?? {};
     const checked = validateOffice(args, cwd);
@@ -570,8 +580,11 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       if (deckTitle && !slides.some((x) => String(x.title ?? '').trim().toLowerCase() === deckTitle.trim().toLowerCase())) args.slides = [{ title: deckTitle }, ...slides];
     }
     const existed = fs.existsSync(file) && !failedHere.has(fileKey(file));
+    let claim: { free: () => void } | null = null;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
+      claim = claimNew(file, args);
+      if (!claim) return failure(`"${path.basename(file)}" was made by something else meanwhile and was left unchanged`, 'office_exists');
       const report = kind === 'docx' ? await writeDocx(file, title, args.blocks as DocBlock[])
         : kind === 'xlsx' ? await calculateWithExcel(await writeXlsx(file, args.sheets as SheetInput[], title), signal)
           : await writePptx(file, title, args.slides as SlideInput[]);
@@ -582,7 +595,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         : { status: 'failed', exitCode: 1, output: `NOT VERIFIED: ${output}`, resultCategory: 'office_document_check_failed', normalizedArguments: { output: file, kind } };
     } catch (error) {
       return failure(`NOT SAVED: ${error instanceof Error ? error.message : String(error)}`, 'office_document_failed');
-    }
+    } finally { claim?.free(); }
   }
 
   /** office_app_edit: the job, with relative paths resolved against the selected folder, or the problem. */

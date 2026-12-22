@@ -141,6 +141,8 @@ export class PdfExportError extends Error {
 
 /** Prints self-contained HTML to `outputPath` with a headless browser and verifies the file. */
 export async function printHtmlToPdf(html: string, outputPath: string, options: {
+  /** Fail instead of replacing a file that is there by the time the PDF is ready. */
+  onlyNew?: boolean;
   browserBin: string;
   pdftotext?: string | null;
   pdfinfo?: string | null;
@@ -184,7 +186,8 @@ export async function printHtmlToPdf(html: string, outputPath: string, options: 
       const m = info && info.code === 0 ? /^Pages:\s+(\d+)/m.exec(info.stdout) : null;
       if (m) pages = Number(m[1]);
     }
-    fs.copyFileSync(tempPdf, outputPath);
+    // A new file never takes the place of one that was made there meanwhile.
+    fs.copyFileSync(tempPdf, outputPath, options.onlyNew ? fs.constants.COPYFILE_EXCL : 0);
     return { bytes: fs.statSync(outputPath).size, pages, textChars, text: extracted };
   } finally {
     try { fs.rmSync(work, { recursive: true, force: true }); } catch { /* temp cleanup is best effort */ }

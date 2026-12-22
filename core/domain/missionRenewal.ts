@@ -3,6 +3,7 @@ import type { CoreDatabase } from '../db/connection';
 import { createApproval } from './approvals';
 import { ensureCapabilityAttempt } from './capabilityDispatch';
 import { newId } from './ids';
+import { grantAllowsNewDocuments, NEW_DOCUMENTS_LINE, newDocumentsIn } from './permissionModes';
 import { RENEW_FILES_TOOL, REPEAT_ITEM_TOOL, type Mission } from './missions';
 
 /**
@@ -10,7 +11,9 @@ import { RENEW_FILES_TOOL, REPEAT_ITEM_TOOL, type Mission } from './missions';
  * one would be replaced by the chat's next card) that belongs to the turn the list came from, so it shows in that chat.
  */
 export function askToRenewFiles(db: CoreDatabase, m: Mission, cardText: string): string {
-  return ask(db, m, { toolName: RENEW_FILES_TOOL, missionId: m.id, workspaceRoot: m.fileGrantFolder, cardText });
+  // Another day of the same permission: new documents only when the first card said so, and then this one says it too.
+  const text = grantAllowsNewDocuments(db, m.fileGrantApprovalId) ? `${cardText}\n${NEW_DOCUMENTS_LINE}` : cardText;
+  return ask(db, m, { toolName: RENEW_FILES_TOOL, missionId: m.id, workspaceRoot: m.fileGrantFolder, cardText: text, ...newDocumentsIn(text) });
 }
 
 /** Asks whether an item may be done again. The yes covers exactly these calls, whose outcome nobody knows. */

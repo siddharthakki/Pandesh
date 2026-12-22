@@ -636,6 +636,31 @@ export const MISSION_FILE_TOOLS: ReadonlySet<string> = new Set([
   'propose_file_change', 'propose_text_edit', 'file_modification',
 ]);
 
+/**
+ * NEW Office and PDF files under a mission's permission (the owner's yes of 2026-12-23). Only these tools, only these endings (no macros), and
+ * only when the card the person approved said so: a permission given before says nothing about it and keeps asking.
+ */
+const NEW_DOCUMENT_TOOLS: Readonly<Record<string, RegExp>> = { create_office_document: /\.(?:docx|xlsx|pptx)$/i, export_document_pdf: /\.pdf$/i };
+export const NEW_DOCUMENTS_LINE = 'They may also create new Office and PDF files there; changing or replacing one that exists still asks.';
+/** For the card's summary: the card says it, so its approval covers it. */
+export const newDocumentsIn = (cardText: string): { newDocuments?: true } => (cardText.includes(NEW_DOCUMENTS_LINE) ? { newDocuments: true } : {});
+export function grantAllowsNewDocuments(db: CoreDatabase, approvalId: string | null | undefined): boolean {
+  if (!approvalId) return false;
+  try { return (JSON.parse(db.get<{ s: string }>('SELECT summary AS s FROM approvals WHERE id = ?', [approvalId])?.s ?? '{}') as { newDocuments?: unknown }).newDocuments === true; } catch { return false; }
+}
+
+/** The new document this call would make inside `folder`, or null when it is anything else: there already, elsewhere, reached through a link, another kind. */
+function newDocumentIn(toolName: string, args: Record<string, unknown>, where: string, folder: string): string | null {
+  const output = typeof args.output === 'string' ? args.output.trim() : '';
+  if (!output || args.overwrite === true || !NEW_DOCUMENT_TOOLS[toolName].test(output)) return null;
+  const file = path.resolve(where, output);
+  // The spelled path is the real one: no link, no other name of a folder on the way.
+  if (canonicalPathSpelling(file) !== file.toLowerCase() || !underPath(file.toLowerCase(), folder)) return null;
+  try { fs.lstatSync(file); return null; } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null; } // also a link that leads nowhere is "there"
+  if (typeof args.source === 'string' && args.source.trim() && !underPath(canonicalPathSpelling(path.resolve(where, args.source.trim())), folder)) return null;
+  return file;
+}
+
 export interface MissionFileGrant { missionId: string; approvalId: string; folder: string; expiresAt: string }
 
 /**
@@ -681,7 +706,8 @@ function decideMissionFiles(db: CoreDatabase, permission: FrozenPermission, inpu
   const mode = permission.mode;
   // Build 334: a command in the mission's folder is covered only when the confined runner holds it there.
   const confined = permission.confinedRunner === true && input.confinedRunner !== false && CONFINED_COMMAND_TOOLS.has(input.toolName);
-  if (!MISSION_FILE_TOOLS.has(input.toolName) && !confined) return null;
+  const newDocument = Object.hasOwn(NEW_DOCUMENT_TOOLS, input.toolName);
+  if (!MISSION_FILE_TOOLS.has(input.toolName) && !confined && !newDocument) return null;
   const args = input.arguments ?? {};
   if (args.alwaysAsk === true) return null;
   const grant = missionFileGrantFor(db, input.attemptIds, nowMs);
@@ -691,6 +717,10 @@ function decideMissionFiles(db: CoreDatabase, permission: FrozenPermission, inpu
   if (!where || !path.isAbsolute(where)) return null;
   const folder = grant.folder.toLowerCase();
   if (!namedPaths(args, where).map(canonicalPathSpelling).every((p) => underPath(p, folder))) return null;
+  if (newDocument) {
+    if (!grantAllowsNewDocuments(db, grant.approvalId) || !newDocumentIn(input.toolName, args, where, folder)) return null;
+    return { decision: 'auto_authorize', mode, authorizationId: grant.approvalId, category: MISSION_FILES_CATEGORY, reason: `a new document inside ${grant.folder}, which you approved once for mission ${grant.missionId} (${grant.approvalId}), until it ends or ${grant.expiresAt}` };
+  }
   if (confined) {
     if (folderAutoEscalation(args, where, true)) return null; // the ordinary path asks, with its own reason
     return { decision: 'auto_authorize', mode, authorizationId: grant.approvalId, category: MISSION_FILES_CATEGORY, confinedFolder: grant.folder, reason: `command inside ${grant.folder}, which you approved once for mission ${grant.missionId} (${grant.approvalId}); it runs held inside that folder by Windows, until the mission ends or ${grant.expiresAt}` };

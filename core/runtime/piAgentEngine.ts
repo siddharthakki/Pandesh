@@ -169,7 +169,7 @@ import { waitingRunLines } from '../domain/scheduledRuns';
 import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, resolveOneTimeRunAt, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
-import { fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
+import { fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS, newDocumentsIn } from '../domain/permissionModes';
 import { getAttemptContext } from '../domain/attemptContext';
 import { modelLeavesThisPc } from '../domain/fullAccess';
 import { PUBLIC_WEB_CATEGORY } from '../domain/publicWebRead';
@@ -6752,12 +6752,12 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
             }
           },
           askInternet: async (cardText, agents, folder) => {
-            const decision = await requestToolApproval({ toolName: 'mission_start', agents, cardText, ...(folder ? { workspaceRoot: folder } : {}) });
+            const decision = await requestToolApproval({ toolName: 'mission_start', agents, cardText, ...(folder ? { workspaceRoot: folder, ...newDocumentsIn(cardText) } : {}) });
             if (decision.outcome !== 'approved') return { ok: false, text: describeUnansweredApproval(decision) };
             return { ok: true, approvalId: decision.approvalId ?? null };
           },
           askFiles: async (cardText, folder) => {
-            const decision = await requestToolApproval({ toolName: 'mission_start', cardText, workspaceRoot: folder });
+            const decision = await requestToolApproval({ toolName: 'mission_start', cardText, workspaceRoot: folder, ...newDocumentsIn(cardText) });
             if (decision.outcome !== 'approved') return { ok: false, text: describeUnansweredApproval(decision) };
             return { ok: true, approvalId: decision.approvalId ?? null };
           },
