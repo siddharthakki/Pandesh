@@ -15,6 +15,8 @@ import type { CoreDatabase } from '../db/connection';
 import { CoreError } from './errors';
 import { newId, nowIso } from './ids';
 import { expireApproval } from './approvals';
+import { appendMessage } from './conversations';
+import { enqueueNotification } from './notificationOutbox';
 import { approvalDecidedByPerson } from './personDecision';
 
 export type MissionStatus = 'running' | 'completed' | 'completed_with_issues' | 'failed' | 'cancelled' | 'interrupted';
@@ -320,6 +322,34 @@ export function missionsToResumeOnBoot(db: CoreDatabase, nowMs = Date.now()): st
     .filter((r) => Date.parse(r.fileGrantExpiresAt) > nowMs && db.get<{ status: string }>('SELECT status FROM approvals WHERE id = ?', [r.fileGrantApprovalId])?.status === 'approved' && approvalDecidedByPerson(db, r.fileGrantApprovalId))
     .slice(0, MAX_ACTIVE_MISSIONS)
     .map((r) => r.id);
+}
+
+/** A step finished after an automatic continuation: the mission is moving, so a later restart may continue it again. Without progress it stays at one. */
+export function restoreAutoResume(db: CoreDatabase, id: string): void {
+  db.run('UPDATE missions SET autoResumes = 0 WHERE id = ? AND autoResumes > 0', [id]);
+}
+
+/**
+ * Boot, after the missions that may continue on their own were started: every other mission a restart interrupted is told to the
+ * person, in its own chat and as a notification, with what is kept and what is needed. Once per interruption: the notification
+ * (one per mission and interrupted run) and the chat message are written together. An interruption older than `maxAgeMs` is history.
+ */
+export function reportInterruptedMissions(db: CoreDatabase, now = new Date(), maxAgeMs = 24 * 3_600_000): string[] {
+  const told: string[] = [];
+  for (const { id } of db.all<{ id: string }>("SELECT id FROM missions WHERE status = 'interrupted' AND updatedAt >= ? ORDER BY updatedAt", [new Date(now.getTime() - maxAgeMs).toISOString()])) {
+    const m = getMission(db, id);
+    const done = m.steps.filter((s) => s.status === 'succeeded' || s.status === 'unverified').length;
+    const at = m.steps.find((s) => s.status !== 'succeeded' && s.status !== 'unverified');
+    const why = m.fileGrantApprovalId && !m.fileGrantRevokedAt && m.autoResumes >= MAX_AUTO_RESUMES ? 'It had already been continued once and was cut off again before it finished another step.' : 'Pandesh does not have your permission to continue it alone.';
+    const body = `${done} of ${m.steps.length} steps are finished and kept.${at ? ` It stopped in step ${at.idx + 1} (${at.title}).` : ''} ${why} Press Continue on the mission to go on from there.`;
+    db.transaction(() => {
+      const sent = enqueueNotification(db, { kind: 'task_blocked', sourceId: `mission-interrupted:${m.id}:${at?.childAttemptId ?? 'start'}`, title: 'A mission was interrupted by a restart', body });
+      if (!sent.created) return;
+      appendMessage(db, m.conversationId, { role: 'assistant', content: `**Mission interrupted**: ${m.objective.slice(0, 200)}\n\n${body}`, actor: 'core:mission' });
+      told.push(m.id);
+    });
+  }
+  return told;
 }
 
 /**
