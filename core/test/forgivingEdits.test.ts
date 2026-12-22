@@ -1,0 +1,104 @@
+/** A partial edit forgives the way the text was quoted, never which words it has. Checked on real files, byte for byte. */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { anchoredWriteContent } from '../runtime/anchoredWrite';
+import { quotedTextNote, type AnchorMatchKind } from '../runtime/forgivingAnchor';
+import { reconcileFileWrite } from '../runtime/replayGuard';
+import { buildTextEditProposal, resolveAnchoredEdit } from '../runtime/textEditProposal';
+
+let dir: string;
+beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgiving-')); });
+afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+const file = (name: string, text: string) => { const p = path.join(dir, name); fs.writeFileSync(p, text, 'utf8'); return p; };
+
+/** [name, file text, find, replace, expected file text, kind of match] */
+const EDITS: Array<[string, string, string, string, string, AnchorMatchKind]> = [
+  ['exact, CRLF', 'a\r\nb\r\nc\r\n', 'b\n', 'B\n', 'a\r\nB\r\nc\r\n', 'exact'],
+  ['exact, part of a line', 'let n = 1;\n', 'n = 1', 'n = 2', 'let n = 2;\n', 'exact'],
+  ['trailing spaces in the file', 'one  \ntwo\t\nthree   \n', 'one\ntwo', 'ONE\nTWO', 'ONE\nTWO\t\nthree   \n', 'line_ends'],
+  ['trailing spaces in the file, CRLF', 'x \r\none  \r\ntwo\r\nz \r\n', 'one\ntwo\n', '1\n2\n', 'x \r\n1\r\n2\r\nz \r\n', 'line_ends'],
+  ['trailing spaces only in the quote', 'a = 1\nb = 2\n', 'a = 1   \nb = 2', 'a = 3\nb = 4', 'a = 3\nb = 4\n', 'line_ends'],
+  ['trailing space on the last quoted line', 'a = 1\nb = 2\n', 'b = 2 ', 'b = 5', 'a = 1\nb = 5\n', 'line_ends'],
+  ['starts in the middle of a line', 'x = foo(a,  \n        b)  # c\n', 'foo(a,\n        b)', 'bar(a,\n        b)', 'x = bar(a,\n        b)  # c\n', 'line_ends'],
+  ['mixed line ends, the rest untouched', 'a\nb\nc\r\nd\n', 'a\nb', 'A\nB', 'A\nB\nc\r\nd\n', 'line_ends'],
+  ['no final newline', 'a  \nb', 'a\nb', 'c\nd', 'c\nd', 'line_ends'],
+  ['BOM survives', '\uFEFFa  \nb\n', 'a\nb', 'c\nb', '\uFEFFc\nb\n', 'line_ends'],
+  ['Python, quoted without indentation', 'class A:\n    def f(self):\n        return 1\n', 'def f(self):\n    return 1', 'def f(self):\n    x = 2\n    return x', 'class A:\n    def f(self):\n        x = 2\n        return x\n', 'indentation'],
+  ['Python, quoted too deep', 'def f():\n    a()\n    b()\n', '        a()\n        b()', '        a()\n        c()', 'def f():\n    a()\n    c()\n', 'indentation'],
+  ['Python, CRLF and too shallow', 'if x:\r\n    if y:\r\n        go()\r\nend()\r\n', 'if y:\n    go()\n', 'if y:\n    stop()\n', 'if x:\r\n    if y:\r\n        stop()\r\nend()\r\n', 'indentation'],
+  ['spaces quoted for a tab file', 'func f() {\n\tif a {\n\t\tb()\n\t}\n}\n', '    if a {\n        b()\n    }', '    if a {\n        c()\n        if d {\n            e()\n        }\n    }', 'func f() {\n\tif a {\n\t\tc()\n\t\tif d {\n\t\t\te()\n\t\t}\n\t}\n}\n', 'indentation'],
+  ['tabs quoted for a space file', 'a:\n  b:\n    c: 1\n', '\tb:\n\t\tc: 1', '\tb:\n\t\tc: 2', 'a:\n  b:\n    c: 2\n', 'indentation'],
+  ['unindented quote of a tab file, new deeper line', '{\n\tfoo();\n\tbar();\n}\n', 'foo();\nbar();', 'if (x) {\n    foo();\n}\nbar();', '{\n\tif (x) {\n\t\tfoo();\n\t}\n\tbar();\n}\n', 'indentation'],
+  ['blank line inside the block', 'def f():\n    a()\n\n    b()\n', 'a()\n\nb()', 'a()\n\nc()', 'def f():\n    a()\n\n    c()\n', 'indentation'],
+  ['delete a block by its unindented quote', 'x:\n    a()\n    b()\ny()\n', 'a()\nb()\n', '', 'x:\ny()\n', 'indentation'],
+  ['indentation and trailing spaces together', '    a()  \n    b()\n', 'a()\nb()', 'c()\nd()', '    c()\n    d()\n', 'indentation'],
+  ['written \\n', 'a()\nb()\nc()\n', 'a()\\nb()', 'a()\\nd()', 'a()\nd()\nc()\n', 'escapes'],
+  ['written \\n, CRLF', 'a()\r\nb()\r\n', 'a()\\nb()', 'x()\\ny()', 'x()\r\ny()\r\n', 'escapes'],
+  ['written \\t', 'k:\n\tv = 1\n', 'k:\\n\\tv = 1', 'k:\\n\\tv = 2', 'k:\n\tv = 2\n', 'escapes'],
+  ['written \\"', 'print("hi")\n', 'print(\\"hi\\")', 'print(\\"bye\\")', 'print("bye")\n', 'escapes'],
+  ['a \\n that is in the file stays exact', 'print("a\\n")\n', 'print("a\\n")', 'print("b\\n")', 'print("b\\n")\n', 'exact'],
+];
+
+/** [name, file text, find, replace, refusal code] */
+const REFUSED: Array<[string, string, string, string, 'anchor_not_found' | 'anchor_ambiguous']> = [
+  ['two exact places', 'x\nx\n', 'x', 'y', 'anchor_ambiguous'],
+  ['two places once trailing spaces are ignored', 'a \nb\n--\na\t\nb\n', 'a\nb', 'c', 'anchor_ambiguous'],
+  ['two places once indentation is ignored', 'if p:\n    go()\n    end()\nif q:\n        go()\n        end()\n', 'go()\nend()', 'x()', 'anchor_ambiguous'],
+  ['two places after unescaping', 'a\nb\na\nb\n', 'a\\nb', 'c', 'anchor_ambiguous'],
+  ['uneven indentation (Python)', 'if x:\n    a()\n    b()\n', 'a()\n    b()  # no', 'c()', 'anchor_not_found'],
+  ['uneven indentation: nesting differs', 'if x:\n    a()\n    b()\n', '  a()\n      b()', 'c()', 'anchor_not_found'],
+  ['uneven indentation (YAML)', 'a:\n  b: 1\n  c: 2\n', 'b: 1\n  c: 2 \nd', 'x', 'anchor_not_found'],
+  ['uneven tabs for spaces', '\ta()\n\t\tb()\n\t\t\tc()\n', '    a()\n        b()\n          c()', 'x', 'anchor_not_found'],
+  ['similar words only', 'const total = price + tax;\n', 'const total = price * tax;', 'x', 'anchor_not_found'],
+  ['other spacing inside a line', 'a  =  1\n', 'a = 1', 'a = 2', 'anchor_not_found'],
+  ['not inside a word', 'max = 1\n', 'x = 1  ', 'x = 2', 'anchor_not_found'],
+  ['stray spaces in the quote mean the line ends there', 'return value\n', 'return  ', 'yield', 'anchor_not_found'],
+  ['written escapes next to real line breaks', 'a\nb\n', 'a\\nb', 'print("\\n")\nb', 'anchor_not_found'],
+  ['a new line that cannot be moved the same way', '    a()\n    b()\n', '\t\ta()\n\t\tb()', 'c()', 'anchor_not_found'],
+  ['only blanks', 'a\nb\n', '   \n  ', 'x', 'anchor_not_found'],
+];
+
+describe('forgiving partial edits', () => {
+  it.each(EDITS)('%s', (_name, before, find, replace, after, matched) => {
+    const p = file('f.txt', before);
+    const r = anchoredWriteContent(p, find, replace, 'f.txt');
+    expect(r).toEqual({ ok: true, content: after, matched });
+  });
+
+  it.each(REFUSED)('refused: %s', (_name, before, find, replace, code) => {
+    const p = file('f.txt', before);
+    expect(anchoredWriteContent(p, find, replace, 'f.txt')).toMatchObject({ ok: false, reason: code });
+    expect(fs.readFileSync(p, 'utf8')).toBe(before);
+  });
+
+  it('keeps today\'s ambiguous message and counts the places', () => {
+    expect(resolveAnchoredEdit('a \nb\na \nb\n', 'a\nb', 'c')).toEqual({ ok: false, code: 'anchor_ambiguous', reason: 'find text occurs 2 times; it must occur exactly once' });
+  });
+
+  it('the proposal diff and hash are of the real resulting content', () => {
+    const p = file('m.py', 'def f():\r\n    return 1\r\n');
+    const built = buildTextEditProposal({ workspaceRoot: dir, requestedPath: 'm.py', find: 'def f():\nreturn 1', replace: 'x' });
+    expect(built).toMatchObject({ error: 'find text was not found in the file' }); // one line indented, one not: uneven
+    const ok = buildTextEditProposal({ workspaceRoot: dir, requestedPath: 'm.py', find: '\treturn 1', replace: '\treturn 2' });
+    if (!ok || 'error' in ok) throw new Error('refused');
+    expect(ok.matched).toBe('indentation');
+    expect(ok.content).toBe('def f():\r\n    return 2\r\n');
+    expect(ok.presentation.diff).toContain('+    return 2');
+    expect(fs.readFileSync(p, 'utf8')).toBe('def f():\r\n    return 1\r\n'); // a proposal writes nothing
+  });
+
+  it('says in a few words that the quoted text differed', () => {
+    expect(quotedTextNote('exact')).toBe('');
+    for (const kind of ['line_ends', 'indentation', 'escapes'] as const) expect(quotedTextNote(kind)).toMatch(/quoted text/i);
+  });
+
+  it('a cut-off deletion that was only quoted differently is not taken as done', () => {
+    file('d.txt', '    a()\n    b()\n');
+    const args = { filePath: 'd.txt', find: 'a()\nb()\n', replace: '' };
+    expect(reconcileFileWrite(args, dir)).toBe('differs');
+    file('d.txt', '');
+    expect(reconcileFileWrite(args, dir)).toBe('in_place');
+  });
+});

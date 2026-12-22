@@ -5,7 +5,9 @@
  * so there is nothing for it to truncate or silently corrupt.
  *
  * `find` must occur exactly once in the current file — zero or multiple
- * occurrences is ambiguous and refused rather than guessed at. This mirrors
+ * occurrences is ambiguous and refused rather than guessed at. A find that is
+ * only quoted differently (line ends, indentation, written escapes) still
+ * counts when one place matches: see `forgivingAnchor.ts`. This mirrors
  * (and reuses) the diff/baseline machinery in `writeProposal.ts` so an
  * anchored edit gets the same proposal-time diff, baseline SHA-256 capture,
  * and stale-baseline write-time refusal as a full `propose_file_change`.
@@ -16,6 +18,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { recoverRepositoryPath } from './repositoryPathRecovery';
 import { buildAnchorContext, type AnchorMissKind } from './anchorContext';
+import { forgivingAnchoredEdit, type AnchorMatchKind } from './forgivingAnchor';
 import {
   buildUnifiedDiff,
   readBaselineIdentity,
@@ -24,7 +27,7 @@ import {
 } from './writeProposal';
 
 export type AnchorResolution =
-  | { ok: true; content: string }
+  | { ok: true; content: string; matched: AnchorMatchKind }
   | {
       ok: false;
       reason: string;
@@ -36,8 +39,9 @@ export type AnchorResolution =
 
 /**
  * Applies one anchored find/replace against baseline text. `find` must occur
- * exactly once — zero occurrences (missing anchor) or more than one
- * (ambiguous anchor) are both refused without producing any content.
+ * exactly once — zero occurrences (missing anchor, after the forgiving tries)
+ * or more than one (ambiguous anchor) are both refused without producing any
+ * content.
  *
  * When the anchor misses, the failure carries BOUNDED, VERBATIM context of the
  * current file: a model cannot copy an anchor it was never shown, so the
@@ -50,7 +54,12 @@ export function resolveAnchoredEdit(
   options: { relativePath?: string } = {},
 ): AnchorResolution {
   if (find === '') return { ok: false, reason: 'find must not be empty', code: 'anchor_empty' };
-  const occurrences = baselineText.split(find).length - 1;
+  let occurrences = baselineText.split(find).length - 1;
+  if (occurrences === 0) {
+    const forgiven = forgivingAnchoredEdit(baselineText, find, replace);
+    if (forgiven.kind === 'found') return { ok: true, content: forgiven.content, matched: forgiven.matched };
+    if (forgiven.kind === 'ambiguous') occurrences = forgiven.count;
+  }
   if (occurrences === 0) {
     return {
       ok: false,
@@ -67,7 +76,7 @@ export function resolveAnchoredEdit(
       ...anchorContextFor('ambiguous', options.relativePath, baselineText, find),
     };
   }
-  return { ok: true, content: baselineText.split(find).join(replace) };
+  return { ok: true, content: baselineText.split(find).join(replace), matched: 'exact' };
 }
 
 function anchorContextFor(
@@ -102,6 +111,8 @@ export interface TextEditProposal {
   resultSha256: string;
   /** The complete resulting content, computed by Core from the current file. */
   content: string;
+  /** Whether find was in the file as quoted, or only quoted differently. The diff below shows the real change either way. */
+  matched: AnchorMatchKind;
   presentation: WriteProposalPresentation;
 }
 
@@ -186,6 +197,7 @@ export function buildTextEditProposal(input: {
     expectedBaseline: identity.baseline,
     resultSha256: crypto.createHash('sha256').update(resolved.content, 'utf8').digest('hex'),
     content: resolved.content,
+    matched: resolved.matched,
     presentation: {
       kind: 'write_file_diff',
       path: selectedPath,

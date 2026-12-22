@@ -43,6 +43,17 @@ export function resetPromptCalibration(): void {
 
 /** The most a single tool result may add to the model's context. The complete result is kept in the tool journal. */
 export const TOOL_RESULT_MODEL_CAP_CHARS = 12_000;
+const TOOL_RESULT_MODEL_CAP_MAX_CHARS = 24_000;
+
+/**
+ * The cap for a model whose window is known: about 12 percent of it, so a large window shows more of a file or a test
+ * run. Never below the fixed cap, never above twice that; the fit step below still shrinks results when a turn is full.
+ */
+export function toolResultCapChars(windowTokens: number | undefined, model: string | undefined): number {
+  if (!windowTokens) return TOOL_RESULT_MODEL_CAP_CHARS;
+  const share = Math.floor(windowTokens * charsPerToken(model) * 0.12);
+  return Math.min(TOOL_RESULT_MODEL_CAP_MAX_CHARS, Math.max(TOOL_RESULT_MODEL_CAP_CHARS, share));
+}
 
 /**
  * How many characters of earlier conversation turns a request may carry: half of the context window, minus the fixed

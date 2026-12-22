@@ -1,0 +1,212 @@
+/**
+ * Second tries for an anchored edit whose find text is not in the file character for character.
+ *
+ * A local model often quotes the right place slightly wrong: stray spaces at line ends, another indentation, or \n written
+ * as two characters. Each try here forgives only HOW the text was quoted, never which words it has, and is accepted only
+ * when exactly one place matches. Only the matched region changes; every other byte of the file stays.
+ */
+
+/** How the find text matched: character for character, or with one kind of difference in the quoting. */
+export type AnchorMatchKind = 'exact' | 'line_ends' | 'indentation' | 'escapes';
+
+/** A few words for the model when the file did not say what it quoted; empty for an exact match. */
+export function quotedTextNote(matched: AnchorMatchKind): string {
+  if (matched === 'line_ends') return ' (The quoted text differed from the file in spaces at line ends or in line ends.)';
+  if (matched === 'indentation') return ' (The quoted text was indented differently from the file; the new text was indented like the file.)';
+  if (matched === 'escapes') return ' (The quoted text had \\n, \\t or \\" written out; they were read as the characters.)';
+  return '';
+}
+
+export type ForgivingResult =
+  | { kind: 'found'; content: string; matched: AnchorMatchKind }
+  | { kind: 'ambiguous'; count: number }
+  | { kind: 'none' };
+
+interface Line { start: number; body: string; eol: string }
+interface Region { start: number; end: number; text: string }
+type Tried = Region[];
+
+function linesOf(text: string): Line[] {
+  const out: Line[] = [];
+  // A BOM is not indentation and must survive an edit of the first line.
+  let start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  while (start < text.length) {
+    const nl = text.indexOf('\n', start);
+    const stop = nl < 0 ? text.length : nl;
+    const crlf = nl > start && text[nl - 1] === '\r';
+    out.push({ start, body: text.slice(start, crlf ? stop - 1 : stop), eol: nl < 0 ? '' : crlf ? '\r\n' : '\n' });
+    start = stop + 1;
+  }
+  return out;
+}
+
+const trimLineEnd = (s: string): string => s.replace(/[ \t]+$/, '');
+const indentOf = (s: string): string => /^[ \t]*/.exec(s)![0];
+const fileEol = (lines: Line[]): string => lines.find((l) => l.eol)?.eol ?? '\n';
+const WORD = /[A-Za-z0-9_]/;
+
+/** Try 1: the text as quoted, but spaces at line ends and the kind of line end do not count. */
+function ignoringLineEnds(text: string, lines: Line[], find: string, replace: string): Tried {
+  const findLines = find.split(/\r?\n/);
+  const last = findLines[findLines.length - 1];
+  // "foo\n    " quotes part of the next line's indentation: those spaces are not stray ones.
+  if (findLines.length > 1 && last !== '' && trimLineEnd(last) === '') return [];
+  const needle = findLines.map(trimLineEnd).join('\n');
+  if (needle.trim() === '') return [];
+  const toLineEnd = /[ \t]$/.test(last);
+
+  // The file without its trailing spaces, and for every character of it where it sits in the real file.
+  let plain = '';
+  const from: number[] = [];
+  const to: number[] = [];
+  const lineEndAt = new Map<number, number>();
+  for (const line of lines) {
+    const body = trimLineEnd(line.body);
+    for (let i = 0; i < body.length; i += 1) { from.push(line.start + i); to.push(line.start + i + 1); }
+    plain += body;
+    lineEndAt.set(plain.length, line.start + line.body.length);
+    if (line.eol) {
+      from.push(line.start + line.body.length);
+      to.push(line.start + line.body.length + line.eol.length);
+      plain += '\n';
+    }
+  }
+
+  const found: Tried = [];
+  for (let at = plain.indexOf(needle); at >= 0 && found.length < 50; at = plain.indexOf(needle, at + 1)) {
+    const end = at + needle.length;
+    // Never inside a word: "x = 1" is not a place in "max = 1".
+    if (WORD.test(needle[0]) && WORD.test(plain[at - 1] ?? '')) continue;
+    if (WORD.test(needle[needle.length - 1]) && WORD.test(plain[end] ?? '')) continue;
+    if (toLineEnd && !lineEndAt.has(end)) continue;
+    const start = from[at];
+    const stop = toLineEnd ? lineEndAt.get(end)! : to[end - 1];
+    const eol = /\r?\n/.exec(text.slice(start, stop))?.[0] ?? fileEol(lines);
+    found.push({ start, end: stop, text: replace.replace(/\r?\n/g, eol) });
+  }
+  return found;
+}
+
+/** How the quoted block's indentation turns into the file's: find's `A` is the file's `B`, one level `findUnit` is `fileUnit`. */
+interface Shift { A: string; B: string; findUnit?: string; fileUnit?: string }
+
+function commonPrefix(all: string[]): string {
+  let p = all[0] ?? '';
+  for (const s of all) while (!s.startsWith(p)) p = p.slice(0, -1);
+  return p;
+}
+
+/** One difference for every non-empty line, or null: Python and YAML mean something else when the difference is uneven. */
+function indentShift(quoted: string[], real: string[]): Shift | null {
+  const A = commonPrefix(quoted);
+  const B = commonPrefix(real);
+  if (quoted.every((q, i) => q.slice(A.length) === real[i].slice(B.length))) return { A, B };
+  // Spaces quoted for tabs (or the other way round): every level must be the same number of spaces.
+  const spaces = (all: string[]) => all.every((s) => /^ *$/.test(s));
+  const tabs = (all: string[]) => all.every((s) => /^\t*$/.test(s));
+  const quotedSpaces = spaces(quoted) && tabs(real);
+  if (!quotedSpaces && !(tabs(quoted) && spaces(real))) return null;
+  const [s, t] = quotedSpaces ? [quoted, real] : [real, quoted];
+  const minS = Math.min(...s.map((x) => x.length));
+  const minT = Math.min(...t.map((x) => x.length));
+  const deeper = t.findIndex((x) => x.length > minT);
+  if (deeper < 0) return null;
+  const width = (s[deeper].length - minS) / (t[deeper].length - minT);
+  if (!Number.isInteger(width) || width < 2 || width > 8) return null;
+  if (!s.every((x, i) => x.length - minS === width * (t[i].length - minT))) return null;
+  const unit = ' '.repeat(width);
+  return quotedSpaces
+    ? { A: ' '.repeat(minS), B: '\t'.repeat(minT), findUnit: unit, fileUnit: '\t' }
+    : { A: '\t'.repeat(minT), B: ' '.repeat(minS), findUnit: '\t', fileUnit: unit };
+}
+
+/** The new text moved by the same difference, or null when one of its lines cannot be moved that way. */
+function reindent(replace: string, shift: Shift, realRests: string[], lines: Line[]): string[] | null {
+  const out = replace.split(/\r?\n/);
+  const { A, B } = shift;
+  const fileChar = shift.fileUnit?.[0] ?? (realRests.find((r) => r) ?? (B || lines.map((l) => indentOf(l.body)).find((i) => i) || ''))[0];
+  const extras = out.filter((l) => l.trim() && indentOf(l).startsWith(A)).map((l) => indentOf(l).slice(A.length)).filter((e) => e);
+  for (let i = 0; i < out.length; i += 1) {
+    if (out[i].trim() === '') continue;
+    const indent = indentOf(out[i]);
+    if (!indent.startsWith(A)) return null;
+    let extra = indent.slice(A.length);
+    // Deeper lines of the new text follow the file's style too: tabs in a tab file, spaces in a space file.
+    if (extra && fileChar && [...extra].some((c) => c !== fileChar)) {
+      const ch = extra[0];
+      if ([...extra].some((c) => c !== ch)) return null;
+      const perLevel = A && B && A[0] === ch && Number.isInteger(A.length / B.length) ? A.length / B.length : undefined;
+      const findLen = shift.findUnit?.length
+        ?? (ch === ' ' ? perLevel ?? Math.min(...extras.filter((e) => e[0] === ' ').map((e) => e.length)) : 1);
+      const steps = lines.map((l) => indentOf(l.body)).filter((s) => s[0] === ' ').map((s) => s.length);
+      const fileUnit = shift.fileUnit ?? (fileChar === '\t' ? '\t' : ' '.repeat(steps.length ? Math.min(...steps) : 4));
+      if (extra.length % findLen !== 0) return null;
+      extra = fileUnit.repeat(extra.length / findLen);
+    }
+    out[i] = B + extra + out[i].slice(indent.length);
+  }
+  return out;
+}
+
+/** Try 2: whole lines whose words are the same and whose indentation differs by one amount for all of them. */
+function ignoringIndentation(lines: Line[], find: string, replace: string): Tried {
+  const quoted = find.split(/\r?\n/);
+  const wantsEol = quoted.length > 1 && quoted[quoted.length - 1] === '';
+  if (wantsEol) quoted.pop();
+  if (!quoted.some((l) => l.trim())) return [];
+  const found: Tried = [];
+  for (let i = 0; i + quoted.length <= lines.length && found.length < 50; i += 1) {
+    const q: string[] = [];
+    const r: string[] = [];
+    const same = quoted.every((line, j) => {
+      const real = lines[i + j].body;
+      if (!line.trim() || !real.trim()) return !line.trim() && !real.trim();
+      q.push(indentOf(line));
+      r.push(indentOf(real));
+      return trimLineEnd(line.slice(indentOf(line).length)) === trimLineEnd(real.slice(indentOf(real).length));
+    });
+    const last = lines[i + quoted.length - 1];
+    if (!same || (wantsEol && !last.eol)) continue;
+    const shift = indentShift(q, r);
+    if (!shift) continue;
+    const moved = reindent(replace, shift, r.map((x) => x.slice(shift.B.length)), lines);
+    if (!moved) continue;
+    const keptSpaces = /[ \t]$/.test(quoted[quoted.length - 1]) ? last.body.length : trimLineEnd(last.body).length;
+    found.push({
+      start: lines[i].start,
+      end: last.start + (wantsEol ? last.body.length + last.eol.length : keptSpaces),
+      text: moved.join(lines[i].eol || fileEol(lines)),
+    });
+  }
+  return found;
+}
+
+const ESCAPE = /(?<!\\)\\([nt"])/g;
+const unescapeText = (s: string): string => s.replace(ESCAPE, (_m, c: string) => (c === 'n' ? '\n' : c === 't' ? '\t' : '"'));
+
+/** Try 3: the model sent line breaks, tabs and quotes as written escapes. */
+function ignoringEscapes(text: string, lines: Line[], find: string, replace: string): Tried {
+  if (/[\r\n]/.test(find) || unescapeText(find) === find) return [];
+  // A replace with real line breaks AND written escapes may mean the escapes (a string in code): do not guess.
+  if (/[\r\n]/.test(replace) && unescapeText(replace) !== replace) return [];
+  return ignoringLineEnds(text, lines, unescapeText(find), unescapeText(replace));
+}
+
+/** The tries in order. The first one that finds any place decides: one place is an edit, more than one is ambiguous. */
+export function forgivingAnchoredEdit(text: string, find: string, replace: string): ForgivingResult {
+  const lines = linesOf(text);
+  const tries: Array<[AnchorMatchKind, () => Tried]> = [
+    ['line_ends', () => ignoringLineEnds(text, lines, find, replace)],
+    ['indentation', () => ignoringIndentation(lines, find, replace)],
+    ['escapes', () => ignoringEscapes(text, lines, find, replace)],
+  ];
+  for (const [matched, attempt] of tries) {
+    const found = attempt();
+    if (found.length > 1) return { kind: 'ambiguous', count: found.length };
+    if (found.length === 1) {
+      const [r] = found;
+      return { kind: 'found', matched, content: text.slice(0, r.start) + r.text + text.slice(r.end) };
+    }
+  }
+  return { kind: 'none' };
+}
