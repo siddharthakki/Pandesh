@@ -64,6 +64,20 @@ describe('checkStatedTotals (audit D11)', () => {
     expect(checkStatedTotals(code).corrections).toEqual([]);
   });
 
+  // Right answers that were changed to wrong ones (Build 343, evaluation journeys MS-51 and CI-046, 22 Dec 2026).
+  it.each([
+    ['revenue, a unit price and a calculation in one list', '- **Guests:** 35\n- **Price per person:** €10\n- **Revenue:** €350\n- **Food cost:** €5/person × 35 = €175\n- **Packaging (one-off):** €30\n- **Total cost:** €205\n- **Gross profit:** €145'],
+    ['a cost line with several amounts', '- Guests: **30**\n- Price per guest: **€12**\n- **Revenue: €360**\n- Food cost: 30 × €6 = €180; plus packaging €30 → **total cost €210**'],
+    ['estimates and ranges', '*   **Budget:** ~€25 per liter\n*   **Mid-range:** ~€40 per liter\n*   **Tools:** roughly **€40–€80**\n*   **Total DIY Estimate:** typically between **€100 and €300**'],
+    ['a part without a currency', '- Room: €200\n- Breakfast: €30\n- Parking: 15\n\nTotal: €245'],
+    ['a refund', '- Room: €200\n- Taxi: €40\n- Refund: €20\n\nTotal: €220'],
+  ])('says nothing about %s', (_what, reply) => expect(checkStatedTotals(reply)).toEqual({ text: reply, corrections: [] }));
+
+  it('still adds up a plain list of parts, and each list by itself', () => {
+    expect(checkStatedTotals('- Food: €175\n- Packaging: €30\n- **Total cost:** €215').corrections).toEqual([{ stated: '€215', computed: '€205', items: ['€175', '€30'] }]);
+    expect(checkStatedTotals('- Price: €10\n\nThe costs:\n- Food: €175\n- Packaging: €30\n\nTotal: €215').corrections).toHaveLength(1);
+  });
+
   it('corrects a German-format total in the same style', () => {
     const result = checkStatedTotals('- Miete: 1.200,00 €\n- Strom: 89,50 €\n\nGesamtsumme: 1.280,50 €');
     expect(result.text).toContain('Gesamtsumme: 1.289,50 €');
