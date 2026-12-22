@@ -392,14 +392,17 @@ try {
     let inspected: { model: string; text: string } | null = null;
     let notInspected = 'the user did not ask what is on the screen, so no model read it';
     let readAfterMs: number | undefined;
-    // A question is about the window in front unless the model says it is about the whole screen.
-    const readWindow = Boolean(question && callArgs.area !== 'screen' && foreground && fs.existsSync(windowFile));
+    // A question is about the window in front unless the model says it is about the whole screen. Without that window's own
+    // picture nothing is read: the whole screen would answer from windows the question is not about.
+    const readWindow = Boolean(question && callArgs.area !== 'screen');
     if (question) {
       if (!options.inspectImage) notInspected = 'this build has no image reader configured';
       else if (windowMatched === false) {
         notInspected = foreground
           ? `the window in front at capture was "${foreground.title || '(untitled)'}", not "${expectedWindow}", so the picture was not sent to the vision model and nothing on it is known; bring that window to the front (the user does that) and capture again`
           : `the window in front at capture could not be identified, so it could not be checked against "${expectedWindow}" and the picture was not sent to the vision model`;
+      } else if (readWindow && !(foreground && fs.existsSync(windowFile))) {
+        notInspected = `${foreground ? `the window in front ("${foreground.title || '(untitled)'}") could not be cut out of the capture` : 'no window in front of the user could be identified (all may be minimized)'}, so no picture was sent to the vision model. Tell the user that; read the whole screen (area "screen") only if they ask about the whole screen`;
       } else {
         // The Stop key ends the observation before the picture is handed to the model, and aborts the request once it is running.
         const before = await control.checkpoint(startEpoch);
@@ -407,8 +410,7 @@ try {
         if (before.kind === 'stopped') return failure(`NOT DONE: ${STOPPED_BY_USER}. The capture was saved at ${target}; no model read it.`, 'operator_stopped');
         if (before.kind === 'pause_timeout') return failure(`NOT DONE: ${PAUSED_BY_USER}. The capture was saved at ${target}; no model read it.`, 'operator_paused');
         readAfterMs = Date.now() - capturedAtMs;
-        const onlyWindow = readWindow && foreground;
-        const read = await options.inspectImage({ kind: 'screenshot', path: onlyWindow ? windowFile : target, question: onlyWindow ? `${question}\n(The picture is one window: "${foreground.title || 'untitled'}".)` : question, signal: control.linkSignal() });
+        const read = await options.inspectImage({ kind: 'screenshot', path: readWindow ? windowFile : target, question: readWindow ? `${question}\n(The picture is one window: "${foreground?.title || 'untitled'}".)` : question, signal: control.linkSignal() });
         if (read.ok) inspected = { model: read.model, text: read.text };
         else notInspected = read.reason;
       }

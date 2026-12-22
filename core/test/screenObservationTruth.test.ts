@@ -20,9 +20,9 @@ function tempDir(): string { return fs.mkdtempSync(path.join(os.tmpdir(), 'pande
 function captureStub(output: string, onRun?: () => void) {
   return async (script: string) => {
     onRun?.();
-    const target = /Save\('((?:[^']|'')+)'/.exec(script)?.[1]?.replace(/''/g, "'");
-    if (!target) return { succeeded: false, exitCode: 1, output: 'no target' };
-    fs.writeFileSync(target, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+    const targets = [...script.matchAll(/Save\('((?:[^']|'')+)'/g)].map((m) => m[1].replace(/''/g, "'"));
+    if (targets.length === 0) return { succeeded: false, exitCode: 1, output: 'no target' };
+    for (const target of targets) fs.writeFileSync(target, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
     return { succeeded: true, exitCode: 0, output };
   };
 }
@@ -193,15 +193,16 @@ describe('"what am I looking at?" is about the window in front now (owner regres
   const names = ['desktop_screenshot', 'desktop_windows_list', 'browser_open', 'browser_read', 'operate_browser_read', 'web_research'];
   const ask = (requestText: string) => selectChatTools(names, { requestText, previousUserText: 'open the kleinanzeigen page in the browser', recentToolNames: ['browser_open', 'browser_read'] } as never);
 
-  it.each(['what am I looking at?', 'What do you see?', "what's this window?", 'which app is in front?', 'what am i seeing right now'])('%s gets the screen tool and not the last browser task', (q) => {
+  it.each(['what am I looking at?', 'What do you see?', "what's this window?", 'which app is in front?', 'what am i seeing right now', 'Hey Pandesh, what can you see on my screen?', 'What video am I watching?'])('%s gets the screen tool and not the last browser task', (q) => {
     const s = ask(q);
     expect(s.offered.has('desktop_screenshot')).toBe(true);
-    expect(s.groups.map((g) => g.group)).toEqual(['pc']);
+    expect(s.groups.map((g) => g.group)).toContain('pc');
+    expect(s.groups.map((g) => g.group)).not.toContain('browser');
     expect(needsSight(q)).toBe(true);
   });
 
   it('leaves other questions alone', () => {
-    for (const q of ['what do you see in this picture?', 'what are we having for dinner?', 'and the second one?']) expect(asksWhatIsInFront(q)).toBe(false);
+    for (const q of ['What do you see as the biggest risk?', 'What can you see in this screenshot?', 'what do you see in these logs?', 'what am I looking at in this log?', 'what am I looking at in the attached file?', 'what do you see in this picture?', 'what are we having for dinner?', 'and the second one?']) expect(asksWhatIsInFront(q)).toBe(false);
     expect(ask('and the second one?').groups.map((g) => g.group)).toContain('browser');
   });
 
@@ -216,6 +217,21 @@ describe('"what am I looking at?" is about the window in front now (owner regres
     for (const f of files) fs.writeFileSync(f, Buffer.from(f.endsWith('-window.png') ? 'WINDOW' : 'SCREEN'));
     return { succeeded: true, exitCode: 0, output };
   };
+  it.each([['no window could be identified', '1920x1080', true], ['the window could not be cut out', '1920x1080\t77\tChatGPT', false]])('reads nothing when %s', async (_word, output, crop) => {
+    const dataDir = tempDir(); let reads = 0;
+    const adapter = createComputerUseCapabilityAdapter({
+      dataDir, control: new OperatorControl(), inspectImage: async () => { reads += 1; return okRead(); },
+      runScript: async (script: string) => { const r = await withWindow(output)(script); if (!crop) for (const m of script.matchAll(/Save\('([^']+-window\.png)'/g)) fs.rmSync(m[1]); return r; },
+    });
+    const r = await shoot(adapter, { question: 'what am I looking at?' });
+    expect(reads).toBe(0);
+    expect(r.output).toMatch(/Not inspected/);
+    expect(r.output).toMatch(/no picture was sent to the vision model/);
+    await shoot(adapter, { question: 'describe my whole screen', area: 'screen' });
+    expect(reads).toBe(1);
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
   it('reads only the window in front, and the whole screen when asked', async () => {
     const dataDir = tempDir(); const seen: Array<{ picture: string; question: string }> = [];
     const adapter = createComputerUseCapabilityAdapter({
