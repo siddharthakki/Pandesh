@@ -232,6 +232,8 @@ import { coreLogLine, formatTurnVerdict } from './outcomeLog';
 import { buildTurnReceipt, getTurnReceipt, judgementSettled, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
 import { localModelScopeJudge } from './scopeJudge';
 import { CARE_FIRST_RULE } from './careFirst';
+import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
+import { askLocalModel, CARE_EVENT, CARE_RELEASED_FACT, careLook, localModelForCare, runCareStep } from './careTurn';
 import { announcesNextStep as announcesOwnNextStep, asksAReader, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
@@ -1629,10 +1631,13 @@ export class PiAgentEngine implements EngineAdapter {
       });
     } catch {}
 
+    // The person before the question (careTurn.ts): only a message a person wrote to Pandesh itself, never a routine or a specialist's brief.
+    const care = fromScheduler || (agentScopeForAttempt(db, attemptId)?.depth ?? 0) > 0 ? null : careLook(db, conversationId, ctx.currentMessage ?? prompt);
+    let careReleased = false;
     safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_start', {
       step: 1,
       engine: 'pi',
-      prompt: prompt.slice(0, 300),
+      prompt: care ? '' : prompt.slice(0, 300),
       workspace: selectedWorkspace || 'none',
       appInstallDir,
       processCwd,
@@ -1930,11 +1935,19 @@ export class PiAgentEngine implements EngineAdapter {
     // Build 247: a plain file request ("find all pdf files in downloads") is answered from the tool; the model loads only if it is needed.
     const directFile = !cloudTarget && !ctx.images?.length ? parseDirectFileRequest(String(ctx.currentMessage ?? prompt)) : null;
     const instant = !cloudTarget && !ctx.images?.length ? parseInstantCommand(String(ctx.currentMessage ?? prompt)) : null;
-    const modelLoadDeferred = !cloudTarget && (clearSaveRequest(String(ctx.currentMessage ?? prompt)) !== null || directFile !== null || instant !== null);
+    const modelLoadDeferred = !cloudTarget && !care && (clearSaveRequest(String(ctx.currentMessage ?? prompt)) !== null || directFile !== null || instant !== null);
     if (modelLoadDeferred) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_load_deferred', { reason: instant ? 'instant_command' : directFile ? 'direct_file_request' : 'clear_save_request' }, actor);
     else if (!cloudTarget) {
       const loadFailed = await loadLocalModel();
       if (loadFailed) return loadFailed;
+    }
+    if (care && !signal?.aborted) {
+      // Decided here, before this turn has tools, a prompt or a cloud model. A chat on a cloud model asks the local one.
+      const careModel = cloudTarget || modelLeavesThisPc(ctx.provider, selectedModel) ? await localModelForCare(attemptId, AUTO_PRIMARY_MODEL, PI_CONTEXT_WINDOW) : selectedModel;
+      const step = await runCareStep(db, care, careModel ? askLocalModel(careModel, { numCtx: careModel === selectedModel ? baseNumCtx : PI_CONTEXT_WINDOW, signal }) : async () => null, Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, CARE_EVENT, { result: step.result, seq: step.seq, decideMs: step.decideMs, ...(step.fixed ? { fixed: true } : {}) }, actor);
+      if (step.reply && !signal?.aborted) return finishWithoutModel(step.reply, 'care_reply', 'The person came first');
+      careReleased = step.result === 'released' || (step.result === 'normal' && care.state.releasedAtSeq > 0);
     }
     const ollamaRoot = this.defaultUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '');
     /** Every model call of this turn, local (Ollama metrics) or cloud (Build 246: counted too, so step_finish is true). */
@@ -7660,6 +7673,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
+    if (careReleased && !cloudTarget) addTurnFact(CARE_RELEASED_FACT);
     // Draft-only / "don't create anything" requests: models answered them with refusals or confessions about what they did not do (about 1 run in 4, 2026-11-29).
     if (asksForTextOnly(requestText)) addTurnFact('TEXT ONLY: the user wants only text in this reply (a draft, suggestion, plan or answer) and nothing created, sent or saved. Write that text now, directly. Do not refuse, do not describe what you did or did not do, and do not offer to send or save it unless asked.');
     // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.

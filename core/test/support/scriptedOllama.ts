@@ -53,14 +53,25 @@ export function afterToolResult(call: ScriptedModelCall): string | null {
   return typeof last.content === 'string' ? last.content : JSON.stringify(last.content);
 }
 
-export async function startScriptedOllama(script: (call: ScriptedModelCall) => ScriptedReply, options: { show?: Record<string, unknown> } = {}): Promise<ScriptedOllama> {
+/** A single question outside the chat (/api/generate with a prompt): what it carried. */
+export interface ScriptedQuestion { system: string; prompt: string }
+
+export async function startScriptedOllama(script: (call: ScriptedModelCall) => ScriptedReply, options: { show?: Record<string, unknown>; generate?: (q: ScriptedQuestion) => string | undefined } = {}): Promise<ScriptedOllama> {
   const calls: ScriptedModelCall[] = [];
   const state = { aborted: 0 };
+  const loaded = new Set<string>();
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
-      if (req.url?.startsWith('/api/generate')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); return; }
+      if (req.url?.startsWith('/api/generate')) {
+        const q = JSON.parse(body || '{}') as { model?: string; prompt?: string; system?: string };
+        if (q.model) loaded.add(q.model);
+        const answer = q.prompt && options.generate ? options.generate({ system: q.system ?? '', prompt: q.prompt }) : undefined;
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(answer === undefined ? '{}' : JSON.stringify({ response: answer, done_reason: 'stop' })); return;
+      }
+      // A test that answers single questions also gets a server that says what it loaded, as the real one does.
+      if (req.url?.startsWith('/api/ps') && options.generate && loaded.size) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ models: [...loaded].map((name) => ({ name })) })); return; }
       // What real Ollama says about a model stored on this PC (no remote_host): routeLocality.ts asks.
       if (req.url?.startsWith('/api/show')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ details: { format: 'gguf' }, ...options.show })); return; }
       if (!req.url?.startsWith('/api/chat')) { res.writeHead(404); res.end(); return; }
