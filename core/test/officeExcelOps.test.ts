@@ -134,6 +134,11 @@ describe('changing the person\'s own workbook (replace_source)', () => {
     expect(a.precheck!('office_app_edit', { ...args, source: file })).toMatch(/write-protected/);
   });
 
+  it('a file with a password is refused before a card, for reading and for changing', () => {
+    fs.writeFileSync(file, Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(64), Buffer.from('EncryptedPackage', 'utf16le')]));
+    const a = adapter();
+    for (const more of [{ operations: [] , replace_source: undefined }, {}, { replace_source: undefined, output: path.join(dir, 'n.xlsx') }]) expect(a.precheck!('office_app_edit', { ...args, source: file, ...more })).toMatch(/sales\.xlsx" is protected with a password, so it was not opened/);
+  });
   it('a 200-row table reaches the person as a readable card and runs whole after the click', async () => {
     const opened = openCoreDatabase(path.join(dir, 'core.db')); const db: CoreDatabase = opened.db;
     try {

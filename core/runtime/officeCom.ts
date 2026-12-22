@@ -13,6 +13,7 @@
  *  - the instance Pandesh started is quit and released; if it lingers, that pid (and only it) is ended, also on a timeout or
  *    when the user stops the turn.
  */
+import { OLE_MAGIC } from '../attachments/spreadsheetKind';
 import { WANTS_OPEN } from './taskCompletion';
 import { spawn, spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
@@ -192,12 +193,22 @@ function paragraphPickProblem(op: OfficeOp, paras: Array<{ index: number; text: 
   return part.length === 1 ? null : part.length === 0 ? `no paragraph contains "${m}"` : `"${m}" fits ${part.length} paragraphs`;
 }
 
+/** Hidden Office would wait for a password nobody can type (3 minutes, live run 2026-12-22): refused before a card instead. */
+function protectedProblem(file: string): string | null {
+  try {
+    const fd = fs.openSync(file, 'r'); const head = Buffer.alloc(8);
+    try { fs.readSync(fd, head, 0, 8, 0); } finally { fs.closeSync(fd); }
+    if (!head.equals(OLE_MAGIC) || !fs.readFileSync(file).includes(Buffer.from('EncryptedPackage', 'utf16le'))) return null;
+  } catch { return null; }
+  return `"${path.basename(file)}" is protected with a password, so it was not opened. Ask the person to save a copy without the password, then use that copy`;
+}
+
 /** Checks a job before anything runs: the problem, or null. Paths must be absolute (the caller resolves relative ones). */
 export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } = {}): string | null {
   if (job.inspect) {
     if (!job.source || !path.isAbsolute(job.source) || !fs.existsSync(job.source)) return 'to read a file in the app, give its full path as "source"';
     if (!SOURCE_EXT[job.app].test(job.source)) return `"${path.basename(job.source)}" is not a ${job.app} file`;
-    return null;
+    return protectedProblem(job.source);
   }
   if (!job.output || !path.isAbsolute(job.output)) return 'give the full path of the new file ("output")';
   if (!EXT[job.app].test(job.output)) return `the ${job.app} result must be a ${EXT_NAME[job.app]} file`;
@@ -211,6 +222,8 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
     if (!path.isAbsolute(job.source)) return 'give the full path of the file to open ("source")';
     if (!fs.existsSync(job.source)) return `"${job.source}" does not exist`;
     if (!SOURCE_EXT[job.app].test(job.source)) return `"${path.basename(job.source)}" is not a ${job.app} file`;
+    const locked = protectedProblem(job.source);
+    if (locked) return locked;
     if (path.resolve(job.source).toLowerCase() === path.resolve(job.output).toLowerCase()) return 'the result must be a new file: the source is opened read-only and never changed';
   }
   if (!Array.isArray(job.operations) || job.operations.length === 0) return 'give at least one operation';
@@ -354,10 +367,11 @@ try {
   # Macros of a file opened here never run (3 = disabled without asking). Started this way, Office runs them without asking
   # (checked 2026-12-22 with a workbook whose Workbook_Open writes a file).
   $security = $app.AutomationSecurity; $app.AutomationSecurity = 3
+  # A password is always given when a source is opened: a protected file then fails at once instead of asking; others ignore it.
 
   if ($job.app -eq 'word') {
     if ($owned) { $app.Visible = [bool]$job.visible; $app.DisplayAlerts = 0 }
-    if ($job.source) { $doc = $app.Documents.Open([string]$job.source, $false, $true, $false); $res.steps += "COM: opened $($job.source) read-only in Word (document object bound by full path)" }
+    if ($job.source) { $doc = $app.Documents.Open([string]$job.source, $false, $true, $false, 'x'); $res.steps += "COM: opened $($job.source) read-only in Word (document object bound by full path)" }
     else { $doc = $app.Documents.Add(); $res.steps += 'COM: new Word document' }
     function Para-Info($p, $i) { [ordered]@{ index = $i; text = (Clean $p.Range.Text); style = [string]$p.Range.Style.NameLocal; level = [int]$p.OutlineLevel } }
     function Find-Para($op) {
@@ -405,7 +419,7 @@ try {
     if ($owned) { $app.Visible = [bool]$job.visible; $app.DisplayAlerts = $false }
     $events = $app.EnableEvents; $app.EnableEvents = $false
     try {
-    if ($job.source) { $doc = $app.Workbooks.Open([string]$job.source, 0, $true); $res.steps += "COM: opened $($job.source) read-only in Excel (workbook object bound by full path)" }
+    if ($job.source) { $doc = $app.Workbooks.Open([string]$job.source, 0, $true, [Type]::Missing, 'x'); $res.steps += "COM: opened $($job.source) read-only in Excel (workbook object bound by full path)" }
     else { $doc = $app.Workbooks.Add(); $res.steps += 'COM: new Excel workbook' }
     $res.date1904 = [bool]$doc.Date1904
     # Formula2 (Excel 365) keeps formulas that give several cells; older versions have only Formula.
