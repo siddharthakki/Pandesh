@@ -1186,7 +1186,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const hosted = /^applicationframehost(?:\.exe)?$/i.test(exe);
     grantsFor(ctx?.correlationId ?? 'default').set(appKey(app), { app, pid, exe, mainWindowId: Number(main.window_id), usersWindows: before, hosted, lastUsed: now(), docTitle: documentPartOf(String(main.title ?? '')), lastMainTitle: String(main.title ?? ''), ...(restoredTabs ? { sharedTabs: true } : {}) });
     fs.mkdirSync(sandbox, { recursive: true });
+    // Read back from a fresh window list: the window that was not there before this launch is on the screen now.
+    const there = !before.has(Number(main.window_id)) && (await windowsOf(pid, ctx?.signal)).some((w) => Number(w.window_id) === Number(main.window_id));
     return {
+      ...(there ? { verification: { ok: true, checks: [{ name: 'new_window_of_the_app', ok: true }] } } : {}),
       status: 'succeeded', exitCode: 0, resultCategory: 'operator_app_opened',
       output: `Opened ${app} (${exe}, pid ${pid}, window "${String(main.title ?? '')}")${ownFile ? `, on Pandesh's own empty file ${ownFile} because ${app} reopened the user's documents (their tabs are not touched; save the result where the user asked with save_as)` : ''}. Read it with operate_read before acting. New files are saved only inside ${sandbox}${ctx?.cwd ? ` or ${ctx.cwd}` : ''}.`,
       normalizedArguments: { app, pid, exe },

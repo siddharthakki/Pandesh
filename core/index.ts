@@ -428,7 +428,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
     }))
     .register(createPcOrganizerAdapter({ db }))
     .register(createHouseholdCapabilityAdapter({ db, connectorRegistry: connectors }))
-    .register(createDocumentToolsAdapter({ downloadsDir: path.join(dataDir, 'downloads') }))
+    .register(createDocumentToolsAdapter({ downloadsDir: path.join(dataDir, 'downloads'), dataDir }))
     .register(createRevenueCapabilityAdapter({ dataDir }))
     .register(createOllamaManagementAdapter({ db }))
     .register(createMediaProductionAdapter({ inspectImage: createLocalVisionInspector(), dataDir, db }))

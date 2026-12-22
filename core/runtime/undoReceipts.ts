@@ -196,8 +196,8 @@ export type StrictWriteResult =
  * anything is touched, the text is staged in a new sibling file, there is no in-place fallback, a new file never overwrites, and
  * the record is settled afterwards from what is really on disk.
  */
-export function writeFileWithUndo(dataDir: string, input: { attemptId: string; conversationId?: string | null; to: string; text: string; before?: BeforeImage }, io: StrictIo = strictIo): StrictWriteResult {
-  const bytes = Buffer.from(input.text, 'utf8');
+export function writeFileWithUndo(dataDir: string, input: { attemptId: string; conversationId?: string | null; to: string; text?: string; /** Instead of text: the file's bytes (a workbook). */ bytes?: Buffer; before?: BeforeImage }, io: StrictIo = strictIo): StrictWriteResult {
+  const bytes = input.bytes ?? Buffer.from(input.text ?? '', 'utf8');
   const name = path.basename(input.to);
   const temp = sibling(input.to, 'tmp');
   const aside = sibling(input.to, 'prev');
