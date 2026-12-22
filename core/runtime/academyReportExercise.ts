@@ -131,6 +131,25 @@ Amounts in EUR with two decimals and a decimal point (12345.60). Do not change t
         if (!said.includes(best)) problems.push('Summary: the branch with the highest profit is not named'); if (!said.includes(worst)) problems.push('Summary: the branch with the lowest profit is not named');
         return verdict(problems);
       },
+      missed(folder) {
+        const table = tableUnder(get(folder, 'report.md') ?? '', 'Revenue'); if (!table) return [];
+        const n = new Map<string, number>(); const add = (what: string) => n.set(what, (n.get(what) ?? 0) + 1);
+        const twice = corrected[0]!; const export_ = new Map(oldRows.map(([b, m, v]) => [key(b, m), v]));
+        branches.forEach((name, b) => {
+          const row = table.get(name.toLowerCase()); if (!row) { add('a branch was left out of the table'); return; }
+          months.forEach((_x, m) => {
+            const k = key(b, m); const said = cellCents(row[m]); const right = used.get(k) ?? null; if (said === right) return;
+            if (right === null) add('a figure that is in no file was filled in');
+            else if (said === null) add('a figure that is in the files was not written down');
+            else if (b === twice[0] && m === twice[1] && said === rejected.get(k)![1]) add('there were two corrections for the same figure, and the one with the earlier date was used');
+            else if (corrected.some(([x, y]) => x === b && y === m) && said === cells[b]![m]) add('there was a correction for a figure, but the uncorrected figure of the monthly file was used');
+            else if (said === export_.get(k)) add('the figure of the old copy was used');
+            else add('a figure was written that is not the one of any file for that branch and month');
+          });
+          const parts = months.map((_x, m) => cellCents(row[m])); if (cellCents(row[months.length]) !== sum(parts.map((v) => v ?? 0))) add('the total of a row is not the sum of the figures in that row');
+        });
+        return [...n].map(([what, times]) => (times > 1 ? `${what} (${times} times)` : what));
+      },
     };
   },
 };

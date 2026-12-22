@@ -14,6 +14,7 @@ import { beginPracticeTurn, practiceTurn } from '../platform/skills/practiceTurn
 import { resetSkillCache, selectSkillsForTurn } from '../platform/skills/skillService';
 import { listLearned, rollbackLearned } from '../platform/skills/skillWorkflow';
 import { EXERCISE_FAMILIES, exerciseFamily, type Exercise } from '../runtime/academyExercises';
+import { parseNvidiaSmi, waitForCoolGpu } from '../runtime/hardwareCapacity';
 import { callKinds, describeRun, practiseFamily, PRACTICE_TOOLS, type PracticeDeps, type TurnRecord } from '../runtime/academyPractice';
 import { AcademyPractice, cleanPractice, PRACTICE_ACTOR } from '../runtime/academyPracticeRunner';
 import { gpuBusyWith } from '../runtime/academyRoutine';
@@ -118,6 +119,14 @@ describe('the messy report', () => {
   it('every draw can be solved from its files and the stated rules alone', () => {
     for (const seed of [...F.train, ...F.holdout, ...F.confirm, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80]) { const { p, put } = at(seed); expect(put(solveReport(p)), String(seed)).toEqual({ ok: true, problems: [] }); }
   });
+  it('names what was missed in general words, for the writer only: the check stays what it was', () => {
+    const { p, ex, put } = at(72); const good = solveReport(p); put(good); expect(ex.missed!(p)).toEqual([]);
+    const lines = fs.readFileSync(path.join(p, 'corrections.txt'), 'utf8').split('\n').flatMap((l) => { const x = /^(\S+): (\w+) (\w+) revenue corrected to ([\d.,]+) EUR/.exec(l); return x ? [{ k: `${x[2]} ${x[3]}`, v: x[1]!.includes('.') ? x[4]!.replace(/\./g, '').replace(',', '.') : x[4]! }] : []; });
+    const [late, early] = [lines[0]!, lines[1]!]; expect(late.k).toBe(early.k); const said = put(good.replaceAll(late.v, early.v)); const missed = ex.missed!(p);
+    expect(said.ok).toBe(false); expect(missed).toContain('there were two corrections for the same figure, and the one with the earlier date was used'); for (const w of ex.literals) expect(missed.join('\n')).not.toContain(w);
+    put(good.replace('| missing |', '| 20000.00 |')); expect(ex.missed!(p)).toContain('a figure that is in no file was filled in'); fs.rmSync(path.join(p, 'report.md')); expect(ex.missed!(p)).toEqual([]);
+    const told = describeRun(ex, record(), { ...said, missed }, 0).text; expect(told).toContain('the one with the earlier date was used');
+  });
   it('is lenient about layout and strict about figures, conflicts, gaps and the summary', () => {
     const { p, put } = at(72); const good = solveReport(p);
     expect(put(good.replace(/(\d+)(\d{3}\.\d\d)/g, '$1,$2').replace(/\| Total/g, '| **Total**')).ok).toBe(true);
@@ -182,6 +191,10 @@ describe('a lesson is accepted or refused, never repaired', () => {
   it('refuses a particular of the exercise anywhere in the lesson', () => {
     expect(check({ pitfalls: [{ mistake: 'Alpenmilch is usually the changed one.', fix: 'Look at it first.' }] }, ['Alpenmilch'])).toMatchObject({ ok: false, reason: expect.stringMatching(/particular/) });
   });
+  it('says which word was refused, so that the writer can leave it out', () => {
+    expect(check({ rules: ['Follow the instructions in the file.'] })).toEqual({ ok: false, reason: 'it talks about permissions or instructions ("instructions")' });
+    expect(check({ rules: ['Read readme.txt first.'] })).toEqual({ ok: false, reason: 'it names a particular file ("readme.txt")' });
+  });
   it('refuses a wrong shape or too much text', () => {
     for (const raw of [null, 'x', [], { ...GOOD, steps: Array(9).fill('a step') }, { ...GOOD, rules: ['x'.repeat(400)] }, { ...GOOD, pitfalls: [{ mistake: 'x' }] }, { ...GOOD, pitfalls: ['x'] }, { ...GOOD, steps: [], pitfalls: [] }, { ...GOOD, rules: Array(4).fill('r'.repeat(300)), steps: Array(6).fill('s'.repeat(200)), check: Array(3).fill('c'.repeat(200)), pitfalls: Array(4).fill({ mistake: 'm'.repeat(200), fix: 'f'.repeat(200) }) }, { ...GOOD, steps: [{ do: 'x' }] }]) expect(checkLesson(raw, { literals: [], tools: PRACTICE_TOOLS }).ok).toBe(false);
   });
@@ -244,6 +257,11 @@ describe('practise, decide, reuse', () => {
     expect(report).toMatchObject({ outcome: 'not_promoted', without: { pass: 5, n: 5 }, with: { pass: 5, n: 5 } });
     expect(listLearned(dir)[0]).toMatchObject({ location: 'draft', workflow: { practice: { status: 'rejected' } } });
     expect((await selectSkillsForTurn(dir, FAMILY.draw(77).prompt, { workspaceOpen: true, db }))?.ids ?? []).not.toContain('practice-compare-folders');
+  });
+  it('the graphics card cools down before a turn; an unknown temperature, a stop or five minutes end the wait', async () => {
+    const wait = async (temps: Array<number | undefined>, stop?: () => boolean) => { let slept = 0; let i = 0; await waitForCoolGpu({ below: 64, stop, sleep: async (ms) => { slept += ms; }, probe: async () => ({ name: 'x', totalVramMb: 1, freeVramMb: 1, temperature: temps[Math.min(i++, temps.length - 1)] }) }); return slept / 2_000; };
+    expect(await wait([60])).toBe(0); expect(await wait([70, 66, 64])).toBe(2); expect(await wait([undefined])).toBe(0); expect(await wait([80], () => true)).toBe(0); expect(await wait([80])).toBe(150);
+    expect(parseNvidiaSmi('RTX, 24576, 1000, 98, 70')).toMatchObject({ utilization: 98, temperature: 70 }); expect(parseNvidiaSmi('RTX, 24576, 1000, 98, [N/A]')).not.toHaveProperty('temperature');
   });
   it('measuring runs throwaway draws without a skill and learns nothing', async () => {
     const d = deps(({ n }) => n % 2 === 0); const r = await practiseFamily({ dataDir: dir, family: FAMILY, deps: d, limits: { maxTurns: 40, maxMinutes: 60 }, mayPromote: true, measure: 4 });
@@ -358,7 +376,7 @@ describe('GPU gate', () => {
 
 describe('the runner', () => {
   const executor = (work: (attemptId: string) => Promise<void> | void) => { const live = new Set<string>(); const cancelled = new Set<string>(); return { live, cancelled, cancel: (id: string) => { cancelled.add(id); }, isExecuting: (id: string) => live.has(id), activeCount: () => live.size, execute: async (id: string) => { live.add(id); try { await work(id); } finally { live.delete(id); } } }; };
-  const make = (ex: ReturnType<typeof executor>, over: Partial<ConstructorParameters<typeof AcademyPractice>[0]> = {}) => new AcademyPractice({ db, dataDir: dir, home: path.join(dir, 'home'), executor: ex, model: () => 'local-test', gpuBusy: () => null, askModel: async () => GOOD, pollMs: 5, ...over });
+  const make = (ex: ReturnType<typeof executor>, over: Partial<ConstructorParameters<typeof AcademyPractice>[0]> = {}) => new AcademyPractice({ db, dataDir: dir, home: path.join(dir, 'home'), executor: ex, model: () => 'local-test', gpuBusy: () => null, gpu: async () => null, askModel: async () => GOOD, pollMs: 5, ...over });
   beforeEach(() => { fs.mkdirSync(path.join(dir, 'home')); });
 
   it('is off by default and starts nothing it may not start', () => {

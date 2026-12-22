@@ -68,7 +68,7 @@ export function checkLesson(raw: unknown, input: { literals: readonly string[]; 
   if ([...appliesWhen, ...excludes].some((x) => x.length > LESSON_LIMITS.phrase) || long.some((x) => x.length > LESSON_LIMITS.line)) return no('a line is too long');
   const all = [title, ...appliesWhen, ...excludes, ...long].join('\n');
   if (all.length > LESSON_LIMITS.total) return no('it is too long altogether');
-  for (const [pattern, why] of REFUSED) if (pattern.test(all)) return no(why);
+  for (const [pattern, why] of REFUSED) { const hit = pattern.exec(all); if (hit) return no(`${why} ("${hit[0].replace(/\s+/g, ' ').trim().slice(0, 40)}")`); }
   if (input.figures === false && long.some((l) => FIGURES.test(l.replace(/\bcalculate\b(?! the| all| each| every)/g, (w) => (input.tools.has(w) ? '' : w))))) return no('it speaks of figures, and nobody checked whether the figures were right');
   if (scanSkillText(all).length) return no('the directive scanner stopped it');
   const low = all.toLowerCase();
