@@ -16,7 +16,7 @@ import { archiveConversation, createConversation } from '../domain/conversations
 import { activeFolderAutoGrants, folderAutoRefusal, setFolderAuto } from '../domain/permissionModes';
 import { getSkillLearningMode } from '../domain/skillLearningMode';
 import { submitRequest } from '../domain/submission';
-import { beginPracticeTurn } from '../platform/skills/practiceTurns';
+import { beginPracticeTurn, PRACTICE_ACTOR } from '../platform/skills/practiceTurns';
 import { listLearned } from '../platform/skills/skillWorkflow';
 import { EXERCISE_FAMILIES, exerciseFamily } from './academyExercises';
 import { DEFAULT_PRACTICE_LIMITS, practiseFamily, PRACTICE_LIMIT_CAPS, PRACTICE_TOOLS, type PracticeDeps, type PracticeLimits, type PracticeReport, type TurnCall, type TurnRecord } from './academyPractice';
@@ -24,7 +24,7 @@ import { defaultGpuBusy } from './academyRoutine';
 import { engineAwareChat } from './inference/engineChat';
 import { defaultOllamaUrl } from './inference/gatewayConfig';
 
-export const PRACTICE_ACTOR = 'core:academy_practice';
+export { PRACTICE_ACTOR };
 const SETTING_KEY = 'academy.practice';
 const TURN_LIMIT_MS = 6 * 60_000;
 /** How long after the person's last message practice may start. */
