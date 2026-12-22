@@ -2,9 +2,10 @@
  * An Excel workbook (.xlsx, .xlsm) as text: the one reader for local files, attachments and Google Drive.
  *
  * Data only: saved values and saved formula results. Nothing is calculated, no macro is looked at, no link is followed.
- * Rows keep their Excel numbers. Whatever is left out of a large workbook is named in the text itself.
+ * Before the rows of a sheet stand its formulas, one line for a formula that was filled down. Rows keep their Excel numbers. Whatever is left out of a large workbook is named in the text itself.
  */
 import * as fs from 'node:fs/promises';
+import { FormulaPatterns } from './formulaPatterns';
 import { DAMAGED_WORKBOOK, OLE_MAGIC, PASSWORD_PROTECTED } from './spreadsheetKind';
 
 /** Reading blocks Core for about 80 ms per unpacked MB (measured 2026-12-22), and a small zip can unpack to anything. */
@@ -89,7 +90,7 @@ export async function readSpreadsheet(file: string): Promise<string[]> {
   const out: string[] = [];
   let used = 0;
   for (const sheet of workbook.worksheets) {
-    const rows: string[] = [];
+    const rows: string[] = []; const formulas = new FormulaPatterns();
     let total = 0; let first = 0; let last = 0; let shownTo = 0; let widest = 0; let full = false;
     sheet.eachRow({ includeEmpty: false }, (row, number) => {
       const cells: string[] = [];
@@ -97,6 +98,7 @@ export async function readSpreadsheet(file: string): Promise<string[]> {
         // A merged area repeats its value in every cell; only the first one really holds it.
         const text = cell.isMerged && cell.master !== cell ? '' : cellText(cell.value);
         if (text) cells[column - 1] = text;
+        if (text && column <= MAX_COLUMNS && cell.formula) formulas.add(number, column, cell.formula);
       });
       if (!cells.length) return;
       total += 1; first ||= number; last = number; widest = Math.max(widest, cells.length);
@@ -111,7 +113,7 @@ export async function readSpreadsheet(file: string): Promise<string[]> {
     out.push([
       `## Sheet: ${sheet.name}${sheet.state && sheet.state !== 'visible' ? ' (hidden in Excel)' : ''}${total ? ` (rows ${first}-${last}, ${widest} column${widest === 1 ? '' : 's'})` : ' (empty)'}`,
       ...(left.length ? [`[NOT SHOWN: ${left.join('; ')}. Do not count or add up this sheet from this text.]`] : []),
-      ...rows, '',
+      ...formulas.lines(), ...rows, '',
     ].join('\n'));
   }
   return out;
