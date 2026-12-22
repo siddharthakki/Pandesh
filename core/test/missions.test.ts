@@ -21,6 +21,7 @@ import {
 import { MISSION_WORK_MS, MissionRunner, missionWorkedMs, existingPathsIn, missionProcedure, openCaveats, renderMissionReport, resultsForStep, reviewFoundProblems, stepBatches, toolCaveats } from '../runtime/missionRunner';
 import { buildMissionTools, describeMission, mailboxSortStepRefusal, missionRoster, missionTurnFact } from '../runtime/missionTools';
 import { missionView, approvalLine } from '../api/missionRoutes';
+import { getAgentDefinition } from '../domain/agents';
 import { getAttemptContext } from '../domain/attemptContext';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, rungsFor } from '../runtime/missionRecovery';
 import { hasActiveWorker } from '../runtime/assistantStatus';
@@ -151,7 +152,7 @@ describe('mission record', () => {
     const again = reopenMission(db, m.id);
     expect(again.status).toBe('running');
     expect(again.steps.map((s) => s.status)).toEqual(['pending', 'pending']);
-    expect(() => reopenMission(db, m.id)).toThrow(/only a failed, cancelled or interrupted/);
+    expect(() => reopenMission(db, m.id)).toThrow(/only a failed, cancelled, paused or interrupted/);
   });
 
   it('continuing keeps the steps that already succeeded', () => {
@@ -527,7 +528,7 @@ describe('the lead\'s mission tools', () => {
     expect(agentEnum).not.toContain('chief');
     expect(agentEnum).not.toContain('voice');
     expect(agentEnum).not.toContain('support');
-    expect(start.description).toMatch(/operations: Files \(sort, move, rename, copy\), apps, system health/);
+    expect(start.description).toMatch(/operations: Files \(find, read, write, move, copy\), apps, system health/);
     db.run("INSERT INTO agent_definitions (id, kind, version, definition, createdAt, updatedAt) VALUES ('operations', 'override', 2, ?, ?, ?)", [JSON.stringify({ enabled: false }), nowIso(), nowIso()]);
     expect(missionRoster(db).map((r) => r.id)).not.toContain('operations');
   });
@@ -598,6 +599,29 @@ describe('the lead\'s mission tools', () => {
   ])('a folder called inbox is no mailbox: %s', (brief) => { expect(mailboxSortStepRefusal(brief, ['read_file'])).toBeNull(); });
 
   it.each(['Sort my inbox.', 'Clean up the inbox and archive the newsletters.', 'Sort the inbox folder in Gmail by sender.', 'Archive old mail in the mailbox, not in Gmail.', 'Label everything in my Gmail inbox.'])('still a mailbox: %s', (brief) => { expect(mailboxSortStepRefusal(brief, ['read_file'])).not.toBeNull(); });
+  it('a folder called inbox is not the mailbox (22 Dec 2026: a right plan was refused as Gmail work)', () => {
+    const files = ['read_file', 'move_file'];
+    for (const brief of [
+      "Sort 12 files in the 'inbox' folder into four subfolders: images, documents, data, audio.",
+      "Sort 12 files in 'inbox' into subfolders without changing content.",
+      'Organize the files at D:\\work\\inbox by extension.',
+      'There is no email in this job; do not use any gmail tool and do not treat the inbox as mail. Sort each file by its ending.',
+    ]) expect(mailboxSortStepRefusal(brief, files), brief).toBeNull();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-folder-'));
+    try {
+      expect(mailboxSortStepRefusal('Sort the inbox by type.', files, dir)).not.toBeNull();
+      fs.mkdirSync(path.join(dir, 'inbox'));
+      expect(mailboxSortStepRefusal('Sort the inbox by type.', files, dir)).toBeNull();
+      // Real mail work is still named as such, also when a folder of that name is there.
+      expect(mailboxSortStepRefusal('Archive the newsletters in my Gmail inbox.', files, dir)).not.toBeNull();
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    expect(mailboxSortStepRefusal('Clean up my inbox and archive old newsletters.', files)).not.toBeNull();
+  });
+
+  it('the specialist for files can write, move and copy them', () => {
+    const tools = getAgentDefinition(db, 'operations').tools;
+    for (const t of ['write_file', 'move_file', 'copy_file']) expect(tools).toContain(t);
+  });
 
   it('reports status from the record, cancels and continues', async () => {
     const { start, manage, started, cancelled } = tools();

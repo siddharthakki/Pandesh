@@ -116,12 +116,11 @@ export const BUILTIN_AGENTS: AgentDefinition[] = [
     workspaceRoots: [], egress: 'approval',
   }),
   def({
-    id: 'operations', kind: 'builtin', name: 'Operations', role: 'Files (sort, move, rename, copy), apps, system health, printers and drives',
+    id: 'operations', kind: 'builtin', name: 'Operations', role: 'Files (find, read, write, move, copy), apps, system health, printers and drives',
     instructions: 'You inspect and organise this PC. Every change asks first; you never touch processes Pandesh does not own.',
     workingRules: 'How you work: use the most specific read-only tool (listening_ports, software_updates, system_hardware_telemetry, pc_capability_inventory) before a broad one and report the real paths, sizes, counts and units it returned. Look before you change. Propose a change (move, rename, delete, print) as a short list and let its approval card decide; never work around a refusal. Done means the tool results show the state you report. Report back: what you checked, what you changed and its result, what needs the user\'s decision.',
-    // move_file and copy_file (2026-12-22): its rules tell it to propose moves, but it had no tool for one, so "sort these files" ended blocked.
-    // Both keep their card, or the permission of the mission's own folder; neither overwrites.
-    tools: ['read_file', 'list_directory', 'search_files', 'search_content', 'find_files', 'find_duplicate_files', 'move_file', 'copy_file', 'list_system_drives', 'system_list_*', 'system_hardware_telemetry', 'run_system_diagnostics', 'list_printers', 'print_test_page', 'list_network_drives', 'port_list_services', 'port_service_health', 'desktop_windows_list', 'desktop_screenshot', 'request_search_permission',
+    // write, move and copy: "organise this PC" and the working rules promise them, and each asks first like everywhere else. Without them it could sort no folder (22 Dec 2026).
+    tools: ['read_file', 'list_directory', 'search_files', 'search_content', 'find_files', 'find_duplicate_files', 'write_file', 'move_file', 'copy_file', 'list_system_drives', 'system_list_*', 'system_hardware_telemetry', 'run_system_diagnostics', 'list_printers', 'print_test_page', 'list_network_drives', 'port_list_services', 'port_service_health', 'desktop_windows_list', 'desktop_screenshot', 'request_search_permission',
       // Challenge T13: read-only PC facts the Operations agent was asked for but could not reach.
       'listening_ports', 'software_updates', 'ollama_list_models', 'pc_capability_inventory', 'list_projects'],
     toolDenylist: ['system_kill_process', 'system_stop_service', 'system_start_service', 'ollama_delete_model'],

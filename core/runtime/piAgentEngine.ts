@@ -6929,7 +6929,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
             for (const n of added) activeToolNames.add(n);
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_groups_added', { groups: known, unknown, added, reason: String(args?.reason ?? '').slice(0, 200) }, actor);
             if (added.length === 0) {
-              if (unknown.length === 0) return { content: [{ type: 'text', text: 'Those groups are already available: their tools are in your list. Use them now.' }] };
+              const have = toolsInGroups(tools.map((t) => t.name), known, capabilityMarks).filter((n) => activeToolNames.has(n));
+              if (unknown.length === 0) return { content: [{ type: 'text', text: have.length ? `Already in your list from ${known.join(', ')}: ${have.join(', ')}. Use them now.` : `There is no tool from ${known.join(', ')} that you may use in this task. Work with the tools you have, and say what is missing.` }] };
               return { content: [{ type: 'text', text: `Nothing added (unknown group: ${unknown.join(', ')}). Groups you can add: ${describedGroups.join(', ')}.` }], isError: known.length === 0 };
             }
             // The memory rules ship with the memory tools: the system prompt was written before this group joined, so they go with the result.

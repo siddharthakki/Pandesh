@@ -7,11 +7,12 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getAgentDefinition } from '../domain/agents';
-import { isItemDone, type Mission, type MissionStep, type OpenCause } from '../domain/missions';
+import { isItemDone, type Mission, type MissionStep, type OpenCause, type SeenFile } from '../domain/missions';
 import type { CoreDatabase } from '../db/connection';
 import type { TurnFailureCause } from './routing/failureCause';
 import type { TurnReceipt } from './turnReceipt';
 import { writeTextFileAtomic } from './fileWriteStyle';
+import { fileSha256 } from './replayGuard';
 
 export const DEFAULT_LIST_WORK_MS = 8 * 60 * 60_000;
 export const MAX_LIST_WORK_MS = 72 * 60 * 60_000;
@@ -89,11 +90,24 @@ export function stopAfterOpen(run: readonly OpenCause[]): string | null {
   if (last.kind === 'model') return `the local model is not available (${last.text}). The list is paused; continue it when the model is back`;
   if (last.kind === 'disk') return `the disk is full (${last.text})`;
   if (last.kind === 'no_progress') return last.text;
+  if (last.kind === 'unknown') return `${last.text}. Look whether it happened, then continue the list: that item is not done again without your yes`;
   const tail = run.slice(-SAME_CAUSE_IN_A_ROW);
   if (tail.length === SAME_CAUSE_IN_A_ROW && tail.every((c) => sameKey(c) === sameKey(last))) return `${SAME_CAUSE_IN_A_ROW} items in a row are open for the same reason: ${last.text}`;
   if (run.length >= ANY_CAUSE_IN_A_ROW) return `${ANY_CAUSE_IN_A_ROW} items in a row are open`;
   return null;
 }
+
+/** A cause that ends by itself or by the person's answer: the list is paused and keeps its permission, it has not failed. */
+export const isPause = (last: OpenCause | undefined): boolean => last?.kind === 'model' || last?.kind === 'permission' || last?.kind === 'unknown';
+
+/** A card nobody answers for this long parks its item. Shorter than a turn's own wait for a card, so the item ends for this reason. */
+export const PARK_AFTER_MS = 10 * 60_000;
+/** The file permission is asked for again when less than this is left ... */
+export const RENEW_BEFORE_MS = 2 * 60 * 60_000;
+/** ... and no item starts with less than this (the longest one try of an item may take). */
+export const NEEDED_FOR_ITEM_MS = 45 * 60_000;
+/** Without a permission that lasts, the list waits this long for the answer before it pauses. */
+export const RENEW_ANSWER_MS = 15 * 60_000;
 
 /**
  * The open items since the last one that was done, in the order in which they ended: read from the stored items each time, so a restart
@@ -106,10 +120,27 @@ export function openRunOf(m: Mission): OpenCause[] {
   return ended.slice(ended.map(isItemDone).lastIndexOf(true) + 1).map((s) => s.cause!);
 }
 
+/** The files a list has made or changed, as they are now. One that is gone (a later item moved it) is no longer followed. At most the newest 300. */
+export function seeFiles(paths: Iterable<string>): Record<string, SeenFile> {
+  const out: Record<string, SeenFile> = {};
+  for (const p of [...new Set(paths)].slice(-300)) { try { const st = fs.statSync(p); if (st.isFile()) out[p] = { size: st.size, mtimeMs: st.mtimeMs, sha: fileSha256(p) }; } catch { /* gone */ } }
+  return out;
+}
+/** Which of them somebody else has changed or removed since. A file that was only touched is the same file. */
+export function changedSince(seen: Record<string, SeenFile> | undefined): string[] {
+  return Object.entries(seen ?? {}).filter(([p, was]) => {
+    try {
+      const st = fs.statSync(p);
+      if (st.size === was.size && st.mtimeMs === was.mtimeMs) return false;
+      return was.sha === null || fileSha256(p) !== was.sha;
+    } catch { return true; }
+  }).map(([p]) => p);
+}
+
 /** What stops a list before its next item: the person's time limit, their end time, or the disk. */
 export function stopBeforeItem(m: Mission, now: number, freeBytes: number | null): string | null {
   const list = m.list!;
-  const worked = m.steps.reduce((n, s) => n + s.workMs, 0);
+  const worked = m.steps.reduce((n, s) => n + s.workMs, 0) - (list.workedBefore ?? 0);
   if (worked >= list.maxWorkMs) return `its time limit is reached (${durationWords(list.maxWorkMs)} of work)`;
   if (list.until && now >= Date.parse(list.until)) return `its end time is reached (${list.until.slice(0, 16).replace('T', ' ')} UTC)`;
   if (freeBytes !== null && freeBytes < MIN_FREE_BYTES) return `less than ${Math.round(MIN_FREE_BYTES / 1024 ** 3)} GB is free on the drive it works on`;
@@ -201,10 +232,10 @@ export function renderList(m: Mission, agentName: (id: string) => string, note: 
 
 export function renderListReport(m: Mission, agentName: (id: string) => string, note: string | null): string {
   const c = listCounts(m);
-  const head = m.status === 'completed' ? 'List finished, every item checked' : m.status === 'cancelled' ? 'List stopped at your request' : m.status === 'failed' ? 'List stopped before its end' : 'List worked through, with points left';
+  const head = m.status === 'completed' ? 'List finished, every item checked' : m.status === 'cancelled' ? 'List stopped at your request' : m.status === 'paused' ? 'List paused' : m.status === 'failed' ? 'List stopped before its end' : 'List worked through, with points left';
   const worked = m.steps.reduce((n, s) => n + s.workMs, 0);
   return [`**${head}: ${m.objective.slice(0, 200)}**`, '', `${listSummary(m)}. Worked for ${durationWords(worked)}.`, '', renderList(m, agentName, note),
-    ...(c.open || c.waiting ? ['', 'Say "continue the list" to try the open items again and do the rest.'] : [])].join('\n');
+    ...(c.open || c.waiting ? ['', m.status === 'paused' ? 'Say "continue the list" to go on from here.' : 'Say "continue the list" to try the open items again and do the rest.'] : [])].join('\n');
 }
 
 /**

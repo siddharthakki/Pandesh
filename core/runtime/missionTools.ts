@@ -15,7 +15,7 @@ import type { CoreDatabase } from '../db/connection';
 import { getAgentDefinition, listAgentDefinitions } from '../domain/agents';
 import {
   createMission, findMission, getMission, listMissions, reopenMission, requestMissionCancel, similarFinishedMissions,
-  addListItems, canContinueMission, isItemDone, MAX_LIST_ITEMS, MAX_MISSION_STEPS, MISSION_FILE_GRANT_HOURS, type Mission, type MissionList, type MissionStepInput,
+  addListItems, canContinueMission, isItemDone, requestMissionPause, MAX_LIST_ITEMS, MAX_MISSION_STEPS, MISSION_FILE_GRANT_HOURS, type Mission, type MissionList, type MissionStepInput,
 } from '../domain/missions';
 import { confinedRunnerFact, missionGrantFolder } from '../domain/permissionModes';
 import { cloudProviderLabel } from './attemptModelBackend';
@@ -46,20 +46,29 @@ export function missionRoster(db: CoreDatabase, knownToolNames?: readonly string
  * brief needs those tools is refused for any specialist that does not hold them. Null = fine.
  */
 const MAILBOX_SORT_TOOLS = ['gmail_plan_changes', 'gmail_apply_plan'];
+/** "inbox" as a folder on this PC: in a path, next to "folder", or in quotes with files in the same sentence. */
+const INBOX_FOLDER = /[\\/]inbox\b|\binbox[\\/]|\binbox\b['"`’”]?\s+(?:sub)?(?:folder|directory|dir)\b|\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox\b|\bfiles?\b[^.\n]{0,40}['"`‘“]inbox['"`’”]/i;
+/** "There is no email in this job", "do not use any gmail tool": the plan says that it is not about mail. */
+const NOT_ABOUT_MAIL = /\b(?:no|not|never|without|isn't|don't)\b[^.;\n]{0,60}\b(?:gmail|e-?mails?|mailbox|mail)\b[^.;\n]*/gi;
 const MAILBOX_SORT_INTENT = /\b(?:gmail|inbox|mailbox)\b[^.\n]{0,80}\b(?:sort|organi[sz]e|clean(?:\s?up)?|archive|label|declutter|filter)\w*|\b(?:sort|organi[sz]e|clean(?:\s?up)?|archive|label|declutter)\w*\b[^.\n]{0,80}\b(?:gmail|inbox|mailbox)\b/i;
-const INBOX_IS_A_FOLDER = /[\\/]inbox\b|\binbox[\\/]|\binbox["'”’`]?\s+(?:sub)?(?:folder|directory)\b|\b(?:folder|directory)\s+(?:named\s+|called\s+)?["'“‘`]?inbox\b/i;
 
-export function mailboxSortStepRefusal(brief: string, agentTools: readonly string[]): string | null {
+/**
+ * The refusal only saves a specialist from work it has no tools for; it guards nothing (no specialist holds the Gmail tools). So a folder
+ * that happens to be called "inbox" must never cause it: on 22 Dec 2026 "sort the 12 files in 'inbox' into subfolders" was refused as
+ * Gmail work, and a right plan of the local model went to a bigger one, which was refused twice as well.
+ */
+export function mailboxSortStepRefusal(brief: string, agentTools: readonly string[], folder?: string | null): string | null {
   const names = MAILBOX_SORT_TOOLS.filter((t) => new RegExp(`\\b${t}\\b`).test(brief));
-  // A folder on disk may be called "inbox", and a brief that says "there is no email here" asks for none (live 2026-12-22: "sort the 12 files in
-  // the folder inbox" was refused three times, and a second, larger model was loaded for it).
-  const mail = (INBOX_IS_A_FOLDER.test(brief) ? brief.replace(/\binbox\b/gi, ' ') : brief).replace(/\b(?:no|not|never|without)\b[^.;:\n]{0,40}\b(?:gmail|mailbox)\b/gi, ' ');
-  const needs = names.length > 0 || MAILBOX_SORT_INTENT.test(mail);
+  const inboxFolder = INBOX_FOLDER.test(brief) || Boolean(folder && isFolder(path.join(folder, 'inbox')));
+  const about = brief.replace(NOT_ABOUT_MAIL, ' ').replace(/\binbox\b/gi, (w) => (inboxFolder ? 'folder' : w));
+  const needs = names.length > 0 || MAILBOX_SORT_INTENT.test(about);
   if (!needs) return null;
   const holds = (tool: string) => agentTools.some((p) => (p.endsWith('*') ? tool.startsWith(p.slice(0, -1)) : p === tool));
   if (MAILBOX_SORT_TOOLS.some(holds)) return null;
   return 'sorting the mailbox needs the Gmail preview and apply tools (gmail_plan_changes, gmail_apply_plan), which no specialist has; the lead does it in this chat instead, with the plan shown to the user for approval before anything changes';
 }
+
+function isFolder(p: string): boolean { try { return fs.statSync(p).isDirectory(); } catch { return false; } }
 
 function rosterText(roster: RosterEntry[]): string {
   return roster.filter((r) => r.ready).map((r) => `${r.id}: ${r.role}${r.online ? ' [may go online, with the user\'s OK]' : ' [local only]'}${r.canRunCommands ? ' [can run programs and commands]' : ' [cannot run programs or commands]'}`).join('; ');
@@ -342,7 +351,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         const agent = usable.get(agentId);
         if (!agent) return text(`NOT DONE: step ${i + 1} names the agent "${agentId}", which does not exist or is turned off. Available: ${[...usable.keys()].join(', ')}. Call mission_start again with a valid plan.`, true);
         const brief = String(s.brief ?? '').trim();
-        const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools) ?? deps.checkStep(agentId, brief);
+        const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools, deps.workspaceRoot) ?? deps.checkStep(agentId, brief);
         if (refusal) return text(`NOT DONE (refused by Pandesh Core before anything started): step ${i + 1} for the ${agent.name} agent: ${refusal}. Nothing was started. Tell the user exactly that; fix the plan only if the refusal says how.`, true);
         steps.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} step`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', parallel: s.parallel === true, ...(limits ? listItemArgs(s) : {}) });
       }
@@ -418,10 +427,10 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
   const manage = {
     name: 'mission_manage',
     label: 'mission_manage',
-    description: 'Look at or control a background mission. action "status": progress of each step, the tools that really ran and any failure (use it whenever the user asks how the work is going; never answer that from memory). "cancel": stop it now; finished steps are kept. "continue": pick up a failed, cancelled or interrupted mission from its first unfinished step. "add": put more jobs at the end of a list that is running (items: agent, title, brief, done_when, needs). A list that ended with open items can be continued too: only those run again. Leave "mission" empty for the most recent one.',
+    description: 'Look at or control a background mission. action "status": progress of each step, the tools that really ran and any failure (use it whenever the user asks how the work is going; never answer that from memory). "cancel": stop it now; finished steps are kept. "continue": pick up a failed, cancelled, paused or interrupted mission from its first unfinished step. "pause": a list only; it finishes the item it is on and then waits to be continued. "add": put more jobs at the end of a list that is running (items: agent, title, brief, done_when, needs). A list that ended with open items can be continued too: only those run again. Leave "mission" empty for the most recent one.',
     parameters: {
       type: 'object',
-      properties: { action: { type: 'string', enum: ['status', 'cancel', 'continue', 'add'] }, items: { type: 'array', description: 'action add only.', items: { type: 'object', properties: { agent: { type: 'string', enum: rosterNow.filter((r) => r.ready).map((r) => r.id) }, title: { type: 'string' }, brief: { type: 'string' }, done_when: { type: 'string' }, needs: { type: 'array', items: { type: 'number' } } }, required: ['agent', 'title', 'brief', 'done_when'] } }, mission: { type: 'string', description: 'A mission id (msn_…); empty = the most recent one.' } },
+      properties: { action: { type: 'string', enum: ['status', 'cancel', 'pause', 'continue', 'add'] }, items: { type: 'array', description: 'action add only.', items: { type: 'object', properties: { agent: { type: 'string', enum: rosterNow.filter((r) => r.ready).map((r) => r.id) }, title: { type: 'string' }, brief: { type: 'string' }, done_when: { type: 'string' }, needs: { type: 'array', items: { type: 'number' } } }, required: ['agent', 'title', 'brief', 'done_when'] } }, mission: { type: 'string', description: 'A mission id (msn_…); empty = the most recent one.' } },
       required: ['action'],
     },
     execute: async (_toolCallId: string, args: any): Promise<ToolResult> => {
@@ -436,9 +445,9 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         const all = listMissions(db, { limit: 20 });
         // Build 326 (audit C2): "continue" and "cancel" without an id act on a mission of THIS conversation only. Another
         // conversation's mission is never resumed or stopped by a guess; the reply names it and asks for its id.
-        const changes = (action === 'continue' || action === 'cancel' || action === 'add') && Boolean(deps.conversationId);
+        const changes = (action === 'continue' || action === 'cancel' || action === 'pause' || action === 'add') && Boolean(deps.conversationId);
         if (changes) {
-          const qualifies = (m: Mission) => (action === 'continue' ? canContinueMission(m) : m.status === 'running' && (action !== 'add' || m.list !== null));
+          const qualifies = (m: Mission) => (action === 'continue' ? canContinueMission(m) : (m.status === 'running' || (m.status === 'paused' && action !== 'pause')) && ((action !== 'add' && action !== 'pause') || m.list !== null));
           const elsewhere = all.find((m) => m.conversationId !== deps.conversationId && qualifies(m));
           mission = here.find(qualifies) ?? null;
           if (!mission && elsewhere) {
@@ -463,7 +472,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
           // The person's one yes covered the agents they saw: an item that would go online on a list without that yes needs its own list.
           if (agent.egress !== 'none' && !mission.egressApprovalId) return text(`NOT DONE: new item ${i + 1} needs the internet, and this list was allowed without it. Nothing was added; start it as a list of its own.`, true);
           const brief = String(s.brief ?? '').trim();
-          const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools) ?? deps.checkStep(agentId, brief);
+          const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools, deps.workspaceRoot) ?? deps.checkStep(agentId, brief);
           if (refusal) return text(`NOT DONE (refused by Pandesh Core): new item ${i + 1}: ${refusal}. Nothing was added.`, true);
           items.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} item`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', ...listItemArgs(s) });
         }
@@ -471,19 +480,26 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         deps.record('mission_items_added', { missionId: mission.id, items: items.length });
         return text(`ADDED ${items.length} item${items.length === 1 ? '' : 's'} to the end of the list.\n${describeMission(db, mission, 'line')}`);
       }
+      if (action === 'pause') {
+        try { mission = requestMissionPause(db, mission.id); } catch (err) { return text(`NOT DONE: ${err instanceof Error ? err.message : String(err)}.`, true); }
+        deps.record('mission_pause_requested', { missionId: mission.id });
+        return text(`PAUSE REQUESTED: the list finishes the item it is on and then waits. Nothing is lost; "continue" goes on from there.\n${describeMission(db, mission, 'line')}`);
+      }
       if (action === 'cancel') {
-        if (mission.status !== 'running') return text(`Nothing to cancel: ${describeMission(db, mission, 'line')}.`);
+        if (mission.status !== 'running' && mission.status !== 'paused') return text(`Nothing to cancel: ${describeMission(db, mission, 'line')}.`);
         requestMissionCancel(db, mission.id);
         deps.runner.cancel(mission.id);
         deps.record('mission_cancel_requested', { missionId: mission.id });
+        if (mission.status === 'paused') return text(`STOPPED. ${describeMission(db, getMission(db, mission.id), 'line')}`);
         return text(`CANCEL REQUESTED for mission ${mission.id}. The step that is running is being stopped; steps that already finished are kept. Tell the user it is stopping; Core posts the final state in this conversation.\n${describeMission(db, getMission(db, mission.id))}`);
       }
       if (action === 'continue') {
-        if (!canContinueMission(mission)) return text(`NOT DONE: ${describeMission(db, mission, 'line')}. Only a failed, cancelled or interrupted mission, or a list with open items, can be continued.`, true);
+        if (!canContinueMission(mission)) return text(`NOT DONE: ${describeMission(db, mission, 'line')}. Only a failed, cancelled, paused or interrupted mission, or a list with open items, can be continued.`, true);
         try { mission = reopenMission(db, mission.id); } catch (err) { return text(`NOT DONE: ${err instanceof Error ? err.message : String(err)}`, true); }
         deps.record('mission_continued', { missionId: mission.id });
         deps.runner.start(mission.id);
-        return text(`MISSION CONTINUED in the background from its first unfinished step.\n${describeMission(db, mission)}\nTell the user it is running again; do not describe results that do not exist yet.`);
+        const unknown = mission.steps.filter((s) => s.status === 'failed' && s.cause?.kind === 'unknown').map((s) => s.idx + 1);
+        return text(`MISSION CONTINUED in the background from its first unfinished step.\n${describeMission(db, mission)}\n${unknown.length ? `Item ${unknown.join(', ')} is NOT done again by this: something it did may have happened. A card asks the user about it; only their yes there repeats it. Say so.\n` : ''}Tell the user it is running again; do not describe results that do not exist yet.`);
       }
       return text(`${describeMission(db, mission)}\n\nThis is the live record. Report it as it is; a step that is not "done" has produced nothing yet.`);
     },
