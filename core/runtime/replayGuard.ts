@@ -426,7 +426,7 @@ const OWN_RECORD_TOOLS: ReadonlySet<string> = new Set(['create_reminder', 'creat
  * words (semanticallySame), so a finished one is not repeated by a reworded call. A mail draft is not among them: it is not put on record.
  */
 const RECOGNISED_EXTERNAL_TOOLS: ReadonlyMap<string, string> = new Map([['calendar_create_event', 'google_calendar']]);
-const COMMAND_TOOLS: ReadonlySet<string> = new Set(['run_checks', 'run_command']);
+export const COMMAND_TOOLS: ReadonlySet<string> = new Set(['run_checks', 'run_command']);
 /** A failure whose text says that nothing was done: something it needed was not there, or the call itself was not valid. */
 const NOTHING_DONE = /not found|does not exist|no such (?:file|tool)|ENOENT|\b(?:is|are) (?:required|missing|invalid)\b|invalid (?:argument|request|path)|not connected|NOT (?:DONE|WRITTEN|OPENED|MOVED|SENT|RUN)\b/i;
 /** ... unless it also says that the end was not seen. */

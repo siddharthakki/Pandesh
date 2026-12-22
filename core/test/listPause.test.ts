@@ -3,6 +3,7 @@
  * restart. The real runner, database and approval records, with a stand-in executor. No model runs.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -17,6 +18,7 @@ import { missionFileGrantFor, missionGrantFolder } from '../domain/permissionMod
 import { addListItems, canContinueMission, createMission, getMission, interruptRunningMissionsOnBoot, missionsToResumeOnBoot, renewFileGrant, reopenMission, requestMissionCancel, requestMissionPause, RENEW_FILES_TOOL, type MissionStepInput } from '../domain/missions';
 import { askToRenewFiles } from '../domain/missionRenewal';
 import { MIN_FREE_BYTES, seeFiles } from '../runtime/missionList';
+import { recordJournalEntry } from '../domain/toolJournal';
 import { interactiveLane } from '../runtime/interactiveLane';
 import { MissionRunner } from '../runtime/missionRunner';
 import { buildMissionTools } from '../runtime/missionTools';
@@ -44,7 +46,7 @@ const receipt = (attemptId: string, state: ReceiptState, reason = 'ok', over: Pa
   evidence: { objective: '', toolCalls: [], filesRead: [], filesCreated: [], filesModified: [], appsTouched: [], externalActions: [], approvals: [], unfinished: [] },
 });
 
-interface Outcome { state?: ReceiptState; reason?: string; answer?: string; tools?: Array<{ name: string; status?: string; at?: string }>; status?: 'completed' | 'failed'; failureReason?: string; delayMs?: number; during?: () => void; made?: string[] }
+interface Outcome { state?: ReceiptState; reason?: string; answer?: string; tools?: Array<{ name: string; status?: string; at?: string; args?: Record<string, unknown> }>; status?: 'completed' | 'failed'; failureReason?: string; delayMs?: number; during?: () => void; made?: string[] }
 function runner(script: (title: string, brief: string) => Outcome, extra: Partial<ConstructorParameters<typeof MissionRunner>[0]> = {}) {
   const ran: string[] = []; const briefs: string[] = []; const facts: string[] = []; const cancelled = new Set<string>();
   const executor = {
@@ -55,7 +57,7 @@ function runner(script: (title: string, brief: string) => Outcome, extra: Partia
       out.during?.();
       const until = Date.now() + (out.delayMs ?? 0);
       while (Date.now() < until && !cancelled.has(attemptId)) await new Promise((r) => setTimeout(r, 5));
-      for (const t of out.tools ?? [{ name: 'write_file' }]) db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, endedAt, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [newId('tinv'), attemptId, t.name, JSON.stringify({ filePath: `${row.title}.txt` }), t.status ?? 'succeeded', nowIso(), t.at ?? nowIso(), JSON.stringify({ output: (t as { said?: string }).said ?? '' })]);
+      for (const t of out.tools ?? [{ name: 'write_file' }]) db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, endedAt, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [newId('tinv'), attemptId, t.name, JSON.stringify(t.args ?? { filePath: `${row.title}.txt` }), t.status ?? 'succeeded', nowIso(), t.at ?? nowIso(), JSON.stringify({ output: (t as { said?: string }).said ?? '' })]);
       const status = cancelled.has(attemptId) ? 'cancelled' : out.status ?? 'completed';
       if (status === 'completed') { appendMessage(db, row.conversationId, { role: 'assistant', content: out.answer ?? `Wrote ${row.title}.txt.`, actor: 'test' }); if (out.state) saveTurnReceipt(db, { ...receipt(attemptId, out.state, out.reason), evidence: { ...receipt(attemptId, out.state, out.reason).evidence, filesCreated: out.made ?? [] } }, null); }
       db.run('UPDATE attempts SET status = ?, failureReason = ? WHERE id = ?', [status, out.failureReason ?? null, attemptId]);
@@ -299,6 +301,8 @@ describe('a card nobody answers', () => {
   });
 });
 
+const sha = (t: string) => crypto.createHash('sha256').update(t).digest('hex');
+
 describe('what stops a list at once', () => {
   const out = (name: string) => path.join(dir, name);
   const makes = (name: string, over: Partial<Outcome> = {}): Outcome => ({ state: 'VERIFIED', made: [out(name)], during: () => fs.writeFileSync(out(name), `${name} by the list`), ...over });
@@ -343,7 +347,7 @@ describe('what stops a list at once', () => {
         if (!acted && a.status === 'succeeded' && b.status === 'pending') { acted = true; act(); const leave = interactiveLane.begin('person'); setTimeout(leave, 30); }
         return MIN_FREE_BYTES * 5;
       };
-      const { r, ran } = runner((t) => (t === 'a' ? makes('a.txt') : { state: 'VERIFIED', during: () => { if (t === 'b') fs.renameSync(out('a.txt'), out('moved.txt')); } }), { freeBytes, quietBeforeItemMs: 10 });
+      const { r, ran } = runner((t) => (t === 'a' ? makes('a.txt') : { state: 'VERIFIED', ...(t === 'b' ? { during: () => fs.renameSync(out('a.txt'), out('moved.txt')), tools: [{ name: 'move_file', args: { from: 'a.txt', to: 'moved.txt' } }] } : {}) }), { freeBytes, quietBeforeItemMs: 10 });
       r.start(m.id);
       const end = await settle(r, m.id);
       expect(acted).toBe(true);
@@ -351,6 +355,52 @@ describe('what stops a list at once', () => {
       expect(end.status).toBe(stops ? 'paused' : 'completed');
       if (stops) { expect(end.resultSummary).toMatch(/somebody else.*a\.txt/); requestMissionCancel(db, m.id); }
     }
+  });
+
+  describe('a file of the list that changes while a later item runs', () => {
+    const a = () => out('a.txt');
+    const ago = (s: number) => new Date(Date.now() - s * 1000);
+    const put = (text: string, s = 0, file = a()) => { fs.writeFileSync(file, text); if (s) fs.utimesSync(file, ago(s), ago(s)); };
+    /** Records a finished call of item b, as Core does. */
+    const call = (id: string, tool: string, over: { args?: Record<string, unknown>; evidence?: unknown; from?: number; until?: number; status?: string } = {}) => {
+      const attemptId = getMission(db, id).steps[1].childAttemptId!; const invocationId = newId('tinv');
+      const at = { startedAt: ago(over.from ?? 0).toISOString(), endedAt: ago(over.until ?? 0).toISOString() }; const status = over.status ?? 'succeeded';
+      db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, endedAt, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [invocationId, attemptId, tool, JSON.stringify(over.args ?? {}), status, at.startedAt, at.endedAt, JSON.stringify(over.evidence ?? {})]);
+      recordJournalEntry(db, { invocationId, attemptId, toolName: tool, args: over.args ?? {}, status, resultText: 'ok', ...at });
+    };
+    const writes = (id: string, text: string) => { put(text); call(id, 'write_file', { args: { filePath: a() }, evidence: { fileSha256: { [a().toLowerCase()]: sha(text) } } }); };
+    const build = { args: { command: 'node build.mjs' }, from: 90, until: 60 };
+    const card = (id: string, answeredAgo: number) => db.run("INSERT INTO approvals (id, attemptId, kind, status, requestedAt, resolvedAt, summary, envelopeVersion, expectedAttemptRevision, expectedAttemptStatus, requestedActionDigest, frozenContextHash, revision) VALUES (?, ?, 'mutation', 'approved', ?, ?, ?, 1, 1, 'running', 'd', 'h', 1)",
+      [newId('appr'), getMission(db, id).steps[1].childAttemptId, ago(89).toISOString(), ago(answeredAgo).toISOString(), JSON.stringify({ toolName: 'run_checks' })]);
+
+    it.each<[string, (id: string) => void, boolean]>([
+      ['the person changes it, b does not touch it', () => put('my own words'), true],
+      ['the person removes it', () => fs.rmSync(a()), true],
+      ['b writes it itself', (id) => writes(id, 'by b'), false],
+      ['b writes it twice', (id) => { writes(id, 'by b'); writes(id, 'by b again'); }, false],
+      ['the person changes it right after b wrote it', (id) => { writes(id, 'by b'); put('my own words'); }, true],
+      ['b changes it with a tool that leaves no digest', (id) => { put('by b', 30); call(id, 'create_document', { args: { path: a() }, from: 40, until: 30 }); }, false],
+      ['the person changes it after such a tool', (id) => { put('my own words', 10); call(id, 'create_document', { args: { path: a() }, from: 40, until: 30 }); }, true],
+      ['a command of b changes it', (id) => { put('formatted', 75); call(id, 'run_checks', build); }, false],
+      ['a command that failed had changed it', (id) => { put('formatted', 75); call(id, 'run_checks', { ...build, status: 'failed' }); }, false],
+      ['the person changes it while b thinks after its command', (id) => { put('my own words', 20); call(id, 'run_checks', build); }, true],
+      ['the person changes it while the card of the command waits', (id) => { put('my own words', 80); card(id, 65); call(id, 'run_checks', build); }, true],
+      ['the person changes it while b only reads', (id) => { put('my own words', 75); call(id, 'read_file', { ...build, args: { filePath: a() } }); }, true],
+      ['it is gone and b only ran a command', (id) => { fs.rmSync(a()); call(id, 'run_checks', build); }, true],
+    ])('%s', async (_name, act, pauses) => {
+      const m = granted([item('a'), item('b'), item('c')], 20 * HOUR);
+      const { r, ran } = runner((t) => (t === 'a' ? makes('a.txt') : { state: 'VERIFIED', ...(t === 'b' ? { tools: [], during: () => act(m.id) } : {}) }));
+      r.start(m.id);
+      const end = await settle(r, m.id);
+      expect(ran).toEqual(pauses ? ['a', 'b'] : ['a', 'b', 'c']);
+      expect(end.status).toMatch(pauses ? /^paused$/ : /^completed/); // an item without a successful call ends with a note
+      if (!pauses) return;
+      expect(end.resultSummary).toMatch(/somebody else.*a\.txt/);
+      // The person has looked and continues: what is there now counts.
+      reopenMission(db, m.id); const again = runner(done); again.r.start(m.id);
+      expect((await settle(again.r, m.id)).status).toMatch(/^completed/);
+      expect(again.ran).toEqual(['c']);
+    });
   });
 
   it('continuing by itself after a restart: not over an unknown outcome, not over somebody else\'s change', async () => {
@@ -379,7 +429,7 @@ describe('what stops a list at once', () => {
     expect(b.ran).toEqual([]); expect(b.end.resultSummary).toMatch(/a file of this list was changed or removed by somebody else.*a\.txt/);
 
     // The cut-off item changed that file itself: its own work.
-    const own = cut(); fs.writeFileSync(out('a.txt'), 'by the cut-off item'); call(own, 'write_file', 'succeeded', '{}', JSON.stringify({ fileSha256: { [out('a.txt').toLowerCase()]: 'x' } }));
+    const own = cut(); fs.writeFileSync(out('a.txt'), 'by the cut-off item'); call(own, 'write_file', 'succeeded', '{}', JSON.stringify({ fileSha256: { [out('a.txt').toLowerCase()]: sha('by the cut-off item') } }));
     expect((await goOn(own)).ran).toEqual(['cut', 'c']);
 
     // A command Windows held inside the list's own folder does not stop it.

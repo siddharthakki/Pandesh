@@ -52,6 +52,7 @@ import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryCh
 import { interactiveLane } from './interactiveLane';
 import { holdAwaitedApproval } from './cancellationRecovery';
 import { closeItem, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
+import { filesAfterItem } from './listFiles';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
 
@@ -429,11 +430,9 @@ export class MissionRunner {
     for (const s of m.steps.filter((x) => x.status === 'pending' && x.childAttemptId)) {
       const unknown = this.unknownIn(s);
       if (!unknown) {
-        // What the cut-off item itself wrote is its own work, not somebody else's.
-        const own = new Set(db.all<{ evidence: string | null }>("SELECT evidence FROM tool_invocations WHERE attemptId = ? AND toolName = 'write_file' AND status = 'succeeded'", [s.childAttemptId])
-          .flatMap((r) => { try { return Object.keys((JSON.parse(r.evidence ?? '{}') as { fileSha256?: Record<string, string> }).fileSha256 ?? {}); } catch { return []; } }).map((p) => p.toLowerCase()));
+        // What the cut-off item itself wrote is its own work, not somebody else's. Files only it has made are looked at when it runs again.
         const files = getMission(db, missionId).list?.files ?? {};
-        updateList(db, missionId, { files: { ...files, ...seeFiles(Object.keys(files).filter((p) => own.has(p.toLowerCase()))) } });
+        updateList(db, missionId, { files: Object.fromEntries(Object.entries(filesAfterItem(db, files, s, [], m.workspaceRoot)).filter(([p]) => p in files)) });
         continue;
       }
       updateMissionStep(db, s.id, { status: 'failed', error: unknown.text, cause: unknown, completedAt: nowIso() });
@@ -452,14 +451,14 @@ export class MissionRunner {
     return `${files.length === 1 ? 'a file' : `${files.length} files`} of this list ${files.length === 1 ? 'was' : 'were'} changed or removed by somebody else since the list last touched ${files.length === 1 ? 'it' : 'them'}: ${files.slice(0, 5).map((f) => path.basename(f)).join(', ')}${files.length > 5 ? ' …' : ''}. Look at ${files.length === 1 ? 'it' : 'them'}, then continue the list`;
   }
 
-  /** After an item: the files it made or changed (its receipt says which), and those of earlier items, as they are now. */
+  /** After an item: what it made or changed itself is the list's; what somebody else changed meanwhile keeps its old entry, and the list pauses. */
   private rememberFiles(missionId: string, idx: number): void {
     try {
       const m = getMission(this.deps.db, missionId);
       const child = m.steps[idx].childAttemptId;
       const e = child ? getTurnReceipt(this.deps.db, child)?.evidence : undefined;
       const made = [...(e?.filesCreated ?? []), ...(e?.filesModified ?? [])].filter((p) => path.isAbsolute(p)).map((p) => path.resolve(p));
-      updateList(this.deps.db, missionId, { files: seeFiles([...Object.keys(m.list?.files ?? {}), ...made]) });
+      updateList(this.deps.db, missionId, { files: filesAfterItem(this.deps.db, m.list?.files ?? {}, m.steps[idx], made, m.workspaceRoot) });
     } catch (err) { this.deps.log?.(`mission ${missionId}: its files could not be noted: ${err instanceof Error ? err.message : String(err)}`); }
   }
 
