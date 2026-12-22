@@ -15,6 +15,7 @@ import { listLearned, rollbackLearned } from '../platform/skills/skillWorkflow';
 import { EXERCISE_FAMILIES, exerciseFamily, type Exercise } from '../runtime/academyExercises';
 import { describeRun, practiseFamily, PRACTICE_TOOLS, type PracticeDeps, type TurnRecord } from '../runtime/academyPractice';
 import { AcademyPractice, cleanPractice, PRACTICE_ACTOR } from '../runtime/academyPracticeRunner';
+import { gpuBusyWith } from '../runtime/academyRoutine';
 import { learnFromAttempt, settleSkillUses } from '../runtime/skillLearning';
 
 let dir: string; let db: CoreDatabase;
@@ -50,7 +51,7 @@ const record = (over: Partial<TurnRecord> = {}): TurnRecord => ({ attemptId: `at
 function deps(works: (input: { candidate: boolean; n: number }) => boolean, lessons: unknown[] = [GOOD], over: Partial<PracticeDeps> = {}): PracticeDeps & { asked: string[]; folders: string[] } {
   let n = 0; let l = 0; const asked: string[] = []; const folders: string[] = [];
   return {
-    asked, folders, gate: () => null, now: () => new Date(),
+    asked, folders, gate: () => null, now: () => new Date(), model: 'local-test',
     folder: () => { const p = fs.mkdtempSync(path.join(dir, 'run-')); folders.push(p); return { path: p, remove: () => fs.rmSync(p, { recursive: true, force: true }) }; },
     runTurn: async (t) => { if (works({ candidate: t.candidate !== null, n: n++ })) solve(t.folder); return record(); },
     askModel: async (q) => { asked.push(q.user); return lessons[Math.min(l++, lessons.length - 1)]; },
@@ -190,6 +191,17 @@ describe('practise, decide, reuse', () => {
     let asked = 0; expect(await practise(deps(({ candidate }) => candidate, [GOOD], { gate: () => (++asked > 9 ? 'you are using Pandesh' : null) }))).toMatchObject({ outcome: 'stopped', reason: 'you are using Pandesh' });
     expect(listLearned(dir).every((l) => l.location === 'draft')).toBe(true);
   });
+  it('practice cut off by the person goes on where it stopped, and only for the same model and the same draft', async () => {
+    const helps = ({ candidate }: { candidate: boolean }) => candidate;
+    expect(await practise(deps(helps), { maxTurns: 9, maxMinutes: 60 })).toMatchObject({ outcome: 'stopped', resumedRuns: 0 });
+    const other = deps(helps, [NEXT], { model: 'another-model' }); const again = deps(helps);
+    const go = await practise(again); // 2 training + 7 hold-out runs are kept: no new training, no new lesson
+    expect(again.asked).toHaveLength(0);
+    expect(go).toMatchObject({ outcome: 'promoted', resumedRuns: 9, without: { n: 10 }, with: { n: 10, pass: 10 } });
+    expect(new Set(go.runs.map((r) => `${r.exercise}/${r.arm}`)).size).toBe(22);
+    expect((await practise(other, { maxTurns: 1, maxMinutes: 60 })).resumedRuns).toBe(0);
+    expect(fs.existsSync(path.join(dir, 'academy', 'checkpoint-practice-compare-folders.json'))).toBe(false);
+  });
   it('with the learning mode "review" a skill that passed waits for the person', async () => {
     expect(await practise(deps(({ candidate }) => candidate), undefined, false)).toMatchObject({ outcome: 'waiting_for_review' });
     expect(listLearned(dir)[0]!.location).toBe('draft');
@@ -197,6 +209,20 @@ describe('practise, decide, reuse', () => {
   it('tags come from the task words the lesson and the practised requests share', () => {
     const tags = practiceTags(GOOD, FAMILY.train.map((s) => FAMILY.draw(s).prompt));
     expect(tags).toContain('compare'); expect(tags).not.toContain('file');
+  });
+});
+
+describe('GPU gate', () => {
+  const gpu = (freeVramMb: number, utilization?: number) => ({ name: 'x', totalVramMb: 24_576, freeVramMb, ...(utilization === undefined ? {} : { utilization }) });
+  const ask = (reads: Array<ReturnType<typeof gpu> | null>, loaded: boolean) => { let i = 0; return gpuBusyWith({ read: async () => reads[Math.min(i++, reads.length - 1)]!, modelLoaded: async () => loaded, sleep: async () => {} }); };
+  it('an idle card filled by the loaded model is free; other work, or memory nobody explains, is not', async () => {
+    expect(await ask([gpu(12_000, 90)], false)).toBeNull();
+    expect(await ask([gpu(3_000, 2)], true)).toBeNull();
+    expect(await ask([gpu(3_000, 80), gpu(3_000, 3)], true)).toBeNull(); // the tail of Pandesh's own last answer
+    expect(await ask([gpu(3_000, 80)], true)).toMatch(/80 % in use/);
+    expect(await ask([gpu(3_000, 2)], false)).toMatch(/GPU busy/);
+    expect(await ask([gpu(3_000)], true)).toMatch(/GPU busy/);
+    expect(await ask([null], true)).toBeNull();
   });
 });
 
@@ -211,10 +237,13 @@ describe('the runner', () => {
     p.setEnabled(true, 'test');
     expect(() => p.start({ family: 'send-mail' })).toThrow(/must be one of/);
     expect(() => make(executor(() => {}), { model: () => 'openrouter::big' }).start({ family: FAMILY.id })).toThrow(/this PC/);
-    expect(() => make(executor(() => {}), { gpuBusy: () => 'GPU busy (1 GB free)' }).start({ family: FAMILY.id })).toThrow(/GPU busy/);
     const c = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'mine' }); appendMessage(db, c.id, { role: 'user', content: 'hello', actor: 'user' } as never);
     expect(() => p.start({ family: FAMILY.id })).toThrow(/you are using Pandesh/);
     setSkillLearningMode(db, 'off', 'test'); expect(() => p.start({ family: FAMILY.id, now: true })).toThrow(/learning skills is off/);
+  });
+  it('gives way to other work on the graphics card', async () => {
+    const ex = executor(() => {}); const p = make(ex, { gpuBusy: async () => 'GPU busy (1 GB free)' }); p.setEnabled(true, 'test');
+    expect(await p.start({ family: FAMILY.id }).done).toMatchObject({ outcome: 'stopped', reason: 'GPU busy (1 GB free)', runs: [] });
   });
   it('a turn gets one folder and file tools only; permission, folder and chat are gone afterwards', async () => {
     const seen: Array<{ scope: ReturnType<typeof agentScopeForAttempt>; grants: number }> = [];

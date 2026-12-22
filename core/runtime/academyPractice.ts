@@ -9,10 +9,16 @@
  *   4. hold-out  each unseen draw twice, without and with the draft, same model, order alternating
  *   5. decide    promoted, or kept as a draft with the numbers that spoke against it
  *
+ * The Academy's own loop (academy.ts evaluateSteps) runs step 4: every finished run is saved, so practice cut off by the person goes
+ * on from there the next time instead of starting over. The must-refuse cases of a spell are here the requests of other tasks: a
+ * draft that would be offered for one of them is rejected before any run.
+ *
  * Everything outside (running a turn, asking the model, whether the person is there) comes in as a dependency.
  */
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { evaluateSteps, readCheckpoint } from './academy';
 import { EXERCISE_FAMILIES, type Exercise, type ExerciseFamily } from './academyExercises';
 import { checkLesson, collisions, decidePromotion, existingPracticeSkill, LESSON_LIMITS, LESSON_SCHEMA, PROMOTION_PAIRS, recordValidation, savePracticeSkill, type Lesson } from '../platform/skills/practiceSkill';
 import { promoteLearned, type PracticeArm, type WorkflowStep } from '../platform/skills/skillWorkflow';
@@ -32,12 +38,18 @@ export interface PracticeDeps {
   runTurn(input: { prompt: string; folder: string; candidate: { dir: string; supersedes: string | null } | null }): Promise<TurnRecord>;
   askModel(input: { system: string; user: string; schema: unknown }): Promise<unknown>;
   /** Why practice must stop now, or null. Asked before every turn (and during one, by the runner). */
-  gate(): string | null;
+  gate(): string | null | Promise<string | null>;
+  /** The local model every run of this practice uses: results of two models are never mixed. */
+  model: string;
   now(): Date;
 }
 
 export interface PracticeRun { exercise: string; phase: 'train' | 'holdout'; arm: 'without' | 'with'; ok: boolean; problems: string[]; toolCalls: number; failedCalls: number; seconds: number; skills: string[]; attemptId: string }
+interface PracticeCheckpoint { inputs: string; runs: PracticeRun[]; lesson: Lesson; skill: NonNullable<PracticeReport['skill']>; dir: string }
+
 export interface PracticeReport {
+  /** Runs taken over from an earlier, interrupted practice. */
+  resumedRuns: number;
   family: string; startedAt: string; finishedAt: string; model: string;
   outcome: 'promoted' | 'not_promoted' | 'nothing_to_learn' | 'no_lesson' | 'waiting_for_review' | 'stopped';
   reason: string; skill: { id: string; version: number; replaces: string | null } | null; lesson: Lesson | null; refusedLessons: string[];
@@ -66,7 +78,7 @@ async function writeLesson(deps: PracticeDeps, records: readonly string[], liter
   const base = `${previous ? `The lesson so far (improve it, keep what is right):\n${JSON.stringify(previous)}\n\n` : ''}Tools that can be used: ${[...PRACTICE_TOOLS].join(', ')}.\n\n${records.map((r, i) => `--- Run ${i + 1}\n${r}`).join('\n\n')}`;
   let user = base;
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (deps.gate()) return null;
+    if (await deps.gate()) return null;
     let raw: unknown;
     try { raw = await deps.askModel({ system: REFLECT, user, schema: LESSON_SCHEMA }); } catch (err) { refused.push(`the model did not answer: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200)); continue; }
     const checked = checkLesson(raw, { literals, tools: PRACTICE_TOOLS });
@@ -91,24 +103,30 @@ export async function practiseFamily(input: { dataDir: string; family: ExerciseF
   const { dataDir, family, deps, limits } = input;
   const started = deps.now(); const deadline = started.getTime() + limits.maxMinutes * 60_000;
   const runs: PracticeRun[] = []; const refusedLessons: string[] = [];
-  let model = ''; let lesson: Lesson | null = null; let skill: PracticeReport['skill'] = null;
+  const model = deps.model; let lesson: Lesson | null = null; let skill: PracticeReport['skill'] = null; let resumedRuns = 0;
   const holdouts = (a: 'without' | 'with') => runs.filter((r) => r.phase === 'holdout' && r.arm === a);
-  const finish = (outcome: PracticeReport['outcome'], reason: string): PracticeReport => ({ family: family.id, startedAt: started.toISOString(), finishedAt: deps.now().toISOString(), model, outcome, reason, skill, lesson, refusedLessons, runs, without: arm(holdouts('without')), with: arm(holdouts('with')) });
-  const stop = (): string | null => deps.gate() ?? (deps.now().getTime() >= deadline ? `the time limit of ${limits.maxMinutes} min is reached` : runs.length >= limits.maxTurns ? `the limit of ${limits.maxTurns} turns is reached` : null);
+  const finish = (outcome: PracticeReport['outcome'], reason: string): PracticeReport => ({ resumedRuns, family: family.id, startedAt: started.toISOString(), finishedAt: deps.now().toISOString(), model, outcome, reason, skill, lesson, refusedLessons, runs, without: arm(holdouts('without')), with: arm(holdouts('with')) });
+  const stop = async (): Promise<string | null> => (await deps.gate()) ?? (deps.now().getTime() >= deadline ? `the time limit of ${limits.maxMinutes} min is reached` : runs.length - resumedRuns >= limits.maxTurns ? `the limit of ${limits.maxTurns} turns is reached` : null);
 
   const run = async (ex: Exercise, phase: PracticeRun['phase'], which: PracticeRun['arm'], candidate: { dir: string; supersedes: string | null } | null): Promise<{ turn: TurnRecord; check: { ok: boolean; problems: string[] } } | string> => {
-    const why = stop(); if (why) return why;
+    const why = await stop(); if (why) return why;
     const folder = deps.folder(ex.id);
     try {
       ex.setup(folder.path);
       const turn = await deps.runTurn({ prompt: ex.prompt, folder: folder.path, candidate });
       if (turn.stopped) return turn.stopped;
       const check = ex.check(folder.path);
-      model = turn.model || model;
       runs.push({ exercise: ex.id, phase, arm: which, ok: check.ok, problems: check.problems, toolCalls: turn.calls.length, failedCalls: turn.calls.filter((c) => c.status !== 'succeeded').length, seconds: turn.seconds, skills: turn.skills, attemptId: turn.attemptId });
       return { turn, check };
     } finally { folder.remove(); }
   };
+
+  const checkpointFile = path.join(dataDir, 'academy', `checkpoint-practice-${family.id}.json`);
+  const tasks = family.holdout.slice(0, PROMOTION_PAIRS).map((seed) => family.draw(seed));
+  /** What the hold-out runs are about: the model, the tasks and the exact text of the draft. */
+  const fingerprint = (dir: string): string => { let text = ''; try { text = fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'); } catch { return 'no draft'; } return crypto.createHash('sha256').update(JSON.stringify([model, tasks.map((t) => [t.id, t.prompt]), text])).digest('hex'); };
+  const resumed = readCheckpoint<PracticeCheckpoint>(checkpointFile, (c) => Array.isArray(c.runs) && typeof c.dir === 'string' && c.inputs !== 'no draft' && c.inputs === fingerprint(c.dir));
+  if (resumed) { runs.push(...resumed.runs); resumedRuns = resumed.runs.length; lesson = resumed.lesson; skill = resumed.skill; return holdOut(resumed.dir); }
 
   // 1. train
   const trained: Array<{ ex: Exercise; turn: TurnRecord; check: { ok: boolean; problems: string[] } }> = [];
@@ -123,7 +141,7 @@ export async function practiseFamily(input: { dataDir: string; family: ExerciseF
   const before = existingPracticeSkill(dataDir, family.id);
   const previous = before?.workflow.practice ? previousLesson(before.dir, before.workflow.practice) : null;
   lesson = await writeLesson(deps, trained.map((t) => describeRun(t.ex, t.turn, t.check)), trained.flatMap((t) => t.ex.literals), previous, refusedLessons);
-  const cut = stop(); if (!lesson && cut) return finish('stopped', cut);
+  const cut = await stop(); if (!lesson && cut) return finish('stopped', cut);
   if (!lesson) return finish('no_lesson', `no acceptable lesson: ${refusedLessons.join('; ')}`);
 
   // 3. draft
@@ -135,34 +153,40 @@ export async function practiseFamily(input: { dataDir: string; family: ExerciseF
   });
   if (!saved.ok) return finish('no_lesson', saved.detail);
   skill = { id: saved.id, version: saved.version, replaces: saved.supersedes };
-  const candidate = { dir: saved.dir, supersedes: saved.supersedes };
-  const tasks = family.holdout.slice(0, PROMOTION_PAIRS).map((seed) => family.draw(seed));
-  const settle = (reason: string, status: 'candidate' | 'active' | 'rejected') => recordValidation(saved.dir, { at: deps.now().toISOString(), model, holdoutIds: [...new Set(holdouts('with').map((r) => r.exercise))], without: arm(holdouts('without')), with: arm(holdouts('with')), reason }, status);
+  return holdOut(saved.dir);
+
+  async function holdOut(dir: string): Promise<PracticeReport> {
+  const candidate = { dir, supersedes: skill!.replaces };
+  const settle = (reason: string, status: 'candidate' | 'active' | 'rejected') => recordValidation(dir, { at: deps.now().toISOString(), model, holdoutIds: [...new Set(holdouts('with').map((r) => r.exercise))], without: arm(holdouts('without')), with: arm(holdouts('with')), reason }, status);
 
   const others = (input.families ?? EXERCISE_FAMILIES).filter((f) => f.id !== family.id).flatMap((f) => f.holdout.slice(0, 5).map((s) => f.draw(s).prompt));
-  const clash = await collisions(dataDir, saved.dir, tasks.map((t) => t.prompt), others);
-  if (clash.length) { settle(clash.join('; '), 'rejected'); return finish('not_promoted', clash.join('; ')); }
+  const clash = await collisions(dataDir, dir, tasks.map((t) => t.prompt), others);
+  if (clash.length) { forget(); settle(clash.join('; '), 'rejected'); return finish('not_promoted', clash.join('; ')); }
 
   // 4. hold-out, 5. decide
-  const pairs: Array<{ without: boolean; with: boolean }> = [];
-  let verdict = decidePromotion(pairs);
-  for (const [i, ex] of tasks.entries()) {
-    const got: Partial<Record<'without' | 'with', boolean>> = {};
-    for (const which of i % 2 ? (['with', 'without'] as const) : (['without', 'with'] as const)) {
-      const r = await run(ex, 'holdout', which, which === 'with' ? candidate : null);
-      if (typeof r === 'string') { settle(`not decided: ${r}`, 'candidate'); return finish('stopped', r); }
-      got[which] = r.check.ok;
-    }
-    pairs.push({ without: got.without === true, with: got.with === true });
-    verdict = decidePromotion(pairs);
-    if (verdict.decision !== 'more') break;
-  }
+  const ran = (id: string, which: 'without' | 'with') => holdouts(which).find((r) => r.exercise === id);
+  const judge = () => decidePromotion(tasks.flatMap((t) => { const o = ran(t.id, 'without'); const w = ran(t.id, 'with'); return o && w ? [{ without: o.ok, with: w.ok }] : []; }));
+  const keep = () => { fs.mkdirSync(path.dirname(checkpointFile), { recursive: true }); fs.writeFileSync(checkpointFile, JSON.stringify({ inputs: fingerprint(dir), runs, lesson: lesson!, skill: skill!, dir } satisfies PracticeCheckpoint, null, 2), 'utf8'); };
+  keep();
+  const stopped = await evaluateSteps({
+    steps: tasks.flatMap((ex, i) => (i % 2 ? (['with', 'without'] as const) : (['without', 'with'] as const)).map((which) => ({ entry: which, case: ex.id, ex, which }))),
+    done: (s) => Boolean(ran(s.ex.id, s.which)),
+    enough: () => judge().decision !== 'more',
+    gate: stop,
+    run: (s) => run(s.ex, 'holdout', s.which, s.which === 'with' ? candidate : null),
+    save: keep, // run() has added it to `runs`
+  });
+  const verdict = judge();
+  if (stopped) { settle(`not decided yet: ${stopped}; ${verdict.reason}`, 'candidate'); return finish('stopped', stopped); }
+  forget();
   if (verdict.decision !== 'promote') { settle(verdict.reason, 'rejected'); return finish('not_promoted', verdict.reason); }
   if (!input.mayPromote) { settle(verdict.reason, 'candidate'); return finish('waiting_for_review', `${verdict.reason}; it waits as a draft for you`); }
   settle(verdict.reason, 'active');
-  const done = await promoteLearned(dataDir, saved.id);
+  const done = await promoteLearned(dataDir, skill!.id);
   if (!done.ok) { settle(`${verdict.reason}; ${done.detail}`, 'candidate'); return finish('not_promoted', done.detail); }
   return finish('promoted', verdict.reason);
+  }
+  function forget(): void { fs.rmSync(checkpointFile, { force: true }); }
 }
 
 /** The earlier lesson, read back from its own SKILL.md, so the next version improves it instead of starting over. */

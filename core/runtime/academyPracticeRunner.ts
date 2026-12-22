@@ -41,7 +41,7 @@ export interface PracticeRunnerOptions {
   db: CoreDatabase; dataDir: string; executor: Executor;
   /** The local model a turn runs on (the person's current choice), or null when none can be used. */
   model: () => string | null;
-  gpuBusy?: () => string | null;
+  gpuBusy?: () => string | null | Promise<string | null>;
   askModel?: PracticeDeps['askModel'];
   home?: string;
   pollMs?: number;
@@ -122,9 +122,8 @@ export class AcademyPractice {
     const model = this.o.model();
     if (!model || !isLocal(model)) refuse('practice runs only on a model on this PC');
     const startedMs = Date.now();
-    const busy = this.inTheWay(input.now ? startedMs : startedMs - QUIET_MS) ?? (this.o.gpuBusy ?? defaultGpuBusy)();
-    // A model that is already loaded fills the card; that is not someone else's work when the person asked for practice now.
-    if (busy && !(input.now && /^GPU busy/.test(busy))) refuse(busy);
+    const busy = this.inTheWay(input.now ? startedMs : startedMs - QUIET_MS);
+    if (busy) refuse(busy);
     const limit = (k: keyof PracticeLimits) => Math.min(PRACTICE_LIMIT_CAPS[k], Math.max(1, Math.floor(Number(input.limits?.[k]) || DEFAULT_PRACTICE_LIMITS[k])));
     this.clean();
     this.running = { family: family.id, startedAt: new Date(startedMs).toISOString(), attemptId: null, stopReason: null, askAbort: new AbortController() };
@@ -132,7 +131,9 @@ export class AcademyPractice {
       folder: (name) => this.folder(name),
       runTurn: (t) => this.turn(t, model!, startedMs),
       askModel: this.o.askModel ?? ((q) => this.ask(q, model!)),
-      gate: () => this.inTheWay(startedMs), now: () => new Date(),
+      // Asked between turns, when Pandesh's own model is idle: other work on the card then shows.
+      gate: async () => this.inTheWay(startedMs) ?? (await (this.o.gpuBusy ?? defaultGpuBusy)()) ?? this.inTheWay(startedMs),
+      now: () => new Date(), model: model!,
     };
     const done = practiseFamily({ dataDir: this.o.dataDir, family, deps, limits: { maxTurns: limit('maxTurns'), maxMinutes: limit('maxMinutes') }, mayPromote: mode !== 'review' })
       .then((report) => { this.last = report; this.writeReport(report); return report; })
