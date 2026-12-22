@@ -133,6 +133,30 @@ describe('the messy report', () => {
   });
 });
 
+/** The seven files worked out from the folder on disk alone: each analysis repeats its source, the index links what is there. */
+function solveIndex(p: string): void {
+  const dir = fs.readdirSync(p).find((n) => n !== 'analysis')!; fs.mkdirSync(path.join(p, 'analysis')); const stems = fs.readdirSync(path.join(p, dir)).map((n) => n.replace(/\.txt$/, ''));
+  for (const s of stems) fs.writeFileSync(path.join(p, 'analysis', `${s}.analysis.md`), `# ${s}\n${fs.readFileSync(path.join(p, dir, `${s}.txt`), 'utf8')}`);
+  fs.writeFileSync(path.join(p, 'analysis', 'index.md'), stems.map((s) => `- [${s}](${s}.analysis.md)`).join('\n'));
+}
+describe('one file per source and an index', () => {
+  const F = exerciseFamily('source-index')!; const FILE = (p: string, n: string) => path.join(p, 'analysis', n);
+  const at = (seed: number) => { const p = fs.mkdtempSync(path.join(dir, 'idx-')); const ex = F.draw(seed); ex.setup(p); solveIndex(p); return { p, ex, edit: (n: string, f: (t: string) => string) => { fs.writeFileSync(FILE(p, n), f(fs.readFileSync(FILE(p, n), 'utf8'))); return ex.check(p); } }; };
+  it('every draw can be solved from its files alone', () => { for (const seed of [...F.train, ...F.holdout, ...F.confirm, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80]) { const { p, ex } = at(seed); expect(ex.check(p), String(seed)).toEqual({ ok: true, problems: [] }); } });
+  it('other spellings of a date, an amount or a link pass', () => {
+    const { p, edit } = at(72); const offer = fs.readdirSync(path.join(p, 'analysis')).find((n) => n.startsWith('offer-'))!;
+    expect(edit(offer, (t) => t.replace(/(\d{4})-(\d\d)-(\d\d)/, '$3.$2.$1').replace(/(\d)(\d{3}\.\d\d)/, '**$1,$2**')).problems).toEqual([]);
+    expect(edit('index.md', (t) => t.replace(/\]\(/g, '](./').replace('](./plan.analysis.md)', '](../analysis/plan.analysis.md "the plan")')).problems).toEqual([]);
+  });
+  it('a missing link, a dead link, a name without a link, a lost fact, a wrong figure or a touched source fail', () => {
+    const fails = (change: (x: ReturnType<typeof at>) => { problems: string[] }, why: RegExp) => expect(change(at(73)).problems.join()).toMatch(why);
+    fails(({ edit }) => edit('index.md', (t) => t.replace(/.*plan.*\n?/, '')), /no working link to the analysis of plan/); fails(({ edit }) => edit('index.md', (t) => t.replace('(plan.analysis.md)', '(plan.md)')), /no working link/); fails(({ edit }) => edit('index.md', (t) => t.replace('[plan](plan.analysis.md)', 'plan.analysis.md')), /no working link/);
+    fails(({ edit }) => edit('meeting-note.analysis.md', (t) => t.replace(/budget \d+/, 'a budget')), /leaves out 1 fact/); fails(({ edit }) => edit('meeting-note.analysis.md', (t) => t.replace(/budget (\d+)/, 'budget 1$1')), /leaves out 1 fact/);
+    fails(({ p, ex }) => { fs.rmSync(FILE(p, 'readme.analysis.md')); return ex.check(p); }, /readme is missing.*no working link to the analysis of readme|readme is missing/); fails(({ p, ex }) => { fs.rmSync(FILE(p, 'index.md')); return ex.check(p); }, /index\.md is missing/);
+    fails(({ p, ex }) => { const d = fs.readdirSync(p).find((n) => n !== 'analysis')!; fs.appendFileSync(path.join(p, d, 'plan.txt'), 'x'); return ex.check(p); }, /was changed/);
+  });
+});
+
 describe('a lesson is accepted or refused, never repaired', () => {
   const check = (over: Partial<Lesson>, literals: string[] = []) => checkLesson({ ...GOOD, ...over }, { literals, tools: PRACTICE_TOOLS });
   it('accepts a plain lesson', () => { expect(check({}).ok).toBe(true); });
