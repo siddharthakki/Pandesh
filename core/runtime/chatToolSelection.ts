@@ -28,6 +28,7 @@ export interface ToolGroup {
 import { BUILD_WEB_REQUEST, asksToMakeSomething, suppliesItsOwnData } from './makeIntent';
 import { asksWhatIsInFront } from './screenClaims';
 import { appNamedForWork } from './appNames';
+import { asksAboutOfficeFile } from './officeLook';
 
 /** Drawing in a Windows drawing app ("open paint and draw a house", "draw it in Paint"). */
 export const DRAW_IN_APP = /\b(?:(?:open|in|using|with|into)\s+(?:ms\s*|microsoft\s+)?paint\b|paint\s*(?:app|\.exe)\b|mspaint)\b/i;
@@ -614,6 +615,12 @@ const ASKS_ABOUT_STORED = /\b(?:stored|saved|remembered)\b|\bmemor(?:y|ies)\b/i;
  * two real commitments written and five mailbox searches made for such a question.
  */
 export function toolsWithheldForOwnData(requestText: string, activeToolNames: Iterable<string>): string[] {
+  // A plain question about a workbook or Word file is answered with read_file. Offered the edit tool, Auto's model wrote broken
+  // calls to it in every such turn (live 2026-12-22).
+  const own = withheldForOwnData(requestText, activeToolNames);
+  return asksAboutOfficeFile(requestText) ? [...own, 'office_app_edit'] : own;
+}
+function withheldForOwnData(requestText: string, activeToolNames: Iterable<string>): string[] {
   if (!suppliesItsOwnData(requestText) || ASKS_FOR_OWN_RECORDS.test(requestText) || ASKS_ABOUT_STORED.test(requestText)) return [];
   // A question that holds its own figures is not a reason to go to the web either, unless the user says so.
   const web = !EXPLICIT_WEB.test(requestText);
