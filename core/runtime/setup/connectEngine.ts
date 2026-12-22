@@ -11,11 +11,14 @@ import { assertLoopbackUrl } from '../inference/engineAdapters';
 import { buildEngineAdapters, readEngineConfig, setActiveEngineConfig } from '../inference/engineRegistry';
 import { getActiveInferenceCoordinator } from '../inference/activeCoordinator';
 
-export interface ConnectEngineInput { id: string; baseUrl: string; label?: string }
+/** `kind` is 'llama-swap' when the probe saw its /running endpoint; anything else is a plain OpenAI-compatible server. */
+export interface ConnectEngineInput { id: string; baseUrl: string; label?: string; kind?: string }
 export interface ConnectEngineResult { connected: boolean; changed: boolean; restartNeeded: boolean; reason?: string }
 
 const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const RESERVED = new Set(['ollama', 'llama-swap']);
+/** localhost and 127.0.0.1 are one address. */
+const sameAddress = (url: unknown) => String(url ?? '').replace(/\/+$/, '').replace(/\/v1$/, '').replace('//localhost', '//127.0.0.1');
 
 export function connectEngine(dataDir: string, input: ConnectEngineInput): ConnectEngineResult {
   const id = String(input.id ?? '').trim().toLowerCase();
@@ -33,11 +36,14 @@ export function connectEngine(dataDir: string, input: ConnectEngineInput): Conne
   const list: Array<Record<string, unknown>> | null = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' && Array.isArray((raw as { engines?: unknown }).engines) ? (raw as { engines: Array<Record<string, unknown>> }).engines : null);
   if (!list) return fail('the engine settings file has an unexpected shape, so Pandesh left it alone');
 
+  const kind = input.kind === 'llama-swap' ? 'llama-swap' : 'openai';
   const existing = list.find((e) => String(e?.id ?? '').toLowerCase() === id);
+  // The same server already saved under another name is already connected: it is not listed twice.
+  if (!existing && list.some((e) => sameAddress(e?.baseUrl) === sameAddress(baseUrl) && String(e?.kind ?? 'openai') === kind)) return { connected: true, changed: false, restartNeeded: false };
   const label = input.label?.trim().slice(0, 40) || id;
   let changed = false;
-  if (!existing || String(existing.baseUrl ?? '').replace(/\/+$/, '').replace(/\/v1$/, '') !== baseUrl || String(existing.kind ?? 'openai') !== 'openai') {
-    const entry = { id, kind: 'openai', baseUrl, label };
+  if (!existing || sameAddress(existing.baseUrl) !== sameAddress(baseUrl) || String(existing.kind ?? 'openai') !== kind) {
+    const entry = { id, kind, baseUrl, label };
     if (existing) Object.assign(existing, entry); else list.push(entry);
     fs.mkdirSync(dataDir, { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;

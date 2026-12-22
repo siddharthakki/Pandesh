@@ -93,10 +93,14 @@ function storedSelectedModel(db: CoreDatabase): string | null {
 async function llamaSwapResident(): Promise<string[] | undefined> {
   const coordinator = getActiveInferenceCoordinator();
   if (!coordinator) return undefined;
-  const adapter = coordinator.engine('llama-swap');
-  if (!adapter) return [];
-  const list = await adapter.resident().catch(() => undefined);
-  return list ? list.map((m) => m.model) : undefined;
+  // The built-in one, plus one the first-run setup connected on another port (`llama-swap-<port>`).
+  const ids = ['llama-swap', ...(coordinator.engineIds?.() ?? []).filter((id) => /^llama-swap-\d+$/.test(id))];
+  const adapters = ids.map((id) => coordinator.engine(id)).filter((a): a is NonNullable<typeof a> => Boolean(a));
+  if (!adapters.length) return [];
+  const lists = await Promise.all(adapters.map((a) => a.resident().catch(() => undefined)));
+  // One that cannot be read says nothing about the others: what any of them holds counts.
+  const held = lists.flatMap((l) => l?.map((m) => m.model) ?? []);
+  return held.length || lists.some(Boolean) ? held : undefined;
 }
 
 /** The installed size of `model` from Ollama's list, in MB; null when Ollama does not answer or does not list it. */

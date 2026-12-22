@@ -6,7 +6,7 @@
  * Honesty: a scan row is a fact the probe returned, or says it could not be read. A milestone is done only when Core's
  * readiness (or Core's judgement of the first task) says so; no timer and no click ever completes one.
  */
-import { speedNote, type DownloadStatus, type FirstTaskView, type SetupFinding, type SetupReadiness, type StepId } from '../firstRunModel';
+import { type DownloadStatus, type FirstTaskView, type SetupFinding, type SetupReadiness, type StepId } from '../firstRunModel';
 
 // ---- Acts ----
 
@@ -53,10 +53,17 @@ export function tooSlow(frameMs: readonly number[], sample = 50): boolean {
 
 // ---- Act 2: the scan ----
 
-export interface ScanRow { id: 'gpu' | 'memory' | 'cpu' | 'disk' | 'engines'; label: string; value: string; detail: string; tone: 'found' | 'absent' | 'unknown' }
+export interface ScanRow { id: 'gpu' | 'memory' | 'cpu' | 'disk' | 'engines' | 'tools'; label: string; value: string; detail: string; tone: 'found' | 'absent' | 'unknown' }
 export const SCAN_LABELS: ReadonlyArray<{ id: ScanRow['id']; label: string }> = [
-  { id: 'gpu', label: 'Graphics' }, { id: 'memory', label: 'Memory' }, { id: 'cpu', label: 'Processor' }, { id: 'disk', label: 'Free space' }, { id: 'engines', label: 'AI engines' },
+  { id: 'gpu', label: 'Graphics' }, { id: 'memory', label: 'Memory' }, { id: 'cpu', label: 'Processor' }, { id: 'disk', label: 'Free space' }, { id: 'engines', label: 'AI helpers' }, { id: 'tools', label: 'Creative tools' },
 ];
+const brains = (n: number) => `${n} brain${n === 1 ? '' : 's'} to think with`;
+function toolsRow(r: SetupReadiness): ScanRow {
+  const tools = r.tools ?? [];
+  return tools.length
+    ? { id: 'tools', label: 'Creative tools', value: tools.map((t) => t.label).join(', '), detail: 'I can work with these', tone: 'found' }
+    : { id: 'tools', label: 'Creative tools', value: 'None yet', detail: 'That is fine: we can add some whenever you like', tone: 'absent' };
+}
 const gb = (mb: number) => `${(mb / 1024).toFixed(mb >= 10 * 1024 ? 0 : 1)} GB`;
 
 export function scanRows(r: SetupReadiness): ScanRow[] {
@@ -64,27 +71,34 @@ export function scanRows(r: SetupReadiness): ScanRow[] {
   const running = r.engines.filter((e) => e.reachable);
   const slow = r.engines.filter((e) => !e.reachable && e.timedOut);
   const models = running.reduce((n, e) => n + e.models.length, 0);
+  const closed = r.installedEngines ?? [];
   return [
     h.gpu.name
       ? { id: 'gpu', label: 'Graphics', value: h.gpu.name, detail: h.gpu.vramMb ? `${gb(h.gpu.vramMb)} video memory` : 'Video memory could not be read', tone: 'found' }
       : h.gpu.vendor === 'unknown'
-        ? { id: 'gpu', label: 'Graphics', value: 'Could not be read', detail: 'Pandesh will plan for the processor', tone: 'unknown' }
-        : { id: 'gpu', label: 'Graphics', value: 'No graphics card found', detail: 'That is fine: small models run on the processor', tone: 'absent' },
+        ? { id: 'gpu', label: 'Graphics', value: 'Could not be read', detail: 'Pandesh will plan without it', tone: 'unknown' }
+        : { id: 'gpu', label: 'Graphics', value: 'No graphics card found', detail: 'That is fine: I can still think, only more slowly', tone: 'absent' },
     { id: 'memory', label: 'Memory', value: gb(h.ramTotalMb), detail: `${gb(h.ramFreeMb)} free right now`, tone: 'found' },
-    { id: 'cpu', label: 'Processor', value: `${h.cpuLogicalCores} threads`, detail: h.cpuOnly ? 'This is where models will run' : 'Helps the graphics card', tone: 'found' },
+    { id: 'cpu', label: 'Processor', value: `${h.cpuLogicalCores} things at once`, detail: h.cpuOnly ? 'This is where my thinking will happen' : 'Helps the graphics card', tone: 'found' },
     h.diskFreeBytes === null
       ? { id: 'disk', label: 'Free space', value: 'Could not be read', detail: 'It is checked again before any download', tone: 'unknown' }
       : { id: 'disk', label: 'Free space', value: gb(h.diskFreeBytes / 1048576), detail: 'On the drive Pandesh uses', tone: 'found' },
     running.length
-      ? { id: 'engines', label: 'AI engines', value: running.map((e) => e.label).join(', '), detail: `Running, with ${models} model${models === 1 ? '' : 's'}`, tone: 'found' }
+      ? { id: 'engines', label: 'AI helpers', value: running.map((e) => e.label).join(', '), detail: `Running, with ${brains(models)}`, tone: 'found' }
       : slow.length
-        ? { id: 'engines', label: 'AI engines', value: `${slow.map((e) => e.label).join(', ')} did not answer in time`, detail: 'It may be busy. Scan again in a moment', tone: 'unknown' }
-        : { id: 'engines', label: 'AI engines', value: 'None answered', detail: 'We will sort that out next', tone: 'absent' },
+        ? { id: 'engines', label: 'AI helpers', value: `${slow.map((e) => e.label).join(', ')} did not answer in time`, detail: 'It may be busy. Scan again in a moment', tone: 'unknown' }
+        : closed.length
+          ? { id: 'engines', label: 'AI helpers', value: closed.map((e) => e.label).join(', '), detail: 'Here, but not open', tone: 'found' }
+          : { id: 'engines', label: 'AI helpers', value: 'None yet', detail: 'We will sort that out next', tone: 'absent' },
+    toolsRow(r),
   ];
 }
 
-/** The panda's line under the scan. */
-export function scanVerdict(r: SetupReadiness): string { return speedNote(r); }
+/** The panda's line under the scan, in everyday words (the step-by-step wizard has the longer note). */
+export function scanVerdict(r: SetupReadiness): string {
+  if (!r.hardware.cpuOnly) return 'Your graphics card will help me think quickly.';
+  return 'I will think on your processor. That works, but a reply can take a while. Nothing is wrong with your PC.';
+}
 
 /** One sentence with everything the scan shows, for a screen reader (the rows appear one after another only for the eye). */
 export function scanAnnouncement(r: SetupReadiness): string { return `Scan finished. ${scanRows(r).map((x) => `${x.label}: ${x.value}, ${x.detail}`).join('. ')}.`; }
@@ -95,10 +109,11 @@ export type MilestoneId = 'engine' | 'model' | 'workspace' | 'first_task';
 export interface Milestone { id: MilestoneId; label: string; done: boolean }
 export const MILESTONE_ORDER: readonly MilestoneId[] = ['engine', 'model', 'workspace', 'first_task'];
 
-export function milestones(r: SetupReadiness | null, task: FirstTaskView | null): Milestone[] {
+/** `plain`: the labels for someone who never heard of an engine or a model (the scan and the one-button path). */
+export function milestones(r: SetupReadiness | null, task: FirstTaskView | null, plain = false): Milestone[] {
   return [
-    { id: 'engine', label: 'Engine', done: Boolean(r?.engines.some((e) => e.reachable && e.registered)) },
-    { id: 'model', label: 'Model', done: Boolean(r?.model.usable) },
+    { id: 'engine', label: plain ? 'Helper' : 'Engine', done: Boolean(r?.engines.some((e) => e.reachable && e.registered)) },
+    { id: 'model', label: plain ? 'Brain' : 'Model', done: Boolean(r?.model.usable) },
     { id: 'workspace', label: 'Folder', done: Boolean(r?.workspace.folder && r.workspace.exists) },
     { id: 'first_task', label: 'First task', done: task?.kind === 'verified' },
   ];
@@ -145,6 +160,10 @@ export const LINES: Record<MilestoneId, { begin: string; during: readonly string
   first_task: { begin: 'Watch closely. This one is for you.', during: ['Concentrating…', 'Hold your breath…'], done: 'Our very first one.' },
 };
 
+/** The same moments, said without the technical words (the one-button path). */
+export const PLAIN_CELEBRATION: Record<MilestoneId, string> = { ...CELEBRATION, engine: 'The program that runs my brain is ready.', model: 'My brain is ready.' };
+export const PLAIN_LINES: typeof LINES = { ...LINES, engine: { ...LINES.engine, begin: 'Little helper… hear my call.' }, model: { ...LINES.model, begin: 'And now… a brain.' } };
+
 /** Whether the step on screen has what it is for, so its button can say "Next" or, honestly, "Continue without this". */
 export function stepSatisfied(step: StepId, r: SetupReadiness | null): boolean {
   if (!r) return false;
@@ -166,7 +185,7 @@ export interface InstallStatus {
   state: 'idle' | 'proposed' | 'running' | 'done' | 'failed' | 'declined' | 'cancelled' | 'interrupted';
   card: InstallCard | null; cause: string | null; message: string | null; startedAt: string | null; approvedAt: string | null;
 }
-export interface InstallReply { ok: boolean; reason?: string; status: InstallStatus }
+export interface InstallReply { ok: boolean; reason?: string; status: InstallStatus; installed?: boolean }
 
 export const OLLAMA_DOWNLOAD_URL = 'https://ollama.com/download';
 export type EngineRoute = 'install' | 'download_page' | 'start_it' | 'none';

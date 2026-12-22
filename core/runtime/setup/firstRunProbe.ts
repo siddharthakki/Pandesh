@@ -18,8 +18,12 @@ import { detectGpuAsync, type GpuInfo } from '../hardwareCapacity';
 import { getActiveEngineConfig, localModelRef, type EngineConfigEntry } from '../inference/engineRegistry';
 import { listModelChoices, type ModelChoices } from '../modelChoices';
 import { resolveCuaDriverBin } from '../operatorCapability';
+import { cachedEngineListeners, engineListeners, type Listener } from './engineDiscovery';
+import { cachedCreativeScan, type CreativeScan, type FoundTool } from './creativeTools';
 
 export const PROBE_TIMEOUT_MS = 2_000;
+/** Listing listening ports and reading installed programs are Windows queries that need longer than an HTTP probe. */
+export const DISCOVERY_TIMEOUT_MS = 5_000;
 /** Below this much free space on the data drive, a first model download would likely fail. */
 export const LOW_DISK_BYTES = 10 * 1024 ** 3;
 
@@ -60,6 +64,8 @@ export interface EngineFound {
   models: string[];
   /** Pandesh is configured to use this engine (it is in the engine registry), so its models can be picked now. */
   registered: boolean;
+  /** What answered: llama-swap is recognised by its own /running endpoint, whatever port it is on. */
+  kind?: 'ollama' | 'llama-swap' | 'openai';
 }
 
 export interface UsableModel { ref: string; engine: string; engineLabel: string; model: string; note?: string }
@@ -76,6 +82,10 @@ export interface SetupReadiness {
   computerControl: { driverFound: boolean };
   voice: { state: 'ready' | 'missing' | 'unknown' };
   items: ReadinessItem[];
+  /** Creative programs found on this PC (read only, never started). */
+  tools: FoundTool[];
+  /** Engine programs that are installed but did not answer. */
+  installedEngines: Array<{ id: string; label: string }>;
 }
 
 export interface ProbeDeps {
@@ -94,6 +104,9 @@ export interface ProbeDeps {
   cpuCores?: () => number;
   platform?: NodeJS.Platform;
   timeoutMs?: number;
+  /** Listening ports of known engine programs (engineDiscovery.ts). */
+  listeners?: () => Promise<Listener[]>;
+  creative?: () => Promise<CreativeScan>;
 }
 
 export interface ProbeInput {
@@ -162,7 +175,14 @@ async function probeEngine(
   })();
   // The 250 ms grace lets the fetch's own abort answer first; the race still ends a fetch that ignores its signal.
   const { value, timedOut } = await bounded(work, ms + 250, null);
-  return { id: c.id, label: c.label, baseUrl: base, reachable: value !== null, timedOut: timedOut && value === null, models: value?.models ?? [], registered: c.registered };
+  let kind: EngineFound['kind'] = c.style === 'ollama' ? 'ollama' : 'openai';
+  // llama-swap speaks the same /v1 as llama.cpp; only /running tells them apart, so a swap on 8080 is not called llama.cpp.
+  if (value !== null && c.style === 'openai' && !c.registered) {
+    const running = await bounded(getJson(f, `${base}/running`, ms), ms + 250, null);
+    if (Array.isArray((running.value as { running?: unknown } | null)?.running)) kind = 'llama-swap';
+  }
+  const named = kind === 'llama-swap' && !c.registered ? { id: `llama-swap-${originKey(base).split(':').pop()}`, label: 'llama-swap' } : { id: c.id, label: c.label };
+  return { ...named, kind, baseUrl: base, reachable: value !== null, timedOut: timedOut && value === null, models: value?.models ?? [], registered: c.registered };
 }
 
 /** Windows display adapter names (bounded, async). Used only to name a non-NVIDIA GPU. */
@@ -243,13 +263,33 @@ export async function probeSetupReadiness(input: ProbeInput = {}, deps: ProbeDep
 
   const dataDir = input.dataDir || os.homedir();
   const adapterMem = deps.adapterMemory ?? (deps.displayAdapters ? async () => ({} as Record<string, number>) : () => queryAdapterMemory(ms));
-  const [engines, gpuRes, adaptersRes, memRes, diskRes, choicesRes] = await Promise.all([
-    Promise.all(candidates.map((c) => probeEngine(f, c, ms))),
+  // Engines on other ports: a known engine program's listening socket is one more address to ask, never a finding by itself.
+  const listeners = deps.listeners ?? (deps.fetch || platform !== 'win32' ? async () => [] as Listener[] : () => cachedEngineListeners(DISCOVERY_TIMEOUT_MS));
+  const probeAll = async (): Promise<EngineFound[]> => {
+    const [first, found] = await Promise.all([
+      Promise.all(candidates.map((c) => probeEngine(f, c, ms))),
+      bounded(listeners(), DISCOVERY_TIMEOUT_MS + 250, [] as Listener[]),
+    ]);
+    const extra = engineListeners(found.value).filter((d) => !seen.has(originKey(d.baseUrl)));
+    const more = await Promise.all(extra.map((d) => probeEngine(f, { ...d, registered: false }, ms)));
+    // A program on a usual port is what its process says it is (LM Studio on 8080 is not "llama.cpp server").
+    const named = new Map(engineListeners(found.value).map((d) => [originKey(d.baseUrl), d]));
+    const usual = first.map((e) => {
+      const d = named.get(originKey(e.baseUrl));
+      if (!d || e.registered || !e.reachable || e.kind === 'llama-swap' || d.id.startsWith(`${e.id}-`)) return e;
+      return { ...e, id: d.id, label: d.label };
+    });
+    return [...usual, ...more.filter((e) => e.reachable)];
+  };
+  const creative = deps.creative ?? (deps.fetch ? async (): Promise<CreativeScan> => ({ tools: [], installedEngines: [] }) : () => cachedCreativeScan());
+  const [engines, gpuRes, adaptersRes, memRes, diskRes, choicesRes, creativeRes] = await Promise.all([
+    probeAll(),
     bounded((deps.gpu ?? (() => detectGpuAsync()))(), ms, null),
     platform === 'win32' ? bounded((deps.displayAdapters ?? (() => queryDisplayAdapters(ms)))(), ms, [] as string[]) : Promise.resolve({ value: [] as string[], timedOut: false }),
     platform === 'win32' ? bounded(adapterMem(), ms, {} as Record<string, number>) : Promise.resolve({ value: {} as Record<string, number>, timedOut: false }),
     bounded((deps.disk ?? statfsFree)(dataDir), ms, null),
     bounded((deps.modelChoices ?? (() => listModelChoices()))(), ms * 2, null as ModelChoices | null),
+    bounded(creative(), DISCOVERY_TIMEOUT_MS + 250, { tools: [], installedEngines: [] } as CreativeScan),
   ]);
 
   const gpuInfo = gpuRes.value;
@@ -294,6 +334,8 @@ export async function probeSetupReadiness(input: ProbeInput = {}, deps: ProbeDep
   return {
     at: new Date().toISOString(), verdict, hardware, engines, usableModels,
     model: { selected, usable: selectedUsable, auto }, workspace, computerControl, voice, items,
+    tools: creativeRes.value.tools,
+    installedEngines: creativeRes.value.installedEngines.filter((i) => !engines.some((e) => e.reachable && e.label === i.label)),
   };
 }
 

@@ -144,7 +144,7 @@ export function registerToolHubRoutes(router: Router<ApiContext, ApiResult>, opt
     requireHost(ctx);
     if (!options.dataDir) throw new CoreError('invalid_request', 'no data folder to save the engine in');
     const b = body(ctx);
-    return ok(connectEngine(options.dataDir, { id: String(b.id ?? ''), baseUrl: String(b.baseUrl ?? ''), label: typeof b.label === 'string' ? b.label : undefined }));
+    return ok(connectEngine(options.dataDir, { id: String(b.id ?? ''), baseUrl: String(b.baseUrl ?? ''), label: typeof b.label === 'string' ? b.label : undefined, kind: typeof b.kind === 'string' ? b.kind : undefined }));
   });
 
   /** The starter-model download: start (needs the person's approval naming the model), read progress, cancel. */

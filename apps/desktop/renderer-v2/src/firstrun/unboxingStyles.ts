@@ -81,6 +81,9 @@ export const UNBOXING_CSS = `
 .ub-lead{color:var(--soft);margin-bottom:18px!important}
 .ub-nav{display:flex;gap:10px;align-items:center;padding:14px 32px 20px;border-top:1px solid rgba(150,175,255,.12)}
 .ub-nav .grow{flex:1}
+.ub-big{flex-wrap:wrap}.ub-big .ub-btn:not(.link){min-height:46px;padding:11px 24px;font-size:16px}.ub-big .ub-btn.link{min-height:44px}
+.ub-easy{font-size:16px}.ub-easy dl{display:grid;grid-template-columns:auto 1fr;gap:6px 18px}.ub-easy dt{color:#98a4c4}.ub-easy dd{margin:0;min-width:0}
+.ub-todo li{color:var(--ink);font-size:17px}
 
 /* What is set up: four stars on a line. A star lights only for a fact. */
 .ub-path{list-style:none;display:flex;margin:0;padding:20px 32px 14px}
@@ -183,6 +186,14 @@ export const UNBOXING_CSS = `
 .m-full.act-handover .ub-panda-at,.m-light.act-handover .ub-panda-at{animation:ub-home .95s cubic-bezier(.6,0,.75,.4) 1.6s forwards}
 @keyframes ub-home{to{transform:translate3d(calc(-50% + 43vw),20vh,0) scale(.12);opacity:0}}
 
+/* A short window: the scan in two columns, so all six finds are in view above the button. */
+@media (max-height:820px) and (min-width:901px){
+  .ub-scan{display:grid;grid-template-columns:1fr 1fr;column-gap:18px;margin-bottom:8px}
+  .ub-scan li:not(.ub-beam){display:flex;flex-direction:column;align-items:flex-start;min-height:0;padding:6px 2px}
+  .ub-scan strong{font-size:17px}
+  .ub-scan+.ub-verdict{font-size:14.5px;margin-bottom:4px}
+  .ub-easy{font-size:14.5px}.ub-todo li{font-size:15px;padding:5px 0}.ub-easy h2{margin:12px 0 4px}.ub-easy p{margin-bottom:7px}.ub-easy .ub-lead{margin-bottom:8px!important}
+}
 @media (max-width:900px),(max-height:560px){
   .ub-glass{left:18px;right:18px;top:64px;bottom:18px;max-width:none}
   .act-discovery .ub-panda-at,.act-magic .ub-panda-at,.ub-line{display:none}

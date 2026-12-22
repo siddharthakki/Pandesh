@@ -10,7 +10,7 @@ import {
 } from './firstRunModel';
 import {
   AWAKENING, CAST_LEAVES_MS, CELEBRATION, CHANNEL_EVERY_MS, HANDOVER_MS, LINES, PAYOFF_MS, quarterOf, questOf, INTRODUCTION, OLLAMA_DOWNLOAD_URL, SCAN_LABELS, actFor, beatAt, engineRoute, farewell, installElapsed, milestones, motionFor, newlyDone, openingAct, reached,
-  scanAnnouncement, scanRows, scanVerdict, skipsStarter, stepSatisfied, tooSlow, troublesFor, type Act, type Beat, type InstallReply, type InstallStatus, type Milestone, type MilestoneId, type Motion,
+  PLAIN_CELEBRATION, PLAIN_LINES, scanAnnouncement, scanRows, scanVerdict, skipsStarter, stepSatisfied, tooSlow, troublesFor, type Act, type Beat, type InstallReply, type InstallStatus, type Milestone, type MilestoneId, type Motion,
 } from './firstrun/unboxingModel';
 import { createMagicField, type FieldScene, type MagicField } from './firstrun/magicField';
 import { createSetupSound, readMuted, writeMuted, type SetupSound } from './firstrun/signature';
@@ -18,6 +18,7 @@ import { createSpellLayer, type Point, type SpellLayer } from './firstrun/spellL
 import { SetupPanda, type PandaCue } from './firstrun/SetupPanda';
 import { UNBOXING_CSS } from './firstrun/unboxingStyles';
 import { micProblem } from './wake';
+import { EasyView, clearConsent, readConsent, useEasySetup } from './firstrun/EasySetup';
 
 const MOTION_KEY = 'pandesh.setup.motion';
 const savedMotion = (): string | null => { try { return localStorage.getItem(MOTION_KEY); } catch { return null; } };
@@ -47,7 +48,8 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
   const introButton = useRef<HTMLButtonElement | null>(null);
   const heading = useRef<HTMLHeadingElement | null>(null);
   const [step, setStep] = useState<StepId>(startStep);
-  const [act, setAct] = useState<Act>(openingAct(startStep));
+  // Reopened part-way through the one-button setup: straight back to it, without the film.
+  const [act, setAct] = useState<Act>(() => (readConsent() ? 'magic' : openingAct(startStep)));
   const [r, setR] = useState<SetupReadiness | null>(initial);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
@@ -137,7 +139,8 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
     // A change of motion while it plays must not start the film again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [act, run]);
-  const leaveIntro = () => { sound.current?.hush(); setBeat('end'); setAct(actFor(step)); };
+  const easyOn = useRef(false);
+  const leaveIntro = () => { sound.current?.hush(); setBeat('end'); setAct(easyOn.current ? 'magic' : actFor(step)); };
   const replay = () => { sound.current?.hush(); setNotice(null); setBeat('dark'); setAct('awakening'); setRun((n) => n + 1); };
 
   // ---- Reading this PC ----
@@ -183,10 +186,11 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
 
   // Every one of them starts with a wave of the wand: light gathers at its tip, then flies to the star of what was asked for.
   const [line, setLine] = useState<string | null>(null);
+  const wording = useRef<{ lines: typeof LINES; celebration: typeof CELEBRATION }>({ lines: LINES, celebration: CELEBRATION });
   const [quick, setQuick] = useState<MilestoneId | null>(null);
   const leaves = useRef(0);
   const flight = useRef(0);
-  const begin = (id: MilestoneId, say: string = LINES[id].begin) => {
+  const begin = (id: MilestoneId, say: string = wording.current.lines[id].begin) => {
     perform('begin'); setLine(say); window.clearTimeout(flight.current);
     if (motion === 'still') return;
     leaves.current = Date.now() + CAST_LEAVES_MS + 450;
@@ -229,9 +233,9 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
     } catch (err) { setMicProblemText(micProblem(err)); setMicState('failed'); }
   };
 
-  const connect = async (e: { id: string; label: string; baseUrl: string }) => {
+  const connect = async (e: { id: string; label: string; baseUrl: string; kind?: string }) => {
     setBusy(true); setNotice(null); setQuick('engine'); cast('engine');
-    try { const res = await api.setupCall('/v1/setup/engines', 'POST', { id: e.id, baseUrl: e.baseUrl, label: e.label }) as ConnectResult; setNotice(connectNotice(e.label, res)); await look(); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { if (alive.current) { setBusy(false); setQuick(null); } }
+    try { const res = await api.setupCall('/v1/setup/engines', 'POST', { id: e.id, baseUrl: e.baseUrl, label: e.label, ...(e.kind === 'llama-swap' ? { kind: e.kind } : {}) }) as ConnectResult; setNotice(connectNotice(e.label, res)); await look(); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { if (alive.current) { setBusy(false); setQuick(null); } }
   };
 
   // Setup Doctor: what is missing and a safe way forward. Null while it looks.
@@ -290,7 +294,8 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
       void api.setupCall('/v1/setup/download', 'GET').then(async (x) => {
         if (!alive.current) return;
         const d = x as DownloadStatus; setDl(d);
-        if (d.state !== 'done') return;
+        // The one-button setup chooses the model itself, under its own yes.
+        if (d.state !== 'done' || easyOn.current) return;
         // The person chose this model to download; with no working model chosen yet, it is the one to use.
         const seen = await look();
         const mine = seen && !seen.model.usable ? seen.usableModels.find((m) => m.model === d.model) : undefined;
@@ -322,6 +327,15 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
     } catch (err) { setTask({ kind: 'not_verified', text: errorText(err) }); }
   };
 
+  // ---- One button: "Set everything up for me" (firstrun/easyPlan.ts decides, EasySetup.tsx carries it out) ----
+  const easy = useEasySetup({ look, setInstall, setDownload: setDl, setTask, cast, settle: () => setQuick(null), trouble: () => fizzle() });
+  const easyMode = easy.phase !== 'off';
+  easyOn.current = easyMode;
+  const plain = easyMode || step === 'pc';
+  wording.current = plain ? { lines: PLAIN_LINES, celebration: PLAIN_CELEBRATION } : { lines: LINES, celebration: CELEBRATION };
+  const setEverythingUp = () => { sound.current?.hush(); setNotice(null); setAct('magic'); void easy.plan(); };
+  const chooseMyself = () => { clearConsent(); easy.leave(); setNotice(null); setStep('engine'); setAct('magic'); };
+
   // ---- While something really runs, the spell holds: light flows to its star, and he casts again now and then ----
   const quest = questOf({ quick, install, download: dl, task });
   const questId = act === 'magic' ? quest?.id ?? null : null;
@@ -330,7 +344,7 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
     if (!long || !questId) return;
     sound.current?.hold(true);
     const flow = window.setTimeout(() => spells.current?.stream({ from: () => tipRef.current(), to: () => starOf(questId) }), motion === 'still' ? 0 : CAST_LEAVES_MS + 300);
-    let n = 0; const again = window.setInterval(() => { const say = LINES[questId].during; begin(questId, say[n % say.length]); n += 1; }, CHANNEL_EVERY_MS);
+    let n = 0; const again = window.setInterval(() => { const say = wording.current.lines[questId].during; begin(questId, say[n % say.length]); n += 1; }, CHANNEL_EVERY_MS);
     return () => { window.clearTimeout(flow); window.clearInterval(again); spells.current?.stream(null); sound.current?.hold(false); };
   }, [long, questId, motion]); // eslint-disable-line react-hooks/exhaustive-deps
   // Each real quarter of a download earns a wave of its own.
@@ -339,7 +353,7 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
   useEffect(() => { if (questId && quarter > lastQuarter.current) begin(questId, quarter === 2 ? 'Halfway there…' : quarter === 3 ? 'Nearly…' : 'It’s coming…'); lastQuarter.current = quarter; }, [quarter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- A payoff for each step that really completed ----
-  const marks = useMemo(() => milestones(r, task), [r, task]);
+  const marks = useMemo(() => milestones(r, task, plain), [r, task, plain]);
   const seen = useRef<Milestone[] | null>(null);
   const [payoff, setPayoff] = useState<{ title: string; fact: string } | null>(null);
   /** Done, but the light he sent is still on its way: the star waits for it (a second at most). Screen readers are told at once. */
@@ -350,11 +364,11 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
     if (act !== 'magic') { seen.current = marks; return; }
     const done = newlyDone(seen.current, marks); seen.current = marks;
     if (!done.length) return;
-    const fact = done.map((id) => CELEBRATION[id]).join(' '); const id = done[done.length - 1];
+    const fact = done.map((id) => wording.current.celebration[id]).join(' '); const id = done[done.length - 1];
     const count = marks.filter((m) => m.done).length; const last = count === marks.length;
     setAnnounce(fact); setLanding(done);
     after(motion === 'still' ? 0 : Math.max(0, leaves.current - Date.now()), () => {
-      perform(last ? 'triumph' : 'payoff'); sound.current?.payoff(count - 1, last); setLine(null); setPayoff({ title: LINES[id].done, fact });
+      perform(last ? 'triumph' : 'payoff'); sound.current?.payoff(count - 1, last); setLine(null); setPayoff({ title: wording.current.lines[id].done, fact });
       if (motion === 'still') { setLanding([]); return; }
       after(420, () => { sparkRef.current(1); const star = starOf(id); const tip = tipRef.current(); if (star && tip) spells.current?.bolt(tip, star, 1.3); });
       after(880, () => { setLanding([]); const star = starOf(id); if (star) spells.current?.burst(star, last ? 120 : 60); });
@@ -374,7 +388,7 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
   // ---- Trouble: said once, with its next step ----
   const [online, setOnline] = useState(() => navigator.onLine !== false);
   useEffect(() => { const on = () => setOnline(true); const off = () => setOnline(false); window.addEventListener('online', on); window.addEventListener('offline', off); return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); }; }, []);
-  const troubles = act === 'discovery' || act === 'magic' ? troublesFor({ step, online, probeError, install, download: dl }) : [];
+  const troubles = !easyMode && (act === 'discovery' || act === 'magic') ? troublesFor({ step, online, probeError, install, download: dl }) : [];
   const troubleIds = troubles.map((t) => t.id).join();
   const lastTrouble = useRef('');
   useEffect(() => {
@@ -385,10 +399,11 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
   useEffect(() => { if (notice?.error || task?.kind === 'not_verified') fizzle(); }, [notice, task?.kind]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- Leaving ----
-  const skip = () => { sound.current?.hush(); void api.markSetupComplete(true).catch(() => undefined); onClose(false); };
+  const skip = () => { clearConsent(); sound.current?.hush(); void api.markSetupComplete(true).catch(() => undefined); onClose(false); };
   const closed = useRef(false);
   const close = () => { if (closed.current) return; closed.current = true; onClose(true); };
   const finish = async () => {
+    clearConsent();
     try { await api.markSetupComplete(true); } catch { /* the wizard still closes */ }
     if (!alive.current) return;
     setNotice(null); setAct('handover'); show('leave'); perform('goodbye'); sound.current?.payoff(3, true); setPayoff(null); setLine(null);
@@ -398,12 +413,13 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
     if (act === 'awakening') leaveIntro();
     else if (payoff && act === 'magic') setPayoff(null);
     else if (act === 'handover') close();
+    else if (easy.phase === 'plan') easy.decline();
     else if (step === 'engine' && install?.state === 'proposed') answerInstall(false);
     else skip();
   };
   useDialogFocus(true, panel, { trap: true, onEscape, initial: act === 'awakening' ? introButton : heading });
   // A new page is read from its heading, by eye and by screen reader.
-  const page = `${act}:${step}`;
+  const page = `${act}:${step}${easyMode ? `:${easy.phase}` : ''}`;
   const firstPage = useRef(page);
   useEffect(() => { if (firstPage.current === page) return; firstPage.current = ''; (act === 'awakening' ? introButton.current : heading.current)?.focus({ preventScroll: true }); panel.current?.querySelector('.ub-body')?.scrollTo?.(0, 0); }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -455,8 +471,9 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
           <ol className="ub-path" aria-label="What is set up">
             {marks.map((m) => <li key={m.id} data-star={m.id} className={m.done && !landing.includes(m.id) ? 'done' : questId === m.id || landing.includes(m.id) ? 'casting' : ''}>{questId === m.id && <span className={`ub-ring${quest?.percent === null ? ' turns' : ''}`} style={{ '--p': quest?.percent ?? 0 } as React.CSSProperties} aria-hidden="true" />}<span className="ub-star" aria-hidden="true" /><span>{m.label}<span className="sr-only">{m.done ? ': done' : ': not yet'}</span></span></li>)}
           </ol>
+          {easyMode ? <EasyView easy={easy} heading={heading} onChoose={chooseMyself} onFinish={() => void finish()} /> : <>
           <div className="ub-body" key={step}>
-            <p className="ub-step">Step {idx + 1} of {STEPS.length}: {STEPS[idx].label}</p>
+            {step !== 'pc' && <p className="ub-step">Step {idx + 1} of {STEPS.length}: {STEPS[idx].label}</p>}
             <h1 id="firstrun-title" ref={heading} tabIndex={-1}>{HEADINGS[step].title}</h1>
             <p className="ub-lead">{HEADINGS[step].lead}</p>
             {troubles.map((t) => <div key={t.id} role="alert" className="ub-card warn"><strong>{t.title}</strong><p>{t.next}</p></div>)}
@@ -613,13 +630,22 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
             )}
           </div>
 
-          <div className="ub-nav">
-            {idx > 0 && <button type="button" className="ub-btn" onClick={back}>Back</button>}
-            <span className="grow" />
-            {step !== 'try'
-              ? <button type="button" className={`ub-btn${stepSatisfied(step, r) ? ' primary' : ''}`} disabled={!r || (step === 'pc' && scanning)} onClick={next}>{stepSatisfied(step, r) || !r ? 'Next' : 'Continue without this'}</button>
-              : <button type="button" className="ub-btn primary" disabled={!canFinish(r)} onClick={() => void finish()}>Start using Pandesh</button>}
-          </div>
+          {step === 'pc' ? (
+            <div className="ub-nav ub-big">
+              <button type="button" className="ub-btn link" disabled={!r || scanning} onClick={next}>I’ll choose myself</button>
+              <span className="grow" />
+              <button type="button" className="ub-btn primary" disabled={!r || scanning} onClick={setEverythingUp}>Set everything up for me</button>
+            </div>
+          ) : (
+            <div className="ub-nav">
+              {idx > 0 && <button type="button" className="ub-btn" onClick={back}>Back</button>}
+              <span className="grow" />
+              {step !== 'try'
+                ? <button type="button" className={`ub-btn${stepSatisfied(step, r) ? ' primary' : ''}`} disabled={!r} onClick={next}>{stepSatisfied(step, r) || !r ? 'Next' : 'Continue without this'}</button>
+                : <button type="button" className="ub-btn primary" disabled={!canFinish(r)} onClick={() => void finish()}>Start using Pandesh</button>}
+            </div>
+          )}
+          </>}
         </main>
       )}
       {line && !payoff && act === 'magic' && <p className="ub-line" key={line} aria-hidden="true">“{line}”</p>}

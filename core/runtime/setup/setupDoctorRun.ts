@@ -25,7 +25,8 @@ export async function runSetupDoctor(input: ProbeInput = {}, deps: DoctorDeps = 
     let port = 0; try { port = Number(new URL(e.baseUrl).port) || 0; } catch { /* no port */ }
     return { port, label: e.label, listening: port > 0 && await listening(port), expectedOwner: false };
   }));
-  const tools = await detectTools(deps.detect);
+  // A tool the scan saw (a running ComfyUI, a portable build) is not reported as missing.
+  const tools = (await detectTools(deps.detect)).map((t) => (!t.found && readiness.tools.some((x) => x.id === t.id) ? { ...t, found: true } : t));
   const probe: SetupProbe = {
     readiness, tools, ports: ports.filter((p) => p.port > 0),
     ollamaInstalled: detectToolSync(OLLAMA_SPEC, deps.detect).found,

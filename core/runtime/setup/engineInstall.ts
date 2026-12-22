@@ -31,7 +31,7 @@ export interface InstallStatus {
   startedAt: string | null;
   approvedAt: string | null;
 }
-export interface InstallReply { ok: boolean; reason?: string; status: InstallStatus }
+export interface InstallReply { ok: boolean; reason?: string; status: InstallStatus; /** Refused because the program is already on this PC. */ installed?: boolean }
 
 export type InstallExec = (file: string, args: string[], timeoutMs: number, signal: AbortSignal) => Promise<ExecResult>;
 export interface EngineInstallDeps {
@@ -110,7 +110,7 @@ export class EngineInstall {
     const inst = ENGINE_INSTALLERS.find((e) => e.id === engine);
     const packageId = inst ? PACKAGE_ID[inst.id] : undefined;
     if (!inst || !packageId) return refuse('That is not an engine Pandesh can install.');
-    if (this.installed(engine)) return refuse(`${inst.label} is already on this PC. Open it, then check again.`);
+    if (this.installed(engine)) return { ...refuse(`${inst.label} is already on this PC. Open it, then check again.`), installed: true };
     if (!this.winget()) { this.set({ ...idle(), state: 'failed', cause: 'no_winget', message: CAUSE_TEXT.no_winget }); return refuse(CAUSE_TEXT.no_winget); }
     this.set({ ...idle(), state: 'proposed', card: {
       id: randomUUID(), engine: inst.id, label: inst.label, description: inst.description, packageId, size: inst.size,

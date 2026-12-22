@@ -13,7 +13,9 @@ export interface SetupReadiness {
     gpu: { vendor: string; name: string | null; vramMb: number | null };
     ramTotalMb: number; ramFreeMb: number; diskFreeBytes: number | null; cpuLogicalCores: number; cpuOnly: boolean;
   };
-  engines: Array<{ id: string; label: string; baseUrl: string; reachable: boolean; timedOut: boolean; models: string[]; registered: boolean }>;
+  engines: Array<{ id: string; label: string; baseUrl: string; reachable: boolean; timedOut: boolean; models: string[]; registered: boolean; kind?: string }>;
+  tools?: Array<{ id: string; label: string; state: 'running' | 'installed' }>;
+  installedEngines?: Array<{ id: string; label: string }>;
   usableModels: Array<{ ref: string; engine: string; engineLabel: string; model: string; note?: string }>;
   model: { selected: string | null; usable: boolean; auto: boolean };
   workspace: { folder: string | null; exists: boolean; suggested: string };
@@ -141,8 +143,8 @@ export function findingRows(findings: readonly SetupFinding[]): FindingRow[] {
 export function commandOf(text: string): string { return text.replace(/\s+\(.*$/s, '').replace(/\.$/, '').trim(); }
 
 /** Engines that answer but that Pandesh is not connected to yet: each gets a "Use this engine" button. */
-export function connectableEngines(r: SetupReadiness): Array<{ id: string; label: string; baseUrl: string; models: number }> {
-  return r.engines.filter((e) => e.reachable && !e.registered).map((e) => ({ id: e.id, label: e.label, baseUrl: e.baseUrl, models: e.models.length }));
+export function connectableEngines(r: SetupReadiness): Array<{ id: string; label: string; baseUrl: string; models: number; kind?: string }> {
+  return r.engines.filter((e) => e.reachable && !e.registered).map((e) => ({ id: e.id, label: e.label, baseUrl: e.baseUrl, models: e.models.length, ...(e.kind ? { kind: e.kind } : {}) }));
 }
 
 export interface ConnectResult { connected: boolean; changed: boolean; restartNeeded: boolean; reason?: string }

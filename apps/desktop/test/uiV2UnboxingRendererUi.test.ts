@@ -105,7 +105,7 @@ describe('act 1: the awakening', () => {
     expect(screen.getByRole('button', { name: 'Let’s begin' })).toBeTruthy();
     expect(screen.queryByLabelText(/Effects/)).toBeNull();
     await press('Let’s begin'); await pass(10);
-    expect(document.querySelectorAll('.ub-scan .in')).toHaveLength(5);
+    expect(document.querySelectorAll('.ub-scan .in')).toHaveLength(6);
   });
 });
 
@@ -114,11 +114,11 @@ describe('act 2: the discovery', () => {
     let answer!: () => void; probe = () => new Promise((r) => { answer = r; });
     await open(); await press('Skip intro'); await pass(20_000);
     expect(document.querySelectorAll('.ub-scan .in')).toHaveLength(0);
-    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Set everything up for me' }) as HTMLButtonElement).disabled).toBe(true);
     answer(); await pass(0); expect(document.querySelectorAll('.ub-scan .in')).toHaveLength(1);
-    expect(said()).toContain('Test GPU'); expect(said()).toContain('None answered');
+    expect(said()).toContain('Test GPU'); expect(said()).toContain('None yet');
     await pass(3000);
-    expect([...document.querySelectorAll('.ub-scan .in strong')].map((e) => e.textContent)).toEqual(['Test GPU', '32 GB', '8 threads', '100 GB', 'None answered']);
+    expect([...document.querySelectorAll('.ub-scan .in strong')].map((e) => e.textContent)).toEqual(['Test GPU', '32 GB', '8 things at once', '100 GB', 'None yet', 'None yet']);
     expect(document.activeElement?.tagName).toBe('H1');
   });
   it('no graphics card is said kindly, with what it means', async () => {
@@ -130,7 +130,7 @@ describe('act 2: the discovery', () => {
     await open(); await press('Skip intro'); await pass(2000);
     expect(screen.getByRole('alert').textContent).toContain('Core is away'); expect(document.querySelectorAll('.ub-scan .in')).toHaveLength(0);
     probe = async () => undefined; await press('Scan again'); await pass(3000);
-    expect(screen.queryByRole('alert')).toBeNull(); expect(document.querySelectorAll('.ub-scan .in')).toHaveLength(5);
+    expect(screen.queryByRole('alert')).toBeNull(); expect(document.querySelectorAll('.ub-scan .in')).toHaveLength(6);
   });
 });
 
@@ -176,7 +176,7 @@ describe('act 3: the magic', () => {
   });
   it('what this PC already had is lit without a spell', async () => {
     pc = { ...pc, engine: true, models: ['m'], selected: 'm' };
-    await open(); await press('Skip intro'); await pass(3000); await press('Next');
+    await open(); await press('Skip intro'); await pass(3000); await press('I’ll choose myself');
     expect(lit()).toEqual(['Engine', 'Model']); expect(cast()).toBe(false);
     await press('Next'); expect(screen.getByText(/Step 4 of 6/)).toBeTruthy(); // the starter download is passed over
     await press('Use Documents\\Pandesh'); expect(does('begin')).toBe(true); await pass(3000); expect(lit()).toEqual(['Engine', 'Model', 'Folder']); expect(cast()).toBe(true);
