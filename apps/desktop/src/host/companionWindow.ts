@@ -5,15 +5,15 @@
  * - Clicks on the transparent space pass through to the desktop: the window ignores the mouse, and its page asks the
  *   host to take the mouse only while the pointer is over the panda itself or over the open panel.
  * - Dragging the panda moves the window; dropping pins it there (companion.json, kept across restarts).
- * - Life on the whole desktop (on by default, host/companionLife.ts): while Pandesh is not busy he walks, runs or climbs
- *   anywhere on his display and does one activity after another from every clip of his model. Off: the older short walks
+ * - Life on the whole desktop (on by default, host/companionLife.ts): while Pandesh is not busy he walks, runs, climbs or
+ *   flies anywhere on his display and does one activity after another from every clip of his model. Off: the older short walks
  *   beside the pin (off by default) and back.
  * - It is a window of the same app: the same preload, its own entry document, and every IPC call passes the same sender
  *   check (main.ts registers it per window).
  */
 import { BrowserWindow, Menu, screen } from 'electron';
 import { clampPin, companionLayout, defaultPin, pandaSizeScale, roamTarget, workAreaFor, type CompanionLayout, type PandaSize, type Point } from './companionLayout';
-import { GAIT_PX_PER_S, LIFE_RECENT, planLife, type Gait, type LifeStep } from './companionLife';
+import { GAIT_PX_PER_S, LIFE_RECENT, planLife, wayPoint, type Gait, type LifeStep } from './companionLife';
 import { readCompanionSettings, writeCompanionSettings, type CompanionSettings } from './companionStore';
 import { focusReason, IDLE_FOCUS_STATE, type FocusState } from './companionFocus';
 
@@ -457,10 +457,11 @@ export class DesktopCompanion {
     this.gait = gait;
     this.direction = Math.abs(dx) < 2 ? (this.direction || 1) : dx < 0 ? -1 : 1;
     const started = Date.now();
+    const top = workAreaFor(from, screen.getAllDisplays().map((d) => d.workArea)).y;
     const duration = (dist / GAIT_PX_PER_S[gait]) * 1000;
     this.walkTimer = setInterval(() => {
       const t = Math.min(1, (Date.now() - started) / duration);
-      this.at = { x: Math.round(from.x + dx * t), y: Math.round(from.y + dy * t) };
+      this.at = wayPoint(from, target, t, gait, top);
       const win = this.window();
       if (!win) { this.stopWalk(); return; }
       const l = this.layout();

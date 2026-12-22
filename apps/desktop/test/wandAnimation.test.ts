@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SUCCESS_CLIPS, WAND_CLIP_SECONDS, settledOutcome, wandOutcomeCue, wandPlan } from '../renderer-v2/src/avatar/companionModel';
+import { SUCCESS_CLIPS, WAND_CLIP_SECONDS, settledOutcome, wandCueMs, wandOutcomeCue, wandPlan } from '../renderer-v2/src/avatar/companionModel';
 import { LIFE_CLIP_SECONDS, WAND_CLIPS } from '../src/host/companionLife';
 import { createWand } from '../src/host/wandCapture';
 
@@ -10,11 +10,17 @@ describe('Magic Wand animation mapping', () => {
   it('wand model: raise, then cast and put away, and a fizzle on failure', () => {
     expect(wandPlan('wand_start', NEW)).toEqual(['wand_raise']);
     expect(wandPlan('wand', NEW)).toEqual(['wand_cast', 'wand_return']);
+    expect(wandPlan('wand_start', [...NEW, 'wand_hold'])).toEqual(['wand_raise', 'wand_hold']); // kept up until the capture is done
     expect(wandPlan('wand_fail', NEW)).toEqual(['wand_fail']);
   });
   it('an older model falls back to the single cast, and nothing for the raise', () => {
     expect(wandPlan('wand_start', OLD)).toEqual([]);
     expect(wandPlan('wand', OLD)).toEqual(['cast_a_spell']);
+  });
+  it('a cue with nothing to play gives the full frame rate back at once; one with clips always ends', () => {
+    expect(wandCueMs(wandPlan('wand_start', OLD))).toBe(0); // no wand clips: wand, then wand_start within 4 s
+    expect(wandCueMs(wandPlan('wand', OLD))).toBe(4000);
+    expect(wandCueMs(['wand_cast', 'wand_return', 'wand_fail'])).toBe(1400 + 1200 + 2100 + 500);
   });
   it('a failure never plays a success clip, with or without the wand clips', () => {
     for (const have of [NEW, OLD, ['idle', 'cheer', 'cast_a_spell'], ['idle', 'wait']]) {
@@ -36,7 +42,7 @@ describe('Magic Wand animation mapping', () => {
   });
   it('the host and the page agree on the clips and their durations', () => {
     for (const [n, s] of Object.entries(WAND_CLIP_SECONDS)) { expect(LIFE_CLIP_SECONDS[n]).toBe(s); expect(WAND_CLIPS.has(n)).toBe(true); }
-    expect(WAND_CLIPS.size).toBe(4);
+    expect(WAND_CLIPS.size).toBe(5);
   });
   it('the host raises on a press, casts on success, and fizzles when nothing is captured; never both', async () => {
     const run = async (ok: boolean) => {

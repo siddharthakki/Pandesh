@@ -12,6 +12,25 @@ export const MAX_3D_CAPSULES = 3;
 /** Frame cap while the panda moves, and while it only idles. */
 export const CAPSULE_3D_FPS = 15;
 export const CAPSULE_3D_IDLE_FPS = 8;
+/** While a specialist makes his own move (a trail at 15 fps would be a dotted line). */
+export const CAPSULE_3D_MOVE_FPS = 30;
+/** One signature move lasts about this long. */
+export const SIGNATURE_MS = 3_800;
+/** The waits after the first and the second move of a task; after the third he only works (owner: never the same animation over and over). */
+const SIGNATURE_GAPS_MS: readonly number[] = [45_000, 150_000];
+export const MAX_SIGNATURES = SIGNATURE_GAPS_MS.length + 1;
+/** How often he made his move for this task, and from when the next one may come (Infinity = no more). */
+export interface SignatureState { played: number; nextAt: number }
+export const FRESH_SIGNATURE: SignatureState = { played: 0, nextAt: 0 };
+/** The count belongs to one task: waiting for the owner or being out of sight keeps it, only the end of the work clears it. */
+export const signatureFor = (s: SignatureState, kind: CapsuleStateKind): SignatureState => (kind === 'working' || kind === 'needs' ? s : FRESH_SIGNATURE);
+/** Milliseconds until the next move (0 = now), or null when there is none left. */
+export const signatureWait = (s: SignatureState, now: number): number | null => (s.played >= MAX_SIGNATURES || !Number.isFinite(s.nextAt) ? null : Math.max(0, s.nextAt - now));
+/** After a move made at `now`: the next gap is longer than the last, and up to a fifth shorter or longer than planned. */
+export function signaturePlayed(s: SignatureState, now: number, random: () => number = Math.random): SignatureState {
+  const gap = SIGNATURE_GAPS_MS[s.played];
+  return { played: s.played + 1, nextAt: gap === undefined ? Infinity : now + Math.round(gap * (0.8 + random() * 0.4)) };
+}
 /** Textures are drawn down to this on load (smaller than the companion's 1024: the header face is ~56 px). */
 export const CAPSULE_3D_TEXTURE = 512;
 export const LEASE_KEY = 'pandesh.capsule3d.leases';
@@ -75,7 +94,8 @@ export function capsuleClipPlan(kind: CapsuleStateKind, justFinished = false): C
 export const justCompleted = (prev: CapsuleStateKind | null, next: CapsuleStateKind): boolean => next === 'done' && (prev === 'working' || prev === 'needs');
 
 /** Frames per second: none while the window is hidden or the canvas is out of view. */
-export function capsule3dFps(o: { hidden: boolean; offscreen: boolean; kind: CapsuleStateKind }): number {
+export function capsule3dFps(o: { hidden: boolean; offscreen: boolean; kind: CapsuleStateKind; moving?: boolean }): number {
   if (o.hidden || o.offscreen) return 0;
+  if (o.moving) return CAPSULE_3D_MOVE_FPS;
   return o.kind === 'working' || o.kind === 'needs' ? CAPSULE_3D_FPS : CAPSULE_3D_IDLE_FPS;
 }
