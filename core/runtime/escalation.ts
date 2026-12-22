@@ -357,7 +357,7 @@ export const PLAN_ONLY_BLOCK = 'this chat is in Plan Only mode, where nothing is
 
 export function permissionBlockOf(db: CoreDatabase, attemptId: string): string | null {
   const events = db.all<{ eventType: string; metadata: string }>(
-    "SELECT eventType, metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType IN ('agent_scope_refused','file_write_refused','file_move_refused','app_open_refused','permission_mode_blocked','permission_block_reported') ORDER BY sequence DESC LIMIT 40", [attemptId]);
+    "SELECT eventType, metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType IN ('agent_scope_refused','file_write_refused','file_move_refused','app_open_refused','permission_mode_blocked','permission_block_reported','capability_card_not_approved') ORDER BY sequence DESC LIMIT 40", [attemptId]);
   for (const e of events) {
     let reason = '';
     try {

@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import { openDatabase, type CoreDatabase } from '../db/connection';
 import { runMigrations } from '../db/migrations';
 import { evaluateTurnOutcome, judgeTurn, type CallVerification, type TurnToolCall } from '../runtime/turnOutcome';
-import { classifyRequestKind, requestNeeds } from '../runtime/makeIntent';
+import { classifyRequestKind, onlyOpensAWebPage, requestNeeds } from '../runtime/makeIntent';
 import { conditionalMutationDirective } from '../domain/actionIntent';
 import { leadStatusLine } from '../runtime/actionClaims';
 import { coversRequest, reminderObjective, reminderSubject, verifyMemoryWrite, verifyReminder } from '../runtime/callVerifiers';
@@ -423,4 +423,25 @@ describe('read-back verifiers (D)', () => {
     const right = verifyReminder(db, r.id, { title: r.title, dueAt: r.dueAt }, reminderObjective('Remind me tomorrow at 10:00 to call the dentist', now, tz), reminderSubject('Remind me tomorrow at 10:00 to call the dentist'));
     expect(right).toMatchObject({ ok: true, coversObjective: true });
   });
+});
+
+describe('a request that only wants a web page opened', () => {
+  it.each([
+    'Open the Wikipedia page about bamboo in your browser and tell me its first sentence.',
+    'Open https://example.com',
+    'open example.com and read it to me',
+    'Open the BBC website and tell me the top story',
+  ])('is done once the page is open: %s', (text) => { expect(onlyOpensAWebPage(text)).toBe(true); });
+  it.each([
+    'Open the page and download the PDF',
+    'Open the site and save the prices to prices.csv',
+    'Open google.com, then book me a table',
+    'Open the website and send the form',
+    'Open the site and remind me at 5 to read it',
+    'Open an issue on the GitHub page',
+    'Open Notepad',
+    'Open my project folder',
+    'Create a web page and open it in the browser',
+    'What is on the BBC page?',
+  ])('needs more, or is something else: %s', (text) => { expect(onlyOpensAWebPage(text)).toBe(false); });
 });

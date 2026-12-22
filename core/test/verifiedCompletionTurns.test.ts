@@ -13,6 +13,8 @@ import { EventBroadcaster } from '../ws/broadcaster';
 import { appendMessage, createConversation } from '../domain/conversations';
 import { createRequest } from '../domain/requests';
 import { createAttempt } from '../domain/attempts';
+import { createApproval } from '../domain/approvals';
+import { permissionBlockOf } from '../runtime/escalation';
 import { acquireFence } from '../domain/fence';
 import { setMemoryLearningPolicy } from '../domain/memoryLearning';
 import { resolveTimeExpression, hostTimeZone } from '../domain/timeResolution';
@@ -52,13 +54,13 @@ describe('verified completion: whole turns', () => {
   });
   afterEach(() => { try { db.close(); } catch {} fs.rmSync(dir, { recursive: true, force: true }); });
 
-  async function turn(message: string, memory?: (conversationId: string, attemptId: string) => PiMemoryBridge | undefined) {
+  async function turn(message: string, memory?: (conversationId: string, attemptId: string) => PiMemoryBridge | undefined, capabilities?: unknown) {
     const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' });
     appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' });
     const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: message, requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: `turn_${Math.random()}` });
     const att = createAttempt(db, { requestId: req.id, kind: 'baat_kar', actor: 'client:desktop' });
     const fence = acquireFence(db, att.id, { owner: 'test', actor: 'test' });
-    const result = await new Engine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model', ...(memory ? { memory: memory(conv.id, att.id) } : {}) } as never);
+    const result = await new Engine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model', ...(memory ? { memory: memory(conv.id, att.id) } : {}), ...(capabilities ? { capabilities } : {}) } as never);
     const events = db.all<{ eventType: string; metadata: string }>('SELECT eventType, metadata FROM runtime_events WHERE entityId = ? ORDER BY sequence', [att.id]);
     const meta = (type: string) => events.filter((e) => e.eventType === type).map((e) => JSON.parse(e.metadata) as Record<string, any>);
     const outcome = meta('final_verification_recorded').pop() ?? {};
@@ -173,5 +175,46 @@ describe('verified completion: whole turns', () => {
     const row = db.get<{ displayValue: string; state: string }>("SELECT displayValue, state FROM memory_facts WHERE state = 'active'");
     expect(row?.displayValue).toMatch(/dentist is Dr Rao/i);
     expect(t.outcome).toMatchObject({ state: 'verified', passed: true });
+  });
+
+  // Live 2026-12-22: the page was open and the answer right, but the turn counted as "nothing was built" and went to two more models.
+  const browser = (status: 'succeeded' | 'failed') => ({
+    brief: '',
+    definitions: [{ name: 'browser_open_site', description: 'Open a web page', parameters: { type: 'object', properties: { url: { type: 'string' } } }, consequential: false, capabilityId: 'browser' }],
+    dispatch: async () => ({ outcome: 'executed', attemptId: 'x', toolInvocation: { id: 't1', status, evidence: { output: status === 'succeeded' ? 'Bamboo - Wikipedia. Bamboos are a diverse group of mostly evergreen perennial flowering plants.' : 'The page did not load.' } } }),
+  });
+  const openThenSay = (text: string) => (call: ScriptedModelCall): ScriptedReply => afterToolResult(call) ? { text } : { tool: { name: 'browser_open_site', args: { url: 'https://en.wikipedia.org/wiki/Bamboo' } } };
+  const OPEN = 'Open the Wikipedia page about bamboo in your browser and tell me its first sentence.';
+
+  it('a page opened as asked is done: no NOT DONE, no second model', async () => {
+    script = openThenSay('The first sentence is: Bamboos are a diverse group of mostly evergreen perennial flowering plants.');
+    const t = await turn(OPEN, undefined, browser('succeeded'));
+    expect(t.meta('turn_unfinished')).toEqual([]);
+    expect(t.outcome).toMatchObject({ state: 'answered' });
+    expect(t.reply).not.toMatch(/NOT DONE|nothing was built/i);
+  });
+
+  it('a page that did not open is still not done, and so is a request that wants more than the page', async () => {
+    script = openThenSay('Bamboo is a plant.');
+    const failed = await turn(OPEN, undefined, browser('failed'));
+    expect(failed.outcome.state).not.toBe('answered');
+    const more = await turn('Open the Wikipedia page about bamboo and save its first sentence to bamboo.txt.', undefined, browser('succeeded'));
+    expect(more.outcome.state).not.toBe('answered');
+    expect(more.meta('turn_unfinished')[0]).toMatchObject({ reason: 'nothing_built' });
+  });
+
+  // Live 2026-12-22: "Don't allow" on a page card was read as a weak model; a second model took over and asked for the same page again.
+  it('a declined page card is the end of it: the refusal is on the turn, so no other model is tried', async () => {
+    script = openThenSay('The page was not opened.');
+    const bridge = { ...browser('succeeded'), dispatch: async () => {
+      const own = createRequest(db, { clientId: 'desktop', currentMessage: 'capability record', requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: {}, correlationId: 'capability' } as never);
+      const record = createAttempt(db, { requestId: own.id, kind: 'baat_kar', actor: 'test' });
+      return { outcome: 'approval_required', attemptId: record.id, approval: createApproval(db, { attemptId: record.id, kind: 'mutation', summary: { toolName: 'browser_open_site' }, actor: 'test', initialResolution: 'rejected', resolvedBy: 'user' }) };
+    } };
+    const t = await turn(OPEN, undefined, bridge);
+    expect(t.meta('capability_card_not_approved')[0]).toMatchObject({ reason: 'declined' });
+    expect(t.meta('announced_step_continued')).toEqual([]);
+    expect(permissionBlockOf(db, t.attemptId)).toBe('you declined the approval');
+    expect(t.outcome.state).not.toBe('answered');
   });
 });

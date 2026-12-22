@@ -150,7 +150,7 @@ Only files in your workspace or a site running on this computer can be opened th
   }
   if (action.toolName === 'operate_browser_send') {
     const steps = Array.isArray(args.steps) ? (args.steps as Array<Record<string, unknown>>).map((s, i) => `${i + 1}. ${String(s.action ?? '')} ${firstString(s.name, s.url, s.ref) ?? ''}${firstString(s.text) ? ` ${JSON.stringify(String(s.text).slice(0, 120))}` : ''}`) : [];
-    return bound(`${firstString(args.summary) ?? 'Pandesh will act on this site in your Chrome.'}\n\nIn Pandesh's Chrome tab, step by step:\n${steps.join('\n')}`);
+    return bound(`${firstString(args.summary) ?? 'Pandesh will act on this site in your Chrome.'}\n\nIn Pandesh's Chrome tab${firstString(args.site) ? ` on ${firstString(args.site)}` : ''}, step by step:\n${steps.join('\n')}`);
   }
   if (action.toolName === 'operate_send') {
     const app = firstString(args.app) ?? 'the app';

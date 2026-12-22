@@ -53,9 +53,10 @@ import { isCredentialFilePath } from '../platform/credentialStore';
 import { confinedLauncherForUse, prepareConfinedFolder } from '../runtime/confinedRunner';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import type { ExecutionGrant } from '../security/types';
-import { decidePermission, recordPermissionDecision, sameAuthority, STANDING_AUTHORIZATION_ACTOR } from './permissionModes';
+import { publicWebReadsOpen, decidePermission, recordPermissionDecision, sameAuthority, STANDING_AUTHORIZATION_ACTOR } from './permissionModes';
 import { agentScopeForAttempt, allowedMemoryScopes, checkEgress, checkMemoryArguments, checkPathArguments, getAgentDefinition, isToolAllowed, recordScopeRefusal } from './agents';
 import { MEMORY_SCOPE_FILTER_ARG } from './memory';
+import { webStepsNeedPerson, type PublicWebFacts } from './publicWebRead';
 import { getMemoryLearningPolicy, mayLearnWithoutCard } from './memoryLearning';
 import { parseBaselineIdentity, type WriteBaselineIdentity, type WriteProposalPresentation } from '../runtime/writeProposal';
 import {
@@ -451,6 +452,8 @@ export interface DispatchCapabilityInput {
   /** Core-owned: the turn runs on a LOCAL model. Owner 2026-12-18/19: then reading an ordinary file anywhere on the PC
    * (wholePcRead.ts) asks no card. A cloud turn never sets it. HTTP callers never supply it. */
   localModelTurn?: boolean;
+  /** Core-owned facts for reading the public web without a card (publicWebRead.ts). HTTP callers never supply it. */
+  publicWeb?: PublicWebFacts | null;
   /**
    * Core-computed, proposal-time identity for a consequential mutation (today:
    * `write_file` — see `core/runtime/writeProposal.ts`). Set only by Core's own
@@ -771,6 +774,7 @@ async function executeAndRecord(
       commandPolicy: policyEnvelope,
       securityGrant,
       ...(confinedFolder ? { confinedFolder } : {}),
+      ...(input.publicWeb && publicWebReadsOpen(input.localModelTurn) ? { publicWebReads: true } : {}),
     });
   } finally {
     if (activeExecutions.get(attemptId) === controller) activeExecutions.delete(attemptId);
@@ -911,7 +915,9 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   // Reading one document inside the folder the user selected is like read_file there: no card (acceptance 507, 129).
   // Owner 2026-12-19 ("reads never ask"): on a local-model turn, reading an ordinary file anywhere on the PC is the same.
   const readTargetPath = classification.risk !== 'read_only' ? registry.readTarget(input.toolName, input.arguments) : null;
-  const risk = classification.risk !== 'read_only' && (readsInsideWorkspace(readTargetPath, envelope.workspaceRoot) || readsAnywhereLocally(readTargetPath, input.localModelTurn === true)) ? 'read_only' : classification.risk;
+  // A site opened without a card has nobody's OK for saving a file from it or typing something private there.
+  const webAsks = classification.risk === 'read_only' && Boolean(input.publicWeb) && publicWebReadsOpen(input.localModelTurn) && webStepsNeedPerson(input.toolName, input.arguments, input.publicWeb!);
+  const risk = webAsks ? 'consequential' : classification.risk !== 'read_only' && (readsInsideWorkspace(readTargetPath, envelope.workspaceRoot) || readsAnywhereLocally(readTargetPath, input.localModelTurn === true)) ? 'read_only' : classification.risk;
   const policy = evaluateInputPolicy(input, envelope);
   const redacted = registry.redactArguments(input.toolName, input.arguments);
   const { projected, projectedAny } = projectApprovalArguments(input.toolName, redacted);
@@ -972,6 +978,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     mutating: risk !== 'read_only',
     workspaceRoot: envelope.workspaceRoot,
     localModelTurn: input.localModelTurn === true,
+    publicWeb: input.publicWeb ?? null,
   };
   let permission = decidePermission(db, permissionInput);
   if (permission.decision === 'deny') {

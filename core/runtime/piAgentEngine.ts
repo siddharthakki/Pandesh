@@ -61,6 +61,10 @@ export function setMissionHandoffFacts(attemptId: string, facts: { text: string;
   if (facts.text) HANDOFF_FACTS.set(attemptId, facts.text);
   if (facts.privateTexts.length) HANDOFF_PRIVATE_FACTS.set(attemptId, facts.privateTexts);
 }
+/** Chat tools whose card may be skipped for a public web read (publicWebRead.ts). */
+const WEB_READ_CARDS: ReadonlySet<string> = new Set(['web_research', 'governed_research', 'agent_reach']);
+/** Full Access and public web reads judge every search by itself: one yes is never a yes for the next. */
+const judgedOneByOne = (category: string | undefined): boolean => category === 'full_access' || category === PUBLIC_WEB_CATEGORY;
 /** Delegating attempt id -> what each delegated agent actually did (recorded tool calls); Core states the result in the final reply. */
 const DELEGATION_LEDGERS = new Map<string, Array<{ name: string; ledger: EvidenceLedger; requiresEvidence: boolean }>>();
 /** Tools whose arguments are the assistant's own output: never evidence for the values in that output (F13f). */
@@ -162,6 +166,8 @@ import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } 
 import { fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
 import { getAttemptContext } from '../domain/attemptContext';
 import { modelLeavesThisPc } from '../domain/fullAccess';
+import { PUBLIC_WEB_CATEGORY } from '../domain/publicWebRead';
+import { publicWebFacts } from './turnWebFacts';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
 import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
 import { GOOGLE_SETUP_STEPS, GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
@@ -208,7 +214,7 @@ import { isApprovedLocalModel } from '../shared/approvedModels';
 import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, LOCAL_ENGINE_REASONING_EFFORT, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { toolsWithheldForOwnData } from './chatToolSelection';
-import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
+import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { effectiveContextOf, noteActiveModel, noteLoadedByPandesh, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -1185,6 +1191,8 @@ export function isWebOrBrowserTask(message: string, calls: Array<{ tool: string 
     || calls.some((t) => /^(?:browser_|web_research|governed_research|inspect_page)/.test(t.tool));
 }
 
+/** Tools that open the page a request names. */
+const OPENS_A_PAGE_TOOL = /^(?:browser_open_site|browser_goto|operate_browser_open)$/;
 /** Browser steps that stay inside the page: nothing is sent anywhere (browser_submit is the step that sends). */
 export const IN_PAGE_BROWSER_STEP = /^browser_(?:fill|click|scroll|stop|decline_cookies)$/;
 // Build 326 (audit A4): the shared bookkeeping predicate is part of "lookup only" (find_skill, read_skill, capability_explain,
@@ -2540,6 +2548,7 @@ export class PiAgentEngine implements EngineAdapter {
         mutating: !READ_ONLY_CONSENT_TOOLS.has(toolName),
         workspaceRoot: selectedWorkspace || null,
         localModelTurn: turnIsLocal(),
+        publicWeb: WEB_READ_CARDS.has(toolName) ? publicWebFacts(db, { conversationId: conversationId || null, attemptId, currentMessage: ctx.currentMessage ?? requestText }) : null,
         ...(opts.withoutConfinement ? { confinedRunner: false } : {}),
       });
       let permission = decide();
@@ -3894,7 +3903,7 @@ export class PiAgentEngine implements EngineAdapter {
                 });
                 if (decision.outcome === 'rejected') webResearchDeclined = true;
                 if (decision.outcome !== 'approved') return { approved: false, message: describeUnansweredApproval(decision) };
-                if (decision.category !== 'full_access') webResearchApproved = true; // Full Access judges every search by itself
+                if (!judgedOneByOne(decision.category)) webResearchApproved = true;
                 return { approved: true };
               },
             }, goal.id, { refreshOffers: args.refreshOffers === true });
@@ -4352,7 +4361,7 @@ export class PiAgentEngine implements EngineAdapter {
               // Say exactly what happened. Only a recorded decision is a refusal.
               return { content: [{ type: 'text', text: describeUnansweredApproval(decision) }], isError: true };
             }
-            if (decision.category !== 'full_access') webResearchApproved = true; // Full Access judges every search by itself
+            if (!judgedOneByOne(decision.category)) webResearchApproved = true;
           }
           const result = await runWebResearch(query);
           if (result.status !== 'succeeded') {
@@ -4419,7 +4428,7 @@ export class PiAgentEngine implements EngineAdapter {
             });
             if (decision.outcome === 'rejected') agentReachDeclined = true;
             if (decision.outcome !== 'approved') return { content: [{ type: 'text', text: describeUnansweredApproval(decision) }], isError: true };
-            agentReachApproved = true;
+            if (!judgedOneByOne(decision.category)) agentReachApproved = true;
           }
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'agent_reach_started', { channel: call.channel, action: call.action, targetChars: call.target.length }, actor);
           const result = await runAgentReach(agentReachConfig, call);
@@ -6171,6 +6180,11 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           }
         });
       } catch {}
+      // The card of a capability (browser, Gmail, calendar ...) hangs on that capability's own record, not on this attempt, so
+      // permissionBlockOf could not see the answer: a declined page was tried again by another model, which asked again (live 2026-12-22).
+      if (current.status === 'rejected' || current.status === 'expired') {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'capability_card_not_approved', { approvalId, reason: current.status === 'rejected' ? 'declined' : 'no answer' }, actor);
+      }
       // Only a recorded decision is a refusal; anything else (no answer, retired) is not.
       return current.status === 'approved' ? 'approved' : current.status === 'rejected' ? 'rejected' : current.status === 'superseded' ? 'superseded' : signal?.aborted ? 'stopped' : 'timeout';
     }
@@ -9628,6 +9642,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Verified completion (Rule J/K): is this a request to DO something, and what does it need done? Unclear → answer.
     const kindOptions = { memorySave: isMemorySaveIntent(requestText), isConditional: (clause: string) => conditionalMutationDirective(clause) !== null };
     const requestKind: 'action' | 'answer' = readOnlySpecialist ? 'answer' : classifyRequestKind(requestText, kindOptions);
+    // The page the request asked for is open: that request is carried out, although opening one is otherwise only a lookup.
+    const pageOpenedAsAsked = (): boolean => onlyOpensAWebPage(requestText) && toolCallsRecorded.some((t) => OPENS_A_PAGE_TOOL.test(t.tool)
+      && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError);
     const requestNeedList = readOnlySpecialist ? [] : requestNeeds(requestText, kindOptions);
     // Set where the reply is judged for escalation, below; read when the turn's outcome is decided.
     let replyAsksOrDeclines = false;
@@ -9661,8 +9678,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // asks nor declines, gets the same single continuation. Any acting call (even a failed one) rules it out: Core never
       // asks for a consequential operation to be repeated.
       const adviceInsteadOfAction = !announcesNextStep && !endsOnColon && !startsWithoutWork && !startsWithNoToolCall
-        && requestKind === 'action' && !toolCallsRecorded.some((t) => isConsequentialTool(t.tool) || !LOOKUP_ONLY_TOOL.test(t.tool))
-        && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !coreRefusedSecret && !hasActiveWorker(db, conversationId, attemptId);
+        && requestKind === 'action' && !pageOpenedAsAsked() && !toolCallsRecorded.some((t) => isConsequentialTool(t.tool) || !LOOKUP_ONLY_TOOL.test(t.tool))
+        && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !coreRefusedSecret && !hasActiveWorker(db, conversationId, attemptId)
+        && !permissionBlockOf(db, attemptId); // "Don't allow" is an answer: the model is never told to call the tool again
       if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : startsWithNoToolCall ? 'said_work_is_starting_without_a_tool_call' : startsWithoutWork ? 'said_work_is_starting' : 'advice_instead_of_action' }, actor);
         try {
@@ -10080,6 +10098,7 @@ ${screenCorrection}`;
       // Anything that acted counts (a file written, a reminder set, a draft made); looking things up does not. Owner
       // report 2026-11-12: two web searches and a screen switch were the whole "build it" turn.
       const LOOKUP_ONLY = LOOKUP_ONLY_TOOL;
+      const buildWanted = asksToBuildOutsideChat && !pageOpenedAsAsked();
       // A call that returned an error result produced nothing (M0 F03: pc_organize_scan failed twice, the turn ended with
       // "completed" and an attempt that never moved a file).
       const producedSomething = (predecessorChain(db, attemptId).length > 0 && Number(db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM tool_invocations WHERE toolName = 'write_file' AND status = 'succeeded' AND attemptId IN (${predecessorChain(db, attemptId).map(() => '?').join(',')})`, predecessorChain(db, attemptId))?.n ?? 0) > 0) /* a resumed task: what the interrupted attempts already wrote counts */ || toolCallsRecorded.some((t) => t.status === 'completed' && !LOOKUP_ONLY.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
@@ -10091,17 +10110,17 @@ ${screenCorrection}`;
       // Build 309 (output contract): when the request asks for text in the reply (a draft, a translation, a message to
       // send yourself), the reply IS that text; "I will make it work" in a drafted email is the person's words to someone
       // else, not Pandesh promising background work (master suite v2 MS-18-02). Operational turns are audited as before.
-      const correction = chatTextOnlyRequest && !asksToBuildOutsideChat ? null : auditPromises(finalReply, {
+      const correction = chatTextOnlyRequest && !buildWanted ? null : auditPromises(finalReply, {
         activeWorker: hasActiveWorker(db, conversationId, attemptId),
         canNotify: capability.canNotify,
         notifyStatement: capability.statement,
-        nothingMade: (asksToBuildOutsideChat || stillInProgress) && !producedSomething,
+        nothingMade: (buildWanted || stillInProgress) && !producedSomething,
       });
       if (correction) finalReply += "\n\n" + correction;
       // Nothing was done because a permission stopped it: Core states the real reason and the remedy itself. The
       // model's own explanation told the user to "switch to Auto" for a read-only folder (live, 2026-11-24), and an
       // earlier build ended such a turn blaming graphics memory.
-      if (asksToBuildOutsideChat && !producedSomething && !signal?.aborted) {
+      if (buildWanted && !producedSomething && !signal?.aborted) {
         try {
           // A recorded refusal, or the turn's own frozen state when the model did not even try the tool: in a read-only
           // folder (or Plan Only) a requested file that does not exist is missing because of that, whatever the model
@@ -10135,13 +10154,13 @@ ${screenCorrection}`;
       if (scopeBlocked) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_blocked', { reason: 'scope', model: selectedModel }, actor);
       const unfinishedReason = scopeBlocked || signal?.aborted || asksUser || declinesOrWaits || toolCallAsTextRefused || hasActiveWorker(db, conversationId, attemptId) ? null
         : isUnanswered ? 'no_reply'
-          : asksToBuildOutsideChat && !isQuestion && !producedSomething ? 'nothing_built'
+          : buildWanted && !isQuestion && !producedSomething ? 'nothing_built'
             // The model's own record says the task is in progress and nothing acted: it is not finished, however the
             // request was worded. A cut-off reply with nothing done is unfinished too.
             : stillInProgress && !isQuestion && !producedSomething ? 'nothing_built'
               : replyCutOff && !producedSomething ? 'reply_cut_off'
                 // Build 252: a build answered with a stand-in (stub/simulation, or a producing tool said it could not) goes to a stronger model.
-                : asksToBuildOutsideChat && !isQuestion && producedSomething && builtStandIn({ reply: finalReply, calls: toolCallsRecorded, isLookup: (t) => LOOKUP_ONLY.test(t) }) ? 'built_incomplete'
+                : buildWanted && !isQuestion && producedSomething && builtStandIn({ reply: finalReply, calls: toolCallsRecorded, isLookup: (t) => LOOKUP_ONLY.test(t) }) ? 'built_incomplete'
                   // Build 255: Pandesh ran the page or game it built and it still fails (or no behaviour was checked).
                   : !isQuestion && producedSomething && webBuildUnverified ? 'built_incomplete'
                   // Real-site test 2026-12-03: a task the reply itself says was not done is unfinished, so a stronger model gets one try.
@@ -10154,7 +10173,7 @@ ${screenCorrection}`;
         const ran = toolCallsRecorded.filter((t) => t.status === 'completed' && !/^(?:update_task_outcome|update_plan|request_tools)$/.test(t.tool)).map((t) => t.tool);
         const lastCall = modelCalls[modelCalls.length - 1];
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unfinished', { reason: unfinishedReason, model: selectedModel, toolsRun: ran, ...(lastCall?.finishReason ? { lastFinishReason: lastCall.finishReason } : {}), ...(lastCallThoughtOutOfBudget() ? { cause: 'reasoning_used_output_budget' } : {}) }, actor);
-      } else if (!signal?.aborted && asksUser && asksToBuildOutsideChat && !isQuestion && !producedSomething) {
+      } else if (!signal?.aborted && asksUser && buildWanted && !isQuestion && !producedSomething) {
         // The reply asks the user something ("try again?") but the work the request named was not done because a tool it needed
         // failed (M0 E01: Image Studio down, status 'completed'). Not a model failure, so no escalation (a stronger model would
         // not help), but the task is BLOCKED, not complete. The reason is the tool's own error, from the ledger.
@@ -10567,7 +10586,7 @@ ${screenCorrection}`;
       calls: toolCallsRecorded,
       legacy: turnOutcome,
       unanswered: isUnanswered,
-      requestKind,
+      requestKind: pageOpenedAsAsked() ? 'answer' : requestKind,
       needs: requestNeedList,
       asksOrDeclines: replyAsksOrDeclines,
       withheldCount,

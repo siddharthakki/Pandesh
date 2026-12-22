@@ -37,6 +37,7 @@ import { classifyAttemptLane, interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from 
 import { getAttemptContext } from '../domain/attemptContext';
 import { modelLeavesThisPc } from '../domain/fullAccess';
 import { turnRouteIsLocal } from './inference/routeLocality';
+import { publicWebFacts } from './turnWebFacts';
 import { MAX_EXECUTION_EPOCHS, buildEpochCheckpoint } from './executionEpoch';
 import { announcesUnperformedAction, conditionalMutationDirective, hasAffirmativeMutationIntent } from '../domain/actionIntent';
 import { MUTATION_DENIED_NOTICE, checkToolCallAgainstMutationPolicy, deriveMutationPolicy, isFileChangingShellCommand, isToolExposedUnderMutationPolicy, objectiveHash, type ToolRiskLookup } from '../domain/mutationPolicy';
@@ -5109,6 +5110,7 @@ export class RuntimeExecutor {
     return buildPiCapabilityBridge({
       db: this.db,
       registry,
+      publicWeb: () => publicWebFacts(this.db, { conversationId: correlationId === ownerAttemptId ? null : correlationId, attemptId: ownerAttemptId, currentMessage: requestText ?? '' }),
       correlationId,
       clientId,
       cwd: workspaceRoot || process.cwd(),

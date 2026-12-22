@@ -1,0 +1,112 @@
+/**
+ * Reading the public web never asks (owner 2026-12-20: "reads never ask"; ledger W2). A search or a public page is opened
+ * without a card when the turn runs on a model on this PC. Everything else keeps its card or refusal: local and private
+ * addresses, downloads, signing in, forms, booking, sending and paying.
+ *
+ * One thing still asks. Once a chat has seen something private (a file, mail, the calendar, the screen), a search or an address
+ * that is not made only of the person's own words could carry some of it out, for instance because a page told the model to put
+ * it in a link. Then the person sees the card with the exact text, as before.
+ *
+ * Facts Pandesh remembers are in every prompt and do not count as "seen". So a word about health, money, law, faith or family that
+ * the person did not write in this chat asks too, and the public-query check still refuses addresses, numbers and copied text.
+ *
+ * Limit: a site the person signed in to inside Pandesh's own
+ * browser cannot be told from a public one.
+ *
+ * Pure: the facts come from Core (runtime/turnWebFacts.ts), never from the model or an HTTP caller.
+ */
+import { resolvePublicWebUrl } from '../runtime/browserHostPolicy';
+import { classifyPrivacy } from './operatorPlan';
+
+export const PUBLIC_WEB_CATEGORY = 'public_web_read';
+/** Not a stored grant: the owner's decision, built in. PANDESH_ASK_WEB_READS=1 brings the cards back. */
+export const PUBLIC_WEB_AUTHORIZATION_ID = 'policy:public-web-read';
+
+export interface PublicWebFacts {
+  /** Everything the person wrote in this chat. */
+  personText: string;
+  /** This chat has seen something private (default deny: only known public tools do not count). */
+  privateSeen: boolean;
+}
+
+export type PublicWebVerdict = { covered: true; detail: string } | { covered: false; reason: string };
+const no = (reason: string): PublicWebVerdict => ({ covered: false, reason });
+
+const SEARCH_TOOLS: ReadonlySet<string> = new Set(['web_research', 'governed_research']);
+const PAGE_TOOLS: ReadonlySet<string> = new Set(['browser_open_site', 'operate_browser_open']);
+
+/** Addresses a browser saves instead of showing. A PDF is a page to read. */
+const DOWNLOAD = /\.(?:exe|msi|msix|appx|bat|cmd|ps1|vbs|js|jar|scr|reg|iso|img|dmg|pkg|apk|zip|7z|rar|tar|gz|tgz|xz|bin|docm|xlsm|pptm|torrent)$/i;
+/** Words that say nothing about anybody: they may be added to the person's own. */
+const FILLER: ReadonlySet<string> = new Set([
+  'a', 'an', 'the', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'from', 'with', 'by', 'is', 'are', 'what', 'how', 'when', 'where', 'best', 'latest', 'news', 'price', 'prices', 'official', 'website', 'today',
+  'der', 'die', 'das', 'und', 'oder', 'in', 'im', 'am', 'zu', 'für', 'von', 'mit', 'ist', 'heute', 'aktuell', 'preis', 'preise',
+  'https', 'http', 'www', 'com', 'org', 'net', 'html', 'search', 'q',
+]);
+
+/** Subjects where a word the person did not write here may come from what Pandesh remembers about them. */
+const SENSITIVE = /^(?:diabet|cancer|krebs|tumou?r|hiv|aids|pregnan|schwanger|depress|anxiety|autis|adhd|diagnos|therap|medicat|medikament|disease|illness|krank|disab|behinder|insulin|salar|gehalt|lohn|debt|schuld|bankrupt|insolven|loan|kredit|lawsuit|klage|court|gericht|divorc|scheidung|custody|sorgerecht|visa|asyl|relig|church|kirche|muslim|christian|jewish|hindu|gay|lesbian|transgender|sexual|union|gewerkschaft)/;
+
+const words = (text: string): string[] => text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** Whether every word of `text` was written by the person (fillers and this year aside). */
+export function onlyPersonsWords(text: string, personText: string, year = new Date().getFullYear()): boolean {
+  const own = new Set(words(personText));
+  return words(text).every((w) => own.has(w) || FILLER.has(w) || w === String(year));
+}
+
+function decoded(text: string): string {
+  try { return decodeURIComponent(text.replace(/\+/g, ' ')); } catch { return text; }
+}
+
+/** A public web page by its address alone (the browser checks the real IP again); null when it is, else why not. */
+export function notAPublicPage(raw: string): string | null {
+  const target = resolvePublicWebUrl(raw);
+  if (!target.ok) return target.reason;
+  if (/^[\d.]+$|:|\.(?:lan|home|test|box|arpa)$/i.test(target.host)) return 'it is not a public website';
+  if (DOWNLOAD.test(decoded(new URL(target.url).pathname))) return 'the address is a file to download';
+  return null;
+}
+
+/** Whether this exact call only reads the public web and needs no card. */
+export function publicWebVerdict(toolName: string, args: Record<string, unknown>, facts: PublicWebFacts): PublicWebVerdict {
+  if (args.alwaysAsk === true) return no('this action always asks');
+  if (args.privacySecondOpinion) return no('the search may contain private information');
+  let text: string;
+  let detail: string;
+  const query = String(args.query ?? '').trim();
+  const reachPage = toolName === 'agent_reach' && /^https?:\/\//i.test(query);
+  if (SEARCH_TOOLS.has(toolName) || (toolName === 'agent_reach' && !reachPage)) {
+    if (!query) return no('there is no query');
+    text = query;
+    detail = 'a public web search';
+  } else if (PAGE_TOOLS.has(toolName) || reachPage) {
+    const raw = (reachPage ? query : String(args.url ?? '')).trim();
+    const refused = notAPublicPage(raw);
+    if (refused) return no(refused);
+    const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : `https://${raw}`);
+    text = decoded(`${url.hostname} ${url.pathname} ${url.search} ${url.hash}`);
+    detail = `reading ${url.hostname}`;
+  } else return no(`${toolName} is not a public web read`);
+  const privacy = classifyPrivacy(text, 'public_research');
+  if (privacy.privacy !== 'public') return no(`it may contain private information (${privacy.reasons.join(', ')})`);
+  const own = new Set(words(facts.personText));
+  const added = words(text).find((w) => SENSITIVE.test(w) && !own.has(w));
+  if (added) return no(`"${added}" is a private subject you did not mention in this chat`);
+  if (facts.privateSeen && !onlyPersonsWords(text, facts.personText)) return no('this chat has seen private information, and the text that would go out is not only your own words');
+  return { covered: true, detail };
+}
+
+/**
+ * Steps in Pandesh's browser tab that ask although routine steps do not. The site was opened without a card, so nobody has
+ * agreed to saving a file from it, or to typing or addressing something private there.
+ */
+export function webStepsNeedPerson(toolName: string, args: Record<string, unknown>, facts: PublicWebFacts): boolean {
+  if (toolName !== 'operate_browser_act' || !Array.isArray(args.steps)) return false;
+  return (args.steps as Array<Record<string, unknown> | null>).some((s) => {
+    const action = String(s?.action ?? '').toLowerCase();
+    if (action === 'download') return true;
+    const out = action === 'type' ? String(s?.text ?? '') : action === 'navigate' ? decoded(String(s?.url ?? '')) : '';
+    return Boolean(out) && facts.privateSeen && !onlyPersonsWords(out, facts.personText);
+  });
+}

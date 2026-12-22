@@ -161,14 +161,13 @@ describe('privacy second opinion on web_research', () => {
     expect(searches).toEqual([NAME_AND_DIAGNOSIS]);
   }, 60_000);
 
-  it('a query the second opinion finds public gets the usual consent card, without a warning', async () => {
+  it('a query the second opinion finds public is searched without a card (reads never ask)', async () => {
     updateQueryPrivacySettings(db, { enabled: true });
     answerCards('rejected');
     await turn(askAboutJonas, 'ask');
-    expect(cards).toHaveLength(1);
-    expect(cards[0].cardText).not.toContain('⚠');
-    expect(cards[0].privacySecondOpinion).toBeUndefined();
-    expect(reviews()).toMatchObject([{ outcome: 'clear' }]);
+    expect(cards).toEqual([]);
+    expect(searches[0]).toBe(NAME_AND_DIAGNOSIS);
+    expect(reviews()[0]).toMatchObject({ outcome: 'clear' });
   }, 60_000);
 
   it('Auto: a public search runs as before; when the second opinion flags it, neither the search nor Core\'s fallback search is sent', async () => {
@@ -201,8 +200,8 @@ describe('privacy second opinion on web_research', () => {
     answerCards('rejected');
     await turn(askAboutJonas, 'ask');
     expect(ollayaRequests).toBe(0);
-    expect(cards).toHaveLength(1);
-    expect(cards[0].cardText).not.toContain('⚠');
+    expect(cards).toEqual([]);
+    expect(searches[0]).toBe(NAME_AND_DIAGNOSIS);
     expect(reviews()).toHaveLength(0);
   }, 60_000);
 
@@ -211,8 +210,8 @@ describe('privacy second opinion on web_research', () => {
     process.env.KARKEDIKHA_OLLAYA_URL = closedUrl;
     answerCards('rejected');
     await turn(askAboutJonas, 'ask');
-    expect(cards).toHaveLength(1);
-    expect(cards[0].cardText).not.toContain('⚠');
+    expect(cards).toEqual([]);
+    expect(searches[0]).toBe(NAME_AND_DIAGNOSIS);
     expect(reviews()).toMatchObject([{ outcome: 'unavailable', unavailable: 'unreachable' }]);
   }, 60_000);
 
