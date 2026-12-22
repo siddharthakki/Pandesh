@@ -20,7 +20,7 @@ import { dispatchCapability, ensureCapabilityAttempt, type DispatchCapabilityInp
 import { hasConnectorPermission } from './connectors';
 import { recordRuntimeEvent } from './runtimeEvents';
 import { getGmailDraftBinding } from './gmailDrafts';
-import { judgeConnectorMutationIntent } from './connectorIntent';
+import { judgeConnectorMutationIntent, saysNobodyMailed } from './connectorIntent';
 import { personsRequest } from '../runtime/scheduledRequest';
 import { SCHEDULER_CLIENT_ID } from './processTerminationPolicy';
 import { asksForRepeat, externalActionDone, externalActionFingerprint, recordExternalActionDone } from './externalActionGuard';
@@ -81,8 +81,9 @@ async function dispatchConnectorActionGated(
   // request ("suggest three slots without creating events") is refused here, before any approval exists.
   // A specialist's request text is a brief that another model wrote: "only suggest slots" can arrive as "create an event". The person's own
   // message behind it is judged as well, and either one refuses.
+  const personsMessage = personsMessageBehind(db, input.permissionScope ?? input.scopeIdentity ?? input.ownerAttemptId);
   const own = judgeConnectorMutationIntent(input.toolName, input.requestText);
-  const intent = own.allowed ? judgeConnectorMutationIntent(input.toolName, personsMessageBehind(db, input.permissionScope ?? input.scopeIdentity ?? input.ownerAttemptId)) : own;
+  const intent = own.allowed ? judgeConnectorMutationIntent(input.toolName, personsMessage) : own;
   if (!intent.allowed) {
     const attemptId = ensureCapabilityAttempt(db, input);
     recordRuntimeEvent(db, {
@@ -93,6 +94,11 @@ async function dispatchConnectorActionGated(
       clientId: input.clientId,
       metadata: { connectorId: adapter.connectorId, tier, toolName: input.toolName },
     });
+    // The same refusal on the turn that asked, where escalation looks: a bigger model would meet the same rule.
+    const turn = input.actingAttemptId ?? input.ownerAttemptId ?? input.permissionScope ?? input.scopeIdentity;
+    if (turn && db.get('SELECT 1 FROM attempts WHERE id = ?', [turn])) {
+      recordRuntimeEvent(db, { domain: 'attempt', entityId: turn, eventType: 'connector_action_refused_by_request_intent', actor: input.actor, clientId: input.clientId, metadata: { connectorId: adapter.connectorId, toolName: input.toolName } });
+    }
     return { outcome: 'denied', attemptId, reason: intent.reason };
   }
 
@@ -105,7 +111,16 @@ async function dispatchConnectorActionGated(
   // and supply the card text BEFORE any approval exists. A refusal here never
   // creates an approval.
   if (adapter.prepare && tier !== 'read') {
-    const prepared = await adapter.prepare(input.toolName, input.arguments, input.signal);
+    // "Cancel my 3pm with Sam but don't send a notice": the card and the call to Google both keep to it.
+    const quiet = (input.toolName === 'calendar_create_event' || input.toolName === 'calendar_update_event' || input.toolName === 'calendar_delete_event') && (saysNobodyMailed(input.requestText) || saysNobodyMailed(personsMessage));
+    // Only Core sets this, from the person's words: a model that passes it itself would have the card say "as you asked".
+    // Some models wrap the arguments once more; the adapter reads the inner ones, so they are unwrapped before anything is set.
+    const inner = input.arguments.arguments;
+    const wrapped = input.toolName.startsWith('calendar_') && inner !== null && typeof inner === 'object' && !Array.isArray(inner);
+    const { arguments: _wrapper, ...outer } = input.arguments;
+    const asked: Record<string, unknown> = wrapped ? { ...outer, ...(inner as Record<string, unknown>) } : input.arguments;
+    const { notifyAttendees: _fromModel, guestsLeftOff, ...given } = asked;
+    const prepared = await adapter.prepare(input.toolName, quiet ? { ...given, notifyAttendees: false, ...(guestsLeftOff ? { guestsLeftOff } : {}) } : given, input.signal);
     if (!prepared.ok) {
       const attemptId = ensureCapabilityAttempt(db, input);
       return { outcome: 'denied', attemptId, reason: prepared.reason };

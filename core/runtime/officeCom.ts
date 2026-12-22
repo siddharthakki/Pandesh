@@ -253,21 +253,41 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
   return null;
 }
 
+/** "Update budget-2026.xlsx with the new rent", "take budget-2026.xlsx and replace …": the existing file is what the work is done on. */
+function changesFile(requestText: string, name: string): boolean {
+  const at = requestText.toLowerCase().indexOf(name.toLowerCase());
+  const before = requestText.slice(0, Math.max(0, at)).split(/[.!?:;\n]\s/).pop() ?? '';
+  // "Create next.xlsx from sales.xlsx and update the rent": the new file is the old one with a change.
+  const after = requestText.slice(at + name.length).split(/[.!?;\n]\s/)[0] ?? '';
+  if (at >= 0 && /\b(?:from|out of|based on)\s+(?:the\s+)?(?:file\s+)?$/i.test(before) && (/\b(?:update|change|modify|adjust|replace|but)\b/i.test(after) || /\bwith\b[^]{0,60}\b(?:set|changed|raised|lowered)\s+to\b/i.test(after))) return true;
+  return /\b(?:update|change|modify|adjust|replace|take|fix|correct|extend)\b(?![^]*\.(?:docx|xlsx|pptx)\b)/i.test(before);
+}
+
 /**
  * create_office_document writes a file from scratch. When the request starts from an EXISTING Word, Excel or PowerPoint file
  * ("open sales.xlsx in Excel and add a totals row"), a file rebuilt from scratch is a substitute that loses what the original
  * holds (Excel chat run 2026-12-13: office_app_edit was called wrongly, then create_office_document wrote a new workbook with
  * plain numbers and the turn was recorded complete). Returns the refusal, or null. Exported for tests.
  */
-export function officeRebuildRefusal(requestText: string, workspace: string | null): string | null {
-  const edits = /\b(?:open|opens|edit|change|update|modify|add|insert|replace|in (?:microsoft )?(?:word|excel|powerpoint))\b/i.test(requestText);
+export function officeRebuildRefusal(requestText: string, workspace: string | null, outputPath?: string | null): string | null {
+  const edits = /\b(?:open|opens|edit|change|update|modify|add|insert|replace|(?:set|changed|raised|lowered) to|in (?:microsoft )?(?:word|excel|powerpoint))\b/i.test(requestText);
   const found: string[] = [];
   for (const m of requestText.matchAll(/[A-Za-z]:[\\/][^\n"'<>|?*:]*?\.(?:docx|xlsx|pptx)\b|(?<![\w.\\/:-])[\w.\\/-]+\.(?:docx|xlsx|pptx)\b/gi)) {
     const raw = m[0].trim();
     const full = path.isAbsolute(raw) ? path.resolve(raw) : workspace ? path.resolve(workspace, raw) : '';
     if (full && fs.existsSync(full) && !found.includes(full)) found.push(full);
   }
-  if (!found.length || !edits) {
+  // A NEW file that only draws on an existing one ("create budget-2027.xlsx with the same categories as budget-2026.xlsx")
+  // loses nothing: the existing file is not the result. It needs the call to write a file that is not there yet, the
+  // request to order that file by name, and no order to open, edit or copy the existing one.
+  const output = outputPath ? (path.isAbsolute(outputPath) ? path.resolve(outputPath) : workspace ? path.resolve(workspace, outputPath) : '') : '';
+  const outputName = output ? path.basename(output).toLowerCase() : '';
+  const named = outputName ? requestText.toLowerCase().indexOf(outputName) : -1;
+  const newFile = named >= 0 && !fs.existsSync(output) && !found.some((f) => f.toLowerCase() === output.toLowerCase())
+    && /\b(?:make|create|write|build|generate|draft|produce|prepare)\b/i.test(requestText.slice(0, named).split(/[.!?\n]\s/).pop() ?? '')
+    && !/\b(?:open|opens|edit|copy|duplicate)\b/i.test(requestText)
+    && !found.some((f) => changesFile(requestText, path.basename(f)));
+  if (!found.length || !edits || newFile) {
     // A picture the request puts into a deck or document: create_office_document has no pictures, so the file would come out
     // without it (PowerPoint chat run 2026-12-13: the deck was saved without the requested picture and reported done).
     const wantsOffice = /\.(?:pptx|docx)\b|\b(?:powerpoint|presentation|slides?|deck|word document)\b/i.test(requestText);

@@ -569,13 +569,18 @@ describe('the lead\'s mission tools', () => {
   });
 
   it('refuses a plan Core\'s hand-off checks refuse, before anything is stored', async () => {
-    const { start, started } = tools({ checkStep: (agent) => agent === 'coding' ? 'D:\\Other is outside the folders allowed' : null });
+    const recorded: Array<[string, Record<string, unknown>]> = [];
+    const { start, started } = tools({ checkStep: (agent) => agent === 'coding' ? 'D:\\Other is outside the folders allowed' : null, record: (type, metadata) => { recorded.push([type, metadata]); } });
     const out = await start.execute('t1', { objective: 'Fix the project in another folder', steps: [{ agent: 'coding', title: 'Fix', brief: 'Read D:\\Other\\app.js and fix the bug in it.' }] });
     expect(out.isError).toBe(true);
     expect(text(out)).toMatch(/refused by Pandesh Core before anything started/);
     expect(started).toHaveLength(0);
+    // The refusal is on record (escalation reads it), with the reason the person is told.
+    expect(recorded).toEqual([['mission_plan_refused', { step: 1, agentId: 'coding', reason: 'step 1 for the Coding agent: D:\\Other is outside the folders allowed' }]]);
     const unknown = await start.execute('t2', { objective: 'Do something with a ghost', steps: [{ agent: 'ghost', title: 'x', brief: 'Do the thing and report back.' }] });
     expect(text(unknown)).toMatch(/does not exist or is turned off/);
+    // A plan the model wrote wrongly (an agent that does not exist) is its own mistake, not a rule: nothing more is recorded.
+    expect(recorded).toHaveLength(1);
   });
 
   it('refuses an inbox-sorting step for a specialist without the Gmail sort tools, and starts nothing', async () => {
