@@ -63,10 +63,11 @@ it('a question is answered although the first call was nonsense; a change that w
   expect((await run('Please correct the region in FILE', 'It has North and South.')).outcome.state).toBe('failed');
 }, 120_000);
 
-it('a plain question about a workbook is not offered the edit tool; a change, a look in the app and other files are', () => {
+it('a plain question about a workbook is not offered the Office tools; a change, a look in the app and other files are', () => {
   const held = (q: string) => toolsWithheldForOwnData(q, ['read_file', 'office_app_edit']).includes('office_app_edit');
-  for (const q of ['Summarize D:\\x\\sales.xlsx', 'Which region sold best in "my add file.xlsx", and why?', 'Wie viele Lampen stehen in lager.xlsx?', 'What does plan.docx say?']) expect(held(q), q).toBe(true);
-  for (const q of ['Correct order O150 in sales.xlsx', 'What is wrong in sales.xlsx? Fix it.', 'What does sales.xlsx look like in Excel?', 'Open sales.xlsx', 'What is in deck.pptx?', 'Which day is it?']) expect(held(q), q).toBe(false);
+  for (const q of ['Summarize D:\\x\\sales.xlsx', 'Which region sold best in "my add file.xlsx", and why?', 'Wie viele Lampen stehen in lager.xlsx?', 'What does plan.docx say?', 'What does the workbook sales.xlsx say?', 'Summarize the document plan.docx']) expect(held(q), q).toBe(true);
+  expect(toolsWithheldForOwnData('Summarize sales.xlsx', ['read_file'])).toContain('create_office_document');
+  for (const q of ['Correct order O150 in sales.xlsx', 'What is wrong in sales.xlsx? Fix it.', 'What does sales.xlsx look like in Excel?', 'Open sales.xlsx', 'Summarize sales.xlsx as a presentation', 'Summarize sales.xlsx into a short report', 'What is in deck.pptx?', 'Which day is it?']) expect(held(q), q).toBe(false);
 });
 
 it('"it has a password" is a full answer: no correction under it, and it is not failed', async () => {
