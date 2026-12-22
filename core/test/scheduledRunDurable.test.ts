@@ -11,7 +11,7 @@ import { acquireFence } from '../domain/fence';
 import { transitionAttempt } from '../domain/attempts';
 import { cancelScheduledTask, createScheduledTask, setScheduledTaskEnabled } from '../domain/scheduledTasks';
 import { claimScheduledRuns, waitingRunLines, waitingRuns } from '../domain/scheduledRuns';
-import { scheduledTaskOfAttempt } from '../domain/routineWriteGrants';
+import { createGrant, grantContentDigest, recordGrantUse, scheduledTaskOfAttempt } from '../domain/routineWriteGrants';
 import { listNotifications } from '../domain/notificationOutbox';
 import { MODEL_WAIT_MS, startScheduledTaskLoop } from '../runtime/scheduler';
 
@@ -106,6 +106,19 @@ describe('a run handed to another model', () => {
   it.each([['completed', 'succeeded', 0], ['failed', 'failed', 1]] as const)('the second one %s: the run is %s', async (to, status, notices) => {
     daily(); handTo = (id) => handOver(id, to); begin(); await pass(120_000); await pass(3 * MODEL_WAIT_MS);
     expect(ran).toHaveLength(1); expect(runs()).toEqual([status]); expect(told()).toHaveLength(notices);
+  });
+  it.each([['still right', 'ok', []], ['no longer right', 'changed', ['sched-verify']]] as const)('what the FIRST one wrote under the standing permission is checked on disk: %s', async (_name, onDisk, kinds) => {
+    const ws = path.join(dir, 'ws'); fs.mkdirSync(ws); const file = path.join(ws, 'daily.txt');
+    const t = createScheduledTask(db, { title: 'Daily', instruction: 'Write ok to daily.txt.', dailyTime: '07:00', timezone: 'UTC', model: 'm', scope: { workspaceRoot: ws, workspaceAccess: 'read_write' } });
+    const grant = createGrant(db, { taskId: t.id, grantedBy: 'host:test' });
+    handTo = (id) => {
+      db.run("INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt) VALUES ('w1', ?, 'write_file', '{}', 'succeeded', ?)", [id, new Date().toISOString()]);
+      recordGrantUse(db, { grantId: grant.id, taskId: t.id, attemptId: id, path: file, contentDigest: grantContentDigest('ok'), contentBytes: 2, readbackMatched: true });
+      fs.writeFileSync(file, onDisk); handOver(id, 'completed');
+    };
+    begin(); await pass(120_000);
+    expect(runs()).toEqual(['succeeded']); expect(told().map((n) => n.sourceId.split(':')[0])).toEqual(kinds);
+    expect(db.get<{ c: string }>('SELECT finalCheck AS c FROM routine_write_grant_uses')?.c).toBe(onDisk === 'ok' ? 'match' : 'changed_after_write');
   });
 });
 
