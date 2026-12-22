@@ -196,7 +196,15 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
     </>
   );
 
+  /** Opens the one model menu from elsewhere (the top bar). Where the list cannot be opened by script, it gets the focus. */
+  const openModelMenu = () => {
+    const el = modelRef.current;
+    if (!el || el.disabled) return;
+    el.focus();
+    try { el.showPicker(); } catch { /* focused: the keyboard or a click opens it */ }
+  };
+
   const controls = <>{modeControl}{modelControl}</>;
 
-  return { panel, controls, modeControl, modelControl, cloudConfirm, chooseModel, pendingCloud, granting, fullAccess, autoSelected: menu.selected === AUTO_MODEL };
+  return { panel, controls, modeControl, modelControl, openModelMenu, cloudConfirm, chooseModel, pendingCloud, granting, fullAccess, autoSelected: menu.selected === AUTO_MODEL };
 }
