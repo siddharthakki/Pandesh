@@ -35,7 +35,8 @@ async function main() {
     // audioProcessing.ts's audio-only usage never actually imports; excluded
     // from bundling defensively so a missing optional native package can
     // never break the Core bundle build.
-    external: ['@xenova/transformers', 'onnxruntime-web', 'onnxruntime-node', 'sharp'],
+    // unzipper (via exceljs) loads @aws-sdk/client-s3 only when asked to open a zip from S3, which Pandesh never does.
+    external: ['@xenova/transformers', 'onnxruntime-web', 'onnxruntime-node', 'sharp', '@aws-sdk/client-s3'],
     define: {
       __KARKEDIKHA_CORE_VERSION__: JSON.stringify(productPackageJson.version),
     },
