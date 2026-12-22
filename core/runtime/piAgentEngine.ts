@@ -1,5 +1,6 @@
 import { withLaunchLedger, withWindowLedger } from './launchLedger';
 import { officeRebuildRefusal, officeReopenRefusal } from './officeCom';
+import { officeLook, officeQuestionRedirect, onlySaysProtected } from './officeLook';
 import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
 import { claimedOutputFiles, isInstallCommand, isMemoryOperationTool, leadStatusLine, RUN_CHECKS_INSTALL, withholdUnsupportedActionClaims } from './actionClaims';
 import { conversationHandleRegistry, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
@@ -154,7 +155,7 @@ import { freePandeshModelsOnOtherEngines, GPU_WAIT_MS, noteUnloadedByPandesh, ol
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
-import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, officeLook, verificationOf, type JudgedTurn, type TurnOutcome } from './turnOutcome';
+import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
@@ -8248,6 +8249,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             return { block: true, reason: reopen };
           }
         }
+        if (toolName === 'office_app_edit') {
+          const question = officeQuestionRedirect((args ?? {}) as Record<string, unknown>, requestText);
+          if (question) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'office_question_redirected', { toolName }, actor);
+            return { block: true, reason: question };
+          }
+        }
         if (toolName === 'create_office_document') {
           const rebuild = officeRebuildRefusal(requestText, selectedWorkspace ?? null);
           if (rebuild) {
@@ -10098,7 +10106,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Build 305: a request that was scheduled this turn is observed by the scheduled run, not now. The journal shows the
     // schedule was stored; demanding a disk read here failed a correct turn and handed it to a second model (live run 2).
     const observationDeferred = toolCallsRecorded.some((t) => t.status === 'completed' && t.tool === 'schedule_task' && !(t.result as { isError?: boolean } | undefined)?.isError);
-    if (!signal?.aborted && finalReply && asksForDiskObservation(requestText) && !declinesToRead(finalReply) && !observationDeferred) {
+    if (!signal?.aborted && finalReply && asksForDiskObservation(requestText) && !declinesToRead(finalReply) && !observationDeferred && !onlySaysProtected(finalReply, toolCallsRecorded, requestText)) {
       const DISK_READ = /^(?:list_directory|read_file|file_hash|search_files|search_content|find_files|glob|grep|file_info|stat_file|get_file_info|document_read|document_ocr|media_inspect|pc_organize_scan|run_checks)$/;
       const reads = toolCallsRecorded.filter((t) => t.status === 'completed' && DISK_READ.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
       // The evidence must be about what was asked: a read of another folder does not observe the one the request names.
