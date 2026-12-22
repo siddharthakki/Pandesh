@@ -551,6 +551,11 @@ export function clarificationQuestion(res: Extract<ReferenceResolution, { status
 export interface JournalContextOptions {
   message: string;
   excludeAttemptId?: string;
+  /**
+   * Earlier rounds of this same request (keepGoing.ts). Their work is shown, but "that" and "it" in the message were written
+   * before it existed and never mean it: without this, a further round asked "which one do you mean?" about its own files.
+   */
+  sameRequestAttemptIds?: readonly string[];
   /** False when the turn's model is not local: private results are then referenced by id only. */
   localModel: boolean;
   maxChars?: number;
@@ -565,7 +570,8 @@ export interface JournalContext {
 export function buildJournalContext(db: CoreDatabase, scope: JournalScope, options: JournalContextOptions): JournalContext {
   backfillConversationJournal(db, scope.conversationId);
   const entries = listConversationEntries(db, scope, { excludeAttemptId: options.excludeAttemptId });
-  const resolution = resolveReference(options.message, entries, foreignIdsInMessage(db, options.message, scope));
+  const own = new Set(options.sameRequestAttemptIds ?? []);
+  const resolution = resolveReference(options.message, own.size ? entries.filter((e) => !own.has(e.attemptId)) : entries, foreignIdsInMessage(db, options.message, scope));
   if (!entries.length && resolution.status !== 'inaccessible') return { section: '', resolution, entries: 0 };
   const maxChars = options.maxChars ?? 4_500;
   const show = (e: JournalEntry) => e.sensitivity === 'private' && !options.localModel ? '[private result: content withheld from a non-local model]' : e.summary;

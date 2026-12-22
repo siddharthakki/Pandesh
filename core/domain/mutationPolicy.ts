@@ -163,6 +163,15 @@ export function isFileChangingShellCommand(command: string): boolean {
   return !segments.every((segment) => VALIDATION_ONLY_COMMAND.test(segment));
 }
 
+/** A command that only checks or only reads, every part of it: `npm test`, `cd app && npx tsc`. Inline code (`node -e`) and redirection are not. */
+export function isCheckOrReadCommand(command: string): boolean {
+  const text = String(command ?? '').trim();
+  if (!text || hasOutputRedirection(text) || /[`]|\$\(/.test(text)) return false;
+  const segments = text.replace(/\d?>&\d/g, ' ').split(/[;|&\n]/).map((segment) => segment.trim()).filter(Boolean);
+  return segments.length > 0 && segments.every((segment) => isNonMutatingShellCommand(segment)
+    || (VALIDATION_ONLY_COMMAND.test(segment) && !/^node\s+(?!--check\b|-c\b)/i.test(segment)));
+}
+
 export interface MutationPolicyVerdict {
   allowed: boolean;
   reason?: string;

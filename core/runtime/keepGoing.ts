@@ -1,0 +1,443 @@
+/**
+ * A long job keeps going by itself.
+ *
+ * A turn in the person's Auto folder that reaches the step limit of one turn (or that a loop guard ended) used to stop
+ * with "say continue", and the next turn knew little of what had been done. Here Core decides, from its own records,
+ * whether the same request goes on in a fresh context: a successor attempt (the same request, the same model, the same
+ * frozen permission, every card as before) whose prompt carries Core's handover (jobHandover.ts).
+ *
+ * It is bounded and it leaves a record for every decision:
+ *  - one decision per ended round, written in the same transaction as its effect: `job_continued` together with the
+ *    successor attempt, or `job_ended` together with the closing report. A round that has its decision is never
+ *    decided again, so a tick that runs any number of times with nothing changed writes nothing;
+ *  - at most JOB_MAX_ROUNDS rounds and JOB_MAX_MS of time;
+ *  - it ends at once when the person pressed Stop, wrote a new message, declined or did not answer a card, when the
+ *    Auto permission of the folder is gone, and when JOB_NO_PROGRESS_ROUNDS rounds in a row brought nothing new by
+ *    Core's own measure (no new file state, no newly passing check, no new completed action);
+ *  - a Stop between two rounds counts too (jobRounds.ts), and a round that a restart delayed is asked all of this again
+ *    before it starts;
+ *  - model, provider, folder and frozen permission are compared at every boundary with what the job began with, and the new
+ *    round is compared with the one before it: a difference ends the job;
+ *  - never another model (a job that ends is not handed to the reroute or the escalation), never a wider permission, never a cloud run, never a delegated or mission child (those
+ *    are sequenced by the mission runner).
+ */
+import type { CoreDatabase } from '../db/connection';
+import type { AttemptRecord } from '../shared/wireTypes';
+import { failAttempt, getAttempt, rerouteAttempt } from '../domain/attempts';
+import { getAttemptContext } from '../domain/attemptContext';
+import { getRequest } from '../domain/requests';
+import { appendMessage } from '../domain/conversations';
+import { recordRuntimeEvent } from '../domain/runtimeEvents';
+import { JOB_ANNOUNCED_EVENT, JOB_CONTINUED_EVENT, JOB_ENDED_EVENT, JOB_ROUND_EVENT, JOB_STOP_EVENT, attemptEventMeta as eventMeta, hasAttemptEvent as hasEvent } from '../domain/jobRounds';
+import { repeatAllowed } from '../domain/missions';
+import { isCheckOrReadCommand, isNonMutatingShellCommand } from '../domain/mutationPolicy';
+import { workspaceInFrozenAutoFolder } from '../domain/permissionModes';
+import { listEntriesForAttempt } from '../domain/toolJournal';
+import { LocalAutonomySecurityKernel } from '../security/kernel';
+import { argsHash } from './replayGuard';
+import { isConsequentialTool, REFUSED_PATTERN } from './turnOutcome';
+import { getTurnReceipt } from './turnReceipt';
+import { collectHandover, jobChain, renderHandover, renderJobReport, tokensOf } from './jobHandover';
+
+/** Rounds of one job, the first turn included. 16 is also as far back as the replay guard looks, so no earlier action is forgotten. */
+export const JOB_MAX_ROUNDS = 16;
+/** The time one job may take from its first step: the limit a mission already has. */
+export const JOB_MAX_MS = 8 * 60 * 60_000;
+/** Rounds in a row without anything new before the job ends. */
+export const JOB_NO_PROGRESS_ROUNDS = 2;
+/** Times a job is taken up again after a restart of Core. */
+export const JOB_MAX_RESTARTS = 2;
+/** How far back the tick looks for a round that a restart left behind. */
+const TICK_WINDOW_MS = 48 * 60 * 60_000;
+
+export { JOB_ANNOUNCED_EVENT, JOB_CONTINUED_EVENT, JOB_ENDED_EVENT, JOB_ROUND_EVENT, JOB_STOP_EVENT };
+const ACTOR = 'core:keep-going';
+
+type RoundEnd = 'step_limit' | 'guard' | 'finished' | 'cancelled' | 'interrupted' | 'failed' | 'running';
+
+/** How a round ended, from the attempt's status and Core's own events. */
+function roundEndOf(db: CoreDatabase, attempt: AttemptRecord): RoundEnd {
+  if (attempt.status === 'cancelled' || attempt.cancelRequestedAt) return 'cancelled';
+  if (attempt.status === 'failed' && /^Interrupted:/.test(attempt.failureReason ?? '')) return 'interrupted';
+  if (attempt.status !== 'completed' && attempt.status !== 'failed') return 'running';
+  // A turn cut at the limit gives its reply (`turn_unfinished`) and is then judged by Core: `completed`, or `failed` because a named
+  // file is still missing or the last check failed. Both are the middle of a long job. A turn that broke (the model, the
+  // engine) never came to that reply.
+  if (hasEvent(db, attempt.id, 'turn_unfinished')) {
+    if (hasEvent(db, attempt.id, 'progress_guard_stopped')) return 'guard';
+    if (hasEvent(db, attempt.id, 'step_ceiling_reached')) return 'step_limit';
+  }
+  return attempt.status === 'failed' ? 'failed' : 'finished';
+}
+
+/** True when this attempt belongs to a job Core already continued at least once. */
+export function inJob(db: CoreDatabase, attemptId: string): boolean {
+  return jobChain(db, attemptId).some((id) => hasEvent(db, id, JOB_ROUND_EVENT));
+}
+
+function successorOf(db: CoreDatabase, attemptId: string): string | null {
+  return db.get<{ id: string }>('SELECT id FROM attempts WHERE predecessorAttemptId = ? ORDER BY createdAt ASC, id ASC LIMIT 1', [attemptId])?.id ?? null;
+}
+
+const decided = (db: CoreDatabase, attemptId: string): boolean => hasEvent(db, attemptId, JOB_CONTINUED_EVENT) || hasEvent(db, attemptId, JOB_ENDED_EVENT);
+
+/**
+ * What a round added by Core's own measure: file states, passing checks and completed actions that no earlier round of the
+ * job has. Reads (also those of a command line), bookkeeping, refused calls and repeats of an earlier call add nothing.
+ */
+export function roundProgress(db: CoreDatabase, attemptId: string): number {
+  const chain = jobChain(db, attemptId);
+  const keysOf = (id: string, passedBefore: Map<string, boolean>): Set<string> => {
+    const keys = new Set<string>();
+    for (const e of listEntriesForAttempt(db, id)) {
+      const ok = e.status === 'succeeded' && !REFUSED_PATTERN.test(String(e.resultText ?? '').split('\n')[0]) && !/^(?:Already in place|ALREADY DONE|NOT DONE|Not run)\b/.test(String(e.resultText ?? ''));
+      if (/^(?:ALREADY DONE|NOT DONE|Not run)\b/.test(String(e.resultText ?? ''))) continue; // it never ran, whatever its status
+      const call = `${e.toolName}:${argsHash(e.args)}`;
+      if (e.toolName === 'run_checks' || e.toolName === 'run_command') {
+        const line = String((e.args as Record<string, unknown>).command ?? '');
+        if (isNonMutatingShellCommand(line)) continue; // it only looked
+        // A check that passes now and did not pass the last time it ran (or never ran) is new.
+        if (ok && passedBefore.get(call) !== true) keys.add(`pass:${call}:${passedBefore.has(call) ? 'fixed' : 'first'}`);
+        passedBefore.set(call, ok);
+        continue;
+      }
+      if (ok && isConsequentialTool(e.toolName)) keys.add(`did:${call}`);
+    }
+    return keys;
+  };
+  const seen = new Set<string>();
+  const passed = new Map<string, boolean>();
+  for (const id of chain.slice(0, -1)) for (const k of keysOf(id, passed)) seen.add(k);
+  let fresh = 0;
+  for (const k of keysOf(attemptId, passed)) if (!seen.has(k)) fresh += 1;
+  return fresh;
+}
+
+export type JobDecision =
+  | { action: 'none' }
+  | { action: 'continue'; round: number; progress: number }
+  | { action: 'end'; reason: string; cause: string; progress: number };
+
+interface StopReason { cause: string; reason: string }
+
+export interface DecideOptions {
+  nowMs?: number;
+  /** The engine asks before the turn has ended, to word its reply: how the turn is about to end. */
+  ending?: 'step_limit' | 'guard';
+  /** Only the tick, after a restart, takes up a round that was interrupted. */
+  afterRestart?: boolean;
+}
+
+const STOPPED: StopReason = { cause: 'stopped', reason: 'you pressed Stop' };
+
+const stoppedByPerson = (db: CoreDatabase, chain: string[]): boolean =>
+  chain.some((id) => hasEvent(db, id, JOB_STOP_EVENT) || Boolean(db.get('SELECT 1 FROM attempts WHERE id = ? AND cancelRequestedAt IS NOT NULL', [id])));
+
+/**
+ * A card of the job, whoever carries it: the rounds themselves, work they own (a delegated child, a capability anchor), or
+ * the chat's own capability anchor. Only cards asked since `since`.
+ */
+function cardOf(db: CoreDatabase, attemptIds: string[], conversationId: string | null | undefined, statuses: string[], since: string): string | null {
+  const ids = attemptIds.map(() => '?').join(',');
+  return db.get<{ status: string }>(
+    `SELECT p.status AS status FROM approvals p JOIN attempts a ON a.id = p.attemptId JOIN requests r ON r.id = a.requestId
+      WHERE p.status IN (${statuses.map(() => '?').join(',')}) AND p.requestedAt >= ?
+        AND (a.id IN (${ids}) OR a.parentAttemptId IN (${ids}) OR (r.routeReason = 'm38_capability_dispatch' AND r.correlationId = ?))
+      ORDER BY p.requestedAt DESC LIMIT 1`,
+    [...statuses, since, ...attemptIds, ...attemptIds, conversationId ?? ''],
+  )?.status ?? null;
+}
+
+/** What a round stands on: provider, model, folder, tools and frozen permission, as one comparable text. */
+function footingOf(db: CoreDatabase, attemptId: string): string {
+  const c = getAttemptContext(db, attemptId);
+  return JSON.stringify([c.selectedProvider, c.selectedModel, c.workspaceRoot ?? null, c.permittedCapabilities, c.approvalPolicy, c.modelSelection?.userOverrode ?? null]);
+}
+
+/** The first round of the job this chain is in now: after the last closed one, when the person took the work up again. */
+function jobStart(db: CoreDatabase, chain: string[]): string {
+  let first = chain.length - 1;
+  while (first > 0 && hasEvent(db, chain[first - 1], JOB_CONTINUED_EVENT)) first -= 1;
+  return chain[first];
+}
+
+/** Work the job started that is still going (a delegated child, a mission): a round that waits for it is not a round without progress. */
+function ownedWorkRuns(db: CoreDatabase, chain: string[]): boolean {
+  const ids = chain.map(() => '?').join(',');
+  return Boolean(db.get(`SELECT 1 FROM missions WHERE parentAttemptId IN (${ids}) AND status = 'running' LIMIT 1`, chain)
+    ?? db.get(`SELECT 1 FROM attempts a JOIN requests r ON r.id = a.requestId WHERE a.parentAttemptId IN (${ids}) AND a.status IN ('queued','running','validating')
+        AND (r.routeReason IS NOT 'm38_capability_dispatch' OR EXISTS (SELECT 1 FROM tool_invocations t WHERE t.attemptId = a.id AND t.status IN ('pending','running'))) LIMIT 1`, chain));
+}
+
+/** What ends a job whatever its last round brought. Asked at every round boundary, and again before a round that a restart delayed. */
+function mayNotGoOn(db: CoreDatabase, attemptId: string, chain: string[], nowMs: number): StopReason | null {
+  if (stoppedByPerson(db, chain)) return STOPPED;
+  if (LocalAutonomySecurityKernel.getInstance(db).isSafeModeActive()) return { cause: 'stopped', reason: 'everything is stopped (Stop-all is on)' };
+  const attempt = getAttempt(db, attemptId);
+  const request = getRequest(db, attempt.requestId);
+  const context = getAttemptContext(db, attemptId);
+  // 'ollama' stands for every model on this PC (other local engines are named inside the model), except the ones Ollama itself
+  // runs in its cloud (":cloud"). Anything else is a cloud run, whatever cloud permission it has.
+  if (context.selectedProvider !== 'ollama' || /[:-]cloud$/i.test(context.selectedModel)) return { cause: 'cloud', reason: 'the job runs on a model that is not on this PC, and such a run is not continued without you' };
+  if (footingOf(db, attemptId) !== footingOf(db, jobStart(db, chain))) return { cause: 'changed', reason: 'the model, the folder or the permission is no longer the one this job began with' };
+  // Work this chat delegated runs under requests of its own: those are not the person's messages.
+  if (request.conversationId && db.get(`SELECT 1 FROM requests q WHERE q.conversationId = ? AND q.id != ? AND q.createdAt > ? AND COALESCE(q.clientId, '') NOT LIKE 'core:%'
+      AND NOT EXISTS (SELECT 1 FROM agent_handoffs h WHERE h.childRequestId = q.id) LIMIT 1`, [request.conversationId, request.id, request.createdAt])) {
+    return { cause: 'new_message', reason: 'you wrote a new message in this chat' };
+  }
+  const started = getAttempt(db, chain[0]).createdAt;
+  if (cardOf(db, chain, request.conversationId, ['pending'], started)) return { cause: 'card', reason: 'a step waits for your answer on its card' };
+  // A card the person declined or left unanswered in this round is their decision: nothing goes on around it.
+  const card = cardOf(db, [attemptId], request.conversationId, ['rejected', 'expired'], attempt.createdAt);
+  if (card) return { cause: 'card', reason: card === 'rejected' ? 'you said no to a step on its card' : 'a step asked for your yes on its card and got no answer' };
+  if (hasEvent(db, attemptId, 'permission_mode_blocked')) return { cause: 'permission', reason: 'the permission mode of this chat does not allow a step it needs' };
+  if (!workspaceInFrozenAutoFolder(db, [attemptId], context.workspaceRoot ?? null, nowMs)) return { cause: 'permission_ended', reason: 'the Auto permission for this folder is no longer in force' };
+  const startedMs = Date.parse(started);
+  if (Number.isFinite(startedMs) && nowMs - startedMs >= JOB_MAX_MS) return { cause: 'time', reason: `it ran for ${Math.round(JOB_MAX_MS / 3_600_000)} hours, the limit for one job` };
+  return null;
+}
+
+/**
+ * Whether the job goes on after this round. Reads only. 'none' = this is not a job of this kind: everything stays as it was.
+ * A first turn that may not go on (no Auto folder, a card open, a cloud model) is 'none', so it ends exactly as before.
+ */
+export function decideJob(db: CoreDatabase, attemptId: string, options: DecideOptions = {}): JobDecision {
+  const nowMs = options.nowMs ?? Date.now();
+  let attempt: AttemptRecord;
+  try { attempt = getAttempt(db, attemptId); } catch { return { action: 'none' }; }
+  if (attempt.kind !== 'baat_kar' && attempt.kind !== 'saath_kar') return { action: 'none' };
+  // A delegated task or a mission step is sequenced by its own runner, which judges the child it started.
+  if (attempt.parentAttemptId || db.get('SELECT 1 FROM agent_handoffs WHERE childRequestId = ? LIMIT 1', [attempt.requestId])) return { action: 'none' };
+  // Only what the person asked for in a chat. A scheduled run, background work, a practice turn and a task relayed from the browser
+  // have their own runner, which settles them by its own limits and would not know of a further round after a restart.
+  if (/^core:|^panda-bridge$/.test(getRequest(db, attempt.requestId).clientId ?? '')) return { action: 'none' };
+  if (successorOf(db, attemptId)) return { action: 'none' };
+
+  const chain = jobChain(db, attemptId);
+  const already = chain.some((id) => hasEvent(db, id, JOB_ROUND_EVENT)) || hasEvent(db, attemptId, JOB_ANNOUNCED_EVENT);
+  const end: RoundEnd = options.ending ?? roundEndOf(db, attempt);
+  if (end === 'running') return { action: 'none' };
+  // Only what can become a job is measured: an ordinary turn that ended pays for nothing.
+  if (end === 'finished' && !already) return { action: 'none' };
+  const progress = roundProgress(db, attemptId) || (ownedWorkRuns(db, chain) ? 1 : 0);
+  const stop = (cause: string, reason: string): JobDecision => (already ? { action: 'end', cause, reason, progress } : { action: 'none' });
+
+  if (end === 'finished') return stop('finished', `the work came to its own end in round ${chain.length}; its last reply stands above`);
+  if (end === 'cancelled' || stoppedByPerson(db, chain)) return stop(STOPPED.cause, STOPPED.reason);
+  if (end === 'failed' && already) {
+    // "The person said no" is the reason, not the failure that followed from it.
+    const blocked = mayNotGoOn(db, attemptId, chain, nowMs);
+    if (blocked?.cause === 'card') return stop(blocked.cause, blocked.reason);
+  }
+  if (end === 'failed') return stop('failed', `round ${chain.length} failed: ${String(attempt.failureReason ?? 'no reason recorded').replace(/\s+/g, ' ').slice(0, 240)}`);
+  if (end === 'interrupted') {
+    if (!options.afterRestart) return { action: 'none' }; // the shutdown wrote its own record; the tick decides after the start
+    const restarts = chain.filter((id) => { try { return /^Interrupted:/.test(getAttempt(db, id).failureReason ?? ''); } catch { return false; } }).length;
+    if (restarts > JOB_MAX_RESTARTS) return stop('restarts', `Pandesh restarted ${restarts} times while this job ran, which is more than it is taken up again by itself`);
+    if (!already) return { action: 'none' };
+  }
+
+  const blocked = mayNotGoOn(db, attemptId, chain, nowMs);
+  if (blocked) return stop(blocked.cause, blocked.reason);
+  if (chain.length >= JOB_MAX_ROUNDS) return stop('rounds', `it used all ${JOB_MAX_ROUNDS} rounds a job may take`);
+  if (progress === 0) {
+    // The round before this one: its own decision holds what it had added.
+    let quiet = 1;
+    for (let i = chain.length - 2; i >= 0 && quiet < JOB_NO_PROGRESS_ROUNDS; i -= 1) {
+      const before = eventMeta<{ progress?: number }>(db, chain[i], JOB_CONTINUED_EVENT);
+      if (!before || Number(before.progress ?? 1) > 0) break;
+      quiet += 1;
+    }
+    if (quiet >= JOB_NO_PROGRESS_ROUNDS) return stop('no_progress', `${JOB_NO_PROGRESS_ROUNDS} rounds in a row brought nothing new: no file changed, no check newly passed, no new action completed`);
+  }
+  return { action: 'continue', round: chain.length + 1, progress };
+}
+
+/**
+ * The sentence the turn's own reply ends with when Core goes on by itself, in place of "say continue". Null = the reply
+ * stays as it was. Asked by the engine while the turn is ending. What it told the person goes on record once, so that a
+ * restart between this reply and the next round is noticed by the tick.
+ */
+export function goesOnNote(db: CoreDatabase, attemptId: string, guard: boolean): string | null {
+  try {
+    const decision = decideJob(db, attemptId, { ending: guard ? 'guard' : 'step_limit' });
+    if (decision.action !== 'continue') return null;
+    if (!hasEvent(db, attemptId, JOB_ANNOUNCED_EVENT)) recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: JOB_ANNOUNCED_EVENT, actor: ACTOR, metadata: { round: decision.round, maxRounds: JOB_MAX_ROUNDS } });
+    return ` Pandesh goes on with it by itself in a fresh context (round ${decision.round} of at most ${JOB_MAX_ROUNDS}); nothing is needed from you. Press Stop to end it.`;
+  } catch { return null; }
+}
+
+/**
+ * After a round ended: the next round, if the job goes on. Creates the successor attempt and the decision record in one
+ * transaction; asked again for the same round it returns the same successor while that one has not started, and writes nothing.
+ */
+export function nextRound(db: CoreDatabase, attemptId: string, options: DecideOptions = {}): AttemptRecord | undefined {
+  try {
+    if (decided(db, attemptId)) {
+      const next = successorOf(db, attemptId);
+      if (!next) return undefined;
+      const successor = getAttempt(db, next);
+      return successor.status === 'created' ? successor : undefined;
+    }
+    const decision = decideJob(db, attemptId, options);
+    if (decision.action !== 'continue') return undefined;
+    const context = getAttemptContext(db, attemptId);
+    const facts = collectHandover(db, attemptId);
+    const guidance = renderHandover(facts, { purpose: 'round', round: decision.round, maxRounds: JOB_MAX_ROUNDS });
+    const chain = jobChain(db, attemptId);
+    return db.transaction(() => {
+      const successor = rerouteAttempt(db, {
+        predecessorAttemptId: attemptId, actor: ACTOR, provider: context.selectedProvider, model: context.selectedModel,
+        fingerprint: 'job_round', reason: 'The job goes on by itself in a fresh context', rerouteIndex: chain.length,
+        continuesUnfinishedTurn: true, guidance, sameSelection: true,
+      });
+      // Copied is not enough: the new round must stand on exactly what the one before it stood on, or it is not made.
+      if (footingOf(db, successor.id) !== footingOf(db, attemptId)) throw new Error('the next round would not have the same model, folder and permission');
+      const jobId = chain[0];
+      recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: JOB_CONTINUED_EVENT, actor: ACTOR, metadata: { jobId, roundId: `${jobId}:r${decision.round}`, round: decision.round, successorAttemptId: successor.id, progress: decision.progress, handoverChars: guidance.length, handoverTokens: tokensOf(guidance) } });
+      recordRuntimeEvent(db, { domain: 'attempt', entityId: successor.id, eventType: JOB_ROUND_EVENT, actor: ACTOR, metadata: { jobId, roundId: `${jobId}:r${decision.round}`, round: decision.round, maxRounds: JOB_MAX_ROUNDS, predecessorAttemptId: attemptId, model: context.selectedModel, provider: context.selectedProvider, filesOnDisk: facts.files.filter((f) => f.onDisk).length, checksPassed: facts.checksPassed.length, modelSteps: facts.modelSteps, toolCalls: facts.toolCalls } });
+      return successor;
+    });
+  } catch (err) {
+    console.warn(`[keep-going] ${attemptId}: no next round (${err instanceof Error ? err.message : String(err)})`);
+    return undefined;
+  }
+}
+
+/**
+ * After a round ended and nothing took the job further: the job's one closing report, written into the chat together
+ * with its `job_ended` record. Only for a job Core continued at least once; a round that already has a decision, or a
+ * successor, is left alone. Null when there was nothing to close.
+ */
+export function closeJob(db: CoreDatabase, attemptId: string, options: DecideOptions & { because?: StopReason } = {}): { reportMessageId: string | null } | null {
+  try {
+    if (decided(db, attemptId) || successorOf(db, attemptId)) return null;
+    const decision = options.because ? { action: 'end' as const, ...options.because } : decideJob(db, attemptId, options);
+    if (decision.action !== 'end') return null;
+    const attempt = getAttempt(db, attemptId);
+    const request = getRequest(db, attempt.requestId);
+    const facts = collectHandover(db, attemptId);
+    let checked = '';
+    if (decision.cause === 'finished') {
+      try { const state = getTurnReceipt(db, attemptId)?.state; if (state) checked = ` Core's own check of that last round: ${state}.`; } catch { /* no receipt: nothing to add */ }
+    }
+    const ended = `${decision.reason.charAt(0).toUpperCase()}${decision.reason.slice(1)}.${checked}`;
+    const report = renderJobReport(facts, ended, options.nowMs ?? Date.now());
+    const chain = jobChain(db, attemptId);
+    return db.transaction(() => {
+      const messageId = request.conversationId ? appendMessage(db, request.conversationId, { role: 'assistant', content: report, actor: ACTOR }).id : null;
+      recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: JOB_ENDED_EVENT, actor: ACTOR, metadata: { jobId: chain[0], cause: decision.cause, rounds: chain.length, modelSteps: facts.modelSteps, toolCalls: facts.toolCalls, filesOnDisk: facts.files.filter((f) => f.onDisk).length, reportMessageId: messageId, reportChars: report.length } });
+      return { reportMessageId: messageId };
+    });
+  } catch (err) {
+    console.warn(`[keep-going] ${attemptId}: closing report not written (${err instanceof Error ? err.message : String(err)})`);
+    return null;
+  }
+}
+
+/**
+ * A round that was made and never started (Core stopped in between) is asked again before it starts: hours may have passed.
+ * When the job may not go on, the round is closed as never run, with the report, in one transaction. True = do not start it.
+ */
+export function refuseLateStart(db: CoreDatabase, attemptId: string, nowMs = Date.now()): boolean {
+  const blocked = mayNotGoOn(db, attemptId, jobChain(db, attemptId), nowMs);
+  if (!blocked) return false;
+  db.transaction(() => {
+    failAttempt(db, attemptId, { failureReason: `Not started: ${blocked.reason}.`, actor: ACTOR });
+    closeJob(db, attemptId, { nowMs, because: blocked });
+  });
+  return true;
+}
+
+/**
+ * Rounds a restart left behind: a round Core had started as part of a job, or whose reply said that the job goes on, and
+ * that has no decision of its own yet.
+ * Bounded (a time window and a row limit); reads only. The caller starts a round that never started and asks
+ * nextRound / closeJob for one that has ended.
+ */
+export function roundsLeftBehind(db: CoreDatabase, nowMs = Date.now()): Array<{ attemptId: string; state: 'not_started' | 'ended' }> {
+  const since = new Date(nowMs - TICK_WINDOW_MS).toISOString();
+  const rows = db.all<{ entityId: string }>("SELECT DISTINCT entityId FROM runtime_events WHERE domain = 'attempt' AND eventType IN (?, ?) AND createdAt >= ? ORDER BY sequence DESC LIMIT 200", [JOB_ROUND_EVENT, JOB_ANNOUNCED_EVENT, since]);
+  const out: Array<{ attemptId: string; state: 'not_started' | 'ended' }> = [];
+  for (const row of rows) {
+    let attempt: AttemptRecord;
+    try { attempt = getAttempt(db, row.entityId); } catch { continue; }
+    if (decided(db, attempt.id) || successorOf(db, attempt.id)) continue;
+    if (attempt.status === 'created') out.push({ attemptId: attempt.id, state: 'not_started' });
+    else if (attempt.status === 'completed' || attempt.status === 'failed' || attempt.status === 'cancelled') out.push({ attemptId: attempt.id, state: 'ended' });
+    // anything else is running or waiting for the person: it is alive, or the start-up settlement has not seen it yet
+  }
+  return out;
+}
+
+/** True when the prompt of this attempt carries Core's handover (the executor puts it in front of the request). */
+export function isJobRound(db: CoreDatabase, attemptId: string): boolean {
+  return hasEvent(db, attemptId, JOB_ROUND_EVENT);
+}
+
+/**
+ * A command line (run_checks is chat's terminal, for every kind of command) that an earlier round of the job already ran and
+ * this round, which does not remember it, wants to run again. Null = it may run: outside a job, never run before, only ever
+ * failed, a check or a read, run in this round already, or a file it names was written since (its script, its input).
+ * Otherwise the reason it does not: it finished ('done'), or it started and its end is not on record ('unknown').
+ */
+export function repeatedCommandRefusal(db: CoreDatabase, attemptId: string, args: Record<string, unknown>): { kind: 'done' | 'unknown'; reason: string } | null {
+  const line = (v: unknown) => String((v as { command?: unknown } | null)?.command ?? '').replace(/\s+/g, ' ').trim();
+  const command = line(args);
+  if (!command || isCheckOrReadCommand(command) || !isJobRound(db, attemptId)) return null;
+  const chain = jobChain(db, attemptId);
+  const runs = db.all<{ id: string; attemptId: string; argsSummary: string; status: string; startedAt: string; endedAt: string | null; result: string | null }>(
+    `SELECT ti.id, ti.attemptId, ti.argsSummary, ti.status, ti.startedAt, ti.endedAt, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
+      WHERE ti.attemptId IN (${chain.map(() => '?').join(',')}) AND ti.toolName IN ('run_checks','run_command') AND ti.status IN ('succeeded','pending','running','outcome_unknown') ORDER BY ti.startedAt DESC`, chain)
+    .filter((r) => { try { return line(JSON.parse(r.argsSummary)) === command; } catch { return false; } })
+    .filter((r) => !(r.attemptId === attemptId && r.status !== 'succeeded') && !REFUSED_PATTERN.test(String(r.result ?? '').split('\n')[0]) && !/^(?:ALREADY DONE|NOT DONE|Not run)\b/.test(String(r.result ?? '')));
+  if (runs.some((r) => r.status !== 'succeeded' && !repeatAllowed(db, r.id))) {
+    return { kind: 'unknown', reason: 'NOT DONE: an earlier round of this job started exactly this command and its end is not on record, so it may or may not have happened. It is not run again by itself. Look at the real state first (files, logs), then go on another way or tell the person.' };
+  }
+  const last = runs.find((r) => r.status === 'succeeded');
+  if (!last || last.attemptId === attemptId) return null;
+  const since = last.endedAt ?? last.startedAt;
+  const named = new Set(command.toLowerCase().split(/[\s"'=;|&<>()]+/).filter(Boolean).map((w) => w.split(/[\\/]/).pop()!));
+  const changed = chain.flatMap((id) => listEntriesForAttempt(db, id)).some((e) => e.status === 'succeeded' && e.endedAt > since && isConsequentialTool(e.toolName)
+    && e.refs.some((r) => (r.role === 'created' || r.role === 'modified') && named.has(r.id.toLowerCase().split(/[\\/]/).pop()!)));
+  if (changed) return null;
+  return { kind: 'done', reason: `ALREADY DONE: an earlier round of this job ran exactly this command (finished ${since}) and no file it names has changed since, so it was NOT run again. Go on with what is still missing.` };
+}
+
+const ASKS_TO_GO_ON = new RegExp(
+  '^\\s*(?:(?:please|ok(?:ay)?|yes|and|now|just|then|bitte|ja)[,.!\\s]+)*'
+  + '(?:continue|go on|keep going|carry on|proceed|resume|go ahead|finish|weiter(?:machen)?|mache? weiter|fortsetzen|fahre? fort)'
+  // Only words that point back at the same work may follow: "resume for a nurse" or "continue the story with a dragon" is a new request.
+  + '(?:[,.!\\s]+(?:please|now|then|thanks?|thank you|bitte|damit|from (?:here|there)|(?:from )?where (?:you|it|we) (?:left off|stopped)|(?:with )?(?:it|this|that|the (?:rest|job|task|work)|what(?: i|\'s| is) (?:asked|left|missing))|until (?:it is|it\'s|you are|you\'re)? ?(?:done|finished)))*[\\s.!]*$', 'i');
+
+/** Whether a message only asks to go on with what was being done ("continue", "go on please", "weiter"). */
+export const asksToGoOn = (message: string): boolean => ASKS_TO_GO_ON.test(String(message ?? '').trim());
+
+export interface CarriedWork { text: string; chars: number; tokens: number }
+
+/**
+ * "continue" after a job of this chat that stopped unfinished: the handover from Core's records. Null for every other
+ * message, for a round Core itself started (its prompt has the handover), and when the job before ran no tool. Reads only.
+ */
+export function carriedWork(db: CoreDatabase, input: { attemptId: string; conversationId: string | null | undefined; message: string }): CarriedWork | null {
+  if (!input.conversationId || !asksToGoOn(input.message)) return null;
+  try {
+    const attempt = getAttempt(db, input.attemptId);
+    if (attempt.predecessorAttemptId && inJob(db, input.attemptId)) return null;
+    const request = getRequest(db, attempt.requestId);
+    const earlier = db.get<{ id: string }>(
+      `SELECT a.id AS id FROM attempts a JOIN requests q ON q.id = a.requestId
+        WHERE q.conversationId = ? AND q.id != ? AND q.createdAt <= ? AND a.kind IN ('baat_kar','saath_kar')
+        ORDER BY q.createdAt DESC, a.createdAt DESC, a.rowid DESC LIMIT 1`,
+      [input.conversationId, request.id, request.createdAt],
+    );
+    if (!earlier) return null;
+    const last = getAttempt(db, earlier.id);
+    const end = roundEndOf(db, last);
+    if (end === 'running' || (end === 'finished' && !hasEvent(db, last.id, 'turn_unfinished'))) return null;
+    const facts = collectHandover(db, last.id);
+    if (!facts.toolCalls) return null;
+    const text = renderHandover(facts, { purpose: 'continue' });
+    return { text, chars: text.length, tokens: tokensOf(text) };
+  } catch { return null; }
+}

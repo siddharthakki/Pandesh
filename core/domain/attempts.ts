@@ -19,6 +19,7 @@ import { attemptRetryEligibility } from './retryPolicy';
 import { recordExecutionQuality } from './executionQuality';
 import { synchronizeConversationTurnAttempt } from './conversationLedger';
 import { expirePendingApprovalsForAttempt } from './approvals';
+import { JOB_STOP_EVENT, stopTargetOfJob } from './jobRounds';
 
 /**
  * Aborts an in-flight capability adapter bound to an anchor attempt.
@@ -254,10 +255,18 @@ export function requestCancelAttempt(
   },
 ): AttemptRecord {
   let ownerActive = false;
+  let liveRound: string | null = null;
   const result = db.transaction(() => {
     const existing = db.get<Record<string, unknown>>('SELECT * FROM attempts WHERE id = ?', [id]);
     if (!existing) throw new CoreError('not_found', `attempt '${id}' not found`);
     const fromStatus = existing.status as AttemptStatus;
+    // A round of a long job that has just ended: the Stop is meant for the job, so it reaches the round that is alive now, or
+    // stays on record for the decision about the next one (jobRounds.ts). Every other ended attempt is left as it is.
+    if (isTerminalAttemptStatus(fromStatus) && !existing.cancelRequestedAt) {
+      const target = stopTargetOfJob(db, id);
+      if (target && 'live' in target) liveRound = target.live;
+      else if (target) recordRuntimeEvent(db, { domain: 'attempt', entityId: target.undecided, eventType: JOB_STOP_EVENT, actor: input.actor, clientId: input.clientId });
+    }
     ownerActive = !isTerminalAttemptStatus(fromStatus);
     if (isTerminalAttemptStatus(fromStatus) || existing.cancelRequestedAt) {
       // Idempotent: already terminal or already cancelling — return current state unchanged.
@@ -283,6 +292,10 @@ export function requestCancelAttempt(
     });
     return getAttempt(db, id);
   });
+  if (liveRound) {
+    input.reached?.push(liveRound);
+    requestCancelAttempt(db, liveRound, input);
+  }
   // A cancel on the owner must reach the attempts it created. Shared anchors
   // have no parent and are not selected. Recursive and idempotent.
   for (const child of listOwnedCapabilityAttempts(db, result.id)) {
@@ -692,6 +705,11 @@ export interface RerouteAttemptInput {
   cloudChatApproved?: boolean;
   /** How cloudChatApproved was given; default 'approved_offer'. 'mission_grant' = a mission's own cloud permission (checked again from the database before anything is sent). */
   cloudChatSource?: 'approved_offer' | 'mission_grant';
+  /**
+   * The same request goes on in a fresh context on the SAME model (keepGoing.ts): the model selection is carried as it
+   * was (a model the person picked stays picked), and no reroute is put on record.
+   */
+  sameSelection?: boolean;
 }
 
 /**
@@ -717,7 +735,7 @@ export function rerouteAttempt(db: CoreDatabase, input: RerouteAttemptInput): At
     const { routing: _routing, contextWindowTokens: _window, contextWindowSource: _windowSource, ...carried } = predecessorContext.modelSelection
       ?? ({} as Partial<ModelSelectionEvidence>);
     const { cloudSpend: _cloudSpend, spendCapUsd: _spendCap, routingPolicy: _routingPolicy, ...withoutSpend } = carried as Partial<ModelSelectionEvidence>;
-    const modelSelection = predecessorContext.modelSelection
+    const modelSelection = input.sameSelection ? predecessorContext.modelSelection : predecessorContext.modelSelection
       ? {
           ...withoutSpend,
           requiredCapabilities: predecessorContext.modelSelection.requiredCapabilities,
@@ -751,7 +769,7 @@ export function rerouteAttempt(db: CoreDatabase, input: RerouteAttemptInput): At
       approvalPolicy: predecessorContext.approvalPolicy,
       ...(input.guidance ? { retryGuidance: input.guidance } : {}),
     });
-    recordRuntimeEvent(db, {
+    if (!input.sameSelection) recordRuntimeEvent(db, {
       domain: 'attempt',
       entityId: id,
       eventType: 'attempt_rerouted',

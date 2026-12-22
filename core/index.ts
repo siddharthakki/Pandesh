@@ -712,6 +712,9 @@ async function main(): Promise<void> {
     }
     for (const id of reportInterruptedMissions(db)) redactedLog(`boot reconciliation: mission ${id} stays interrupted; the person was told how to continue it`);
   } catch { /* a database from before missions */ }
+  // A long job that was going on by itself when Core stopped (keepGoing.ts): its round is taken up again or closed with its
+  // report. One decision per round is on record, so a second start finds nothing to do.
+  try { const rounds = api.executor.keepGoingTick(); if (rounds.length) redactedLog(`boot reconciliation: ${rounds.length} round(s) of a long job continue after the restart`); } catch (err) { redactedLog(`boot reconciliation: long jobs were not looked at: ${err instanceof Error ? err.message : String(err)}`); }
 
   // Reap host browsers left behind when a previous Core process crashed. Uses
   // the existing browser lifecycle (process records + killProcessTree) so a
