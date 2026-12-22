@@ -227,10 +227,20 @@ export function isChatTextRequest(text: string): boolean {
   return !asksToMakeSomething(t) && CONTENT_VERB.test(t);
 }
 
+/** Something in an Office program, or put into a folder of the person: made outside the reply, also without a file name. */
+const OFFICE_OR_FOLDER = new RegExp(VERB_LEAD + '(?:create|make|build|write|generate|prepare|set\\s+up|put|save|store)\\b[^.?!\\n]{0,120}?(?:\\b(?:an?|the|my|new|this)\\s+(?:new\\s+)?(?:excel|google|word|powerpoint)\\s+(?:sheets?|files?|tables?|workbooks?|documents?|presentations?)\\b|\\bworkbooks?\\b|\\b(?:in|into|as)\\s+(?:an?\\s+)?(?:excel|word|powerpoint)\\b|\\b(?:on|to|in|into)\\s+(?:my|the)\\s+(?:desktop|documents|downloads)\\b)', 'i');
+/** An order that acts on files, the calendar or stored things. What is refused beside it ("but do not touch the videos") limits it; it does not cancel it. */
+const ORDER = new RegExp(VERB_LEAD + '(?:rename|sort|move|copy|organi[sz]e|delete|remove|add|book|schedule|save|open|install|convert|merge|split|clean|update|fix)\\b', 'i');
+
 /** The user wants only text in the reply: content generation, "draft only", or an explicit "don't send/create/save anything". */
 export function asksForTextOnly(text: string): boolean {
   const t = String(text ?? '');
-  return isChatTextRequest(t) || REPLY_DESTINATION.test(t) || new RegExp(NEGATED_ACTION.source, 'i').test(t);
+  if (REPLY_DESTINATION.test(t)) return true;
+  // What the person refused is taken out first: "do not send it" is no order to send.
+  const wanted = t.replace(NEGATED_ACTION, ' ');
+  if (requestNeeds(wanted).length || isExplicitNoteRequest(wanted) || /\b(?:create|make|add|write)\s+(?:me\s+)?an?\s+(?:new\s+|short\s+|quick\s+)?note\b/i.test(wanted) || (OFFICE_OR_FOLDER.test(wanted) && !HOW_TO_QUESTION.test(wanted))) return false;
+  if (isChatTextRequest(t)) return true;
+  return wanted !== t && !ORDER.test(wanted) && !asksToMakeSomething(wanted);
 }
 
 /**
