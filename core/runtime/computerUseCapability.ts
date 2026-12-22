@@ -246,6 +246,11 @@ export function createComputerUseCapabilityAdapter(options: ComputerUseCapabilit
   }
 
   async function screenshot(call: ModelToolCall): Promise<ToolExecutionResult> {
+    // Stop and Pause: a stopped or paused call does not capture anything (the Stop key ends the observation before the next step).
+    const startEpoch = control.currentEpoch;
+    const entry = await control.checkpoint(startEpoch);
+    if (entry.kind === 'stopped') return failure(`NOT DONE: ${STOPPED_BY_USER}`, 'operator_stopped');
+    if (entry.kind === 'pause_timeout') return failure(`NOT DONE: ${PAUSED_BY_USER}`, 'operator_paused');
     const outputDir = computerUseOutputDir(dataDir);
     const name = `desktop-${Date.now()}.png`;
     const target = path.join(outputDir, name);
@@ -254,15 +259,40 @@ export function createComputerUseCapabilityAdapter(options: ComputerUseCapabilit
     } catch (err) {
       return failure(`could not create the screen-evidence directory: ${err instanceof Error ? err.message : String(err)}`, 'computer_capture_unavailable');
     }
-    const script = `
+    // The window in front is read in the same step as the capture, so the receipt says which window the picture was taken
+    // with (title and pid, tab-separated after the size). A failure to read it leaves the capture itself untouched.
+    const script = String.raw`
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class KkdFg {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+}
+"@
+$fgPid = ''
+$fgTitle = ''
+try {
+  $fg = [KkdFg]::GetForegroundWindow()
+  if ($fg -ne [IntPtr]::Zero) {
+    $sb = New-Object System.Text.StringBuilder 512
+    [void][KkdFg]::GetWindowText($fg, $sb, $sb.Capacity)
+    $p = 0
+    [void][KkdFg]::GetWindowThreadProcessId($fg, [ref]$p)
+    $fgPid = [string]$p
+    $fgTitle = ($sb.ToString() -replace '\s', ' ')
+  }
+} catch { }
 $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
 $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
 $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
 try {
   $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $bitmap.Size)
   $bitmap.Save(${psQuote(target)}, [System.Drawing.Imaging.ImageFormat]::Png)
-  Write-Output ("$($bounds.Width)x$($bounds.Height)")
+  Write-Output ("$($bounds.Width)x$($bounds.Height)" + [char]9 + $fgPid + [char]9 + $fgTitle)
 } finally {
   $graphics.Dispose()
   $bitmap.Dispose()
@@ -275,18 +305,42 @@ try {
     if (!fs.existsSync(target)) {
       return failure('the screen capture reported success but no file was written', 'computer_capture_missing');
     }
+    const capturedAtMs = Date.now();
     const bytes = fs.statSync(target).size;
     const digest = crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex');
-    const head = `Captured the Windows desktop: ${target} (${bytes} bytes, ${result.output.trim() || 'unknown size'}, sha256 ${digest}).`;
-    const question = typeof (call.arguments as Record<string, unknown> | undefined)?.question === 'string' ? String((call.arguments as Record<string, unknown>).question).trim().slice(0, 500) : '';
+    // The script prints "<width>x<height>\t<pid>\t<title>" of the window in front at capture; a stub or an old script may print only the size.
+    const [sizePart, fgPidRaw, ...fgTitleParts] = result.output.trim().split('\t');
+    const size = (sizePart ?? '').trim() || 'unknown size';
+    const fgPid = Number.parseInt(fgPidRaw ?? '', 10);
+    const foreground = Number.isInteger(fgPid) && fgPid > 0 ? { pid: fgPid, title: fgTitleParts.join(' ').trim() } : null;
+    const capturedAt = new Date(capturedAtMs).toISOString();
+    const grounding = foreground
+      ? `Captured at ${capturedAt}. Window in front at capture: "${foreground.title || '(untitled)'}" (pid ${foreground.pid}).`
+      : `Captured at ${capturedAt}. Window in front at capture: not identified.`;
+    const head = `Captured the Windows desktop: ${target} (${bytes} bytes, ${size}, sha256 ${digest}). ${grounding}`;
+    const callArgs = (call.arguments ?? {}) as Record<string, unknown>;
+    const question = typeof callArgs.question === 'string' ? callArgs.question.trim().slice(0, 500) : '';
+    // The model may name the window the user means (part of its title). The picture is read only when that window was the one in front.
+    const expectedWindow = typeof callArgs.expect_window === 'string' ? callArgs.expect_window.trim().slice(0, 120) : '';
+    const windowMatched: boolean | null = expectedWindow ? (foreground ? foreground.title.toLowerCase().includes(expectedWindow.toLowerCase()) : false) : null;
     // Capturing and understanding are separate steps with separate receipts. The user asked for the second only when the
     // model passed their question; the reading happens on this PC and its result is reported as it is, failure included.
     let inspected: { model: string; text: string } | null = null;
     let notInspected = 'the user did not ask what is on the screen, so no model read it';
+    let readAfterMs: number | undefined;
     if (question) {
       if (!options.inspectImage) notInspected = 'this build has no image reader configured';
-      else {
-        const read = await options.inspectImage({ kind: 'screenshot', path: target, question });
+      else if (windowMatched === false) {
+        notInspected = foreground
+          ? `the window in front at capture was "${foreground.title || '(untitled)'}", not "${expectedWindow}", so the picture was not sent to the vision model and nothing on it is known; bring that window to the front (the user does that) and capture again`
+          : `the window in front at capture could not be identified, so it could not be checked against "${expectedWindow}" and the picture was not sent to the vision model`;
+      } else {
+        // The Stop key ends the observation before the picture is handed to the model, and aborts the request once it is running.
+        const before = await control.checkpoint(startEpoch);
+        if (before.kind === 'stopped') return failure(`NOT DONE: ${STOPPED_BY_USER}. The capture was saved at ${target}; no model read it.`, 'operator_stopped');
+        if (before.kind === 'pause_timeout') return failure(`NOT DONE: ${PAUSED_BY_USER}. The capture was saved at ${target}; no model read it.`, 'operator_paused');
+        readAfterMs = Date.now() - capturedAtMs;
+        const read = await options.inspectImage({ kind: 'screenshot', path: target, question, signal: control.linkSignal() });
         if (read.ok) inspected = { model: read.model, text: read.text };
         else notInspected = read.reason;
       }
@@ -295,12 +349,18 @@ try {
       status: 'succeeded',
       exitCode: 0,
       output: inspected
-        ? `${head} Read on this PC by the local vision model ${inspected.model} (nothing was sent off this PC). What it reports is visible on the screen:
+        ? `${head} Read on this PC by the local vision model ${inspected.model} (nothing was sent off this PC; the picture was handed to the model ${readAfterMs ?? 0} ms after the capture). What it reports is visible on the screen:
 ${inspected.text}
 ${SCREENSHOT_CONTENTS_NOTE}`
         : `${head} ${NOT_INSPECTED_NOTE} Reason: ${notInspected}. ${SCREENSHOT_CONTENTS_NOTE}`,
       resultCategory: inspected ? 'computer_desktop_captured_and_inspected' : 'computer_desktop_captured',
-      normalizedArguments: { path: target, bytes, sha256: digest, inspected: Boolean(inspected), ...(inspected ? { inspectedBy: inspected.model } : {}) },
+      normalizedArguments: {
+        path: target, bytes, sha256: digest, inspected: Boolean(inspected), capturedAt,
+        ...(foreground ? { foregroundTitle: foreground.title, foregroundPid: foreground.pid } : {}),
+        ...(expectedWindow ? { expectedWindow, windowMatched } : {}),
+        ...(readAfterMs !== undefined ? { readAfterMs } : {}),
+        ...(inspected ? { inspectedBy: inspected.model } : {}),
+      },
     };
   }
 
@@ -357,7 +417,7 @@ ${SCREENSHOT_CONTENTS_NOTE}`
       {
         name: 'desktop_screenshot',
         description: 'Capture the real Windows desktop (every visible window, nothing filtered) as a PNG on this PC and return its path, size and SHA-256. Pass `question` (their own ask, e.g. what is on their screen or to analyze it) and a vision model on this PC reads the capture and reports what it sees; without `question` the image is only saved and not read. Nothing is sent off this PC. Changes nothing, but asks the user first every time. Only when the user asks for a screenshot of their screen; never to find out what Pandesh itself shows.',
-        parameters: { type: 'object', properties: { question: { type: 'string', description: 'What the user wants to know about the screen. Set it only when they asked what is on the screen or to analyze it; it makes a vision model on this PC read the capture.' } }, required: [] },
+        parameters: { type: 'object', properties: { question: { type: 'string', description: 'What the user wants to know about the screen. Set it only when they asked what is on the screen or to analyze it; it makes a vision model on this PC read the capture.' }, expect_window: { type: 'string', description: 'Part of the title of the window the user means (for example "Notepad"). Set it with `question` when the answer is about one named window: the capture is read only if that window was in front, otherwise the result says which window was.' } }, required: [] },
       },
       {
         name: 'desktop_windows_list',

@@ -24,7 +24,8 @@ export type InspectResult =
 
 /** What the picture is; it decides the instruction the model gets and what counts as a relevant answer. */
 export type VisionKind = 'screenshot' | 'generated' | 'render' | 'document' | 'video_frame' | 'image' | 'ui_target';
-export interface InspectArgs { path: string; question: string; kind?: VisionKind }
+/** `signal`: the user's Stop. Aborting it ends the request to the local model at once; it is joined with the request's own timeout. */
+export interface InspectArgs { path: string; question: string; kind?: VisionKind; signal?: AbortSignal }
 export type ImageInspector = (args: InspectArgs) => Promise<InspectResult>;
 
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -78,7 +79,9 @@ export function createLocalVisionInspector(options: VisionInspectorOptions = {})
   const fetchFn = options.fetchFn ?? fetch;
   const timeout = options.timeoutMs ?? 180_000;
   const engineUrl = options.engineUrl ?? ((id: string) => getActiveEngineConfig().entries.find((e) => e.id === id)?.baseUrl ?? null);
-  return async ({ path: imagePath, question, kind = 'screenshot' }) => {
+  return async ({ path: imagePath, question, kind = 'screenshot', signal: stopSignal }) => {
+    if (stopSignal?.aborted) return { ok: false, reason: 'stopped by the user before the picture was sent to the local model' };
+    const abortable = (ms: number): AbortSignal => (stopSignal ? AbortSignal.any([AbortSignal.timeout(ms), stopSignal]) : AbortSignal.timeout(ms));
     let bytes: Buffer;
     try {
       const stat = fs.statSync(imagePath);
@@ -116,7 +119,7 @@ export function createLocalVisionInspector(options: VisionInspectorOptions = {})
                 { role: 'user', content: [{ type: 'text', text: question }, { type: 'image_url', image_url: { url: `data:${mime};base64,${bytes.toString('base64')}` } }] },
               ],
             }),
-            signal: AbortSignal.timeout(timeout),
+            signal: abortable(timeout),
           });
           const body = await res.text();
           if (res.ok) {
@@ -143,7 +146,7 @@ export function createLocalVisionInspector(options: VisionInspectorOptions = {})
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ model, stream: false, messages: [{ role: 'system', content: system }, { role: 'user', content: question, images: [bytes.toString('base64')] }] }),
-        signal: AbortSignal.timeout(timeout),
+        signal: abortable(timeout),
       });
       if (!res.ok) return { ok: false, reason: `the local vision model ${model} returned HTTP ${res.status}` };
       return accept(model, String(((await res.json()) as { message?: { content?: string } }).message?.content ?? ''));
