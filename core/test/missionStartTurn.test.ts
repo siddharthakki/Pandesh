@@ -16,6 +16,8 @@ import { createAttempt } from '../domain/attempts';
 import { acquireFence } from '../domain/fence';
 import { listPendingApprovals, resolveApproval } from '../domain/approvals';
 import { listMissions } from '../domain/missions';
+import { startDelegation } from '../domain/delegation';
+import { transitionAttempt } from '../domain/attempts';
 import { afterToolResult, startScriptedOllama, type ScriptedModelCall, type ScriptedOllama, type ScriptedReply } from './support/scriptedOllama';
 
 let dir: string; let ws: string; let db: CoreDatabase; let model: ScriptedOllama; let previousUrl: string | undefined; let decider: NodeJS.Timeout;
@@ -65,5 +67,24 @@ describe('the turn that starts a mission', () => {
     const reply = await turn(false);
     expect(listMissions(db)).toHaveLength(0);
     expect(reply).toMatch(/partly done|still missing|missing|not done|did not|could not/i);
+  }, 60_000);
+});
+
+describe('a review step', () => {
+  it('is not judged by "the newly created" file it was asked to check (live: failed four times, all recoveries used up)', async () => {
+    const old = new Date(Date.now() - 60_000);
+    fs.writeFileSync(path.join(ws, 'comparison.md'), '| A | 8450 EUR |'); fs.utimesSync(path.join(ws, 'comparison.md'), old, old);
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' });
+    const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: 'Check it', requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', toolPermissionPolicy: {}, contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: 'c-review' } as never);
+    const lead = createAttempt(db, { requestId: req.id, kind: 'baat_kar', actor: 'client:desktop' }); transitionAttempt(db, lead.id, { toStatus: 'running', actor: 'test' });
+    const brief = 'Compare the contents of the newly created comparison.md against the original quote file (quote-a.txt) to ensure every number and detail is accurate.';
+    const child = startDelegation(db, { parentAttemptId: lead.id, toAgentId: 'reviewer', brief, grant: null, clientId: 'desktop', defaults: { selectedProvider: 'ollama', selectedModel: 'fake-model' }, workspaceRoot: ws, conversation: 'own' });
+    const row = db.get<{ requestId: string; m: string; c: string }>('SELECT a.requestId AS requestId, r.currentMessage AS m, r.conversationId AS c FROM attempts a JOIN requests r ON r.id = a.requestId WHERE a.id = ?', [child.attemptId])!;
+    const fence = acquireFence(db, child.attemptId!, { owner: 'test', actor: 'test' });
+    let n = 0; const files = ['comparison.md', 'notes/quote-a.txt'];
+    script = () => (n < files.length ? { tool: { name: 'read_file', args: { filePath: files[n++] } } } : { text: 'Verdict: ready. The price of 8450 EUR in comparison.md matches quote-a.txt.' });
+    const out = await new Engine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: child.attemptId, requestId: row.requestId, conversationId: row.c, prompt: row.m, currentMessage: row.m, fenceToken: fence.token, model: 'fake-model', workspaceRoot: ws } as never);
+    const reply = String((out as { reply?: string } | null)?.reply ?? '');
+    expect(reply).toMatch(/Verdict: ready/); expect(reply).not.toMatch(/partly done|still missing/i);
   }, 60_000);
 });

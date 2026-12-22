@@ -3,7 +3,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { canonicalPath, normalizeArgs, argsHash, fileWriteNotDone, reconcileFileWrite, reconcileOwnAction, findPriorTwin, replayRefusal, ONCE_PER_TURN_TOOLS } from '../runtime/replayGuard';
+import { canonicalPath, normalizeArgs, argsHash, fileWriteNotDone, reconcileFileWrite, reconcileOwnAction, findPriorTwin, replayRefusal, unreadEarlierWrite, ONCE_PER_TURN_TOOLS } from '../runtime/replayGuard';
 import { REFUSED_PATTERN } from '../runtime/turnOutcome';
 import { openDatabase } from '../db/connection';
 import { runMigrations } from '../db/migrations';
@@ -45,6 +45,33 @@ describe('resource canonicalisation', () => {
     completeToolInvocation(db, inv.id, { status: 'succeeded', actor: 't' } as any);
     expect(findPriorTwin(db, second.id, 'write_file', { content: 'a', filePath: path.join(ws, 'sub', '..', 'sub', 'a.txt') }, ws)?.kind).toBe('done');
     expect(findPriorTwin(db, second.id, 'write_file', { content: 'b', filePath: 'sub/a.txt' }, ws)).toBeNull();
+  });
+});
+
+describe('a file the cut-off attempt had already written', () => {
+  const ws = () => path.join(dir, 'ws'); const file = () => path.join(ws(), 'comparison.md');
+  const wrote = (attemptId: string, tool = 'write_file') => { const inv = startToolInvocation(db, { attemptId, toolName: tool, argsSummary: { filePath: 'comparison.md', content: 'first' }, actor: 't' }); completeToolInvocation(db, inv.id, { status: 'succeeded', actor: 't' } as any); };
+  const ask = (id: string) => unreadEarlierWrite(db, id, { filePath: './comparison.md', content: 'second, other words' }, ws());
+  beforeEach(() => { fs.mkdirSync(ws()); fs.writeFileSync(file(), 'first'); });
+  it('must be read before it is written again; after that the write may run', () => {
+    const { first, second } = chain(); wrote(first.id);
+    expect(ask(second.id)).toMatch(/already written.*read_file/);
+    wrote(second.id, 'read_file');
+    expect(ask(second.id)).toBeNull();
+  });
+  it('does not stand in the way of anything else', () => {
+    const { first, second } = chain();
+    expect(ask(second.id)).toBeNull(); // the earlier attempt never wrote it
+    wrote(first.id);
+    expect(ask(first.id)).toBeNull(); // nothing came before
+    expect(unreadEarlierWrite(db, second.id, { filePath: 'other.md' }, ws())).toBeNull();
+    db.run("UPDATE attempts SET failureReason = 'Partly done: still missing x' WHERE id = ?", [first.id]);
+    expect(ask(second.id)).toBeNull(); // judged wrong: it may be done anew
+    db.run("UPDATE attempts SET failureReason = 'Interrupted: restart' WHERE id = ?", [first.id]);
+    fs.utimesSync(file(), new Date(), new Date(Date.now() + 60_000));
+    expect(ask(second.id)).toBeNull(); // changed since (the other rules decide)
+    fs.rmSync(file());
+    expect(ask(second.id)).toBeNull(); // gone
   });
 });
 

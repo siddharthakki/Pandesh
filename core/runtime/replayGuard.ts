@@ -221,6 +221,35 @@ export function findPriorTwin(db: CoreDatabase, attemptId: string, toolName: str
   return null;
 }
 
+/** The attempt ended because something was taken away from it (a restart, the model server), not because its work was judged wrong. */
+const CUT_OFF = /^Interrupted:|ECONNREFUSED|Lost the connection to the local model server|stopped responding before a reply|timed out loading/i;
+
+/**
+ * A file the cut-off attempt had already written, still exactly as it left it, and not yet read in this attempt. A model never writes the
+ * same document twice word for word, so the twin check above misses it (live 2026-12-22: Pandesh was killed right after a mission step
+ * wrote its document, and the continued step wrote another one over it). The continued attempt has to read it first; then it may
+ * change it. Returns the refusal, or null when the write may run: also after a judged failure (a stronger model may do it anew),
+ * and when somebody changed the file since.
+ */
+export function unreadEarlierWrite(db: CoreDatabase, attemptId: string, args: Record<string, unknown>, workspaceRoot: string | null): string | null {
+  const wanted = canonicalPath(String(args.filePath ?? ''), workspaceRoot);
+  if (!wanted) return null;
+  const touches = (id: string, tool: string): Array<{ endedAt: string | null; startedAt: string }> => db.all<{ argsSummary: string; endedAt: string | null; startedAt: string }>(
+    "SELECT argsSummary, endedAt, startedAt FROM tool_invocations WHERE attemptId = ? AND toolName = ? AND status = 'succeeded' ORDER BY startedAt DESC", [id, tool],
+  ).filter((r) => { try { return canonicalPath(String((JSON.parse(r.argsSummary) as { filePath?: unknown }).filePath ?? ''), workspaceRoot) === wanted; } catch { return false; } });
+  for (const id of predecessorChain(db, attemptId)) {
+    const wrote = touches(id, 'write_file')[0];
+    if (!wrote) continue;
+    if (!CUT_OFF.test(db.get<{ f: string | null }>('SELECT failureReason AS f FROM attempts WHERE id = ?', [id])?.f ?? '')) return null;
+    let changedAt: number;
+    try { changedAt = fs.statSync(path.isAbsolute(String(args.filePath)) ? String(args.filePath) : path.resolve(workspaceRoot ?? '.', String(args.filePath))).mtimeMs; } catch { return null; }
+    if (changedAt > Date.parse(wrote.endedAt ?? wrote.startedAt) + 2_000) return null;
+    if (touches(attemptId, 'read_file').length) return null;
+    return `Not written: ${path.basename(wanted)} was already written by this same task before it was cut off, and it is still on disk as it was left. Call read_file on it now and check it against what was asked. If it is right, do not write it again: say it is there and go on. Only if something is missing or wrong, write the corrected file.`;
+  }
+  return null;
+}
+
 export function replayRefusal(twin: PriorTwin, toolName: string): string {
   if (twin.sameTurn) {
     return `Already done in this turn: this ${twin.semantic ? 'same ' + toolName + ' request (in other words)' : 'exact ' + toolName + ' call'} already succeeded earlier in this turn at ${twin.at}${twin.resultExcerpt ? ` (it returned: ${twin.resultExcerpt.replace(/\s+/g, ' ')})` : ''}. It was NOT repeated. Do not call it again; tell the user it is done once.`;
