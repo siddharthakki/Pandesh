@@ -9,7 +9,6 @@
  */
 import * as path from 'node:path';
 import { cents, CONFIRM, HOLDOUT, get, int, names, put, rng, shuffled, verdict, type ExerciseCheck, type ExerciseFamily } from './academyExerciseKit';
-import { messyReport } from './academyReportExercise';
 
 export type { Exercise, ExerciseCheck, ExerciseFamily } from './academyExerciseKit';
 
@@ -162,5 +161,5 @@ const reconcile: ExerciseFamily = {
   },
 };
 
-export const EXERCISE_FAMILIES: readonly ExerciseFamily[] = [messyReport, compareFolders, renameByContent, invoiceTotals, reconcile];
+export const EXERCISE_FAMILIES: readonly ExerciseFamily[] = [compareFolders, renameByContent, invoiceTotals, reconcile];
 export const exerciseFamily = (id: string): ExerciseFamily | undefined => EXERCISE_FAMILIES.find((f) => f.id === id);

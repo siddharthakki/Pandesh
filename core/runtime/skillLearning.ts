@@ -12,7 +12,7 @@ import type { CoreDatabase } from '../db/connection';
 import { getMetadata, setMetadata } from '../db/metadata';
 import { classifyEffect } from '../domain/toolJournal';
 import { getSkillLearningMode, type SkillLearningMode } from '../domain/skillLearningMode';
-import { generalizeRequest, learnedAttemptIds, listLearned, MAX_OFFERS, noteOffer, promoteLearned, rollbackLearned, saveLearned, type SaveResult, type WorkflowStep } from '../platform/skills/skillWorkflow';
+import { generalizeRequest, learnedAttemptIds, listLearned, MAX_OFFERS, noteOffer, promoteLearned, demoteLearned, saveLearned, type SaveResult, type WorkflowStep } from '../platform/skills/skillWorkflow';
 import { allSkillRecords, recordSkillUses, shouldDemote } from '../platform/skills/skillLedger';
 import { practiceTurn } from '../platform/skills/practiceTurns';
 import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
@@ -303,7 +303,7 @@ export function settleSkillUses(input: { db: CoreDatabase; dataDir: string | und
     for (const l of listLearned(input.dataDir)) {
       if (l.location !== 'skill' || !ids.includes(l.id)) continue;
       const rec = records.get(l.id);
-      if (rec && shouldDemote(rec) && rollbackLearned(input.dataDir, l.id, 'ledger').ok) demoted.push(l.id);
+      if (rec && shouldDemote(rec) && demoteLearned(input.dataDir, l.id, 'ledger').ok) demoted.push(l.id);
     }
   }
   return { written, demoted };
