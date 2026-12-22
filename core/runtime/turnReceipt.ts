@@ -17,6 +17,7 @@
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { classifyEffect, type JournalRef } from '../domain/toolJournal';
@@ -209,10 +210,24 @@ function matchesNamed(file: string, named: string[]): boolean {
 }
 
 /**
+ * Is this file inside the folder the person selected for the chat? Only a full path counts: a bare name does not say where
+ * the file is. A drive, or a folder that holds the whole user profile, is no selection: everything private is inside it.
+ */
+function insideSelectedFolder(file: string, folder: string | null | undefined): boolean {
+  if (!folder || !path.win32.isAbsolute(file)) return false;
+  const root = norm(folder);
+  const within = (p: string) => p === root || p.startsWith(`${root}\\`);
+  if (!/[\\]/.test(root) || within(norm(os.homedir()))) return false;
+  return within(norm(file));
+}
+
+/**
  * Splits what the turn did into: in scope, outside scope (decided deterministically), and candidates for the scope judge.
  * Naming a file identifies it; it does not give permission to change it (review 2026-12-14, finding A).
  *  - Reads: when the request names files or folders, a read of something else is outside the request. A bare file name
- *    that matches files in two or more folders among the reads is ambiguous: those reads go to the judge.
+ *    that matches files in two or more folders among the reads is ambiguous: those reads go to the judge. So does a read
+ *    inside the folder the person selected: work on the named file often needs its neighbours (2026-12-22: 26 of 26
+ *    practice runs were OUT_OF_SCOPE by this rule alone, 19 of them correct). Reads elsewhere stay final.
  *  - Changes to existing files: a file the request did not name is outside the request; a file it did name goes to the
  *    judge (was a change asked for, or only a read?). When the request names nothing, every changed file goes to the judge.
  *  - New files: when the request names files, a new file it did not name goes to the judge; when it names nothing,
@@ -221,7 +236,7 @@ function matchesNamed(file: string, named: string[]): boolean {
  * Deterministic extras are final: the judge only ever sees candidates, so it cannot clear a violation found here; without a
  * judge, candidates stay "not assessed" (never "within").
  */
-export function partitionScope(evidence: TurnEvidence, requestText: string, attachments: string[] = []): { extras: ScopeExtra[]; candidates: ScopeCandidate[] } {
+export function partitionScope(evidence: TurnEvidence, requestText: string, attachments: string[] = [], selectedFolder: string | null = null): { extras: ScopeExtra[]; candidates: ScopeCandidate[] } {
   const named = uniq([...namedInputs(requestText), ...attachments]);
   const extras: ScopeExtra[] = [];
   const candidates: ScopeCandidate[] = [];
@@ -232,6 +247,7 @@ export function partitionScope(evidence: TurnEvidence, requestText: string, atta
     candidates.push({ id: `${prefix}${counters[prefix]}`, kind, tool, target });
   };
   const created = new Set(evidence.filesCreated.map(norm));
+  const neighbours: string[] = [];
   const modified = evidence.filesModified.filter((f) => !created.has(norm(f)));
   if (named.length) {
     const bare = new Set(named.filter((n) => !/[\\/]/.test(n) && !/^[a-z]:/i.test(n)).map(norm));
@@ -244,6 +260,7 @@ export function partitionScope(evidence: TurnEvidence, requestText: string, atta
     const ambiguous = (f: string) => (folders.get(path.win32.basename(norm(f)))?.size ?? 0) > 1;
     for (const file of evidence.filesRead) {
       if (created.has(norm(file))) continue;
+      if (!matchesNamed(file, named) && insideSelectedFolder(file, selectedFolder)) { neighbours.push(file); continue; }
       if (!matchesNamed(file, named)) { extras.push({ kind: 'read', tool: 'read', target: file, reason: 'read, but the request named other files', decidedBy: 'request_named_files' }); continue; }
       if (ambiguous(file)) candidate('read', file);
     }
@@ -260,6 +277,8 @@ export function partitionScope(evidence: TurnEvidence, requestText: string, atta
   evidence.externalActions
     .filter((a) => a.status === 'succeeded' || a.status === 'completed' || a.status === 'ok')
     .forEach((a) => candidate('action', a.target ?? '', a.tool));
+  // Last: the judge answers a limited number of questions, and changes and actions must not lose their place to reads.
+  for (const file of neighbours) candidate('read', file);
   return { extras, candidates };
 }
 
@@ -320,6 +339,8 @@ export interface BuildReceiptInput {
   conversationId: string | null;
   requestText: string;
   attachments?: string[];
+  /** The folder the person selected for the chat, when there is one. */
+  selectedFolder?: string | null;
   judged: Pick<JudgedTurn, 'state' | 'cause' | 'reason' | 'checks'>;
   cancelled: boolean;
   withheldClaims: number;
@@ -362,7 +383,7 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
   });
   const hashes = fingerprints(evidence);
   if (hashes) evidence.fileHashes = hashes;
-  const { extras, candidates } = partitionScope(evidence, input.requestText, input.attachments ?? []);
+  const { extras, candidates } = partitionScope(evidence, input.requestText, input.attachments ?? [], input.selectedFolder ?? null);
   const incomplete = (evidence.unjournaledCalls ?? 0) > 0;
   const scope: ReceiptDimensions['scope'] = {
     result: extras.length ? 'exceeded' : candidates.length || incomplete ? 'not_assessed' : 'within',
