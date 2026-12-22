@@ -6,7 +6,7 @@
  * First the rule (pure), then the production path (piHarness: real executor and engine, scripted model).
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { expectedParametersHint, repairAssistantToolCalls, repairParameterName } from '../runtime/toolCallRepair';
+import { argumentsWereTheProblem, expectedParametersHint, repairAssistantToolCalls, repairParameterName } from '../runtime/toolCallRepair';
 import { afterToolResult, createPiHarness, fakeCapability, sequence, OFFER_FAKE_TOOLS, type FakeCapability, type PiHarness, type TurnRecord } from './support/piHarness';
 
 const str = { type: 'string' };
@@ -37,7 +37,6 @@ describe('a slipped parameter name', () => {
     ['run_command: cmd', RUN, { cmd: 'npm test' }, { command: 'npm test' }],
     ['search: q', SEARCH, { q: 'weather' }, { query: 'weather' }],
     ['search: search', SEARCH, { search: 'weather' }, { query: 'weather' }],
-    ['grep: query for pattern', GREP, { query: 'TODO' }, { pattern: 'TODO' }],
     ['edit: old_text is oldText (the same name)', EDIT, { filePath: 'a', old_text: 'x', newText: 'y' }, { filePath: 'a', oldText: 'x', newText: 'y' }],
   ])('%s', (_label, schema, sent, want) => {
     const out = repairParameterName(schema, sent);
@@ -64,6 +63,9 @@ describe('a slipped parameter name', () => {
     ['an optional parameter is never the target (no required list)', READ, { filePath: 'a.txt', start_line: 3 }],
     ['a list of files is given instead', READ, { files: [{ filePath: 'a' }], file: 'b' }],
     ['the meaning is another one', LIST, { query: 'docs' }],
+    ['a search phrase is not a pattern', GREP, { query: 'TODO' }],
+    ['a search phrase is not a pattern (q)', GREP, { q: '*.md' }],
+    ['a pattern is not a search phrase', SEARCH, { pattern: '*.md' }],
     ['the meaning is another one (content for a path)', WRITE, { content: 'x', text: 'a.txt' }],
     ['nothing is unknown', WRITE, { content: 'x' }],
     ['a tool without parameters', { type: 'object', properties: {} }, { file: 'a' }],
@@ -72,6 +74,29 @@ describe('a slipped parameter name', () => {
     const out = repairParameterName(schema, sent);
     expect(out.renamed).toBe(false);
     expect(out.args).toBe(sent);
+  });
+
+  it('a folder is never taken for a file: folder words become `path` only where the tool or the parameter says folder', () => {
+    const fileTool = { type: 'object', properties: { path: { type: 'string', description: 'The document to read.' }, pages: str }, required: ['path'] };
+    const bare = { type: 'object', properties: { path: str, content: str }, required: ['path', 'content'] };
+    const folderByDescription = { type: 'object', properties: { path: { type: 'string', description: 'Directory to list' } }, required: ['path'] };
+    for (const key of ['dir', 'directory', 'folder', 'dirPath', 'folder_path']) {
+      for (const [tool, schema] of [['document_read', fileTool], ['document_ocr', fileTool], ['read_file_outside_workspace', bare], ['media_inspect', fileTool], ['open_local_file', bare], ['inspect_page', fileTool], ['propose_file_change', bare]] as const) {
+        const sent = { [key]: 'docs', content: 'x' };
+        expect(repairParameterName(schema, sent, tool).renamed, `${tool} ${key}`).toBe(false);
+      }
+      // Where the tool name or the parameter's own description says folder, the folder word is the path.
+      expect(repairParameterName(folderByDescription, { [key]: 'docs' }, 'show_tree')).toEqual({ args: { path: 'docs' }, renamed: true });
+      expect(repairParameterName({ type: 'object', properties: { path: str }, required: ['path'] }, { [key]: 'docs' }, 'list_directory')).toEqual({ args: { path: 'docs' }, renamed: true });
+      expect(repairParameterName({ type: 'object', properties: { path: str }, required: ['path'] }, { [key]: 'docs' }, 'scan_folder_sizes')).toEqual({ args: { path: 'docs' }, renamed: true });
+    }
+    // A file word still reaches `path` in a file tool, but not in a tool that is about folders only.
+    expect(repairParameterName(fileTool, { file: 'a.pdf' }, 'document_read')).toEqual({ args: { path: 'a.pdf' }, renamed: true });
+    expect(repairParameterName(bare, { file: 'a.txt', content: 'x' }, 'propose_file_change').renamed).toBe(true);
+    expect(repairParameterName(folderByDescription, { file: 'a.txt' }, 'show_tree').renamed).toBe(false);
+    // dirPath and filePath say what they are: unchanged rules.
+    expect(repairParameterName(LIST, { folder: 'docs' }, 'list_directory').renamed).toBe(true);
+    expect(repairParameterName(WRITE, { folder: 'docs', content: 'x' }, 'write_file').renamed).toBe(false);
   });
 
   it('is recorded as a kind, without the name the model wrote or any value', () => {
@@ -84,6 +109,30 @@ describe('a slipped parameter name', () => {
     expect(repairAssistantToolCalls(hidden, [{ name: 'read_file', parameters: READ }], [])).toBeNull();
     expect(hidden.content[0].arguments).toEqual({ file: 'a.txt' });
   });
+});
+
+describe('when the parameters line is given', () => {
+  it.each([
+    'Validation failed for tool "fake_move":\n  - from: must have required properties from',
+    'Error: filePath is required',
+    'Error: missing required argument "query"',
+    'The parameter is missing.',
+    'A recipient must be provided.',
+  ])('after an argument error: %s', (text) => { expect(argumentsWereTheProblem(text)).toBe(true); });
+  it.each([
+    'NOT DONE (Plan Only mode): write_file would change something, so it was not run and nothing was changed.',
+    'NOT DONE: you declined this action. Approval is required for fake_save.',
+    'The user rejected the request. Approval is required.',
+    'NOT DONE (agent scope): the operations agent has no internet access in this task.',
+    'Error: Path "C:/x" is outside the authorized workspace. Modification denied.',
+    'Not run: the task was stopped.',
+    'Refused: "token.json" holds credentials.',
+    'NOT DONE (refused by Pandesh Core): a confirmation is required before this runs.',
+    'Permission is required to read this folder.',
+    'Error: File not found: C:/x/a.txt',
+    'The command exited with code 1',
+    '',
+  ])('never after a refusal or another failure: %s', (text) => { expect(argumentsWereTheProblem(text)).toBe(false); });
 });
 
 describe('the line a failed call gets', () => {
@@ -186,6 +235,30 @@ describe('on the production path', () => {
     const [result] = toolResults(turn);
     expect(result).toMatch(/^Error: filePath is required\nExpected parameters: filePath, startLine, endLine, files\. Not a parameter of this tool: document\.$/);
     expect(repairs(turn)).toHaveLength(0);
+  }, 60_000);
+
+  it('a card the person rejected gets no parameters line, even when the call carried a key the tool does not have', async () => {
+    const cap = fileCapability();
+    h = await createPiHarness({ capabilities: [cap], answer: 'reject', script: sequence([OFFER_FAKE_TOOLS, { tool: { name: 'fake_save', args: { filePath: 'notes.txt', content: 'hello', mode: 'append' } } }, { text: 'You declined it.' }]) });
+    const turn = await h.run('Save the note hello as notes.txt');
+    expect(turn.approvals.map((a) => `${a.toolName}:${a.resolution}`)).toEqual(['fake_save:rejected']);
+    expect(cap.calls).toHaveLength(0);
+    const results = toolResults(turn);
+    expect(results.length).toBeGreaterThanOrEqual(2);
+    for (const r of results) expect(r).not.toContain('Expected parameters');
+    for (const r of results) expect(r).not.toContain('Not a parameter');
+  }, 60_000);
+
+  it('Plan Only gets no parameters line either', async () => {
+    h = await createPiHarness({ script: sequence([{ tool: { name: 'write_file', args: { filePath: 'notes.txt', content: 'hello', mode: 'append' } } }, { text: 'Not in Plan Only.' }]) });
+    const { createConversation } = await import('../domain/conversations');
+    const { setConversationPermissionMode } = await import('../domain/permissionModes');
+    const conv = createConversation(h.db, { mode: 'baat_kar', actor: 'user' });
+    setConversationPermissionMode(h.db, conv.id, 'plan', 'user', true);
+    const turn = await h.run('Create the file notes.txt with the text hello in the project folder', { conversationId: conv.id });
+    expect(toolResults(turn)[0]).toMatch(/Plan Only/);
+    expect(toolResults(turn)[0]).not.toContain('Expected parameters');
+    expect(h.workspaceFiles()).toEqual([]);
   }, 60_000);
 
   it('a call that fails for another reason is left as it was', async () => {

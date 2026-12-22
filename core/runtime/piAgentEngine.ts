@@ -244,7 +244,7 @@ import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, f
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
-import { expectedParametersHint, unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
+import { argumentsWereTheProblem, expectedParametersHint, unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
 import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
 import { offersGoogleTools, pcFactsNeeded, PROJECT_NOTES_LEAD_MAX_CHARS, projectNotesNeeded } from './turnContextGates';
 import { interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
@@ -8669,13 +8669,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             const first = event.result?.content?.[0];
             if (hint && first && typeof first === 'object') { first.text = hint; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_named', { offered: activeToolNames.size }, actor); }
           }
-          // A call that failed on its arguments, or carried a key the tool does not have, is told the tool's parameters in one line.
+          // A call that failed on its arguments (validation, or the tool's own "x is required") is told the tool's parameters in
+          // one line. Never after a refusal (Plan Only, a rejected card, scope, a rule of Core): that would invite a retry.
           const sentArgs = sentArguments.get(String(event.toolCallId ?? ''));
           sentArguments.delete(String(event.toolCallId ?? ''));
-          if (event.isError && !resultText.includes('Expected parameters:')) {
+          if (event.isError && !resultText.includes('Expected parameters:') && argumentsWereTheProblem(resultText)) {
             const failedTool = tools.find((t) => t.name === event.toolName);
             const first = event.result?.content?.[0];
-            const line = failedTool && first && typeof first === 'object' && typeof first.text === 'string' ? expectedParametersHint(failedTool.parameters, sentArgs, isInvalidArgumentsResult(resultText)) : null;
+            const line = failedTool && first && typeof first === 'object' && typeof first.text === 'string' ? expectedParametersHint(failedTool.parameters, sentArgs, true) : null;
             if (line) first.text = `${first.text}\n${line}`;
           }
           unknownToolStreak = event.isError && (isUnknownToolResult(resultText) || isInvalidArgumentsResult(resultText)) ? unknownToolStreak + 1 : 0;

@@ -259,19 +259,35 @@ const SAME_MEANING: ReadonlyArray<ReadonlySet<string>> = [
   new Set(['file', 'path', 'filename', 'filepath']),
   new Set(['dir', 'directory', 'folder', 'dirpath', 'directorypath', 'folderpath', 'path']),
   new Set(['cmd', 'command']),
-  new Set(['query', 'q', 'search', 'pattern']),
+  // `pattern` is deliberately not here: a glob or regular expression is not a search phrase (find_files, search_files).
+  new Set(['query', 'q', 'search']),
   new Set(['text', 'contents', 'body', 'content']),
 ];
 /** A parameter with one of these words says WHICH of two things it is: a mix-up changes what is done. Never renamed by meaning. */
 const DIRECTION_WORDS = new Set(['source', 'src', 'destination', 'dest', 'dst', 'from', 'to', 'old', 'new', 'find', 'replace', 'replacement', 'target', 'original', 'before', 'after', 'input', 'output']);
 const directional = (name: string): boolean => words(name).some((w) => DIRECTION_WORDS.has(w));
 
-function sameParameter(written: string, declared: string): boolean {
+const FOLDER_WORDS = new Set(['dir', 'directory', 'folder', 'dirpath', 'directorypath', 'folderpath']);
+const FILE_WORDS = new Set(['file', 'filename', 'filepath']);
+const SAYS_FOLDER = /\b(?:folder|director(?:y|ies)|dir)\b/i;
+const SAYS_FILE = /\b(?:file|document|image|picture|page|video|audio)s?\b/i;
+
+/**
+ * `context`: the tool's name and the declared parameter's own description. A bare `path` says nothing about what it
+ * points at, so a folder word becomes `path` only where that context says folder or directory (and a file word only
+ * where it does not say folder without saying file): a folder is never taken for a file.
+ */
+function sameParameter(written: string, declared: string, context = ''): boolean {
   const a = fold(written);
   const b = fold(declared);
   if (!a || !b) return false;
   if (a === b) return true;
   if (directional(written) || directional(declared)) return false;
+  if (b === 'path') {
+    const about = context.replace(/[_-]+/g, ' ');
+    if (FOLDER_WORDS.has(a) && !SAYS_FOLDER.test(about)) return false;
+    if (FILE_WORDS.has(a) && SAYS_FOLDER.test(about) && !SAYS_FILE.test(about)) return false;
+  }
   return SAME_MEANING.some((group) => group.has(a) && group.has(b));
 }
 
@@ -286,7 +302,7 @@ function sameParameter(written: string, declared: string): boolean {
  * source/destination, from/to, old/new, find/replace, and never onto any other optional parameter.
  * Returns the same object when nothing was renamed; never mutates.
  */
-export function repairParameterName(parameters: unknown, args: unknown): { args: unknown; renamed: boolean } {
+export function repairParameterName(parameters: unknown, args: unknown, toolName = ''): { args: unknown; renamed: boolean } {
   const same = { args, renamed: false };
   const schema = parameters && typeof parameters === 'object' ? parameters as SchemaNode & { required?: unknown } : undefined;
   if (!schema || schema.anyOf || schema.oneOf || schema.allOf || !schema.properties || typeof schema.properties !== 'object') return same;
@@ -296,16 +312,18 @@ export function repairParameterName(parameters: unknown, args: unknown): { args:
   const unknown = Object.keys(given).filter((k) => !declared.includes(k));
   if (unknown.length !== 1 || declared.length === 0) return same;
   const written = unknown[0];
+  const properties = schema.properties as Record<string, SchemaNode & { description?: unknown }>;
+  const same_ = (k: string): boolean => sameParameter(written, k, `${toolName} ${typeof properties[k]?.description === 'string' ? properties[k].description : ''}`);
   const absent = declared.filter((k) => !Object.prototype.hasOwnProperty.call(given, k));
   const required = Array.isArray(schema.required) ? schema.required.filter((k): k is string => typeof k === 'string') : [];
   let target: string | undefined;
   if (required.length > 0) {
-    const candidates = required.filter((k) => absent.includes(k) && sameParameter(written, k));
+    const candidates = required.filter((k) => absent.includes(k) && same_(k));
     if (candidates.length === 1) target = candidates[0];
   } else {
     const first = declared[0];
     const carriesContainer = Object.keys(given).some((k) => k !== written && ['array', 'object'].includes(plainType(schema.properties![k]) ?? 'array'));
-    if (absent.includes(first) && sameParameter(written, first) && !carriesContainer && absent.filter((k) => sameParameter(written, k)).length === 1) target = first;
+    if (absent.includes(first) && same_(first) && !carriesContainer && absent.filter((k) => same_(k)).length === 1) target = first;
   }
   if (!target) return same;
   const type = plainType(schema.properties[target]);
@@ -315,8 +333,8 @@ export function repairParameterName(parameters: unknown, args: unknown): { args:
 }
 
 /**
- * One short line for a failed call: the tool's parameters (required ones marked) and the keys the call carried. Given when
- * the arguments failed validation, or when the call carried a key the tool does not have. Names only, never values.
+ * One short line for a failed call: the tool's parameters (required ones marked) and the keys the call carried. Names
+ * only, never values. The caller decides WHEN it is given (see argumentsWereTheProblem): never after a refusal.
  */
 export function expectedParametersHint(parameters: unknown, args: unknown, validationFailed: boolean): string | null {
   const schema = parameters && typeof parameters === 'object' ? parameters as SchemaNode & { required?: unknown } : undefined;
@@ -333,6 +351,18 @@ export function expectedParametersHint(parameters: unknown, args: unknown, valid
   const short = (keys: string[]) => keys.slice(0, 8).map((k) => k.slice(0, 40)).join(', ');
   const yours = unknown.length > 0 ? ` Not a parameter of this tool: ${short(unknown)}.` : sent.length > 0 ? ` You sent: ${short(sent)}.` : ' You sent no parameters.';
   return `Expected parameters: ${names}${more}.${yours}`;
+}
+
+/**
+ * True when a failed call failed BECAUSE of its arguments: the agent library's validation error, or the tool's own
+ * "x is required" / "missing argument". A refusal is never that: Plan Only, a card the person rejected, a scope or
+ * internet rule, any fixed rule of Core. After a refusal the parameters line would invite a retry of what was refused.
+ */
+export function argumentsWereTheProblem(resultText: string): boolean {
+  const text = String(resultText ?? '').trim();
+  if (/^Validation failed for tool "[^"\r\n]*":/.test(text)) return true;
+  if (/NOT DONE|\bnot run\b|\brefus|\bdeclin|\breject|\bden(?:y|ied)\b|Plan Only|\bapprov|\bnot allowed\b|\bpermission\b|\bscope\b|\bauthoriz|\bblocked\b|\bstopped\b/i.test(text)) return false;
+  return text.length <= 300 && /\b(?:is|are) required\b|\bmissing (?:required )?(?:argument|parameter)s?\b|\b(?:argument|parameter)s? (?:is|are) missing\b|\bmust be provided\b/i.test(text);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -383,7 +413,7 @@ export function repairAssistantToolCalls(message: unknown, allTools: readonly Re
     // Arguments are repaired for a tool that is offered in this turn only; any other call is left exactly as written.
     const tool = typeof call.name === 'string' && offeredNames.includes(call.name) ? byName.get(call.name) : undefined;
     if (tool) {
-      const named = repairParameterName(tool.parameters, call.arguments);
+      const named = repairParameterName(tool.parameters, call.arguments, tool.name);
       const fixed = repairToolArguments(tool.parameters, named.args);
       if (named.renamed) fixed.kinds.unshift('parameter_renamed');
       if (fixed.kinds.length > 0) {
