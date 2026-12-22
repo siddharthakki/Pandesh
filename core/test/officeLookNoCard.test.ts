@@ -2,6 +2,7 @@ import { afterEach, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
+import { toolsWithheldForOwnData } from '../runtime/chatToolSelection';
 import { writeDocx } from '../runtime/officeDocuments';
 import { afterToolResult, createPiHarness, OFFER_FAKE_TOOLS, type PiHarness, type TurnRecord } from './support/piHarness';
 
@@ -61,6 +62,12 @@ it('a question is answered although the first call was nonsense; a change that w
   expect(change.outcome.state).toBe('failed');
   expect((await run('Please correct the region in FILE', 'It has North and South.')).outcome.state).toBe('failed');
 }, 120_000);
+
+it('a plain question about a workbook is not offered the edit tool; a change, a look in the app and other files are', () => {
+  const held = (q: string) => toolsWithheldForOwnData(q, ['read_file', 'office_app_edit']).includes('office_app_edit');
+  for (const q of ['Summarize D:\\x\\sales.xlsx', 'Which region sold best in "my add file.xlsx", and why?', 'Wie viele Lampen stehen in lager.xlsx?', 'What does plan.docx say?']) expect(held(q), q).toBe(true);
+  for (const q of ['Correct order O150 in sales.xlsx', 'What is wrong in sales.xlsx? Fix it.', 'What does sales.xlsx look like in Excel?', 'Open sales.xlsx', 'What is in deck.pptx?', 'Which day is it?']) expect(held(q), q).toBe(false);
+});
 
 it('"it has a password" is a full answer: no correction under it, and it is not failed', async () => {
   const run = async (reply: string) => {
