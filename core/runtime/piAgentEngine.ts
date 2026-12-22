@@ -231,7 +231,7 @@ import { recordEngineEffectiveContext } from './inference/effectiveContext';
 import { coreLogLine, formatTurnVerdict } from './outcomeLog';
 import { buildTurnReceipt, getTurnReceipt, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
 import { localModelScopeJudge } from './scopeJudge';
-import { announcesNextStep as announcesOwnNextStep, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, ordersOrAgrees } from './continuePush';
+import { announcesNextStep as announcesOwnNextStep, asksAReader, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
@@ -8209,7 +8209,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }
         const callId = hookCtx.toolCall.id || `${toolName}_${Date.now()}`;
         const args = hookCtx.args || {};
-        if (lookupsOnly && !LOOKUP_ONLY_TOOL.test(toolName)) {
+        if (lookupsOnly && !LOOKUP_ONLY_TOOL.test(toolName) && !asksAReader(toolName, args)) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unasked_action_refused', { tool: toolName }, actor);
           return { block: true, reason: NOT_ASKED_REFUSAL };
         }
@@ -9707,9 +9707,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const pageOpenedAsAsked = (): boolean => onlyOpensAWebPage(requestText) && toolCallsRecorded.some((t) => OPENS_A_PAGE_TOOL.test(t.tool)
       && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError);
     const requestNeedList = readOnlySpecialist ? [] : requestNeeds(requestText, kindOptions);
-    // Whether the person wants something done: only then may a push by Core make, change or start anything. A specialist's brief is
+    // After a message that is clearly talk, a push by Core makes, changes and starts nothing; in doubt it is pushed as before. A specialist's brief is
     // an order, and a turn that has already acted may finish what it began.
-    const actionWanted = requestKind === 'action' || asksToBuildOutsideChat || didRealWork || Boolean(agentScope) || ordersOrAgrees(requestText);
+    const actionWanted = requestKind === 'action' || asksToBuildOutsideChat || didRealWork || Boolean(agentScope) || !clearlyTalk(requestText);
     const pushOn = async (text: string) => {
       lookupsOnly = !actionWanted;
       try { await promptWithinBudget(text); await agent.waitForIdle(); } finally { lookupsOnly = false; }
