@@ -492,7 +492,8 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
   let inFence = false;
   for (const line of message.split('\n')) {
     if (/^\s*```/.test(line)) { inFence = !inFence; out.push(line); continue; }
-    if (inFence || !line.trim()) { out.push(line); continue; }
+    // An open box is something to check, not a claim: an acceptance checklist lost half its lines to notices (22 Dec 2026).
+    if (inFence || !line.trim() || /^\s*(?:[-*•]\s*|\d+[.)]\s*)?(?:\[ ?\]|☐)\s/.test(line)) { out.push(line); continue; }
     // "(e.g. contact details) and I'll remember it" is one sentence: an abbreviation's full stop does not end it.
     const sentences = line.split(/(?<!\b(?:e\.g|i\.e|etc|vs|approx)\.)(?<=[.!?])\s+/i);
     let changed = false;
