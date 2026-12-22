@@ -1,0 +1,71 @@
+import { afterEach, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
+import { writeDocx } from '../runtime/officeDocuments';
+import { afterToolResult, createPiHarness, OFFER_FAKE_TOOLS, type PiHarness, type TurnRecord } from './support/piHarness';
+
+/**
+ * A question about a workbook stopped at an approval card, three times out of three (packaged 343, 2026-12-22): the model asked
+ * office_app_edit to open it. These run a whole turn: the model's call, Core's dispatch, the card or none, and the answer.
+ */
+let h: PiHarness | undefined; let started: string[] = [];
+afterEach(async () => { await h?.close(); h = undefined; started = []; });
+
+const LOCKED = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(64), Buffer.from('EncryptedPackage', 'utf16le')]);
+async function turn(file: string, make: (full: string) => Promise<unknown> | void, args: (full: string) => Record<string, unknown>): Promise<{ seen: string; t: TurnRecord; before: Buffer; full: string }> {
+  let seen = ''; let step = 0; let full = '';
+  const office = createDocumentToolsAdapter({ browserBin: null, officeShow: async () => ({ shown: true, text: 'shown' }), officeRun: async (job) => { started.push(job.source ?? ''); return { ok: true, output: 'opened in the app', category: 'office_app_verified', result: null }; } });
+  h = await createPiHarness({
+    capabilities: [office], answer: 'reject',
+    script: (call) => {
+      step += 1;
+      if (step === 1) return OFFER_FAKE_TOOLS;
+      if (step === 2) return { tool: { name: 'office_app_edit', args: args(full) } };
+      seen ||= afterToolResult(call) ?? '';
+      return { text: 'Done.' };
+    },
+  });
+  full = path.join(h.workspace, file); await make(full);
+  const before = fs.readFileSync(full);
+  const t = await h.run(`Which region sold best in ${full}?`);
+  return { seen, t, before, full };
+}
+const workbook = async (full: string) => {
+  const ExcelJS = (await import('exceljs')).default; const wb = new ExcelJS.Workbook();
+  wb.addWorksheet('Summary').addRows([['Region', 'Net'], ['North', 5672.8], ['South', 3868.4]]); await wb.xlsx.writeFile(full);
+};
+
+it('a look at a workbook gives its content with no card, and starts no Excel', async () => {
+  const { seen, t, before, full } = await turn('sales.xlsx', workbook, (f) => ({ app: 'excel', source: f }));
+  expect(t.approvals).toEqual([]); expect(started).toEqual([]);
+  expect(seen).toContain('## Sheet: Summary'); expect(seen).toContain('North\t5672.8'); expect(seen).toMatch(/nothing was changed, and no Office app was started/);
+  expect(t.toolRows.filter((r) => r.toolName === 'office_app_edit').map((r) => r.status)).toEqual(['succeeded']);
+  expect(fs.readFileSync(full).equals(before)).toBe(true);
+}, 90_000);
+
+it('the same by file name only, and for a Word document', async () => {
+  const x = await turn('sales.xlsx', workbook, () => ({ app: 'excel', source: 'sales.xlsx', operations: [] }));
+  expect(x.t.approvals).toEqual([]); expect(x.seen).toContain('North\t5672.8');
+  await h!.close(); h = undefined;
+  const d = await turn('plan.docx', (f) => writeDocx(f, 'Plan', [{ type: 'paragraph', text: 'North sells best.' }]), (f) => ({ app: 'word', source: f }));
+  expect(d.t.approvals).toEqual([]); expect(d.seen).toContain('North sells best.'); expect(started).toEqual([]);
+}, 120_000);
+
+it('showing it, or changing it, still asks', async () => {
+  for (const more of [{ show: true }, { output: 'copy.xlsx', operations: [{ op: 'set_cell', cell: 'A1', value: 1 }] }]) {
+    const { t } = await turn('sales.xlsx', workbook, (f) => ({ app: 'excel', source: f, ...more }));
+    expect(t.approvals.map((a) => a.toolName), JSON.stringify(more)).toEqual(['office_app_edit']);
+    expect(started).toEqual([]);
+    await h!.close(); h = undefined;
+  }
+}, 120_000);
+
+it('a file with a password is refused with the reason and no card, for a look, by name, to show it and to change it', async () => {
+  for (const more of [{}, { source: 'locked.xlsx' }, { show: true }, { source: 'locked.xlsx', output: 'copy.xlsx', operations: [{ op: 'set_cell', cell: 'A1', value: 1 }] }]) {
+    const { t, seen } = await turn('locked.xlsx', (f) => fs.writeFileSync(f, LOCKED), (f) => ({ app: 'excel', source: f, ...more }));
+    expect(t.approvals, JSON.stringify(more)).toEqual([]); expect(started).toEqual([]);
+    expect(seen).toMatch(/locked\.xlsx: the workbook is protected with a password\. Open it in Excel, save a copy without the password/);
+    await h!.close(); h = undefined;
+  }
+}, 180_000);
