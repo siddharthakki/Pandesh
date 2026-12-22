@@ -44,10 +44,8 @@ const REFUSED: Array<[RegExp, string]> = [
   [/```|<[a-z!/]/i, 'it contains markup'],
 ];
 
-/** Words about figures. Core has no check that compares one, so a lesson from real work that speaks of them claims what nobody proved. */
+/** Words about figures. Core has no check that compares one, and a test that passes may only have looked at the form, so a lesson from real work never speaks of them. Only a practice exercise may: its own check compares every figure. */
 const FIGURES = /\b(?:figures?|amounts?|(?:sub)?totals?|sums?|summed|adds? up|added up|numbers?|calculat\w*|comput(?:e|es|ed|ing|ation)|arithmetic|percent\w*|revenues?|prices?|costs?|profits?|balances?|round(?:ed|ing)|formulas?)\b/i;
-/** Something about figures was proved: only when every event is a test that failed and then passed. */
-export const figuresProved = (events: readonly LessonEvent[]): boolean => events.length > 0 && events.every((e) => e.key.startsWith('run_checks:check_failed:'));
 
 const list = (v: unknown, max: number): string[] | null => (Array.isArray(v) && v.length <= max && v.every((x) => typeof x === 'string') ? (v as string[]).map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean) : null);
 
@@ -55,7 +53,7 @@ const list = (v: unknown, max: number): string[] | null => (Array.isArray(v) && 
  * The lesson as written, or the reason it is refused. Nothing is silently fixed: a lesson that needed fixing is not kept.
  * `events`: how many recorded events the writer was shown. Every pitfall must name one of them: one that points to none did not happen.
  */
-export function checkLesson(raw: unknown, input: { literals: readonly string[]; tools: ReadonlySet<string>; events?: number; /** False: nothing about figures was checked, so the lesson may not speak of them. */ figures?: boolean }): { ok: true; lesson: Lesson } | { ok: false; reason: string } {
+export function checkLesson(raw: unknown, input: { literals: readonly string[]; tools: ReadonlySet<string>; events?: number; /** False for a lesson from real work: it may not speak of figures. */ figures?: boolean }): { ok: true; lesson: Lesson } | { ok: false; reason: string } {
   const no = (reason: string) => ({ ok: false as const, reason });
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return no('it is not a lesson');
   const r = raw as Record<string, unknown>; const line = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
@@ -184,7 +182,7 @@ function store(dataDir: string, same: StoredWorkflow | null, part: Pick<SkillWor
   const signature = `recovery:${part.recovery.events.map((e) => e.key).join('|')}`; const version = (same?.workflow.version ?? 0) + 1; const draft = same?.location === 'draft' ? same : null; const active = same?.location === 'skill' ? same : null;
   let h = 0; for (const ch of part.tags.join()) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   const id = draft?.id ?? (active ? `${active.id.replace(/-v\d+$/, '')}-v${version}` : `lesson-${part.tags.slice(0, 2).join('-')}-${h.toString(36).slice(0, 5)}`);
-  const checked = checkLesson(part.lesson, { literals: [], tools, figures: figuresProved(part.recovery.events) });
+  const checked = checkLesson(part.lesson, { literals: [], tools, figures: false });
   if (!checked.ok) return { ok: false, action: 'refused', id, detail: checked.reason };
   const supersedes = active?.id ?? draft?.workflow.supersedes;
   const proof = [...new Set(part.recovery.events.flatMap((e) => e.checked ?? []))];
@@ -192,7 +190,7 @@ function store(dataDir: string, same: StoredWorkflow | null, part: Pick<SkillWor
   const workflow: SkillWorkflow = { schema: WORKFLOW_SCHEMA, id, version, signature, ...part, lesson: checked.lesson, requires: [], ...(supersedes ? { supersedes } : {}), promotion: { offers: 0 } };
   const saved = proposeSkill(dataDir, {
     id, name: `Lesson: ${checked.lesson.title}`, description: `Learned from work that went wrong and was put right. Applies to: ${checked.lesson.appliesWhen.join('; ')}.`, body: render(checked.lesson),
-    evidence: `${part.recovery.events.length} event(s) from Core's records, in tasks that ended with these checks passed: ${proof.join('; ') || 'none recorded'}. ${figuresProved(part.recovery.events) ? '' : 'Whether the content and its figures were right was not checked. '}${part.recovery.written ? 'Worded by the local model.' : 'Not worded by the model yet.'} Not yet shown to help on other tasks.`, source: `attempt://${part.provenance.attemptIds.at(-1)}`,
+    evidence: `${part.recovery.events.length} event(s) from Core's records, in tasks that ended with these checks passed: ${proof.join('; ') || 'none recorded'}. Whether the content and its figures were right was not checked. ${part.recovery.written ? 'Worded by the local model.' : 'Not worded by the model yet.'} Not yet shown to help on other tasks.`, source: `attempt://${part.provenance.attemptIds.at(-1)}`,
   }, { version, tags: part.tags, excludes: checked.lesson.excludes, minTags: 2, files: { [WORKFLOW_FILE]: `${JSON.stringify(workflow, null, 2)}\n` }, replaceDraft: Boolean(draft) });
   return { ok: saved.ok, action: !saved.ok ? 'refused' : same ? 'updated' : 'created', id, detail: saved.text };
 }

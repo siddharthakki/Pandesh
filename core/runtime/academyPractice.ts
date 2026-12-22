@@ -25,7 +25,7 @@ import * as path from 'node:path';
 import { evaluateSteps, readCheckpoint } from './academy';
 import { CALIBRATE } from './academyExerciseKit';
 import { EXERCISE_FAMILIES, type Exercise, type ExerciseFamily } from './academyExercises';
-import { checkLesson, creationStopped, existingPracticeSkill, figuresProved, LESSON_LIMITS, LESSON_SCHEMA, listCandidates, noteCandidate, savePracticeSkill, toolNames, writeRecovery, type Lesson } from '../platform/skills/practiceSkill';
+import { checkLesson, creationStopped, existingPracticeSkill, LESSON_LIMITS, LESSON_SCHEMA, listCandidates, noteCandidate, savePracticeSkill, toolNames, writeRecovery, type Lesson } from '../platform/skills/practiceSkill';
 import { collisions, countPairs, judgePairs, PROMOTION_PAIRS, recordExam, refusesCandidate } from '../platform/skills/skillExam';
 import { listLearned, promoteLearned, type SkillWorkflow, type StoredWorkflow, type PracticeArm, type PracticePairs, type PracticeStatus, type WorkflowStep } from '../platform/skills/skillWorkflow';
 
@@ -97,7 +97,7 @@ export function describeRun(ex: Exercise, turn: TurnRecord, check: { ok: boolean
 /** The same for real work: only the events Core proved, in plain words. */
 export function describeEvents(w: SkillWorkflow): { text: string; events: number } {
   const events = w.recovery?.events ?? [];
-  return { text: [`Kind of task: ${w.tags.join(', ')}`, `Tools of the run that ended right: ${[...new Set(w.steps.map((s) => s.tool))].join(', ')}`, ...events.map((e, i) => `Event ${i + 1}: ${e.mistake}${e.words ? ` Words of its message (the rest is left out): ${e.words}.` : ''} Put right: ${e.fix}${e.checked?.length ? ` Checked afterwards: ${e.checked.join('; ')}.` : ''}`), ...(figuresProved(events) ? [] : ['Nobody checked whether the content or its figures were right: write nothing about figures, amounts, totals or calculating.'])].join('\n'), events: events.length };
+  return { text: [`Kind of task: ${w.tags.join(', ')}`, `Tools of the run that ended right: ${[...new Set(w.steps.map((s) => s.tool))].join(', ')}`, ...events.map((e, i) => `Event ${i + 1}: ${e.mistake}${e.words ? ` Words of its message (the rest is left out): ${e.words}.` : ''} Put right: ${e.fix}${e.checked?.length ? ` Checked afterwards: ${e.checked.join('; ')}.` : ''}`), 'Nobody checked whether the content or its figures were right: write nothing about figures, amounts, totals or calculating.'].join('\n'), events: events.length };
 }
 
 const REFLECT = `You look back at work with files and code and write one short lesson that helps with the NEXT task of this kind, which will have other files, names and numbers.
@@ -250,7 +250,7 @@ export async function practiseFamily(input: { dataDir: string; family: ExerciseF
     for (const l of listLearned(dataDir).filter((x) => x.location === 'draft' && x.workflow.recovery && !x.workflow.recovery.written && x.workflow.recovery.tries < 2).slice(0, 3)) {
       const why = await stop(); if (why) return why;
       const tools = new Set([...l.workflow.steps.map((s) => s.tool), ...toolNames(l.workflow.lesson)]); const refused: string[] = [];
-      const words = await writeLesson(deps, describeEvents(l.workflow), [], tools, l.workflow.lesson ?? null, refused, figuresProved(l.workflow.recovery!.events));
+      const words = await writeLesson(deps, describeEvents(l.workflow), [], tools, l.workflow.lesson ?? null, refused, false);
       const cut = words ? null : await stop(); if (cut) return cut; // interrupted, not refused
       const saved = writeRecovery(dataDir, l, words, tools); worded.push({ id: l.id, ok: saved.ok, refused });
     }

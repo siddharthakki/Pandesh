@@ -13,7 +13,7 @@ import { resetSkillCache, selectSkillsForTurn } from '../platform/skills/skillSe
 import { listLearned } from '../platform/skills/skillWorkflow';
 import { EXERCISE_FAMILIES, exerciseFamily } from '../runtime/academyExercises';
 import { practiseFamily, type PracticeDeps } from '../runtime/academyPractice';
-import { checkLesson, figuresProved } from '../platform/skills/practiceSkill';
+import { checkLesson } from '../platform/skills/practiceSkill';
 import { callError, TASK_WORDS } from '../runtime/recoveryLessons';
 import { DAILY_CAP, learnFromAttempt, learnFromJob } from '../runtime/skillLearning';
 import { getTurnReceipt, saveTurnReceipt, type ReceiptState, type TurnReceipt } from '../runtime/turnReceipt';
@@ -220,9 +220,12 @@ describe('a lesson says what was checked, and claims no more', () => {
     const input = { literals: [], tools: new Set(['calculate']), events: 1 }; expect(checkLesson(lesson(line), { ...input, figures: false })).toMatchObject({ ok: false, reason: expect.stringMatching(/nobody checked/) }); expect(checkLesson(lesson(line), input).ok).toBe(true);
   });
   it('the way of working may still be named, and the name of the tool', () => { expect(checkLesson(lesson('Call list_directory before calculate.'), { literals: [], tools: new Set(['calculate', 'list_directory']), events: 1, figures: false }).ok).toBe(true); });
-  it('a test that failed and then passed is a proof', () => { const e = { key: 'run_checks:check_failed:changed', mistake: '', fix: '' }; expect(figuresProved([e])).toBe(true); expect(figuresProved([e, { ...e, key: 'read_file:not_found:x' }])).toBe(false); expect(figuresProved([])).toBe(false); });
-  it('the model is told so, and its words about figures are refused in practice', async () => {
-    turn({ state: 'FAILED', calls: [GUESSED] }); learn(turn({ calls: RIGHT, over: saved })); let asked = '';
+  const LINT: Call[] = [['run_checks', 'failed', 'other', { command: 'npm run lint' }, 'Check failed. Exit code 1. Missing semicolon'], ['write_file', 'succeeded', 'modified', { filePath: 'a.js' }], ['run_checks', 'succeeded', 'other', { command: 'npm run lint' }]]; const M = 'Fix the invoice script and its totals';
+  it.each<[string, () => void]>([
+    ['a call that failed', () => { turn({ state: 'FAILED', calls: [GUESSED] }); learn(turn({ calls: RIGHT, over: saved })); }],
+    ['a lint check that failed and then passed', () => { learn(turn({ message: M, calls: LINT }), M); expect(lessons()[0]!.workflow.recovery!.events).toMatchObject([{ key: 'run_checks:check_failed:changed', checked: ['the check that had failed passed'] }]); expect(text()).toContain('figures were right was not checked'); }],
+  ])('after %s the model is told so, and its words about figures are refused', async (_n, work) => {
+    work(); let asked = '';
     const deps: PracticeDeps = { gate: () => null, now: () => new Date(), model: 'local-test', askModel: async (q) => { asked ||= q.user; return lesson('Add up every total again.'); }, folder: () => ({ path: fs.mkdtempSync(path.join(dir, 'run-')), remove: () => {} }), runTurn: async () => ({ attemptId: 'a', model: 'local-test', calls: [], seconds: 1, stopped: null, skills: [] }) };
     const report = await practiseFamily({ dataDir: dir, family: exerciseFamily('invoice-totals')!, deps, limits: { maxTurns: 1, maxMinutes: 60 }, mayPromote: true });
     expect(asked).toContain('write nothing about figures'); expect(report.worded[0]).toMatchObject({ ok: false }); expect(report.worded[0]!.refused[0]).toMatch(/nobody checked/); expect(text()).not.toContain('Add up');

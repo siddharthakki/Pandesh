@@ -19,7 +19,7 @@
  *     correction by the person is therefore not learned from here.
  *   - When the records do not show what made the difference, there is no event.
  *   - "Verified" means only that the checks Core has for a tool passed. Every event says which (checkedIn), and none of them compares a
- *     figure, so a lesson from here may say nothing about figures (practiceSkill.ts) unless a test the work had to pass did pass.
+ *     figure, so a lesson from here says nothing about figures (practiceSkill.ts), not even after a test that failed and then passed.
  *
  * The result is only a nomination: a draft (practiceSkill.ts saveRecoveryLesson). It is never offered by itself: it waits for the exam, or for the person.
  */
@@ -166,8 +166,8 @@ function checkedIn(r: TurnReceipt): string[] {
   const checks = r.dimensions.correctness.checks.filter((c) => c.ok && !/redacted|not comparable|not judged|could not be judged|not measured/.test(c.detail ?? ''));
   return [...new Set(checks.flatMap((c) => (Object.hasOwn(SHOWS, c.name) ? [SHOWS[c.name]!] : [])))].slice(0, 5);
 }
-/** An event with what was checked about it: a test that had failed passed, or a call that had failed worked, and the checks of the turn. */
-const withChecks = (e: LessonEvent, turn: readonly string[]): LessonEvent => ({ ...e, checked: [...(e.key.startsWith('result:') ? [] : [/^run_checks:check_failed:/.test(e.key) ? 'the test that had failed passed' : 'the call that had failed worked']), ...turn] });
+/** An event with what was checked about it: a check that had failed passed, or a call that had failed worked, and the checks of the turn. */
+const withChecks = (e: LessonEvent, turn: readonly string[]): LessonEvent => ({ ...e, checked: [...(e.key.startsWith('result:') ? [] : [/^run_checks:check_failed:/.test(e.key) ? 'the check that had failed passed' : 'the call that had failed worked']), ...turn] });
 
 /** What the records of a turn that went wrong and of a later one that did not say made the difference. */
 export function compareTurns(bad: { calls: Call[]; receipt: TurnReceipt }, good: { calls: Call[]; receipt: TurnReceipt }, tools: Tools): { findings: LessonEvent[]; why: string } {
